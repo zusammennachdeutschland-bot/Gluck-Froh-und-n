@@ -242,9 +242,12 @@ service cloud.firestore {
     // data ever added to the doc), so get/list are owner-only; the management
     // page lists with where(ownerUid == uid).
     match /parent_portal_tokens/{token} {
+      // A get of a not-yet-existing doc (token collision check at creation)
+      // must be allowed: resource is null then, so the owner check cannot
+      // run — and a missing doc reveals nothing.
       allow get, list: if isSignedIn()
         && isValidId(token)
-        && existing().ownerUid == request.auth.uid;
+        && (resource == null || existing().ownerUid == request.auth.uid);
 
       allow create: if isSignedIn()
         && isValidId(token)
