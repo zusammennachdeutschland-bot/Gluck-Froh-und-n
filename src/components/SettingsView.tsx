@@ -62,6 +62,7 @@ import { loadGrainIntegrationMeta } from '../services/grainService';
 import { getPendingHomeworkSyncCount } from '../shared/homeworkStorageSync';
 import { APP_VERSION, APP_BUILD_NUMBER, formatAppBuildTimestamp, getRuntimeAppInfo } from '../shared/appVersion';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
+import AppUpdateCard from './AppUpdateCard';
 
 type SettingsCategory =
   | 'profile'
@@ -1901,6 +1902,9 @@ export const SettingsView: React.FC = () => {
                       )}
                     </button>
                   </div>
+
+                  {/* In-app updater: check GitHub releases, download + install */}
+                  <AppUpdateCard />
                 </div>
 
                 {/* 2. Core Features Grid (Updated for v3.0) */}
