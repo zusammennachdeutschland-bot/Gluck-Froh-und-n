@@ -66,6 +66,7 @@ export const ParentPortalManagementPage: React.FC = () => {
     groups,
     lessons,
     groupWeeklySessions,
+    payments,
     t,
     _t,
     language,
@@ -206,7 +207,8 @@ export const ParentPortalManagementPage: React.FC = () => {
         lessons || [],
         groups || [],
         groupWeeklySessions || [],
-        uid
+        uid,
+        payments || []
       );
       toast(
         ok
@@ -255,7 +257,8 @@ export const ParentPortalManagementPage: React.FC = () => {
           lessons || [],
           groups || [],
           groupWeeklySessions || [],
-          uid
+          uid,
+          payments || []
         );
         if (ok) done += 1;
         else failed += 1;

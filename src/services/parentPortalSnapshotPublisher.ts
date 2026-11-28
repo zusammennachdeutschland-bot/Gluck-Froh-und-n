@@ -19,8 +19,12 @@
  *   .generatedFeedback.parent.
  * - Next lesson: PRIMARY getProjectedLessonsForRange (real + projected
  *   recurring lessons), FALLBACK getUpcomingGroupSchedule (weekly slot).
- * - amountDue: Lesson.studentPayments[studentId].amountDue, then
- *   Lesson.amountDue — NEVER report.studentPayments.
+ * - amountDue: the student's CURRENT cycle amount due (same number Finance
+ *   shows — calculateDuePaymentCycles: full cycle price minus partial
+ *   payments/discounts), falling back to Lesson.studentPayments[studentId]
+ *   .amountDue, then Lesson.amountDue — NEVER report.studentPayments.
+ *   A lesson's amountDue is one lesson's slice of the package by design,
+ *   so it must never be shown as the amount owed for a cycle student.
  * - Grades / level / skills / taught / recordings all come from the same
  *   local lesson reports the publisher already loads — zero extra reads.
  * - Recordings are PAST lesson video links only (recordingLink /
@@ -32,8 +36,9 @@ import {
   getUpcomingGroupSchedule
 } from '../utils/scheduleUtils';
 import { resolveLessonCycleNumber } from '../utils/lessonUtils';
+import { calculateDuePaymentCycles, getStudentCyclePricing } from '../utils/paymentUtils';
 import { publishParentPortalSnapshot } from '../shared/parentPortalService';
-import type { Group, GroupWeeklySession, Lesson, Student } from '../types';
+import type { Group, GroupWeeklySession, Lesson, PaymentRecord, Student } from '../types';
 import type {
   ParentPortalAttendanceEntry,
   ParentPortalGradeEntry,
@@ -98,10 +103,25 @@ const NO_HOMEWORK_TEXTS = new Set([
 
 const NO_HOMEWORK_TITLES = new Set(['keine hausaufgabe', 'none assigned']);
 
-function isPlaceholderHomeworkRow(title: string, writtenText: string): boolean {
-  if (NO_HOMEWORK_TEXTS.has(writtenText.trim().toLowerCase())) return true;
-  if (NO_HOMEWORK_TITLES.has(title.trim().toLowerCase())) return true;
+/**
+ * Exported so the portal PAGE can apply the same check to a stale snapshot:
+ * a snapshot written by an older client can still contain placeholder rows,
+ * and the page must never render them regardless of snapshot age.
+ */
+export function isPlaceholderHomeworkRow(title: string, writtenText: string): boolean {
+  if (NO_HOMEWORK_TEXTS.has(String(writtenText || '').trim().toLowerCase())) return true;
+  if (NO_HOMEWORK_TITLES.has(String(title || '').trim().toLowerCase())) return true;
   return false;
+}
+
+/**
+ * Drop placeholder "no homework" rows from any homework list (snapshot open
+ * homework or a server-built DTO). The page renders only the returned rows.
+ */
+export function filterPortalHomeworkRows<
+  T extends { title: string; writtenText: string }
+>(rows: T[]): T[] {
+  return (rows || []).filter((r) => !isPlaceholderHomeworkRow(r.title, r.writtenText));
 }
 
 /** Overall performance level → 1-5 (for the level trend). */
@@ -137,7 +157,8 @@ export function buildParentPortalSnapshotForStudent(
   group: Group | undefined,
   lessons: Lesson[],
   groups: Group[],
-  groupWeeklySessions: GroupWeeklySession[]
+  groupWeeklySessions: GroupWeeklySession[],
+  payments?: PaymentRecord[]
 ): ParentPortalSnapshotDoc {
   const now = new Date();
   const todayStr = toLocalDateStr(now);
@@ -274,23 +295,54 @@ export function buildParentPortalSnapshotForStudent(
         ? [nextLesson]
         : [];
 
-  // --- Payment: latest lesson's per-student detail, then lesson amountDue.
+  // --- Payment: the student's CURRENT cycle amount due (same as Finance).
+  // A cycle student owes the whole cycle's net remaining amount (full
+  // package price minus partial payments/discounts) — NOT one lesson's
+  // slice. Per-lesson students (cycleLength 1) keep the old behaviour:
+  // the latest lesson's per-student detail, then the lesson amountDue.
+  // When no due cycle exists (e.g. mid-cycle, nothing billed yet), fall
+  // back to the same lesson-level logic.
   let paymentStatus: string = student.paymentStatus || 'pending';
   let amountDue = 0;
   const byDateDesc = [...studentLessons].sort((a, b) =>
     lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0
   );
-  for (const l of byDateDesc) {
-    const detail = l.studentPayments?.[student.id];
-    if (detail) {
-      if (detail.paymentStatus) paymentStatus = detail.paymentStatus;
-      amountDue = Number(detail.amountDue) || Number(l.amountDue) || 0;
-      break;
+  let cycleAmount: number | null = null;
+  try {
+    const pricing = getStudentCyclePricing(student, group);
+    if (pricing.cycleLength > 1 && payments) {
+      const dueCycles = calculateDuePaymentCycles(
+        [student],
+        groups || [],
+        lessons || [],
+        payments
+      ).filter((c) => c.studentId === student.id);
+      if (dueCycles.length > 0) {
+        cycleAmount = dueCycles.reduce((sum, c) => sum + (c.amountDue || 0), 0);
+        paymentStatus = dueCycles.some((c) => (c.amountPaid || 0) > 0)
+          ? 'partial'
+          : 'pending';
+      }
     }
+  } catch (err) {
+    console.warn('Parent portal: cycle amount lookup failed:', err);
+    cycleAmount = null;
   }
-  if (amountDue === 0) {
-    const latest = byDateDesc[0];
-    if (latest) amountDue = Number(latest.amountDue) || 0;
+  if (cycleAmount !== null) {
+    amountDue = cycleAmount;
+  } else {
+    for (const l of byDateDesc) {
+      const detail = l.studentPayments?.[student.id];
+      if (detail) {
+        if (detail.paymentStatus) paymentStatus = detail.paymentStatus;
+        amountDue = Number(detail.amountDue) || Number(l.amountDue) || 0;
+        break;
+      }
+    }
+    if (amountDue === 0) {
+      const latest = byDateDesc[0];
+      if (latest) amountDue = Number(latest.amountDue) || 0;
+    }
   }
 
   // --- Latest feedback text (newest report first).
@@ -464,14 +516,16 @@ export async function publishParentPortalSnapshotForStudentNow(
   lessons: Lesson[],
   groups: Group[],
   groupWeeklySessions: GroupWeeklySession[],
-  ownerUid: string
+  ownerUid: string,
+  payments?: PaymentRecord[]
 ): Promise<boolean> {
   const snapshot = buildParentPortalSnapshotForStudent(
     student,
     group,
     lessons,
     groups,
-    groupWeeklySessions
+    groupWeeklySessions,
+    payments
   );
   snapshot.ownerUid = ownerUid;
   return publishParentPortalSnapshot(snapshot);

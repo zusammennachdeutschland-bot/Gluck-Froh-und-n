@@ -87,7 +87,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       lessons || [],
       groups || [],
       groupWeeklySessions || [],
-      uid
+      uid,
+      payments || []
     );
     if (ok) setPortalLastSnapshotAt(new Date().toISOString());
     return ok;

@@ -61,19 +61,56 @@ export function buildParentPortalLink(domain: string, token: string): string {
   return `${base}/#/parent/${token}`;
 }
 
+/** Portal sub-pages under one token: #/parent/<token>[/<page>]. */
+export type ParentPortalSubPage = 'home' | 'recordings' | 'homework' | 'grades' | 'attendance';
+
+const PORTAL_SUB_PAGES: ParentPortalSubPage[] = [
+  'home',
+  'recordings',
+  'homework',
+  'grades',
+  'attendance'
+];
+
+/**
+ * Which portal sub-page a location shows. The segment after the token is
+ * the page; missing or unknown segments fall back to the home overview.
+ * An invalid token is never a sub-page — it falls back to home (the page
+ * itself then shows "link not found").
+ */
+export function extractParentPortalSubPage(
+  pathname: string,
+  hash: string
+): ParentPortalSubPage {
+  if (!extractParentPortalTokenFromLocation(pathname, hash)) return 'home';
+  const hashPath = String(hash || '').replace(/^#/, '');
+  const hashMatch = hashPath.match(/^\/parent\/[A-Za-z0-9]+\/([A-Za-z0-9_-]+)\/?$/);
+  const segment = hashMatch ? hashMatch[1] : null;
+  if (segment && (PORTAL_SUB_PAGES as string[]).includes(segment)) {
+    return segment as ParentPortalSubPage;
+  }
+  const pathMatch = String(pathname || '').match(/^\/parent\/[A-Za-z0-9]+\/([A-Za-z0-9_-]+)\/?$/);
+  const pathSegment = pathMatch ? pathMatch[1] : null;
+  if (pathSegment && (PORTAL_SUB_PAGES as string[]).includes(pathSegment)) {
+    return pathSegment as ParentPortalSubPage;
+  }
+  return 'home';
+}
+
 /** Extract a portal token from a `#/parent/<token>` hash (or /parent/ path). */
 export function extractParentPortalTokenFromLocation(
   pathname: string,
   hash: string
 ): string | null {
   const hashPath = String(hash || '').replace(/^#/, '');
-  const hashMatch = hashPath.match(/^\/parent\/([A-Za-z0-9]+)\/?$/);
+  // An optional sub-page segment may follow the token (#/parent/<token>/grades).
+  const hashMatch = hashPath.match(/^\/parent\/([A-Za-z0-9]+)(?:\/[A-Za-z0-9_-]+)?\/?$/);
   if (hashMatch && isValidParentPortalTokenFormat(hashMatch[1])) return hashMatch[1];
   const frag = new URLSearchParams(
     hashPath.startsWith('?') ? hashPath : `?${hashPath}`
   ).get('token');
   if (frag && isValidParentPortalTokenFormat(frag)) return frag;
-  const pathMatch = String(pathname || '').match(/^\/parent\/([A-Za-z0-9]+)\/?$/);
+  const pathMatch = String(pathname || '').match(/^\/parent\/([A-Za-z0-9]+)(?:\/[A-Za-z0-9_-]+)?\/?$/);
   if (pathMatch && isValidParentPortalTokenFormat(pathMatch[1])) return pathMatch[1];
   return null;
 }

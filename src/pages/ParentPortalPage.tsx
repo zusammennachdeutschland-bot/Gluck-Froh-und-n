@@ -6,9 +6,12 @@
  *
  * Redesign v4 (approved 2026-11-28): language picker first (ar/de/en,
  * remembered), professional compact layout, CSS-only animations, bottom bar
- * navigating the sections, recordings of past lessons (video links only —
- * never a live meeting link), grades, academic level + skills, cycle
- * position, homework completion, last payment, what was taught.
+ * opening sub-pages under the same token (#/parent/<token>[/<page>]),
+ * recordings of past lessons (video links only — never a live meeting
+ * link), grades, academic level + skills, cycle position, homework
+ * completion, last payment, what was taught. The DTO is fetched once per
+ * token and shared across sub-pages; placeholder "no homework" rows are
+ * filtered out here too, so a stale snapshot can never show them.
  *
  * Design tokens (approved preview, unslop direction: calm / exact / a little
  * warm — the teacher's notebook): warm paper ramp, 4px spacing scale,
@@ -16,12 +19,21 @@
  * Latin fragments inside <bdi>, 32px green rule under the child's name,
  * 3px accent border-inline-start on the next-lessons card.
  */
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
 import { fetchHomeworkApi, getVercelPublicDomain } from '../shared/firebaseCloudSync';
-import { extractParentPortalTokenFromLocation } from '../shared/parentPortalToken';
+import {
+  extractParentPortalSubPage,
+  extractParentPortalTokenFromLocation,
+  type ParentPortalSubPage
+} from '../shared/parentPortalToken';
 import { buildShortHomeworkShareUrl } from '../shared/homeworkStorageSync';
-import type { ParentPortalDto } from '../shared/parentPortalTypes';
+import { filterPortalHomeworkRows } from '../services/parentPortalSnapshotPublisher';
+import type {
+  ParentPortalDto,
+  ParentPortalHomeworkDtoRow,
+  ParentPortalRecordingEntry
+} from '../shared/parentPortalTypes';
 
 type PortalLang = 'ar' | 'de' | 'en';
 type PortalState =
@@ -118,6 +130,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     ofLast: 'من آخر',
     showAll: 'عرض كل الواجبات',
     hideAll: 'إخفاء الواجبات القديمة',
+    viewAllRec: 'عرض كل التسجيلات',
     noHw: 'لا يوجد هومورك حالياً.',
     done: 'تم',
     pending: 'لسه',
@@ -179,6 +192,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     ofLast: 'von',
     showAll: 'Alle Hausaufgaben anzeigen',
     hideAll: 'Ältere ausblenden',
+    viewAllRec: 'Alle Aufzeichnungen anzeigen',
     noHw: 'Keine Hausaufgaben.',
     done: 'Erledigt',
     pending: 'Offen',
@@ -240,6 +254,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     ofLast: 'of last',
     showAll: 'Show all homework',
     hideAll: 'Hide older homework',
+    viewAllRec: 'Show all recordings',
     noHw: 'No homework right now.',
     done: 'Done',
     pending: 'Pending',
@@ -348,7 +363,14 @@ export const ParentPortalPage: React.FC = () => {
   const [state, setState] = useState<PortalState>({ kind: 'loading' });
   const [lang, setLang] = useState<PortalLang | null>(() => loadSavedLang());
   const [showAllHw, setShowAllHw] = useState(false);
-  const [activeTab, setActiveTab] = useState('home');
+  // Sub-page from the hash (#/parent/<token>[/<page>]); the DTO is fetched
+  // once per token and shared across sub-pages — tab navigation never
+  // refetches, it only switches the page.
+  const [activeTab, setActiveTab] = useState<ParentPortalSubPage>(() =>
+    extractParentPortalSubPage(window.location.pathname, window.location.hash)
+  );
+  const [token, setToken] = useState<string | null>(null);
+  const lastTokenRef = useRef<string | null>(null);
 
   const uiLang: PortalLang = lang || 'ar';
   const t = T[uiLang];
@@ -364,20 +386,22 @@ export const ParentPortalPage: React.FC = () => {
   };
 
   const resolve = useCallback(async () => {
-    const token = extractParentPortalTokenFromLocation(
+    const tok = extractParentPortalTokenFromLocation(
       window.location.pathname,
       window.location.hash
     );
-    if (!token) {
+    if (!tok) {
       setState({ kind: 'not_found' });
       return;
     }
+    lastTokenRef.current = tok;
+    setToken(tok);
     setState({ kind: 'loading' });
     try {
       const res = await fetchHomeworkApi('/api/parent/resolve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token })
+        body: JSON.stringify({ token: tok })
       });
       if (res.status === 404) {
         setState({ kind: 'not_found' });
@@ -416,7 +440,20 @@ export const ParentPortalPage: React.FC = () => {
 
   useEffect(() => {
     void resolve();
-    const onHash = () => void resolve();
+    const onHash = () => {
+      // Switching sub-pages only switches the page — the DTO is fetched
+      // once per token. A different token (new link) refetches.
+      setActiveTab(
+        extractParentPortalSubPage(window.location.pathname, window.location.hash)
+      );
+      const nextToken = extractParentPortalTokenFromLocation(
+        window.location.pathname,
+        window.location.hash
+      );
+      if (nextToken && nextToken !== lastTokenRef.current) {
+        void resolve();
+      }
+    };
     window.addEventListener('hashchange', onHash);
     window.addEventListener('popstate', onHash);
     return () => {
@@ -425,10 +462,19 @@ export const ParentPortalPage: React.FC = () => {
     };
   }, [resolve]);
 
-  const scrollToSection = (id: string, tab: string) => {
-    setActiveTab(tab);
-    const el = document.getElementById(id);
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  // A new sub-page always starts at the top.
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [activeTab]);
+
+  const goToTab = (tab: ParentPortalSubPage) => {
+    const tok =
+      token ||
+      extractParentPortalTokenFromLocation(window.location.pathname, window.location.hash);
+    if (!tok) return;
+    const next = tab === 'home' ? `#/parent/${tok}` : `#/parent/${tok}/${tab}`;
+    if (window.location.hash === next) return;
+    window.location.hash = next;
   };
 
   const shell = (children: React.ReactNode) => (
@@ -567,10 +613,13 @@ export const ParentPortalPage: React.FC = () => {
   }
 
   const dto = state.dto;
+  // A stale snapshot (written by an older client) can still contain
+  // placeholder "no homework" rows — the page never renders them.
+  const homework = filterPortalHomeworkRows(dto.homework);
   const att = dto.attendance;
   const attTotal = att.present + att.absent + att.late;
   const attPct = attTotal > 0 ? Math.round((att.present / attTotal) * 100) : 100;
-  const hwDone = dto.homework.filter((h) => h.done).length;
+  const hwDone = homework.filter((h) => h.done).length;
   const paymentLabel = PAYMENT_LABELS[uiLang][dto.payment.status] || dto.payment.status;
   const paymentClass =
     dto.payment.status === 'paid' || dto.payment.status === 'exempted'
@@ -578,7 +627,7 @@ export const ParentPortalPage: React.FC = () => {
       : 'pp-warn';
   const levelLabel = dto.level ? LEVEL_LABELS[uiLang][dto.level.current] || dto.level.current : null;
   const levelColor = dto.level ? LEVEL_COLORS[dto.level.current] || '#16a34a' : '#16a34a';
-  const scoredHw = dto.homework
+  const scoredHw = homework
     .filter((h) => h.scorePercent !== null && h.scorePercent !== undefined)
     .slice(0, 3);
   const nextLessons =
@@ -614,332 +663,410 @@ export const ParentPortalPage: React.FC = () => {
     </header>
   );
 
+  // --- Row renderers (shared by the full pages and the home previews) ---
+  const renderHwRow = (hw: ParentPortalHomeworkDtoRow, idx: number) => (
+    <div className="pp-row" key={hw.assignmentId || `open-${idx}`}>
+      <p className="pp-title">{hw.title}</p>
+      {hw.writtenText ? <p className="pp-text">{hw.writtenText}</p> : null}
+      <p className="pp-status">
+        {hw.done ? (
+          <span className="pp-good">
+            {t.done}
+            {hw.scorePercent !== null && hw.scorePercent !== undefined
+              ? ` · ${hw.scorePercent}%`
+              : ''}
+          </span>
+        ) : (
+          <span className="pp-warn">
+            {t.pending}
+            {hw.deadline ? ` · ${t.deadlineUntil} ${formatDate(hw.deadline, uiLang)}` : ''}
+          </span>
+        )}
+        {hw.attempts > 0 ? (
+          <span className="pp-muted">
+            {' '}
+            · {t.attempts}: {hw.attempts}
+          </span>
+        ) : null}
+      </p>
+      {hw.scorePercent !== null && hw.scorePercent !== undefined ? (
+        <div className="pp-scorebar">
+          <i style={{ width: `${Math.min(100, Math.max(0, hw.scorePercent))}%` }} />
+        </div>
+      ) : null}
+      {hw.shortId ? (
+        <a
+          className="pp-btn"
+          href={buildShortHomeworkShareUrl(hw.shortId, getVercelPublicDomain())}
+        >
+          {t.enterHw}
+        </a>
+      ) : null}
+    </div>
+  );
+
+  const renderRecRow = (rec: ParentPortalRecordingEntry, idx: number) => (
+    <div className="pp-row" key={`rec-${idx}`}>
+      <p className="pp-title" style={{ fontSize: 14 }}>
+        {rec.title} · {formatDate(rec.date, uiLang)}
+      </p>
+      <a
+        className="pp-btn"
+        href={rec.url}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        {t.watch}
+      </a>
+    </div>
+  );
+
+  // --- Sections: each bottom-bar tab is its own page under the token ---
+  const childCard = (
+    <div>
+      <h2 className="pp-child">{dto.student.name}</h2>
+      <div className="pp-rule" />
+      <p className="pp-stats">
+        {dto.student.groupName ? (
+          <>
+            <bdi>{dto.student.groupName}</bdi> ·{' '}
+          </>
+        ) : null}
+        {t.attendance} {att.present}/{attTotal} · {t.homework} {hwDone}/{homework.length} · {t.payment}:{' '}
+        <span className={paymentClass}>{paymentLabel}</span>
+        {dto.cycle ? (
+          <>
+            {' '}· <span className="pp-chip">{t.cycle} {dto.cycle.current} {t.cycleOf} {dto.cycle.total}</span>
+          </>
+        ) : null}
+      </p>
+    </div>
+  );
+
+  const levelCard =
+    dto.level && levelLabel ? (
+      <section className="pp-card">
+        <h2>{t.level}</h2>
+        <div className="pp-lvl">
+          <div className="pp-lvldot" style={{ background: levelColor }}>
+            {levelLabel.charAt(0)}
+          </div>
+          <div>
+            <p className="pp-lvlname">{levelLabel}</p>
+            <p className="pp-lvlsub">
+              {t.latestEval} · {dto.level.date ? formatDateShort(dto.level.date, uiLang) : ''}
+            </p>
+          </div>
+        </div>
+        {dto.level.trend.length > 0 ? (
+          <div className="pp-trend">
+            {dto.level.trend.map((v, i) => (
+              <i
+                key={i}
+                style={{
+                  background: `rgba(22,163,74,${0.25 + (v / 5) * 0.75})`
+                }}
+              />
+            ))}
+          </div>
+        ) : null}
+        {dto.skills && dto.skills.length > 0 ? (
+          <div style={{ marginTop: 12 }}>
+            <h2 style={{ marginBottom: 4 }}>{t.skills}</h2>
+            {dto.skills.map((s) => (
+              <div className="pp-skill" key={s.key}>
+                <span>{SKILL_LABELS[uiLang][s.key] || s.key}</span>
+                <div className="pp-skillbar">
+                  <i style={{ width: `${(s.value / 5) * 100}%` }} />
+                </div>
+                <b>{s.value}/5</b>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </section>
+    ) : null;
+
+  const gradesSection = (
+    <section className="pp-card">
+      <h2>{t.grades}</h2>
+      {(!dto.dictationGrades || dto.dictationGrades.length === 0) &&
+      (!dto.examGrades || dto.examGrades.length === 0) &&
+      scoredHw.length === 0 ? (
+        <p className="pp-text" style={{ marginTop: 0 }}>
+          {t.noGrades}
+        </p>
+      ) : (
+        <>
+          {dto.dictationGrades && dto.dictationGrades.length > 0 ? (
+            <>
+              <div className="pp-gradesub">{t.dictation}</div>
+              {dto.dictationGrades.map((g, i) => (
+                <div className="pp-grade" key={`d-${i}`}>
+                  <span>{formatDateShort(g.date, uiLang)}</span>
+                  <b>{g.grade} / 10</b>
+                </div>
+              ))}
+            </>
+          ) : null}
+          {scoredHw.length > 0 ? (
+            <>
+              <div className="pp-gradesub">{t.quiz}</div>
+              {scoredHw.map((h, i) => (
+                <div className="pp-grade" key={`q-${i}`}>
+                  <span>{h.title}</span>
+                  <b>{h.scorePercent}%</b>
+                </div>
+              ))}
+            </>
+          ) : null}
+          {dto.examGrades && dto.examGrades.length > 0 ? (
+            <>
+              <div className="pp-gradesub">{t.exam}</div>
+              {dto.examGrades.map((g, i) => (
+                <div className="pp-grade" key={`e-${i}`}>
+                  <span>{formatDateShort(g.date, uiLang)}</span>
+                  <b>{g.grade} / 10</b>
+                </div>
+              ))}
+            </>
+          ) : null}
+        </>
+      )}
+    </section>
+  );
+
+  const homeworkSection = (
+    <section className="pp-card">
+      <h2>{t.homework}</h2>
+      {dto.homeworkCompletion ? (
+        <p className="pp-status" style={{ margin: '0 0 8px' }}>
+          <span className="pp-good">
+            {t.completion}: {dto.homeworkCompletion.done} {t.ofLast} {dto.homeworkCompletion.total}
+          </span>
+        </p>
+      ) : null}
+      {homework.length === 0 ? (
+        <p className="pp-text">{t.noHw}</p>
+      ) : (
+        <>
+          {(showAllHw ? homework : homework.slice(0, 1)).map((hw, idx) =>
+            renderHwRow(hw, idx)
+          )}
+          {homework.length > 1 ? (
+            <button
+              type="button"
+              className="pp-btn ghost"
+              onClick={() => setShowAllHw((v) => !v)}
+            >
+              {showAllHw ? t.hideAll : `${t.showAll} (${homework.length - 1})`}
+            </button>
+          ) : null}
+        </>
+      )}
+    </section>
+  );
+
+  const attendanceSummary = (
+    <>
+      <div className="pp-ringwrap">
+        <svg className="pp-ring" viewBox="0 0 72 72">
+          <circle className="bg" cx="36" cy="36" r="30" />
+          <circle
+            className="fg"
+            cx="36"
+            cy="36"
+            r="30"
+            strokeDasharray={ringCirc.toFixed(1)}
+            strokeDashoffset={ringOff.toFixed(1)}
+          />
+        </svg>
+        <div className="pp-ringtxt">
+          {attPct}% {t.present}
+          <small>
+            {att.present} / {attTotal} · {t.attendance}
+          </small>
+        </div>
+      </div>
+      <p className="pp-status" style={{ margin: '12px 0 0' }}>
+        <span className="pp-good">
+          {t.present} {att.present}
+        </span>
+        {' · '}
+        <span className="pp-warn">
+          {t.late} {att.late}
+        </span>
+        {' · '}
+        <span className="pp-bad">
+          {t.absent} {att.absent}
+        </span>
+      </p>
+    </>
+  );
+
+  const attendanceSection = (
+    <section className="pp-card">
+      <h2>{t.attendance}</h2>
+      {attendanceSummary}
+      {att.last.length > 0
+        ? att.last.map((entry, idx) => (
+            <div className="pp-row" key={`${entry.date}-${idx}`}>
+              <p className="pp-title" style={{ fontSize: 14 }}>
+                {entry.title || t.lesson} · {formatDate(entry.date, uiLang)}
+              </p>
+              <p
+                className={`pp-status ${entry.status === 'present' ? 'pp-good' : entry.status === 'late' ? 'pp-warn' : 'pp-bad'}`}
+                style={{ margin: '2px 0 0' }}
+              >
+                {entry.status === 'absent' ? t.absent : entry.status === 'late' ? t.late : t.present}
+              </p>
+            </div>
+          ))
+        : null}
+    </section>
+  );
+
+  const recordingsSection = (
+    <section className="pp-card">
+      <h2>{t.recordings}</h2>
+      {!dto.recordings || dto.recordings.length === 0 ? (
+        <p className="pp-text" style={{ marginTop: 0 }}>
+          {t.noRecordings}
+        </p>
+      ) : (
+        dto.recordings.map((rec, idx) => renderRecRow(rec, idx))
+      )}
+    </section>
+  );
+
+  const nextLessonsSection = (
+    <section className="pp-card pp-next">
+      <h2>{t.nextLessons}</h2>
+      {nextLessons.length === 0 ? (
+        <p className="pp-text">{t.noNext}</p>
+      ) : (
+        nextLessons.map((nl, idx) => (
+          <div className="pp-row" key={`nl-${idx}`}>
+            <p className="pp-title" style={{ fontSize: 14 }}>
+              {nl.title ? `${nl.title} · ` : ''}
+              {formatDate(nl.date, uiLang)}
+            </p>
+            <p className="pp-text" style={{ marginTop: 2 }}>
+              {nl.time}
+              {nl.type ? ` · ${nl.type === 'online' ? t.online : nl.type}` : ''}
+            </p>
+          </div>
+        ))
+      )}
+    </section>
+  );
+
+  const taughtSection = dto.taught ? (
+    <section className="pp-card">
+      <h2>{t.taught}</h2>
+      <p className="pp-text" style={{ marginTop: 0 }}>
+        {dto.taught}
+      </p>
+    </section>
+  ) : null;
+
+  const paymentSection = (
+    <section className="pp-card">
+      <h2>{t.payment}</h2>
+      <p className="pp-status" style={{ margin: 0 }}>
+        <span className={paymentClass}>{paymentLabel}</span>
+        {dto.payment.amountDue > 0 ? (
+          <span className="pp-muted">
+            {' '}
+            · {t.amountDue}: {dto.payment.amountDue} {t.currency}
+          </span>
+        ) : null}
+      </p>
+      {dto.lastPayment ? (
+        <p className="pp-status" style={{ marginTop: 8 }}>
+          <span className="pp-muted">
+            {t.lastPayment}: {formatDateShort(dto.lastPayment.date, uiLang)} ·{' '}
+            {dto.lastPayment.amount} {t.currency}
+          </span>
+        </p>
+      ) : null}
+    </section>
+  );
+
+  const feedbackSection = (
+    <section className="pp-card">
+      <h2>{t.feedback}</h2>
+      {dto.feedback?.text ? (
+        <p className="pp-text" style={{ marginTop: 0 }}>
+          {dto.feedback.text}
+        </p>
+      ) : (
+        <p className="pp-text" style={{ marginTop: 0 }}>
+          {t.noFeedback}
+        </p>
+      )}
+    </section>
+  );
+
+  // Home previews: latest homework row + first recordings, linking to their pages.
+  const homeworkPreview =
+    homework.length > 0 ? (
+      <section className="pp-card">
+        <h2>{t.homework}</h2>
+        {renderHwRow(homework[0], 0)}
+        {homework.length > 1 ? (
+          <button
+            type="button"
+            className="pp-btn ghost"
+            onClick={() => goToTab('homework')}
+          >
+            {`${t.showAll} (${homework.length - 1})`}
+          </button>
+        ) : null}
+      </section>
+    ) : null;
+
+  const recordingsPreview =
+    dto.recordings && dto.recordings.length > 0 ? (
+      <section className="pp-card">
+        <h2>{t.recordings}</h2>
+        {dto.recordings.slice(0, 2).map((rec, idx) => renderRecRow(rec, idx))}
+        {dto.recordings.length > 2 ? (
+          <button
+            type="button"
+            className="pp-btn ghost"
+            onClick={() => goToTab('recordings')}
+          >
+            {t.viewAllRec}
+          </button>
+        ) : null}
+      </section>
+    ) : null;
+
   return shell(
     <>
       {header}
 
-      <div id="pp-sec-home">
-        <h2 className="pp-child">{dto.student.name}</h2>
-        <div className="pp-rule" />
-        <p className="pp-stats">
-          {dto.student.groupName ? (
-            <>
-              <bdi>{dto.student.groupName}</bdi> ·{' '}
-            </>
-          ) : null}
-          {t.attendance} {att.present}/{attTotal} · {t.homework} {hwDone}/{dto.homework.length} · {t.payment}:{' '}
-          <span className={paymentClass}>{paymentLabel}</span>
-          {dto.cycle ? (
-            <>
-              {' '}· <span className="pp-chip">{t.cycle} {dto.cycle.current} {t.cycleOf} {dto.cycle.total}</span>
-            </>
-          ) : null}
-        </p>
-      </div>
-
-      {/* Academic level */}
-      {dto.level && levelLabel ? (
-        <section className="pp-card">
-          <h2>{t.level}</h2>
-          <div className="pp-lvl">
-            <div className="pp-lvldot" style={{ background: levelColor }}>
-              {levelLabel.charAt(0)}
-            </div>
-            <div>
-              <p className="pp-lvlname">{levelLabel}</p>
-              <p className="pp-lvlsub">
-                {t.latestEval} · {dto.level.date ? formatDateShort(dto.level.date, uiLang) : ''}
-              </p>
-            </div>
-          </div>
-          {dto.level.trend.length > 0 ? (
-            <div className="pp-trend">
-              {dto.level.trend.map((v, i) => (
-                <i
-                  key={i}
-                  style={{
-                    background: `rgba(22,163,74,${0.25 + (v / 5) * 0.75})`
-                  }}
-                />
-              ))}
-            </div>
-          ) : null}
-          {dto.skills && dto.skills.length > 0 ? (
-            <div style={{ marginTop: 12 }}>
-              <h2 style={{ marginBottom: 4 }}>{t.skills}</h2>
-              {dto.skills.map((s) => (
-                <div className="pp-skill" key={s.key}>
-                  <span>{SKILL_LABELS[uiLang][s.key] || s.key}</span>
-                  <div className="pp-skillbar">
-                    <i style={{ width: `${(s.value / 5) * 100}%` }} />
-                  </div>
-                  <b>{s.value}/5</b>
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </section>
+      {activeTab === 'home' ? (
+        <>
+          {childCard}
+          {paymentSection}
+          {nextLessonsSection}
+          <section className="pp-card">
+            <h2>{t.attendance}</h2>
+            {attendanceSummary}
+          </section>
+          {levelCard}
+          {homeworkPreview}
+          {recordingsPreview}
+          {taughtSection}
+          {feedbackSection}
+        </>
       ) : null}
-
-      {/* Grades */}
-      <section className="pp-card pp-sec" id="pp-sec-grades">
-        <h2>{t.grades}</h2>
-        {(!dto.dictationGrades || dto.dictationGrades.length === 0) &&
-        (!dto.examGrades || dto.examGrades.length === 0) &&
-        scoredHw.length === 0 ? (
-          <p className="pp-text" style={{ marginTop: 0 }}>
-            {t.noGrades}
-          </p>
-        ) : (
-          <>
-            {dto.dictationGrades && dto.dictationGrades.length > 0 ? (
-              <>
-                <div className="pp-gradesub">{t.dictation}</div>
-                {dto.dictationGrades.map((g, i) => (
-                  <div className="pp-grade" key={`d-${i}`}>
-                    <span>{formatDateShort(g.date, uiLang)}</span>
-                    <b>{g.grade} / 10</b>
-                  </div>
-                ))}
-              </>
-            ) : null}
-            {scoredHw.length > 0 ? (
-              <>
-                <div className="pp-gradesub">{t.quiz}</div>
-                {scoredHw.map((h, i) => (
-                  <div className="pp-grade" key={`q-${i}`}>
-                    <span>{h.title}</span>
-                    <b>{h.scorePercent}%</b>
-                  </div>
-                ))}
-              </>
-            ) : null}
-            {dto.examGrades && dto.examGrades.length > 0 ? (
-              <>
-                <div className="pp-gradesub">{t.exam}</div>
-                {dto.examGrades.map((g, i) => (
-                  <div className="pp-grade" key={`e-${i}`}>
-                    <span>{formatDateShort(g.date, uiLang)}</span>
-                    <b>{g.grade} / 10</b>
-                  </div>
-                ))}
-              </>
-            ) : null}
-          </>
-        )}
-      </section>
-
-      {/* Homework */}
-      <section className="pp-card pp-sec" id="pp-sec-hw">
-        <h2>{t.homework}</h2>
-        {dto.homeworkCompletion ? (
-          <p className="pp-status" style={{ margin: '0 0 8px' }}>
-            <span className="pp-good">
-              {t.completion}: {dto.homeworkCompletion.done} {t.ofLast} {dto.homeworkCompletion.total}
-            </span>
-          </p>
-        ) : null}
-        {dto.homework.length === 0 ? (
-          <p className="pp-text">{t.noHw}</p>
-        ) : (
-          <>
-            {(showAllHw ? dto.homework : dto.homework.slice(0, 1)).map((hw, idx) => (
-              <div className="pp-row" key={hw.assignmentId || `open-${idx}`}>
-                <p className="pp-title">{hw.title}</p>
-                {hw.writtenText ? <p className="pp-text">{hw.writtenText}</p> : null}
-                <p className="pp-status">
-                  {hw.done ? (
-                    <span className="pp-good">
-                      {t.done}
-                      {hw.scorePercent !== null && hw.scorePercent !== undefined
-                        ? ` · ${hw.scorePercent}%`
-                        : ''}
-                    </span>
-                  ) : (
-                    <span className="pp-warn">
-                      {t.pending}
-                      {hw.deadline ? ` · ${t.deadlineUntil} ${formatDate(hw.deadline, uiLang)}` : ''}
-                    </span>
-                  )}
-                  {hw.attempts > 0 ? (
-                    <span className="pp-muted">
-                      {' '}
-                      · {t.attempts}: {hw.attempts}
-                    </span>
-                  ) : null}
-                </p>
-                {hw.scorePercent !== null && hw.scorePercent !== undefined ? (
-                  <div className="pp-scorebar">
-                    <i style={{ width: `${Math.min(100, Math.max(0, hw.scorePercent))}%` }} />
-                  </div>
-                ) : null}
-                {hw.shortId ? (
-                  <a
-                    className="pp-btn"
-                    href={buildShortHomeworkShareUrl(hw.shortId, getVercelPublicDomain())}
-                  >
-                    {t.enterHw}
-                  </a>
-                ) : null}
-              </div>
-            ))}
-            {dto.homework.length > 1 ? (
-              <button
-                type="button"
-                className="pp-btn ghost"
-                onClick={() => setShowAllHw((v) => !v)}
-              >
-                {showAllHw ? t.hideAll : `${t.showAll} (${dto.homework.length - 1})`}
-              </button>
-            ) : null}
-          </>
-        )}
-      </section>
-
-      {/* Attendance */}
-      <section className="pp-card pp-sec" id="pp-sec-att">
-        <h2>{t.attendance}</h2>
-        <div className="pp-ringwrap">
-          <svg className="pp-ring" viewBox="0 0 72 72">
-            <circle className="bg" cx="36" cy="36" r="30" />
-            <circle
-              className="fg"
-              cx="36"
-              cy="36"
-              r="30"
-              strokeDasharray={ringCirc.toFixed(1)}
-              strokeDashoffset={ringOff.toFixed(1)}
-            />
-          </svg>
-          <div className="pp-ringtxt">
-            {attPct}% {t.present}
-            <small>
-              {att.present} / {attTotal} · {t.attendance}
-            </small>
-          </div>
-        </div>
-        <p className="pp-status" style={{ margin: '12px 0 0' }}>
-          <span className="pp-good">
-            {t.present} {att.present}
-          </span>
-          {' · '}
-          <span className="pp-warn">
-            {t.late} {att.late}
-          </span>
-          {' · '}
-          <span className="pp-bad">
-            {t.absent} {att.absent}
-          </span>
-        </p>
-        {att.last.length > 0
-          ? att.last.map((entry, idx) => (
-              <div className="pp-row" key={`${entry.date}-${idx}`}>
-                <p className="pp-title" style={{ fontSize: 14 }}>
-                  {entry.title || t.lesson} · {formatDate(entry.date, uiLang)}
-                </p>
-                <p
-                  className={`pp-status ${entry.status === 'present' ? 'pp-good' : entry.status === 'late' ? 'pp-warn' : 'pp-bad'}`}
-                  style={{ margin: '2px 0 0' }}
-                >
-                  {entry.status === 'absent' ? t.absent : entry.status === 'late' ? t.late : t.present}
-                </p>
-              </div>
-            ))
-          : null}
-      </section>
-
-      {/* Recordings */}
-      <section className="pp-card pp-sec" id="pp-sec-rec">
-        <h2>{t.recordings}</h2>
-        {!dto.recordings || dto.recordings.length === 0 ? (
-          <p className="pp-text" style={{ marginTop: 0 }}>
-            {t.noRecordings}
-          </p>
-        ) : (
-          dto.recordings.map((rec, idx) => (
-            <div className="pp-row" key={`rec-${idx}`}>
-              <p className="pp-title" style={{ fontSize: 14 }}>
-                {rec.title} · {formatDate(rec.date, uiLang)}
-              </p>
-              <a
-                className="pp-btn"
-                href={rec.url}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {t.watch}
-              </a>
-            </div>
-          ))
-        )}
-      </section>
-
-      {/* Next lessons */}
-      <section className="pp-card pp-next">
-        <h2>{t.nextLessons}</h2>
-        {nextLessons.length === 0 ? (
-          <p className="pp-text">{t.noNext}</p>
-        ) : (
-          nextLessons.map((nl, idx) => (
-            <div className="pp-row" key={`nl-${idx}`}>
-              <p className="pp-title" style={{ fontSize: 14 }}>
-                {nl.title ? `${nl.title} · ` : ''}
-                {formatDate(nl.date, uiLang)}
-              </p>
-              <p className="pp-text" style={{ marginTop: 2 }}>
-                {nl.time}
-                {nl.type ? ` · ${nl.type === 'online' ? t.online : nl.type}` : ''}
-              </p>
-            </div>
-          ))
-        )}
-      </section>
-
-      {/* What was taught */}
-      {dto.taught ? (
-        <section className="pp-card">
-          <h2>{t.taught}</h2>
-          <p className="pp-text" style={{ marginTop: 0 }}>
-            {dto.taught}
-          </p>
-        </section>
-      ) : null}
-
-      {/* Payment */}
-      <section className="pp-card">
-        <h2>{t.payment}</h2>
-        <p className="pp-status" style={{ margin: 0 }}>
-          <span className={paymentClass}>{paymentLabel}</span>
-          {dto.payment.amountDue > 0 ? (
-            <span className="pp-muted">
-              {' '}
-              · {t.amountDue}: {dto.payment.amountDue} {t.currency}
-            </span>
-          ) : null}
-        </p>
-        {dto.lastPayment ? (
-          <p className="pp-status" style={{ marginTop: 8 }}>
-            <span className="pp-muted">
-              {t.lastPayment}: {formatDateShort(dto.lastPayment.date, uiLang)} ·{' '}
-              {dto.lastPayment.amount} {t.currency}
-            </span>
-          </p>
-        ) : null}
-      </section>
-
-      {/* Latest feedback */}
-      <section className="pp-card">
-        <h2>{t.feedback}</h2>
-        {dto.feedback?.text ? (
-          <p className="pp-text" style={{ marginTop: 0 }}>
-            {dto.feedback.text}
-          </p>
-        ) : (
-          <p className="pp-text" style={{ marginTop: 0 }}>
-            {t.noFeedback}
-          </p>
-        )}
-      </section>
+      {activeTab === 'grades' ? gradesSection : null}
+      {activeTab === 'homework' ? homeworkSection : null}
+      {activeTab === 'attendance' ? attendanceSection : null}
+      {activeTab === 'recordings' ? recordingsSection : null}
 
       <p className="pp-updated">
         {t.updated}: {formatDateTime(dto.lastUpdatedAt, uiLang)}
@@ -958,21 +1085,21 @@ export const ParentPortalPage: React.FC = () => {
         </a>
       </footer>
 
-      {/* Bottom bar */}
+      {/* Bottom bar — opens a sub-page under the same token, never scrolls */}
       <nav className="pp-bar">
-        <button type="button" className={activeTab === 'home' ? 'on' : ''} onClick={() => scrollToSection('pp-sec-home', 'home')}>
+        <button type="button" className={activeTab === 'home' ? 'on' : ''} onClick={() => goToTab('home')}>
           {t.navHome}
         </button>
-        <button type="button" className={activeTab === 'rec' ? 'on' : ''} onClick={() => scrollToSection('pp-sec-rec', 'rec')}>
+        <button type="button" className={activeTab === 'recordings' ? 'on' : ''} onClick={() => goToTab('recordings')}>
           {t.navRec}
         </button>
-        <button type="button" className={activeTab === 'hw' ? 'on' : ''} onClick={() => scrollToSection('pp-sec-hw', 'hw')}>
+        <button type="button" className={activeTab === 'homework' ? 'on' : ''} onClick={() => goToTab('homework')}>
           {t.navHw}
         </button>
-        <button type="button" className={activeTab === 'grades' ? 'on' : ''} onClick={() => scrollToSection('pp-sec-grades', 'grades')}>
+        <button type="button" className={activeTab === 'grades' ? 'on' : ''} onClick={() => goToTab('grades')}>
           {t.navGr}
         </button>
-        <button type="button" className={activeTab === 'att' ? 'on' : ''} onClick={() => scrollToSection('pp-sec-att', 'att')}>
+        <button type="button" className={activeTab === 'attendance' ? 'on' : ''} onClick={() => goToTab('attendance')}>
           {t.navAtt}
         </button>
       </nav>

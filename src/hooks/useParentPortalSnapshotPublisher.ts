@@ -24,11 +24,11 @@ import {
 import { buildParentPortalSnapshotForStudent } from '../services/parentPortalSnapshotPublisher';
 
 export function useParentPortalSnapshotPublisher(): void {
-  const { students, groups, lessons, groupWeeklySessions } = useApp();
+  const { students, groups, lessons, groupWeeklySessions, payments } = useApp();
   const publishedHashesRef = useRef<Map<string, string>>(new Map());
   const retryAfterRef = useRef<Map<string, number>>(new Map());
-  const dataRef = useRef({ students, groups, lessons, groupWeeklySessions });
-  dataRef.current = { students, groups, lessons, groupWeeklySessions };
+  const dataRef = useRef({ students, groups, lessons, groupWeeklySessions, payments });
+  dataRef.current = { students, groups, lessons, groupWeeklySessions, payments };
 
   useEffect(() => {
     let cancelled = false;
@@ -43,7 +43,8 @@ export function useParentPortalSnapshotPublisher(): void {
         students: s,
         groups: g,
         lessons: l,
-        groupWeeklySessions: ws
+        groupWeeklySessions: ws,
+        payments: p
       } = dataRef.current;
       const groupsById = new Map((g || []).map((gr) => [gr.id, gr]));
       for (const student of s || []) {
@@ -57,7 +58,8 @@ export function useParentPortalSnapshotPublisher(): void {
           groupsById.get(student.groupId),
           l || [],
           g || [],
-          ws || []
+          ws || [],
+          p || []
         );
         snapshot.ownerUid = uid;
         const hash = hashParentPortalSnapshot(snapshot);
@@ -91,5 +93,5 @@ export function useParentPortalSnapshotPublisher(): void {
     };
     // Re-schedule on data changes (debounced); the interval re-checks for retries.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [students, groups, lessons, groupWeeklySessions]);
+  }, [students, groups, lessons, groupWeeklySessions, payments]);
 }
