@@ -14,6 +14,13 @@
  *   counts) — the per-lesson list lives only on the attendance page.
  *   Structural pin (no DOM harness in the repo): it reads the page source
  *   and asserts the home branch never references att.last.
+ * - PP-U1..U6 (unslop pass 2026-11-28): no uppercase tracked labels, no
+ *   pill chip, one digit system (numberingSystem 'latn'), filled accent
+ *   buttons use --pp-on-accent, no trailing periods on short interface
+ *   strings, trend bars neutral except the latest (accent).
+ * - PP-U7 (user feedback 2026-11-28): the bottom bar is fixed to the
+ *   viewport bottom on every sub-page, with content clearance and an
+ *   unmistakable active-tab state.
  *
  * Run: tsx src/tests/parentPortalSubPages.test.ts
  */
@@ -317,6 +324,125 @@ check('PP-S7: home shows the attendance summary card only; details live on the a
     pageSrc.includes("{activeTab === 'attendance' ? attendanceSection : null}"),
     'attendance section renders only on the attendance tab'
   );
+});
+
+// --- 5. Unslop pins -------------------------------------------------------
+const PAGE_SRC = readFileSync(
+  fileURLToPath(new URL('../pages/ParentPortalPage.tsx', import.meta.url)),
+  'utf8'
+);
+
+check('PP-U1: no uppercase tracked labels anywhere on the page', () => {
+  assert.ok(!PAGE_SRC.includes('text-transform:uppercase'), 'no uppercase transform');
+  assert.ok(!PAGE_SRC.includes('letter-spacing:.4px'), 'no tracked label spacing');
+  assert.ok(!PAGE_SRC.includes('letter-spacing:0.4px'), 'no tracked label spacing (alt form)');
+});
+
+check('PP-U2: no pill chip — the cycle position is quiet text', () => {
+  assert.ok(!PAGE_SRC.includes('pp-chip'), 'no pp-chip class anywhere');
+  assert.ok(!PAGE_SRC.includes('border-radius:20px'), 'no pill radius');
+  assert.ok(
+    PAGE_SRC.includes('<span className="pp-muted">{t.cycle}'),
+    'cycle position renders as quiet muted text'
+  );
+});
+
+check('PP-U3: one digit system — dates use Western digits like the counts', () => {
+  const hits = PAGE_SRC.match(/numberingSystem: 'latn'/g) || [];
+  assert.equal(hits.length, 3, 'all three date formatters pin numberingSystem latn');
+});
+
+check('PP-U4: filled accent buttons pass dark-mode contrast via --pp-on-accent', () => {
+  assert.ok(PAGE_SRC.includes('--pp-on-accent:#fff'), 'light theme: white text on accent');
+  assert.ok(PAGE_SRC.includes('--pp-on-accent:#052e1d'), 'dark theme: dark text on light accent');
+  assert.ok(
+    PAGE_SRC.includes('.pp-btn {') && PAGE_SRC.includes('color:var(--pp-on-accent)'),
+    'primary buttons use --pp-on-accent'
+  );
+  assert.ok(
+    PAGE_SRC.includes('.pp-lswitch button.on { background:var(--pp-accent); color:var(--pp-on-accent);'),
+    'active language switch uses --pp-on-accent'
+  );
+});
+
+check('PP-U5: no trailing periods on short interface strings (ar/de/en)', () => {
+  const withPeriod = [
+    'لا توجد درجات بعد.',
+    'لا يوجد هومورك حالياً.',
+    'لا توجد تسجيلات بعد.',
+    'لا توجد حصة قادمة مجدولة.',
+    'لا توجد ملاحظة بعد.',
+    'اطلب رابط جديد من المعلم.',
+    'Keine Noten.',
+    'Keine Hausaufgaben.',
+    'Keine Aufzeichnungen.',
+    'Keine Stunde geplant.',
+    'Keine Notiz.',
+    'No grades yet.',
+    'No homework right now.',
+    'No recordings yet.',
+    'No lesson scheduled.',
+    'No note yet.'
+  ];
+  for (const s of withPeriod) {
+    assert.ok(!PAGE_SRC.includes(`'${s}'`), `no trailing period: ${s}`);
+  }
+  const withoutPeriod = [
+    'لا توجد درجات بعد',
+    'لا يوجد هومورك حالياً',
+    'Keine Noten',
+    'No grades yet'
+  ];
+  for (const s of withoutPeriod) {
+    assert.ok(PAGE_SRC.includes(`'${s}'`), `string kept without period: ${s}`);
+  }
+});
+
+check('PP-U6: trend bars are neutral except the latest, which gets the accent', () => {
+  assert.ok(
+    PAGE_SRC.includes('i === dto.level.trend.length - 1'),
+    'latest trend bar is singled out'
+  );
+  assert.ok(PAGE_SRC.includes("'var(--pp-accent)'"), 'latest bar uses the accent');
+  assert.ok(PAGE_SRC.includes("'var(--pp-muted)'"), 'older bars use the muted role');
+  assert.ok(
+    !PAGE_SRC.includes('rgba(22,163,74,'),
+    'no green-opacity ramp left on the trend bars'
+  );
+});
+
+check('PP-U7: bottom bar is fixed to the viewport bottom with a clear active state', () => {
+  const barAt = PAGE_SRC.indexOf('.pp-bar {');
+  assert.ok(barAt > 0, 'bottom bar rule exists');
+  const barRule = PAGE_SRC.slice(barAt, PAGE_SRC.indexOf('}', barAt) + 1);
+  assert.ok(barRule.includes('position:fixed'), 'bar is fixed, not sticky');
+  assert.ok(!barRule.includes('position:sticky'), 'no sticky positioning left');
+  assert.ok(barRule.includes('bottom:0'), 'bar pinned to the viewport bottom');
+  assert.ok(barRule.includes('max-width:640px'), 'bar stays inside the content column');
+  assert.ok(barRule.includes('env(safe-area-inset-bottom'), 'bar respects the safe area');
+  // Content clearance so the fixed bar never covers the footer / last card.
+  assert.ok(
+    PAGE_SRC.includes('padding:24px 16px calc(80px + env(safe-area-inset-bottom, 0px))'),
+    'page content clears the fixed bar'
+  );
+  // Active tab is unmistakable: accent text, heavier weight, stronger fill,
+  // 2px accent rule on top — not a faint tint.
+  const onRule = PAGE_SRC.slice(
+    PAGE_SRC.indexOf('.pp-bar button.on {'),
+    PAGE_SRC.indexOf('}', PAGE_SRC.indexOf('.pp-bar button.on {')) + 1
+  );
+  assert.ok(onRule.includes('color:var(--pp-accent)'), 'active tab uses the accent');
+  assert.ok(onRule.includes('font-weight:600'), 'active tab is heavier');
+  assert.ok(onRule.includes('box-shadow:inset 0 2px 0 var(--pp-accent)'), 'active tab has a top accent rule');
+  assert.ok(onRule.includes('background:var(--pp-accent-soft)'), 'active tab has a soft fill');
+  // Entrance is opacity-only: a transform on the wrapping ancestor would
+  // re-parent the fixed bar mid-animation and make it jump on load.
+  assert.ok(!PAGE_SRC.includes('transform:translateY(6px)'), 'no rise transform on the entrance');
+  // All five tabs still exist, in order, with the same routing.
+  for (const tab of ['home', 'recordings', 'homework', 'grades', 'attendance']) {
+    assert.ok(PAGE_SRC.includes(`goToTab('${tab}')`), `tab ${tab} still routes`);
+    assert.ok(PAGE_SRC.includes(`aria-current={activeTab === '${tab}' ? 'page' : undefined}`), `tab ${tab} marks aria-current`);
+  }
 });
 
 console.log(`\n🎉 ALL PARENT PORTAL SUB-PAGE TESTS PASSED (${passed} checks)!`);

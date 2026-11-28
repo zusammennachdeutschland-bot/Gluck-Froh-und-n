@@ -18,6 +18,27 @@
  * weights 400/500 only, quiet colored status text (no pills), no emoji,
  * Latin fragments inside <bdi>, 32px green rule under the child's name,
  * 3px accent border-inline-start on the next-lessons card.
+ *
+ * Unslop pass 2026-11-28 (light slop / polish mode — direction kept, craft
+ * tightened): one digit system (Western digits everywhere, dates use
+ * numberingSystem 'latn'), no uppercase tracked labels, no trailing periods
+ * on short interface strings, filled accent buttons use --pp-on-accent so
+ * dark-mode contrast passes, level dot colors darkened to 4.5:1, trend bars
+ * neutral except the latest (accent), radii/spacing on the 4px scale.
+ * Bottom bar (user feedback 2026-11-28: "الشريط إللي تحت مش ثابت و مش
+ * واضح"): position:fixed, pinned to the viewport bottom on every sub-page,
+ * centered in the 640px column, content clearance calc(80px + safe-area)
+ * so it never covers content; active tab unmistakable — accent text at
+ * weight 600, stronger soft fill, 2px accent rule on top. Entrance fade
+ * is opacity-only so the fixed bar never jumps on load (a transform on
+ * the wrapping ancestor would re-parent it during the animation).
+ * Direction — Product: a read-only page where a parent follows one child's
+ * German lessons. Character: calm, exact, a little warm. World: the
+ * teacher's notebook and the classroom — warm paper, green ink, a gold
+ * crest. Moments: the teacher's crest in the header (real brand, gold
+ * #D4AF37, untouched); the attendance ring and the level dot. Signature:
+ * the 32px green rule under the child's name; status as quiet colored
+ * text, never pills.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
@@ -111,12 +132,12 @@ const T: Record<PortalLang, Record<string, string>> = {
     pickLangSub: 'Choose your language · Wähle deine Sprache',
     loading: 'جارٍ تحميل البوابة…',
     notFound: 'الرابط غير موجود أو تم إيقافه',
-    notFoundHint: 'اطلب رابط جديد من المعلم.',
+    notFoundHint: 'اطلب رابط جديد من المعلم',
     noSnapshot: 'البيانات لسه متجهزتش',
-    noSnapshotHint: 'الرابط صحيح، لكن بيانات الطالب لسه متنشرتش — اطلب من المعلم يحدّث البيانات.',
+    noSnapshotHint: 'الرابط صحيح، لكن بيانات الطالب لسه متنشرتش — اطلب من المعلم يحدّث البيانات',
     errorTitle: 'حصل خطأ',
-    errorGeneric: 'تعذر تحميل البوابة الآن — تحقق من الإنترنت ثم حاول مرة أخرى.',
-    tooMany: 'طلبات كثيرة جداً — يرجى الانتظار دقيقة ثم المحاولة مرة أخرى.',
+    errorGeneric: 'تعذر تحميل البوابة الآن — تحقق من الإنترنت ثم حاول مرة أخرى',
+    tooMany: 'طلبات كثيرة جداً — يرجى الانتظار دقيقة ثم المحاولة مرة أخرى',
     level: 'المستوى الأكاديمي',
     latestEval: 'آخر تقييم',
     skills: 'المهارات',
@@ -124,14 +145,14 @@ const T: Record<PortalLang, Record<string, string>> = {
     dictation: 'الإملاء',
     quiz: 'الكويز',
     exam: 'الامتحان',
-    noGrades: 'لا توجد درجات بعد.',
+    noGrades: 'لا توجد درجات بعد',
     homework: 'الهومورك',
     completion: 'إنجاز الواجب',
     ofLast: 'من آخر',
     showAll: 'عرض كل الواجبات',
     hideAll: 'إخفاء الواجبات القديمة',
     viewAllRec: 'عرض كل التسجيلات',
-    noHw: 'لا يوجد هومورك حالياً.',
+    noHw: 'لا يوجد هومورك حالياً',
     done: 'تم',
     pending: 'لسه',
     attempts: 'المحاولات',
@@ -144,9 +165,9 @@ const T: Record<PortalLang, Record<string, string>> = {
     lesson: 'حصة',
     recordings: 'التسجيلات',
     watch: 'شاهد التسجيل',
-    noRecordings: 'لا توجد تسجيلات بعد.',
+    noRecordings: 'لا توجد تسجيلات بعد',
     nextLessons: 'الحصص الجاية',
-    noNext: 'لا توجد حصة قادمة مجدولة.',
+    noNext: 'لا توجد حصة قادمة مجدولة',
     online: 'أونلاين',
     taught: 'ما تم شرحه في آخر حصة',
     payment: 'الدفع',
@@ -154,7 +175,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     lastPayment: 'آخر دفعة',
     currency: 'جنيه',
     feedback: 'آخر ملاحظة من المعلم',
-    noFeedback: 'لا توجد ملاحظة بعد.',
+    noFeedback: 'لا توجد ملاحظة بعد',
     updated: 'آخر تحديث',
     privacy: 'الرابط خاص بطفلك فقط — لا تشاركه مع أحد',
     contact: 'تواصل مع المعلم',
@@ -173,12 +194,12 @@ const T: Record<PortalLang, Record<string, string>> = {
     pickLangSub: 'Choose your language · اختاري لغة العرض',
     loading: 'Portal wird geladen…',
     notFound: 'Der Link existiert nicht oder wurde deaktiviert',
-    notFoundHint: 'Bitte frage den Lehrer nach einem neuen Link.',
+    notFoundHint: 'Bitte frage den Lehrer nach einem neuen Link',
     noSnapshot: 'Die Daten sind noch nicht bereit',
-    noSnapshotHint: 'Der Link ist richtig, aber die Daten wurden noch nicht veröffentlicht — bitte den Lehrer um eine Aktualisierung.',
+    noSnapshotHint: 'Der Link ist richtig, aber die Daten wurden noch nicht veröffentlicht — bitte den Lehrer um eine Aktualisierung',
     errorTitle: 'Ein Fehler ist aufgetreten',
-    errorGeneric: 'Das Portal konnte nicht geladen werden — bitte Internet prüfen und erneut versuchen.',
-    tooMany: 'Zu viele Anfragen — bitte eine Minute warten und erneut versuchen.',
+    errorGeneric: 'Das Portal konnte nicht geladen werden — bitte Internet prüfen und erneut versuchen',
+    tooMany: 'Zu viele Anfragen — bitte eine Minute warten und erneut versuchen',
     level: 'Akademisches Niveau',
     latestEval: 'Letzte Bewertung',
     skills: 'Fähigkeiten',
@@ -186,14 +207,14 @@ const T: Record<PortalLang, Record<string, string>> = {
     dictation: 'Diktat',
     quiz: 'Quiz',
     exam: 'Prüfung',
-    noGrades: 'Keine Noten.',
+    noGrades: 'Keine Noten',
     homework: 'Hausaufgaben',
     completion: 'Hausaufgaben-Quote',
     ofLast: 'von',
     showAll: 'Alle Hausaufgaben anzeigen',
     hideAll: 'Ältere ausblenden',
     viewAllRec: 'Alle Aufzeichnungen anzeigen',
-    noHw: 'Keine Hausaufgaben.',
+    noHw: 'Keine Hausaufgaben',
     done: 'Erledigt',
     pending: 'Offen',
     attempts: 'Versuche',
@@ -206,9 +227,9 @@ const T: Record<PortalLang, Record<string, string>> = {
     lesson: 'Stunde',
     recordings: 'Aufzeichnungen',
     watch: 'Ansehen',
-    noRecordings: 'Keine Aufzeichnungen.',
+    noRecordings: 'Keine Aufzeichnungen',
     nextLessons: 'Nächste Stunden',
-    noNext: 'Keine Stunde geplant.',
+    noNext: 'Keine Stunde geplant',
     online: 'Online',
     taught: 'Zuletzt behandelter Stoff',
     payment: 'Zahlung',
@@ -216,7 +237,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     lastPayment: 'Letzte Zahlung',
     currency: '£',
     feedback: 'Neueste Notiz',
-    noFeedback: 'Keine Notiz.',
+    noFeedback: 'Keine Notiz',
     updated: 'Zuletzt aktualisiert',
     privacy: 'Dieser Link ist nur für dein Kind — bitte nicht teilen.',
     contact: 'Lehrer kontaktieren',
@@ -235,12 +256,12 @@ const T: Record<PortalLang, Record<string, string>> = {
     pickLangSub: 'اختاري لغة العرض · Wähle deine Sprache',
     loading: 'Loading the portal…',
     notFound: 'The link does not exist or was disabled',
-    notFoundHint: 'Please ask the teacher for a new link.',
+    notFoundHint: 'Please ask the teacher for a new link',
     noSnapshot: 'The data is not ready yet',
-    noSnapshotHint: 'The link is correct, but the student data has not been published yet — please ask the teacher to update it.',
+    noSnapshotHint: 'The link is correct, but the student data has not been published yet — please ask the teacher to update it',
     errorTitle: 'Something went wrong',
-    errorGeneric: 'The portal could not be loaded — please check your internet and try again.',
-    tooMany: 'Too many requests — please wait a minute and try again.',
+    errorGeneric: 'The portal could not be loaded — please check your internet and try again',
+    tooMany: 'Too many requests — please wait a minute and try again',
     level: 'Academic Level',
     latestEval: 'Latest evaluation',
     skills: 'Skills',
@@ -248,14 +269,14 @@ const T: Record<PortalLang, Record<string, string>> = {
     dictation: 'Dictation',
     quiz: 'Quiz',
     exam: 'Exam',
-    noGrades: 'No grades yet.',
+    noGrades: 'No grades yet',
     homework: 'Homework',
     completion: 'Homework completion',
     ofLast: 'of last',
     showAll: 'Show all homework',
     hideAll: 'Hide older homework',
     viewAllRec: 'Show all recordings',
-    noHw: 'No homework right now.',
+    noHw: 'No homework right now',
     done: 'Done',
     pending: 'Pending',
     attempts: 'Attempts',
@@ -268,9 +289,9 @@ const T: Record<PortalLang, Record<string, string>> = {
     lesson: 'Lesson',
     recordings: 'Recordings',
     watch: 'Watch',
-    noRecordings: 'No recordings yet.',
+    noRecordings: 'No recordings yet',
     nextLessons: 'Next Lessons',
-    noNext: 'No lesson scheduled.',
+    noNext: 'No lesson scheduled',
     online: 'Online',
     taught: 'Covered in the last lesson',
     payment: 'Payment',
@@ -278,7 +299,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     lastPayment: 'Last payment',
     currency: 'EGP',
     feedback: 'Latest Note',
-    noFeedback: 'No note yet.',
+    noFeedback: 'No note yet',
     updated: 'Last updated',
     privacy: 'This link is only for your child — please don’t share it.',
     contact: 'Contact teacher',
@@ -312,7 +333,8 @@ function formatDate(value: string, lang: PortalLang): string {
       weekday: 'long',
       day: 'numeric',
       month: 'long',
-      timeZone: 'Africa/Cairo'
+      timeZone: 'Africa/Cairo',
+      numberingSystem: 'latn'
     });
   } catch {
     return value;
@@ -326,7 +348,8 @@ function formatDateShort(value: string, lang: PortalLang): string {
     return d.toLocaleDateString(LOCALES[lang], {
       day: 'numeric',
       month: 'short',
-      timeZone: 'Africa/Cairo'
+      timeZone: 'Africa/Cairo',
+      numberingSystem: 'latn'
     });
   } catch {
     return value;
@@ -340,7 +363,8 @@ function formatDateTime(iso: string, lang: PortalLang): string {
     return d.toLocaleString(LOCALES[lang], {
       dateStyle: 'medium',
       timeStyle: 'short',
-      timeZone: 'Africa/Cairo'
+      timeZone: 'Africa/Cairo',
+      numberingSystem: 'latn'
     });
   } catch {
     return iso;
@@ -352,11 +376,11 @@ function firstNameOf(name: string): string {
 }
 
 const LEVEL_COLORS: Record<string, string> = {
-  excellent: '#15803d',
-  very_good: '#16a34a',
-  good: '#65a30d',
-  developing: '#ca8a04',
-  needs_support: '#dc2626'
+  excellent: '#166534',
+  very_good: '#15803d',
+  good: '#4d7c0f',
+  developing: '#92400e',
+  needs_support: '#b91c1c'
 };
 
 export const ParentPortalPage: React.FC = () => {
@@ -480,22 +504,20 @@ export const ParentPortalPage: React.FC = () => {
   const shell = (children: React.ReactNode) => (
     <div dir={dir} lang={LOCALES[uiLang]} className="pp-root">
       <style>{`
-        .pp-root { --pp-page:#f7f4ee; --pp-card:#fdfbf7; --pp-text:#1f1b16; --pp-secondary:#5e554a; --pp-muted:#7b7266; --pp-border:rgba(31,27,22,.09); --pp-accent:#047857; --pp-good:#15803d; --pp-warn:#b45309; --pp-bad:#b91c1c; min-height:100dvh; background:var(--pp-page); color:var(--pp-text); font-family:inherit; letter-spacing:0; }
-        @media (prefers-color-scheme: dark) { .pp-root { --pp-page:#161513; --pp-card:#1c1a18; --pp-text:#efe9de; --pp-secondary:#aaa398; --pp-muted:#8a847a; --pp-border:rgba(239,233,222,.1); --pp-accent:#34d399; --pp-good:#4cc38a; --pp-warn:#fbbf24; --pp-bad:#f87171; } }
-        .pp-wrap { max-width:640px; margin:0 auto; padding:24px 16px 48px; animation:pp-fade .35s ease; }
+        .pp-root { --pp-page:#f7f4ee; --pp-card:#fdfbf7; --pp-text:#1f1b16; --pp-secondary:#5e554a; --pp-muted:#7b7266; --pp-border:rgba(31,27,22,.09); --pp-accent:#047857; --pp-on-accent:#fff; --pp-accent-soft:rgba(4,120,87,.14); --pp-good:#15803d; --pp-warn:#b45309; --pp-bad:#b91c1c; min-height:100dvh; background:var(--pp-page); color:var(--pp-text); font-family:inherit; letter-spacing:0; }
+        @media (prefers-color-scheme: dark) { .pp-root { --pp-page:#161513; --pp-card:#1c1a18; --pp-text:#efe9de; --pp-secondary:#aaa398; --pp-muted:#8a847a; --pp-border:rgba(239,233,222,.1); --pp-accent:#34d399; --pp-on-accent:#052e1d; --pp-accent-soft:rgba(52,211,153,.2); --pp-good:#4cc38a; --pp-warn:#fbbf24; --pp-bad:#f87171; } }
+        .pp-wrap { max-width:640px; margin:0 auto; padding:24px 16px calc(80px + env(safe-area-inset-bottom, 0px)); animation:pp-fade .35s cubic-bezier(0.22,1,0.36,1); }
         .pp-head { display:flex; align-items:center; gap:12px; padding-bottom:16px; border-bottom:1px solid var(--pp-border); }
         .pp-head h1 { font-size:20px; font-weight:500; line-height:1.35; margin:0; }
         .pp-head p { font-size:13px; font-weight:400; color:var(--pp-secondary); margin:2px 0 0; }
         .pp-lswitch { margin-inline-start:auto; display:flex; gap:4px; flex:none; }
-        .pp-lswitch button { border:1px solid var(--pp-border); background:var(--pp-card); color:var(--pp-text); border-radius:8px; padding:5px 9px; font-size:12px; font-weight:500; cursor:pointer; }
-        .pp-lswitch button.on { background:var(--pp-accent); color:#fff; border-color:var(--pp-accent); }
+        .pp-lswitch button { border:1px solid var(--pp-border); background:var(--pp-card); color:var(--pp-text); border-radius:8px; padding:4px 8px; font-size:12px; font-weight:500; cursor:pointer; }
+        .pp-lswitch button.on { background:var(--pp-accent); color:var(--pp-on-accent); border-color:var(--pp-accent); }
         .pp-child { margin:24px 0 4px; font-size:20px; font-weight:500; line-height:1.35; }
         .pp-rule { width:32px; height:2px; background:var(--pp-accent); margin:8px 0 12px; }
-        .pp-chip { display:inline-block; font-size:12px; font-weight:500; padding:3px 10px; border-radius:20px; background:rgba(4,120,87,.1); color:var(--pp-accent); margin-top:4px; }
         .pp-stats { font-size:13px; font-weight:400; color:var(--pp-secondary); line-height:1.7; margin:0 0 16px; font-variant-numeric:tabular-nums; }
         .pp-card { background:var(--pp-card); border:1px solid var(--pp-border); border-radius:12px; padding:16px; margin-bottom:16px; }
         .pp-card h2 { font-size:13px; font-weight:500; color:var(--pp-secondary); margin:0 0 8px; }
-        .pp-sec { scroll-margin-top:8px; }
         .pp-next { border-inline-start:3px solid var(--pp-accent); }
         .pp-row { padding:8px 0; border-top:1px solid var(--pp-border); }
         .pp-row:first-of-type { border-top:none; }
@@ -503,7 +525,7 @@ export const ParentPortalPage: React.FC = () => {
         .pp-text { font-size:15px; font-weight:400; line-height:1.7; margin:4px 0 0; color:var(--pp-secondary); white-space:pre-wrap; }
         .pp-status { font-size:13px; font-weight:500; line-height:1.7; font-variant-numeric:tabular-nums; }
         .pp-good { color:var(--pp-good); } .pp-warn { color:var(--pp-warn); } .pp-bad { color:var(--pp-bad); } .pp-muted { color:var(--pp-muted); }
-        .pp-btn { display:inline-block; margin-top:8px; padding:8px 16px; border-radius:12px; background:var(--pp-accent); color:#fff; font-size:14px; font-weight:500; text-decoration:none; line-height:1.7; border:none; cursor:pointer; }
+        .pp-btn { display:inline-block; margin-top:8px; padding:8px 16px; border-radius:10px; background:var(--pp-accent); color:var(--pp-on-accent); font-size:14px; font-weight:500; text-decoration:none; line-height:1.7; border:none; cursor:pointer; }
         .pp-btn.ghost { background:transparent; color:var(--pp-accent); border:1px solid var(--pp-accent); }
         .pp-updated { font-size:13px; color:var(--pp-muted); line-height:1.7; text-align:center; margin-top:24px; font-variant-numeric:tabular-nums; }
         .pp-center { text-align:center; padding:64px 16px; }
@@ -511,41 +533,41 @@ export const ParentPortalPage: React.FC = () => {
         .pp-center p { font-size:15px; font-weight:400; line-height:1.7; color:var(--pp-secondary); margin:0; }
         .pp-spinner { width:28px; height:28px; margin:0 auto; border-radius:50%; border:2px solid var(--pp-border); border-top-color:var(--pp-accent); animation:pp-spin 1s linear infinite; }
         @keyframes pp-spin { to { transform:rotate(360deg); } }
-        @keyframes pp-fade { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:none; } }
+        @keyframes pp-fade { from { opacity:0; } to { opacity:1; } }
         .pp-ringwrap { display:flex; align-items:center; gap:16px; }
         .pp-ring { width:72px; height:72px; flex:none; }
         .pp-ring circle { fill:none; stroke-width:7; }
         .pp-ring .bg { stroke:var(--pp-border); }
-        .pp-ring .fg { stroke:var(--pp-good); stroke-linecap:round; transition:stroke-dashoffset 1s ease; transform:rotate(-90deg); transform-origin:center; }
+        .pp-ring .fg { stroke:var(--pp-good); stroke-linecap:round; transition:stroke-dashoffset .5s cubic-bezier(0.22,1,0.36,1); transform:rotate(-90deg); transform-origin:center; }
         .pp-ringtxt { font-size:16px; font-weight:500; }
         .pp-ringtxt small { display:block; font-size:13px; font-weight:400; color:var(--pp-secondary); }
-        .pp-scorebar { height:8px; border-radius:6px; background:var(--pp-border); margin-top:8px; overflow:hidden; }
-        .pp-scorebar i { display:block; height:100%; background:var(--pp-good); border-radius:6px; transition:width 1s ease; }
+        .pp-scorebar { height:8px; border-radius:4px; background:var(--pp-border); margin-top:8px; overflow:hidden; }
+        .pp-scorebar i { display:block; height:100%; background:var(--pp-good); border-radius:4px; transition:width .5s cubic-bezier(0.22,1,0.36,1); }
         .pp-lvl { display:flex; align-items:center; gap:12px; }
         .pp-lvldot { width:48px; height:48px; border-radius:50%; flex:none; display:flex; align-items:center; justify-content:center; font-size:20px; font-weight:500; color:#fff; }
         .pp-lvlname { font-size:17px; font-weight:500; margin:0; }
         .pp-lvlsub { font-size:13px; color:var(--pp-secondary); margin:2px 0 0; }
-        .pp-trend { display:flex; gap:6px; margin-top:12px; }
-        .pp-trend i { flex:1; height:8px; border-radius:5px; background:var(--pp-border); }
-        .pp-skill { display:flex; align-items:center; gap:10px; padding:5px 0; font-size:13px; }
+        .pp-trend { display:flex; gap:4px; margin-top:12px; }
+        .pp-trend i { flex:1; height:8px; border-radius:4px; background:var(--pp-border); }
+        .pp-skill { display:flex; align-items:center; gap:10px; padding:4px 0; font-size:13px; }
         .pp-skill span { width:84px; flex:none; color:var(--pp-secondary); }
-        .pp-skillbar { flex:1; height:7px; border-radius:5px; background:var(--pp-border); overflow:hidden; }
-        .pp-skillbar i { display:block; height:100%; background:var(--pp-good); border-radius:5px; transition:width 1s ease; }
-        .pp-skill b { width:28px; text-align:end; flex:none; font-weight:500; }
-        .pp-gradesub { font-size:12px; font-weight:500; color:var(--pp-secondary); margin:12px 0 2px; text-transform:uppercase; letter-spacing:.4px; }
+        .pp-skillbar { flex:1; height:8px; border-radius:4px; background:var(--pp-border); overflow:hidden; }
+        .pp-skillbar i { display:block; height:100%; background:var(--pp-good); border-radius:4px; transition:width .5s cubic-bezier(0.22,1,0.36,1); }
+        .pp-skill b { width:28px; text-align:end; flex:none; font-weight:500; font-variant-numeric:tabular-nums; }
+        .pp-gradesub { font-size:12px; font-weight:500; color:var(--pp-secondary); margin:12px 0 2px; }
         .pp-gradesub:first-child { margin-top:0; }
-        .pp-grade { display:flex; justify-content:space-between; align-items:baseline; gap:8px; padding:6px 0; border-bottom:1px solid var(--pp-border); font-size:14px; }
+        .pp-grade { display:flex; justify-content:space-between; align-items:baseline; gap:8px; padding:8px 0; border-bottom:1px solid var(--pp-border); font-size:14px; }
         .pp-grade:last-child { border-bottom:none; }
-        .pp-grade b { font-size:15px; font-weight:500; }
-        .pp-bar { position:sticky; bottom:0; z-index:5; display:flex; background:var(--pp-card); border-top:1px solid var(--pp-border); padding:6px 4px calc(6px + env(safe-area-inset-bottom,0px)); }
-        .pp-bar button { flex:1; border:none; background:transparent; color:var(--pp-muted); font-size:12px; font-weight:500; padding:8px 2px; cursor:pointer; border-radius:9px; }
-        .pp-bar button.on { color:var(--pp-accent); background:rgba(4,120,87,.08); }
+        .pp-grade b { font-size:14px; font-weight:500; font-variant-numeric:tabular-nums; }
+        .pp-bar { position:fixed; left:50%; transform:translateX(-50%); bottom:0; width:100%; max-width:640px; z-index:20; display:flex; background:var(--pp-card); border-top:1px solid var(--pp-border); padding:6px 4px calc(6px + env(safe-area-inset-bottom,0px)); }
+        .pp-bar button { flex:1; border:none; background:transparent; color:var(--pp-muted); font-size:12px; font-weight:500; line-height:1.3; padding:8px 2px; cursor:pointer; border-radius:8px; }
+        .pp-bar button.on { color:var(--pp-accent); font-weight:600; background:var(--pp-accent-soft); box-shadow:inset 0 2px 0 var(--pp-accent); }
         .pp-foot { border-top:1px solid var(--pp-border); padding:16px; font-size:13px; color:var(--pp-secondary); text-align:center; line-height:1.7; }
         .pp-foot .pp-btn { margin:8px 4px 0; }
         .pp-picker { text-align:center; padding:48px 16px 32px; }
         .pp-picker h1 { font-size:20px; font-weight:500; line-height:1.35; margin:16px 0 4px; }
         .pp-picker p { font-size:14px; font-weight:400; color:var(--pp-secondary); margin:0 0 24px; }
-        .pp-lang { display:block; width:100%; padding:14px; margin:8px 0; border-radius:12px; border:1px solid var(--pp-border); background:var(--pp-card); color:var(--pp-text); font-size:16px; font-weight:500; cursor:pointer; text-align:center; }
+        .pp-lang { display:block; width:100%; padding:16px; margin:8px 0; border-radius:10px; border:1px solid var(--pp-border); background:var(--pp-card); color:var(--pp-text); font-size:16px; font-weight:500; cursor:pointer; text-align:center; }
         .pp-lang small { display:block; font-size:13px; font-weight:400; color:var(--pp-secondary); margin-top:2px; }
         .pp-lang:active { transform:scale(.98); }
       `}</style>
@@ -736,7 +758,7 @@ export const ParentPortalPage: React.FC = () => {
         <span className={paymentClass}>{paymentLabel}</span>
         {dto.cycle ? (
           <>
-            {' '}· <span className="pp-chip">{t.cycle} {dto.cycle.current} {t.cycleOf} {dto.cycle.total}</span>
+            {' '}· <span className="pp-muted">{t.cycle} {dto.cycle.current} {t.cycleOf} {dto.cycle.total}</span>
           </>
         ) : null}
       </p>
@@ -764,7 +786,12 @@ export const ParentPortalPage: React.FC = () => {
               <i
                 key={i}
                 style={{
-                  background: `rgba(22,163,74,${0.25 + (v / 5) * 0.75})`
+                  background:
+                    i === dto.level.trend.length - 1
+                      ? 'var(--pp-accent)'
+                      : 'var(--pp-muted)',
+                  opacity:
+                    i === dto.level.trend.length - 1 ? 1 : 0.35 + (v / 5) * 0.45
                 }}
               />
             ))}
@@ -1087,19 +1114,19 @@ export const ParentPortalPage: React.FC = () => {
 
       {/* Bottom bar — opens a sub-page under the same token, never scrolls */}
       <nav className="pp-bar">
-        <button type="button" className={activeTab === 'home' ? 'on' : ''} onClick={() => goToTab('home')}>
+        <button type="button" className={activeTab === 'home' ? 'on' : ''} aria-current={activeTab === 'home' ? 'page' : undefined} onClick={() => goToTab('home')}>
           {t.navHome}
         </button>
-        <button type="button" className={activeTab === 'recordings' ? 'on' : ''} onClick={() => goToTab('recordings')}>
+        <button type="button" className={activeTab === 'recordings' ? 'on' : ''} aria-current={activeTab === 'recordings' ? 'page' : undefined} onClick={() => goToTab('recordings')}>
           {t.navRec}
         </button>
-        <button type="button" className={activeTab === 'homework' ? 'on' : ''} onClick={() => goToTab('homework')}>
+        <button type="button" className={activeTab === 'homework' ? 'on' : ''} aria-current={activeTab === 'homework' ? 'page' : undefined} onClick={() => goToTab('homework')}>
           {t.navHw}
         </button>
-        <button type="button" className={activeTab === 'grades' ? 'on' : ''} onClick={() => goToTab('grades')}>
+        <button type="button" className={activeTab === 'grades' ? 'on' : ''} aria-current={activeTab === 'grades' ? 'page' : undefined} onClick={() => goToTab('grades')}>
           {t.navGr}
         </button>
-        <button type="button" className={activeTab === 'attendance' ? 'on' : ''} onClick={() => goToTab('attendance')}>
+        <button type="button" className={activeTab === 'attendance' ? 'on' : ''} aria-current={activeTab === 'attendance' ? 'page' : undefined} onClick={() => goToTab('attendance')}>
           {t.navAtt}
         </button>
       </nav>
