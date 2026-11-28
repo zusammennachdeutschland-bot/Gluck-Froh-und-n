@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { 
   Home, Calendar, Users, Wallet, BarChart2, Settings, 
   History, Award, Clock, BookOpen, Layers, Gamepad2, Video,
-  SlidersHorizontal, ArrowUp, ArrowDown, RotateCcw, X, Check, Zap, ArrowUpToLine, ArrowDownToLine
+  SlidersHorizontal, ArrowUp, ArrowDown, RotateCcw, X, Check, Zap, ArrowUpToLine, ArrowDownToLine, ShieldCheck
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -39,6 +39,11 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
       label: t('nav_students') || (language === 'ar' ? 'الطلاب والمجموعات' : language === 'de' ? 'Schüler & Gruppen' : 'Students'), 
       icon: Users,
       colorClass: 'text-emerald-500 bg-emerald-500/10'
+    },
+    parentPortal: {
+      label: language === 'ar' ? 'بوابة أولياء الأمور' : language === 'de' ? 'Elternportal' : 'Parent Portal',
+      icon: ShieldCheck,
+      colorClass: 'text-teal-500 bg-teal-500/10'
     },
     payments: { 
       label: t('nav_payments') || (language === 'ar' ? 'المدفوعات والمالية' : language === 'de' ? 'Zahlungen & Finanzen' : 'Payments'), 

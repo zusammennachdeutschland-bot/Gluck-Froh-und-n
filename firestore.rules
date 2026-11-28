@@ -104,6 +104,49 @@ service cloud.firestore {
         && data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 500000;
     }
 
+    function isValidParentPortalToken(data) {
+      // Parent portal token doc — EXACT keys {token, studentId, ownerUid,
+      // createdAt, revoked, lastSnapshotAt?}. Deliberately NO parentPhone and
+      // NO lastUsedAt: the server never needs them, and a public read rule
+      // would have leaked the parent's phone. lastSnapshotAt is null until
+      // the first snapshot publish for this student.
+      return data.keys().hasAll(['token', 'studentId', 'ownerUid', 'createdAt', 'revoked'])
+        && data.keys().hasOnly(['token', 'studentId', 'ownerUid', 'createdAt', 'revoked', 'lastSnapshotAt'])
+        && data.token is string && data.token.size() == 12 && data.token.matches('^[A-Za-z0-9]+$')
+        && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.token != data.studentId
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
+        && data.revoked is bool
+        && (!('lastSnapshotAt' in data) || data.lastSnapshotAt == null || (data.lastSnapshotAt is string && data.lastSnapshotAt.size() >= 1 && data.lastSnapshotAt.size() <= 64));
+    }
+
+    function isValidParentPortalSnapshot(data) {
+      // Parent portal snapshot — the teacher-published, parent-visible view of
+      // ONE student. Top-level keys are enumerated exactly; deep content is
+      // validated server-side when the portal DTO is built (allowlist only).
+      return data.keys().hasAll(['studentId', 'ownerUid', 'groupId', 'student', 'openHomework', 'attendance', 'nextLesson', 'payment', 'feedback', 'lastUpdatedAt'])
+        && data.keys().hasOnly(['studentId', 'ownerUid', 'groupId', 'student', 'openHomework', 'attendance', 'nextLesson', 'payment', 'feedback', 'lastUpdatedAt'])
+        && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.groupId is string && data.groupId.size() >= 1 && data.groupId.size() <= 128
+        && data.student is map
+        && data.student.name is string && data.student.name.size() >= 1 && data.student.name.size() <= 200
+        && data.student.groupName is string && data.student.groupName.size() <= 200
+        && data.openHomework is list && data.openHomework.size() <= 50
+        && data.attendance is map
+        && data.attendance.present is number && data.attendance.present >= 0
+        && data.attendance.absent is number && data.attendance.absent >= 0
+        && data.attendance.late is number && data.attendance.late >= 0
+        && data.attendance.last is list && data.attendance.last.size() <= 20
+        && (data.nextLesson == null || data.nextLesson is map)
+        && data.payment is map
+        && data.payment.status is string && data.payment.status.size() >= 1 && data.payment.status.size() <= 32
+        && data.payment.amountDue is number && data.payment.amountDue >= 0
+        && (data.feedback == null || data.feedback is map)
+        && data.lastUpdatedAt is string && data.lastUpdatedAt.size() >= 1 && data.lastUpdatedAt.size() <= 64;
+    }
+
     // --- COLLECTION RULES ---
 
     // Connection test doc (Safe public read)
@@ -189,6 +232,61 @@ service cloud.firestore {
 
       allow delete: if isSignedIn()
         && isValidShortId(shortId)
+        && existing().ownerUid == request.auth.uid;
+    }
+
+    // Parent portal tokens (owner-only, NEVER publicly readable).
+    // The parent browser never reads this collection directly — the server
+    // resolves tokens via the Admin SDK (POST /api/parent/resolve). A public
+    // read rule here would leak the token-to-student mapping (and any contact
+    // data ever added to the doc), so get/list are owner-only; the management
+    // page lists with where(ownerUid == uid).
+    match /parent_portal_tokens/{token} {
+      allow get, list: if isSignedIn()
+        && isValidId(token)
+        && existing().ownerUid == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(token)
+        && isValidParentPortalToken(incoming())
+        && incoming().token == token
+        && incoming().ownerUid == request.auth.uid;
+
+      allow update: if isSignedIn()
+        && isValidId(token)
+        && isValidParentPortalToken(incoming())
+        && incoming().token == token
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid;
+
+      allow delete: if isSignedIn()
+        && isValidId(token)
+        && existing().ownerUid == request.auth.uid;
+    }
+
+    // Parent portal snapshots (never publicly readable; teacher-written only).
+    // The parent sees snapshot data only through the server-built DTO
+    // (POST /api/parent/resolve) — never via a direct Firestore read.
+    match /parent_portal_snapshots/{studentId} {
+      allow get, list: if isSignedIn()
+        && isValidId(studentId)
+        && existing().ownerUid == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(studentId)
+        && isValidParentPortalSnapshot(incoming())
+        && incoming().studentId == studentId
+        && incoming().ownerUid == request.auth.uid;
+
+      allow update: if isSignedIn()
+        && isValidId(studentId)
+        && isValidParentPortalSnapshot(incoming())
+        && incoming().studentId == studentId
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid;
+
+      allow delete: if isSignedIn()
+        && isValidId(studentId)
         && existing().ownerUid == request.auth.uid;
     }
 

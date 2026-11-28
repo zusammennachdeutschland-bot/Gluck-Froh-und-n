@@ -1,0 +1,102 @@
+/**
+ * useParentPortalTokens — teacher-side hook for the portal management page
+ * and the student-profile token section.
+ *
+ * Loads the teacher's token docs with ONE Firestore query
+ * (parent_portal_tokens where ownerUid == uid) and syncs them into the
+ * local-only token map (so report sends find tokens created on any device
+ * once this page has loaded).
+ */
+import { useCallback, useEffect, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from '../shared/firebaseCloudSync';
+import {
+  createParentPortalToken,
+  getLocalParentPortalToken,
+  listParentPortalTokens,
+  regenerateParentPortalToken,
+  revokeParentPortalToken,
+  syncLocalParentPortalTokens
+} from '../shared/parentPortalService';
+import type { ParentPortalTokenDoc } from '../shared/parentPortalToken';
+
+export interface UseParentPortalTokensResult {
+  tokens: ParentPortalTokenDoc[];
+  loading: boolean;
+  error: string | null;
+  refresh: () => Promise<void>;
+  createFor: (studentId: string) => Promise<string>;
+  regenerateFor: (studentId: string) => Promise<string>;
+  revokeFor: (studentId: string) => Promise<void>;
+  tokenFor: (studentId: string) => string | null;
+}
+
+export function useParentPortalTokens(): UseParentPortalTokensResult {
+  const [tokens, setTokens] = useState<ParentPortalTokenDoc[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    const uid = auth?.currentUser?.uid || '';
+    if (!uid) {
+      setTokens([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const docs = await listParentPortalTokens(uid);
+      setTokens(docs);
+      syncLocalParentPortalTokens(docs);
+    } catch (err: any) {
+      setError(err?.message || 'تعذر تحميل روابط البوابة.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void refresh();
+    const unsub = onAuthStateChanged(auth, () => {
+      if (!cancelled) void refresh();
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [refresh]);
+
+  const createFor = useCallback(
+    async (studentId: string) => {
+      const token = await createParentPortalToken(studentId);
+      await refresh();
+      return token;
+    },
+    [refresh]
+  );
+
+  const regenerateFor = useCallback(
+    async (studentId: string) => {
+      const token = await regenerateParentPortalToken(studentId);
+      await refresh();
+      return token;
+    },
+    [refresh]
+  );
+
+  const revokeFor = useCallback(
+    async (studentId: string) => {
+      await revokeParentPortalToken(studentId);
+      await refresh();
+    },
+    [refresh]
+  );
+
+  const tokenFor = useCallback((studentId: string) => {
+    return getLocalParentPortalToken(studentId);
+  }, []);
+
+  return { tokens, loading, error, refresh, createFor, regenerateFor, revokeFor, tokenFor };
+}

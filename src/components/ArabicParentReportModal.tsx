@@ -19,6 +19,7 @@ import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
 import { recordStudentReportDispatched, isStudentReportDispatched } from '../utils/whatsappQueueUtils';
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
+import { appendParentPortalLinkLine } from '../shared/parentPortalService';
 import {
   findLatestEligiblePreviousLesson,
   formatStudentPersonalPreviousHwLines,
@@ -1504,9 +1505,12 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
         recipientPhone: studentContact.hasContact ? studentContact.contact : ''
       });
 
+      // Parent portal link: appended at SEND time only, in a local variable —
+      // the saved report copy and the clipboard keep the clean text.
+      const studentTextToSend = appendParentPortalLinkLine(studentReportText, activeStudent?.id);
       const url = buildWhatsAppUrl(
         studentContact.hasContact ? studentContact.contact : '',
-        studentReportText
+        studentTextToSend
       );
       window.open(url, '_blank');
       return;
@@ -1596,7 +1600,10 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       recipientPhone: parentPhone
     });
 
-    const fallbackUrl = buildWhatsAppUrl(parentPhone, finalGeneratedText);
+    // Parent portal link: appended at SEND time only, in a local variable —
+    // the saved report copy and the clipboard keep the clean text.
+    const parentTextToSend = appendParentPortalLinkLine(finalGeneratedText, activeStudent?.id);
+    const fallbackUrl = buildWhatsAppUrl(parentPhone, parentTextToSend);
     window.open(fallbackUrl, '_blank');
     try {
       /* confetti removed */

@@ -11,6 +11,9 @@ import { getFirestore, Firestore } from 'firebase-admin/firestore';
 import { FIREBASE_CONFIG } from '../shared/firebaseConfig.js';
 import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets.js';
 import crypto from 'crypto';
+import { isValidParentPortalTokenFormat } from '../shared/parentPortalToken.js';
+import type { ParentPortalTokenDoc } from '../shared/parentPortalToken.js';
+import type { ParentPortalSnapshotDoc } from '../shared/parentPortalTypes.js';
 
 const BUILTIN_CURRICULUM_SET_MAP = new Map<string, any>(
   DEFAULT_LERNSTUDIO_SETS.map((s) => [s.id, s])
@@ -37,6 +40,8 @@ export class InMemoryAdminFirestore {
   private submissions = new Map<string, any>();
   private shortLinks = new Map<string, any>();
   private lernstudioSets = new Map<string, any>();
+  private portalTokens = new Map<string, any>();
+  private portalSnapshots = new Map<string, any>();
   private docReadCounts = new Map<string, number>();
   private collectionReadCounts = new Map<string, number>();
   private shouldFailWrites = false;
@@ -47,6 +52,8 @@ export class InMemoryAdminFirestore {
     this.submissions.clear();
     this.shortLinks.clear();
     this.lernstudioSets.clear();
+    this.portalTokens.clear();
+    this.portalSnapshots.clear();
     this.docReadCounts.clear();
     this.collectionReadCounts.clear();
     this.shouldFailWrites = false;
@@ -86,10 +93,20 @@ export class InMemoryAdminFirestore {
     return this.lernstudioSets;
   }
 
+  public getPortalTokensMap(): Map<string, any> {
+    return this.portalTokens;
+  }
+
+  public getPortalSnapshotsMap(): Map<string, any> {
+    return this.portalSnapshots;
+  }
+
   private resolveStore(name: string): Map<string, any> {
     if (name === 'homework_assignments') return this.assignments;
     if (name === 'homework_short_links') return this.shortLinks;
     if (name === 'lernstudio_sets') return this.lernstudioSets;
+    if (name === 'parent_portal_tokens') return this.portalTokens;
+    if (name === 'parent_portal_snapshots') return this.portalSnapshots;
     return this.submissions;
   }
 
@@ -274,6 +291,13 @@ const serverPublishedSetCache = new Map<
  * evict entries in other warm instances until the 45s TTL expires.
  */
 export const SERVER_ASSIGNMENT_CACHE_TTL_MS = 45 * 1000;
+// Group-assignments cache for the parent portal ONLY (listAssignmentsByGroup).
+// Deliberately separate from SERVER_ASSIGNMENT_CACHE_TTL_MS: that 45s TTL is
+// shared with getAuthoritativeAssignment (homework player path, where
+// freshness matters more). Assignments change rarely (a few per day), and
+// snapshot-linked rows stay live anyway, so a 5-minute delay for a newly
+// created unlinked assignment appearing in the portal is acceptable.
+export const SERVER_GROUP_ASSIGNMENTS_CACHE_TTL_MS = 5 * 60 * 1000;
 const serverAssignmentLookupCache = new Map<
   string,
   { assignment: any; cachedAtMs: number }
@@ -1081,6 +1105,141 @@ export async function getAuthoritativeShortLink(shortId: string): Promise<{
   }
 
   return { status: 'not_found', shortId: cleanShortId };
+}
+
+// ============================================================================
+// PARENT PORTAL (بوابة متابعة الطالب لولي الأمر)
+// ============================================================================
+
+/**
+ * Resolve a parent portal token to its token document.
+ * Pattern mirrors getAuthoritativeShortLink. The API layer maps `revoked`
+ * to the same uniform 404 as `not_found`/`invalid_id` (no oracle).
+ */
+export async function getParentPortalToken(token: string): Promise<{
+  status: 'resolved' | 'revoked' | 'not_found' | 'invalid_id';
+  token: string;
+  doc?: ParentPortalTokenDoc;
+}> {
+  const cleanToken = String(token || '').trim();
+  if (!isValidParentPortalTokenFormat(cleanToken)) {
+    return { status: 'invalid_id', token: cleanToken };
+  }
+  const db = getAuthoritativeFirestore();
+  const snap = await db.collection('parent_portal_tokens').doc(cleanToken).get();
+  if (!snap.exists) {
+    return { status: 'not_found', token: cleanToken };
+  }
+  const raw = snap.data() || {};
+  if (raw.revoked === true) {
+    return { status: 'revoked', token: cleanToken };
+  }
+  const doc: ParentPortalTokenDoc = {
+    token: String(raw.token || cleanToken),
+    studentId: String(raw.studentId || ''),
+    ownerUid: String(raw.ownerUid || ''),
+    createdAt: String(raw.createdAt || ''),
+    revoked: raw.revoked === true,
+    lastSnapshotAt: typeof raw.lastSnapshotAt === 'string' ? raw.lastSnapshotAt : null
+  };
+  if (!doc.studentId || !doc.ownerUid) {
+    return { status: 'not_found', token: cleanToken };
+  }
+  return { status: 'resolved', token: cleanToken, doc };
+}
+
+/** Read the teacher-published snapshot for one student (null when none). */
+export async function getParentPortalSnapshot(
+  studentId: string
+): Promise<ParentPortalSnapshotDoc | null> {
+  const cleanId = String(studentId || '').trim();
+  if (!cleanId) return null;
+  const db = getAuthoritativeFirestore();
+  const snap = await db.collection('parent_portal_snapshots').doc(cleanId).get();
+  if (!snap.exists) return null;
+  const raw = snap.data() || {};
+  if (String(raw.studentId || '') !== cleanId) return null;
+  return raw as ParentPortalSnapshotDoc;
+}
+
+/**
+ * Submissions of ONE student, newest first.
+ *
+ * DEVIATION from the plan (§2/§4): the planned composite index
+ * (ownerUid, studentId, completedAt) is NOT added to firestore.indexes.json
+ * and is NOT attempted here — `studentId` is NOT a stored top-level field on
+ * homework_submissions (it lives only inside payloadJson), so that index
+ * could never match anything. Instead this uses the EXISTING index
+ * (ownerUid ASC, completedAt DESC) with .limit(100) and filters studentId in
+ * code from the decoded document. The 100-doc cap keeps a single parent
+ * visit far below quota even for the busiest teacher.
+ */
+export async function listSubmissionsByStudentId(
+  ownerUid: string,
+  studentId: string
+): Promise<any[]> {
+  if (!ownerUid || !studentId) return [];
+  const db = getAuthoritativeFirestore();
+  const snap = await db
+    .collection('homework_submissions')
+    .where('ownerUid', '==', String(ownerUid).trim())
+    .orderBy('completedAt', 'desc')
+    .limit(100)
+    .get();
+  const cleanStudentId = String(studentId).trim();
+  const out: any[] = [];
+  for (const d of snap.docs || []) {
+    const decoded = decodeSubmissionDocument(d.data());
+    if (!decoded || decoded.deleted === true) continue;
+    if (String(decoded.studentId || '').trim() !== cleanStudentId) continue;
+    out.push(decoded);
+  }
+  return out;
+}
+
+const serverGroupAssignmentsCache = new Map<
+  string,
+  { assignments: any[]; cachedAtMs: number }
+>();
+
+/**
+ * Group homework assignments (ownerUid + groupId), 5-minute in-memory cache.
+ * Source of truth for group homework, including assignments not linked to
+ * any lesson report.
+ *
+ * DEVIATION from the plan (§4): `groupId` is NOT a stored top-level field on
+ * homework_assignments (it lives only inside payloadJson), so a
+ * where('groupId', '==', ...) query would return nothing. Lists the owner's
+ * assignments (one capped page of 50, newest first) and filters groupId in
+ * code from the decoded document. 50 newest is plenty: the portal shows only
+ * recent homework. Never uses the uncapped listAuthoritativeAssignments().
+ */
+export async function listAssignmentsByGroup(
+  ownerUid: string,
+  groupId: string
+): Promise<any[]> {
+  if (!ownerUid || !groupId) return [];
+  const key = `${String(ownerUid).trim()}::${String(groupId).trim()}`;
+  const cached = serverGroupAssignmentsCache.get(key);
+  if (cached) {
+    const ageMs = Date.now() - cached.cachedAtMs;
+    if (ageMs >= 0 && ageMs < SERVER_GROUP_ASSIGNMENTS_CACHE_TTL_MS) {
+      return JSON.parse(JSON.stringify(cached.assignments));
+    }
+    serverGroupAssignmentsCache.delete(key);
+  }
+  const page = await listAuthoritativeAssignmentsPage(String(ownerUid).trim(), {
+    limit: 50
+  });
+  const cleanGroupId = String(groupId).trim();
+  const assignments = (page.assignments || []).filter(
+    (a: any) => String(a?.groupId || '').trim() === cleanGroupId
+  );
+  serverGroupAssignmentsCache.set(key, {
+    assignments: JSON.parse(JSON.stringify(assignments)),
+    cachedAtMs: Date.now()
+  });
+  return assignments;
 }
 
 export async function listAuthoritativeAssignmentsPage(

@@ -20,6 +20,8 @@ import { DesktopSidebar } from './components/desktop/DesktopSidebar';
 import { DesktopTopBar } from './components/desktop/DesktopTopBar';
 import { DesktopDashboard } from './components/desktop/DesktopDashboard';
 import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
+import { useParentPortalSnapshotPublisher } from './hooks/useParentPortalSnapshotPublisher';
+import { ParentPortalManagementPage } from './pages/ParentPortalManagementPage';
 
 import { FinanceView } from './components/finance/FinanceView';
 // Code-split heavy screens out of the first bundle: they load on demand
@@ -72,6 +74,7 @@ function MainApp() {
   useLessonReminders();
   useAutomatedDailyBackup();
   useDesktopShortcuts();
+  useParentPortalSnapshotPublisher();
 
   const { 
     activeTab, setActiveTab, 
@@ -668,6 +671,7 @@ function MainApp() {
 
               {activeTab === 'schedule' && <ScheduleView />}
               {activeTab === 'students' && <StudentsView />}
+              {activeTab === 'parentPortal' && <ParentPortalManagementPage />}
               {activeTab === 'history' && <SessionHistoryView />}
               {activeTab === 'payments' && <FinanceView />}
               {activeTab === 'reports' && <ReportsView />}
@@ -724,6 +728,7 @@ function MainApp() {
                     {activeTab === 'home' && <DesktopDashboard />}
                     {activeTab === 'schedule' && <ScheduleView />}
                     {activeTab === 'students' && <StudentsView />}
+                    {activeTab === 'parentPortal' && <ParentPortalManagementPage />}
                     {activeTab === 'history' && <SessionHistoryView />}
                     {activeTab === 'payments' && <FinanceView />}
                     {activeTab === 'reports' && <ReportsView />}
@@ -782,6 +787,7 @@ import { storage } from './services/storageService';
 import { sanitizeInitialData, clearAllLocalDataAndReset, ZOOM_STORAGE_KEYS } from './services/dataSanitizer';
 import { mergeHodVisitMigration } from './utils/hodVisitMigration';
 import { HomeworkPlayerPage } from './pages/HomeworkPlayerPage';
+import { ParentPortalPage } from './pages/ParentPortalPage';
 
 function isHomeworkLocation(): boolean {
   if (typeof window === 'undefined') return false;
@@ -807,8 +813,24 @@ function isHomeworkLocation(): boolean {
   return false;
 }
 
+/**
+ * Parent portal route: the token lives in the URL hash fragment
+ * (#/parent/<token>) so it is never sent to the server in a request line.
+ * A /parent/<token> pathname is accepted too, for completeness.
+ */
+function isParentPortalLocation(): boolean {
+  if (typeof window === 'undefined') return false;
+  const pathname = window.location.pathname || '/';
+  const hash = (window.location.hash || '').replace(/^#/, '');
+  if (hash.startsWith('/parent/') || pathname.startsWith('/parent/')) {
+    return true;
+  }
+  return false;
+}
+
 export default function App() {
   const [isHwRoute, setIsHwRoute] = useState<boolean>(() => isHomeworkLocation());
+  const [isPortalRoute, setIsPortalRoute] = useState<boolean>(() => isParentPortalLocation());
   const [initialData, setInitialData] = useState<any>(null);
   const [loadError, setLoadError] = useState(false);
   const [errorDetails, setErrorDetails] = useState('');
@@ -816,6 +838,7 @@ export default function App() {
   useEffect(() => {
     const syncRoute = () => {
       setIsHwRoute(isHomeworkLocation());
+      setIsPortalRoute(isParentPortalLocation());
     };
     window.addEventListener('popstate', syncRoute);
     window.addEventListener('hashchange', syncRoute);
@@ -916,16 +939,20 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (isHwRoute) return;
+    if (isHwRoute || isPortalRoute) return;
     let isMounted = true;
     runDataLoader(isMounted);
     return () => {
       isMounted = false;
     };
-  }, [runDataLoader, isHwRoute]);
+  }, [runDataLoader, isHwRoute, isPortalRoute]);
 
   if (isHwRoute) {
     return <HomeworkPlayerPage />;
+  }
+
+  if (isPortalRoute) {
+    return <ParentPortalPage />;
   }
 
   if (loadError) {

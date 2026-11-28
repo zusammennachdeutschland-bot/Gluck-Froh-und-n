@@ -18,6 +18,10 @@ import {
   getAuthoritativeAssignment,
   getAuthoritativeShortLink,
   hasRevokedShortLinkForAssignment,
+  getParentPortalToken,
+  getParentPortalSnapshot,
+  listSubmissionsByStudentId,
+  listAssignmentsByGroup,
   listAuthoritativeAssignments,
   listAuthoritativeAssignmentsPage,
   saveAuthoritativeAssignment,
@@ -38,6 +42,11 @@ import {
 } from '../server/firebaseAdmin.js';
 import { registerGrainServerRoutes } from '../server/grainServerProxy.js';
 import { registerZoomServerRoutes } from '../server/zoomServerProxy.js';
+import {
+  emptyParentPortalDto,
+  type ParentPortalDto,
+  type ParentPortalHomeworkDtoRow
+} from '../shared/parentPortalTypes.js';
 
 const app = express();
 app.use(express.json({ limit: '50mb' }));
@@ -144,6 +153,45 @@ app.use('/api/homework', (req, res, next) => {
     }
   } catch (err) {
     console.warn('Homework rate limit check failed (failing open):', err);
+  }
+  next();
+});
+
+// Tighter per-IP sliding-window limiter for the parent portal (60/min/IP):
+// parent traffic is a handful of families, not a whole class behind one NAT.
+// Deliberately separate from the 600/min homework limiter above.
+const parentPortalRateLimitBuckets = new Map<string, number[]>();
+const PARENT_PORTAL_RATE_LIMIT_MAX = 60;
+const PARENT_PORTAL_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+
+function checkParentPortalRateLimit(bucketKey: string): { allowed: boolean; retryAfterSeconds?: number } {
+  const now = Date.now();
+  const cutoff = now - PARENT_PORTAL_RATE_LIMIT_WINDOW_MS;
+  const existing = (parentPortalRateLimitBuckets.get(bucketKey) || []).filter((ts) => ts > cutoff);
+  if (existing.length >= PARENT_PORTAL_RATE_LIMIT_MAX) {
+    const oldest = existing[0] || now;
+    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + PARENT_PORTAL_RATE_LIMIT_WINDOW_MS - now) / 1000));
+    parentPortalRateLimitBuckets.set(bucketKey, existing);
+    return { allowed: false, retryAfterSeconds };
+  }
+  existing.push(now);
+  parentPortalRateLimitBuckets.set(bucketKey, existing);
+  return { allowed: true };
+}
+
+app.use('/api/parent', (req, res, next) => {
+  // Fail open: a limiter bug must never take the parent portal down.
+  try {
+    const check = checkParentPortalRateLimit(getHomeworkClientIp(req));
+    if (!check.allowed) {
+      res.setHeader('Retry-After', String(check.retryAfterSeconds || 60));
+      return res.status(429).json({
+        success: false,
+        error: 'طلبات كثيرة جداً — يرجى الانتظار دقيقة ثم المحاولة مرة أخرى.'
+      });
+    }
+  } catch (err) {
+    console.warn('Parent portal rate limit check failed (failing open):', err);
   }
   next();
 });
@@ -1394,6 +1442,216 @@ app.get('/api/homework/info', async (req, res) => {
 
   return res.json(sanitizePublicAssignmentInfo(found));
 });
+
+// ============================================================================
+// PARENT PORTAL — POST /api/parent/resolve
+// ============================================================================
+// The ONLY data path for parents: the parent browser never reads Firestore
+// directly. Token arrives in the JSON body (never in path/query), and an
+// invalid / unknown / revoked token returns the SAME uniform 404 (no oracle).
+
+const PARENT_PORTAL_NOT_FOUND = { error: 'الرابط غير موجود أو تم إيقافه.', status: 'not_found' };
+
+// Short in-memory cache for fully built parent portal DTOs, keyed by token
+// (45s TTL, expiry only — no manual invalidation). A cache hit returns the
+// DTO with zero Firestore reads and absorbs repeated refreshes from the same
+// parent. 45s staleness is harmless for a read-only parent page; a revoked
+// token stops working at most 45s after revocation. The 60/min/IP rate
+// limiter (app.use('/api/parent')) still runs before this handler, so the
+// cache never bypasses rate limiting. DTOs are deep-copied in and out so a
+// caller can never mutate the cached entry.
+const PARENT_PORTAL_DTO_CACHE_TTL_MS = 45 * 1000;
+const parentPortalDtoCache = new Map<string, { dto: ParentPortalDto; cachedAtMs: number }>();
+
+app.post('/api/parent/resolve', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+
+  const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+  if (!token) {
+    return res.status(404).json(PARENT_PORTAL_NOT_FOUND);
+  }
+  // DTO cache hit: zero Firestore reads. The entry only exists because this
+  // exact token resolved successfully within the TTL; unknown/revoked tokens
+  // never populate the cache.
+  const cachedDto = parentPortalDtoCache.get(token);
+  if (cachedDto) {
+    const ageMs = Date.now() - cachedDto.cachedAtMs;
+    if (ageMs >= 0 && ageMs < PARENT_PORTAL_DTO_CACHE_TTL_MS) {
+      return res.json(JSON.parse(JSON.stringify(cachedDto.dto)));
+    }
+    parentPortalDtoCache.delete(token);
+  }
+  let resolved: Awaited<ReturnType<typeof getParentPortalToken>>;
+  try {
+    resolved = await getParentPortalToken(token);
+  } catch (err) {
+    console.error('Parent portal token lookup failed:', err);
+    return res.status(500).json({ error: 'تعذر تحميل البوابة الآن — حاول مرة أخرى.', status: 'unavailable' });
+  }
+  if (resolved.status !== 'resolved' || !resolved.doc) {
+    return res.status(404).json(PARENT_PORTAL_NOT_FOUND);
+  }
+  try {
+    const dto = await buildParentPortalDto(resolved.doc.studentId, resolved.doc.ownerUid);
+    parentPortalDtoCache.set(token, { dto: JSON.parse(JSON.stringify(dto)), cachedAtMs: Date.now() });
+    return res.json(dto);
+  } catch (err) {
+    console.error('Parent portal DTO build failed:', err);
+    return res.status(500).json({ error: 'تعذر تحميل البوابة الآن — حاول مرة أخرى.', status: 'unavailable' });
+  }
+});
+
+/**
+ * Build the parent portal DTO field-by-field (allowlist only).
+ * Deliberately NOT derived from toPublicAssignmentDto: that DTO carries the
+ * set snapshot / roster, which a parent must never see.
+ * Sources: teacher snapshot (identity, open homework + written text,
+ * attendance, next lesson, payment, feedback) + live group assignments
+ * (source of truth for group homework, incl. assignments not linked to any
+ * report) + live submissions (done / score / attempts / completedAt).
+ * NEVER included: responses / answer keys, rosters / other students,
+ * Zoom/Meet links, phone numbers, finance accounts/transactions.
+ */
+async function buildParentPortalDto(studentId: string, ownerUid: string): Promise<ParentPortalDto> {
+  const snapshot = await getParentPortalSnapshot(studentId);
+  // snapshot == null returns a DTO with empty fields, NOT a 404: the link is
+  // valid, the teacher simply has not published data for this student yet.
+  const dto = emptyParentPortalDto();
+
+  if (snapshot) {
+    dto.student = {
+      name: String(snapshot.student?.name || ''),
+      groupName: String(snapshot.student?.groupName || '')
+    };
+    const att = snapshot.attendance || ({} as any);
+    dto.attendance = {
+      present: Number(att.present) || 0,
+      absent: Number(att.absent) || 0,
+      late: Number(att.late) || 0,
+      last: Array.isArray(att.last)
+        ? att.last.slice(0, 10).map((e: any) => ({
+            date: String(e?.date || ''),
+            ...(e?.title ? { title: String(e.title) } : {}),
+            status:
+              e?.status === 'absent' || e?.status === 'late' ? e.status : 'present'
+          }))
+        : []
+    };
+    dto.nextLesson = snapshot.nextLesson
+      ? {
+          date: String(snapshot.nextLesson.date || ''),
+          time: String(snapshot.nextLesson.time || ''),
+          type: String(snapshot.nextLesson.type || ''),
+          title: String(snapshot.nextLesson.title || '')
+        }
+      : null;
+    dto.payment = {
+      status: String(snapshot.payment?.status || 'pending'),
+      amountDue: Number(snapshot.payment?.amountDue) || 0
+    };
+    dto.feedback =
+      snapshot.feedback && typeof snapshot.feedback.text === 'string' && snapshot.feedback.text.trim()
+        ? { text: String(snapshot.feedback.text) }
+        : null;
+    dto.lastUpdatedAt = String(snapshot.lastUpdatedAt || new Date().toISOString());
+  }
+
+  // Homework rows: snapshot rows first (they carry the written text), keyed
+  // by assignmentId so live data can enrich them; open (unlinked) rows stay
+  // separate.
+  const rowsByAssignmentId = new Map<string, ParentPortalHomeworkDtoRow>();
+  const openRows: ParentPortalHomeworkDtoRow[] = [];
+  for (const row of snapshot?.openHomework || []) {
+    const dtoRow: ParentPortalHomeworkDtoRow = {
+      assignmentId: row.assignmentId ? String(row.assignmentId) : null,
+      title: String(row.title || 'Hausaufgabe'),
+      writtenText: String(row.writtenText || ''),
+      deadline: row.deadline ? String(row.deadline) : null,
+      done: row.done === true,
+      scorePercent: null,
+      attempts: 0,
+      completedAt: null,
+      shortId: row.shortId ? String(row.shortId) : null
+    };
+    if (dtoRow.assignmentId) rowsByAssignmentId.set(dtoRow.assignmentId, dtoRow);
+    else openRows.push(dtoRow);
+  }
+
+  // Live group assignments (45s-cached): enrich linked rows, add unlinked ones.
+  const groupId = String(snapshot?.groupId || '');
+  if (groupId) {
+    let groupAssignments: any[] = [];
+    try {
+      groupAssignments = await listAssignmentsByGroup(ownerUid, groupId);
+    } catch (err) {
+      console.warn('Parent portal group-assignments lookup failed:', err);
+      groupAssignments = [];
+    }
+    for (const a of groupAssignments) {
+      const assignmentId = String(a?.id || '');
+      if (!assignmentId) continue;
+      const existing = rowsByAssignmentId.get(assignmentId);
+      const title = String(a?.title || existing?.title || 'Hausaufgabe');
+      const deadline = a?.deadline
+        ? String(a.deadline)
+        : a?.dueDate
+          ? String(a.dueDate)
+          : existing?.deadline || null;
+      const shortId = a?.shortId ? String(a.shortId) : existing?.shortId || null;
+      if (existing) {
+        existing.title = title;
+        existing.deadline = deadline;
+        existing.shortId = shortId;
+      } else {
+        rowsByAssignmentId.set(assignmentId, {
+          assignmentId,
+          title,
+          writtenText: String(a?.description || a?.instructions || ''),
+          deadline,
+          done: false,
+          scorePercent: null,
+          attempts: 0,
+          completedAt: null,
+          shortId
+        });
+      }
+    }
+  }
+
+  // Live submissions (defense in depth: enforce token.ownerUid === submission.ownerUid).
+  let submissions: any[] = [];
+  try {
+    submissions = await listSubmissionsByStudentId(ownerUid, studentId);
+  } catch (err) {
+    console.warn('Parent portal submissions lookup failed:', err);
+    submissions = [];
+  }
+  for (const sub of submissions) {
+    if (String(sub?.ownerUid || '') !== ownerUid) continue;
+    const assignmentId = String(sub?.assignmentId || '');
+    if (!assignmentId) continue;
+    const row = rowsByAssignmentId.get(assignmentId);
+    if (!row) continue; // submission for an assignment the parent never sees — skip
+    const rawScore =
+      sub?.accuracyPercent !== undefined && sub?.accuracyPercent !== null
+        ? Number(sub.accuracyPercent)
+        : sub?.score !== undefined && sub?.score !== null
+          ? Number(sub.score)
+          : null;
+    row.done = true;
+    row.scorePercent = rawScore !== null && Number.isFinite(rawScore) ? rawScore : null;
+    row.attempts = Math.max(row.attempts, Number(sub?.attemptNumber) || 1);
+    const completedAt = sub?.completedAt ? String(sub.completedAt) : null;
+    if (completedAt && (!row.completedAt || completedAt > row.completedAt)) {
+      row.completedAt = completedAt;
+    }
+  }
+
+  dto.homework = [...rowsByAssignmentId.values(), ...openRows];
+  return dto;
+}
 
 async function resolveAuthoritativeAssignmentSnapshot(targetHw: any): Promise<any> {
   let setSnapshot = targetHw?.setSnapshot || {};

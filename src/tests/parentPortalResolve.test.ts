@@ -1,0 +1,282 @@
+import assert from 'node:assert/strict';
+import expressApp from '../api/expressApp';
+import {
+  getInMemoryAdminFirestore,
+  resetAdminFirestoreForTesting,
+  setAdminFirestoreOverrideForTesting
+} from '../server/firebaseAdmin';
+
+// Set test environment flag for the test runner
+(globalThis as any).__TEST_ENV__ = true;
+
+const VALID_TOKEN = 'AbCdEfGhJjKm';
+const REVOKED_TOKEN = 'ZzYyXxWwVvUu';
+const UNKNOWN_TOKEN = 'QqWwEeRrTtYy';
+const NO_SNAPSHOT_TOKEN = 'MmNnBbVvCcXx';
+
+async function runParentPortalResolveTests() {
+  console.log('================================================================================');
+  console.log('PARENT PORTAL TEST SUITE: POST /api/parent/resolve');
+  console.log('================================================================================');
+
+  const server = expressApp.listen(0);
+  const address = server.address() as any;
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const inMemDb = getInMemoryAdminFirestore();
+  inMemDb.clear();
+  setAdminFirestoreOverrideForTesting(inMemDb as any);
+
+  try {
+    // --- Seed: token docs -------------------------------------------------
+    inMemDb.getPortalTokensMap().set(VALID_TOKEN, {
+      token: VALID_TOKEN,
+      studentId: 'stu_1',
+      ownerUid: 'teacher_1',
+      createdAt: '2026-11-28T10:00:00.000Z',
+      revoked: false,
+      lastSnapshotAt: '2026-11-28T10:05:00.000Z'
+    });
+    inMemDb.getPortalTokensMap().set(REVOKED_TOKEN, {
+      token: REVOKED_TOKEN,
+      studentId: 'stu_1',
+      ownerUid: 'teacher_1',
+      createdAt: '2026-11-28T10:00:00.000Z',
+      revoked: true,
+      lastSnapshotAt: null
+    });
+    inMemDb.getPortalTokensMap().set(NO_SNAPSHOT_TOKEN, {
+      token: NO_SNAPSHOT_TOKEN,
+      studentId: 'stu_2',
+      ownerUid: 'teacher_1',
+      createdAt: '2026-11-28T10:00:00.000Z',
+      revoked: false,
+      lastSnapshotAt: null
+    });
+
+    // --- Seed: snapshot for stu_1 ------------------------------------------
+    inMemDb.getPortalSnapshotsMap().set('stu_1', {
+      studentId: 'stu_1',
+      ownerUid: 'teacher_1',
+      groupId: 'grp_1',
+      student: { name: 'Judy Hossam', groupName: 'Kinda and Judy' },
+      openHomework: [
+        {
+          assignmentId: 'hw_1',
+          title: 'Hausaufgabe 1',
+          writtenText: 'احفظ الكلمات الجديدة',
+          deadline: null,
+          shortId: 'AbC1234',
+          done: false
+        }
+      ],
+      attendance: {
+        present: 5,
+        absent: 1,
+        late: 0,
+        last: [{ date: '2026-11-27', title: 'Lektion 15', status: 'present' }]
+      },
+      nextLesson: { date: '2026-11-30', time: '08:00', type: 'online', title: 'Lektion 16' },
+      payment: { status: 'pending', amountDue: 200 },
+      feedback: { text: 'كانت شاطرة معايا النهاردة' },
+      lastUpdatedAt: '2026-11-28T10:05:00.000Z'
+    });
+
+    // --- Seed: group assignments (encoded form, groupId inside payloadJson) -
+    inMemDb.getAssignmentsMap().set('hw_1', {
+      id: 'hw_1',
+      ownerUid: 'teacher_1',
+      title: 'Hausaufgabe 1',
+      createdAt: '2026-11-27T10:00:00.000Z',
+      isActive: true,
+      payloadJson: JSON.stringify({
+        id: 'hw_1',
+        ownerUid: 'teacher_1',
+        groupId: 'grp_1',
+        title: 'Hausaufgabe 1',
+        deadline: '2026-12-01',
+        shortId: 'AbC1234',
+        setSnapshot: { items: [{ id: 'w1', german: 'der Apfel' }] }
+      })
+    });
+    inMemDb.getAssignmentsMap().set('hw_2', {
+      id: 'hw_2',
+      ownerUid: 'teacher_1',
+      title: 'Hausaufgabe 2',
+      createdAt: '2026-11-27T11:00:00.000Z',
+      isActive: true,
+      payloadJson: JSON.stringify({
+        id: 'hw_2',
+        ownerUid: 'teacher_1',
+        groupId: 'grp_1',
+        title: 'Hausaufgabe 2',
+        deadline: '2026-12-03',
+        shortId: 'XyZ9876'
+      })
+    });
+
+    // --- Seed: submissions --------------------------------------------------
+    inMemDb.getSubmissionsMap().set('sub_1', {
+      id: 'sub_1',
+      assignmentId: 'hw_1',
+      ownerUid: 'teacher_1',
+      studentName: 'Judy Hossam',
+      score: 90,
+      accuracyPercent: 90,
+      completedAt: '2026-11-28T09:00:00.000Z',
+      status: 'completed',
+      attemptSecret: 'secret-should-never-leak',
+      payloadJson: JSON.stringify({
+        id: 'sub_1',
+        assignmentId: 'hw_1',
+        ownerUid: 'teacher_1',
+        studentId: 'stu_1',
+        studentName: 'Judy Hossam',
+        score: 90,
+        accuracyPercent: 90,
+        attemptNumber: 2,
+        completedAt: '2026-11-28T09:00:00.000Z',
+        status: 'completed',
+        responses: [{ questionId: 'q1', answer: 'der Apfel', isCorrect: true }]
+      })
+    });
+    // Submission from ANOTHER teacher for hw_2 — must never leak into stu_1's DTO.
+    inMemDb.getSubmissionsMap().set('sub_2', {
+      id: 'sub_2',
+      assignmentId: 'hw_2',
+      ownerUid: 'teacher_2',
+      studentName: 'Judy Hossam',
+      score: 100,
+      accuracyPercent: 100,
+      completedAt: '2026-11-28T09:30:00.000Z',
+      status: 'completed',
+      attemptSecret: 'other-secret',
+      payloadJson: JSON.stringify({
+        id: 'sub_2',
+        assignmentId: 'hw_2',
+        ownerUid: 'teacher_2',
+        studentId: 'stu_1',
+        studentName: 'Judy Hossam',
+        score: 100,
+        accuracyPercent: 100,
+        attemptNumber: 1,
+        completedAt: '2026-11-28T09:30:00.000Z',
+        status: 'completed',
+        responses: []
+      })
+    });
+
+    const postResolve = async (body: any) =>
+      fetch(`${baseUrl}/api/parent/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+
+    // Test 1: success path — snapshot + live assignment + live submission merged.
+    console.log('Testing [PP-01] Success path merges snapshot, assignment and submission...');
+    {
+      const res = await postResolve({ token: VALID_TOKEN });
+      assert.equal(res.status, 200);
+      const dto: any = await res.json();
+      assert.equal(dto.student.name, 'Judy Hossam');
+      assert.equal(dto.student.groupName, 'Kinda and Judy');
+      assert.equal(dto.attendance.present, 5);
+      assert.equal(dto.attendance.absent, 1);
+      assert.equal(dto.nextLesson.title, 'Lektion 16');
+      assert.equal(dto.payment.amountDue, 200);
+      assert.equal(dto.feedback.text, 'كانت شاطرة معايا النهاردة');
+      const hw1 = dto.homework.find((h: any) => h.assignmentId === 'hw_1');
+      assert.ok(hw1, 'hw_1 row must exist');
+      assert.equal(hw1.writtenText, 'احفظ الكلمات الجديدة');
+      assert.equal(hw1.deadline, '2026-12-01');
+      assert.equal(hw1.shortId, 'AbC1234');
+      assert.equal(hw1.done, true);
+      assert.equal(hw1.scorePercent, 90);
+      assert.equal(hw1.attempts, 2);
+      assert.equal(hw1.completedAt, '2026-11-28T09:00:00.000Z');
+      // Unlinked group assignment appears with live data, but the OTHER
+      // teacher's submission must not mark it done.
+      const hw2 = dto.homework.find((h: any) => h.assignmentId === 'hw_2');
+      assert.ok(hw2, 'hw_2 row must exist (group source of truth)');
+      assert.equal(hw2.done, false);
+      assert.equal(hw2.scorePercent, null);
+      // Allowlist: no answers, no set snapshot, no phones, no secrets, no Zoom.
+      const raw = JSON.stringify(dto);
+      for (const forbidden of [
+        'responses',
+        'setSnapshot',
+        'parentPhone',
+        'studentPhone',
+        'attemptSecret',
+        'secret-should-never-leak',
+        'zoom',
+        'Zoom'
+      ]) {
+        assert.equal(raw.includes(forbidden), false, `DTO must not contain ${forbidden}`);
+      }
+      console.log('✅ [PP-01] Success path merges snapshot, assignment and submission');
+    }
+
+    // Test 2: unknown token → uniform 404.
+    console.log('Testing [PP-02] Unknown token returns uniform 404...');
+    {
+      const res = await postResolve({ token: UNKNOWN_TOKEN });
+      assert.equal(res.status, 404);
+      const body: any = await res.json();
+      assert.equal(body.status, 'not_found');
+      console.log('✅ [PP-02] Unknown token returns uniform 404');
+    }
+
+    // Test 3: revoked token → SAME uniform 404 (no oracle).
+    console.log('Testing [PP-03] Revoked token returns the same uniform 404...');
+    {
+      const res = await postResolve({ token: REVOKED_TOKEN });
+      assert.equal(res.status, 404);
+      const body: any = await res.json();
+      assert.equal(body.status, 'not_found');
+      console.log('✅ [PP-03] Revoked token returns the same uniform 404');
+    }
+
+    // Test 4: invalid-format token → same uniform 404.
+    console.log('Testing [PP-04] Invalid-format token returns uniform 404...');
+    {
+      const res = await postResolve({ token: 'short' });
+      assert.equal(res.status, 404);
+      const body: any = await res.json();
+      assert.equal(body.status, 'not_found');
+      console.log('✅ [PP-04] Invalid-format token returns uniform 404');
+    }
+
+    // Test 5: missing token → 404.
+    console.log('Testing [PP-05] Missing token returns 404...');
+    {
+      const res = await postResolve({});
+      assert.equal(res.status, 404);
+      console.log('✅ [PP-05] Missing token returns 404');
+    }
+
+    // Test 6: valid token, no snapshot yet → 200 with EMPTY fields (not 404).
+    console.log('Testing [PP-06] Valid token without snapshot returns empty DTO, not 404...');
+    {
+      const res = await postResolve({ token: NO_SNAPSHOT_TOKEN });
+      assert.equal(res.status, 200);
+      const dto: any = await res.json();
+      assert.equal(dto.student.name, '');
+      assert.deepEqual(dto.homework, []);
+      assert.equal(dto.nextLesson, null);
+      assert.equal(dto.feedback, null);
+      console.log('✅ [PP-06] Valid token without snapshot returns empty DTO, not 404');
+    }
+
+    console.log('\n🎉 ALL PARENT PORTAL RESOLVE TESTS PASSED!');
+  } finally {
+    resetAdminFirestoreForTesting();
+    inMemDb.clear();
+    server.close();
+  }
+}
+
+runParentPortalResolveTests().catch((err) => {
+  console.error('❌ Parent Portal Resolve Test Failed:', err);
+  process.exit(1);
+});

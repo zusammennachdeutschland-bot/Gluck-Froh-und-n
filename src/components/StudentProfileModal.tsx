@@ -10,8 +10,18 @@ import {
   X, Phone, Send, FileText, Upload, Trash2, Calendar, Award, DollarSign, 
   BookOpen, CheckCircle2, AlertCircle, Download, FileCheck, User, Edit3, Save, Check, Sparkles,
   RefreshCw, Shield, Lock, MoreHorizontal, MessageSquare, Info, Star, GraduationCap, Users, Plus, Eye, Share2,
-  AtSign, Video, ExternalLink, Copy, Play, Repeat, RotateCcw
+  AtSign, Video, ExternalLink, Copy, Play, Repeat, RotateCcw, Link2, ShieldCheck, MessageCircle
 } from 'lucide-react';
+import { auth, getVercelPublicDomain } from '../shared/firebaseCloudSync';
+import {
+  buildParentPortalLink,
+  createParentPortalToken,
+  getLocalParentPortalToken,
+  getParentPortalTokenDoc,
+  regenerateParentPortalToken,
+  revokeParentPortalToken
+} from '../shared/parentPortalService';
+import { publishParentPortalSnapshotForStudentNow } from '../services/parentPortalSnapshotPublisher';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { CreateCertificateModal } from './certificates/CreateCertificateModal';
 import { CertificatePreviewModal } from './certificates/CertificatePreviewModal';
@@ -27,7 +37,7 @@ interface StudentProfileModalProps {
 }
 
 export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ student, onClose, initialTab = 'overview' }) => {
-  const { students, groups, lessons, payments, certificates, profile, uploadStudentDocument, deleteStudentDocument, updateStudent, updateStudentCertificateName, deleteStudent, archiveStudent, t, _t } = useApp();
+  const { students, groups, lessons, groupWeeklySessions, payments, certificates, profile, uploadStudentDocument, deleteStudentDocument, updateStudent, updateStudentCertificateName, deleteStudent, archiveStudent, t, _t } = useApp();
 
   // Always resolve the live, updated student record from AppContext
   const currentStudent = (students || []).find(s => s.id === student.id) || student;
@@ -40,6 +50,129 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const [latinNameInput, setLatinNameInput] = useState(currentStudent.certificateName || '');
   const [isLatinSaved, setIsLatinSaved] = useState(false);
   const [copiedRecId, setCopiedRecId] = useState<string | null>(null);
+
+  // --- Parent portal link (fixed per student; token map is local-only) ---
+  const [portalToken, setPortalToken] = useState<string | null>(() =>
+    getLocalParentPortalToken(student.id)
+  );
+  const [portalBusy, setPortalBusy] = useState(false);
+  const [portalNotice, setPortalNotice] = useState<string | null>(null);
+  const [portalConfirm, setPortalConfirm] = useState<'regenerate' | 'revoke' | null>(null);
+  const [portalLastSnapshotAt, setPortalLastSnapshotAt] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!portalToken) {
+      setPortalLastSnapshotAt(null);
+      return;
+    }
+    let cancelled = false;
+    void getParentPortalTokenDoc(portalToken).then((doc) => {
+      if (!cancelled) setPortalLastSnapshotAt(doc?.lastSnapshotAt || null);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [portalToken]);
+
+  const portalLink = portalToken
+    ? buildParentPortalLink(getVercelPublicDomain(), portalToken)
+    : null;
+
+  const handlePortalPublishNow = async (): Promise<boolean> => {
+    const uid = auth?.currentUser?.uid || '';
+    if (!uid) return false;
+    const ok = await publishParentPortalSnapshotForStudentNow(
+      currentStudent,
+      assignedGroup,
+      lessons || [],
+      groups || [],
+      groupWeeklySessions || [],
+      uid
+    );
+    if (ok) setPortalLastSnapshotAt(new Date().toISOString());
+    return ok;
+  };
+
+  const handlePortalCreate = async () => {
+    setPortalBusy(true);
+    setPortalNotice(null);
+    try {
+      const token = await createParentPortalToken(currentStudent.id);
+      setPortalToken(token);
+      const published = await handlePortalPublishNow();
+      setPortalNotice(
+        published
+          ? _t('تم إنشاء الرابط ونشر البيانات', 'Link created and data published', 'Link erstellt und Daten veröffentlicht')
+          : _t('تم إنشاء الرابط — سيتم نشر البيانات تلقائياً', 'Link created — data will publish automatically', 'Link erstellt — Daten werden automatisch veröffentlicht')
+      );
+    } catch (err: any) {
+      setPortalNotice(err?.message || _t('تعذر إنشاء الرابط', 'Could not create link', 'Link konnte nicht erstellt werden'));
+    } finally {
+      setPortalBusy(false);
+    }
+  };
+
+  const handlePortalRegenerate = async () => {
+    setPortalBusy(true);
+    setPortalNotice(null);
+    try {
+      const token = await regenerateParentPortalToken(currentStudent.id);
+      setPortalToken(token);
+      await handlePortalPublishNow();
+      setPortalNotice(_t('تم إنشاء رابط جديد — الرابط القديم توقف', 'New link created — old link stopped', 'Neuer Link erstellt'));
+    } catch (err: any) {
+      setPortalNotice(err?.message || _t('تعذر إعادة التوليد', 'Could not regenerate', 'Regenerierung fehlgeschlagen'));
+    } finally {
+      setPortalBusy(false);
+      setPortalConfirm(null);
+    }
+  };
+
+  const handlePortalRevoke = async () => {
+    setPortalBusy(true);
+    setPortalNotice(null);
+    try {
+      await revokeParentPortalToken(currentStudent.id);
+      setPortalToken(null);
+      setPortalNotice(_t('تم إلغاء الرابط', 'Link revoked', 'Link widerrufen'));
+    } catch (err: any) {
+      setPortalNotice(err?.message || _t('تعذر الإلغاء', 'Could not revoke', 'Widerruf fehlgeschlagen'));
+    } finally {
+      setPortalBusy(false);
+      setPortalConfirm(null);
+    }
+  };
+
+  const handlePortalCopy = async () => {
+    if (!portalLink) return;
+    try {
+      await navigator.clipboard.writeText(portalLink);
+      setPortalNotice(_t('تم نسخ الرابط', 'Link copied', 'Link kopiert'));
+    } catch {
+      setPortalNotice(_t('تعذر النسخ', 'Copy failed', 'Kopieren fehlgeschlagen'));
+    }
+  };
+
+  const handlePortalWhatsApp = () => {
+    if (!portalLink) return;
+    const message = `رابط متابعة ${currentStudent.name}: ${portalLink}`;
+    window.open(buildWhatsAppUrl(currentStudent.parentPhone || '', message), '_blank');
+  };
+
+  const handlePortalUpdateNow = async () => {
+    setPortalBusy(true);
+    setPortalNotice(null);
+    try {
+      const ok = await handlePortalPublishNow();
+      setPortalNotice(
+        ok
+          ? _t('تم تحديث بيانات البوابة', 'Portal data updated', 'Portaldaten aktualisiert')
+          : _t('تعذر التحديث الآن — سيُعاد تلقائياً', 'Update failed — will retry automatically', 'Aktualisierung fehlgeschlagen')
+      );
+    } finally {
+      setPortalBusy(false);
+    }
+  };
 
   // Lock body scroll while modal is active and handle Escape key
   useEffect(() => {
@@ -707,6 +840,137 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                       <p className="text-text-main font-semibold italic text-slate-700 dark:text-slate-300 leading-normal">{currentStudent.notes}</p>
                     </div>
                   )}
+                </div>
+
+                {/* Parent portal link — fixed per student (local-only token map) */}
+                <div className="p-4 sm:p-5 bg-teal-50/60 dark:bg-teal-950/20 border border-teal-100 dark:border-teal-900/40 rounded-2xl sm:rounded-3xl space-y-3">
+                  <div className="flex items-center gap-2 text-teal-700 dark:text-teal-300 font-black text-xs uppercase tracking-widest border-b border-teal-100 dark:border-teal-900/40 pb-2">
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>{_t('رابط متابعة ولي الأمر', 'PARENT PORTAL LINK', 'ELTERNPORTAL-LINK')}</span>
+                  </div>
+
+                  {!portalLink ? (
+                    <div className="space-y-2">
+                      <p className="text-xs text-text-muted leading-relaxed">
+                        {_t(
+                          'رابط ثابت لولي الأمر — يفتحه من غير باسورد ويشوف الهومورك والحضور والحصة الجاية والدفع وآخر ملاحظة.',
+                          'A fixed link for the parent — opens without a password and shows homework, attendance, the next lesson, payment and the latest note.',
+                          'Ein fester Link für die Eltern — ohne Passwort, zeigt Hausaufgaben, Anwesenheit, nächste Stunde, Zahlungen und neueste Notiz.'
+                        )}
+                      </p>
+                      <button
+                        type="button"
+                        disabled={portalBusy}
+                        onClick={() => void handlePortalCreate()}
+                        className="px-3.5 py-2.5 rounded-xl bg-primary text-white text-xs font-black cursor-pointer disabled:opacity-50 flex items-center gap-2"
+                      >
+                        <Link2 className="w-4 h-4" />
+                        {_t('إنشاء رابط المتابعة', 'Create follow-up link', 'Follow-up-Link erstellen')}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <p className="text-[11px] font-mono text-slate-600 dark:text-slate-300 break-all bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2" dir="ltr">
+                        {portalLink}
+                      </p>
+                      <p className="text-[11px] text-text-muted font-bold">
+                        {_t('آخر تحديث للبيانات:', 'Last data update:', 'Letzte Datenaktualisierung:')}{' '}
+                        {portalLastSnapshotAt
+                          ? new Date(portalLastSnapshotAt).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Africa/Cairo' })
+                          : _t('لسه متنشرتش', 'Not published yet', 'Noch nicht veröffentlicht')}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={portalBusy}
+                          onClick={() => void handlePortalCopy()}
+                          className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          {_t('نسخ الرابط', 'Copy link', 'Link kopieren')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={portalBusy}
+                          onClick={handlePortalWhatsApp}
+                          className="px-3 py-2 rounded-xl bg-emerald-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          {_t('إرسال واتساب', 'Send WhatsApp', 'Per WhatsApp senden')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={portalBusy}
+                          onClick={() => void handlePortalUpdateNow()}
+                          className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          {_t('تحديث البيانات الآن', 'Update data now', 'Daten jetzt aktualisieren')}
+                        </button>
+                        {portalConfirm === 'regenerate' ? (
+                          <span className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={portalBusy}
+                              onClick={() => void handlePortalRegenerate()}
+                              className="px-3 py-2 rounded-xl bg-amber-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+                            >
+                              {_t('تأكيد إعادة التوليد؟', 'Confirm regenerate?', 'Wirklich neu generieren?')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPortalConfirm(null)}
+                              className="px-2 py-2 rounded-xl text-[11px] font-bold cursor-pointer"
+                            >
+                              {_t('إلغاء', 'Cancel', 'Abbrechen')}
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={portalBusy}
+                            onClick={() => setPortalConfirm('regenerate')}
+                            className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            {_t('إعادة توليد', 'Regenerate', 'Neu generieren')}
+                          </button>
+                        )}
+                        {portalConfirm === 'revoke' ? (
+                          <span className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={portalBusy}
+                              onClick={() => void handlePortalRevoke()}
+                              className="px-3 py-2 rounded-xl bg-red-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+                            >
+                              {_t('تأكيد الإلغاء؟', 'Confirm revoke?', 'Wirklich widerrufen?')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPortalConfirm(null)}
+                              className="px-2 py-2 rounded-xl text-[11px] font-bold cursor-pointer"
+                            >
+                              {_t('إلغاء', 'Cancel', 'Abbrechen')}
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={portalBusy}
+                            onClick={() => setPortalConfirm('revoke')}
+                            className="px-3 py-2 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            {_t('إلغاء الرابط', 'Revoke link', 'Link widerrufen')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {portalNotice ? (
+                    <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold">{portalNotice}</p>
+                  ) : null}
                 </div>
 
                 {/* Security Bottom Notice matching mockup */}
