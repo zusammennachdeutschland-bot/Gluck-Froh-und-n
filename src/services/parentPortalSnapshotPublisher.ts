@@ -6,29 +6,40 @@
  * thing the parent ever sees, and only through the server-built DTO — the
  * parent browser never reads Firestore directly.
  *
- * Data rules (plan §7 + review corrections):
+ * Data rules (plan §7 + review corrections + 2026-11-28 redesign):
  * - Attendance counts come from Lesson.report.studentAttendance over the
- *   student's group lessons (past lessons with a report only).
+ *   student's group lessons (past lessons with a report only). A CANCELLED
+ *   lesson counts as ABSENT (Abdo's rule — the dashboard helpers exclude
+ *   cancelled lessons instead; the portal deliberately differs).
  * - Open homework rows carry the WRITTEN text (arabicHomeworkRequired /
  *   homeworkDescription) + online-homework linkage when present. Never
- *   answers or answer keys.
+ *   answers or answer keys. Placeholder "no homework" texts are skipped —
+ *   they are not homework.
  * - Latest feedback = newest report studentPerformance[studentId]
  *   .generatedFeedback.parent.
  * - Next lesson: PRIMARY getProjectedLessonsForRange (real + projected
  *   recurring lessons), FALLBACK getUpcomingGroupSchedule (weekly slot).
  * - amountDue: Lesson.studentPayments[studentId].amountDue, then
  *   Lesson.amountDue — NEVER report.studentPayments.
+ * - Grades / level / skills / taught / recordings all come from the same
+ *   local lesson reports the publisher already loads — zero extra reads.
+ * - Recordings are PAST lesson video links only (recordingLink /
+ *   recordingLink2). A live meeting / join link NEVER enters the snapshot.
  */
 import {
   getDayNumber,
   getProjectedLessonsForRange,
   getUpcomingGroupSchedule
 } from '../utils/scheduleUtils';
+import { resolveLessonCycleNumber } from '../utils/lessonUtils';
 import { publishParentPortalSnapshot } from '../shared/parentPortalService';
 import type { Group, GroupWeeklySession, Lesson, Student } from '../types';
 import type {
   ParentPortalAttendanceEntry,
+  ParentPortalGradeEntry,
   ParentPortalHomeworkRow,
+  ParentPortalRecordingEntry,
+  ParentPortalSkillEntry,
   ParentPortalSnapshotDoc
 } from '../shared/parentPortalTypes';
 
@@ -70,6 +81,57 @@ function lessonKey(l: Lesson): string {
   return `${l.date || ''}T${l.time || '00:00'}`;
 }
 
+/**
+ * Placeholder "no homework" texts. The teacher's report flow writes these
+ * when no homework was assigned — they must never appear as a homework row.
+ * (Same set the report text layer knows: lessonUtils "does NOT print
+ * 'لا يوجد واجب' / 'Keine Hausaufgabe' / 'None assigned'".) Compared
+ * case-insensitively on the trimmed text.
+ */
+const NO_HOMEWORK_TEXTS = new Set([
+  'لا يوجد واجب',
+  'لا يوجد واجب سابق',
+  'keine hausaufgabe',
+  'keine hausaufgaben',
+  'none assigned'
+]);
+
+const NO_HOMEWORK_TITLES = new Set(['keine hausaufgabe', 'none assigned']);
+
+function isPlaceholderHomeworkRow(title: string, writtenText: string): boolean {
+  if (NO_HOMEWORK_TEXTS.has(writtenText.trim().toLowerCase())) return true;
+  if (NO_HOMEWORK_TITLES.has(title.trim().toLowerCase())) return true;
+  return false;
+}
+
+/** Overall performance level → 1-5 (for the level trend). */
+const LEVEL_TO_SCORE: Record<string, number> = {
+  needs_support: 1,
+  developing: 2,
+  good: 3,
+  very_good: 4,
+  excellent: 5
+};
+
+/** Per-skill level enums → 1-5. */
+const SKILL_VALUE_MAPS: Record<string, Record<string, number>> = {
+  participation: { active: 5, good: 4, quiet: 3, needs_encouragement: 2 },
+  understanding: { excellent: 5, good: 4, developing: 3, needs_review: 2 },
+  speaking: { confident: 5, good: 4, improving: 3, needs_practice: 2 },
+  reading: { fluent: 5, good: 4, improving: 3, needs_practice: 2 },
+  writing: { accurate: 5, good: 4, improving: 3, needs_practice: 2 },
+  focus: { excellent: 5, good: 4, sometimes_distracted: 3, needs_more_focus: 2 }
+};
+
+const SKILL_KEYS = ['speaking', 'reading', 'writing', 'understanding', 'participation', 'focus'] as const;
+
+function validGrade(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  if (value === -1) return null;
+  if (value < 0 || value > 10) return null;
+  return value;
+}
+
 export function buildParentPortalSnapshotForStudent(
   student: Student,
   group: Group | undefined,
@@ -86,6 +148,7 @@ export function buildParentPortalSnapshotForStudent(
   );
 
   // --- Attendance: past lessons with a report only (future lessons excluded).
+  // A cancelled lesson counts as ABSENT (Abdo's rule).
   let present = 0;
   let absent = 0;
   let late = 0;
@@ -93,28 +156,33 @@ export function buildParentPortalSnapshotForStudent(
   const counted = studentLessons
     .filter((l) => l.report && l.date && l.date <= todayStr)
     .sort((a, b) => (lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0));
-  for (const l of counted) {
+  const resolveAttendance = (l: Lesson): 'present' | 'absent' | 'late' => {
+    if (l.status === 'cancelled') return 'absent';
     const status =
       l.report?.studentAttendance?.[student.id] ||
       (l.studentId === student.id ? l.report?.attendanceStatus : undefined) ||
       'present';
+    if (status === 'absent') return 'absent';
+    if (status === 'late') return 'late';
+    return 'present';
+  };
+  for (const l of counted) {
+    const status = resolveAttendance(l);
     if (status === 'absent') absent += 1;
     else if (status === 'late') late += 1;
     else present += 1;
   }
   for (const l of counted.slice(0, 5)) {
-    const status =
-      l.report?.studentAttendance?.[student.id] ||
-      (l.studentId === student.id ? l.report?.attendanceStatus : undefined) ||
-      'present';
+    const status = resolveAttendance(l);
     last.push({
       date: l.date,
       title: l.title || undefined,
-      status: status === 'absent' || status === 'late' ? status : 'present'
+      status
     });
   }
 
   // --- Open homework: latest lessons with written homework text.
+  // Placeholder "no homework" rows are skipped entirely.
   const openHomework: ParentPortalHomeworkRow[] = [];
   const withHomework = studentLessons
     .filter((l) => l.report)
@@ -124,13 +192,15 @@ export function buildParentPortalSnapshotForStudent(
       l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || ''
     ).trim();
     if (!writtenText) continue;
+    const title = String(
+      l.report?.onlineHomeworkTitle || l.report?.homeworkTitle || l.title || 'Hausaufgabe'
+    );
+    if (isPlaceholderHomeworkRow(title, writtenText)) continue;
     openHomework.push({
       assignmentId: l.report?.onlineHomeworkAssignmentId
         ? String(l.report.onlineHomeworkAssignmentId)
         : null,
-      title: String(
-        l.report?.onlineHomeworkTitle || l.report?.homeworkTitle || l.title || 'Hausaufgabe'
-      ),
+      title,
       writtenText,
       deadline: null,
       shortId: l.report?.onlineHomeworkShortId
@@ -141,8 +211,10 @@ export function buildParentPortalSnapshotForStudent(
     if (openHomework.length >= 5) break;
   }
 
-  // --- Next lesson: primary projected lessons, fallback weekly schedule.
+  // --- Next lesson(s): primary projected lessons, fallback weekly schedule.
   let nextLesson: ParentPortalSnapshotDoc['nextLesson'] = null;
+  let firstUpcoming: Lesson | null = null;
+  let upcomingList: Lesson[] = [];
   try {
     const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 60);
     const projected = getProjectedLessonsForRange(
@@ -162,13 +234,14 @@ export function buildParentPortalSnapshotForStudent(
           (l.date > todayStr || (l.date === todayStr && (l.time || '00:00') >= nowTime))
       )
       .sort((a, b) => (lessonKey(a) < lessonKey(b) ? -1 : lessonKey(a) > lessonKey(b) ? 1 : 0));
-    const first = upcoming[0];
-    if (first) {
+    upcomingList = upcoming as Lesson[];
+    firstUpcoming = (upcoming[0] as Lesson) || null;
+    if (firstUpcoming) {
       nextLesson = {
-        date: first.date,
-        time: first.time || '',
-        type: String((first as any).type || ''),
-        title: String(first.title || group?.name || '')
+        date: firstUpcoming.date,
+        time: firstUpcoming.time || '',
+        type: String((firstUpcoming as any).type || ''),
+        title: String(firstUpcoming.title || group?.name || '')
       };
     }
   } catch (err) {
@@ -189,6 +262,17 @@ export function buildParentPortalSnapshotForStudent(
       console.warn('Parent portal: weekly-schedule fallback failed:', err);
     }
   }
+  const nextLessons: { date: string; time: string; type: string; title: string }[] =
+    upcomingList.length > 0
+      ? upcomingList.slice(0, 3).map((l) => ({
+          date: l.date,
+          time: l.time || '',
+          type: String((l as any).type || ''),
+          title: String(l.title || group?.name || '')
+        }))
+      : nextLesson
+        ? [nextLesson]
+        : [];
 
   // --- Payment: latest lesson's per-student detail, then lesson amountDue.
   let paymentStatus: string = student.paymentStatus || 'pending';
@@ -222,6 +306,126 @@ export function buildParentPortalSnapshotForStudent(
     }
   }
 
+  // --- Payment cycle: which session of the cycle the student is on.
+  // Anchor = newest non-cancelled reported lesson, fallback = next lesson.
+  // Null for per-lesson groups (no cycle).
+  let cycle: { current: number; total: number } | null = null;
+  try {
+    const anchor =
+      counted.find((l) => l.status !== 'cancelled') || firstUpcoming || null;
+    const resolution = resolveLessonCycleNumber(anchor, lessons || [], {
+      group,
+      student
+    } as any);
+    if (!resolution.isPerLesson && resolution.sessionNumber >= 1) {
+      cycle = { current: resolution.sessionNumber, total: resolution.totalCycleSessions };
+    }
+  } catch (err) {
+    console.warn('Parent portal: cycle resolution failed:', err);
+  }
+
+  // --- Grades, level, skills, taught: newest reported lessons first.
+  const reportedDesc = byDateDesc.filter((l) => l.report);
+  const dictationGrades: ParentPortalGradeEntry[] = [];
+  const examGrades: ParentPortalGradeEntry[] = [];
+  for (const l of reportedDesc) {
+    if (dictationGrades.length < 3) {
+      const g = validGrade(l.report?.studentDictationGrade?.[student.id]);
+      if (g !== null) {
+        dictationGrades.push({ date: l.date, title: l.title || undefined, grade: g });
+      }
+    }
+    if (examGrades.length < 2) {
+      const g = validGrade(l.report?.studentExamGrade?.[student.id]);
+      if (g !== null) {
+        examGrades.push({ date: l.date, title: l.title || undefined, grade: g });
+      }
+    }
+    if (dictationGrades.length >= 3 && examGrades.length >= 2) break;
+  }
+
+  // Academic level: newest lesson with a performance level for this student.
+  let level: { current: string; date: string; trend: number[] } | null = null;
+  let skills: ParentPortalSkillEntry[] | null = null;
+  const withLevel = reportedDesc.filter(
+    (l) => l.report?.studentPerformance?.[student.id]?.level
+  );
+  if (withLevel.length > 0) {
+    const newest = withLevel[0];
+    const perf = newest.report!.studentPerformance![student.id]!;
+    level = {
+      current: String(perf.level),
+      date: newest.date,
+      trend: withLevel
+        .slice(0, 4)
+        .map((l) => LEVEL_TO_SCORE[String(l.report!.studentPerformance![student.id]!.level)] || 0)
+        .filter((v) => v > 0)
+        .reverse()
+    };
+    const mapped: ParentPortalSkillEntry[] = [];
+    for (const key of SKILL_KEYS) {
+      const raw = (perf as any)[key];
+      const value = typeof raw === 'string' ? SKILL_VALUE_MAPS[key]?.[raw] : undefined;
+      if (typeof value === 'number') mapped.push({ key, value });
+    }
+    skills = mapped.length > 0 ? mapped : null;
+  }
+
+  // What was taught in the newest reported lesson.
+  let taught: string | null = null;
+  for (const l of reportedDesc) {
+    const text = String(
+      l.report?.arabicTopicsExplained ||
+        (l.report as any)?.lessonWhatWasTaught ||
+        l.report?.teacherNotes ||
+        ''
+    ).trim();
+    if (text) {
+      taught = text;
+      break;
+    }
+  }
+
+  // --- Last payment: newest lesson where this student paid.
+  let lastPayment: { date: string; amount: number } | null = null;
+  for (const l of byDateDesc) {
+    const detail = l.report?.studentPayments?.[student.id];
+    if (detail && detail.status === 'paid') {
+      lastPayment = { date: l.date, amount: Number(detail.amount) || 0 };
+      break;
+    }
+  }
+
+  // --- Homework completion: last 10 countable reported lessons.
+  let homeworkCompletion: { done: number; total: number } | null = null;
+  {
+    let done = 0;
+    let total = 0;
+    for (const l of reportedDesc) {
+      const v = l.report?.studentHomeworkDone?.[student.id];
+      if (v !== 'yes' && v !== 'no') continue;
+      total += 1;
+      if (v === 'yes') done += 1;
+      if (total >= 10) break;
+    }
+    if (total > 0) homeworkCompletion = { done, total };
+  }
+
+  // --- Recordings: past lesson video links only (never a live join link).
+  const recordings: ParentPortalRecordingEntry[] = [];
+  for (const l of byDateDesc) {
+    const url = String(
+      l.report?.recordingLink || l.report?.recordingLink2 || (l as any).recordingLink || ''
+    ).trim();
+    if (!url || !/^https?:\/\//i.test(url)) continue;
+    recordings.push({
+      date: l.date,
+      title: String(l.title || group?.name || 'Lektion'),
+      url
+    });
+    if (recordings.length >= 5) break;
+  }
+
   return {
     studentId: student.id,
     ownerUid: '',
@@ -235,7 +439,17 @@ export function buildParentPortalSnapshotForStudent(
     nextLesson,
     payment: { status: paymentStatus, amountDue: Math.max(0, amountDue) },
     feedback,
-    lastUpdatedAt: new Date().toISOString()
+    lastUpdatedAt: new Date().toISOString(),
+    cycle,
+    dictationGrades,
+    examGrades,
+    level,
+    skills,
+    taught,
+    nextLessons,
+    lastPayment,
+    homeworkCompletion,
+    recordings
   };
 }
 

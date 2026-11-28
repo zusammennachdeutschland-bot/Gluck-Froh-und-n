@@ -24,6 +24,26 @@ export interface ParentPortalAttendanceEntry {
   status: 'present' | 'absent' | 'late';
 }
 
+/** One graded lesson row (dictation / exam, out of 10). */
+export interface ParentPortalGradeEntry {
+  date: string;
+  title?: string;
+  grade: number;
+}
+
+/** A skill bar (1-5) from the latest per-student performance record. */
+export interface ParentPortalSkillEntry {
+  key: string;
+  value: number;
+}
+
+/** One past lesson recording (video link only — never a live join link). */
+export interface ParentPortalRecordingEntry {
+  date: string;
+  title: string;
+  url: string;
+}
+
 /** Teacher-published snapshot doc: Firestore parent_portal_snapshots/{studentId}. */
 export interface ParentPortalSnapshotDoc {
   studentId: string;
@@ -42,6 +62,26 @@ export interface ParentPortalSnapshotDoc {
   payment: { status: string; amountDue: number };
   feedback: { text: string } | null;
   lastUpdatedAt: string;
+  /** Payment-cycle position, null for per-lesson groups (no cycle). */
+  cycle?: { current: number; total: number } | null;
+  /** Newest-first dictation grades (/10, latest 3). */
+  dictationGrades?: ParentPortalGradeEntry[];
+  /** Newest-first exam grades (/10, latest 2). */
+  examGrades?: ParentPortalGradeEntry[];
+  /** Latest academic level + date + trend of the last 4 lessons (1-5). */
+  level?: { current: string; date: string; trend: number[] } | null;
+  /** Skill bars (1-5) from the latest performance record. */
+  skills?: ParentPortalSkillEntry[] | null;
+  /** What was taught in the newest reported lesson. */
+  taught?: string | null;
+  /** Next lessons (first = nextLesson), up to 3. */
+  nextLessons?: { date: string; time: string; type: string; title: string }[];
+  /** Newest lesson where this student paid. */
+  lastPayment?: { date: string; amount: number } | null;
+  /** Homework completion over the last 10 countable lessons. */
+  homeworkCompletion?: { done: number; total: number } | null;
+  /** Past lesson recordings (video links only), newest first, max 5. */
+  recordings?: ParentPortalRecordingEntry[];
 }
 
 /** One homework row in the server-built parent DTO. */
@@ -71,6 +111,16 @@ export interface ParentPortalDto {
   payment: { status: string; amountDue: number };
   feedback: { text: string } | null;
   lastUpdatedAt: string;
+  cycle?: { current: number; total: number } | null;
+  dictationGrades?: ParentPortalGradeEntry[];
+  examGrades?: ParentPortalGradeEntry[];
+  level?: { current: string; date: string; trend: number[] } | null;
+  skills?: ParentPortalSkillEntry[] | null;
+  taught?: string | null;
+  nextLessons?: { date: string; time: string; type: string; title: string }[];
+  lastPayment?: { date: string; amount: number } | null;
+  homeworkCompletion?: { done: number; total: number } | null;
+  recordings?: ParentPortalRecordingEntry[];
 }
 
 export function emptyParentPortalDto(): ParentPortalDto {

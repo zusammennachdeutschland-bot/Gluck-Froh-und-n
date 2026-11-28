@@ -1556,6 +1556,81 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
         ? { text: String(snapshot.feedback.text) }
         : null;
     dto.lastUpdatedAt = String(snapshot.lastUpdatedAt || new Date().toISOString());
+
+    // Redesign fields (all optional on old snapshots — sanitize defensively).
+    const snapAny: any = snapshot as any;
+    dto.cycle =
+      snapAny.cycle && Number.isFinite(Number(snapAny.cycle.current)) && Number.isFinite(Number(snapAny.cycle.total)) && Number(snapAny.cycle.current) >= 1 && Number(snapAny.cycle.total) >= 1
+        ? { current: Number(snapAny.cycle.current), total: Number(snapAny.cycle.total) }
+        : null;
+    const cleanGrades = (rows: any, cap: number) =>
+      (Array.isArray(rows) ? rows : [])
+        .slice(0, cap)
+        .map((g: any) => ({
+          date: String(g?.date || ''),
+          ...(g?.title ? { title: String(g.title) } : {}),
+          grade: Number(g?.grade)
+        }))
+        .filter((g: any) => g.date && Number.isFinite(g.grade) && g.grade >= 0 && g.grade <= 10);
+    dto.dictationGrades = cleanGrades(snapAny.dictationGrades, 3);
+    dto.examGrades = cleanGrades(snapAny.examGrades, 2);
+    const LEVEL_VALUES = new Set(['needs_support', 'developing', 'good', 'very_good', 'excellent']);
+    dto.level =
+      snapAny.level && LEVEL_VALUES.has(String(snapAny.level.current || ''))
+        ? {
+            current: String(snapAny.level.current),
+            date: String(snapAny.level.date || ''),
+            trend: (Array.isArray(snapAny.level.trend) ? snapAny.level.trend : [])
+              .slice(0, 4)
+              .map((v: any) => Number(v))
+              .filter((v: number) => Number.isFinite(v) && v >= 1 && v <= 5)
+          }
+        : null;
+    dto.skills = (Array.isArray(snapAny.skills) ? snapAny.skills : [])
+      .slice(0, 6)
+      .map((s: any) => ({ key: String(s?.key || ''), value: Number(s?.value) }))
+      .filter((s: any) => s.key && Number.isFinite(s.value) && s.value >= 1 && s.value <= 5);
+    dto.taught =
+      typeof snapAny.taught === 'string' && snapAny.taught.trim()
+        ? String(snapAny.taught).slice(0, 2000)
+        : null;
+    const cleanLesson = (l: any) =>
+      l && l.date
+        ? {
+            date: String(l.date || ''),
+            time: String(l.time || ''),
+            type: String(l.type || ''),
+            title: String(l.title || '')
+          }
+        : null;
+    dto.nextLessons = (Array.isArray(snapAny.nextLessons) ? snapAny.nextLessons : [])
+      .slice(0, 3)
+      .map(cleanLesson)
+      .filter(Boolean) as ParentPortalDto['nextLessons'];
+    if ((!dto.nextLessons || dto.nextLessons.length === 0) && dto.nextLesson) {
+      dto.nextLessons = [dto.nextLesson];
+    }
+    dto.lastPayment =
+      snapAny.lastPayment && snapAny.lastPayment.date && Number.isFinite(Number(snapAny.lastPayment.amount)) && Number(snapAny.lastPayment.amount) >= 0
+        ? { date: String(snapAny.lastPayment.date), amount: Number(snapAny.lastPayment.amount) }
+        : null;
+    dto.homeworkCompletion =
+      snapAny.homeworkCompletion &&
+      Number.isFinite(Number(snapAny.homeworkCompletion.done)) &&
+      Number.isFinite(Number(snapAny.homeworkCompletion.total)) &&
+      Number(snapAny.homeworkCompletion.total) >= 1 &&
+      Number(snapAny.homeworkCompletion.done) >= 0 &&
+      Number(snapAny.homeworkCompletion.done) <= Number(snapAny.homeworkCompletion.total)
+        ? { done: Number(snapAny.homeworkCompletion.done), total: Number(snapAny.homeworkCompletion.total) }
+        : null;
+    dto.recordings = (Array.isArray(snapAny.recordings) ? snapAny.recordings : [])
+      .slice(0, 5)
+      .map((r: any) => ({
+        date: String(r?.date || ''),
+        title: String(r?.title || ''),
+        url: String(r?.url || '')
+      }))
+      .filter((r: any) => r.date && r.title && /^https?:\/\//i.test(r.url));
   }
 
   // Homework rows: snapshot rows first (they carry the written text), keyed

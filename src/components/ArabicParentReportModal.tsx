@@ -1043,6 +1043,46 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
       : (lesson.report?.studentExamGrade?.[lesson.studentId || ''] ?? lesson.report?.studentExamGrade?.['single']);
     const hasExam = !isAbsent && examGrade !== undefined && examGrade !== null && examGrade !== -1;
 
+    // Homework completion over the last 10 countable reported lessons
+    // (studentHomeworkDone 'yes'/'no'; 'none' and missing are skipped).
+    // Absent students get no completion line (same rule as dictation/quiz).
+    let hwCompletion: { done: number; total: number } | null = null;
+    if (!isAbsent && activeStudentId) {
+      const sid = activeStudentId;
+      const sorted = (lessons || [])
+        .filter(
+          (l) =>
+            !l.deleted &&
+            l.report &&
+            (l.groupId === lesson.groupId || l.studentId === sid)
+        )
+        .sort((a, b) => {
+          const ka = `${a.date || ''}T${a.time || '00:00'}`;
+          const kb = `${b.date || ''}T${b.time || '00:00'}`;
+          return ka < kb ? 1 : ka > kb ? -1 : 0;
+        });
+      let done = 0;
+      let total = 0;
+      for (const l of sorted) {
+        let v = l.report?.studentHomeworkDone?.[sid];
+        if (l.id === lesson.id) v = hwDone;
+        if (v !== 'yes' && v !== 'no') continue;
+        total += 1;
+        if (v === 'yes') done += 1;
+        if (total >= 10) break;
+      }
+      if (total > 0) hwCompletion = { done, total };
+    }
+    const hwCompletionLineAr = hwCompletion
+      ? `إنجاز الواجب: عمل ${hwCompletion.done} من آخر ${hwCompletion.total} واجبات`
+      : '';
+    const hwCompletionLineEn = hwCompletion
+      ? `Homework completion: ${hwCompletion.done} of last ${hwCompletion.total}`
+      : '';
+    const hwCompletionLineDe = hwCompletion
+      ? `Hausaufgaben-Quote: ${hwCompletion.done} von ${hwCompletion.total}`
+      : '';
+
     if (isAbsent) {
       attendanceAlert = '❌ تنبيه: غياب عن الحصة';
       homeworkOption = 'غياب';
@@ -1146,6 +1186,7 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
         }
         if (dictationScore) body += `\n• Quiz / Dictation: ${dictationScore}`;
         if (examScore) body += `\n• Exam Score: ${examScore}`;
+        if (hwCompletionLineEn) body += `\n• ${hwCompletionLineEn}`;
       }
       if (taughtToday) body += `\n\n📖 ${isLessonToday ? "Today's Topic" : 'Lesson Topic'}:\n${taughtToday}`;
       if (nextHomework) body += `\n\n📝 Homework:\n${nextHomework}`;
@@ -1185,6 +1226,7 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
         }
         if (dictationScore) body += `\n• Diktat / Quiz: ${dictationScore}`;
         if (examScore) body += `\n• Prüfung / Test: ${examScore}`;
+        if (hwCompletionLineDe) body += `\n• ${hwCompletionLineDe}`;
       }
       if (taughtToday) body += `\n\n📖 ${isLessonToday ? 'Heute durchgenommen' : 'Im Unterricht durchgenommen'}:\n${taughtToday}`;
       if (nextHomework) body += `\n\n📝 Hausaufgabe:\n${nextHomework}`;
@@ -1276,6 +1318,7 @@ ${selectedOutro}`;
 
       const dictationSection = hasDictation ? `\n\n✍️ درجة الإملاء:\n${dictationGrade} / 10` : '';
       const examSection = hasExam ? `\n\n🎯 درجة الكويز (Quiz):\n${examGrade} / 10` : '';
+      const completionSection = hwCompletionLineAr ? `\n\n📊 إنجاز الواجب:\n${hwCompletionLineAr}` : '';
       const topicBlock = taughtToday ? `\n\n📖 ${sessionTopicHeader}:\n${taughtToday}` : '';
       const hwBlock = nextHomework ? `\n\n📝 الواجب المطلوب للمرة الجاية:\n${nextHomework}` : '';
 
@@ -1285,7 +1328,7 @@ ${selectedOutro}`;
 
       const generated = `${selectedGreeting}
 ${selectedIntro}
-${[dayDateLine, timeLine, cycleLine, codeLine].filter(Boolean).join('\n')}${topicBlock}${hwBlock}${recordingSection}${prevHwSection}${dictationSection}${examSection}${notesSection}${perfSection}${alertSection}
+${[dayDateLine, timeLine, cycleLine, codeLine].filter(Boolean).join('\n')}${topicBlock}${hwBlock}${recordingSection}${prevHwSection}${dictationSection}${examSection}${completionSection}${notesSection}${perfSection}${alertSection}
 
 ${selectedOutro}`;
 
@@ -1334,6 +1377,10 @@ ${dayDateLine} ${timeLine ? `• ${timeLine}` : ''}
         evalLines.push(`• الكويز: ${examGrade} / 10`);
       } else if (hasDictation) {
         evalLines.push(`• الإملاء: ${dictationGrade} / 10`);
+      }
+
+      if (hwCompletionLineAr) {
+        evalLines.push(`• ${hwCompletionLineAr}`);
       }
 
       if (attendanceAlert) {
@@ -1404,6 +1451,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
 
     const dictationSection = hasDictation ? `\n\n✍️ درجة الإملاء:\n${dictationGrade} / 10` : '';
     const examSection = hasExam ? `\n\n🎯 درجة الامتحان (Quiz):\n${examGrade} / 10` : '';
+    const completionSection = hwCompletionLineAr ? `\n\n📊 إنجاز الواجب:\n${hwCompletionLineAr}` : '';
     const topicBlock = taughtToday ? `\n\n📖 ${isLessonToday ? 'تم اليوم شرح' : 'تم شرح'}:\n${taughtToday}` : '';
     const hwBlock = nextHomework ? `\n\n📝 الواجب:\n${nextHomework}` : '';
 
@@ -1411,7 +1459,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       ? (isLessonToday ? `\n\n🌟 أداء الحصة:\n• ${perfFeedback}` : `\n\n🌟 أداء الحصة:\n• ${cleanPerfFeedback}`)
       : '';
 
-    const generated = `${headerParts}${topicBlock}${hwBlock}${recordingSection}${prevHwSection}${dictationSection}${examSection}${notesSection}${perfSection}${alertSection}
+    const generated = `${headerParts}${topicBlock}${hwBlock}${recordingSection}${prevHwSection}${dictationSection}${examSection}${completionSection}${notesSection}${perfSection}${alertSection}
 
 مع تحيات: *${teacherSig}* 🇩🇪`;
 
@@ -1419,6 +1467,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
   }, [
     selectedStudentId,
     lesson.report,
+    lessons,
     localReport,
     localAttendance,
     lesson.sessionNumber,

@@ -1,14 +1,20 @@
 /**
- * Parent portal page — public, read-only, Arabic.
+ * Parent portal page — public, read-only.
  * Route: #/parent/<token> (token in the URL hash fragment, never in path/query).
  * Data comes ONLY from POST /api/parent/resolve (token in the JSON body).
  * The parent browser never reads Firestore directly.
+ *
+ * Redesign v4 (approved 2026-11-28): language picker first (ar/de/en,
+ * remembered), professional compact layout, CSS-only animations, bottom bar
+ * navigating the sections, recordings of past lessons (video links only —
+ * never a live meeting link), grades, academic level + skills, cycle
+ * position, homework completion, last payment, what was taught.
  *
  * Design tokens (approved preview, unslop direction: calm / exact / a little
  * warm — the teacher's notebook): warm paper ramp, 4px spacing scale,
  * weights 400/500 only, quiet colored status text (no pills), no emoji,
  * Latin fragments inside <bdi>, 32px green rule under the child's name,
- * 3px accent border-inline-start on the next-lesson card.
+ * 3px accent border-inline-start on the next-lessons card.
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
@@ -17,6 +23,7 @@ import { extractParentPortalTokenFromLocation } from '../shared/parentPortalToke
 import { buildShortHomeworkShareUrl } from '../shared/homeworkStorageSync';
 import type { ParentPortalDto } from '../shared/parentPortalTypes';
 
+type PortalLang = 'ar' | 'de' | 'en';
 type PortalState =
   | { kind: 'loading' }
   | { kind: 'not_found' }
@@ -24,34 +31,269 @@ type PortalState =
   | { kind: 'error'; message: string }
   | { kind: 'ready'; dto: ParentPortalDto };
 
-const PAYMENT_STATUS_AR: Record<string, string> = {
-  paid: 'مدفوع',
-  pending: 'بانتظار الدفع',
-  partial: 'مدفوع جزئياً',
-  exempted: 'معفي',
-  not_paid: 'لم يُدفع',
-  due: 'مستحق'
+const LANG_STORAGE_KEY = 'parent-portal-lang';
+const TEACHER_WHATSAPP_URL = 'https://wa.me/201156435802';
+
+const LEVEL_LABELS: Record<PortalLang, Record<string, string>> = {
+  ar: {
+    excellent: 'ممتاز',
+    very_good: 'جيد جداً',
+    good: 'جيد',
+    developing: 'يتطور',
+    needs_support: 'يحتاج دعم'
+  },
+  de: {
+    excellent: 'Ausgezeichnet',
+    very_good: 'Sehr gut',
+    good: 'Gut',
+    developing: 'In Entwicklung',
+    needs_support: 'Braucht Unterstützung'
+  },
+  en: {
+    excellent: 'Excellent',
+    very_good: 'Very good',
+    good: 'Good',
+    developing: 'Developing',
+    needs_support: 'Needs support'
+  }
 };
 
-function formatCairoDateTime(iso: string): string {
-  try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleString('ar-EG', {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-      timeZone: 'Africa/Cairo'
-    });
-  } catch {
-    return iso;
+const SKILL_LABELS: Record<PortalLang, Record<string, string>> = {
+  ar: {
+    speaking: 'التحدث',
+    reading: 'القراءة',
+    writing: 'الكتابة',
+    understanding: 'الفهم',
+    participation: 'المشاركة',
+    focus: 'التركيز'
+  },
+  de: {
+    speaking: 'Sprechen',
+    reading: 'Lesen',
+    writing: 'Schreiben',
+    understanding: 'Verstehen',
+    participation: 'Teilnahme',
+    focus: 'Konzentration'
+  },
+  en: {
+    speaking: 'Speaking',
+    reading: 'Reading',
+    writing: 'Writing',
+    understanding: 'Understanding',
+    participation: 'Participation',
+    focus: 'Focus'
   }
+};
+
+const PAYMENT_LABELS: Record<PortalLang, Record<string, string>> = {
+  ar: { paid: 'مدفوع', pending: 'بانتظار الدفع', partial: 'مدفوع جزئياً', exempted: 'معفي', not_paid: 'لم يُدفع', due: 'مستحق' },
+  de: { paid: 'Bezahlt', pending: 'Ausstehend', partial: 'Teilweise bezahlt', exempted: 'Befreit', not_paid: 'Nicht bezahlt', due: 'Fällig' },
+  en: { paid: 'Paid', pending: 'Pending', partial: 'Partially paid', exempted: 'Exempted', not_paid: 'Not paid', due: 'Due' }
+};
+
+const T: Record<PortalLang, Record<string, string>> = {
+  ar: {
+    portal: 'بوابة متابعة الطالب',
+    teacher: 'Herr Abdul-rahman',
+    pickLang: 'اختاري لغة العرض',
+    pickLangSub: 'Choose your language · Wähle deine Sprache',
+    loading: 'جارٍ تحميل البوابة…',
+    notFound: 'الرابط غير موجود أو تم إيقافه',
+    notFoundHint: 'اطلب رابط جديد من المعلم.',
+    noSnapshot: 'البيانات لسه متجهزتش',
+    noSnapshotHint: 'الرابط صحيح، لكن بيانات الطالب لسه متنشرتش — اطلب من المعلم يحدّث البيانات.',
+    errorTitle: 'حصل خطأ',
+    errorGeneric: 'تعذر تحميل البوابة الآن — تحقق من الإنترنت ثم حاول مرة أخرى.',
+    tooMany: 'طلبات كثيرة جداً — يرجى الانتظار دقيقة ثم المحاولة مرة أخرى.',
+    level: 'المستوى الأكاديمي',
+    latestEval: 'آخر تقييم',
+    skills: 'المهارات',
+    grades: 'الدرجات',
+    dictation: 'الإملاء',
+    quiz: 'الكويز',
+    exam: 'الامتحان',
+    noGrades: 'لا توجد درجات بعد.',
+    homework: 'الهومورك',
+    completion: 'إنجاز الواجب',
+    ofLast: 'من آخر',
+    showAll: 'عرض كل الواجبات',
+    hideAll: 'إخفاء الواجبات القديمة',
+    noHw: 'لا يوجد هومورك حالياً.',
+    done: 'تم',
+    pending: 'لسه',
+    attempts: 'المحاولات',
+    enterHw: 'ادخل الواجب',
+    deadlineUntil: 'حتى',
+    attendance: 'الحضور',
+    present: 'حاضر',
+    late: 'متأخر',
+    absent: 'غائب',
+    lesson: 'حصة',
+    recordings: 'التسجيلات',
+    watch: 'شاهد التسجيل',
+    noRecordings: 'لا توجد تسجيلات بعد.',
+    nextLessons: 'الحصص الجاية',
+    noNext: 'لا توجد حصة قادمة مجدولة.',
+    online: 'أونلاين',
+    taught: 'ما تم شرحه في آخر حصة',
+    payment: 'الدفع',
+    amountDue: 'المبلغ المستحق',
+    lastPayment: 'آخر دفعة',
+    currency: 'جنيه',
+    feedback: 'آخر ملاحظة من المعلم',
+    noFeedback: 'لا توجد ملاحظة بعد.',
+    updated: 'آخر تحديث',
+    privacy: 'الرابط خاص بطفلك فقط — لا تشاركه مع أحد',
+    contact: 'تواصل مع المعلم',
+    navHome: 'الرئيسية',
+    navRec: 'التسجيلات',
+    navHw: 'الواجب',
+    navGr: 'الدرجات',
+    navAtt: 'الحضور',
+    cycle: 'الحصة',
+    cycleOf: 'من',
+  },
+  de: {
+    portal: 'Elternportal',
+    teacher: 'Herr Abdul-rahman',
+    pickLang: 'Sprache wählen',
+    pickLangSub: 'Choose your language · اختاري لغة العرض',
+    loading: 'Portal wird geladen…',
+    notFound: 'Der Link existiert nicht oder wurde deaktiviert',
+    notFoundHint: 'Bitte frage den Lehrer nach einem neuen Link.',
+    noSnapshot: 'Die Daten sind noch nicht bereit',
+    noSnapshotHint: 'Der Link ist richtig, aber die Daten wurden noch nicht veröffentlicht — bitte den Lehrer um eine Aktualisierung.',
+    errorTitle: 'Ein Fehler ist aufgetreten',
+    errorGeneric: 'Das Portal konnte nicht geladen werden — bitte Internet prüfen und erneut versuchen.',
+    tooMany: 'Zu viele Anfragen — bitte eine Minute warten und erneut versuchen.',
+    level: 'Akademisches Niveau',
+    latestEval: 'Letzte Bewertung',
+    skills: 'Fähigkeiten',
+    grades: 'Noten',
+    dictation: 'Diktat',
+    quiz: 'Quiz',
+    exam: 'Prüfung',
+    noGrades: 'Keine Noten.',
+    homework: 'Hausaufgaben',
+    completion: 'Hausaufgaben-Quote',
+    ofLast: 'von',
+    showAll: 'Alle Hausaufgaben anzeigen',
+    hideAll: 'Ältere ausblenden',
+    noHw: 'Keine Hausaufgaben.',
+    done: 'Erledigt',
+    pending: 'Offen',
+    attempts: 'Versuche',
+    enterHw: 'Hausaufgabe öffnen',
+    deadlineUntil: 'bis',
+    attendance: 'Anwesenheit',
+    present: 'Anwesend',
+    late: 'Verspätet',
+    absent: 'Abwesend',
+    lesson: 'Stunde',
+    recordings: 'Aufzeichnungen',
+    watch: 'Ansehen',
+    noRecordings: 'Keine Aufzeichnungen.',
+    nextLessons: 'Nächste Stunden',
+    noNext: 'Keine Stunde geplant.',
+    online: 'Online',
+    taught: 'Zuletzt behandelter Stoff',
+    payment: 'Zahlung',
+    amountDue: 'Offener Betrag',
+    lastPayment: 'Letzte Zahlung',
+    currency: '£',
+    feedback: 'Neueste Notiz',
+    noFeedback: 'Keine Notiz.',
+    updated: 'Zuletzt aktualisiert',
+    privacy: 'Dieser Link ist nur für dein Kind — bitte nicht teilen.',
+    contact: 'Lehrer kontaktieren',
+    navHome: 'Start',
+    navRec: 'Aufzeichnungen',
+    navHw: 'Hausaufgaben',
+    navGr: 'Noten',
+    navAtt: 'Anwesenheit',
+    cycle: 'Stunde',
+    cycleOf: 'von',
+  },
+  en: {
+    portal: 'Parent Portal',
+    teacher: 'Herr Abdul-rahman',
+    pickLang: 'Choose your language',
+    pickLangSub: 'اختاري لغة العرض · Wähle deine Sprache',
+    loading: 'Loading the portal…',
+    notFound: 'The link does not exist or was disabled',
+    notFoundHint: 'Please ask the teacher for a new link.',
+    noSnapshot: 'The data is not ready yet',
+    noSnapshotHint: 'The link is correct, but the student data has not been published yet — please ask the teacher to update it.',
+    errorTitle: 'Something went wrong',
+    errorGeneric: 'The portal could not be loaded — please check your internet and try again.',
+    tooMany: 'Too many requests — please wait a minute and try again.',
+    level: 'Academic Level',
+    latestEval: 'Latest evaluation',
+    skills: 'Skills',
+    grades: 'Grades',
+    dictation: 'Dictation',
+    quiz: 'Quiz',
+    exam: 'Exam',
+    noGrades: 'No grades yet.',
+    homework: 'Homework',
+    completion: 'Homework completion',
+    ofLast: 'of last',
+    showAll: 'Show all homework',
+    hideAll: 'Hide older homework',
+    noHw: 'No homework right now.',
+    done: 'Done',
+    pending: 'Pending',
+    attempts: 'Attempts',
+    enterHw: 'Open homework',
+    deadlineUntil: 'until',
+    attendance: 'Attendance',
+    present: 'Present',
+    late: 'Late',
+    absent: 'Absent',
+    lesson: 'Lesson',
+    recordings: 'Recordings',
+    watch: 'Watch',
+    noRecordings: 'No recordings yet.',
+    nextLessons: 'Next Lessons',
+    noNext: 'No lesson scheduled.',
+    online: 'Online',
+    taught: 'Covered in the last lesson',
+    payment: 'Payment',
+    amountDue: 'Amount due',
+    lastPayment: 'Last payment',
+    currency: 'EGP',
+    feedback: 'Latest Note',
+    noFeedback: 'No note yet.',
+    updated: 'Last updated',
+    privacy: 'This link is only for your child — please don’t share it.',
+    contact: 'Contact teacher',
+    navHome: 'Home',
+    navRec: 'Recordings',
+    navHw: 'Homework',
+    navGr: 'Grades',
+    navAtt: 'Attendance',
+    cycle: 'Lesson',
+    cycleOf: 'of',
+  }
+};
+
+const LOCALES: Record<PortalLang, string> = { ar: 'ar-EG', de: 'de-DE', en: 'en-GB' };
+
+function loadSavedLang(): PortalLang | null {
+  try {
+    const v = window.localStorage.getItem(LANG_STORAGE_KEY);
+    if (v === 'ar' || v === 'de' || v === 'en') return v;
+  } catch {
+    // Storage unavailable — the picker shows every visit.
+  }
+  return null;
 }
 
-function formatCairoDate(value: string): string {
+function formatDate(value: string, lang: PortalLang): string {
   try {
     const d = new Date(value.length === 10 ? `${value}T00:00:00` : value);
     if (Number.isNaN(d.getTime())) return value;
-    return d.toLocaleDateString('ar-EG', {
+    return d.toLocaleDateString(LOCALES[lang], {
       weekday: 'long',
       day: 'numeric',
       month: 'long',
@@ -62,14 +304,64 @@ function formatCairoDate(value: string): string {
   }
 }
 
-function attendanceStatusAr(status: string): string {
-  if (status === 'absent') return 'غائب';
-  if (status === 'late') return 'متأخر';
-  return 'حاضر';
+function formatDateShort(value: string, lang: PortalLang): string {
+  try {
+    const d = new Date(value.length === 10 ? `${value}T00:00:00` : value);
+    if (Number.isNaN(d.getTime())) return value;
+    return d.toLocaleDateString(LOCALES[lang], {
+      day: 'numeric',
+      month: 'short',
+      timeZone: 'Africa/Cairo'
+    });
+  } catch {
+    return value;
+  }
 }
+
+function formatDateTime(iso: string, lang: PortalLang): string {
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString(LOCALES[lang], {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: 'Africa/Cairo'
+    });
+  } catch {
+    return iso;
+  }
+}
+
+function firstNameOf(name: string): string {
+  return (name || '').trim().split(/\s+/)[0] || name || '';
+}
+
+const LEVEL_COLORS: Record<string, string> = {
+  excellent: '#15803d',
+  very_good: '#16a34a',
+  good: '#65a30d',
+  developing: '#ca8a04',
+  needs_support: '#dc2626'
+};
 
 export const ParentPortalPage: React.FC = () => {
   const [state, setState] = useState<PortalState>({ kind: 'loading' });
+  const [lang, setLang] = useState<PortalLang | null>(() => loadSavedLang());
+  const [showAllHw, setShowAllHw] = useState(false);
+  const [activeTab, setActiveTab] = useState('home');
+
+  const uiLang: PortalLang = lang || 'ar';
+  const t = T[uiLang];
+  const dir = uiLang === 'ar' ? 'rtl' : 'ltr';
+
+  const chooseLang = (next: PortalLang) => {
+    setLang(next);
+    try {
+      window.localStorage.setItem(LANG_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage failures — the page still works for this visit.
+    }
+  };
 
   const resolve = useCallback(async () => {
     const token = extractParentPortalTokenFromLocation(
@@ -94,14 +386,14 @@ export const ParentPortalPage: React.FC = () => {
       if (res.status === 429) {
         setState({
           kind: 'error',
-          message: 'طلبات كثيرة جداً — يرجى الانتظار دقيقة ثم المحاولة مرة أخرى.'
+          message: T[loadSavedLang() || 'ar'].tooMany
         });
         return;
       }
       if (!res.ok) {
         setState({
           kind: 'error',
-          message: 'تعذر تحميل البوابة الآن — تحقق من الإنترنت ثم حاول مرة أخرى.'
+          message: T[loadSavedLang() || 'ar'].errorGeneric
         });
         return;
       }
@@ -117,7 +409,7 @@ export const ParentPortalPage: React.FC = () => {
         message:
           err instanceof Error && err.message
             ? err.message
-            : 'تعذر تحميل البوابة الآن — تحقق من الإنترنت ثم حاول مرة أخرى.'
+            : T[loadSavedLang() || 'ar'].errorGeneric
       });
     }
   }, []);
@@ -133,20 +425,31 @@ export const ParentPortalPage: React.FC = () => {
     };
   }, [resolve]);
 
+  const scrollToSection = (id: string, tab: string) => {
+    setActiveTab(tab);
+    const el = document.getElementById(id);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   const shell = (children: React.ReactNode) => (
-    <div dir="rtl" lang="ar" className="pp-root">
+    <div dir={dir} lang={LOCALES[uiLang]} className="pp-root">
       <style>{`
         .pp-root { --pp-page:#f7f4ee; --pp-card:#fdfbf7; --pp-text:#1f1b16; --pp-secondary:#5e554a; --pp-muted:#7b7266; --pp-border:rgba(31,27,22,.09); --pp-accent:#047857; --pp-good:#15803d; --pp-warn:#b45309; --pp-bad:#b91c1c; min-height:100dvh; background:var(--pp-page); color:var(--pp-text); font-family:inherit; letter-spacing:0; }
         @media (prefers-color-scheme: dark) { .pp-root { --pp-page:#161513; --pp-card:#1c1a18; --pp-text:#efe9de; --pp-secondary:#aaa398; --pp-muted:#8a847a; --pp-border:rgba(239,233,222,.1); --pp-accent:#34d399; --pp-good:#4cc38a; --pp-warn:#fbbf24; --pp-bad:#f87171; } }
-        .pp-wrap { max-width:640px; margin:0 auto; padding:24px 16px 48px; }
+        .pp-wrap { max-width:640px; margin:0 auto; padding:24px 16px 48px; animation:pp-fade .35s ease; }
         .pp-head { display:flex; align-items:center; gap:12px; padding-bottom:16px; border-bottom:1px solid var(--pp-border); }
         .pp-head h1 { font-size:20px; font-weight:500; line-height:1.35; margin:0; }
         .pp-head p { font-size:13px; font-weight:400; color:var(--pp-secondary); margin:2px 0 0; }
+        .pp-lswitch { margin-inline-start:auto; display:flex; gap:4px; flex:none; }
+        .pp-lswitch button { border:1px solid var(--pp-border); background:var(--pp-card); color:var(--pp-text); border-radius:8px; padding:5px 9px; font-size:12px; font-weight:500; cursor:pointer; }
+        .pp-lswitch button.on { background:var(--pp-accent); color:#fff; border-color:var(--pp-accent); }
         .pp-child { margin:24px 0 4px; font-size:20px; font-weight:500; line-height:1.35; }
         .pp-rule { width:32px; height:2px; background:var(--pp-accent); margin:8px 0 12px; }
+        .pp-chip { display:inline-block; font-size:12px; font-weight:500; padding:3px 10px; border-radius:20px; background:rgba(4,120,87,.1); color:var(--pp-accent); margin-top:4px; }
         .pp-stats { font-size:13px; font-weight:400; color:var(--pp-secondary); line-height:1.7; margin:0 0 16px; font-variant-numeric:tabular-nums; }
         .pp-card { background:var(--pp-card); border:1px solid var(--pp-border); border-radius:12px; padding:16px; margin-bottom:16px; }
         .pp-card h2 { font-size:13px; font-weight:500; color:var(--pp-secondary); margin:0 0 8px; }
+        .pp-sec { scroll-margin-top:8px; }
         .pp-next { border-inline-start:3px solid var(--pp-accent); }
         .pp-row { padding:8px 0; border-top:1px solid var(--pp-border); }
         .pp-row:first-of-type { border-top:none; }
@@ -154,23 +457,81 @@ export const ParentPortalPage: React.FC = () => {
         .pp-text { font-size:15px; font-weight:400; line-height:1.7; margin:4px 0 0; color:var(--pp-secondary); white-space:pre-wrap; }
         .pp-status { font-size:13px; font-weight:500; line-height:1.7; font-variant-numeric:tabular-nums; }
         .pp-good { color:var(--pp-good); } .pp-warn { color:var(--pp-warn); } .pp-bad { color:var(--pp-bad); } .pp-muted { color:var(--pp-muted); }
-        .pp-btn { display:inline-block; margin-top:8px; padding:8px 16px; border-radius:12px; background:var(--pp-accent); color:#fff; font-size:14px; font-weight:500; text-decoration:none; line-height:1.7; }
+        .pp-btn { display:inline-block; margin-top:8px; padding:8px 16px; border-radius:12px; background:var(--pp-accent); color:#fff; font-size:14px; font-weight:500; text-decoration:none; line-height:1.7; border:none; cursor:pointer; }
+        .pp-btn.ghost { background:transparent; color:var(--pp-accent); border:1px solid var(--pp-accent); }
         .pp-updated { font-size:13px; color:var(--pp-muted); line-height:1.7; text-align:center; margin-top:24px; font-variant-numeric:tabular-nums; }
         .pp-center { text-align:center; padding:64px 16px; }
         .pp-center h1 { font-size:20px; font-weight:500; line-height:1.35; margin:16px 0 8px; }
         .pp-center p { font-size:15px; font-weight:400; line-height:1.7; color:var(--pp-secondary); margin:0; }
         .pp-spinner { width:28px; height:28px; margin:0 auto; border-radius:50%; border:2px solid var(--pp-border); border-top-color:var(--pp-accent); animation:pp-spin 1s linear infinite; }
         @keyframes pp-spin { to { transform:rotate(360deg); } }
+        @keyframes pp-fade { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:none; } }
+        .pp-ringwrap { display:flex; align-items:center; gap:16px; }
+        .pp-ring { width:72px; height:72px; flex:none; }
+        .pp-ring circle { fill:none; stroke-width:7; }
+        .pp-ring .bg { stroke:var(--pp-border); }
+        .pp-ring .fg { stroke:var(--pp-good); stroke-linecap:round; transition:stroke-dashoffset 1s ease; transform:rotate(-90deg); transform-origin:center; }
+        .pp-ringtxt { font-size:16px; font-weight:500; }
+        .pp-ringtxt small { display:block; font-size:13px; font-weight:400; color:var(--pp-secondary); }
+        .pp-scorebar { height:8px; border-radius:6px; background:var(--pp-border); margin-top:8px; overflow:hidden; }
+        .pp-scorebar i { display:block; height:100%; background:var(--pp-good); border-radius:6px; transition:width 1s ease; }
+        .pp-lvl { display:flex; align-items:center; gap:12px; }
+        .pp-lvldot { width:48px; height:48px; border-radius:50%; flex:none; display:flex; align-items:center; justify-content:center; font-size:20px; font-weight:500; color:#fff; }
+        .pp-lvlname { font-size:17px; font-weight:500; margin:0; }
+        .pp-lvlsub { font-size:13px; color:var(--pp-secondary); margin:2px 0 0; }
+        .pp-trend { display:flex; gap:6px; margin-top:12px; }
+        .pp-trend i { flex:1; height:8px; border-radius:5px; background:var(--pp-border); }
+        .pp-skill { display:flex; align-items:center; gap:10px; padding:5px 0; font-size:13px; }
+        .pp-skill span { width:84px; flex:none; color:var(--pp-secondary); }
+        .pp-skillbar { flex:1; height:7px; border-radius:5px; background:var(--pp-border); overflow:hidden; }
+        .pp-skillbar i { display:block; height:100%; background:var(--pp-good); border-radius:5px; transition:width 1s ease; }
+        .pp-skill b { width:28px; text-align:end; flex:none; font-weight:500; }
+        .pp-gradesub { font-size:12px; font-weight:500; color:var(--pp-secondary); margin:12px 0 2px; text-transform:uppercase; letter-spacing:.4px; }
+        .pp-gradesub:first-child { margin-top:0; }
+        .pp-grade { display:flex; justify-content:space-between; align-items:baseline; gap:8px; padding:6px 0; border-bottom:1px solid var(--pp-border); font-size:14px; }
+        .pp-grade:last-child { border-bottom:none; }
+        .pp-grade b { font-size:15px; font-weight:500; }
+        .pp-bar { position:sticky; bottom:0; z-index:5; display:flex; background:var(--pp-card); border-top:1px solid var(--pp-border); padding:6px 4px calc(6px + env(safe-area-inset-bottom,0px)); }
+        .pp-bar button { flex:1; border:none; background:transparent; color:var(--pp-muted); font-size:12px; font-weight:500; padding:8px 2px; cursor:pointer; border-radius:9px; }
+        .pp-bar button.on { color:var(--pp-accent); background:rgba(4,120,87,.08); }
+        .pp-foot { border-top:1px solid var(--pp-border); padding:16px; font-size:13px; color:var(--pp-secondary); text-align:center; line-height:1.7; }
+        .pp-foot .pp-btn { margin:8px 4px 0; }
+        .pp-picker { text-align:center; padding:48px 16px 32px; }
+        .pp-picker h1 { font-size:20px; font-weight:500; line-height:1.35; margin:16px 0 4px; }
+        .pp-picker p { font-size:14px; font-weight:400; color:var(--pp-secondary); margin:0 0 24px; }
+        .pp-lang { display:block; width:100%; padding:14px; margin:8px 0; border-radius:12px; border:1px solid var(--pp-border); background:var(--pp-card); color:var(--pp-text); font-size:16px; font-weight:500; cursor:pointer; text-align:center; }
+        .pp-lang small { display:block; font-size:13px; font-weight:400; color:var(--pp-secondary); margin-top:2px; }
+        .pp-lang:active { transform:scale(.98); }
       `}</style>
       <div className="pp-wrap">{children}</div>
     </div>
   );
 
+  // --- Language picker (first screen, before any content) ---
+  if (!lang) {
+    return shell(
+      <div className="pp-picker">
+        <TeacherCrestLogo size="sm" />
+        <h1>{T.ar.pickLang} · Choose · Wählen</h1>
+        <p>{T.ar.pickLangSub}</p>
+        <button type="button" className="pp-lang" onClick={() => chooseLang('ar')}>
+          العربية<small>بوابة متابعة الطالب</small>
+        </button>
+        <button type="button" className="pp-lang" onClick={() => chooseLang('de')}>
+          Deutsch<small>Elternportal</small>
+        </button>
+        <button type="button" className="pp-lang" onClick={() => chooseLang('en')}>
+          English<small>Parent Portal</small>
+        </button>
+      </div>
+    );
+  }
+
   if (state.kind === 'loading') {
     return shell(
       <div className="pp-center">
         <div className="pp-spinner" />
-        <h1>جارٍ تحميل البوابة…</h1>
+        <h1>{t.loading}</h1>
       </div>
     );
   }
@@ -179,8 +540,8 @@ export const ParentPortalPage: React.FC = () => {
     return shell(
       <div className="pp-center">
         <TeacherCrestLogo size="sm" />
-        <h1>الرابط غير موجود أو تم إيقافه</h1>
-        <p>اطلب رابط جديد من المعلم.</p>
+        <h1>{t.notFound}</h1>
+        <p>{t.notFoundHint}</p>
       </div>
     );
   }
@@ -189,8 +550,8 @@ export const ParentPortalPage: React.FC = () => {
     return shell(
       <div className="pp-center">
         <TeacherCrestLogo size="sm" />
-        <h1>البيانات لسه متجهزتش</h1>
-        <p>الرابط صحيح، لكن بيانات الطالب لسه متنشرتش — اطلب من المعلم يحدّث البيانات.</p>
+        <h1>{t.noSnapshot}</h1>
+        <p>{t.noSnapshotHint}</p>
       </div>
     );
   }
@@ -199,7 +560,7 @@ export const ParentPortalPage: React.FC = () => {
     return shell(
       <div className="pp-center">
         <TeacherCrestLogo size="sm" />
-        <h1>حصل خطأ</h1>
+        <h1>{t.errorTitle}</h1>
         <p>{state.message}</p>
       </div>
     );
@@ -208,146 +569,413 @@ export const ParentPortalPage: React.FC = () => {
   const dto = state.dto;
   const att = dto.attendance;
   const attTotal = att.present + att.absent + att.late;
+  const attPct = attTotal > 0 ? Math.round((att.present / attTotal) * 100) : 100;
   const hwDone = dto.homework.filter((h) => h.done).length;
-  const paymentAr = PAYMENT_STATUS_AR[dto.payment.status] || dto.payment.status;
+  const paymentLabel = PAYMENT_LABELS[uiLang][dto.payment.status] || dto.payment.status;
   const paymentClass =
     dto.payment.status === 'paid' || dto.payment.status === 'exempted'
       ? 'pp-good'
       : 'pp-warn';
+  const levelLabel = dto.level ? LEVEL_LABELS[uiLang][dto.level.current] || dto.level.current : null;
+  const levelColor = dto.level ? LEVEL_COLORS[dto.level.current] || '#16a34a' : '#16a34a';
+  const scoredHw = dto.homework
+    .filter((h) => h.scorePercent !== null && h.scorePercent !== undefined)
+    .slice(0, 3);
+  const nextLessons =
+    dto.nextLessons && dto.nextLessons.length > 0
+      ? dto.nextLessons.slice(0, 3)
+      : dto.nextLesson
+        ? [dto.nextLesson]
+        : [];
+  const ringCirc = 2 * Math.PI * 30;
+  const ringOff = ringCirc * (1 - attPct / 100);
+  const firstName = firstNameOf(dto.student.name);
+
+  const header = (
+    <header className="pp-head">
+      <TeacherCrestLogo size="sm" />
+      <div>
+        <h1>{t.portal}</h1>
+        <p>
+          <bdi>{t.teacher}</bdi>
+        </p>
+      </div>
+      <div className="pp-lswitch">
+        <button type="button" className={uiLang === 'ar' ? 'on' : ''} onClick={() => chooseLang('ar')}>
+          ع
+        </button>
+        <button type="button" className={uiLang === 'de' ? 'on' : ''} onClick={() => chooseLang('de')}>
+          DE
+        </button>
+        <button type="button" className={uiLang === 'en' ? 'on' : ''} onClick={() => chooseLang('en')}>
+          EN
+        </button>
+      </div>
+    </header>
+  );
 
   return shell(
     <>
-      <header className="pp-head">
-        <TeacherCrestLogo size="sm" />
-        <div>
-          <h1>بوابة متابعة الطالب</h1>
-          <p>
-            <bdi>Herr Abdul-rahman</bdi>
-          </p>
-        </div>
-      </header>
+      {header}
 
-      <h2 className="pp-child">{dto.student.name}</h2>
-      <div className="pp-rule" />
-      <p className="pp-stats">
-        {dto.student.groupName ? (
+      <div id="pp-sec-home">
+        <h2 className="pp-child">{dto.student.name}</h2>
+        <div className="pp-rule" />
+        <p className="pp-stats">
+          {dto.student.groupName ? (
+            <>
+              <bdi>{dto.student.groupName}</bdi> ·{' '}
+            </>
+          ) : null}
+          {t.attendance} {att.present}/{attTotal} · {t.homework} {hwDone}/{dto.homework.length} · {t.payment}:{' '}
+          <span className={paymentClass}>{paymentLabel}</span>
+          {dto.cycle ? (
+            <>
+              {' '}· <span className="pp-chip">{t.cycle} {dto.cycle.current} {t.cycleOf} {dto.cycle.total}</span>
+            </>
+          ) : null}
+        </p>
+      </div>
+
+      {/* Academic level */}
+      {dto.level && levelLabel ? (
+        <section className="pp-card">
+          <h2>{t.level}</h2>
+          <div className="pp-lvl">
+            <div className="pp-lvldot" style={{ background: levelColor }}>
+              {levelLabel.charAt(0)}
+            </div>
+            <div>
+              <p className="pp-lvlname">{levelLabel}</p>
+              <p className="pp-lvlsub">
+                {t.latestEval} · {dto.level.date ? formatDateShort(dto.level.date, uiLang) : ''}
+              </p>
+            </div>
+          </div>
+          {dto.level.trend.length > 0 ? (
+            <div className="pp-trend">
+              {dto.level.trend.map((v, i) => (
+                <i
+                  key={i}
+                  style={{
+                    background: `rgba(22,163,74,${0.25 + (v / 5) * 0.75})`
+                  }}
+                />
+              ))}
+            </div>
+          ) : null}
+          {dto.skills && dto.skills.length > 0 ? (
+            <div style={{ marginTop: 12 }}>
+              <h2 style={{ marginBottom: 4 }}>{t.skills}</h2>
+              {dto.skills.map((s) => (
+                <div className="pp-skill" key={s.key}>
+                  <span>{SKILL_LABELS[uiLang][s.key] || s.key}</span>
+                  <div className="pp-skillbar">
+                    <i style={{ width: `${(s.value / 5) * 100}%` }} />
+                  </div>
+                  <b>{s.value}/5</b>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {/* Grades */}
+      <section className="pp-card pp-sec" id="pp-sec-grades">
+        <h2>{t.grades}</h2>
+        {(!dto.dictationGrades || dto.dictationGrades.length === 0) &&
+        (!dto.examGrades || dto.examGrades.length === 0) &&
+        scoredHw.length === 0 ? (
+          <p className="pp-text" style={{ marginTop: 0 }}>
+            {t.noGrades}
+          </p>
+        ) : (
           <>
-            <bdi>{dto.student.groupName}</bdi> ·{' '}
+            {dto.dictationGrades && dto.dictationGrades.length > 0 ? (
+              <>
+                <div className="pp-gradesub">{t.dictation}</div>
+                {dto.dictationGrades.map((g, i) => (
+                  <div className="pp-grade" key={`d-${i}`}>
+                    <span>{formatDateShort(g.date, uiLang)}</span>
+                    <b>{g.grade} / 10</b>
+                  </div>
+                ))}
+              </>
+            ) : null}
+            {scoredHw.length > 0 ? (
+              <>
+                <div className="pp-gradesub">{t.quiz}</div>
+                {scoredHw.map((h, i) => (
+                  <div className="pp-grade" key={`q-${i}`}>
+                    <span>{h.title}</span>
+                    <b>{h.scorePercent}%</b>
+                  </div>
+                ))}
+              </>
+            ) : null}
+            {dto.examGrades && dto.examGrades.length > 0 ? (
+              <>
+                <div className="pp-gradesub">{t.exam}</div>
+                {dto.examGrades.map((g, i) => (
+                  <div className="pp-grade" key={`e-${i}`}>
+                    <span>{formatDateShort(g.date, uiLang)}</span>
+                    <b>{g.grade} / 10</b>
+                  </div>
+                ))}
+              </>
+            ) : null}
           </>
-        ) : null}
-        حضور {att.present}/{attTotal} · هومورك {hwDone}/{dto.homework.length} · الدفع:{' '}
-        <span className={paymentClass}>{paymentAr}</span>
-      </p>
+        )}
+      </section>
 
       {/* Homework */}
-      <section className="pp-card">
-        <h2>الهومورك</h2>
+      <section className="pp-card pp-sec" id="pp-sec-hw">
+        <h2>{t.homework}</h2>
+        {dto.homeworkCompletion ? (
+          <p className="pp-status" style={{ margin: '0 0 8px' }}>
+            <span className="pp-good">
+              {t.completion}: {dto.homeworkCompletion.done} {t.ofLast} {dto.homeworkCompletion.total}
+            </span>
+          </p>
+        ) : null}
         {dto.homework.length === 0 ? (
-          <p className="pp-text">لا يوجد هومورك حالياً.</p>
+          <p className="pp-text">{t.noHw}</p>
         ) : (
-          dto.homework.map((hw, idx) => (
-            <div className="pp-row" key={hw.assignmentId || `open-${idx}`}>
-              <p className="pp-title">{hw.title}</p>
-              {hw.writtenText ? <p className="pp-text">{hw.writtenText}</p> : null}
-              <p className="pp-status">
-                {hw.done ? (
-                  <span className="pp-good">
-                    تم{hw.scorePercent !== null ? ` · ${hw.scorePercent}%` : ''}
-                  </span>
-                ) : (
-                  <span className="pp-warn">
-                    لسه{hw.deadline ? ` · حتى ${formatCairoDate(hw.deadline)}` : ''}
-                  </span>
-                )}
-                {hw.attempts > 0 ? (
-                  <span className="pp-muted"> · المحاولات: {hw.attempts}</span>
+          <>
+            {(showAllHw ? dto.homework : dto.homework.slice(0, 1)).map((hw, idx) => (
+              <div className="pp-row" key={hw.assignmentId || `open-${idx}`}>
+                <p className="pp-title">{hw.title}</p>
+                {hw.writtenText ? <p className="pp-text">{hw.writtenText}</p> : null}
+                <p className="pp-status">
+                  {hw.done ? (
+                    <span className="pp-good">
+                      {t.done}
+                      {hw.scorePercent !== null && hw.scorePercent !== undefined
+                        ? ` · ${hw.scorePercent}%`
+                        : ''}
+                    </span>
+                  ) : (
+                    <span className="pp-warn">
+                      {t.pending}
+                      {hw.deadline ? ` · ${t.deadlineUntil} ${formatDate(hw.deadline, uiLang)}` : ''}
+                    </span>
+                  )}
+                  {hw.attempts > 0 ? (
+                    <span className="pp-muted">
+                      {' '}
+                      · {t.attempts}: {hw.attempts}
+                    </span>
+                  ) : null}
+                </p>
+                {hw.scorePercent !== null && hw.scorePercent !== undefined ? (
+                  <div className="pp-scorebar">
+                    <i style={{ width: `${Math.min(100, Math.max(0, hw.scorePercent))}%` }} />
+                  </div>
                 ) : null}
-              </p>
-              {hw.shortId ? (
-                <a
-                  className="pp-btn"
-                  href={buildShortHomeworkShareUrl(hw.shortId, getVercelPublicDomain())}
-                >
-                  ادخل الواجب
-                </a>
-              ) : null}
-            </div>
-          ))
+                {hw.shortId ? (
+                  <a
+                    className="pp-btn"
+                    href={buildShortHomeworkShareUrl(hw.shortId, getVercelPublicDomain())}
+                  >
+                    {t.enterHw}
+                  </a>
+                ) : null}
+              </div>
+            ))}
+            {dto.homework.length > 1 ? (
+              <button
+                type="button"
+                className="pp-btn ghost"
+                onClick={() => setShowAllHw((v) => !v)}
+              >
+                {showAllHw ? t.hideAll : `${t.showAll} (${dto.homework.length - 1})`}
+              </button>
+            ) : null}
+          </>
         )}
       </section>
 
       {/* Attendance */}
-      <section className="pp-card">
-        <h2>الحضور</h2>
-        <p className="pp-status" style={{ margin: 0 }}>
-          <span className="pp-good">حاضر {att.present}</span>
+      <section className="pp-card pp-sec" id="pp-sec-att">
+        <h2>{t.attendance}</h2>
+        <div className="pp-ringwrap">
+          <svg className="pp-ring" viewBox="0 0 72 72">
+            <circle className="bg" cx="36" cy="36" r="30" />
+            <circle
+              className="fg"
+              cx="36"
+              cy="36"
+              r="30"
+              strokeDasharray={ringCirc.toFixed(1)}
+              strokeDashoffset={ringOff.toFixed(1)}
+            />
+          </svg>
+          <div className="pp-ringtxt">
+            {attPct}% {t.present}
+            <small>
+              {att.present} / {attTotal} · {t.attendance}
+            </small>
+          </div>
+        </div>
+        <p className="pp-status" style={{ margin: '12px 0 0' }}>
+          <span className="pp-good">
+            {t.present} {att.present}
+          </span>
           {' · '}
-          <span className="pp-warn">متأخر {att.late}</span>
+          <span className="pp-warn">
+            {t.late} {att.late}
+          </span>
           {' · '}
-          <span className="pp-bad">غائب {att.absent}</span>
+          <span className="pp-bad">
+            {t.absent} {att.absent}
+          </span>
         </p>
-        {att.last.length > 0 ? (
-          att.last.map((entry, idx) => (
-            <div className="pp-row" key={`${entry.date}-${idx}`}>
-              <p className="pp-title" style={{ fontSize: 14 }}>
-                {entry.title || 'حصة'} · {formatCairoDate(entry.date)}
-              </p>
-              <p
-                className={`pp-status ${entry.status === 'present' ? 'pp-good' : entry.status === 'late' ? 'pp-warn' : 'pp-bad'}`}
-                style={{ margin: '2px 0 0' }}
-              >
-                {attendanceStatusAr(entry.status)}
-              </p>
-            </div>
-          ))
-        ) : null}
+        {att.last.length > 0
+          ? att.last.map((entry, idx) => (
+              <div className="pp-row" key={`${entry.date}-${idx}`}>
+                <p className="pp-title" style={{ fontSize: 14 }}>
+                  {entry.title || t.lesson} · {formatDate(entry.date, uiLang)}
+                </p>
+                <p
+                  className={`pp-status ${entry.status === 'present' ? 'pp-good' : entry.status === 'late' ? 'pp-warn' : 'pp-bad'}`}
+                  style={{ margin: '2px 0 0' }}
+                >
+                  {entry.status === 'absent' ? t.absent : entry.status === 'late' ? t.late : t.present}
+                </p>
+              </div>
+            ))
+          : null}
       </section>
 
-      {/* Next lesson */}
-      <section className="pp-card pp-next">
-        <h2>الحصة الجاية</h2>
-        {dto.nextLesson ? (
-          <>
-            <p className="pp-title">
-              {dto.nextLesson.title ? `${dto.nextLesson.title} · ` : ''}
-              {formatCairoDate(dto.nextLesson.date)}
-            </p>
-            <p className="pp-text" style={{ marginTop: 2 }}>
-              الساعة {dto.nextLesson.time}
-              {dto.nextLesson.type ? ` · ${dto.nextLesson.type}` : ''}
-            </p>
-          </>
+      {/* Recordings */}
+      <section className="pp-card pp-sec" id="pp-sec-rec">
+        <h2>{t.recordings}</h2>
+        {!dto.recordings || dto.recordings.length === 0 ? (
+          <p className="pp-text" style={{ marginTop: 0 }}>
+            {t.noRecordings}
+          </p>
         ) : (
-          <p className="pp-text">لا توجد حصة قادمة مجدولة.</p>
+          dto.recordings.map((rec, idx) => (
+            <div className="pp-row" key={`rec-${idx}`}>
+              <p className="pp-title" style={{ fontSize: 14 }}>
+                {rec.title} · {formatDate(rec.date, uiLang)}
+              </p>
+              <a
+                className="pp-btn"
+                href={rec.url}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {t.watch}
+              </a>
+            </div>
+          ))
         )}
       </section>
 
+      {/* Next lessons */}
+      <section className="pp-card pp-next">
+        <h2>{t.nextLessons}</h2>
+        {nextLessons.length === 0 ? (
+          <p className="pp-text">{t.noNext}</p>
+        ) : (
+          nextLessons.map((nl, idx) => (
+            <div className="pp-row" key={`nl-${idx}`}>
+              <p className="pp-title" style={{ fontSize: 14 }}>
+                {nl.title ? `${nl.title} · ` : ''}
+                {formatDate(nl.date, uiLang)}
+              </p>
+              <p className="pp-text" style={{ marginTop: 2 }}>
+                {nl.time}
+                {nl.type ? ` · ${nl.type === 'online' ? t.online : nl.type}` : ''}
+              </p>
+            </div>
+          ))
+        )}
+      </section>
+
+      {/* What was taught */}
+      {dto.taught ? (
+        <section className="pp-card">
+          <h2>{t.taught}</h2>
+          <p className="pp-text" style={{ marginTop: 0 }}>
+            {dto.taught}
+          </p>
+        </section>
+      ) : null}
+
       {/* Payment */}
       <section className="pp-card">
-        <h2>الدفع</h2>
+        <h2>{t.payment}</h2>
         <p className="pp-status" style={{ margin: 0 }}>
-          <span className={paymentClass}>{paymentAr}</span>
+          <span className={paymentClass}>{paymentLabel}</span>
           {dto.payment.amountDue > 0 ? (
-            <span className="pp-muted"> · المبلغ المستحق: {dto.payment.amountDue} جنيه</span>
+            <span className="pp-muted">
+              {' '}
+              · {t.amountDue}: {dto.payment.amountDue} {t.currency}
+            </span>
           ) : null}
         </p>
+        {dto.lastPayment ? (
+          <p className="pp-status" style={{ marginTop: 8 }}>
+            <span className="pp-muted">
+              {t.lastPayment}: {formatDateShort(dto.lastPayment.date, uiLang)} ·{' '}
+              {dto.lastPayment.amount} {t.currency}
+            </span>
+          </p>
+        ) : null}
       </section>
 
       {/* Latest feedback */}
       <section className="pp-card">
-        <h2>آخر ملاحظة من المعلم</h2>
+        <h2>{t.feedback}</h2>
         {dto.feedback?.text ? (
           <p className="pp-text" style={{ marginTop: 0 }}>
             {dto.feedback.text}
           </p>
         ) : (
           <p className="pp-text" style={{ marginTop: 0 }}>
-            لا توجد ملاحظة بعد.
+            {t.noFeedback}
           </p>
         )}
       </section>
 
-      <p className="pp-updated">آخر تحديث: {formatCairoDateTime(dto.lastUpdatedAt)}</p>
+      <p className="pp-updated">
+        {t.updated}: {formatDateTime(dto.lastUpdatedAt, uiLang)}
+      </p>
+
+      <footer className="pp-foot">
+        <div>
+          {uiLang === 'ar'
+            ? `الرابط خاص بـ${firstName} فقط — لا تشاركه مع أحد`
+            : uiLang === 'de'
+              ? `Dieser Link ist nur für ${firstName} — bitte nicht teilen.`
+              : `This link is only for ${firstName} — please don’t share it.`}
+        </div>
+        <a className="pp-btn" href={TEACHER_WHATSAPP_URL} target="_blank" rel="noopener noreferrer">
+          WhatsApp · {t.contact}
+        </a>
+      </footer>
+
+      {/* Bottom bar */}
+      <nav className="pp-bar">
+        <button type="button" className={activeTab === 'home' ? 'on' : ''} onClick={() => scrollToSection('pp-sec-home', 'home')}>
+          {t.navHome}
+        </button>
+        <button type="button" className={activeTab === 'rec' ? 'on' : ''} onClick={() => scrollToSection('pp-sec-rec', 'rec')}>
+          {t.navRec}
+        </button>
+        <button type="button" className={activeTab === 'hw' ? 'on' : ''} onClick={() => scrollToSection('pp-sec-hw', 'hw')}>
+          {t.navHw}
+        </button>
+        <button type="button" className={activeTab === 'grades' ? 'on' : ''} onClick={() => scrollToSection('pp-sec-grades', 'grades')}>
+          {t.navGr}
+        </button>
+        <button type="button" className={activeTab === 'att' ? 'on' : ''} onClick={() => scrollToSection('pp-sec-att', 'att')}>
+          {t.navAtt}
+        </button>
+      </nav>
     </>
   );
 };

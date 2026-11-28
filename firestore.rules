@@ -126,7 +126,7 @@ service cloud.firestore {
       // ONE student. Top-level keys are enumerated exactly; deep content is
       // validated server-side when the portal DTO is built (allowlist only).
       return data.keys().hasAll(['studentId', 'ownerUid', 'groupId', 'student', 'openHomework', 'attendance', 'nextLesson', 'payment', 'feedback', 'lastUpdatedAt'])
-        && data.keys().hasOnly(['studentId', 'ownerUid', 'groupId', 'student', 'openHomework', 'attendance', 'nextLesson', 'payment', 'feedback', 'lastUpdatedAt'])
+        && data.keys().hasOnly(['studentId', 'ownerUid', 'groupId', 'student', 'openHomework', 'attendance', 'nextLesson', 'payment', 'feedback', 'lastUpdatedAt', 'cycle', 'dictationGrades', 'examGrades', 'level', 'skills', 'taught', 'nextLessons', 'lastPayment', 'homeworkCompletion', 'recordings'])
         && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && data.groupId is string && data.groupId.size() >= 1 && data.groupId.size() <= 128
@@ -144,7 +144,17 @@ service cloud.firestore {
         && data.payment.status is string && data.payment.status.size() >= 1 && data.payment.status.size() <= 32
         && data.payment.amountDue is number && data.payment.amountDue >= 0
         && (data.feedback == null || data.feedback is map)
-        && data.lastUpdatedAt is string && data.lastUpdatedAt.size() >= 1 && data.lastUpdatedAt.size() <= 64;
+        && data.lastUpdatedAt is string && data.lastUpdatedAt.size() >= 1 && data.lastUpdatedAt.size() <= 64
+        && (!('cycle' in data) || data.cycle == null || (data.cycle is map && data.cycle.current is number && data.cycle.current >= 1 && data.cycle.total is number && data.cycle.total >= 1))
+        && (!('dictationGrades' in data) || data.dictationGrades == null || (data.dictationGrades is list && data.dictationGrades.size() <= 3))
+        && (!('examGrades' in data) || data.examGrades == null || (data.examGrades is list && data.examGrades.size() <= 2))
+        && (!('level' in data) || data.level == null || (data.level is map && data.level.current is string && data.level.current.size() >= 1 && data.level.current.size() <= 32 && data.level.date is string && data.level.trend is list && data.level.trend.size() <= 4))
+        && (!('skills' in data) || data.skills == null || (data.skills is list && data.skills.size() <= 6))
+        && (!('taught' in data) || data.taught == null || (data.taught is string && data.taught.size() <= 2000))
+        && (!('nextLessons' in data) || data.nextLessons == null || (data.nextLessons is list && data.nextLessons.size() <= 3))
+        && (!('lastPayment' in data) || data.lastPayment == null || (data.lastPayment is map && data.lastPayment.date is string && data.lastPayment.amount is number && data.lastPayment.amount >= 0))
+        && (!('homeworkCompletion' in data) || data.homeworkCompletion == null || (data.homeworkCompletion is map && data.homeworkCompletion.done is number && data.homeworkCompletion.total is number && data.homeworkCompletion.total >= 1))
+        && (!('recordings' in data) || data.recordings == null || (data.recordings is list && data.recordings.size() <= 5));
     }
 
     // --- COLLECTION RULES ---
