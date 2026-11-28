@@ -10,10 +10,16 @@
  *   the latest lesson's amount.
  * - PP-S5: filterPortalHomeworkRows drops placeholder rows from a DTO.
  * - PP-S6: sub-page hashes extract the token + page (or home by default).
+ * - PP-S7: home renders the attendance summary card only (ring + percent +
+ *   counts) — the per-lesson list lives only on the attendance page.
+ *   Structural pin (no DOM harness in the repo): it reads the page source
+ *   and asserts the home branch never references att.last.
  *
  * Run: tsx src/tests/parentPortalSubPages.test.ts
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import {
   buildParentPortalSnapshotForStudent,
   filterPortalHomeworkRows
@@ -260,6 +266,57 @@ check('PP-S6: sub-page hashes extract the token + page (home by default)', () =>
   // Invalid token → null, page → home.
   assert.equal(extractParentPortalTokenFromLocation('', '#/parent/bad/grades'), null);
   assert.equal(extractParentPortalSubPage('', '#/parent/bad/grades'), 'home');
+});
+
+// --- 4. Home attendance card vs attendance page ---------------------------
+check('PP-S7: home shows the attendance summary card only; details live on the attendance page', () => {
+  const pageSrc = readFileSync(
+    fileURLToPath(new URL('../pages/ParentPortalPage.tsx', import.meta.url)),
+    'utf8'
+  );
+  // The summary fragment (ring + percent + counts) exists…
+  const summaryAt = pageSrc.indexOf('const attendanceSummary = (');
+  assert.ok(summaryAt > 0, 'attendanceSummary fragment exists');
+  // …and the full section (summary + last-5 lesson list) is the ONLY place
+  // att.last renders.
+  const sectionAt = pageSrc.indexOf('const attendanceSection = (');
+  assert.ok(sectionAt > summaryAt, 'attendanceSection defined after attendanceSummary');
+  const sectionSrc = pageSrc.slice(
+    sectionAt,
+    pageSrc.indexOf('const recordingsSection')
+  );
+  assert.ok(
+    sectionSrc.includes('att.last.map'),
+    'attendance page renders the last-5 lesson list'
+  );
+  assert.ok(
+    sectionSrc.includes('{attendanceSummary}'),
+    'attendance page keeps the summary on top'
+  );
+  // Home renders the summary card and nothing else from attendance.
+  const homeAt = pageSrc.indexOf("activeTab === 'home' ? (");
+  assert.ok(homeAt > 0, 'home branch exists');
+  const homeSrc = pageSrc.slice(
+    homeAt,
+    pageSrc.indexOf("activeTab === 'attendance'")
+  );
+  assert.ok(
+    homeSrc.includes('{attendanceSummary}'),
+    'home renders the attendance summary card'
+  );
+  assert.ok(
+    !homeSrc.includes('att.last'),
+    'home never renders the per-lesson attendance list'
+  );
+  assert.ok(
+    !homeSrc.includes('attendanceSection'),
+    'home never renders the full attendance section'
+  );
+  // The full section is rendered only on the attendance tab.
+  assert.ok(
+    pageSrc.includes("{activeTab === 'attendance' ? attendanceSection : null}"),
+    'attendance section renders only on the attendance tab'
+  );
 });
 
 console.log(`\n🎉 ALL PARENT PORTAL SUB-PAGE TESTS PASSED (${passed} checks)!`);
