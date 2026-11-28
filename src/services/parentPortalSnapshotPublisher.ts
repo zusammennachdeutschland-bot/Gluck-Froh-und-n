@@ -225,7 +225,7 @@ export function buildParentPortalSnapshotForStudent(
   return {
     studentId: student.id,
     ownerUid: '',
-    groupId: student.groupId,
+    groupId: student.groupId || 'ungrouped',
     student: {
       name: student.name || '',
       groupName: group?.name || ''
@@ -233,7 +233,7 @@ export function buildParentPortalSnapshotForStudent(
     openHomework,
     attendance: { present, absent, late, last },
     nextLesson,
-    payment: { status: paymentStatus, amountDue },
+    payment: { status: paymentStatus, amountDue: Math.max(0, amountDue) },
     feedback,
     lastUpdatedAt: new Date().toISOString()
   };
