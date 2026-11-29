@@ -1318,10 +1318,56 @@ async function runAll16GapFixTests() {
     logs.push('[PASS] Test 18: saveShortLinkToFirestore skips preliminary getDoc() on verified ownership updates while preserving collision protection');
   }
 
+  // =========================================================================
+  // TEST 19: BottomNav — no center + FAB, icon-only pills, 8 tabs
+  // (user request 2026-11-29: he never uses the + button; show more tabs;
+  // active tab must not print its name, pill highlight on the icon only)
+  // =========================================================================
+  {
+    const navSrc = readSrc('src/components/BottomNav.tsx');
+
+    // (1) No Plus FAB and no quick-action menu anywhere in the component.
+    for (const gone of [
+      'showQuickMenu',
+      'Schnell-Eintrag',
+      'quick_lesson_modal_title',
+      'setIsAddQuickLessonModalOpen',
+      'setIsStartLessonNowModalOpen',
+      '<Plus',
+      'AnimatePresence',
+      'Schnelle Aktionen anzeigen'
+    ]) {
+      assert.ok(!navSrc.includes(gone), `BottomNav must not contain ${gone}`);
+    }
+
+    // (2) Icon-only pills: tab.label may only appear as the button's
+    // title={...} tooltip, never as rendered label text.
+    const labelUses = navSrc.match(/tab\.label/g) || [];
+    const titleUses = navSrc.match(/title=\{tab\.label\}/g) || [];
+    assert.ok(titleUses.length >= 2, 'each tab button keeps its title tooltip');
+    assert.equal(
+      labelUses.length,
+      titleUses.length,
+      'tab.label must only be used as the title attribute (no visible label text)'
+    );
+
+    // (3) 8 visible tabs from the current (possibly user-reordered) order:
+    // left slice(0, 4), right slice(4, 8) — not the old 3+3 with a center gap.
+    assert.ok(navSrc.includes('slice(0, 4)'), 'left tabs slice(0, 4)');
+    assert.ok(navSrc.includes('slice(4, 8)'), 'right tabs slice(4, 8)');
+    assert.ok(!navSrc.includes('slice(0, 3)'), 'no old left slice(0, 3)');
+    assert.ok(!navSrc.includes('slice(3, 6)'), 'no old right slice(3, 6)');
+
+    // The reorder modal stays mounted (still reachable via the Header drawer).
+    assert.ok(navSrc.includes('<ReorderBottomNavModal'), 'reorder modal stays mounted');
+
+    logs.push('[PASS] Test 19: BottomNav has no + FAB/menu, icon-only pills, and 8 tabs (4+4)');
+  }
+
   for (const line of logs) {
     console.log(line);
   }
-  console.log(`\nALL 18 P2P & HOMEWORK CLOUD GAP-FIX TESTS PASSED (${logs.length}/18).`);
+  console.log(`\nALL 19 P2P & HOMEWORK CLOUD GAP-FIX TESTS PASSED (${logs.length}/19).`);
 }
 
 runAll16GapFixTests().catch((err) => {

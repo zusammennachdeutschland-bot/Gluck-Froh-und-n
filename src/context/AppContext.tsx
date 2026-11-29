@@ -3093,7 +3093,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               sessionNumber,
               totalSessionsInPackage: isPerLesson ? 1 : (group.sessionCount || 4),
               status: 'scheduled',
-              paymentStatus: 'pending',
+              paymentStatus: group.type === 'offline' ? undefined : 'pending',
               amountDue: perSessionPrice,
               amountPaid: 0,
               meetingLink: group.type === 'online'
@@ -3658,7 +3658,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               sessionNumber,
               totalSessionsInPackage: sessionCount,
               status: 'scheduled',
-              paymentStatus: 'pending',
+              paymentStatus: updatedGroup.type === 'offline' ? undefined : 'pending',
               amountDue: perSessionPrice,
               amountPaid: 0,
               meetingLink: updatedGroup.type === 'online'
@@ -6497,7 +6497,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               sessionNumber: isPerLesson ? 1 : ((((targetGroup.startingSessionNumber || 1) - 1 + activeGroupLessonsCount + newLessons.length) % (targetGroup.sessionCount || 4)) + 1),
               totalSessionsInPackage: isPerLesson ? 1 : (targetGroup.sessionCount || 4),
               status: 'scheduled',
-              paymentStatus: 'pending',
+              paymentStatus: targetGroup.type === 'offline' ? undefined : 'pending',
               amountDue: perSessionPrice,
               amountPaid: 0,
               meetingLink: targetGroup.type === 'online'

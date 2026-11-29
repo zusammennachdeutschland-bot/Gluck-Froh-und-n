@@ -135,7 +135,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
       type,
       grade: selectedGroup?.grade || grade,
       status: 'scheduled',
-      paymentStatus: 'pending',
+      paymentStatus: type === 'offline' ? undefined : 'pending',
       amountDue: selectedGroup 
         ? (selectedGroup.paymentCycle === 'per_lesson' || selectedGroup.paymentModel === 'per_session'
             ? (selectedGroup.pricePerSession || 200)

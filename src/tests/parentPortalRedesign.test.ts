@@ -8,8 +8,14 @@
  * Run: tsx src/tests/parentPortalRedesign.test.ts
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildParentPortalSnapshotForStudent } from '../services/parentPortalSnapshotPublisher';
 import type { Group, Lesson, Student } from '../types';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const read = (rel: string): string => readFileSync(join(root, rel), 'utf8');
 
 const STUDENT_ID = 'stu_redesign';
 
@@ -183,6 +189,52 @@ check('PP-R5: dictation + exam grades extracted, -1 skipped', () => {
   assert.equal(snap.dictationGrades[0].date, '2026-11-28');
 });
 
+check('PP-R5b: homework grades (/10, latest 3) from done homework', () => {
+  const lessons = [
+    makeLesson({
+      id: 'l-hg1',
+      date: '2026-11-28',
+      report: {
+        studentHomeworkDone: { [STUDENT_ID]: 'yes' },
+        studentHomeworkGrade: { [STUDENT_ID]: 8 }
+      } as any
+    }),
+    makeLesson({
+      id: 'l-hg2',
+      date: '2026-11-21',
+      report: {
+        studentHomeworkDone: { [STUDENT_ID]: 'yes' },
+        studentHomeworkGrade: { [STUDENT_ID]: -1 }
+      } as any
+    }),
+    makeLesson({
+      id: 'l-hg3',
+      date: '2026-11-14',
+      report: {
+        studentHomeworkDone: { [STUDENT_ID]: 'yes' },
+        studentHomeworkGrade: { [STUDENT_ID]: 10 }
+      } as any
+    }),
+    makeLesson({
+      id: 'l-hg4',
+      date: '2026-11-07',
+      report: {
+        studentHomeworkDone: { [STUDENT_ID]: 'no' },
+        studentHomeworkGrade: { [STUDENT_ID]: 9 }
+      } as any
+    })
+  ];
+  const snap = buildParentPortalSnapshotForStudent(student, group, lessons, [group], []);
+  // -1 is not a grade (skipped); the 'no' lesson's stale grade is also
+  // skipped by the publisher's done==='yes' guard (the modal strips it at
+  // save too — pinned on the modal save path in auditHomeworkPaymentsFixes).
+  assert.deepEqual(
+    snap.homeworkGrades.map((g) => g.grade),
+    [8, 10]
+  );
+  assert.equal(snap.homeworkGrades[0].date, '2026-11-28');
+});
+
 // --- 5. Level + skills -------------------------------------------------------
 check('PP-R6: academic level + skill bars from the latest performance', () => {
   const lessons = [
@@ -216,12 +268,84 @@ check('PP-R6: academic level + skill bars from the latest performance', () => {
   assert.equal(snap.level?.date, '2026-11-28');
   assert.deepEqual(snap.level?.trend, [3, 4]);
   const byKey = new Map((snap.skills || []).map((s) => [s.key, s.value]));
-  assert.equal(byKey.get('speaking'), 5);
-  assert.equal(byKey.get('reading'), 4);
-  assert.equal(byKey.get('writing'), 3);
+  // Legacy qualitative values are rescaled ×2 onto the 0-10 scale
+  // (2026-11-29 skill sliders): 5→10, 4→8, 3→6.
+  assert.equal(byKey.get('speaking'), 10);
+  assert.equal(byKey.get('reading'), 8);
+  assert.equal(byKey.get('writing'), 6);
+  assert.equal(byKey.get('understanding'), 10);
+  assert.equal(byKey.get('participation'), 10);
+  assert.equal(byKey.get('focus'), 8);
+});
+
+check('PP-R6b: numeric 0-10 slider scores pass through as-is', () => {
+  const lessons = [
+    makeLesson({
+      id: 'l-lvl-3',
+      date: '2026-11-28',
+      report: {
+        studentPerformance: {
+          [STUDENT_ID]: {
+            level: 'good',
+            speakingScore: 7,
+            readingScore: 0,
+            writingScore: 10,
+            understandingScore: 5,
+            participationScore: 9,
+            focusScore: 3
+          }
+        }
+      } as any
+    })
+  ];
+  const snap = buildParentPortalSnapshotForStudent(student, group, lessons, [group], []);
+  const byKey = new Map((snap.skills || []).map((s) => [s.key, s.value]));
+  assert.equal(byKey.get('speaking'), 7);
+  assert.equal(byKey.get('reading'), 0);
+  assert.equal(byKey.get('writing'), 10);
   assert.equal(byKey.get('understanding'), 5);
-  assert.equal(byKey.get('participation'), 5);
-  assert.equal(byKey.get('focus'), 4);
+  assert.equal(byKey.get('participation'), 9);
+  assert.equal(byKey.get('focus'), 3);
+});
+
+check('PP-R6c: numeric slider score wins over a legacy qualitative value', () => {
+  const lessons = [
+    makeLesson({
+      id: 'l-lvl-4',
+      date: '2026-11-28',
+      report: {
+        studentPerformance: {
+          [STUDENT_ID]: {
+            level: 'good',
+            speaking: 'confident',
+            speakingScore: 6
+          }
+        }
+      } as any
+    })
+  ];
+  const snap = buildParentPortalSnapshotForStudent(student, group, lessons, [group], []);
+  const byKey = new Map((snap.skills || []).map((s) => [s.key, s.value]));
+  assert.equal(byKey.get('speaking'), 6);
+});
+
+check('PP-R6d: skill ratings are 0-10 sliders; level pills unchanged', () => {
+  const selector = read('src/components/StudentSessionPerformanceSelector.tsx');
+  assert.ok(selector.includes('type="range"'), 'six skills must use range sliders');
+  assert.ok(selector.includes('min={0}') && selector.includes('max={10}'), 'sliders must span 0-10');
+  for (const key of ['participationScore', 'understandingScore', 'speakingScore', 'readingScore', 'writingScore', 'focusScore']) {
+    assert.ok(selector.includes(key), `slider must write ${key}`);
+  }
+  assert.ok(!selector.includes('participationOpts'), 'qualitative skill pills must be gone');
+  assert.ok(selector.includes('levels.map'), 'level pills (Ausgezeichnet..Braucht Förderung) must stay');
+  const page = read('src/pages/ParentPortalPage.tsx');
+  assert.ok(page.includes('(s.value / 10) * 100'), 'skill bars must scale to 10');
+  assert.ok(page.includes('{s.value}/10'), 'skill bars must show x/10');
+  const server = read('src/api/expressApp.ts');
+  assert.ok(
+    server.includes('s.value >= 0 && s.value <= 10'),
+    'server DTO filter must accept 0-10 skill values'
+  );
 });
 
 // --- 6. Taught + last payment -------------------------------------------------

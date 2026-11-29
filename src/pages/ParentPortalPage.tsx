@@ -339,6 +339,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     skills: 'المهارات',
     grades: 'الدرجات',
     dictation: 'الإملاء',
+    homeworkGrade: 'الواجب',
     quiz: 'الكويز',
     exam: 'الامتحان',
     noGrades: 'لا توجد درجات بعد',
@@ -409,6 +410,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     skills: 'Fähigkeiten',
     grades: 'Noten',
     dictation: 'Diktat',
+    homeworkGrade: 'Hausaufgabe',
     quiz: 'Quiz',
     exam: 'Prüfung',
     noGrades: 'Keine Noten',
@@ -479,6 +481,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     skills: 'Skills',
     grades: 'Grades',
     dictation: 'Dictation',
+    homeworkGrade: 'Homework',
     quiz: 'Quiz',
     exam: 'Exam',
     noGrades: 'No grades yet',
@@ -1184,9 +1187,9 @@ export const ParentPortalPage: React.FC = () => {
               <div className="pp-skill" key={s.key}>
                 <span>{SKILL_LABELS[uiLang][s.key] || s.key}</span>
                 <div className="pp-skillbar">
-                  <i style={{ width: `${(s.value / 5) * 100}%` }} />
+                  <i style={{ width: `${(s.value / 10) * 100}%` }} />
                 </div>
-                <b>{s.value}/5</b>
+                <b>{s.value}/10</b>
               </div>
             ))}
           </div>
@@ -1199,6 +1202,7 @@ export const ParentPortalPage: React.FC = () => {
       <h2>{t.grades}</h2>
       {(!dto.dictationGrades || dto.dictationGrades.length === 0) &&
       (!dto.examGrades || dto.examGrades.length === 0) &&
+      (!dto.homeworkGrades || dto.homeworkGrades.length === 0) &&
       scoredHw.length === 0 ? (
         <p className="pp-text" style={{ marginTop: 0 }}>
           {t.noGrades}
@@ -1210,6 +1214,17 @@ export const ParentPortalPage: React.FC = () => {
               <div className="pp-gradesub">{t.dictation}</div>
               {dto.dictationGrades.map((g, i) => (
                 <div className="pp-grade" key={`d-${i}`}>
+                  <span>{formatDateShort(g.date, uiLang)}</span>
+                  <b>{g.grade} / 10</b>
+                </div>
+              ))}
+            </>
+          ) : null}
+          {dto.homeworkGrades && dto.homeworkGrades.length > 0 ? (
+            <>
+              <div className="pp-gradesub">{t.homeworkGrade}</div>
+              {dto.homeworkGrades.map((g, i) => (
+                <div className="pp-grade" key={`h-${i}`}>
                   <span>{formatDateShort(g.date, uiLang)}</span>
                   <b>{g.grade} / 10</b>
                 </div>

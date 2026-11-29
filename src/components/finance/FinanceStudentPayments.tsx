@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PaymentRecord, Student, Group, Lesson } from '../../types';
 import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, getStudentAdvanceLessonCredits, calculateEstimatedPastDate } from '../../utils/paymentUtils';
@@ -6,8 +6,8 @@ import { formatLocalDate, normalizeDateToISO } from '../../utils/timeUtils';
 import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../../utils/phoneUtils';
 import { getTimeBasedGreeting } from '../../utils/greetingUtils';
 import { 
-  DollarSign, CheckCircle2, Clock, Send, Search, 
-  Check, X, Sparkles, History, Calendar, AlertCircle, TrendingUp, ChevronRight,
+  DollarSign, CheckCircle2, Clock, Send, Search,
+  Check, CheckCheck, X, Sparkles, History, Calendar, AlertCircle, TrendingUp, ChevronRight,
   Landmark, Wallet, CreditCard, Layers, BookOpen, ChevronDown, Coins, ShieldX, ShieldCheck, Minus, Plus,
   Users, Filter, AtSign, Globe
 } from 'lucide-react';
@@ -44,6 +44,10 @@ export const FinanceStudentPayments: React.FC = () => {
   // Pagination states (default 15 items per page)
   const [cyclesPage, setCyclesPage] = useState(1);
   const [cyclesPageSize, setCyclesPageSize] = useState(15);
+  // Bulk "mark all as paid" (cycles tab): two-step confirm — first tap arms
+  // the button, second tap executes. Armed state is reset by the effect
+  // below whenever the filtered list (or its page) changes.
+  const [markAllPaidArmed, setMarkAllPaidArmed] = useState(false);
 
   const [singleLessonsPage, setSingleLessonsPage] = useState(1);
   const [singleLessonsPageSize, setSingleLessonsPageSize] = useState(15);
@@ -552,6 +556,37 @@ export const FinanceStudentPayments: React.FC = () => {
   }, [filteredPaidHistory, safeHistoryPage, historyPageSize]);
 
   // --------------------------------------------------------------------------
+  // Bulk "mark all as paid": the two-step confirm must disarm whenever the
+  // filtered list (or its page) changes, so an armed confirm never applies
+  // to a different set of cycles than the one the teacher saw. Execution
+  // itself also shrinks the list (paid cycles leave it), which disarms too.
+  useEffect(() => {
+    setMarkAllPaidArmed(false);
+  }, [searchTerm, selectedGroupId, selectedAccountId, cyclesPage, cyclesPageSize, filteredDueCycles.length]);
+
+  // Bulk "mark all as paid" (cycles tab): marks EVERY filtered cycle across
+  // all pages — each item keeps its own card account via handleMarkPaid.
+  // Two-step confirm: first tap arms, second tap executes, then one toast.
+  const handleMarkAllPaid = () => {
+    if (filteredDueCycles.length === 0) return;
+    if (!markAllPaidArmed) {
+      setMarkAllPaidArmed(true);
+      return;
+    }
+    const count = filteredDueCycles.length;
+    const total = totalAmountDue;
+    // Snapshot the list first: marking items paid removes them from
+    // filteredDueCycles, so iterate over the captured array.
+    const items = [...filteredDueCycles];
+    items.forEach((item) => handleMarkPaid(item));
+    setMarkAllPaidArmed(false);
+    triggerToast(_t(
+      `تم تعليم ${count} دورة مدفوعة — إجمالي ${total} EGP`,
+      `Marked ${count} cycles as paid — total ${total} EGP`,
+      `${count} Zyklen als bezahlt markiert — gesamt ${total} EGP`
+    ));
+  };
+
   // ACTIONS
   // --------------------------------------------------------------------------
   const handleMarkPaid = (item: DuePaymentCycle) => {
@@ -916,6 +951,38 @@ export const FinanceStudentPayments: React.FC = () => {
             </div>
           ) : (
             <>
+              {/* Bulk "mark all as paid": summary of the current FILTERED list
+                  (all pages) + two-step confirm button. */}
+              <div className="flex flex-wrap items-center gap-2 bg-surface border border-surface-border rounded-2xl px-3 py-2.5">
+                <div className="flex-1 min-w-[140px] text-xs sm:text-sm font-black text-text-main">
+                  {_t(
+                    `${filteredDueCycles.length} دورة مستحقة — إجمالي ${totalAmountDue} EGP`,
+                    `${filteredDueCycles.length} due cycles — total ${totalAmountDue} EGP`,
+                    `${filteredDueCycles.length} fällige Zyklen — gesamt ${totalAmountDue} EGP`
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleMarkAllPaid}
+                  className={markAllPaidArmed
+                    ? "h-9 px-3 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white rounded-xl font-black text-xs shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                    : "h-9 px-3 bg-primary hover:bg-primary-hover active:scale-95 text-white rounded-xl font-black text-xs shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-1.5"}
+                  title={markAllPaidArmed
+                    ? _t('اضغط مرة أخرى للتأكيد', 'Tap again to confirm', 'Zum Bestätigen erneut tippen')
+                    : _t('تعليم كل الدورات الظاهرة كمدفوعة', 'Mark all shown cycles as paid', 'Alle angezeigten Zyklen als bezahlt markieren')}
+                >
+                  <CheckCheck className="w-4 h-4 stroke-[3] shrink-0" />
+                  <span>
+                    {markAllPaidArmed
+                      ? _t(
+                          `تأكيد؟ تعليم ${filteredDueCycles.length} دورة مدفوعة — ${totalAmountDue} EGP`,
+                          `Confirm? Mark ${filteredDueCycles.length} cycles as paid — ${totalAmountDue} EGP`,
+                          `Bestätigen? ${filteredDueCycles.length} Zyklen als bezahlt markieren — ${totalAmountDue} EGP`
+                        )
+                      : _t('تعليم الكل كمدفوع', 'Mark all as paid', 'Alle als bezahlt markieren')}
+                  </span>
+                </button>
+              </div>
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 sm:gap-3">
                 {paginatedDueCycles.map((item, idx) => {
                 const studentAdvanceInfo = getStudentAdvanceLessonCredits(item.studentId, payments, lessons);

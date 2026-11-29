@@ -59,6 +59,7 @@ import {
   getValidStudentContactsForLesson
 } from '../components/TodaysProgressTimeline';
 import type { Group, GroupWeeklySession, Lesson, NotificationSettings, PaymentRecord, Student } from '../types';
+import { requestBackStep } from '../shared/backNavigation';
 
 // Ensure clean browser-like globals for node test runner
 const memoryLocalStorage = new Map<string, string>();
@@ -1547,6 +1548,75 @@ async function runTests() {
       'APK CI parallelization: android/gradle.properties enables parallel execution and build cache'
     );
     console.log('✓ C41, C43, C44, C45, collapsed address & parallel APK CI checks passed');
+  }
+
+  // BB — Android hardware back button (user report 2026-11-29): back exited
+  // the app from everywhere (any modal, Settings, games) and landing back
+  // on Home dropped the user way down the page. Root causes: the App
+  // handler never consulted hash/inner views (teach page, games, Settings
+  // categories fell through to Home/minimize), nested overlays closed the
+  // whole lesson modal at once, and the shared tab scroll container kept
+  // the previous tab's scrollTop across tab switches.
+  {
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    const backNavSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/shared/backNavigation.ts'), 'utf8');
+    const lernstudioSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/shared/components/LernstudioView.tsx'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/SettingsView.tsx'), 'utf8');
+
+    // BB-1: the handler asks mounted views to step back first, before
+    // falling through to Home/minimize.
+    assert.ok(appSrc.includes("import { requestBackStep } from './shared/backNavigation'"), 'App imports the back-step channel');
+    assert.ok(appSrc.includes('requestBackStep()'), 'App handler dispatches a back-step request');
+    assert.ok(
+      appSrc.indexOf('requestBackStep()') < appSrc.indexOf("cb.setActiveTab('home')"),
+      'back-step request comes before the fallthrough to Home'
+    );
+    // BB-2: a nested overlay (e.g. share window over the lesson report) is
+    // dismissed on its own BEFORE the lesson control modal is closed.
+    assert.ok(
+      appSrc.indexOf("document.querySelectorAll('.fixed.inset-0').length > 1") !== -1 &&
+      appSrc.indexOf("document.querySelectorAll('.fixed.inset-0').length > 1") < appSrc.indexOf('cb.closeLessonControl()'),
+      'nested-overlay topmost dismissal precedes the control-modal close'
+    );
+    // BB-3: going back to Home lands at the top of the page, not at the
+    // previous tab's scroll depth.
+    assert.ok(appSrc.includes('scrollMainToTop();'), 'back-to-Home resets the main scroll container');
+    assert.ok(
+      appSrc.indexOf('scrollMainToTop();') > appSrc.indexOf("cb.setActiveTab('home')"),
+      'scroll reset runs with the back-to-Home step'
+    );
+    // BB-4: the 6s startup grace and the double-tap-to-minimize on Home are
+    // unchanged (back on Home with nothing open still needs two taps).
+    assert.ok(appSrc.includes('appMountTimeRef.current < 6000'), 'startup grace period kept');
+    assert.ok(appSrc.includes('CapacitorApp.minimizeApp()'), 'double-tap minimize on Home kept');
+    // BB-5: the shared channel is a cancelable event; a view that steps
+    // back prevents the default so App does nothing more.
+    assert.ok(backNavSrc.includes("BACK_STEP_EVENT = 'glueck-back-step'"), 'back-step event name is shared');
+    assert.ok(backNavSrc.includes('cancelable: true'), 'back-step event is cancelable');
+    assert.ok(backNavSrc.includes('dispatchEvent(event) === false'), 'handled = preventDefault was called');
+    assert.equal(requestBackStep(), false, 'requestBackStep() is a safe no-op without a window');
+    // BB-6: LernstudioView steps back inside itself — teach page via its
+    // own close path, games portal to hub, any game/setup mode to the
+    // games portal — and never while one of its own modals is open.
+    assert.ok(lernstudioSrc.includes('BACK_STEP_EVENT'), 'LernstudioView listens for back-step');
+    assert.ok(lernstudioSrc.includes('closeTeachPage()'), 'teach page closes via its own close path');
+    assert.ok(lernstudioSrc.includes("setActiveMode('games_portal')"), 'game modes step back to the games portal');
+    assert.ok(lernstudioSrc.includes("setActiveMode('hub')"), 'games portal steps back to the hub');
+    assert.ok(lernstudioSrc.includes('isAiModalOpen || isRandomPickerOpen'), 'Lernstudio back-step is guarded by its open modals');
+    // BB-7: SettingsView steps back from an open category to the list,
+    // guarded by its own open modals/confirms.
+    assert.ok(settingsSrc.includes('BACK_STEP_EVENT'), 'SettingsView listens for back-step');
+    assert.ok(settingsSrc.includes('setActiveCategory(null)'), 'Settings category steps back to the list');
+    assert.ok(settingsSrc.includes('isContactsModalOpen ||'), 'Settings back-step is guarded by its open modals');
+    // BB-8: scroll cannot drift behind modals or survive a back-to-Home.
+    const pullSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PullToRefresh.tsx'), 'utf8');
+    assert.ok(pullSrc.includes('data-app-scroll-container'), 'mobile scroll container is marked for the back scroll reset');
+    const studentProfileSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/StudentProfileModal.tsx'), 'utf8');
+    assert.ok(studentProfileSrc.includes('overscroll-contain'), 'student profile modal blocks scroll chaining to the list behind');
+    const settingsModalRoots = (settingsSrc.match(/fixed inset-0 z-50 bg-black/g) || []).length;
+    const settingsContainedRoots = (settingsSrc.match(/fixed inset-0 z-50 bg-black[^"]*overscroll-contain/g) || []).length;
+    assert.equal(settingsContainedRoots, settingsModalRoots, 'every Settings internal modal blocks scroll chaining');
+    console.log('✓ BB-1..BB-8 Android back-button checks passed');
   }
 
   console.log('=== ALL REMAINING ISSUES REGRESSION TESTS PASSED ===');

@@ -60,6 +60,7 @@ import { getDownloadedFilesRegistry } from '../services/downloadedFilesService';
 import { loadZoomUiMeta } from '../services/zoomService';
 import { loadGrainIntegrationMeta } from '../services/grainService';
 import { getPendingHomeworkSyncCount } from '../shared/homeworkStorageSync';
+import { BACK_STEP_EVENT } from '../shared/backNavigation';
 import { APP_VERSION, APP_BUILD_NUMBER, formatAppBuildTimestamp, getRuntimeAppInfo } from '../shared/appVersion';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
 import AppUpdateCard from './AppUpdateCard';
@@ -232,6 +233,36 @@ export const SettingsView: React.FC = () => {
   const [editingMsg, setEditingMsg] = useState<{ id: string; text: string } | null>(null);
   const [deletingMsgId, setDeletingMsgId] = useState<string | null>(null);
   const [showRestoreDefaultsConfirm, setShowRestoreDefaultsConfirm] = useState(false);
+
+  // Android back button: step back from an open Settings category to the
+  // Settings list (same as the visible back button). While one of this
+  // view's own modals/confirms is open, do NOT handle the press — App's
+  // generic overlay fallback closes the modal instead.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onBackStep = (event: Event) => {
+      if (
+        isContactsModalOpen ||
+        biweeklyCleanupPreview !== null ||
+        isColorPickerModalOpen ||
+        isManagingMessages ||
+        isAddMsgModalOpen ||
+        editingMsg !== null ||
+        deletingMsgId !== null ||
+        showRestoreDefaultsConfirm
+      ) {
+        return;
+      }
+      if (activeCategory !== null) {
+        event.preventDefault();
+        setActiveCategory(null);
+      }
+    };
+    window.addEventListener(BACK_STEP_EVENT, onBackStep);
+    return () => {
+      window.removeEventListener(BACK_STEP_EVENT, onBackStep);
+    };
+  }, [activeCategory, isContactsModalOpen, biweeklyCleanupPreview, isColorPickerModalOpen, isManagingMessages, isAddMsgModalOpen, editingMsg, deletingMsgId, showRestoreDefaultsConfirm]);
 
   // Payment Profile Fields
   const [phone, setPhone] = useState(profile.phone || '');
@@ -2027,7 +2058,7 @@ export const SettingsView: React.FC = () => {
       ========================================== */}
       {/* Add/Edit Motivation Message Modal */}
       {isAddMsgModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overscroll-contain">
           <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-5 w-full max-w-sm border border-surface-border shadow-xl p-5 space-y-4 animate-scale-up">
             <div className="w-10 h-1.5 bg-surface-border rounded-full mx-auto sm:hidden shrink-0" />
             <h3 className="text-sm font-black text-text-main">
@@ -2078,7 +2109,7 @@ export const SettingsView: React.FC = () => {
 
       {/* Restore Default Motivation Messages Confirm Modal */}
       {showRestoreDefaultsConfirm && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overscroll-contain">
           <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-5 w-full max-w-sm border border-surface-border shadow-xl p-5 space-y-4 animate-scale-up">
             <div className="w-10 h-1.5 bg-surface-border rounded-full mx-auto sm:hidden shrink-0" />
             <div className="w-11 h-11 bg-primary-soft text-primary border border-primary-border rounded-xl flex items-center justify-center mx-auto">
@@ -2113,7 +2144,7 @@ export const SettingsView: React.FC = () => {
 
       {/* Confirmation Modal for Data Clear */}
       {showClearConfirm && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overscroll-contain">
           <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-5 max-w-sm w-full p-5 border border-surface-border shadow-xl space-y-3.5 animate-scale-up text-center">
             <div className="w-10 h-1.5 bg-surface-border rounded-full mx-auto sm:hidden shrink-0" />
             <div className="w-11 h-11 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25 flex items-center justify-center mx-auto">
@@ -2169,7 +2200,7 @@ export const SettingsView: React.FC = () => {
 
       {/* Biweekly Auto-Lessons Cleanup Preview Modal */}
       {biweeklyCleanupPreview !== null && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overscroll-contain">
           <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-4 max-w-md w-full p-4 border border-surface-border shadow-xl space-y-3 animate-scale-up">
             <div className="flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-amber-500/10 text-amber-500 border border-amber-500/20 flex items-center justify-center shrink-0">

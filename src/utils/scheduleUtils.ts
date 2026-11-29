@@ -432,7 +432,7 @@ export function getProjectedLessonsForRange(
             sessionNumber: 1,
             totalSessionsInPackage: group.sessionCount || 4,
             status: 'scheduled',
-            paymentStatus: 'pending',
+            paymentStatus: group.type === 'offline' ? undefined : 'pending',
             amountDue: perSessionPrice,
             amountPaid: 0,
             meetingLink:

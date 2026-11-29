@@ -72,9 +72,12 @@ export interface ParentPortalSnapshotDoc {
   dictationGrades?: ParentPortalGradeEntry[];
   /** Newest-first exam grades (/10, latest 2). */
   examGrades?: ParentPortalGradeEntry[];
+  /** Newest-first homework grades (/10, latest 3) — set when the previous
+   * homework was done. */
+  homeworkGrades?: ParentPortalGradeEntry[];
   /** Latest academic level + date + trend of the last 4 lessons (1-5). */
   level?: { current: string; date: string; trend: number[] } | null;
-  /** Skill bars (1-5) from the latest performance record. */
+  /** Skill bars (0-10) from the latest performance record. */
   skills?: ParentPortalSkillEntry[] | null;
   /** What was taught in the newest reported lesson. */
   taught?: string | null;
@@ -122,6 +125,7 @@ export interface ParentPortalDto {
   cycle?: { current: number; total: number } | null;
   dictationGrades?: ParentPortalGradeEntry[];
   examGrades?: ParentPortalGradeEntry[];
+  homeworkGrades?: ParentPortalGradeEntry[];
   level?: { current: string; date: string; trend: number[] } | null;
   skills?: ParentPortalSkillEntry[] | null;
   taught?: string | null;

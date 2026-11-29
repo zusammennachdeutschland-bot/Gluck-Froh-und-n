@@ -960,6 +960,15 @@ export interface StudentSessionPerformance {
   reading?: ReadingLevel;
   writing?: WritingLevel;
   focus?: FocusLevel;
+  /** Numeric 0-10 skill ratings (sliders). When set, they win over the
+   * legacy qualitative fields above, which are kept so old reports still
+   * render (the portal rescales them ×2 to 0-10). */
+  participationScore?: number;
+  understandingScore?: number;
+  speakingScore?: number;
+  readingScore?: number;
+  writingScore?: number;
+  focusScore?: number;
   progress?: ProgressLevel;
   gender?: 'male' | 'female';
   generatedFeedback?: GeneratedFeedback;
@@ -995,6 +1004,9 @@ export interface LessonReport {
   studentHomeworkDone?: Record<string, 'yes' | 'no' | 'none'>;
   studentDictationGrade?: Record<string, number>;
   studentExamGrade?: Record<string, number>;
+  /** Teacher's rating of the previous homework, /10, per student — only
+   * set when the previous homework was done ('yes'). */
+  studentHomeworkGrade?: Record<string, number>;
   studentNotes?: Record<string, string>;
   studentPerformance?: Record<string, StudentSessionPerformance>;
   recordingLink?: string;

@@ -69,6 +69,7 @@ import {
   verifyOrSilentlyReauthorizeGoogleCalendar
 } from './services/calendarSyncService';
 import { subscribeNativeCalendarAuthProcessRestored } from './shared/googleCredentialAuthPlugin';
+import { requestBackStep } from './shared/backNavigation';
 
 function MainApp() {
   useLessonReminders();
@@ -542,6 +543,17 @@ function MainApp() {
             return;
           }
 
+          // A nested overlay (e.g. the parent-report share window on top of
+          // the lesson report) must close on its own — closing the whole
+          // lesson control modal would throw away the report underneath.
+          // More than one fixed overlay means a nested one is open: dismiss
+          // only the topmost and stay where we are.
+          if (document.querySelectorAll('.fixed.inset-0').length > 1) {
+            if (dismissTopmostOverlay()) {
+              return;
+            }
+          }
+
           if (searchOpen) {
             cb.setIsGlobalSearchOpen(false);
           } else if (deletedOpen) {
@@ -561,26 +573,23 @@ function MainApp() {
           } else if (backupOpen) {
             cb.setIsBackupModalOpen(false);
           } else {
-            // Check if any generic modal / dialog overlay is currently rendered in the DOM
-            const openModals = document.querySelectorAll('.fixed.inset-0');
-            if (openModals.length > 0) {
-              const topModal = openModals[openModals.length - 1];
-              // Dispatch Escape event to trigger component-level escape handlers
-              const escapeEvent = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
-              window.dispatchEvent(escapeEvent);
-              document.dispatchEvent(escapeEvent);
+            // Inner screens (teach page, game modes, Settings category)
+            // step back inside their own view first — see backNavigation.ts.
+            // If a view handled the press, do nothing more.
+            if (requestBackStep()) {
+              return;
+            }
 
-              // Also attempt to click the modal's close button if present
-              const closeBtn = topModal.querySelector('button:has(svg.lucide-x), button[aria-label="Close"], button[title*="Close"], button[title*="Schließen"]') as HTMLButtonElement | null;
-              if (closeBtn) {
-                closeBtn.click();
-              }
+            // Check if any generic modal / dialog overlay is currently rendered in the DOM
+            if (dismissTopmostOverlay()) {
               // Modal dismissal was handled, keep user on current view
               return;
             }
 
             if (currentActiveTab !== 'home') {
               cb.setActiveTab('home');
+              // Land at the top of Home, not at the previous tab's scroll depth.
+              scrollMainToTop();
             } else {
               // Double tap within 2500ms (and minimum 400ms apart to filter instantaneous synthetic bursts) to minimize
               const delta = now - lastBackPressRef.current;
@@ -826,6 +835,46 @@ function isParentPortalLocation(): boolean {
     return true;
   }
   return false;
+}
+
+// Dismiss only the topmost fixed overlay (the last `.fixed.inset-0` in DOM
+// order): first let component-level Escape handlers run, then click the
+// overlay's own close button if it has one. Returns true when an overlay
+// was present (whether or not it actually closed — the caller keeps the
+// user on the current view either way).
+function dismissTopmostOverlay(): boolean {
+  try {
+    const openModals = document.querySelectorAll('.fixed.inset-0');
+    if (openModals.length === 0) return false;
+    const topModal = openModals[openModals.length - 1];
+    // Dispatch Escape event to trigger component-level escape handlers
+    const escapeEvent = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
+    window.dispatchEvent(escapeEvent);
+    document.dispatchEvent(escapeEvent);
+    // Also attempt to click the modal's close button if present
+    const closeBtn = topModal.querySelector('button:has(svg.lucide-x), button[aria-label="Close"], button[title*="Close"], button[title*="Schließen"]') as HTMLButtonElement | null;
+    if (closeBtn) {
+      closeBtn.click();
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The mobile tab content (PullToRefresh container) and the desktop <main>
+// share one scroll container per layout whose scrollTop survives tab
+// switches — going back to Home must land at the top of the page, not at
+// the previous tab's scroll depth.
+function scrollMainToTop(): void {
+  try {
+    window.scrollTo(0, 0);
+    document.querySelectorAll('main, [data-app-scroll-container]').forEach((el) => {
+      (el as HTMLElement).scrollTop = 0;
+    });
+  } catch {
+    // Scroll reset is best-effort; never break back navigation.
+  }
 }
 
 export default function App() {

@@ -1634,6 +1634,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
         .filter((g: any) => g.date && Number.isFinite(g.grade) && g.grade >= 0 && g.grade <= 10);
     dto.dictationGrades = cleanGrades(snapAny.dictationGrades, 3);
     dto.examGrades = cleanGrades(snapAny.examGrades, 2);
+    dto.homeworkGrades = cleanGrades(snapAny.homeworkGrades, 3);
     const LEVEL_VALUES = new Set(['needs_support', 'developing', 'good', 'very_good', 'excellent']);
     dto.level =
       snapAny.level && LEVEL_VALUES.has(String(snapAny.level.current || ''))
@@ -1649,7 +1650,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     dto.skills = (Array.isArray(snapAny.skills) ? snapAny.skills : [])
       .slice(0, 6)
       .map((s: any) => ({ key: String(s?.key || ''), value: Number(s?.value) }))
-      .filter((s: any) => s.key && Number.isFinite(s.value) && s.value >= 1 && s.value <= 5);
+      .filter((s: any) => s.key && Number.isFinite(s.value) && s.value >= 0 && s.value <= 10);
     dto.taught =
       typeof snapAny.taught === 'string' && snapAny.taught.trim()
         ? String(snapAny.taught).slice(0, 2000)

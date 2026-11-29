@@ -2393,6 +2393,68 @@ async function runGrainIntegrationTests() {
   assert.equal(meetTopicEval.suggestedLessonId, 'lesson_meet_1');
   assert.equal(meetTopicEval.candidates[0]?.matchTier, 'standardized_topic');
 
+  // §16 — cancelled lessons never trigger the Grain picker (user report
+  // 2026-11-29): opening the report of a cancelled online lesson used to
+  // mount GrainTitlePicker, which searched Grain and retried every 2 min
+  // for ~30 min for a recording that can never exist. The matcher already
+  // excludes cancelled lessons; the picker must not even start.
+  {
+    const modalSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/LessonControlModal.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      modalSrc.includes("selectedLesson.type === 'online' && selectedLesson.status !== 'cancelled'"),
+      'GrainTitlePicker is only rendered for non-cancelled online lessons'
+    );
+    const pickerSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/GrainTitlePicker.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      pickerSrc.includes("if (selectedLesson.status === 'cancelled') return;"),
+      'GrainTitlePicker bails out immediately for cancelled lessons'
+    );
+  }
+
+  // §17 — Grain sync comes BEFORE the "what was taught" question, and
+  // picking a title actually sets the lesson title (user report 2026-11-29):
+  // the report used to ask "ما تم شرحه" first with the picker buried inside
+  // it, and tapping a title option only filled the text field — the lesson
+  // title never changed. Now the Grain Assistant (sync/match) sits before
+  // "ما تم شرحه", the picker sets the title on tap, and the draft apply
+  // sets the title from themaDerStunde only for auto/empty titles.
+  {
+    const modalSrc2 = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/LessonControlModal.tsx'),
+      'utf8'
+    );
+    const assistantAt = modalSrc2.indexOf('Grain Assistant: Zoom Link Verification');
+    const taughtAt = modalSrc2.indexOf('{/* Subject Taught */}');
+    assert.ok(assistantAt > 0, 'Grain Assistant block exists in the report');
+    assert.ok(taughtAt > 0, '"Subject Taught" section exists in the report');
+    assert.ok(
+      assistantAt < taughtAt,
+      'Grain Assistant (sync/match) comes BEFORE the "what was taught" question'
+    );
+    assert.ok(
+      modalSrc2.includes('patch.title = thema'),
+      'draft apply sets the lesson title from themaDerStunde'
+    );
+    assert.ok(
+      modalSrc2.includes('currentTitle === autoTitle'),
+      'draft apply only overwrites auto-generated "{Group} Lektion" titles'
+    );
+    const pickerSrc2 = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/GrainTitlePicker.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      pickerSrc2.includes('onUpdateLesson?.(selectedLesson.id, { title: opt })'),
+      'tapping a title option sets the lesson title'
+    );
+  }
+
   // Clean up ephemeral tests
   await disconnectGrainAccount();
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Student, StudentSessionPerformance, PerformanceLevel, ParticipationLevel, UnderstandingLevel, SpeakingLevel, ReadingLevel, WritingLevel, FocusLevel, ProgressLevel } from '../types';
+import { Student, StudentSessionPerformance, PerformanceLevel, ProgressLevel } from '../types';
 import { getStudentGender } from '../utils/genderUtils';
 // feedbackGenerator (~106KB of Arabic strings) is loaded on demand only:
 // it must NOT sit in the first bundle. The module is imported lazily the
@@ -51,47 +51,37 @@ export const StudentSessionPerformanceSelector: React.FC<Props> = ({
   ], [_t]);
 
 
-  const participationOpts: { value: ParticipationLevel; label: string }[] = React.useMemo(() => [
-    { value: 'active', label: _t('نشط', 'Active', 'Aktiv') },
-    { value: 'good', label: _t('جيد', 'Good', 'Gut') },
-    { value: 'quiet', label: _t('هادئ', 'Quiet', 'Ruhig') },
-    { value: 'needs_encouragement', label: _t('يحتاج تشجيع', 'Needs Encouragement', 'Braucht Ermutigung') }
-  ], [_t]);
-
-  const understandingOpts: { value: UnderstandingLevel; label: string }[] = React.useMemo(() => [
-    { value: 'excellent', label: _t('ممتاز', 'Excellent', 'Ausgezeichnet') },
-    { value: 'good', label: _t('جيد', 'Good', 'Gut') },
-    { value: 'developing', label: _t('في تطور', 'Developing', 'In Entwicklung') },
-    { value: 'needs_review', label: _t('يحتاج مراجعة', 'Needs Review', 'Wiederholung nötig') }
-  ], [_t]);
-
-  const speakingOpts: { value: SpeakingLevel; label: string }[] = React.useMemo(() => [
-    { value: 'confident', label: _t('واثق', 'Confident', 'Selbstbewusst') },
-    { value: 'good', label: _t('جيد', 'Good', 'Gut') },
-    { value: 'improving', label: _t('يتحسن', 'Improving', 'Verbessert sich') },
-    { value: 'needs_practice', label: _t('يحتاج تدريب', 'Needs Practice', 'Braucht Übung') }
-  ], [_t]);
-
-  const readingOpts: { value: ReadingLevel; label: string }[] = React.useMemo(() => [
-    { value: 'fluent', label: _t('ممتاز وطلاقة', 'Fluent', 'Fließend') },
-    { value: 'good', label: _t('جيد', 'Good', 'Gut') },
-    { value: 'improving', label: _t('يتحسن', 'Improving', 'Verbessert sich') },
-    { value: 'needs_practice', label: _t('يحتاج تدريب', 'Needs Practice', 'Braucht Übung') }
-  ], [_t]);
-
-  const writingOpts: { value: WritingLevel; label: string }[] = React.useMemo(() => [
-    { value: 'accurate', label: _t('دقيق وممتاز', 'Accurate', 'Präzise') },
-    { value: 'good', label: _t('جيد', 'Good', 'Gut') },
-    { value: 'improving', label: _t('يتحسن', 'Improving', 'Verbessert sich') },
-    { value: 'needs_practice', label: _t('يحتاج تدريب', 'Needs Practice', 'Braucht Übung') }
-  ], [_t]);
-
-  const focusOpts: { value: FocusLevel; label: string }[] = React.useMemo(() => [
-    { value: 'excellent', label: _t('ممتاز', 'Excellent', 'Ausgezeichnet') },
-    { value: 'good', label: _t('جيد', 'Good', 'Gut') },
-    { value: 'sometimes_distracted', label: _t('يتشتت أحيانًا', 'Sometimes Distracted', 'Manchmal abgelenkt') },
-    { value: 'needs_more_focus', label: _t('يحتاج تركيز', 'Needs Focus', 'Mehr Fokus nötig') }
-  ], [_t]);
+  // Skill sliders (0-10). The six skills are rated with a slider + number
+  // instead of qualitative pills. Numeric values are stored in the matching
+  // `<skill>Score` field; the legacy qualitative fields are left untouched
+  // (the feedback generator still reads them, and the portal falls back to
+  // them for old reports). For an old report that only has a qualitative
+  // value, the slider shows its rescaled equivalent (×2, same as the portal
+  // publisher) until the teacher moves it.
+  type SkillKey = 'participation' | 'understanding' | 'speaking' | 'reading' | 'writing' | 'focus';
+  type SkillScoreKey = 'participationScore' | 'understandingScore' | 'speakingScore' | 'readingScore' | 'writingScore' | 'focusScore';
+  const LEGACY_SKILL_TO_TEN: Record<SkillKey, Record<string, number>> = {
+    participation: { active: 10, good: 8, quiet: 6, needs_encouragement: 4 },
+    understanding: { excellent: 10, good: 8, developing: 6, needs_review: 4 },
+    speaking: { confident: 10, good: 8, improving: 6, needs_practice: 4 },
+    reading: { fluent: 10, good: 8, improving: 6, needs_practice: 4 },
+    writing: { accurate: 10, good: 8, improving: 6, needs_practice: 4 },
+    focus: { excellent: 10, good: 8, sometimes_distracted: 6, needs_more_focus: 4 }
+  };
+  const skillSliders: { key: SkillKey; scoreKey: SkillScoreKey; label: string }[] = [
+    { key: 'participation', scoreKey: 'participationScore', label: _t('المشاركة', 'Participation', 'Beteiligung') },
+    { key: 'understanding', scoreKey: 'understandingScore', label: _t('الفهم', 'Understanding', 'Verständnis') },
+    { key: 'speaking', scoreKey: 'speakingScore', label: _t('التحدث', 'Speaking', 'Sprechen') },
+    { key: 'reading', scoreKey: 'readingScore', label: _t('القراءة', 'Reading', 'Lesen') },
+    { key: 'writing', scoreKey: 'writingScore', label: _t('الكتابة', 'Writing', 'Schreiben') },
+    { key: 'focus', scoreKey: 'focusScore', label: _t('التركيز', 'Focus', 'Fokus') }
+  ];
+  const skillDisplayValue = (key: SkillKey, scoreKey: SkillScoreKey): number | undefined => {
+    const numeric = (perf as any)[scoreKey];
+    if (typeof numeric === 'number') return numeric;
+    const legacy = (perf as any)[key];
+    return typeof legacy === 'string' ? LEGACY_SKILL_TO_TEN[key]?.[legacy] : undefined;
+  };
 
   const progressOpts: { value: ProgressLevel; label: string }[] = React.useMemo(() => [
     { value: 'improved', label: _t('↑ تحسن', '↑ Improved', '↑ Verbessert') },
@@ -205,129 +195,45 @@ export const StudentSessionPerformanceSelector: React.FC<Props> = ({
 
         {perf.level && (
           <div className="space-y-2.5 pt-1 border-t border-surface-border/50">
-            {/* Factors */}
+            {/* Factors — 0-10 sliders (one per skill) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <div className="space-y-1">
-                <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider block">{_t('المشاركة', 'Participation', 'Beteiligung')}</span>
-                <div className="flex flex-wrap gap-1">
-                  {participationOpts.map(o => (
-                    <button
-                      key={o.value}
-                      type="button"
-                      onClick={() => handleUpdate({ participation: perf.participation === o.value ? undefined : o.value })}
-                      className={`px-2 py-0.5 rounded text-[9px] font-bold border transition-colors ${
-                        perf.participation === o.value 
-                          ? 'bg-primary-soft text-primary border-primary-border shadow-2xs' 
-                          : 'bg-surface border-surface-border text-text-muted hover:bg-surface-hover'
-                      }`}
-                    >
-                      {o.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider block">{_t('الفهم', 'Understanding', 'Verständnis')}</span>
-                <div className="flex flex-wrap gap-1">
-                  {understandingOpts.map(o => (
-                    <button
-                      key={o.value}
-                      type="button"
-                      onClick={() => handleUpdate({ understanding: perf.understanding === o.value ? undefined : o.value })}
-                      className={`px-2 py-0.5 rounded text-[9px] font-bold border transition-colors ${
-                        perf.understanding === o.value 
-                          ? 'bg-primary-soft text-primary border-primary-border shadow-2xs' 
-                          : 'bg-surface border-surface-border text-text-muted hover:bg-surface-hover'
-                      }`}
-                    >
-                      {o.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider block">{_t('التحدث', 'Speaking', 'Sprechen')}</span>
-                <div className="flex flex-wrap gap-1">
-                  {speakingOpts.map(o => (
-                    <button
-                      key={o.value}
-                      type="button"
-                      onClick={() => handleUpdate({ speaking: perf.speaking === o.value ? undefined : o.value })}
-                      className={`px-2 py-0.5 rounded text-[9px] font-bold border transition-colors ${
-                        perf.speaking === o.value 
-                          ? 'bg-primary-soft text-primary border-primary-border shadow-2xs' 
-                          : 'bg-surface border-surface-border text-text-muted hover:bg-surface-hover'
-                      }`}
-                    >
-                      {o.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider block">{_t('القراءة', 'Reading', 'Lesen')}</span>
-                <div className="flex flex-wrap gap-1">
-                  {readingOpts.map(o => (
-                    <button
-                      key={o.value}
-                      type="button"
-                      onClick={() => handleUpdate({ reading: perf.reading === o.value ? undefined : o.value })}
-                      className={`px-2 py-0.5 rounded text-[9px] font-bold border transition-colors ${
-                        perf.reading === o.value 
-                          ? 'bg-primary-soft text-primary border-primary-border shadow-2xs' 
-                          : 'bg-surface border-surface-border text-text-muted hover:bg-surface-hover'
-                      }`}
-                    >
-                      {o.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider block">{_t('الكتابة', 'Writing', 'Schreiben')}</span>
-                <div className="flex flex-wrap gap-1">
-                  {writingOpts.map(o => (
-                    <button
-                      key={o.value}
-                      type="button"
-                      onClick={() => handleUpdate({ writing: perf.writing === o.value ? undefined : o.value })}
-                      className={`px-2 py-0.5 rounded text-[9px] font-bold border transition-colors ${
-                        perf.writing === o.value 
-                          ? 'bg-primary-soft text-primary border-primary-border shadow-2xs' 
-                          : 'bg-surface border-surface-border text-text-muted hover:bg-surface-hover'
-                      }`}
-                    >
-                      {o.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider block">{_t('التركيز', 'Focus', 'Fokus')}</span>
-                <div className="flex flex-wrap gap-1">
-                  {focusOpts.map(o => (
-                    <button
-                      key={o.value}
-                      type="button"
-                      onClick={() => handleUpdate({ focus: perf.focus === o.value ? undefined : o.value })}
-                      className={`px-2 py-0.5 rounded text-[9px] font-bold border transition-colors ${
-                        perf.focus === o.value 
-                          ? 'bg-primary-soft text-primary border-primary-border shadow-2xs' 
-                          : 'bg-surface border-surface-border text-text-muted hover:bg-surface-hover'
-                      }`}
-                    >
-                      {o.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              {skillSliders.map((s) => {
+                const display = skillDisplayValue(s.key, s.scoreKey);
+                const numeric = (perf as any)[s.scoreKey];
+                return (
+                  <div key={s.key} className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider">{s.label}</span>
+                      <span className="flex items-center gap-1">
+                        <span className="text-[11px] font-black text-primary tabular-nums">
+                          {display === undefined ? '—' : `${display}/10`}
+                        </span>
+                        {numeric !== undefined && (
+                          <button
+                            type="button"
+                            onClick={() => handleUpdate({ [s.scoreKey]: undefined } as Partial<StudentSessionPerformance>)}
+                            className="w-4 h-4 rounded-full bg-surface border border-surface-border text-text-muted text-[10px] leading-none flex items-center justify-center cursor-pointer hover:text-red-500"
+                            title={_t('مسح التقييم', 'Clear rating', 'Bewertung löschen')}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={10}
+                      step={1}
+                      value={display ?? 0}
+                      onChange={(e) => handleUpdate({ [s.scoreKey]: Number(e.target.value) } as Partial<StudentSessionPerformance>)}
+                      className="w-full accent-primary cursor-pointer"
+                      aria-label={s.label}
+                    />
+                  </div>
+                );
+              })}
             </div>
-
             {/* Progress */}
             <div className="space-y-1 pt-1">
               <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider block">{_t('التقدم (مقارنة بالحصة السابقة)', 'Progress (vs Previous Lesson)', 'Fortschritt (vgl. letzte Stunde)')}</span>

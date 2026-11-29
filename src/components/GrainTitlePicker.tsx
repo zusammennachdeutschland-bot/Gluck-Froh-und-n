@@ -41,7 +41,8 @@ interface GrainTitlePickerProps {
  * ONLINE lesson report. It reuses the buried GrainLessonMatcherPanel flow
  * (sync recordings → match this lesson's recording → generate the educational
  * draft → summaryOptions) but runs it automatically when the report opens and
- * shows the title options as buttons. Tapping one fills "ما تم شرحه".
+ * shows the title options as buttons. Tapping one sets it as the lesson title
+ * and fills "ما تم شرحه".
  * It also fills the report's recording-link field automatically from the
  * matched Grain recording (only when the field is still empty), and keeps
  * re-checking every 2 minutes while the report stays open when Grain has no
@@ -210,6 +211,8 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   // until one appears, then fill the recording link and the title options
   // automatically.
   useEffect(() => {
+    // Cancelled lessons never happened: never search Grain for a recording.
+    if (selectedLesson.status === 'cancelled') return;
     if (ranForLessonRef.current === selectedLesson.id) return;
     ranForLessonRef.current = selectedLesson.id;
     retryCountRef.current = 0;
@@ -423,9 +426,12 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       summaryTextAr: opt,
       updatedGrainMeta: { ...baseMeta, approvedSummary: opt, approvedParentReportSummaryAr: opt }
     });
+    // The picked option IS the lesson title: set it on the lesson itself,
+    // not just into "ما تم شرحه".
+    onUpdateLesson?.(selectedLesson.id, { title: opt });
     setAppliedTitle(opt);
     if (triggerToast) {
-      triggerToast(_t('تم اختيار عنوان الحصة وإضافته إلى "ما تم شرحه" ✓', 'Lesson title picked and added to "What was taught" ✓'));
+      triggerToast(_t('تم تعيين عنوان الحصة وإضافته إلى "ما تم شرحه" ✓', 'Lesson title set and added to "What was taught" ✓'));
     }
   };
 
@@ -434,7 +440,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       <div className="flex items-center gap-1.5">
         <Sparkles className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
         <span className="text-[11px] font-black text-purple-900 dark:text-purple-200">
-          {_t('عنوان الحصة من Grain — دوس على واحد يتحط في "ما تم شرحه"', 'Lesson title from Grain — tap one to fill "What was taught"', 'Stundentitel von Grain — antippen zum Übernehmen')}
+          {_t('عنوان الحصة من Grain — دوس على واحد يتعيّن عنوان للحصة ويتحط في "ما تم شرحه"', 'Lesson title from Grain — tap one to set it as the lesson title and fill "What was taught"', 'Stundentitel von Grain — antippen, um ihn als Titel zu übernehmen')}
         </span>
       </div>
 

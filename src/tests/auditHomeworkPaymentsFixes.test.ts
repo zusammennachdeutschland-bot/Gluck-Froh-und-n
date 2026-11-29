@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveEffectiveLessonPaid } from '../utils/lessonUtils';
 
 // Audit fixes regression tests — Top 20 items 11, 13, 14, 15
 // (BUG-10 remote homework check lock, BUG-07 WhatsApp "sent" forgery,
@@ -146,6 +147,223 @@ async function run(): Promise<void> {
     const fn = extractFunction(timeline, 'const handleQuickCancelLesson =');
     assert.ok(fn.includes('window.confirm'), 'quick-cancel must confirm first');
     assert.ok(fn.includes('cancelLesson('), 'cancel must still run after confirmation');
+  });
+
+  // ------------------------------------------- Mark all as paid (2026-11-29)
+  // Bulk "mark all as paid" in the cycles tab: a summary row + button above
+  // the cards. Two-step confirm (first tap arms, second executes), the armed
+  // state resets when the filtered list changes, execution covers ALL
+  // filtered cycles (every page), and each item keeps its own card account
+  // via handleMarkPaid — no hardcoded account.
+  check('mark-all-paid: bulk button + two-step confirm exist in the cycles tab', () => {
+    const cyclesIdx = finance.indexOf("activeTab === 'cycles'");
+    assert.ok(cyclesIdx >= 0, 'cycles tab missing');
+    const rowIdx = finance.indexOf('تعليم الكل كمدفوع', cyclesIdx);
+    assert.ok(rowIdx > cyclesIdx, 'bulk mark-all button missing from the cycles tab');
+    assert.ok(finance.includes('markAllPaidArmed'), 'armed state missing');
+    assert.ok(finance.includes('تأكيد؟ تعليم'), 'confirm step text missing');
+    assert.ok(finance.includes('دورة مستحقة — إجمالي'), 'bulk summary row (count + total) missing');
+  });
+  check('mark-all-paid: execution loops over ALL filtered cycles, not just the page', () => {
+    const fn = extractFunction(finance, 'const handleMarkAllPaid =');
+    assert.ok(fn.includes('[...filteredDueCycles]'), 'must snapshot filteredDueCycles before marking');
+    assert.ok(fn.includes('handleMarkPaid(item)'), 'must delegate each item to handleMarkPaid');
+    assert.ok(!fn.includes('paginatedDueCycles'), 'must NOT limit execution to the current page');
+    assert.ok(fn.includes('setMarkAllPaidArmed(false)'), 'must disarm after execution');
+    assert.ok(fn.includes('triggerToast'), 'must show one summary toast after execution');
+  });
+  check('mark-all-paid: armed state resets when the filtered list changes', () => {
+    const resetIdx = finance.indexOf('setMarkAllPaidArmed(false)');
+    assert.ok(resetIdx >= 0, 'no disarm call');
+    const effectIdx = finance.lastIndexOf('useEffect', resetIdx);
+    assert.ok(effectIdx >= 0, 'disarm must live in an effect');
+    // The deps array comes AFTER the callback body, so slice past it.
+    const effectBody = finance.slice(effectIdx, effectIdx + 400);
+    assert.ok(effectBody.includes('setMarkAllPaidArmed(false)'), 'effect must disarm');
+    assert.ok(effectBody.includes('filteredDueCycles.length'), 'effect must watch the filtered list length');
+    assert.ok(effectBody.includes('searchTerm'), 'effect must watch the search filter');
+    assert.ok(effectBody.includes('cyclesPage'), 'effect must watch the page');
+  });
+  check('mark-all-paid: per-item account preserved, no hardcoded account', () => {
+    const fn = extractFunction(finance, 'const handleMarkAllPaid =');
+    assert.ok(!fn.includes('accountId'), 'bulk handler must not pick an account itself');
+    assert.ok(!fn.includes('markCyclePaymentPaid({'), 'bulk handler must not call markCyclePaymentPaid directly');
+    const single = extractFunction(finance, 'const handleMarkPaid =');
+    assert.ok(single.includes('getCardAccountId(item.id, item.groupId)'), 'each item must keep its own card account');
+  });
+
+  // ------------------------------------------- Offline auto-paid (2026-11-29)
+  // A system-stamped 'pending' (lesson creation stamps it on every lesson)
+  // must NOT count as a payment decision: offline lessons default to paid,
+  // and only an explicit studentPayments entry (toggle/save path) wins.
+  check('offline-auto-paid: fresh offline lesson defaults to paid', () => {
+    assert.equal(
+      resolveEffectiveLessonPaid(
+        { type: 'offline', status: 'scheduled', paymentStatus: 'pending' },
+        ['s1']
+      ),
+      true,
+      'stamped pending must not block the offline default'
+    );
+    assert.equal(
+      resolveEffectiveLessonPaid({ type: 'offline', status: 'scheduled' }, ['s1']),
+      true,
+      'offline with no status at all defaults to paid'
+    );
+    assert.equal(
+      resolveEffectiveLessonPaid(
+        { type: 'offline', status: 'scheduled', report: { paymentStatus: 'pending' } },
+        ['s1']
+      ),
+      true,
+      'a system-stamped pending on the report is not a decision either'
+    );
+  });
+  check('offline-auto-paid: explicit unpaid mark sticks on reopen', () => {
+    assert.equal(
+      resolveEffectiveLessonPaid(
+        {
+          type: 'offline',
+          status: 'scheduled',
+          paymentStatus: 'pending',
+          studentPayments: { s1: { paymentStatus: 'pending', amountPaid: 0 } }
+        },
+        ['s1']
+      ),
+      false,
+      'toggle-written lesson-level entry (paymentStatus shape) must win'
+    );
+    assert.equal(
+      resolveEffectiveLessonPaid(
+        {
+          type: 'offline',
+          status: 'scheduled',
+          paymentStatus: 'pending',
+          report: { paymentStatus: 'pending', studentPayments: { s1: { status: 'pending', amount: 0 } } }
+        },
+        ['s1']
+      ),
+      false,
+      'save-written report entry (status shape) must win'
+    );
+    assert.equal(
+      resolveEffectiveLessonPaid(
+        {
+          type: 'offline',
+          status: 'scheduled',
+          studentPayments: { s1: { paymentStatus: 'paid', amountPaid: 200 } }
+        },
+        ['s1']
+      ),
+      true,
+      'explicit paid entry stays paid'
+    );
+  });
+  check('offline-auto-paid: online still defaults to pending; cancelled never defaults paid', () => {
+    assert.equal(
+      resolveEffectiveLessonPaid(
+        { type: 'online', status: 'scheduled', paymentStatus: 'pending' },
+        ['s1']
+      ),
+      false
+    );
+    assert.equal(
+      resolveEffectiveLessonPaid({ type: 'offline', status: 'cancelled' }, ['s1']),
+      false
+    );
+    assert.equal(
+      resolveEffectiveLessonPaid(
+        { type: 'online', status: 'scheduled', paymentStatus: 'paid' },
+        ['s1']
+      ),
+      true,
+      'a top-level paid status is always explicit'
+    );
+  });
+  check('offline-auto-paid: modal init + per-student map use the effective rule', () => {
+    const modal = read('src/components/LessonControlModal.tsx');
+    assert.ok(
+      modal.includes('resolveEffectiveLessonPaid(selectedLesson, activeLessonStudents.map((st) => st.id))'),
+      'payment-sync effect must derive isLessonPaid from the effective rule'
+    );
+    // extractFunction cannot be used here: the return-type annotation
+    // `Record<string, { status: ... }>` contains braces, so brace-matching
+    // stops at the signature. Slice a window past the signature instead.
+    const buildIdx = modal.indexOf('const buildInitialStudentPayments =');
+    assert.ok(buildIdx >= 0, 'buildInitialStudentPayments missing');
+    const buildWindow = modal.slice(buildIdx, buildIdx + 1500);
+    assert.ok(
+      buildWindow.includes('pDetail.status || pDetail.paymentStatus'),
+      'per-student map must read both entry shapes (toggle writes paymentStatus)'
+    );
+    assert.ok(
+      buildWindow.includes("selectedLesson?.type === 'offline' && selectedLesson?.status !== 'cancelled'"),
+      'per-student offline default must skip cancelled lessons'
+    );
+  });
+  check('offline-auto-paid: creation no longer stamps pending on offline lessons', () => {
+    const addLesson = read('src/components/AddLessonModal.tsx');
+    assert.ok(
+      addLesson.includes("paymentStatus: type === 'offline' ? undefined : 'pending'"),
+      'AddLessonModal must not stamp pending for offline lessons'
+    );
+    const sched = read('src/utils/scheduleUtils.ts');
+    assert.ok(
+      sched.includes("paymentStatus: group.type === 'offline' ? undefined : 'pending'"),
+      'scheduleUtils must not stamp pending for offline lessons'
+    );
+    const wa = read('src/components/WhatsAppDispatchQueueModal.tsx');
+    assert.ok(
+      wa.includes("paymentStatus: group.type === 'offline' ? undefined : 'pending'"),
+      'WhatsAppDispatchQueueModal must not stamp pending for offline lessons'
+    );
+    assert.ok(
+      appCtx.includes("paymentStatus: group.type === 'offline' ? undefined : 'pending'"),
+      'AppContext lesson generation must not stamp pending for offline lessons'
+    );
+  });
+
+  // ------------------------------------------- Homework grade /10 (2026-11-29)
+  check('homework-grade: /10 picker appears only when homework is done', () => {
+    const modal = read('src/components/LessonControlModal.tsx');
+    assert.ok(modal.includes('const [studentHomeworkGrade, setStudentHomeworkGrade]'), 'grade state missing');
+    assert.ok(modal.includes("stHw === 'yes'"), 'picker must be gated on done homework');
+    assert.ok(modal.includes('hwg-${st.id}-${score}'), 'grade pills missing');
+    assert.ok(modal.includes('studentHomeworkGrade: isSingleStudentAbsent ? {} : finalStudentHomeworkGrade'), 'grade must be saved in the report');
+    const saveFn = extractFunction(modal, 'const handleSaveReport =');
+    assert.ok(saveFn.includes("if (finalStudentHomeworkDone[st.id] !== 'yes')"), 'save must strip grades for homework that was not done');
+    assert.ok(saveFn.includes('delete finalStudentHomeworkGrade[st.id]'), 'save must delete the stripped grade');
+  });
+  check('homework-grade: rules allowlist + portal Grades render it', () => {
+    const rules = read('firestore.rules');
+    assert.ok(rules.includes("'homeworkGrades'"), 'rules allowlist must include homeworkGrades');
+    assert.ok(rules.includes("data.homeworkGrades is list && data.homeworkGrades.size() <= 3"), 'rules must cap homeworkGrades at 3');
+    const page = read('src/pages/ParentPortalPage.tsx');
+    assert.ok(page.includes('dto.homeworkGrades'), 'page must read homeworkGrades');
+    assert.ok(page.includes('t.homeworkGrade'), 'page must label the homework subsection');
+    const server = read('src/api/expressApp.ts');
+    assert.ok(server.includes('dto.homeworkGrades = cleanGrades(snapAny.homeworkGrades, 3)'), 'server must pass homeworkGrades through');
+  });
+
+  // ------------------------------------------- Report modal buttons (2026-11-29)
+  check('report-modal: print / call / Startseite buttons removed, send buttons kept', () => {
+    const modal = read('src/components/ArabicParentReportModal.tsx');
+    assert.ok(!modal.includes('handlePrint'), 'handlePrint must be gone');
+    assert.ok(!modal.includes('<Printer'), 'print button must be gone');
+    assert.ok(!modal.includes('<Phone'), 'call button must be gone');
+    assert.ok(!modal.includes('<Home'), 'Startseite button must be gone');
+    assert.ok(!modal.includes('onGoToHomeScreen'), 'onGoToHomeScreen prop must be gone');
+    assert.ok(!modal.includes('auto_go_to_homescreen'), 'Startseite label must be gone');
+    assert.ok(modal.includes("handleWhatsAppSend('parent')"), 'An Eltern senden must stay');
+    assert.ok(modal.includes("handleWhatsAppSend('student')"), 'An Schüler must stay');
+    const control = read('src/components/LessonControlModal.tsx');
+    assert.ok(!control.includes('onGoToHomeScreen'), 'call site must be gone');
+  });
+  check('lesson-start: "Unterrichtsbeginn senden" removed, reminder stays', () => {
+    const modal = read('src/components/LessonControlModal.tsx');
+    assert.ok(!modal.includes('handleSendOfflineLessonStartMessage'), 'handler must be gone');
+    assert.ok(!modal.includes('auto_send_lesson_started_notice'), 'button label must be gone');
+    assert.ok(modal.includes('auto_send_lesson_reminder'), 'Lektionserinnerung senden must stay');
   });
 
   process.stdout.write('✓ All audit homework/payments fixes checks passed\n');

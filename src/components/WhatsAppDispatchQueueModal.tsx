@@ -177,7 +177,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
           sessionNumber: 1,
           totalSessionsInPackage: group.sessionCount || 4,
           status: 'scheduled',
-          paymentStatus: 'pending',
+          paymentStatus: group.type === 'offline' ? undefined : 'pending',
           amountDue: 0,
           amountPaid: 0,
           scheduleRecurrence: group.scheduleRecurrence || 'weekly',

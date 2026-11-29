@@ -10,11 +10,10 @@ import { calculateSequentialSessionNumber, resolveLessonCycleNumber, resolveTaug
 import { getTimeBasedGreeting, getCairoHour } from '../utils/greetingUtils';
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { 
-  X, Copy, Check, Send, Phone, Printer, Sparkles, User, MessageSquare, Users, Link2, Home, AtSign, Video, ExternalLink, Plus, RefreshCw, KeyRound, ClipboardCheck, BookOpen, Globe, Sun, Moon, Flame
+  X, Copy, Check, Send, Sparkles, User, MessageSquare, Users, Link2, AtSign, Video, ExternalLink, Plus, RefreshCw, KeyRound, ClipboardCheck, BookOpen, Globe, Sun, Moon, Flame
 } from 'lucide-react';
 import { GroupProfileModal } from './GroupProfileModal';
 import { ReportLanguageToggle } from './ReportLanguageToggle';
-import { escapeHtml } from '../utils/securityUtils';
 import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
 import { recordStudentReportDispatched, isStudentReportDispatched } from '../utils/whatsappQueueUtils';
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
@@ -110,7 +109,6 @@ interface ArabicParentReportModalProps {
   profile: TeacherProfile;
   onClose: () => void;
   onSaveReport?: (arabicReportText: string, updatedFields?: Record<string, any>) => void;
-  onGoToHomeScreen?: () => void;
 }
 
 export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = ({
@@ -118,8 +116,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   student,
   profile,
   onClose,
-  onSaveReport,
-  onGoToHomeScreen
+  onSaveReport
 }) => {
   const { students, groups, lessons, getFullLessonsSnapshot, updateLesson, saveLessonReport, _t, language, t, reportLanguage, reportT } = useApp();
   const { assignments: syncedAssignments, submissions: syncedSubmissions, currentOwnerUid } = useSyncedHomeworkData();
@@ -1659,46 +1656,6 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     } catch (e) {}
   };
 
-  const handlePrint = async () => {
-    await saveToPhoneSubfolderAndRegister({
-      title: `طباعة تقرير حصة: ${activeStudent?.name || lesson.groupName || 'طالب'}`,
-      fileName: `Printed_Report_${activeStudent?.name || 'Student'}_${lesson.date || getLocalDateStr()}.txt`,
-      category: 'parent_reports',
-      actionType: 'print',
-      format: 'txt',
-      textContent: finalGeneratedText,
-      studentId: activeStudent?.id,
-      studentName: activeStudent?.name,
-      groupId: lesson.groupId,
-      groupName: lesson.groupName || lesson.title
-    });
-
-    const printWindow = window.open('', '_blank');
-    if (printWindow) {
-      printWindow.document.write(`
-        <html>
-          <head>
-            <title>تقرير الطالب - DeutschLernen</title>
-            <style>
-              body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; direction: rtl; padding: 40px; line-height: 1.8; color: #333; }
-              .card { border: 1px solid #e2e8f0; padding: 30px; border-radius: 12px; background: #fff; max-width: 600px; margin: 0 auto; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); }
-              h2 { color: #2563eb; border-bottom: 2px solid #2563eb; padding-bottom: 10px; margin-top: 0; }
-              pre { white-space: pre-wrap; font-size: 15px; }
-            </style>
-          </head>
-          <body>
-            <div class="card">
-              <h2>تقرير ولي الأمر 📊</h2>
-              <pre>${escapeHtml(finalGeneratedText)}</pre>
-            </div>
-            <script>window.print();</script>
-          </body>
-        </html>
-      `);
-      printWindow.document.close();
-    }
-  };
-
   const studentPhoneVal = (activeStudent?.studentPhone || activeStudent?.phone || '').trim();
   const parentPhoneVal = (activeStudent?.parentPhone || '').trim();
   const hasStudentDirectPhone = Boolean(
@@ -2763,53 +2720,6 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                 <span className="truncate">{_t('طابور الإرسال ⚡', 'Dispatch Queue ⚡', 'Warteschlange ⚡')}</span>
               </button>
             )}
-
-            {/* Print Button */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handlePrint();
-              }}
-              className="bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main font-bold text-xs py-2.5 px-3 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-surface-border min-h-[40px] shrink-0"
-              title={t('auto_print')}
-            >
-              <Printer className="w-4 h-4" />
-              <span className="hidden sm:inline">{t('auto_print')}</span>
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Call Parent Button (Individual tab only) */}
-            {activeTab === 'individual' && resolvedContact.hasContact && !resolvedContact.isUsername && (
-              <a
-                href={`tel:${resolvedContact.contact}`}
-                onClick={(e) => e.stopPropagation()}
-                className="bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main font-bold text-xs py-2.5 px-3 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-surface-border min-h-[40px]"
-                title={t('auto_phone_call')}
-              >
-                <Phone className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                <span className="hidden sm:inline">{t('auto_phone_call')}</span>
-              </a>
-            )}
-
-            {/* Go to Homescreen / Startseite Button */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                persistRecordings(undefined, undefined, finalGeneratedText);
-                if (onGoToHomeScreen) {
-                  onGoToHomeScreen();
-                } else {
-                  onClose();
-                }
-              }}
-              className="bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 border border-surface-border min-h-[40px]"
-            >
-              <Home className="w-4 h-4 shrink-0 text-slate-500" />
-              <span className="truncate">{t('auto_go_to_homescreen')}</span>
-            </button>
           </div>
         </div>
 

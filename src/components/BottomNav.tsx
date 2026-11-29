@@ -2,10 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { 
   Home, Calendar, Users, Wallet, BarChart2, Settings, 
-  Zap, History, Play, Clock, Award, BookOpen, Layers, 
-  Gamepad2, Video, SlidersHorizontal, Plus, ShieldCheck
+  History, Clock, Award, BookOpen, Layers, 
+  Gamepad2, Video, ShieldCheck
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { ReorderBottomNavModal } from './ReorderBottomNavModal';
 
@@ -13,8 +12,6 @@ export const BottomNav: React.FC = () => {
   const { 
     activeTab, 
     setActiveTab, 
-    setIsAddQuickLessonModalOpen, 
-    setIsStartLessonNowModalOpen, 
     isReorderBottomNavOpen,
     setIsReorderBottomNavOpen,
     bottomNavOrder,
@@ -27,7 +24,6 @@ export const BottomNav: React.FC = () => {
     payments
   } = useApp();
   
-  const [showQuickMenu, setShowQuickMenu] = useState(false);
   const [seenDueCount, setSeenDueCount] = useState(0);
 
   const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
@@ -102,9 +98,10 @@ export const BottomNav: React.FC = () => {
     }
   };
 
-  // Derive left (first 3) and right (next 3) items from dynamic bottomNavOrder
-  const leftTabIds = (bottomNavOrder || []).slice(0, 3);
-  const rightTabIds = (bottomNavOrder || []).slice(3, 6);
+  // Derive left (first 4) and right (next 4) items from dynamic bottomNavOrder
+  // — 8 icon-only tabs in one continuous row (no center FAB).
+  const leftTabIds = (bottomNavOrder || []).slice(0, 4);
+  const rightTabIds = (bottomNavOrder || []).slice(4, 8);
 
   const leftTabs = leftTabIds.map(id => ({
     id,
@@ -118,7 +115,6 @@ export const BottomNav: React.FC = () => {
 
   const handleTabClick = (tabId: string) => {
     setActiveTab(tabId as any);
-    setShowQuickMenu(false);
   };
 
   return (
@@ -127,7 +123,7 @@ export const BottomNav: React.FC = () => {
         <div className="relative w-full flex justify-center">
           {/* Floating Dock near-transparent pure glass container */}
           <div 
-            className="w-full bg-white/[0.06] dark:bg-black/[0.12] backdrop-blur-[6px] backdrop-saturate-125 border border-white/30 dark:border-white/10 rounded-[26px] shadow-[0_8px_30px_0_rgba(0,0,0,0.04),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_8px_30px_0_rgba(0,0,0,0.25),inset_0_1px_1px_0_rgba(255,255,255,0.08)] px-2 sm:px-3 py-1.5 sm:py-2 flex items-center justify-between pointer-events-auto relative transition-colors duration-200"
+            className="w-full bg-white/[0.06] dark:bg-black/[0.12] backdrop-blur-[6px] backdrop-saturate-125 border border-white/30 dark:border-white/10 rounded-[26px] shadow-[0_8px_30px_0_rgba(0,0,0,0.04),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_8px_30px_0_rgba(0,0,0,0.25),inset_0_1px_1px_0_rgba(255,255,255,0.08)] px-2 sm:px-3 py-1.5 sm:py-2 flex items-center justify-center gap-0.5 sm:gap-1 pointer-events-auto relative transition-colors duration-200"
             style={{ WebkitBackdropFilter: 'blur(6px) saturate(125%)' }}
           >
             
@@ -168,129 +164,10 @@ export const BottomNav: React.FC = () => {
                         )}
                       </div>
                       
-                      {/* Expandable Label */}
-                      <span
-                        className={`text-[10px] sm:text-xs font-black tracking-tight text-primary whitespace-nowrap overflow-hidden transition-all duration-150 ease-out pr-0.5 ${
-                          isActive ? 'max-w-[120px] opacity-100' : 'max-w-0 opacity-0'
-                        }`}
-                      >
-                        {tab.label}
-                      </span>
                     </div>
                   </button>
                 );
               })}
-            </div>
-
-            {/* CENTER Tactile Quick Action FAB */}
-            <div
-              className={`relative flex items-center justify-center shrink-0 select-none transition-all duration-150 ${
-                activeTab === 'grainRecordings' ? 'mt-0' : '-mt-7'
-              }`}
-            >
-              {/* Subtle glow (suppressed on grainRecordings so it never competes with recording actions) */}
-              {activeTab !== 'grainRecordings' && (
-                <div className="absolute inset-[-2px] bg-primary/15 dark:bg-primary/25 rounded-full blur-xs pointer-events-none" />
-              )}
-              
-              <button
-                onClick={() => {
-                  setShowQuickMenu(prev => !prev);
-                }}
-                className={`${
-                  activeTab === 'grainRecordings'
-                    ? 'w-10 h-10 bg-surface/90 dark:bg-slate-800/90 text-text-main border border-surface-border shadow-xs'
-                    : 'w-11 h-11 sm:w-12 sm:h-12 bg-linear-to-tr from-primary to-primary-hover hover:from-primary hover:to-primary-hover text-white shadow-lg shadow-primary/40 dark:shadow-primary/30 ring-[3.5px] sm:ring-[4px] ring-white/50 dark:ring-white/20 backdrop-blur-md'
-                } rounded-full flex items-center justify-center relative z-10 cursor-pointer focus:outline-none transition-transform duration-150 active:scale-90 ${
-                  showQuickMenu ? 'rotate-45' : 'rotate-0'
-                }`}
-                style={{ WebkitTapHighlightColor: 'transparent', WebkitBackdropFilter: 'blur(12px)' }}
-                aria-label="Schnell-Eintrag / Quick Action"
-                title="Schnelle Aktionen anzeigen"
-              >
-                <Plus className={`${activeTab === 'grainRecordings' ? 'w-4.5 h-4.5' : 'w-5 h-5 sm:w-5.5 sm:h-5.5'} stroke-[2.5]`} />
-              </button>
-
-              {/* Quick Action Popover Menu */}
-              <AnimatePresence>
-                {showQuickMenu && (
-                  <>
-                    {/* Invisible click-away overlay */}
-                    <div 
-                      className="fixed inset-0 z-40 bg-transparent cursor-pointer pointer-events-auto select-none"
-                      onClick={() => setShowQuickMenu(false)}
-                    />
-                    <motion.div
-                      initial={{ opacity: 0, scale: 0.95, y: 8 }}
-                      animate={{ opacity: 1, scale: 1, y: 0 }}
-                      exit={{ opacity: 0, scale: 0.95, y: 8 }}
-                      transition={{ duration: 0.12, ease: 'easeOut' }}
-                      className="absolute bottom-16 left-1/2 -translate-x-1/2 w-64 bg-surface border border-surface-border rounded-[22px] shadow-[0_10px_30px_rgba(0,0,0,0.12)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.5)] p-1.5 space-y-1 z-50 pointer-events-auto origin-bottom"
-                    >
-                      <button
-                        onClick={() => {
-                          setIsAddQuickLessonModalOpen(true);
-                          setShowQuickMenu(false);
-                        }}
-                        className="w-full text-start flex items-center gap-3 p-2.5 rounded-xl hover:bg-surface-hover transition-colors cursor-pointer group"
-                      >
-                        <div className="w-8 h-8 rounded-lg bg-primary-soft flex items-center justify-center shrink-0">
-                          <Zap className="w-4.5 h-4.5 text-primary" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <span className="block text-xs font-black text-text-main">
-                            {t('quick_lesson_modal_title') || (language === 'ar' ? 'جدولة حصة سريعة' : language === 'de' ? 'Schnell-Eintrag' : 'Quick Lesson')}
-                          </span>
-                          <span className="block text-[10px] text-text-muted font-medium truncate">
-                            {_t('جدولة حصة بسرعة', 'Quickly schedule a lesson', 'Schnell eine Lektion planen')}
-                          </span>
-                        </div>
-                      </button>
-
-                      <button
-                        onClick={() => {
-                          setIsStartLessonNowModalOpen(true);
-                          setShowQuickMenu(false);
-                        }}
-                        className="w-full text-start flex items-center gap-3 p-2.5 rounded-xl hover:bg-surface-hover transition-colors cursor-pointer group"
-                      >
-                        <div className="w-8 h-8 rounded-lg bg-primary-soft flex items-center justify-center shrink-0">
-                          <Play className="w-4.5 h-4.5 text-primary fill-primary/30" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <span className="block text-xs font-black text-text-main">
-                            {t('sofort_title') || _t('بدء حصة الآن', 'Start Lesson Now', 'Lektion jetzt starten')}
-                          </span>
-                          <span className="block text-[10px] text-text-muted font-medium truncate">
-                            {_t('تشغيل مؤقت فوري للحصة', 'Start an instant lesson timer', 'Sofort eine Live-Stoppuhr starten')}
-                          </span>
-                        </div>
-                      </button>
-
-                      {/* Reorder Bottom Nav Option right in the Quick Action popover */}
-                      <button
-                        onClick={() => {
-                          setIsReorderBottomNavOpen(true);
-                          setShowQuickMenu(false);
-                        }}
-                        className="w-full text-start flex items-center gap-3 p-2.5 rounded-xl hover:bg-surface-hover transition-colors cursor-pointer group border-t border-surface-border/60 pt-2"
-                      >
-                        <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
-                          <SlidersHorizontal className="w-4.5 h-4.5 text-primary" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <span className="block text-xs font-black text-text-main">
-                            {_t('ترتيب القائمة السفلية', 'Reorder Bottom Bar', 'Leiste anordnen')}
-                          </span>
-                          <span className="block text-[10px] text-text-muted font-medium truncate">
-                            {_t('تخصيص وترتيب صفحات الشريط', 'Customize bottom bar pages', 'Symbole der Leiste anpassen')}
-                          </span>
-                        </div>
-                      </button>
-                    </motion.div>
-                  </>
-                )}
-              </AnimatePresence>
             </div>
 
             {/* RIGHT TABS */}
@@ -329,13 +206,6 @@ export const BottomNav: React.FC = () => {
                         )}
                       </div>
                       
-                      <span
-                        className={`text-[10px] sm:text-xs font-black tracking-tight text-primary whitespace-nowrap overflow-hidden transition-all duration-150 ease-out pr-0.5 ${
-                          isActive ? 'max-w-[120px] opacity-100' : 'max-w-0 opacity-0'
-                        }`}
-                      >
-                        {tab.label}
-                      </span>
                     </div>
                   </button>
                 );

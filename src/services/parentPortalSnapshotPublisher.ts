@@ -141,7 +141,8 @@ const LEVEL_TO_SCORE: Record<string, number> = {
   excellent: 5
 };
 
-/** Per-skill level enums → 1-5. */
+/** Per-skill level enums → 1-5 (legacy reports only; rescaled ×2 to 0-10
+ * when published so the portal has a single 0-10 scale). */
 const SKILL_VALUE_MAPS: Record<string, Record<string, number>> = {
   participation: { active: 5, good: 4, quiet: 3, needs_encouragement: 2 },
   understanding: { excellent: 5, good: 4, developing: 3, needs_review: 2 },
@@ -473,6 +474,7 @@ export function buildParentPortalSnapshotForStudent(
   const reportedDesc = byDateDesc.filter((l) => l.report);
   const dictationGrades: ParentPortalGradeEntry[] = [];
   const examGrades: ParentPortalGradeEntry[] = [];
+  const homeworkGrades: ParentPortalGradeEntry[] = [];
   for (const l of reportedDesc) {
     if (dictationGrades.length < 3) {
       const g = validGrade(l.report?.studentDictationGrade?.[student.id]);
@@ -486,7 +488,18 @@ export function buildParentPortalSnapshotForStudent(
         examGrades.push({ date: l.date, title: l.title || undefined, grade: g });
       }
     }
-    if (dictationGrades.length >= 3 && examGrades.length >= 2) break;
+    if (homeworkGrades.length < 3) {
+      // A homework grade only counts when the homework was actually done —
+      // the modal strips stale grades at save, and this guard covers any
+      // report saved before that strip existed.
+      if (l.report?.studentHomeworkDone?.[student.id] === 'yes') {
+        const g = validGrade(l.report?.studentHomeworkGrade?.[student.id]);
+        if (g !== null) {
+          homeworkGrades.push({ date: l.date, title: l.title || undefined, grade: g });
+        }
+      }
+    }
+    if (dictationGrades.length >= 3 && examGrades.length >= 2 && homeworkGrades.length >= 3) break;
   }
 
   // Academic level: newest lesson with a performance level for this student.
@@ -509,9 +522,17 @@ export function buildParentPortalSnapshotForStudent(
     };
     const mapped: ParentPortalSkillEntry[] = [];
     for (const key of SKILL_KEYS) {
+      // Numeric 0-10 slider ratings win; legacy qualitative values are
+      // rescaled ×2 (5→10, 4→8, 3→6, 2→4) so old reports keep rendering
+      // on the same 0-10 scale.
+      const numeric = (perf as any)[`${key}Score`];
+      if (typeof numeric === 'number' && Number.isFinite(numeric) && numeric >= 0 && numeric <= 10) {
+        mapped.push({ key, value: numeric });
+        continue;
+      }
       const raw = (perf as any)[key];
       const value = typeof raw === 'string' ? SKILL_VALUE_MAPS[key]?.[raw] : undefined;
-      if (typeof value === 'number') mapped.push({ key, value });
+      if (typeof value === 'number') mapped.push({ key, value: value * 2 });
     }
     skills = mapped.length > 0 ? mapped : null;
   }
@@ -587,6 +608,7 @@ export function buildParentPortalSnapshotForStudent(
     cycle,
     dictationGrades,
     examGrades,
+    homeworkGrades,
     level,
     skills,
     taught,

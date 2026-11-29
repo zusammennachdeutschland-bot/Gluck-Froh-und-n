@@ -1590,3 +1590,46 @@ export function findStudentsMissingGrades(
   return gaps;
 }
 
+/**
+ * Effective paid state of a lesson for the report modal (offline auto-paid
+ * rule, user request 2026-11-29).
+ *
+ * Offline (in-person) lessons are paid on the spot, so they default to paid.
+ * The ONLY evidence of an explicit payment decision is a studentPayments
+ * entry (lesson-level or report-level, either `status` or `paymentStatus`
+ * shape): the payment toggle and the save path write those; lesson creation
+ * never does. A bare top-level paymentStatus of 'pending' is a system stamp
+ * (creation / quick-lesson report / save fallback) and must NOT count as a
+ * decision — otherwise the offline default never fires. A top-level status
+ * of 'paid' (lesson or report) is always explicit: nothing in the system
+ * stamps 'paid'. Cancelled lessons never default to paid.
+ */
+export function resolveEffectiveLessonPaid(
+  lesson: {
+    type?: string;
+    status?: string;
+    paymentStatus?: string;
+    studentPayments?: Record<string, any> | null;
+    report?: {
+      paymentStatus?: string;
+      studentPayments?: Record<string, any> | null;
+    } | null;
+  } | null | undefined,
+  studentIds: string[]
+): boolean {
+  if (!lesson) return false;
+  if (lesson.paymentStatus === 'paid' || lesson.report?.paymentStatus === 'paid') return true;
+  const explicit: string[] = [];
+  for (const stId of studentIds || []) {
+    if (!stId) continue;
+    const entry =
+      (lesson.studentPayments as any)?.[stId] ??
+      (lesson.report?.studentPayments as any)?.[stId];
+    if (!entry) continue;
+    const s = entry.status || entry.paymentStatus;
+    if (typeof s === 'string') explicit.push(s);
+  }
+  if (explicit.length > 0) return explicit.every((s) => s === 'paid');
+  return lesson.type === 'offline' && lesson.status !== 'cancelled';
+}
+

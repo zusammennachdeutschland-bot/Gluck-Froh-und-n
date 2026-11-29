@@ -59,6 +59,7 @@ import {
   seriesExpectedInGrade,
   stagesForBookInGrade
 } from '../seriesMeta';
+import { BACK_STEP_EVENT } from '../backNavigation';
 
 const BUILTIN_SET_IDS = new Set(DEFAULT_LERNSTUDIO_SETS.map((s) => s.id));
 
@@ -345,6 +346,41 @@ export const LernstudioView: React.FC<Props> = ({
   const [isHomeworkModalOpen, setIsHomeworkModalOpen] = useState(false);
   const [selectedSetForHomework, setSelectedSetForHomework] = useState<LernstudioSet | null>(null);
   const [homeworkModalInitialTab, setHomeworkModalInitialTab] = useState<'create' | 'results'>('create');
+
+  // Android back button: step back one inner screen (teach page, game
+  // modes) with the same close functions the visible back buttons use.
+  // While one of this view's own modals is open, do NOT handle the press —
+  // App's generic overlay fallback closes the modal instead.
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onBackStep = (event: Event) => {
+      if (isSetEditorOpen || isAiModalOpen || isRandomPickerOpen || isWorksheetModalOpen || isWordsModalOpen || isHomeworkModalOpen) {
+        return;
+      }
+      if (teachPageSet) {
+        event.preventDefault();
+        closeTeachPage();
+        return;
+      }
+      if (activeMode === 'games_portal') {
+        event.preventDefault();
+        setActiveMode('hub');
+        setGameSetupConfig(null);
+        return;
+      }
+      if (activeMode !== 'hub') {
+        event.preventDefault();
+        setActiveMode('games_portal');
+        setGameSetupConfig(null);
+      }
+    };
+    window.addEventListener(BACK_STEP_EVENT, onBackStep);
+    return () => {
+      window.removeEventListener(BACK_STEP_EVENT, onBackStep);
+    };
+    // closeTeachPage is intentionally not a dep: it only uses refs/setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [teachPageSet, activeMode, isSetEditorOpen, isAiModalOpen, isRandomPickerOpen, isWorksheetModalOpen, isWordsModalOpen, isHomeworkModalOpen]);
   const studentsRef = React.useRef(students);
   const groupsRef = React.useRef(groups);
   const backfilledUidsRef = React.useRef<Set<string>>(new Set());

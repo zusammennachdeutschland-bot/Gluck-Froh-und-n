@@ -27,7 +27,7 @@ import { resolveLinkedOnlineHomeworkForLesson } from '../utils/lessonHomeworkLin
 import { getPendingHomeworkFollowUps } from '../utils/homeworkFollowUpUtils';
 import { buildWhatsAppUrl, formatWhatsAppPhone, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
 import { getTeacherArabicName, getTeacherEnglishName } from '../utils/teacherUtils';
-import { calculateSequentialSessionNumber, resolveLessonCycleNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, findStudentsMissingGrades } from '../utils/lessonUtils';
+import { calculateSequentialSessionNumber, resolveLessonCycleNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, findStudentsMissingGrades, resolveEffectiveLessonPaid } from '../utils/lessonUtils';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
@@ -100,6 +100,7 @@ export const LessonControlModal: React.FC = () => {
   const [studentHomeworkDone, setStudentHomeworkDone] = useState<Record<string, 'yes' | 'no' | 'none'>>({});
   const [studentDictationGrade, setStudentDictationGrade] = useState<Record<string, number>>({});
   const [studentExamGrade, setStudentExamGrade] = useState<Record<string, number>>({});
+  const [studentHomeworkGrade, setStudentHomeworkGrade] = useState<Record<string, number>>({});
   const [studentNotes, setStudentNotes] = useState<Record<string, string>>({});
   const [studentPerformance, setStudentPerformance] = useState<Record<string, StudentSessionPerformance>>({});
   // Grades/level nudge: shown once per save attempt when present students
@@ -231,13 +232,17 @@ export const LessonControlModal: React.FC = () => {
   const buildInitialStudentPayments = (
     saved: Record<string, any> | undefined
   ): Record<string, { status: PaymentStatus; amount: number }> => {
-    const isOfflineLesson = selectedLesson?.type === 'offline';
+    const isOfflineLesson = selectedLesson?.type === 'offline' && selectedLesson?.status !== 'cancelled';
     const initialMap: Record<string, { status: PaymentStatus; amount: number }> = {};
     if (saved) {
       Object.entries(saved).forEach(([stId, pDetail]: [string, any]) => {
         if (pDetail) {
+          // Saved entries come in two shapes: the toggle writes
+          // `paymentStatus`, the report map writes `status`. Read both —
+          // reading only `status` silently dropped toggle-written entries
+          // and the offline default overwrote an explicit unpaid mark.
           initialMap[stId] = {
-            status: pDetail.status || (isOfflineLesson ? 'paid' : 'pending'),
+            status: pDetail.status || pDetail.paymentStatus || (isOfflineLesson ? 'paid' : 'pending'),
             amount: typeof pDetail.amount === 'number' ? pDetail.amount : (typeof pDetail.amountPaid === 'number' ? pDetail.amountPaid : 0)
           };
         }
@@ -318,6 +323,12 @@ export const LessonControlModal: React.FC = () => {
         setStudentExamGrade({});
       }
 
+      if (selectedLesson.report.studentHomeworkGrade) {
+        setStudentHomeworkGrade(selectedLesson.report.studentHomeworkGrade);
+      } else {
+        setStudentHomeworkGrade({});
+      }
+
       if (selectedLesson.report.studentPerformance) setStudentPerformance(selectedLesson.report.studentPerformance);
       if (selectedLesson.report.studentNotes) {
         setStudentNotes(selectedLesson.report.studentNotes);
@@ -331,7 +342,9 @@ export const LessonControlModal: React.FC = () => {
       setQuizScore(selectedLesson.report.quizScore || 0);
       setExamScore(selectedLesson.report.examScore || 0);
       setParticipationScore(selectedLesson.report.participationScore || 0);
-      setPaymentStatus(selectedLesson.report.paymentStatus || 'paid');
+      // Payment state follows the effective paid state (offline auto-paid
+      // rule): a system-stamped 'pending' on the report is not a decision.
+      setPaymentStatus(resolveEffectiveLessonPaid(selectedLesson, groupStudents.map((st) => st.id)) ? 'paid' : 'pending');
       setAmountPaid(selectedLesson.report.amountPaid || selectedLesson.amountDue);
       setTeacherNotes(selectedLesson.report.teacherNotes || '');
       setPackageChoice(selectedLesson.totalSessionsInPackage || 4);
@@ -340,7 +353,10 @@ export const LessonControlModal: React.FC = () => {
       setIsEditingReport(true);
     } else if (selectedLesson) {
       setAmountPaid(selectedLesson.amountDue);
-      setPaymentStatus(selectedLesson.paymentStatus);
+      // Same effective-status rule as the report branch above: a fresh
+      // offline lesson defaults to paid even though creation stamped it
+      // 'pending'; an explicit unpaid mark still wins.
+      setPaymentStatus(resolveEffectiveLessonPaid(selectedLesson, groupStudents.map((st) => st.id)) ? 'paid' : 'pending');
       setPackageChoice(selectedLesson.totalSessionsInPackage || 4);
       setLessonWhatWasTaught('');
       setLessonNextHomework('');
@@ -356,6 +372,7 @@ export const LessonControlModal: React.FC = () => {
       setStudentHomeworkDone({});
       setStudentDictationGrade({});
       setStudentExamGrade({});
+      setStudentHomeworkGrade({});
       setStudentNotes({});
 
       if (isQuick) {
@@ -364,6 +381,7 @@ export const LessonControlModal: React.FC = () => {
         setStudentHomeworkDone({});
         setStudentDictationGrade({});
         setStudentExamGrade({});
+        setStudentHomeworkGrade({});
       } else if (selectedLesson.groupId) {
         const initialAtt: Record<string, AttendanceStatus> = {};
         const groupSts = students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === selectedLesson.groupId && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date)));
@@ -414,6 +432,7 @@ export const LessonControlModal: React.FC = () => {
             if (draft.studentHomeworkDone) setStudentHomeworkDone(draft.studentHomeworkDone);
             if (draft.studentDictationGrade) setStudentDictationGrade(draft.studentDictationGrade);
             if (draft.studentExamGrade) setStudentExamGrade(draft.studentExamGrade);
+            if (draft.studentHomeworkGrade) setStudentHomeworkGrade(draft.studentHomeworkGrade);
             if (draft.studentNotes) setStudentNotes(draft.studentNotes);
             if (draft.studentPerformance) setStudentPerformance(draft.studentPerformance);
             setShowReportForm(true);
@@ -432,10 +451,10 @@ export const LessonControlModal: React.FC = () => {
         attendance, studentAttendance, homeworkStatus, homeworkTitle, homeworkDescription,
         quizScore, examScore, participationScore, teacherNotes,
         lessonWhatWasTaught, lessonNextHomework, onlineHomeworkAssignmentId, onlineHomeworkShortId, onlineHomeworkTitle,
-        lessonPreviousHomework, lessonRecordingLink, lessonRecordingLink2, studentHomeworkDone, studentDictationGrade, studentExamGrade, studentNotes, studentPerformance
+        lessonPreviousHomework, lessonRecordingLink, lessonRecordingLink2, studentHomeworkDone, studentDictationGrade, studentExamGrade, studentHomeworkGrade, studentNotes, studentPerformance
       });
     }
-  }, [selectedLesson?.id, attendance, studentAttendance, homeworkStatus, homeworkTitle, homeworkDescription, quizScore, examScore, participationScore, teacherNotes, lessonWhatWasTaught, lessonNextHomework, onlineHomeworkAssignmentId, onlineHomeworkShortId, onlineHomeworkTitle, lessonPreviousHomework, lessonRecordingLink, lessonRecordingLink2, studentHomeworkDone, studentDictationGrade, studentExamGrade, studentNotes, studentPerformance]);
+  }, [selectedLesson?.id, attendance, studentAttendance, homeworkStatus, homeworkTitle, homeworkDescription, quizScore, examScore, participationScore, teacherNotes, lessonWhatWasTaught, lessonNextHomework, onlineHomeworkAssignmentId, onlineHomeworkShortId, onlineHomeworkTitle, lessonPreviousHomework, lessonRecordingLink, lessonRecordingLink2, studentHomeworkDone, studentDictationGrade, studentExamGrade, studentHomeworkGrade, studentNotes, studentPerformance]);
 
   const handleSendPaymentReminder = () => {
     const teacherAr = getTeacherArabicName(profile, 'المعلم');
@@ -596,7 +615,7 @@ export const LessonControlModal: React.FC = () => {
         quizScore, examScore, participationScore, teacherNotes: lessonWhatWasTaught || teacherNotes,
         lessonWhatWasTaught, lessonNextHomework, onlineHomeworkAssignmentId, onlineHomeworkShortId, onlineHomeworkTitle,
         lessonPreviousHomework, lessonRecordingLink, lessonRecordingLink2,
-        studentHomeworkDone, studentDictationGrade, studentExamGrade, studentNotes, studentPerformance
+        studentHomeworkDone, studentDictationGrade, studentExamGrade, studentHomeworkGrade, studentNotes, studentPerformance
       });
     }
 
@@ -620,12 +639,11 @@ export const LessonControlModal: React.FC = () => {
   // Synchronize payment details with current lesson & student pricing
   useEffect(() => {
     if (selectedLesson) {
-      const isPaid = selectedLesson.paymentStatus === 'paid' || selectedLesson.report?.paymentStatus === 'paid';
-      // P1-N6: an offline (in-person) single lesson is paid on the spot, so
-      // it defaults to paid — unless a saved payment status exists, which
-      // always wins (e.g. Abdo previously marked this student unpaid).
-      const hasSavedPaymentStatus = Boolean(selectedLesson.paymentStatus || selectedLesson.report?.paymentStatus);
-      setIsLessonPaid(isPaid || (selectedLesson.type === 'offline' && !hasSavedPaymentStatus));
+      // Offline auto-paid rule: a bare system-stamped 'pending' (lesson
+      // creation stamps it on every lesson) is NOT a decision — see
+      // resolveEffectiveLessonPaid. An explicit unpaid mark (a
+      // studentPayments entry written by the toggle/save path) still wins.
+      setIsLessonPaid(resolveEffectiveLessonPaid(selectedLesson, activeLessonStudents.map((st) => st.id)));
       const pricing = targetStudent ? getStudentCyclePricing(targetStudent, targetGroup) : null;
       const defaultAmt = selectedLesson.amountPaid || selectedLesson.amountDue || pricing?.amountDue || pricing?.pricePerSession || 200;
       setPaymentAmountInput(defaultAmt);
@@ -859,14 +877,25 @@ export const LessonControlModal: React.FC = () => {
 
   // Shared by GrainLessonMatcherPanel and the compact GrainTitlePicker: adopt an
   // approved Grain summary into "ما تم شرحه" (appended when the field already has text).
+  // Also sets the lesson title from the extracted thema — but ONLY when the
+  // current title is empty or the auto-generated "{Group} Lektion": a
+  // hand-written title is never overwritten.
   const handleApplyApprovedEducationalSummary = ({ summaryTextAr, updatedGrainMeta }: { summaryTextAr: string; updatedGrainMeta: GrainLessonMetadata }) => {
     setLessonWhatWasTaught((prev) =>
       prev.trim() ? `${prev.trim()}\n${summaryTextAr}` : summaryTextAr
     );
     setLessonGrainMeta(updatedGrainMeta);
-    updateLesson(selectedLesson.id, {
-      grainMeta: updatedGrainMeta
-    });
+    const patch: Partial<Lesson> = { grainMeta: updatedGrainMeta };
+    const thema = updatedGrainMeta.extractedLessonContent?.themaDerStunde?.trim();
+    if (thema) {
+      const currentTitle = (selectedLesson.title || '').trim();
+      const lessonGroup = groups.find((g) => g.id === selectedLesson.groupId);
+      const autoTitle = lessonGroup ? `${lessonGroup.name} Lektion` : '';
+      if (!currentTitle || currentTitle === autoTitle) {
+        patch.title = thema;
+      }
+    }
+    updateLesson(selectedLesson.id, patch);
   };
 
   // Report quick-insert presets: the lesson title used to fill the
@@ -903,6 +932,7 @@ export const LessonControlModal: React.FC = () => {
     const finalStudentHomeworkDone = { ...studentHomeworkDone };
     const finalStudentDictationGrade = { ...studentDictationGrade };
     const finalStudentExamGrade = { ...studentExamGrade };
+    const finalStudentHomeworkGrade = { ...studentHomeworkGrade };
     const finalStudentNotes = { ...studentNotes };
 
     activeLessonStudents.forEach(st => {
@@ -914,6 +944,11 @@ export const LessonControlModal: React.FC = () => {
         delete finalStudentHomeworkDone[st.id];
         delete finalStudentDictationGrade[st.id];
         delete finalStudentExamGrade[st.id];
+        delete finalStudentHomeworkGrade[st.id];
+      }
+      // A homework grade only means something when the homework was done.
+      if (finalStudentHomeworkDone[st.id] !== 'yes') {
+        delete finalStudentHomeworkGrade[st.id];
       }
       if (finalStudentNotes[st.id] === undefined) {
         finalStudentNotes[st.id] = '';
@@ -980,6 +1015,7 @@ export const LessonControlModal: React.FC = () => {
       studentHomeworkDone: isSingleStudentAbsent ? {} : finalStudentHomeworkDone,
       studentDictationGrade: isSingleStudentAbsent ? {} : finalStudentDictationGrade,
       studentExamGrade: isSingleStudentAbsent ? {} : finalStudentExamGrade,
+      studentHomeworkGrade: isSingleStudentAbsent ? {} : finalStudentHomeworkGrade,
       studentNotes: isQuick ? (Object.keys(studentNotes).length > 0 ? studentNotes : { [qId]: selectedLesson.quickNotes || '' }) : finalStudentNotes,
       studentPerformance,
       paymentStatus: !shouldShowPaymentCollection
@@ -1084,16 +1120,6 @@ export const LessonControlModal: React.FC = () => {
     const teacherEn = getTeacherEnglishName(profile, 'Lehrkraft');
     const teacherSig = teacherEn.startsWith('Herr ') || teacherEn.startsWith('Frau ') ? teacherEn : `Herr ${teacherEn}`;
     const text = `Hallo! Erinnerung an die Deutschstunde (${selectedLesson.title}) heute um ${selectedLesson.time} Uhr.\nMit freundlichen Grüßen,\n${teacherSig}`;
-    sendWhatsAppWithGroupCheck(text);
-  };
-
-  const handleSendOfflineLessonStartMessage = () => {
-    const teacherAr = getTeacherArabicName(profile, 'المعلم');
-    const teacherSig = teacherAr.startsWith('أ.') || teacherAr.startsWith('الأستاذ') ? teacherAr : `أ. ${teacherAr}`;
-    const isFem = targetStudent ? (targetStudent.gender === 'female') : false;
-    const roleLabel = isFem ? 'الطالبة' : 'الطالب';
-    const stName = targetStudent?.name || selectedLesson.studentName || roleLabel;
-    const text = `السلام عليكم ورحمة الله وبركاته\n\nتم بدء الحصة الآن.\n\nأحيط حضرتك علماً بأن ${roleLabel} (${stName}) بدأ${isFem ? 'ت' : ''} الحصة في موعدها المحدد.\n\nمع تحيات\n${teacherSig}`;
     sendWhatsAppWithGroupCheck(text);
   };
 
@@ -1438,16 +1464,7 @@ export const LessonControlModal: React.FC = () => {
                       <span className="truncate">{buttonLabel}</span>
                     </button>
                   );
-                })() : (
-                  <button
-                    type="button"
-                    onClick={handleSendOfflineLessonStartMessage}
-                    className="bg-primary hover:bg-primary-hover text-white font-bold text-xs py-2 px-2.5 rounded-lg transition-all flex items-center justify-center gap-1 cursor-pointer shadow-2xs min-w-0"
-                  >
-                    <Send className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{t('auto_send_lesson_started_notice')}</span>
-                  </button>
-                )}
+                })() : null}
               </div>
 
               {/* SECTION 2 – SESSION TIMER */}
@@ -1850,6 +1867,64 @@ export const LessonControlModal: React.FC = () => {
                       </div>
                     )}
 
+                    {/* Grain Assistant: Zoom Link Verification, Recording Matcher & Educational Drafts */}
+                    <GrainLessonMatcherPanel
+                      selectedLesson={selectedLesson}
+                      lessons={lessons}
+                      groups={groups}
+                      students={students}
+                      lessonRecordingLink={lessonRecordingLink}
+                      lessonRecordingLink2={lessonRecordingLink2}
+                      lessonZoomMeetingLink={lessonZoomMeetingLink}
+                      grainMeta={lessonGrainMeta}
+                      onChangeZoomMeetingLink={setLessonZoomMeetingLink}
+                      onApplyConfirmedMatch={({ targetSlot, recordingUrl, updatedGrainMeta, targetLessonId }) => {
+                        if (targetLessonId === selectedLesson.id) {
+                          if (targetSlot === 'part2') {
+                            setShowRecordingLink2(true);
+                            setLessonRecordingLink2(recordingUrl);
+                          } else {
+                            setLessonRecordingLink(recordingUrl);
+                          }
+                          setLessonGrainMeta(updatedGrainMeta);
+                          updateLesson(selectedLesson.id, {
+                            ...(targetSlot === 'part2' ? { recordingLink2: recordingUrl } : { recordingLink: recordingUrl }),
+                            zoomMeetingLink: lessonZoomMeetingLink.trim() || undefined,
+                            grainMeta: updatedGrainMeta
+                          });
+                        } else {
+                          // Teacher explicitly chose another candidate lesson
+                          updateLesson(targetLessonId, {
+                            ...(targetSlot === 'part2' ? { recordingLink2: recordingUrl } : { recordingLink: recordingUrl }),
+                            grainMeta: updatedGrainMeta
+                          });
+                        }
+                      }}
+                      onApplyApprovedEducationalSummary={handleApplyApprovedEducationalSummary}
+                      onApplyApprovedHomework={(homeworkText) => {
+                        setLessonNextHomework(homeworkText);
+                      }}
+                      onUpdateLesson={(lessonId, patch) => {
+                        updateLesson(lessonId, patch);
+                        if (lessonId === selectedLesson.id) {
+                          if (patch.recordingLink !== undefined) {
+                            setLessonRecordingLink(patch.recordingLink || '');
+                          }
+                          if (patch.recordingLink2 !== undefined) {
+                            if (patch.recordingLink2) setShowRecordingLink2(true);
+                            setLessonRecordingLink2(patch.recordingLink2 || '');
+                          }
+                          if (patch.grainMeta !== undefined) {
+                            setLessonGrainMeta(patch.grainMeta);
+                          }
+                          if (typeof patch.whatWasTaught === 'string' && patch.whatWasTaught.trim()) {
+                            setLessonWhatWasTaught(patch.whatWasTaught);
+                          }
+                        }
+                      }}
+                      _t={_t}
+                    />
+
                     {/* Subject Taught */}
                     <div className="space-y-1">
                       <label className="text-xs font-black text-text-main flex items-center gap-1">
@@ -1863,8 +1938,8 @@ export const LessonControlModal: React.FC = () => {
                         className="w-full px-3 py-1.5 bg-surface-hover hover:bg-slate-50 focus:bg-white border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/60"
                         placeholder={t('auto_enter_topics_taught_new_gramm')}
                       />
-                      {/* Q14: Grain title picker — auto-fetches the matched recording when the report opens (online lessons only). */}
-                      {selectedLesson.type === 'online' && (
+                      {/* Q14: Grain title picker — auto-fetches the matched recording when the report opens (online lessons only, never cancelled lessons). */}
+                      {selectedLesson.type === 'online' && selectedLesson.status !== 'cancelled' && (
                         <GrainTitlePicker
                           selectedLesson={selectedLesson}
                           lessons={lessons}
@@ -2206,63 +2281,6 @@ export const LessonControlModal: React.FC = () => {
                         </div>
                       )}
 
-                      {/* Grain Assistant: Zoom Link Verification, Recording Matcher & Educational Drafts */}
-                      <GrainLessonMatcherPanel
-                        selectedLesson={selectedLesson}
-                        lessons={lessons}
-                        groups={groups}
-                        students={students}
-                        lessonRecordingLink={lessonRecordingLink}
-                        lessonRecordingLink2={lessonRecordingLink2}
-                        lessonZoomMeetingLink={lessonZoomMeetingLink}
-                        grainMeta={lessonGrainMeta}
-                        onChangeZoomMeetingLink={setLessonZoomMeetingLink}
-                        onApplyConfirmedMatch={({ targetSlot, recordingUrl, updatedGrainMeta, targetLessonId }) => {
-                          if (targetLessonId === selectedLesson.id) {
-                            if (targetSlot === 'part2') {
-                              setShowRecordingLink2(true);
-                              setLessonRecordingLink2(recordingUrl);
-                            } else {
-                              setLessonRecordingLink(recordingUrl);
-                            }
-                            setLessonGrainMeta(updatedGrainMeta);
-                            updateLesson(selectedLesson.id, {
-                              ...(targetSlot === 'part2' ? { recordingLink2: recordingUrl } : { recordingLink: recordingUrl }),
-                              zoomMeetingLink: lessonZoomMeetingLink.trim() || undefined,
-                              grainMeta: updatedGrainMeta
-                            });
-                          } else {
-                            // Teacher explicitly chose another candidate lesson
-                            updateLesson(targetLessonId, {
-                              ...(targetSlot === 'part2' ? { recordingLink2: recordingUrl } : { recordingLink: recordingUrl }),
-                              grainMeta: updatedGrainMeta
-                            });
-                          }
-                        }}
-                        onApplyApprovedEducationalSummary={handleApplyApprovedEducationalSummary}
-                        onApplyApprovedHomework={(homeworkText) => {
-                          setLessonNextHomework(homeworkText);
-                        }}
-                        onUpdateLesson={(lessonId, patch) => {
-                          updateLesson(lessonId, patch);
-                          if (lessonId === selectedLesson.id) {
-                            if (patch.recordingLink !== undefined) {
-                              setLessonRecordingLink(patch.recordingLink || '');
-                            }
-                            if (patch.recordingLink2 !== undefined) {
-                              if (patch.recordingLink2) setShowRecordingLink2(true);
-                              setLessonRecordingLink2(patch.recordingLink2 || '');
-                            }
-                            if (patch.grainMeta !== undefined) {
-                              setLessonGrainMeta(patch.grainMeta);
-                            }
-                            if (typeof patch.whatWasTaught === 'string' && patch.whatWasTaught.trim()) {
-                              setLessonWhatWasTaught(patch.whatWasTaught);
-                            }
-                          }
-                        }}
-                        _t={_t}
-                      />
                     </div>
 
                     {/* Individual Students Performance and Scores */}
@@ -2316,6 +2334,7 @@ export const LessonControlModal: React.FC = () => {
                           const stAtt = studentAttendance[st.id] || 'present';
                           const stHw = studentHomeworkDone[st.id];
                           const stDict = studentDictationGrade[st.id];
+                          const stHwGrade = studentHomeworkGrade[st.id];
                           const stExam = studentExamGrade[st.id];
 
                           // Resolve the student's homework status from their last completed session
@@ -2413,6 +2432,14 @@ export const LessonControlModal: React.FC = () => {
                                         key={`hw-yes-${st.id}`}
                                         type="button"
                                         onClick={() => {
+                                          if (stHw === 'yes') {
+                                            // Un-setting "done" also clears the homework grade.
+                                            setStudentHomeworkGrade(prev => {
+                                              const next = { ...prev };
+                                              delete next[st.id];
+                                              return next;
+                                            });
+                                          }
                                           setStudentHomeworkDone(prev => {
                                             const next = { ...prev };
                                             if (next[st.id] === 'yes') {
@@ -2435,6 +2462,12 @@ export const LessonControlModal: React.FC = () => {
                                         key={`hw-no-${st.id}`}
                                         type="button"
                                         onClick={() => {
+                                          // Not done → no homework grade.
+                                          setStudentHomeworkGrade(prev => {
+                                            const next = { ...prev };
+                                            delete next[st.id];
+                                            return next;
+                                          });
                                           setStudentHomeworkDone(prev => {
                                             const next = { ...prev };
                                             if (next[st.id] === 'no') {
@@ -2457,6 +2490,12 @@ export const LessonControlModal: React.FC = () => {
                                         key={`hw-none-${st.id}`}
                                         type="button"
                                         onClick={() => {
+                                          // No homework → no homework grade.
+                                          setStudentHomeworkGrade(prev => {
+                                            const next = { ...prev };
+                                            delete next[st.id];
+                                            return next;
+                                          });
                                           setStudentHomeworkDone(prev => {
                                             const next = { ...prev };
                                             if (next[st.id] === 'none') {
@@ -2477,6 +2516,39 @@ export const LessonControlModal: React.FC = () => {
                                       </button>
                                     </div>
                                   </div>
+
+                                  {/* Homework grade (out of 10) — only when the previous homework was done */}
+                                  {stHw === 'yes' && (
+                                    <div className="space-y-1">
+                                      <span className="text-[10.5px] font-black text-text-main block">{_t('تقييم الواجب (من 10)', 'Homework grade (out of 10)', 'Hausaufgabennote (von 10)')}</span>
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(score => (
+                                          <button
+                                            key={`hwg-${st.id}-${score}`}
+                                            type="button"
+                                            onClick={() => {
+                                              setStudentHomeworkGrade(prev => {
+                                                const next = { ...prev };
+                                                if (next[st.id] === score) {
+                                                  delete next[st.id];
+                                                } else {
+                                                  next[st.id] = score;
+                                                }
+                                                return next;
+                                              });
+                                            }}
+                                            className={`w-7 h-7 sm:w-6 sm:h-6 rounded-lg sm:rounded-md text-xs sm:text-[10px] font-black flex items-center justify-center border transition-all cursor-pointer ${
+                                              stHwGrade === score
+                                                ? 'bg-primary text-white border-primary shadow-2xs scale-105'
+                                                : 'bg-surface-hover text-text-muted border-surface-border hover:bg-slate-200'
+                                            }`}
+                                          >
+                                            {score}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
 
                                   {/* Dictation Score (مكانش فيه + 0 to 10 pills) */}
                                   <div className="space-y-1">
@@ -2973,7 +3045,6 @@ export const LessonControlModal: React.FC = () => {
               recordingLink2: extraFields?.recordingLink2 !== undefined ? extraFields.recordingLink2 : (lessonRecordingLink2.trim() || undefined)
             });
           }}
-          onGoToHomeScreen={closeLessonControl}
         />
       )}
 
