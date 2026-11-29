@@ -313,6 +313,12 @@ const T: Record<PortalLang, Record<string, string>> = {
   }
 };
 
+const CANCELLED_LABEL: Record<PortalLang, (n: number) => string> = {
+  ar: (n) => (n === 1 ? 'حصة اتلغت' : n === 2 ? 'حصتان اتلغوا' : `${n} حصص اتلغوا`),
+  de: (n) => `${n} ${n === 1 ? 'Stunde' : 'Stunden'} abgesagt`,
+  en: (n) => `${n} ${n === 1 ? 'lesson' : 'lessons'} cancelled`
+};
+
 const LOCALES: Record<PortalLang, string> = { ar: 'ar-EG', de: 'de-DE', en: 'en-GB' };
 
 function loadSavedLang(): PortalLang | null {
@@ -654,7 +660,7 @@ export const ParentPortalPage: React.FC = () => {
     .slice(0, 3);
   const nextLessons =
     dto.nextLessons && dto.nextLessons.length > 0
-      ? dto.nextLessons.slice(0, 3)
+      ? dto.nextLessons.slice(0, 1)
       : dto.nextLesson
         ? [dto.nextLesson]
         : [];
@@ -928,6 +934,11 @@ export const ParentPortalPage: React.FC = () => {
           {t.absent} {att.absent}
         </span>
       </p>
+      {(att.cancelled ?? 0) > 0 ? (
+        <p className="pp-text pp-muted" style={{ margin: '8px 0 0' }}>
+          {CANCELLED_LABEL[uiLang](att.cancelled ?? 0)}
+        </p>
+      ) : null}
     </>
   );
 
@@ -1077,17 +1088,17 @@ export const ParentPortalPage: React.FC = () => {
       {activeTab === 'home' ? (
         <>
           {childCard}
-          {paymentSection}
+          {levelCard}
           {nextLessonsSection}
           <section className="pp-card">
             <h2>{t.attendance}</h2>
             {attendanceSummary}
           </section>
-          {levelCard}
           {homeworkPreview}
           {recordingsPreview}
           {taughtSection}
           {feedbackSection}
+          {paymentSection}
         </>
       ) : null}
       {activeTab === 'grades' ? gradesSection : null}

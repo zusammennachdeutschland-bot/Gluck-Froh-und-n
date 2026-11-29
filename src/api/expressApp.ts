@@ -1530,6 +1530,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       present: Number(att.present) || 0,
       absent: Number(att.absent) || 0,
       late: Number(att.late) || 0,
+      cancelled: Number(att.cancelled) || 0,
       last: Array.isArray(att.last)
         ? att.last.slice(0, 10).map((e: any) => ({
             date: String(e?.date || ''),

@@ -8,9 +8,11 @@
  *
  * Data rules (plan §7 + review corrections + 2026-11-28 redesign):
  * - Attendance counts come from Lesson.report.studentAttendance over the
- *   student's group lessons (past lessons with a report only). A CANCELLED
- *   lesson counts as ABSENT (Abdo's rule — the dashboard helpers exclude
- *   cancelled lessons instead; the portal deliberately differs).
+ *   student's group lessons (past lessons with a report only). CANCELLED
+ *   lessons are EXCLUDED from the counts and the last-list (Abdo 2026-11-28:
+ *   a cancelled lesson is not an absence — the parent would read "8/11" as
+ *   the child skipping lessons). They are counted separately in
+ *   attendance.cancelled and shown as one quiet line on the page.
  * - Open homework rows carry the WRITTEN text (arabicHomeworkRequired /
  *   homeworkDescription) + online-homework linkage when present. Never
  *   answers or answer keys. Placeholder "no homework" texts are skipped —
@@ -21,10 +23,14 @@
  *   recurring lessons), FALLBACK getUpcomingGroupSchedule (weekly slot).
  * - amountDue: the student's CURRENT cycle amount due (same number Finance
  *   shows — calculateDuePaymentCycles: full cycle price minus partial
- *   payments/discounts), falling back to Lesson.studentPayments[studentId]
- *   .amountDue, then Lesson.amountDue — NEVER report.studentPayments.
- *   A lesson's amountDue is one lesson's slice of the package by design,
- *   so it must never be shown as the amount owed for a cycle student.
+ *   payments/discounts). When no due cycle exists, the PP-F fallback applies
+ *   (cycle-scoped, evidence-based — see the payment block): the current
+ *   cycle's completed lessons decide the status, and the amount is one
+ *   lesson's slice from CURRENT pricing. It must NEVER copy a payment
+ *   status/amount from the newest lesson detail — a previous cycle's 'paid'
+ *   detail (and a Finance split share such as 800/5 = 160 written into
+ *   detail.amountDue) leaked into the current cycle's display as
+ *   "Paid · 160" for a cycle with 3 lessons taken and 0 paid.
  * - Grades / level / skills / taught / recordings all come from the same
  *   local lesson reports the publisher already loads — zero extra reads.
  * - Recordings are PAST lesson video links only (recordingLink /
@@ -169,16 +175,18 @@ export function buildParentPortalSnapshotForStudent(
   );
 
   // --- Attendance: past lessons with a report only (future lessons excluded).
-  // A cancelled lesson counts as ABSENT (Abdo's rule).
+  // Cancelled lessons are EXCLUDED from the counts and the last-list
+  // (Abdo 2026-11-28 — a cancelled lesson is not an absence). They are
+  // counted separately in `cancelled` and shown as one quiet line.
   let present = 0;
   let absent = 0;
   let late = 0;
+  let cancelled = 0;
   const last: ParentPortalAttendanceEntry[] = [];
   const counted = studentLessons
     .filter((l) => l.report && l.date && l.date <= todayStr)
     .sort((a, b) => (lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0));
   const resolveAttendance = (l: Lesson): 'present' | 'absent' | 'late' => {
-    if (l.status === 'cancelled') return 'absent';
     const status =
       l.report?.studentAttendance?.[student.id] ||
       (l.studentId === student.id ? l.report?.attendanceStatus : undefined) ||
@@ -188,17 +196,20 @@ export function buildParentPortalSnapshotForStudent(
     return 'present';
   };
   for (const l of counted) {
+    if (l.status === 'cancelled') {
+      cancelled += 1;
+      continue;
+    }
     const status = resolveAttendance(l);
     if (status === 'absent') absent += 1;
     else if (status === 'late') late += 1;
     else present += 1;
   }
-  for (const l of counted.slice(0, 5)) {
-    const status = resolveAttendance(l);
+  for (const l of counted.filter((x) => x.status !== 'cancelled').slice(0, 5)) {
     last.push({
       date: l.date,
       title: l.title || undefined,
-      status
+      status: resolveAttendance(l)
     });
   }
 
@@ -295,22 +306,35 @@ export function buildParentPortalSnapshotForStudent(
         ? [nextLesson]
         : [];
 
+  // Anchor = newest non-cancelled reported lesson, fallback = next lesson.
+  // (Used by the payment fallback below and by the cycle block.)
+  const anchorLesson =
+    counted.find((l) => l.status !== 'cancelled') || firstUpcoming || null;
+  const safeCycleResolution = (
+    l: Lesson
+  ): ReturnType<typeof resolveLessonCycleNumber> | null => {
+    try {
+      return resolveLessonCycleNumber(l, lessons || [], { group, student } as any);
+    } catch {
+      return null;
+    }
+  };
+
   // --- Payment: the student's CURRENT cycle amount due (same as Finance).
   // A cycle student owes the whole cycle's net remaining amount (full
   // package price minus partial payments/discounts) — NOT one lesson's
-  // slice. Per-lesson students (cycleLength 1) keep the old behaviour:
-  // the latest lesson's per-student detail, then the lesson amountDue.
-  // When no due cycle exists (e.g. mid-cycle, nothing billed yet), fall
-  // back to the same lesson-level logic.
+  // slice. When no due cycle exists (e.g. mid-cycle, nothing billed yet),
+  // the PP-F fallback below applies — never a stale lesson detail.
   let paymentStatus: string = student.paymentStatus || 'pending';
   let amountDue = 0;
   const byDateDesc = [...studentLessons].sort((a, b) =>
     lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0
   );
   let cycleAmount: number | null = null;
+  let cyclePricing: ReturnType<typeof getStudentCyclePricing> | null = null;
   try {
-    const pricing = getStudentCyclePricing(student, group);
-    if (pricing.cycleLength > 1 && payments) {
+    cyclePricing = getStudentCyclePricing(student, group);
+    if (cyclePricing.cycleLength > 1 && payments) {
       const dueCycles = calculateDuePaymentCycles(
         [student],
         groups || [],
@@ -331,18 +355,85 @@ export function buildParentPortalSnapshotForStudent(
   if (cycleAmount !== null) {
     amountDue = cycleAmount;
   } else {
-    for (const l of byDateDesc) {
-      const detail = l.studentPayments?.[student.id];
-      if (detail) {
-        if (detail.paymentStatus) paymentStatus = detail.paymentStatus;
-        amountDue = Number(detail.amountDue) || Number(l.amountDue) || 0;
-        break;
+    // PP-F fallback (2026-11-28): the old fallback copied payment status +
+    // amount from the NEWEST lesson with a studentPayments detail, whatever
+    // cycle it belonged to. That leaked a previous cycle's 'paid' status
+    // into the current cycle — and the amount it copied could be a Finance
+    // split share (markCyclePaymentPaid writes amountDue = amountPaid /
+    // lesson count, e.g. 800/5 = 160), not the lesson's price at all.
+    // Adam showed "Paid · 160" for a cycle with 3 lessons taken and 0 paid.
+    // The fallback is now cycle-scoped and evidence-based: only the CURRENT
+    // cycle's completed lessons decide, and the amount always comes from
+    // CURRENT pricing (pricePerSession), never from a frozen lesson field.
+    const perSession = cyclePricing?.pricePerSession ?? 0;
+    const anchorRes = anchorLesson ? safeCycleResolution(anchorLesson) : null;
+    if (anchorRes) {
+      const inCurrentCycle = (l: Lesson): boolean => {
+        if (l.deleted || l.status === 'cancelled') return false;
+        const res = safeCycleResolution(l);
+        return !!res && !res.isExcluded && res.cycleIndex === anchorRes.cycleIndex;
+      };
+      const paidIds = new Set<string>();
+      if (payments) {
+        for (const p of payments) {
+          if (!p || p.deleted || p.studentId !== student.id) continue;
+          if (p.status !== 'paid' && p.status !== 'exempted' && p.paymentType !== 'exemption') continue;
+          (p.lessonIds || []).forEach((id) => paidIds.add(id));
+          if (p.lessonId) paidIds.add(p.lessonId);
+        }
       }
+      const isPaidForStudent = (l: Lesson): boolean => {
+        if (paidIds.has(l.id)) return true;
+        const sp: any = l.studentPayments?.[student.id];
+        if (
+          sp?.paymentStatus === 'paid' || sp?.status === 'paid' ||
+          sp?.paymentStatus === 'exempted' || sp?.status === 'exempted'
+        ) {
+          return true;
+        }
+        const rsp: any = (l.report as any)?.studentPayments?.[student.id];
+        if (
+          rsp?.paymentStatus === 'paid' || rsp?.status === 'paid' ||
+          rsp?.paymentStatus === 'exempted' || rsp?.status === 'exempted'
+        ) {
+          return true;
+        }
+        return false;
+      };
+      const isAttended = (l: Lesson): boolean => {
+        const att =
+          l.report?.studentAttendance?.[student.id] ||
+          l.report?.attendanceStatus ||
+          'present';
+        return att !== 'absent';
+      };
+      const completed = studentLessons
+        .filter(inCurrentCycle)
+        .filter((l) => l.status === 'completed' && l.report && isAttended(l));
+      const billable = completed.filter((l) => !isPaidForStudent(l));
+      if (billable.length > 0) {
+        // Current cycle has lessons taken and not paid for → pending,
+        // one lesson's slice from CURRENT pricing (PP-S4 behaviour).
+        paymentStatus = 'pending';
+        amountDue = perSession;
+      } else if (completed.length > 0) {
+        // Every completed lesson of the current cycle is paid.
+        paymentStatus = 'paid';
+        amountDue = 0;
+      } else {
+        // No completed lesson in the current cycle yet — nothing owed so
+        // far; keep the stored status, amount is one slice.
+        amountDue = perSession;
+      }
+    } else {
+      // No anchor lesson at all (no reported lessons): keep the stored
+      // status, amount is one slice from current pricing.
+      amountDue = perSession;
     }
-    if (amountDue === 0) {
-      const latest = byDateDesc[0];
-      if (latest) amountDue = Number(latest.amountDue) || 0;
-    }
+  }
+  // A paid (or exempted) student never shows an amount due.
+  if (paymentStatus === 'paid' || paymentStatus === 'exempted') {
+    amountDue = 0;
   }
 
   // --- Latest feedback text (newest report first).
@@ -363,8 +454,7 @@ export function buildParentPortalSnapshotForStudent(
   // Null for per-lesson groups (no cycle).
   let cycle: { current: number; total: number } | null = null;
   try {
-    const anchor =
-      counted.find((l) => l.status !== 'cancelled') || firstUpcoming || null;
+    const anchor = anchorLesson;
     const resolution = resolveLessonCycleNumber(anchor, lessons || [], {
       group,
       student
@@ -487,7 +577,7 @@ export function buildParentPortalSnapshotForStudent(
       groupName: group?.name || ''
     },
     openHomework,
-    attendance: { present, absent, late, last },
+    attendance: { present, absent, late, cancelled, last },
     nextLesson,
     payment: { status: paymentStatus, amountDue: Math.max(0, amountDue) },
     feedback,

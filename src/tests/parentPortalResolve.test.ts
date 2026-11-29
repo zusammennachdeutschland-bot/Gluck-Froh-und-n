@@ -73,6 +73,7 @@ async function runParentPortalResolveTests() {
         present: 5,
         absent: 1,
         late: 0,
+        cancelled: 2,
         last: [{ date: '2026-11-27', title: 'Lektion 15', status: 'present' }]
       },
       nextLesson: { date: '2026-11-30', time: '08:00', type: 'online', title: 'Lektion 16' },
@@ -182,6 +183,7 @@ async function runParentPortalResolveTests() {
       assert.equal(dto.student.groupName, 'Kinda and Judy');
       assert.equal(dto.attendance.present, 5);
       assert.equal(dto.attendance.absent, 1);
+      assert.equal(dto.attendance.cancelled, 2, 'cancelled count passes through the DTO');
       assert.equal(dto.nextLesson.title, 'Lektion 16');
       assert.equal(dto.payment.amountDue, 200);
       assert.equal(dto.feedback.text, 'كانت شاطرة معايا النهاردة');

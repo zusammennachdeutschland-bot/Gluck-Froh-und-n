@@ -21,6 +21,16 @@
  * - PP-U7 (user feedback 2026-11-28): the bottom bar is fixed to the
  *   viewport bottom on every sub-page, with content clearance and an
  *   unmistakable active-tab state.
+ * - PP-F1..F7 (2026-11-28 fixes): cancelled lessons are excluded from
+ *   attendance counts and the last-list and counted separately
+ *   (PP-F1); the Adam payment case — 7 completed lessons, one 800
+ *   payment recorded covering the first 5, split details of 160 on the
+ *   lessons — no longer leaks "Paid · 160" (PP-F2); 8 completed lessons
+ *   with the first cycle paid leaves only the remaining cycle due
+ *   (PP-F3); a fully-paid cycle shows paid with amount 0 (PP-F4); home
+ *   shows exactly one next lesson (PP-F5); home order is level first
+ *   and payment last (PP-F6); the cancelled line renders only when
+ *   cancelled > 0 (PP-F7).
  *
  * Run: tsx src/tests/parentPortalSubPages.test.ts
  */
@@ -443,6 +453,226 @@ check('PP-U7: bottom bar is fixed to the viewport bottom with a clear active sta
     assert.ok(PAGE_SRC.includes(`goToTab('${tab}')`), `tab ${tab} still routes`);
     assert.ok(PAGE_SRC.includes(`aria-current={activeTab === '${tab}' ? 'page' : undefined}`), `tab ${tab} marks aria-current`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// PP-F1..F7 — 2026-11-28 fixes (attendance excludes cancelled, one next
+// lesson, payment fallback cycle-scoped, home reorder).
+// ---------------------------------------------------------------------------
+
+// Adam Ramy: 4-lesson cycle, 800 EGP per cycle (= 200/lesson), group
+// "Adam Ramy und Mohamed Osama". Session numbers cycle 1–4, exactly as the
+// app's auto-generation writes them.
+const adamStudent = makeStudent({
+  id: 'stu_adam',
+  name: 'Adam Ramy',
+  groupId: 'grp_adam'
+});
+const adamGroup = makeCycleGroup({
+  id: 'grp_adam',
+  name: 'Adam Ramy und Mohamed Osama',
+  monthlyPackagePrice: 800,
+  pricePerSession: 200
+});
+const adamLesson = (
+  id: string,
+  date: string,
+  sessionNumber: number,
+  extra: Partial<Lesson> = {}
+): Lesson =>
+  makeLesson({
+    id,
+    date,
+    sessionNumber,
+    groupId: 'grp_adam',
+    groupName: 'Adam Ramy und Mohamed Osama',
+    title: 'Adam Ramy und Mohamed Osama Lektion',
+    amountDue: 200,
+    report: {} as any,
+    ...extra
+  });
+const adamSevenLessons = (): Lesson[] =>
+  (
+    [
+      ['a1', '2026-11-01', 1],
+      ['a2', '2026-11-04', 2],
+      ['a3', '2026-11-08', 3],
+      ['a4', '2026-11-11', 4],
+      ['a5', '2026-11-15', 1],
+      ['a6', '2026-11-18', 2],
+      ['a7', '2026-11-22', 3]
+    ] as [string, string, number][]
+  ).map(([id, date, n]) => adamLesson(id, date, n));
+const adamPaidRecord = (lessonIds: string[]): PaymentRecord =>
+  ({
+    id: 'pay-adam-1',
+    studentId: 'stu_adam',
+    studentName: 'Adam Ramy',
+    groupId: 'grp_adam',
+    groupName: 'Adam Ramy und Mohamed Osama',
+    lessonIds,
+    amountDue: 800,
+    amountPaid: 800,
+    dueDate: '2026-11-15',
+    status: 'paid'
+  }) as PaymentRecord;
+
+check('PP-F1: cancelled lessons are excluded from attendance counts and the last-list', () => {
+  const lessons: Lesson[] = [
+    makeLesson({
+      id: 'att-1',
+      date: '2026-11-01',
+      sessionNumber: 1,
+      report: { studentAttendance: { [STUDENT_ID]: 'present' } } as any
+    }),
+    makeLesson({
+      id: 'att-2',
+      date: '2026-11-04',
+      sessionNumber: 2,
+      report: { studentAttendance: { [STUDENT_ID]: 'late' } } as any
+    }),
+    makeLesson({
+      id: 'att-3',
+      date: '2026-11-08',
+      sessionNumber: 3,
+      report: { studentAttendance: { [STUDENT_ID]: 'present' } } as any
+    }),
+    makeLesson({ id: 'att-4', date: '2026-11-11', sessionNumber: 4, status: 'cancelled', report: {} as any }),
+    makeLesson({ id: 'att-5', date: '2026-11-15', sessionNumber: 1, status: 'cancelled', report: {} as any }),
+    makeLesson({ id: 'att-6', date: '2026-11-18', sessionNumber: 2, status: 'cancelled', report: {} as any })
+  ];
+  const snap = buildParentPortalSnapshotForStudent(student, cycleGroup, lessons, [cycleGroup], [], []);
+  assert.equal(snap.attendance.present, 2, 'only the 2 held lessons count as present');
+  assert.equal(snap.attendance.absent, 0, 'cancelled lessons are not absences');
+  assert.equal(snap.attendance.late, 1, 'late still counts');
+  assert.equal(snap.attendance.cancelled, 3, 'cancelled lessons are counted separately');
+  assert.equal(snap.attendance.last.length, 3, 'last-list holds only held lessons');
+  assert.ok(
+    snap.attendance.last.every((e) => e.status !== 'absent'),
+    'no cancelled lesson leaks into the last-list as absent'
+  );
+});
+
+check('PP-F2: Adam — paid previous cycle does not leak "Paid · 160" into the new cycle', () => {
+  const lessons = adamSevenLessons();
+  // The recorded 800 payment covers the first 5 lessons, and Finance's
+  // markCyclePaymentPaid split it into 160-per-lesson details on those
+  // lessons (800/5). The current cycle (lessons 6–7) is unpaid.
+  lessons.slice(0, 5).forEach((l: any) => {
+    l.studentPayments = {
+      stu_adam: {
+        studentId: 'stu_adam',
+        studentName: 'Adam Ramy',
+        paymentStatus: 'paid',
+        amountPaid: 160,
+        amountDue: 160
+      }
+    };
+  });
+  const snap = buildParentPortalSnapshotForStudent(
+    adamStudent,
+    adamGroup,
+    lessons,
+    [adamGroup],
+    [],
+    [adamPaidRecord(lessons.slice(0, 5).map((l) => l.id))]
+  );
+  assert.equal(snap.payment.status, 'pending', 'the new cycle is unpaid');
+  assert.equal(snap.payment.amountDue, 200, 'one lesson slice from current pricing — never the 160 split share');
+  assert.equal(snap.cycle?.current, 3, 'cycle position still resolves (Lesson 3 of 4)');
+});
+
+check('PP-F3: Adam — 8 completed lessons with the first cycle paid leaves only the remaining cycle due', () => {
+  const lessons = [...adamSevenLessons(), adamLesson('a8', '2026-11-25', 4)];
+  const snap = buildParentPortalSnapshotForStudent(
+    adamStudent,
+    adamGroup,
+    lessons,
+    [adamGroup],
+    [],
+    [adamPaidRecord(lessons.slice(0, 4).map((l) => l.id))]
+  );
+  assert.equal(snap.payment.status, 'pending', 'the second cycle is unpaid');
+  assert.equal(snap.payment.amountDue, 800, 'the remaining cycle only — not 1600 for both cycles');
+});
+
+check('PP-F4: a fully-paid cycle shows paid with no amount due', () => {
+  const lessons = adamSevenLessons().slice(0, 4);
+  lessons.forEach((l: any) => {
+    l.studentPayments = {
+      stu_adam: {
+        studentId: 'stu_adam',
+        studentName: 'Adam Ramy',
+        paymentStatus: 'paid',
+        amountPaid: 200,
+        amountDue: 200
+      }
+    };
+  });
+  const snap = buildParentPortalSnapshotForStudent(
+    adamStudent,
+    adamGroup,
+    lessons,
+    [adamGroup],
+    [],
+    [adamPaidRecord(lessons.map((l) => l.id))]
+  );
+  assert.equal(snap.payment.status, 'paid', 'every completed lesson of the cycle is paid');
+  assert.equal(snap.payment.amountDue, 0, 'a paid student never shows an amount due');
+});
+
+check('PP-F5: home shows exactly one next lesson', () => {
+  assert.ok(
+    PAGE_SRC.includes('dto.nextLessons.slice(0, 1)'),
+    'home renders only the first upcoming lesson'
+  );
+  assert.ok(
+    !PAGE_SRC.includes('dto.nextLessons.slice(0, 3)'),
+    'no three-lesson slice left on the home page'
+  );
+});
+
+check('PP-F6: home order is level first and payment last', () => {
+  const homeAt = PAGE_SRC.indexOf("activeTab === 'home'");
+  assert.ok(homeAt > 0, 'home branch exists');
+  const home = PAGE_SRC.slice(homeAt, homeAt + 1200);
+  const order = [
+    '{childCard}',
+    '{levelCard}',
+    '{nextLessonsSection}',
+    '{attendanceSummary}',
+    '{homeworkPreview}',
+    '{recordingsPreview}',
+    '{taughtSection}',
+    '{feedbackSection}',
+    '{paymentSection}'
+  ];
+  let prev = -1;
+  for (const token of order) {
+    const at = home.indexOf(token);
+    assert.ok(at > prev, `${token} appears in order after the previous section`);
+    prev = at;
+  }
+  assert.ok(
+    home.indexOf('{paymentSection}') ===
+      Math.max(...order.map((t) => home.indexOf(t))),
+    'payment is the last section on home'
+  );
+});
+
+check('PP-F7: the cancelled line renders only when cancelled > 0', () => {
+  assert.ok(
+    PAGE_SRC.includes('(att.cancelled ?? 0) > 0'),
+    'cancelled line is gated on cancelled > 0'
+  );
+  assert.ok(
+    PAGE_SRC.includes('CANCELLED_LABEL[uiLang](att.cancelled ?? 0)'),
+    'cancelled line uses the three-language label'
+  );
+  assert.ok(
+    PAGE_SRC.includes('حصص اتلغوا') && PAGE_SRC.includes('cancelled') && PAGE_SRC.includes('abgesagt'),
+    'cancelled label exists in ar, en and de'
+  );
 });
 
 console.log(`\n🎉 ALL PARENT PORTAL SUB-PAGE TESTS PASSED (${passed} checks)!`);

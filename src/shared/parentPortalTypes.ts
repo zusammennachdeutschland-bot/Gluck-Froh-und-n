@@ -56,6 +56,8 @@ export interface ParentPortalSnapshotDoc {
     present: number;
     absent: number;
     late: number;
+    /** Past lessons that were cancelled — excluded from the counts. */
+    cancelled?: number;
     last: ParentPortalAttendanceEntry[];
   };
   nextLesson: { date: string; time: string; type: string; title: string } | null;
@@ -105,6 +107,8 @@ export interface ParentPortalDto {
     present: number;
     absent: number;
     late: number;
+    /** Past lessons that were cancelled — excluded from the counts. */
+    cancelled?: number;
     last: ParentPortalAttendanceEntry[];
   };
   nextLesson: { date: string; time: string; type: string; title: string } | null;

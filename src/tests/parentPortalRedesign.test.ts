@@ -1,7 +1,7 @@
 /**
  * Parent portal redesign tests — snapshot publisher rules (2026-11-28).
  * Pure-function tests for buildParentPortalSnapshotForStudent:
- * placeholder homework skip, cancelled → absent, cycle, dictation/exam
+ * placeholder homework skip, cancelled excluded from attendance, cycle, dictation/exam
  * grades, level + skills, taught, last payment, homework completion,
  * recordings (video links only — never a live join link), next lessons.
  *
@@ -99,8 +99,9 @@ check('PP-R1: placeholder "no homework" rows never appear as homework', () => {
   assert.equal(snap.openHomework[0].title, 'حفظ الكلمات');
 });
 
-// --- 2. Cancelled lesson counts as absent ----------------------------------
-check('PP-R2: cancelled lesson counts as absent (not present)', () => {
+// --- 2. Cancelled lesson excluded from attendance (Abdo 2026-11-28:
+// a cancelled lesson is not an absence) ---------------------------------
+check('PP-R2: cancelled lesson is excluded from attendance (not absent)', () => {
   const lessons = [
     makeLesson({
       id: 'l-cancelled',
@@ -116,9 +117,11 @@ check('PP-R2: cancelled lesson counts as absent (not present)', () => {
   ];
   const snap = buildParentPortalSnapshotForStudent(student, group, lessons, [group], []);
   assert.equal(snap.attendance.present, 1);
-  assert.equal(snap.attendance.absent, 1);
-  assert.equal(snap.attendance.last[0].status, 'absent');
-  assert.equal(snap.attendance.last[0].date, '2026-11-28');
+  assert.equal(snap.attendance.absent, 0);
+  assert.equal(snap.attendance.cancelled, 1);
+  assert.equal(snap.attendance.last.length, 1);
+  assert.equal(snap.attendance.last[0].status, 'present');
+  assert.equal(snap.attendance.last[0].date, '2026-11-21');
 });
 
 // --- 3. Cycle position ------------------------------------------------------
