@@ -31,6 +31,14 @@
  *   shows exactly one next lesson (PP-F5); home order is level first
  *   and payment last (PP-F6); the cancelled line renders only when
  *   cancelled > 0 (PP-F7).
+ * - PP-A1..A7 (app-design re-skin + accent picker, 2026-11-29): the
+ *   palette is the app's 18 AccentColor keys with exact hexes (PP-A1);
+ *   no saved choice defaults to blue (PP-A2); unknown keys fall back
+ *   to blue (PP-A3); the choice persists in localStorage under
+ *   'parent-portal-accent' and reloads (PP-A4); resolved vars cover
+ *   light + dark with readable contrast (PP-A5); the page wires the
+ *   vars, the first-visit color row and the header palette control
+ *   (PP-A6); the page uses the teacher app's design tokens (PP-A7).
  *
  * Run: tsx src/tests/parentPortalSubPages.test.ts
  */
@@ -49,6 +57,13 @@ import {
 } from '../shared/parentPortalToken';
 import { isGroupMissingPricing } from '../utils/paymentUtils';
 import { findStudentsMissingGrades } from '../utils/lessonUtils';
+import {
+  PORTAL_ACCENT_KEY,
+  PORTAL_ACCENTS,
+  loadSavedPortalAccent,
+  resolvePortalAccentVars,
+  savePortalAccent
+} from '../pages/ParentPortalPage';
 import type { Group, Lesson, PaymentRecord, Student } from '../types';
 
 const STUDENT_ID = 'stu_subpages';
@@ -367,8 +382,18 @@ check('PP-U3: one digit system — dates use Western digits like the counts', ()
 });
 
 check('PP-U4: filled accent buttons pass dark-mode contrast via --pp-on-accent', () => {
-  assert.ok(PAGE_SRC.includes('--pp-on-accent:#fff'), 'light theme: white text on accent');
-  assert.ok(PAGE_SRC.includes('--pp-on-accent:#052e1d'), 'dark theme: dark text on light accent');
+  // The on-accent color is no longer a fixed literal: it comes from the
+  // parent's chosen accent (light + dark variants via --pp-acc-on-*),
+  // so the contrast guarantee is checked on the resolver for every
+  // palette entry instead of two hard-coded values.
+  assert.ok(
+    PAGE_SRC.includes('--pp-on-accent:var(--pp-acc-on-l)'),
+    'light theme: on-accent comes from the chosen accent'
+  );
+  assert.ok(
+    PAGE_SRC.includes('--pp-on-accent:var(--pp-acc-on-d)'),
+    'dark theme: on-accent comes from the chosen accent (dark variant)'
+  );
   assert.ok(
     PAGE_SRC.includes('.pp-btn {') && PAGE_SRC.includes('color:var(--pp-on-accent)'),
     'primary buttons use --pp-on-accent'
@@ -377,6 +402,17 @@ check('PP-U4: filled accent buttons pass dark-mode contrast via --pp-on-accent',
     PAGE_SRC.includes('.pp-lswitch button.on { background:var(--pp-accent); color:var(--pp-on-accent);'),
     'active language switch uses --pp-on-accent'
   );
+  for (const a of PORTAL_ACCENTS) {
+    const vars = resolvePortalAccentVars(a.key);
+    assert.ok(
+      vars['--pp-acc-on-l'] === '#ffffff' || vars['--pp-acc-on-l'] === '#000000',
+      `${a.key}: light on-accent is black or white`
+    );
+    assert.ok(
+      vars['--pp-acc-on-d'] === '#ffffff' || vars['--pp-acc-on-d'] === '#000000',
+      `${a.key}: dark on-accent is black or white`
+    );
+  }
 });
 
 check('PP-U5: no trailing periods on short interface strings (ar/de/en)', () => {
@@ -426,29 +462,39 @@ check('PP-U6: trend bars are neutral except the latest, which gets the accent', 
 });
 
 check('PP-U7: bottom bar is fixed to the viewport bottom with a clear active state', () => {
-  const barAt = PAGE_SRC.indexOf('.pp-bar {');
+  // App-design re-skin (2026-11-29): the flat full-width bar is now the
+  // app's floating glass dock — still fixed, floating 12px above the
+  // viewport bottom, active tab an accent pill instead of a top rule.
+  // The dark-mode override also contains ".pp-bar {" — match the main rule
+  // at line start, not the media-query override.
+  const barAt = PAGE_SRC.indexOf('\n        .pp-bar {');
   assert.ok(barAt > 0, 'bottom bar rule exists');
   const barRule = PAGE_SRC.slice(barAt, PAGE_SRC.indexOf('}', barAt) + 1);
   assert.ok(barRule.includes('position:fixed'), 'bar is fixed, not sticky');
   assert.ok(!barRule.includes('position:sticky'), 'no sticky positioning left');
-  assert.ok(barRule.includes('bottom:0'), 'bar pinned to the viewport bottom');
-  assert.ok(barRule.includes('max-width:640px'), 'bar stays inside the content column');
-  assert.ok(barRule.includes('env(safe-area-inset-bottom'), 'bar respects the safe area');
-  // Content clearance so the fixed bar never covers the footer / last card.
   assert.ok(
-    PAGE_SRC.includes('padding:24px 16px calc(80px + env(safe-area-inset-bottom, 0px))'),
-    'page content clears the fixed bar'
+    barRule.includes('bottom:calc(12px + env(safe-area-inset-bottom,0px))'),
+    'dock floats 12px above the viewport bottom'
   );
-  // Active tab is unmistakable: accent text, heavier weight, stronger fill,
-  // 2px accent rule on top — not a faint tint.
+  assert.ok(barRule.includes('min(640px'), 'bar stays inside the content column');
+  assert.ok(barRule.includes('env(safe-area-inset-bottom'), 'bar respects the safe area');
+  assert.ok(barRule.includes('border-radius:26px'), 'dock has the app 26px radius');
+  assert.ok(barRule.includes('backdrop-filter:blur(6px)'), 'dock is floating glass');
+  // Content clearance so the floating dock never covers the footer / last card.
+  assert.ok(
+    PAGE_SRC.includes('padding:24px 16px calc(96px + env(safe-area-inset-bottom, 0px))'),
+    'page content clears the floating dock'
+  );
+  // Active tab is unmistakable: readable accent text, heavier weight,
+  // soft fill + accent border pill — not a faint tint.
   const onRule = PAGE_SRC.slice(
     PAGE_SRC.indexOf('.pp-bar button.on {'),
     PAGE_SRC.indexOf('}', PAGE_SRC.indexOf('.pp-bar button.on {')) + 1
   );
-  assert.ok(onRule.includes('color:var(--pp-accent)'), 'active tab uses the accent');
-  assert.ok(onRule.includes('font-weight:600'), 'active tab is heavier');
-  assert.ok(onRule.includes('box-shadow:inset 0 2px 0 var(--pp-accent)'), 'active tab has a top accent rule');
+  assert.ok(onRule.includes('color:var(--pp-accent-text)'), 'active tab uses readable accent text');
+  assert.ok(onRule.includes('font-weight:700'), 'active tab is heavier');
   assert.ok(onRule.includes('background:var(--pp-accent-soft)'), 'active tab has a soft fill');
+  assert.ok(onRule.includes('border-color:var(--pp-accent-border)'), 'active tab is a pill');
   // Entrance is opacity-only: a transform on the wrapping ancestor would
   // re-parent the fixed bar mid-animation and make it jump on load.
   assert.ok(!PAGE_SRC.includes('transform:translateY(6px)'), 'no rise transform on the entrance');
@@ -846,6 +892,136 @@ check('PP-P9: report-save nudge fires only for present students missing ALL grad
     [],
     'no students, no nudge'
   );
+});
+
+// --- 8. Accent picker (app-design re-skin, 2026-11-29) ----------------------
+check('PP-A1: accent palette is the app\'s 18 AccentColor keys with exact hexes', () => {
+  const expected: Record<string, string> = {
+    blue: '#3b82f6',
+    green: '#22c55e',
+    purple: '#a855f7',
+    orange: '#f97316',
+    red: '#ef4444',
+    teal: '#14b8a6',
+    indigo: '#6366f1',
+    rose: '#f43f5e',
+    amber: '#f59e0b',
+    emerald: '#10b981',
+    fuchsia: '#d946ef',
+    cyan: '#06b6d4',
+    violet: '#8b5cf6',
+    slate: '#64748b',
+    pink: '#ec4899',
+    lime: '#84cc16',
+    darkblue: '#1e40af',
+    white: '#ffffff'
+  };
+  assert.equal(PORTAL_ACCENTS.length, 18, '18 accent options, like the app');
+  for (const [key, hex] of Object.entries(expected)) {
+    const found = PORTAL_ACCENTS.find((a) => a.key === key);
+    assert.ok(found, `palette has ${key}`);
+    assert.equal(found.hex.toLowerCase(), hex, `${key} hex matches the app PRESET_MAP`);
+  }
+  assert.equal(
+    PORTAL_ACCENT_KEY,
+    'parent-portal-accent',
+    'own localStorage key — never the teacher dl_accent_color'
+  );
+});
+
+check('PP-A2: no saved choice defaults to blue (#3b82f6)', () => {
+  delete (globalThis as any).window;
+  assert.equal(loadSavedPortalAccent(), 'blue', 'empty storage -> blue');
+  const vars = resolvePortalAccentVars('blue');
+  assert.equal(vars['--pp-acc-l'], '#3b82f6', 'light accent is the app default blue');
+  assert.equal(vars['--pp-acc-on-l'], '#ffffff', 'white text on blue buttons');
+});
+
+check('PP-A3: unknown accent key falls back to blue', () => {
+  assert.equal(resolvePortalAccentVars('not-a-color')['--pp-acc-l'], '#3b82f6');
+  assert.equal(resolvePortalAccentVars('')['--pp-acc-l'], '#3b82f6');
+});
+
+check('PP-A4: choice persists in localStorage and reloads', () => {
+  const store = new Map<string, string>();
+  (globalThis as any).window = {
+    localStorage: {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      }
+    }
+  };
+  try {
+    assert.equal(loadSavedPortalAccent(), 'blue', 'empty storage -> blue');
+    savePortalAccent('emerald');
+    assert.equal(store.get(PORTAL_ACCENT_KEY), 'emerald', 'saved under the portal key');
+    assert.equal(loadSavedPortalAccent(), 'emerald', 'reload returns the saved choice');
+    savePortalAccent('bogus-key');
+    assert.equal(store.get(PORTAL_ACCENT_KEY), 'blue', 'invalid choice saves as blue');
+  } finally {
+    delete (globalThis as any).window;
+  }
+});
+
+check('PP-A5: resolved vars cover light + dark with readable contrast', () => {
+  const vars = resolvePortalAccentVars('emerald');
+  for (const suffix of ['-l', '-d']) {
+    for (const part of ['--pp-acc', '--pp-acc-on', '--pp-acc-soft', '--pp-acc-bord', '--pp-acc-text']) {
+      assert.ok(vars[`${part}${suffix}`], `${part}${suffix} present`);
+    }
+  }
+  // Amber is bright: dark text on the filled button, darkened text on light bg.
+  const amber = resolvePortalAccentVars('amber');
+  assert.equal(amber['--pp-acc-on-l'], '#000000', 'amber button text is dark');
+  assert.notEqual(
+    amber['--pp-acc-text-l'],
+    '#f59e0b',
+    'amber text variant is darkened for light backgrounds'
+  );
+  // Darkblue is dark: lightened in dark mode so it still pops on black.
+  const navy = resolvePortalAccentVars('darkblue');
+  assert.equal(navy['--pp-acc-d'], '#2d60ff', 'darkblue lightened +50% in dark mode');
+  // White accent follows the app: dark slate in light mode, white in dark mode.
+  const white = resolvePortalAccentVars('white');
+  assert.equal(white['--pp-acc-l'], '#0f172a', 'white accent is dark slate in light mode');
+  assert.equal(white['--pp-acc-d'], '#ffffff', 'white accent is white in dark mode');
+});
+
+check('PP-A6: page wires the accent vars + picker + header palette control', () => {
+  assert.ok(
+    PAGE_SRC.includes('style={accentVars as React.CSSProperties}'),
+    'root carries the accent vars'
+  );
+  assert.ok(PAGE_SRC.includes('--pp-acc-l'), 'light accent var mapped in CSS');
+  assert.ok(PAGE_SRC.includes('--pp-acc-d'), 'dark accent var mapped in CSS');
+  assert.ok(
+    PAGE_SRC.includes('@media (prefers-color-scheme: dark)'),
+    'dark mode still follows the phone'
+  );
+  assert.ok(PAGE_SRC.includes('pp-pickcolor'), 'first-visit color row exists');
+  assert.ok(PAGE_SRC.includes('data-accent={a.key}'), 'dots carry the accent key');
+  assert.ok(PAGE_SRC.includes('pp-palbtn'), 'header palette button exists');
+  assert.ok(PAGE_SRC.includes('pp-palpanel'), 'header palette panel exists');
+  assert.ok(PAGE_SRC.includes('PORTAL_ACCENT_KEY'), 'choice loads from the portal key');
+});
+
+check('PP-A7: page uses the teacher app design tokens (light + dark)', () => {
+  assert.ok(PAGE_SRC.includes('--pp-page:#f8fafc'), 'light page is the app slate');
+  assert.ok(PAGE_SRC.includes('--pp-card:#ffffff'), 'cards are white');
+  assert.ok(PAGE_SRC.includes('--pp-border:#e2e8f0'), 'app border color');
+  assert.ok(PAGE_SRC.includes('--pp-page:#000000'), 'dark page is the app pitch black');
+  assert.ok(PAGE_SRC.includes('--pp-card:#0a0c10'), 'dark surface is the app dark surface');
+  assert.ok(PAGE_SRC.includes('border-radius:26px'), 'floating glass dock radius');
+  assert.ok(PAGE_SRC.includes('backdrop-filter:blur(6px)'), 'dock glass blur');
+  assert.ok(PAGE_SRC.includes('position:sticky'), 'app-style sticky header');
+  assert.ok(PAGE_SRC.includes('border-radius:16px'), 'rounded-2xl cards');
+  assert.ok(PAGE_SRC.includes('font-weight:900'), 'font-black headings');
+  assert.ok(!PAGE_SRC.includes('#f7f4ee'), 'warm paper is gone');
+  assert.ok(!PAGE_SRC.includes('#047857'), 'emerald accent is gone');
 });
 
 console.log(`\n🎉 ALL PARENT PORTAL SUB-PAGE TESTS PASSED (${passed} checks)!`);

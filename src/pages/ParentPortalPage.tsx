@@ -13,11 +13,19 @@
  * token and shared across sub-pages; placeholder "no homework" rows are
  * filtered out here too, so a stale snapshot can never show them.
  *
- * Design tokens (approved preview, unslop direction: calm / exact / a little
- * warm — the teacher's notebook): warm paper ramp, 4px spacing scale,
- * weights 400/500 only, quiet colored status text (no pills), no emoji,
- * Latin fragments inside <bdi>, 32px green rule under the child's name,
- * 3px accent border-inline-start on the next-lessons card.
+ * App-design re-skin (approved 2026-11-29, preview
+ * ~/workspace/review/portal-app-design-preview.html): the teacher app's
+ * tokens — page #f8fafc, cards #ffffff, border #e2e8f0, blue #3b82f6
+ * default accent, font-black headings, rounded-2xl cards + shadow,
+ * sticky app-style header, floating glass dock bottom bar. Dark mode
+ * follows the app's dark tokens (page #000000, surface #0a0c10).
+ * Accent picker (2026-11-29): the parent picks one of the app's accent
+ * colors on the first-visit language screen; the choice is stored in
+ * localStorage ('parent-portal-accent') and re-themes the page via CSS
+ * variables (light + dark variants); a palette button in the header
+ * changes it later. Each browser keeps its own choice — it never
+ * touches the teacher's dl_accent_color and never leaks to another
+ * parent.
  *
  * Unslop pass 2026-11-28 (light slop / polish mode — direction kept, craft
  * tightened): one digit system (Western digits everywhere, dates use
@@ -25,22 +33,21 @@
  * on short interface strings, filled accent buttons use --pp-on-accent so
  * dark-mode contrast passes, level dot colors darkened to 4.5:1, trend bars
  * neutral except the latest (accent), radii/spacing on the 4px scale.
- * Bottom bar (user feedback 2026-11-28: "الشريط إللي تحت مش ثابت و مش
- * واضح"): position:fixed, pinned to the viewport bottom on every sub-page,
- * centered in the 640px column, content clearance calc(80px + safe-area)
- * so it never covers content; active tab unmistakable — accent text at
- * weight 600, stronger soft fill, 2px accent rule on top. Entrance fade
- * is opacity-only so the fixed bar never jumps on load (a transform on
- * the wrapping ancestor would re-parent it during the animation).
+ * Bottom bar: the app's floating glass dock (rounded 26px, backdrop-blur,
+ * translucent), pinned above the viewport bottom on every sub-page,
+ * content clearance calc(96px + safe-area) so it never covers content;
+ * active tab unmistakable — accent text on a soft accent pill. Entrance
+ * fade is opacity-only so the fixed bar never jumps on load (a transform
+ * on the wrapping ancestor would re-parent it during the animation).
  * Direction — Product: a read-only page where a parent follows one child's
  * German lessons. Character: calm, exact, a little warm. World: the
- * teacher's notebook and the classroom — warm paper, green ink, a gold
- * crest. Moments: the teacher's crest in the header (real brand, gold
- * #D4AF37, untouched); the attendance ring and the level dot. Signature:
- * the 32px green rule under the child's name; status as quiet colored
- * text, never pills.
+ * teacher's app — cool slate, blue ink, a gold crest. Moments: the
+ * teacher's crest in the header (real brand, gold #D4AF37, untouched);
+ * the attendance ring and the level dot in the parent's chosen accent.
+ * Signature: the floating glass dock; status as quiet colored text,
+ * never pills.
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
 import { fetchHomeworkApi, getVercelPublicDomain } from '../shared/firebaseCloudSync';
 import {
@@ -68,6 +75,129 @@ type PortalState =
 
 const LANG_STORAGE_KEY = 'parent-portal-lang';
 const FAMILY_CHOICE_KEY = 'parent-portal-family-choice';
+
+// --- Parent accent picker (2026-11-29, Abdo: same colors as the teacher
+// app, offered on the first-visit language screen) ---
+// The palette is the app's own AccentColor list (src/types/index.ts:360)
+// with the exact hex values from the app's PRESET_MAP
+// (src/utils/colorUtils.ts:189-209). Stored under its own key so a
+// parent's choice never touches the teacher's dl_accent_color and never
+// leaks to another parent — each browser keeps its own choice.
+export const PORTAL_ACCENT_KEY = 'parent-portal-accent';
+
+export const PORTAL_ACCENTS: { key: string; name: string; hex: string }[] = [
+  { key: 'blue', name: 'Blue', hex: '#3b82f6' },
+  { key: 'green', name: 'Green', hex: '#22c55e' },
+  { key: 'purple', name: 'Purple', hex: '#a855f7' },
+  { key: 'orange', name: 'Orange', hex: '#f97316' },
+  { key: 'red', name: 'Red', hex: '#ef4444' },
+  { key: 'teal', name: 'Teal', hex: '#14b8a6' },
+  { key: 'indigo', name: 'Indigo', hex: '#6366f1' },
+  { key: 'rose', name: 'Rose', hex: '#f43f5e' },
+  { key: 'amber', name: 'Amber', hex: '#f59e0b' },
+  { key: 'emerald', name: 'Emerald', hex: '#10b981' },
+  { key: 'fuchsia', name: 'Fuchsia', hex: '#d946ef' },
+  { key: 'cyan', name: 'Cyan', hex: '#06b6d4' },
+  { key: 'violet', name: 'Violet', hex: '#8b5cf6' },
+  { key: 'slate', name: 'Slate', hex: '#64748b' },
+  { key: 'pink', name: 'Pink', hex: '#ec4899' },
+  { key: 'lime', name: 'Lime', hex: '#84cc16' },
+  { key: 'darkblue', name: 'Navy', hex: '#1e40af' },
+  { key: 'white', name: 'White', hex: '#ffffff' }
+];
+
+const PORTAL_ACCENT_DEFAULT = 'blue';
+
+function portalHexToRgb(hex: string): { r: number; g: number; b: number } {
+  let h = hex.trim().replace(/^#/, '');
+  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+  if (!/^[0-9A-Fa-f]{6}$/.test(h)) return { r: 59, g: 130, b: 246 };
+  const n = parseInt(h, 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+
+function portalYiq(hex: string): number {
+  const { r, g, b } = portalHexToRgb(hex);
+  return (r * 299 + g * 587 + b * 114) / 1000;
+}
+
+function portalAdjustBrightness(hex: string, percent: number): string {
+  const { r, g, b } = portalHexToRgb(hex);
+  const f = 1 + percent / 100;
+  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  const to2 = (v: number) => clamp(v).toString(16).padStart(2, '0');
+  return `#${to2(r * f)}${to2(g * f)}${to2(b * f)}`;
+}
+
+function portalRgba(hex: string, alpha: number): string {
+  const { r, g, b } = portalHexToRgb(hex);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+// Same contrast rules as the app (src/utils/colorUtils.ts):
+// YIQ >= 150 -> dark text on the accent; bright accents get a darkened
+// readable text variant on light backgrounds; dark accents are lightened
+// in dark mode so they still pop on black.
+function portalAccentTextLight(hex: string): string {
+  const yiq = portalYiq(hex);
+  if (yiq >= 220) return '#0f172a';
+  if (yiq >= 150) return portalAdjustBrightness(hex, -35);
+  return hex;
+}
+
+/**
+ * Light + dark CSS-variable values for one accent key. Unknown keys fall
+ * back to blue. The page sets these as --pp-acc-* on .pp-root; the
+ * stylesheet maps them onto --pp-accent / --pp-on-accent / ... and the
+ * dark media query swaps in the -d variants (inline custom properties
+ * cannot be overridden by a stylesheet rule, so the indirection is
+ * required).
+ */
+export function resolvePortalAccentVars(key: string): Record<string, string> {
+  const found = PORTAL_ACCENTS.find((a) => a.key === key);
+  const hex = found ? found.hex : '#3b82f6';
+  const isWhite = hex.toLowerCase() === '#ffffff';
+  // White accent (like the app): dark slate in light mode, white in dark mode.
+  const lightAccent = isWhite ? '#0f172a' : hex;
+  const lightOn = portalYiq(lightAccent) >= 150 ? '#000000' : '#ffffff';
+  const lightText = isWhite ? '#0f172a' : portalAccentTextLight(hex);
+  const darkAccent =
+    isWhite ? '#ffffff' : portalYiq(hex) < 110 ? portalAdjustBrightness(hex, 50) : hex;
+  const darkOn = portalYiq(darkAccent) >= 150 ? '#000000' : '#ffffff';
+  const darkText =
+    isWhite ? '#ffffff' : portalYiq(hex) < 110 ? portalAdjustBrightness(hex, 70) : hex;
+  return {
+    '--pp-acc-l': lightAccent,
+    '--pp-acc-on-l': lightOn,
+    '--pp-acc-soft-l': portalRgba(lightAccent, 0.1),
+    '--pp-acc-bord-l': portalRgba(lightAccent, 0.2),
+    '--pp-acc-text-l': lightText,
+    '--pp-acc-d': darkAccent,
+    '--pp-acc-on-d': darkOn,
+    '--pp-acc-soft-d': portalRgba(darkAccent, 0.2),
+    '--pp-acc-bord-d': portalRgba(darkAccent, 0.3),
+    '--pp-acc-text-d': darkText
+  };
+}
+
+export function loadSavedPortalAccent(): string {
+  try {
+    const v = window.localStorage.getItem(PORTAL_ACCENT_KEY);
+    if (v && PORTAL_ACCENTS.some((a) => a.key === v)) return v;
+  } catch {
+    // Storage unavailable — default blue.
+  }
+  return PORTAL_ACCENT_DEFAULT;
+}
+
+export function savePortalAccent(key: string): void {
+  const next = PORTAL_ACCENTS.some((a) => a.key === key) ? key : PORTAL_ACCENT_DEFAULT;
+  try {
+    window.localStorage.setItem(PORTAL_ACCENT_KEY, next);
+  } catch {
+    // Ignore storage failures — the page still works for this visit.
+  }
+}
 const TEACHER_WHATSAPP_URL = 'https://wa.me/201156435802';
 
 const LEVEL_LABELS: Record<PortalLang, Record<string, string>> = {
@@ -133,6 +263,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     teacher: 'Herr Abdul-rahman',
     pickLang: 'اختاري لغة العرض',
     pickLangSub: 'Choose your language · Wähle deine Sprache',
+    pickColor: 'اختاري لون الصفحة',
     loading: 'جارٍ تحميل البوابة…',
     notFound: 'الرابط غير موجود أو تم إيقافه',
     notFoundHint: 'اطلب رابط جديد من المعلم',
@@ -202,6 +333,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     teacher: 'Herr Abdul-rahman',
     pickLang: 'Sprache wählen',
     pickLangSub: 'Choose your language · اختاري لغة العرض',
+    pickColor: 'Farbe wählen',
     loading: 'Portal wird geladen…',
     notFound: 'Der Link existiert nicht oder wurde deaktiviert',
     notFoundHint: 'Bitte frage den Lehrer nach einem neuen Link',
@@ -271,6 +403,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     teacher: 'Herr Abdul-rahman',
     pickLang: 'Choose your language',
     pickLangSub: 'اختاري لغة العرض · Wähle deine Sprache',
+    pickColor: 'Choose a color',
     loading: 'Loading the portal…',
     notFound: 'The link does not exist or was disabled',
     notFoundHint: 'Please ask the teacher for a new link',
@@ -405,17 +538,11 @@ function firstNameOf(name: string): string {
   return (name || '').trim().split(/\s+/)[0] || name || '';
 }
 
-const LEVEL_COLORS: Record<string, string> = {
-  excellent: '#166534',
-  very_good: '#15803d',
-  good: '#4d7c0f',
-  developing: '#92400e',
-  needs_support: '#b91c1c'
-};
-
 export const ParentPortalPage: React.FC = () => {
   const [state, setState] = useState<PortalState>({ kind: 'loading' });
   const [lang, setLang] = useState<PortalLang | null>(() => loadSavedLang());
+  const [accent, setAccent] = useState<string>(() => loadSavedPortalAccent());
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [showAllHw, setShowAllHw] = useState(false);
   // Sub-page from the hash (#/parent/<token>[/<page>]); the DTO is fetched
   // once per token and shared across sub-pages — tab navigation never
@@ -444,6 +571,36 @@ export const ParentPortalPage: React.FC = () => {
       // Ignore storage failures — the page still works for this visit.
     }
   };
+
+  const chooseAccent = (next: string) => {
+    const key = PORTAL_ACCENTS.some((a) => a.key === next) ? next : 'blue';
+    setAccent(key);
+    savePortalAccent(key);
+    setPaletteOpen(false);
+  };
+
+  // Light + dark accent values, applied as --pp-acc-* on .pp-root by shell().
+  const accentVars = useMemo(() => resolvePortalAccentVars(accent), [accent]);
+  const currentAccentHex =
+    PORTAL_ACCENTS.find((a) => a.key === accent)?.hex || '#3b82f6';
+
+  const renderAccentDots = () => (
+    <div className="pp-dots">
+      {PORTAL_ACCENTS.map((a) => (
+        <button
+          key={a.key}
+          type="button"
+          data-accent={a.key}
+          className={`pp-dot${accent === a.key ? ' on' : ''}`}
+          style={{ background: a.hex }}
+          title={a.name}
+          aria-label={a.name}
+          aria-pressed={accent === a.key}
+          onClick={() => chooseAccent(a.key)}
+        />
+      ))}
+    </div>
+  );
 
   const resolve = useCallback(async (studentId?: string) => {
     const tok = extractParentPortalTokenFromLocation(
@@ -586,36 +743,46 @@ export const ParentPortalPage: React.FC = () => {
   };
 
   const shell = (children: React.ReactNode) => (
-    <div dir={dir} lang={LOCALES[uiLang]} className="pp-root">
+    <div
+      dir={dir}
+      lang={LOCALES[uiLang]}
+      className="pp-root"
+      style={accentVars as React.CSSProperties}
+    >
       <style>{`
-        .pp-root { --pp-page:#f7f4ee; --pp-card:#fdfbf7; --pp-text:#1f1b16; --pp-secondary:#5e554a; --pp-muted:#7b7266; --pp-border:rgba(31,27,22,.09); --pp-accent:#047857; --pp-on-accent:#fff; --pp-accent-soft:rgba(4,120,87,.14); --pp-good:#15803d; --pp-warn:#b45309; --pp-bad:#b91c1c; min-height:100dvh; background:var(--pp-page); color:var(--pp-text); font-family:inherit; letter-spacing:0; }
-        @media (prefers-color-scheme: dark) { .pp-root { --pp-page:#161513; --pp-card:#1c1a18; --pp-text:#efe9de; --pp-secondary:#aaa398; --pp-muted:#8a847a; --pp-border:rgba(239,233,222,.1); --pp-accent:#34d399; --pp-on-accent:#052e1d; --pp-accent-soft:rgba(52,211,153,.2); --pp-good:#4cc38a; --pp-warn:#fbbf24; --pp-bad:#f87171; } }
-        .pp-wrap { max-width:640px; margin:0 auto; padding:24px 16px calc(80px + env(safe-area-inset-bottom, 0px)); animation:pp-fade .35s cubic-bezier(0.22,1,0.36,1); }
-        .pp-head { display:flex; align-items:center; gap:12px; padding-bottom:16px; border-bottom:1px solid var(--pp-border); }
-        .pp-head h1 { font-size:20px; font-weight:500; line-height:1.35; margin:0; }
-        .pp-head p { font-size:13px; font-weight:400; color:var(--pp-secondary); margin:2px 0 0; }
+        .pp-root { --pp-page:#f8fafc; --pp-card:#ffffff; --pp-text:#0f172a; --pp-secondary:#334155; --pp-muted:#64748b; --pp-border:#e2e8f0; --pp-accent:var(--pp-acc-l); --pp-on-accent:var(--pp-acc-on-l); --pp-accent-soft:var(--pp-acc-soft-l); --pp-accent-border:var(--pp-acc-bord-l); --pp-accent-text:var(--pp-acc-text-l); --pp-good:#059669; --pp-warn:#d97706; --pp-bad:#ef4444; min-height:100dvh; background:var(--pp-page); color:var(--pp-text); font-family:'Plus Jakarta Sans','Alexandria',system-ui,sans-serif; letter-spacing:0; }
+        @media (prefers-color-scheme: dark) { .pp-root { --pp-page:#000000; --pp-card:#0a0c10; --pp-text:#f8fafc; --pp-secondary:#e2e8f0; --pp-muted:#94a3b8; --pp-border:rgba(255,255,255,.08); --pp-accent:var(--pp-acc-d); --pp-on-accent:var(--pp-acc-on-d); --pp-accent-soft:var(--pp-acc-soft-d); --pp-accent-border:var(--pp-acc-bord-d); --pp-accent-text:var(--pp-acc-text-d); --pp-good:#4cc38a; --pp-warn:#fbbf24; --pp-bad:#f87171; } }
+        @media (prefers-color-scheme: dark) { .pp-bar { background:rgba(10,12,16,.72); border-color:rgba(255,255,255,.1); outline-color:rgba(255,255,255,.08); } }
+        .pp-wrap { max-width:640px; margin:0 auto; padding:24px 16px calc(96px + env(safe-area-inset-bottom, 0px)); animation:pp-fade .35s cubic-bezier(0.22,1,0.36,1); }
+        .pp-head { position:sticky; top:0; z-index:30; display:flex; align-items:center; gap:12px; margin:0 -16px; padding:10px 16px; background:var(--pp-card); border-bottom:1px solid var(--pp-border); box-shadow:0 1px 2px rgba(15,23,42,.04); }
+        .pp-head h1 { font-size:17px; font-weight:900; letter-spacing:-.01em; line-height:1.3; margin:0; }
+        .pp-head p { font-size:12px; font-weight:500; color:var(--pp-muted); margin:1px 0 0; }
         .pp-lswitch { margin-inline-start:auto; display:flex; gap:4px; flex:none; }
-        .pp-lswitch button { border:1px solid var(--pp-border); background:var(--pp-card); color:var(--pp-text); border-radius:8px; padding:4px 8px; font-size:12px; font-weight:500; cursor:pointer; }
+        .pp-lswitch button { border:1px solid var(--pp-border); background:var(--pp-card); color:var(--pp-text); border-radius:999px; padding:5px 10px; font-size:12px; font-weight:700; cursor:pointer; font-family:inherit; }
         .pp-lswitch button.on { background:var(--pp-accent); color:var(--pp-on-accent); border-color:var(--pp-accent); }
-        .pp-child { margin:24px 0 4px; font-size:20px; font-weight:500; line-height:1.35; }
-        .pp-rule { width:32px; height:2px; background:var(--pp-accent); margin:8px 0 12px; }
-        .pp-stats { font-size:13px; font-weight:400; color:var(--pp-secondary); line-height:1.7; margin:0 0 16px; font-variant-numeric:tabular-nums; }
-        .pp-card { background:var(--pp-card); border:1px solid var(--pp-border); border-radius:12px; padding:16px; margin-bottom:16px; }
-        .pp-card h2 { font-size:13px; font-weight:500; color:var(--pp-secondary); margin:0 0 8px; }
+        .pp-palbtn { width:28px; height:28px; flex:none; border-radius:50%; border:2px solid var(--pp-card); box-shadow:0 0 0 1px var(--pp-border); cursor:pointer; padding:0; }
+        .pp-palpanel { position:absolute; top:calc(100% + 8px); inset-inline-end:0; width:min(280px, calc(100vw - 32px)); background:var(--pp-card); border:1px solid var(--pp-border); border-radius:16px; box-shadow:0 8px 30px rgba(0,0,0,.12); padding:12px; z-index:40; }
+        .pp-palpanel p { font-size:13px; font-weight:700; color:var(--pp-text); margin:0 0 8px; }
+        .pp-palpanel .pp-dots { margin-top:0; }
+        .pp-child { margin:20px 0 4px; font-size:22px; font-weight:900; letter-spacing:-.01em; line-height:1.3; }
+        .pp-stats { font-size:12px; font-weight:500; color:var(--pp-muted); line-height:1.7; margin:0 0 16px; font-variant-numeric:tabular-nums; }
+        .pp-stats b { color:var(--pp-secondary); font-weight:700; }
+        .pp-card { background:var(--pp-card); border:1px solid var(--pp-border); border-radius:16px; padding:16px; margin-bottom:12px; box-shadow:0 1px 2px rgba(15,23,42,.05); }
+        .pp-card h2 { font-size:13px; font-weight:800; color:var(--pp-text); margin:0 0 10px; }
         .pp-next { border-inline-start:3px solid var(--pp-accent); }
         .pp-row { padding:8px 0; border-top:1px solid var(--pp-border); }
         .pp-row:first-of-type { border-top:none; }
-        .pp-title { font-size:15px; font-weight:500; line-height:1.7; margin:0; }
+        .pp-title { font-size:15px; font-weight:700; line-height:1.7; margin:0; }
         .pp-text { font-size:15px; font-weight:400; line-height:1.7; margin:4px 0 0; color:var(--pp-secondary); white-space:pre-wrap; }
-        .pp-status { font-size:13px; font-weight:500; line-height:1.7; font-variant-numeric:tabular-nums; }
+        .pp-status { font-size:13px; font-weight:700; line-height:1.7; font-variant-numeric:tabular-nums; }
         .pp-good { color:var(--pp-good); } .pp-warn { color:var(--pp-warn); } .pp-bad { color:var(--pp-bad); } .pp-muted { color:var(--pp-muted); }
-        .pp-btn { display:inline-block; margin-top:8px; padding:8px 16px; border-radius:10px; background:var(--pp-accent); color:var(--pp-on-accent); font-size:14px; font-weight:500; text-decoration:none; line-height:1.7; border:none; cursor:pointer; }
-        .pp-btn.ghost { background:transparent; color:var(--pp-accent); border:1px solid var(--pp-accent); }
+        .pp-btn { display:inline-block; margin-top:8px; padding:8px 16px; border-radius:12px; background:var(--pp-accent); color:var(--pp-on-accent); font-size:14px; font-weight:700; text-decoration:none; line-height:1.6; border:none; cursor:pointer; font-family:inherit; box-shadow:0 1px 2px rgba(15,23,42,.12); }
+        .pp-btn.ghost { background:transparent; color:var(--pp-accent-text); border:1px solid var(--pp-accent-border); box-shadow:none; }
         .pp-updated { font-size:13px; color:var(--pp-muted); line-height:1.7; text-align:center; margin-top:24px; font-variant-numeric:tabular-nums; }
-        .pp-stale { font-size:13px; font-weight:500; color:#92400e; background:#fef3c7; border:1px solid #fcd34d; border-radius:10px; padding:10px 12px; margin:12px 0; text-align:center; line-height:1.6; }
+        .pp-stale { font-size:13px; font-weight:500; color:#92400e; background:#fef3c7; border:1px solid #fcd34d; border-radius:12px; padding:10px 12px; margin:12px 0; text-align:center; line-height:1.6; }
         html[data-theme="dark"] .pp-stale { color:#fcd34d; background:#451a03; border-color:#92400e; }
         .pp-center { text-align:center; padding:64px 16px; }
-        .pp-center h1 { font-size:20px; font-weight:500; line-height:1.35; margin:16px 0 8px; }
+        .pp-center h1 { font-size:20px; font-weight:800; letter-spacing:-.01em; line-height:1.35; margin:16px 0 8px; }
         .pp-center p { font-size:15px; font-weight:400; line-height:1.7; color:var(--pp-secondary); margin:0; }
         .pp-spinner { width:28px; height:28px; margin:0 auto; border-radius:50%; border:2px solid var(--pp-border); border-top-color:var(--pp-accent); animation:pp-spin 1s linear infinite; }
         @keyframes pp-spin { to { transform:rotate(360deg); } }
@@ -624,38 +791,43 @@ export const ParentPortalPage: React.FC = () => {
         .pp-ring { width:72px; height:72px; flex:none; }
         .pp-ring circle { fill:none; stroke-width:7; }
         .pp-ring .bg { stroke:var(--pp-border); }
-        .pp-ring .fg { stroke:var(--pp-good); stroke-linecap:round; transition:stroke-dashoffset .5s cubic-bezier(0.22,1,0.36,1); transform:rotate(-90deg); transform-origin:center; }
-        .pp-ringtxt { font-size:16px; font-weight:500; }
-        .pp-ringtxt small { display:block; font-size:13px; font-weight:400; color:var(--pp-secondary); }
+        .pp-ring .fg { stroke:var(--pp-accent); stroke-linecap:round; transition:stroke-dashoffset .5s cubic-bezier(0.22,1,0.36,1); transform:rotate(-90deg); transform-origin:center; }
+        .pp-ringtxt { font-size:16px; font-weight:800; }
+        .pp-ringtxt small { display:block; font-size:13px; font-weight:500; color:var(--pp-secondary); }
         .pp-scorebar { height:8px; border-radius:4px; background:var(--pp-border); margin-top:8px; overflow:hidden; }
-        .pp-scorebar i { display:block; height:100%; background:var(--pp-good); border-radius:4px; transition:width .5s cubic-bezier(0.22,1,0.36,1); }
+        .pp-scorebar i { display:block; height:100%; background:var(--pp-accent); border-radius:4px; transition:width .5s cubic-bezier(0.22,1,0.36,1); }
         .pp-lvl { display:flex; align-items:center; gap:12px; }
-        .pp-lvldot { width:48px; height:48px; border-radius:50%; flex:none; display:flex; align-items:center; justify-content:center; font-size:20px; font-weight:500; color:#fff; }
-        .pp-lvlname { font-size:17px; font-weight:500; margin:0; }
+        .pp-lvldot { width:48px; height:48px; border-radius:50%; flex:none; display:flex; align-items:center; justify-content:center; font-size:20px; font-weight:800; color:var(--pp-on-accent); background:var(--pp-accent); box-shadow:0 1px 2px rgba(15,23,42,.2); }
+        .pp-lvlname { font-size:17px; font-weight:800; margin:0; }
         .pp-lvlsub { font-size:13px; color:var(--pp-secondary); margin:2px 0 0; }
         .pp-trend { display:flex; gap:4px; margin-top:12px; }
         .pp-trend i { flex:1; height:8px; border-radius:4px; background:var(--pp-border); }
         .pp-skill { display:flex; align-items:center; gap:10px; padding:4px 0; font-size:13px; }
         .pp-skill span { width:84px; flex:none; color:var(--pp-secondary); }
         .pp-skillbar { flex:1; height:8px; border-radius:4px; background:var(--pp-border); overflow:hidden; }
-        .pp-skillbar i { display:block; height:100%; background:var(--pp-good); border-radius:4px; transition:width .5s cubic-bezier(0.22,1,0.36,1); }
-        .pp-skill b { width:28px; text-align:end; flex:none; font-weight:500; font-variant-numeric:tabular-nums; }
-        .pp-gradesub { font-size:12px; font-weight:500; color:var(--pp-secondary); margin:12px 0 2px; }
+        .pp-skillbar i { display:block; height:100%; background:var(--pp-accent); border-radius:4px; transition:width .5s cubic-bezier(0.22,1,0.36,1); }
+        .pp-skill b { width:28px; text-align:end; flex:none; font-weight:700; font-variant-numeric:tabular-nums; }
+        .pp-gradesub { font-size:12px; font-weight:700; color:var(--pp-secondary); margin:12px 0 2px; }
         .pp-gradesub:first-child { margin-top:0; }
         .pp-grade { display:flex; justify-content:space-between; align-items:baseline; gap:8px; padding:8px 0; border-bottom:1px solid var(--pp-border); font-size:14px; }
         .pp-grade:last-child { border-bottom:none; }
-        .pp-grade b { font-size:14px; font-weight:500; font-variant-numeric:tabular-nums; }
-        .pp-bar { position:fixed; left:50%; transform:translateX(-50%); bottom:0; width:100%; max-width:640px; z-index:20; display:flex; background:var(--pp-card); border-top:1px solid var(--pp-border); padding:6px 4px calc(6px + env(safe-area-inset-bottom,0px)); }
-        .pp-bar button { flex:1; border:none; background:transparent; color:var(--pp-muted); font-size:12px; font-weight:500; line-height:1.3; padding:8px 2px; cursor:pointer; border-radius:8px; }
-        .pp-bar button.on { color:var(--pp-accent); font-weight:600; background:var(--pp-accent-soft); box-shadow:inset 0 2px 0 var(--pp-accent); }
+        .pp-grade b { font-size:14px; font-weight:700; font-variant-numeric:tabular-nums; }
+        .pp-bar { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(12px + env(safe-area-inset-bottom,0px)); width:min(640px, calc(100% - 24px)); z-index:20; display:flex; gap:2px; background:rgba(255,255,255,.78); -webkit-backdrop-filter:blur(6px) saturate(1.25); backdrop-filter:blur(6px) saturate(1.25); border:1px solid rgba(255,255,255,.6); outline:1px solid var(--pp-border); border-radius:26px; box-shadow:0 8px 30px rgba(0,0,0,.08), inset 0 1px 1px rgba(255,255,255,.4); padding:6px 8px; }
+        .pp-bar button { flex:1; border:1px solid transparent; background:transparent; color:var(--pp-muted); font-size:12px; font-weight:700; line-height:1.3; padding:8px 2px; cursor:pointer; border-radius:999px; font-family:inherit; }
+        .pp-bar button.on { color:var(--pp-accent-text); font-weight:700; background:var(--pp-accent-soft); border-color:var(--pp-accent-border); }
         .pp-foot { border-top:1px solid var(--pp-border); padding:16px; font-size:13px; color:var(--pp-secondary); text-align:center; line-height:1.7; }
         .pp-foot .pp-btn { margin:8px 4px 0; }
         .pp-picker { text-align:center; padding:48px 16px 32px; }
-        .pp-picker h1 { font-size:20px; font-weight:500; line-height:1.35; margin:16px 0 4px; }
+        .pp-picker h1 { font-size:20px; font-weight:800; letter-spacing:-.01em; line-height:1.35; margin:16px 0 4px; }
         .pp-picker p { font-size:14px; font-weight:400; color:var(--pp-secondary); margin:0 0 24px; }
-        .pp-lang { display:block; width:100%; padding:16px; margin:8px 0; border-radius:10px; border:1px solid var(--pp-border); background:var(--pp-card); color:var(--pp-text); font-size:16px; font-weight:500; cursor:pointer; text-align:center; }
+        .pp-lang { display:block; width:100%; padding:16px; margin:8px 0; border-radius:12px; border:1px solid var(--pp-border); background:var(--pp-card); color:var(--pp-text); font-size:16px; font-weight:700; cursor:pointer; text-align:center; font-family:inherit; }
         .pp-lang small { display:block; font-size:13px; font-weight:400; color:var(--pp-secondary); margin-top:2px; }
         .pp-lang:active { transform:scale(.98); }
+        .pp-pickcolor { margin-top:24px; }
+        .pp-pickcolor p { font-size:14px; font-weight:700; color:var(--pp-text); margin:0; }
+        .pp-dots { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin-top:12px; }
+        .pp-dot { width:28px; height:28px; border-radius:50%; border:1px solid var(--pp-border); cursor:pointer; padding:0; flex:none; }
+        .pp-dot.on { outline:2px solid var(--pp-text); outline-offset:2px; }
       `}</style>
       <div className="pp-wrap">{children}</div>
     </div>
@@ -677,6 +849,10 @@ export const ParentPortalPage: React.FC = () => {
         <button type="button" className="pp-lang" onClick={() => chooseLang('en')}>
           English<small>Parent Portal</small>
         </button>
+        <div className="pp-pickcolor">
+          <p>اختاري لون الصفحة · Choose a color · Farbe wählen</p>
+          {renderAccentDots()}
+        </div>
       </div>
     );
   }
@@ -765,7 +941,6 @@ export const ParentPortalPage: React.FC = () => {
       ? 'pp-good'
       : 'pp-warn';
   const levelLabel = dto.level ? LEVEL_LABELS[uiLang][dto.level.current] || dto.level.current : null;
-  const levelColor = dto.level ? LEVEL_COLORS[dto.level.current] || '#16a34a' : '#16a34a';
   const scoredHw = homework
     .filter((h) => h.scorePercent !== null && h.scorePercent !== undefined)
     .slice(0, 3);
@@ -799,6 +974,20 @@ export const ParentPortalPage: React.FC = () => {
           EN
         </button>
       </div>
+      <button
+        type="button"
+        className="pp-palbtn"
+        style={{ background: currentAccentHex }}
+        aria-label={t.pickColor}
+        aria-expanded={paletteOpen}
+        onClick={() => setPaletteOpen((v) => !v)}
+      />
+      {paletteOpen ? (
+        <div className="pp-palpanel">
+          <p>{t.pickColor}</p>
+          {renderAccentDots()}
+        </div>
+      ) : null}
     </header>
   );
 
@@ -869,14 +1058,13 @@ export const ParentPortalPage: React.FC = () => {
   const childCard = (
     <div>
       <h2 className="pp-child">{dto.student.name}</h2>
-      <div className="pp-rule" />
       <p className="pp-stats">
         {dto.student.groupName ? (
           <>
             <bdi>{dto.student.groupName}</bdi> ·{' '}
           </>
         ) : null}
-        {t.attendance} {att.present}/{attTotal} · {t.homework} {hwDone}/{homework.length} · {t.payment}:{' '}
+        {t.attendance} <b>{att.present}/{attTotal}</b> · {t.homework} <b>{hwDone}/{homework.length}</b> · {t.payment}:{' '}
         <span className={paymentClass}>{paymentLabel}</span>
         {dto.cycle ? (
           <>
@@ -897,7 +1085,7 @@ export const ParentPortalPage: React.FC = () => {
       <section className="pp-card">
         <h2>{t.level}</h2>
         <div className="pp-lvl">
-          <div className="pp-lvldot" style={{ background: levelColor }}>
+          <div className="pp-lvldot">
             {levelLabel.charAt(0)}
           </div>
           <div>
