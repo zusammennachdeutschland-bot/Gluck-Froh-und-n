@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { useApp } from '../context/AppContext';
-import { calculateDuePaymentCycles } from '../utils/paymentUtils';
-import { ChevronRight, Wallet } from 'lucide-react';
+import { calculateDuePaymentCycles, isGroupMissingPricing } from '../utils/paymentUtils';
+import { AlertTriangle, ChevronRight, Wallet } from 'lucide-react';
 
 export const PaymentAlertsCard: React.FC = () => {
   const { students, groups, lessons, payments, profile, language, setActiveTab, t } = useApp();
@@ -13,17 +13,41 @@ export const PaymentAlertsCard: React.FC = () => {
     return calculateDuePaymentCycles(students, groups, lessons, payments);
   }, [students, groups, lessons, payments]);
 
+  // Groups with NO price at all: the pricing math silently invents 2400
+  // (cycle) / 300 (per lesson) for them, so they need a visible warning —
+  // never show the invented number as if it were real.
+  const pricingGroups = useMemo(() => {
+    return (groups || []).filter(
+      (g) => g && !g.deleted && g.status !== 'archived' && isGroupMissingPricing(g)
+    );
+  }, [groups]);
+
   const totalPendingAmount = useMemo(() => {
     return dueCycles.reduce((sum, item) => sum + Math.max(0, item.amountDue || 0), 0);
   }, [dueCycles]);
 
-  if (dueCycles.length === 0) {
+  if (dueCycles.length === 0 && pricingGroups.length === 0) {
     return null;
   }
 
   const currency = profile.currency || (t('auto_egp'));
 
+  const pricingTitle =
+    language === 'ar'
+      ? 'مجموعات من غير سعر — راجع السعر'
+      : language === 'de'
+        ? 'Gruppen ohne Preis — bitte prüfen'
+        : 'Groups without a price — please review';
+  const pricingHint =
+    language === 'ar'
+      ? 'من غير سعر، البرنامج بيحسب 2400 جنيه من عنده — الرقم ده مش حقيقي. عدّل سعر المجموعة من إعداداتها.'
+      : language === 'de'
+        ? 'Ohne Preis rechnet das Programm mit 2400 EGP — diese Zahl ist erfunden. Bitte den Gruppenpreis prüfen.'
+        : 'Without a price the app assumes 2400 EGP — that number is invented. Please set the group price.';
+
   return (
+    <div className="space-y-2">
+    {dueCycles.length > 0 ? (
     <div className="bg-primary-soft dark:bg-primary-soft border border-primary-border dark:border-primary-border rounded-xl p-2 sm:p-2.5 shadow-2xs transition-all font-sans">
       <div className="flex items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -53,6 +77,24 @@ export const PaymentAlertsCard: React.FC = () => {
           <ChevronRight className="w-3 h-3" />
         </button>
       </div>
+    </div>
+    ) : null}
+    {pricingGroups.length > 0 ? (
+      <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-2 sm:p-2.5 shadow-2xs font-sans">
+        <div className="flex items-start gap-2.5">
+          <div className="w-8 h-8 rounded-lg bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
+            <AlertTriangle className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-black text-amber-800 dark:text-amber-300">{pricingTitle}</p>
+            <p className="text-[11px] font-bold text-amber-700 dark:text-amber-400 mt-0.5 leading-relaxed">{pricingHint}</p>
+            <p className="text-[11px] font-black text-amber-800 dark:text-amber-300 mt-1">
+              {pricingGroups.map((g) => g.name).join('، ')}
+            </p>
+          </div>
+        </div>
+      </div>
+    ) : null}
     </div>
   );
 };

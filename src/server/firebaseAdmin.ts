@@ -1140,7 +1140,14 @@ export async function getParentPortalToken(token: string): Promise<{
     ownerUid: String(raw.ownerUid || ''),
     createdAt: String(raw.createdAt || ''),
     revoked: raw.revoked === true,
-    lastSnapshotAt: typeof raw.lastSnapshotAt === 'string' ? raw.lastSnapshotAt : null
+    lastSnapshotAt: typeof raw.lastSnapshotAt === 'string' ? raw.lastSnapshotAt : null,
+    ...(Array.isArray(raw.studentIds) && raw.studentIds.length > 0
+      ? {
+          studentIds: raw.studentIds
+            .filter((id: any) => typeof id === 'string' && id.trim())
+            .map((id: string) => String(id))
+        }
+      : {})
   };
   if (!doc.studentId || !doc.ownerUid) {
     return { status: 'not_found', token: cleanToken };

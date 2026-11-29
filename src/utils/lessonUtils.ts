@@ -1557,3 +1557,36 @@ export function shouldShowLessonPaymentCollection(params: {
   return total <= 1 || current >= total;
 }
 
+/**
+ * Students who were PRESENT but have no dictation grade, no exam grade and
+ * no performance rating — their Grades + academic-level sections would stay
+ * empty in the parent portal. Pure function: the lesson-report save nudge
+ * (LessonControlModal) and its tests share exactly this logic. Absent
+ * students are excluded (their grades are stripped at save anyway).
+ */
+export interface ReportGradesGap {
+  studentId: string;
+  studentName: string;
+}
+
+export function findStudentsMissingGrades(
+  students: { id: string; name: string }[],
+  attendance: Record<string, string>,
+  dictationGrades: Record<string, number | undefined>,
+  examGrades: Record<string, number | undefined>,
+  performance: Record<string, { level?: string } | undefined>
+): ReportGradesGap[] {
+  const gaps: ReportGradesGap[] = [];
+  for (const st of students || []) {
+    if (!st || !st.id) continue;
+    if (attendance[st.id] === 'absent') continue;
+    const hasDictation = typeof dictationGrades[st.id] === 'number';
+    const hasExam = typeof examGrades[st.id] === 'number';
+    const hasRating = Boolean(performance[st.id]?.level);
+    if (!hasDictation && !hasExam && !hasRating) {
+      gaps.push({ studentId: st.id, studentName: st.name || '' });
+    }
+  }
+  return gaps;
+}
+

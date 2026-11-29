@@ -21,6 +21,11 @@
  */
 
 // 57-char alphabet (no 0/O, 1/I/l, to survive being read aloud / typed).
+// NOTE: .js extension — this file is imported by the server (api/index.ts),
+// which the Vercel smoke test compiles under NodeNext; extensionless
+// relative imports fail there (TS2835).
+import { formatWhatsAppPhone } from '../utils/phoneUtils.js';
+
 export const PARENT_PORTAL_TOKEN_ALPHABET =
   'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
 
@@ -123,6 +128,22 @@ export interface ParentPortalTokenDoc {
   createdAt: string;
   revoked: boolean;
   lastSnapshotAt: string | null;
+  /**
+   * Family token: every student covered by this one link. Optional for
+   * back-compat — a token without it covers exactly `studentId` (the
+   * original single-student behaviour). When present it MUST contain
+   * studentId as its first element.
+   */
+  studentIds?: string[];
+}
+
+/** All students one token covers (family token or the single student). */
+export function getFamilyStudentIds(doc: ParentPortalTokenDoc): string[] {
+  if (Array.isArray(doc.studentIds) && doc.studentIds.length > 0) {
+    const ids = doc.studentIds.filter((id) => typeof id === 'string' && id.trim());
+    return ids.length > 0 ? ids : [doc.studentId];
+  }
+  return [doc.studentId];
 }
 
 export function isParentPortalTokenDoc(value: unknown): value is ParentPortalTokenDoc {
@@ -133,6 +154,71 @@ export function isParentPortalTokenDoc(value: unknown): value is ParentPortalTok
     typeof v.studentId === 'string' &&
     typeof v.ownerUid === 'string' &&
     typeof v.createdAt === 'string' &&
-    typeof v.revoked === 'boolean'
+    typeof v.revoked === 'boolean' &&
+    (v.studentIds === undefined ||
+      (Array.isArray(v.studentIds) &&
+        v.studentIds.every((id) => typeof id === 'string' && id.length >= 1)))
   );
+}
+
+/** Portal data counts as stale when the snapshot is older than ~48h. */
+export const PARENT_PORTAL_STALE_AFTER_MS = 48 * 60 * 60 * 1000;
+
+export function isPortalSnapshotStale(
+  lastUpdatedAt: string | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!lastUpdatedAt) return false;
+  const t = new Date(lastUpdatedAt).getTime();
+  if (Number.isNaN(t)) return false;
+  return nowMs - t > PARENT_PORTAL_STALE_AFTER_MS;
+}
+
+// ---------------------------------------------------------------------------
+// Siblings (one family link per parent)
+// ---------------------------------------------------------------------------
+
+/**
+ * Normalize a parent phone for sibling matching: Egyptian local numbers
+ * (01x…), international form (+20 1x…), spaces/dashes and Arabic digits
+ * all collapse to the same key, so "0115…" and "+20115…" match. A WhatsApp
+ * username normalizes to itself. Empty / unparseable → '' (never groups).
+ */
+export function normalizeParentPhoneForFamily(phone?: string | null): string {
+  if (!phone) return '';
+  return formatWhatsAppPhone(phone).trim();
+}
+
+export interface SiblingGroup {
+  /** Normalized parent phone shared by the group. */
+  phone: string;
+  students: { id: string; name: string; parentPhone?: string | null }[];
+}
+
+/**
+ * Find groups of 2+ ACTIVE students sharing one normalized parent phone —
+ * candidate siblings. Archived students are ignored. Pure function, so the
+ * management page and the tests share exactly this logic.
+ */
+export function findSiblingGroups(
+  students: { id: string; name: string; parentPhone?: string | null; status?: string; deleted?: boolean }[]
+): SiblingGroup[] {
+  const byPhone = new Map<string, SiblingGroup>();
+  for (const s of students || []) {
+    if (!s || s.status === 'archived' || s.deleted) continue;
+    const phone = normalizeParentPhoneForFamily(s.parentPhone);
+    if (!phone) continue;
+    const existing = byPhone.get(phone);
+    if (existing) {
+      if (!existing.students.some((x) => x.id === s.id)) {
+        existing.students.push({ id: s.id, name: s.name || '', parentPhone: s.parentPhone });
+      }
+    } else {
+      byPhone.set(phone, {
+        phone,
+        students: [{ id: s.id, name: s.name || '', parentPhone: s.parentPhone }]
+      });
+    }
+  }
+  return [...byPhone.values()].filter((g) => g.students.length >= 2);
 }

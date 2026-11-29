@@ -14,6 +14,7 @@ import {
   createParentPortalToken,
   getLocalParentPortalToken,
   listParentPortalTokens,
+  mergeParentPortalTokensIntoFamily,
   regenerateParentPortalToken,
   revokeParentPortalToken,
   syncLocalParentPortalTokens
@@ -28,6 +29,7 @@ export interface UseParentPortalTokensResult {
   createFor: (studentId: string) => Promise<string>;
   regenerateFor: (studentId: string) => Promise<string>;
   revokeFor: (studentId: string) => Promise<void>;
+  mergeFamily: (keepToken: string, mergeToken: string, studentIds: string[]) => Promise<string>;
   tokenFor: (studentId: string) => string | null;
 }
 
@@ -94,9 +96,18 @@ export function useParentPortalTokens(): UseParentPortalTokensResult {
     [refresh]
   );
 
+  const mergeFamily = useCallback(
+    async (keepToken: string, mergeToken: string, studentIds: string[]) => {
+      const token = await mergeParentPortalTokensIntoFamily(keepToken, mergeToken, studentIds);
+      await refresh();
+      return token;
+    },
+    [refresh]
+  );
+
   const tokenFor = useCallback((studentId: string) => {
     return getLocalParentPortalToken(studentId);
   }, []);
 
-  return { tokens, loading, error, refresh, createFor, regenerateFor, revokeFor, tokenFor };
+  return { tokens, loading, error, refresh, createFor, regenerateFor, revokeFor, mergeFamily, tokenFor };
 }

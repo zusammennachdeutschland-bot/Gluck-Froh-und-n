@@ -234,6 +234,7 @@ export function buildParentPortalSnapshotForStudent(
         : null,
       title,
       writtenText,
+      date: l.date ? String(l.date) : null,
       deadline: null,
       shortId: l.report?.onlineHomeworkShortId
         ? String(l.report.onlineHomeworkShortId)

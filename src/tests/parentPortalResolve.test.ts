@@ -13,6 +13,7 @@ const VALID_TOKEN = 'AbCdEfGhJjKm';
 const REVOKED_TOKEN = 'ZzYyXxWwVvUu';
 const UNKNOWN_TOKEN = 'QqWwEeRrTtYy';
 const NO_SNAPSHOT_TOKEN = 'MmNnBbVvCcXx';
+const FAMILY_TOKEN = 'QaWsEdRfTgYh'; // 12 chars, valid portal-token alphabet — covers stu_1 + stu_2
 
 async function runParentPortalResolveTests() {
   console.log('================================================================================');
@@ -52,6 +53,15 @@ async function runParentPortalResolveTests() {
       revoked: false,
       lastSnapshotAt: null
     });
+    inMemDb.getPortalTokensMap().set(FAMILY_TOKEN, {
+      token: FAMILY_TOKEN,
+      studentId: 'stu_1',
+      studentIds: ['stu_1', 'stu_3'],
+      ownerUid: 'teacher_1',
+      createdAt: '2026-11-28T10:00:00.000Z',
+      revoked: false,
+      lastSnapshotAt: '2026-11-28T10:05:00.000Z'
+    });
 
     // --- Seed: snapshot for stu_1 ------------------------------------------
     inMemDb.getPortalSnapshotsMap().set('stu_1', {
@@ -64,6 +74,7 @@ async function runParentPortalResolveTests() {
           assignmentId: 'hw_1',
           title: 'Hausaufgabe 1',
           writtenText: 'احفظ الكلمات الجديدة',
+          date: '2026-11-27',
           deadline: null,
           shortId: 'AbC1234',
           done: false
@@ -79,6 +90,25 @@ async function runParentPortalResolveTests() {
       nextLesson: { date: '2026-11-30', time: '08:00', type: 'online', title: 'Lektion 16' },
       payment: { status: 'pending', amountDue: 200 },
       feedback: { text: 'كانت شاطرة معايا النهاردة' },
+      lastUpdatedAt: '2026-11-28T10:05:00.000Z'
+    });
+
+    inMemDb.getPortalSnapshotsMap().set('stu_3', {
+      studentId: 'stu_3',
+      ownerUid: 'teacher_1',
+      groupId: 'grp_1',
+      student: { name: 'Adam Ramy', groupName: 'Adam Group' },
+      openHomework: [],
+      attendance: {
+        present: 2,
+        absent: 0,
+        late: 0,
+        cancelled: 0,
+        last: []
+      },
+      nextLesson: null,
+      payment: { status: 'paid', amountDue: 0 },
+      feedback: null,
       lastUpdatedAt: '2026-11-28T10:05:00.000Z'
     });
 
@@ -268,6 +298,64 @@ async function runParentPortalResolveTests() {
       assert.equal(dto.nextLesson, null);
       assert.equal(dto.feedback, null);
       console.log('✅ [PP-06] Valid token without snapshot returns empty DTO, not 404');
+    }
+
+    // Test PP-P1: family token without studentId returns the child picker
+    // (name + group only), never a DTO.
+    console.log('Testing [PP-P1] Family token returns a lightweight child picker list...');
+    {
+      const res = await postResolve({ token: FAMILY_TOKEN });
+      assert.equal(res.status, 200);
+      const body: any = await res.json();
+      assert.deepEqual(body.students, [
+        { studentId: 'stu_1', name: 'Judy Hossam', groupName: 'Kinda and Judy' },
+        { studentId: 'stu_3', name: 'Adam Ramy', groupName: 'Adam Group' }
+      ]);
+      assert.equal(body.homework, undefined, 'picker must not leak DTO fields');
+      assert.equal(body.student, undefined, 'picker must not leak DTO fields');
+      console.log('✅ [PP-P1] Family token returns a lightweight child picker list');
+    }
+
+    // Test PP-P2: family token + studentId resolves that child's DTO.
+    console.log('Testing [PP-P2] Family token with studentId resolves that child...');
+    {
+      const resAdam = await postResolve({ token: FAMILY_TOKEN, studentId: 'stu_3' });
+      assert.equal(resAdam.status, 200);
+      const dtoAdam: any = await resAdam.json();
+      assert.equal(dtoAdam.student.name, 'Adam Ramy');
+      assert.equal(dtoAdam.student.groupName, 'Adam Group');
+      assert.equal(dtoAdam.payment.status, 'paid');
+      const resJudy = await postResolve({ token: FAMILY_TOKEN, studentId: 'stu_1' });
+      assert.equal(resJudy.status, 200);
+      const dtoJudy: any = await resJudy.json();
+      assert.equal(dtoJudy.student.name, 'Judy Hossam');
+      console.log('✅ [PP-P2] Family token with studentId resolves that child');
+    }
+
+    // Test PP-P3: studentId NOT on the family token → same uniform 404.
+    console.log('Testing [PP-P3] Family token with a foreign studentId returns 404...');
+    {
+      const res = await postResolve({ token: FAMILY_TOKEN, studentId: 'stu_9' });
+      assert.equal(res.status, 404);
+      const body: any = await res.json();
+      assert.equal(body.status, 'not_found');
+      console.log('✅ [PP-P3] Family token with a foreign studentId returns 404');
+    }
+
+    // Test PP-P4: every homework row carries a date — snapshot rows from
+    // the publisher, live-only rows from the assignment createdAt.
+    console.log('Testing [PP-P4] Homework rows carry a date...');
+    {
+      const res = await postResolve({ token: VALID_TOKEN });
+      assert.equal(res.status, 200);
+      const dto: any = await res.json();
+      const hw1 = dto.homework.find((h: any) => h.assignmentId === 'hw_1');
+      assert.ok(hw1, 'hw_1 row must exist');
+      assert.equal(hw1.date, '2026-11-27', 'snapshot row date passes through');
+      const hw2 = dto.homework.find((h: any) => h.assignmentId === 'hw_2');
+      assert.ok(hw2, 'hw_2 row must exist');
+      assert.equal(hw2.date, '2026-11-27', 'live-only row date comes from assignment createdAt');
+      console.log('✅ [PP-P4] Homework rows carry a date');
     }
 
     console.log('\n🎉 ALL PARENT PORTAL RESOLVE TESTS PASSED!');

@@ -35,6 +35,7 @@ import {
   normalizeWeekdayIndex,
   parseStandardizedZoomTopic
 } from './zoomSessionStandardizer';
+import { getGroupMeetingLink } from '../utils/groupPlatformUtils';
 import {
   loadGrainRecordingMatches,
   loadGroupWeeklySessions,
@@ -2578,6 +2579,32 @@ export function normalizeZoomMeetingUrl(rawUrl?: string | null): {
   }
 }
 
+/**
+ * Extracts the Google Meet meeting code from a Meet URL
+ * (meet.google.com/xxx-yyyy-zzz). Returns the lowercased code or null when
+ * the input is not a Meet URL. The group's one stable Meet link is a genuine
+ * programmatic identifier — the same role the Zoom meeting ID plays — so a
+ * Grain recording whose meeting_url carries the same code is a strong match
+ * for a Meet lesson.
+ */
+export function normalizeMeetCode(rawUrl?: string | null): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || isGrainRecordingUrl(trimmed)) return null;
+  // A bare code (already extracted, e.g. from a stored field) is fine too.
+  if (/^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(trimmed)) return trimmed.toLowerCase();
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'meet.google.com' && !host.endsWith('.meet.google.com')) return null;
+    const code = parsed.pathname.replace(/^\/+/, '').split('/')[0].toLowerCase();
+    return /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(code) ? code : null;
+  } catch {
+    return null;
+  }
+}
+
+
 function parseLessonDateTimeMinutes(dateStr: string, timeStr?: string): {
   valid: boolean;
   dateYmd: string;
@@ -2691,6 +2718,7 @@ export function evaluateRecordingMatchAgainstLessons(
     sourcePlatform: string;
     zoomMeetingUrl?: string;
     zoomMeetingId?: string;
+    meetCode?: string;
     calendarEventTitle?: string;
     calendarEventUid?: string;
     participantNames?: string[];
@@ -2763,6 +2791,13 @@ export function evaluateRecordingMatchAgainstLessons(
     extractNumericZoomMeetingId(recording.zoomMeetingId) ||
     normalizedGrainZoom?.meetingId ||
     extractNumericZoomMeetingId(recording.zoomMeetingUrl);
+  // Meet code tier: Grain exposes the Meet meeting URL (meeting_url /
+  // calendar_event.meeting_url / location) for Meet recordings. The group's
+  // one stable Meet link is a programmatic identifier — the Meet equivalent
+  // of the Zoom meeting ID. It identifies the GROUP; the slot within the
+  // group is disambiguated by date/time, exactly like the standardized topic.
+  const grainMeetCode =
+    normalizeMeetCode(recording.meetCode) || normalizeMeetCode(recording.zoomMeetingUrl);
   const parsedStdTopic =
     parseStandardizedZoomTopic(recording.title) ||
     parseStandardizedZoomTopic(recording.calendarEventTitle);
@@ -2879,6 +2914,28 @@ export function evaluateRecordingMatchAgainstLessons(
       matchedActiveSessionBySlot?.zoomMeetingId ||
       normalizedLessonZoom?.meetingId;
 
+    // Meet code tier (the Meet equivalent of the Zoom meeting ID): the
+    // lesson's Meet link comes from the lesson itself, the matched weekly
+    // session's join URL, or the group's stable Meet link. A group's Meet
+    // link is ONE code shared by all its sessions, so this identifies the
+    // group — the slot is disambiguated by date/time below.
+    const rawLessonMeet =
+      lesson.meetingLink ||
+      lesson.zoomMeetingLink ||
+      getGroupMeetingLink(group) ||
+      matchedActiveSessionBySlot?.zoomJoinUrl ||
+      '';
+    const lessonMeetCode = normalizeMeetCode(rawLessonMeet);
+    const meetCodeMatched = Boolean(
+      grainMeetCode && lessonMeetCode && grainMeetCode === lessonMeetCode
+    );
+    let meetCodeStatus: 'verified_match' | 'mismatch' | 'not_exposed' = 'not_exposed';
+    if (meetCodeMatched) {
+      meetCodeStatus = 'verified_match';
+    } else if (grainMeetCode && lessonMeetCode) {
+      meetCodeStatus = 'mismatch';
+    }
+
     // Tier 1 check: Zoom Meeting ID (active session, lesson/group link, or immutable ZoomMeetingHistory)
     let matchedFromHistory = false;
     let matchedZoomSession: GroupWeeklySession | undefined = matchedActiveSessionBySlot;
@@ -2955,6 +3012,12 @@ export function evaluateRecordingMatchAgainstLessons(
     }
 
     if (zoomLinkStatus === 'mismatch' && effectiveTimeDeltaMinutes > 30) {
+      continue;
+    }
+
+    // A Meet recording whose code belongs to a different group is not this
+    // lesson's recording — same guard as the Zoom mismatch, mirrored.
+    if (meetCodeStatus === 'mismatch' && effectiveTimeDeltaMinutes > 30) {
       continue;
     }
 
@@ -3134,8 +3197,21 @@ export function evaluateRecordingMatchAgainstLessons(
       reasons.push('Warning: Zoom Meeting ID differs from lesson Zoom link');
     }
 
+    // 6b. Meet code tier: the Meet equivalent of the Zoom meeting ID (+34,
+    // same weight as Tier 1). A code mismatch is a hard warning (-22),
+    // mirroring the Zoom mismatch penalty.
+    if (meetCodeMatched) {
+      score += 34;
+      reasons.push(`Google Meet code matched (${grainMeetCode})`);
+    } else if (meetCodeStatus === 'mismatch') {
+      score -= 22;
+      reasons.push('Warning: Google Meet code differs from lesson Meet link');
+    }
+
     const clampedScore = Math.max(0, Math.min(100, score));
-    const matchTier: GrainMatchTier = tier1ZoomIdMatched
+    const matchTier: GrainMatchTier = meetCodeMatched
+      ? 'meet_code'
+      : tier1ZoomIdMatched
       ? 'zoom_meeting_id'
       : standardizedTopicMatched
       ? 'standardized_topic'
@@ -3159,6 +3235,8 @@ export function evaluateRecordingMatchAgainstLessons(
       zoomLinkStatus,
       normalizedLessonZoomId: effectiveLessonZoomId || normalizedLessonZoom?.canonicalUrl,
       normalizedGrainZoomId: grainZoomMeetingId || normalizedGrainZoom?.canonicalUrl,
+      meetCodeStatus,
+      matchedMeetCode: meetCodeMatched ? grainMeetCode : undefined,
       durationMinutesRecording: durationMinutes,
       durationMinutesLesson: lessonDuration,
       durationDiffMinutes: durationDiff,
@@ -3197,9 +3275,11 @@ export function evaluateRecordingMatchAgainstLessons(
       !hasCrossIdentifierConflict &&
       !sessionSlotZoomConflict &&
       ((tier1ZoomIdMatched && Boolean(matchedZoomSession || matchedFromHistory)) ||
+        meetCodeMatched ||
         standardizedTopicMatched ||
         calendarUidMatched) &&
       zoomLinkStatus !== 'mismatch' &&
+      meetCodeStatus !== 'mismatch' &&
       clampedScore >= 80;
 
     const canAutoAssign = Boolean(
@@ -3207,6 +3287,7 @@ export function evaluateRecordingMatchAgainstLessons(
         !hasCrossIdentifierConflict &&
         !sessionSlotZoomConflict &&
         zoomLinkStatus !== 'mismatch' &&
+        meetCodeStatus !== 'mismatch' &&
         ((learnedRecurringRuleId && !scheduleChangedRequiresConfirmation && clampedScore >= 78) ||
           hasStrongStandardizedEvidence)
     );
@@ -3214,17 +3295,19 @@ export function evaluateRecordingMatchAgainstLessons(
     // Identifier gate (automatic matching, no confirmation UI): a recording
     // only becomes a candidate for a lesson when it carries at least one
     // program identifier for that lesson — a matching Zoom Meeting ID, a
-    // matching standardized Zoom topic, a matching calendar UID, or a
-    // teacher-confirmed recurring-learning rule for the group. A rule exists
-    // only because the teacher explicitly confirmed a previous link, keyed by
-    // the stable groupId (it is auto-revoked when corrected away); a changed
-    // schedule keeps the candidate but still returns needs_confirmation below,
-    // never a silent auto-link. Date/time + duration + participants alone are
-    // never enough: without an identifier, a recording from another lesson
-    // (same day, close in time) would be suggested and picked up by the
-    // title picker as if it belonged to this lesson.
+    // matching Google Meet code, a matching standardized Zoom topic, a
+    // matching calendar UID, or a teacher-confirmed recurring-learning rule
+    // for the group. A rule exists only because the teacher explicitly
+    // confirmed a previous link, keyed by the stable groupId (it is
+    // auto-revoked when corrected away); a changed schedule keeps the
+    // candidate but still returns needs_confirmation below, never a silent
+    // auto-link. Date/time + duration + participants alone are never
+    // enough: without an identifier, a recording from another lesson (same
+    // day, close in time) would be suggested and picked up by the title
+    // picker as if it belonged to this lesson.
     const hasProgramIdentifier =
       tier1ZoomIdMatched ||
+      meetCodeMatched ||
       standardizedTopicMatched ||
       calendarUidMatched ||
       Boolean(learnedRecurringRuleId) ||
@@ -3379,6 +3462,7 @@ export function evaluateRecordingMatchAgainstLessons(
     (best.evidence.learnedRecurringRuleId ||
       best.evidence.matchedSessionId ||
       best.evidence.matchedFromHistory ||
+      best.matchTier === 'meet_code' ||
       best.matchTier === 'standardized_topic' ||
       best.matchTier === 'calendar_uid')
   ) {
@@ -5226,6 +5310,10 @@ export async function syncGrainRecordingsIncrementally(options: {
       raw.calendar_event?.location ||
       '';
     const verifiedZoom = normalizeZoomMeetingUrl(rawZoomCandidate);
+    // Meet code tier: the group's stable Meet link (meet.google.com/xxx-yyyy-zzz)
+    // is a programmatic identifier like the Zoom meeting ID. Grain exposes
+    // the meeting URL for Meet recordings in meeting_url / calendar_event.
+    const grainMeetCode = normalizeMeetCode(rawZoomCandidate);
     const grainCalUid =
       typeof raw.calendar_event?.ical_uid === 'string'
         ? raw.calendar_event.ical_uid
@@ -5256,6 +5344,7 @@ export async function syncGrainRecordingsIncrementally(options: {
         sourcePlatform: String(raw.source || 'zoom').toLowerCase(),
         zoomMeetingUrl: verifiedZoom?.canonicalUrl,
         zoomMeetingId: verifiedZoom?.meetingId,
+        meetCode: grainMeetCode,
         calendarEventTitle:
           typeof raw.calendar_event?.title === 'string' ? raw.calendar_event.title : undefined,
         calendarEventUid: grainCalUid,

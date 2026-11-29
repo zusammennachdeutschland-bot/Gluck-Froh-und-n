@@ -1619,6 +1619,9 @@ export interface GrainMatchEvidence {
   zoomLinkStatus: GrainZoomLinkVerificationStatus;
   normalizedLessonZoomId?: string;
   normalizedGrainZoomId?: string;
+  /** Google Meet code verification (Meet lessons only — parallel to zoomLinkStatus). */
+  meetCodeStatus?: 'verified_match' | 'mismatch' | 'not_exposed';
+  matchedMeetCode?: string;
   durationMinutesRecording: number;
   durationMinutesLesson: number;
   durationDiffMinutes: number;
@@ -1675,6 +1678,7 @@ export interface GrainDiscoveredRecording {
   sourcePlatform: string; // e.g. 'zoom', 'google_meet', 'unknown'
   zoomMeetingUrl?: string; // Optional supporting evidence only
   zoomMeetingId?: string; // Canonical numeric Zoom meeting ID when exposed
+  meetCode?: string; // Canonical Google Meet code (xxx-yyyy-zzz) when exposed
   calendarEventTitle?: string;
   calendarEventUid?: string;
   participantNames?: string[]; // Supplementary display only — NEVER modifies attendance (Rule 2)
@@ -1932,6 +1936,7 @@ export type ZoomHistoryAction =
 
 export type GrainMatchTier =
   | 'zoom_meeting_id'
+  | 'meet_code'
   | 'standardized_topic'
   | 'date_and_session'
   | 'calendar_uid'

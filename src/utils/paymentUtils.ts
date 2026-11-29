@@ -978,6 +978,23 @@ export const getStudentCyclePricing = (
   return { cycleLength, amountDue, pricePerSession, isCustomOverride: false };
 };
 
+/**
+ * A group has NO usable price when it sets neither a package price nor a
+ * per-lesson price. getStudentCyclePricing then silently invents 2400 (cycle)
+ * or 300 (per-lesson) so downstream math never crashes — but that invented
+ * number must never be shown to the teacher as if it were real. Callers
+ * surface these groups as "needs pricing review" (PaymentAlertsCard,
+ * parent-portal management page) instead.
+ */
+export const isGroupMissingPricing = (
+  group?: Partial<Group> | null
+): boolean => {
+  if (!group) return false;
+  const hasPackage = typeof group.monthlyPackagePrice === 'number' && group.monthlyPackagePrice > 0;
+  const hasPerLesson = typeof group.pricePerSession === 'number' && group.pricePerSession > 0;
+  return !hasPackage && !hasPerLesson;
+};
+
 const isAdvanceCreditPaymentRecord = (p: PaymentRecord): boolean => {
   if (!p || p.deleted || p.status !== 'paid') return false;
   if (p.paymentType === 'advance_payment') return true;

@@ -30,11 +30,14 @@ import { auth } from '../shared/firebaseCloudSync';
 import { buildWhatsAppUrl } from '../utils/phoneUtils';
 import {
   buildParentPortalLink,
+  findSiblingGroups,
+  getFamilyStudentIds,
   type ParentPortalTokenDoc
 } from '../shared/parentPortalToken';
 import { getVercelPublicDomain } from '../shared/firebaseCloudSync';
 import { useParentPortalTokens } from '../hooks/useParentPortalTokens';
 import { publishParentPortalSnapshotForStudentNow } from '../services/parentPortalSnapshotPublisher';
+import { isGroupMissingPricing } from '../utils/paymentUtils';
 
 type Filter = 'all' | 'with_link' | 'without_link' | 'revoked';
 
@@ -72,7 +75,7 @@ export const ParentPortalManagementPage: React.FC = () => {
     language,
     triggerToast
   } = useApp();
-  const { tokens, loading, error, refresh, createFor, regenerateFor, revokeFor } =
+  const { tokens, loading, error, refresh, createFor, regenerateFor, revokeFor, mergeFamily } =
     useParentPortalTokens();
 
   const [search, setSearch] = useState('');
@@ -82,6 +85,10 @@ export const ParentPortalManagementPage: React.FC = () => {
   const [confirmRegenerateId, setConfirmRegenerateId] = useState<string | null>(null);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [confirmCreateAll, setConfirmCreateAll] = useState(false);
+  // Sibling confirmation: group key = normalized parent phone. Dismissals
+  // live only for this session — declining means "fix the phone number".
+  const [dismissedSiblingKeys, setDismissedSiblingKeys] = useState<Set<string>>(new Set());
+  const [confirmSiblingKey, setConfirmSiblingKey] = useState<string | null>(null);
 
   const groupsById = useMemo(
     () => new Map((groups || []).map((g) => [g.id, g])),
@@ -89,8 +96,20 @@ export const ParentPortalManagementPage: React.FC = () => {
   );
   const tokensByStudent = useMemo(() => {
     const map = new Map<string, ParentPortalTokenDoc>();
+    // Active docs first (family token: every covered student maps to it),
+    // then revoked docs only where no active doc covers the student — the
+    // row still needs to show the "ملغي" badge for revoked links.
     for (const doc of tokens || []) {
-      if (doc.studentId) map.set(doc.studentId, doc);
+      if (!doc || doc.revoked) continue;
+      for (const id of getFamilyStudentIds(doc)) {
+        if (id) map.set(id, doc);
+      }
+    }
+    for (const doc of tokens || []) {
+      if (!doc || !doc.revoked) continue;
+      for (const id of getFamilyStudentIds(doc)) {
+        if (id && !map.has(id)) map.set(id, doc);
+      }
     }
     return map;
   }, [tokens]);
@@ -115,6 +134,32 @@ export const ParentPortalManagementPage: React.FC = () => {
   const withLinkCount = activeStudents.filter(
     (s) => tokensByStudent.get(s.id) && !tokensByStudent.get(s.id)?.revoked
   ).length;
+
+  // Groups with NO price at all: the pricing math silently invents 2400 for
+  // them, so warn the teacher here too (same alert as PaymentAlertsCard).
+  const pricingGroups = useMemo(
+    () =>
+      (groups || []).filter(
+        (g) => g && !g.deleted && g.status !== 'archived' && isGroupMissingPricing(g)
+      ),
+    [groups]
+  );
+
+  // Candidate siblings: 2+ active students sharing one parent phone, not
+  // already merged under one family token and not dismissed this session.
+  const siblingGroups = useMemo(() => {
+    const found = findSiblingGroups(activeStudents);
+    return found.filter((g) => {
+      if (dismissedSiblingKeys.has(g.phone)) return false;
+      const ids = g.students.map((s) => s.id);
+      const alreadyFamily = (tokens || []).some((doc) => {
+        if (!doc || doc.revoked) return false;
+        const covered = getFamilyStudentIds(doc);
+        return ids.every((id) => covered.includes(id));
+      });
+      return !alreadyFamily;
+    });
+  }, [activeStudents, tokens, dismissedSiblingKeys]);
 
   const visibleStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -275,6 +320,93 @@ export const ParentPortalManagementPage: React.FC = () => {
     );
   };
 
+  const handleConfirmSiblings = async (group: {
+    phone: string;
+    students: { id: string; name: string }[];
+  }) => {
+    const ids = group.students.map((s) => s.id);
+    setBusyId(ids[0]);
+    setConfirmSiblingKey(null);
+    try {
+      // Every child needs a token first; the first child's token is kept.
+      const tokensById = new Map<string, string>();
+      for (const id of ids) {
+        const existing = tokensByStudent.get(id);
+        tokensById.set(id, existing && !existing.revoked ? existing.token : await createFor(id));
+      }
+      const keepToken = tokensById.get(ids[0])!;
+      // Merge every other child's token into the kept one.
+      for (let i = 1; i < ids.length; i += 1) {
+        const mergeToken = tokensById.get(ids[i])!;
+        if (mergeToken !== keepToken) {
+          await mergeFamily(keepToken, mergeToken, ids);
+        }
+      }
+      // Publish snapshots for every child now, so the parent picker shows
+      // their names immediately (no waiting for the next auto-publish).
+      const uid = auth?.currentUser?.uid || '';
+      if (uid) {
+        for (const id of ids) {
+          const student = (students || []).find((s) => s.id === id);
+          if (!student) continue;
+          try {
+            await publishParentPortalSnapshotForStudentNow(
+              student,
+              groupsById.get(student.groupId),
+              lessons || [],
+              groups || [],
+              groupWeeklySessions || [],
+              uid,
+              payments || []
+            );
+          } catch (err) {
+            console.warn('Parent portal: snapshot publish after merge failed for', id, err);
+          }
+        }
+      }
+      await refresh();
+      toast(
+        _t(
+          `تم — ${group.students.map((s) => s.name).join(' و ')} بقوا على رابط واحد`,
+          'Done — the siblings now share one link',
+          'Fertig — die Geschwister teilen jetzt einen Link'
+        )
+      );
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      const message = String(err?.message || '');
+      if (code === 'permission-denied' || /permission|insufficient/i.test(message)) {
+        toast(
+          _t(
+            'لازم تحدّث قواعد Firestore الأول من الكونسول (قاعدة studentIds) — وبعدها جرّب الدمج تاني',
+            'Please publish the updated Firestore rules first (studentIds rule), then try merging again',
+            'Bitte zuerst die aktualisierten Firestore-Regeln veröffentlichen, dann erneut zusammenführen'
+          )
+        );
+      } else {
+        toast(message || _t('تعذر الدمج — حاول مرة أخرى', 'Could not merge — try again', 'Zusammenführen fehlgeschlagen'));
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeclineSiblings = (phone: string) => {
+    setDismissedSiblingKeys((prev) => {
+      const next = new Set(prev);
+      next.add(phone);
+      return next;
+    });
+    setConfirmSiblingKey(null);
+    toast(
+      _t(
+        'تمام — لو الرقم غلط، عدّله من ملف الطالب',
+        'OK — if the number is wrong, fix it in the student profile',
+        'OK — wenn die Nummer falsch ist, bitte im Schülerprofil korrigieren'
+      )
+    );
+  };
+
   const filterBtn = (id: Filter, label: string) => (
     <button
       key={id}
@@ -307,19 +439,26 @@ export const ParentPortalManagementPage: React.FC = () => {
               {groupName || _t('بدون مجموعة', 'No group', 'Keine Gruppe')}
             </p>
           </div>
-          {doc && !doc.revoked ? (
-            <span className="shrink-0 px-2 py-1 rounded-lg text-[10px] font-black bg-emerald-50 dark:bg-emerald-950/30 text-emerald-600 dark:text-emerald-400">
-              {_t('رابط نشط', 'Active link', 'Aktiver Link')}
-            </span>
-          ) : doc?.revoked ? (
-            <span className="shrink-0 px-2 py-1 rounded-lg text-[10px] font-black bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400">
-              {_t('ملغي', 'Revoked', 'Widerrufen')}
-            </span>
-          ) : (
-            <span className="shrink-0 px-2 py-1 rounded-lg text-[10px] font-black bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
-              {_t('بلا رابط', 'No link', 'Kein Link')}
-            </span>
-          )}
+          <span className="flex flex-col items-end gap-1 shrink-0">
+            {doc && !doc.revoked ? (
+              <span className="px-2 py-1 rounded-lg text-[10px] font-black bg-emerald-50 dark:bg-emerald-950/30 text-emerald-600 dark:text-emerald-400">
+                {_t('رابط نشط', 'Active link', 'Aktiver Link')}
+              </span>
+            ) : doc?.revoked ? (
+              <span className="px-2 py-1 rounded-lg text-[10px] font-black bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400">
+                {_t('ملغي', 'Revoked', 'Widerrufen')}
+              </span>
+            ) : (
+              <span className="px-2 py-1 rounded-lg text-[10px] font-black bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                {_t('بلا رابط', 'No link', 'Kein Link')}
+              </span>
+            )}
+            {doc && !doc.revoked && getFamilyStudentIds(doc).length > 1 ? (
+              <span className="px-2 py-1 rounded-lg text-[10px] font-black bg-teal-50 dark:bg-teal-950/30 text-teal-600 dark:text-teal-400">
+                {_t('رابط عائلي', 'Family link', 'Familienlink')}
+              </span>
+            ) : null}
+          </span>
         </div>
 
         {link ? (
@@ -463,9 +602,9 @@ export const ParentPortalManagementPage: React.FC = () => {
         </div>
         <p className="text-xs text-text-muted leading-relaxed">
           {_t(
-            'رابط ثابت لكل طالب — ولي الأمر يفتحه من غير باسورد ويشوف الهومورك والحضور والحصة الجاية والدفع وآخر ملاحظة. البيانات بتتحدث تلقائياً من البرنامج.',
-            'One fixed link per student — parents open it without a password and see homework, attendance, the next lesson, payment and the latest note. Data updates automatically.',
-            'Ein fester Link pro Schüler — Eltern öffnen ihn ohne Passwort und sehen Hausaufgaben, Anwesenheit, die nächste Stunde, Zahlungen und die neueste Notiz.'
+            'رابط ثابت لكل طالب — والإخوات ليهم رابط واحد يختار منه ولي الأمر الطفل. ولي الأمر يفتحه من غير باسورد ويشوف الهومورك والحضور والحصة الجاية والدفع وآخر ملاحظة. البيانات بتتحدث تلقائياً من البرنامج.',
+            'One fixed link per student — siblings share one link and the parent picks the child when opening it. Parents open it without a password and see homework, attendance, the next lesson, payment and the latest note. Data updates automatically.',
+            'Ein fester Link pro Schüler — Geschwister teilen einen Link, der Elternteil wählt das Kind beim Öffnen. Eltern öffnen ihn ohne Passwort und sehen Hausaufgaben, Anwesenheit, die nächste Stunde, Zahlungen und die neueste Notiz.'
           )}
         </p>
         <p className="text-xs font-black text-text-main">
@@ -488,6 +627,90 @@ export const ParentPortalManagementPage: React.FC = () => {
           </p>
         ) : null}
       </div>
+
+      {pricingGroups.length > 0 ? (
+        <div className="p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <p className="text-xs font-black text-amber-800 dark:text-amber-300">
+              {_t(
+                'مجموعات من غير سعر — راجع السعر',
+                'Groups without a price — please review',
+                'Gruppen ohne Preis — bitte prüfen'
+              )}
+            </p>
+            <p className="text-[11px] font-bold text-amber-700 dark:text-amber-400 mt-0.5 leading-relaxed">
+              {_t(
+                'من غير سعر، البرنامج بيحسب 2400 جنيه من عنده — الرقم ده مش حقيقي. عدّل سعر المجموعة من إعداداتها.',
+                'Without a price the app assumes 2400 EGP — that number is invented. Please set the group price.',
+                'Ohne Preis rechnet das Programm mit 2400 EGP — diese Zahl ist erfunden. Bitte den Gruppenpreis prüfen.'
+              )}
+            </p>
+            <p className="text-[11px] font-black text-amber-800 dark:text-amber-300 mt-1">
+              {pricingGroups.map((g) => g.name).join('، ')}
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      {siblingGroups.map((group) => (
+        <div
+          key={group.phone}
+          className="p-3.5 bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 rounded-2xl space-y-2"
+        >
+          <p className="text-xs font-black text-teal-800 dark:text-teal-300">
+            {_t(
+              'تأكيد الإخوات',
+              'Confirm siblings',
+              'Geschwister bestätigen'
+            )}
+          </p>
+          <p className="text-xs text-teal-700 dark:text-teal-400 leading-relaxed">
+            {_t(
+              `${group.students.map((s) => s.name).join(' و ')} عندهم نفس رقم ولي الأمر — دول إخوات فعلاً؟ لو أيوه، هيبقى ليهم رابط واحد وولي الأمر يختار الطفل لما يفتحه.`,
+              `${group.students.map((s) => s.name).join(' and ')} share the same parent phone — are they really siblings? If yes, they will share one link and the parent picks the child when opening it.`,
+              `${group.students.map((s) => s.name).join(' und ')} haben dieselbe Eltern-Telefonnummer — sind sie wirklich Geschwister? Falls ja, teilen sie einen Link und der Elternteil wählt das Kind beim Öffnen.`
+            )}
+          </p>
+          {confirmSiblingKey === group.phone ? (
+            <span className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busyId !== null}
+                onClick={() => void handleConfirmSiblings(group)}
+                className="px-3 py-2 rounded-xl bg-teal-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+              >
+                {_t('أيوه، إخوات — ادمجهم في رابط واحد', 'Yes, siblings — merge into one link', 'Ja, Geschwister — zu einem Link zusammenführen')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmSiblingKey(null)}
+                className="px-2 py-2 rounded-xl text-[11px] font-bold cursor-pointer"
+              >
+                {_t('إلغاء', 'Cancel', 'Abbrechen')}
+              </button>
+            </span>
+          ) : (
+            <span className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busyId !== null}
+                onClick={() => setConfirmSiblingKey(group.phone)}
+                className="px-3 py-2 rounded-xl bg-teal-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+              >
+                {_t('أيوه، إخوات', 'Yes, siblings', 'Ja, Geschwister')}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeclineSiblings(group.phone)}
+                className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-black cursor-pointer"
+              >
+                {_t('لا، مش إخوات', 'No, not siblings', 'Nein, keine Geschwister')}
+              </button>
+            </span>
+          )}
+        </div>
+      ))}
 
       <div className="flex flex-col sm:flex-row gap-2">
         <div className="relative flex-1">

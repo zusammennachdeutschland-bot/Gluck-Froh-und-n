@@ -12,6 +12,8 @@ export interface ParentPortalHomeworkRow {
   title: string;
   /** The actual written homework text (never answers / answer keys). */
   writtenText: string;
+  /** Lesson date (YYYY-MM-DD) the homework was given — shown to the parent. */
+  date: string | null;
   deadline: string | null;
   shortId: string | null;
   /** Done flag from the lesson report (studentHomeworkDone), when known. */
@@ -91,6 +93,8 @@ export interface ParentPortalHomeworkDtoRow {
   assignmentId: string | null;
   title: string;
   writtenText: string;
+  /** Lesson/assignment date (YYYY-MM-DD) — shown to the parent. */
+  date: string | null;
   deadline: string | null;
   done: boolean;
   scorePercent: number | null;

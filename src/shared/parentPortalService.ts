@@ -33,6 +33,7 @@ import {
 import {
   buildParentPortalLink,
   generateParentPortalToken,
+  getFamilyStudentIds,
   isValidParentPortalTokenFormat,
   type ParentPortalTokenDoc
 } from './parentPortalToken';
@@ -100,7 +101,11 @@ export function syncLocalParentPortalTokens(docs: ParentPortalTokenDoc[]): void 
     const map = listLocalParentPortalTokens();
     for (const d of docs) {
       if (d && !d.revoked && isValidParentPortalTokenFormat(d.token) && d.studentId) {
-        map[d.studentId] = d.token;
+        // Family token: every covered student maps to the same link, so
+        // reports and snapshot publishing find it for each child.
+        for (const id of getFamilyStudentIds(d)) {
+          map[id] = d.token;
+        }
       }
     }
     localStorage.setItem(PARENT_PORTAL_TOKEN_MAP_KEY, JSON.stringify(map));
@@ -223,6 +228,47 @@ export async function revokeParentPortalToken(studentId: string): Promise<void> 
   }
 }
 
+/**
+ * Merge two (or more) students under ONE family token (sibling confirmation).
+ * - The kept token doc gains studentIds: [all ids]. This write needs the
+ *   UPDATED firestore.rules (studentIds added to the token validator) —
+ *   until Abdo republishes the rules to the ai-studio database, Firestore
+ *   denies it with permission-denied.
+ * - The merged-away token doc is revoked (its old link 404s afterwards).
+ * - Every covered student maps to the kept token locally, so reports send
+ *   the family link and snapshots publish for each child.
+ * Snapshots are per-student and are NOT touched — each child keeps their own.
+ */
+export async function mergeParentPortalTokensIntoFamily(
+  keepToken: string,
+  mergeToken: string,
+  studentIds: string[]
+): Promise<string> {
+  requireTeacherUid();
+  const ids = [...new Set((studentIds || []).filter(Boolean))];
+  if (!isValidParentPortalTokenFormat(keepToken) || ids.length < 2) {
+    throw new Error('دمج الإخوات محتاج رابطين وطالبين على الأقل.');
+  }
+  // The kept doc must already exist (created for its student); update it
+  // with the full family list.
+  await executeSafeFirestoreWrite(() =>
+    updateDoc(doc(db, 'parent_portal_tokens', keepToken), { studentIds: ids })
+  );
+  if (mergeToken && mergeToken !== keepToken) {
+    try {
+      await executeSafeFirestoreWrite(() =>
+        updateDoc(doc(db, 'parent_portal_tokens', mergeToken), { revoked: true })
+      );
+    } catch (err) {
+      console.warn('Parent portal: could not revoke merged token doc:', err);
+    }
+  }
+  for (const id of ids) {
+    setLocalParentPortalToken(id, keepToken);
+  }
+  return keepToken;
+}
+
 /** One Firestore query: all token docs owned by this teacher (≤ ~22 docs). */
 export async function listParentPortalTokens(
   ownerUid: string
@@ -242,7 +288,14 @@ export async function listParentPortalTokens(
       ownerUid: String(raw.ownerUid || ''),
       createdAt: String(raw.createdAt || ''),
       revoked: raw.revoked === true,
-      lastSnapshotAt: typeof raw.lastSnapshotAt === 'string' ? raw.lastSnapshotAt : null
+      lastSnapshotAt: typeof raw.lastSnapshotAt === 'string' ? raw.lastSnapshotAt : null,
+      ...(Array.isArray(raw.studentIds) && raw.studentIds.length > 0
+        ? {
+            studentIds: raw.studentIds
+              .filter((id: any) => typeof id === 'string' && id.trim())
+              .map((id: string) => String(id))
+          }
+        : {})
     });
   }
   return out;
@@ -263,7 +316,14 @@ export async function getParentPortalTokenDoc(
       ownerUid: String(raw.ownerUid || ''),
       createdAt: String(raw.createdAt || ''),
       revoked: raw.revoked === true,
-      lastSnapshotAt: typeof raw.lastSnapshotAt === 'string' ? raw.lastSnapshotAt : null
+      lastSnapshotAt: typeof raw.lastSnapshotAt === 'string' ? raw.lastSnapshotAt : null,
+      ...(Array.isArray(raw.studentIds) && raw.studentIds.length > 0
+        ? {
+            studentIds: raw.studentIds
+              .filter((id: any) => typeof id === 'string' && id.trim())
+              .map((id: string) => String(id))
+          }
+        : {})
     };
   } catch {
     return null;

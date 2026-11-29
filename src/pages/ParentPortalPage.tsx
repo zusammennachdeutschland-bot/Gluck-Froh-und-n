@@ -46,6 +46,7 @@ import { fetchHomeworkApi, getVercelPublicDomain } from '../shared/firebaseCloud
 import {
   extractParentPortalSubPage,
   extractParentPortalTokenFromLocation,
+  isPortalSnapshotStale,
   type ParentPortalSubPage
 } from '../shared/parentPortalToken';
 import { buildShortHomeworkShareUrl } from '../shared/homeworkStorageSync';
@@ -62,9 +63,11 @@ type PortalState =
   | { kind: 'not_found' }
   | { kind: 'no_snapshot' }
   | { kind: 'error'; message: string }
+  | { kind: 'pick_child'; students: { studentId: string; name: string; groupName: string }[] }
   | { kind: 'ready'; dto: ParentPortalDto };
 
 const LANG_STORAGE_KEY = 'parent-portal-lang';
+const FAMILY_CHOICE_KEY = 'parent-portal-family-choice';
 const TEACHER_WHATSAPP_URL = 'https://wa.me/201156435802';
 
 const LEVEL_LABELS: Record<PortalLang, Record<string, string>> = {
@@ -177,6 +180,13 @@ const T: Record<PortalLang, Record<string, string>> = {
     feedback: 'آخر ملاحظة من المعلم',
     noFeedback: 'لا توجد ملاحظة بعد',
     updated: 'آخر تحديث',
+    retry: 'حاول مرة أخرى',
+    refresh: 'تحديث',
+    stalePrefix: 'البيانات دي من يوم',
+    pickChild: 'مين اللي عايز تتابعه؟',
+    pickChildSub: 'اختار واحد من ولادك عشان تشوف بياناته',
+    switchChild: 'تبديل الطفل',
+    studentFallback: 'طالب',
     privacy: 'الرابط خاص بطفلك فقط — لا تشاركه مع أحد',
     contact: 'تواصل مع المعلم',
     navHome: 'الرئيسية',
@@ -239,6 +249,13 @@ const T: Record<PortalLang, Record<string, string>> = {
     feedback: 'Neueste Notiz',
     noFeedback: 'Keine Notiz',
     updated: 'Zuletzt aktualisiert',
+    retry: 'Erneut versuchen',
+    refresh: 'Aktualisieren',
+    stalePrefix: 'Diese Daten sind vom',
+    pickChild: 'Welches Kind möchtest du verfolgen?',
+    pickChildSub: 'Wähle eines deiner Kinder, um seine Daten zu sehen',
+    switchChild: 'Kind wechseln',
+    studentFallback: 'Schüler',
     privacy: 'Dieser Link ist nur für dein Kind — bitte nicht teilen.',
     contact: 'Lehrer kontaktieren',
     navHome: 'Start',
@@ -301,6 +318,13 @@ const T: Record<PortalLang, Record<string, string>> = {
     feedback: 'Latest Note',
     noFeedback: 'No note yet',
     updated: 'Last updated',
+    retry: 'Try again',
+    refresh: 'Refresh',
+    stalePrefix: 'This data is from',
+    pickChild: 'Which child do you want to follow?',
+    pickChildSub: 'Choose one of your children to see their progress',
+    switchChild: 'Switch child',
+    studentFallback: 'Student',
     privacy: 'This link is only for your child — please don’t share it.',
     contact: 'Contact teacher',
     navHome: 'Home',
@@ -401,6 +425,12 @@ export const ParentPortalPage: React.FC = () => {
   );
   const [token, setToken] = useState<string | null>(null);
   const lastTokenRef = useRef<string | null>(null);
+  // Family token: the children list from the picker step (for "switch child").
+  const [familyStudents, setFamilyStudents] = useState<
+    { studentId: string; name: string; groupName: string }[] | null
+  >(null);
+  // The child currently shown (null = single-student token).
+  const currentStudentIdRef = useRef<string | null>(null);
 
   const uiLang: PortalLang = lang || 'ar';
   const t = T[uiLang];
@@ -415,7 +445,7 @@ export const ParentPortalPage: React.FC = () => {
     }
   };
 
-  const resolve = useCallback(async () => {
+  const resolve = useCallback(async (studentId?: string) => {
     const tok = extractParentPortalTokenFromLocation(
       window.location.pathname,
       window.location.hash
@@ -431,7 +461,7 @@ export const ParentPortalPage: React.FC = () => {
       const res = await fetchHomeworkApi('/api/parent/resolve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: tok })
+        body: JSON.stringify(studentId ? { token: tok, studentId } : { token: tok })
       });
       if (res.status === 404) {
         setState({ kind: 'not_found' });
@@ -451,10 +481,41 @@ export const ParentPortalPage: React.FC = () => {
         });
         return;
       }
-      const dto = (await res.json()) as ParentPortalDto;
+      const data = (await res.json()) as any;
+      // Family token: the server returns the children list first — the
+      // parent picks one child, then we resolve again with that studentId.
+      if (Array.isArray(data?.students)) {
+        const list = data.students as { studentId: string; name: string; groupName: string }[];
+        setFamilyStudents(list);
+        if (!studentId) {
+          // Remembered choice (this browser): skip the picker.
+          let remembered: string | null = null;
+          try {
+            remembered = window.sessionStorage.getItem(`${FAMILY_CHOICE_KEY}:${tok}`);
+          } catch {
+            remembered = null;
+          }
+          if (remembered && list.some((s) => s.studentId === remembered)) {
+            currentStudentIdRef.current = remembered;
+            void resolve(remembered);
+            return;
+          }
+        }
+        setState({ kind: 'pick_child', students: list });
+        return;
+      }
+      const dto = data as ParentPortalDto;
       if (!dto || !dto.student?.name) {
         setState({ kind: 'no_snapshot' });
         return;
+      }
+      currentStudentIdRef.current = studentId || null;
+      if (studentId) {
+        try {
+          window.sessionStorage.setItem(`${FAMILY_CHOICE_KEY}:${tok}`, studentId);
+        } catch {
+          // Ignore storage failures.
+        }
       }
       setState({ kind: 'ready', dto });
     } catch (err) {
@@ -467,6 +528,23 @@ export const ParentPortalPage: React.FC = () => {
       });
     }
   }, []);
+
+  const switchChild = useCallback(() => {
+    const tok = lastTokenRef.current;
+    if (tok) {
+      try {
+        window.sessionStorage.removeItem(`${FAMILY_CHOICE_KEY}:${tok}`);
+      } catch {
+        // Ignore storage failures.
+      }
+    }
+    currentStudentIdRef.current = null;
+    if (familyStudents && familyStudents.length > 1) {
+      setState({ kind: 'pick_child', students: familyStudents });
+    } else {
+      void resolve();
+    }
+  }, [familyStudents, resolve]);
 
   useEffect(() => {
     void resolve();
@@ -534,6 +612,8 @@ export const ParentPortalPage: React.FC = () => {
         .pp-btn { display:inline-block; margin-top:8px; padding:8px 16px; border-radius:10px; background:var(--pp-accent); color:var(--pp-on-accent); font-size:14px; font-weight:500; text-decoration:none; line-height:1.7; border:none; cursor:pointer; }
         .pp-btn.ghost { background:transparent; color:var(--pp-accent); border:1px solid var(--pp-accent); }
         .pp-updated { font-size:13px; color:var(--pp-muted); line-height:1.7; text-align:center; margin-top:24px; font-variant-numeric:tabular-nums; }
+        .pp-stale { font-size:13px; font-weight:500; color:#92400e; background:#fef3c7; border:1px solid #fcd34d; border-radius:10px; padding:10px 12px; margin:12px 0; text-align:center; line-height:1.6; }
+        html[data-theme="dark"] .pp-stale { color:#fcd34d; background:#451a03; border-color:#92400e; }
         .pp-center { text-align:center; padding:64px 16px; }
         .pp-center h1 { font-size:20px; font-weight:500; line-height:1.35; margin:16px 0 8px; }
         .pp-center p { font-size:15px; font-weight:400; line-height:1.7; color:var(--pp-secondary); margin:0; }
@@ -620,12 +700,40 @@ export const ParentPortalPage: React.FC = () => {
     );
   }
 
+  if (state.kind === 'pick_child') {
+    return shell(
+      <div className="pp-picker">
+        <TeacherCrestLogo size="sm" />
+        <h1>{t.pickChild}</h1>
+        <p>{t.pickChildSub}</p>
+        {state.students.map((s) => (
+          <button
+            key={s.studentId}
+            type="button"
+            className="pp-lang"
+            onClick={() => void resolve(s.studentId)}
+          >
+            {s.name || t.studentFallback}
+            {s.groupName ? (
+              <small>
+                <bdi>{s.groupName}</bdi>
+              </small>
+            ) : null}
+          </button>
+        ))}
+      </div>
+    );
+  }
+
   if (state.kind === 'no_snapshot') {
     return shell(
       <div className="pp-center">
         <TeacherCrestLogo size="sm" />
         <h1>{t.noSnapshot}</h1>
         <p>{t.noSnapshotHint}</p>
+        <button type="button" className="pp-btn" onClick={() => void resolve()}>
+          {t.retry}
+        </button>
       </div>
     );
   }
@@ -636,6 +744,9 @@ export const ParentPortalPage: React.FC = () => {
         <TeacherCrestLogo size="sm" />
         <h1>{t.errorTitle}</h1>
         <p>{state.message}</p>
+        <button type="button" className="pp-btn" onClick={() => void resolve()}>
+          {t.retry}
+        </button>
       </div>
     );
   }
@@ -694,7 +805,12 @@ export const ParentPortalPage: React.FC = () => {
   // --- Row renderers (shared by the full pages and the home previews) ---
   const renderHwRow = (hw: ParentPortalHomeworkDtoRow, idx: number) => (
     <div className="pp-row" key={hw.assignmentId || `open-${idx}`}>
-      <p className="pp-title">{hw.title}</p>
+      <p className="pp-title">
+        {hw.title}
+        {hw.date ? (
+          <span className="pp-muted"> · {formatDate(hw.date, uiLang)}</span>
+        ) : null}
+      </p>
       {hw.writtenText ? <p className="pp-text">{hw.writtenText}</p> : null}
       <p className="pp-status">
         {hw.done ? (
@@ -768,6 +884,11 @@ export const ParentPortalPage: React.FC = () => {
           </>
         ) : null}
       </p>
+      {familyStudents && familyStudents.length > 1 ? (
+        <button type="button" className="pp-btn ghost" onClick={switchChild}>
+          {t.switchChild}
+        </button>
+      ) : null}
     </div>
   );
 
@@ -1085,6 +1206,12 @@ export const ParentPortalPage: React.FC = () => {
     <>
       {header}
 
+      {isPortalSnapshotStale(dto.lastUpdatedAt) ? (
+        <div className="pp-stale">
+          {t.stalePrefix} {formatDate(dto.lastUpdatedAt, uiLang)}
+        </div>
+      ) : null}
+
       {activeTab === 'home' ? (
         <>
           {childCard}
@@ -1107,7 +1234,14 @@ export const ParentPortalPage: React.FC = () => {
       {activeTab === 'recordings' ? recordingsSection : null}
 
       <p className="pp-updated">
-        {t.updated}: {formatDateTime(dto.lastUpdatedAt, uiLang)}
+        {t.updated}: {formatDateTime(dto.lastUpdatedAt, uiLang)}{' '}
+        <button
+          type="button"
+          className="pp-btn ghost"
+          onClick={() => void resolve(currentStudentIdRef.current || undefined)}
+        >
+          {t.refresh}
+        </button>
       </p>
 
       <footer className="pp-foot">

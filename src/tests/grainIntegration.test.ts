@@ -5,6 +5,7 @@ import {
   redactGrainSecrets,
   normalizeGrainPersonalTokenInput,
   normalizeZoomMeetingUrl,
+  normalizeMeetCode,
   isGrainRecordingUrl,
   classifyGrainRecordingShareAccess,
   isParentReadyPublicGrainLink,
@@ -2279,6 +2280,118 @@ async function runGrainIntegrationTests() {
     false,
     'Draft from a summary-less recording must read as not ready so the picker retries'
   );
+
+  // 15. GOOGLE MEET RECORDINGS VIA GRAIN (AUTOMATIC MATCHING)
+  // ---------------------------------------------------------------------------
+  // Grain records Meet lessons too. A Meet lesson's programmatic identifier
+  // is the group's one stable Meet link (meet.google.com/xxx-yyyy-zzz) —
+  // the Meet equivalent of the Zoom meeting ID. The code identifies the
+  // group; the slot is disambiguated by date/time, like the standardized
+  // topic. A Meet recording with a DIFFERENT group's code must never
+  // become a candidate (identifier gate), and a Meet recording with no code
+  // at all still matches via the standardized topic / calendar UID tiers.
+  console.log('15. Testing Google Meet recordings via Grain (meet_code tier)...');
+
+  assert.equal(normalizeMeetCode('https://meet.google.com/abc-defg-hij'), 'abc-defg-hij');
+  assert.equal(normalizeMeetCode('abc-defg-hij'), 'abc-defg-hij', 'bare code passes through');
+  assert.equal(normalizeMeetCode('https://meet.google.com/abc-defg-hij?authuser=0'), 'abc-defg-hij');
+  assert.equal(normalizeMeetCode('https://zoom.us/j/9988776655'), null, 'Zoom URL has no Meet code');
+  assert.equal(normalizeMeetCode('https://grain.com/share/recording/rec_meet_001'), null, 'Grain URL has no Meet code');
+  assert.equal(normalizeMeetCode(null), null);
+
+  const meetGroup: Group = {
+    id: 'grp_meet_1',
+    name: 'Klasse 4 Gruppe Meet',
+    grade: 'Klasse 4',
+    onlinePlatform: 'meet',
+    meetLink: 'https://meet.google.com/abc-defg-hij',
+    defaultTime: '16:00',
+    days: ['Wednesday']
+  } as any;
+  const meetLesson: Lesson = {
+    id: 'lesson_meet_1',
+    title: 'Klasse 4 Gruppe Meet',
+    groupId: 'grp_meet_1',
+    groupName: 'Klasse 4 Gruppe Meet',
+    type: 'online',
+    grade: 'Grade 4',
+    date: recLocalDate,
+    time: recLocalTime,
+    durationMinutes: 60,
+    status: 'scheduled',
+    attendance: { stu_omar: 'present' },
+    paymentStatus: 'paid',
+    amountDue: 200,
+    amountPaid: 200,
+    sessionNumber: 1,
+    totalSessionsInPackage: 4
+  } as any;
+
+  // Case A: Meet recording with the group's Meet code -> auto-matched via meet_code.
+  const meetEval = evaluateRecordingMatchAgainstLessons(
+    {
+      id: 'rec_meet_001',
+      title: 'Klasse 4 Gruppe Meet',
+      startDatetime: '2026-11-18T16:00:00.000Z',
+      durationSeconds: 3600,
+      recordingUrl: 'https://grain.com/share/recording/rec_meet_001',
+      sourcePlatform: 'google_meet',
+      meetCode: 'abc-defg-hij',
+      participantNames: []
+    },
+    [meetLesson],
+    [meetGroup],
+    groupStudents
+  );
+  assert.equal(meetEval.matchStatus, 'automatically_matched', 'Meet code + exact time must auto-match, like a Zoom ID');
+  assert.equal(meetEval.suggestedLessonId, 'lesson_meet_1');
+  assert.equal(meetEval.candidates[0]?.matchTier, 'meet_code');
+  assert.equal(meetEval.evidence?.meetCodeStatus, 'verified_match');
+  assert.equal(meetEval.candidates[0]?.canAutoAssign, true, 'Meet code match auto-assigns like a Zoom ID match');
+
+  // Case B: Meet recording with a DIFFERENT group's code -> no candidate at
+  // all (identifier gate), even though date/time line up exactly.
+  const meetMismatchEval = evaluateRecordingMatchAgainstLessons(
+    {
+      id: 'rec_meet_002',
+      title: 'Klasse 4 Gruppe Meet',
+      startDatetime: '2026-11-18T16:00:00.000Z',
+      durationSeconds: 3600,
+      recordingUrl: 'https://grain.com/share/recording/rec_meet_002',
+      sourcePlatform: 'google_meet',
+      meetCode: 'xyz-abcd-efg',
+      participantNames: []
+    },
+    [meetLesson],
+    [meetGroup],
+    groupStudents
+  );
+  assert.equal(
+    meetMismatchEval.matchStatus,
+    'unmatched',
+    'A Meet recording from another group must never match on date/time alone'
+  );
+  assert.equal(meetMismatchEval.candidates.length, 0);
+
+  // Case C: Meet recording with NO code, but the standardized topic title
+  // (the calendar event title Grain returns) -> Tier 2 match, same as Zoom.
+  const meetTopicEval = evaluateRecordingMatchAgainstLessons(
+    {
+      id: 'rec_meet_003',
+      title: `Wednesday - ${recLocalTime} - Klasse 4 Gruppe Meet`,
+      startDatetime: '2026-11-18T16:00:00.000Z',
+      durationSeconds: 3600,
+      recordingUrl: 'https://grain.com/share/recording/rec_meet_003',
+      sourcePlatform: 'google_meet',
+      participantNames: []
+    },
+    [meetLesson],
+    [meetGroup],
+    groupStudents
+  );
+  assert.equal(meetTopicEval.matchStatus, 'automatically_matched', 'standardized topic auto-matches a Meet recording too');
+  assert.equal(meetTopicEval.suggestedLessonId, 'lesson_meet_1');
+  assert.equal(meetTopicEval.candidates[0]?.matchTier, 'standardized_topic');
 
   // Clean up ephemeral tests
   await disconnectGrainAccount();

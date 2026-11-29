@@ -106,19 +106,22 @@ service cloud.firestore {
 
     function isValidParentPortalToken(data) {
       // Parent portal token doc — EXACT keys {token, studentId, ownerUid,
-      // createdAt, revoked, lastSnapshotAt?}. Deliberately NO parentPhone and
+      // createdAt, revoked, lastSnapshotAt?, studentIds?}. Deliberately NO parentPhone and
       // NO lastUsedAt: the server never needs them, and a public read rule
       // would have leaked the parent's phone. lastSnapshotAt is null until
-      // the first snapshot publish for this student.
+      // the first snapshot publish for this student. studentIds is the
+      // OPTIONAL family list (one link for siblings): when present it must
+      // be a list of 1-8 student ids and contain studentId.
       return data.keys().hasAll(['token', 'studentId', 'ownerUid', 'createdAt', 'revoked'])
-        && data.keys().hasOnly(['token', 'studentId', 'ownerUid', 'createdAt', 'revoked', 'lastSnapshotAt'])
+        && data.keys().hasOnly(['token', 'studentId', 'ownerUid', 'createdAt', 'revoked', 'lastSnapshotAt', 'studentIds'])
         && data.token is string && data.token.size() == 12 && data.token.matches('^[A-Za-z0-9]+$')
         && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && data.token != data.studentId
         && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
         && data.revoked is bool
-        && (!('lastSnapshotAt' in data) || data.lastSnapshotAt == null || (data.lastSnapshotAt is string && data.lastSnapshotAt.size() >= 1 && data.lastSnapshotAt.size() <= 64));
+        && (!('lastSnapshotAt' in data) || data.lastSnapshotAt == null || (data.lastSnapshotAt is string && data.lastSnapshotAt.size() >= 1 && data.lastSnapshotAt.size() <= 64))
+        && (!('studentIds' in data) || data.studentIds == null || (data.studentIds is list && data.studentIds.size() >= 1 && data.studentIds.size() <= 8 && data.studentId in data.studentIds));
     }
 
     function isValidParentPortalSnapshot(data) {

@@ -47,6 +47,7 @@ import {
   type ParentPortalDto,
   type ParentPortalHomeworkDtoRow
 } from '../shared/parentPortalTypes.js';
+import { getFamilyStudentIds } from '../shared/parentPortalToken.js';
 
 const app = express();
 app.use(express.json({ limit: '50mb' }));
@@ -1472,16 +1473,20 @@ app.post('/api/parent/resolve', async (req, res) => {
   if (!token) {
     return res.status(404).json(PARENT_PORTAL_NOT_FOUND);
   }
+  // Optional second step: the parent picked one child of a family token.
+  const requestedStudentId =
+    typeof req.body?.studentId === 'string' ? req.body.studentId.trim() : '';
   // DTO cache hit: zero Firestore reads. The entry only exists because this
-  // exact token resolved successfully within the TTL; unknown/revoked tokens
-  // never populate the cache.
-  const cachedDto = parentPortalDtoCache.get(token);
+  // exact token (+ student, for family tokens) resolved successfully within
+  // the TTL; unknown/revoked tokens never populate the cache.
+  const cacheKey = requestedStudentId ? `${token}:${requestedStudentId}` : token;
+  const cachedDto = parentPortalDtoCache.get(cacheKey);
   if (cachedDto) {
     const ageMs = Date.now() - cachedDto.cachedAtMs;
     if (ageMs >= 0 && ageMs < PARENT_PORTAL_DTO_CACHE_TTL_MS) {
       return res.json(JSON.parse(JSON.stringify(cachedDto.dto)));
     }
-    parentPortalDtoCache.delete(token);
+    parentPortalDtoCache.delete(cacheKey);
   }
   let resolved: Awaited<ReturnType<typeof getParentPortalToken>>;
   try {
@@ -1493,9 +1498,42 @@ app.post('/api/parent/resolve', async (req, res) => {
   if (resolved.status !== 'resolved' || !resolved.doc) {
     return res.status(404).json(PARENT_PORTAL_NOT_FOUND);
   }
+  // Family token: one link covers several students. The parent picks a child
+  // first (lightweight list: name + group only, from the snapshots), then
+  // the page resolves again with { token, studentId }. A studentId that is
+  // NOT on this token returns the same uniform 404 as an unknown token —
+  // the caller must never learn which ids a token covers.
+  const familyIds = getFamilyStudentIds(resolved.doc);
+  if (requestedStudentId) {
+    if (!familyIds.includes(requestedStudentId)) {
+      return res.status(404).json(PARENT_PORTAL_NOT_FOUND);
+    }
+  } else if (familyIds.length > 1) {
+    try {
+      const students = [];
+      for (const id of familyIds) {
+        let snap = null;
+        try {
+          snap = await getParentPortalSnapshot(id);
+        } catch {
+          snap = null;
+        }
+        students.push({
+          studentId: id,
+          name: String(snap?.student?.name || ''),
+          groupName: String(snap?.student?.groupName || '')
+        });
+      }
+      return res.json({ students });
+    } catch (err) {
+      console.error('Parent portal family picker failed:', err);
+      return res.status(500).json({ error: 'تعذر تحميل البوابة الآن — حاول مرة أخرى.', status: 'unavailable' });
+    }
+  }
+  const targetStudentId = requestedStudentId || familyIds[0];
   try {
-    const dto = await buildParentPortalDto(resolved.doc.studentId, resolved.doc.ownerUid);
-    parentPortalDtoCache.set(token, { dto: JSON.parse(JSON.stringify(dto)), cachedAtMs: Date.now() });
+    const dto = await buildParentPortalDto(targetStudentId, resolved.doc.ownerUid);
+    parentPortalDtoCache.set(cacheKey, { dto: JSON.parse(JSON.stringify(dto)), cachedAtMs: Date.now() });
     return res.json(dto);
   } catch (err) {
     console.error('Parent portal DTO build failed:', err);
@@ -1514,6 +1552,12 @@ app.post('/api/parent/resolve', async (req, res) => {
  * NEVER included: responses / answer keys, rosters / other students,
  * Zoom/Meet links, phone numbers, finance accounts/transactions.
  */
+/** YYYY-MM-DD part of an assignment createdAt (ISO), null when unusable. */
+function assignmentDatePart(createdAt: unknown): string | null {
+  const raw = createdAt ? String(createdAt) : '';
+  return /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : null;
+}
+
 async function buildParentPortalDto(studentId: string, ownerUid: string): Promise<ParentPortalDto> {
   const snapshot = await getParentPortalSnapshot(studentId);
   // snapshot == null returns a DTO with empty fields, NOT a 404: the link is
@@ -1644,6 +1688,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       assignmentId: row.assignmentId ? String(row.assignmentId) : null,
       title: String(row.title || 'Hausaufgabe'),
       writtenText: String(row.writtenText || ''),
+      date: (row as any).date ? String((row as any).date) : null,
       deadline: row.deadline ? String(row.deadline) : null,
       done: row.done === true,
       scorePercent: null,
@@ -1685,6 +1730,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
           assignmentId,
           title,
           writtenText: String(a?.description || a?.instructions || ''),
+          date: assignmentDatePart(a?.createdAt),
           deadline,
           done: false,
           scorePercent: null,

@@ -43,8 +43,12 @@ import {
 } from '../services/parentPortalSnapshotPublisher';
 import {
   extractParentPortalSubPage,
-  extractParentPortalTokenFromLocation
+  extractParentPortalTokenFromLocation,
+  findSiblingGroups,
+  isPortalSnapshotStale
 } from '../shared/parentPortalToken';
+import { isGroupMissingPricing } from '../utils/paymentUtils';
+import { findStudentsMissingGrades } from '../utils/lessonUtils';
 import type { Group, Lesson, PaymentRecord, Student } from '../types';
 
 const STUDENT_ID = 'stu_subpages';
@@ -672,6 +676,175 @@ check('PP-F7: the cancelled line renders only when cancelled > 0', () => {
   assert.ok(
     PAGE_SRC.includes('حصص اتلغوا') && PAGE_SRC.includes('cancelled') && PAGE_SRC.includes('abgesagt'),
     'cancelled label exists in ar, en and de'
+  );
+});
+
+// ---------------------------------------------------------------------------
+// PP-P5..PP-P9 — portal "perfect" picks (2026-11-29): stale-data banner,
+// pricing alert, sibling detection, retry/refresh + dates on the page, and
+// the grades/level save nudge.
+// ---------------------------------------------------------------------------
+
+check('PP-P5: stale banner threshold is ~48h', () => {
+  const now = Date.parse('2026-11-28T10:00:00.000Z');
+  assert.equal(
+    isPortalSnapshotStale('2026-11-20T10:00:00.000Z', now),
+    true,
+    '8 days old is stale'
+  );
+  assert.equal(
+    isPortalSnapshotStale('2026-11-27T10:00:00.000Z', now),
+    false,
+    '24h old is fresh'
+  );
+  assert.equal(
+    isPortalSnapshotStale('2026-11-26T10:00:00.000Z', now),
+    false,
+    'exactly 48h old is not yet stale (older than 48h required)'
+  );
+  assert.equal(
+    isPortalSnapshotStale('2026-11-26T09:59:59.000Z', now),
+    true,
+    'just past 48h is stale'
+  );
+  assert.equal(isPortalSnapshotStale(null, now), false, 'missing timestamp never shows a banner');
+  assert.equal(isPortalSnapshotStale('not-a-date', now), false, 'unparseable timestamp never shows a banner');
+});
+
+check('PP-P6: a group with no price at all is flagged for the pricing alert', () => {
+  assert.equal(isGroupMissingPricing({} as any), true, 'no price fields at all');
+  assert.equal(
+    isGroupMissingPricing({ monthlyPackagePrice: 0, pricePerSession: 0 } as any),
+    true,
+    'zero prices count as missing'
+  );
+  assert.equal(
+    isGroupMissingPricing({ monthlyPackagePrice: 1200 } as any),
+    false,
+    'monthly package price is enough'
+  );
+  assert.equal(
+    isGroupMissingPricing({ pricePerSession: 300 } as any),
+    false,
+    'per-session price is enough'
+  );
+});
+
+check('PP-P7: siblings are two active students sharing one parent phone, any format', () => {
+  const groups = findSiblingGroups([
+    { id: 's_judy', name: 'Judy', parentPhone: '01156435802', status: 'active' },
+    { id: 's_adam', name: 'Adam', parentPhone: '+201156435802', status: 'active' },
+    { id: 's_omar', name: 'Omar', parentPhone: '01156435802', status: 'archived' },
+    { id: 's_kinda', name: 'Kinda', parentPhone: '01001234567', status: 'active' },
+    { id: 's_no_phone', name: 'NoPhone', parentPhone: '', status: 'active' }
+  ]);
+  assert.equal(groups.length, 1, 'exactly one sibling group (archived + singletons excluded)');
+  assert.deepEqual(
+    groups[0].students.map((s) => s.id).sort(),
+    ['s_adam', 's_judy'],
+    'local + international forms of the same number match'
+  );
+  assert.equal(
+    findSiblingGroups([
+      { id: 'a', name: 'A', parentPhone: '01111111111', status: 'active' },
+      { id: 'b', name: 'B', parentPhone: '02222222222', status: 'active' }
+    ]).length,
+    0,
+    'different phones are not siblings'
+  );
+  assert.equal(
+    findSiblingGroups([
+      { id: 'a', name: 'A', parentPhone: '01156435802', status: 'active' },
+      { id: 'b', name: 'B', parentPhone: '٠١١٥٦٤٣٥٨٠٢', status: 'active' }
+    ]).length,
+    1,
+    'Arabic digits normalize to the same phone'
+  );
+});
+
+check('PP-P8: portal page has retry/refresh + stale banner + homework dates; alerts + sibling card + nudge exist', () => {
+  // Retry on the error and no_snapshot states, refresh on the ready page.
+  assert.ok(PAGE_SRC.includes('حاول مرة أخرى'), 'retry button text exists (ar)');
+  assert.ok(PAGE_SRC.includes('Erneut versuchen'), 'retry button text exists (de)');
+  assert.ok(PAGE_SRC.includes('Try again'), 'retry button text exists (en)');
+  assert.ok(
+    PAGE_SRC.includes('onClick={() => void resolve()}'),
+    'retry re-runs the resolve'
+  );
+  assert.ok(PAGE_SRC.includes('isPortalSnapshotStale'), 'page imports the stale check');
+  assert.ok(PAGE_SRC.includes('pp-stale'), 'stale banner renders');
+  assert.ok(PAGE_SRC.includes('البيانات دي من يوم'), 'stale banner text exists (ar)');
+  assert.ok(
+    PAGE_SRC.includes('formatDate(hw.date, uiLang)'),
+    'homework rows render their date'
+  );
+  assert.ok(
+    PAGE_SRC.includes('onClick={() => void resolve(currentStudentIdRef.current || undefined)}'),
+    'refresh control re-resolves the current child'
+  );
+  // Pricing alert in Finance + management page.
+  const alertsSrc = readFileSync(
+    fileURLToPath(new URL('../components/PaymentAlertsCard.tsx', import.meta.url)),
+    'utf8'
+  );
+  assert.ok(alertsSrc.includes('مجموعات من غير سعر'), 'Finance pricing alert exists');
+  assert.ok(alertsSrc.includes('isGroupMissingPricing'), 'alert uses the pricing predicate');
+  const mgmtSrc = readFileSync(
+    fileURLToPath(new URL('../pages/ParentPortalManagementPage.tsx', import.meta.url)),
+    'utf8'
+  );
+  assert.ok(mgmtSrc.includes('مجموعات من غير سعر'), 'management page shows the pricing alert too');
+  // Sibling confirmation card + family badge on the management page.
+  assert.ok(mgmtSrc.includes('تأكيد الإخوات'), 'sibling confirmation card exists');
+  assert.ok(mgmtSrc.includes('أيوه، إخوات'), 'confirm-siblings button exists');
+  assert.ok(mgmtSrc.includes('لا، مش إخوات'), 'decline-siblings button exists');
+  assert.ok(mgmtSrc.includes('رابط عائلي'), 'family link badge exists');
+  assert.ok(mgmtSrc.includes('findSiblingGroups'), 'management page uses sibling detection');
+  // Grades/level nudge in the lesson-report modal.
+  const modalSrc = readFileSync(
+    fileURLToPath(new URL('../components/LessonControlModal.tsx', import.meta.url)),
+    'utf8'
+  );
+  assert.ok(modalSrc.includes('findStudentsMissingGrades'), 'modal uses the nudge predicate');
+  assert.ok(modalSrc.includes('تخطي — احفظ من غير درجات'), 'skip button saves without grades');
+  assert.ok(modalSrc.includes('gradesNudgeSkippedRef'), 'skip path re-enters the save');
+  assert.ok(modalSrc.includes('أضف الدرجات'), 'add-grades button dismisses the banner');
+});
+
+check('PP-P9: report-save nudge fires only for present students missing ALL grades + rating', () => {
+  const students = [
+    { id: 's1', name: 'Judy' },
+    { id: 's2', name: 'Adam' },
+    { id: 's3', name: 'Omar' },
+    { id: 's4', name: 'Kinda' }
+  ];
+  const gaps = findStudentsMissingGrades(
+    students,
+    { s1: 'present', s2: 'present', s3: 'absent', s4: 'present' },
+    { s2: 8 },
+    {},
+    { s4: { level: 'good' } }
+  );
+  assert.deepEqual(
+    gaps,
+    [{ studentId: 's1', studentName: 'Judy' }],
+    'only the present student with nothing at all is flagged (dictation, rating, absent excluded)'
+  );
+  assert.deepEqual(
+    findStudentsMissingGrades(
+      [{ id: 's1', name: 'Judy' }],
+      { s1: 'present' },
+      {},
+      { s1: 9 },
+      {}
+    ),
+    [],
+    'an exam grade alone clears the nudge'
+  );
+  assert.deepEqual(
+    findStudentsMissingGrades([], {}, {}, {}, {}),
+    [],
+    'no students, no nudge'
   );
 });
 

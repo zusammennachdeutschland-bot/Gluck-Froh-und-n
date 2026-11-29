@@ -27,7 +27,7 @@ import { resolveLinkedOnlineHomeworkForLesson } from '../utils/lessonHomeworkLin
 import { getPendingHomeworkFollowUps } from '../utils/homeworkFollowUpUtils';
 import { buildWhatsAppUrl, formatWhatsAppPhone, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
 import { getTeacherArabicName, getTeacherEnglishName } from '../utils/teacherUtils';
-import { calculateSequentialSessionNumber, resolveLessonCycleNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection } from '../utils/lessonUtils';
+import { calculateSequentialSessionNumber, resolveLessonCycleNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, findStudentsMissingGrades } from '../utils/lessonUtils';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
@@ -102,6 +102,10 @@ export const LessonControlModal: React.FC = () => {
   const [studentExamGrade, setStudentExamGrade] = useState<Record<string, number>>({});
   const [studentNotes, setStudentNotes] = useState<Record<string, string>>({});
   const [studentPerformance, setStudentPerformance] = useState<Record<string, StudentSessionPerformance>>({});
+  // Grades/level nudge: shown once per save attempt when present students
+  // have no grades/rating at all. Never blocks saving — "تخطي" saves now.
+  const [gradesNudge, setGradesNudge] = useState<{ students: { studentId: string; studentName: string }[] } | null>(null);
+  const gradesNudgeSkippedRef = useRef(false);
 
   // Helper to find previous homework from earlier lesson
   const detectedPreviousHomework = React.useMemo(() => {
@@ -920,6 +924,24 @@ export const LessonControlModal: React.FC = () => {
       ? (studentAttendance[qId] === 'absent')
       : (activeLessonStudents.length === 1 && finalStudentAttendance[activeLessonStudents[0].id] === 'absent');
 
+    // Grades/level nudge (NON-BLOCKING): a present student with no dictation
+    // grade, no exam grade and no performance rating leaves the parent
+    // portal's Grades + Level sections empty. Show the one-line reminder
+    // with a Skip button and stop this save attempt only — "تخطي" saves.
+    if (!gradesNudgeSkippedRef.current) {
+      const gaps = findStudentsMissingGrades(
+        activeLessonStudents,
+        finalStudentAttendance,
+        studentDictationGrade,
+        studentExamGrade,
+        studentPerformance
+      );
+      if (gaps.length > 0) {
+        setGradesNudge({ students: gaps });
+        return;
+      }
+    }
+
     const calculatedAttendanceStatus = isSingleStudentAbsent ? 'absent' : (attendance || 'present');
 
     // P1-N6: single-student source of truth — the studentPayments map (which
@@ -1045,6 +1067,9 @@ export const LessonControlModal: React.FC = () => {
         }
       }
     }
+    // The save went through: clear any nudge and re-arm it for next time.
+    setGradesNudge(null);
+    gradesNudgeSkippedRef.current = false;
     endActiveLessonTimer();
     storage.removeItem(`dl_draft_report_${selectedLesson.id}`);
     setIsEditingReport(false);
@@ -1635,6 +1660,37 @@ export const LessonControlModal: React.FC = () => {
 
                 return (
                   <form onSubmit={(e) => { e.preventDefault(); if (isReportFormValid) handleSaveReport(); }} className="space-y-3 pt-2.5 border-t border-surface-border">
+                    {gradesNudge ? (
+                      <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl space-y-2 animate-fade-in">
+                        <p className="text-xs font-black text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          {_t('تنبيه: درجات ناقصة', 'Reminder: missing grades', 'Hinweis: Noten fehlen')}
+                        </p>
+                        <p className="text-[11px] font-bold text-amber-700 dark:text-amber-400 leading-relaxed">
+                          {_t(
+                            `${gradesNudge.students.map((s) => s.studentName).join('، ')} — مفيش درجة إملاء ولا امتحان ولا تقييم أداء. من غيرهم قسم الدرجات والمستوى في بوابة ولي الأمر هيفضل فاضي.`,
+                            `${gradesNudge.students.map((s) => s.studentName).join(', ')} — no dictation grade, no exam grade and no performance rating. Without them the Grades and Level sections in the parent portal stay empty.`,
+                            `${gradesNudge.students.map((s) => s.studentName).join(', ')} — keine Diktatnote, keine Prüfungsnote und keine Leistungsbewertung. Ohne sie bleiben die Noten und das Niveau im Elternportal leer.`
+                          )}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => { gradesNudgeSkippedRef.current = true; setGradesNudge(null); handleSaveReport(); }}
+                            className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-black cursor-pointer"
+                          >
+                            {_t('تخطي — احفظ من غير درجات', 'Skip — save without grades', 'Überspringen — ohne Noten speichern')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setGradesNudge(null)}
+                            className="px-3 py-2 rounded-xl bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-black cursor-pointer border border-slate-200 dark:border-slate-700"
+                          >
+                            {_t('أضف الدرجات', 'Add the grades', 'Noten ergänzen')}
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
                     <div className="flex items-center justify-between bg-primary-soft/50 p-2 rounded-lg border border-primary-border/40">
                       <h3 className="text-xs font-black text-primary flex items-center gap-1.5 font-mono">
                         <FileText className="w-3.5 h-3.5 text-primary" />
