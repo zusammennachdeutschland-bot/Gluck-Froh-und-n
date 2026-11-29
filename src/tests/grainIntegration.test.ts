@@ -23,6 +23,7 @@ import {
   sanitizeGrainLessonMetadata,
   sanitizeEntityForGrainPrivacy,
   generateEducationalDraftForRecording,
+  isDraftSummaryReady,
   buildLernstudioDraftFromGrainEducationalDraft,
   getTranscriptEphemerally,
   getEphemeralTranscriptCacheSizeForTesting,
@@ -2178,6 +2179,106 @@ async function runGrainIntegrationTests() {
     if (prevGeminiEnv !== undefined) process.env.GEMINI_API_KEY = prevGeminiEnv;
     else delete process.env.GEMINI_API_KEY;
   }
+
+  // ---------------------------------------------------------------------------
+  // 14. DRAFT SUMMARY READINESS & TITLE PICKER RETRY (AUTOMATIC FETCH)
+  // ---------------------------------------------------------------------------
+  console.log('14. Testing draft summary readiness (picker must not offer the group title)...');
+
+  // Pure predicate: a metadata-only draft (no AI summary, no transcript,
+  // objectives = bare recording title) is NOT ready.
+  const metadataOnlyDraft: any = {
+    recordingId: 'rec_empty_001',
+    generatedAt: new Date().toISOString(),
+    source: 'recording_metadata',
+    status: 'teacher_review_required',
+    whatWasCoveredAr: 'حصة مسجلة بعنوان "Kinda und Judy Lektion" (60 دقيقة).',
+    mainLearningObjectives: ['Kinda und Judy Lektion'],
+    importantExamples: [],
+    topicsNeedingRevision: [],
+    vocabulary: [],
+    grammar: [],
+    homework: []
+  };
+  assert.equal(isDraftSummaryReady(null), false, 'No draft is never ready');
+  assert.equal(
+    isDraftSummaryReady(metadataOnlyDraft, 'Kinda und Judy Lektion'),
+    false,
+    'Metadata-only draft (objectives = bare recording title) must not supply title options'
+  );
+  assert.equal(
+    isDraftSummaryReady({ ...metadataOnlyDraft, source: 'grain_ai_summary' }, 'Kinda und Judy Lektion'),
+    true,
+    'AI-summary draft is ready'
+  );
+  assert.equal(
+    isDraftSummaryReady({ ...metadataOnlyDraft, source: 'transcript_analysis' }, 'Kinda und Judy Lektion'),
+    true,
+    'Transcript-backed draft is ready'
+  );
+  assert.equal(
+    isDraftSummaryReady(
+      { ...metadataOnlyDraft, vocabulary: [{ german: 'Hobbys', article: 'die', confidence: 'high' }] },
+      'Kinda und Judy Lektion'
+    ),
+    true,
+    'Metadata draft with real extracted vocabulary counts as ready'
+  );
+  assert.equal(
+    isDraftSummaryReady(
+      { ...metadataOnlyDraft, mainLearningObjectives: ['Kinda und Judy Lektion', 'Die Hobbys'] },
+      'Kinda und Judy Lektion'
+    ),
+    true,
+    'Metadata draft with an objective beyond the recording title counts as ready'
+  );
+  // The section-6 draft came from a ready AI summary — it must read as ready.
+  assert.equal(isDraftSummaryReady(eduRes.draft, 'Klasse 4 Gruppe A'), true);
+
+  // A recording whose AI summary is not ready yet on Grain collapses the
+  // draft to bare metadata — the picker must retry instead of offering the
+  // group title. Swap in an adapter with no ai_summary and no transcript.
+  __setGrainServiceTestAdapter({
+    runtime: 'electron',
+    secureStorageAvailable: true,
+    executeOperation: async ({ operation, recordingId }) => {
+      if (operation === 'recording_details') {
+        return {
+          httpStatus: 200,
+          bodyText: JSON.stringify({
+            id: recordingId || 'rec_empty_001',
+            title: 'Kinda und Judy Lektion',
+            start_datetime: '2026-11-28T16:00:00.000Z',
+            duration_seconds: 3600,
+            public_url: 'https://grain.com/share/recording/rec_empty_001',
+            zoom_meeting_url: 'https://zoom.us/j/1122334455?pwd=abc'
+          })
+        };
+      }
+      return { httpStatus: 404, bodyText: JSON.stringify({ error: 'Not found' }) };
+    }
+  });
+  const emptySummaryRecording: any = {
+    id: 'rec_empty_001',
+    title: 'Kinda und Judy Lektion',
+    recordingUrl: 'https://grain.com/share/recording/rec_empty_001',
+    durationMinutes: 60,
+    startTimestamp: '2026-11-28T16:00:00.000Z'
+  };
+  const emptyRes = await generateEducationalDraftForRecording(emptySummaryRecording, {
+    lesson: lessonWithAttendance,
+    students: groupStudents,
+    includeTranscriptAnalysis: true
+  });
+  assert.equal(emptyRes.success, true);
+  assert.equal(emptyRes.draft?.source, 'recording_metadata');
+  assert.deepEqual(emptyRes.draft?.mainLearningObjectives, ['Kinda und Judy Lektion']);
+  assert.equal(emptyRes.draft?.vocabulary.length, 0);
+  assert.equal(
+    isDraftSummaryReady(emptyRes.draft, 'Kinda und Judy Lektion'),
+    false,
+    'Draft from a summary-less recording must read as not ready so the picker retries'
+  );
 
   // Clean up ephemeral tests
   await disconnectGrainAccount();

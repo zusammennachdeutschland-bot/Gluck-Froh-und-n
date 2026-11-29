@@ -91,8 +91,9 @@ import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { validateAndSanitizeBackupPayload, hasBackupSection, MAX_BACKUP_FILE_SIZE_BYTES, isBackupFileSizeValid } from '../utils/backupEngine';
 import { syncAllWidgetsToNative } from '../services/widgetService';
 import { saveToPhoneSubfolderAndRegister, shareFileNative } from '../services/downloadedFilesService';
-import { loadGrainGroupLearningRecords, saveGrainGroupLearningRecords, sanitizeGrainGroupLearningRecord } from '../services/grainService';
-import { loadZoomUiMeta, sanitizeZoomRecordForStorage, persistZoomWorkspaceDurably, ZoomPersistenceVerificationResult } from '../services/zoomService';
+import { loadGrainGroupLearningRecords, saveGrainGroupLearningRecords, sanitizeGrainGroupLearningRecord, loadGrainIntegrationMeta, syncGrainRecordingsIncrementally } from '../services/grainService';
+import { loadZoomUiMeta, sanitizeZoomRecordForStorage, persistZoomWorkspaceDurably, autoSyncPendingZoomSessions, ZoomPersistenceVerificationResult } from '../services/zoomService';
+import { isMeetGroup } from '../utils/groupPlatformUtils';
 import { DEFAULT_ZOOM_TIMEZONE, reconcileGroupWeeklySessions, resolveActiveMeetingLinkForLesson } from '../services/zoomSessionStandardizer';
 
 export const DEFAULT_BOTTOM_NAV_ORDER = [
@@ -1992,6 +1993,65 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return persistRes;
   }, [updateFullLessonsStorage]);
 
+  // In-flight guard for background Zoom auto-sync (one bulk run at a time).
+  const zoomAutoSyncInFlightRef = useRef(false);
+
+  // Fully automatic Zoom session sync: new online Zoom groups get their
+  // standardized recurring meeting created (or an existing one verified and
+  // linked) without the teacher tapping anything in the sessions panel.
+  // Safe to call after any reconcile — it only processes pending / error /
+  // needs_update sessions, skips Meet groups, manual overrides and already
+  // synced sessions, and never breaks the calling flow (all failures silent;
+  // ambiguous outcomes stay pending and surface in the sessions panel).
+  const triggerAutoZoomSync = useCallback(async (targetGroups?: Group[]): Promise<void> => {
+    if (zoomAutoSyncInFlightRef.current) return;
+    if (!loadZoomUiMeta().connected) return;
+    const groupsToSync = (targetGroups && targetGroups.length > 0 ? targetGroups : groups)
+      .filter((g) => g && !g.deleted && g.type === 'online' && g.status !== 'archived' && !isMeetGroup(g));
+    if (groupsToSync.length === 0) return;
+    zoomAutoSyncInFlightRef.current = true;
+    try {
+      const result = await autoSyncPendingZoomSessions({
+        groups: groupsToSync,
+        sessions: groupWeeklySessionsRef.current,
+        records: zoomMeetingRecordsRef.current,
+        history: zoomMeetingHistoryRef.current,
+        timezone: profile.defaultZoomTimezone || loadZoomUiMeta().defaultTimezone || DEFAULT_ZOOM_TIMEZONE
+      });
+      if (!result.attempted || result.processedSessionIds.length === 0) return;
+      const persistRes = await applyZoomWorkspaceSnapshot({
+        sessions: result.sessions,
+        records: result.records,
+        history: result.history
+      });
+      if (!persistRes.ok || !persistRes.verified) {
+        // Keep the pending state visible; the teacher can still sync manually
+        // from the sessions panel.
+        return;
+      }
+    } catch {
+      // Background only: never break group create/update flows.
+    } finally {
+      zoomAutoSyncInFlightRef.current = false;
+    }
+  }, [groups, profile.defaultZoomTimezone, applyZoomWorkspaceSnapshot]);
+
+  // Once on app init: auto-sync pending Zoom sessions and fetch any Grain
+  // recordings for recent unlinked lessons, so new groups and recent lessons
+  // are handled without the teacher opening any panel.
+  const hasRunBackgroundSyncOnInitRef = useRef(false);
+  useEffect(() => {
+    if (hasRunBackgroundSyncOnInitRef.current) return;
+    if (!groups || groups.length === 0) return;
+    hasRunBackgroundSyncOnInitRef.current = true;
+    const timer = setTimeout(() => {
+      void triggerAutoZoomSync();
+      void triggerBackgroundGrainFetch({ onlyIfRecentUnlinked: true });
+    }, 1500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groups]);
+
   const reconcileGroupSessionsState = useCallback((group: Group, options?: { includeOffline?: boolean }) => {
     const tz = profile.defaultZoomTimezone || loadZoomUiMeta().defaultTimezone || DEFAULT_ZOOM_TIMEZONE;
     const hasExistingOfflineForGroup = groupWeeklySessionsRef.current.some(
@@ -3373,6 +3433,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setGroups(prev => [...prev, newGroup]);
     if (newGroup.type === 'online') {
       reconcileGroupSessionsState(newGroup);
+      void triggerAutoZoomSync([newGroup]);
     }
     autoSyncEngine.notifyMutation('groups', newGroup.id);
     if (!opts?.silent) {
@@ -3756,6 +3817,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     if (updatedGroup.type === 'online' || groupWeeklySessionsRef.current.some((s) => s.groupId === id && !s.deleted)) {
       reconcileGroupSessionsState(updatedGroup);
+      void triggerAutoZoomSync([updatedGroup]);
     }
 
     autoSyncEngine.notifyMutation('groups', id);
@@ -5642,6 +5704,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     autoSyncEngine.notifyMutation('lessons', groupId);
   };
 
+  // In-flight guard for background Grain fetches (one at a time).
+  const grainFetchInFlightRef = useRef(false);
+
+  // Background Grain recording fetch (no timer, no polling): pulls new
+  // recordings from Grain and auto-matches them to lessons, reusing the same
+  // incremental sync the title picker and the Grain panels use. Called when
+  // a lesson is marked completed (saveLessonReport) and once on app init for
+  // recent unlinked lessons. Never throws — a failed fetch simply leaves the
+  // recordings for the next trigger (or the teacher's manual sync).
+  const triggerBackgroundGrainFetch = (options?: { onlyIfRecentUnlinked?: boolean }): void => {
+    if (grainFetchInFlightRef.current) return;
+    let meta: ReturnType<typeof loadGrainIntegrationMeta>;
+    try {
+      meta = loadGrainIntegrationMeta();
+    } catch {
+      return;
+    }
+    if (!meta.connected || !meta.enabled) return;
+    const currentLessons =
+      fullLessonsRef.current && fullLessonsRef.current.length > 0 ? fullLessonsRef.current : lessons;
+    if (options?.onlyIfRecentUnlinked) {
+      const weekAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+      const hasRecentUnlinked = currentLessons.some((l) => {
+        if (!l || l.deleted || l.type !== 'online') return false;
+        if (l.recordingLink || (l as any).recordingLink2) return false;
+        if (l.status !== 'completed' && l.status !== 'scheduled') return false;
+        const ms = Date.parse(`${l.date || ''}T${l.time || '00:00'}:00`);
+        return Number.isFinite(ms) && ms >= weekAgoMs;
+      });
+      if (!hasRecentUnlinked) return;
+    }
+    grainFetchInFlightRef.current = true;
+    void syncGrainRecordingsIncrementally({
+      lessons: currentLessons,
+      groups,
+      students,
+      onUpdateLesson: updateLesson
+    })
+      .catch(() => undefined)
+      .finally(() => {
+        grainFetchInFlightRef.current = false;
+      });
+  };
+
   const saveLessonReport = (
     lessonId: string,
     report: LessonReport,
@@ -6103,6 +6209,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       storage.removeItem('dl_active_lesson_session');
       bumpSyncRevision();
     }
+
+    // Lesson completed: fetch Grain recordings in the background so the
+    // recording (and its title options) are already there when the teacher
+    // opens the report — no manual Grain sync needed.
+    triggerBackgroundGrainFetch();
 
     /* confetti removed */
   };

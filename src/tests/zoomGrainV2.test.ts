@@ -33,6 +33,7 @@ import {
   disconnectZoomAccount,
   buildZoomMigrationPreview,
   executeBulkZoomMigration,
+  autoSyncPendingZoomSessions,
   disableWaitingRoomForExistingZoomMeetings,
   sanitizeZoomRecordForStorage,
   redactZoomSecrets
@@ -381,6 +382,123 @@ async function runZoomGrainV2Tests() {
       migratedMon.zoomJoinUrl,
       'Disabling Waiting Room must preserve the exact existing Zoom join URL'
     );
+
+    // -------------------------------------------------------------------------
+    // 4b. FULLY AUTOMATIC ZOOM SYNC (NO TEACHER TAP)
+    // -------------------------------------------------------------------------
+    console.log('4b. Testing fully automatic Zoom session sync (new groups, Meet groups, manual overrides)...');
+
+    // Disconnected guard: no Zoom connection means no attempt and no network.
+    const disconnectedState = await disconnectZoomAccount();
+    assert.equal(disconnectedState.connected, false);
+    const disconnectedRes = await autoSyncPendingZoomSessions({
+      groups: [groupV1],
+      sessions: resumedRes.sessions,
+      records: resumedRes.records,
+      history: resumedRes.history
+    });
+    assert.equal(disconnectedRes.attempted, false, 'Auto-sync must not attempt anything while Zoom is disconnected');
+    assert.equal(disconnectedRes.sessions, resumedRes.sessions, 'Disconnected auto-sync must return sessions unchanged');
+    const reconnectRes = await connectZoomAccount({
+      accountId: 'acc_secret_987654',
+      clientId: 'cli_secret_123456',
+      clientSecret: 'super_secret_client_secret_value',
+      defaultTimezone: 'Africa/Cairo'
+    });
+    assert.equal(reconnectRes.ok, true, 'Reconnect after the disconnected-guard check must restore Zoom');
+
+    const groupAuto: Group = {
+      id: 'grp_grade9_auto',
+      name: 'Grade 9 Auto',
+      type: 'online',
+      grade: 'Grade 9',
+      monthlyPackagePrice: 1200,
+      sessionCount: 4,
+      color: '#10b981',
+      lessonDurationMinutes: 60,
+      schedules: [{ day: 'Tuesday', time: '18:00' }],
+      updatedAt: Date.now()
+    };
+    const groupMeet: Group = {
+      id: 'grp_grade9_meet',
+      name: 'Grade 9 Meet',
+      type: 'online',
+      onlinePlatform: 'meet',
+      grade: 'Grade 9',
+      monthlyPackagePrice: 1200,
+      sessionCount: 4,
+      color: '#0ea5e9',
+      lessonDurationMinutes: 60,
+      schedules: [{ day: 'Tuesday', time: '18:00' }],
+      meetLink: 'https://meet.google.com/abc-defg-hij',
+      updatedAt: Date.now()
+    };
+    const groupManual: Group = {
+      id: 'grp_grade9_manual',
+      name: 'Grade 9 Manual',
+      type: 'online',
+      grade: 'Grade 9',
+      monthlyPackagePrice: 1200,
+      sessionCount: 4,
+      color: '#f59e0b',
+      lessonDurationMinutes: 60,
+      schedules: [{ day: 'Monday', time: '19:00' }],
+      updatedAt: Date.now()
+    };
+    const manualRec = reconcileGroupWeeklySessions({
+      group: groupManual,
+      existingSessions: [],
+      timezone: DEFAULT_ZOOM_TIMEZONE
+    });
+    // Explicitly saved manual override: teacher pasted their own Zoom link.
+    const manualSession: GroupWeeklySession = {
+      ...manualRec.sessions[0],
+      meetingSource: 'manual',
+      syncState: 'manual',
+      zoomMeetingId: undefined,
+      zoomJoinUrl: 'https://zoom.us/j/555666777',
+      zoomPasscode: undefined
+    };
+    const topicsBeforeAuto = createdZoomTopics.length;
+    const autoRes = await autoSyncPendingZoomSessions({
+      groups: [groupV1, groupAuto, groupMeet, groupManual],
+      sessions: [...resumedRes.sessions, manualSession],
+      records: resumedRes.records,
+      history: resumedRes.history
+    });
+    assert.equal(autoRes.attempted, true, 'Auto-sync must attempt when a new Zoom group has a pending session');
+    assert.equal(autoRes.createdCount, 1, 'Exactly one meeting must be created for the new Zoom group');
+    const autoSession = autoRes.sessions.find((s) => s.groupId === 'grp_grade9_auto');
+    assert.ok(autoSession, 'New group must gain a weekly session');
+    assert.equal(autoSession!.syncState, 'synced');
+    assert.equal(autoSession!.meetingSource, 'zoom_api');
+    assert.ok(autoSession!.zoomMeetingId, 'Auto-synced session must carry a Zoom meeting ID');
+    assert.ok(autoSession!.zoomJoinUrl?.startsWith('https://zoom.us/j/'));
+    assert.ok(
+      createdZoomTopics.slice(topicsBeforeAuto).includes('Tuesday - 18:00 - Grade 9 Auto'),
+      'Auto-sync must create the standardized recurring meeting for the new group'
+    );
+    assert.equal(
+      autoRes.sessions.some((s) => s.groupId === 'grp_grade9_meet'),
+      false,
+      'Meet groups must never gain a Zoom session from auto-sync'
+    );
+    const keptManual = autoRes.sessions.find((s) => s.id === manualSession.id)!;
+    assert.equal(keptManual.syncState, 'manual', 'Explicit manual overrides must stay untouched');
+    assert.equal(keptManual.zoomJoinUrl, 'https://zoom.us/j/555666777');
+    const keptSynced = autoRes.sessions.find((s) => s.id === migratedMon.id)!;
+    assert.equal(keptSynced.syncState, 'synced');
+    assert.equal(keptSynced.zoomMeetingId, migratedMon.zoomMeetingId, 'Already synced sessions must keep their meeting ID');
+
+    // Second run with nothing pending is a no-op (no network, no changes).
+    const noopRes = await autoSyncPendingZoomSessions({
+      groups: [groupV1, groupAuto, groupMeet, groupManual],
+      sessions: autoRes.sessions,
+      records: autoRes.records,
+      history: autoRes.history
+    });
+    assert.equal(noopRes.attempted, false, 'Auto-sync with nothing pending must be a no-op');
+    assert.equal(createdZoomTopics.length, topicsBeforeAuto + 1, 'No-op auto-sync must not create meetings');
 
     // -------------------------------------------------------------------------
     // 5. 5-TIER GRAIN RECOGNITION + PART 1 / PART 2 PAIRING + FALLBACK EXTRACT

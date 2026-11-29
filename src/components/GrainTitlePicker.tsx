@@ -12,7 +12,8 @@ import {
   loadGrainIntegrationMeta,
   loadDiscoveredGrainRecordings,
   syncGrainRecordingsIncrementally,
-  generateEducationalDraftForRecording
+  generateEducationalDraftForRecording,
+  isDraftSummaryReady
 } from '../services/grainService';
 
 interface GrainTitlePickerProps {
@@ -61,10 +62,19 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   _t,
   triggerToast
 }) => {
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error' | 'no-recording' | 'not-connected' | 'waiting'>('loading');
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error' | 'no-recording' | 'not-connected' | 'waiting' | 'summary-not-ready'>('loading');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [draft, setDraft] = useState<GrainEducationalDraft | null>(null);
   const [appliedTitle, setAppliedTitle] = useState<string | null>(null);
+  // Real topic from the sync's structured extraction (transcript / AI notes),
+  // offered as a title while Grain's AI summary is still pending.
+  const [fallbackThema, setFallbackThema] = useState<string | null>(null);
+  // Title of the matched recording — needed to tell a metadata-only draft
+  // (objectives = bare recording title) apart from a real summary.
+  const [matchedRecordingTitle, setMatchedRecordingTitle] = useState<string | null>(null);
+  // True once the draft retry gave up after ~30 min, so the "not ready yet"
+  // message stops promising another automatic retry.
+  const [summaryRetryDone, setSummaryRetryDone] = useState(false);
   const ranForLessonRef = useRef<string | null>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryCountRef = useRef(0);
@@ -95,20 +105,48 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   // set in grainService). Inferred matches — e.g. "gespielt" matching
   // Perfekt in a hobbies lesson — never produce a grammar option.
   const summaryOptions = useMemo(() => {
-    if (!draft) return [];
+    if (!draft && !fallbackThema) return [];
     const opts: string[] = [];
     const pushOpt = (raw?: string) => {
       const clean = raw ? stripMarkdown(raw) : '';
       if (!clean || isBareHeading(clean) || opts.includes(clean)) return;
       opts.push(clean);
     };
-    // Lesson title first. Never fall back to an inferred grammar topic as the
-    // title when the lesson has no title of its own.
-    let mainTitle = selectedLesson.title || draft.mainLearningObjectives[0] || 'درس اللغة الألمانية';
-    if (!selectedLesson.title && draft.grammar.some((g) => g.topic === mainTitle && !g.explicit)) {
+    // Fallback topic from the sync's structured extraction (transcript / AI
+    // notes) — real lesson content, offered first while the AI summary is
+    // still pending.
+    if (fallbackThema) pushOpt(fallbackThema);
+    if (!draft) return opts.slice(0, 10);
+    // A metadata-only draft (AI summary not ready yet, no transcript) carries
+    // no real titles — only an explicitly named grammar rule may be offered
+    // from it; the bare recording title is never a suggestion.
+    if (!isDraftSummaryReady(draft, matchedRecordingTitle || undefined)) {
+      const explicitGrammarOnly = draft.grammar.find((g) => g.explicit);
+      if (explicitGrammarOnly) pushOpt(`شرح وتطبيق قاعدة: ${explicitGrammarOnly.topic}`);
+      return opts.slice(0, 10);
+    }
+    // Lesson title: for auto-generated lessons the title IS the group title
+    // ("{Group} Lektion") — never present it as the first suggestion. The
+    // draft's first real objective leads; a hand-written lesson title is
+    // demoted below it instead of leading. Never fall back to an inferred
+    // grammar topic as the title when the lesson has no title of its own.
+    const lessonGroup = groups.find((g) => g.id === selectedLesson.groupId);
+    const autoTitle = lessonGroup ? `${lessonGroup.name} Lektion` : '';
+    const isAutoTitle = Boolean(autoTitle) && selectedLesson.title === autoTitle;
+    const lessonTitle = selectedLesson.title || '';
+    const cleanObjectives = draft.mainLearningObjectives
+      .map((o) => stripMarkdown(o))
+      .filter((o) => o && !isBareHeading(o));
+    let mainTitle =
+      cleanObjectives.find((o) => o !== stripMarkdown(lessonTitle)) ||
+      (!isAutoTitle ? lessonTitle : '') ||
+      'درس اللغة الألمانية';
+    if (!lessonTitle && draft.grammar.some((g) => g.topic === mainTitle && !g.explicit)) {
       mainTitle = 'درس اللغة الألمانية';
     }
     pushOpt(mainTitle);
+    // Demoted hand-written lesson title (never the auto-generated group title).
+    if (lessonTitle && !isAutoTitle) pushOpt(lessonTitle);
     const explicitGrammar = draft.grammar.find((g) => g.explicit);
     if (explicitGrammar) {
       pushOpt(`شرح وتطبيق قاعدة: ${explicitGrammar.topic}`);
@@ -159,7 +197,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       }
     }
     return opts.slice(0, 10);
-  }, [draft, selectedLesson.title]);
+  }, [draft, selectedLesson.title, selectedLesson.groupId, groups, fallbackThema, matchedRecordingTitle]);
 
   // Retry cadence while the report stays open and Grain has no recording
   // for this lesson yet (e.g. Grain is still processing it). Stops after
@@ -175,6 +213,11 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
     if (ranForLessonRef.current === selectedLesson.id) return;
     ranForLessonRef.current = selectedLesson.id;
     retryCountRef.current = 0;
+    setDraft(null);
+    setAppliedTitle(null);
+    setFallbackThema(null);
+    setMatchedRecordingTitle(null);
+    setSummaryRetryDone(false);
     let cancelled = false;
     // P1-N1: abort the in-flight Grain sync/draft when the report closes or
     // the lesson changes, so a hung request cannot update a dead report.
@@ -205,7 +248,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       return true;
     };
 
-    type AttemptOutcome = 'found' | 'not-found' | 'error';
+    type AttemptOutcome = 'found' | 'not-found' | 'draft-not-ready' | 'error';
     const runAttempt = async (forceFresh: boolean): Promise<AttemptOutcome> => {
       setStatus('loading');
       setErrorMessage(null);
@@ -268,6 +311,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         if (!matched) {
           return 'not-found';
         }
+        setMatchedRecordingTitle(matched.title || null);
         // Fill the recording link now, before draft generation — so the link
         // lands in the report even if generating the draft fails.
         fillRecordingLink(matched, result.lessonPatches?.[selectedLesson.id]);
@@ -289,6 +333,28 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
           setStatus('error');
           return 'error';
         }
+        // The recording matched but Grain's AI summary may not be ready yet:
+        // the draft then collapses to bare metadata (objectives = recording
+        // title, no vocabulary) and must not supply title options — for
+        // auto-generated lessons that would show nothing but the group title.
+        // Keep retrying the draft until the summary arrives. If the sync's
+        // structured extraction already produced a real topic, offer that
+        // meanwhile instead of the group title.
+        const patchThema =
+          result.lessonPatches?.[selectedLesson.id]?.grainMeta?.extractedLessonContent?.themaDerStunde ||
+          selectedLesson.grainMeta?.extractedLessonContent?.themaDerStunde ||
+          '';
+        const thema = patchThema.trim();
+        if (!isDraftSummaryReady(res.draft, matched.title)) {
+          if (thema) {
+            setFallbackThema(thema);
+            setDraft(res.draft);
+            setStatus('ready');
+            return 'found';
+          }
+          if (!cancelled) setStatus('summary-not-ready');
+          return 'draft-not-ready';
+        }
         setDraft(res.draft);
         setStatus('ready');
         return 'found';
@@ -308,24 +374,29 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       }
     };
 
-    const scheduleRetry = () => {
+    const scheduleRetry = (lastOutcome: 'not-found' | 'draft-not-ready') => {
       if (cancelled) return;
       if (retryCountRef.current >= MAX_RETRIES) {
-        if (!cancelled) setStatus('no-recording');
+        if (lastOutcome === 'draft-not-ready') {
+          if (!cancelled) setSummaryRetryDone(true);
+          if (!cancelled) setStatus('summary-not-ready');
+        } else if (!cancelled) {
+          setStatus('no-recording');
+        }
         return;
       }
       retryCountRef.current += 1;
-      if (!cancelled) setStatus('waiting');
+      if (!cancelled) setStatus(lastOutcome === 'draft-not-ready' ? 'summary-not-ready' : 'waiting');
       retryTimerRef.current = setTimeout(async () => {
         if (cancelled) return;
         const outcome = await runAttempt(true);
-        if (!cancelled && outcome === 'not-found') scheduleRetry();
+        if (!cancelled && (outcome === 'not-found' || outcome === 'draft-not-ready')) scheduleRetry(outcome);
       }, RETRY_INTERVAL_MS);
     };
 
     (async () => {
       const outcome = await runAttempt(false);
-      if (!cancelled && outcome === 'not-found') scheduleRetry();
+      if (!cancelled && (outcome === 'not-found' || outcome === 'draft-not-ready')) scheduleRetry(outcome);
     })();
 
     return () => {
@@ -390,6 +461,23 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         <p className="text-[11px] text-text-muted font-medium flex items-center gap-1.5">
           <RefreshCw className="w-3 h-3 animate-spin" />
           {_t('لسه التسجيل متجهزش على Grain — هعيد المحاولة تلقائياً كل دقيقتين.', 'Recording not ready on Grain yet — retrying automatically every 2 minutes.', 'Aufnahme in Grain noch nicht fertig — automatischer erneuter Versuch alle 2 Minuten.')}
+        </p>
+      )}
+
+      {status === 'summary-not-ready' && (
+        <p className="text-[11px] text-text-muted font-medium flex items-center gap-1.5">
+          {!summaryRetryDone && <RefreshCw className="w-3 h-3 animate-spin" />}
+          {_t(
+            summaryRetryDone
+              ? 'الملخص لسه متجهزش على Grain — جرّب تفتح التقرير تاني بعد شوية.'
+              : 'الملخص لسه متجهزش على Grain — هيظهر هنا أول ما يجهز. هعيد المحاولة تلقائياً كل دقيقتين.',
+            summaryRetryDone
+              ? 'The summary is not ready on Grain yet — try reopening the report in a bit.'
+              : 'The summary is not ready on Grain yet — it will appear here as soon as it is ready. Retrying automatically every 2 minutes.',
+            summaryRetryDone
+              ? 'Die Zusammenfassung ist in Grain noch nicht fertig — bitte den Bericht später erneut öffnen.'
+              : 'Die Zusammenfassung ist in Grain noch nicht fertig — sie erscheint hier, sobald sie fertig ist. Automatischer erneuter Versuch alle 2 Minuten.'
+          )}
         </p>
       )}
 

@@ -6075,6 +6075,37 @@ export async function generateEducationalDraftForRecording(
   };
 }
 
+/**
+ * Is a generated educational draft backed by real lesson content, or only by
+ * the bare recording metadata?
+ *
+ * When Grain's AI summary is not ready yet (the teacher opens the report
+ * minutes after the lesson), generateEducationalDraftForRecording collapses
+ * to source 'recording_metadata': mainLearningObjectives = [recording.title],
+ * vocabulary = [], whatWasCoveredAr = filler. Such a draft must never supply
+ * title options — for auto-generated lessons the recording title is the group
+ * title, so the picker would show nothing but the group title. The picker
+ * retries the draft while this returns false.
+ *
+ * Ready when the AI summary or a transcript backs the draft, or when the
+ * metadata-only draft still carries real extracted content (vocabulary, or an
+ * objective other than the bare recording title — e.g. an explicitly named
+ * grammar topic).
+ */
+export function isDraftSummaryReady(
+  draft: GrainEducationalDraft | null | undefined,
+  recordingTitle?: string
+): boolean {
+  if (!draft) return false;
+  if (draft.source === 'grain_ai_summary' || draft.source === 'transcript_analysis') return true;
+  if (draft.vocabulary.length > 0) return true;
+  const title = (recordingTitle || '').trim();
+  return draft.mainLearningObjectives.some((o) => {
+    const clean = (o || '').trim();
+    return Boolean(clean) && clean !== title;
+  });
+}
+
 // ==========================================
 // RULE 4 & PART 11: PARENT REPORT PRIVACY, PUBLIC LINKS & MULTI-LESSON SELECTION
 // ==========================================

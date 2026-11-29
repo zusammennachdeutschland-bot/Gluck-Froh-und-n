@@ -32,6 +32,7 @@ import {
   reconcileGroupWeeklySessions,
   toZoomWeeklyDayNumber
 } from './zoomSessionStandardizer';
+import { isMeetGroup } from '../utils/groupPlatformUtils';
 import { storage } from './storageService';
 
 export type ZoomRuntimeType = 'android' | 'electron' | 'web';
@@ -2528,6 +2529,110 @@ export async function executeBulkZoomMigration(params: {
     processedSessionIds,
     persistenceVerified,
     persistenceError
+  };
+}
+
+/**
+ * Fully automatic Zoom session sync (no teacher tap needed).
+ *
+ * New online Zoom groups only get a locally computed standardized title at
+ * creation time — zoomMeetingId / zoomJoinUrl stay empty until a session is
+ * synced (see reconcileGroupWeeklySessions). Before this helper the only
+ * creation path was a manual button tap (syncOrRecoverZoomSession from the
+ * sessions panel). This runs the same verified flow in the background:
+ * verify against Zoom's real meeting list first (auto-link only on
+ * verified_strong), create only when absent, never touch explicitly saved
+ * manual overrides, and leave ambiguous matches pending for the teacher.
+ *
+ * - Only when Zoom is connected (loadZoomUiMeta().connected); otherwise a
+ *   no-op with attempted: false and no network calls.
+ * - Only online Zoom groups — Google Meet groups and offline groups are
+ *   never touched (a Meet group must never get a Zoom meeting).
+ * - Processes pending / error / needs_update sessions via
+ *   executeBulkZoomMigration mode 'create_missing_only', which shares one
+ *   remote inventory call and processes sequentially with the existing
+ *   429 handling. Already synced sessions and manual overrides are skipped.
+ * - Does NOT persist: the caller must save the returned sessions / records /
+ *   history (e.g. via applyZoomWorkspaceSnapshot) — the helper only returns
+ *   the new workspace state.
+ */
+export async function autoSyncPendingZoomSessions(params: {
+  groups: Group[];
+  sessions: GroupWeeklySession[];
+  records: ZoomMeetingRecord[];
+  history: ZoomMeetingHistory[];
+  timezone?: string;
+  shouldAbort?: () => boolean;
+}): Promise<{
+  attempted: boolean;
+  rateLimited: boolean;
+  succeededCount: number;
+  linkedExistingCount: number;
+  createdCount: number;
+  ambiguousCount: number;
+  failedCount: number;
+  skippedCount: number;
+  sessions: GroupWeeklySession[];
+  records: ZoomMeetingRecord[];
+  history: ZoomMeetingHistory[];
+  errors: Array<{ sessionId: string; title: string; error: string }>;
+  ambiguousItems: ZoomAmbiguousMatchItem[];
+  processedSessionIds: string[];
+}> {
+  const unchanged = {
+    attempted: false,
+    rateLimited: false,
+    succeededCount: 0,
+    linkedExistingCount: 0,
+    createdCount: 0,
+    ambiguousCount: 0,
+    failedCount: 0,
+    skippedCount: 0,
+    sessions: params.sessions,
+    records: params.records,
+    history: params.history,
+    errors: [] as Array<{ sessionId: string; title: string; error: string }>,
+    ambiguousItems: [] as ZoomAmbiguousMatchItem[],
+    processedSessionIds: [] as string[]
+  };
+  if (!loadZoomUiMeta().connected) return unchanged;
+
+  const zoomGroups = (params.groups || []).filter(
+    (g) => g && !g.deleted && g.type === 'online' && g.status !== 'archived' && !isMeetGroup(g)
+  );
+  if (zoomGroups.length === 0) return unchanged;
+
+  const preview = buildZoomMigrationPreview({
+    groups: zoomGroups,
+    existingSessions: params.sessions,
+    targetTimezone: params.timezone
+  });
+  const actionable = preview.items.filter((i) => i.action !== 'already_standardized');
+  if (actionable.length === 0) return unchanged;
+
+  const result = await executeBulkZoomMigration({
+    mode: 'create_missing_only',
+    preview,
+    existingRecords: params.records,
+    existingHistory: params.history,
+    timezone: params.timezone,
+    shouldAbort: params.shouldAbort
+  });
+  return {
+    attempted: !result.noOp,
+    rateLimited: result.rateLimited,
+    succeededCount: result.succeededCount,
+    linkedExistingCount: result.linkedExistingCount,
+    createdCount: result.createdCount,
+    ambiguousCount: result.ambiguousCount,
+    failedCount: result.failedCount,
+    skippedCount: result.skippedCount,
+    sessions: result.sessions,
+    records: result.records,
+    history: result.history,
+    errors: result.errors,
+    ambiguousItems: result.ambiguousItems,
+    processedSessionIds: result.processedSessionIds
   };
 }
 
