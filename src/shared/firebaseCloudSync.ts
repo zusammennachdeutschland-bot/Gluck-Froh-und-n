@@ -57,7 +57,7 @@ import {
 } from './homeworkTypes';
 import { LernstudioSet } from '../types/lernstudio';
 import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets';
-import { scrambleOrderingTokensDeterministic } from './grammarEngine';
+import { sanitizeShortLinkAssignmentSnapshot } from './shortLinkSanitizer';
 
 const BUILTIN_CURRICULUM_SET_ID_SET = new Set<string>(DEFAULT_LERNSTUDIO_SETS.map((s) => s.id));
 
@@ -1493,72 +1493,10 @@ async function queryAssignmentsViaRest(
   }
 }
 
-export function sanitizeShortLinkAssignmentSnapshot(hw: HomeworkAssignment, ownerUid: string): HomeworkAssignment {
-  const copy: any = {
-    ...hw,
-    ownerUid
-  };
-  delete copy.ownerEmail;
-  // Never embed the shareToken in the public short-link payload: the document
-  // is readable without auth, so the token would be public.
-  delete copy.shareToken;
-  delete copy.cloudCreatePending;
-  if (copy.setSnapshot && typeof copy.setSnapshot === 'object') {
-    const cleanSnap = { ...copy.setSnapshot };
-    delete cleanSnap.ownerEmail;
-    delete cleanSnap.ownerUid;
-    const sanitizeExerciseItem = (ex: any, idx: number) => {
-      if (!ex || typeof ex !== 'object') return ex;
-      const cleanEx: any = { ...ex };
-      if (cleanEx.type === 'sentence_ordering') {
-        const expectedOrder = String(ex.correctAnswer || '').trim().split(/\s+/).filter(Boolean);
-        const rawTokens =
-          Array.isArray(ex.tokens) && ex.tokens.length >= 2
-            ? ex.tokens.map((t: any) => String(t || '').trim()).filter(Boolean)
-            : expectedOrder;
-        if (rawTokens.length > 0) {
-          cleanEx.tokens = scrambleOrderingTokensDeterministic(
-            rawTokens,
-            String(ex.id || `ex_${idx}`),
-            expectedOrder.length >= 2 ? expectedOrder : undefined
-          );
-        }
-      }
-      delete cleanEx.correctAnswer;
-      delete cleanEx.acceptedAnswers;
-      delete cleanEx.explanation;
-      delete cleanEx.explanationAr;
-      delete cleanEx.explanationDe;
-      delete cleanEx.explanationEn;
-      delete cleanEx.teacherNotes;
-      delete cleanEx.answerKey;
-      return cleanEx;
-    };
-    if (Array.isArray(cleanSnap.customExercises)) {
-      cleanSnap.customExercises = cleanSnap.customExercises.map(sanitizeExerciseItem);
-    }
-    if (cleanSnap.grammarContent && typeof cleanSnap.grammarContent === 'object') {
-      const cleanGc: any = {
-        ...cleanSnap.grammarContent,
-        exercises: Array.isArray(cleanSnap.grammarContent.exercises)
-          ? cleanSnap.grammarContent.exercises.map(sanitizeExerciseItem)
-          : []
-      };
-      delete cleanGc.uploadedImagesBase64;
-      delete cleanGc.rawImages;
-      cleanSnap.grammarContent = cleanGc;
-    }
-    copy.setSnapshot = cleanSnap;
-  }
-  if (Array.isArray(copy.assignedStudents)) {
-    copy.assignedStudents = copy.assignedStudents.map((st: any) => ({
-      id: String(st?.id || ''),
-      name: String(st?.name || ''),
-      ...(st?.groupId || copy.groupId ? { groupId: String(st?.groupId || copy.groupId || '') } : {})
-    }));
-  }
-  return copy as HomeworkAssignment;
-}
+// The short-link sanitizer lives in ./shortLinkSanitizer — the single source
+// of truth shared with the server writer in src/server/firebaseAdmin.ts.
+// Re-exported here so existing imports from this module keep working.
+export { sanitizeShortLinkAssignmentSnapshot };
 
 export async function saveShortLinkToFirestore(
   assignment: HomeworkAssignment,

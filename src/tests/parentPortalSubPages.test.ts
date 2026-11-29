@@ -31,6 +31,9 @@
  *   shows exactly one next lesson (PP-F5); home order is level first
  *   and payment last (PP-F6); the cancelled line renders only when
  *   cancelled > 0 (PP-F7).
+ * - PP-F8 (review P1-1, 2026-11-29): teacherNotes alone never reaches the
+ *   parent snapshot `taught` field — the publisher uses
+ *   resolveTaughtTodayTopic as its single source of truth.
  * - PP-A1..A7 (app-design re-skin + accent picker, 2026-11-29): the
  *   palette is the app's 18 AccentColor keys with exact hexes (PP-A1);
  *   no saved choice defaults to blue (PP-A2); unknown keys fall back
@@ -39,6 +42,14 @@
  *   light + dark with readable contrast (PP-A5); the page wires the
  *   vars, the first-visit color row and the header palette control
  *   (PP-A6); the page uses the teacher app's design tokens (PP-A7).
+ * - PP-C1 (review P1-2, 2026-11-29): every accent passes WCAG AA 4.5:1
+ *   in light + dark, on filled buttons and on accent text (checked with
+ *   independent ratio math, against the strictest background each text
+ *   actually sits on).
+ * - PP-D1 (dark bar fix, 2026-11-29): the dark-mode .pp-bar override
+ *   comes after the base .pp-bar rule — before that it was dead code
+ *   (same specificity, later rule wins) and the bar showed as a light
+ *   slab on the dark page.
  *
  * Run: tsx src/tests/parentPortalSubPages.test.ts
  */
@@ -381,7 +392,38 @@ check('PP-U3: one digit system — dates use Western digits like the counts', ()
   assert.equal(hits.length, 3, 'all three date formatters pin numberingSystem latn');
 });
 
-check('PP-U4: filled accent buttons pass dark-mode contrast via --pp-on-accent', () => {
+// --- Independent WCAG contrast math for the accent tests (PP-U4/PP-C1).
+// Deliberately NOT imported from the page: the test must verify the
+// resolver with its own luminance formula, or it would only re-run the
+// production code instead of checking it.
+const testHexToRgb = (hex: string): [number, number, number] => {
+  const h = hex.replace(/^#/, '');
+  const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
+  const n = parseInt(full, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+};
+const testLuminance = (hex: string): number => {
+  const lin = (c: number): number => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  const [r, g, b] = testHexToRgb(hex);
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+};
+const testContrast = (fg: string, bg: string): number => {
+  const l1 = testLuminance(fg);
+  const l2 = testLuminance(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+};
+const testBlendOver = (hex: string, alpha: number, bgHex: string): string => {
+  const [fr, fg, fb] = testHexToRgb(hex);
+  const [br, bg, bb] = testHexToRgb(bgHex);
+  const mix = (f: number, b: number) => Math.round(alpha * f + (1 - alpha) * b);
+  const to2 = (v: number) => v.toString(16).padStart(2, '0');
+  return `#${to2(mix(fr, br))}${to2(mix(fg, bg))}${to2(mix(fb, bb))}`;
+};
+
+check('PP-U4: filled accent buttons pass WCAG AA contrast via --pp-on-accent', () => {
   // The on-accent color is no longer a fixed literal: it comes from the
   // parent's chosen accent (light + dark variants via --pp-acc-on-*),
   // so the contrast guarantee is checked on the resolver for every
@@ -402,15 +444,31 @@ check('PP-U4: filled accent buttons pass dark-mode contrast via --pp-on-accent',
     PAGE_SRC.includes('.pp-lswitch button.on { background:var(--pp-accent); color:var(--pp-on-accent);'),
     'active language switch uses --pp-on-accent'
   );
+  // Review P1-2 (2026-11-29): the old test only asserted the on-color
+  // was black-or-white — it never computed a ratio, so white text on
+  // the default blue (3.68:1) passed the test while failing WCAG AA.
+  // The resolver now picks black/white by the real ratio, so assert
+  // the ratio itself, light + dark, for every accent — and that the
+  // resolver picked the better of the two options.
   for (const a of PORTAL_ACCENTS) {
     const vars = resolvePortalAccentVars(a.key);
+    const lightRatio = testContrast(vars['--pp-acc-on-l'], vars['--pp-acc-l']);
     assert.ok(
-      vars['--pp-acc-on-l'] === '#ffffff' || vars['--pp-acc-on-l'] === '#000000',
-      `${a.key}: light on-accent is black or white`
+      lightRatio >= 4.5,
+      `${a.key}: light button ${lightRatio.toFixed(2)}:1 < 4.5:1`
+    );
+    const darkRatio = testContrast(vars['--pp-acc-on-d'], vars['--pp-acc-d']);
+    assert.ok(
+      darkRatio >= 4.5,
+      `${a.key}: dark button ${darkRatio.toFixed(2)}:1 < 4.5:1`
+    );
+    const best = Math.max(
+      testContrast('#ffffff', vars['--pp-acc-l']),
+      testContrast('#000000', vars['--pp-acc-l'])
     );
     assert.ok(
-      vars['--pp-acc-on-d'] === '#ffffff' || vars['--pp-acc-on-d'] === '#000000',
-      `${a.key}: dark on-accent is black or white`
+      Math.abs(lightRatio - best) < 0.01,
+      `${a.key}: light on-color is the higher-contrast choice`
     );
   }
 });
@@ -725,6 +783,54 @@ check('PP-F7: the cancelled line renders only when cancelled > 0', () => {
   );
 });
 
+check('PP-F8: teacherNotes alone never reaches the parent snapshot (P1-1)', () => {
+  // Review 2026-11-29: the publisher fell back to the teacher-private
+  // report.teacherNotes for the parent-visible `taught` field whenever
+  // the taught fields were empty. The canonical helper
+  // resolveTaughtTodayTopic never falls back to teacherNotes, and
+  // neither may the publisher — a lesson with ONLY teacherNotes set
+  // must publish no taught text at all.
+  const notesOnly = [
+    makeLesson({
+      id: 'l-notes-only',
+      date: '2026-11-28',
+      report: {
+        teacherNotes: 'الطالب ده ضعيف في النطق — درّبه أكتر'
+      } as any
+    })
+  ];
+  const snap = buildParentPortalSnapshotForStudent(
+    student,
+    cycleGroup,
+    notesOnly,
+    [cycleGroup],
+    [],
+    []
+  );
+  assert.ok(!snap.taught, 'no taught text from teacherNotes alone');
+  // Positive control: the real taught field still flows through, and a
+  // private note sitting next to it stays out of the snapshot.
+  const taught = [
+    makeLesson({
+      id: 'l-taught',
+      date: '2026-11-28',
+      report: {
+        arabicTopicsExplained: 'شرحنا قاعدة الجمع',
+        teacherNotes: 'ملاحظة خاصة لا تظهر للأهل'
+      } as any
+    })
+  ];
+  const snap2 = buildParentPortalSnapshotForStudent(
+    student,
+    cycleGroup,
+    taught,
+    [cycleGroup],
+    [],
+    []
+  );
+  assert.equal(snap2.taught, 'شرحنا قاعدة الجمع', 'taught field still publishes');
+});
+
 // ---------------------------------------------------------------------------
 // PP-P5..PP-P9 — portal "perfect" picks (2026-11-29): stale-data banner,
 // pricing alert, sibling detection, retry/refresh + dates on the page, and
@@ -934,7 +1040,7 @@ check('PP-A2: no saved choice defaults to blue (#3b82f6)', () => {
   assert.equal(loadSavedPortalAccent(), 'blue', 'empty storage -> blue');
   const vars = resolvePortalAccentVars('blue');
   assert.equal(vars['--pp-acc-l'], '#3b82f6', 'light accent is the app default blue');
-  assert.equal(vars['--pp-acc-on-l'], '#ffffff', 'white text on blue buttons');
+  assert.equal(vars['--pp-acc-on-l'], '#000000', 'black text on blue buttons (white was only 3.68:1 — P1-2)');
 });
 
 check('PP-A3: unknown accent key falls back to blue', () => {
@@ -1022,6 +1128,80 @@ check('PP-A7: page uses the teacher app design tokens (light + dark)', () => {
   assert.ok(PAGE_SRC.includes('font-weight:900'), 'font-black headings');
   assert.ok(!PAGE_SRC.includes('#f7f4ee'), 'warm paper is gone');
   assert.ok(!PAGE_SRC.includes('#047857'), 'emerald accent is gone');
+});
+
+// ---------------------------------------------------------------------------
+// PP-D1 — dark bar fix (user report 2026-11-29, live screenshot).
+// ---------------------------------------------------------------------------
+
+check('PP-D1: dark-mode bottom bar is the dark glass dock, not the light slab', () => {
+  // The dark .pp-bar override was defined BEFORE the base .pp-bar rule
+  // with the same specificity, so the light background always won and
+  // the bar showed as a light slab on the dark page. The override must
+  // come after the base rule for the cascade to apply it in dark mode.
+  const baseAt = PAGE_SRC.indexOf('\n        .pp-bar {');
+  assert.ok(baseAt > 0, 'base bottom bar rule exists');
+  const darkAt = PAGE_SRC.indexOf('@media (prefers-color-scheme: dark) { .pp-bar {');
+  assert.ok(darkAt > 0, 'dark bottom bar override exists');
+  assert.ok(
+    darkAt > baseAt,
+    'dark bar override comes after the base bar rule, or it is dead code'
+  );
+  const darkRule = PAGE_SRC.slice(darkAt, PAGE_SRC.indexOf('}', darkAt) + 1);
+  assert.ok(darkRule.includes('background:rgba(10,12,16,.72)'), 'dark bar is dark glass');
+  assert.ok(
+    darkRule.includes('border-color:rgba(255,255,255,.1)'),
+    'dark bar has the white/10% border'
+  );
+  // Light mode is unchanged: the base rule still carries the light glass.
+  const baseRule = PAGE_SRC.slice(baseAt, PAGE_SRC.indexOf('}', baseAt) + 1);
+  assert.ok(
+    baseRule.includes('background:rgba(255,255,255,.78)'),
+    'light bar stays light glass'
+  );
+});
+
+// ---------------------------------------------------------------------------
+// PP-C1 — WCAG AA contrast for every accent (review P1-2, 2026-11-29).
+// ---------------------------------------------------------------------------
+
+check('PP-C1: every accent passes 4.5:1 in light + dark, buttons and text', () => {
+  // Six surfaces per accent, each checked against the STRICTEST
+  // background that text actually sits on:
+  // - filled button text (--pp-acc-on-*) on the accent fill;
+  // - accent text (--pp-acc-text-*) on the white card (light) / near-black
+  //   card (dark) AND on the soft fill of the active bottom-bar tab
+  //   (10% accent over white / 20% over #0a0c10) — the soft fill is the
+  //   stricter background in both modes (a text color that only passes
+  //   on the plain card can still fail on the tab).
+  // The ratio math here is independent of the page (own luminance
+  // formula, see the helpers above PP-U4) so the test verifies the
+  // resolver instead of re-running it.
+  let worst = { accent: '', surface: '', ratio: 99 };
+  for (const a of PORTAL_ACCENTS) {
+    const vars = resolvePortalAccentVars(a.key);
+    const lightSoft = testBlendOver(vars['--pp-acc-l'], 0.1, '#ffffff');
+    const darkSoft = testBlendOver(vars['--pp-acc-d'], 0.2, '#0a0c10');
+    const cases: [string, string, string][] = [
+      ['light button', vars['--pp-acc-on-l'], vars['--pp-acc-l']],
+      ['light text on card', vars['--pp-acc-text-l'], '#ffffff'],
+      ['light text on tab', vars['--pp-acc-text-l'], lightSoft],
+      ['dark button', vars['--pp-acc-on-d'], vars['--pp-acc-d']],
+      ['dark text on card', vars['--pp-acc-text-d'], '#0a0c10'],
+      ['dark text on tab', vars['--pp-acc-text-d'], darkSoft]
+    ];
+    for (const [surface, fg, bg] of cases) {
+      const r = testContrast(fg, bg);
+      if (r < worst.ratio) worst = { accent: a.key, surface, ratio: r };
+      assert.ok(r >= 4.5, `${a.key}: ${surface} ${r.toFixed(2)}:1 < 4.5:1`);
+    }
+  }
+  // Summary guard: the worst case today is just above 4.5:1, so any
+  // future palette change that drops below AA trips this file.
+  assert.ok(
+    worst.ratio >= 4.5,
+    `worst case ${worst.accent} ${worst.surface} ${worst.ratio.toFixed(2)}:1`
+  );
 });
 
 console.log(`\n🎉 ALL PARENT PORTAL SUB-PAGE TESTS PASSED (${passed} checks)!`);

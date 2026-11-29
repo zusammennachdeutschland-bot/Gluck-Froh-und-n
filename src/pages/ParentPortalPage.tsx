@@ -134,15 +134,70 @@ function portalRgba(hex: string, alpha: number): string {
   return `rgba(${r},${g},${b},${alpha})`;
 }
 
-// Same contrast rules as the app (src/utils/colorUtils.ts):
-// YIQ >= 150 -> dark text on the accent; bright accents get a darkened
-// readable text variant on light backgrounds; dark accents are lightened
-// in dark mode so they still pop on black.
-function portalAccentTextLight(hex: string): string {
-  const yiq = portalYiq(hex);
-  if (yiq >= 220) return '#0f172a';
-  if (yiq >= 150) return portalAdjustBrightness(hex, -35);
-  return hex;
+// WCAG 2.1 contrast (review P1-2, 2026-11-29): the old YIQ >= 150 rule
+// picked white text that fails the 4.5:1 AA minimum on 11 of the 18
+// accents — including the default blue (3.68:1). Text colors are now
+// chosen by the REAL relative-luminance contrast ratio:
+// - on-accent text is whichever of black/white scores higher (for any
+//   color that maximum is >= ~4.58:1, so all 18 buttons pass AA);
+// - accent text on light backgrounds is the accent darkened just enough
+//   to reach 4.5:1 against its soft fill (10% accent over white — the
+//   strictest light background it sits on: the active bottom-bar tab);
+// - accent text in dark mode is the dark accent lightened just enough
+//   to reach 4.5:1 against its soft fill (20% accent over #0a0c10).
+// (The app's own colorUtils.ts still uses YIQ — the portal does not
+// share that code, so fixing the portal alone is enough here.)
+function portalRelativeLuminance(hex: string): number {
+  const { r, g, b } = portalHexToRgb(hex);
+  const lin = (c: number): number => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function portalContrastRatio(fgHex: string, bgHex: string): number {
+  const l1 = portalRelativeLuminance(fgHex);
+  const l2 = portalRelativeLuminance(bgHex);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+// Black or white, whichever reads better on the accent (real WCAG ratio).
+function portalBestOnAccentColor(accentHex: string): string {
+  return portalContrastRatio('#ffffff', accentHex) >=
+    portalContrastRatio('#000000', accentHex)
+    ? '#ffffff'
+    : '#000000';
+}
+
+// The opaque color of `hex` at `alpha` over `bgHex` (what rgba() over a
+// solid background actually looks like).
+function portalBlendOver(hex: string, alpha: number, bgHex: string): string {
+  const fg = portalHexToRgb(hex);
+  const bg = portalHexToRgb(bgHex);
+  const mix = (f: number, b: number) => Math.round(alpha * f + (1 - alpha) * b);
+  const to2 = (v: number) => v.toString(16).padStart(2, '0');
+  return `#${to2(mix(fg.r, bg.r))}${to2(mix(fg.g, bg.g))}${to2(mix(fg.b, bg.b))}`;
+}
+
+// Darken just enough to read on a light background (>= 4.5:1), 5% steps;
+// darkest slate fallback (always passes on white).
+function portalDarkenToContrast(hex: string, bgHex: string): string {
+  for (let pct = 0; pct <= 90; pct += 5) {
+    const c = portalAdjustBrightness(hex, -pct);
+    if (portalContrastRatio(c, bgHex) >= 4.5) return c;
+  }
+  return '#0f172a';
+}
+
+// Lighten just enough to read on a dark background (>= 4.5:1), 5% steps;
+// white fallback (always passes on black).
+function portalLightenToContrast(hex: string, bgHex: string): string {
+  for (let pct = 0; pct <= 90; pct += 5) {
+    const c = portalAdjustBrightness(hex, pct);
+    if (portalContrastRatio(c, bgHex) >= 4.5) return c;
+  }
+  return '#ffffff';
 }
 
 /**
@@ -159,13 +214,20 @@ export function resolvePortalAccentVars(key: string): Record<string, string> {
   const isWhite = hex.toLowerCase() === '#ffffff';
   // White accent (like the app): dark slate in light mode, white in dark mode.
   const lightAccent = isWhite ? '#0f172a' : hex;
-  const lightOn = portalYiq(lightAccent) >= 150 ? '#000000' : '#ffffff';
-  const lightText = isWhite ? '#0f172a' : portalAccentTextLight(hex);
+  const lightOn = portalBestOnAccentColor(lightAccent);
+  // Accent text sits on white cards AND on the 10% soft fill of the
+  // active bottom-bar tab — darken against the soft fill, the stricter
+  // of the two backgrounds.
+  const lightSoftBg = portalBlendOver(lightAccent, 0.1, '#ffffff');
+  const lightText = isWhite ? '#0f172a' : portalDarkenToContrast(hex, lightSoftBg);
   const darkAccent =
     isWhite ? '#ffffff' : portalYiq(hex) < 110 ? portalAdjustBrightness(hex, 50) : hex;
-  const darkOn = portalYiq(darkAccent) >= 150 ? '#000000' : '#ffffff';
-  const darkText =
-    isWhite ? '#ffffff' : portalYiq(hex) < 110 ? portalAdjustBrightness(hex, 70) : hex;
+  const darkOn = portalBestOnAccentColor(darkAccent);
+  // Dark-mode accent text sits on the near-black card AND on the 20%
+  // soft fill of the active tab — lighten the dark accent against the
+  // soft fill, the stricter of the two.
+  const darkSoftBg = portalBlendOver(darkAccent, 0.2, '#0a0c10');
+  const darkText = isWhite ? '#ffffff' : portalLightenToContrast(darkAccent, darkSoftBg);
   return {
     '--pp-acc-l': lightAccent,
     '--pp-acc-on-l': lightOn,
@@ -752,7 +814,6 @@ export const ParentPortalPage: React.FC = () => {
       <style>{`
         .pp-root { --pp-page:#f8fafc; --pp-card:#ffffff; --pp-text:#0f172a; --pp-secondary:#334155; --pp-muted:#64748b; --pp-border:#e2e8f0; --pp-accent:var(--pp-acc-l); --pp-on-accent:var(--pp-acc-on-l); --pp-accent-soft:var(--pp-acc-soft-l); --pp-accent-border:var(--pp-acc-bord-l); --pp-accent-text:var(--pp-acc-text-l); --pp-good:#059669; --pp-warn:#d97706; --pp-bad:#ef4444; min-height:100dvh; background:var(--pp-page); color:var(--pp-text); font-family:'Plus Jakarta Sans','Alexandria',system-ui,sans-serif; letter-spacing:0; }
         @media (prefers-color-scheme: dark) { .pp-root { --pp-page:#000000; --pp-card:#0a0c10; --pp-text:#f8fafc; --pp-secondary:#e2e8f0; --pp-muted:#94a3b8; --pp-border:rgba(255,255,255,.08); --pp-accent:var(--pp-acc-d); --pp-on-accent:var(--pp-acc-on-d); --pp-accent-soft:var(--pp-acc-soft-d); --pp-accent-border:var(--pp-acc-bord-d); --pp-accent-text:var(--pp-acc-text-d); --pp-good:#4cc38a; --pp-warn:#fbbf24; --pp-bad:#f87171; } }
-        @media (prefers-color-scheme: dark) { .pp-bar { background:rgba(10,12,16,.72); border-color:rgba(255,255,255,.1); outline-color:rgba(255,255,255,.08); } }
         .pp-wrap { max-width:640px; margin:0 auto; padding:24px 16px calc(96px + env(safe-area-inset-bottom, 0px)); animation:pp-fade .35s cubic-bezier(0.22,1,0.36,1); }
         .pp-head { position:sticky; top:0; z-index:30; display:flex; align-items:center; gap:12px; margin:0 -16px; padding:10px 16px; background:var(--pp-card); border-bottom:1px solid var(--pp-border); box-shadow:0 1px 2px rgba(15,23,42,.04); }
         .pp-head h1 { font-size:17px; font-weight:900; letter-spacing:-.01em; line-height:1.3; margin:0; }
@@ -815,6 +876,10 @@ export const ParentPortalPage: React.FC = () => {
         .pp-bar { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(12px + env(safe-area-inset-bottom,0px)); width:min(640px, calc(100% - 24px)); z-index:20; display:flex; gap:2px; background:rgba(255,255,255,.78); -webkit-backdrop-filter:blur(6px) saturate(1.25); backdrop-filter:blur(6px) saturate(1.25); border:1px solid rgba(255,255,255,.6); outline:1px solid var(--pp-border); border-radius:26px; box-shadow:0 8px 30px rgba(0,0,0,.08), inset 0 1px 1px rgba(255,255,255,.4); padding:6px 8px; }
         .pp-bar button { flex:1; border:1px solid transparent; background:transparent; color:var(--pp-muted); font-size:12px; font-weight:700; line-height:1.3; padding:8px 2px; cursor:pointer; border-radius:999px; font-family:inherit; }
         .pp-bar button.on { color:var(--pp-accent-text); font-weight:700; background:var(--pp-accent-soft); border-color:var(--pp-accent-border); }
+        /* Dark-mode bar override MUST stay after the base .pp-bar rules:
+           same specificity, so source order decides. Defined before the
+           base rule it was dead code and the light slab showed in dark mode. */
+        @media (prefers-color-scheme: dark) { .pp-bar { background:rgba(10,12,16,.72); border-color:rgba(255,255,255,.1); outline-color:rgba(255,255,255,.08); } }
         .pp-foot { border-top:1px solid var(--pp-border); padding:16px; font-size:13px; color:var(--pp-secondary); text-align:center; line-height:1.7; }
         .pp-foot .pp-btn { margin:8px 4px 0; }
         .pp-picker { text-align:center; padding:48px 16px 32px; }

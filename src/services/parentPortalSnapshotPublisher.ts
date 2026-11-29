@@ -33,6 +33,8 @@
  *   "Paid · 160" for a cycle with 3 lessons taken and 0 paid.
  * - Grades / level / skills / taught / recordings all come from the same
  *   local lesson reports the publisher already loads — zero extra reads.
+ *   `taught` comes from resolveTaughtTodayTopic only — report.teacherNotes
+ *   (teacher-private) never enters the snapshot.
  * - Recordings are PAST lesson video links only (recordingLink /
  *   recordingLink2). A live meeting / join link NEVER enters the snapshot.
  */
@@ -41,7 +43,7 @@ import {
   getProjectedLessonsForRange,
   getUpcomingGroupSchedule
 } from '../utils/scheduleUtils';
-import { resolveLessonCycleNumber } from '../utils/lessonUtils';
+import { resolveLessonCycleNumber, resolveTaughtTodayTopic } from '../utils/lessonUtils';
 import { calculateDuePaymentCycles, getStudentCyclePricing } from '../utils/paymentUtils';
 import { publishParentPortalSnapshot } from '../shared/parentPortalService';
 import type { Group, GroupWeeklySession, Lesson, PaymentRecord, Student } from '../types';
@@ -515,14 +517,13 @@ export function buildParentPortalSnapshotForStudent(
   }
 
   // What was taught in the newest reported lesson.
+  // Single source of truth: resolveTaughtTodayTopic — it uses ONLY
+  // arabicTopicsExplained / lesson.topic and NEVER falls back to
+  // report.teacherNotes (teacher-private notes must never reach parents).
+  // The hand-rolled fallback chain here used to include teacherNotes.
   let taught: string | null = null;
   for (const l of reportedDesc) {
-    const text = String(
-      l.report?.arabicTopicsExplained ||
-        (l.report as any)?.lessonWhatWasTaught ||
-        l.report?.teacherNotes ||
-        ''
-    ).trim();
+    const { text } = resolveTaughtTodayTopic(l);
     if (text) {
       taught = text;
       break;

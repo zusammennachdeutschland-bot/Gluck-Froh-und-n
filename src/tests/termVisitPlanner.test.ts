@@ -169,4 +169,7 @@ if (typeof process !== 'undefined' && process.argv && process.argv[1]?.includes(
   console.log('=== EXTENDED TERM VISIT PLANNER REGRESSION TESTS ===');
   result.log.forEach(l => console.log(l));
   console.log('Result:', result.passed ? 'ALL 10 REGRESSION TESTS PASSED ✓' : 'TESTS FAILED ✕');
+  // BUG-17: the local assert never throws, so without this a failure printed
+  // "TESTS FAILED" and still exited 0 — the `&&` chain in `npm test` sailed on.
+  process.exit(result.passed ? 0 : 1);
 }

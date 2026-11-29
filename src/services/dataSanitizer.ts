@@ -31,22 +31,39 @@ export const ZOOM_STORAGE_KEYS = [
   'glueck_grain_recording_matches_v1',
 ] as const;
 
+// P0-3 (C3 generalized): storage keys whose last sanitizeInitialData call
+// found a present-but-unusable stored value. Read via getSanitizeCorruptKeys()
+// (tests / diagnostics); the background persist inside sanitizeInitialData
+// skips these keys so a corrupt value is never overwritten with []/defaults.
+const corruptSanitizeKeys = new Set<string>();
+export function getSanitizeCorruptKeys(): string[] {
+  return Array.from(corruptSanitizeKeys);
+}
+
 export function sanitizeInitialData(rawData: Record<string, any>): Record<string, any> {
   const sanitized: Record<string, any> = { ...rawData };
   let needsPersistCleaned = false;
+  // P0-3 (C3 generalized): keys whose stored value was present but unusable
+  // (unparseable string / wrong shape). Their sanitized in-memory value must
+  // NEVER be written back over storage — the raw bytes stay untouched so the
+  // data can still be recovered. Snapshot per call for the async persist below.
+  corruptSanitizeKeys.clear();
 
   // Helper to ensure an array
   const ensureArray = <T>(key: string, fallback: T[] = []): T[] => {
     let val = sanitized[key];
+    const rawPresent = val !== null && val !== undefined;
     if (typeof val === 'string') {
       try {
         val = JSON.parse(val);
       } catch {
+        if (rawPresent) corruptSanitizeKeys.add(key);
         val = fallback;
         needsPersistCleaned = true;
       }
     }
     if (!Array.isArray(val)) {
+      if (rawPresent) corruptSanitizeKeys.add(key);
       val = fallback;
       needsPersistCleaned = true;
     }
@@ -57,15 +74,18 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   // Helper to ensure an object
   const ensureObject = <T extends Record<string, any>>(key: string, fallback: T): T => {
     let val = sanitized[key];
+    const rawPresent = val !== null && val !== undefined;
     if (typeof val === 'string') {
       try {
         val = JSON.parse(val);
       } catch {
+        if (rawPresent) corruptSanitizeKeys.add(key);
         val = fallback;
         needsPersistCleaned = true;
       }
     }
     if (!val || typeof val !== 'object' || Array.isArray(val)) {
+      if (rawPresent) corruptSanitizeKeys.add(key);
       val = fallback;
       needsPersistCleaned = true;
     }
@@ -201,7 +221,12 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   sanitized['dl_recently_deleted'] = {
     students: Array.isArray(rawRecentlyDeleted.students) ? rawRecentlyDeleted.students : [],
     groups: Array.isArray(rawRecentlyDeleted.groups) ? rawRecentlyDeleted.groups : [],
-    lessons: Array.isArray(rawRecentlyDeleted.lessons) ? rawRecentlyDeleted.lessons : []
+    lessons: Array.isArray(rawRecentlyDeleted.lessons) ? rawRecentlyDeleted.lessons : [],
+    // P0-1: preserve purge tombstones — dropping purgedRecords here made every
+    // permanently deleted item come back from the peer after a restart.
+    purgedRecords: Array.isArray(rawRecentlyDeleted.purgedRecords)
+      ? rawRecentlyDeleted.purgedRecords.filter((p: any) => p && typeof p === 'object' && typeof p.id === 'string')
+      : []
   };
 
   // 8b. Lernstudio Sets
@@ -283,16 +308,27 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   // Asynchronously write back cleaned data if corruption or non-standard format was detected
   if (needsPersistCleaned) {
     console.log('[DataSanitizer] Repaired legacy data discrepancies. Persisting clean state to storage...');
+    // P0-3: snapshot the corrupt keys now — a key whose stored value was
+    // present but unusable is NEVER overwritten (its raw bytes stay for
+    // recovery); only genuinely repairable keys are written back.
+    const corruptAtSanitize = new Set(corruptSanitizeKeys);
     setTimeout(async () => {
       try {
-        await storage.setItem('dl_groups', sanitized['dl_groups']);
-        await storage.setItem('dl_students', sanitized['dl_students']);
-        await storage.setItem('dl_lessons', sanitized['dl_lessons']);
-        await storage.setItem('dl_payments', sanitized['dl_payments']);
-        await storage.setItem('dl_notifications', sanitized['dl_notifications']);
-        await storage.setItem('dl_recently_deleted', sanitized['dl_recently_deleted']);
-        await storage.setItem('dl_profile', sanitized['dl_profile']);
-        await storage.setItem('dl_notification_settings', sanitized['dl_notification_settings']);
+        const persistIfClean = (key: string, value: any) => {
+          if (corruptAtSanitize.has(key)) {
+            console.warn(`[DataSanitizer] NOT overwriting corrupt stored value for ${key}; left untouched for recovery.`);
+            return Promise.resolve();
+          }
+          return storage.setItem(key, value);
+        };
+        await persistIfClean('dl_groups', sanitized['dl_groups']);
+        await persistIfClean('dl_students', sanitized['dl_students']);
+        await persistIfClean('dl_lessons', sanitized['dl_lessons']);
+        await persistIfClean('dl_payments', sanitized['dl_payments']);
+        await persistIfClean('dl_notifications', sanitized['dl_notifications']);
+        await persistIfClean('dl_recently_deleted', sanitized['dl_recently_deleted']);
+        await persistIfClean('dl_profile', sanitized['dl_profile']);
+        await persistIfClean('dl_notification_settings', sanitized['dl_notification_settings']);
       } catch (e) {
         console.warn('[DataSanitizer] Background persist warning:', e);
       }

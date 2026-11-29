@@ -18,8 +18,8 @@ interface DesktopSidebarProps {
   onOpenSyncModal?: () => void;
 }
 
-const ALL_NAV_IDS = [
-  'home', 'schedule', 'students', 'payments', 'history', 
+export const ALL_NAV_IDS = [
+  'home', 'schedule', 'students', 'parentPortal', 'payments', 'history',
   'reports', 'certificates', 'freeTime', 'schoolSchedule', 'hod', 'lernstudio', 'grainRecordings', 'settings'
 ];
 

@@ -315,6 +315,7 @@ export const Header: React.FC = () => {
                   <h1 className="text-sm sm:text-base font-black text-slate-900 dark:text-slate-100 capitalize leading-snug whitespace-normal break-words truncate">
                     {activeTab === 'schedule' ? (t('nav_schedule') || 'Termine')
                      : activeTab === 'students' ? (t('nav_students') || 'Schüler')
+                     : activeTab === 'parentPortal' ? _t('بوابة أولياء الأمور', 'Parent Portal', 'Elternportal')
                      : activeTab === 'history' ? (t('nav_history') || 'Sitzungen')
                      : activeTab === 'payments' ? (t('nav_payments') || 'Zahlungen')
                      : activeTab === 'reports' ? (t('nav_reports') || 'Berichte')

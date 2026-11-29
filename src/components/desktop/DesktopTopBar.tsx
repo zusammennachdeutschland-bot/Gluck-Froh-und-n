@@ -28,6 +28,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
     openLessonControl,
     language,
     t,
+    _t,
     isSyncReady,
     syncState,
     connectionState,
@@ -179,11 +180,16 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
       case 'home': return t('nav_home') || 'Startseite & Dashboard';
       case 'schedule': return t('nav_schedule') || 'Terminkalender & Unterricht';
       case 'students': return t('nav_students') || 'Schüler- & Gruppenverwaltung';
+      case 'parentPortal': return _t('بوابة أولياء الأمور', 'Parent Portal', 'Elternportal');
       case 'payments': return t('nav_payments') || 'Zahlungsübersicht & Finanzen';
       case 'history': return t('nav_history') || 'Sitzungsprotokolle & Verlauf';
       case 'reports': return t('nav_reports') || 'Leistungsberichte & Statistiken';
       case 'certificates': return t('nav_certificates') || 'Zertifikate- & Urkundenstudio';
       case 'freeTime': return t('nav_free_time') || 'Freie Zeitfenster Finder';
+      case 'schoolSchedule': return _t('جدول المدرسة', 'School Schedule', 'Stundenplan');
+      case 'hod': return _t('إدارة القسم (HOD Hub)', 'HOD Hub', 'Fachleiter Hub');
+      case 'lernstudio': return 'Glück Lernstudio 🇩🇪';
+      case 'grainRecordings': return _t('تسجيلات الحصص (Grain)', 'Grain Recordings', 'Grain-Aufzeichnungen');
       case 'settings': return t('nav_settings') || 'Systemeinstellungen';
       default: return 'Glück Cockpit';
     }

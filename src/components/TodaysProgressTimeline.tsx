@@ -145,6 +145,8 @@ export const TodaysProgressTimeline: React.FC = () => {
 
   const handleQuickCompleteLesson = (e: React.MouseEvent, targetLesson: Lesson) => {
     e.stopPropagation();
+    // BUG-08/I2 fix: quick-complete writes a real report — confirm first.
+    if (!window.confirm(_t('إتمام هذه الحصة سريعاً وحفظ تقريرها؟ سيُحفظ الحضور والواجب الحالي فقط — بدون درجات أو ملاحظات.', 'Quick-complete this lesson and save its report? Only the current attendance and homework state will be saved — no grades or notes.', 'Diese Stunde schnell abschließen und den Bericht speichern? Nur Anwesenheit und Hausaufgaben-Status werden gespeichert – keine Noten oder Notizen.'))) return;
 
     const targetGroup = targetLesson.groupId
       ? (groups.find(g => g.id === targetLesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupId.trim().toLowerCase()))
@@ -177,12 +179,8 @@ export const TodaysProgressTimeline: React.FC = () => {
         studentAttendanceMap[st.id] = 'present';
       }
       studentHomeworkDoneMap[st.id] = 'none';
-      if (studentDictationGradeMap[st.id] === undefined) {
-        studentDictationGradeMap[st.id] = -1;
-      }
-      if (studentExamGradeMap[st.id] === undefined) {
-        studentExamGradeMap[st.id] = -1;
-      }
+      // BUG-08 fix: NEVER write fake grades. An ungraded student stays
+      // ungraded (no dictation/exam key) instead of getting a -1.
       if (studentNotesMap[st.id] === undefined) {
         studentNotesMap[st.id] = '';
       }
@@ -213,20 +211,16 @@ export const TodaysProgressTimeline: React.FC = () => {
       ? 1
       : (cycleRes.sessionNumber >= 1 ? cycleRes.sessionNumber : 1);
 
-    const noHwLabel = language === 'de' ? 'Keine Hausaufgabe' : language === 'en' ? 'None assigned' : 'لا يوجد واجب';
+    // BUG-08 fix: leave empty fields empty. The spread above keeps whatever
+    // the partial report already had; nothing here invents a homework
+    // title/description, a "previous homework", or teacher notes. Only the
+    // honest "no homework assigned" state ('none') is recorded.
     const reportData: LessonReport = {
       ...(targetLesson.report || {}),
       attendanceStatus: 'present',
       studentAttendance: studentAttendanceMap,
       homeworkStatus: 'none' as any,
       arabicHomeworkOption: 'none',
-      homeworkTitle: noHwLabel,
-      homeworkDescription: noHwLabel,
-      arabicHomeworkRequired: 'لا يوجد واجب',
-      arabicPreviousHomework: 'لا يوجد واجب سابق',
-      previousHomeworkDescription: 'لا يوجد واجب سابق',
-      teacherNotes: 'wiederholen',
-      arabicTopicsExplained: 'wiederholen',
       studentHomeworkDone: studentHomeworkDoneMap,
       studentDictationGrade: studentDictationGradeMap,
       studentExamGrade: studentExamGradeMap,
@@ -243,6 +237,8 @@ export const TodaysProgressTimeline: React.FC = () => {
 
   const handleQuickCancelLesson = (e: React.MouseEvent, targetLesson: Lesson) => {
     e.stopPropagation();
+    // BUG-08/I2 fix: cancelling a lesson is destructive — confirm first.
+    if (!window.confirm(_t('إلغاء هذه الحصة؟', 'Cancel this lesson?', 'Diese Stunde absagen?'))) return;
     cancelLesson(targetLesson.id);
     storage.removeItem(`dl_draft_report_${targetLesson.id}`);
   };

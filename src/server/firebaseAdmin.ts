@@ -14,6 +14,7 @@ import crypto from 'crypto';
 import { isValidParentPortalTokenFormat } from '../shared/parentPortalToken.js';
 import type { ParentPortalTokenDoc } from '../shared/parentPortalToken.js';
 import type { ParentPortalSnapshotDoc } from '../shared/parentPortalTypes.js';
+import { sanitizeShortLinkAssignmentSnapshot } from '../shared/shortLinkSanitizer.js';
 
 const BUILTIN_CURRICULUM_SET_MAP = new Map<string, any>(
   DEFAULT_LERNSTUDIO_SETS.map((s) => [s.id, s])
@@ -643,22 +644,21 @@ function encodeShortLinkDocument(assignment: any, verifiedOwnerUid: string): Rec
   const shortId = String(assignment.shortId || '').trim();
   const isActive = assignment.isActive !== false && assignment.deleted !== true && assignment.status !== 'closed';
   const nowIso = new Date().toISOString();
-  const publicSafeCopy = cleanForFirestore({
-    ...assignment,
-    ownerUid: verifiedOwnerUid,
-    isActive
-  });
-  delete publicSafeCopy.ownerEmail;
-  // The shareToken must NEVER be stored in the public short-link document
-  // (homework_short_links/{shortId} is readable without auth): anyone with the
-  // link could read it. It lives only on the owner-only homework_assignments
-  // document, and the server enforces it from there.
-  delete publicSafeCopy.shareToken;
-  if (publicSafeCopy.setSnapshot && typeof publicSafeCopy.setSnapshot === 'object') {
-    const cleanSet = { ...publicSafeCopy.setSnapshot };
-    delete cleanSet.ownerEmail;
-    publicSafeCopy.setSnapshot = cleanSet;
-  }
+  // The public short-link document (homework_short_links/{shortId}) is
+  // readable WITHOUT auth, so it must never contain the answer key.
+  // Sanitize with the SAME function the client writer uses (single source of
+  // truth in src/shared/shortLinkSanitizer.ts): it strips correctAnswer /
+  // acceptedAnswers / all explanation* fields / teacherNotes / answerKey from
+  // every exercise, drops shareToken + ownerEmail, and reduces
+  // assignedStudents to { id, name, groupId }. The previous server code only
+  // deleted shareToken + ownerEmail, leaking the full answer key to anyone
+  // holding the homework link.
+  const publicSafeCopy = cleanForFirestore(
+    sanitizeShortLinkAssignmentSnapshot(
+      { ...assignment, ownerUid: verifiedOwnerUid, isActive },
+      verifiedOwnerUid
+    )
+  );
   return cleanForFirestore({
     shortId,
     assignmentId: String(assignment.id).trim(),

@@ -106,6 +106,8 @@ export interface ZoomMigrationPreviewItem {
   previousZoomMeetingId?: string;
   willArchivePrevious: boolean;
   planWarning40Min: boolean;
+  /** True when the session belongs to a Google Meet group — never a Zoom target (BUG-13). */
+  isMeetGroup?: boolean;
 }
 
 export interface ZoomMigrationPreviewSummary {
@@ -1162,7 +1164,12 @@ export async function createOrReplaceZoomMeetingForSession(params: {
       timezone: tz,
       weeklyDay: toZoomWeeklyDayNumber(params.session.weekday),
       repeatInterval,
-      waitingRoom: false
+      waitingRoom: false,
+      // BUG-15: Grain can only pick up lessons that were actually recorded.
+      // Cloud auto-recording is forwarded by both the server proxy and the
+      // native bridge (Android plugin) — there is no per-teacher setting for
+      // this, so every app-created meeting records to the cloud by default.
+      autoRecording: 'cloud'
     })
   });
 
@@ -2225,6 +2232,9 @@ export function buildZoomMigrationPreview(params: {
   const candidateGroups = (params.groups || []).filter((g) => {
     if (!g || g.deleted || g.type !== 'online') return false;
     if (!params.includePausedOrArchived && g.status === 'archived') return false;
+    // BUG-13: Meet groups run on Google Meet — never create Zoom meetings for them.
+    // (Same exclusion the automatic sync path applies; see autoSyncPendingZoomSessions.)
+    if (isMeetGroup(g)) return false;
     return true;
   });
 
@@ -2244,6 +2254,7 @@ export function buildZoomMigrationPreview(params: {
   }
 
   const candidateGroupIds = new Set(candidateGroups.map((g) => g.id));
+  const groupById = new Map((params.groups || []).filter(Boolean).map((g) => [g.id, g]));
   const activeSessionsForOnline = workingSessions.filter(
     (s) => s && !s.deleted && candidateGroupIds.has(s.groupId)
   );
@@ -2285,7 +2296,8 @@ export function buildZoomMigrationPreview(params: {
         action !== 'already_standardized' &&
         action !== 'update_standardized' &&
         action !== 'verify_existing_pending',
-      planWarning40Min: Boolean(uiMeta.isBasicPlan && s.durationMinutes >= 41)
+      planWarning40Min: Boolean(uiMeta.isBasicPlan && s.durationMinutes >= 41),
+      isMeetGroup: isMeetGroup(groupById.get(s.groupId))
     };
   });
 
@@ -2337,6 +2349,9 @@ export async function executeBulkZoomMigration(params: {
   let workingHistory = [...params.preview.reconciledHistory, ...(params.existingHistory || [])];
 
   const targetItems = params.preview.items.filter((item) => {
+    // BUG-13 defense-in-depth: a preview built before the Meet filter (or a
+    // stale/cached one) must never create Zoom meetings for Meet groups.
+    if (item.isMeetGroup) return false;
     if (params.skipSessionIds?.has(item.sessionId)) return false;
     if (item.action === 'already_standardized') return false;
     if (params.mode === 'create_missing_only' && item.action === 'replace_manual_with_standardized') {

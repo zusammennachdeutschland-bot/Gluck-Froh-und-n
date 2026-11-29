@@ -27,6 +27,7 @@ import {
   CleanupRebuildOperationRecord,
   CleanupRebuildPreview,
   CleanupRebuildProgressUpdate,
+  applyCleanupMeetingExclusions,
   clearCleanupRebuildOperation,
   executeZoomCalendarCleanupRebuild,
   loadCleanupRebuildOperation,
@@ -60,6 +61,17 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
   const [preview, setPreview] = useState<CleanupRebuildPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [deletingEventId, setDeletingEventId] = useState<string | null>(null);
+  // BUG-14: per-meeting exclusions from deletion, chosen by the teacher in the preview list.
+  const [excludedMeetingIds, setExcludedMeetingIds] = useState<Set<string>>(new Set());
+
+  const handleToggleExcludeMeeting = (meetingId: string) => {
+    if (!preview) return;
+    const next = new Set(excludedMeetingIds);
+    if (next.has(meetingId)) next.delete(meetingId);
+    else next.add(meetingId);
+    setExcludedMeetingIds(next);
+    setPreview(applyCleanupMeetingExclusions(preview, next));
+  };
 
   const handleDeleteAmbiguousEvent = async (eventId: string) => {
     const token = getInMemoryGoogleCalendarToken();
@@ -144,6 +156,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
         return;
       }
       setPreview(res.preview);
+      setExcludedMeetingIds(new Set());
       setConfirmChecked(false);
       triggerToast(
         _t(
@@ -562,31 +575,53 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                 ) : (
                   preview.zoomMeetings.map((m) => (
                     <div key={m.id} className="px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="font-semibold text-text-main truncate" dir="ltr">
-                          {m.topic}
-                        </div>
-                        <div className="text-[11px] text-text-muted font-mono flex flex-wrap gap-x-2 gap-y-0.5 tabular-nums" dir="ltr">
-                          <span>ID {m.id}</span>
-                          {m.startTime && <span>· {m.startTime}</span>}
-                          <span>· {m.isRecurring ? 'Recurring' : `Type ${m.type}`}</span>
-                          {m.associatedGroupName ? (
-                            <span className="text-primary font-sans font-semibold">
-                              · {m.associatedGroupName}
-                            </span>
-                          ) : (
-                            <span className="text-text-muted font-sans">· External / Manual</span>
-                          )}
+                      <div className="min-w-0 flex items-start gap-2 flex-1">
+                        {/* BUG-14: per-meeting exclusion — only associated, non-live meetings are deletable at all. */}
+                        {!m.isLive && m.associationSource !== 'unreferenced_external_or_manual' && (
+                          <label className="flex items-center gap-1 shrink-0 pt-0.5 cursor-pointer" title={_t('استثناء هذا الاجتماع من الحذف', 'Exclude this meeting from deletion')}>
+                            <input
+                              type="checkbox"
+                              checked={excludedMeetingIds.has(m.id)}
+                              onChange={() => handleToggleExcludeMeeting(m.id)}
+                              className="w-4 h-4 rounded accent-rose-600 shrink-0"
+                            />
+                            <span className="text-[11px] font-semibold text-text-muted">{_t('استثناء', 'Exclude')}</span>
+                          </label>
+                        )}
+                        <div className="min-w-0">
+                          <div className="font-semibold text-text-main truncate" dir="ltr">
+                            {m.topic}
+                          </div>
+                          <div className="text-[11px] text-text-muted font-mono flex flex-wrap gap-x-2 gap-y-0.5 tabular-nums" dir="ltr">
+                            <span>ID {m.id}</span>
+                            {m.startTime && <span>· {m.startTime}</span>}
+                            <span>· {m.isRecurring ? 'Recurring' : `Type ${m.type}`}</span>
+                            {m.associatedGroupName ? (
+                              <span className="text-primary font-sans font-semibold">
+                                · {m.associatedGroupName}
+                              </span>
+                            ) : (
+                              <span className="text-text-muted font-sans">· External / Manual</span>
+                            )}
+                          </div>
                         </div>
                       </div>
                       <span
                         className={`text-xs font-semibold shrink-0 ${
                           m.isLive
                             ? 'text-amber-600 dark:text-amber-400'
-                            : 'text-rose-600 dark:text-rose-400'
+                            : m.willDelete
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
                         }`}
                       >
-                        {m.isLive ? _t('جارٍ الآن · محمي', 'Live · Protected') : _t('سيُحذف', 'Will delete')}
+                        {m.isLive
+                          ? _t('جارٍ الآن · محمي', 'Live · Protected')
+                          : m.excludedByUser
+                            ? _t('مستثنى · لن يُحذف', 'Excluded · Won\u2019t delete')
+                            : m.willDelete
+                              ? _t('سيُحذف', 'Will delete')
+                              : _t('محفوظ · لن يُحذف', 'Kept · Won\u2019t delete')}
                       </span>
                     </div>
                   ))
@@ -835,6 +870,12 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                       `بعد التحقق من خلو Zoom من الاجتماعات القديمة، سيتم إنشاء ${preview.activeGluckOnlineSessionsCount} اجتماع Glück جديد وإعادة مزامنة تقويم Google. لن يتم حذف ${preview.calendarEventsUntouchedCount} حدث تقويم غير مرتبط أو أي بيانات طلاب أو حصص أو مدفوعات.`,
                       `After verifying old Zoom meetings are empty, Glück will rebuild ${preview.activeGluckOnlineSessionsCount} active online session meeting(s) and re-sync Google Calendar. ${preview.calendarEventsUntouchedCount} unrelated Calendar event(s) and all student/lesson/payment/attendance records remain untouched.`
                     )}
+              </p>
+              <p className="text-[11px] text-text-muted">
+                {_t(
+                  'ملاحظة: لقطة الاسترداد تحفظ روابط الاجتماعات المحذوفة للرجوع إليها فقط، ولا تعيد إنشاء أي اجتماع محذوف — الحذف نهائي ولا يمكن التراجع عنه.',
+                  'Note: the recovery snapshot only saves the deleted meetings\u2019 links for reference — it cannot re-create a deleted meeting. Deletion is permanent and cannot be undone.'
+                )}
               </p>
             </div>
 

@@ -4,10 +4,15 @@
  * Tests:
  * 1. Asset verification for all 36 WebP assets (magic bytes, dimensions, non-empty).
  * 2. 34-Game Registry completeness (11 Team + 23 Solo).
- * 3. Audio synthesis keys and German voice feedback dictionary.
+ * 3. Audio synthesis keys and German voice feedback dictionary, read from the
+ *    real sound library (src/utils/lernstudioAudioUtils.ts) — the old version
+ *    asserted the length of its own hardcoded list, which proved nothing.
  * 4. Settings persistence (localStorage mock test for Full/Reduced/Off & sound toggle).
  * 5. Game effects intensity scaling (Full -> 100%, Reduced -> 35%, Off -> 0%).
  * 6. Component exports and route safety.
+ * 7. Real template-game scoring: the 10 solo template games award +100 per
+ *    correct answer (the old toy streak model tested a local re-implementation,
+ *    not the shipped code).
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -113,20 +118,28 @@ async function run() {
   }
   assert(validWebpCount === 36, 'All 36 asset files exist with valid WebP RIFF headers', `${validWebpCount}/36 valid`);
 
-  // 3. Verify Audio Synthesizer Keys
+  // 3. Verify Audio Synthesizer Keys — read from the REAL sound library
+  // (src/utils/lernstudioAudioUtils.ts), not from a hardcoded list: the old
+  // check asserted its own array's length and passed even if the library
+  // defined none of those keys.
   console.log('\n--- 2. Audio & German Voice Engine Keys ---');
-  const expectedAudioKeys = [
-    'click', 'correct', 'wrong', 'victory', 'laser', 'flip', 'match',
-    'rev', 'combo', 'hammer', 'pop', 'splash', 'coin', 'tick',
-    'whoosh', 'applause', 'countdown', 'powerup', 'buzzer', 'draw', 'level_up'
-  ];
-  assert(expectedAudioKeys.length >= 21, 'Synthesized sound library contains at least 21 educational sound effects', `${expectedAudioKeys.length} sound effects`);
+  const audioSrc = await fs.readFile(path.resolve(process.cwd(), 'src/utils/lernstudioAudioUtils.ts'), 'utf8');
+  const soundTypeBlock = audioSrc.match(/export type LernstudioSoundType =([\s\S]*?);/)?.[1] || '';
+  const realSoundKeys = [...soundTypeBlock.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  assert(realSoundKeys.length >= 20, 'Synthesized sound library contains at least 20 educational sound effects', `${realSoundKeys.length} sound effects`);
+  for (const key of ['correct', 'wrong', 'victory', 'pop', 'laser', 'splash']) {
+    assert(realSoundKeys.includes(key), `Sound library defines '${key}'`, key);
+  }
 
+  // NOTE: 'Richtig!' is not a spoken phrase — the 'richtig' key maps to
+  // 'Super!' in the germanPhrases map, so it is not expected here.
   const expectedGermanPhrases = [
-    'Richtig!', 'Super!', 'Fantastisch!', 'Weiter so!', 'Geschafft!',
+    'Super!', 'Fantastisch!', 'Weiter so!', 'Geschafft!',
     'Du hast gewonnen!', 'Versuch es noch einmal!'
   ];
-  assert(expectedGermanPhrases.length === 7, 'German voice feedback phrases cover all educational game outcomes', `${expectedGermanPhrases.length} phrases`);
+  for (const phrase of expectedGermanPhrases) {
+    assert(audioSrc.includes(`'${phrase}'`), `German voice feedback includes '${phrase}'`, phrase);
+  }
 
   // 4. Verify Animation Intensity Scaling
   console.log('\n--- 3. Animation Modes & Preference Scaling ---');
@@ -161,32 +174,22 @@ async function run() {
   const loaded2 = loadSettings();
   assert(loaded2.soundEnabled === true && loaded2.animationIntensity === 'Off', 'Settings toggle persistence works (sound: true, animation: Off)');
 
-  // 6. Verify Gameplay Score and Streak Mechanics
+  // 6. Verify Gameplay Scoring — check the REAL template games award +100
+  // per correct answer. (The old check ran a toy streak model defined in
+  // this file, which tested nothing about the shipped code.)
   console.log('\n--- 5. Game Logic, Scoring & Streak Progressions ---');
-  let score = 0;
-  let streak = 0;
-  let maxStreak = 0;
-
-  function handleAnswer(isCorrect) {
-    if (isCorrect) {
-      score += 10 + streak * 2;
-      streak += 1;
-      if (streak > maxStreak) maxStreak = streak;
-    } else {
-      streak = 0;
-    }
+  const soloTemplateGames = [
+    'LernstudioBridgeBuilderGame', 'LernstudioColorMasterGame',
+    'LernstudioFactoryMachineGame', 'LernstudioFollowCluesGame',
+    'LernstudioRobotRepairGame', 'LernstudioRocketCountdownGame',
+    'LernstudioSubmarineGame', 'LernstudioVendingMachineGame',
+    'LernstudioWordRhythmGame', 'LernstudioWordWashGame'
+  ];
+  for (const game of soloTemplateGames) {
+    const gameSrc = await fs.readFile(
+      path.resolve(process.cwd(), 'src/shared/components/games', `${game}.tsx`), 'utf8');
+    assert(gameSrc.includes('score + 100'), `${game} awards +100 per correct answer`, game);
   }
-
-  handleAnswer(true); // +10, streak 1
-  handleAnswer(true); // +12, streak 2
-  handleAnswer(true); // +14, streak 3
-  assert(score === 36 && streak === 3 && maxStreak === 3, 'Consecutive correct answers trigger multiplier streaks', `Score: ${score}, Streak: ${streak}`);
-
-  handleAnswer(false); // streak reset, score preserved
-  assert(score === 36 && streak === 0 && maxStreak === 3, 'Incorrect answer resets streak without wiping accumulated score', `Score: ${score}, Streak: ${streak}`);
-
-  handleAnswer(true); // +10, streak 1
-  assert(score === 46 && streak === 1, 'Subsequent correct answer restarts streak progression cleanly', `Score: ${score}, Streak: ${streak}`);
 
   // Summary
   console.log('\n' + '='.repeat(80));

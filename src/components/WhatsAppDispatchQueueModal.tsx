@@ -293,6 +293,19 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   const [skippedSet, setSkippedSet] = useState<Set<string>>(new Set());
   const [currentIndex, setCurrentIndex] = useState<number>(0);
   const [copiedNotice, setCopiedNotice] = useState<boolean>(false);
+  // BUG-07 fix: opening WhatsApp is NOT a send. After wa.me opens, the
+  // teacher must explicitly confirm the message was actually sent before
+  // anything is recorded as "sent". Pending = waiting for that confirm.
+  const [pendingSendConfirm, setPendingSendConfirm] = useState<{
+    studentId: string;
+    studentName: string;
+    lessonId: string;
+    dateStr: string;
+    recipient: 'parent' | 'student';
+    timeStr: string;
+  } | null>(null);
+  // BUG-07/F1 fix: a failed save-to-phone must surface instead of a dead click.
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [editedPreviewText, setEditedPreviewText] = useState<string>('');
   const [isEditingActiveMessage, setIsEditingActiveMessage] = useState<boolean>(false);
 
@@ -504,60 +517,90 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     // 2. Save report to phone internal folder (Documents/Gluck_Lernstudio/Parent_Reports) BEFORE sharing to WhatsApp
     const phoneToUse = activeContact.cleanForUrl || activeContact.contact;
     const reportDate = effectiveDateStr === 'all' ? activeStudentLesson.date : effectiveDateStr;
-    await saveToPhoneSubfolderAndRegister({
-      title: `تقرير ${recipientTarget === 'student' ? 'طالب' : 'ولي أمر'} (طابور واتساب): ${activeStudent.name}`,
-      fileName: `Queue_Report_${activeStudent.name}_${reportDate || getLocalDateStr()}.txt`,
-      category: 'parent_reports',
-      actionType: 'whatsapp',
-      format: 'txt',
-      textContent: textToSend,
-      studentId: activeStudent.id,
-      studentName: activeStudent.name,
-      groupId: activeStudentLesson.groupId,
-      groupName: activeStudentLesson.groupName || activeStudentLesson.title,
-      recipientPhone: phoneToUse
-    });
+    try {
+      await saveToPhoneSubfolderAndRegister({
+        title: `تقرير ${recipientTarget === 'student' ? 'طالب' : 'ولي أمر'} (طابور واتساب): ${activeStudent.name}`,
+        fileName: `Queue_Report_${activeStudent.name}_${reportDate || getLocalDateStr()}.txt`,
+        category: 'parent_reports',
+        actionType: 'whatsapp',
+        format: 'txt',
+        textContent: textToSend,
+        studentId: activeStudent.id,
+        studentName: activeStudent.name,
+        groupId: activeStudentLesson.groupId,
+        groupName: activeStudentLesson.groupName || activeStudentLesson.title,
+        recipientPhone: phoneToUse
+      });
+      setSaveError(null);
+    } catch (e) {
+      // F1 fix: a failed save used to abort the whole handler silently (dead
+      // click). Show the error, but still open WhatsApp — the message itself
+      // was already copied to the clipboard above.
+      console.warn('Saving report copy to phone failed:', e);
+      setSaveError(_t('تعذّر حفظ نسخة التقرير على الهاتف — يمكنك إرسال الرسالة، لكن النسخة المحفوظة غير مضمونة.', 'Could not save a copy of the report on the phone — you can still send the message, but the saved copy is not guaranteed.', 'Kopie des Berichts konnte nicht auf dem Handy gespeichert werden – du kannst die Nachricht trotzdem senden.'));
+    }
 
     // 3. Open WhatsApp wa.me link
     const url = buildWhatsAppUrl(phoneToUse, textToSend);
     window.open(url, '_blank');
 
-    // 3. Mark as sent with local time
-    const now = new Date();
-    const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const newSent = { ...sentMap, [activeStudent.id]: timeStr };
+    // BUG-07 fix: opening WhatsApp is NOT a send. Record nothing yet —
+    // the teacher confirms the actual send in the banner below, and only
+    // then is the student marked "sent" (see handleConfirmSent).
+    const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    setPendingSendConfirm({
+      studentId: activeStudent.id,
+      studentName: activeStudent.name,
+      lessonId: activeStudentLesson.id,
+      dateStr: effectiveDateStr === 'all' ? activeStudentLesson.date : effectiveDateStr,
+      recipient: recipientTarget,
+      timeStr
+    });
+  };
+
+  // CONFIRM-SENT HANDLER — runs only after the teacher confirms they
+  // actually sent the WhatsApp message. This is the ONLY place a queue
+  // student is marked "sent" / recorded as dispatched.
+  const handleConfirmSent = () => {
+    if (!pendingSendConfirm) return;
+    const { studentId, lessonId, dateStr, recipient, timeStr } = pendingSendConfirm;
+    const lessonForDispatch = lessons.find(l => l.id === lessonId) || activeStudentLesson;
+
+    const newSent = { ...sentMap, [studentId]: timeStr };
     const newSkipped = new Set<string>(skippedSet);
-    newSkipped.delete(activeStudent.id);
+    newSkipped.delete(studentId);
 
     setSentMap(newSent);
     setSkippedSet(newSkipped);
     syncToStorage(newSent, newSkipped);
 
-    // 4. Two-way Cross-Modal Dispatch Record
+    // Two-way Cross-Modal Dispatch Record
     recordStudentReportDispatched(
-      activeStudentLesson.id,
-      activeStudent.id,
-      effectiveDateStr === 'all' ? activeStudentLesson.date : effectiveDateStr,
-      recipientTarget,
+      lessonId,
+      studentId,
+      dateStr,
+      recipient,
       'queue',
       timeStr
     );
 
-    if (activeStudentLesson.id && updateLesson) {
-      updateLesson(activeStudentLesson.id, {
+    if (lessonId && updateLesson && lessonForDispatch) {
+      updateLesson(lessonId, {
         whatsAppDispatchedStudents: {
-          ...(activeStudentLesson.whatsAppDispatchedStudents || {}),
-          [activeStudent.id]: timeStr
+          ...(lessonForDispatch.whatsAppDispatchedStudents || {}),
+          [studentId]: timeStr
         }
       });
     }
 
-    // 5. Sound feedback
+    // Sound feedback
     try {
       playLernstudioSound('combo_ding');
     } catch {}
 
-    // 6. Auto advance to next pending
+    setPendingSendConfirm(null);
+
+    // Auto advance to next pending
     advanceToNextPending(currentIndex, newSent, newSkipped);
   };
 
@@ -589,8 +632,10 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     }
   };
 
-  // MARK ALL AS SENT
+  // MARK ALL AS SENT — BUG-07/I1 fix: forging a whole queue's dispatch log
+  // needs an explicit confirmation (the neighboring Reset button has one).
   const handleMarkAllSent = () => {
+    if (!window.confirm(_t('وسم كل طلاب الطابور كمرسلين؟ تأكد أنك أرسلت الرسائل فعلاً على واتساب — سيُسجَّل إرسال لكل طالب.', 'Mark every student in the queue as sent? Make sure you actually sent the messages on WhatsApp — a dispatch will be recorded for each student.', 'Alle Schüler der Warteschlange als gesendet markieren? Bitte sicherstellen, dass die Nachrichten wirklich über WhatsApp gesendet wurden – für jeden Schüler wird ein Versand vermerkt.'))) return;
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const newSent: Record<string, string> = {};
     queueStudents.forEach(st => {
@@ -995,6 +1040,50 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                       Ctrl + Enter ↵
                     </span>
                   </button>
+
+                  {/* BUG-07 fix: confirm the actual send — nothing is recorded
+                      as "sent" until the teacher taps "Yes, sent". */}
+                  {pendingSendConfirm && (
+                    <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl p-2.5 space-y-2">
+                      <p className="text-xs font-bold text-amber-800 dark:text-amber-200">
+                        {_t(
+                          `هل أرسلت الرسالة لـ ${pendingSendConfirm.studentName} على واتساب فعلاً؟`,
+                          `Did you actually send the message to ${pendingSendConfirm.studentName} on WhatsApp?`,
+                          `Hast du die Nachricht an ${pendingSendConfirm.studentName} wirklich über WhatsApp gesendet?`
+                        )}
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleConfirmSent}
+                          className="flex-1 py-1.5 px-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black cursor-pointer"
+                        >
+                          {_t('✅ نعم، تم الإرسال', '✅ Yes, sent', '✅ Ja, gesendet')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingSendConfirm(null)}
+                          className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
+                        >
+                          {_t('❌ لا، لم أرسل بعد', '❌ No, not yet', '❌ Nein, noch nicht')}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* F1 fix: surface a failed save-to-phone instead of a dead click. */}
+                  {saveError && (
+                    <div className="bg-rose-500/10 border border-rose-500/40 rounded-xl px-2.5 py-2 flex items-start justify-between gap-2">
+                      <span className="text-xs font-bold text-rose-700 dark:text-rose-300">{saveError}</span>
+                      <button
+                        type="button"
+                        onClick={() => setSaveError(null)}
+                        className="text-rose-500 text-xs font-black cursor-pointer shrink-0"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  )}
 
                   <div className="flex items-center gap-2">
                     <button

@@ -29,6 +29,14 @@ export interface TemplateChoice {
   isCorrect: boolean;
 }
 
+/**
+ * Pass threshold shared by every template game (solo + team), mirroring
+ * GameRunner's `accuracy >= 60`. `passed` in a completion payload must come
+ * from first-attempt accuracy — never from "the last answer was right" and
+ * never from "some team scored > 0". (Audit BUG-11/12, 2026-11-29.)
+ */
+export const TEMPLATE_GAME_PASS_THRESHOLD = 60;
+
 export interface TemplateQuestion {
   id: string;
   prompt: string;
@@ -203,6 +211,16 @@ export function useTemplateGameSession(
     if (isCorrect) correctCountRef.current += 1;
   }, []);
 
+  /**
+   * First-attempt accuracy (0–100) from the attempts recorded so far.
+   * Retry-round answers must NOT call recordAttempt, so this stays the
+   * first-attempt accuracy GameRunner's `passed` rule is based on.
+   */
+  const getAccuracy = useCallback((): number => {
+    const attempts = Math.max(1, attemptsCountRef.current);
+    return Math.min(100, Math.round((correctCountRef.current / attempts) * 100));
+  }, []);
+
   const reportCompletion = useCallback(
     (params: {
       score: number;
@@ -213,8 +231,7 @@ export function useTemplateGameSession(
       if (completedRef.current) return;
       completedRef.current = true;
       if (!onGameComplete) return;
-      const attempts = Math.max(1, attemptsCountRef.current);
-      const accuracy = Math.min(100, Math.round((correctCountRef.current / attempts) * 100));
+      const accuracy = getAccuracy();
       onGameComplete({
         setId: set.id,
         gameMode,
@@ -227,7 +244,7 @@ export function useTemplateGameSession(
         difficulty
       });
     },
-    [onGameComplete, gameMode, difficulty]
+    [onGameComplete, gameMode, difficulty, getAccuracy]
   );
 
   const resetSession = useCallback(() => {
@@ -254,6 +271,7 @@ export function useTemplateGameSession(
     safeSpeak,
     recordAttempt,
     reportCompletion,
-    resetSession
+    resetSession,
+    getAccuracy
   };
 }

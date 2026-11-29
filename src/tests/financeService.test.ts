@@ -12,6 +12,9 @@ import { FinanceAccount, FinanceTransaction, PaymentRecord } from '../types';
 
 export function runFinanceServiceTests(): { passed: boolean; log: string[] } {
   const log: string[] = [];
+  // `passed` stays true only if every node:assert below passes: a failed
+  // assert throws and this function never reaches its return.
+  let passed = true;
 
   const accA: FinanceAccount = {
     id: 'acc_a',
@@ -235,9 +238,10 @@ export function runFinanceServiceTests(): { passed: boolean; log: string[] } {
   assert.equal(nextActive.find(p => p.id === 'pay_quick_1')?.amountPaid, 400, 'Active state updated in sync with fullPaymentsRef');
   log.push('[PASS] Fix #3: applyFullPaymentsUpdate keeps fullPaymentsRef and active payments in sync');
 
-  return { passed: true, log };
+  return { passed, log };
 }
 
 const result = runFinanceServiceTests();
 result.log.forEach(line => console.log(line));
+process.exit(result.passed ? 0 : 1);
 

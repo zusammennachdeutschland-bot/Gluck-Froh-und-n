@@ -15,6 +15,9 @@ interface TestEntity extends SyncableRecord {
 
 export function runMergeEngineTests(): { passed: boolean; log: string[] } {
   const log: string[] = [];
+  // `passed` stays true only if every node:assert below passes: a failed
+  // assert throws and this function never reaches its return.
+  let passed = true;
 
   // 1. Insert new incoming records and count created/deleted accurately
   const initialLocal: TestEntity[] = [
@@ -217,9 +220,10 @@ export function runMergeEngineTests(): { passed: boolean; log: string[] } {
 
   log.push('[PASS] Lesson status sync preserves progressions, intentional reverts to scheduled, cancelled/pending_action priority, and slot deduplication');
 
-  return { passed: true, log };
+  return { passed, log };
 }
 
 const result = runMergeEngineTests();
 result.log.forEach(line => console.log(line));
+process.exit(result.passed ? 0 : 1);
 

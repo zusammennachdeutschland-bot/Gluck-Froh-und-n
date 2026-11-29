@@ -20,7 +20,7 @@ export const FinanceStudentPayments: React.FC = () => {
     students, groups, lessons, payments, profile, 
     markCyclePaymentPaid, markCyclePaymentNotYet, updateLessonPaymentStatus,
     recordAdvancePayment, exemptCyclePayment, exemptSingleLesson,
-    t, _t, financeAccounts, reportLanguage, setReportLanguage
+    t, _t, financeAccounts, reportLanguage, setReportLanguage, triggerToast
   } = useApp();
 
   const [selectedGroupForProfile, setSelectedGroupForProfile] = useState<Group | null>(null);
@@ -572,9 +572,15 @@ export const FinanceStudentPayments: React.FC = () => {
     /* confetti removed */
   };
 
+  // BUG-09 fix: a lesson with no recorded price is NEVER assumed to cost
+  // 200 EGP. Block with an explicit error instead of a fictional payment.
   const handleMarkSingleLessonPaid = (lesson: Lesson) => {
+    if (lesson.amountDue === undefined || lesson.amountDue === null) {
+      triggerToast(_t('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل تعليمها مدفوعة', 'This lesson has no price recorded — enter its price before marking it paid', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'));
+      return;
+    }
     const targetAccId = getCardAccountId(`lesson_${lesson.id}`, lesson.groupId);
-    const due = lesson.amountDue || 200;
+    const due = lesson.amountDue;
     updateLessonPaymentStatus(lesson.id, 'paid', due, targetAccId);
     /* confetti removed */
   };

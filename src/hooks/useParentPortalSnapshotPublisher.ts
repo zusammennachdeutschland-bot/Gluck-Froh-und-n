@@ -24,11 +24,11 @@ import {
 import { buildParentPortalSnapshotForStudent } from '../services/parentPortalSnapshotPublisher';
 
 export function useParentPortalSnapshotPublisher(): void {
-  const { students, groups, lessons, groupWeeklySessions, payments } = useApp();
+  const { students, groups, lessons, groupWeeklySessions, payments, getFullLessonsSnapshot } = useApp();
   const publishedHashesRef = useRef<Map<string, string>>(new Map());
   const retryAfterRef = useRef<Map<string, number>>(new Map());
-  const dataRef = useRef({ students, groups, lessons, groupWeeklySessions, payments });
-  dataRef.current = { students, groups, lessons, groupWeeklySessions, payments };
+  const dataRef = useRef({ students, groups, lessons, groupWeeklySessions, payments, getFullLessonsSnapshot });
+  dataRef.current = { students, groups, lessons, groupWeeklySessions, payments, getFullLessonsSnapshot };
 
   useEffect(() => {
     let cancelled = false;
@@ -44,8 +44,14 @@ export function useParentPortalSnapshotPublisher(): void {
         groups: g,
         lessons: l,
         groupWeeklySessions: ws,
-        payments: p
+        payments: p,
+        getFullLessonsSnapshot: getFull
       } = dataRef.current;
+      // BUG-16/R4: attendance (and last-5 / open-homework) must be counted
+      // from the FULL lessons history, not the 60-day RAM window in `lessons`
+      // — otherwise the counts shrink as completed+paid lessons age out of
+      // RAM. getFullLessonsSnapshot() reads fullLessonsRef (dl_lessons mirror).
+      const fullLessons = getFull ? getFull() : (l || []);
       const groupsById = new Map((g || []).map((gr) => [gr.id, gr]));
       for (const student of s || []) {
         if (cancelled) return;
@@ -56,7 +62,7 @@ export function useParentPortalSnapshotPublisher(): void {
         const snapshot = buildParentPortalSnapshotForStudent(
           student,
           groupsById.get(student.groupId),
-          l || [],
+          fullLessons,
           g || [],
           ws || [],
           p || []

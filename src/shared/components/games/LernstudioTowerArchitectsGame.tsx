@@ -1,11 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import { ArrowLeft, Volume2, RotateCcw, Building2, Clock } from 'lucide-react';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
-import { TemplateChoice, useTemplateGameSession } from './useTemplateGameQuestions';
+import { TEMPLATE_GAME_PASS_THRESHOLD, TemplateChoice, useTemplateGameSession } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -57,7 +57,8 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
     safeSpeak,
     recordAttempt,
     reportCompletion,
-    resetSession
+    resetSession,
+    getAccuracy
   } = useTemplateGameSession('tower_architects', set, language, gameConfig, onGameComplete);
 
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -68,6 +69,13 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
   const [isAnswerSubmitted, setIsAnswerSubmitted] = useState(false);
   const [isCorrect, setIsCorrect] = useState<boolean | null>(null);
   const [isVictory, setIsVictory] = useState(false);
+  const [isGameOver, setIsGameOver] = useState(false);
+  // BUG-12 retry round: indices of questions missed on the first pass, asked
+  // once more after the main deck runs out (practice only — see advanceAfterAnswer).
+  const wrongIndicesRef = useRef<number[]>([]);
+  const retryQueueRef = useRef<number[]>([]);
+  const retryPosRef = useRef(0);
+  const isRetryRoundRef = useRef(false);
 
   const totalQuestions = questions.length;
   const currentQuestion = questions[currentIndex];
@@ -78,16 +86,16 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
   }, [teamNames.length]);
 
   useEffect(() => {
-    if (currentQuestion && !isVictory) {
+    if (currentQuestion && !isVictory && !isGameOver) {
       const timer = scheduleTimeout(() => {
         safeSpeak(currentQuestion.speakText);
       }, 300);
       return () => clearTimeout(timer);
     }
-  }, [currentIndex, isVictory, currentQuestion, scheduleTimeout, safeSpeak]);
+  }, [currentIndex, isVictory, isGameOver, currentQuestion, scheduleTimeout, safeSpeak]);
 
   useEffect(() => {
-    if (!effectiveTimerSeconds || isVictory || isAnswerSubmitted || !currentQuestion) return;
+    if (!effectiveTimerSeconds || isVictory || isGameOver || isAnswerSubmitted || !currentQuestion) return;
     setTimeLeft(effectiveTimerSeconds);
     const interval = setInterval(() => {
       setTimeLeft((prev) => {
@@ -100,13 +108,22 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
       });
     }, 1000);
     return () => clearInterval(interval);
-  }, [currentIndex, effectiveTimerSeconds, isVictory, isAnswerSubmitted]);
+  }, [currentIndex, effectiveTimerSeconds, isVictory, isGameOver, isAnswerSubmitted]);
 
   const finishMatch = (finalFloors: number[]) => {
-    setIsVictory(true);
-    safePlaySound('victory');
-    safePlayVoiceFeedback('victory');
-    triggerCelebration('اكتمل بناء الأبراج الشاهقة! 🏙️', 'هندسة معمارية مبدعة!');
+    // BUG-12: `passed` comes from first-attempt accuracy (>= 60%, like
+    // GameRunner) — not from "some team scored". Below the threshold the
+    // match is genuinely lost instead of always showing a victory.
+    const passed = getAccuracy() >= TEMPLATE_GAME_PASS_THRESHOLD;
+    if (passed) {
+      setIsVictory(true);
+      safePlaySound('victory');
+      safePlayVoiceFeedback('victory');
+      triggerCelebration('اكتمل بناء الأبراج الشاهقة! 🏙️', 'هندسة معمارية مبدعة!');
+    } else {
+      setIsGameOver(true);
+      safePlaySound('wrong');
+    }
     const teamScoresMap: Record<string, number> = {};
     teamNames.forEach((name, idx) => {
       teamScoresMap[name] = (finalFloors[idx] || 0) * 100;
@@ -115,30 +132,67 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
     reportCompletion({
       score: best,
       maxScore: Math.max(100, Math.ceil(totalQuestions / teamNames.length) * 100),
-      passed: best > 0,
+      passed,
       teamScores: teamScoresMap
     });
   };
 
-  const handleAdvanceWrong = (currentFloors: number[]) => {
-    if (isAnswerSubmitted || isVictory) return;
-    setIsAnswerSubmitted(true);
-    setIsCorrect(false);
-    recordAttempt(false);
-    safePlaySound('wrong');
-    safePlayVoiceFeedback('wrong');
-
-    scheduleTimeout(() => {
-      if (currentIndex + 1 >= totalQuestions) {
-        finishMatch(currentFloors);
-      } else {
-        setCurrentIndex((prev) => prev + 1);
-        setActiveTeam((prev) => (prev + 1) % teamNames.length);
+  // BUG-12: advances after an answer. A wrong first-pass answer is queued
+  // for one practice retry round after the main deck runs out (GameRunner
+  // style): retry answers earn no points and do not count toward accuracy.
+  const advanceAfterAnswer = (currentFloors: number[]) => {
+    if (isRetryRoundRef.current) {
+      const nextPos = retryPosRef.current + 1;
+      if (nextPos < retryQueueRef.current.length) {
+        retryPosRef.current = nextPos;
+        setCurrentIndex(retryQueueRef.current[nextPos]);
         setIsAnswerSubmitted(false);
         setSelectedChoice(null);
         setIsCorrect(null);
         setTimeLeft(effectiveTimerSeconds);
+      } else {
+        finishMatch(currentFloors);
       }
+      return;
+    }
+    if (currentIndex + 1 >= totalQuestions) {
+      if (wrongIndicesRef.current.length > 0) {
+        retryQueueRef.current = [...wrongIndicesRef.current];
+        retryPosRef.current = 0;
+        isRetryRoundRef.current = true;
+        setCurrentIndex(retryQueueRef.current[0]);
+        setIsAnswerSubmitted(false);
+        setSelectedChoice(null);
+        setIsCorrect(null);
+        setTimeLeft(effectiveTimerSeconds);
+      } else {
+        finishMatch(currentFloors);
+      }
+      return;
+    }
+    setCurrentIndex((prev) => prev + 1);
+    setActiveTeam((prev) => (prev + 1) % teamNames.length);
+    setIsAnswerSubmitted(false);
+    setSelectedChoice(null);
+    setIsCorrect(null);
+    setTimeLeft(effectiveTimerSeconds);
+  };
+
+  const handleAdvanceWrong = (currentFloors: number[]) => {
+    if (isAnswerSubmitted || isVictory || isGameOver) return;
+    setIsAnswerSubmitted(true);
+    setIsCorrect(false);
+    if (!isRetryRoundRef.current) {
+      recordAttempt(false);
+      if (!wrongIndicesRef.current.includes(currentIndex)) {
+        wrongIndicesRef.current.push(currentIndex);
+      }
+    }
+    safePlaySound('wrong');
+    safePlayVoiceFeedback('wrong');
+
+    scheduleTimeout(() => {
+      advanceAfterAnswer(currentFloors);
     }, 1400);
   };
 
@@ -152,32 +206,24 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
   }
 
   const handleSelectChoice = (choice: TemplateChoice) => {
-    if (isAnswerSubmitted || isVictory) return;
+    if (isAnswerSubmitted || isVictory || isGameOver) return;
     setSelectedChoice(choice.id);
     setIsAnswerSubmitted(true);
-    recordAttempt(choice.isCorrect);
+    if (!isRetryRoundRef.current) recordAttempt(choice.isCorrect);
 
     if (choice.isCorrect) {
       setIsCorrect(true);
       safePlaySound('correct');
       safePlayVoiceFeedback('correct');
       triggerSparkles(50, 45, '#f59e0b');
-      triggerScorePopup('+1 🏙️', 50, 35, 'positive');
+      if (!isRetryRoundRef.current) triggerScorePopup('+1 🏙️', 50, 35, 'positive');
       const nextFloors = [...towerFloors];
       nextFloors[activeTeam] = (nextFloors[activeTeam] || 0) + 1;
-      setTowerFloors(nextFloors);
+      // Retry round is practice only: no floor is earned for a re-answered question.
+      if (!isRetryRoundRef.current) setTowerFloors(nextFloors);
 
       scheduleTimeout(() => {
-        if (currentIndex + 1 >= totalQuestions) {
-          finishMatch(nextFloors);
-        } else {
-          setCurrentIndex((prev) => prev + 1);
-          setActiveTeam((prev) => (prev + 1) % teamNames.length);
-          setIsAnswerSubmitted(false);
-          setSelectedChoice(null);
-          setIsCorrect(null);
-          setTimeLeft(effectiveTimerSeconds);
-        }
+        advanceAfterAnswer(isRetryRoundRef.current ? towerFloors : nextFloors);
       }, 1200);
     } else {
       handleAdvanceWrong(towerFloors);
@@ -186,6 +232,10 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
 
   const handleRestart = () => {
     resetSession();
+    wrongIndicesRef.current = [];
+    retryQueueRef.current = [];
+    retryPosRef.current = 0;
+    isRetryRoundRef.current = false;
     setCurrentIndex(0);
     setActiveTeam(0);
     setTowerFloors(teamNames.map(() => 0));
@@ -194,6 +244,7 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
     setSelectedChoice(null);
     setIsCorrect(null);
     setIsVictory(false);
+    setIsGameOver(false);
   };
 
   const bestFloors = Math.max(0, ...towerFloors);
@@ -218,7 +269,7 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
 
         <div className="flex items-center gap-2 flex-wrap">
           <SettingsBar />
-          {effectiveTimerSeconds > 0 && !isVictory && (
+          {effectiveTimerSeconds > 0 && !isVictory && !isGameOver && (
             <span className={`px-3 py-1.5 rounded-xl font-black text-xs flex items-center gap-1 ${timeLeft <= 4 ? 'bg-red-500/20 text-red-500 animate-pulse' : 'bg-surface-hover text-text-main'}`}>
               <Clock className="w-3.5 h-3.5" /> {timeLeft}s
             </span>
@@ -239,7 +290,7 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
       </div>
 
       {/* Main Stage */}
-      {!isVictory ? (
+      {!isVictory && !isGameOver ? (
         <div className="max-w-2xl w-full mx-auto my-auto space-y-5">
           <GameStageBanner
             mode="tower_architects"
@@ -327,10 +378,14 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
         /* Victory Screen */
         <div className="max-w-md w-full mx-auto my-auto bg-surface border border-surface-border p-8 rounded-3xl text-center space-y-6 shadow-2xl animate-scale-up">
           <div className="flex justify-center">
-            <SharedVictoryTrophyArt className="w-28 h-28 rounded-3xl shadow-xl border-2 border-amber-400/50" />
+            {isVictory ? (
+              <SharedVictoryTrophyArt className="w-28 h-28 rounded-3xl shadow-xl border-2 border-amber-400/50" />
+            ) : (
+              <div className="w-28 h-28 rounded-3xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-center text-5xl">💔</div>
+            )}
           </div>
           <div className="space-y-2">
-            <h2 className="text-2xl font-black text-text-main">{language === 'ar' ? `فوز ${winningTeamName}! 🏙️🎉` : `${winningTeamName} Victory! 🏙️🎉`}</h2>
+            <h2 className="text-2xl font-black text-text-main">{isVictory ? (language === 'ar' ? `فوز ${winningTeamName}! 🏙️🎉` : `${winningTeamName} Victory! 🏙️🎉`) : (language === 'ar' ? 'انتهت المباراة — الدقة أقل من 60%، حاولوا مرة أخرى! 💔' : 'Match over — accuracy below 60%, try again! 💔')}</h2>
             <div className="text-xs font-bold text-text-muted space-y-1">
               {teamNames.map((name, idx) => (
                 <p key={idx}>{name}: {towerFloors[idx] || 0} {floorLabel}</p>

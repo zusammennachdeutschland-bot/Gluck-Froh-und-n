@@ -217,6 +217,7 @@ interface AppContextType {
 
   // Recently Deleted (Soft Delete)
   recentlyDeleted: RecentlyDeletedData;
+  setRecentlyDeleted: React.Dispatch<React.SetStateAction<RecentlyDeletedData>>;
   restoreItem: (type: 'student' | 'group' | 'lesson', id: string) => void;
   permanentlyDeleteItem: (type: 'student' | 'group' | 'lesson', id: string) => void;
   clearRecentlyDeleted: () => void;
@@ -522,14 +523,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return (saved === 'dark' || saved === 'amoled' || saved === 'light' || saved === 'tinted') ? saved : 'light';
   });
 
-  const setTheme = (t: 'light' | 'dark' | 'amoled' | 'tinted') => {
+  const setTheme = useCallback((t: 'light' | 'dark' | 'amoled' | 'tinted') => {
     setThemeState(t);
     storage.setItem('dl_theme', t);
     bumpSettingsTimestamp();
     bumpSyncRevision();
-  };
+  }, [bumpSettingsTimestamp]);
 
-  const toggleTheme = () => {
+  const toggleTheme = useCallback(() => {
     setThemeState(prev => {
       const next = prev === 'light' ? 'dark' : (prev === 'dark' ? 'amoled' : (prev === 'amoled' ? 'tinted' : 'light'));
       storage.setItem('dl_theme', next);
@@ -537,19 +538,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     });
     bumpSettingsTimestamp();
     bumpSyncRevision();
-  };
+  }, [bumpSettingsTimestamp]);
 
   const [accentColor, setAccentColorState] = useState<AccentColor>(() => {
     const saved = initialData['dl_accent_color'];
     return saved !== null && saved !== undefined ? saved : 'blue';
   });
 
-  const setAccentColor = (color: AccentColor) => {
+  const setAccentColor = useCallback((color: AccentColor) => {
     setAccentColorState(color);
     storage.setItem('dl_accent_color', color);
     bumpSettingsTimestamp();
     bumpSyncRevision();
-  };
+  }, [bumpSettingsTimestamp]);
 
   const [sidebarNavOrder, setSidebarNavOrderState] = useState<string[]>(() => {
     try {
@@ -602,7 +603,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     });
   });
 
-  const isInitializedRef = React.useRef(true);
+  // P0-3: starts FALSE — persistence effects must not run until the initial
+  // state has settled (it used to start true, so the guard below guarded
+  // nothing and a mount on empty boot data wrote [] over real storage).
+  // Raised by the 150ms settle timer below; bootSettled re-runs the mount-once
+  // boot effects that legitimately need to run once after settling.
+  const isInitializedRef = React.useRef(false);
+  const [bootSettled, setBootSettled] = useState(false);
   const [syncState, setSyncState] = useState<SyncStateMetadata | null>(null);
   const syncStateRef = React.useRef<SyncStateMetadata | null>(null);
   useEffect(() => {
@@ -617,10 +624,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   const [roomState, setRoomState] = useState<PresenceRoomState>(() => presenceRoom.getState());
   const [autoSyncEnabled, setAutoSyncEnabledState] = useState<boolean>(true);
 
-  const setAutoSyncEnabled = (enabled: boolean) => {
+  const setAutoSyncEnabled = useCallback((enabled: boolean) => {
     setAutoSyncEnabledState(enabled);
     autoSyncEngine.setEnabled(enabled);
-  };
+  }, []);
 
   useEffect(() => {
     let cleanupFns: Array<() => void> = [];
@@ -696,7 +703,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setExternalDataVersion(v => v + 1);
   }, []);
 
-  const wrapMutation = <T extends any>(item: T): T => {
+  const wrapMutation = useCallback(<T extends any>(item: T): T => {
     const currentState = syncStateRef.current;
     const deviceId = currentState?.localDeviceId || 'local';
     const nextRev = syncRevisionRef.current + 1;
@@ -710,9 +717,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const tracked = trackLocalMutation(item as any, deviceId, nextRev) as T;
     autoSyncEngine.notifyLocalMutation();
     return tracked;
-  };
+  }, []);
 
-  const wrapDeletion = <T extends any>(item: T): T => {
+  const wrapDeletion = useCallback(<T extends any>(item: T): T => {
     const currentState = syncStateRef.current;
     const deviceId = currentState?.localDeviceId || 'local';
     const nextRev = syncRevisionRef.current + 1;
@@ -726,9 +733,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const tracked = trackLocalDeletion(item as any, deviceId, nextRev) as T;
     autoSyncEngine.notifyLocalMutation();
     return tracked;
-  };
+  }, []);
 
-  const bumpSyncRevision = () => {
+  const bumpSyncRevision = useCallback(() => {
     const currentState = syncStateRef.current;
     if (currentState) {
       const nextRev = syncRevisionRef.current + 1;
@@ -737,11 +744,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       storage.setItem('dl_sync_state', { ...currentState, localRevisionCounter: nextRev });
       autoSyncEngine.notifyLocalMutation();
     }
-  };
+  }, []);
 
+  // P0-3: boot settle gate — persistence effects (guarded by
+  // isInitializedRef) must not fire on mount with not-yet-loaded state.
+  // Mounting on empty data (boot failure / repair) can therefore no longer
+  // write [] over real storage; the first real user change persists normally.
   useEffect(() => {
     const timer = setTimeout(() => {
       isInitializedRef.current = true;
+      setBootSettled(true);
     }, 150);
     return () => clearTimeout(timer);
   }, []);
@@ -885,7 +897,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return INITIAL_TEACHER_PROFILE.language || 'ar';
   });
 
-  const setLanguage = (lang: AppLanguage) => {
+  const setLanguage = useCallback((lang: AppLanguage) => {
     setLanguageState(lang);
     storage.setItem('dl_language', lang);
     setProfile(prev => {
@@ -895,7 +907,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     });
     bumpSettingsTimestamp();
     bumpSyncRevision();
-  };
+  }, [bumpSettingsTimestamp, bumpSyncRevision]);
 
   useEffect(() => {
     document.documentElement.setAttribute('dir', language === 'ar' ? 'rtl' : 'ltr');
@@ -920,12 +932,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return 'ar'; // Default report language is Arabic
   });
 
-  const setReportLanguage = (lang: AppLanguage) => {
+  const setReportLanguage = useCallback((lang: AppLanguage) => {
     setReportLanguageState(lang);
     storage.setItem('dl_report_language', lang);
     bumpSettingsTimestamp();
     bumpSyncRevision();
-  };
+  }, [bumpSettingsTimestamp, bumpSyncRevision]);
 
   const reportT = useCallback((ar: string, en: string, de?: string): string => {
     return reportLanguage === 'ar' ? ar : reportLanguage === 'de' ? (de || en) : en;
@@ -974,9 +986,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   });
 
   // Memory Optimization: Filter active lessons for global RAM state (current month / last 60 days + future / pending + unpaid completed for paying students up to 365 days)
-  const filterActiveLessons = (raw: Lesson[]): Lesson[] => {
+  const filterActiveLessons = useCallback((raw: Lesson[]): Lesson[] => {
     return filterActiveLessonsList(raw, students, groups);
-  };
+  }, [groups, students]);
 
   // One-time startup deduplication across all existing lessons & payments (students is already initialized above)
   const initialLessonDeduplication = useMemo(() => {
@@ -1023,7 +1035,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, []);
 
   // Memory Optimization: Sanitize and keep active non-deleted payments for global RAM state
-  const filterActivePayments = (raw: PaymentRecord[]): PaymentRecord[] => {
+  const filterActivePayments = useCallback((raw: PaymentRecord[]): PaymentRecord[] => {
     const seenIds = new Set<string>();
     return (Array.isArray(raw) ? raw : [])
       .map(p => {
@@ -1043,7 +1055,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         seenIds.add(p.id);
         return true;
       });
-  };
+  }, []);
 
   const [payments, setPayments] = useState<PaymentRecord[]>(() => {
     return filterActivePayments(initialPaymentDeduplication.deduplicated);
@@ -1109,13 +1121,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     // C3: never write the defaults over a corrupt stored value — the
     // original key stays untouched so the data can still be recovered.
-    if (!corruptLernstudioSetsRef.current) {
+    // P0-3: also never write when nothing was stored at all (saved == null):
+    // that is either a genuine first run (defaults live in state and are
+    // persisted on the first real set edit) or a failed storage read — and
+    // in the latter case writing defaults would wipe the teacher's real sets.
+    if (!corruptLernstudioSetsRef.current && saved !== null && saved !== undefined) {
       storage.setItem('dl_lernstudio_sets', deduped);
     }
     return deduped;
   });
 
-  const saveLernstudioSet = (newSet: LernstudioSet, opts?: { silent?: boolean }) => {
+  const saveLernstudioSet = useCallback((newSet: LernstudioSet, opts?: { silent?: boolean }) => {
     const profileTeacherName = (
       profile?.displayNameAr?.trim() ||
       profile?.nameAr?.trim() ||
@@ -1183,7 +1199,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (!opts?.silent) {
       triggerToast(_t(`تم حفظ السيت "${newSet.title || ''}" ✓ — هتلاقيه في Lernstudio`, `Saved set "${newSet.title || ''}" ✓ — find it in Lernstudio`));
     }
-  };
+  }, [_t, profile, wrapMutation]);
 
   const deleteLernstudioSet = (setId: string) => {
     setLernstudioSets(prev => {
@@ -1750,7 +1766,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       storage.setItem('dl_profile', updated);
       return updated;
     });
-  }, [hodVisits]);
+    // P0-3: re-run once after boot settles — the mount run is skipped while
+    // isInitializedRef is false, and this sync must still happen once.
+  }, [hodVisits, bootSettled]);
 
   // School & Lesson Notes State with SyncableRecord schema
   const [schoolNotes, setSchoolNotes] = useState<SchoolNote[]>(() => {
@@ -2165,7 +2183,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         return nextTxs;
       });
     }
-  }, [payments, financeTransactions, financeAccounts, financeCategories]);
+    // P0-3: re-run once after boot settles — the mount run is skipped while
+    // isInitializedRef is false, and first-run finance defaults depend on it.
+  }, [payments, financeTransactions, financeAccounts, financeCategories, bootSettled]);
 
   // Auto-heal / synchronize group pricing models with assigned students, lessons & pending payments
   useEffect(() => {
@@ -2241,7 +2261,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         });
       }
     });
-  }, [groups, students.length]);
+    // P0-3: re-run once after boot settles — the mount run is skipped while
+    // isInitializedRef is false, and group pricing auto-heal must still run.
+  }, [groups, students.length, bootSettled]);
 
   // Global Toast System
   const [globalToastMsg, setGlobalToastMsg] = useState<string | null>(null);
@@ -2288,12 +2310,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   const [pendingScheduledNotifications, setPendingScheduledNotifications] = useState<ScheduledNotificationItem[]>([]);
 
-  const refreshPendingScheduledNotifications = async () => {
+  const refreshPendingScheduledNotifications = useCallback(async () => {
     const items = await getPendingScheduledNotifications();
     setPendingScheduledNotifications(items);
-  };
+  }, []);
 
-  const updateNotificationSettings = async (updates: Partial<NotificationSettings>) => {
+  const updateNotificationSettings = useCallback(async (updates: Partial<NotificationSettings>) => {
     const newSettings = { ...notificationSettings, ...updates };
     setNotificationSettings(newSettings);
     storage.setItem('dl_notification_settings', newSettings);
@@ -2301,23 +2323,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // Rebuild schedule with updated settings
     await rebuildAllNotificationSchedules(newSettings, lessons, groups, students, payments, profile, language);
     await refreshPendingScheduledNotifications();
-  };
+  }, [
+    groups,
+    language,
+    lessons,
+    notificationSettings,
+    payments,
+    profile,
+    refreshPendingScheduledNotifications,
+    students
+  ]);
 
-  const cancelSingleScheduledNotification = async (id: number) => {
+  const cancelSingleScheduledNotification = useCallback(async (id: number) => {
     await cancelScheduledNotification(id);
     await refreshPendingScheduledNotifications();
-  };
+  }, [refreshPendingScheduledNotifications]);
 
-  const cancelAllPendingScheduledNotifications = async () => {
+  const cancelAllPendingScheduledNotifications = useCallback(async () => {
     await cancelAllScheduledNotifications();
     await refreshPendingScheduledNotifications();
-  };
+  }, [refreshPendingScheduledNotifications]);
 
-  const rebuildNotificationSchedules = async () => {
+  const rebuildNotificationSchedules = useCallback(async () => {
     const res = await rebuildAllNotificationSchedules(notificationSettings, lessons, groups, students, payments, profile, language);
     await refreshPendingScheduledNotifications();
     return res;
-  };
+  }, [
+    groups,
+    language,
+    lessons,
+    notificationSettings,
+    payments,
+    profile,
+    refreshPendingScheduledNotifications,
+    students
+  ]);
 
   // Pre-Lesson Alarm State & Controls
   const [activeAlarmLesson, setActiveAlarmLesson] = useState<Lesson | null>(null);
@@ -2427,7 +2467,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return Array.isArray(saved) ? saved.filter((x): x is string => typeof x === 'string') : [];
   });
 
-  const dismissLessonFromDashboard = (lessonId: string) => {
+  const dismissLessonFromDashboard = useCallback((lessonId: string) => {
     setDismissedDashboardLessonIds(prev => {
       if (prev.includes(lessonId)) return prev;
       const updated = [...prev, lessonId];
@@ -2435,7 +2475,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return updated;
     });
     bumpSyncRevision();
-  };
+  }, [bumpSyncRevision]);
 
   // Global Search & Recently Deleted modals
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
@@ -2462,6 +2502,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (!isInitializedRef.current) return;
     storage.setItem('dl_recently_deleted', recentlyDeleted);
   }, [recentlyDeleted]);
+
+  // Exposed via useApp so a backup restore can adopt merged purge tombstones
+  // into local state (otherwise a record purged during the restore could be
+  // re-introduced by a later P2P sync from the peer).
+  const setRecentlyDeletedState = useCallback((next: React.SetStateAction<RecentlyDeletedData>) => {
+    setRecentlyDeleted(next);
+  }, []);
 
   // Enforce persisted purge tombstones across active collections on startup
   const hasEnforcedStartupTombstonesRef = useRef(false);
@@ -2555,7 +2602,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return DEFAULT_BOTTOM_NAV_ORDER;
   });
 
-  const setBottomNavOrder = (newOrder: string[]) => {
+  const setBottomNavOrder = useCallback((newOrder: string[]) => {
     const filtered = (newOrder || []).filter(id => DEFAULT_BOTTOM_NAV_ORDER.includes(id));
     const missing = DEFAULT_BOTTOM_NAV_ORDER.filter(id => !filtered.includes(id));
     const sanitizedOrder = [...filtered, ...missing];
@@ -2565,11 +2612,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     } catch {}
     bumpSettingsTimestamp();
     bumpSyncRevision();
-  };
+  }, [bumpSettingsTimestamp, bumpSyncRevision]);
 
-  const resetBottomNavOrder = () => {
+  const resetBottomNavOrder = useCallback(() => {
     setBottomNavOrder(DEFAULT_BOTTOM_NAV_ORDER);
-  };
+  }, [setBottomNavOrder]);
 
   // Network online/offline listener
   useEffect(() => {
@@ -2752,15 +2799,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [certificates]);
 
   // Inspiration Handlers
-  const updateInspirationSettings = (updates: Partial<InspirationSettings>) => {
+  const updateInspirationSettings = useCallback((updates: Partial<InspirationSettings>) => {
     setInspirationSettings(prev => {
       const updated = { ...prev, ...updates };
       storage.setItem('dl_inspiration_settings', updated);
       return updated;
     });
-  };
+  }, []);
 
-  const addInspirationMessage = (text: string): InspirationMessage => {
+  const addInspirationMessage = useCallback((text: string): InspirationMessage => {
     const newMessage: InspirationMessage = {
       id: `custom_insp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       text: text.trim(),
@@ -2770,24 +2817,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     };
     setInspirationMessages(prev => [newMessage, ...prev]);
     return newMessage;
-  };
+  }, []);
 
-  const updateInspirationMessage = (id: string, text: string) => {
+  const updateInspirationMessage = useCallback((id: string, text: string) => {
     setInspirationMessages(prev => prev.map(m => m.id === id ? { ...m, text: text.trim() } : m));
-  };
+  }, []);
 
-  const deleteInspirationMessage = (id: string) => {
+  const deleteInspirationMessage = useCallback((id: string) => {
     setInspirationMessages(prev => prev.filter(m => m.id !== id));
     if (activeInspirationCard?.id === id) {
       setActiveInspirationCard(null);
     }
-  };
+  }, [activeInspirationCard]);
 
-  const toggleFavoriteInspirationMessage = (id: string) => {
+  const toggleFavoriteInspirationMessage = useCallback((id: string) => {
     setInspirationMessages(prev => prev.map(m => m.id === id ? { ...m, isFavorite: !m.isFavorite } : m));
-  };
+  }, []);
 
-  const restoreDefaultInspirationMessages = () => {
+  const restoreDefaultInspirationMessages = useCallback(() => {
     setInspirationMessages(prev => {
       const customMessages = prev.filter(m => m.isCustom);
       const restoredDefaults = INITIAL_INSPIRATION_MESSAGES.map(def => {
@@ -2803,7 +2850,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       source: prev.source || 'all'
     }));
     /* confetti removed */
-  };
+  }, []);
 
   const dismissInspirationCard = useCallback(() => {
     setActiveInspirationCard(null);
@@ -3091,7 +3138,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }
   }, [groups]);
 
-  const updateProfile = (updates: Partial<TeacherProfile>) => {
+  const updateProfile = useCallback((updates: Partial<TeacherProfile>) => {
     if (updates.schoolSettings?.visitRecords && Array.isArray(updates.schoolSettings.visitRecords)) {
       setHodVisits(updates.schoolSettings.visitRecords);
     }
@@ -3102,7 +3149,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     });
     bumpSettingsTimestamp();
     bumpSyncRevision();
-  };
+  }, [bumpSettingsTimestamp, bumpSyncRevision]);
 
   const registerFinanceActivity = useCallback(() => {
     setProfile(prev => {
@@ -3131,7 +3178,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   // Sync simulation with Google Cloud
   // Explicit Refresh Calendar & Dashboard function
-  const refreshCalendarAndDashboard = () => {
+  const refreshCalendarAndDashboard = useCallback(() => {
     // Get current valid group and student IDs & maps
     const currentGroupsMap = new Map<string, Group>(groups.filter(g => !g.deleted).map(g => [g.id, g]));
     const currentGroupIds = new Set(currentGroupsMap.keys());
@@ -3250,7 +3297,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // Trigger visual sync completion feedback
     setTimeout(() => {
     }, 600);
-  };
+  }, [filterActiveLessons, groups, students, updateFullLessonsStorage, wrapDeletion, wrapMutation]);
 
   const purgeOrphanedRecords = useCallback(async (params: {
     studentIds?: string[];
@@ -3387,7 +3434,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [getHistoricalLessons, groups, updateFullLessonsStorage, refreshCalendarAndDashboard]);
 
   // Synchronized notification handler (app state + phone system)
-  const addAppNotification = (title: string, message: string, type: 'system' | 'reminder' | 'payment', extraFields?: any) => {
+  const addAppNotification = useCallback((title: string, message: string, type: 'system' | 'reminder' | 'payment', extraFields?: any) => {
     const { skipSystemNotification, tag, ...restExtra } = extraFields || {};
     const newNotif: NotificationItem = {
       id: `notif_${type}_${Date.now()}`,
@@ -3407,10 +3454,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         console.warn('Failed to dispatch native system notification:', err);
       });
     }
-  };
+  }, []);
 
   // Group operations
-  const addGroup = (groupData: Omit<Group, 'id'>, opts?: { silent?: boolean }): Group => {
+  const addGroup = useCallback((groupData: Omit<Group, 'id'>, opts?: { silent?: boolean }): Group => {
     const isPerLesson = groupData.paymentCycle === 'per_lesson' || groupData.paymentModel === 'per_session';
     const effectivePrice = isPerLesson
       ? (groupData.pricePerSession ?? groupData.monthlyPackagePrice ?? 0)
@@ -3440,9 +3487,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       triggerToast(_t(`تم إنشاء مجموعة "${newGroup.name}" ✓ — هتلاقيها في الطلاب والجدول`, `Created group "${newGroup.name}" ✓ — find it under Students & Schedule`));
     }
     return newGroup;
-  };
+  }, [_t, reconcileGroupSessionsState, triggerAutoZoomSync, triggerToast, wrapMutation]);
 
-  const duplicateGroup = (groupId: string): Group => {
+  const duplicateGroup = useCallback((groupId: string): Group => {
     const targetGroup = groups.find(g => g.id === groupId);
     if (!targetGroup) throw new Error('Group not found');
 
@@ -3455,9 +3502,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     autoSyncEngine.notifyMutation('groups', duplicatedGroup.id);
     /* confetti removed */
     return duplicatedGroup;
-  };
+  }, [groups, wrapMutation]);
 
-  const updateGroup = (id: string, updates: Partial<Group>) => {
+  const updateGroup = useCallback((id: string, updates: Partial<Group>) => {
     const existingGroup = groups.find(g => g.id === id);
     if (!existingGroup) return;
 
@@ -3826,9 +3873,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setTimeout(() => {
       refreshCalendarAndDashboard();
     }, 50);
-  };
+  }, [
+    groups,
+    lessons,
+    profile,
+    reconcileGroupSessionsState,
+    refreshCalendarAndDashboard,
+    students,
+    triggerAutoZoomSync,
+    updateFullLessonsStorage,
+    wrapDeletion,
+    wrapMutation
+  ]);
 
-  const deleteGroup = async (id: string) => {
+  const deleteGroup = useCallback(async (id: string) => {
     const targetGroup = groups.find(g => g.id === id);
     if (targetGroup) {
       setRecentlyDeleted(prev => {
@@ -3876,9 +3934,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     } catch {}
 
     refreshCalendarAndDashboard();
-  };
+  }, [groups, refreshCalendarAndDashboard, updateFullLessonsStorage, wrapDeletion, wrapMutation]);
 
-  const archiveGroup = (id: string) => {
+  const archiveGroup = useCallback((id: string) => {
     setGroups(prev => prev.map(g => g.id === id ? wrapMutation({ ...g, status: 'archived' } as Group) : g));
     setStudents(prev => {
       const next = prev.map(s => {
@@ -3903,9 +3961,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return l;
     }));
     refreshCalendarAndDashboard();
-  };
+  }, [refreshCalendarAndDashboard, updateFullLessonsStorage, wrapDeletion, wrapMutation]);
 
-  const cascadeDeleteGroup = async (id: string) => {
+  const cascadeDeleteGroup = useCallback(async (id: string) => {
     const targetGroup = groups.find(g => g.id === id);
     const groupStudents = students.filter(s => s.groupId === id);
     const groupStudentIds = new Set(groupStudents.map(s => s.id));
@@ -3955,10 +4013,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     await updateFullPaymentsStorage(all => all.map(p => (p.groupId === id || groupStudentIds.has(p.studentId)) ? wrapDeletion(p) : p));
     setNotifications(prev => prev.map(n => (n.lessonId && groupLessonIds.has(n.lessonId)) ? wrapDeletion(n) : n));
     refreshCalendarAndDashboard();
-  };
+  }, [
+    groups,
+    lessons,
+    refreshCalendarAndDashboard,
+    students,
+    updateFullLessonsStorage,
+    updateFullPaymentsStorage,
+    updateFullStudentsStorage,
+    wrapDeletion
+  ]);
 
   // Student operations (Note: Pricing is automatically inherited from assigned group!)
-  const addStudent = (studentData: Omit<Student, 'id' | 'documents' | 'joinedDate'>, opts?: { silent?: boolean }): Student => {
+  const addStudent = useCallback((studentData: Omit<Student, 'id' | 'documents' | 'joinedDate'>, opts?: { silent?: boolean }): Student => {
     const normalizedInputName = (studentData.name || '').trim().toLowerCase();
     const existingDuplicate = normalizedInputName
       ? students.find(s => !s.deleted && (s.name || '').trim().toLowerCase() === normalizedInputName)
@@ -3999,9 +4066,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       triggerToast(_t(`تمت إضافة الطالب "${newStudent.name}" ✓ — هتلاقيه في مجموعته`, `Added student "${newStudent.name}" ✓ — find them in their group`));
     }
     return newStudent;
-  };
+  }, [_t, groups, students, triggerToast, wrapMutation]);
 
-  const updateStudent = (id: string, updates: Partial<Student>) => {
+  const updateStudent = useCallback((id: string, updates: Partial<Student>) => {
     const existingStudent = students.find(s => s.id === id);
     const oldName = existingStudent?.name;
 
@@ -4086,9 +4153,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       autoSyncEngine.notifyMutation('lessons', id);
       autoSyncEngine.notifyMutation('payments', id);
     }
-  };
+  }, [students, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
 
-  const deleteStudent = (id: string) => {
+  const deleteStudent = useCallback((id: string) => {
     const targetStudent = students.find(s => s.id === id);
     if (targetStudent) {
       setRecentlyDeleted(prev => {
@@ -4118,9 +4185,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return next;
     });
     autoSyncEngine.notifyMutation('students', id);
-  };
+  }, [students, wrapDeletion]);
 
-  const deleteStudentsBulk = (ids: string[]) => {
+  const deleteStudentsBulk = useCallback((ids: string[]) => {
     const idSet = new Set(ids);
     const studentsToDelete = students.filter(s => idSet.has(s.id) && !s.deleted);
     if (studentsToDelete.length > 0) {
@@ -4156,9 +4223,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         autoSyncEngine.notifyMutation('students', id);
       });
     }
-  };
+  }, [students, wrapDeletion]);
 
-  const deleteStudentsByGroup = (groupId: string) => {
+  const deleteStudentsByGroup = useCallback((groupId: string) => {
     const studentsToDelete = students.filter(s => s.groupId === groupId && !s.deleted);
     if (studentsToDelete.length > 0) {
       setRecentlyDeleted(prev => {
@@ -4193,9 +4260,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         autoSyncEngine.notifyMutation('students', s.id);
       });
     }
-  };
+  }, [students, wrapDeletion]);
 
-  const moveStudent = (studentId: string, newGroupId: string) => {
+  const moveStudent = useCallback((studentId: string, newGroupId: string) => {
     const targetGroup = groups.find(g => g.id === newGroupId);
     const todayStr = formatLocalDate();
     setStudents(prev => {
@@ -4210,9 +4277,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return next;
     });
     autoSyncEngine.notifyMutation('students', studentId);
-  };
+  }, [groups, wrapMutation]);
 
-  const moveStudentsBulk = (studentIds: string[], newGroupId: string) => {
+  const moveStudentsBulk = useCallback((studentIds: string[], newGroupId: string) => {
     const targetGroup = groups.find(g => g.id === newGroupId);
     const todayStr = formatLocalDate();
     const idSet = new Set(studentIds);
@@ -4230,9 +4297,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     studentIds.forEach(id => {
       autoSyncEngine.notifyMutation('students', id);
     });
-  };
+  }, [groups, wrapMutation]);
 
-  const archiveStudent = (id: string) => {
+  const archiveStudent = useCallback((id: string) => {
     setStudents(prev => {
       const next = prev.map(s => {
         if (s.id === id) {
@@ -4250,7 +4317,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return next;
     });
     autoSyncEngine.notifyMutation('students', id);
-  };
+  }, [wrapMutation]);
 
   // Student documents used to be stored as full uncapped base64 inside
   // dl_students, bloating every save/sync. Cap: 2 MB per document; images
@@ -4258,7 +4325,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // (Avatars are preset cartoons, not file uploads — no avatar path here.)
   const MAX_STUDENT_DOCUMENT_BYTES = 2 * 1024 * 1024;
 
-  const uploadStudentDocument = (studentId: string, file: File, category: 'homework' | 'exam' | 'doc') => {
+  const uploadStudentDocument = useCallback((studentId: string, file: File, category: 'homework' | 'exam' | 'doc') => {
     const docId = `doc_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const mimeType = file.type || 'application/octet-stream';
     const fileType: 'pdf' | 'image' | 'doc' = mimeType.includes('pdf')
@@ -4348,20 +4415,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         }).catch(() => {});
       }
     }
-  };
+  }, [MAX_STUDENT_DOCUMENT_BYTES, _t, triggerToast, wrapMutation]);
 
-  const deleteStudentDocument = (studentId: string, docId: string) => {
+  const deleteStudentDocument = useCallback((studentId: string, docId: string) => {
     setStudents(prev => prev.map(s => s.id === studentId ? wrapMutation({
       ...s,
       documents: (s.documents || []).filter(d => d.id !== docId)
     } as Student) : s));
-  };
+  }, [wrapMutation]);
 
-  const updateStudentCertificateName = (studentId: string, certName: string) => {
+  const updateStudentCertificateName = useCallback((studentId: string, certName: string) => {
     setStudents(prev => prev.map(s => (s.id === studentId ? wrapMutation({ ...s, certificateName: certName } as Student) : s)));
-  };
+  }, [wrapMutation]);
 
-  const updateStudentCertificateNamesBulk = (updates: { studentId: string; certificateName: string }[]) => {
+  const updateStudentCertificateNamesBulk = useCallback((updates: { studentId: string; certificateName: string }[]) => {
     const updateMap = new Map(updates.map(u => [u.studentId, u.certificateName]));
     setStudents(prev => {
       const nextList = (prev || []).map(st => {
@@ -4372,9 +4439,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       });
       return nextList;
     });
-  };
+  }, [wrapMutation]);
 
-  const addCertificate = (cert: Omit<CertificateRecord, 'id' | 'createdAt'> & { id?: string }): CertificateRecord => {
+  const addCertificate = useCallback((cert: Omit<CertificateRecord, 'id' | 'createdAt'> & { id?: string }): CertificateRecord => {
     const newCert: CertificateRecord = {
       ...cert,
       id: cert.id || `cert_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
@@ -4386,9 +4453,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const tracked = wrapMutation(newCert);
     setCertificates(prev => [tracked, ...(prev || [])]);
     return tracked;
-  };
+  }, [wrapMutation]);
 
-  const addCertificatesBulk = (certsList: (Omit<CertificateRecord, 'id' | 'createdAt'> & { id?: string })[]): CertificateRecord[] => {
+  const addCertificatesBulk = useCallback((certsList: (Omit<CertificateRecord, 'id' | 'createdAt'> & { id?: string })[]): CertificateRecord[] => {
     const createdList: CertificateRecord[] = certsList.map(c => {
       const newCert: CertificateRecord = {
         ...c,
@@ -4403,11 +4470,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     setCertificates(prev => [...createdList, ...(prev || [])]);
     return createdList;
-  };
+  }, [wrapMutation]);
 
-  const updateCertificate = (id: string, updates: Partial<CertificateRecord>) => {
+  const updateCertificate = useCallback((id: string, updates: Partial<CertificateRecord>) => {
     setCertificates(prev => (prev || []).map(c => (c.id === id ? wrapMutation({ ...c, ...updates, updatedAt: Date.now() } as CertificateRecord) : c)));
-  };
+  }, [wrapMutation]);
 
   const deleteCertificate = (id: string) => {
     setCertificates(prev => (prev || []).map(c => (c.id === id ? wrapDeletion(c) : c)));
@@ -4799,7 +4866,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, []);
 
   // Recently Deleted (Soft Delete Recovery — strictly respects terminal PurgedRecordTombstones)
-  const restoreItem = (type: 'student' | 'group' | 'lesson', id: string) => {
+  const restoreItem = useCallback((type: 'student' | 'group' | 'lesson', id: string) => {
     const targetId = (id || '').trim();
     const currentPurged = recentlyDeletedRef.current?.purgedRecords || recentlyDeleted.purgedRecords || [];
     const purgedIds = new Set(currentPurged.filter(p => p && p.id).map(p => p.id.trim()));
@@ -4945,9 +5012,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         autoSyncEngine.notifyMutation('lessons', targetId);
       }
     }
-  };
+  }, [groups, recentlyDeleted, students, updateFullLessonsStorage, wrapMutation]);
 
-  const applyCascadePurgeTombstonesToAppState = (newTombstones: PurgedRecordTombstone[]) => {
+  const applyCascadePurgeTombstonesToAppState = useCallback((newTombstones: PurgedRecordTombstone[]) => {
     const currentRec = recentlyDeletedRef.current || recentlyDeleted;
     const mergedPurged = mergePurgedTombstones(currentRec.purgedRecords, newTombstones);
 
@@ -5211,9 +5278,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('gluck-local-data-mutated'));
     }
-  };
+  }, [bumpSyncRevision, recentlyDeleted, updateFullLessonsStorage]);
 
-  const permanentlyDeleteItem = (type: 'student' | 'group' | 'lesson', id: string) => {
+  const permanentlyDeleteItem = useCallback((type: 'student' | 'group' | 'lesson', id: string) => {
     const targetId = (id || '').trim();
     const nowStr = new Date().toISOString();
     const nowMs = Date.now();
@@ -5258,9 +5325,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }
 
     applyCascadePurgeTombstonesToAppState(newTombstones);
-  };
+  }, [applyCascadePurgeTombstonesToAppState, lessons, recentlyDeleted, students]);
 
-  const clearRecentlyDeleted = () => {
+  const clearRecentlyDeleted = useCallback(() => {
     const nowStr = new Date().toISOString();
     const nowMs = Date.now();
     const rev = (syncRevisionRef.current || 1) + 1;
@@ -5308,10 +5375,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     ];
 
     applyCascadePurgeTombstonesToAppState(newTombstones);
-  };
+  }, [applyCascadePurgeTombstonesToAppState, lessons, recentlyDeleted, students]);
 
   // Lesson operations with session calculation
-  const addLesson = (lessonData: Omit<Lesson, 'id' | 'sessionNumber' | 'totalSessionsInPackage'> & { id?: string }, repeatWeeks: number = 1, opts?: { silent?: boolean }): Lesson[] => {
+  const addLesson = useCallback((lessonData: Omit<Lesson, 'id' | 'sessionNumber' | 'totalSessionsInPackage'> & { id?: string }, repeatWeeks: number = 1, opts?: { silent?: boolean }): Lesson[] => {
     const targetGroup = groups.find(g => (g.id === lessonData.groupId || (g.name && lessonData.groupId && g.name.trim().toLowerCase() === lessonData.groupId.trim().toLowerCase())) && !g.deleted);
     const allLessonsSource = fullLessonsRef.current.length > 0 ? fullLessonsRef.current : lessons;
     const activeLessons = allLessonsSource.filter(l => !l.deleted && l.status !== 'cancelled');
@@ -5400,9 +5467,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       ));
     }
     return createdLessons;
-  };
+  }, [
+    _t,
+    groups,
+    lessons,
+    profile,
+    students,
+    triggerToast,
+    updateFullLessonsStorage,
+    wrapMutation
+  ]);
 
-  const updateLesson = (id: string, updates: Partial<Lesson>, lessonSnapshot?: Lesson) => {
+  const updateLesson = useCallback((id: string, updates: Partial<Lesson>, lessonSnapshot?: Lesson) => {
     const normalizedStudentPaymentsUpdate = updates.studentPayments
       ? normalizeStudentPaymentsForLesson(updates.studentPayments as any, students)
       : undefined;
@@ -5516,14 +5592,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       setSelectedLesson(prev => prev ? { ...prev, ...updates } : null);
     }
     autoSyncEngine.notifyMutation('lessons', id);
-  };
+  }, [groups, lessons, selectedLesson, students, updateFullLessonsStorage, wrapMutation]);
 
   /**
    * Atomically anchors a group's package cycle to a specific lesson & session number
    * against the authoritative full lesson history (never the 60-day RAM window),
    * persists the anchor on the Group, and resequences all active lessons consistently.
    */
-  const setLessonSessionNumberAnchor = (
+  const setLessonSessionNumberAnchor = useCallback((
     lesson: Partial<Lesson>,
     desiredSessionNumber: number,
     targetGroupOverride?: Partial<Group> | null
@@ -5611,9 +5687,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (lesson.id) {
       autoSyncEngine.notifyMutation('lessons', lesson.id);
     }
-  };
+  }, [groups, lessons, selectedLesson, students, updateFullLessonsStorage, wrapMutation]);
 
-  const deleteLesson = (id: string) => {
+  const deleteLesson = useCallback((id: string) => {
     const targetLesson = (fullLessonsRef.current || lessons).find(l => l.id === id) || (selectedLesson?.id === id ? selectedLesson : null);
     if (targetLesson) {
       setRecentlyDeleted(prev => {
@@ -5664,9 +5740,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }
     refreshCalendarAndDashboard();
     autoSyncEngine.notifyMutation('lessons', id);
-  };
+  }, [
+    groups,
+    lessons,
+    refreshCalendarAndDashboard,
+    selectedLesson,
+    students,
+    updateFullLessonsStorage,
+    wrapDeletion,
+    wrapMutation
+  ]);
 
-  const deleteFutureGroupLessons = (groupId: string, fromDate: string, currentLessonId?: string) => {
+  const deleteFutureGroupLessons = useCallback((groupId: string, fromDate: string, currentLessonId?: string) => {
     const updater = (allLessons: Lesson[]) => allLessons.map(l => {
       if (l.groupId === groupId && !l.deleted) {
         const isTarget = (currentLessonId && l.id === currentLessonId) || l.date >= fromDate;
@@ -5682,9 +5767,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       closeLessonControl();
     }
     autoSyncEngine.notifyMutation('lessons', groupId);
-  };
+  }, [selectedLesson, updateFullLessonsStorage, wrapDeletion]);
 
-  const deleteAllGroupLessons = (groupId: string, onlyScheduled: boolean = false) => {
+  const deleteAllGroupLessons = useCallback((groupId: string, onlyScheduled: boolean = false) => {
     const updater = (allLessons: Lesson[]) => allLessons.map(l => {
       if (l.groupId === groupId && !l.deleted) {
         if (onlyScheduled) {
@@ -5702,7 +5787,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       closeLessonControl();
     }
     autoSyncEngine.notifyMutation('lessons', groupId);
-  };
+  }, [selectedLesson, updateFullLessonsStorage, wrapDeletion]);
 
   // In-flight guard for background Grain fetches (one at a time).
   const grainFetchInFlightRef = useRef(false);
@@ -5713,7 +5798,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // a lesson is marked completed (saveLessonReport) and once on app init for
   // recent unlinked lessons. Never throws — a failed fetch simply leaves the
   // recordings for the next trigger (or the teacher's manual sync).
-  const triggerBackgroundGrainFetch = (options?: { onlyIfRecentUnlinked?: boolean }): void => {
+  const triggerBackgroundGrainFetch = useCallback((options?: { onlyIfRecentUnlinked?: boolean }): void => {
     if (grainFetchInFlightRef.current) return;
     let meta: ReturnType<typeof loadGrainIntegrationMeta>;
     try {
@@ -5746,7 +5831,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       .finally(() => {
         grainFetchInFlightRef.current = false;
       });
-  };
+  }, [groups, lessons, students, updateLesson]);
 
   const saveLessonReport = (
     lessonId: string,
@@ -6325,7 +6410,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     autoSyncEngine.notifyMutation('lessons', lessonId);
   };
 
-  const generateGroupScheduleLessons = (groupId: string, days: string[], defaultTime: string, numWeeks: number = 52, customDayTimes?: Record<string, string>, groupOverride?: Group) => {
+  const generateGroupScheduleLessons = useCallback((groupId: string, days: string[], defaultTime: string, numWeeks: number = 52, customDayTimes?: Record<string, string>, groupOverride?: Group) => {
     const targetGroup = groupOverride || groups.find(g => g.id === groupId && !g.deleted);
     if (!targetGroup) return;
 
@@ -6464,10 +6549,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         wrapMutation
       });
     });
-  };
+  }, [groups, lessons, profile, students, updateFullLessonsStorage, wrapDeletion, wrapMutation]);
 
   // Payments
-  const recordPayment = (
+  const recordPayment = useCallback((
     paymentId: string, 
     paidAmount: number, 
     method: 'cash' | 'vodafone_cash' | 'bank_transfer' | 'instapay' | 'paypal', 
@@ -6548,9 +6633,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }
 
     /* confetti removed */
-  };
+  }, [addFinanceTransaction, financeAccounts, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
 
-  const addPaymentRecord = (record: Omit<PaymentRecord, 'id'>) => {
+  const addPaymentRecord = useCallback((record: Omit<PaymentRecord, 'id'>) => {
     const rem = Math.max(0, (record.amountDue || 0) - (record.amountPaid || 0) - (record.discountAmount || 0));
     const newRecord: PaymentRecord = wrapMutation({
       ...record,
@@ -6559,9 +6644,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       createdAt: new Date().toISOString()
     } as PaymentRecord);
     updateFullPaymentsStorage(prev => [newRecord, ...prev]);
-  };
+  }, [updateFullPaymentsStorage, wrapMutation]);
 
-  const markCyclePaymentPaid = (data: {
+  const markCyclePaymentPaid = useCallback((data: {
     studentId: string;
     studentName: string;
     groupId: string;
@@ -6761,9 +6846,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     autoSyncEngine.notifyMutation('payments', finalPaymentId);
     autoSyncEngine.notifyMutation('lessons', data.studentId);
     /* confetti removed */
-  };
+  }, [
+    addFinanceTransaction,
+    financeAccounts,
+    financeTransactions,
+    payments,
+    students,
+    updateFinanceTransaction,
+    updateFullLessonsStorage,
+    updateFullPaymentsStorage,
+    wrapMutation
+  ]);
 
-  const markCyclePaymentNotYet = (data: {
+  const markCyclePaymentNotYet = useCallback((data: {
     studentId: string;
     studentName: string;
     groupId: string;
@@ -6793,9 +6888,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       } as PaymentRecord);
       updateFullPaymentsStorage(prev => [newRecord, ...prev]);
     }
-  };
+  }, [updateFullPaymentsStorage, wrapMutation]);
 
-  const recordAdvancePayment = (data: {
+  const recordAdvancePayment = useCallback((data: {
     studentId: string;
     studentName: string;
     groupId: string;
@@ -6906,9 +7001,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setStudents(prev => prev.map(s => s.id === data.studentId ? wrapMutation({ ...s, paymentStatus: hasRemainingUnpaidDebt ? 'partial' : 'paid' } as Student) : s));
     autoSyncEngine.notifyMutation('payments', allocation.primaryPaymentRecordId);
     /* confetti removed */
-  };
+  }, [
+    addFinanceTransaction,
+    financeAccounts,
+    groups,
+    lessons,
+    payments,
+    students,
+    updateFullLessonsStorage,
+    updateFullPaymentsStorage,
+    wrapMutation
+  ]);
 
-  const exemptCyclePayment = (data: {
+  const exemptCyclePayment = useCallback((data: {
     studentId: string;
     studentName: string;
     groupId: string;
@@ -6959,9 +7064,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     autoSyncEngine.notifyMutation('payments', `exempt_${data.studentId}`);
     autoSyncEngine.notifyMutation('lessons', data.studentId);
-  };
+  }, [updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
 
-  const exemptSingleLesson = (lessonId: string, notes?: string) => {
+  const exemptSingleLesson = useCallback((lessonId: string, notes?: string) => {
     const today = formatLocalDate();
     const targetLesson = lessons.find(l => l.id === lessonId);
     if (!targetLesson) return;
@@ -7002,9 +7107,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     });
 
     autoSyncEngine.notifyMutation('lessons', lessonId);
-  };
+  }, [lessons, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
 
-  const toggleQuickPaymentStatus = (paymentId: string) => {
+  const toggleQuickPaymentStatus = useCallback((paymentId: string) => {
     const today = formatLocalDate();
     let targetStId = '';
     let newStStatus: PaymentStatus = 'pending';
@@ -7058,9 +7163,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (targetStId) {
       setStudents(prev => prev.map(s => s.id === targetStId ? wrapMutation({ ...s, paymentStatus: newStStatus } as Student) : s));
     }
-  };
+  }, [addFinanceTransaction, deleteFinanceTransaction, financeAccounts, financeTransactions, updateFullPaymentsStorage, wrapMutation]);
 
-  const toggleStudentPaymentStatus = (studentId: string) => {
+  const toggleStudentPaymentStatus = useCallback((studentId: string) => {
     const today = formatLocalDate();
     const targetSt = students.find(s => s.id === studentId);
     if (!targetSt) return;
@@ -7108,7 +7213,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         });
       }
     }
-  };
+  }, [
+    addFinanceTransaction,
+    financeAccounts,
+    groups,
+    payments,
+    students,
+    toggleQuickPaymentStatus,
+    updateFullPaymentsStorage,
+    wrapMutation
+  ]);
 
   const updateStudentPaymentPlan = (
     studentId: string, 
@@ -7136,7 +7250,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const targetLesson = (fullLessonsRef.current || []).find(l => l.id === lessonId) || lessons.find(l => l.id === lessonId);
     if (!targetLesson) return;
 
-    const due = targetLesson.amountDue || 200;
+    // BUG-09 fix: a lesson with no recorded price is NEVER assumed to cost
+    // 200 EGP. Marking it paid without a price — and without an explicit
+    // amount passed by the caller — is blocked with a clear error instead
+    // of writing a fictional 200 EGP payment. (All LessonControlModal
+    // callers pass an explicit amount, so they are unaffected; the two
+    // quick-mark buttons guard at the UI and never reach this branch
+    // without a price.) A price of 0 is a real (free) lesson, not missing.
+    const hasPrice = targetLesson.amountDue !== undefined && targetLesson.amountDue !== null;
+    const due = hasPrice ? targetLesson.amountDue : 0;
+    if (status === 'paid' && customAmountPaid === undefined && !hasPrice) {
+      triggerToast(_t('لا يمكن تعليم الحصة مدفوعة — لا يوجد سعر مسجّل لها. أدخل السعر أولاً.', 'Cannot mark this lesson paid — it has no price recorded. Enter the price first.', 'Diese Stunde kann nicht als bezahlt markiert werden – es ist kein Preis hinterlegt. Bitte zuerst den Preis eintragen.'));
+      return;
+    }
     const finalPaid = customAmountPaid !== undefined 
       ? customAmountPaid 
       : (status === 'paid' ? due : 0);
@@ -7210,16 +7336,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       autoSyncEngine.notifyMutation('students', effectiveStudentId);
     }
 
-    // Sync corresponding payment records in payments list (settle strictly matching student & lessonId)
+    // Sync corresponding payment records in payments list (match by
+    // lessonId ONLY — BUG-09 fix: the old date-only fallback merged two
+    // same-day lessons for one student into a single payment record).
     const existingPaymentSources = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) ? fullPaymentsRef.current : payments;
     const preMatchedPayment = existingPaymentSources.find(p => {
       if (!p || p.deleted) return false;
       if (effectiveStudentId && p.studentId && p.studentId !== effectiveStudentId) return false;
       const matchesId = p.lessonId === lessonId || (p.lessonIds && p.lessonIds.includes(lessonId));
-      const hasNoIds = !p.lessonId && (!p.lessonIds || p.lessonIds.length === 0);
-      const matchesDate = hasNoIds && effectiveStudentId && p.studentId === effectiveStudentId &&
-        (p.lessonDates && p.lessonDates.some(d => d.includes(targetLesson.date)));
-      return Boolean(matchesId || matchesDate);
+      return Boolean(matchesId);
     });
     let paymentRecordId = preMatchedPayment?.id || `pay_l_${lessonId}_${Date.now()}`;
 
@@ -7231,10 +7356,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           return p;
         }
         const matchesId = p.lessonId === lessonId || (p.lessonIds && p.lessonIds.includes(lessonId));
-        const hasNoIds = !p.lessonId && (!p.lessonIds || p.lessonIds.length === 0);
-        const matchesDate = hasNoIds && effectiveStudentId && p.studentId === effectiveStudentId &&
-          (p.lessonDates && p.lessonDates.some(d => d.includes(targetLesson.date)));
-        if (matchesId || matchesDate) {
+        if (matchesId) {
           matchedAny = true;
           paymentRecordId = p.id;
           const rem = Math.max(0, p.amountDue - finalPaid - (p.discountAmount || 0));
@@ -7315,19 +7437,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   };
 
   // Notifications
-  const markNotificationRead = (id: string) => {
+  const markNotificationRead = useCallback((id: string) => {
     setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
-  };
+  }, []);
 
-  const markAllNotificationsRead = () => {
+  const markAllNotificationsRead = useCallback(() => {
     setNotifications(prev => prev.map(n => ({ ...n, read: true })));
-  };
+  }, []);
 
-  const clearAllNotifications = () => {
+  const clearAllNotifications = useCallback(() => {
     setNotifications([]);
-  };
+  }, []);
 
-  const clearAllData = async () => {
+  const clearAllData = useCallback(async () => {
     // Clear all storage engines completely
     await storage.clear();
     localStorage.removeItem('dl_setup_completed');
@@ -7422,10 +7544,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setTimeout(() => {
       window.location.reload();
     }, 1000);
-  };
+  }, []);
 
   // Quick Lesson operations
-  const addQuickLesson = (data: Omit<Lesson, 'id' | 'sessionNumber' | 'totalSessionsInPackage' | 'groupId' | 'groupName'> & {
+  const addQuickLesson = useCallback((data: Omit<Lesson, 'id' | 'sessionNumber' | 'totalSessionsInPackage' | 'groupId' | 'groupName'> & {
     studentName: string;
     quickStudentPhone?: string;
     quickParentPhone?: string;
@@ -7499,9 +7621,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     /* confetti removed */
     return newLesson;
-  };
+  }, [
+    addFinanceTransaction,
+    financeAccounts,
+    lessons,
+    profile,
+    students,
+    updateFullLessonsStorage,
+    updateFullPaymentsStorage,
+    wrapMutation
+  ]);
 
-  const convertQuickLessonToStudent = (lessonId: string): Student | null => {
+  const convertQuickLessonToStudent = useCallback((lessonId: string): Student | null => {
     const targetLesson = lessons.find(l => l.id === lessonId);
     if (!targetLesson || !targetLesson.studentName) return null;
 
@@ -7562,7 +7693,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     /* confetti removed */
     return newStudent;
-  };
+  }, [addGroup, groups, lessons, profile, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
 
   // BACKUP & SYNC VERIFICATION SYSTEM
   const performBackup = async (): Promise<string> => {
@@ -8365,7 +8496,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     };
   }, []);
 
-  const exportBackupFile = async () => {
+  const exportBackupFile = useCallback(async () => {
     const allLessonsToExport = (fullLessonsRef.current && fullLessonsRef.current.length > 0)
       ? fullLessonsRef.current
       : ((await storage.getItem<Lesson[]>('dl_lessons')) || lessons);
@@ -8455,9 +8586,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-  };
+  }, [
+    certificates,
+    dismissedDashboardLessonIds,
+    financeAccounts,
+    financeCategories,
+    financeInstallments,
+    financeNotifications,
+    financeRecurring,
+    financeTransactions,
+    grainRecordingMatches,
+    groupWeeklySessions,
+    groups,
+    hodActionPlans,
+    hodComplaints,
+    hodStudents,
+    hodVisits,
+    inspirationMessages,
+    inspirationSettings,
+    lernstudioSets,
+    lessons,
+    notificationSettings,
+    notifications,
+    payments,
+    profile,
+    recentlyDeleted,
+    schoolNotes,
+    students,
+    todos,
+    zoomMeetingHistory,
+    zoomMeetingRecords
+  ]);
   
-  const verifyBackupIntegrity = (): BackupIntegrityReport => {
+  const verifyBackupIntegrity = useCallback((): BackupIntegrityReport => {
     const quickLessonsCount = lessons.filter(l => l.isQuickLesson || l.groupId === 'quick_group').length;
     const messages: string[] = [];
 
@@ -8494,7 +8655,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       },
       messages
     };
-  };
+  }, [groups, lessons, notifications, payments, students]);
 
   const executeSmartLessonCleanup = useCallback(async (forceFull = false): Promise<{ prunedCount: number; remainingCount: number }> => {
     const currentLessons = fullLessonsRef.current || lessons || [];
@@ -8573,7 +8734,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }
   }, [activeLessonSession]);
 
-  const startActiveLessonTimer = (lesson: Lesson) => {
+  const startActiveLessonTimer = useCallback((lesson: Lesson) => {
     const startTimeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const now = bumpSettingsTimestamp();
     const targetGroup = groups.find(g => g.id === lesson.groupId);
@@ -8598,9 +8759,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setActiveLessonSession(session);
     updateLesson(lesson.id, { status: 'in_progress' });
     bumpSyncRevision();
-  };
+  }, [bumpSettingsTimestamp, bumpSyncRevision, groups, profile, updateLesson]);
 
-  const pauseActiveLessonTimer = () => {
+  const pauseActiveLessonTimer = useCallback(() => {
     if (!activeLessonSession || !activeLessonSession.isRunning) return;
     const now = bumpSettingsTimestamp();
     const elapsed = Math.max(0, Math.floor((now - activeLessonSession.startedAt) / 1000));
@@ -8613,9 +8774,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       updatedAt: now
     });
     bumpSyncRevision();
-  };
+  }, [activeLessonSession, bumpSettingsTimestamp, bumpSyncRevision]);
 
-  const resumeActiveLessonTimer = () => {
+  const resumeActiveLessonTimer = useCallback(() => {
     if (!activeLessonSession || activeLessonSession.isRunning) return;
     const now = bumpSettingsTimestamp();
     activeLessonSessionUpdatedAtRef.current = now;
@@ -8627,9 +8788,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       updatedAt: now
     });
     bumpSyncRevision();
-  };
+  }, [activeLessonSession, bumpSettingsTimestamp, bumpSyncRevision]);
 
-  const endActiveLessonTimer = () => {
+  const endActiveLessonTimer = useCallback(() => {
     const now = bumpSettingsTimestamp();
     activeLessonSessionUpdatedAtRef.current = now;
     storage.setItem('dl_active_lesson_session_updated_at', now);
@@ -8637,9 +8798,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     clearActiveLessonNotification();
     storage.removeItem('dl_active_lesson_session');
     bumpSyncRevision();
-  };
+  }, [bumpSettingsTimestamp, bumpSyncRevision]);
 
-  const cancelActiveLessonTimer = () => {
+  const cancelActiveLessonTimer = useCallback(() => {
     if (activeLessonSession) {
       cancelLesson(activeLessonSession.lessonId, 'Abgebrochen während der laufenden Sitzung');
     }
@@ -8650,7 +8811,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     clearActiveLessonNotification();
     storage.removeItem('dl_active_lesson_session');
     bumpSyncRevision();
-  };
+  }, [activeLessonSession, bumpSettingsTimestamp, bumpSyncRevision, cancelLesson]);
 
   const enrichedStudents = useMemo(() => {
     // Map studentId -> Set of paid lesson IDs for fast lookup
@@ -9347,13 +9508,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }
   }, [syncState?.localDeviceId, isSyncReady]);
 
-  const triggerSync = async (peerId: string): Promise<boolean> => {
+  const triggerSync = useCallback(async (peerId: string): Promise<boolean> => {
     if (!syncState) return false;
     const res = await autoSyncEngine.executeSync(peerId, 'Manual Sync', false);
     return res.success;
-  };
+  }, [syncState]);
 
-  const syncAllPeers = async (): Promise<{ success: boolean; syncedCount: number }> => {
+  const syncAllPeers = useCallback(async (): Promise<{ success: boolean; syncedCount: number }> => {
     if (!syncState) return { success: false, syncedCount: 0 };
     const onlinePeers = (syncState.pairedPeers || []).filter(p => {
       const presence = devicePresences?.get(p.deviceId);
@@ -9371,52 +9532,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       }
     }
     return { success: successCount > 0 || peersToSync.length === 0, syncedCount: successCount };
-  };
+  }, [devicePresences, syncState]);
 
-  const forceSyncPeer = async (peerId: string): Promise<{ success: boolean; report: SyncCycleReport }> => {
+  const forceSyncPeer = useCallback(async (peerId: string): Promise<{ success: boolean; report: SyncCycleReport }> => {
     if (!syncState) throw new Error('Sync not initialized');
     return await autoSyncEngine.executeSync(peerId, 'Force Full Sync', true);
-  };
+  }, [syncState]);
 
-  const getPendingOutbox = (): PendingOutboxSummary => {
+  const getPendingOutbox = useCallback((): PendingOutboxSummary => {
     if (!syncState) return { totalCount: 0, byEntity: {}, items: [], oldestPendingTimestamp: null };
     return calculatePendingOutbox(
       syncState.peerWatermarkTable || {},
       syncDataSource.getLocalData(),
       syncState.pairedPeers || []
     );
-  };
+  }, [syncDataSource, syncState]);
 
-  const getSyncHistory = async (): Promise<SyncHistoryEntry[]> => {
+  const getSyncHistory = useCallback(async (): Promise<SyncHistoryEntry[]> => {
     return await syncHistoryService.getHistory();
-  };
+  }, []);
 
-  const clearSyncHistory = async (): Promise<void> => {
+  const clearSyncHistory = useCallback(async (): Promise<void> => {
     await syncHistoryService.clearHistory();
-  };
+  }, []);
 
-  const startHosting = async (): Promise<P2pHostStartResult> => {
+  const startHosting = useCallback(async (): Promise<P2pHostStartResult> => {
     const current = syncStateRef.current || syncState;
     if (!current) throw new Error('Sync not initialized');
     return await startLocalServer(current.localDeviceName, current.localDeviceId, current, syncDataSource);
-  };
+  }, [syncDataSource, syncState]);
 
-  const regeneratePin = async (): Promise<P2pHostStartResult> => {
+  const regeneratePin = useCallback(async (): Promise<P2pHostStartResult> => {
     return await regeneratePairingPin(undefined, syncDataSource);
-  };
+  }, [syncDataSource]);
 
-  const rediscoverPeers = async () => {
+  const rediscoverPeers = useCallback(async () => {
     const peers = syncStateRef.current?.pairedPeers || [];
     return await rediscoverPairedPeers(peers);
-  };
+  }, []);
 
-  const unpairPeer = async (peerId: string): Promise<void> => {
+  const unpairPeer = useCallback(async (peerId: string): Promise<void> => {
     const current = syncStateRef.current;
     if (!current) return;
     const updatedPeers = (current.pairedPeers || []).filter((p) => p.deviceId !== peerId);
     presenceService.updatePresenceManually(peerId, false);
     await syncDataSource.updateSyncState({ ...current, pairedPeers: updatedPeers });
-  };
+  }, [syncDataSource]);
 
   // Memoize active records to prevent infinite re-render cascades
   const activeGroups = useMemo(() => getActiveRecords(groups), [groups]);
@@ -9509,6 +9670,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         cancelLesson,
         generateGroupScheduleLessons,
         recentlyDeleted,
+        setRecentlyDeleted: setRecentlyDeletedState,
         restoreItem,
         permanentlyDeleteItem,
         clearRecentlyDeleted,
@@ -9719,7 +9881,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setFinanceRecurring, setFinanceTransactions, setGrainRecordingMatches, setGroupWeeklySessions, setGroups, setHodActionPlans, setHodComplaints, setHodStudents,
     setHodVisits, setInspirationMessages, setInspirationSettings, setIsAddGroupModalOpen, setIsAddLessonModalOpen, setIsAddQuickLessonModalOpen, setIsAddStudentModalOpen, setIsBackupModalOpen,
     setIsGlobalSearchOpen, setIsRecentlyDeletedModalOpen, setIsReorderBottomNavOpen, setIsStartLessonNowModalOpen, setLanguage, setLernstudioSets, setLessonSessionNumberAnchor, setLessons,
-    setNotificationSettings, setNotifications, setPayments, setProfile, setReportLanguage, setSchoolNotes, setSelectedLesson, setStudents,
+    setNotificationSettings, setNotifications, setPayments, setProfile, setReportLanguage, setRecentlyDeletedState, setSchoolNotes, setSelectedLesson, setStudents,
     setTheme, setTodos, setZoomMeetingHistory, setZoomMeetingRecords, snoozeLessonAlarm, snoozedLessonAlarmMap, startActiveLessonTimer, startHosting,
     syncAllPeers, syncDataSource, syncState, t, theme, toggleFavoriteInspirationMessage, toggleQuickPaymentStatus, toggleStudentPaymentStatus,
     toggleTheme, toggleTodo, triggerLessonAlarm, triggerSync, triggerToast, unpairPeer, updateCertificate, updateFinanceAccount,

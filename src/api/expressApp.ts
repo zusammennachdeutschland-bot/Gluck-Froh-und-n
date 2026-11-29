@@ -50,6 +50,12 @@ import {
 import { getFamilyStudentIds } from '../shared/parentPortalToken.js';
 
 const app = express();
+// Trust exactly ONE proxy hop (the Vercel edge). With this, Express's req.ip
+// is the address the edge appended to X-Forwarded-For — a client-supplied
+// first XFF entry can no longer pick a fresh rate-limit bucket per request.
+// Never raise this: more trusted hops would let a spoofed XFF entry count
+// as the client again.
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
@@ -127,14 +133,23 @@ function checkHomeworkRateLimit(bucketKey: string): { allowed: boolean; retryAft
 }
 
 function getHomeworkClientIp(req: any): string {
-  // NOTE: never read req.ip here — Express's req.ip getter throws when the
-  // request has no socket (e.g. the in-process mock fetch used by tests,
-  // which calls app.handle with a plain object). Read the socket directly.
+  // Trust only the real proxy: with `trust proxy` set to 1 above, Express's
+  // req.ip is the address the Vercel edge appended to X-Forwarded-For, so a
+  // client-supplied first XFF entry can no longer pick a fresh rate-limit
+  // bucket per request. req.ip's getter throws when the request has no
+  // socket (e.g. the in-process mock fetch used by tests, which calls
+  // app.handle with a plain object) — fall back to the LAST XFF entry (the
+  // one a trusted proxy appends) and then to the socket address.
+  try {
+    const trustedIp = typeof req.ip === 'string' ? req.ip.trim() : '';
+    if (trustedIp) return trustedIp;
+  } catch {}
   try {
     const forwarded = String(req.headers?.['x-forwarded-for'] || '')
-      .split(',')[0]
-      ?.trim();
-    if (forwarded) return forwarded;
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (forwarded.length > 0) return forwarded[forwarded.length - 1];
     const sockAddr = req?.socket?.remoteAddress || req?.connection?.remoteAddress;
     if (sockAddr) return String(sockAddr);
   } catch {}

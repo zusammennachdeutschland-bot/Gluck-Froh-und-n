@@ -342,6 +342,9 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
   const [grammarTypedInput, setGrammarTypedInput] = useState<string>('');
   const [grammarOrderedTiles, setGrammarOrderedTiles] = useState<HomeworkTileChoice[]>([]);
   const [checkingRemoteAnswer, setCheckingRemoteAnswer] = useState<boolean>(false);
+  // BUG-10 fix: a remote check that throws (network drop) must unlock the
+  // question and show an explicit error with a retry — never a silent lock.
+  const [remoteCheckError, setRemoteCheckError] = useState<{ message: string; choice: string } | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [finalScore, setFinalScore] = useState<any | null>(null);
@@ -2156,6 +2159,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     currentMaxStreak: number
   ) => {
     setSelectedChoice(null);
+    setRemoteCheckError(null);
     setFeedback(null);
     setMultiStepIdx(0);
     setFilledSlots({});
@@ -2398,6 +2402,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     // that must not block re-answering it for practice (Q25).
     if (!retryQuestions && processedQuestionIdsRef.current.has(currentQuestion.id)) return;
     setSelectedChoice(chosenOption);
+    setRemoteCheckError(null);
 
     const requiresRemoteCheck =
       !currentQuestion.correctAnswer &&
@@ -2424,6 +2429,17 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         } else {
           recordQuestionCompletion(chosenOption, false, { pendingServerGrading: true });
         }
+      } catch (err) {
+        // BUG-10 fix: the remote check threw (e.g. network dropped
+        // mid-check). Unlock the question instead of leaving every answer
+        // button disabled with no progress and no error — the student can
+        // retry the same answer from the banner below.
+        console.warn('Remote homework check failed:', err);
+        setSelectedChoice(null);
+        setRemoteCheckError({
+          message: 'تعذّر التحقق من الإجابة (انقطع الاتصال؟) — إجابتك لم تُسجَّل بعد، جرّب مرة أخرى.',
+          choice: chosenOption
+        });
       } finally {
         setCheckingRemoteAnswer(false);
       }
@@ -3226,6 +3242,31 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     );
   }
 
+  // BUG-10 fix: retry a remote check that failed (network drop) — the
+  // failed choice is re-submitted; the question was already unlocked by
+  // the catch in handleSelectOption.
+  const handleRetryRemoteCheck = () => {
+    if (!remoteCheckError) return;
+    const choice = remoteCheckError.choice;
+    setRemoteCheckError(null);
+    void handleSelectOption(choice);
+  };
+
+  // BUG-10 fix: visible exit during the test — finish now and submit what
+  // has been answered so far (previously the only exits were answering the
+  // last question or the time-up dialog). Disabled while an answer is
+  // being checked or its feedback is showing, so it cannot race the
+  // auto-advance.
+  const handleFinishHomeworkEarly = () => {
+    if (checkingRemoteAnswer || selectedChoice !== null) return;
+    if (!window.confirm('إنهاء الواجب الآن وإرسال ما أجبته حتى الآن؟')) return;
+    void handleFinishHomework(
+      latestResponsesRef.current,
+      gamificationRef.current.points,
+      gamificationRef.current.maxStreak
+    );
+  };
+
   // Reusable compact always-visible HUD (top of homework screen)
   const renderCompactGamificationHud = (isStudyPhase: boolean) => {
     const isFrozen = gamification.freezeRemainingSeconds > 0;
@@ -3331,8 +3372,43 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
             >
               {soundMutedState ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5 text-emerald-500" />}
             </button>
+
+            {/* BUG-10 fix: visible finish/exit during the test (quiz only). */}
+            {!isStudyPhase && (
+              <button
+                type="button"
+                onClick={handleFinishHomeworkEarly}
+                disabled={checkingRemoteAnswer || selectedChoice !== null}
+                title="إنهاء الواجب وإرسال ما أجبته حتى الآن"
+                className="px-2.5 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-black transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                🏁 إنهاء وإرسال
+              </button>
+            )}
           </div>
         </div>
+        {/* BUG-10 fix: remote-check failure banner with an explicit retry. */}
+        {!isStudyPhase && remoteCheckError && (
+          <div className="mt-2 bg-rose-500/10 border border-rose-500/40 rounded-2xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold text-rose-700 dark:text-rose-300">{remoteCheckError.message}</span>
+            <span className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRetryRemoteCheck}
+                className="px-2.5 py-1 rounded-xl bg-rose-600 text-white text-xs font-black cursor-pointer"
+              >
+                ↻ إعادة المحاولة
+              </button>
+              <button
+                type="button"
+                onClick={() => setRemoteCheckError(null)}
+                className="px-2 py-1 rounded-xl border border-surface-border text-text-muted text-xs font-bold cursor-pointer"
+              >
+                إغلاق ✕
+              </button>
+            </span>
+          </div>
+        )}
       </div>
     );
   };

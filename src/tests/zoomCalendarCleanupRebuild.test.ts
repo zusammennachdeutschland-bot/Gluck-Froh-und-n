@@ -649,10 +649,23 @@ async function runTests() {
     });
     assert.equal(prevRes.ok, true);
     assert.equal(prevRes.preview!.totalScheduledZoomMeetingsFound, 3);
-    assert.equal(prevRes.preview!.zoomMeetingsToDeleteCount, 3);
+    // BUG-14: only the Glück-associated meeting is deletable — the two
+    // unreferenced external meetings ('Manual Coffee Chat', 'Other App
+    // Recurring') must be kept, never deleted.
+    assert.equal(prevRes.preview!.zoomMeetingsToDeleteCount, 1);
+    assert.equal(
+      prevRes.preview!.zoomMeetings.find((m) => m.id === '88001122334')?.willDelete,
+      false,
+      'Unassociated external meeting must NOT be marked for deletion'
+    );
+    assert.equal(
+      prevRes.preview!.zoomMeetings.find((m) => m.id === '88009988776')?.willDelete,
+      false,
+      'Unassociated external meeting must NOT be marked for deletion'
+    );
     assert.equal(prevRes.preview!.activeGluckOnlineSessionsCount, 3, '2 sessions in B1.1 + 1 in A2.2; offline & archived excluded');
-    assert.equal(prevRes.preview!.calendarEventsToDeleteCount, 2);
-    assert.equal(prevRes.preview!.calendarEventsUntouchedCount, 1);
+    assert.equal(prevRes.preview!.calendarEventsToDeleteCount, 1);
+    assert.equal(prevRes.preview!.calendarEventsUntouchedCount, 2);
     assert.equal(zoomState.size, 3, 'Preview must NOT delete anything');
 
     // Step 2: Execute Clean & Rebuild
@@ -676,10 +689,10 @@ async function runTests() {
     );
     assert.equal(execRes.operation.state, 'completed');
     assert.equal(execRes.operation.report.zoomMeetingsFoundBeforeCleanup, 3);
-    assert.equal(execRes.operation.report.zoomMeetingsDeleted, 3);
+    assert.equal(execRes.operation.report.zoomMeetingsDeleted, 1);
     assert.equal(execRes.operation.report.zoomMeetingsSkippedOrFailed, 0);
-    assert.equal(execRes.operation.report.calendarEventsDeleted, 2);
-    assert.equal(execRes.operation.report.calendarEventsUntouched, 1);
+    assert.equal(execRes.operation.report.calendarEventsDeleted, 1);
+    assert.equal(execRes.operation.report.calendarEventsUntouched, 2);
     assert.equal(execRes.operation.report.newGluckZoomMeetingsCreated, 3);
     assert.equal(execRes.operation.report.calendarEventsRecreatedOrUpdated, 3);
     assert.equal(execRes.operation.report.failedItemsCount, 0);
@@ -689,17 +702,17 @@ async function runTests() {
     assert.deepEqual([...createdDurations].sort((a, b) => a - b), [90, 90, 120]);
     assert.ok(createdPayloads.every((p) => p.timezone === 'Africa/Cairo'));
 
-    // Zoom now has ONLY the 3 new Glück meetings
-    assert.equal(zoomState.size, 3);
+    // Zoom now has the 3 new Glück meetings PLUS the 2 kept external meetings
+    assert.equal(zoomState.size, 5);
     assert.equal(zoomState.has('99112233445'), false);
-    assert.equal(zoomState.has('88001122334'), false);
-    assert.equal(zoomState.has('88009988776'), false);
+    assert.equal(zoomState.has('88001122334'), true, 'External meeting must be kept, not deleted');
+    assert.equal(zoomState.has('88009988776'), true, 'External meeting must be kept, not deleted');
 
     // Unrelated personal Calendar event is strictly untouched; 3 new Calendar events exist
     assert.equal(calState.has('unrelated_personal_birthday'), true);
     assert.equal(calState.has('old_cal_gluck_series'), false);
-    assert.equal(calState.has('old_cal_manual_zoom'), false);
-    assert.equal(calState.size, 4);
+    assert.equal(calState.has('old_cal_manual_zoom'), true, 'Calendar event linked only to a kept external meeting must be kept');
+    assert.equal(calState.size, 5);
 
     // Recovery snapshot persisted & ZERO secrets in snapshot, operation record, or stored sessions
     const snapshots = await loadCleanupRecoverySnapshots();
@@ -763,10 +776,21 @@ async function runTests() {
     });
 
     const groups = makeTestGroups();
+    // BUG-14: '33300011101' must be an app-associated meeting for this test's
+    // intent (an old meeting that gets deleted while a live one blocks
+    // completion) — unassociated external meetings are now kept, not deleted.
+    const associatedRecords = [
+      {
+        sessionId: 'seed_sess_1',
+        groupId: 'grp_b1_1',
+        zoomMeetingId: '33300011101',
+        joinUrl: 'https://zoom.us/j/33300011101'
+      } as unknown as ZoomMeetingRecord
+    ];
     const prev = await previewZoomCalendarCleanupRebuild({
       groups,
       existingSessions: [],
-      existingRecords: [],
+      existingRecords: associatedRecords,
       existingHistory: [],
       calendarAccessToken: null,
       retryDelayMs: 0
@@ -780,7 +804,7 @@ async function runTests() {
       preview: prev.preview!,
       groups,
       existingSessions: [],
-      existingRecords: [],
+      existingRecords: associatedRecords,
       existingHistory: [],
       includeGoogleCalendar: false,
       pacingDelayMs: 0,
@@ -812,6 +836,23 @@ async function runTests() {
       ['50000000001', { id: '50000000001', topic: 'Old 1', type: 2, join_url: 'https://zoom.us/j/50000000001' }],
       ['50000000002', { id: '50000000002', topic: 'Old 2', type: 2, join_url: 'https://zoom.us/j/50000000002' }]
     ]);
+    // BUG-14: the two old meetings must be app-associated (via records) for
+    // this crash-resume test's intent — unassociated external meetings are
+    // now kept, not deleted.
+    const associatedRecords = [
+      {
+        sessionId: 'seed_sess_1',
+        groupId: 'grp_b1_1',
+        zoomMeetingId: '50000000001',
+        joinUrl: 'https://zoom.us/j/50000000001'
+      },
+      {
+        sessionId: 'seed_sess_2',
+        groupId: 'grp_b1_1',
+        zoomMeetingId: '50000000002',
+        joinUrl: 'https://zoom.us/j/50000000002'
+      }
+    ] as unknown as ZoomMeetingRecord[];
     let deleteCount = 0;
     let createCount = 0;
     let nextId = 80000000001;
@@ -844,7 +885,7 @@ async function runTests() {
     const prev = await previewZoomCalendarCleanupRebuild({
       groups,
       existingSessions: [],
-      existingRecords: [],
+      existingRecords: associatedRecords,
       existingHistory: [],
       calendarAccessToken: null,
       retryDelayMs: 0
@@ -859,7 +900,7 @@ async function runTests() {
       preview: prev.preview!,
       groups,
       existingSessions: [],
-      existingRecords: [],
+      existingRecords: associatedRecords,
       existingHistory: [],
       includeGoogleCalendar: false,
       shouldPause: () => deleteCount >= 1,
@@ -1096,6 +1137,17 @@ async function runTests() {
       ['66000000001', { id: '66000000001', topic: 'Old Glück B1.1', type: 8, join_url: 'https://zoom.us/j/66000000001' }],
       ['66000000002', { id: '66000000002', topic: 'Old Ad-hoc Call', type: 2, join_url: 'https://zoom.us/j/66000000002' }]
     ]);
+    // BUG-14: '66000000002' must be app-associated (via a record) for this
+    // test's intent (Clean Only deletes both old meetings) — unassociated
+    // external meetings are now kept, not deleted.
+    const associatedRecords = [
+      {
+        sessionId: seededSessions[0].id,
+        groupId: 'grp_b1_1',
+        zoomMeetingId: '66000000002',
+        joinUrl: 'https://zoom.us/j/66000000002'
+      } as unknown as ZoomMeetingRecord
+    ];
 
     const calState = new Map<string, MockCalendarEvent>([
       [
@@ -1167,7 +1219,7 @@ async function runTests() {
     const prev = await previewZoomCalendarCleanupRebuild({
       groups,
       existingSessions: seededSessions,
-      existingRecords: [],
+      existingRecords: associatedRecords,
       existingHistory: [],
       calendarAccessToken: 'tok_cal_ok',
       retryDelayMs: 0
@@ -1182,7 +1234,7 @@ async function runTests() {
       preview: prev.preview!,
       groups,
       existingSessions: seededSessions,
-      existingRecords: [],
+      existingRecords: associatedRecords,
       existingHistory: [],
       includeGoogleCalendar: true,
       calendarAccessToken: 'tok_cal_ok',

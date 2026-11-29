@@ -14,6 +14,9 @@ import { findAuthenticatedPeer } from '../services/sync/protocolNegotiator';
 
 export async function runBackupEngineTests(): Promise<{ passed: boolean; log: string[] }> {
   const log: string[] = [];
+  // `passed` stays true only if every node:assert below passes: a failed
+  // assert throws and this function never reaches its return.
+  let passed = true;
 
   // 1. Reject invalid non-object or future major version payloads
   const invalidNull = validateAndSanitizeBackupPayload(null);
@@ -274,10 +277,14 @@ export async function runBackupEngineTests(): Promise<{ passed: boolean; log: st
   assert.equal(sanitizedSessions.data.activeLessonSessionState?.updatedAt, 999999);
   log.push('[PASS] validateAndSanitizeBackupPayload preserves in_progress, pending_action, completed, cancelled, scheduled & activeLessonSessionState');
 
-  return { passed: true, log };
+  return { passed, log };
 }
 
 runBackupEngineTests().then(result => {
   result.log.forEach(line => console.log(line));
+  process.exit(result.passed ? 0 : 1);
+}).catch((err) => {
+  console.error(err);
+  process.exit(1);
 });
 

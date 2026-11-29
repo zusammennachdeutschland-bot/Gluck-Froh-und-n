@@ -922,18 +922,14 @@ export default function App() {
       }
     } catch (err: any) {
       console.error('Error during loadData initialization:', err);
-      // Resilient fallback: instead of crashing, try loading with sanitized empty data
-      try {
-        const fallbackData = sanitizeInitialData({});
-        if (isMounted) {
-          setInitialData(fallbackData);
-          setLoadError(false);
-        }
-      } catch {
-        if (isMounted) {
-          setErrorDetails(err?.message || String(err));
-          setLoadError(true);
-        }
+      // P0-3: NEVER auto-mount the app on empty fallback data — the provider's
+      // persistence effects would write [] over the real stored collections.
+      // Show the error screen instead: the teacher can Retry (re-runs the
+      // loader), Repair (mounts empty data only after an emergency backup
+      // snapshot is taken), or Reset (which already takes its own backup).
+      if (isMounted) {
+        setErrorDetails(err?.message || String(err));
+        setLoadError(true);
       }
     }
   }, []);
@@ -976,7 +972,21 @@ export default function App() {
 
         <div className="flex flex-col gap-3 w-full max-w-xs pt-2">
           <button
-            onClick={() => {
+            onClick={async () => {
+              // P0-3: the "repair" path mounts the app on empty data, so take
+              // an emergency snapshot FIRST (same pattern as
+              // clearAllLocalDataAndReset) — without it, a failed boot could
+              // silently destroy the real stored data.
+              try {
+                const keys = ['dl_groups', 'dl_students', 'dl_lessons', 'dl_payments', 'dl_profile', 'dl_recently_deleted', 'dl_lernstudio_sets'];
+                const snapshot: Record<string, any> = {};
+                for (const k of keys) {
+                  snapshot[k] = await storage.getItem(k);
+                }
+                window.localStorage.setItem('dl_emergency_backup_' + Date.now(), JSON.stringify(snapshot));
+              } catch (backupErr) {
+                console.error('Failed to write emergency backup snapshot before repair:', backupErr);
+              }
               setLoadError(false);
               const fallback = sanitizeInitialData({});
               setInitialData(fallback);

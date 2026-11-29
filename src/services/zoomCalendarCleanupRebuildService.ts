@@ -48,7 +48,7 @@ export type CleanupRebuildState =
   | 'paused'
   | 'failed';
 
-export type CleanupItemStatus = 'pending' | 'succeeded' | 'already_deleted' | 'skipped_live' | 'failed';
+export type CleanupItemStatus = 'pending' | 'succeeded' | 'already_deleted' | 'skipped_live' | 'failed' | 'skipped_kept' | 'skipped_excluded';
 export type RebuildZoomItemStatus = 'pending' | 'succeeded' | 'failed';
 export type RebuildCalendarItemStatus = 'pending' | 'succeeded' | 'failed' | 'skipped_zoom_failed' | 'skipped_disconnected';
 
@@ -65,6 +65,8 @@ export interface PreviewZoomMeetingEntry {
   status?: string;
   isLive: boolean;
   willDelete: boolean;
+  /** Teacher explicitly excluded this meeting from deletion in the preview UI (BUG-14). */
+  excludedByUser?: boolean;
   associatedGroupId?: string;
   associatedGroupName?: string;
   associatedSessionId?: string;
@@ -657,7 +659,10 @@ export async function previewZoomCalendarCleanupRebuild(params: {
       joinUrl: m.joinUrl,
       status: m.status,
       isLive,
-      willDelete: !isLive,
+      // BUG-14: delete ONLY meetings the app created or that are associated
+      // with a Glück session/record. An unreferenced external/manual meeting
+      // (e.g. a parent call scheduled directly in Zoom) is never deleted.
+      willDelete: !isLive && assoc !== undefined,
       associatedGroupId: assoc?.group?.id || assoc?.session?.groupId,
       associatedGroupName: assoc?.group?.name || assoc?.session?.groupNameSnapshot,
       associatedSessionId: assoc?.session?.id,
@@ -810,6 +815,34 @@ export async function previewZoomCalendarCleanupRebuild(params: {
   return { ok: true, preview };
 }
 
+/**
+ * Applies a per-meeting exclusion set to a cleanup preview (BUG-14).
+ * Recomputes `willDelete` from first principles so the call is idempotent
+ * (un-excluding restores the meeting to the delete list): a meeting is
+ * deletable only when it is not live, is associated with a Glück
+ * session/record (never an unreferenced external meeting), and was not
+ * explicitly excluded by the teacher.
+ */
+export function applyCleanupMeetingExclusions(
+  preview: CleanupRebuildPreview,
+  excludedMeetingIds: Set<string>
+): CleanupRebuildPreview {
+  const zoomMeetings = preview.zoomMeetings.map((m) => {
+    const excludedByUser = excludedMeetingIds.has(m.id);
+    return {
+      ...m,
+      excludedByUser,
+      willDelete:
+        !m.isLive && m.associationSource !== 'unreferenced_external_or_manual' && !excludedByUser
+    };
+  });
+  return {
+    ...preview,
+    zoomMeetings,
+    zoomMeetingsToDeleteCount: zoomMeetings.filter((m) => m.willDelete).length
+  };
+}
+
 // ============================================================================
 // Step 2: Execute / Resume / Retry Cleanup & Rebuild State Machine
 // ============================================================================
@@ -845,7 +878,9 @@ function createRecoverySnapshotFromPreview(
     sessions,
     historicalZoomMeetingIds: preview.historicalZoomMeetingIds,
     historicalZoomJoinUrls: preview.historicalZoomJoinUrls,
-    zoomMeetingsPlannedForDeletion: preview.zoomMeetings.map((m) => ({
+    // Only meetings actually planned for deletion belong in the snapshot's
+    // deletion list — kept external/excluded meetings are not deleted.
+    zoomMeetingsPlannedForDeletion: preview.zoomMeetings.filter((m) => m.willDelete).map((m) => ({
       id: m.id,
       uuid: m.uuid,
       topic: m.topic,
@@ -905,7 +940,16 @@ function buildInitialOperationRecord(params: {
       startTime: m.startTime,
       joinUrl: m.joinUrl,
       isLive: m.isLive,
-      status: m.isLive ? 'skipped_live' : 'pending',
+      // BUG-14: only willDelete meetings become pending deletes. Live ones
+      // stay skipped_live; teacher-excluded ones skipped_excluded; external
+      // /unassociated ones skipped_kept — none of them is ever deleted.
+      status: m.isLive
+        ? 'skipped_live'
+        : m.excludedByUser
+          ? 'skipped_excluded'
+          : m.willDelete
+            ? 'pending'
+            : 'skipped_kept',
       attempts: 0
     })),
     calendarDeletions: params.includeGoogleCalendar
@@ -1415,13 +1459,28 @@ export async function executeZoomCalendarCleanupRebuild(
           .map((r) => r.newZoomMeetingId!)
       );
 
-      let remainingOldMeetings = postCleanupZoomInv.meetings.filter((m) => !newlyCreatedIdsSoFar.has(m.id));
+      // BUG-14: deliberately-kept meetings (external/unassociated, or
+      // teacher-excluded) are expected to remain — they are NOT "old meetings"
+      // blocking the rebuild. Live meetings still block (see anyLiveRemaining).
+      const deliberatelyKeptIds = new Set(
+        operation.zoomDeletions
+          .filter((z) => z.status === 'skipped_kept' || z.status === 'skipped_excluded')
+          .map((z) => z.meetingId)
+      );
 
-      // One extra cleanup pass for any non-live stragglers (e.g. pagination shift during deletion)
+      let remainingOldMeetings = postCleanupZoomInv.meetings.filter(
+        (m) => !newlyCreatedIdsSoFar.has(m.id) && !deliberatelyKeptIds.has(m.id)
+      );
+
+      // One extra cleanup pass for any non-live stragglers (e.g. pagination shift during deletion).
+      // BUG-14: only meetings that were PLANNED for deletion (still pending in
+      // the operation record) may be retried here — a meeting that appeared
+      // after the preview, or was deliberately kept/excluded, must never be
+      // deleted by this pass.
       const stragglersToRetry = remainingOldMeetings.filter(
         (m) =>
           !m.isLive &&
-          !operation!.zoomDeletions.some((z) => z.meetingId === m.id && z.status === 'failed')
+          operation!.zoomDeletions.some((z) => z.meetingId === m.id && z.status === 'pending')
       );
 
       if (stragglersToRetry.length > 0) {
@@ -1467,7 +1526,9 @@ export async function executeZoomCalendarCleanupRebuild(
           retryDelayMs
         });
         if (secondInv.ok) {
-          remainingOldMeetings = secondInv.meetings.filter((m) => !newlyCreatedIdsSoFar.has(m.id));
+          remainingOldMeetings = secondInv.meetings.filter(
+            (m) => !newlyCreatedIdsSoFar.has(m.id) && !deliberatelyKeptIds.has(m.id)
+          );
         }
       }
 
@@ -1843,9 +1904,18 @@ async function verifyCleanupAndRebuildOutcome(params: {
   } else {
     remainingZoomMeetingsCount = zoomInv.meetings.length;
     const remoteZoomIdSet = new Set(zoomInv.meetings.map((m) => m.id));
+    // BUG-14: meetings deliberately kept forever (external/unassociated, or
+    // teacher-excluded) are expected to remain — only unexpected leftovers
+    // fail verification. Live meetings are NOT excluded here: a live meeting
+    // remaining means cleanup is genuinely incomplete until it ends.
+    const deliberatelyKeptIds = new Set(
+      operation.zoomDeletions
+        .filter((z) => z.status === 'skipped_kept' || z.status === 'skipped_excluded')
+        .map((z) => z.meetingId)
+    );
     remainingOldZoomMeetingIds = zoomInv.meetings
       .map((m) => m.id)
-      .filter((id) => !expectedCreatedIds.has(id));
+      .filter((id) => !expectedCreatedIds.has(id) && !deliberatelyKeptIds.has(id));
 
     zeroOldZoomMeetingsRemain = remainingOldZoomMeetingIds.length === 0;
     allRemainingMeetingsCreatedByGluck = zeroOldZoomMeetingsRemain;
@@ -1990,7 +2060,13 @@ async function verifyCleanupAndRebuildOutcome(params: {
             .filter((r) => r.calendarStatus === 'succeeded')
             .map((r) => r.newGoogleCalendarEventId || deriveDeterministicGoogleEventId(r.sessionId))
         );
-        const deletedOldZoomIdSet = new Set(operation.zoomDeletions.map((z) => z.meetingId));
+        // Only meetings this operation actually deleted count as "old deleted"
+        // IDs — kept external/excluded meetings still legitimately exist.
+        const deletedOldZoomIdSet = new Set(
+          operation.zoomDeletions
+            .filter((z) => z.status === 'succeeded' || z.status === 'already_deleted')
+            .map((z) => z.meetingId)
+        );
 
         for (const oldCalDel of operation.calendarDeletions) {
           const stillPresent = calById.get(oldCalDel.eventId);

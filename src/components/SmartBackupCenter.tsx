@@ -17,6 +17,12 @@ import {
   MAX_BACKUP_FILE_SIZE_BYTES, isBackupFileSizeValid,
   RestoreAnalysisResult, RestoreHistoryEntry 
 } from '../utils/backupEngine';
+// P0-2: smart/merge restores must merge like importBackupFile does —
+// mergeEntities (updatedAt LWW + terminal-status guard + tombstone sweep)
+// instead of a blind {...existing, ...imported} spread — and re-stamp sync
+// state afterwards so restored records are actually re-sent to peers.
+import { mergeEntities, mergeRecentlyDeleted } from '../services/sync/mergeEngine';
+import { applyRestoreSyncSafeguards } from '../services/sync/backupSafetyService';
 import { 
   Download, Upload, ShieldCheck, Database, Lock, Unlock, 
   RefreshCw, RotateCcw, CheckSquare, Square, Users, User, 
@@ -50,6 +56,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
     setFinanceAccounts, setFinanceCategories, setFinanceTransactions, setFinanceRecurring, setFinanceInstallments,
     updateFullLessonsStorage, updateFullPaymentsStorage,
     bumpExternalDataVersion,
+    recentlyDeleted, setRecentlyDeleted, syncState, updateSyncState,
     lastBackupTime, performBackup, exportBackupFile, importBackupFile,
     t, _t
   } = useApp();
@@ -1076,6 +1083,38 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         const data = validation.data;
         setRestoreProgress(60);
 
+        // P0-2: merge local + backup purge tombstones FIRST so the merges below
+        // never resurrect a permanently deleted record. The merged list is
+        // adopted into local state after a successful smart/merge restore
+        // (see below, after bumpExternalDataVersion) so a purged record
+        // dropped during the restore cannot be re-introduced by a later P2P
+        // sync from the peer.
+        const mergedRestoreRecentlyDeleted =
+          hasBackupSection(parsed, 'recentlyDeleted') && (data as any).recentlyDeleted
+            ? mergeRecentlyDeleted(
+                recentlyDeleted || { students: [], groups: [], lessons: [], purgedRecords: [] },
+                (data as any).recentlyDeleted
+              )
+            : (recentlyDeleted || { students: [], groups: [], lessons: [], purgedRecords: [] });
+        const activeRestorePurged = mergedRestoreRecentlyDeleted.purgedRecords || [];
+        // P0-2: smart/merge restores merge through mergeEntities — the same
+        // merge importBackupFile / mergeBackupPayloadIntoWorkspace use — so an
+        // old backup can no longer overwrite newer local records: newer
+        // updatedAt wins, a completed/cancelled lesson never reverts to
+        // scheduled, and purged records are swept out. 'replace' mode below
+        // is intentionally left as an explicit full replace.
+        const mergeRestoreCollection = <T extends { id: string }>(
+          local: T[],
+          incoming: T[] | undefined,
+          entityTypeName: string
+        ): T[] => {
+          if (!incoming) return [...local];
+          return mergeEntities(local as any, incoming as any, {
+            entityTypeName,
+            purgedRecords: activeRestorePurged
+          }).merged as T[];
+        };
+
         console.log('parsed students', data.students?.length);
         console.log('parsed groups', data.groups?.length);
         console.log('parsed lessons', data.lessons?.length);
@@ -1104,32 +1143,12 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         let finalFinanceTransactions = [...financeTransactions];
         let finalFinanceRecurring = [...financeRecurring];
         let finalFinanceInstallments = [...financeInstallments];
+        let finalLernstudioSets = [...lernstudioSets];
 
         // Process Students
         if (selectedRestoreCategories.includes('students') && data.students) {
-          if (restoreMode === 'smart') {
-            const existingMap = new Map(students.map(s => [s.id, s]));
-            const newStudentsList = [...students];
-            data.students.forEach((impS: Student) => {
-              if (existingMap.has(impS.id)) {
-                const idx = newStudentsList.findIndex(s => s.id === impS.id);
-                if (idx !== -1) newStudentsList[idx] = { ...newStudentsList[idx], ...impS };
-              } else {
-                newStudentsList.push(impS);
-              }
-            });
-            finalStudents = newStudentsList;
-          } else if (restoreMode === 'merge') {
-            const mergedMap = new Map<string, Student>();
-            students.forEach(s => mergedMap.set(s.id, s));
-            data.students.forEach(s => {
-              if (mergedMap.has(s.id)) {
-                mergedMap.set(s.id, { ...mergedMap.get(s.id)!, ...s });
-              } else {
-                mergedMap.set(s.id, s);
-              }
-            });
-            finalStudents = Array.from(mergedMap.values());
+          if (restoreMode === 'smart' || restoreMode === 'merge') {
+            finalStudents = mergeRestoreCollection(students, data.students, 'student');
           } else if (restoreMode === 'replace') {
             finalStudents = data.students;
           }
@@ -1137,29 +1156,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
         // Process Groups
         if (selectedRestoreCategories.includes('groups') && data.groups) {
-          if (restoreMode === 'smart') {
-            const existingMap = new Map(groups.map(g => [g.id, g]));
-            const newGroupsList = [...groups];
-            data.groups.forEach((impG: Group) => {
-              if (existingMap.has(impG.id)) {
-                const idx = newGroupsList.findIndex(g => g.id === impG.id);
-                if (idx !== -1) newGroupsList[idx] = { ...newGroupsList[idx], ...impG };
-              } else {
-                newGroupsList.push(impG);
-              }
-            });
-            finalGroups = newGroupsList;
-          } else if (restoreMode === 'merge') {
-            const mergedMap = new Map<string, Group>();
-            groups.forEach(g => mergedMap.set(g.id, g));
-            data.groups.forEach(g => {
-              if (mergedMap.has(g.id)) {
-                mergedMap.set(g.id, { ...mergedMap.get(g.id)!, ...g });
-              } else {
-                mergedMap.set(g.id, g);
-              }
-            });
-            finalGroups = Array.from(mergedMap.values());
+          if (restoreMode === 'smart' || restoreMode === 'merge') {
+            finalGroups = mergeRestoreCollection(groups, data.groups, 'group');
           } else if (restoreMode === 'replace') {
             finalGroups = data.groups;
           }
@@ -1167,29 +1165,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
         // Process Schedule (Lessons)
         if (selectedRestoreCategories.includes('schedule') && data.lessons) {
-          if (restoreMode === 'smart') {
-            const existingMap = new Map(lessons.map(l => [l.id, l]));
-            const newLessonsList = [...lessons];
-            data.lessons.forEach((impL: Lesson) => {
-              if (existingMap.has(impL.id)) {
-                const idx = newLessonsList.findIndex(l => l.id === impL.id);
-                if (idx !== -1) newLessonsList[idx] = { ...newLessonsList[idx], ...impL };
-              } else {
-                newLessonsList.push(impL);
-              }
-            });
-            finalLessons = newLessonsList;
-          } else if (restoreMode === 'merge') {
-            const mergedMap = new Map<string, Lesson>();
-            lessons.forEach(l => mergedMap.set(l.id, l));
-            data.lessons.forEach(l => {
-              if (mergedMap.has(l.id)) {
-                mergedMap.set(l.id, { ...mergedMap.get(l.id)!, ...l });
-              } else {
-                mergedMap.set(l.id, l);
-              }
-            });
-            finalLessons = Array.from(mergedMap.values());
+          if (restoreMode === 'smart' || restoreMode === 'merge') {
+            finalLessons = mergeRestoreCollection(lessons, data.lessons, 'lesson');
           } else if (restoreMode === 'replace') {
             finalLessons = data.lessons;
           }
@@ -1198,29 +1175,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         // Process Financial (Payments)
         if (selectedRestoreCategories.includes('financial')) {
           if (data.payments) {
-            if (restoreMode === 'smart') {
-              const existingMap = new Map(payments.map(p => [p.id, p]));
-              const newPaymentsList = [...payments];
-              data.payments.forEach((impP: PaymentRecord) => {
-                if (existingMap.has(impP.id)) {
-                  const idx = newPaymentsList.findIndex(p => p.id === impP.id);
-                  if (idx !== -1) newPaymentsList[idx] = { ...newPaymentsList[idx], ...impP };
-                } else {
-                  newPaymentsList.push(impP);
-                }
-              });
-              finalPayments = newPaymentsList;
-            } else if (restoreMode === 'merge') {
-              const mergedMap = new Map<string, PaymentRecord>();
-              payments.forEach(p => mergedMap.set(p.id, p));
-              data.payments.forEach(p => {
-                if (mergedMap.has(p.id)) {
-                  mergedMap.set(p.id, { ...mergedMap.get(p.id)!, ...p });
-                } else {
-                  mergedMap.set(p.id, p);
-                }
-              });
-              finalPayments = Array.from(mergedMap.values());
+            if (restoreMode === 'smart' || restoreMode === 'merge') {
+              finalPayments = mergeRestoreCollection(payments, data.payments, 'payment');
             } else if (restoreMode === 'replace') {
               finalPayments = data.payments;
             }
@@ -1229,60 +1185,35 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           if (data.financeAccounts) {
             if (restoreMode === 'replace') finalFinanceAccounts = data.financeAccounts;
             else {
-              const accMap = new Map<string, FinanceAccount>(financeAccounts.map(a => [a.id, a]));
-              data.financeAccounts.forEach(a => {
-                const existing = accMap.get(a.id);
-                accMap.set(a.id, existing ? { ...existing, ...a } : a);
-              });
-              finalFinanceAccounts = Array.from(accMap.values());
+              finalFinanceAccounts = mergeRestoreCollection(financeAccounts, data.financeAccounts, 'financeAccounts');
             }
           }
 
           if (data.financeCategories) {
             if (restoreMode === 'replace') finalFinanceCategories = data.financeCategories;
             else {
-              const catMap = new Map<string, FinanceCategory>(financeCategories.map(c => [c.id, c]));
-              data.financeCategories.forEach(c => {
-                const existing = catMap.get(c.id);
-                catMap.set(c.id, existing ? { ...existing, ...c } : c);
-              });
-              finalFinanceCategories = Array.from(catMap.values());
+              finalFinanceCategories = mergeRestoreCollection(financeCategories, data.financeCategories, 'financeCategories');
             }
           }
 
           if (data.financeTransactions) {
             if (restoreMode === 'replace') finalFinanceTransactions = data.financeTransactions;
             else {
-              const txMap = new Map<string, FinanceTransaction>(financeTransactions.map(t => [t.id, t]));
-              data.financeTransactions.forEach(t => {
-                const existing = txMap.get(t.id);
-                txMap.set(t.id, existing ? { ...existing, ...t } : t);
-              });
-              finalFinanceTransactions = Array.from(txMap.values());
+              finalFinanceTransactions = mergeRestoreCollection(financeTransactions, data.financeTransactions, 'financeTransactions');
             }
           }
 
           if (data.financeRecurring) {
             if (restoreMode === 'replace') finalFinanceRecurring = data.financeRecurring;
             else {
-              const rMap = new Map<string, FinanceRecurring>(financeRecurring.map(r => [r.id, r]));
-              data.financeRecurring.forEach(r => {
-                const existing = rMap.get(r.id);
-                rMap.set(r.id, existing ? { ...existing, ...r } : r);
-              });
-              finalFinanceRecurring = Array.from(rMap.values());
+              finalFinanceRecurring = mergeRestoreCollection(financeRecurring, data.financeRecurring, 'financeRecurring');
             }
           }
 
           if (data.financeInstallments) {
             if (restoreMode === 'replace') finalFinanceInstallments = data.financeInstallments;
             else {
-              const iMap = new Map<string, FinanceInstallment>(financeInstallments.map(i => [i.id, i]));
-              data.financeInstallments.forEach(i => {
-                const existing = iMap.get(i.id);
-                iMap.set(i.id, existing ? { ...existing, ...i } : i);
-              });
-              finalFinanceInstallments = Array.from(iMap.values());
+              finalFinanceInstallments = mergeRestoreCollection(financeInstallments, data.financeInstallments, 'financeInstallments');
             }
           }
         }
@@ -1290,12 +1221,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         // Process Certificates
         if (selectedRestoreCategories.includes('certificates') && data.certificates) {
           if (restoreMode === 'smart' || restoreMode === 'merge') {
-            const certMap = new Map<string, CertificateRecord>(certificates.map(c => [c.id, c]));
-            data.certificates.forEach((c: CertificateRecord) => {
-              const existing = certMap.get(c.id);
-              certMap.set(c.id, existing ? { ...existing, ...c } : c);
-            });
-            finalCertificates = Array.from(certMap.values());
+            finalCertificates = mergeRestoreCollection(certificates, data.certificates, 'certificates');
           } else if (restoreMode === 'replace') {
             finalCertificates = data.certificates;
           }
@@ -1304,12 +1230,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         // Process School Notes
         if (selectedRestoreCategories.includes('school_notes') && data.schoolNotes) {
           if (restoreMode === 'smart' || restoreMode === 'merge') {
-            const noteMap = new Map<string, SchoolNote>(schoolNotes.map(n => [n.id, n]));
-            data.schoolNotes.forEach((n: SchoolNote) => {
-              const existing = noteMap.get(n.id);
-              noteMap.set(n.id, existing ? { ...existing, ...n } : n);
-            });
-            finalSchoolNotes = Array.from(noteMap.values());
+            finalSchoolNotes = mergeRestoreCollection(schoolNotes, data.schoolNotes, 'schoolNotes');
           } else if (restoreMode === 'replace') {
             finalSchoolNotes = data.schoolNotes;
           }
@@ -1319,12 +1240,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         if (selectedRestoreCategories.includes('notifications')) {
           if (data.notifications) {
             if (restoreMode === 'smart' || restoreMode === 'merge') {
-              const notifMap = new Map<string, NotificationItem>(notifications.map(n => [n.id, n]));
-              data.notifications.forEach((n: NotificationItem) => {
-                const existing = notifMap.get(n.id);
-                notifMap.set(n.id, existing ? { ...existing, ...n } : n);
-              });
-              finalNotifications = Array.from(notifMap.values());
+              finalNotifications = mergeRestoreCollection(notifications, data.notifications, 'notifications');
             } else {
               finalNotifications = data.notifications;
             }
@@ -1354,45 +1270,25 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           if (data.hodStudents) {
             if (restoreMode === 'replace') finalHodStudents = data.hodStudents;
             else {
-              const hMap = new Map<string, any>(hodStudents.map(h => [h.id, h]));
-              data.hodStudents.forEach((h: any) => {
-                const existing = hMap.get(h.id);
-                hMap.set(h.id, existing ? { ...existing, ...h } : h);
-              });
-              finalHodStudents = Array.from(hMap.values());
+              finalHodStudents = mergeRestoreCollection(hodStudents, data.hodStudents, 'hodStudents');
             }
           }
           if (data.hodComplaints) {
             if (restoreMode === 'replace') finalHodComplaints = data.hodComplaints;
             else {
-              const hMap = new Map<string, any>(hodComplaints.map(h => [h.id, h]));
-              data.hodComplaints.forEach((h: any) => {
-                const existing = hMap.get(h.id);
-                hMap.set(h.id, existing ? { ...existing, ...h } : h);
-              });
-              finalHodComplaints = Array.from(hMap.values());
+              finalHodComplaints = mergeRestoreCollection(hodComplaints, data.hodComplaints, 'hodComplaints');
             }
           }
           if (data.hodActionPlans) {
             if (restoreMode === 'replace') finalHodActionPlans = data.hodActionPlans;
             else {
-              const hMap = new Map<string, any>(hodActionPlans.map(h => [h.id, h]));
-              data.hodActionPlans.forEach((h: any) => {
-                const existing = hMap.get(h.id);
-                hMap.set(h.id, existing ? { ...existing, ...h } : h);
-              });
-              finalHodActionPlans = Array.from(hMap.values());
+              finalHodActionPlans = mergeRestoreCollection(hodActionPlans, data.hodActionPlans, 'hodActionPlans');
             }
           }
           if (data.hodVisits) {
             if (restoreMode === 'replace') finalHodVisits = data.hodVisits;
             else {
-              const hMap = new Map<string, any>(hodVisits.map(h => [h.id, h]));
-              data.hodVisits.forEach((h: any) => {
-                const existing = hMap.get(h.id);
-                hMap.set(h.id, existing ? { ...existing, ...h } : h);
-              });
-              finalHodVisits = Array.from(hMap.values());
+              finalHodVisits = mergeRestoreCollection(hodVisits, data.hodVisits, 'hodVisits');
             }
           }
         }
@@ -1494,8 +1390,14 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           }
         }
         if ((selectedRestoreCategories.includes('lernstudio') || selectedRestoreCategories.includes('settings')) && data.lernstudioSets) {
-          setLernstudioSets(data.lernstudioSets);
-          await storage.setItem('dl_lernstudio_sets', data.lernstudioSets);
+          // P0-2: smart/merge must merge sets through mergeEntities (newer wins,
+          // purged sets stay deleted) instead of wholesale replacing them with
+          // the backup's copy; 'replace' keeps its explicit full-replace meaning.
+          finalLernstudioSets = (restoreMode === 'smart' || restoreMode === 'merge')
+            ? mergeRestoreCollection(lernstudioSets, data.lernstudioSets, 'lernstudioSets')
+            : data.lernstudioSets;
+          setLernstudioSets(finalLernstudioSets);
+          await storage.setItem('dl_lernstudio_sets', finalLernstudioSets);
         }
         if (selectedRestoreCategories.includes('school_hod')) {
           if (data.hodStudents) {
@@ -1522,6 +1424,37 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
         bumpExternalDataVersion();
         console.log('restore finished');
+
+        // Adopt the merged purge tombstones into local state (smart/merge
+        // only): the sweep above already used them, but without adopting them
+        // a record purged during this restore could be re-introduced by a
+        // later P2P sync from the peer. A failure here must not fail the
+        // restore itself.
+        if (restoreMode === 'smart' || restoreMode === 'merge') {
+          try {
+            setRecentlyDeleted(mergedRestoreRecentlyDeleted);
+          } catch (adoptErr) {
+            console.warn('[SmartBackupCenter] Failed to adopt merged restore tombstones (restore itself succeeded):', adoptErr);
+          }
+        }
+
+        // P0-2: re-stamp sync state like importBackupFile does
+        // (applyRestoreSyncSafeguards): advance the local revision counter past
+        // any restored revision and reset peer watermarks, so restored records
+        // are actually re-sent to peers instead of being hidden behind stale
+        // watermarks. A safeguards failure must not fail the restore itself.
+        try {
+          const restoredForSync: Record<string, any[]> = {};
+          if (selectedRestoreCategories.includes('students')) restoredForSync.students = finalStudents;
+          if (selectedRestoreCategories.includes('groups')) restoredForSync.groups = finalGroups;
+          if (selectedRestoreCategories.includes('schedule')) restoredForSync.lessons = finalLessons;
+          if (selectedRestoreCategories.includes('financial')) restoredForSync.payments = finalPayments;
+          if (selectedRestoreCategories.includes('lernstudio') || selectedRestoreCategories.includes('settings')) restoredForSync.lernstudioSets = finalLernstudioSets;
+          const reconciledSyncState = await applyRestoreSyncSafeguards(restoredForSync, syncState);
+          if (reconciledSyncState) await updateSyncState(reconciledSyncState);
+        } catch (safeguardErr) {
+          console.warn('[SmartBackupCenter] Restore sync safeguards failed (restore itself succeeded):', safeguardErr);
+        }
 
         setRestoreProgress(100);
         setRestoreSuccessMsg(t('auto_selected_categories_restored'));
