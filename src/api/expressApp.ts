@@ -1648,7 +1648,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
           }
         : null;
     dto.skills = (Array.isArray(snapAny.skills) ? snapAny.skills : [])
-      .slice(0, 6)
+      .slice(0, 8)
       .map((s: any) => ({ key: String(s?.key || ''), value: Number(s?.value) }))
       .filter((s: any) => s.key && Number.isFinite(s.value) && s.value >= 0 && s.value <= 10);
     dto.taught =

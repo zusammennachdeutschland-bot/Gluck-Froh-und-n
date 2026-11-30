@@ -33,7 +33,7 @@ export interface ParentPortalGradeEntry {
   grade: number;
 }
 
-/** A skill bar (1-5) from the latest per-student performance record. */
+/** A skill bar (0-10) from the latest per-student performance record. */
 export interface ParentPortalSkillEntry {
   key: string;
   value: number;

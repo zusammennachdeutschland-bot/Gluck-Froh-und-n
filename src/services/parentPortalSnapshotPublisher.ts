@@ -152,7 +152,7 @@ const SKILL_VALUE_MAPS: Record<string, Record<string, number>> = {
   focus: { excellent: 5, good: 4, sometimes_distracted: 3, needs_more_focus: 2 }
 };
 
-const SKILL_KEYS = ['speaking', 'reading', 'writing', 'understanding', 'participation', 'focus'] as const;
+const SKILL_KEYS = ['speaking', 'reading', 'writing', 'understanding', 'participation', 'focus', 'memorization', 'listening'] as const;
 
 function validGrade(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;

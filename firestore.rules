@@ -153,7 +153,7 @@ service cloud.firestore {
         && (!('examGrades' in data) || data.examGrades == null || (data.examGrades is list && data.examGrades.size() <= 2))
         && (!('homeworkGrades' in data) || data.homeworkGrades == null || (data.homeworkGrades is list && data.homeworkGrades.size() <= 3))
         && (!('level' in data) || data.level == null || (data.level is map && data.level.current is string && data.level.current.size() >= 1 && data.level.current.size() <= 32 && data.level.date is string && data.level.trend is list && data.level.trend.size() <= 4))
-        && (!('skills' in data) || data.skills == null || (data.skills is list && data.skills.size() <= 6))
+        && (!('skills' in data) || data.skills == null || (data.skills is list && data.skills.size() <= 8))
         && (!('taught' in data) || data.taught == null || (data.taught is string && data.taught.size() <= 2000))
         && (!('nextLessons' in data) || data.nextLessons == null || (data.nextLessons is list && data.nextLessons.size() <= 3))
         && (!('lastPayment' in data) || data.lastPayment == null || (data.lastPayment is map && data.lastPayment.date is string && data.lastPayment.amount is number && data.lastPayment.amount >= 0))

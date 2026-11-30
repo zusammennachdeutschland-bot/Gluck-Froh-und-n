@@ -293,7 +293,9 @@ const SKILL_LABELS: Record<PortalLang, Record<string, string>> = {
     writing: 'الكتابة',
     understanding: 'الفهم',
     participation: 'المشاركة',
-    focus: 'التركيز'
+    focus: 'التركيز',
+    memorization: 'حفظ الكلمات',
+    listening: 'الاستماع'
   },
   de: {
     speaking: 'Sprechen',
@@ -301,7 +303,9 @@ const SKILL_LABELS: Record<PortalLang, Record<string, string>> = {
     writing: 'Schreiben',
     understanding: 'Verstehen',
     participation: 'Teilnahme',
-    focus: 'Konzentration'
+    focus: 'Konzentration',
+    memorization: 'Wortschatz',
+    listening: 'Hören'
   },
   en: {
     speaking: 'Speaking',
@@ -309,7 +313,9 @@ const SKILL_LABELS: Record<PortalLang, Record<string, string>> = {
     writing: 'Writing',
     understanding: 'Understanding',
     participation: 'Participation',
-    focus: 'Focus'
+    focus: 'Focus',
+    memorization: 'Memorization',
+    listening: 'Listening'
   }
 };
 

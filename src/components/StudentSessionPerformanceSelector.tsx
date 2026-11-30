@@ -1,6 +1,7 @@
 import React from 'react';
 import { Student, StudentSessionPerformance, PerformanceLevel, ProgressLevel } from '../types';
 import { getStudentGender } from '../utils/genderUtils';
+import { withDefaultSkillScores } from '../utils/lessonUtils';
 // feedbackGenerator (~106KB of Arabic strings) is loaded on demand only:
 // it must NOT sit in the first bundle. The module is imported lazily the
 // first time a performance level is picked / regenerated.
@@ -15,6 +16,9 @@ interface Props {
   student?: Student | { name?: string; gender?: 'male' | 'female' };
   defaultGender?: 'male' | 'female';
 }
+
+type SkillKey = 'participation' | 'understanding' | 'speaking' | 'reading' | 'writing' | 'focus' | 'memorization' | 'listening';
+type SkillScoreKey = 'participationScore' | 'understandingScore' | 'speakingScore' | 'readingScore' | 'writingScore' | 'focusScore' | 'memorizationScore' | 'listeningScore';
 
 export const StudentSessionPerformanceSelector: React.FC<Props> = ({ 
   performance, 
@@ -51,22 +55,24 @@ export const StudentSessionPerformanceSelector: React.FC<Props> = ({
   ], [_t]);
 
 
-  // Skill sliders (0-10). The six skills are rated with a slider + number
+  // Skill sliders (0-10). The eight skills are rated with a slider + number
   // instead of qualitative pills. Numeric values are stored in the matching
   // `<skill>Score` field; the legacy qualitative fields are left untouched
   // (the feedback generator still reads them, and the portal falls back to
   // them for old reports). For an old report that only has a qualitative
   // value, the slider shows its rescaled equivalent (×2, same as the portal
   // publisher) until the teacher moves it.
-  type SkillKey = 'participation' | 'understanding' | 'speaking' | 'reading' | 'writing' | 'focus';
-  type SkillScoreKey = 'participationScore' | 'understandingScore' | 'speakingScore' | 'readingScore' | 'writingScore' | 'focusScore';
   const LEGACY_SKILL_TO_TEN: Record<SkillKey, Record<string, number>> = {
     participation: { active: 10, good: 8, quiet: 6, needs_encouragement: 4 },
     understanding: { excellent: 10, good: 8, developing: 6, needs_review: 4 },
     speaking: { confident: 10, good: 8, improving: 6, needs_practice: 4 },
     reading: { fluent: 10, good: 8, improving: 6, needs_practice: 4 },
     writing: { accurate: 10, good: 8, improving: 6, needs_practice: 4 },
-    focus: { excellent: 10, good: 8, sometimes_distracted: 6, needs_more_focus: 4 }
+    focus: { excellent: 10, good: 8, sometimes_distracted: 6, needs_more_focus: 4 },
+    // Memorization + listening are numeric-only skills (no legacy pills
+    // ever existed for them), so they have no legacy mapping.
+    memorization: {},
+    listening: {}
   };
   const skillSliders: { key: SkillKey; scoreKey: SkillScoreKey; label: string }[] = [
     { key: 'participation', scoreKey: 'participationScore', label: _t('المشاركة', 'Participation', 'Beteiligung') },
@@ -74,7 +80,9 @@ export const StudentSessionPerformanceSelector: React.FC<Props> = ({
     { key: 'speaking', scoreKey: 'speakingScore', label: _t('التحدث', 'Speaking', 'Sprechen') },
     { key: 'reading', scoreKey: 'readingScore', label: _t('القراءة', 'Reading', 'Lesen') },
     { key: 'writing', scoreKey: 'writingScore', label: _t('الكتابة', 'Writing', 'Schreiben') },
-    { key: 'focus', scoreKey: 'focusScore', label: _t('التركيز', 'Focus', 'Fokus') }
+    { key: 'focus', scoreKey: 'focusScore', label: _t('التركيز', 'Focus', 'Fokus') },
+    { key: 'memorization', scoreKey: 'memorizationScore', label: _t('حفظ الكلمات', 'Memorization', 'Wortschatz') },
+    { key: 'listening', scoreKey: 'listeningScore', label: _t('الاستماع', 'Listening', 'Hören') }
   ];
   const skillDisplayValue = (key: SkillKey, scoreKey: SkillScoreKey): number | undefined => {
     const numeric = (perf as any)[scoreKey];
@@ -97,7 +105,15 @@ export const StudentSessionPerformanceSelector: React.FC<Props> = ({
 
   const handleUpdate = (updates: Partial<StudentSessionPerformance>) => {
     const activeGender = updates.gender !== undefined ? updates.gender : (perf.gender || autoResolvedGender);
-    const newPerf: StudentSessionPerformance = { ...perf, ...updates, gender: activeGender };
+    let newPerf: StudentSessionPerformance = { ...perf, ...updates, gender: activeGender };
+
+    // First time this student is rated (no level yet): start every unrated
+    // skill at 10/10 — the teacher only lowers what deserves less. Runs
+    // exactly once per fresh rating; never on reopen or draft restore, so
+    // a skill cleared with × stays cleared and saved numerics are kept.
+    if (updates.level !== undefined && !perf.level) {
+      newPerf = withDefaultSkillScores(newPerf);
+    }
 
     // Auto-generate feedback if level is selected (lazy: the 106KB generator
     // chunk loads on first use; the level itself applies immediately).

@@ -1,4 +1,4 @@
-import { Group, GradeLevel, Lesson, LessonReport, PaymentRecord, Student } from '../types';
+import { Group, GradeLevel, Lesson, LessonReport, PaymentRecord, Student, StudentSessionPerformance } from '../types';
 import { normalizeDateToISO } from './timeUtils';
 import { isDateMatchingGroupRecurrence } from './scheduleUtils';
 
@@ -11,6 +11,36 @@ export interface GroupCycleInfo {
   progressPercent: number;
   cycleNumber: number;
   label: string;
+}
+
+/** Fresh per-student performance defaults (2026-11-30, teacher request:
+ * "خليهم أوتوماتيك على 10 و أنا اقلل"). Every skill the teacher has not
+ * rated yet — no numeric score AND no legacy qualitative value — starts at
+ * 10/10, so saving a fresh report persists 10s and he only lowers the ones
+ * that deserve less. Saved numerics are never touched, legacy-only skills
+ * keep rendering as legacy×2, and a skill the teacher explicitly cleared
+ * (×) stays unset: this helper runs exactly once, when a level is picked
+ * for the first time — never on reopen, never on draft restore. */
+export function withDefaultSkillScores(
+  perf: StudentSessionPerformance
+): StudentSessionPerformance {
+  const filled: StudentSessionPerformance = { ...perf };
+  const pairs: [string, string][] = [
+    ['participation', 'participationScore'],
+    ['understanding', 'understandingScore'],
+    ['speaking', 'speakingScore'],
+    ['reading', 'readingScore'],
+    ['writing', 'writingScore'],
+    ['focus', 'focusScore'],
+    ['memorization', 'memorizationScore'],
+    ['listening', 'listeningScore']
+  ];
+  for (const [key, scoreKey] of pairs) {
+    if (typeof (filled as any)[scoreKey] !== 'number' && typeof (filled as any)[key] !== 'string') {
+      (filled as any)[scoreKey] = 10;
+    }
+  }
+  return filled;
 }
 
 /**

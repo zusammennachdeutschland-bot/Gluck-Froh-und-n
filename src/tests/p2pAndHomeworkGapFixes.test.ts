@@ -1364,10 +1364,55 @@ async function runAll16GapFixTests() {
     logs.push('[PASS] Test 19: BottomNav has no + FAB/menu, icon-only pills, and 8 tabs (4+4)');
   }
 
+  // =========================================================================
+  // TEST 20: ReorderBottomNavModal matches the new 8-tab bar (no FAB)
+  // (user report 2026-11-29: the bar was fixed but its reorder list still
+  // showed the old 6-page layout with the center quick button)
+  // =========================================================================
+  {
+    const modalSrc = readSrc('src/components/ReorderBottomNavModal.tsx');
+
+    // (1) No old 6-page boundary and no center quick-button row anywhere.
+    for (const gone of [
+      'index < 6',
+      'index >= 6',
+      'index === 6',
+      'index === 3',
+      'splice(5, 0, item)',
+      'Schnell-Button',
+      'Quick Action FAB',
+      '3 before',
+      '3 vor',
+      '3 قبل',
+      'Zap'
+    ]) {
+      assert.ok(!modalSrc.includes(gone), `Reorder modal must not contain ${gone}`);
+    }
+
+    // (2) 8-page boundary present: bar membership, move in/out guards,
+    // divider before additional pages, and the last bar position (7).
+    assert.ok(modalSrc.includes('index < 8'), 'bar membership index < 8');
+    assert.ok(modalSrc.includes('index >= 8'), 'move-out guard index >= 8');
+    assert.ok(modalSrc.includes('index === 8'), 'additional-pages divider at index 8');
+    assert.ok(modalSrc.includes('splice(7, 0, item)'), 'move-to-bar inserts at position 7');
+    assert.ok(modalSrc.includes('index < 4'), 'first side is first 4');
+    assert.ok(modalSrc.includes('index >= 4 && index < 8'), 'second side is next 4');
+
+    // (3) Strings updated to 8 in all three languages.
+    assert.ok(modalSrc.includes('أول 8 صفحات'), 'subtitle ar: first 8 pages');
+    assert.ok(modalSrc.includes('Top 8 pages'), 'subtitle en: first 8 pages');
+    assert.ok(modalSrc.includes('Die ersten 8 Seiten'), 'subtitle de: first 8 pages');
+    assert.ok(modalSrc.includes('الصفحات 1 إلى 8 في الشريط'), 'status ar: pages 1-8');
+    assert.ok(modalSrc.includes('Pages 1-8 are active in bar'), 'status en: pages 1-8');
+    assert.ok(modalSrc.includes('Seiten 1 bis 8 aktiv in Leiste'), 'status de: pages 1-8');
+
+    logs.push('[PASS] Test 20: ReorderBottomNavModal uses the 8-page bar boundary, no FAB row, no 3-before/after text');
+  }
+
   for (const line of logs) {
     console.log(line);
   }
-  console.log(`\nALL 19 P2P & HOMEWORK CLOUD GAP-FIX TESTS PASSED (${logs.length}/19).`);
+  console.log(`\nALL 20 P2P & HOMEWORK CLOUD GAP-FIX TESTS PASSED (${logs.length}/20).`);
 }
 
 runAll16GapFixTests().catch((err) => {

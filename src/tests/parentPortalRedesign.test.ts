@@ -12,6 +12,8 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildParentPortalSnapshotForStudent } from '../services/parentPortalSnapshotPublisher';
+import { withDefaultSkillScores } from '../utils/lessonUtils';
+import { generateFeedback, arabicMemorizationMale, arabicListeningMale } from '../utils/feedbackGenerator';
 import type { Group, Lesson, Student } from '../types';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -345,6 +347,112 @@ check('PP-R6d: skill ratings are 0-10 sliders; level pills unchanged', () => {
   assert.ok(
     server.includes('s.value >= 0 && s.value <= 10'),
     'server DTO filter must accept 0-10 skill values'
+  );
+});
+
+check('PP-R6e: memorization + listening slider scores pass through (8 skills)', () => {
+  const lessons = [
+    makeLesson({
+      id: 'l-lvl-5',
+      date: '2026-11-28',
+      report: {
+        studentPerformance: {
+          [STUDENT_ID]: {
+            level: 'good',
+            speakingScore: 7,
+            readingScore: 0,
+            writingScore: 10,
+            understandingScore: 5,
+            participationScore: 9,
+            focusScore: 3,
+            memorizationScore: 10,
+            listeningScore: 4
+          }
+        }
+      } as any
+    })
+  ];
+  const snap = buildParentPortalSnapshotForStudent(student, group, lessons, [group], []);
+  const byKey = new Map((snap.skills || []).map((s) => [s.key, s.value]));
+  assert.equal((snap.skills || []).length, 8);
+  assert.equal(byKey.get('speaking'), 7);
+  assert.equal(byKey.get('reading'), 0);
+  assert.equal(byKey.get('writing'), 10);
+  assert.equal(byKey.get('understanding'), 5);
+  assert.equal(byKey.get('participation'), 9);
+  assert.equal(byKey.get('focus'), 3);
+  assert.equal(byKey.get('memorization'), 10);
+  assert.equal(byKey.get('listening'), 4);
+});
+
+check('PP-R6f: fresh skill sliders default to 10; saved numerics + legacy kept', () => {
+  // Fresh per-student performance (nothing rated yet) → all 8 skills at 10.
+  const fresh = withDefaultSkillScores({ level: 'good' });
+  for (const k of ['participationScore', 'understandingScore', 'speakingScore', 'readingScore', 'writingScore', 'focusScore', 'memorizationScore', 'listeningScore']) {
+    assert.equal((fresh as any)[k], 10, `fresh default for ${k}`);
+  }
+  assert.equal(fresh.level, 'good');
+  // A saved numeric is preserved as-is, never forced to 10 (incl. 0).
+  const saved = withDefaultSkillScores({ level: 'good', speakingScore: 9, readingScore: 0, memorizationScore: 7 });
+  assert.equal(saved.speakingScore, 9);
+  assert.equal(saved.readingScore, 0);
+  assert.equal(saved.memorizationScore, 7);
+  assert.equal(saved.listeningScore, 10);
+  // Legacy-only: no numeric is invented for that skill (portal still shows
+  // it as legacy×2); the other unrated skills still default to 10.
+  const legacyOnly = withDefaultSkillScores({ level: 'good', speaking: 'confident' });
+  assert.equal((legacyOnly as any).speakingScore, undefined);
+  assert.equal(legacyOnly.focusScore, 10);
+  assert.equal(legacyOnly.memorizationScore, 10);
+  // The selector applies the default exactly once, on first level pick —
+  // never on reopen/draft restore (a cleared × stays cleared).
+  const selector = read('src/components/StudentSessionPerformanceSelector.tsx');
+  assert.ok(selector.includes('withDefaultSkillScores(newPerf)'), 'selector must apply the default-10 helper');
+  assert.ok(selector.includes('updates.level !== undefined && !perf.level'), 'default applies only on first level pick');
+});
+
+check('PP-R6g: memorization + listening wired through modal, publisher, portal, feedback, server, rules', () => {
+  const selector = read('src/components/StudentSessionPerformanceSelector.tsx');
+  for (const key of ['memorizationScore', 'listeningScore']) {
+    assert.ok(selector.includes(key), `slider must write ${key}`);
+  }
+  assert.ok(selector.includes("'حفظ الكلمات', 'Memorization', 'Wortschatz'"), 'memorization slider label (ar/en/de)');
+  assert.ok(selector.includes("'الاستماع', 'Listening', 'Hören'"), 'listening slider label (ar/en/de)');
+  const publisher = read('src/services/parentPortalSnapshotPublisher.ts');
+  assert.ok(publisher.includes("'memorization', 'listening'"), 'publisher SKILL_KEYS must include both new skills');
+  const page = read('src/pages/ParentPortalPage.tsx');
+  assert.ok(page.includes("memorization: 'حفظ الكلمات'"), 'portal ar label for memorization');
+  assert.ok(page.includes("listening: 'الاستماع'"), 'portal ar label for listening');
+  assert.ok(page.includes("memorization: 'Wortschatz'"), 'portal de label for memorization');
+  assert.ok(page.includes("listening: 'Hören'"), 'portal de label for listening');
+  assert.ok(page.includes("memorization: 'Memorization'"), 'portal en label for memorization');
+  assert.ok(page.includes("listening: 'Listening'"), 'portal en label for listening');
+  const gen = read('src/utils/feedbackGenerator.ts');
+  for (const pool of ['germanMemorization', 'germanListening', 'englishMemorization', 'englishListening', 'arabicMemorizationMale', 'arabicMemorizationFemale', 'arabicListeningMale', 'arabicListeningFemale']) {
+    assert.ok(gen.includes(pool), `feedback pool ${pool} must exist`);
+  }
+  assert.ok(gen.includes('scoreBand(performance.memorizationScore)'), 'feedback must band memorization by score');
+  assert.ok(gen.includes('scoreBand(performance.listeningScore)'), 'feedback must band listening by score');
+  const server = read('src/api/expressApp.ts');
+  assert.ok(server.includes('.slice(0, 8)'), 'server DTO must pass all 8 skills');
+  const rules = read('firestore.rules');
+  assert.ok(rules.includes('data.skills.size() <= 8'), 'rules must allow 8 skill entries');
+});
+
+check('PP-R6h: feedback text includes memorization + listening sentences by band', () => {
+  const { feedback } = generateFeedback(
+    { level: 'good', memorizationScore: 10, listeningScore: 3, gender: 'male' } as any,
+    'ar',
+    undefined,
+    'male'
+  );
+  assert.ok(
+    arabicMemorizationMale.excellent.some((s) => feedback.parent.includes(s)),
+    'excellent memorization (9-10) sentence must appear in the parent text'
+  );
+  assert.ok(
+    arabicListeningMale.needs_practice.some((s) => feedback.parent.includes(s)),
+    'needs-practice listening (0-4) sentence must appear in the parent text'
   );
 });
 

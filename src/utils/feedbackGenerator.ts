@@ -1136,6 +1136,204 @@ export const arabicProgressFemale = {
 };
 
 // ==========================================
+// MEMORIZATION (حفظ الكلمات) — numeric-only skill (0-10 slider, no legacy
+// enum). Bands: excellent 9-10, good 7-8, developing 5-6, needs_practice 0-4.
+// ==========================================
+
+export const arabicMemorizationMale = {
+  excellent: [
+    'وحافظ كل الكلمات الجديدة صم من غير ولا غلطة',
+    'وما شاء الله حافظ الكلمات الجديدة كلها وبيسمعها صح',
+    'وبيسمع الكلمات الجديدة من أول مرة بدون تردد',
+    'وحافظ الكلمات الجديدة كلها وبيستخدمها صح في الجمل',
+    'وما شاء الله ذاكرته للكلمات ممتازة، حافظهم كلهم',
+    'وبيقول الكلمات الجديدة كلها صح من غير ما يتلخبط',
+    'وحافظ كلمات الدرس كلها وبيفتكرها بسرعة',
+    'وبيسمع الكلمات الجديدة بطلاقة وبيستخدمها في كلامه',
+    'وما شاء الله حفظه للكلمات الجديدة ممتاز جداً',
+  ],
+  good: [
+    'وحافظ معظم الكلمات الجديدة بشكل كويس',
+    'وبيفتكر الكلمات الجديدة أغلب الوقت صح',
+    'وحفظه للكلمات الجديدة كويس وبيتحسن كل حصة',
+    'وبيعرف يسمع أغلب الكلمات الجديدة صح',
+    'وحافظ الكلمات الجديدة بشكل طيب ومقبول جداً',
+    'وبيفتكر الكلمات الجديدة وبيستخدمها في الجمل',
+    'وحفظه للكلمات الجديدة كويس، بس فيه كلمتين محتاجين مراجعة',
+    'وبيسمع الكلمات الجديدة كويس أغلب الوقت',
+    'وبيحفظ الكلمات الجديدة وبيفتكرها لما بسأله',
+  ],
+  developing: [
+    'وحفظه للكلمات الجديدة بيتطور وبيتحسن',
+    'وبدأ يحفظ الكلمات الجديدة أحسن من الأول',
+    'وبيفتكر بعض الكلمات الجديدة ومحتاج يراجع الباقي',
+    'وفي تحسن في حفظ الكلمات الجديدة عن الحصص اللي فاتت',
+    'وبيحاول يحفظ الكلمات الجديدة وبيتقدم خطوة بخطوة',
+    'وبدأ يفتكر الكلمات الجديدة لما بساعده',
+    'وحفظ الكلمات الجديدة عنده ماشي وبيتحسن',
+    'وبيتدرب على حفظ الكلمات وبيفتكر أكتر من الأول',
+    'وفي تطور طيب في حفظ الكلمات الجديدة',
+  ],
+  needs_practice: [
+    'ومحتاج يراجع الكلمات الجديدة كل يوم عشان يحفظهم',
+    'ولازم يحفظ الكلمات الجديدة في البيت بالتكرار',
+    'محتاج يذاكر الكلمات الجديدة أكتر ويسمعهم كل يوم',
+    'هركز معاه على حفظ الكلمات الجديدة في الحصص الجاية إن شاء الله',
+    'ومحتاج يكتب الكلمات الجديدة ويكررهم عشان يحفظهم',
+    'ولازم يراجع كلمات الدرس كل يوم قبل الحصة',
+    'محتاج يتدرب على حفظ الكلمات الجديدة بالبطاقات',
+    'وبينسى الكلمات الجديدة بسرعة، ومحتاج يراجعهم كتير',
+    'أنصحه يحفظ خمس كلمات جديدة كل يوم',
+  ]
+};
+
+export const arabicMemorizationFemale = {
+  excellent: [
+    'وحافظة كل الكلمات الجديدة صم من غير ولا غلطة',
+    'وما شاء الله حافظة الكلمات الجديدة كلها وبتسمعها صح',
+    'وبتسمع الكلمات الجديدة من أول مرة بدون تردد',
+    'وحافظة الكلمات الجديدة كلها وبتستخدمها صح في الجمل',
+    'وما شاء الله ذاكرتها للكلمات ممتازة، حافظاهم كلهم',
+    'وبتّقول الكلمات الجديدة كلها صح من غير ما تتلخبط',
+    'وحافظة كلمات الدرس كلها وبتفتكرها بسرعة',
+    'وبتسمع الكلمات الجديدة بطلاقة وبتستخدمها في كلامها',
+    'وما شاء الله حفظها للكلمات الجديدة ممتاز جداً',
+  ],
+  good: [
+    'وحافظة معظم الكلمات الجديدة بشكل كويس',
+    'وبتفتكر الكلمات الجديدة أغلب الوقت صح',
+    'وحفظها للكلمات الجديدة كويس وبيتحسن كل حصة',
+    'وبتعرف تسمع أغلب الكلمات الجديدة صح',
+    'وحافظة الكلمات الجديدة بشكل طيب ومقبول جداً',
+    'وبتفتكر الكلمات الجديدة وبتستخدمها في الجمل',
+    'وحفظها للكلمات الجديدة كويس، بس فيه كلمتين محتاجين مراجعة',
+    'وبتسمع الكلمات الجديدة كويس أغلب الوقت',
+    'وبتحفظ الكلمات الجديدة وبتفتكرها لما بسألها',
+  ],
+  developing: [
+    'وحفظها للكلمات الجديدة بيتطور وبيتحسن',
+    'وبدأت تحفظ الكلمات الجديدة أحسن من الأول',
+    'وبتفتكر بعض الكلمات الجديدة ومحتاجة تراجع الباقي',
+    'وفي تحسن في حفظ الكلمات الجديدة عن الحصص اللي فاتت',
+    'وبتحاول تحفظ الكلمات الجديدة وبتتقدم خطوة بخطوة',
+    'وبدأت تفتكر الكلمات الجديدة لما بساعدها',
+    'وحفظ الكلمات الجديدة عندها ماشي وبيتحسن',
+    'وبتتدرب على حفظ الكلمات وبتفتكر أكتر من الأول',
+    'وفي تطور طيب في حفظ الكلمات الجديدة',
+  ],
+  needs_practice: [
+    'ومحتاجة تراجع الكلمات الجديدة كل يوم عشان تحفظهم',
+    'ولازم تحفظ الكلمات الجديدة في البيت بالتكرار',
+    'محتاجة تذاكر الكلمات الجديدة أكتر وتسمعهم كل يوم',
+    'هركز معاها على حفظ الكلمات الجديدة في الحصص الجاية إن شاء الله',
+    'ومحتاجة تكتب الكلمات الجديدة وتكررهم عشان تحفظهم',
+    'ولازم تراجع كلمات الدرس كل يوم قبل الحصة',
+    'محتاجة تتدرب على حفظ الكلمات الجديدة بالبطاقات',
+    'وبتنسى الكلمات الجديدة بسرعة، ومحتاجة تراجعهم كتير',
+    'أنصحها تحفظ خمس كلمات جديدة كل يوم',
+  ]
+};
+
+// ==========================================
+// LISTENING (الاستماع) — numeric-only skill (0-10 slider, no legacy enum).
+// Bands: excellent 9-10, good 7-8, developing 5-6, needs_practice 0-4.
+// ==========================================
+
+export const arabicListeningMale = {
+  excellent: [
+    'وما شاء الله سمعه ممتاز، بيفهم النصوص المسموعة من أول مرة',
+    'وبيفهم كل اللي بيسمعه بالألماني بدون أي صعوبة',
+    'وسمعه للألماني ممتاز وبيفهم الحوارات بسهولة',
+    'وبيفهم النصوص المسموعة بسرعة وبيجاوب عليها صح',
+    'وما شاء الله تركيزه في الاستماع ممتاز وبيفهم كل حاجة',
+    'وبيسمع الحوارات الألمانية وبيفهمها من أول مرة',
+    'وسمعه قوي جداً، بيفهم الكلام الألماني بسهولة',
+    'وبيفهم النصوص المسموعة كلها وبيتفاعل معاها',
+    'وما شاء الله مهارة الاستماع عنده ممتازة جداً',
+  ],
+  good: [
+    'وبيفهم النصوص المسموعة بشكل كويس',
+    'وسمعه للألماني كويس وبيفهم معظم الحوارات',
+    'وبيفهم اللي بيسمعه أغلب الوقت صح',
+    'وتركيزه في الاستماع كويس وبيفهم الحوارات',
+    'وبيسمع النصوص الألمانية وبيفهمها بشكل طيب',
+    'وسمعه للألماني مقبول جداً وبيتحسن كل حصة',
+    'وبيفهم الحوارات المسموعة وبيجاوب عليها كويس',
+    'وبيركز في الاستماع وبيفهم معظم الكلام',
+    'ومهارة الاستماع عنده كويسة وبيفهم النصوص',
+  ],
+  developing: [
+    'وسمعه للألماني بيتحسن وبيفهم أكتر من الأول',
+    'وبدأ يفهم النصوص المسموعة أحسن من الحصص اللي فاتت',
+    'وفي تحسن في مهارة الاستماع عنده',
+    'وبدأ يركز في الاستماع ويفهم الحوارات البسيطة',
+    'وسمعه بيتطور وبيفهم الكلام الألماني أكتر',
+    'وبيتدرب على الاستماع وبيفهم أكتر كل حصة',
+    'وفي تطور طيب في فهم النصوص المسموعة',
+    'وبدأ يسمع الحوارات الألمانية ويفهم معناها',
+    'واستماعه بيتحسن خطوة بخطوة',
+  ],
+  needs_practice: [
+    'ومحتاج يسمع الألماني أكتر في البيت عشان ودنه تتعود',
+    'ولازم يتدرب على الاستماع بالتسجيلات الصوتية كل يوم',
+    'محتاج يسمع الحوارات الألمانية ويكرر وراها',
+    'هركز معاه على مهارة الاستماع في الحصص الجاية إن شاء الله',
+    'ومحتاج يركز أكتر لما بسمعه نص ألماني',
+    'ولازم يسمع قصص ألمانية قصيرة كل يوم',
+    'محتاج يتدرب على فهم الكلام المسموع بالتكرار',
+    'وبيصعب عليه يفهم النصوص المسموعة، ومحتاج أدربه أكتر',
+    'أنصحه يسمع التسجيلات الصوتية بتاعة الدرس كل يوم',
+  ]
+};
+
+export const arabicListeningFemale = {
+  excellent: [
+    'وما شاء الله سمعها ممتاز، بتفهم النصوص المسموعة من أول مرة',
+    'وبتستوعب كل اللي بتسمعه بالألماني بدون أي صعوبة',
+    'وسمعها للألماني ممتاز وبتستوعب الحوارات بسهولة',
+    'بتسمع النصوص المسموعة وبتستوعبها بسرعة وبتجاوب عليها صح',
+    'وما شاء الله تركيزها في الاستماع ممتاز، بتفهم كل حاجة',
+    'بتسمع الحوارات الألمانية وبتستوعب معناها من أول مرة',
+    'وسمعها قوي جداً، بتفهم الكلام الألماني بسهولة',
+    'بتسمع النصوص المسموعة كلها وبتتفاعل معاها',
+    'وما شاء الله مهارة الاستماع عندها ممتازة جداً',
+  ],
+  good: [
+    'بتفهم النصوص المسموعة بشكل كويس',
+    'وسمعها للألماني كويس وبتستوعب معظم الحوارات',
+    'بتفهم اللي بتسمعه أغلب الوقت صح',
+    'وتركيزها في الاستماع كويس وبتستوعب الحوارات',
+    'بتسمع النصوص الألمانية وبتستوعبها بشكل طيب',
+    'وسمعها للألماني مقبول جداً وبيتحسن كل حصة',
+    'بتسمع الحوارات المسموعة وبتجاوب عليها كويس',
+    'وبتركز في الاستماع وبتستوعب معظم الكلام',
+    'ومهارة الاستماع عندها كويسة وبتستوعب النصوص',
+  ],
+  developing: [
+    'وسمعها للألماني بيتحسن وبتستوعب أكتر من الأول',
+    'وبدأت تفهم النصوص المسموعة أحسن من الحصص اللي فاتت',
+    'وفي تحسن في مهارة الاستماع عندها',
+    'وبدأت تركز في الاستماع وتفهم الحوارات البسيطة',
+    'وسمعها بيتطور وبتستوعب الكلام الألماني أكتر',
+    'وبتتدرب على الاستماع وبتستوعب أكتر كل حصة',
+    'وفي تطور طيب في فهم النصوص المسموعة',
+    'وبدأت تسمع الحوارات الألمانية وتفهم معناها',
+    'واستماعها بيتحسن خطوة بخطوة',
+  ],
+  needs_practice: [
+    'ومحتاجة تسمع الألماني أكتر في البيت عشان ودنها تتعود',
+    'ولازم تتدرب على الاستماع بالتسجيلات الصوتية كل يوم',
+    'محتاجة تسمع الحوارات الألمانية وتكرر وراها',
+    'هركز معاها على مهارة الاستماع في الحصص الجاية إن شاء الله',
+    'ومحتاجة تركز أكتر لما بسمعها نص ألماني',
+    'ولازم تسمع قصص ألمانية قصيرة كل يوم',
+    'محتاجة تتدرب على فهم الكلام المسموع بالتكرار',
+    'وبيصعب عليها تفهم النصوص المسموعة، ومحتاجة أدربها أكتر',
+    'أنصحها تسمع التسجيلات الصوتية بتاعة الدرس كل يوم',
+  ]
+};
+
+// ==========================================
 // GERMAN DICTIONARIES
 // ==========================================
 
@@ -1187,6 +1385,22 @@ const germanFocus = {
   good: ['Die Konzentration war gut.', 'Aufmerksam während des Unterrichts.'],
   sometimes_distracted: ['Manchmal gab es leichte Ablenkungen.', 'Die Konzentration ließ gelegentlich nach.'],
   needs_more_focus: ['Es wird mehr Fokus während des Unterrichts benötigt.', 'Mehr Aufmerksamkeit ist empfehlenswert.']
+};
+
+// Numeric-only skills (0-10 slider, no legacy enum) — banded by score:
+// excellent 9-10, good 7-8, developing 5-6, needs_practice 0-4.
+const germanMemorization = {
+  excellent: ['und kann alle neuen Vokabeln sicher und fehlerfrei', 'mit hervorragendem Wortschatz — alle neuen Wörter sitzen'],
+  good: ['und hat die neuen Vokabeln gut gelernt', 'mit solidem Wortschatz'],
+  developing: ['und die neuen Vokabeln müssen noch gefestigt werden', 'das Vokabellernen verbessert sich stetig'],
+  needs_practice: ['sollte die neuen Vokabeln zu Hause noch mehr wiederholen', 'braucht noch mehr Übung beim Vokabellernen']
+};
+
+const germanListening = {
+  excellent: ['und versteht gehörte Texte hervorragend', 'mit ausgezeichnetem Hörverstehen'],
+  good: ['und versteht gehörte Texte gut', 'mit solidem Hörverstehen'],
+  developing: ['und das Hörverstehen verbessert sich stetig', 'versteht gehörte Texte zunehmend besser'],
+  needs_practice: ['sollte das Hörverstehen zu Hause noch mehr üben', 'braucht noch mehr Hörübung']
 };
 
 const germanProgress = {
@@ -1249,6 +1463,22 @@ const englishFocus = {
   needs_more_focus: ['Needs to focus more during explanations.', 'We recommend paying more attention to avoid distractions.']
 };
 
+// Numeric-only skills (0-10 slider, no legacy enum) — banded by score:
+// excellent 9-10, good 7-8, developing 5-6, needs_practice 0-4.
+const englishMemorization = {
+  excellent: ['and memorized all the new vocabulary perfectly', 'with excellent vocabulary recall'],
+  good: ['and learned the new vocabulary well', 'with solid vocabulary memorization'],
+  developing: ['and vocabulary memorization is steadily improving', 'with growing vocabulary recall'],
+  needs_practice: ['but needs more practice memorizing the new vocabulary', 'and should review the new words at home more']
+};
+
+const englishListening = {
+  excellent: ['and understands spoken texts excellently', 'with outstanding listening comprehension'],
+  good: ['and understands spoken texts well', 'with solid listening comprehension'],
+  developing: ['and listening comprehension is steadily improving', 'understands spoken texts increasingly well'],
+  needs_practice: ['but needs more listening practice at home', 'and should practice listening more']
+};
+
 const englishProgress = {
   improved: ['Showing noticeable improvement compared to the last session.', 'Making great progress!'],
   stable: ['Maintaining a stable performance level.', 'Keeping up the consistent work.'],
@@ -1258,6 +1488,16 @@ const englishProgress = {
 // ==========================================
 // PICK HELPER
 // ==========================================
+
+/** Numeric 0-10 skill score → sentence band for the numeric-only skills
+ * (memorization, listening). null = no score set, no sentence. */
+function scoreBand(score: unknown): 'excellent' | 'good' | 'developing' | 'needs_practice' | null {
+  if (typeof score !== 'number' || !Number.isFinite(score)) return null;
+  if (score >= 9) return 'excellent';
+  if (score >= 7) return 'good';
+  if (score >= 5) return 'developing';
+  return 'needs_practice';
+}
 
 function pick<T>(arr: T[], avoidIndex?: number): { item: T; index: number } {
   if (!arr || arr.length === 0) return { item: '' as any, index: -1 };
@@ -1289,6 +1529,8 @@ export const generateFeedback = (
   let reads: Record<string, string[]>;
   let writes: Record<string, string[]>;
   let focus: Record<string, string[]>;
+  let memos: Record<string, string[]>;
+  let listens: Record<string, string[]>;
   let progs: Record<string, string[]>;
   let openers: string[] = [];
   let closers: Record<string, string[]> = {};
@@ -1301,6 +1543,8 @@ export const generateFeedback = (
     reads = germanReading;
     writes = germanWriting;
     focus = germanFocus;
+    memos = germanMemorization;
+    listens = germanListening;
     progs = germanProgress;
   } else if (language === 'en') {
     bases = englishBase;
@@ -1310,6 +1554,8 @@ export const generateFeedback = (
     reads = englishReading;
     writes = englishWriting;
     focus = englishFocus;
+    memos = englishMemorization;
+    listens = englishListening;
     progs = englishProgress;
   } else {
     // Authentic Egyptian Arabic: choose gender-specific dictionary
@@ -1322,6 +1568,8 @@ export const generateFeedback = (
       reads = arabicReadingFemale;
       writes = arabicWritingFemale;
       focus = arabicFocusFemale;
+      memos = arabicMemorizationFemale;
+      listens = arabicListeningFemale;
       progs = arabicProgressFemale;
       openers = getArabicOpenersFemale(isMorning);
       closers = arabicClosersFemale;
@@ -1333,6 +1581,8 @@ export const generateFeedback = (
       reads = arabicReadingMale;
       writes = arabicWritingMale;
       focus = arabicFocusMale;
+      memos = arabicMemorizationMale;
+      listens = arabicListeningMale;
       progs = arabicProgressMale;
       openers = getArabicOpenersMale(isMorning);
       closers = arabicClosersMale;
@@ -1347,6 +1597,11 @@ export const generateFeedback = (
   const readOpts = performance.reading ? reads[performance.reading] || [] : [];
   const writeOpts = performance.writing ? writes[performance.writing] || [] : [];
   const focusOpts = performance.focus ? focus[performance.focus] || [] : [];
+  // Numeric-only skills: the sentence band comes from the 0-10 slider score.
+  const memoBand = scoreBand(performance.memorizationScore);
+  const memoOpts = memoBand ? memos[memoBand] || [] : [];
+  const listenBand = scoreBand(performance.listeningScore);
+  const listenOpts = listenBand ? listens[listenBand] || [] : [];
   const progOpts = performance.progress ? progs[performance.progress] || [] : [];
   const closeOpts = closers[currentLevel] || [];
 
@@ -1358,10 +1613,12 @@ export const generateFeedback = (
   const r = pick(readOpts, prevIndices[5]);
   const w = pick(writeOpts, prevIndices[6]);
   const f = pick(focusOpts, prevIndices[7]);
+  const m = pick(memoOpts, prevIndices[10]);
+  const li = pick(listenOpts, prevIndices[11]);
   const pr = pick(progOpts, prevIndices[8]);
   const cl = pick(closeOpts, prevIndices[9]);
 
-  const newVariantId = `${op.index}-${b.index}-${p.index}-${u.index}-${s.index}-${r.index}-${w.index}-${f.index}-${pr.index}-${cl.index}`;
+  const newVariantId = `${op.index}-${b.index}-${p.index}-${u.index}-${s.index}-${r.index}-${w.index}-${f.index}-${pr.index}-${cl.index}-${m.index}-${li.index}`;
 
   const coreBodyParts: string[] = [];
   if (b.item) coreBodyParts.push(b.item);
@@ -1370,6 +1627,8 @@ export const generateFeedback = (
   if (s.item) coreBodyParts.push(s.item);
   if (r.item) coreBodyParts.push(r.item);
   if (w.item) coreBodyParts.push(w.item);
+  if (m.item) coreBodyParts.push(m.item);
+  if (li.item) coreBodyParts.push(li.item);
 
   let bodyText = coreBodyParts.join(language === 'ar' ? '، ' : ' ');
   
@@ -1380,7 +1639,7 @@ export const generateFeedback = (
   let parentText = '';
   if (language === 'ar') {
     // Natural Egyptian Teacher Message Structure
-    const hasDetailedSkills = Boolean(p.item || u.item || s.item || r.item || w.item);
+    const hasDetailedSkills = Boolean(p.item || u.item || s.item || r.item || w.item || m.item || li.item);
     if (hasDetailedSkills) {
       parentText = `${bodyText}.`;
     } else {

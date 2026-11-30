@@ -969,6 +969,12 @@ export interface StudentSessionPerformance {
   readingScore?: number;
   writingScore?: number;
   focusScore?: number;
+  /** Numeric 0-10 rating for memorization of new words (حفظ الكلمات).
+   * Numeric-only skill — there is no legacy qualitative field for it. */
+  memorizationScore?: number;
+  /** Numeric 0-10 rating for listening (الاستماع).
+   * Numeric-only skill — there is no legacy qualitative field for it. */
+  listeningScore?: number;
   progress?: ProgressLevel;
   gender?: 'male' | 'female';
   generatedFeedback?: GeneratedFeedback;

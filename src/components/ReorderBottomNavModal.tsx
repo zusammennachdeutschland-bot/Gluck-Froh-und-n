@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { 
   Home, Calendar, Users, Wallet, BarChart2, Settings, 
   History, Award, Clock, BookOpen, Layers, Gamepad2, Video,
-  SlidersHorizontal, ArrowUp, ArrowDown, RotateCcw, X, Check, Zap, ArrowUpToLine, ArrowDownToLine, ShieldCheck
+  SlidersHorizontal, ArrowUp, ArrowDown, RotateCcw, X, Check, ArrowUpToLine, ArrowDownToLine, ShieldCheck
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -108,16 +108,16 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
   };
 
   const moveToBar = (index: number) => {
-    if (index < 6) return;
-    // Move to position 5 (the last position in bottom bar)
+    if (index < 8) return;
+    // Move to position 7 (the last position in bottom bar)
     const updated = [...bottomNavOrder];
     const [item] = updated.splice(index, 1);
-    updated.splice(5, 0, item);
+    updated.splice(7, 0, item);
     setBottomNavOrder(updated);
   };
 
   const removeFromBar = (index: number) => {
-    if (index >= 6) return;
+    if (index >= 8) return;
     const updated = [...bottomNavOrder];
     const [item] = updated.splice(index, 1);
     updated.push(item);
@@ -161,9 +161,9 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
                 </h3>
                 <p className="text-[11px] sm:text-xs text-text-muted">
                   {_t(
-                    'أول 6 صفحات تظهر مباشرة بالشريط السفلي المحمول',
-                    'Top 6 pages appear directly on the mobile bottom bar',
-                    'Die ersten 6 Seiten erscheinen in der unteren Leiste'
+                    'أول 8 صفحات تظهر مباشرة بالشريط السفلي المحمول',
+                    'Top 8 pages appear directly on the mobile bottom bar',
+                    'Die ersten 8 Seiten erscheinen in der unteren Leiste'
                   )}
                 </p>
               </div>
@@ -182,10 +182,7 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
           <div className="px-4 py-2.5 bg-primary/5 dark:bg-primary/10 border-b border-primary/10 flex items-center justify-between text-[11px] font-semibold text-primary">
             <span className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              {_t('الصفحات 1 إلى 6 في الشريط', 'Pages 1-6 are active in bar', 'Seiten 1 bis 6 aktiv in Leiste')}
-            </span>
-            <span className="text-[10px] text-text-muted font-normal">
-              {_t('3 قبل زر ⚡ و 3 بعده', '3 before ⚡ and 3 after', '3 vor ⚡ & 3 danach')}
+              {_t('الصفحات 1 إلى 8 في الشريط', 'Pages 1-8 are active in bar', 'Seiten 1 bis 8 aktiv in Leiste')}
             </span>
           </div>
 
@@ -195,22 +192,14 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
               const def = navItemDefs[id];
               if (!def) return null;
               const Icon = def.icon;
-              const isInBottomBar = index < 6;
-              const isFirstSection = index < 3;
-              const isSecondSection = index >= 3 && index < 6;
+              const isInBottomBar = index < 8;
+              const isFirstSection = index < 4;
+              const isSecondSection = index >= 4 && index < 8;
 
               return (
                 <React.Fragment key={id}>
-                  {/* Visual Divider before Center FAB at index 3 */}
-                  {index === 3 && (
-                    <div className="my-2 py-1 px-3 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center gap-2 text-xs font-bold text-primary">
-                      <Zap className="w-4 h-4 fill-primary" />
-                      <span>{_t('زر الصاعقة السريع ⚡ (ثابت في المنتصف)', 'Quick Action FAB ⚡ (Center)', 'Schnell-Button ⚡ (Mitte)')}</span>
-                    </div>
-                  )}
-
-                  {/* Visual Divider before Additional Pages at index 6 */}
-                  {index === 6 && (
+                  {/* Visual Divider before Additional Pages at index 8 */}
+                  {index === 8 && (
                     <div className="pt-3 pb-1.5 px-1 border-t border-dashed border-surface-border flex items-center justify-between">
                       <span className="text-xs font-black text-text-muted uppercase tracking-wider">
                         {_t('صفحات إضافية في القائمة الجانبية', 'Additional Pages (In Drawer)', 'Weitere Seiten (Im Seitenmenü)')}
