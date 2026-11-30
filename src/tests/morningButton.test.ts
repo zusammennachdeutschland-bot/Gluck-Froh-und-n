@@ -10,6 +10,7 @@ import {
   recordMorningReminderSent,
   getMorningSentForDate,
   isMorningReminderSent,
+  isMorningConfirmDone,
   isStudentReportDispatched,
   getAllDispatchedStudentsForDate
 } from '../utils/whatsappQueueUtils.js';
@@ -222,5 +223,59 @@ assert.ok(morningMap[keyA], 'Morning date index should contain the parent key');
 const reportCheck = isStudentReportDispatched('st_1', { dateStr: morningDate });
 assert.equal(reportCheck.isSent, false, 'Morning confirmation must NOT mark the parent report as sent');
 assert.equal(getAllDispatchedStudentsForDate(morningDate)['st_1'], undefined, 'Report date index must not contain the morning student');
+
+// Test 10: The morning button hides once there is nothing left to confirm
+const allMorningStudents = [mockStudentA, mockStudentB, mockStudentOtherParent];
+const sentBothParents = {
+  [keyA]: { time: '08:15 ص', studentIds: ['st_1', 'st_2'], timestamp: 1 },
+  [keyOther]: { time: '08:20 ص', studentIds: ['st_3'], timestamp: 2 }
+};
+const sentOneParent = {
+  [keyA]: { time: '08:15 ص', studentIds: ['st_1', 'st_2'], timestamp: 1 }
+};
+// No eligible lessons left (all sent / cancelled / completed / past) → hide
+assert.equal(isMorningConfirmDone([], allMorningStudents, {}), true, 'No eligible lessons left should hide the button');
+// One lesson, nobody sent yet → show
+assert.equal(isMorningConfirmDone([mockOnlineLesson], allMorningStudents, {}), false, 'Unsent lessons should keep the button visible');
+// One of two parents sent → still show
+assert.equal(isMorningConfirmDone([mockOnlineLesson], allMorningStudents, sentOneParent), false, 'A second unsent parent should keep the button visible');
+// Both parents sent → hide
+assert.equal(isMorningConfirmDone([mockOnlineLesson], allMorningStudents, sentBothParents), true, 'All parents sent should hide the button');
+// Siblings share one merged message: both lessons, both parents sent → hide
+assert.equal(isMorningConfirmDone([mockOnlineLesson, mockOfflineLesson], allMorningStudents, sentBothParents), true, 'Merged sibling message should count for both children');
+// A student with no usable number must not keep the button alive forever
+const mockStudentNoContact: Student = {
+  id: 'st_9',
+  name: 'بلا رقم',
+  groupId: 'grp_9',
+  grade: 'Grade 10',
+  parentName: '',
+  parentPhone: '',
+  studentPhone: '',
+  joinedDate: '2026-09-01',
+  documents: []
+} as unknown as Student;
+const mockNoContactLesson = {
+  id: 'les_nocontact',
+  title: 'حصة بلا رقم',
+  groupId: 'grp_9',
+  date: '2026-11-30',
+  time: '18:00',
+  duration: 60,
+  type: 'offline',
+  status: 'scheduled',
+  sessionNumber: 1,
+  totalSessionsInPackage: 4
+} as unknown as Lesson;
+assert.equal(
+  isMorningConfirmDone([mockNoContactLesson], [mockStudentNoContact], {}),
+  true,
+  'A lesson whose student has no contact should not keep the button visible'
+);
+assert.equal(
+  isMorningConfirmDone([mockOnlineLesson, mockNoContactLesson], [...allMorningStudents, mockStudentNoContact], sentBothParents),
+  true,
+  'An unsendable student must not block hiding once the real parents are sent'
+);
 
 console.log('✅ All Morning Button Unit Tests Passed Successfully!');

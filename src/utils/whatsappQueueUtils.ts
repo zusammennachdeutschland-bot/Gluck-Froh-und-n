@@ -732,3 +732,52 @@ export function isMorningReminderSent(
   return { isSent: true, time: rec.time, studentIds: rec.studentIds };
 }
 
+/**
+ * Morning-button visibility: is there anything left to confirm today?
+ * Takes the day's ELIGIBLE morning lessons (already through
+ * filterMorningLessons) and today's sent map, and returns true when the
+ * button should hide:
+ * - no eligible lessons left at all (everything sent, cancelled,
+ *   completed, or already past), or
+ * - every parent who CAN be messaged (a real WhatsApp contact — keys
+ *   starting with `none:` have no usable number, so they can never be
+ *   sent and must not keep the button alive) already has a sent record
+ *   for today.
+ * Student resolution mirrors the dispatch queue exactly (groupId, then
+ * studentId, then studentName), so the button and the queue can never
+ * disagree about who still needs a confirmation.
+ */
+export function isMorningConfirmDone(
+  eligibleLessons: Lesson[],
+  students: Student[],
+  sentForDate: Record<string, MorningSentRecord>,
+  targetRecipient: 'parent' | 'student' = 'parent'
+): boolean {
+  const seenStudentIds = new Set<string>();
+  const parentKeys = new Set<string>();
+  for (const ls of eligibleLessons || []) {
+    let lessonStudents: Student[] = [];
+    if (ls.groupId) {
+      lessonStudents = (students || []).filter(
+        (s) => !s.deleted && s.status !== 'archived' && s.groupId === ls.groupId
+      );
+    } else if (ls.studentId) {
+      const st = (students || []).find((s) => s.id === ls.studentId);
+      if (st) lessonStudents = [st];
+    } else if (ls.studentName) {
+      const st = (students || []).find(
+        (s) => typeof s.name === 'string' && s.name.trim().toLowerCase() === ls.studentName!.trim().toLowerCase()
+      );
+      if (st) lessonStudents = [st];
+    }
+    for (const st of lessonStudents) {
+      if (seenStudentIds.has(st.id)) continue;
+      seenStudentIds.add(st.id);
+      parentKeys.add(getMorningParentKey(st, targetRecipient));
+    }
+  }
+  const sendableKeys = [...parentKeys].filter((k) => !k.startsWith('none:'));
+  if (sendableKeys.length === 0) return true;
+  return sendableKeys.every((k) => Boolean(sentForDate[k]));
+}
+
