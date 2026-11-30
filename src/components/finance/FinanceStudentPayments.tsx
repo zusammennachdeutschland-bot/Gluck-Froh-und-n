@@ -567,6 +567,9 @@ export const FinanceStudentPayments: React.FC = () => {
   // Bulk "mark all as paid" (cycles tab): marks EVERY filtered cycle across
   // all pages — each item keeps its own card account via handleMarkPaid.
   // Two-step confirm: first tap arms, second tap executes, then one toast.
+  // 2026-11-30 P1-11: the toast counts REAL outcomes — every item is
+  // attempted inside try/catch and successes/failures are counted, so a
+  // partial failure can no longer be reported as "all N cycles paid".
   const handleMarkAllPaid = () => {
     if (filteredDueCycles.length === 0) return;
     if (!markAllPaidArmed) {
@@ -574,17 +577,35 @@ export const FinanceStudentPayments: React.FC = () => {
       return;
     }
     const count = filteredDueCycles.length;
-    const total = totalAmountDue;
     // Snapshot the list first: marking items paid removes them from
     // filteredDueCycles, so iterate over the captured array.
     const items = [...filteredDueCycles];
-    items.forEach((item) => handleMarkPaid(item));
+    let succeeded = 0;
+    let failed = 0;
+    let succeededTotal = 0;
+    items.forEach((item) => {
+      try {
+        handleMarkPaid(item);
+        succeeded += 1;
+        succeededTotal += item.amountDue || 0;
+      } catch {
+        failed += 1;
+      }
+    });
     setMarkAllPaidArmed(false);
-    triggerToast(_t(
-      `تم تعليم ${count} دورة مدفوعة — إجمالي ${total} EGP`,
-      `Marked ${count} cycles as paid — total ${total} EGP`,
-      `${count} Zyklen als bezahlt markiert — gesamt ${total} EGP`
-    ));
+    if (failed === 0) {
+      triggerToast(_t(
+        `تم تعليم ${count} دورة مدفوعة — إجمالي ${succeededTotal} EGP`,
+        `Marked ${count} cycles as paid — total ${succeededTotal} EGP`,
+        `${count} Zyklen als bezahlt markiert — gesamt ${succeededTotal} EGP`
+      ));
+    } else {
+      triggerToast(_t(
+        `تم تعليم ${succeeded} من ${count} دورة مدفوعة (إجمالي ${succeededTotal} EGP) — تعذّر تعليم ${failed} دورة، أعد المحاولة`,
+        `Marked ${succeeded} of ${count} cycles as paid (total ${succeededTotal} EGP) — ${failed} cycle(s) could not be marked, please retry`,
+        `${succeeded} von ${count} Zyklen als bezahlt markiert (gesamt ${succeededTotal} EGP) — ${failed} Zyklus/Zyklen konnten nicht markiert werden, bitte erneut versuchen`
+      ));
+    }
   };
 
   // ACTIONS

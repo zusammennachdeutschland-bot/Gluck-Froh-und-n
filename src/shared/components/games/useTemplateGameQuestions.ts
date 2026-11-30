@@ -37,6 +37,22 @@ export interface TemplateChoice {
  */
 export const TEMPLATE_GAME_PASS_THRESHOLD = 60;
 
+/**
+ * Pure first-attempt accuracy (0–100) from attempt counts — the same
+ * arithmetic the hook's getAccuracy() applies to its refs. Extracted so
+ * the pass rule is testable without a React/DOM harness (2026-11-30 P1-14:
+ * the win logic had only string pins guarding it).
+ */
+export function computeTemplateGameAccuracy(correctAttempts: number, totalAttempts: number): number {
+  const attempts = Math.max(1, totalAttempts);
+  return Math.min(100, Math.round((correctAttempts / attempts) * 100));
+}
+
+/** Pure pass rule: first-attempt accuracy >= TEMPLATE_GAME_PASS_THRESHOLD. */
+export function isTemplateGamePassed(correctAttempts: number, totalAttempts: number): boolean {
+  return computeTemplateGameAccuracy(correctAttempts, totalAttempts) >= TEMPLATE_GAME_PASS_THRESHOLD;
+}
+
 export interface TemplateQuestion {
   id: string;
   prompt: string;
@@ -215,10 +231,10 @@ export function useTemplateGameSession(
    * First-attempt accuracy (0–100) from the attempts recorded so far.
    * Retry-round answers must NOT call recordAttempt, so this stays the
    * first-attempt accuracy GameRunner's `passed` rule is based on.
+   * Pure arithmetic lives in computeTemplateGameAccuracy (same file).
    */
   const getAccuracy = useCallback((): number => {
-    const attempts = Math.max(1, attemptsCountRef.current);
-    return Math.min(100, Math.round((correctCountRef.current / attempts) * 100));
+    return computeTemplateGameAccuracy(correctCountRef.current, attemptsCountRef.current);
   }, []);
 
   const reportCompletion = useCallback(

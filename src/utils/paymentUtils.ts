@@ -57,6 +57,19 @@ export const formatDateDisplay = (dateStr: string) => {
 };
 
 /**
+ * Unique id for a newly created cycle payment record (2026-11-30 P1-4).
+ * The old id `pay_paid_<studentId>_<Date.now()>` had NO random suffix, so
+ * two fresh cycles for the same student created in the same millisecond
+ * (the synchronous mark-all-paid loop) got the SAME id — the second record
+ * was silently dropped by id-dedupe while the toast claimed all paid.
+ * The random suffix makes same-millisecond collisions practically
+ * impossible; existing ids are always reused when one is known.
+ */
+export function buildCyclePaymentId(studentId: string): string {
+  return `pay_paid_${studentId}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+}
+
+/**
  * Computes realistic past calendar dates for earlier sessions in a package cycle.
  * Walks backwards from baseDate using scheduleDays if available, or 3-4 day / weekly intervals.
  */

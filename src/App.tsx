@@ -7,6 +7,7 @@ import { TodaysProgressTimeline } from './components/TodaysProgressTimeline';
 import { DailyStats } from './components/DailyStats';
 import { PaymentAlertsCard } from './components/PaymentAlertsCard';
 import { HomeworkFollowUpWidget } from './components/HomeworkFollowUpWidget';
+import { MorningConfirmButton } from './components/MorningConfirmButton';
 import { TomorrowsLessonsWidget } from './components/TomorrowsLessonsWidget';
 import { AvailableTodayWidget } from './components/AvailableTodayWidget';
 
@@ -69,7 +70,7 @@ import {
   verifyOrSilentlyReauthorizeGoogleCalendar
 } from './services/calendarSyncService';
 import { subscribeNativeCalendarAuthProcessRestored } from './shared/googleCredentialAuthPlugin';
-import { requestBackStep } from './shared/backNavigation';
+import { requestBackStep, getDismissableOverlays, getTopmostDismissableOverlay } from './shared/backNavigation';
 
 function MainApp() {
   useLessonReminders();
@@ -548,7 +549,7 @@ function MainApp() {
           // lesson control modal would throw away the report underneath.
           // More than one fixed overlay means a nested one is open: dismiss
           // only the topmost and stay where we are.
-          if (document.querySelectorAll('.fixed.inset-0').length > 1) {
+          if (getDismissableOverlays(document).length > 1) {
             if (dismissTopmostOverlay()) {
               return;
             }
@@ -656,6 +657,9 @@ function MainApp() {
 
                   {/* Homework Follow-up Reminder Card */}
                   <HomeworkFollowUpWidget />
+
+                  {/* Morning Button: confirm today's lesson times with parents */}
+                  <MorningConfirmButton />
 
                   {/* Today's Progress Timeline */}
                   <TodaysProgressTimeline />
@@ -837,16 +841,19 @@ function isParentPortalLocation(): boolean {
   return false;
 }
 
-// Dismiss only the topmost fixed overlay (the last `.fixed.inset-0` in DOM
-// order): first let component-level Escape handlers run, then click the
-// overlay's own close button if it has one. Returns true when an overlay
-// was present (whether or not it actually closed — the caller keeps the
-// user on the current view either way).
+// Dismiss only the topmost fixed overlay (the last dismissable `.fixed.inset-0`
+// in DOM order): first let component-level Escape handlers run, then click the
+// overlay's own close button if it has one. Returns true when a dismissable
+// overlay was present (Escape was dispatched to it and/or its close button
+// was clicked — the caller keeps the user on the current view either way).
+// Returns false when there is NO dismissable overlay: loading screens
+// (Suspense fallbacks) are NOT counted (2026-11-30 P1-9 — a loading screen
+// has no close button and no Escape handler, so counting it swallowed the
+// press silently instead of falling through to the next back step).
 function dismissTopmostOverlay(): boolean {
   try {
-    const openModals = document.querySelectorAll('.fixed.inset-0');
-    if (openModals.length === 0) return false;
-    const topModal = openModals[openModals.length - 1];
+    const topModal = getTopmostDismissableOverlay(document);
+    if (!topModal) return false;
     // Dispatch Escape event to trigger component-level escape handlers
     const escapeEvent = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
     window.dispatchEvent(escapeEvent);

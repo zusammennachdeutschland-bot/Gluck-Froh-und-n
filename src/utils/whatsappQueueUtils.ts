@@ -59,6 +59,79 @@ export function formatArabicTimeDisplay(timeStr?: string): string {
   return formatTimeDisplay(timeStr, 'ar');
 }
 
+export interface MorningReminderEntry {
+  student: Student;
+  lesson: Lesson;
+  group?: Group;
+  /** Canonical meeting link (Zoom / Meet) — shown for online lessons only. */
+  meetingLink?: string;
+  onlineHomeworkTitle?: string;
+  onlineHomeworkShareUrl?: string | null;
+}
+
+/**
+ * Builds a lesson-time confirmation ("morning reminder") message.
+ * One entry = exactly the queue's "reminder" template (+ the Zoom/Meet link
+ * line for online lessons). Multiple entries (siblings sharing one parent
+ * contact) merge into ONE message: a single greeting, one block per child
+ * (name, date, time, group, link, homework), a single signature.
+ */
+export function buildMorningReminderMessage(
+  entries: MorningReminderEntry[],
+  profile: TeacherProfile,
+  options?: { language?: 'ar' | 'en' | 'de' }
+): string {
+  const language = options?.language || 'ar';
+  const isMorning = getCairoHour() < 12;
+  const greeting = `السلام عليكم ورحمة الله وبركاته، ${isMorning ? 'صباح الخير يا فندم 👋' : 'مساء الخير يا فندم 👋'}`;
+
+  const teacherArName = getTeacherArabicName(profile, 'المعلم');
+  const hasPrefix = /^(أ\.|أ\/|أستاذ|الأستاذ|د\.|د\/|دكتور|م\.|م\/|مهندس)/.test(teacherArName);
+  const teacherSig = hasPrefix ? teacherArName : `أ. ${teacherArName}`;
+  const closing = `\nمع أطيب التمنيات بالتفوق والتوفيق 🌟\n*${teacherSig}*`;
+
+  const blocks = entries.map((entry) => {
+    const { student, lesson, group, meetingLink } = entry;
+    const dayName = getArabicDayFromDate(lesson.date, (lesson as any).dayOfWeek);
+    const dateFormatted = formatArabicDateDisplay(lesson.date);
+    const timeFormatted = formatArabicTimeDisplay(lesson.time);
+
+    const rawStudent = student as any;
+    const englishStudentName = student.certificateName || rawStudent.displayNameEn || rawStudent.nameEn;
+    const studentDisplayName = (language === 'de' || language === 'en')
+      ? (englishStudentName || student.name || 'Student')
+      : (rawStudent.displayNameAr || rawStudent.nameAr || student.name || 'الطالب');
+
+    const explicitGender = student.gender || lesson.report?.studentPerformance?.[student.id]?.gender;
+    const isFemale = isLikelyFemaleStudent(studentDisplayName, explicitGender);
+    const studentRoleLabel = isFemale ? 'الطالبة' : 'الطالب';
+
+    const homeworkInfo = resolveReportHomework(lesson.report, lesson.report, language === 'en' || language === 'de' ? language : 'ar');
+    const rawReport = (lesson.report || {}) as any;
+    const baseNextHomework = homeworkInfo.text || rawReport?.homeworkRequired || rawReport?.homeworkDescription || rawReport?.homeworkTitle || '';
+    const onlineHwPart = entry.onlineHomeworkShareUrl
+      ? `🎯 واجب أونلاين${entry.onlineHomeworkTitle ? `: ${entry.onlineHomeworkTitle}` : ''}\n🔗 رابط الواجب: ${entry.onlineHomeworkShareUrl}`
+      : '';
+    const nextHomework = [baseNextHomework.trim(), onlineHwPart].filter(Boolean).join('\n');
+
+    const zoomLine = (lesson.type === 'online' && meetingLink?.trim())
+      ? `\n🔗 لينك الحصة:\n${meetingLink.trim()}`
+      : '';
+
+    return [
+      `🔔 تذكير بموعد حصة الألماني لـ ${studentRoleLabel} *${studentDisplayName}* 🇩🇪`,
+      dayName && dateFormatted ? `📅 الموعد: ${dayName} (${dateFormatted})` : dateFormatted ? `📅 التاريخ: ${dateFormatted}` : '',
+      timeFormatted ? `⏰ الساعة: ${timeFormatted}` : '',
+      group?.name ? `👥 المجموعة: ${group.name}` : '',
+      zoomLine,
+      nextHomework ? `\n📝 برجاء التأكيد على حل الواجب:\n${nextHomework}` : ''
+    ].filter(Boolean).join('\n');
+  });
+
+  if (blocks.length === 0) return [greeting, closing].join('\n');
+  return [greeting, blocks.join('\n\n'), closing].join('\n');
+}
+
 /**
  * Builds the exact personalized message for a student in the WhatsApp dispatch queue.
  */
@@ -77,6 +150,10 @@ export function buildQueueMessageForStudent(
     onlineHomeworkTitle?: string;
     onlineHomeworkShareUrl?: string | null;
     previousOnlineResultLines?: string[];
+    /** Canonical meeting link (Zoom / Meet) for the lesson — shown in the
+     *  reminder template for online lessons only. Resolved by the caller via
+     *  resolveCanonicalZoomLinkStatus (same resolver as LessonReminderModal). */
+    meetingLink?: string;
   }
 ): string {
   const {
@@ -89,7 +166,8 @@ export function buildQueueMessageForStudent(
     targetRecipient = 'parent',
     onlineHomeworkTitle = '',
     onlineHomeworkShareUrl = null,
-    previousOnlineResultLines = []
+    previousOnlineResultLines = [],
+    meetingLink = ''
   } = options;
 
   const isMorning = getCairoHour() < 12;
@@ -159,19 +237,21 @@ export function buildQueueMessageForStudent(
   }
 
   // 2. NEXT SESSION REMINDER (تذكير بالحصة القادمة)
+  // Single-entry case of the shared morning-reminder builder below, so the
+  // report queue and the morning button always produce the same text.
   if (templateType === 'reminder') {
-    const greeting = isMorning ? 'صباح الخير يا فندم 👋' : 'مساء الخير يا فندم 👋';
-    const lines = [
-      `السلام عليكم ورحمة الله وبركاته، ${greeting}`,
-      `🔔 تذكير بموعد حصة الألماني لـ ${studentRoleLabel} *${studentDisplayName}* 🇩🇪`,
-      dayName && dateFormatted ? `📅 الموعد: ${dayName} (${dateFormatted})` : dateFormatted ? `📅 التاريخ: ${dateFormatted}` : '',
-      timeFormatted ? `⏰ الساعة: ${timeFormatted}` : '',
-      group?.name ? `👥 المجموعة: ${group.name}` : '',
-      nextHomework ? `\n📝 برجاء التأكيد على حل الواجب:\n${nextHomework}` : '',
-      `\nمع أطيب التمنيات بالتفوق والتوفيق 🌟\n*${teacherSig}*`
-    ].filter(Boolean);
-
-    return lines.join('\n');
+    return buildMorningReminderMessage(
+      [{
+        student,
+        lesson,
+        group,
+        meetingLink,
+        onlineHomeworkTitle,
+        onlineHomeworkShareUrl
+      }],
+      profile,
+      { language }
+    );
   }
 
   // 3. CUSTOM TEMPLATE (رسالة مخصصة مع المتغيرات)
@@ -505,5 +585,150 @@ export function getAllDispatchedStudentsForLesson(lessonId: string): Record<stri
     });
   } catch {}
   return result;
+}
+
+// ============================================================================
+// MORNING BUTTON — lesson-time confirmations (separate from parent reports)
+// ============================================================================
+
+/**
+ * Start timestamp (ms) of a lesson from its date + time ("HH:mm", first part
+ * when a range like "17:00 - 18:00" is stored). Null when unparseable.
+ */
+export function getLessonStartMs(lesson: Pick<Lesson, 'date' | 'time'>): number | null {
+  if (!lesson.date) return null;
+  try {
+    const d = parseLocalDate(lesson.date);
+    if (Number.isNaN(d.getTime())) return null;
+    const timeToken = (lesson.time || '').split('-')[0].trim();
+    const m = timeToken.match(/(\d{1,2}):(\d{2})/);
+    if (!m) return null;
+    d.setHours(parseInt(m[1], 10), parseInt(m[2], 10), 0, 0);
+    return d.getTime();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Morning queue: a lesson still counts when it is in progress, or when its
+ * start time has not passed yet. Lessons without a parseable start time are
+ * kept (better to show than to silently hide).
+ */
+export function isLessonUpcoming(lesson: Lesson, nowMs: number = Date.now()): boolean {
+  if (lesson.status === 'in_progress') return true;
+  const startMs = getLessonStartMs(lesson);
+  if (startMs === null) return true;
+  return startMs >= nowMs;
+}
+
+/**
+ * Morning-queue lesson filter. The caller passes the day's lessons; this
+ * drops deleted / cancelled / already-completed ones and ones whose start
+ * time already passed. (The cancelled filter also fixes the parent-report
+ * queue, which previously listed cancelled lessons for the day.)
+ */
+export function filterMorningLessons(lessons: Lesson[], nowMs: number = Date.now()): Lesson[] {
+  return (lessons || []).filter(
+    (l) => !l.deleted && l.status !== 'cancelled' && l.status !== 'completed' && isLessonUpcoming(l, nowMs)
+  );
+}
+
+/**
+ * Canonical key for morning-mode grouping: siblings sharing one resolved
+ * WhatsApp contact collapse into a single merged message. Uses the exact
+ * same contact resolution as the queue's send flow (parent first, falling
+ * back to the student's own number), so the key always matches where the
+ * message will actually go. Students with no usable contact get their own
+ * key (send stays disabled, as today).
+ */
+export function getMorningParentKey(
+  student: Student,
+  targetRecipient: 'parent' | 'student' = 'parent'
+): string {
+  const contact = targetRecipient === 'student'
+    ? resolveStudentWhatsAppContact(student, {
+        quickStudentPhone: (student.studentPhone || '').trim(),
+        preferStudent: true,
+        targetRecipient: 'student'
+      })
+    : resolveStudentWhatsAppContact(student);
+  const clean = (contact.cleanForUrl || contact.contact || '').trim();
+  if (clean) return `${targetRecipient}:${clean}`;
+  return `none:${student.id}`;
+}
+
+export function groupMorningEntriesByParent<T extends { student: Student }>(
+  entries: T[],
+  targetRecipient: 'parent' | 'student' = 'parent'
+): Array<{ parentKey: string; entries: T[] }> {
+  const map = new Map<string, T[]>();
+  entries.forEach((entry) => {
+    const key = getMorningParentKey(entry.student, targetRecipient);
+    const list = map.get(key) || [];
+    list.push(entry);
+    map.set(key, list);
+  });
+  return Array.from(map.entries()).map(([parentKey, list]) => ({ parentKey, entries: list }));
+}
+
+export interface MorningSentRecord {
+  time: string; // e.g. '08:15 ص'
+  studentIds: string[];
+  timestamp: number;
+}
+
+/**
+ * Morning-reminder sent record — DELIBERATELY separate from
+ * recordStudentReportDispatched. A morning confirmation must never mark a
+ * parent report as sent (and vice versa). Stored per day, keyed by the
+ * parent contact key, so a merged sibling message is one record.
+ */
+export function recordMorningReminderSent(
+  parentKey: string,
+  studentIds: string[],
+  dateStr?: string,
+  timeStr?: string
+): void {
+  const effectiveDate = dateStr || getLocalDateStr();
+  const now = new Date();
+  const record: MorningSentRecord = {
+    time: timeStr || now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    studentIds: [...studentIds],
+    timestamp: now.getTime()
+  };
+  try {
+    const raw = localStorage.getItem(`gluck_morning_date_${effectiveDate}`);
+    const map: Record<string, MorningSentRecord> = raw ? JSON.parse(raw) : {};
+    map[parentKey] = record;
+    localStorage.setItem(`gluck_morning_date_${effectiveDate}`, JSON.stringify(map));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('gluck_morning_reminder_sent', {
+          detail: { parentKey, studentIds, dateStr: effectiveDate, timeStr: record.time }
+        })
+      );
+    }
+  } catch (err) {
+    console.warn('Error saving morning reminder sent status:', err);
+  }
+}
+
+export function getMorningSentForDate(dateStr: string): Record<string, MorningSentRecord> {
+  try {
+    const raw = localStorage.getItem(`gluck_morning_date_${dateStr}`);
+    if (raw) return JSON.parse(raw);
+  } catch {}
+  return {};
+}
+
+export function isMorningReminderSent(
+  parentKey: string,
+  dateStr?: string
+): { isSent: boolean; time?: string; studentIds?: string[] } {
+  const map = getMorningSentForDate(dateStr || getLocalDateStr());
+  const rec = map[parentKey];
+  if (!rec) return { isSent: false };
+  return { isSent: true, time: rec.time, studentIds: rec.studentIds };
 }
 

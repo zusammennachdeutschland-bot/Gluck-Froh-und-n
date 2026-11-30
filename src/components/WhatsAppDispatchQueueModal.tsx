@@ -9,6 +9,8 @@ import {
 } from 'lucide-react';
 import { 
   buildQueueMessageForStudent, 
+  buildMorningReminderMessage,
+  MorningReminderEntry,
   QueueTemplateType, 
   getSavedQueueProgress, 
   saveQueueProgress, 
@@ -19,8 +21,13 @@ import {
   formatArabicDateDisplay,
   formatArabicTimeDisplay,
   recordStudentReportDispatched,
-  isStudentReportDispatched
+  isStudentReportDispatched,
+  filterMorningLessons,
+  getMorningParentKey,
+  recordMorningReminderSent,
+  getMorningSentForDate
 } from '../utils/whatsappQueueUtils';
+import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
 import { 
   buildWhatsAppUrl, 
   resolveStudentWhatsAppContact, 
@@ -50,6 +57,13 @@ interface WhatsAppDispatchQueueModalProps {
   title?: string;
   defaultTemplate?: QueueTemplateType;
   initialDate?: string;
+  /**
+   * Morning mode ("تأكيد مواعيد اليوم"): date locked to today, template locked
+   * to the lesson reminder, cancelled/past lessons excluded, siblings sharing
+   * one parent contact get ONE merged message, and sent state is recorded in
+   * a separate morning store (never in the parent-report dispatch store).
+   */
+  morningMode?: boolean;
 }
 
 export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProps> = ({
@@ -60,14 +74,17 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   initialGroup,
   title,
   defaultTemplate = 'egyptian',
-  initialDate
+  initialDate,
+  morningMode = false
 }) => {
-  const { students, groups, lessons, profile, updateLesson, saveLessonReport, _t, language, t } = useApp();
+  const { students, groups, lessons, profile, updateLesson, saveLessonReport, _t, language, t, groupWeeklySessions } = useApp();
   const { assignments: syncedAssignments, submissions: syncedSubmissions, currentOwnerUid } = useSyncedHomeworkData();
 
   // 1. Day / Date Selection State
   // Modes: 'today' | 'yesterday' | 'before_yesterday' | 'custom' | 'all'
   const [selectedDateMode, setSelectedDateMode] = useState<'today' | 'yesterday' | 'before_yesterday' | 'custom' | 'all'>(() => {
+    // Morning mode is always today.
+    if (morningMode) return 'today';
     if (initialDate) return initialDate === getLocalDateStr() ? 'today' : 'custom';
     if (lesson?.date) return lesson.date === getLocalDateStr() ? 'today' : 'custom';
     return 'today';
@@ -142,9 +159,11 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     const targetDate = normalizeDateToISO(effectiveDateStr);
     if (!targetDate) return [];
 
-    // 1. Explicit stored lessons matching this exact date
+    // 1. Explicit stored lessons matching this exact date.
+    // Cancelled lessons never belong in any queue (report or morning):
+    // there is no report to send and no time to confirm.
     const matchingExplicit = (lessons || []).filter(
-      l => !l.deleted && normalizeDateToISO(l.date) === targetDate
+      l => !l.deleted && l.status !== 'cancelled' && normalizeDateToISO(l.date) === targetDate
     );
 
     // 2. Projected lessons for active recurring groups on this specific day of week
@@ -197,12 +216,23 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // Filter lessons if a specific session is selected
   const activeLessonsForDay = useMemo(() => {
     if (effectiveDateStr === 'all') return [];
+    // Morning mode confirms only lessons that can still happen today:
+    // not completed yet, start time not passed (or already in progress).
+    const base = morningMode ? filterMorningLessons(dayLessons) : dayLessons;
     if (selectedSessionId !== 'all') {
-      const found = dayLessons.filter(l => l.id === selectedSessionId);
+      const found = base.filter(l => l.id === selectedSessionId);
       if (found.length > 0) return found;
     }
-    return dayLessons;
-  }, [dayLessons, selectedSessionId, effectiveDateStr]);
+    return base;
+  }, [dayLessons, selectedSessionId, effectiveDateStr, morningMode]);
+
+  // Lessons offered in the per-session picker: in morning mode only the
+  // lessons that can still happen today (a cancelled/completed session
+  // must not be selectable and then show an empty queue).
+  const sessionPickerLessons = useMemo(
+    () => (morningMode ? filterMorningLessons(dayLessons) : dayLessons),
+    [morningMode, dayLessons]
+  );
 
   // 5. Resolve Students & Map each student to their exact lesson
   const { queueStudents, studentLessonMap } = useMemo(() => {
@@ -273,15 +303,23 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   }, [effectiveDateStr, activeLessonsForDay, initialStudents, students, lessons, lesson, fallbackSyntheticLesson]);
 
   // 6. Persistence Queue Key
+  // Morning mode uses its own key space so morning progress can never be
+  // mistaken for parent-report progress (and vice versa).
   const queueKey = useMemo(() => {
+    if (morningMode) {
+      return effectiveDateStr === 'all'
+        ? `morning_all`
+        : `morning_date_${effectiveDateStr}${selectedSessionId !== 'all' ? `_sess_${selectedSessionId}` : ''}`;
+    }
     if (effectiveDateStr === 'all') {
       return lesson?.id || targetGroup?.id || `students_all_${queueStudents.length}`;
     }
     return `date_${effectiveDateStr}${selectedSessionId !== 'all' ? `_sess_${selectedSessionId}` : ''}`;
-  }, [effectiveDateStr, selectedSessionId, lesson?.id, targetGroup?.id, queueStudents.length]);
+  }, [effectiveDateStr, selectedSessionId, lesson?.id, targetGroup?.id, queueStudents.length, morningMode]);
 
   // 7. State
-  const [templateType, setTemplateType] = useState<QueueTemplateType>(defaultTemplate);
+  // Morning mode is always the reminder template.
+  const [templateType, setTemplateType] = useState<QueueTemplateType>(morningMode ? 'reminder' : defaultTemplate);
   const [customTemplateText, setCustomTemplateText] = useState<string>(
     'السلام عليكم ورحمة الله وبركاته يا فندم 👋\nحبيت أبلغ حضرتك بتقرير حصة الألماني لـ {اسم_الطالب} 🇩🇪:\n• التاريخ: {التاريخ}\n• اللي اتشرح: {الشرح}\n• الهومورك: {الواجب}\nمع تحيات: {اسم_المعلم}'
   );
@@ -329,19 +367,34 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       if (!initialSent[id]) initialSent[id] = 'سابقاً';
     });
 
-    // Check each student in queue against cross-modal dispatch store & lesson state
-    queueStudents.forEach(st => {
-      const stLesson = studentLessonMap[st.id] || fallbackSyntheticLesson;
-      const dispatched = isStudentReportDispatched(st.id, {
-        lessonId: stLesson?.id,
-        dateStr: effectiveDateStr === 'all' ? stLesson?.date : effectiveDateStr,
-        lessonDispatchedStudents: stLesson?.whatsAppDispatchedStudents
+    if (morningMode) {
+      // Morning mode: sent state lives ONLY in the separate morning store
+      // (keyed by parent contact). The parent-report dispatch store is
+      // never consulted here — a sent report must not mark a morning
+      // reminder as sent, and vice versa.
+      const morningSent = getMorningSentForDate(
+        effectiveDateStr === 'all' ? getLocalDateStr() : effectiveDateStr
+      );
+      Object.values(morningSent).forEach(rec => {
+        (rec.studentIds || []).forEach(stId => {
+          if (!initialSent[stId]) initialSent[stId] = rec.time || 'تم مسبقاً';
+        });
       });
+    } else {
+      // Check each student in queue against cross-modal dispatch store & lesson state
+      queueStudents.forEach(st => {
+        const stLesson = studentLessonMap[st.id] || fallbackSyntheticLesson;
+        const dispatched = isStudentReportDispatched(st.id, {
+          lessonId: stLesson?.id,
+          dateStr: effectiveDateStr === 'all' ? stLesson?.date : effectiveDateStr,
+          lessonDispatchedStudents: stLesson?.whatsAppDispatchedStudents
+        });
 
-      if (dispatched.isSent && !initialSent[st.id]) {
-        initialSent[st.id] = dispatched.time || 'تم مسبقاً';
-      }
-    });
+        if (dispatched.isSent && !initialSent[st.id]) {
+          initialSent[st.id] = dispatched.time || 'تم مسبقاً';
+        }
+      });
+    }
 
     setSentMap(initialSent);
     setSkippedSet(new Set(saved.skippedStudentIds || []));
@@ -355,11 +408,36 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     } else {
       setCurrentIndex(0);
     }
-  }, [isOpen, queueKey, queueStudents, effectiveDateStr, studentLessonMap, fallbackSyntheticLesson]);
+  }, [isOpen, queueKey, queueStudents, effectiveDateStr, studentLessonMap, fallbackSyntheticLesson, morningMode]);
 
   // 9. Live Listener for Real-Time Dispatch Events from outside modals
   useEffect(() => {
     if (!isOpen) return;
+
+    if (morningMode) {
+      // Morning mode listens ONLY to morning-reminder events (detail carries
+      // the whole merged parent group). Report dispatches must not mark
+      // morning rows as sent.
+      const handleMorningDispatch = (e: any) => {
+        const detail = e.detail;
+        if (!detail || !Array.isArray(detail.studentIds)) return;
+        setSentMap(prev => {
+          const updated = { ...prev };
+          let changed = false;
+          detail.studentIds.forEach((stId: string) => {
+            if (!updated[stId]) {
+              updated[stId] = detail.timeStr || detail.time || 'الآن';
+              changed = true;
+            }
+          });
+          if (!changed) return prev;
+          syncToStorage(updated, skippedSet);
+          return updated;
+        });
+      };
+      window.addEventListener('gluck_morning_reminder_sent', handleMorningDispatch);
+      return () => window.removeEventListener('gluck_morning_reminder_sent', handleMorningDispatch);
+    }
 
     const handleExternalDispatch = (e: any) => {
       const detail = e.detail;
@@ -374,14 +452,87 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
     window.addEventListener('gluck_whatsapp_dispatched', handleExternalDispatch);
     return () => window.removeEventListener('gluck_whatsapp_dispatched', handleExternalDispatch);
-  }, [isOpen, skippedSet]);
+  }, [isOpen, skippedSet, morningMode]);
 
   const activeStudent: Student | undefined = queueStudents[currentIndex];
   const activeStudentLesson: Lesson = (activeStudent ? studentLessonMap[activeStudent.id] : undefined) || fallbackSyntheticLesson;
 
+  // --- Morning mode: canonical meeting links per lesson (Zoom / Meet) ---
+  // Resolved with the same authoritative resolver as LessonReminderModal,
+  // so an online lesson never shows a stale or hand-typed link.
+  const morningMeetingLinks = useMemo(() => {
+    if (!morningMode) return {} as Record<string, string>;
+    const links: Record<string, string> = {};
+    activeLessonsForDay.forEach((ls) => {
+      if (ls.type !== 'online') return;
+      const grp = (groups || []).find(g => g.id === ls.groupId) || targetGroup;
+      try {
+        const status = resolveCanonicalZoomLinkStatus({
+          group: grp ?? null,
+          groupId: ls.groupId,
+          lesson: ls,
+          groupWeeklySessions
+        });
+        if (status.url) links[ls.id] = status.url;
+      } catch {
+        // No link — the send gate below will warn instead of failing.
+      }
+    });
+    return links;
+  }, [morningMode, activeLessonsForDay, groups, targetGroup, groupWeeklySessions]);
+
+  // --- Morning mode: the active student's merged parent group ---
+  // Siblings sharing one resolved parent contact get ONE merged message.
+  const morningParentKey = useMemo(
+    () => (morningMode && activeStudent ? getMorningParentKey(activeStudent, recipientTarget) : ''),
+    [morningMode, activeStudent, recipientTarget]
+  );
+
+  const morningGroupEntries: MorningReminderEntry[] = useMemo(() => {
+    if (!morningMode || !activeStudent) return [];
+    return queueStudents
+      .filter(st => getMorningParentKey(st, recipientTarget) === morningParentKey)
+      .map(st => {
+        const ls = studentLessonMap[st.id] || fallbackSyntheticLesson;
+        const grp = (groups || []).find(g => g.id === ls.groupId) || targetGroup;
+        return {
+          student: st,
+          lesson: ls,
+          group: grp,
+          meetingLink: morningMeetingLinks[ls.id] || ''
+        };
+      });
+  }, [morningMode, activeStudent, queueStudents, recipientTarget, morningParentKey, studentLessonMap, fallbackSyntheticLesson, groups, targetGroup, morningMeetingLinks]);
+
+  // --- Morning mode: online lesson without a synced meeting link ---
+  // Same gate as LessonReminderModal: warn (amber) and block the send.
+  const morningZoomBlocked = Boolean(
+    morningMode &&
+    activeStudent &&
+    activeStudentLesson.type === 'online' &&
+    !morningMeetingLinks[activeStudentLesson.id]
+  );
+
+  // Label for the send button / confirm banner: in morning mode with a
+  // merged sibling group, the message goes to the shared parent, not one child.
+  const sendTargetDisplayName = morningMode && morningGroupEntries.length > 1
+    ? _t(
+        `ولي أمر ${morningGroupEntries.map(e => e.student.name).join(' و ')}`,
+        `the parent of ${morningGroupEntries.map(e => e.student.name).join(' & ')}`,
+        `die Eltern von ${morningGroupEntries.map(e => e.student.name).join(' & ')}`
+      )
+    : activeStudent?.name || '';
+
   // Resolve message for current student (strictly isolated personal previous HW result + valid current HW short link)
   const activeMessageText = useMemo(() => {
     if (!activeStudent) return '';
+    // Morning mode: one merged confirmation for the whole parent group
+    // (all siblings on the same parent contact), Zoom/Meet link included
+    // for online lessons. No report/homework-link resolution here — the
+    // morning message is about the time, not the report.
+    if (morningMode) {
+      return buildMorningReminderMessage(morningGroupEntries, profile, { language });
+    }
     const currentHw = resolveLinkedOnlineHomeworkForLesson(activeStudentLesson, syncedAssignments, {
       currentOwnerUid
     });
@@ -434,7 +585,10 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     syncedAssignments,
     syncedSubmissions,
     currentOwnerUid,
-    lessons
+    lessons,
+    morningMode,
+    morningGroupEntries,
+    language
   ]);
 
   // Reset custom edit when active student changes
@@ -453,6 +607,14 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
   // Count how many were already dispatched outside
   const alreadyDispatchedCount = useMemo(() => {
+    if (morningMode) {
+      const morningSent = getMorningSentForDate(
+        effectiveDateStr === 'all' ? getLocalDateStr() : effectiveDateStr
+      );
+      const sentIds = new Set<string>();
+      Object.values(morningSent).forEach(rec => (rec.studentIds || []).forEach(id => sentIds.add(id)));
+      return queueStudents.filter(st => sentIds.has(st.id)).length;
+    }
     return queueStudents.filter(st => {
       const stLesson = studentLessonMap[st.id] || fallbackSyntheticLesson;
       return isStudentReportDispatched(st.id, {
@@ -461,7 +623,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
         lessonDispatchedStudents: stLesson?.whatsAppDispatchedStudents
       }).isSent;
     }).length;
-  }, [queueStudents, studentLessonMap, fallbackSyntheticLesson, effectiveDateStr]);
+  }, [queueStudents, studentLessonMap, fallbackSyntheticLesson, effectiveDateStr, morningMode]);
 
   // Resolved contact for active student
   const activeContact = useMemo(() => {
@@ -519,8 +681,12 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     const reportDate = effectiveDateStr === 'all' ? activeStudentLesson.date : effectiveDateStr;
     try {
       await saveToPhoneSubfolderAndRegister({
-        title: `تقرير ${recipientTarget === 'student' ? 'طالب' : 'ولي أمر'} (طابور واتساب): ${activeStudent.name}`,
-        fileName: `Queue_Report_${activeStudent.name}_${reportDate || getLocalDateStr()}.txt`,
+        title: morningMode
+          ? `تذكير حصة (صباحي) ${recipientTarget === 'student' ? 'طالب' : 'ولي أمر'}: ${activeStudent.name}`
+          : `تقرير ${recipientTarget === 'student' ? 'طالب' : 'ولي أمر'} (طابور واتساب): ${activeStudent.name}`,
+        fileName: morningMode
+          ? `Morning_Reminder_${activeStudent.name}_${reportDate || getLocalDateStr()}.txt`
+          : `Queue_Report_${activeStudent.name}_${reportDate || getLocalDateStr()}.txt`,
         category: 'parent_reports',
         actionType: 'whatsapp',
         format: 'txt',
@@ -566,6 +732,43 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     const { studentId, lessonId, dateStr, recipient, timeStr } = pendingSendConfirm;
     const lessonForDispatch = lessons.find(l => l.id === lessonId) || activeStudentLesson;
 
+    // Morning mode: one merged message covers the whole parent group, so
+    // the whole group is marked sent — in the SEPARATE morning store only.
+    // Never recordStudentReportDispatched here: a morning confirmation
+    // must not mark a parent report as sent.
+    if (morningMode) {
+      const confirmStudent = queueStudents.find(s => s.id === studentId) || activeStudent;
+      if (!confirmStudent) {
+        setPendingSendConfirm(null);
+        return;
+      }
+      const groupStudentIds = morningGroupEntries.map(e => e.student.id);
+      const idsToMark = groupStudentIds.length > 0 ? groupStudentIds : [studentId];
+      const newSent = { ...sentMap };
+      idsToMark.forEach(id => { newSent[id] = timeStr; });
+      const newSkipped = new Set<string>(skippedSet);
+      idsToMark.forEach(id => newSkipped.delete(id));
+
+      setSentMap(newSent);
+      setSkippedSet(newSkipped);
+      syncToStorage(newSent, newSkipped);
+
+      recordMorningReminderSent(
+        morningParentKey || getMorningParentKey(confirmStudent, recipient),
+        idsToMark,
+        dateStr,
+        timeStr
+      );
+
+      try {
+        playLernstudioSound('combo_ding');
+      } catch {}
+
+      setPendingSendConfirm(null);
+      advanceToNextPending(currentIndex, newSent, newSkipped);
+      return;
+    }
+
     const newSent = { ...sentMap, [studentId]: timeStr };
     const newSkipped = new Set<string>(skippedSet);
     newSkipped.delete(studentId);
@@ -607,6 +810,24 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // SKIP HANDLER
   const handleSkipCurrent = () => {
     if (!activeStudent) return;
+    // Morning mode: skipping skips the whole merged parent group (the
+    // message covers all its children).
+    if (morningMode) {
+      const idsToSkip = morningGroupEntries.length > 0
+        ? morningGroupEntries.map(e => e.student.id)
+        : [activeStudent.id];
+      const newSkipped = new Set<string>(skippedSet);
+      idsToSkip.forEach(id => newSkipped.add(id));
+      const newSent = { ...sentMap };
+      idsToSkip.forEach(id => delete newSent[id]);
+
+      setSkippedSet(newSkipped);
+      setSentMap(newSent);
+      syncToStorage(newSent, newSkipped);
+
+      advanceToNextPending(currentIndex, newSent, newSkipped);
+      return;
+    }
     const newSkipped = new Set<string>(skippedSet);
     newSkipped.add(activeStudent.id);
     const newSent = { ...sentMap };
@@ -638,6 +859,35 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     if (!window.confirm(_t('وسم كل طلاب الطابور كمرسلين؟ تأكد أنك أرسلت الرسائل فعلاً على واتساب — سيُسجَّل إرسال لكل طالب.', 'Mark every student in the queue as sent? Make sure you actually sent the messages on WhatsApp — a dispatch will be recorded for each student.', 'Alle Schüler der Warteschlange als gesendet markieren? Bitte sicherstellen, dass die Nachrichten wirklich über WhatsApp gesendet wurden – für jeden Schüler wird ein Versand vermerkt.'))) return;
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const newSent: Record<string, string> = {};
+
+    // Morning mode: one morning record per parent group, never a report
+    // dispatch record.
+    if (morningMode) {
+      const seenKeys = new Set<string>();
+      queueStudents.forEach(st => {
+        newSent[st.id] = sentMap[st.id] || timeStr;
+        const key = getMorningParentKey(st, recipientTarget);
+        if (seenKeys.has(key)) return;
+        seenKeys.add(key);
+        const groupIds = queueStudents
+          .filter(other => getMorningParentKey(other, recipientTarget) === key)
+          .map(other => other.id);
+        recordMorningReminderSent(
+          key,
+          groupIds,
+          effectiveDateStr === 'all' ? getLocalDateStr() : effectiveDateStr,
+          timeStr
+        );
+      });
+      setSentMap(newSent);
+      setSkippedSet(new Set<string>());
+      syncToStorage(newSent, new Set<string>());
+      try {
+        playLernstudioSound('victory');
+      } catch {}
+      return;
+    }
+
     queueStudents.forEach(st => {
       newSent[st.id] = sentMap[st.id] || timeStr;
       const stLesson = studentLessonMap[st.id] || fallbackSyntheticLesson;
@@ -694,7 +944,9 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
               </div>
               <div className="min-w-0 flex items-center gap-2 flex-wrap">
                 <h2 className="text-xs sm:text-sm font-black text-text-main truncate">
-                  {_t('طابور الواتساب ⚡', 'WhatsApp Queue ⚡', 'WhatsApp-Warteschlange ⚡')}
+                  {morningMode
+                    ? _t('🌅 تأكيد مواعيد اليوم', '🌅 Confirm Today\'s Lessons', '🌅 Heutige Termine bestätigen')
+                    : _t('طابور الواتساب ⚡', 'WhatsApp Queue ⚡', 'WhatsApp-Warteschlange ⚡')}
                 </h2>
                 <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
                   {sentCount}/{totalCount} ({percentComplete}%)
@@ -728,7 +980,18 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
           {/* STREAMLINED CONTROL STRIP: Date + Session + Template + Recipient (Single Row) */}
           <div className="flex items-center justify-between gap-1.5 flex-wrap pt-0.5">
-            {/* Left/Start: Day Selector Segment */}
+            {/* Morning mode: date locked to today, template locked to the
+                lesson reminder — one tap in the morning, no choices. */}
+            {morningMode ? (
+              <div className="inline-flex items-center gap-1.5 flex-wrap">
+                <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white font-black shadow-2xs text-[11px]">
+                  ⭐ {_t('اليوم', 'Today', 'Heute')} • {formatArabicDateDisplay(effectiveDateStr === 'all' ? getLocalDateStr() : effectiveDateStr)}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-surface-hover border border-surface-border text-[11px] font-bold text-text-main">
+                  🔔 {_t('تذكير حصة', 'Lesson Reminder', 'Stundenerinnerung')}
+                </span>
+              </div>
+            ) : (
             <div className="flex items-center gap-1 flex-wrap">
               <div className="inline-flex items-center p-0.5 bg-surface-hover rounded-lg border border-surface-border text-[11px] font-bold">
                 <button
@@ -779,14 +1042,14 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
               </div>
 
               {/* Sub-filter: Sessions on this day (if multiple) */}
-              {effectiveDateStr !== 'all' && dayLessons.length > 1 && (
+              {effectiveDateStr !== 'all' && sessionPickerLessons.length > 1 && (
                 <select
                   value={selectedSessionId}
                   onChange={(e) => setSelectedSessionId(e.target.value)}
                   className="px-2 py-1 bg-surface-hover border border-surface-border rounded-lg text-[11px] font-bold text-text-main cursor-pointer"
                 >
-                  <option value="all">{_t(`كل حصص اليوم (${dayLessons.length})`, `All Today (${dayLessons.length})`, `Alle Stunden (${dayLessons.length})`)}</option>
-                  {dayLessons.map((l) => (
+                  <option value="all">{_t(`كل حصص اليوم (${sessionPickerLessons.length})`, `All Today (${sessionPickerLessons.length})`, `Alle Stunden (${sessionPickerLessons.length})`)}</option>
+                  {sessionPickerLessons.map((l) => (
                     <option key={l.id} value={l.id}>
                       {l.groupName || l.title} ({formatArabicTimeDisplay(l.time)})
                     </option>
@@ -794,6 +1057,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 </select>
               )}
             </div>
+            )}
 
             {/* Right/End: Recipient Target & Template Selector */}
             <div className="flex items-center gap-1">
@@ -823,7 +1087,8 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 </button>
               </div>
 
-              {/* Template Selector Dropdown */}
+              {/* Template Selector Dropdown (locked to the reminder in morning mode) */}
+              {!morningMode && (
               <select
                 value={templateType}
                 onChange={(e) => setTemplateType(e.target.value as QueueTemplateType)}
@@ -835,6 +1100,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 <option value="standard">📜 فصحى</option>
                 <option value="custom">✍️ مخصص</option>
               </select>
+              )}
             </div>
           </div>
         </div>
@@ -854,6 +1120,10 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                   {_t(`لا توجد حصص مسجلة في هذا اليوم (${formatArabicDateDisplay(effectiveDateStr)})`, `No lessons on ${effectiveDateStr}`, `Keine Stunden am ${effectiveDateStr}`)}
                 </h3>
                 <div className="pt-1 flex items-center justify-center gap-2">
+                  {/* Morning mode has no "show all" escape hatch: switching to
+                      the all-students view would build confirmations for
+                      students with no lesson today (synthetic lessons). */}
+                  {!morningMode && (
                   <button
                     type="button"
                     onClick={() => setSelectedDateMode('all')}
@@ -862,6 +1132,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                     <Users className="w-3.5 h-3.5" />
                     <span>{_t(`عرض كل الطلاب (${students.length})`, `Show All Students (${students.length})`, `Alle Schüler (${students.length})`)}</span>
                   </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setSelectedDateMode('today')}
@@ -915,6 +1186,16 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                         <span className="text-sm sm:text-base font-black text-text-main truncate">
                           {activeStudent.name}
                         </span>
+                        {/* Morning mode: one merged message for the whole parent group */}
+                        {morningMode && morningGroupEntries.length > 1 && (
+                          <span className="text-[10px] font-black px-1.5 py-0.2 rounded-md bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/30">
+                            📩 {_t(
+                              `رسالة مجمّعة لـ: ${morningGroupEntries.map(e => e.student.name).join('، ')}`,
+                              `Merged message for: ${morningGroupEntries.map(e => e.student.name).join(', ')}`,
+                              `Zusammengefasste Nachricht für: ${morningGroupEntries.map(e => e.student.name).join(', ')}`
+                            )}
+                          </span>
+                        )}
                         {sentMap[activeStudent.id] && (
                           <span className="text-[10px] font-black px-1.5 py-0.2 rounded-md bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
                             ✅ أُرسل ({sentMap[activeStudent.id]})
@@ -956,11 +1237,17 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 {sentMap[activeStudent.id] && (
                   <div className="p-2 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-xs text-emerald-800 dark:text-emerald-300 font-bold flex items-center justify-between gap-1.5">
                     <span>
-                      {_t(
-                        `تقرير هذا الطالب تم إرساله مسبقاً (${sentMap[activeStudent.id]}).`,
-                        `Already sent at (${sentMap[activeStudent.id]}).`,
-                        `Bereits gesendet um (${sentMap[activeStudent.id]}).`
-                      )}
+                      {morningMode
+                        ? _t(
+                            `تذكير هذا الطالب تم إرساله مسبقاً (${sentMap[activeStudent.id]}).`,
+                            `Reminder already sent at (${sentMap[activeStudent.id]}).`,
+                            `Erinnerung bereits gesendet um (${sentMap[activeStudent.id]}).`
+                          )
+                        : _t(
+                            `تقرير هذا الطالب تم إرساله مسبقاً (${sentMap[activeStudent.id]}).`,
+                            `Already sent at (${sentMap[activeStudent.id]}).`,
+                            `Bereits gesendet um (${sentMap[activeStudent.id]}).`
+                          )}
                     </span>
                     <button
                       type="button"
@@ -1010,12 +1297,23 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
                 {/* Hero Action Buttons */}
                 <div className="space-y-1.5 pt-0.5">
+                  {/* Morning mode: online lesson without a synced Zoom/Meet link —
+                      same warning as the single-lesson reminder modal. */}
+                  {morningZoomBlocked && (
+                    <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl px-2.5 py-2 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                      <span className="text-xs font-bold text-amber-800 dark:text-amber-200">
+                        {_t('لا يوجد لينك حصة متزامن لهذه الحصة الأونلاين — زامن جلسة Zoom من إدارة Zoom أولاً.', 'No synced lesson link for this online lesson — sync the Zoom session from Zoom Manager first.', 'Kein synchronisierter Link für diese Online-Stunde – synchronisieren Sie die Zoom-Sitzung zuerst im Zoom-Manager.')}
+                      </span>
+                    </div>
+                  )}
+
                   <button
                     type="button"
                     onClick={handleSendAndAdvance}
-                    disabled={!activeContact.hasContact}
+                    disabled={!activeContact.hasContact || morningZoomBlocked}
                     className={`w-full py-2.5 px-3 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md active:scale-98 ${
-                      activeContact.hasContact
+                      activeContact.hasContact && !morningZoomBlocked
                         ? sentMap[activeStudent.id]
                           ? 'bg-emerald-700 text-white'
                           : 'bg-emerald-600 hover:bg-emerald-700 text-white'
@@ -1026,14 +1324,14 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                     <span>
                       {sentMap[activeStudent.id]
                         ? _t(
-                            `🔄 إعادة إرسال لـ ${activeStudent.name} والتالي`,
-                            `🔄 Re-send to ${activeStudent.name} & Next`,
-                            `🔄 An ${activeStudent.name} erneut senden & Weiter`
+                            `🔄 إعادة إرسال لـ ${sendTargetDisplayName} والتالي`,
+                            `🔄 Re-send to ${sendTargetDisplayName} & Next`,
+                            `🔄 An ${sendTargetDisplayName} erneut senden & Weiter`
                           )
                         : _t(
-                            `🚀 إرسال لـ ${activeStudent.name} والانتقال للتالي`,
-                            `🚀 Send to ${activeStudent.name} & Next`,
-                            `🚀 An ${activeStudent.name} senden & Weiter`
+                            `🚀 إرسال لـ ${sendTargetDisplayName} والانتقال للتالي`,
+                            `🚀 Send to ${sendTargetDisplayName} & Next`,
+                            `🚀 An ${sendTargetDisplayName} senden & Weiter`
                           )}
                     </span>
                     <span className="text-[10px] font-bold opacity-80 bg-white/20 px-1.5 py-0.2 rounded-full mr-2 hidden sm:inline-block">
@@ -1046,11 +1344,17 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                   {pendingSendConfirm && (
                     <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl p-2.5 space-y-2">
                       <p className="text-xs font-bold text-amber-800 dark:text-amber-200">
-                        {_t(
-                          `هل أرسلت الرسالة لـ ${pendingSendConfirm.studentName} على واتساب فعلاً؟`,
-                          `Did you actually send the message to ${pendingSendConfirm.studentName} on WhatsApp?`,
-                          `Hast du die Nachricht an ${pendingSendConfirm.studentName} wirklich über WhatsApp gesendet?`
-                        )}
+                        {morningMode && morningGroupEntries.length > 1
+                          ? _t(
+                              `هل أرسلت الرسالة المجمّعة لـ ${sendTargetDisplayName} على واتساب فعلاً؟`,
+                              `Did you actually send the merged message to ${sendTargetDisplayName} on WhatsApp?`,
+                              `Hast du die zusammengefasste Nachricht an ${sendTargetDisplayName} wirklich über WhatsApp gesendet?`
+                            )
+                          : _t(
+                              `هل أرسلت الرسالة لـ ${pendingSendConfirm.studentName} على واتساب فعلاً؟`,
+                              `Did you actually send the message to ${pendingSendConfirm.studentName} on WhatsApp?`,
+                              `Hast du die Nachricht an ${pendingSendConfirm.studentName} wirklich über WhatsApp gesendet?`
+                            )}
                       </p>
                       <div className="flex items-center gap-2">
                         <button

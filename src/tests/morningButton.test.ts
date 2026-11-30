@@ -1,0 +1,226 @@
+import assert from 'node:assert/strict';
+import {
+  buildQueueMessageForStudent,
+  buildMorningReminderMessage,
+  getLessonStartMs,
+  isLessonUpcoming,
+  filterMorningLessons,
+  getMorningParentKey,
+  groupMorningEntriesByParent,
+  recordMorningReminderSent,
+  getMorningSentForDate,
+  isMorningReminderSent,
+  isStudentReportDispatched,
+  getAllDispatchedStudentsForDate
+} from '../utils/whatsappQueueUtils.js';
+import { Lesson, Student, TeacherProfile, Group } from '../types/index.js';
+
+// Polyfill localStorage in node test environment
+if (typeof localStorage === 'undefined') {
+  const store: Record<string, string> = {};
+  (globalThis as any).localStorage = {
+    getItem: (key: string) => store[key] || null,
+    setItem: (key: string, val: string) => { store[key] = val; },
+    removeItem: (key: string) => { delete store[key]; }
+  };
+}
+
+console.log('--- Running Morning Button Unit Tests ---');
+
+const countOccurrences = (text: string, needle: string): number =>
+  (text.match(new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []).length;
+
+// Mock data
+const mockProfile = {
+  displayName: 'أحمد سعيد',
+  currency: 'EGP',
+  email: 'teacher@example.com'
+} as unknown as TeacherProfile;
+
+const mockGroupA = {
+  id: 'grp_1',
+  name: 'Kinda und Judy',
+  grade: 'Grade 10',
+  type: 'online',
+  pricePerLesson: 150
+} as unknown as Group;
+
+const mockGroupB = {
+  id: 'grp_2',
+  name: 'Adam Ramy',
+  grade: 'Grade 10',
+  type: 'offline',
+  pricePerLesson: 150
+} as unknown as Group;
+
+// Siblings sharing one parentPhone
+const mockStudentA: Student = {
+  id: 'st_1',
+  name: 'أحمد',
+  groupId: 'grp_1',
+  grade: 'Grade 10',
+  parentName: 'محمد علي',
+  parentPhone: '01012345678',
+  studentPhone: '01111111111',
+  joinedDate: '2026-09-01',
+  documents: []
+};
+
+const mockStudentB: Student = {
+  id: 'st_2',
+  name: 'سارة',
+  groupId: 'grp_2',
+  grade: 'Grade 10',
+  parentName: 'محمد علي',
+  parentPhone: '01012345678',
+  studentPhone: '02222222222',
+  joinedDate: '2026-09-01',
+  documents: []
+};
+
+const mockStudentOtherParent: Student = {
+  id: 'st_3',
+  name: 'عمر',
+  groupId: 'grp_1',
+  grade: 'Grade 10',
+  parentName: 'خالد عبد الله',
+  parentPhone: '01198765432',
+  studentPhone: '03333333333',
+  joinedDate: '2026-09-01',
+  documents: []
+};
+
+const mockOnlineLesson = {
+  id: 'les_online',
+  title: 'حصة Kinda und Judy',
+  groupId: 'grp_1',
+  date: '2026-11-30',
+  time: '18:00',
+  duration: 60,
+  type: 'online',
+  status: 'scheduled',
+  sessionNumber: 2,
+  totalSessionsInPackage: 4
+} as unknown as Lesson;
+
+const mockOfflineLesson = {
+  id: 'les_offline',
+  title: 'حصة Adam Ramy',
+  groupId: 'grp_2',
+  date: '2026-11-30',
+  time: '17:00',
+  duration: 60,
+  type: 'offline',
+  status: 'scheduled',
+  sessionNumber: 1,
+  totalSessionsInPackage: 4
+} as unknown as Lesson;
+
+// Test 1: Reminder template gains the Zoom link line for online lessons
+const reminderWithLink = buildQueueMessageForStudent(mockStudentA, mockOnlineLesson, mockProfile, {
+  templateType: 'reminder',
+  group: mockGroupA,
+  meetingLink: 'https://zoom.us/j/123456789'
+});
+assert.ok(reminderWithLink.includes('🔗 لينك الحصة:'), 'Online reminder should include the meeting link line');
+assert.ok(reminderWithLink.includes('https://zoom.us/j/123456789'), 'Online reminder should include the link URL');
+assert.ok(reminderWithLink.includes('تذكير بموعد حصة الألماني'), 'Should still be a reminder message');
+
+// Test 2: Offline reminder has NO link line
+const reminderOffline = buildQueueMessageForStudent(mockStudentB, mockOfflineLesson, mockProfile, {
+  templateType: 'reminder',
+  group: mockGroupB,
+  meetingLink: ''
+});
+assert.ok(!reminderOffline.includes('لينك الحصة'), 'Offline reminder must not include a link line');
+assert.ok(reminderOffline.includes('تذكير بموعد حصة الألماني'), 'Offline reminder should still be a reminder message');
+
+// Test 3: Reminder template unchanged when no meeting link is given (refactor guard)
+const reminderNoLink = buildQueueMessageForStudent(mockStudentA, mockOnlineLesson, mockProfile, {
+  templateType: 'reminder',
+  group: mockGroupA
+});
+assert.ok(!reminderNoLink.includes('لينك الحصة'), 'Reminder without a link must not gain a link line');
+assert.ok(reminderNoLink.includes('أحمد'), 'Reminder should mention the student');
+assert.ok(reminderNoLink.includes('Kinda und Judy'), 'Reminder should mention the group');
+
+// Test 4: Merged sibling message — one greeting, one signature, both children
+const merged = buildMorningReminderMessage([
+  { student: mockStudentA, lesson: mockOnlineLesson, group: mockGroupA, meetingLink: 'https://zoom.us/j/123456789' },
+  { student: mockStudentB, lesson: mockOfflineLesson, group: mockGroupB, meetingLink: '' }
+], mockProfile, { language: 'ar' });
+assert.ok(merged.includes('*أحمد*'), 'Merged message should name the first child');
+assert.ok(merged.includes('*سارة*'), 'Merged message should name the second child');
+assert.ok(merged.includes('6:00 م'), 'Merged message should include the first lesson time');
+assert.ok(merged.includes('5:00 م'), 'Merged message should include the second lesson time');
+assert.ok(merged.includes('Kinda und Judy'), 'Merged message should include the first group');
+assert.ok(merged.includes('Adam Ramy'), 'Merged message should include the second group');
+assert.ok(merged.includes('https://zoom.us/j/123456789'), 'Merged message should include the online lesson link');
+assert.equal(countOccurrences(merged, 'يا فندم'), 1, 'Merged message must have exactly one greeting');
+assert.equal(countOccurrences(merged, 'مع أطيب التمنيات'), 1, 'Merged message must have exactly one signature');
+assert.equal(countOccurrences(merged, 'لينك الحصة'), 1, 'Only the online child block should carry a link line');
+
+// Test 5: Single-entry merged message is byte-identical to the reminder template
+const singleMerged = buildMorningReminderMessage([
+  { student: mockStudentA, lesson: mockOnlineLesson, group: mockGroupA, meetingLink: 'https://zoom.us/j/123456789' }
+], mockProfile, { language: 'ar' });
+assert.equal(singleMerged, reminderWithLink, 'Single-entry merged message must equal the reminder template + link');
+
+// Test 6: Upcoming / past lesson logic (fixed "now" = 12:00 on 2026-11-30)
+const nowMs = getLessonStartMs({ date: '2026-11-30', time: '12:00' })!;
+const pastLesson = { ...mockOnlineLesson, id: 'les_past', time: '09:00', status: 'scheduled' } as Lesson;
+const futureLesson = { ...mockOnlineLesson, id: 'les_future', time: '18:00', status: 'scheduled' } as Lesson;
+const inProgressPast = { ...mockOnlineLesson, id: 'les_prog', time: '09:00', status: 'in_progress' } as Lesson;
+const noTimeLesson = { ...mockOnlineLesson, id: 'les_notime', time: '' } as Lesson;
+assert.equal(isLessonUpcoming(pastLesson, nowMs), false, 'Past scheduled lesson is not upcoming');
+assert.equal(isLessonUpcoming(futureLesson, nowMs), true, 'Future scheduled lesson is upcoming');
+assert.equal(isLessonUpcoming(inProgressPast, nowMs), true, 'In-progress lesson counts even when its start passed');
+assert.equal(isLessonUpcoming(noTimeLesson, nowMs), true, 'Lesson without a parseable time is kept, not hidden');
+
+// Test 7: Morning lesson filter drops cancelled / completed / deleted / past
+const cancelledLesson = { ...mockOnlineLesson, id: 'les_cx', time: '18:00', status: 'cancelled' } as Lesson;
+const completedLesson = { ...mockOnlineLesson, id: 'les_done', time: '18:00', status: 'completed' } as Lesson;
+const deletedLesson = { ...mockOnlineLesson, id: 'les_del', time: '18:00', deleted: true } as unknown as Lesson;
+const filtered = filterMorningLessons(
+  [pastLesson, futureLesson, inProgressPast, cancelledLesson, completedLesson, deletedLesson],
+  nowMs
+);
+assert.deepEqual(
+  filtered.map(l => l.id).sort(),
+  ['les_future', 'les_prog'],
+  'Morning filter keeps only future scheduled + in-progress lessons'
+);
+
+// Test 8: Sibling grouping by parent contact
+const keyA = getMorningParentKey(mockStudentA, 'parent');
+const keyB = getMorningParentKey(mockStudentB, 'parent');
+const keyOther = getMorningParentKey(mockStudentOtherParent, 'parent');
+assert.equal(keyA, keyB, 'Siblings sharing one parentPhone share one morning key');
+assert.notEqual(keyA, keyOther, 'Different parents get different morning keys');
+
+const grouped = groupMorningEntriesByParent([
+  { student: mockStudentA, lesson: mockOnlineLesson },
+  { student: mockStudentB, lesson: mockOfflineLesson },
+  { student: mockStudentOtherParent, lesson: mockOnlineLesson }
+], 'parent');
+assert.equal(grouped.length, 2, 'Three students on two parent contacts form two groups');
+const siblingGroup = grouped.find(g => g.parentKey === keyA)!;
+assert.equal(siblingGroup.entries.length, 2, 'Sibling group holds both children');
+
+// Test 9: Morning sent-record is separate from the parent-report dispatch store
+const morningDate = '2026-11-30';
+assert.equal(isMorningReminderSent(keyA, morningDate).isSent, false, 'Morning reminder should start unsent');
+recordMorningReminderSent(keyA, ['st_1', 'st_2'], morningDate, '08:15 ص');
+const morningCheck = isMorningReminderSent(keyA, morningDate);
+assert.equal(morningCheck.isSent, true, 'Morning reminder should be marked sent after recording');
+assert.equal(morningCheck.time, '08:15 ص', 'Morning record should keep the send time');
+assert.deepEqual((morningCheck.studentIds || []).sort(), ['st_1', 'st_2'], 'Morning record should list both siblings');
+const morningMap = getMorningSentForDate(morningDate);
+assert.ok(morningMap[keyA], 'Morning date index should contain the parent key');
+
+// ...but the parent-report store must know nothing about it
+const reportCheck = isStudentReportDispatched('st_1', { dateStr: morningDate });
+assert.equal(reportCheck.isSent, false, 'Morning confirmation must NOT mark the parent report as sent');
+assert.equal(getAllDispatchedStudentsForDate(morningDate)['st_1'], undefined, 'Report date index must not contain the morning student');
+
+console.log('✅ All Morning Button Unit Tests Passed Successfully!');

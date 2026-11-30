@@ -1,7 +1,16 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
-        android:allowBackup="true"
+        <!-- 2026-11-30 P1-7: auto backup is OFF. Student data (students /
+             lessons / reports / payments) lives in localStorage/IndexedDB
+             inside the app's WebView data, and the old backup rules shipped
+             all of it to the teacher's personal Google Drive account with
+             no consent and no in-app control — only the three secure vaults
+             were excluded. Backups now go through the in-app backup center
+             only. (fullBackupContent / dataExtractionRules are inert while
+             allowBackup is false, but kept so the vault exclusions survive
+             if backup is ever re-enabled deliberately.) -->
+        android:allowBackup="false"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"

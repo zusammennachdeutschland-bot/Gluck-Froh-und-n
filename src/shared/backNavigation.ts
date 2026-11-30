@@ -18,6 +18,23 @@
 export const BACK_STEP_EVENT = 'glueck-back-step';
 
 /**
+ * Overlay elements that count as closable modals for back navigation.
+ * Loading screens (Suspense fallbacks) are full-screen `.fixed.inset-0`
+ * overlays with no close button and no Escape handler — they must never
+ * swallow a back press, so they are excluded here (marked with the
+ * `data-loading-screen` attribute, see LoadingScreen). (2026-11-30 P1-9.)
+ */
+export function getDismissableOverlays(doc: Document): Element[] {
+  return Array.from(doc.querySelectorAll('.fixed.inset-0:not([data-loading-screen])'));
+}
+
+/** The topmost closable overlay (last in DOM order), or null when none. */
+export function getTopmostDismissableOverlay(doc: Document): Element | null {
+  const overlays = getDismissableOverlays(doc);
+  return overlays.length > 0 ? overlays[overlays.length - 1] : null;
+}
+
+/**
  * Ask the mounted views to step back one inner screen.
  * Returns true when a view handled the press (App must do nothing more).
  * Safe to call outside a browser (returns false when `window` is missing).

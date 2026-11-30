@@ -1050,7 +1050,11 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       financeCategories,
       financeTransactions,
       financeRecurring,
-      financeInstallments
+      financeInstallments,
+      // P1-12: the restore point must also remember the delete tombstones —
+      // otherwise "undo restore" after a restore that adopted new tombstones
+      // loses them, and the deleted records come back via P2P afterwards.
+      recentlyDeleted
     };
 
     let snapshotSaved = false;
@@ -1115,6 +1119,28 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           }).merged as T[];
         };
 
+        // P1-12: 'replace' mode is an explicit full replace — but it must
+        // still never resurrect a record the teacher permanently deleted.
+        // Sweep the merged tombstones out of the incoming collection
+        // (type-aware, mirroring mergePurgedTombstones: a tombstone with no
+        // usable type counts as 'student', and it only sweeps its own
+        // entity type, so a student id can never sweep a lesson). Payments
+        // have no tombstone type, so they are not swept.
+        const sweepPurgedFromReplace = <T extends { id: string }>(
+          incoming: T[] | undefined,
+          ...types: string[]
+        ): T[] => {
+          if (!incoming) return [];
+          if (activeRestorePurged.length === 0) return [...incoming];
+          const purgedIds = new Set(
+            activeRestorePurged
+              .filter((p: any) => p?.id && types.includes(String(p?.type || 'student')))
+              .map((p: any) => String(p.id))
+          );
+          if (purgedIds.size === 0) return [...incoming];
+          return incoming.filter((it) => !purgedIds.has(it.id));
+        };
+
         console.log('parsed students', data.students?.length);
         console.log('parsed groups', data.groups?.length);
         console.log('parsed lessons', data.lessons?.length);
@@ -1150,7 +1176,10 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           if (restoreMode === 'smart' || restoreMode === 'merge') {
             finalStudents = mergeRestoreCollection(students, data.students, 'student');
           } else if (restoreMode === 'replace') {
-            finalStudents = data.students;
+            // P1-12: full replace — except records the teacher permanently
+            // deleted, which the merged tombstones sweep out so a stale
+            // backup can never resurrect them.
+            finalStudents = sweepPurgedFromReplace(data.students, 'student');
           }
         }
 
@@ -1159,7 +1188,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           if (restoreMode === 'smart' || restoreMode === 'merge') {
             finalGroups = mergeRestoreCollection(groups, data.groups, 'group');
           } else if (restoreMode === 'replace') {
-            finalGroups = data.groups;
+            // P1-12: full replace, minus permanently deleted groups.
+            finalGroups = sweepPurgedFromReplace(data.groups, 'group');
           }
         }
 
@@ -1168,7 +1198,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           if (restoreMode === 'smart' || restoreMode === 'merge') {
             finalLessons = mergeRestoreCollection(lessons, data.lessons, 'lesson');
           } else if (restoreMode === 'replace') {
-            finalLessons = data.lessons;
+            // P1-12: full replace, minus permanently deleted lessons.
+            finalLessons = sweepPurgedFromReplace(data.lessons, 'lesson');
           }
         }
 
@@ -1223,7 +1254,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           if (restoreMode === 'smart' || restoreMode === 'merge') {
             finalCertificates = mergeRestoreCollection(certificates, data.certificates, 'certificates');
           } else if (restoreMode === 'replace') {
-            finalCertificates = data.certificates;
+            // P1-12: full replace, minus permanently deleted certificates.
+            finalCertificates = sweepPurgedFromReplace(data.certificates, 'certificates', 'certificate');
           }
         }
 
@@ -1232,7 +1264,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           if (restoreMode === 'smart' || restoreMode === 'merge') {
             finalSchoolNotes = mergeRestoreCollection(schoolNotes, data.schoolNotes, 'schoolNotes');
           } else if (restoreMode === 'replace') {
-            finalSchoolNotes = data.schoolNotes;
+            // P1-12: full replace, minus permanently deleted school notes.
+            finalSchoolNotes = sweepPurgedFromReplace(data.schoolNotes, 'schoolNotes');
           }
         }
 
@@ -1242,7 +1275,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             if (restoreMode === 'smart' || restoreMode === 'merge') {
               finalNotifications = mergeRestoreCollection(notifications, data.notifications, 'notifications');
             } else {
-              finalNotifications = data.notifications;
+              // P1-12: full replace, minus permanently deleted notifications.
+              finalNotifications = sweepPurgedFromReplace(data.notifications, 'notifications');
             }
           }
           if (data.notificationSettings) {
@@ -1268,25 +1302,25 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         }
         if (selectedRestoreCategories.includes('school_hod')) {
           if (data.hodStudents) {
-            if (restoreMode === 'replace') finalHodStudents = data.hodStudents;
+            if (restoreMode === 'replace') finalHodStudents = sweepPurgedFromReplace(data.hodStudents, 'hodStudents');
             else {
               finalHodStudents = mergeRestoreCollection(hodStudents, data.hodStudents, 'hodStudents');
             }
           }
           if (data.hodComplaints) {
-            if (restoreMode === 'replace') finalHodComplaints = data.hodComplaints;
+            if (restoreMode === 'replace') finalHodComplaints = sweepPurgedFromReplace(data.hodComplaints, 'hodComplaints');
             else {
               finalHodComplaints = mergeRestoreCollection(hodComplaints, data.hodComplaints, 'hodComplaints');
             }
           }
           if (data.hodActionPlans) {
-            if (restoreMode === 'replace') finalHodActionPlans = data.hodActionPlans;
+            if (restoreMode === 'replace') finalHodActionPlans = sweepPurgedFromReplace(data.hodActionPlans, 'hodActionPlans');
             else {
               finalHodActionPlans = mergeRestoreCollection(hodActionPlans, data.hodActionPlans, 'hodActionPlans');
             }
           }
           if (data.hodVisits) {
-            if (restoreMode === 'replace') finalHodVisits = data.hodVisits;
+            if (restoreMode === 'replace') finalHodVisits = sweepPurgedFromReplace(data.hodVisits, 'hodVisits');
             else {
               finalHodVisits = mergeRestoreCollection(hodVisits, data.hodVisits, 'hodVisits');
             }
@@ -1395,7 +1429,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           // the backup's copy; 'replace' keeps its explicit full-replace meaning.
           finalLernstudioSets = (restoreMode === 'smart' || restoreMode === 'merge')
             ? mergeRestoreCollection(lernstudioSets, data.lernstudioSets, 'lernstudioSets')
-            : data.lernstudioSets;
+            // P1-12: full replace, minus permanently deleted sets.
+            : sweepPurgedFromReplace(data.lernstudioSets, 'lernstudioSet', 'lernstudioSets');
           setLernstudioSets(finalLernstudioSets);
           await storage.setItem('dl_lernstudio_sets', finalLernstudioSets);
         }
@@ -1498,6 +1533,10 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             if (currentSnapshot.financeRecurring) { setFinanceRecurring(currentSnapshot.financeRecurring); await storage.setItem('dl_finance_recurring', currentSnapshot.financeRecurring).catch(() => {}); }
             if (currentSnapshot.financeInstallments) { setFinanceInstallments(currentSnapshot.financeInstallments); await storage.setItem('dl_finance_installments', currentSnapshot.financeInstallments).catch(() => {}); }
             if (currentSnapshot.lernstudioSets) { setLernstudioSets(currentSnapshot.lernstudioSets); await storage.setItem('dl_lernstudio_sets', currentSnapshot.lernstudioSets).catch(() => {}); }
+            // P1-12: restore the delete tombstones too, or the failed restore
+            // leaves the teacher's deletes forgotten and the records come
+            // back via P2P.
+            if (currentSnapshot.recentlyDeleted) { setRecentlyDeleted(currentSnapshot.recentlyDeleted); await storage.setItem('dl_recently_deleted', currentSnapshot.recentlyDeleted).catch(() => {}); }
             bumpExternalDataVersion();
           }
           throw commitErr;
@@ -1625,6 +1664,12 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         if (rp.lernstudioSets) {
           setLernstudioSets(rp.lernstudioSets);
           await storage.setItem('dl_lernstudio_sets', rp.lernstudioSets);
+        }
+        // P1-12: the restore point remembers the delete tombstones — restore
+        // them too, or a deleted record comes back via P2P after the undo.
+        if (rp.recentlyDeleted) {
+          setRecentlyDeleted(rp.recentlyDeleted);
+          await storage.setItem('dl_recently_deleted', rp.recentlyDeleted);
         }
 
         bumpExternalDataVersion();

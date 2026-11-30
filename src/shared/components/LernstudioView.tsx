@@ -347,6 +347,14 @@ export const LernstudioView: React.FC<Props> = ({
   const [selectedSetForHomework, setSelectedSetForHomework] = useState<LernstudioSet | null>(null);
   const [homeworkModalInitialTab, setHomeworkModalInitialTab] = useState<'create' | 'results'>('create');
 
+  // Folder browsing state lives up here (before the back-step effect below):
+  // the effect's deps + handler read these, so they must be declared first
+  // (2026-11-30 P1-8 — declaring them after the effect was a TDZ error).
+  const [selectedSeriesFolder, setSelectedSeriesFolder] = useState<string | null>(null);
+  const [selectedStageFolder, setSelectedStageFolder] = useState<string | null>(null);
+  const [selectedGradeFolder, setSelectedGradeFolder] = useState<string | null>(null);
+  const [selectedGradeBookFolder, setSelectedGradeBookFolder] = useState<string | null>(null);
+
   // Android back button: step back one inner screen (teach page, game
   // modes) with the same close functions the visible back buttons use.
   // While one of this view's own modals is open, do NOT handle the press —
@@ -372,6 +380,30 @@ export const LernstudioView: React.FC<Props> = ({
         event.preventDefault();
         setActiveMode('games_portal');
         setGameSetupConfig(null);
+        return;
+      }
+      // Folder drill-in (2026-11-30 P1-8): step back one folder level at a
+      // time — deepest first (stage → book → grade → series) — instead of
+      // jumping to Home. Stage is deepest in both modes (series → stage,
+      // grade → book → stage).
+      if (selectedStageFolder) {
+        event.preventDefault();
+        setSelectedStageFolder(null);
+        return;
+      }
+      if (selectedGradeBookFolder) {
+        event.preventDefault();
+        setSelectedGradeBookFolder(null);
+        return;
+      }
+      if (selectedGradeFolder) {
+        event.preventDefault();
+        setSelectedGradeFolder(null);
+        return;
+      }
+      if (selectedSeriesFolder) {
+        event.preventDefault();
+        setSelectedSeriesFolder(null);
       }
     };
     window.addEventListener(BACK_STEP_EVENT, onBackStep);
@@ -380,7 +412,7 @@ export const LernstudioView: React.FC<Props> = ({
     };
     // closeTeachPage is intentionally not a dep: it only uses refs/setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [teachPageSet, activeMode, isSetEditorOpen, isAiModalOpen, isRandomPickerOpen, isWorksheetModalOpen, isWordsModalOpen, isHomeworkModalOpen]);
+  }, [teachPageSet, activeMode, isSetEditorOpen, isAiModalOpen, isRandomPickerOpen, isWorksheetModalOpen, isWordsModalOpen, isHomeworkModalOpen, selectedSeriesFolder, selectedStageFolder, selectedGradeFolder, selectedGradeBookFolder]);
   const studentsRef = React.useRef(students);
   const groupsRef = React.useRef(groups);
   const backfilledUidsRef = React.useRef<Set<string>>(new Set());
@@ -543,10 +575,6 @@ export const LernstudioView: React.FC<Props> = ({
   // null = folder overview; a selected folder scopes the set list below.
   // Search stays global: while a search term is present, folder scope is ignored.
   const [folderViewMode, setFolderViewMode] = useState<'book' | 'grade'>('book');
-  const [selectedSeriesFolder, setSelectedSeriesFolder] = useState<string | null>(null);
-  const [selectedStageFolder, setSelectedStageFolder] = useState<string | null>(null);
-  const [selectedGradeFolder, setSelectedGradeFolder] = useState<string | null>(null);
-  const [selectedGradeBookFolder, setSelectedGradeBookFolder] = useState<string | null>(null);
   const [selectedSetKindFilter, setSelectedSetKindFilter] = useState<'all' | LernstudioSetKind>('all');
   const [selectedTeacherFilter, setSelectedTeacherFilter] = useState<string>('all');
   const [selectedGradeFilter, setSelectedGradeFilter] = useState<string>('all');

@@ -59,7 +59,7 @@ import {
   getValidStudentContactsForLesson
 } from '../components/TodaysProgressTimeline';
 import type { Group, GroupWeeklySession, Lesson, NotificationSettings, PaymentRecord, Student } from '../types';
-import { requestBackStep } from '../shared/backNavigation';
+import { requestBackStep, BACK_STEP_EVENT, getDismissableOverlays, getTopmostDismissableOverlay } from '../shared/backNavigation';
 
 // Ensure clean browser-like globals for node test runner
 const memoryLocalStorage = new Map<string, string>();
@@ -1565,7 +1565,8 @@ async function runTests() {
 
     // BB-1: the handler asks mounted views to step back first, before
     // falling through to Home/minimize.
-    assert.ok(appSrc.includes("import { requestBackStep } from './shared/backNavigation'"), 'App imports the back-step channel');
+    assert.ok(appSrc.includes('requestBackStep'), 'App imports the back-step channel');
+    assert.ok(appSrc.includes("from './shared/backNavigation'"), 'back-step channel comes from backNavigation');
     assert.ok(appSrc.includes('requestBackStep()'), 'App handler dispatches a back-step request');
     assert.ok(
       appSrc.indexOf('requestBackStep()') < appSrc.indexOf("cb.setActiveTab('home')"),
@@ -1573,9 +1574,11 @@ async function runTests() {
     );
     // BB-2: a nested overlay (e.g. share window over the lesson report) is
     // dismissed on its own BEFORE the lesson control modal is closed.
+    // (2026-11-30 P1-9: the count uses getDismissableOverlays, which
+    // excludes loading screens — the raw .fixed.inset-0 query is gone.)
     assert.ok(
-      appSrc.indexOf("document.querySelectorAll('.fixed.inset-0').length > 1") !== -1 &&
-      appSrc.indexOf("document.querySelectorAll('.fixed.inset-0').length > 1") < appSrc.indexOf('cb.closeLessonControl()'),
+      appSrc.indexOf('getDismissableOverlays(document).length > 1') !== -1 &&
+      appSrc.indexOf('getDismissableOverlays(document).length > 1') < appSrc.indexOf('cb.closeLessonControl()'),
       'nested-overlay topmost dismissal precedes the control-modal close'
     );
     // BB-3: going back to Home lands at the top of the page, not at the
@@ -1617,6 +1620,68 @@ async function runTests() {
     const settingsContainedRoots = (settingsSrc.match(/fixed inset-0 z-50 bg-black[^"]*overscroll-contain/g) || []).length;
     assert.equal(settingsContainedRoots, settingsModalRoots, 'every Settings internal modal blocks scroll chaining');
     console.log('✓ BB-1..BB-8 Android back-button checks passed');
+    // BB-9 (2026-11-30 P1-10): BEHAVIORAL back-step + overlay tests with
+    // minimal shims (no jsdom in this repo). BB-1..BB-8 were text-only —
+    // a broken channel would have passed them.
+    {
+      const listeners = new Map<string, Array<(e: any) => void>>();
+      const fakeWindow: any = {
+        addEventListener: (type: string, fn: (e: any) => void) => {
+          listeners.set(type, [...(listeners.get(type) || []), fn]);
+        },
+        removeEventListener: (type: string, fn: (e: any) => void) => {
+          listeners.set(type, (listeners.get(type) || []).filter((f) => f !== fn));
+        },
+        dispatchEvent: (event: any) => {
+          for (const fn of listeners.get(event.type) || []) fn(event);
+          return !event.defaultPrevented;
+        }
+      };
+      const prevWindow = (globalThis as any).window;
+      (globalThis as any).window = fakeWindow;
+      try {
+        // No listener → nobody handled → false.
+        assert.equal(requestBackStep(), false, 'no listener must mean unhandled');
+        // A listener that steps back (preventDefault) → true, and it ran.
+        let steppedBack = false;
+        const onStep = (e: any) => { steppedBack = true; e.preventDefault(); };
+        fakeWindow.addEventListener(BACK_STEP_EVENT, onStep);
+        assert.equal(requestBackStep(), true, 'preventDefault must report handled');
+        assert.equal(steppedBack, true, 'the listener must have run');
+        // Listener removed → unhandled again.
+        fakeWindow.removeEventListener(BACK_STEP_EVENT, onStep);
+        steppedBack = false;
+        assert.equal(requestBackStep(), false, 'removed listener must not handle');
+        assert.equal(steppedBack, false);
+        // A listener that does NOT preventDefault → unhandled (but it ran).
+        fakeWindow.addEventListener(BACK_STEP_EVENT, () => { steppedBack = true; });
+        assert.equal(requestBackStep(), false, 'a listener that does not preventDefault must not claim the press');
+        assert.equal(steppedBack, true, 'the listener still ran');
+      } finally {
+        if (prevWindow === undefined) delete (globalThis as any).window;
+        else (globalThis as any).window = prevWindow;
+      }
+      // Overlay helpers: loading screens excluded, last element is topmost.
+      // (The shim implements querySelectorAll's contract; the selector
+      // string itself is asserted so a wrong selector cannot pass.)
+      const makeFakeDoc = (els: Array<{ id: string; loading: boolean }>) => ({
+        querySelectorAll: (selector: string) => {
+          assert.equal(selector, '.fixed.inset-0:not([data-loading-screen])', 'helper must exclude loading screens in the selector');
+          return els.filter((el) => !el.loading);
+        }
+      }) as unknown as Document;
+      const modalA = { id: 'modal-a', loading: false };
+      const loadingScreen = { id: 'loading', loading: true };
+      const modalB = { id: 'modal-b', loading: false };
+      const docWithLoading = makeFakeDoc([modalA, loadingScreen, modalB]);
+      assert.deepEqual(getDismissableOverlays(docWithLoading), [modalA, modalB], 'loading screen must not be listed as dismissable');
+      assert.equal(getTopmostDismissableOverlay(docWithLoading), modalB, 'topmost is the last dismissable overlay in DOM order');
+      const docOnlyLoading = makeFakeDoc([loadingScreen]);
+      assert.deepEqual(getDismissableOverlays(docOnlyLoading), [], 'a lone loading screen leaves zero dismissable overlays');
+      assert.equal(getTopmostDismissableOverlay(docOnlyLoading), null, 'no dismissable overlay → null, so the press falls through');
+      assert.equal(getTopmostDismissableOverlay(makeFakeDoc([])), null, 'empty document → null');
+    }
+    console.log('✓ BB-9 behavioral back-step + overlay checks passed');
   }
 
   console.log('=== ALL REMAINING ISSUES REGRESSION TESTS PASSED ===');

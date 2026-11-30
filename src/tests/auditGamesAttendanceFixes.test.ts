@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildParentPortalSnapshotForStudent } from '../services/parentPortalSnapshotPublisher';
+import { computeTemplateGameAccuracy, isTemplateGamePassed, TEMPLATE_GAME_PASS_THRESHOLD } from '../shared/components/games/useTemplateGameQuestions';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const GAMES_DIR = path.join(REPO_ROOT, 'src/shared/components/games');
@@ -88,6 +89,26 @@ export function runAuditGamesAttendanceFixesTests(): void {
   assert.ok(
     hookSrc.includes('getAccuracy\n  };') || hookSrc.includes('getAccuracy'),
     'hook returns getAccuracy in its session object'
+  );
+
+  // --- Item 12a (2026-11-30 P1-14): the pass rule, BEHAVIORALLY. ---
+  // The pure helpers carry the exact arithmetic getAccuracy() uses, so the
+  // 60% boundary is tested on real numbers, not on source text.
+  assert.equal(TEMPLATE_GAME_PASS_THRESHOLD, 60, 'threshold is 60%');
+  assert.equal(computeTemplateGameAccuracy(6, 10), 60);
+  assert.equal(isTemplateGamePassed(6, 10), true, '6/10 = 60% passes');
+  assert.equal(computeTemplateGameAccuracy(5, 10), 50);
+  assert.equal(isTemplateGamePassed(5, 10), false, '5/10 = 50% fails');
+  assert.equal(computeTemplateGameAccuracy(0, 0), 0, 'no attempts → 0%');
+  assert.equal(isTemplateGamePassed(0, 0), false, 'no attempts never passes');
+  assert.equal(computeTemplateGameAccuracy(3, 5), 60);
+  assert.equal(isTemplateGamePassed(3, 5), true, '3/5 = 60% passes');
+  assert.equal(computeTemplateGameAccuracy(9, 10), 90);
+  assert.equal(isTemplateGamePassed(9, 10), true, '9/10 = 90% passes');
+  assert.equal(computeTemplateGameAccuracy(10, 10), 100);
+  assert.ok(
+    hookSrc.includes('computeTemplateGameAccuracy(correctCountRef.current, attemptsCountRef.current)'),
+    'getAccuracy must delegate to the pure helper (same arithmetic, one place)'
   );
 
   // --- Item 12a: solo template games — wrong last answer is a game over. ---

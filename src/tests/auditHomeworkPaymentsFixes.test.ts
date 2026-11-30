@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveEffectiveLessonPaid } from '../utils/lessonUtils';
+import { buildCyclePaymentId } from '../utils/paymentUtils';
 
 // Audit fixes regression tests — Top 20 items 11, 13, 14, 15
 // (BUG-10 remote homework check lock, BUG-07 WhatsApp "sent" forgery,
@@ -364,6 +365,92 @@ async function run(): Promise<void> {
     assert.ok(!modal.includes('handleSendOfflineLessonStartMessage'), 'handler must be gone');
     assert.ok(!modal.includes('auto_send_lesson_started_notice'), 'button label must be gone');
     assert.ok(modal.includes('auto_send_lesson_reminder'), 'Lektionserinnerung senden must stay');
+  });
+
+  // ------------------------------------------- 2026-11-30 re-audit P1s
+  check('P1-4: cycle payment IDs are unique even within the same millisecond', () => {
+    const ids = new Set<string>();
+    for (let i = 0; i < 1000; i += 1) ids.add(buildCyclePaymentId('stu_p14'));
+    assert.equal(ids.size, 1000, '1000 calls in one tick must produce 1000 distinct IDs');
+    const one = buildCyclePaymentId('stu_p14');
+    assert.ok(one.startsWith('pay_paid_stu_p14_'), 'ID keeps the pay_paid_<studentId>_ prefix');
+    const ctx = read('src/context/AppContext.tsx');
+    assert.ok(ctx.includes('buildCyclePaymentId(data.studentId)'), 'markCyclePaymentPaid must use the builder');
+  });
+  check('P1-2/P1-3: save strips absent student performance + blocks absent auto-paid', () => {
+    const modal = read('src/components/LessonControlModal.tsx');
+    const saveFn = extractFunction(modal, 'const handleSaveReport =');
+    assert.ok(saveFn.includes('delete finalStudentPerformance[st.id]'), 'absent student performance must be stripped on save');
+    assert.ok(saveFn.includes('absentBlocksAutoPaid'), 'group payment map must check attendance before offline auto-paid');
+    assert.ok(saveFn.includes("finalStudentAttendance[st.id] === 'absent'"), 'the block must key on absent attendance');
+    assert.ok(saveFn.includes('isSingleStudentAbsent && (isQuick || isPerLessonGroup)'), 'single-student auto-paid must be blocked for absent per-lesson/quick lessons');
+  });
+  check('P1-5: StartLessonNow instant save carries paid studentPayments for offline', () => {
+    const modal = read('src/components/StartLessonNowModal.tsx');
+    assert.ok(modal.includes("import { getStudentCyclePricing } from '../utils/paymentUtils'"), 'modal must price per-student fees');
+    assert.ok(modal.includes('const instantStudentPayments = (() => {'), 'instant paid entries must be built before saving');
+    assert.ok(modal.includes("if (att === 'absent') continue;"), 'absent students must never be defaulted to paid');
+    assert.ok(modal.includes("lessonType !== 'offline'"), 'instant paid entries are offline-only');
+    assert.equal(modal.split('studentPayments: instantStudentPayments').length - 1, 2, 'both saveLessonReport calls (existing + new lesson) must carry the entries');
+    assert.ok(modal.includes('paymentStatus: instantPaymentStatus'), 'top-level status must follow the paid entries');
+  });
+  check('P1-11: mark-all-paid counts real outcomes, no unconditional success toast', () => {
+    const finance = read('src/components/finance/FinanceStudentPayments.tsx');
+    const fn = extractFunction(finance, 'const handleMarkAllPaid =');
+    assert.ok(fn.includes('let succeeded = 0;'), 'must count successes');
+    assert.ok(fn.includes('let failed = 0;'), 'must count failures');
+    assert.ok(fn.includes('let succeededTotal = 0;'), 'must sum only the succeeded cycles');
+    assert.ok(fn.includes('try {'), 'each item must be attempted inside try/catch');
+    assert.ok(fn.includes('} catch {'), 'failures must be caught, not crash the loop');
+    assert.ok(fn.includes('if (failed === 0)'), 'toast must branch on real outcomes');
+    assert.ok(fn.includes('تعذّر تعليم'), 'partial failure must be reported honestly');
+  });
+  check('P1-12: replace restore sweeps tombstones; snapshot + undo keep them', () => {
+    const center = read('src/components/SmartBackupCenter.tsx');
+    assert.ok(center.includes('const sweepPurgedFromReplace ='), 'replace sweep helper missing');
+    for (const [coll, types] of [
+      ['finalStudents = sweepPurgedFromReplace(data.students', "'student'"],
+      ['finalGroups = sweepPurgedFromReplace(data.groups', "'group'"],
+      ['finalLessons = sweepPurgedFromReplace(data.lessons', "'lesson'"],
+      ['finalCertificates = sweepPurgedFromReplace(data.certificates', "'certificates', 'certificate'"],
+      ['finalSchoolNotes = sweepPurgedFromReplace(data.schoolNotes', "'schoolNotes'"],
+      ['finalNotifications = sweepPurgedFromReplace(data.notifications', "'notifications'"],
+      ['finalHodStudents = sweepPurgedFromReplace(data.hodStudents', "'hodStudents'"],
+      ['sweepPurgedFromReplace(data.lernstudioSets', "'lernstudioSet', 'lernstudioSets'"]
+    ] as const) {
+      assert.ok(center.includes(coll), `replace must sweep ${coll}`);
+      assert.ok(center.includes(types), `sweep must be type-aware (${types})`);
+    }
+    assert.ok(center.includes('recentlyDeleted\n    };'), 'restore-point snapshot must remember the tombstones');
+    assert.ok(center.includes('if (rp.recentlyDeleted)'), 'undo must restore the tombstones');
+    assert.ok(center.includes('if (currentSnapshot.recentlyDeleted)'), 'commit-error rollback must restore the tombstones');
+    assert.ok(center.includes("storage.setItem('dl_recently_deleted', rp.recentlyDeleted)"), 'undo must persist the tombstones');
+  });
+  check('P1-7: Android auto-backup is off (student data must not leave the device)', () => {
+    const manifest = read('android/app/src/main/AndroidManifest.xml');
+    assert.ok(manifest.includes('android:allowBackup="false"'), 'allowBackup must be false');
+    assert.ok(!manifest.includes('android:allowBackup="true"'), 'no allowBackup=true may remain');
+  });
+  check('P1-8: back step inside Lernstudio folders steps one folder level back', () => {
+    const view = read('src/shared/components/LernstudioView.tsx');
+    assert.ok(view.includes('if (selectedStageFolder)'), 'stage folder must step back first (deepest)');
+    assert.ok(view.includes('if (selectedGradeBookFolder)'), 'book folder must step back');
+    assert.ok(view.includes('if (selectedGradeFolder)'), 'grade folder must step back');
+    assert.ok(view.includes('if (selectedSeriesFolder)'), 'series folder must step back last');
+    assert.ok(view.includes('setSelectedStageFolder(null);'), 'stage step-back must clear the folder');
+    assert.ok(view.includes('selectedSeriesFolder, selectedStageFolder, selectedGradeFolder, selectedGradeBookFolder]);'), 'folder state must be in the back-step effect deps');
+  });
+  check('P1-9: loading screens never count as dismissable overlays', () => {
+    const loading = read('src/components/LoadingScreen.tsx');
+    assert.ok(loading.includes('data-loading-screen="true"'), 'full-screen loading root must be marked');
+    const nav = read('src/shared/backNavigation.ts');
+    assert.ok(nav.includes('getDismissableOverlays'), 'overlay helper missing');
+    assert.ok(nav.includes(".fixed.inset-0:not([data-loading-screen])"), 'helper must exclude loading screens');
+    assert.ok(nav.includes('getTopmostDismissableOverlay'), 'topmost helper missing');
+    const app = read('src/App.tsx');
+    assert.ok(app.includes('getDismissableOverlays(document)'), 'nested-overlay count must use the helper');
+    assert.ok(app.includes('getTopmostDismissableOverlay(document)'), 'dismissTopmostOverlay must use the helper');
+    assert.ok(!app.includes("document.querySelectorAll('.fixed.inset-0')"), 'no raw .fixed.inset-0 overlay query may remain');
   });
 
   process.stdout.write('✓ All audit homework/payments fixes checks passed\n');

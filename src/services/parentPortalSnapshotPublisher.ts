@@ -441,8 +441,13 @@ export function buildParentPortalSnapshotForStudent(
   }
 
   // --- Latest feedback text (newest report first).
+  // P1-3: a lesson the student was ABSENT from never supplies feedback —
+  // the parent would read praise about a lesson the child never attended.
+  // (Save-time strip covers new reports; this guards reports saved before
+  // the strip existed.)
   let feedback: { text: string } | null = null;
   for (const l of byDateDesc) {
+    if (resolveAttendance(l) === 'absent') continue;
     const perf = l.report?.studentPerformance?.[student.id];
     const fb: any = perf?.generatedFeedback;
     const text =
@@ -503,10 +508,12 @@ export function buildParentPortalSnapshotForStudent(
   }
 
   // Academic level: newest lesson with a performance level for this student.
+  // P1-3: lessons the student was ABSENT from are excluded — their skills
+  // (incl. the auto-10s) and level must never reach the parent portal.
   let level: { current: string; date: string; trend: number[] } | null = null;
   let skills: ParentPortalSkillEntry[] | null = null;
   const withLevel = reportedDesc.filter(
-    (l) => l.report?.studentPerformance?.[student.id]?.level
+    (l) => l.report?.studentPerformance?.[student.id]?.level && resolveAttendance(l) !== 'absent'
   );
   if (withLevel.length > 0) {
     const newest = withLevel[0];

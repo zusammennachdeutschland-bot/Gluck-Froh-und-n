@@ -22,7 +22,7 @@ import {
 } from '../services/notificationService';
 import { App as CapacitorApp } from '@capacitor/app';
 import { storage, recordStoragePersistenceFailure } from '../services/storageService';
-import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange } from '../utils/paymentUtils';
+import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId } from '../utils/paymentUtils';
 import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek } from '../utils/scheduleUtils';
 import { formatLocalDate, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
@@ -56,6 +56,7 @@ import { syncHistoryService } from '../services/sync/syncHistoryService';
 import { syncEventQueue } from '../services/sync/syncEventQueue';
 import { applyRestoreSyncSafeguards } from '../services/sync/backupSafetyService';
 import { getActiveCloudUser, subscribeTeacherAuth } from '../shared/firebaseCloudSync';
+import { requestPortalRepublish } from '../shared/portalPublishEvents';
 import {
   isAssignmentDeletedLocally,
   markAssignmentDeletedLocally,
@@ -6300,6 +6301,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // opens the report — no manual Grain sync needed.
     triggerBackgroundGrainFetch();
 
+    // Lesson saved: the parent portal snapshot is republished from here
+    // (2026-11-30 P0 — snapshots publish ONLY on lesson save / cancel, no
+    // periodic pass). Debounced ~5s inside the publisher hook.
+    requestPortalRepublish();
+
     /* confetti removed */
   };
 
@@ -6408,6 +6414,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     storage.removeItem(`dl_draft_report_${lessonId}`);
     autoSyncEngine.notifyMutation('lessons', lessonId);
+
+    // Lesson cancelled: republish the portal snapshot from here (2026-11-30
+    // P0 — snapshots publish ONLY on lesson save / cancel). A cancelled
+    // lesson changes attendance counts and the next-lesson slot.
+    requestPortalRepublish();
   };
 
   const generateGroupScheduleLessons = useCallback((groupId: string, days: string[], defaultTime: string, numWeeks: number = 52, customDayTimes?: Record<string, string>, groupOverride?: Group) => {
@@ -6678,7 +6689,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           : undefined);
 
     const resolvedExistingId = data.existingPaymentRecordId || matchedExistingRecord?.id;
-    let finalPaymentId = resolvedExistingId || `pay_paid_${data.studentId}_${Date.now()}`;
+    let finalPaymentId = resolvedExistingId || buildCyclePaymentId(data.studentId);
 
     updateFullPaymentsStorage(prev => {
       let updatedExisting = false;

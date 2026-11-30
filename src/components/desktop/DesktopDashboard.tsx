@@ -3,6 +3,7 @@ import { InspirationCardWidget } from '../InspirationCardWidget';
 import { TodaysProgressTimeline } from '../TodaysProgressTimeline';
 import { SmartDailySummaryWidget } from '../SmartDailySummaryWidget';
 import { HomeworkFollowUpWidget } from '../HomeworkFollowUpWidget';
+import { MorningConfirmButton } from '../MorningConfirmButton';
 import { TomorrowsLessonsWidget } from '../TomorrowsLessonsWidget';
 import { AvailableTodayWidget } from '../AvailableTodayWidget';
 import { DailyStats } from '../DailyStats';
@@ -20,6 +21,9 @@ export const DesktopDashboard: React.FC = () => {
 
         {/* Homework Follow Up Card */}
         <HomeworkFollowUpWidget />
+
+        {/* Morning Button: confirm today's lesson times with parents */}
+        <MorningConfirmButton />
 
         {/* Today's Progress Timeline */}
         <TodaysProgressTimeline />

@@ -4,6 +4,7 @@ import { Group, Student, LessonType, AttendanceStatus, HomeworkStatus, PaymentSt
 import { getDayNumber } from '../utils/scheduleUtils';
 import { formatLocalDate } from '../utils/timeUtils';
 import { areDuplicateLessons, getGroupCycleInfo } from '../utils/lessonUtils';
+import { getStudentCyclePricing } from '../utils/paymentUtils';
 import { 
   X, Play, Users, User, Clock, Calendar as CalendarIcon, Video, MapPin, 
   CheckCircle2, Sparkles, BookOpen, Award, FileText, Zap, ChevronRight, ArrowLeft
@@ -143,6 +144,38 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
 
     const existingLesson = lessons.find(l => !l.deleted && l.status !== 'cancelled' && areDuplicateLessons(l, candidateProbe, students));
 
+    // P1-5: an offline lesson is paid by rule (cash collected on the spot).
+    // The instant save must carry paid studentPayments entries — without
+    // them Finance and the portal read the lesson as pending while this
+    // modal shows it paid. Absent students are never defaulted to paid.
+    // The per-student fee follows the same pricing as the report modal
+    // (getStudentCyclePricing): per-lesson fee for per-lesson groups,
+    // cycle amount otherwise.
+    const instantStudentPayments = (() => {
+      if (lessonType !== 'offline') return undefined;
+      const entries: Record<string, { status: PaymentStatus; amount: number }> = {};
+      for (const [stId, att] of Object.entries(studentAttendance)) {
+        if (att === 'absent') continue;
+        const st = activeStudents.find((s) => s.id === stId);
+        const grp = selectedGroup || activeGroups.find((g) => g.id === st?.groupId);
+        const pricing = st ? getStudentCyclePricing(st, grp) : null;
+        const fee = pricing
+          ? (pricing.cycleLength <= 1
+              ? (pricing.pricePerSession || 200)
+              : (pricing.amountDue || (pricing.pricePerSession ? pricing.pricePerSession * (grp?.sessionCount || 4) : 200)))
+          : amountDue;
+        entries[stId] = { status: 'paid', amount: fee };
+      }
+      return Object.keys(entries).length > 0 ? entries : undefined;
+    })();
+    const instantPaidCount = instantStudentPayments ? Object.keys(instantStudentPayments).length : 0;
+    const instantTotalCount = Object.keys(studentAttendance).length;
+    const instantPaymentStatus: PaymentStatus =
+      instantPaidCount === 0 ? 'pending' : (instantPaidCount >= instantTotalCount ? 'paid' : 'partial');
+    const instantAmountPaid = instantStudentPayments
+      ? Object.values(instantStudentPayments).reduce((sum, e) => sum + (e.amount || 0), 0)
+      : 0;
+
     if (existingLesson) {
       if (mode === 'start_live') {
         /* confetti removed */
@@ -162,8 +195,9 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
           quizScore,
           examScore,
           participationScore: 95,
-          paymentStatus: 'pending',
-          amountPaid: 0,
+          paymentStatus: instantPaymentStatus,
+          amountPaid: instantAmountPaid,
+          studentPayments: instantStudentPayments,
           teacherNotes,
           savedAt: new Date().toISOString()
         });
@@ -229,8 +263,9 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
         quizScore,
         examScore,
         participationScore: 95,
-        paymentStatus: 'pending',
-        amountPaid: 0,
+        paymentStatus: instantPaymentStatus,
+        amountPaid: instantAmountPaid,
+        studentPayments: instantStudentPayments,
         teacherNotes,
         savedAt: new Date().toISOString()
       });

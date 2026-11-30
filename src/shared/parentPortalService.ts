@@ -334,9 +334,17 @@ export async function getParentPortalTokenDoc(
 // Snapshot publish
 // ---------------------------------------------------------------------------
 
-/** Cheap content hash (FNV-1a over the JSON) for per-student dedupe. */
+/**
+ * Cheap content hash (FNV-1a over the JSON) for per-student dedupe.
+ * `lastUpdatedAt` is stamped fresh on every build, so it MUST NOT enter
+ * the hash — otherwise the hash changes on every pass and the dedupe never
+ * skips an unchanged student (2026-11-30 P0: the timestamp inside the
+ * hashed object defeated the dedupe and republished every tokened student
+ * every 60s, ~19,200 writes/day). JSON.stringify drops undefined-valued
+ * keys, so overriding it with undefined removes it from the hashed JSON.
+ */
 export function hashParentPortalSnapshot(snapshot: ParentPortalSnapshotDoc): string {
-  const json = JSON.stringify(snapshot);
+  const json = JSON.stringify({ ...snapshot, lastUpdatedAt: undefined });
   let hash = 0x811c9dc5;
   for (let i = 0; i < json.length; i += 1) {
     hash ^= json.charCodeAt(i);
