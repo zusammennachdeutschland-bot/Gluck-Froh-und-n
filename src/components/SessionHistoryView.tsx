@@ -1,7 +1,7 @@
 import { isPendingStatus } from "../utils/lessonUtils";
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
-import { Lesson, Student } from '../types';
+import { AttendanceStatus, Lesson, Student } from '../types';
 import { formatLocalDate } from '../utils/timeUtils';
 import { 
   History, Search, Filter, Calendar, Clock, CheckCircle2, XCircle, 
@@ -10,6 +10,71 @@ import {
 } from 'lucide-react';
 import { ArabicParentReportModal } from './ArabicParentReportModal';
 import { Pagination } from './common/Pagination';
+
+// ---------------------------------------------------------------------------
+// X-P2-21 / X-P2-22 / X-P2-23 — pure helpers, exported so
+// src/tests/sessionHistory.test.ts can pin them without rendering the view.
+// ---------------------------------------------------------------------------
+
+/** Attendance shown on a history row. 'unrecorded' = the lesson completed
+ *  but no report ever recorded attendance — it must never read as present. */
+export type HistoryAttendanceBadge = AttendanceStatus | 'cancelled' | 'unrecorded';
+
+// X-P2-21: a completed lesson without a report shows 'unrecorded', not
+// 'present'. (The old inline expression returned 'present' in both branches:
+// `report?.attendanceStatus || (status==='completed' ? 'present' : 'present')`.)
+export function resolveHistoryAttendance(
+  lesson: Pick<Lesson, 'status' | 'report'>
+): HistoryAttendanceBadge {
+  if (lesson.status === 'cancelled') return 'cancelled';
+  if (lesson.report?.attendanceStatus) return lesson.report.attendanceStatus;
+  if (lesson.status === 'completed') return 'unrecorded';
+  return 'present';
+}
+
+// X-P2-22: entity filter. A student filter must include group lessons the
+// student attended — the old check looked at lesson.studentId only (plus a
+// dead title.includes(studentId) fallback: ids never appear in titles), so
+// group lessons never matched. Membership is read from Student.groupId (the
+// canonical roster source), plus previousGroupIds and the lesson's own
+// per-student attendance map as direct evidence of attendance.
+export function lessonMatchesEntityFilter(
+  lesson: Pick<Lesson, 'studentId' | 'groupId' | 'report'>,
+  entityFilter: string,
+  students: Pick<Student, 'id' | 'groupId' | 'previousGroupIds'>[]
+): boolean {
+  if (entityFilter === 'all') return true;
+  if (entityFilter.startsWith('group_')) {
+    return lesson.groupId === entityFilter.slice('group_'.length);
+  }
+  if (entityFilter.startsWith('student_')) {
+    const sId = entityFilter.slice('student_'.length);
+    if (lesson.studentId === sId) return true;
+    if (lesson.groupId) {
+      const student = students.find((s) => s.id === sId);
+      if (student?.groupId === lesson.groupId) return true;
+      if (student?.previousGroupIds?.includes(lesson.groupId)) return true;
+      if (lesson.report?.studentAttendance && (sId in lesson.report.studentAttendance)) return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+// X-P2-23: the refetch itself, extracted so the report-close handlers and
+// the mount effect share one path (and the test can drive it with a fake
+// getHistoricalLessons). Keeps the old guard: an empty history never wipes
+// the list the teacher is looking at.
+export function refreshHistoryList(
+  getHistoricalLessons: () => Promise<Lesson[]>,
+  setLessons: (lessons: Lesson[]) => void
+): Promise<void> {
+  return getHistoricalLessons().then((history) => {
+    if (history && history.length > 0) {
+      setLessons(history);
+    }
+  });
+}
 
 export const SessionHistoryView: React.FC = () => {
   const { lessons: activeLessons, getHistoricalLessons, students, groups, profile, openLessonControl, updateLesson, saveLessonReport, t, language, _t } = useApp();
@@ -71,15 +136,11 @@ export const SessionHistoryView: React.FC = () => {
           if (statusFilter === 'scheduled' && lesson.status !== 'scheduled') return false;
         }
 
-        // Entity (Student/Group) filter
+        // Entity (Student/Group) filter — X-P2-22: a student filter must
+        // include group lessons the student attended (match via groupId);
+        // the old check looked at lesson.studentId only.
         if (entityFilter !== 'all') {
-          if (entityFilter.startsWith('group_')) {
-            const gId = entityFilter.replace('group_', '');
-            if (lesson.groupId !== gId) return false;
-          } else if (entityFilter.startsWith('student_')) {
-            const sId = entityFilter.replace('student_', '');
-            if (lesson.studentId !== sId && !(lesson.title || '').toLowerCase().includes(sId.toLowerCase())) return false;
-          }
+          if (!lessonMatchesEntityFilter(lesson, entityFilter, students)) return false;
         }
 
         // Period filter
@@ -113,7 +174,7 @@ export const SessionHistoryView: React.FC = () => {
         const dateB = `${b.date}T${b.time}`;
         return dateB.localeCompare(dateA);
       });
-  }, [lessons, statusFilter, entityFilter, periodFilter, searchTerm, todayStr, currentWeekStart, currentMonthPrefix]);
+  }, [lessons, statusFilter, entityFilter, periodFilter, searchTerm, todayStr, currentWeekStart, currentMonthPrefix, students]);
 
   // Pagination calculations
   const totalPages = Math.max(1, Math.ceil(filteredLessons.length / pageSize));
@@ -203,6 +264,7 @@ export const SessionHistoryView: React.FC = () => {
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             placeholder={t('history_search_placeholder')}
+            aria-label={t('history_search_placeholder')}
             className="w-full pl-8 pr-3 py-1.5 bg-surface-hover/80 border border-surface-border dark:border-surface-border-soft rounded-md text-xs font-bold focus:outline-none focus:ring-1 focus:ring-primary"
           />
         </div>
@@ -258,7 +320,7 @@ export const SessionHistoryView: React.FC = () => {
             <select
               value={entityFilter}
               onChange={(e) => setEntityFilter(e.target.value)}
-              className="w-full bg-surface-hover border border-surface-border dark:border-surface-border-soft font-bold px-2 py-1 rounded-md focus:outline-none cursor-pointer text-xs"
+              className="w-full bg-surface-hover border border-surface-border dark:border-surface-border-soft font-bold px-2 py-1 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer text-xs"
             >
               <option value="all">{t('history_all_entities')}</option>
               <optgroup label={t('history_groups_category')}>
@@ -279,7 +341,7 @@ export const SessionHistoryView: React.FC = () => {
             <select
               value={periodFilter}
               onChange={(e) => setPeriodFilter(e.target.value as any)}
-              className="w-full bg-surface-hover border border-surface-border dark:border-surface-border-soft font-bold px-2 py-1 rounded-md focus:outline-none cursor-pointer text-xs"
+              className="w-full bg-surface-hover border border-surface-border dark:border-surface-border-soft font-bold px-2 py-1 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer text-xs"
             >
               <option value="all">{t('history_period_all')}</option>
               <option value="today">{t('history_period_today')}</option>
@@ -330,22 +392,23 @@ export const SessionHistoryView: React.FC = () => {
             const isGroup = Boolean(lesson.groupId);
             const formattedDate = lesson.date ? lesson.date.split('-').reverse().join('/') : '';
             
-            // Attendance Status formatting
+            // Attendance Status formatting — X-P2-21: a completed lesson
+            // with no report shows 'unrecorded', never 'present'.
             const isCancelled = lesson.status === 'cancelled';
-            const reportAtt = isCancelled 
-              ? 'cancelled' 
-              : (lesson.report?.attendanceStatus || (lesson.status === 'completed' ? 'present' : 'present'));
+            const reportAtt = resolveHistoryAttendance(lesson);
 
             const attBadgeClass = isCancelled
               ? 'bg-surface-hover text-text-muted border-surface-border'
-              : reportAtt === 'present' ? 'bg-primary-soft text-primary border-primary-border'
+              : reportAtt === 'present' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
               : reportAtt === 'late' ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20'
-              : 'bg-primary-soft text-primary border-primary-border';
+              : reportAtt === 'unrecorded' ? 'bg-surface-hover text-text-muted border border-surface-border'
+              : 'bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20';
 
             const attText = isCancelled
               ? `${t('status_cancelled')} ⚪`
               : reportAtt === 'present' ? `${t('att_present')} ✓` 
               : reportAtt === 'late' ? `${t('att_late')} ⚠️` 
+              : reportAtt === 'unrecorded' ? `${_t('غير مسجَّل', 'Not recorded', 'Nicht erfasst')} ؟`
               : `${t('att_absent')} ✕`;
 
             // Payment badge
@@ -353,8 +416,8 @@ export const SessionHistoryView: React.FC = () => {
             const payBadgeClass = isCancelled
               ? 'bg-surface-hover text-text-muted border-surface-border'
               : isPaid
-                ? 'bg-primary-soft text-primary border border-primary-border'
-                : 'bg-primary-soft text-primary border border-primary-border';
+                ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                : 'bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20';
 
             const payText = isCancelled
               ? (language === 'ar' ? 'ملغاة (غير محتسبة)' : 'Not billed')
@@ -542,14 +605,20 @@ export const SessionHistoryView: React.FC = () => {
           lesson={reportModalLesson}
           student={studentMap.get(reportModalLesson.studentId || '') || studentMap.get(reportModalLesson.studentName || '')}
           profile={profile}
-          onClose={() => setReportModalLesson(null)}
+          onClose={() => {
+            // X-P2-23: refetch when the report closes so an edit made from
+            // the history shows without leaving and returning.
+            void refreshHistoryList(getHistoricalLessons, setLessons);
+            setReportModalLesson(null);
+          }}
           onSaveReport={(arabicReportText, extraFields) => {
-            saveLessonReport(reportModalLesson.id, {
+            const savedReport = {
               ...(reportModalLesson.report || {}),
               arabicFullGeneratedReport: arabicReportText,
               ...(extraFields || {}),
               savedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            });
+            };
+            saveLessonReport(reportModalLesson.id, savedReport);
             const lessonUpdates: Partial<Lesson> = {};
             if (extraFields?.recordingLink !== undefined) {
               lessonUpdates.recordingLink = extraFields.recordingLink;
@@ -560,6 +629,19 @@ export const SessionHistoryView: React.FC = () => {
             if (Object.keys(lessonUpdates).length > 0) {
               updateLesson(reportModalLesson.id, lessonUpdates);
             }
+            // X-P2-23: the saved report must show in the list immediately —
+            // the local copy was only loaded at mount. Merge the saved
+            // report in directly (the storage write behind saveLessonReport
+            // may still be queued, so the merge is what guarantees the
+            // edited row updates now) and refetch to converge with storage.
+            setLessons((prev) =>
+              prev.map((l) =>
+                l.id === reportModalLesson.id
+                  ? { ...l, report: savedReport, ...lessonUpdates }
+                  : l
+              )
+            );
+            void refreshHistoryList(getHistoricalLessons, setLessons);
             setReportModalLesson(null);
           }}
         />

@@ -29,6 +29,7 @@ import {
   extractNumericZoomMeetingId,
   normalize24HourTime,
   normalizeCanonicalZoomJoinUrl,
+  parseIsoDateWeekday,
   reconcileGroupWeeklySessions,
   toZoomWeeklyDayNumber
 } from './zoomSessionStandardizer';
@@ -733,7 +734,11 @@ async function callNativeOrElectronZoomBridge(
           timezone: String(bodyObj.timezone || DEFAULT_ZOOM_TIMEZONE),
           weeklyDay: Number(bodyObj.weeklyDay) || 2,
           repeatInterval: Number(bodyObj.repeatInterval) === 2 ? 2 : 1,
-          waitingRoom: bodyObj.waitingRoom === true
+          waitingRoom: bodyObj.waitingRoom === true,
+          // OLD-ZOOM-REC: forward the cloud auto-recording request to the
+          // native bridge, like the create path does — otherwise a
+          // pre-existing meeting updated via PATCH never gets recorded.
+          autoRecording: bodyObj.autoRecording === 'cloud' ? 'cloud' : 'none'
         };
         const res =
           runtime === 'android' ? await invokeAndroidZoomUpdateMeeting(payload) : await electronZoom.updateMeeting(payload);
@@ -2125,7 +2130,11 @@ export async function updateZoomMeetingForSession(params: {
       timezone: tz,
       weeklyDay: toZoomWeeklyDayNumber(params.session.weekday),
       repeatInterval,
-      waitingRoom: false
+      waitingRoom: false,
+      // OLD-ZOOM-REC: a pre-existing meeting updated via PATCH must get cloud
+      // auto-recording like a newly created one, or its recording never
+      // arrives via Grain. The meeting ID and join URL are untouched.
+      autoRecording: 'cloud'
     })
   });
 
@@ -2210,6 +2219,89 @@ export async function updateZoomMeetingForSession(params: {
     records: nextRecords,
     history: params.history
   };
+}
+
+/**
+ * X-P2-6 — Moves ONE rescheduled online lesson inside Zoom itself.
+ * PATCHes the existing API-managed meeting with the lesson's new start time
+ * and real duration, through the same `callZoomProxyJson` channel the create
+ * path uses (web proxy server, or the native ZoomSecureBridge on Android /
+ * Electron). The meeting ID and join URL NEVER change: this function never
+ * deletes the meeting and never creates a replacement — on a 404 (remote
+ * meeting deleted) or any other failure it reports the error and leaves the
+ * stored link untouched, so the caller can warn the teacher instead of
+ * silently pointing parents at a stale time.
+ * Returns `skipped: 'not_api_managed'` when the lesson's session has no
+ * API-managed Zoom meeting (manual link / Meet group / offline lesson):
+ * no PATCH is attempted and nothing is faked.
+ */
+export async function patchZoomMeetingForLessonReschedule(params: {
+  session: GroupWeeklySession;
+  newDate: string; // YYYY-MM-DD
+  newTime: string; // HH:mm
+  durationMinutes: number;
+  timezone?: string;
+}): Promise<{
+  ok: boolean;
+  zoomMeetingId: string;
+  joinUrl: string;
+  skipped?: 'not_api_managed';
+  rateLimited?: boolean;
+  error?: string;
+}> {
+  const meetingId = extractNumericZoomMeetingId(params.session.zoomMeetingId);
+  const joinUrl = (params.session.zoomJoinUrl || '').trim();
+  if (!meetingId || params.session.meetingSource !== 'zoom_api') {
+    return {
+      ok: false,
+      zoomMeetingId: meetingId || '',
+      joinUrl,
+      skipped: 'not_api_managed',
+      error: 'No API-managed Zoom meeting is linked to this lesson.'
+    };
+  }
+
+  const tz = params.timezone || params.session.timezone || loadZoomUiMeta().defaultTimezone || DEFAULT_ZOOM_TIMEZONE;
+  const cleanTime = normalize24HourTime(params.newTime, params.session.startTime);
+  const newWeekday = parseIsoDateWeekday(params.newDate);
+  const weeklyDay = toZoomWeeklyDayNumber(newWeekday >= 0 ? newWeekday : params.session.weekday);
+  const repeatInterval: 1 | 2 =
+    params.session.recurrence === 'biweekly_a' || params.session.recurrence === 'biweekly_b' ? 2 : 1;
+  const duration =
+    Number.isFinite(params.durationMinutes) && params.durationMinutes > 0
+      ? params.durationMinutes
+      : params.session.durationMinutes;
+
+  const res = await callZoomProxyJson(`/api/zoom/meetings/${encodeURIComponent(meetingId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      topic: params.session.standardizedTitle,
+      startTime: `${params.newDate}T${cleanTime}:00`,
+      duration,
+      timezone: tz,
+      weeklyDay,
+      repeatInterval,
+      waitingRoom: false,
+      // OLD-ZOOM-REC: a rescheduled pre-existing meeting must get cloud
+      // auto-recording like a newly created one, or its recording never
+      // arrives via Grain. The meeting ID and join URL are untouched.
+      autoRecording: 'cloud'
+    })
+  });
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      zoomMeetingId: meetingId,
+      joinUrl,
+      rateLimited: res.status === 429,
+      error: res.error || 'Failed to move the Zoom meeting.'
+    };
+  }
+
+  // The proxy PATCH response carries no new join URL: the meeting keeps its
+  // existing join URL, which is exactly the X-P2-6 guarantee.
+  return { ok: true, zoomMeetingId: meetingId, joinUrl };
 }
 
 /**

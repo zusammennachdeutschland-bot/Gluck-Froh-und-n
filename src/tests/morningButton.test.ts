@@ -136,12 +136,17 @@ const reminderOffline = buildQueueMessageForStudent(mockStudentB, mockOfflineLes
 assert.ok(!reminderOffline.includes('لينك الحصة'), 'Offline reminder must not include a link line');
 assert.ok(reminderOffline.includes('تذكير بموعد حصة الألماني'), 'Offline reminder should still be a reminder message');
 
-// Test 3: Reminder template unchanged when no meeting link is given (refactor guard)
+// Test 3: Reminder template for an online lesson with no link must say so
+// explicitly (F-P2-1) — the link line must never silently disappear, so
+// the parent can see the link is missing instead of getting a confirmation
+// with no link and no warning.
 const reminderNoLink = buildQueueMessageForStudent(mockStudentA, mockOnlineLesson, mockProfile, {
   templateType: 'reminder',
   group: mockGroupA
 });
-assert.ok(!reminderNoLink.includes('لينك الحصة'), 'Reminder without a link must not gain a link line');
+assert.ok(reminderNoLink.includes('لينك الحصة'), 'Reminder for an online lesson without a link must still carry a link line');
+assert.ok(reminderNoLink.includes('غير متوفر'), 'Missing-link line must say the link is not available yet');
+assert.ok(!reminderNoLink.includes('zoom.us'), 'Missing-link line must not pretend a URL exists');
 assert.ok(reminderNoLink.includes('أحمد'), 'Reminder should mention the student');
 assert.ok(reminderNoLink.includes('Kinda und Judy'), 'Reminder should mention the group');
 

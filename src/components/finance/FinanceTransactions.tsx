@@ -66,14 +66,14 @@ export const FinanceTransactions: React.FC = () => {
             value={searchTerm}
             onChange={e => setSearchTerm(e.target.value)}
             placeholder={_t('بحث في المعاملات...', 'Search transactions...', 'Transaktionen suchen...')}
-            className="w-full bg-transparent text-xs font-semibold text-text-main placeholder:text-text-muted outline-none"
+            className="w-full bg-transparent text-xs font-semibold text-text-main placeholder:text-text-muted outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:rounded-md"
           />
         </div>
         <div className="flex items-center gap-1.5">
           <select
             value={filterType}
             onChange={e => setFilterType(e.target.value)}
-            className="px-2 py-1 bg-surface-hover border border-surface-border rounded-lg text-xs font-bold text-text-main outline-none cursor-pointer"
+            className="px-2 py-1 bg-surface-hover border border-surface-border rounded-lg text-xs font-bold text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
           >
             <option value="all">{_t('كل الأنواع', 'All Types', 'Alle Typen')}</option>
             <option value="income">{_t('دخل', 'Income', 'Einkommen')}</option>
@@ -83,7 +83,7 @@ export const FinanceTransactions: React.FC = () => {
           <select
             value={filterAccountId}
             onChange={e => setFilterAccountId(e.target.value)}
-            className="px-2 py-1 bg-surface-hover border border-surface-border rounded-lg text-xs font-bold text-text-main outline-none max-w-[130px] cursor-pointer"
+            className="px-2 py-1 bg-surface-hover border border-surface-border rounded-lg text-xs font-bold text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary max-w-[130px] cursor-pointer"
           >
             <option value="all">{_t('كل الحسابات', 'All Accounts', 'Alle Konten')}</option>
             {financeAccounts.filter(a => !a.deleted).map(acc => (

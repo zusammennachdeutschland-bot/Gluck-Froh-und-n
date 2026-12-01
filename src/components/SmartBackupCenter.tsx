@@ -10,12 +10,13 @@ import { storage } from '../services/storageService';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { shareFileNative } from '../services/downloadedFilesService';
-import { 
-  ALL_BACKUP_CATEGORIES, BackupCategory, calculateBackupStats, 
-  generateBackupFilename, encryptBackupData, decryptBackupData, 
+import {
+  ALL_BACKUP_CATEGORIES, BackupCategory, calculateBackupStats,
+  generateBackupFilename, encryptBackupData, decryptBackupData,
   analyzeBackupPayload, validateAndSanitizeBackupPayload, hasBackupSection,
-  MAX_BACKUP_FILE_SIZE_BYTES, isBackupFileSizeValid,
-  RestoreAnalysisResult, RestoreHistoryEntry 
+  MAX_BACKUP_FILE_SIZE_BYTES, isBackupFileSizeValid, checkBackupPayloadSize,
+  sweepPurgedIdsFromReplace,
+  RestoreAnalysisResult, RestoreHistoryEntry
 } from '../utils/backupEngine';
 // P0-2: smart/merge restores must merge like importBackupFile does —
 // mergeEntities (updatedAt LWW + terminal-status guard + tombstone sweep)
@@ -297,7 +298,21 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           data: isEncrypted ? undefined : payloadData
         };
 
-        const jsonString = JSON.stringify(backupPayload, null, 2);
+        // X-P2-7: compact serialization + size check BEFORE writing anything —
+        // a payload over 25MB would be refused on import, so refuse it here
+        // instead of exporting a file that can never be restored.
+        const { jsonString, sizeBytes, exportable } = checkBackupPayloadSize(backupPayload);
+        if (!exportable) {
+          const sizeMb = (sizeBytes / (1024 * 1024)).toFixed(1);
+          setExportStatusMsg(
+            _t(
+              `❌ حجم النسخة الاحتياطية (${sizeMb} ميجابايت) يتجاوز الحد الأقصى المسموح به (25 ميجابايت) ولن تُقبل عند الاستيراد. قلّل الفئات المحددة ثم أعد المحاولة.`,
+              `❌ Backup size (${sizeMb} MB) exceeds the maximum allowed (25 MB) and would be refused on import. Select fewer categories and try again.`,
+              `❌ Die Backup-Größe (${sizeMb} MB) überschreitet das Limit (25 MB) und würde beim Import abgelehnt. Bitte weniger Kategorien wählen.`
+            )
+          );
+          return;
+        }
         const fileName = generateBackupFilename(isFullBackup);
 
         setExportProgress(90);
@@ -455,7 +470,21 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           data: payloadData
         };
 
-        const jsonString = JSON.stringify(backupPayload, null, 2);
+        // X-P2-7: compact serialization + size check BEFORE writing anything —
+        // a payload over 25MB would be refused on import, so refuse it here
+        // instead of exporting a file that can never be restored.
+        const { jsonString, sizeBytes, exportable } = checkBackupPayloadSize(backupPayload);
+        if (!exportable) {
+          const sizeMb = (sizeBytes / (1024 * 1024)).toFixed(1);
+          setSimpleErrorMsg(
+            _t(
+              `حجم النسخة الاحتياطية (${sizeMb} ميجابايت) يتجاوز الحد الأقصى المسموح به (25 ميجابايت) ولن تُقبل عند الاستيراد.`,
+              `Backup size (${sizeMb} MB) exceeds the maximum allowed (25 MB) and would be refused on import.`,
+              `Die Backup-Größe (${sizeMb} MB) überschreitet das Limit (25 MB) und würde beim Import abgelehnt.`
+            )
+          );
+          return;
+        }
         const fileName = `Glueck_Quick_Backup_${formatLocalDate()}.json`;
 
         if (Capacitor.isNativePlatform()) {
@@ -1124,8 +1153,15 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         // Sweep the merged tombstones out of the incoming collection
         // (type-aware, mirroring mergePurgedTombstones: a tombstone with no
         // usable type counts as 'student', and it only sweeps its own
-        // entity type, so a student id can never sweep a lesson). Payments
-        // have no tombstone type, so they are not swept.
+        // entity type, so a student id can never sweep a lesson).
+        // OLD-P1-12p: that type filter cannot cover payments/finance —
+        // they have no tombstone type, and the sanitizer coerces an
+        // unknown type to 'student' — but merge mode honours them anyway
+        // because mergeEntities sweeps by tombstone *id*, not type
+        // (backupEngine.ts:1827, entityTypeName 'payment'). So payments
+        // and the finance collections use the id-based
+        // sweepPurgedIdsFromReplace below instead — same mechanism,
+        // same merged tombstones.
         const sweepPurgedFromReplace = <T extends { id: string }>(
           incoming: T[] | undefined,
           ...types: string[]
@@ -1209,40 +1245,43 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             if (restoreMode === 'smart' || restoreMode === 'merge') {
               finalPayments = mergeRestoreCollection(payments, data.payments, 'payment');
             } else if (restoreMode === 'replace') {
-              finalPayments = data.payments;
+              // OLD-P1-12p: full replace, minus permanently deleted
+              // payments — id-based sweep, mirroring merge mode
+              // (mergeEntities sweeps a payment by tombstone id).
+              finalPayments = sweepPurgedIdsFromReplace(data.payments, activeRestorePurged);
             }
           }
 
           if (data.financeAccounts) {
-            if (restoreMode === 'replace') finalFinanceAccounts = data.financeAccounts;
+            if (restoreMode === 'replace') finalFinanceAccounts = sweepPurgedIdsFromReplace(data.financeAccounts, activeRestorePurged);
             else {
               finalFinanceAccounts = mergeRestoreCollection(financeAccounts, data.financeAccounts, 'financeAccounts');
             }
           }
 
           if (data.financeCategories) {
-            if (restoreMode === 'replace') finalFinanceCategories = data.financeCategories;
+            if (restoreMode === 'replace') finalFinanceCategories = sweepPurgedIdsFromReplace(data.financeCategories, activeRestorePurged);
             else {
               finalFinanceCategories = mergeRestoreCollection(financeCategories, data.financeCategories, 'financeCategories');
             }
           }
 
           if (data.financeTransactions) {
-            if (restoreMode === 'replace') finalFinanceTransactions = data.financeTransactions;
+            if (restoreMode === 'replace') finalFinanceTransactions = sweepPurgedIdsFromReplace(data.financeTransactions, activeRestorePurged);
             else {
               finalFinanceTransactions = mergeRestoreCollection(financeTransactions, data.financeTransactions, 'financeTransactions');
             }
           }
 
           if (data.financeRecurring) {
-            if (restoreMode === 'replace') finalFinanceRecurring = data.financeRecurring;
+            if (restoreMode === 'replace') finalFinanceRecurring = sweepPurgedIdsFromReplace(data.financeRecurring, activeRestorePurged);
             else {
               finalFinanceRecurring = mergeRestoreCollection(financeRecurring, data.financeRecurring, 'financeRecurring');
             }
           }
 
           if (data.financeInstallments) {
-            if (restoreMode === 'replace') finalFinanceInstallments = data.financeInstallments;
+            if (restoreMode === 'replace') finalFinanceInstallments = sweepPurgedIdsFromReplace(data.financeInstallments, activeRestorePurged);
             else {
               finalFinanceInstallments = mergeRestoreCollection(financeInstallments, data.financeInstallments, 'financeInstallments');
             }

@@ -147,4 +147,35 @@ assert.equal(dateMap['st_1'], '05:30 م', 'Date index should contain st_1');
 const lessonMap = getAllDispatchedStudentsForLesson('les_1');
 assert.equal(lessonMap['st_1'], '05:30 م', 'Lesson index should contain st_1');
 
+// Test 7 (X-P2-18): report sent for lesson A does not mark lesson B
+// (same student, same day) as sent — private + group lesson in one day.
+recordStudentReportDispatched('les_A', 'st_2', '2026-11-02', 'parent', 'session_modal', '10:00 ص');
+
+const lessonACheck = isStudentReportDispatched('st_2', { lessonId: 'les_A', dateStr: '2026-11-02' });
+assert.equal(lessonACheck.isSent, true, 'Lesson A should be marked sent');
+assert.equal(lessonACheck.time, '10:00 ص', 'Lesson A time should match');
+
+const lessonBCheck = isStudentReportDispatched('st_2', { lessonId: 'les_B', dateStr: '2026-11-02' });
+assert.equal(lessonBCheck.isSent, false, 'Lesson B (same student, same day) must NOT be marked sent by lesson A');
+const lessonBMap = getAllDispatchedStudentsForLesson('les_B');
+assert.equal(lessonBMap['st_2'], undefined, 'Lesson B index must not contain st_2');
+
+// The date index still lists the student (lesson A was sent that day).
+const dateMap2 = getAllDispatchedStudentsForDate('2026-11-02');
+assert.equal(dateMap2['st_2'], '10:00 ص', 'Date index should still contain st_2 from lesson A');
+
+// Sending lesson B afterwards marks B sent without un-marking A.
+recordStudentReportDispatched('les_B', 'st_2', '2026-11-02', 'parent', 'session_modal', '11:30 ص');
+assert.equal(isStudentReportDispatched('st_2', { lessonId: 'les_B', dateStr: '2026-11-02' }).isSent, true, 'Lesson B should be marked sent after its own send');
+assert.equal(isStudentReportDispatched('st_2', { lessonId: 'les_A', dateStr: '2026-11-02' }).isSent, true, 'Lesson A must stay marked sent after lesson B is sent');
+assert.equal(getAllDispatchedStudentsForDate('2026-11-02')['st_2'], '11:30 ص', 'Date index keeps the latest send time for the student');
+
+// Legacy entry: bare student key (written before X-P2-18) for another lesson.
+localStorage.setItem('gluck_date_dispatched_2026-11-03', JSON.stringify({
+  st_3: { time: '09:00 ص', lessonId: 'les_old', dateStr: '2026-11-03', target: 'parent', source: 'session_modal', timestamp: 1 }
+}));
+assert.equal(isStudentReportDispatched('st_3', { lessonId: 'les_new', dateStr: '2026-11-03' }).isSent, false, 'Legacy date entry for another lesson must not mark this lesson sent');
+assert.equal(isStudentReportDispatched('st_3', { lessonId: 'les_old', dateStr: '2026-11-03' }).isSent, true, 'Legacy date entry still counts for its own lesson');
+assert.equal(getAllDispatchedStudentsForDate('2026-11-03')['st_3'], '09:00 ص', 'Date index still reads legacy bare-key entries');
+
 console.log('✅ All WhatsApp Queue Unit Tests Passed Successfully!');

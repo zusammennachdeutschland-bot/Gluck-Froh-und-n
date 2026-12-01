@@ -1125,7 +1125,7 @@ export const TermVisitPlannerView: React.FC = () => {
                               type="button"
                               className={`px-2.5 py-1 rounded-lg text-[10px] font-black shrink-0 cursor-pointer transition-all ${
                                 isSelected
-                                  ? 'bg-emerald-600 text-white shadow-2xs'
+                                  ? 'bg-primary text-white shadow-2xs'
                                   : 'bg-primary/10 hover:bg-primary text-primary hover:text-white'
                               }`}
                             >

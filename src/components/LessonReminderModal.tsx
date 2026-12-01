@@ -20,18 +20,93 @@ interface LessonReminderModalProps {
   onClose: () => void;
 }
 
-// Helper to format time to 12-hour clock (e.g. 18:00 -> 6:00)
-export const formatTimeTo12Hour = (timeStr?: string): string => {
+// Helper to format time to 12-hour clock (e.g. 18:00 -> 6:00 PM, 09:00 -> 9:00 AM).
+// X-P2-20: the period marker (AM/PM, or ص/م in Arabic) is part of the result:
+// the reminder message text uses this value, and without it "6:00" is
+// ambiguous (6 AM or 6 PM). `lang` picks the marker language.
+export const formatTimeTo12Hour = (timeStr?: string, lang: 'ar' | 'en' = 'en'): string => {
   if (!timeStr) return '';
   const clean = timeStr.trim();
   const [hStr, mStr] = clean.split(':');
   if (!hStr || mStr === undefined) return clean;
   let h = parseInt(hStr, 10);
   if (isNaN(h)) return clean;
+  const isPm = h >= 12;
   h = h % 12;
   if (h === 0) h = 12;
-  return `${h}:${mStr}`;
+  const period = lang === 'ar' ? (isPm ? 'م' : 'ص') : (isPm ? 'PM' : 'AM');
+  return `${h}:${mStr} ${period}`;
 };
+
+// X-P2-16 — previous-homework detection for the reminder modal, pure and
+// testable. Same rule as LessonControlModal.detectPreviousHomework: the
+// fallback must be time-guarded (`lTime <= currentLessonTime`), or with no
+// earlier lesson carrying homework it returns the newest lesson's homework —
+// possibly from a lesson AFTER the current one.
+export function findReminderPreviousHomework(
+  lessons: Lesson[] | undefined | null,
+  currentLesson: Lesson | null | undefined,
+  groupId: string | undefined,
+  studentId: string | undefined
+): string {
+  // 1. Direct from current lesson report if already noted
+  if (currentLesson?.report?.previousHomeworkDescription?.trim()) {
+    return currentLesson.report.previousHomeworkDescription.trim();
+  }
+  if (currentLesson?.report?.arabicPreviousHomework?.trim()) {
+    return currentLesson.report.arabicPreviousHomework.trim();
+  }
+
+  // 2. Search previous lessons for this group or student
+  const candidates = (lessons || []).filter(l => {
+    if (currentLesson && l.id === currentLesson.id) return false;
+    if (l.deleted) return false;
+    if (l.status === 'cancelled') return false;
+
+    const matchGroup = groupId && l.groupId === groupId;
+    const matchStudent = studentId && (l.studentId === studentId || l.report?.studentAttendance?.[studentId] !== undefined);
+
+    return Boolean(matchGroup || matchStudent);
+  });
+
+  if (candidates.length === 0) return '';
+
+  // Sort descending by date/time
+  candidates.sort((a, b) => {
+    const timeA = new Date(`${a.date}T${a.time || '00:00'}`).getTime();
+    const timeB = new Date(`${b.date}T${b.time || '00:00'}`).getTime();
+    if (!isNaN(timeA) && !isNaN(timeB) && timeA !== timeB) {
+      return timeB - timeA;
+    }
+    return (b.sessionNumber || 0) - (a.sessionNumber || 0);
+  });
+
+  const currentLessonTime = currentLesson
+    ? new Date(`${currentLesson.date}T${currentLesson.time || '00:00'}`).getTime()
+    : Date.now();
+
+  const earlier = candidates.find(l => {
+    const lTime = new Date(`${l.date}T${l.time || '00:00'}`).getTime();
+    const isPrior = !isNaN(currentLessonTime) && !isNaN(lTime) ? lTime <= currentLessonTime : true;
+    const hw = l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || l.report?.homeworkTitle;
+    return isPrior && Boolean(hw && hw.trim());
+  });
+
+  // X-P2-16: the fallback used to have NO time condition — same fix as above.
+  const fallback = earlier || candidates.find(l => {
+    const lTime = new Date(`${l.date}T${l.time || '00:00'}`).getTime();
+    const isPrior = !isNaN(currentLessonTime) && !isNaN(lTime) ? lTime <= currentLessonTime : true;
+    const hw = l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || l.report?.homeworkTitle;
+    return isPrior && Boolean(hw && hw.trim());
+  });
+
+  return (
+    fallback?.report?.arabicHomeworkRequired ||
+    fallback?.report?.homeworkDescription ||
+    fallback?.report?.homeworkTitle ||
+    ''
+  ).trim();
+}
 
 export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
   lesson,
@@ -206,65 +281,16 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
     : (cycleInfo?.currentSessionNumber || 1);
 
   // Detect previous homework from previous lessons
+  // (pure logic in findReminderPreviousHomework above — X-P2-16: the
+  // fallback is time-guarded so homework never comes from a later lesson).
   const detectedPreviousHomework = React.useMemo(() => {
     const currentLesson = lesson || upcomingLesson;
-    const groupId = targetGroup?.id || currentLesson?.groupId;
-    const studentId = targetStudent?.id || currentLesson?.studentId;
-
-    // 1. Direct from current lesson report if already noted
-    if (currentLesson?.report?.previousHomeworkDescription?.trim()) {
-      return currentLesson.report.previousHomeworkDescription.trim();
-    }
-    if (currentLesson?.report?.arabicPreviousHomework?.trim()) {
-      return currentLesson.report.arabicPreviousHomework.trim();
-    }
-
-    // 2. Search previous lessons for this group or student
-    const candidates = (lessons || []).filter(l => {
-      if (currentLesson && l.id === currentLesson.id) return false;
-      if (l.deleted) return false;
-      if (l.status === 'cancelled') return false;
-
-      const matchGroup = groupId && l.groupId === groupId;
-      const matchStudent = studentId && (l.studentId === studentId || l.report?.studentAttendance?.[studentId] !== undefined);
-
-      return Boolean(matchGroup || matchStudent);
-    });
-
-    if (candidates.length === 0) return '';
-
-    // Sort descending by date/time
-    candidates.sort((a, b) => {
-      const timeA = new Date(`${a.date}T${a.time || '00:00'}`).getTime();
-      const timeB = new Date(`${b.date}T${b.time || '00:00'}`).getTime();
-      if (!isNaN(timeA) && !isNaN(timeB) && timeA !== timeB) {
-        return timeB - timeA;
-      }
-      return (b.sessionNumber || 0) - (a.sessionNumber || 0);
-    });
-
-    const currentLessonTime = currentLesson 
-      ? new Date(`${currentLesson.date}T${currentLesson.time || '00:00'}`).getTime() 
-      : Date.now();
-
-    const earlier = candidates.find(l => {
-      const lTime = new Date(`${l.date}T${l.time || '00:00'}`).getTime();
-      const isPrior = !isNaN(currentLessonTime) && !isNaN(lTime) ? lTime <= currentLessonTime : true;
-      const hw = l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || l.report?.homeworkTitle;
-      return isPrior && Boolean(hw && hw.trim());
-    });
-
-    const fallback = earlier || candidates.find(l => {
-      const hw = l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || l.report?.homeworkTitle;
-      return Boolean(hw && hw.trim());
-    });
-
-    return (
-      fallback?.report?.arabicHomeworkRequired ||
-      fallback?.report?.homeworkDescription ||
-      fallback?.report?.homeworkTitle ||
-      ''
-    ).trim();
+    return findReminderPreviousHomework(
+      lessons,
+      currentLesson,
+      targetGroup?.id || currentLesson?.groupId,
+      targetStudent?.id || currentLesson?.studentId
+    );
   }, [lessons, lesson, upcomingLesson, targetGroup, targetStudent]);
 
   // States
@@ -368,7 +394,9 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
 
   // Generate template according to selected language (Arabic, English, German)
   const generatedMessage = React.useMemo(() => {
-    const time12 = formatTimeTo12Hour(rawTime);
+    // X-P2-20: the message time carries its AM/PM marker (ص/م in Arabic),
+    // so "6:00" can no longer be read as either morning or evening.
+    const time12 = formatTimeTo12Hour(rawTime, currentMsgLang === 'ar' ? 'ar' : 'en');
     const isGroup = isMultiStudentGroup || (targetGroup && sendMode === 'group');
     const arrivalLabel = arrivalOptions.find(o => o.value === selectedArrivalTime)?.label || `${selectedArrivalTime} ${msgT('دقيقة', 'mins', 'Min')}`;
 
@@ -846,7 +874,7 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
                         type="button"
                         onClick={() => handleAdjustSessionNumber(sessionNumber - 1)}
                         disabled={sessionNumber <= 1}
-                        className="w-4 h-4 rounded hover:bg-primary/20 flex items-center justify-center text-xs font-black disabled:opacity-30 cursor-pointer"
+                        className="min-h-11 min-w-11 rounded hover:bg-primary/20 flex items-center justify-center text-xs font-black disabled:opacity-30 cursor-pointer"
                         title={_t('الحصة السابقة', 'Previous Session', 'Vorherige Lektion')}
                       >
                         -
@@ -855,7 +883,7 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
                         type="button"
                         onClick={() => handleAdjustSessionNumber(sessionNumber + 1)}
                         disabled={sessionNumber >= totalCycleSessions}
-                        className="w-4 h-4 rounded hover:bg-primary/20 flex items-center justify-center text-xs font-black disabled:opacity-30 cursor-pointer"
+                        className="min-h-11 min-w-11 rounded hover:bg-primary/20 flex items-center justify-center text-xs font-black disabled:opacity-30 cursor-pointer"
                         title={_t('الحصة التالية', 'Next Session', 'Nächste Lektion')}
                       >
                         +

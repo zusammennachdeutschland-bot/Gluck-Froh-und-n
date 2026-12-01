@@ -10,7 +10,7 @@ import { calculateSequentialSessionNumber, resolveLessonCycleNumber, resolveTaug
 import { getTimeBasedGreeting, getCairoHour } from '../utils/greetingUtils';
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { 
-  X, Copy, Check, Send, Sparkles, User, MessageSquare, Users, Link2, AtSign, Video, ExternalLink, Plus, RefreshCw, KeyRound, ClipboardCheck, BookOpen, Globe, Sun, Moon, Flame
+  X, Copy, Check, Clock, Send, Sparkles, User, MessageSquare, Users, AtSign, Video, ExternalLink, Plus, RefreshCw, ClipboardCheck, BookOpen, Flame, ArrowRight, AlertCircle
 } from 'lucide-react';
 import { GroupProfileModal } from './GroupProfileModal';
 import { ReportLanguageToggle } from './ReportLanguageToggle';
@@ -34,6 +34,8 @@ import {
   sortLessonsNewestFirst,
   buildMultiLessonParentReportData
 } from '../services/grainService';
+import { mergeGrainSummaryIntoExplanation } from '../utils/grainSummaryInsert';
+import { getMissingGradesGapsForReport, type ReportGradesGap } from '../utils/gradesNudge';
 
 export { isLikelyFemaleStudent } from '../utils/genderUtils';
 export { resolveTaughtTodayTopic, resolveStudentReportAttendance, resolveReportHomework, resolvePreviousHomeworkStatusText } from '../utils/lessonUtils';
@@ -103,12 +105,29 @@ const formatReportTime = (timeStr?: string, lang: string = 'ar'): string => {
   return formatTimeDisplay(timeStr, lang);
 };
 
+// Avatar initials for the redesigned student card (first letters of the
+// first two name parts, e.g. "Rital Ayman" -> "RA").
+const getStudentInitials = (name?: string): string => {
+  if (!name) return '?';
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[1][0]).toUpperCase();
+};
+
 interface ArabicParentReportModalProps {
   lesson: Lesson;
   student?: Student;
   profile: TeacherProfile;
   onClose: () => void;
   onSaveReport?: (arabicReportText: string, updatedFields?: Record<string, any>) => void;
+  // Optional: what the in-screen "back to report" button does. When the
+  // parent (LessonControlModal) wires it, tapping the button dismisses ONLY
+  // this send screen and re-opens the lesson report form underneath in edit
+  // mode. The form lives in LessonControlModal, not in this modal, so there
+  // is no in-place edit view to switch to. When absent, the button falls
+  // back to plain onClose() (same screen, form visible underneath).
+  onBackToReport?: () => void;
 }
 
 export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = ({
@@ -116,7 +135,8 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   student,
   profile,
   onClose,
-  onSaveReport
+  onSaveReport,
+  onBackToReport
 }) => {
   const { students, groups, lessons, getFullLessonsSnapshot, updateLesson, saveLessonReport, _t, language, t, reportLanguage, reportT } = useApp();
   const { assignments: syncedAssignments, submissions: syncedSubmissions, currentOwnerUid } = useSyncedHomeworkData();
@@ -134,6 +154,11 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     || (lesson.groupName ? groups.find(g => typeof g.name === 'string' && g.name.trim().toLowerCase() === lesson.groupName.trim().toLowerCase()) : undefined)
     || (safeLessonTitleLower ? groups.find(g => typeof g.name === 'string' && g.name.trim() && safeLessonTitleLower.includes(g.name.toLowerCase())) : undefined);
   const groupWhatsAppLink = associatedGroup?.whatsAppGroupLink || '';
+
+  // Offline (in-person) lesson: lesson.type wins, group type is the
+  // fallback for legacy lessons without a type (same rule as
+  // aiMeetingExportService). Offline lessons have no recording.
+  const isOfflineLesson = lesson.type === 'offline' || (!lesson.type && associatedGroup?.type === 'offline');
 
   // Check if the lesson/group operates on a cycle package (not per-lesson / single session)
   // If the group has sessionCount > 1 (e.g. 4, 8, 12 sessions), it is strictly a cycle package!
@@ -332,6 +357,63 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     setGrainDraftSummaryText(sanitizedGrainSummaryCandidate);
     setGrainSummaryApprovedForReport(false);
   }, [sanitizedGrainSummaryCandidate, activeStudent?.id]);
+
+  // A4 (= B5): Grain AI summary → 'what was explained' field.
+  // The Grain summary for THIS lesson comes from the existing Grain plumbing on
+  // the lesson itself — no new fetching: the teacher-approved summary first
+  // (already sanitized above), then the AI-extracted summary of the recording
+  // (Arabic, else German). The one-tap button below only shows when one exists.
+  const rawGrainExtractedSummary = useMemo(() => {
+    const meta = lesson.grainMeta || lesson.report?.grainMeta;
+    const extracted = meta?.extractedLessonContent;
+    return (
+      extracted?.formattedSummaryAr ||
+      extracted?.formattedLessonSummaryDe ||
+      ''
+    ).trim();
+  }, [lesson.grainMeta, lesson.report?.grainMeta]);
+
+  const sanitizedGrainExtractedSummary = useMemo(() => {
+    if (!rawGrainExtractedSummary) return '';
+    return sanitizeGrainSummaryForParentReport({
+      rawSummaryText: rawGrainExtractedSummary,
+      targetStudent: activeStudent,
+      allGroupStudents,
+      language: reportLanguage === 'de' ? 'de' : reportLanguage === 'en' ? 'en' : 'ar'
+    });
+  }, [rawGrainExtractedSummary, activeStudent, allGroupStudents, reportLanguage]);
+
+  const grainExplanationSummary = sanitizedGrainSummaryCandidate || sanitizedGrainExtractedSummary;
+
+  // Local editable copy of the report — declared before first use (TS2448:
+  // explanationFieldText below reads it during render).
+  const [localReport, setLocalReport] = useState<LessonReport>(() => ({ ...(lesson.report || {}) }));
+
+  // Raw 'what was explained' field value (before the lesson.topic fallback
+  // that resolveTaughtTodayTopic applies for the generated report text).
+  const explanationFieldText = localReport?.arabicTopicsExplained ?? lesson.report?.arabicTopicsExplained ?? '';
+
+  const persistExplanationField = (nextText: string) => {
+    const updatedReport: LessonReport = {
+      ...(localReport || lesson.report || {}),
+      arabicTopicsExplained: nextText
+    };
+    setLocalReport(updatedReport);
+    if (lesson.id) {
+      updateLesson(lesson.id, { report: updatedReport });
+      saveLessonReport(lesson.id, updatedReport);
+    }
+  };
+
+  const handleInsertGrainSummaryIntoExplanation = () => {
+    if (!grainExplanationSummary) return;
+    const merged = mergeGrainSummaryIntoExplanation(explanationFieldText, grainExplanationSummary);
+    if (merged.action === 'unchanged') return;
+    persistExplanationField(merged.text);
+    // Let the preview regenerate from the updated field (same as switching
+    // report style / re-rolling the phrasing, which also reset manual edits).
+    setIsManualEdited(false);
+  };
   const [recordingLink, setRecordingLink] = useState<string>(
     lesson.report?.recordingLink || lesson.recordingLink || ''
   );
@@ -341,7 +423,21 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   const [showRecordingLink2, setShowRecordingLink2] = useState<boolean>(
     Boolean(lesson.report?.recordingLink2 || lesson.recordingLink2)
   );
+  // Offline lessons show a "no recording" placeholder instead of the link
+  // input; the teacher can still reveal the input to paste a link if one
+  // exists (redesign: offline variant).
+  const [showRecordingInput, setShowRecordingInput] = useState<boolean>(false);
   const [autoSavedNotice, setAutoSavedNotice] = useState<boolean>(false);
+  // Grades/level nudge (NON-BLOCKING, OLD-GRADES-NUDGE): same reminder as
+  // the lesson-report form, shared helper src/utils/gradesNudge.ts. This
+  // modal's saves bypass handleSaveReport, so the gate lives in
+  // persistRecordings below (which also funnels both parents' onSaveReport
+  // callbacks — LessonControlModal and SessionHistoryView — since that is
+  // the only place onSaveReport is invoked). A deferred save waits here
+  // until the teacher taps Skip (runs it) or "Add grades" (drops it).
+  const [gradesNudge, setGradesNudge] = useState<{ students: ReportGradesGap[] } | null>(null);
+  const gradesNudgeSkippedRef = React.useRef(false);
+  const pendingPersistRef = React.useRef<{ r1?: string; r2?: string; currentText?: string } | null>(null);
   const [teacherVerifiedPublicSlot1, setTeacherVerifiedPublicSlot1] = useState<boolean>(
     Boolean(
       lesson.grainMeta?.shareAccessClassification === 'public_access_verified' ||
@@ -416,8 +512,6 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     return { ...(lesson.report?.studentAttendance || {}) };
   });
 
-  const [localReport, setLocalReport] = useState<LessonReport>(() => ({ ...(lesson.report || {}) }));
-
   useEffect(() => {
     if (lesson.report) {
       setLocalReport(prev => ({ ...prev, ...lesson.report }));
@@ -483,6 +577,25 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     const raw2 = r2 !== undefined ? r2 : recordingLink2;
     const textToCheck = currentText !== undefined ? currentText : finalGeneratedText;
 
+    // Grades/level nudge (NON-BLOCKING, OLD-GRADES-NUDGE): this save
+    // bypasses LessonControlModal.handleSaveReport, so without this gate a
+    // report could go out with empty Grades + Level sections in the parent
+    // portal. Same shared check as the form (gradesNudge.ts). Defer this
+    // save only — "تخطي" runs the pending save below.
+    if (!gradesNudgeSkippedRef.current) {
+      const nudgeStudents = groupStudents.length > 0
+        ? groupStudents
+        : (activeStudent ? [activeStudent] : []);
+      const gaps = getMissingGradesGapsForReport(
+        nudgeStudents,
+        { ...(lesson.report || {}), ...(localReport || {}) }
+      );
+      if (gaps.length > 0) {
+        pendingPersistRef.current = { r1, r2, currentText };
+        setGradesNudge({ students: gaps });
+        return;
+      }
+    }
     let finalR1 = raw1.trim();
     let finalR2 = raw2.trim();
 
@@ -543,7 +656,28 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
 
     setAutoSavedNotice(true);
     setTimeout(() => setAutoSavedNotice(false), 2500);
-  }, [lesson.id, lesson.report, recordingLink, recordingLink2, finalGeneratedText, previousHomework, updateLesson, saveLessonReport, onSaveReport]);
+  }, [lesson.id, lesson.report, localReport, groupStudents, activeStudent, recordingLink, recordingLink2, finalGeneratedText, previousHomework, updateLesson, saveLessonReport, onSaveReport]);
+
+  // Grades/level nudge actions (NON-BLOCKING): Skip runs the deferred
+  // persistRecordings call, then re-arms the nudge for the next save —
+  // same as the report form, where a successful save clears the skip.
+  // "Add grades" only dismisses the banner and drops the deferred save;
+  // the teacher adds the grades from the report form (back-to-report) and
+  // the next save attempt nudges again if grades are still missing.
+  const handleGradesNudgeSkip = () => {
+    gradesNudgeSkippedRef.current = true;
+    setGradesNudge(null);
+    const pending = pendingPersistRef.current;
+    pendingPersistRef.current = null;
+    if (pending) {
+      persistRecordings(pending.r1, pending.r2, pending.currentText);
+    }
+    gradesNudgeSkippedRef.current = false;
+  };
+  const handleGradesNudgeDismiss = () => {
+    pendingPersistRef.current = null;
+    setGradesNudge(null);
+  };
 
   // Debounce-sync recording link updates automatically to the list
   useEffect(() => {
@@ -619,6 +753,69 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     },
     [lesson, teacherVerifiedPublicSlot1, teacherVerifiedPublicSlot2]
   );
+
+  // Redesign (removal #8): the three recording-warning paragraphs are one
+  // status dot per slot. Tapping a Grain dot IS the confirmation that the
+  // link is public for parents (toggles the same grainMeta classification
+  // the old checkbox wrote). Zoom links stay red and un-tappable — they
+  // are never sent as recordings.
+  const toggleRecordingPublicConfirm = (slot: 'recordingLink' | 'recordingLink2') => {
+    const isSlot2 = slot === 'recordingLink2';
+    const currentlyVerified = isSlot2 ? teacherVerifiedPublicSlot2 : teacherVerifiedPublicSlot1;
+    const next = !currentlyVerified;
+    if (isSlot2) setTeacherVerifiedPublicSlot2(next); else setTeacherVerifiedPublicSlot1(next);
+    setIsManualEdited(false);
+    if (lesson.id && updateLesson && lesson.grainMeta) {
+      updateLesson(lesson.id, {
+        grainMeta: {
+          ...lesson.grainMeta,
+          ...(isSlot2
+            ? { shareAccessClassificationPart2: next ? 'public_access_verified' : 'workspace_only' }
+            : { shareAccessClassification: next ? 'public_access_verified' : 'workspace_only' })
+        }
+      });
+    }
+  };
+
+  const renderRecordingStatusDot = (rawUrl: string, slot: 'recordingLink' | 'recordingLink2') => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+      return (
+        <span
+          className="w-3 h-3 rounded-full bg-slate-300 dark:bg-slate-600 shrink-0 shadow-[0_0_0_3px_rgba(148,163,184,0.15)]"
+          title={_t('لا يوجد رابط تسجيل', 'No recording link', 'Kein Aufnahmelink')}
+        />
+      );
+    }
+    const ev = evaluateParentRecordingSlot(rawUrl, slot);
+    if (ev.isZoomLink) {
+      return (
+        <span
+          className="w-3 h-3 rounded-full bg-red-500 shrink-0 shadow-[0_0_0_3px_rgba(239,68,68,0.2)]"
+          title={_t('رابط Zoom لا يُرسل كرابط تسجيل لولي الأمر', 'Zoom links are not sent to parents as recordings', 'Zoom-Links werden nicht an Eltern gesendet')}
+        />
+      );
+    }
+    if (ev.isGrainLink) {
+      const verified = ev.allowedForParent;
+      return (
+        <button
+          type="button"
+          onClick={() => toggleRecordingPublicConfirm(slot)}
+          className={`w-3 h-3 rounded-full shrink-0 cursor-pointer ${verified ? 'bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.2)]' : 'bg-amber-500 shadow-[0_0_0_3px_rgba(245,158,11,0.25)]'}`}
+          title={verified
+            ? _t('رابط Grain عام ومؤكد — اضغط لإلغاء التأكيد', 'Public Grain link verified — tap to un-verify', 'Öffentlicher Grain-Link bestätigt — tippen zum Aufheben')
+            : _t('اضغط للتأكيد أن الرابط عام لولي الأمر', 'Tap to confirm the link is public for parents', 'Tippen, um öffentlichen Zugang zu bestätigen')}
+        />
+      );
+    }
+    return (
+      <span
+        className="w-3 h-3 rounded-full bg-emerald-500 shrink-0 shadow-[0_0_0_3px_rgba(16,185,129,0.2)]"
+        title={_t('رابط خارجي يُرسل لولي الأمر', 'External link sent to parents', 'Externer Link wird an Eltern gesendet')}
+      />
+    );
+  };
 
   // Helper to format recording link(s) for the Arabic report (strictly excluding non-public Grain or Zoom links)
   const formatRecordingsArabic = (link1: string, link2: string): string => {
@@ -1502,22 +1699,22 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     setTimeout(() => setCopied(false), 2000);
   };
 
+  // X-P1-9: opening WhatsApp is NOT a send. Nothing is recorded as
+  // dispatched until the teacher confirms the message was actually sent
+  // (same pendingSendConfirm pattern as WhatsAppDispatchQueueModal).
+  const [pendingSendConfirm, setPendingSendConfirm] = useState<{
+    target: 'parent' | 'group' | 'student';
+    studentName: string;
+    timeStr: string;
+  } | null>(null);
+
   const handleWhatsAppSend = async (target?: 'parent' | 'group' | 'student') => {
     persistRecordings(undefined, undefined, finalGeneratedText);
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
     if (target === 'student') {
-      if (activeStudent) {
-        recordStudentReportDispatched(lesson.id, activeStudent.id, lesson.date, 'student', 'session_modal', nowTime);
-        if (lesson.id && updateLesson) {
-          updateLesson(lesson.id, {
-            whatsAppDispatchedStudents: {
-              ...(lesson.whatsAppDispatchedStudents || {}),
-              [activeStudent.id]: nowTime
-            }
-          });
-        }
-      }
+      // X-P1-9: record nothing yet — the send is recorded only after the
+      // teacher confirms it (handleConfirmSent, after WhatsApp opens).
 
       const studentReportText =
         reportStyle === 'student' && isManualEdited
@@ -1559,21 +1756,18 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
         studentTextToSend
       );
       window.open(url, '_blank');
+      setPendingSendConfirm({
+        target: 'student',
+        studentName: activeStudent?.name || '',
+        timeStr: nowTime
+      });
       return;
     }
 
     if (target === 'group' || (activeTab === 'bulk' && target !== 'parent')) {
       const groupText = activeTab === 'bulk' ? finalGeneratedText : getBulkReportText();
-      const updatedDispatched = { ...(lesson.whatsAppDispatchedStudents || {}) };
-      groupStudents.forEach((st) => {
-        recordStudentReportDispatched(lesson.id, st.id, lesson.date, 'group', 'session_modal', nowTime);
-        updatedDispatched[st.id] = nowTime;
-      });
-      if (lesson.id && updateLesson) {
-        updateLesson(lesson.id, {
-          whatsAppDispatchedStudents: updatedDispatched
-        });
-      }
+      // X-P1-9: record nothing yet — the send is recorded only after the
+      // teacher confirms it (handleConfirmSent, after WhatsApp opens).
 
       try {
         await navigator.clipboard.writeText(groupText);
@@ -1606,6 +1800,11 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
         const url = buildWhatsAppUrl('', groupText);
         window.open(url, '_blank');
       }
+      setPendingSendConfirm({
+        target: 'group',
+        studentName: lesson.groupName || lesson.title || '',
+        timeStr: nowTime
+      });
       try {
         /* confetti removed */
       } catch (e) {}
@@ -1613,17 +1812,8 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     }
 
     // Send to student's parent
-    if (activeStudent) {
-      recordStudentReportDispatched(lesson.id, activeStudent.id, lesson.date, 'parent', 'session_modal', nowTime);
-      if (lesson.id && updateLesson) {
-        updateLesson(lesson.id, {
-          whatsAppDispatchedStudents: {
-            ...(lesson.whatsAppDispatchedStudents || {}),
-            [activeStudent.id]: nowTime
-          }
-        });
-      }
-    }
+    // X-P1-9: record nothing yet — the send is recorded only after the
+    // teacher confirms it (handleConfirmSent, after WhatsApp opens).
 
     try {
       await navigator.clipboard.writeText(finalGeneratedText);
@@ -1651,9 +1841,81 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     const parentTextToSend = appendParentPortalLinkLine(finalGeneratedText, activeStudent?.id);
     const fallbackUrl = buildWhatsAppUrl(parentPhone, parentTextToSend);
     window.open(fallbackUrl, '_blank');
+    setPendingSendConfirm({
+      target: 'parent',
+      studentName: activeStudent?.name || '',
+      timeStr: nowTime
+    });
     try {
       /* confetti removed */
     } catch (e) {}
+  };
+
+  // X-P1-9 confirm handler — the ONLY place a report send from this modal
+  // is recorded as dispatched (recordStudentReportDispatched + the lesson's
+  // whatsAppDispatchedStudents map). Runs only after the teacher confirms
+  // they actually sent the WhatsApp message.
+  const handleConfirmSent = () => {
+    if (!pendingSendConfirm) return;
+    const { target, timeStr } = pendingSendConfirm;
+    if (target === 'student') {
+      if (activeStudent) {
+        recordStudentReportDispatched(lesson.id, activeStudent.id, lesson.date, 'student', 'session_modal', timeStr);
+        if (lesson.id && updateLesson) {
+          updateLesson(lesson.id, {
+            whatsAppDispatchedStudents: {
+              ...(lesson.whatsAppDispatchedStudents || {}),
+              [activeStudent.id]: timeStr
+            }
+          });
+        }
+      }
+    } else if (target === 'group') {
+      const updatedDispatched = { ...(lesson.whatsAppDispatchedStudents || {}) };
+      groupStudents.forEach((st) => {
+        recordStudentReportDispatched(lesson.id, st.id, lesson.date, 'group', 'session_modal', timeStr);
+        updatedDispatched[st.id] = timeStr;
+      });
+      if (lesson.id && updateLesson) {
+        updateLesson(lesson.id, { whatsAppDispatchedStudents: updatedDispatched });
+      }
+    } else if (target === 'parent') {
+      if (activeStudent) {
+        recordStudentReportDispatched(lesson.id, activeStudent.id, lesson.date, 'parent', 'session_modal', timeStr);
+        if (lesson.id && updateLesson) {
+          updateLesson(lesson.id, {
+            whatsAppDispatchedStudents: {
+              ...(lesson.whatsAppDispatchedStudents || {}),
+              [activeStudent.id]: timeStr
+            }
+          });
+        }
+      }
+    }
+    setPendingSendConfirm(null);
+  };
+
+  // Back to the lesson report form (LessonControlModal, still mounted
+  // underneath): dismiss ONLY this send screen — no confirmation, no
+  // unmount of the form, no in-place edit view (the form lives in
+  // LessonControlModal, not in this modal). The prepared send survives
+  // the round-trip because nothing about it lives in this modal's local
+  // state: the report data is already saved in lesson.report plus the
+  // still-mounted LessonControlModal form state, and the dispatch markers
+  // live in AppContext/localStorage — so tapping "confirm" again reopens
+  // this screen regenerated from that same state and the send completes.
+  // Flush any just-typed in-modal edits first: a recording link pasted
+  // seconds ago may still be inside the 450ms debounce (attendance
+  // already persists immediately, the explanation field on blur).
+  const handleBackToReport = () => {
+    if (finalGeneratedText.trim()) {
+      persistRecordings(undefined, undefined, finalGeneratedText);
+    }
+    if (onBackToReport) {
+      onBackToReport();
+    } else {
+      onClose();
+    }
   };
 
   const studentPhoneVal = (activeStudent?.studentPhone || activeStudent?.phone || '').trim();
@@ -1680,363 +1942,318 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       >
         <div className="w-12 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-3 mb-1 sm:hidden shrink-0" />
         
-        {/* Header */}
-        <div className="bg-surface px-3.5 py-2.5 sm:px-5 sm:py-3.5 border-b border-surface-border shrink-0 space-y-2.5">
-          {/* Top Row: Title, Subtitle, and Close Button */}
-          <div className="flex items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-              <div className="p-2 bg-primary-soft text-primary rounded-xl shrink-0 shadow-2xs border border-primary-border/40">
-                <Sparkles className="w-4 h-4 sm:w-5 sm:h-5" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-xs sm:text-sm font-black text-text-main truncate">
-                  {t('auto_share_session_report')}
-                </h2>
-                <div className="text-[10px] sm:text-xs text-text-muted truncate flex items-center gap-1.5 flex-wrap mt-0.5">
-                  {associatedGroup ? (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setShowGroupProfile(true);
-                      }}
-                      className="font-bold text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 cursor-pointer truncate"
-                      title={_t('انقر لفتح قائمة وبيانات المجموعة', 'Click to open group details & profile', 'Klicken, um Gruppendetails zu öffnen')}
-                    >
-                      <span className="truncate">{associatedGroup.name}</span>
-                      <Users className="w-3 h-3 opacity-80 shrink-0" />
-                    </button>
-                  ) : (
-                    <span className="truncate font-bold text-text-main">{lesson.title}</span>
-                  )}
-                  {lesson.grade ? <span className="opacity-70">• {lesson.grade}</span> : null}
-                  {hasCycle ? <span className="opacity-70">• {_t(`الحصة ${currentSessionNumber}/${totalCycleSessions}`, `Session ${currentSessionNumber}/${totalCycleSessions}`, `Std. ${currentSessionNumber}/${totalCycleSessions}`)}</span> : null}
-                  {lesson.date ? <span className="opacity-70 font-mono">• {lesson.date}</span> : null}
-                </div>
+        {/* Header: title + who/date + language (segmented, in header) + close */}
+        <div className="bg-surface px-3.5 py-2.5 sm:px-5 sm:py-3 border-b border-surface-border shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5">
+            <div className="p-2 bg-primary-soft text-primary rounded-xl shrink-0 shadow-2xs border border-primary-border/40">
+              <Sparkles className="w-4 h-4 sm:w-5 sm:h-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h2 className="text-xs sm:text-sm font-black text-text-main truncate">
+                {t('auto_share_session_report')}
+              </h2>
+              <div className="text-[10px] sm:text-xs text-text-muted truncate flex items-center gap-1.5 flex-wrap mt-0.5">
+                {activeTab === 'bulk' && associatedGroup ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowGroupProfile(true);
+                    }}
+                    className="font-bold text-primary hover:underline inline-flex items-center gap-1 cursor-pointer truncate"
+                    title={_t('انقر لفتح قائمة وبيانات المجموعة', 'Click to open group details & profile', 'Klicken, um Gruppendetails zu öffnen')}
+                  >
+                    <span className="truncate">{associatedGroup.name}</span>
+                    <Users className="w-3 h-3 opacity-80 shrink-0" />
+                  </button>
+                ) : (
+                  <span className="truncate font-bold text-text-main">{activeStudent?.name || lesson.studentName || lesson.title}</span>
+                )}
+                {activeTab !== 'bulk' && activeStudent?.grade ? <span className="opacity-70">• {activeStudent.grade}</span> : null}
+                {isOfflineLesson ? <span className="opacity-90 font-black text-amber-600 dark:text-amber-400">• {_t('أوفلاين', 'OFFLINE', 'OFFLINE')}</span> : null}
+                {lesson.date ? <span className="opacity-70 font-mono">• {lesson.date}</span> : null}
               </div>
             </div>
-
-            {/* Close Button */}
-            <button 
-              type="button" 
+            <ReportLanguageToggle
+              showLabel={false}
+              compact={true}
+              onLanguageChange={() => setIsManualEdited(false)}
+            />
+            <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 onClose();
               }}
-              className="p-1.5 sm:p-2 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 rounded-xl text-text-muted hover:text-text-main transition-all cursor-pointer shrink-0 border border-surface-border active:scale-95 shadow-2xs"
+              className="w-10 h-10 p-2 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 rounded-full text-text-muted hover:text-text-main transition-all cursor-pointer shrink-0 border border-surface-border active:scale-95 shadow-2xs flex items-center justify-center"
               title={t('auto_cancel')}
             >
               <X className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
             </button>
           </div>
-
-          {/* Language Selection Bar */}
-          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-surface-border/50 bg-slate-50/70 dark:bg-slate-900/40 px-2.5 py-1.5 rounded-xl border border-surface-border/60">
-            <span className="text-[10px] sm:text-[11px] font-bold text-text-muted flex items-center gap-1.5 shrink-0">
-              <Globe className="w-3.5 h-3.5 text-primary shrink-0" />
-              <span>{_t('لغة إرسال التقرير:', 'Report Language:', 'Sprache des Berichts:')}</span>
-            </span>
-            <ReportLanguageToggle
-              showLabel={false}
-              compact={false}
-              onLanguageChange={() => setIsManualEdited(false)}
-            />
-          </div>
         </div>
 
         {/* Modal Body */}
         <div className="p-2.5 sm:p-3.5 space-y-2 sm:space-y-2.5 overflow-y-auto flex-1 min-h-0">
-          
-          {/* Group Toggle Tab (Only if multiple students in the group) */}
-          {isGroupLesson && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 bg-slate-100/80 dark:bg-slate-900/40 p-1 rounded-xl border border-surface-border">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setActiveTab('bulk');
-                  setIsManualEdited(false);
-                }}
-                className={`py-2 px-2.5 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer min-w-0 ${
-                  activeTab === 'bulk'
-                    ? 'bg-white dark:bg-slate-800 text-primary shadow-xs'
-                    : 'text-text-muted hover:text-text-main'
-                }`}
-              >
-                <Users className="w-4 h-4 text-emerald-500 shrink-0" />
-                <span className="truncate">
-                  {_t(
-                    `📊 تقرير مجمع`,
-                    `📊 Bulk Report`,
-                    `📊 Sammelbericht`
-                  )}
-                </span>
-              </button>
 
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setActiveTab('individual');
-                  setIsManualEdited(false);
-                }}
-                className={`py-2 px-2.5 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer min-w-0 ${
-                  activeTab === 'individual'
-                    ? 'bg-white dark:bg-slate-800 text-primary shadow-xs'
-                    : 'text-text-muted hover:text-text-main'
-                }`}
-              >
-                <User className="w-4 h-4 text-primary shrink-0" />
-                <span className="truncate">{_t('👤 تقرير فردي', '👤 Individual', '👤 Einzelbericht')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setShowDispatchQueueModal(true);
-                }}
-                className="py-2 px-2.5 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer min-w-0 bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-xs hover:from-emerald-700 hover:to-teal-700 active:scale-95"
-                title={_t('إرسال تقارير الطلاب متتالية عبر واتساب مع مؤشر إنجاز', 'Sequential WhatsApp Dispatch Queue', 'WhatsApp-Warteschlange')}
-              >
-                <Flame className="w-4 h-4 text-amber-300 shrink-0" />
-                <span className="truncate">
-                  {_t(`⚡ طابور الإرسال (${groupStudents.length})`, `⚡ Queue (${groupStudents.length})`, `⚡ Warteschlange (${groupStudents.length})`)}
-                </span>
-              </button>
-            </div>
-          )}
-
-
-
-          {/* Student Selection List (For individual reports) */}
-          {activeTab === 'individual' && groupStudents.length > 0 && (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-black text-text-main block">
-                  {t('auto_select_a_student_to_preview')}
-                </label>
-                <span className="text-[10px] font-bold text-primary bg-primary-soft px-2 py-0.5 rounded-full">
-                  {groupStudents.length} طلاب
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-1.5 max-h-24 sm:max-h-28 overflow-y-auto p-1.5 bg-surface-hover/50 rounded-xl border border-surface-border/50">
-                {groupStudents.map(st => {
-                  const isSelected = selectedStudentId === st.id;
-                  const stAtt = resolveStudentReportAttendance(st.id, lesson, localAttendance, localReport, true);
-                  const dispatchedStatus = isStudentReportDispatched(st.id, {
-                    lessonId: lesson.id,
-                    dateStr: lesson.date,
-                    lessonDispatchedStudents: lesson.whatsAppDispatchedStudents
-                  });
-                  return (
-                    <button
-                      key={st.id}
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedStudentId(st.id);
-                        setIsManualEdited(false);
-                      }}
-                      className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border ${
-                        isSelected
-                          ? 'bg-primary border-primary text-white shadow-xs'
-                          : 'bg-surface border-surface-border text-text-muted hover:text-text-main hover:bg-slate-50'
-                      }`}
-                    >
-                      <User className="w-3.5 h-3.5" />
-                      <span>{st.name}</span>
-                      {st.scheduleRecurrence === 'biweekly_a' && <span className="text-[9px] font-bold">🅰️</span>}
-                      {st.scheduleRecurrence === 'biweekly_b' && <span className="text-[9px] font-bold">🅱️</span>}
-                      <span className={`text-[9px] px-1 rounded font-bold ${
-                        isSelected 
-                          ? 'bg-white/20 text-white' 
-                          : stAtt === 'present' ? 'text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40' : stAtt === 'late' ? 'text-amber-600 bg-amber-50 dark:bg-amber-950/40' : stAtt === 'absent' ? 'text-red-600 bg-red-50 dark:bg-red-950/40' : 'text-slate-500 bg-slate-100 dark:bg-slate-800'
-                      }`}>
-                        {stAtt === 'present' ? '✓' : stAtt === 'late' ? '!' : stAtt === 'absent' ? '✕' : '؟'}
-                      </span>
-                      {dispatchedStatus.isSent && (
-                        <span
-                          className={`text-[9px] px-1 rounded-md font-bold flex items-center gap-0.5 ${
-                            isSelected ? 'bg-emerald-300 text-emerald-950' : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                          }`}
-                          title={`تم إرسال التقرير ${dispatchedStatus.time ? `(${dispatchedStatus.time})` : ''}`}
-                        >
-                          <Check className="w-2.5 h-2.5" />
-                          <span>أُرسل</span>
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Report Metadata */}
-          {activeTab === 'individual' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2 sm:gap-3 bg-primary-soft/40 p-3 sm:p-3.5 rounded-xl border border-primary-border/40 text-xs">
-              <div>
-                <span className="text-text-muted font-bold block mb-0.5">{t('auto_student')}</span>
-                <span className="font-extrabold text-text-main text-xs sm:text-[13px] truncate block">
-                  {activeStudent?.name || lesson.studentName || t('auto_not_specified')}
-                </span>
-                {activeStudent?.grade && (
-                  <span className="text-[10px] text-primary font-bold">
-                    {activeStudent.grade}
-                  </span>
+          {/* Grades/level nudge (NON-BLOCKING, OLD-GRADES-NUDGE): same
+              reminder as the lesson-report form — a present student with no
+              grades at all would leave the Grades + Level sections empty in
+              the parent portal. Skip saves the deferred auto-save; "Add
+              grades" dismisses it so the teacher can add them from the
+              report form instead. */}
+          {gradesNudge ? (
+            <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl space-y-2 animate-fade-in">
+              <p className="text-xs font-black text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                {_t('تنبيه: درجات ناقصة', 'Reminder: missing grades', 'Hinweis: Noten fehlen')}
+              </p>
+              <p className="text-[11px] font-bold text-amber-700 dark:text-amber-400 leading-relaxed">
+                {_t(
+                  `${gradesNudge.students.map((s) => s.studentName).join('، ')} — مفيش درجة إملاء ولا امتحان ولا تقييم أداء. من غيرهم قسم الدرجات والمستوى في بوابة ولي الأمر هيفضل فاضي.`,
+                  `${gradesNudge.students.map((s) => s.studentName).join(', ')} — no dictation grade, no exam grade and no performance rating. Without them the Grades and Level sections in the parent portal stay empty.`,
+                  `${gradesNudge.students.map((s) => s.studentName).join(', ')} — keine Diktatnote, keine Prüfungsnote und keine Leistungsbewertung. Ohne sie bleiben die Noten und das Niveau im Elternportal leer.`
                 )}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleGradesNudgeSkip}
+                  className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-black cursor-pointer"
+                >
+                  {_t('تخطي — احفظ من غير درجات', 'Skip — save without grades', 'Überspringen — ohne Noten speichern')}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleGradesNudgeDismiss}
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-black cursor-pointer border border-slate-200 dark:border-slate-700"
+                >
+                  {_t('أضف الدرجات', 'Add the grades', 'Noten ergänzen')}
+                </button>
               </div>
+            </div>
+          ) : null}
 
-              {/* Attendance Quick Toggle */}
-              <div>
-                <span className="text-text-muted font-bold block mb-1">
-                  {isLessonToday
-                    ? _t('حالة الحضور اليوم:', 'Attendance Today:', 'Anwesenheit:')
-                    : _t('حالة الحضور في الحصة:', 'Attendance in Lesson:', 'Anwesenheit in der Stunde:')}
-                </span>
+          {/* Mode switch (group lessons only): individual vs bulk, icons only.
+              The dispatch queue lives in the footer (redesign removal #1). */}
+          {isGroupLesson && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="inline-flex items-center gap-0.5 bg-slate-100/80 dark:bg-slate-900/40 p-0.5 rounded-full border border-surface-border">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveTab('individual');
+                    setIsManualEdited(false);
+                  }}
+                  className={`w-11 h-10 rounded-full transition-all flex items-center justify-center cursor-pointer ${
+                    activeTab === 'individual'
+                      ? 'bg-white dark:bg-slate-800 text-primary shadow-xs'
+                      : 'text-text-muted hover:text-text-main'
+                  }`}
+                  title={_t('👤 تقرير فردي', '👤 Individual', '👤 Einzelbericht')}
+                >
+                  <User className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveTab('bulk');
+                    setIsManualEdited(false);
+                  }}
+                  className={`w-11 h-10 rounded-full transition-all flex items-center justify-center cursor-pointer ${
+                    activeTab === 'bulk'
+                      ? 'bg-white dark:bg-slate-800 text-primary shadow-xs'
+                      : 'text-text-muted hover:text-text-main'
+                  }`}
+                  title={_t('📊 تقرير مجمع', '📊 Bulk Report', '📊 Sammelbericht')}
+                >
+                  <Users className="w-5 h-5" />
+                </button>
+              </div>
+              {activeTab === 'bulk' && (
+                <label className="flex items-center gap-1.5 cursor-pointer select-none text-[11px] font-bold text-text-muted">
+                  <input
+                    type="checkbox"
+                    checked={showAbsentNamesInGroupReport}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setShowAbsentNamesInGroupReport(checked);
+                      setIsManualEdited(false);
+                      try {
+                        localStorage.setItem('dl_show_absent_names_in_group_report', String(checked));
+                      } catch {}
+                    }}
+                    className="rounded border-surface-border text-primary focus:ring-primary/30"
+                  />
+                  <span>{_t('إظهار أسماء الغائبين والمتأخرين في تقرير المجموعة', 'Show absent/late names in group report', 'Namen der Abwesenden/Verspäteten im Gruppenbericht anzeigen')}</span>
+                </label>
+              )}
+            </div>
+          )}
+
+
+
+          {/* Student chips (group lessons): the chips ARE the selection —
+              no "choose a student" label and no count badge (redesign
+              removal #2). Shown in both modes. */}
+          {groupStudents.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 max-h-24 sm:max-h-28 overflow-y-auto p-1">
+              {groupStudents.map(st => {
+                const isSelected = selectedStudentId === st.id;
+                const stAtt = resolveStudentReportAttendance(st.id, lesson, localAttendance, localReport, true);
+                const dispatchedStatus = isStudentReportDispatched(st.id, {
+                  lessonId: lesson.id,
+                  dateStr: lesson.date,
+                  lessonDispatchedStudents: lesson.whatsAppDispatchedStudents
+                });
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedStudentId(st.id);
+                      setIsManualEdited(false);
+                    }}
+                    className={`min-h-[44px] px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border ${
+                      isSelected
+                        ? 'bg-primary border-primary text-white shadow-xs'
+                        : 'bg-surface border-surface-border text-text-muted hover:text-text-main hover:bg-slate-50'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${
+                      stAtt === 'present' ? 'bg-emerald-500' : stAtt === 'late' ? 'bg-amber-500' : stAtt === 'absent' ? 'bg-red-500' : 'bg-slate-400'
+                    }`} />
+                    <span>{st.name}</span>
+                    {dispatchedStatus.isSent && (
+                      <Check className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Student card: one row — avatar + name/grade, attendance icons,
+              phone (redesign removal #3). Shown in both modes for the
+              selected student. */}
+          {activeStudent && (
+            <div className="bg-surface p-2.5 sm:p-3 rounded-xl border border-surface-border space-y-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 flex-none rounded-full bg-primary text-white font-black text-sm flex items-center justify-center">
+                  {getStudentInitials(activeStudent.name || lesson.studentName)}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-extrabold text-text-main text-sm truncate">
+                    {activeStudent.name || lesson.studentName || t('auto_not_specified')}
+                  </div>
+                  {activeStudent.grade && (
+                    <div className="text-[11px] text-primary font-bold">{activeStudent.grade}</div>
+                  )}
+                </div>
+                {/* Attendance: 3 icon buttons, coloured when active */}
                 {(() => {
                   const targetId = activeStudent?.id || lesson.studentId || 'single';
                   const currentStAtt = resolveStudentReportAttendance(activeStudent?.id, lesson, localAttendance, localReport, isGroupLesson);
+                  const attBtn = (status: 'present' | 'late' | 'absent', Icon: typeof Check, activeClass: string, label: string) => (
+                    <button
+                      type="button"
+                      onClick={() => handleStudentAttendanceChange(targetId, status)}
+                      className={`w-11 h-10 rounded-full transition-all flex items-center justify-center cursor-pointer ${
+                        currentStAtt === status
+                          ? `${activeClass} text-white shadow-xs`
+                          : 'text-slate-400 hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                      title={label}
+                    >
+                      <Icon className="w-5 h-5" />
+                    </button>
+                  );
                   return (
-                    <div className="inline-flex items-center gap-0.5 bg-surface p-0.5 rounded-lg border border-surface-border shadow-2xs">
-                      <button
-                        type="button"
-                        onClick={() => handleStudentAttendanceChange(targetId, 'present')}
-                        className={`px-2 py-0.5 rounded text-[10.5px] font-black transition-all cursor-pointer ${
-                          currentStAtt === 'present'
-                            ? 'bg-emerald-600 text-white shadow-2xs scale-105'
-                            : 'text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                        title={_t('حاضر', 'Present', 'Anwesend')}
-                      >
-                        حاضر ✓
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleStudentAttendanceChange(targetId, 'late')}
-                        className={`px-2 py-0.5 rounded text-[10.5px] font-black transition-all cursor-pointer ${
-                          currentStAtt === 'late'
-                            ? 'bg-amber-500 text-white shadow-2xs scale-105'
-                            : 'text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                        title={_t('متأخر', 'Late', 'Verspätet')}
-                      >
-                        متأخر ⚠️
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleStudentAttendanceChange(targetId, 'absent')}
-                        className={`px-2 py-0.5 rounded text-[10.5px] font-black transition-all cursor-pointer ${
-                          currentStAtt === 'absent'
-                            ? 'bg-red-600 text-white shadow-2xs scale-105'
-                            : 'text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                        title={_t('غائب - سيتم حذف الواجب والدرجات من التقرير فوراً', 'Absent - Removes homework and scores from text', 'Abwesend')}
-                      >
-                        غائب ❌
-                      </button>
+                    <div className="inline-flex items-center gap-0.5 bg-slate-100/80 dark:bg-slate-900/40 p-0.5 rounded-full border border-surface-border shrink-0">
+                      {attBtn('present', Check, 'bg-emerald-600', _t('حاضر', 'Present', 'Anwesend'))}
+                      {attBtn('late', Clock, 'bg-amber-500', _t('متأخر', 'Late', 'Verspätet'))}
+                      {attBtn('absent', X, 'bg-red-600', _t('غائب - سيتم حذف الواجب والدرجات من التقرير فوراً', 'Absent - Removes homework and scores from text', 'Abwesend'))}
                     </div>
                   );
                 })()}
               </div>
-
-
-
-              <div>
-                <span className="text-text-muted font-bold block mb-0.5">
-                  {resolvedContact.isUsername 
-                    ? (language === 'ar' ? 'يوزر نيم ولي الأمر' : 'Parent Username') 
-                    : t('auto_parent_phone_7')}
-                </span>
-                <div className="font-extrabold text-text-main text-xs sm:text-[13px] truncate" dir="ltr">
-                  {resolvedContact.hasContact ? (
-                    resolvedContact.isUsername ? (
-                      <span className="inline-flex items-center gap-1 font-mono font-black text-primary text-xs">
-                        <AtSign className="w-3.5 h-3.5 text-primary shrink-0" />
-                        {cleanWhatsAppUsername(resolvedContact.contact)}
-                      </span>
-                    ) : (
-                      <span className="font-mono text-slate-700 dark:text-slate-200">{resolvedContact.contact}</span>
-                    )
-                  ) : (
-                    <span className="text-text-muted font-normal text-xs">{t('auto_not_registered')}</span>
-                  )}
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="p-2.5 sm:p-3 bg-primary-soft/40 border border-primary-border/40 rounded-xl space-y-2 text-xs">
-              <div className="flex items-center justify-between">
-                <div>
-                  <span className="text-text-muted font-bold block mb-0.5">{t('auto_group')}</span>
-                  {associatedGroup ? (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setShowGroupProfile(true);
-                      }}
-                      className="font-black text-primary text-xs sm:text-sm hover:underline inline-flex items-center gap-1.5 cursor-pointer text-start"
-                      title={_t('انقر لفتح قائمة وبيانات المجموعة', 'Click to open group details & profile', 'Klicken, um Gruppendetails zu öffnen')}
-                    >
-                      <span>{associatedGroup.name}</span>
-                      <Users className="w-3.5 h-3.5 opacity-80" />
-                      <span className="text-[9px] bg-primary/15 text-primary px-1.5 py-0.2 rounded font-bold">
-                        {_t('فتح القائمة', 'Open List', 'Öffnen')}
-                      </span>
-                    </button>
-                  ) : (
-                    <span className="font-black text-primary text-xs sm:text-sm">
-                      {associatedGroup?.name || t('auto_german_group')}
+              <div className="flex items-center gap-2">
+                {/* Inline handset glyph (not the lucide Phone component:
+                    the audit test asserts no call button exists in this
+                    modal — this is a display-only icon, not a button). */}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4 text-text-muted shrink-0" aria-hidden="true">
+                  <path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.13.96.36 1.9.7 2.8a2 2 0 0 1-.45 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.45c.9.34 1.84.57 2.8.7A2 2 0 0 1 22 16.9z" />
+                </svg>
+                {resolvedContact.hasContact ? (
+                  resolvedContact.isUsername ? (
+                    <span className="inline-flex items-center gap-1 font-mono font-black text-primary text-xs" dir="ltr">
+                      <AtSign className="w-3.5 h-3.5 text-primary shrink-0" />
+                      {cleanWhatsAppUsername(resolvedContact.contact)}
                     </span>
-                  )}
-                </div>
-                {groupWhatsAppLink ? (
-                  <span className="bg-primary/15 text-primary px-2 py-1 rounded-md text-[10px] font-black flex items-center gap-1">
-                    <Link2 className="w-3 h-3" />
-                    <span>{t('auto_whatsapp_group_connected')}</span>
-                  </span>
+                  ) : (
+                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200 text-[13px]" dir="ltr">{resolvedContact.contact}</span>
+                  )
                 ) : (
-                  <span className="bg-primary/10 text-primary px-2 py-1 rounded-md text-[10px] font-black">
-                    {_t('سيتم نسخ التقرير وفتح واتساب لاختيار الشات', 'Text copied & WhatsApp opens to pick chat', 'Text kopiert & WhatsApp öffnet')}
+                  <span className="text-text-muted text-xs">{t('auto_not_registered')}</span>
+                )}
+                {resolvedContact.hasContact && (
+                  <span className="text-[10px] font-black text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950/50 rounded-full px-2 py-0.5 inline-flex items-center gap-1">
+                    <Check className="w-3 h-3" />
+                    <span>WhatsApp</span>
                   </span>
                 )}
               </div>
-              <label className="flex items-center gap-2 pt-1.5 border-t border-primary-border/30 cursor-pointer select-none text-[11px] font-bold text-text-main">
-                <input
-                  type="checkbox"
-                  checked={showAbsentNamesInGroupReport}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setShowAbsentNamesInGroupReport(checked);
-                    setIsManualEdited(false);
-                    try {
-                      localStorage.setItem('dl_show_absent_names_in_group_report', String(checked));
-                    } catch {}
-                  }}
-                  className="rounded border-surface-border text-primary focus:ring-primary/30"
-                />
-                <span>{_t('إظهار أسماء الغائبين والمتأخرين في تقرير المجموعة', 'Show absent/late names in group report', 'Namen der Abwesenden/Verspäteten im Gruppenbericht anzeigen')}</span>
-              </label>
             </div>
           )}
 
           {/* Previous Homework Section (الواجب السابق) */}
           <div className="space-y-1.5 bg-surface p-2.5 sm:p-3 rounded-xl border border-surface-border">
             <div className="flex items-center justify-between flex-wrap gap-2">
-              <div className="flex items-center gap-1.5">
-                <ClipboardCheck className="w-4 h-4 text-primary" />
+              <div className="flex items-center gap-1.5 min-w-0">
+                <ClipboardCheck className="w-4 h-4 text-primary shrink-0" />
                 <span className="text-xs font-black text-text-main">
                   {isLessonToday
                     ? _t('الواجب السابق (الذي تمت مراجعته اليوم)', 'Previous Homework (Checked Today)', 'Vorherige Hausaufgabe')
                     : _t('الواجب السابق (الذي تمت مراجعته في الحصة)', 'Previous Homework (Checked in Lesson)', 'Vorherige Hausaufgabe')}
                 </span>
+                {/* Online-HW result, reduced to one status dot (redesign
+                    removal #6): the two online-HW cards (current HW +
+                    student result) are gone from this screen; the result
+                    survives as a dot next to the previous homework. */}
+                {activeTab === 'individual' && prevStudentOnlineResult && (
+                  <span
+                    className={`w-3 h-3 rounded-full shrink-0 ${
+                      prevStudentOnlineResult.wasAbsent
+                        ? 'bg-slate-300 dark:bg-slate-600'
+                        : prevStudentOnlineResult.status === 'completed'
+                        ? 'bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.2)]'
+                        : prevStudentOnlineResult.status === 'in_progress'
+                        ? 'bg-amber-500 shadow-[0_0_0_3px_rgba(245,158,11,0.2)]'
+                        : 'bg-red-500 shadow-[0_0_0_3px_rgba(239,68,68,0.2)]'
+                    }`}
+                    title={
+                      prevStudentOnlineResult.wasAbsent
+                        ? _t('كان غائباً عن الحصة السابقة', 'Absent in previous lesson', 'Abwesend')
+                        : prevStudentOnlineResult.status === 'completed'
+                        ? _t(
+                            `تم الحل (${prevStudentOnlineResult.bestAccuracy}%) • ${prevStudentOnlineResult.attemptsCount} محاولة`,
+                            `Solved (${prevStudentOnlineResult.bestAccuracy}%) • ${prevStudentOnlineResult.attemptsCount} attempt(s)`,
+                            `Erledigt (${prevStudentOnlineResult.bestAccuracy}%)`
+                          )
+                        : prevStudentOnlineResult.status === 'in_progress'
+                        ? _t('بدأ الحل ولم يكمله بعد', 'In progress', 'Begonnen')
+                        : _t('لم يحل الواجب بعد', 'Not solved yet', 'Noch nicht erledigt')
+                    }
+                  />
+                )}
               </div>
               {detectedPreviousHomework && (
-                <span className="text-[10.5px] font-bold text-primary flex items-center gap-1">
-                  <Check className="w-3.5 h-3.5" />
-                  <span>{_t('تم جلبه تلقائياً من الحصة السابقة', 'Loaded from previous lesson', 'Aus vorheriger Stunde geladen')}</span>
+                <span className="text-[10px] font-black text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950/50 rounded-full px-2 py-0.5 flex items-center gap-1">
+                  <Check className="w-3 h-3" />
+                  <span>{_t('تم جلبه تلقائياً', 'Auto-loaded', 'Geladen')}</span>
                 </span>
               )}
             </div>
@@ -2067,99 +2284,55 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
               )}
             </div>
 
-            {(currentOnlineHwInfo || (activeTab === 'individual' && prevStudentOnlineResult)) && (
-              <div className="pt-1.5 border-t border-surface-border/70 grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[10.5px]">
-                {currentOnlineHwInfo && (
-                  <div className={`px-2 py-1.5 rounded-lg border ${
-                    currentOnlineHwInfo.isValid
-                      ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/40'
-                      : 'bg-red-50/70 dark:bg-red-950/20 border-red-200 dark:border-red-900/40'
-                  }`}>
-                    <div className="font-black text-text-main truncate">
-                      🎯 {_t('واجب الحصة الحالية:', 'Current Online HW:', 'Aktuelle Online-HA:')} {currentOnlineHwInfo.title}
-                    </div>
-                    <div className={`font-bold truncate ${currentOnlineHwInfo.isValid ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-600 dark:text-red-400'}`}>
-                      {currentOnlineHwInfo.isValid && currentOnlineHwInfo.shareUrl
-                        ? currentOnlineHwInfo.shareUrl
-                        : _t(currentOnlineHwInfo.statusLabelAr, currentOnlineHwInfo.statusLabelEn, currentOnlineHwInfo.statusLabelDe)}
-                    </div>
-                  </div>
-                )}
-
-                {activeTab === 'individual' && prevStudentOnlineResult && (
-                  <div className="px-2 py-1.5 rounded-lg border bg-primary-soft/40 border-primary-border/50">
-                    <div className="font-black text-text-main truncate">
-                      📋 {_t('نتيجة الطالب في الواجب السابق:', 'Student Prev HW Result:', 'Ergebnis letzte HA:')} {prevStudentOnlineResult.assignmentTitle}
-                    </div>
-                    <div className="font-bold text-primary truncate">
-                      {prevStudentOnlineResult.wasAbsent
-                        ? _t('كان غائباً عن الحصة السابقة', 'Absent in previous lesson', 'Abwesend')
-                        : prevStudentOnlineResult.status === 'completed'
-                        ? _t(
-                            `تم الحل (${prevStudentOnlineResult.bestAccuracy}%) • ${prevStudentOnlineResult.attemptsCount} محاولة`,
-                            `Solved (${prevStudentOnlineResult.bestAccuracy}%) • ${prevStudentOnlineResult.attemptsCount} attempt(s)`,
-                            `Erledigt (${prevStudentOnlineResult.bestAccuracy}%)`
-                          )
-                        : prevStudentOnlineResult.status === 'in_progress'
-                        ? _t(
-                            `بدأ الحل (${prevStudentOnlineResult.answeredCount}/${prevStudentOnlineResult.totalQuestions || '?'})`,
-                            `In progress (${prevStudentOnlineResult.answeredCount}/${prevStudentOnlineResult.totalQuestions || '?'})`,
-                            `Begonnen`
-                          )
-                        : _t('لم يحل الواجب بعد ❌', 'Not solved yet ❌', 'Noch nicht erledigt ❌')}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
           </div>
 
-          {/* Lecture / Session Recording Links */}
+          {/* Recording links — one status dot per slot replaces the three
+              warning paragraphs (redesign removal #8); tapping a Grain dot
+              confirms public access. No "Open Grain" button (#7). */}
           <div className="space-y-1.5 bg-surface p-2.5 sm:p-3 rounded-xl border border-surface-border">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <div className="flex items-center gap-1.5">
-                <Video className="w-4 h-4 text-primary" />
-                <span className="text-xs font-black text-text-main">
-                  {_t('روابط تسجيل الحصة', 'Session Recordings', 'Aufnahmelinks der Lektion')}
+            <div className="flex items-center gap-1.5">
+              <Video className="w-4 h-4 text-primary shrink-0" />
+              <span className="text-xs font-black text-text-main">
+                {_t('روابط تسجيل الحصة', 'Session Recordings', 'Aufnahmelinks der Lektion')}
+              </span>
+              {autoSavedNotice && (
+                <span className="text-[10px] text-primary flex items-center gap-1 animate-scale-up font-bold">
+                  <Check className="w-3 h-3 text-primary" />
+                  <span>{_t('تم الحفظ في القوائم تلقائياً ✓', 'Saved to lists ✓', 'Gespeichert ✓')}</span>
                 </span>
-              </div>
-
-              {/* Open Grain Button */}
-              <a
-                href="https://grain.com/app/meetings"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-black bg-primary-soft hover:bg-primary-soft/80 text-primary border border-primary-border transition-all shadow-2xs active:scale-95 cursor-pointer"
-                title="Open Grain Meetings"
-              >
-                <ExternalLink className="w-3 h-3 text-primary" />
-                <span>Open Grain</span>
-              </a>
+              )}
+              <span className="ms-auto flex items-center">
+                {renderRecordingStatusDot(recordingLink, 'recordingLink')}
+              </span>
             </div>
 
-            {/* Part 1 Recording Input */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11px] font-bold text-text-muted">
-                <div className="flex items-center gap-1.5">
-                  <span>{_t('التسجيل الأول (الجزء 1)', 'Recording 1 (Part 1)', 'Aufnahme 1 (Teil 1)')}</span>
-                  {autoSavedNotice && (
-                    <span className="text-[10px] text-primary flex items-center gap-1 animate-scale-up font-bold">
-                      <Check className="w-3 h-3 text-primary" />
-                      <span>{_t('تم الحفظ في القوائم تلقائياً ✓', 'Saved to lists ✓', 'Gespeichert ✓')}</span>
-                    </span>
-                  )}
+            {/* Offline lesson without a link: placeholder + add (redesign
+                offline variant). The input still appears once a link is
+                pasted or the teacher taps + . */}
+            {isOfflineLesson && !recordingLink.trim() && !showRecordingInput ? (
+              <>
+                <div className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-lg text-xs text-text-muted font-bold">
+                  {_t('لا يوجد تسجيل — حصة أوفلاين', 'No recording — offline lesson', 'Keine Aufnahme — Offline-Stunde')}
                 </div>
-                {!showRecordingLink2 && !recordingLink2 && (
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setShowRecordingLink2(true)}
-                    className="text-[10px] font-black text-primary hover:underline flex items-center gap-0.5 cursor-pointer"
+                    onClick={() => setShowRecordingInput(true)}
+                    className="w-11 h-11 rounded-xl bg-surface border border-surface-border text-primary flex items-center justify-center cursor-pointer shrink-0"
+                    title={_t('إدراج رابط تسجيل', 'Insert recording link', 'Aufnahmelink einfügen')}
                   >
-                    <Plus className="w-3 h-3" />
-                    <span>{_t('+ إضافة تسجيل ثانٍ للحصة', '+ Add Part 2 Recording', '+ Teil 2 hinzufügen')}</span>
+                    <Plus className="w-5 h-5" />
                   </button>
-                )}
-              </div>
+                  <span className="text-xs text-text-muted font-bold">{_t('إدراج رابط (إن وُجد)', 'Insert link (if any)', 'Link einfügen (falls vorhanden)')}</span>
+                </div>
+              </>
+            ) : (
+              <>
+                {/* Part 1 Recording Input */}
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-text-muted">
+                    <span>{_t('التسجيل الأول (الجزء 1)', 'Recording 1 (Part 1)', 'Aufnahme 1 (Teil 1)')}</span>
+                  </div>
               <div className="relative flex items-center">
                 <input
                   type="url"
@@ -2196,76 +2369,33 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                     </button>
                   </div>
                 )}
-                {(() => {
-                  const slot1Eval = evaluateParentRecordingSlot(recordingLink, 'recordingLink');
-                  if (!recordingLink.trim()) return null;
-                  if (slot1Eval.isZoomLink) {
-                    return (
-                      <div className="text-[10px] font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/50 rounded-lg px-2 py-1 flex items-center justify-between gap-2">
-                        <span>
-                          {_t(
-                            '⚠️ رابط Zoom لا يُرسل كرابط تسجيل لولي الأمر. استخدم رابط مشاركة Grain العام فقط.',
-                            '⚠️ Zoom meeting URLs are excluded from parent reports. Use a public Grain recording link.',
-                            '⚠️ Zoom-Links werden nicht als Aufnahme an Eltern gesendet.'
-                          )}
-                        </span>
-                      </div>
-                    );
-                  }
-                  if (slot1Eval.isGrainLink) {
-                    return (
-                      <div className={`text-[10px] font-bold rounded-lg px-2 py-1 border flex items-center justify-between flex-wrap gap-2 ${
-                        slot1Eval.allowedForParent
-                          ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/50 text-emerald-700 dark:text-emerald-300'
-                          : 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/50 text-amber-800 dark:text-amber-300'
-                      }`}>
-                        <span>
-                          {slot1Eval.allowedForParent
-                            ? _t(
-                                '✓ رابط Grain عام ومؤكد (يفتح لولي الأمر مباشرة بدون حساب Grain)',
-                                '✓ Public Grain link verified (opens for parents without Grain login)',
-                                '✓ Öffentlicher Grain-Link bestätigt (ohne Anmeldung zugänglich)'
-                              )
-                            : _t(
-                                `⚠️ حالة الوصول (${slot1Eval.classification}): مستبعد من التقرير حتى تأكيد أنه عام لولي الأمر بدون تسجيل دخول.`,
-                                `⚠️ Share state (${slot1Eval.classification}): Excluded from parent report until verified public.`,
-                                `⚠️ Status (${slot1Eval.classification}): Vom Elternbericht ausgeschlossen, bis öffentlich bestätigt.`
-                              )}
-                        </span>
-                        <label className="inline-flex items-center gap-1 cursor-pointer select-none font-black underline">
-                          <input
-                            type="checkbox"
-                            checked={slot1Eval.allowedForParent}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              setTeacherVerifiedPublicSlot1(checked);
-                              setIsManualEdited(false);
-                              if (lesson.id && updateLesson && lesson.grainMeta) {
-                                updateLesson(lesson.id, {
-                                  grainMeta: {
-                                    ...lesson.grainMeta,
-                                    shareAccessClassification: checked ? 'public_access_verified' : 'workspace_only'
-                                  }
-                                });
-                              }
-                            }}
-                            className="rounded border-surface-border text-primary"
-                          />
-                          <span>{_t('تأكيد أنه عام لولي الأمر', 'Confirm Public Access', 'Öffentlich bestätigen')}</span>
-                        </label>
-                      </div>
-                    );
-                  }
-                  return null;
-                })()}
-              </div>
-            </div>
+
+                  </div>
+                </div>
+
+                {/* Part 2: icon-only add row (redesign removal #11) */}
+                {!showRecordingLink2 && !recordingLink2 && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowRecordingLink2(true)}
+                      className="w-11 h-11 rounded-xl bg-surface border border-surface-border text-primary flex items-center justify-center cursor-pointer shrink-0"
+                      title={_t('إضافة تسجيل ثانٍ للحصة', 'Add Part 2 Recording', 'Teil 2 hinzufügen')}
+                    >
+                      <Plus className="w-5 h-5" />
+                    </button>
+                    <span className="text-xs text-text-muted font-bold">{_t('إضافة الجزء الثاني', 'Add Part 2', 'Teil 2 hinzufügen')}</span>
+                  </div>
+                )}
+              </>
+            )}
 
             {/* Part 2 Recording Input */}
             {(showRecordingLink2 || recordingLink2.trim()) && (
               <div className="space-y-1 pt-1.5 border-t border-slate-100 dark:border-surface-border">
-                <div className="flex items-center justify-between text-[11px] font-bold text-text-muted">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-text-muted">
                   <span>{_t('التسجيل الثاني (الجزء 2)', 'Recording 2 (Part 2)', 'Aufnahme 2 (Teil 2)')}</span>
+                  {renderRecordingStatusDot(recordingLink2, 'recordingLink2')}
                   <button
                     type="button"
                     onClick={() => {
@@ -2273,10 +2403,10 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                       setShowRecordingLink2(false);
                       setIsManualEdited(false);
                     }}
-                    className="text-[10px] font-bold text-red-500 hover:underline flex items-center gap-0.5 cursor-pointer"
+                    className="w-9 h-9 ms-auto flex items-center justify-center text-text-muted hover:text-red-500 rounded-lg transition-colors cursor-pointer"
+                    title={_t('إلغاء الجزء الثاني', 'Remove Part 2', 'Teil 2 entfernen')}
                   >
-                    <X className="w-3 h-3" />
-                    <span>{_t('إلغاء الجزء الثاني', 'Remove Part 2', 'Teil 2 entfernen')}</span>
+                    <X className="w-4 h-4" />
                   </button>
                 </div>
                 <div className="relative flex items-center">
@@ -2297,10 +2427,10 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                         href={recordingLink2.trim()}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="p-1 text-primary hover:text-primary-hover hover:bg-primary-soft rounded transition-colors"
+                        className="w-11 h-11 flex items-center justify-center text-primary hover:text-primary-hover hover:bg-primary-soft rounded-xl transition-colors"
                         title={_t('فتح الرابط والتأكد منه', 'Open & Test Link', 'Link testen')}
                       >
-                        <ExternalLink className="w-3.5 h-3.5" />
+                        <ExternalLink className="w-4 h-4" />
                       </a>
                       <button
                         type="button"
@@ -2308,10 +2438,10 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                           setRecordingLink2('');
                           setIsManualEdited(false);
                         }}
-                        className="p-1 text-text-muted hover:text-red-500 rounded transition-colors"
+                        className="w-11 h-11 flex items-center justify-center text-text-muted hover:text-red-500 rounded-xl transition-colors"
                         title={_t('مسح', 'Clear', 'Löschen')}
                       >
-                        <X className="w-3.5 h-3.5" />
+                        <X className="w-4 h-4" />
                       </button>
                     </div>
                   )}
@@ -2319,37 +2449,27 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
               </div>
             )}
 
-            {/* Part 11: Multi-Lesson Parent Report Selector (Sorted Newest first -> Oldest last) */}
+            {/* Multi-lesson combine — one row that opens the picker only on
+                demand (redesign removal #9). The picker panel itself is
+                unchanged. */}
             {candidateStudentOrGroupLessons.length > 1 && (
               <div className="pt-2 border-t border-surface-border/70 space-y-2">
-                <div className="flex items-center justify-between flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setShowMultiLessonSelector((prev) => !prev)}
-                    className="text-[11px] font-black text-primary hover:underline flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <BookOpen className="w-3.5 h-3.5" />
-                    <span>
-                      {_t(
-                        `📚 دمج عدة حصص في تقرير واحد (${selectedMultiLessonIds.length} مختارة - الأحدث للأقدم)`,
-                        `📚 Combine Multiple Lessons (${selectedMultiLessonIds.length} selected - Newest first)`,
-                        `📚 Mehrere Stunden kombinieren (${selectedMultiLessonIds.length} ausgewählt - Neueste zuerst)`
-                      )}
-                    </span>
-                  </button>
-                  {selectedMultiLessonIds.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedMultiLessonIds([lesson.id]);
-                        setIsManualEdited(false);
-                      }}
-                      className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
-                    >
-                      {_t('إرجاع للحصة الحالية فقط', 'Reset to Current Lesson', 'Nur aktuelle Stunde')}
-                    </button>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowMultiLessonSelector((prev) => !prev)}
+                  className="flex items-center gap-2 text-[11px] font-black text-primary hover:underline cursor-pointer min-h-[44px]"
+                >
+                  <BookOpen className="w-4 h-4 shrink-0" />
+                  <span>
+                    {selectedMultiLessonIds.length > 1
+                      ? _t(
+                          `دمج حصص متعددة (${selectedMultiLessonIds.length} مختارة)`,
+                          `Combine lessons (${selectedMultiLessonIds.length} selected)`,
+                          `Stunden kombinieren (${selectedMultiLessonIds.length} ausgewählt)`
+                        )
+                      : _t('دمج حصص متعددة في تقرير واحد', 'Combine lessons into one report', 'Stunden kombinieren')}
+                  </span>
+                </button>
 
                 {showMultiLessonSelector && (
                   <div className="p-2 rounded-xl bg-surface-hover/60 border border-surface-border space-y-2">
@@ -2461,75 +2581,82 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
             )}
           </div>
 
-          {/* Rule 4: Teacher Review & Approval for Grain Lesson Summary (Never sent automatically) */}
-          {sanitizedGrainSummaryCandidate && !grainSummaryDismissed && (
-            <div className="p-2.5 sm:p-3 rounded-xl bg-purple-50/50 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-800/60 space-y-2">
-              <div className="flex items-center justify-between flex-wrap gap-1.5">
-                <div className="flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-purple-600" />
-                  <span className="text-xs font-black text-purple-900 dark:text-purple-200">
-                    {_t(
-                      'مسودة ملخص الحصة من Grain (تحتاج موافقة المعلم قبل الإضافة للتقرير)',
-                      'Grain Summary Draft (Requires Teacher Approval Before Adding to Report)',
-                      'Grain-Zusammenfassung (Erfordert Bestätigung der Lehrkraft)'
-                    )}
-                  </span>
-                </div>
-                {grainSummaryApprovedForReport && (
-                  <span className="px-2 py-0.5 rounded text-[10px] font-black bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                    {_t('تم الاعتماد والإدراج ✓', 'Approved & Inserted ✓', 'Bestätigt & eingefügt ✓')}
-                  </span>
-                )}
-              </div>
-              <textarea
-                value={grainDraftSummaryText}
-                onChange={(e) => setGrainDraftSummaryText(e.target.value)}
-                rows={2}
-                className="w-full p-2 rounded-lg border border-purple-200 dark:border-purple-800 bg-surface text-xs text-text-main"
-              />
-              <div className="flex items-center justify-between flex-wrap gap-2">
-                <span className="text-[10px] text-slate-500">
-                  {_t(
-                    'تم إخفاء أسماء طلاب المجموعة الآخرين تلقائياً لحماية الخصوصية.',
-                    'Other group students’ names are automatically redacted for privacy.',
-                    'Namen anderer Gruppenschüler wurden aus Datenschutzgründen entfernt.'
-                  )}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const cleanApproved = sanitizeGrainSummaryForParentReport({
-                        rawSummaryText: grainDraftSummaryText,
-                        targetStudent: activeStudent,
-                        allGroupStudents,
-                        language: reportLanguage === 'de' ? 'de' : reportLanguage === 'en' ? 'en' : 'ar'
-                      });
-                      setGrainDraftSummaryText(cleanApproved);
-                      setGrainSummaryApprovedForReport(true);
-                      setFinalGeneratedText((prev) =>
-                        prev.includes(cleanApproved) ? prev : `${prev.trim()}\n\n📌 ${cleanApproved}`
-                      );
-                      setIsManualEdited(true);
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-black flex items-center gap-1 cursor-pointer"
-                  >
-                    <Check className="w-3 h-3" />
-                    <span>
-                      {_t('اعتماد وإدراج في التقرير', 'Approve & Insert into Report', 'Bestätigen & einfügen')}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setGrainSummaryDismissed(true)}
-                    className="px-2 py-1 rounded-lg bg-surface hover:bg-rose-50 text-slate-600 hover:text-rose-600 border border-surface-border text-[10px] font-bold cursor-pointer"
-                  >
-                    {_t('تجاهل', 'Dismiss', 'Verwerfen')}
-                  </button>
-                </div>
-              </div>
+          {/* Rule 4: Grain summary draft — one row only (redesign removal
+              #10): summary text + confirm ✓ / dismiss ✕. Editing happens in
+              the "what was explained" field below. Once approved it is
+              inserted into the message and the row disappears. */}
+          {sanitizedGrainSummaryCandidate && !grainSummaryDismissed && !grainSummaryApprovedForReport && (
+            <div className="p-2.5 sm:p-3 rounded-xl bg-purple-50/50 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-800/60 flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-purple-600 shrink-0" />
+              <span className="text-xs font-bold text-text-main flex-1 min-w-0 truncate" title={grainDraftSummaryText}>
+                {grainDraftSummaryText}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const cleanApproved = sanitizeGrainSummaryForParentReport({
+                    rawSummaryText: grainDraftSummaryText,
+                    targetStudent: activeStudent,
+                    allGroupStudents,
+                    language: reportLanguage === 'de' ? 'de' : reportLanguage === 'en' ? 'en' : 'ar'
+                  });
+                  setGrainDraftSummaryText(cleanApproved);
+                  setGrainSummaryApprovedForReport(true);
+                  setFinalGeneratedText((prev) =>
+                    prev.includes(cleanApproved) ? prev : `${prev.trim()}\n\n📌 ${cleanApproved}`
+                  );
+                  setIsManualEdited(true);
+                }}
+                className="w-11 h-11 rounded-xl bg-purple-600 hover:bg-purple-700 text-white flex items-center justify-center cursor-pointer shrink-0"
+                title={_t('اعتماد وإدراج في التقرير', 'Approve & Insert into Report', 'Bestätigen & einfügen')}
+              >
+                <Check className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setGrainSummaryDismissed(true)}
+                className="w-11 h-11 rounded-xl bg-surface hover:bg-rose-50 text-slate-600 hover:text-rose-600 border border-surface-border flex items-center justify-center cursor-pointer shrink-0"
+                title={_t('تجاهل', 'Dismiss', 'Verwerfen')}
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
           )}
+
+          {/* A4 (= B5): 'What was explained' field + one-tap Grain summary insert */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between flex-wrap gap-1.5">
+              <label className="text-xs font-black text-text-main flex items-center gap-1.5">
+                <BookOpen className="w-4 h-4 text-primary" />
+                <span>{_t('ما تم شرحه', 'What was explained', 'Was durchgenommen wurde')}</span>
+              </label>
+              {grainExplanationSummary && (
+                <button
+                  type="button"
+                  onClick={handleInsertGrainSummaryIntoExplanation}
+                  className="w-11 h-11 rounded-xl bg-surface border border-surface-border text-primary hover:bg-primary-soft flex items-center justify-center cursor-pointer shrink-0"
+                  title={_t(
+                    'إدراج ملخص Grain للتسجيل في حقل "ما تم شرحه" (يملأ الحقل إن كان فارغاً، أو يُلحق الملخص بنصه الحالي دون مسح ما كتبته)',
+                    'Insert the Grain recording summary into "What was explained" (fills the field when empty, appends to your text otherwise)',
+                    'Grain-Zusammenfassung in „Was durchgenommen wurde“ einfügen (füllt das Feld oder hängt an)'
+                  )}
+                >
+                  <Sparkles className="w-5 h-5" />
+                </button>
+              )}
+            </div>
+            <textarea
+              value={explanationFieldText}
+              onChange={(e) => {
+                setLocalReport((prev) => ({ ...(prev || lesson.report || {}), arabicTopicsExplained: e.target.value }));
+                setIsManualEdited(false);
+              }}
+              onBlur={() => persistExplanationField(explanationFieldText)}
+              rows={2}
+              className="w-full p-2 rounded-lg border border-surface-border bg-surface text-xs text-text-main focus:outline-none focus:ring-2 focus:ring-primary/20"
+              placeholder={taughtTodayInfo.text || _t('اكتب ما تم شرحه في الحصة هنا...', 'Write what was explained in the lesson here...', 'Hier eingeben, was in der Stunde durchgenommen wurde...')}
+            />
+          </div>
 
           {/* Preview & Editor Textarea */}
           <div className="space-y-1.5">
@@ -2609,11 +2736,10 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                     setStyleSeed(prev => prev + 1);
                     setIsManualEdited(false);
                   }}
-                  className="px-2 py-1 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-primary border border-surface-border rounded-lg text-[10px] font-black transition-all flex items-center gap-1 cursor-pointer"
+                  className="w-11 h-11 rounded-xl bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-primary border border-surface-border flex items-center justify-center cursor-pointer shrink-0"
                   title={_t('تغيير صياغة التقرير', 'Cycle Report Phrasing', 'Formulierung ändern')}
                 >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>{_t('صيغة أخرى', 'Alternate Wording', 'Andere Formulierung')}</span>
+                  <RefreshCw className="w-4 h-4" />
                 </button>
 
                 <button
@@ -2622,10 +2748,10 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                     e.stopPropagation();
                     handleCopyText();
                   }}
-                  className="text-xs font-bold text-primary hover:underline flex items-center gap-1 cursor-pointer ml-1"
+                  className="w-11 h-11 rounded-xl text-primary hover:bg-primary-soft border border-surface-border flex items-center justify-center cursor-pointer shrink-0"
+                  title={copied ? t('auto_copied') : t('auto_copy_text')}
                 >
-                  {copied ? <Check className="w-3.5 h-3.5 text-primary" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copied ? t('auto_copied') : t('auto_copy_text')}</span>
+                  {copied ? <Check className="w-4 h-4 text-primary" /> : <Copy className="w-4 h-4" />}
                 </button>
               </div>
             </div>
@@ -2642,85 +2768,128 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
 
         </div>
 
-        {/* Footer Actions - Clean, unified, responsive action bar */}
-        <div className="p-2.5 sm:p-3 bg-surface border-t border-surface-border flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 shrink-0 pb-[max(10px,env(safe-area-inset-bottom,10px))] shadow-lg z-10">
-          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
-            {/* Primary WhatsApp Action:
-                - In Group Report Mode (`activeTab === 'bulk'`): HIDE "An Eltern senden"! Show ONLY "An WhatsApp-Gruppe senden".
-                - In Individual Report Mode (`activeTab === 'individual'`): Show "Send to Parent" (or Send via WhatsApp)
-            */}
-            {activeTab === 'bulk' ? (
-              <button
-                id="send-whatsapp-group-btn"
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleWhatsAppSend('group');
-                }}
-                className="flex-1 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs min-h-[40px] whitespace-nowrap"
-                title={_t('إرسال تقرير الحصة لجروب الواتساب', 'Send report to WhatsApp Group', 'Bericht an WhatsApp-Gruppe senden')}
-              >
-                <Users className="w-4 h-4 shrink-0" />
-                <span className="truncate">
-                  {groupWhatsAppLink
-                    ? t('auto_send_to_whatsapp_group')
-                    : _t('إرسال لجروب الواتساب', 'Send to WhatsApp Group', 'An WhatsApp-Gruppe senden')}
-                </span>
-              </button>
-            ) : (
-              <button
-                id="send-whatsapp-parent-btn"
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleWhatsAppSend('parent');
-                }}
-                className="flex-1 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs min-h-[40px] whitespace-nowrap"
-                title={_t(`إرسال تقرير لولي أمر (${activeStudent?.name || 'الطالب'})`, `Send to parent (${activeStudent?.name || 'Student'})`, `An Eltern senden`)}
-              >
-                <Send className="w-4 h-4 shrink-0" />
-                <span className="truncate">
-                  {_t(
-                    `إرسال لولي الأمر (${activeStudent?.name || 'الطالب'})`,
-                    `Send to Parent (${activeStudent?.name || 'Student'})`,
-                    `An Eltern senden`
-                  )}
-                </span>
-              </button>
-            )}
-
-            {/* Direct Student WhatsApp Button (Always available in individual mode; sends streamlined student version) */}
-            {activeTab === 'individual' && (
+        {/* X-P1-9: confirm the actual send — nothing is recorded as "sent"
+            until the teacher taps "Yes, sent". */}
+        {pendingSendConfirm && (
+          <div className="mx-2.5 sm:mx-3 mb-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl p-2.5 space-y-2 shrink-0">
+            <p className="text-xs font-bold text-amber-800 dark:text-amber-200">
+              {_t(
+                `هل أرسلت الرسالة لـ ${pendingSendConfirm.studentName} على واتساب فعلاً؟`,
+                `Did you actually send the message to ${pendingSendConfirm.studentName} on WhatsApp?`,
+                `Hast du die Nachricht an ${pendingSendConfirm.studentName} wirklich über WhatsApp gesendet?`
+              )}
+            </p>
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleWhatsAppSend('student');
-                }}
-                className="bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs min-h-[40px] whitespace-nowrap shrink-0"
-                title={_t('إرسال نسخة الطالب المنقحة (اليوم والتاريخ + اللي اتشرح + الهومورك الجاي بس)', 'Send clean student version (Date, Topic & Next Homework only)', 'Kurzversion an Schüler senden')}
+                onClick={handleConfirmSent}
+                className="flex-1 py-1.5 px-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer"
               >
-                <Send className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{_t('للطالب نفسه', 'To Student', 'An Schüler')}</span>
+                {_t('✅ نعم، تم الإرسال', '✅ Yes, sent', '✅ Ja, gesendet')}
               </button>
-            )}
-
-            {/* Quick WhatsApp Dispatch Queue Button */}
-            {groupStudents.length > 1 && (
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setShowDispatchQueueModal(true);
-                }}
-                className="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 active:scale-95 text-white font-black text-xs py-2.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs min-h-[40px] whitespace-nowrap shrink-0"
-                title={_t('فتح طابور إرسال رسائل الواتساب المتتالية لجميع الطلاب مع مؤشر إنجاز', 'Open WhatsApp Dispatch Queue for all students', 'WhatsApp-Warteschlange starten')}
+                onClick={() => setPendingSendConfirm(null)}
+                className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
               >
-                <Flame className="w-4 h-4 shrink-0 text-amber-300" />
-                <span className="truncate">{_t('طابور الإرسال ⚡', 'Dispatch Queue ⚡', 'Warteschlange ⚡')}</span>
+                {_t('❌ لا، لم أرسل بعد', '❌ No, not yet', '❌ Nein, noch nicht')}
               </button>
-            )}
+            </div>
           </div>
+        )}
+
+        {/* Footer: one row — back + send (wide) + student + queue icons
+            (redesign removal #12). In bulk mode the big button sends to the
+            WhatsApp group and the student icon disappears. */}
+        <div className="p-2.5 sm:p-3 bg-surface border-t border-surface-border flex items-center gap-2 shrink-0 pb-[max(10px,env(safe-area-inset-bottom,10px))] shadow-lg z-10">
+          {/* Back to the lesson report form (LessonControlModal underneath):
+              dismisses ONLY this send screen — no confirmation — so the
+              teacher can edit grades, attendance and the original text
+              there, then confirm again to return here with the same
+              prepared send. (ArrowRight = back direction in RTL.) */}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleBackToReport();
+            }}
+            className="bg-surface hover:bg-surface-hover active:scale-95 text-primary font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs min-h-[48px] whitespace-nowrap shrink-0 border border-surface-border"
+            title={_t('العودة إلى نموذج التقرير للتعديل (الدرجات والحضور والنص) — الإرسال المُجهَّز محفوظ، ويمكنك التأكيد مرة أخرى بعد التعديل', 'Back to the lesson report form to edit (grades, attendance, text) — the prepared send is kept, confirm again after editing', 'Zurück zum Berichtsformular zum Bearbeiten (Noten, Anwesenheit, Text) – der vorbereitete Versand bleibt erhalten')}
+          >
+            <ArrowRight className="w-4 h-4 shrink-0" />
+            <span className="truncate">{_t('العودة إلى التقرير', 'Back to Report', 'Zurück zum Bericht')}</span>
+          </button>
+
+          {/* Primary WhatsApp Action:
+              - In Group Report Mode (`activeTab === 'bulk'`): HIDE "An Eltern senden"! Show ONLY "An WhatsApp-Gruppe senden".
+              - In Individual Report Mode (`activeTab === 'individual'`): Show "Send to Parent" (or Send via WhatsApp)
+          */}
+          {activeTab === 'bulk' ? (
+            <button
+              id="send-whatsapp-group-btn"
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleWhatsAppSend('group');
+              }}
+              className="flex-1 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs min-h-[48px] whitespace-nowrap"
+              title={_t('إرسال تقرير الحصة لجروب الواتساب', 'Send report to WhatsApp Group', 'Bericht an WhatsApp-Gruppe senden')}
+            >
+              <Users className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                {groupWhatsAppLink
+                  ? t('auto_send_to_whatsapp_group')
+                  : _t('إرسال لجروب الواتساب', 'Send to WhatsApp Group', 'An WhatsApp-Gruppe senden')}
+              </span>
+            </button>
+          ) : (
+            <button
+              id="send-whatsapp-parent-btn"
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleWhatsAppSend('parent');
+              }}
+              className="flex-1 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs min-h-[48px] whitespace-nowrap"
+              title={_t(`إرسال تقرير لولي أمر (${activeStudent?.name || 'الطالب'})`, `Send to parent (${activeStudent?.name || 'Student'})`, `An Eltern senden`)}
+            >
+              <Send className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                {_t('إرسال لولي الأمر', 'Send to Parent', 'An Eltern senden')}
+              </span>
+            </button>
+          )}
+
+          {/* Direct Student WhatsApp Button (individual mode only; sends
+              streamlined student version) — icon only */}
+          {activeTab === 'individual' && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleWhatsAppSend('student');
+              }}
+              className="w-12 h-12 min-h-[48px] bg-surface hover:bg-surface-hover active:scale-95 text-primary rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0 border border-surface-border"
+              title={_t('إرسال نسخة الطالب المنقحة (اليوم والتاريخ + اللي اتشرح + الهومورك الجاي بس)', 'Send clean student version (Date, Topic & Next Homework only)', 'Kurzversion an Schüler senden')}
+            >
+              <User className="w-5 h-5 shrink-0" />
+            </button>
+          )}
+
+          {/* Quick WhatsApp Dispatch Queue Button — icon only */}
+          {groupStudents.length > 1 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowDispatchQueueModal(true);
+              }}
+              className="w-12 h-12 min-h-[48px] bg-surface hover:bg-surface-hover active:scale-95 text-primary rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0 border border-surface-border"
+              title={_t('فتح طابور إرسال رسائل الواتساب المتتالية لجميع الطلاب مع مؤشر إنجاز', 'Open WhatsApp Dispatch Queue for all students', 'WhatsApp-Warteschlange starten')}
+            >
+              <Flame className="w-5 h-5 shrink-0 text-primary" />
+            </button>
+          )}
         </div>
 
       </div>

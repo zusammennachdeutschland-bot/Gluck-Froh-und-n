@@ -935,6 +935,7 @@ public class ZoomSecureBridgePlugin extends Plugin {
         final int repeatInterval = (repeatBoxed != null && repeatBoxed == 2) ? 2 : 1;
         Boolean waitingRoomBoxed = call.getBoolean("waitingRoom", false);
         final boolean waitingRoom = Boolean.TRUE.equals(waitingRoomBoxed);
+        final String autoRecording = "cloud".equals(call.getString("autoRecording", "none")) ? "cloud" : "none";
 
         ioExecutor.execute(() -> {
             try {
@@ -946,6 +947,14 @@ public class ZoomSecureBridgePlugin extends Plugin {
 
                 JSONObject settings = new JSONObject();
                 settings.put("waiting_room", waitingRoom);
+                // OLD-ZOOM-REC: a pre-existing meeting updated via PATCH must get cloud
+                // auto-recording like a newly created one, or its recording never arrives
+                // via Grain. Only ever ADD it: when the caller does not ask for 'cloud',
+                // leave the setting untouched — never send 'none', which would switch off
+                // recording on a meeting that already had it.
+                if ("cloud".equals(autoRecording)) {
+                    settings.put("auto_recording", autoRecording);
+                }
 
                 JSONObject patchBody = new JSONObject();
                 patchBody.put("type", 8);

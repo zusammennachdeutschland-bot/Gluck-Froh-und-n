@@ -370,7 +370,7 @@ export const BulkObservationExportModal: React.FC<BulkObservationExportModalProp
                 onClick={() => setDownloadFilter('printed')}
                 className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-all flex items-center gap-1 cursor-pointer ${
                   downloadFilter === 'printed'
-                    ? 'bg-emerald-600 text-white shadow-2xs'
+                    ? 'bg-primary text-white shadow-2xs'
                     : 'text-text-muted hover:text-text-main'
                 }`}
               >

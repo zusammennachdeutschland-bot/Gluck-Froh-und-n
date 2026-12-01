@@ -310,7 +310,7 @@ export const FinanceRecurring: React.FC = () => {
                     </button>
                     <button 
                       onClick={() => handleMarkPaid(rec)}
-                      className="flex-1 py-1 bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg text-xs font-bold shadow-2xs transition-all cursor-pointer"
+                      className="flex-1 py-1 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-bold shadow-2xs transition-all cursor-pointer"
                     >
                       {_t('تأكيد الدفع', 'Confirm', 'Bestätigen')}
                     </button>

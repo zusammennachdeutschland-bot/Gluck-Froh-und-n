@@ -325,7 +325,7 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => speakGermanText(targetWord)}
-                className="px-4 py-2 bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-sm animate-pulse"
+                className="px-4 py-2 bg-primary text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-sm animate-pulse"
               >
                 <Volume2 className="w-4 h-4" />
                 <span>استمع للنطق الصحيح</span>

@@ -1051,7 +1051,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
                 onClick={() => setOpponentMode('ai')}
                 className={`p-4 rounded-2xl border-2 text-start space-y-1 transition-all cursor-pointer ${
                   opponentMode === 'ai'
-                    ? 'border-sky-400 bg-sky-500/20 shadow-lg'
+                    ? 'border-primary bg-primary/20 shadow-lg'
                     : 'border-white/10 bg-slate-900/60 hover:bg-white/10'
                 }`}
               >
@@ -1103,7 +1103,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
                       onClick={() => setAiDifficulty(lvl.id)}
                       className={`p-3 rounded-2xl border text-center space-y-1 transition-all cursor-pointer ${
                         aiDifficulty === lvl.id
-                          ? 'border-sky-400 bg-sky-500/25 text-white font-black shadow-md'
+                          ? 'border-primary bg-primary/25 text-white font-black shadow-md'
                           : 'border-white/10 bg-slate-900/50 text-slate-300 hover:bg-white/10'
                       }`}
                     >
@@ -1144,7 +1144,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
                 onClick={() => setStarterChoice('O')}
                 className={`p-3 rounded-2xl border-2 text-center transition-all cursor-pointer ${
                   starterChoice === 'O'
-                    ? 'border-sky-400 bg-sky-500/20 text-white font-black'
+                    ? 'border-primary bg-primary/20 text-white font-black'
                     : 'border-white/10 bg-slate-900/60 text-slate-300'
                 }`}
               >
@@ -1236,9 +1236,9 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
           whileHover={{ scale: 1.01 }}
           whileTap={{ scale: 0.98 }}
           onClick={() => startNewMatch(false)}
-          className="w-full py-4 rounded-2xl bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-500 text-slate-950 font-black text-base shadow-xl shadow-amber-500/20 cursor-pointer inline-flex items-center justify-center gap-2.5"
+          className="w-full py-4 rounded-2xl bg-primary hover:bg-primary-hover text-white font-black text-base shadow-xl shadow-primary/20 cursor-pointer inline-flex items-center justify-center gap-2.5"
         >
-          <Play className="w-5 h-5 fill-slate-950" />
+          <Play className="w-5 h-5 fill-white" />
           <span>
             {isRtl
               ? 'ابدأ معركة Ultimate XO الآن! 🚀'
@@ -1807,7 +1807,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => startNewMatch(false)}
-                  className="flex-1 py-3.5 px-5 rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 font-black text-xs sm:text-sm shadow-lg cursor-pointer inline-flex items-center justify-center gap-2"
+                  className="flex-1 py-3.5 px-5 rounded-2xl bg-primary hover:bg-primary-hover text-white font-black text-xs sm:text-sm shadow-lg cursor-pointer inline-flex items-center justify-center gap-2"
                 >
                   <RotateCcw className="w-4 h-4" />
                   <span>{isRtl ? 'العب مرة أخرى' : language === 'de' ? 'Noch einmal' : 'Play Again'}</span>

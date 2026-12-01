@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { LernstudioSet, LernstudioSetKind } from '../../types/lernstudio';
+import { LernstudioSet } from '../../types/lernstudio';
 import { useApp } from '../../context/AppContext';
 import {
   HomeworkAssignment,
@@ -43,6 +43,7 @@ import {
   setHomeworkAssignmentActiveStatus,
   updateHomeworkAssignmentMetadata,
   getPreservedSubmissionsForDeletedAssignments,
+  getLocalSubmissions,
   isHomeworkAutoClosedByDeadline,
   getHomeworkLastRefreshTimestamp,
   ArchivedAssignmentMeta,
@@ -67,8 +68,29 @@ import {
   createCustomVerbGroup,
   verbGroupToLernstudioSet
 } from '../verbGroupSync';
-import { filterLernstudioSetsByQuery } from '../lernstudioTranslations';
+import {
+  buildSelectableHomeworkSets,
+  filterAndSortHomeworkSets,
+  HomeworkSetKindFilter
+} from '../lernstudioTranslations';
 import { buildWhatsAppUrl } from '../../utils/phoneUtils';
+import { loadDiscoveredGrainRecordings } from '../../services/grainService';
+import type { GrainDiscoveredRecording } from '../../types/index';
+import {
+  collectWrongWordsFromSubmissions,
+  mergeReviewLists,
+  pruneLearnedReviewWords,
+  loadReviewList,
+  saveReviewList,
+  loadDismissedReviewKeys,
+  dismissReviewWord,
+  filterDismissedReviewWords,
+  reviewWordToLernstudioItem,
+  normalizeReviewWordKey,
+  filterRecordingsForHomework,
+  toLinkedRecording,
+  type HomeworkReviewWord
+} from '../../utils/homeworkIdeas';
 import { isArticleGameSupported } from '../lernstudioQuestionAdapter';
 import {
   hasGrammarContent,
@@ -167,35 +189,6 @@ function formatDurationAr(seconds?: number): string {
   return rem > 0 ? `${mins} د ${rem} ث` : `${mins} د`;
 }
 
-// Set-picker filters (online homework creation): resolve a set's kind even
-// when setKind was never stored (older / builtin sets), then newest first.
-export type HomeworkSetKindFilter = 'all' | LernstudioSetKind;
-
-export function resolveHomeworkSetKind(set: LernstudioSet): LernstudioSetKind {
-  if (set.setKind) return set.setKind;
-  if (isVerbGroupSet(set)) return 'verb_group';
-  if (isGrammarSet(set)) return 'grammar';
-  if (hasGrammarContent(set)) return 'mixed';
-  return 'vocab';
-}
-
-export function filterAndSortHomeworkSets(
-  source: readonly LernstudioSet[],
-  query: string,
-  kindFilter: HomeworkSetKindFilter
-): LernstudioSet[] {
-  const byQuery = filterLernstudioSetsByQuery(source, query);
-  const byKind =
-    kindFilter === 'all'
-      ? byQuery
-      : byQuery.filter((s) => resolveHomeworkSetKind(s) === kindFilter);
-  return [...byKind].sort((a, b) => {
-    const aTime = a?.createdAt ? Date.parse(a.createdAt) : NaN;
-    const bTime = b?.createdAt ? Date.parse(b.createdAt) : NaN;
-    return (Number.isNaN(bTime) ? 0 : bTime) - (Number.isNaN(aTime) ? 0 : aTime);
-  });
-}
-
 export const LernstudioHomeworkModal: React.FC<Props> = ({
   isOpen,
   onClose,
@@ -256,14 +249,24 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   const [vocabSetSearchQuery, setVocabSetSearchQuery] = useState('');
   // Set-type filter for the single set list (vocab / verbs / grammar / mixed).
   const [setKindFilter, setSetKindFilter] = useState<HomeworkSetKindFilter>('all');
+  // F-P1-8: the selectable source includes pure verb-group sets (vocab/mixed),
+  // which used to live in neither vocabSets nor grammarSets, so the 'أفعال'
+  // filter chip always matched nothing.
   const selectableSetsForSource = useMemo(
-    () => (contentSource === 'grammar' ? grammarSets : vocabSets),
-    [contentSource, grammarSets, vocabSets]
+    () => buildSelectableHomeworkSets(sets, contentSource),
+    [contentSource, sets]
   );
   const filteredVocabSets = useMemo(
     () => filterAndSortHomeworkSets(selectableSetsForSource, vocabSetSearchQuery, setKindFilter),
     [selectableSetsForSource, vocabSetSearchQuery, setKindFilter]
   );
+
+  // A8 — review words the teacher tapped to add (one-tap, suggestion only) +
+  // the persisted per-student 'for review' list shown below.
+  const [selectedReviewWordKeys, setSelectedReviewWordKeys] = useState<string[]>([]);
+  const [reviewWords, setReviewWords] = useState<HomeworkReviewWord[]>([]);
+  // B7 — optional past lesson recording linked to this homework (none by default).
+  const [selectedRecordingId, setSelectedRecordingId] = useState('');
 
   const [verbSubjectPoolMode, setVerbSubjectPoolMode] = useState<'pronouns_and_names' | 'pronouns_only'>(
     'pronouns_and_names'
@@ -314,6 +317,18 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
 
   // Results & Monitoring Tab State
   const [assignmentsList, setAssignmentsList] = useState<any[]>([]);
+  // Idea 9 — ids of sets already sent as homework, so the set picker can mark
+  // them ("مُرسَل كواجب") and the same set isn't sent twice by mistake.
+  // assignmentsList is already loaded in this modal; no new fetching.
+  const assignedSetIds = useMemo(
+    () =>
+      new Set(
+        assignmentsList
+          .map((a) => a.setId || a.setSnapshot?.id)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0)
+      ),
+    [assignmentsList]
+  );
   const [filterGroup, setFilterGroup] = useState<string>('all');
   const [loadingResults, setLoadingResults] = useState(false);
   const [selectedDetails, setSelectedDetails] = useState<any | null>(null);
@@ -365,6 +380,36 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     );
   }, [audienceMode, selectedGroupId, students]);
 
+  // A8 — Arabic gloss lookup for review words, from every set's items.
+  const arabicByGerman = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of sets || []) {
+      for (const it of s?.items || []) {
+        const key = normalizeReviewWordKey(it.german || '');
+        if (key && it.arabic && !map.has(key)) map.set(key, it.arabic);
+      }
+    }
+    return map;
+  }, [sets]);
+
+  // B7 — past Grain/Zoom recordings for this group (matched first, then unmatched).
+  const groupRecordings = useMemo<GrainDiscoveredRecording[]>(() => {
+    if (!isOpen || audienceMode !== 'group' || !selectedGroupId) return [];
+    try {
+      return filterRecordingsForHomework(loadDiscoveredGrainRecordings(), {
+        groupId: selectedGroupId,
+        studentIds: activeSelectedGroupStudents.map((s) => s.id)
+      });
+    } catch {
+      return [];
+    }
+  }, [isOpen, audienceMode, selectedGroupId, activeSelectedGroupStudents]);
+
+  const selectedRecording = useMemo(
+    () => groupRecordings.find((r) => r.id === selectedRecordingId) || null,
+    [groupRecordings, selectedRecordingId]
+  );
+
   // Firebase Auth + Vercel Public Domain State
   const [firebaseUser, setFirebaseUser] = useState<any | null>(null);
   const [vercelDomain] = useState<string>(() => getVercelPublicDomain());
@@ -380,12 +425,31 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       );
     }
     return (
-      vocabSets.find((s) => s.id === selectedSetId) ||
+      selectableSetsForSource.find((s) => s.id === selectedSetId) ||
       (!isVerbGroupSet(defaultSet) ? defaultSet : null) ||
       vocabSets[0] ||
       sets[0]
     );
-  }, [contentSource, grammarSets, vocabSets, sets, selectedSetId, defaultSet]);
+  }, [contentSource, grammarSets, vocabSets, selectableSetsForSource, sets, selectedSetId, defaultSet]);
+
+  // A8 — review words the teacher tapped, as extra homework items. Words that
+  // already exist in the current set are selected via selectedItemIds instead
+  // (see toggleReviewWord), so this only holds words from other sets.
+  const addedReviewItems = useMemo(() => {
+    if (
+      (contentSource !== 'vocab' && contentSource !== 'mixed') ||
+      selectedReviewWordKeys.length === 0
+    ) {
+      return [];
+    }
+    const inSetKeys = new Set(
+      (currentSet?.items || []).map((it) => normalizeReviewWordKey(it.german || ''))
+    );
+    return selectedReviewWordKeys
+      .map((k) => reviewWords.find((w) => w.key === k))
+      .filter((w): w is HomeworkReviewWord => Boolean(w) && !inSetKeys.has(w.key))
+      .map((w) => reviewWordToLernstudioItem(w));
+  }, [contentSource, selectedReviewWordKeys, reviewWords, currentSet]);
 
   // Sync activeTab & contextual defaults when modal opens
   useEffect(() => {
@@ -426,7 +490,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         setQuestionTypes([...GRAMMAR_HOMEWORK_QUESTION_TYPES]);
       } else {
         setContentSource((prev) => (prev === 'verb' && !defaultSet ? 'verb' : 'vocab'));
-        if ((!selectedSetId || !vocabSets.some((s) => s.id === selectedSetId)) && (defaultSet || vocabSets[0])) {
+        if ((!selectedSetId || !selectableSetsForSource.some((s) => s.id === selectedSetId)) && (defaultSet || vocabSets[0])) {
           setSelectedSetId((!isVerbGroupSet(defaultSet) ? defaultSet?.id : undefined) || vocabSets[0]?.id || '');
         }
         setQuestionTypes([...DEFAULT_HOMEWORK_QUESTION_TYPES]);
@@ -450,6 +514,53 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     setSelectedGrammarExerciseIds(gramEx.map((ex) => ex.id));
     setQuestionTypeCounts({});
   }, [currentSet?.id]);
+
+  // A8 — rebuild the persisted per-student 'for review' lists from past
+  // submissions whenever the modal opens for a group: fresh wrong words merge
+  // in, words answered correctly since drop out, teacher-dismissed words stay out.
+  useEffect(() => {
+    if (!isOpen) return;
+    setSelectedReviewWordKeys([]);
+    setSelectedRecordingId('');
+    if (audienceMode !== 'group' || !selectedGroupId) {
+      setReviewWords([]);
+      return;
+    }
+    const groupStudents = studentsRef.current.filter(
+      (s) => !s.deleted && s.status !== 'archived' && s.groupId === selectedGroupId
+    );
+    if (groupStudents.length === 0) {
+      setReviewWords([]);
+      return;
+    }
+    let allSubs: HomeworkSubmission[] = [];
+    try {
+      allSubs = getLocalSubmissions();
+    } catch {
+      allSubs = [];
+    }
+    const merged: HomeworkReviewWord[] = [];
+    for (const st of groupStudents) {
+      const dismissed = loadDismissedReviewKeys(st.id);
+      const fresh = filterDismissedReviewWords(
+        collectWrongWordsFromSubmissions(allSubs, {
+          studentIds: [st.id],
+          arabicByGerman
+        }),
+        dismissed
+      );
+      const next = filterDismissedReviewWords(
+        mergeReviewLists(
+          pruneLearnedReviewWords(loadReviewList(st.id), allSubs, { studentIds: [st.id] }),
+          fresh
+        ),
+        dismissed
+      );
+      saveReviewList(st.id, next);
+      merged.push(...next);
+    }
+    setReviewWords(mergeReviewLists(merged));
+  }, [isOpen, audienceMode, selectedGroupId, arabicByGerman]);
 
   useEffect(() => {
     if (defaultSet?.id && !isVerbGroupSet(defaultSet)) {
@@ -627,12 +738,12 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       }
     } else if (nextSource === 'verb' || nextSource === 'mixed') {
       setQuestionTypes([...VERB_HOMEWORK_QUESTION_TYPES]);
-      if (nextSource === 'mixed' && vocabSets.length > 0 && !vocabSets.some((s) => s.id === selectedSetId)) {
+      if (nextSource === 'mixed' && vocabSets.length > 0 && !selectableSetsForSource.some((s) => s.id === selectedSetId)) {
         setSelectedSetId(vocabSets[0].id);
       }
     } else {
       setQuestionTypes([...DEFAULT_HOMEWORK_QUESTION_TYPES]);
-      if (vocabSets.length > 0 && !vocabSets.some((s) => s.id === selectedSetId)) {
+      if (vocabSets.length > 0 && !selectableSetsForSource.some((s) => s.id === selectedSetId)) {
         setSelectedSetId(vocabSets[0].id);
       }
     }
@@ -790,6 +901,46 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     });
   };
 
+  // A8 — one-tap add of a review word (suggestion only, never auto-added):
+  // if the word already exists in the current set, select it there; otherwise
+  // stage it as an extra homework item. Tapping an already-added word that
+  // lives outside the set removes it again.
+  const toggleReviewWord = (word: HomeworkReviewWord) => {
+    const setItem = currentSet?.items?.find(
+      (it) => normalizeReviewWordKey(it.german || '') === word.key
+    );
+    if (setItem) {
+      setSelectedItemIds((prev) =>
+        prev.includes(setItem.id) ? prev : [...prev, setItem.id]
+      );
+      return;
+    }
+    setSelectedReviewWordKeys((prev) =>
+      prev.includes(word.key) ? prev.filter((k) => k !== word.key) : [...prev, word.key]
+    );
+  };
+
+  const isReviewWordAdded = (word: HomeworkReviewWord): boolean => {
+    const setItem = currentSet?.items?.find(
+      (it) => normalizeReviewWordKey(it.german || '') === word.key
+    );
+    if (setItem) return selectedItemIds.includes(setItem.id);
+    return selectedReviewWordKeys.includes(word.key);
+  };
+
+  // A8 — remove a word from every group student's persisted review list.
+  const removeReviewWord = (word: HomeworkReviewWord) => {
+    for (const st of activeSelectedGroupStudents) {
+      dismissReviewWord(st.id, word.key);
+      saveReviewList(
+        st.id,
+        loadReviewList(st.id).filter((w) => w.key !== word.key)
+      );
+    }
+    setReviewWords((prev) => prev.filter((w) => w.key !== word.key));
+    setSelectedReviewWordKeys((prev) => prev.filter((k) => k !== word.key));
+  };
+
   const toggleGrammarExerciseItem = (id: string) => {
     setSelectedGrammarExerciseIds((prev) => {
       if (prev.includes(id)) {
@@ -803,7 +954,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   const effectiveVocabCount =
     contentSource === 'verb' || contentSource === 'grammar'
       ? 0
-      : Math.max(0, selectedItemIds.length || currentSet?.items?.length || 0);
+      : Math.max(0, selectedItemIds.length || currentSet?.items?.length || 0) +
+        addedReviewItems.length;
   const effectiveVerbCount =
     contentSource === 'vocab' || contentSource === 'grammar' ? 0 : resolvedSelectedVerbs.length;
   const effectiveGrammarCount =
@@ -943,8 +1095,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         contentSource === 'verb' || contentSource === 'grammar'
           ? []
           : chosenVocabItems.length > 0
-          ? chosenVocabItems
-          : currentSet?.items || [];
+          ? [...chosenVocabItems, ...addedReviewItems]
+          : [...(currentSet?.items || []), ...addedReviewItems];
 
       const finalVerbs =
         contentSource === 'vocab' || contentSource === 'grammar' ? [] : resolvedSelectedVerbs;
@@ -1010,6 +1162,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         audienceMode,
         groupId: isGroupMode ? selectedGroupId : '',
         itemIds: finalItems.map((item) => item.id),
+        reviewItemIds: addedReviewItems.map((it) => it.id),
+        recordingId: selectedRecording?.id || '',
         verbIds: finalVerbs.map((v) => v.id),
         grammarIds: finalGrammarExercises.map((ex) => ex.id),
         questionTypes: activeQuestionTypesForSource,
@@ -1094,6 +1248,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         title: title.trim() || defaultTitle,
         contentSource,
         ...(contentSource !== 'verb' && currentSet?.id ? { setId: currentSet.id } : {}),
+        // B7 — optional past lesson recording (none by default).
+        ...(selectedRecording ? { linkedRecording: toLinkedRecording(selectedRecording) } : {}),
         ...(selectedVerbGroupIds.length > 0 ? { selectedVerbGroupIds: [...selectedVerbGroupIds] } : {}),
         ...(finalVerbs.length > 0 ? { selectedVerbIds: finalVerbs.map((v) => v.id) } : {}),
         ...(immutableVerbSnapshot ? { verbSnapshot: immutableVerbSnapshot } : {}),
@@ -1766,8 +1922,12 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                               contentSource === 'grammar' || isPureGrammarSet(s)
                                 ? `${exCount} تمرين قواعد`
                                 : `${s.items?.length || 0} كلمة${exCount > 0 ? ` + ${exCount} قواعد` : ''}`;
+                            // Idea 9 — mark sets already sent as homework so the
+                            // teacher doesn't send the same set twice by mistake.
+                            const alreadySentAsHomework = assignedSetIds.has(s.id);
                             return (
                               <option key={s.id} value={s.id}>
+                                {alreadySentAsHomework ? '✓ مُرسَل كواجب · ' : ''}
                                 {s.title} ({countText})
                                 {s.createdByTeacherName ? ` — أ. ${s.createdByTeacherName}` : ''}
                               </option>
@@ -1775,6 +1935,11 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           })
                         )}
                       </select>
+                      {selectedSetId && assignedSetIds.has(selectedSetId) && (
+                        <p className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                          ✓ هذا السيت مُرسَل كواجب من قبل — تأكد قبل إعادة إرساله
+                        </p>
+                      )}
                     </div>
                   ) : (
                     <div className="space-y-1">
@@ -2094,6 +2259,33 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                   </div>
                 )}
 
+                {/* 1b. Optional lesson recording link (B7) — none by default. */}
+                {audienceMode === 'group' && groupRecordings.length > 0 && (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-text-main flex items-center gap-1.5">
+                      <span>🎥</span>
+                      <span>تسجيل الحصة (اختياري):</span>
+                    </label>
+                    <select
+                      value={selectedRecordingId}
+                      onChange={(e) => setSelectedRecordingId(e.target.value)}
+                      className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary"
+                    >
+                      <option value="">— بدون تسجيل —</option>
+                      {groupRecordings.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.title}
+                          {r.startDatetime ? ` — ${r.startDatetime.slice(0, 10)}` : ''}
+                          {r.sourcePlatform === 'google_meet' ? ' (Meet)' : r.sourcePlatform === 'zoom' ? ' (Zoom)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-text-muted">
+                      لو اخترت تسجيلاً، سيظهر لولي الأمر في البوابة «شاهد التسجيل أولاً ثم حل الواجب» قبل زر فتح الواجب.
+                    </p>
+                  </div>
+                )}
+
                 {/* 2. Custom Title & Max Attempts Row */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="space-y-1 sm:col-span-2">
@@ -2404,6 +2596,63 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                     </div>
                   )}
 
+                {/* 5a. Words for review, from past wrong answers (A8) — suggestion only. */}
+                {audienceMode === 'group' &&
+                  (contentSource === 'vocab' || contentSource === 'mixed') &&
+                  reviewWords.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-bold text-text-main">
+                          🔁 كلمات للمراجعة ({reviewWords.length}) — من أخطاء سابقة:
+                        </label>
+                        <span className="text-[10.5px] font-bold text-text-muted">
+                          اضغط على كلمة لإضافتها للواجب (اختياري)
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto p-2 bg-surface-hover rounded-xl border border-surface-border">
+                        {reviewWords.map((w) => {
+                          const added = isReviewWordAdded(w);
+                          return (
+                            <span
+                              key={w.key}
+                              className={`inline-flex items-center gap-1 rounded-lg text-xs font-bold transition-all ${
+                                added
+                                  ? 'bg-amber-500 text-white'
+                                  : 'bg-surface text-text-muted border border-surface-border'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => toggleReviewWord(w)}
+                                className="px-2.5 py-1 cursor-pointer flex items-center gap-1"
+                                title={
+                                  added
+                                    ? 'مضافة للواجب — اضغط مرة أخرى لإزالتها (لو كانت من خارج المجموعة)'
+                                    : 'أضف هذه الكلمة للواجب'
+                                }
+                              >
+                                <span>{w.germanWord}</span>
+                                {w.arabic ? (
+                                  <span className="text-[10px] opacity-75">({w.arabic})</span>
+                                ) : null}
+                                <span className="text-[10px] opacity-75">×{w.incorrectCount}</span>
+                                {added ? <span aria-hidden>✓</span> : null}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeReviewWord(w)}
+                                className="pr-1 pl-1.5 py-1 cursor-pointer opacity-70 hover:opacity-100"
+                                title="إزالة من قائمة المراجعة"
+                              >
+                                ✕
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                 {/* 5b. Grammar Exercises & Study Cards Selector */}
                 {(contentSource === 'grammar' ||
                   (contentSource !== 'verb' &&
@@ -2494,11 +2743,11 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         </span>
                       ) : contentSource === 'mixed' ? (
                         <span>
-                          ({selectedItemIds.length} كلمة + {effectiveVerbCount} فعل عبر {activeQuestionTypesForSource.length} مراحل)
+                          ({selectedItemIds.length + addedReviewItems.length} كلمة + {effectiveVerbCount} فعل عبر {activeQuestionTypesForSource.length} مراحل)
                         </span>
                       ) : (
                         <span>
-                          ({selectedItemIds.length} كلمة × {activeQuestionTypesForSource.length} مراحل)
+                          ({selectedItemIds.length + addedReviewItems.length} كلمة × {activeQuestionTypesForSource.length} مراحل)
                         </span>
                       )}
                     </div>
@@ -2585,7 +2834,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         readOnly
                         dir="ltr"
                         value={createdShareLink}
-                        className="bg-transparent text-text-main font-mono text-xs flex-1 outline-none truncate"
+                        className="bg-transparent text-text-main font-mono text-xs flex-1 outline-none truncate focus-visible:ring-2 focus-visible:ring-primary rounded"
                       />
                       <button
                         onClick={() => handleCopy(createdShareLink, 'created')}
@@ -3464,7 +3713,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         <select
                           value={filterGroup}
                           onChange={(e) => setFilterGroup(e.target.value)}
-                          className="bg-transparent text-text-main font-bold text-xs outline-none cursor-pointer"
+                          className="bg-transparent text-text-main font-bold text-xs outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-primary rounded"
                         >
                           <option value="all">كل الواجبات</option>
                           <option value="open_only">🌍 مفتوح لأي اسم</option>

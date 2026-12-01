@@ -1705,7 +1705,7 @@ export const SchoolScheduleView: React.FC = () => {
                       onClick={() => setCustomDayKey(d.key)}
                       className={`py-1.5 px-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer text-center ${
                         customDayKey === d.key 
-                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs font-black' 
+                          ? 'bg-primary text-white border-primary shadow-2xs font-black'
                           : 'bg-surface hover:bg-surface-hover text-text-muted border-surface-border'
                       }`}
                     >
@@ -2500,7 +2500,7 @@ export const SchoolScheduleView: React.FC = () => {
                     onClick={() => setSelectedClassForHod(cls)}
                     className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer shrink-0 ${
                       selectedClassForHod === cls
-                        ? 'bg-emerald-600 text-white shadow-xs'
+                        ? 'bg-primary text-white shadow-xs'
                         : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                     }`}
                   >

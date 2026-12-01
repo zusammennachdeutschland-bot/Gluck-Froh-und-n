@@ -412,14 +412,19 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   }, [selectedLesson.id]);
 
   const handlePick = (opt: string) => {
+    // X-P2-4: never stamp a bare https://grain.com link as a confirmed
+    // match. This fallback only runs when grainMeta is undefined, i.e. there
+    // is no recording evidence at all — so the match stays unconfirmed and
+    // recordingUrl stays empty (the parent-side rejection in grainService
+    // already refuses a bare grain.com URL for parents).
     const baseMeta: GrainLessonMetadata = grainMeta || {
       recordingId: draft?.recordingId || '',
       recordingTitle: selectedLesson.title || 'Grain Recording',
       startTimestamp: new Date().toISOString(),
       durationMinutes: selectedLesson.durationMinutes || 60,
-      recordingUrl: grainMeta?.recordingUrl || 'https://grain.com',
+      recordingUrl: '',
       source: 'zoom',
-      matchingStatus: 'confirmed',
+      matchingStatus: 'unconfirmed',
       confirmedLessonId: selectedLesson.id,
       lastSyncedAt: new Date().toISOString()
     };
@@ -448,10 +453,10 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   };
 
   return (
-    <div className="rounded-xl border border-purple-200 dark:border-purple-800/60 bg-purple-50/60 dark:bg-purple-950/30 p-2.5 space-y-1.5">
+    <div className="rounded-xl border border-primary/30 bg-primary-soft p-2.5 space-y-1.5">
       <div className="flex items-center gap-1.5">
-        <Sparkles className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
-        <span className="text-[11px] font-black text-purple-900 dark:text-purple-200">
+        <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
+        <span className="text-[11px] font-black text-text-main">
           {_t('عنوان الحصة من Grain — دوس على واحد يتعيّن عنوان للحصة ويتحط في "ما تم شرحه"', 'Lesson title from Grain — tap one to set it as the lesson title and fill "What was taught"', 'Stundentitel von Grain — antippen, um ihn als Titel zu übernehmen')}
         </span>
       </div>
@@ -521,14 +526,14 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
               onClick={() => handlePick(opt)}
               className={`w-full text-start px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition-all cursor-pointer flex items-start gap-1.5 ${
                 appliedTitle === opt
-                  ? 'bg-emerald-500/10 border-emerald-500/50 text-emerald-700 dark:text-emerald-300'
+                  ? 'bg-primary/10 border-primary/50 text-primary dark:text-primary'
                   : 'bg-surface hover:bg-surface-hover border-surface-border text-text-main'
               }`}
             >
               {appliedTitle === opt ? (
                 <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
               ) : (
-                <span className="text-purple-500 shrink-0 mt-0.5">•</span>
+                <span className="text-primary shrink-0 mt-0.5">•</span>
               )}
               <span>{appliedTitle === opt ? `${opt} ✓` : opt}</span>
             </button>

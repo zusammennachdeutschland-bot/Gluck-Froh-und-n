@@ -12,6 +12,7 @@ import {
 } from '../utils/lessonHomeworkLinkUtils';
 import { buildOnlineAwareHomeworkFollowUps } from '../utils/homeworkFollowUpUtils';
 import { buildQueueMessageForStudent } from '../utils/whatsappQueueUtils';
+import { resolveSavedReportHomework } from '../components/LessonControlModal';
 
 console.log('Running Lesson-Homework & Reports Integration Tests...');
 
@@ -645,6 +646,52 @@ function makeSubmission(overrides: Partial<HomeworkSubmission> = {}): HomeworkSu
   });
   assert.ok(!msgRevoked.includes('Herr-Abdul-rahman'));
   assert.ok(msgRevoked.includes('حفظ كلمات الدرس الثالث'));
+}
+
+// 8. X-P2-17: empty homework/explanation fields save NO invented text —
+// no default homework sentence, no default "lesson explained" sentence, and
+// no 'assigned' status when nothing was set (the parent must not be told
+// homework was assigned, and the portal must not show it).
+{
+  const empty = resolveSavedReportHomework({
+    nextHomework: '',
+    whatWasTaught: '',
+    hasAttachedOnlineHomework: false
+  });
+  assert.equal(empty.homeworkText, '');
+  assert.equal(empty.taughtText, '');
+  assert.equal(empty.homeworkStatus, 'none');
+  assert.ok(!empty.homeworkText.includes('مراجعة'));
+  assert.ok(!empty.taughtText.includes('تم شرح'));
+
+  // Whitespace-only fields are empty too.
+  const blank = resolveSavedReportHomework({
+    nextHomework: '   ',
+    whatWasTaught: '  ',
+    hasAttachedOnlineHomework: false
+  });
+  assert.equal(blank.homeworkText, '');
+  assert.equal(blank.taughtText, '');
+  assert.equal(blank.homeworkStatus, 'none');
+
+  // Positive control: written homework still saves as assigned, verbatim.
+  const written = resolveSavedReportHomework({
+    nextHomework: 'حفظ كلمات الدرس الثالث',
+    whatWasTaught: 'شرح أدوات التعريف der die das',
+    hasAttachedOnlineHomework: false
+  });
+  assert.equal(written.homeworkText, 'حفظ كلمات الدرس الثالث');
+  assert.equal(written.taughtText, 'شرح أدوات التعريف der die das');
+  assert.equal(written.homeworkStatus, 'assigned');
+
+  // Attached online homework counts as assigned even with no written text.
+  const online = resolveSavedReportHomework({
+    nextHomework: '',
+    whatWasTaught: 'شرح أدوات التعريف',
+    hasAttachedOnlineHomework: true
+  });
+  assert.equal(online.homeworkText, '');
+  assert.equal(online.homeworkStatus, 'assigned');
 }
 
 console.log('✅ All Lesson-Homework & Reports Integration Tests PASSED!');

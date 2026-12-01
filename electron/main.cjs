@@ -844,6 +844,9 @@ function registerZoomSecureIpcHandlers() {
     };
     if (topic) patchBody.topic = topic;
     if (startTime) patchBody.start_time = startTime;
+    // OLD-ZOOM-REC: pass auto-recording through on PATCH (cloud only — never
+    // send 'none', which would switch off recording on a meeting that had it).
+    if (payload?.autoRecording === 'cloud') patchBody.settings.auto_recording = 'cloud';
     const apiRes = await performElectronZoomFetch(`${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}`, {
       method: 'PATCH',
       headers: { Authorization: `Bearer ${tokenRes.accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
