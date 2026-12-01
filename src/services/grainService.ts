@@ -2739,6 +2739,134 @@ function normalizeNameForComparison(name?: string | null): string {
  * - If a recurring schedule changes, asks for confirmation once (`needs_confirmation`) instead of silently learning the new schedule.
  * - If the match is strong, unambiguous, and backed by an active confirmed recurring rule, marks it `'automatically_matched'`.
  */
+/**
+ * Cancelled-lesson detection (2026-12-01, Abdo's Grain-library complaint):
+ * a recording that belongs to a CANCELLED lesson must never be searched for,
+ * matched, or shown on the Grain recordings page. Cancelled lessons are
+ * already excluded from the matcher's candidates (activeLessons filter), so
+ * such a recording would otherwise land in the review queue as "unmatched"
+ * and keep asking for review. This helper identifies it — using ONLY
+ * programmatic identifiers (Zoom meeting ID, Meet code, calendar UID, or
+ * the standardized topic) on the SAME date and group — and the matcher flags
+ * it via `cancelledLessonId` so the library drops it. Date/time alone is
+ * never enough (same rule as the matcher itself).
+ */
+export function findCancelledLessonForRecording(
+  recording: {
+    startDatetime: string;
+    title?: string;
+    calendarEventTitle?: string;
+    zoomMeetingId?: string;
+    zoomMeetingUrl?: string;
+    meetCode?: string;
+    calendarEventUid?: string;
+  },
+  lessons: Lesson[],
+  groups: Group[],
+  weeklySessions: GroupWeeklySession[],
+  zoomHistory: ZoomMeetingHistory[]
+): Lesson | undefined {
+  const cancelled = (lessons || []).filter((l) => l && !l.deleted && l.status === 'cancelled');
+  if (cancelled.length === 0) return undefined;
+  const recTime = formatLocalYmdAndTimeFromIso(recording.startDatetime);
+  if (!recTime.valid) return undefined;
+  const parsedTopic =
+    parseStandardizedZoomTopic(recording.title) ||
+    parseStandardizedZoomTopic(recording.calendarEventTitle);
+  const grainZoomId =
+    extractNumericZoomMeetingId(recording.zoomMeetingId) ||
+    normalizeZoomMeetingUrl(recording.zoomMeetingUrl)?.meetingId ||
+    extractNumericZoomMeetingId(recording.zoomMeetingUrl);
+  const grainMeetCode =
+    normalizeMeetCode(recording.meetCode) || normalizeMeetCode(recording.zoomMeetingUrl);
+  const cleanUid = String(recording.calendarEventUid || '').trim();
+  const activeGroups = (groups || []).filter((g) => g && !g.deleted);
+  const sessions = (weeklySessions || []).filter((s) => s && !s.deleted);
+  const history = (zoomHistory || []).filter((h) => h && !h.deleted);
+  const topicMinutes = (() => {
+    if (!parsedTopic) return -1;
+    const [h, m] = parsedTopic.startTime.split(':').map(Number);
+    return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : -1;
+  })();
+
+  for (const lesson of cancelled) {
+    // Same local date only: a cancelled lesson on another date is a
+    // different lesson, and date/time alone never identifies a recording.
+    const lessonTime = parseLessonDateTimeMinutes(lesson.date, lesson.time);
+    if (!lessonTime.valid || lessonTime.dateYmd !== recTime.dateYmd) continue;
+    const group = activeGroups.find((g) => g.id === lesson.groupId);
+    const groupSessions = sessions.filter((s) => s.groupId === lesson.groupId);
+    const slotSession = groupSessions.find(
+      (s) =>
+        s.weekday === lessonTime.weekday &&
+        Math.abs(
+          Number(s.startTime.slice(0, 2)) * 60 +
+            Number(s.startTime.slice(3, 5)) -
+            lessonTime.minutesOfDay
+        ) <= 30
+    );
+
+    // 1. Zoom meeting ID: the lesson's slot session, the lesson/group link,
+    //    or the immutable Zoom history for the group.
+    let zoomMatched = false;
+    if (grainZoomId) {
+      const effectiveLessonZoomId =
+        slotSession?.zoomMeetingId ||
+        normalizeZoomMeetingUrl(
+          lesson.zoomMeetingLink || lesson.meetingLink || group?.zoomLink || ''
+        )?.meetingId;
+      if (effectiveLessonZoomId && effectiveLessonZoomId === grainZoomId) zoomMatched = true;
+      else if (
+        history.some(
+          (h) =>
+            h.groupId === lesson.groupId &&
+            (h.previousZoomMeetingId === grainZoomId || h.newZoomMeetingId === grainZoomId)
+        )
+      ) {
+        zoomMatched = true;
+      }
+    }
+
+    // 2. Meet code: the group's one stable Meet link identifies the group;
+    //    the slot is disambiguated by the same-date requirement above.
+    const rawLessonMeet =
+      lesson.meetingLink ||
+      lesson.zoomMeetingLink ||
+      getGroupMeetingLink(group) ||
+      slotSession?.zoomJoinUrl ||
+      '';
+    const lessonMeetCode = normalizeMeetCode(rawLessonMeet);
+    const meetMatched = Boolean(grainMeetCode && lessonMeetCode && grainMeetCode === lessonMeetCode);
+
+    // 3. Calendar UID: the slot session's Google iCalUID.
+    const uidMatched = Boolean(
+      cleanUid &&
+        slotSession &&
+        (slotSession.calendarEventUid === cleanUid ||
+          (slotSession.googleCalendarIcalUid
+            ? slotSession.googleCalendarIcalUid === cleanUid
+            : false))
+    );
+
+    // 4. Standardized topic: same group name + start time + weekday, same date.
+    let topicMatched = false;
+    if (parsedTopic && topicMinutes >= 0) {
+      const topicGroupNorm = normalizeNameForComparison(parsedTopic.groupName);
+      const lessonGroupNorm = normalizeNameForComparison(group?.name || lesson.groupName || '');
+      topicMatched = Boolean(
+        topicGroupNorm &&
+          lessonGroupNorm &&
+          topicGroupNorm === lessonGroupNorm &&
+          topicMinutes === lessonTime.minutesOfDay &&
+          parsedTopic.weekdayIndex === lessonTime.weekday
+      );
+    }
+
+    if (zoomMatched || meetMatched || uidMatched || topicMatched) return lesson;
+  }
+  return undefined;
+}
+
 export function evaluateRecordingMatchAgainstLessons(
   recording: {
     id: string;
@@ -2795,6 +2923,7 @@ export function evaluateRecordingMatchAgainstLessons(
       durationMinutes,
       shareAccessClassification: 'link_unavailable',
       matchStatus: 'inaccessible',
+      cancelledLessonId: undefined,
       confidenceScore: 0,
       confidenceLevel: 'low',
       matchReasons: ['Recording URL is missing or inaccessible in Grain.'],
@@ -3422,6 +3551,7 @@ export function evaluateRecordingMatchAgainstLessons(
       durationMinutes,
       shareAccessClassification: effectiveShareClassification,
       matchStatus: 'already_linked',
+      cancelledLessonId: undefined,
       suggestedLessonId: alreadyLinkedLesson.id,
       confirmedLessonId: alreadyLinkedLesson.id,
       matchedGroupId: alreadyLinkedLesson.groupId || undefined,
@@ -3447,14 +3577,32 @@ export function evaluateRecordingMatchAgainstLessons(
   }
 
   if (candidates.length === 0) {
+    // A cancelled lesson's recording must never be searched for, matched, or
+    // shown: if the recording's programmatic identifiers point at a cancelled
+    // lesson (same date + Zoom ID / Meet code / calendar UID / standardized
+    // topic), flag it so the library drops it instead of asking for review.
+    // It is NOT a candidate — matchStatus stays 'unmatched' with no
+    // suggestion and no confidence.
+    const cancelledLesson = findCancelledLessonForRecording(
+      recording,
+      lessons,
+      groups,
+      weeklySessions,
+      zoomHistory
+    );
     return {
       ...recording,
       durationMinutes,
       shareAccessClassification: effectiveShareClassification,
       matchStatus: 'unmatched',
+      cancelledLessonId: cancelledLesson?.id,
       confidenceScore: 0,
       confidenceLevel: 'low',
-      matchReasons: ['No scheduled lesson matched the recording date and time window.'],
+      matchReasons: cancelledLesson
+        ? [
+            `Recording belongs to cancelled lesson "${cancelledLesson.title || cancelledLesson.groupName || ''}" (${cancelledLesson.date}) — hidden from the Grain library.`
+          ]
+        : ['No scheduled lesson matched the recording date and time window.'],
       candidates: [],
       workflowStatuses: ['needs_teacher_confirmation'],
       lastSyncedAt: new Date().toISOString()
@@ -3472,6 +3620,7 @@ export function evaluateRecordingMatchAgainstLessons(
       durationMinutes,
       shareAccessClassification: effectiveShareClassification,
       matchStatus: 'multiple_possible_lessons',
+      cancelledLessonId: undefined,
       suggestedLessonId: candidates[0].lessonId,
       matchedGroupId: candidates[0].groupId,
       matchedGroupName: candidates[0].groupName,
@@ -3501,6 +3650,7 @@ export function evaluateRecordingMatchAgainstLessons(
       durationMinutes,
       shareAccessClassification: effectiveShareClassification,
       matchStatus: 'needs_confirmation',
+      cancelledLessonId: undefined,
       suggestedLessonId: best.lessonId,
       matchedGroupId: best.groupId,
       matchedGroupName: best.groupName,
@@ -3535,6 +3685,7 @@ export function evaluateRecordingMatchAgainstLessons(
       durationMinutes,
       shareAccessClassification: effectiveShareClassification,
       matchStatus: 'automatically_matched',
+      cancelledLessonId: undefined,
       suggestedLessonId: best.lessonId,
       matchedGroupId: best.groupId,
       matchedGroupName: best.groupName,
@@ -3569,6 +3720,7 @@ export function evaluateRecordingMatchAgainstLessons(
     durationMinutes,
     shareAccessClassification: effectiveShareClassification,
     matchStatus: status,
+    cancelledLessonId: undefined,
     suggestedLessonId: best.lessonId,
     matchedGroupId: best.groupId,
     matchedGroupName: best.groupName,

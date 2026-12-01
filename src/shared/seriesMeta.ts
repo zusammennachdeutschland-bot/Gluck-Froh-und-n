@@ -12,7 +12,6 @@ export type SeriesId =
   | 'dabei'
   | 'beste_freunde'
   | 'deutsch_profis'
-  | 'menschen'
   | 'schritte'
   | 'ping_pong'
   | 'general';
@@ -22,7 +21,6 @@ export const SERIES_IDS: SeriesId[] = [
   'dabei',
   'beste_freunde',
   'deutsch_profis',
-  'menschen',
   'schritte',
   'ping_pong',
   'general'
@@ -102,16 +100,12 @@ export const SERIES_META: Record<SeriesId, SeriesMeta> = {
     maxLevel: 'A2',
     stages: CEFR_STAGES
   },
-  menschen: {
-    id: 'menschen',
-    nameAr: 'Menschen',
-    nameDe: 'Menschen',
-    color: '#dc2626',
-    publisher: 'Hueber',
-    ageGroup: 'كبار 16+',
-    maxLevel: 'A2',
-    stages: CEFR_STAGES
-  },
+  // Menschen was removed 2026-12-01 (Abdo's decision, "شيلها"): it is an
+  // adult Hueber book (16+) and the app is for kids. Do NOT re-add it.
+  // Sets created before the removal with series 'menschen' are NOT deleted:
+  // isSeriesId('menschen') is now false, so getSetSeriesKey falls them
+  // back to 'mine' (teacher sets) / 'general' (builtin sets) and
+  // sanitizeSeriesEdition maps them to 'general' — they stay reachable.
   schritte: {
     id: 'schritte',
     nameAr: 'Schritte',

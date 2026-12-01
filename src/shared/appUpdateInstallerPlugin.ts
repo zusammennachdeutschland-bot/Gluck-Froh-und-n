@@ -6,23 +6,23 @@
  *  1. downloadApk — streams the release APK into the app cache dir.
  *  2. installApk — opens the Android system install intent for that file.
  *
- * X-P2-10 status (2026-12-01): the download phase can show the APK SIZE
- * (see fetchApkAssetSize below — it comes from the public GitHub Releases
- * API, which the app already queries from JS), but LIVE PROGRESS and CANCEL
- * are NOT possible from this layer, for two verified reasons:
- *  1. The native plugin resolves downloadApk only once, at completion — it
- *     emits no progress events and has no cancel method
- *     (AppUpdateInstallerPlugin.java: no notifyListeners, no cancel).
- *     Adding them needs a Java change (outside the JS-only fix scope).
- *  2. A JS streaming fetch (ReadableStream) cannot replace it: the APK
- *     download URL 302-redirects to release-assets.githubusercontent.com,
- *     whose responses carry NO `access-control-allow-origin` header
- *     (verified 2026-12-01 with an Origin header sent) — so a WebView
- *     fetch is rejected by CORS, and `mode: 'no-cors'` yields an opaque
- *     response with an unreadable body. CapacitorHttp is not enabled in
- *     capacitor.config.ts, so fetch is not natively intercepted either.
- *  The card therefore shows the real size + elapsed seconds during the
- *  download (honest, live feedback) instead of a fake progress bar.
+ * X-P2-10 status (2026-12-01): LIVE PROGRESS + CANCEL are now implemented
+ * by a Java change (AppUpdateInstallerPlugin.java): the native download
+ * emits `downloadProgress` events ({ bytes, total, percent }) while it
+ * streams, and `cancelDownload` aborts it mid-stream (the original
+ * downloadApk call then rejects with DOWNLOAD_CANCELLED and the partial
+ * file is deleted). The JS streaming-fetch route stays impossible (CORS
+ * on release-assets.githubusercontent.com, CapacitorHttp not enabled),
+ * so the native plugin remains the only download path. The card ALWAYS
+ * shows a progress bar while downloading: determinate with "X MB of
+ * Y MB · N%" when the total is known (native Content-Length first,
+ * release asset size as fallback — resolveDownloadTotal /
+ * computeDownloadPercent), indeterminate with downloaded MB + elapsed
+ * seconds when the total is genuinely unknown. Never a fake %.
+ *
+ * Java note: the native request sends `Accept-Encoding: identity` so
+ * Android's transparent gzip handling cannot strip the Content-Length
+ * (without it the total came back -1 and the bar never appeared).
  *
  * Android always shows its own install confirmation ("هل تريد تثبيت هذا
  * التطبيق؟") and, on first use, the "allow installs from this app" system
@@ -42,11 +42,36 @@ export interface AppUpdateInstallerPlugin {
     fileName: string;
     bytes: number;
   }>;
+  /**
+   * X-P2-10: abort the in-progress download, if any. Resolves at once
+   * with { cancelled } — the original downloadApk call then rejects with
+   * DOWNLOAD_CANCELLED and the partial file is deleted. A call with no
+   * download running resolves { cancelled: false }.
+   */
+  cancelDownload(): Promise<{ cancelled: boolean }>;
   installApk(options: { fileName: string }): Promise<{
     started: boolean;
     needsUnknownSourcesPermission: boolean;
   }>;
   openUnknownSourcesSettings(): Promise<{ opened: boolean }>;
+  /**
+   * X-P2-10: live progress events from the native download. `percent` is
+   * -1 when the server sent no Content-Length (bytes still counts up).
+   * Emitted at most every ~250 ms, plus a final 100% on completion.
+   */
+  addListener?(
+    eventName: 'downloadProgress',
+    listenerFunc: (event: ApkDownloadProgressEvent) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+}
+
+export interface ApkDownloadProgressEvent {
+  /** Bytes downloaded so far. */
+  bytes: number;
+  /** Total bytes from Content-Length, or -1 when unknown. */
+  total: number;
+  /** 0-100, or -1 when the total is unknown. */
+  percent: number;
 }
 
 const NativeAppUpdateInstaller =
@@ -55,6 +80,102 @@ const NativeAppUpdateInstaller =
 /** Download the release APK (URL already validated by appUpdate.ts) to cache. */
 export async function downloadApkFile(url: string): Promise<{ fileName: string; bytes: number }> {
   return NativeAppUpdateInstaller.downloadApk({ url, fileName: APK_FILE_NAME });
+}
+
+/**
+ * X-P2-10: cancel the in-progress APK download. Returns true only when a
+ * download was actually aborted; false when nothing was running (or the
+ * native call is unavailable, e.g. on web) — never throws, so the card
+ * can call it from a plain click handler.
+ */
+export async function cancelApkDownload(): Promise<boolean> {
+  try {
+    const res = await NativeAppUpdateInstaller.cancelDownload();
+    return res?.cancelled === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * X-P2-10: subscribe to the native downloadProgress events. Returns an
+ * unsubscribe function; a no-op when the native listener is unavailable
+ * (e.g. on web). Same listener-handle pattern as
+ * subscribeNativeCalendarAuthProcessRestored (googleCredentialAuthPlugin).
+ */
+export function subscribeApkDownloadProgress(
+  listener: (event: ApkDownloadProgressEvent) => void
+): () => void {
+  if (typeof NativeAppUpdateInstaller.addListener !== 'function') {
+    return () => {};
+  }
+  let handlePromise: Promise<{ remove: () => Promise<void> }> | null = null;
+  try {
+    handlePromise = NativeAppUpdateInstaller.addListener('downloadProgress', listener);
+  } catch {
+    return () => {};
+  }
+  return () => {
+    if (handlePromise) {
+      handlePromise.then((h) => h.remove()).catch(() => {});
+    }
+  };
+}
+
+/**
+ * X-P2-10 progress % (2026-12-01, Abdo: "البار بتاع التحميل مش بيظهر
+ * ولا حمل كام من حجم الملف"): the total can come from TWO places — the
+ * native event's Content-Length (`total`) and the release asset size
+ * (`downloadSizeBytes`). The card used to keep only the asset size and
+ * dropped `event.total` entirely, so when the asset-size lookup failed
+ * the bar never appeared even though bytes were counting up. These pure
+ * helpers resolve the total from either source and compute the %; they
+ * never invent a number — unknown stays unknown (null) and the card
+ * shows an indeterminate bar instead of a fake %.
+ */
+export function resolveDownloadTotal(
+  eventTotal: number | null | undefined,
+  assetSizeBytes: number | null | undefined
+): number | null {
+  if (typeof eventTotal === 'number' && Number.isFinite(eventTotal) && eventTotal > 0) {
+    return eventTotal;
+  }
+  if (typeof assetSizeBytes === 'number' && Number.isFinite(assetSizeBytes) && assetSizeBytes > 0) {
+    return assetSizeBytes;
+  }
+  return null;
+}
+
+/** Whole-number 0-100, or null when the total is unknown. Never > 100. */
+export function computeDownloadPercent(
+  bytes: number | null | undefined,
+  totalBytes: number | null | undefined
+): number | null {
+  if (
+    typeof bytes !== 'number' ||
+    typeof totalBytes !== 'number' ||
+    !Number.isFinite(bytes) ||
+    !Number.isFinite(totalBytes) ||
+    bytes < 0 ||
+    totalBytes <= 0
+  ) {
+    return null;
+  }
+  return Math.min(100, Math.floor((bytes * 100) / totalBytes));
+}
+
+/**
+ * X-P2-10: true when a download failure is the user cancelling (the
+ * native plugin rejects the downloadApk call with code
+ * DOWNLOAD_CANCELLED). The card uses this to show "cancelled, retry when
+ * you like" instead of the generic download-failed error.
+ */
+export function isDownloadCancelledError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  if (code === 'DOWNLOAD_CANCELLED') return true;
+  const message = (err as { message?: unknown }).message;
+  return typeof message === 'string' && message.includes('DOWNLOAD_CANCELLED');
 }
 
 /**

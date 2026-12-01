@@ -292,7 +292,24 @@ export function buildGrainLibraryEntries(options: {
 
   const activeGroups = groups.filter((g) => g && !g.deleted);
   const activeSessions = weeklySessions.filter((s) => s && !s.deleted);
-  const activeLessons = lessons.filter((l) => l && !l.deleted);
+  // Cancelled lessons never resolve as a recording's lesson here: their
+  // recordings must not appear on the Grain recordings page at all.
+  const activeLessons = lessons.filter((l) => l && !l.deleted && l.status !== 'cancelled');
+
+  // A recording is tied to a cancelled lesson when the matcher flagged it
+  // (cancelledLessonId) or when a stored link/suggestion still points at a
+  // lesson that has since been cancelled. Such recordings are dropped below
+  // instead of listed for review.
+  const cancelledLessonIds = new Set(
+    lessons.filter((l) => l && l.status === 'cancelled').map((l) => l.id)
+  );
+  const isCancelledTiedRecording = (rec: GrainDiscoveredRecording | undefined): boolean => {
+    if (!rec) return false;
+    if (rec.cancelledLessonId) return true;
+    if (rec.confirmedLessonId && cancelledLessonIds.has(rec.confirmedLessonId)) return true;
+    if (rec.suggestedLessonId && cancelledLessonIds.has(rec.suggestedLessonId)) return true;
+    return false;
+  };
 
   const lessonById = new Map<string, Lesson>();
   for (const l of activeLessons) lessonById.set(l.id, l);
@@ -326,6 +343,10 @@ export function buildGrainLibraryEntries(options: {
 
   for (const rec of orderedRecordings) {
     if (consumedPart2Ids.has(rec.id)) continue;
+    // Cancelled lessons' recordings never appear on the page — not even as
+    // a review item. Skipping here also keeps them from being consumed as a
+    // Part 2 partner below (a partner check below guards the other path).
+    if (isCancelledTiedRecording(rec)) continue;
 
     const confirmedLesson = rec.confirmedLessonId ? lessonById.get(rec.confirmedLessonId) : undefined;
 
@@ -337,6 +358,7 @@ export function buildGrainLibraryEntries(options: {
         if (
           candidatePartner.id !== rec.id &&
           !consumedPart2Ids.has(candidatePartner.id) &&
+          !isCancelledTiedRecording(candidatePartner) &&
           candidatePartner.matchStatus !== 'needs_confirmation' &&
           candidatePartner.matchStatus !== 'multiple_possible_lessons'
         ) {
@@ -348,7 +370,11 @@ export function buildGrainLibraryEntries(options: {
         recById.has(confirmedLesson.grainMeta.recordingIdPart2)
       ) {
         const candidatePartner = recById.get(confirmedLesson.grainMeta.recordingIdPart2)!;
-        if (candidatePartner.id !== rec.id && !consumedPart2Ids.has(candidatePartner.id)) {
+        if (
+          candidatePartner.id !== rec.id &&
+          !consumedPart2Ids.has(candidatePartner.id) &&
+          !isCancelledTiedRecording(candidatePartner)
+        ) {
           partner = candidatePartner;
         }
       }

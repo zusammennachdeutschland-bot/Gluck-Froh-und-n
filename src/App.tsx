@@ -71,6 +71,18 @@ import {
 } from './services/calendarSyncService';
 import { subscribeNativeCalendarAuthProcessRestored } from './shared/googleCredentialAuthPlugin';
 import { requestBackStep, getDismissableOverlays, getTopmostDismissableOverlay } from './shared/backNavigation';
+import { AppUpdateBanner } from './components/AppUpdateBanner';
+import { checkForAppUpdate } from './shared/appUpdate';
+import { getRuntimeAppInfo } from './shared/appVersion';
+import {
+  fireAppUpdateNotification,
+  isUpdateAlertDismissed,
+  markUpdateCheckRan,
+  requestOpenUpdater,
+  setPendingUpdateAlert,
+  shouldRunUpdateCheck
+} from './shared/appUpdateAlert';
+import { LocalNotifications } from '@capacitor/local-notifications';
 
 function MainApp() {
   useLessonReminders();
@@ -106,6 +118,84 @@ function MainApp() {
     profile,
     triggerToast
   } = useApp();
+
+  // App-update alert (2026-12-01, Abdo: "عايز البرنامج يبعت اشعار لو في
+  // تحديث") — LOCAL teacher-only alert, reusing the existing
+  // checkForAppUpdate (GitHub releases). Runs on app start and whenever
+  // the app returns to the foreground, throttled to once an hour. When a
+  // newer build exists it shows the Home banner (AppUpdateBanner) + a
+  // Settings badge and fires one Android local notification per version.
+  // Tapping the notification opens Settings → About & Version. Never
+  // throws, never blocks the app.
+  useEffect(() => {
+    let cancelled = false;
+    let stateListener: any = null;
+    let notifListener: any = null;
+
+    const runCheck = async () => {
+      try {
+        const info = await getRuntimeAppInfo();
+        if (cancelled || !info.isNative) return;
+        const currentBuild = Number.parseInt(info.build, 10);
+        if (!Number.isFinite(currentBuild)) return;
+        if (!shouldRunUpdateCheck()) return;
+        markUpdateCheckRan();
+        const result = await checkForAppUpdate(currentBuild);
+        if (cancelled) return;
+        if (result.status === 'update-available') {
+          const latest = result.latest;
+          if (!isUpdateAlertDismissed(latest.versionCode)) {
+            setPendingUpdateAlert(latest);
+            await fireAppUpdateNotification(latest);
+          }
+        } else if (result.status === 'up-to-date') {
+          // He updated (or nothing new): clear any stale pending alert.
+          setPendingUpdateAlert(null);
+        }
+        // 'error' (offline / GitHub unreachable): leave pending as-is;
+        // the next throttled check retries.
+      } catch (err) {
+        console.warn('App-update background check notice:', err);
+      }
+    };
+
+    void runCheck();
+
+    const setup = async () => {
+      try {
+        stateListener = await CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+          if (isActive) void runCheck();
+        });
+      } catch {}
+      try {
+        notifListener = await LocalNotifications.addListener(
+          'localNotificationActionPerformed',
+          (action) => {
+            const extra: any = action?.notification?.extra;
+            if (extra?.openUpdater) {
+              requestOpenUpdater();
+              setActiveTab('settings');
+            }
+          }
+        );
+      } catch {}
+    };
+    void setup();
+
+    return () => {
+      cancelled = true;
+      try {
+        if (stateListener && typeof stateListener.remove === 'function') stateListener.remove();
+      } catch {}
+      try {
+        if (notifListener && typeof notifListener.then === 'function') {
+          notifListener.then((l: any) => l.remove()).catch(() => {});
+        } else if (notifListener && typeof notifListener.remove === 'function') {
+          notifListener.remove();
+        }
+      } catch {}
+    };
+  }, []);
 
   // Ensure notification channels and system permissions are properly configured for outside-the-app alerts
   useEffect(() => {
@@ -657,6 +747,9 @@ function MainApp() {
 
                   {/* Homework Follow-up Reminder Card */}
                   <HomeworkFollowUpWidget />
+
+                  {/* New-version alert banner (local, teacher-only) */}
+                  <AppUpdateBanner />
 
                   {/* Morning Button: confirm today's lesson times with parents */}
                   <MorningConfirmButton />

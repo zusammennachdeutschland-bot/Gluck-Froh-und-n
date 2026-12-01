@@ -29,7 +29,7 @@ const makeSet = (partial: Record<string, unknown>): Partial<LernstudioSet> =>
 
 // --- Registry completeness ---
 
-assert.equal(SERIES_IDS.length, 8, 'registry holds 8 series ids');
+assert.equal(SERIES_IDS.length, 7, 'registry holds 7 series ids');
 assert.equal(new Set(SERIES_IDS).size, SERIES_IDS.length, 'series ids are unique');
 assert.ok(SERIES_IDS.includes('general'), 'general fallback series is registered');
 assert.deepEqual(
@@ -65,7 +65,7 @@ assert.deepEqual(
   ['grade1', 'grade2', 'grade3', 'grade4', 'grade5', 'grade6'],
   'Sonnenschein has one stage per grade 1-6'
 );
-for (const id of ['dabei', 'beste_freunde', 'deutsch_profis', 'menschen'] as const) {
+for (const id of ['dabei', 'beste_freunde', 'deutsch_profis'] as const) {
   assert.deepEqual(
     SERIES_META[id].stages.map((s) => s.id),
     ['A1.1', 'A1.2', 'A2.1', 'A2.2'],
@@ -93,6 +93,26 @@ assert.equal(isSeriesId(''), false, 'empty string is not a series id');
 assert.equal(isSeriesId(null), false, 'null is not a series id');
 assert.equal(isSeriesId(undefined), false, 'undefined is not a series id');
 assert.equal(isSeriesId(5), false, 'a number is not a series id');
+
+// --- Menschen removed (2026-12-01, Abdo: "شيلها") ---
+// Adult book (16+), app is for kids — the folder is gone. Sets created
+// before the removal are NOT deleted: they fall back to a reachable
+// folder instead of vanishing.
+assert.equal(isSeriesId('menschen'), false, 'menschen is no longer a series id');
+assert.ok(
+  !SERIES_IDS.includes('menschen' as never),
+  'menschen is not in the registry'
+);
+assert.equal(
+  getSetSeriesKey(makeSet({ id: 'custom_1', series: 'menschen' })),
+  'mine',
+  'a teacher set filed under menschen stays reachable in "mine"'
+);
+assert.equal(
+  getSetSeriesKey(makeSet({ id: 'curric_1', series: 'menschen' })),
+  'general',
+  'a builtin set filed under menschen stays reachable in "general"'
+);
 
 // --- getSetSeriesKey: folder derivation ---
 
@@ -261,6 +281,11 @@ assert.deepEqual(
   sanitizeSeriesEdition('nope', 'A1.1'),
   { series: 'general' },
   'unknown series falls back to general and drops the edition'
+);
+assert.deepEqual(
+  sanitizeSeriesEdition('menschen', 'A1.1'),
+  { series: 'general' },
+  'a pasted/imported menschen pair maps to general (folder removed)'
 );
 assert.deepEqual(sanitizeSeriesEdition(null, null), { series: 'general' }, 'null pair → general');
 assert.deepEqual(

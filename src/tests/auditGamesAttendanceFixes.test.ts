@@ -83,6 +83,69 @@ export function runAuditGamesAttendanceFixesTests(): void {
     assert.equal(end.passed, acc >= TEMPLATE_GAME_PASS_THRESHOLD, `accuracy ${acc}: passed iff >= 60`);
   }
 
+  // --- Small-stuff P2-1 (re-review 2026-12-01): team-count toggle resets
+  // the accuracy refs. A team-count change rebuilds the teams and restarts
+  // the match, so the 60% gate must be computed on the NEW match's
+  // answers only. Structural pins (no DOM harness): the toggle handler
+  // must zero the refs, and the Wheel toggle must also clear the
+  // reported flag + the passed state (a stale reportedRef would swallow
+  // the new match's completion report entirely).
+  const raceSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'src', 'shared', 'components', 'games', 'LernstudioRaceGame.tsx'),
+    'utf8'
+  );
+  const wheelSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'src', 'shared', 'components', 'games', 'LernstudioWheelGame.tsx'),
+    'utf8'
+  );
+  const toggleBody = (src: string): string => {
+    const start = src.indexOf('const handleToggleTeamCount');
+    assert.ok(start >= 0, 'handleToggleTeamCount exists');
+    const end = src.indexOf('};', start);
+    assert.ok(end > start, 'toggle handler closes');
+    return src.slice(start, end);
+  };
+  assert.ok(
+    toggleBody(raceSrc).includes('correctRef.current = 0'),
+    'Race toggle zeroes correctRef'
+  );
+  assert.ok(
+    toggleBody(raceSrc).includes('totalRef.current = 0'),
+    'Race toggle zeroes totalRef'
+  );
+  assert.ok(
+    toggleBody(wheelSrc).includes('correctRef.current = 0'),
+    'Wheel toggle zeroes correctRef'
+  );
+  assert.ok(
+    toggleBody(wheelSrc).includes('totalRef.current = 0'),
+    'Wheel toggle zeroes totalRef'
+  );
+  assert.ok(
+    toggleBody(wheelSrc).includes('reportedRef.current = false'),
+    'Wheel toggle clears reportedRef so the new match can report'
+  );
+  assert.ok(
+    toggleBody(wheelSrc).includes('setWheelPassed(false)'),
+    'Wheel toggle clears the passed state'
+  );
+
+  // --- Small-stuff P2-2 (re-review 2026-12-01): a lost Memory game
+  // earns 0 stars. The old star formula floored at 1, so the failure
+  // screen lit a star the player did not earn (trophy was already gated).
+  const memorySrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'src', 'shared', 'components', 'games', 'LernstudioMemoryGame.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    memorySrc.includes('!gamePassed'),
+    'Memory stars are gated on the game being passed'
+  );
+  assert.ok(
+    /const starsEarned = !gamePassed\s*\n?\s*\? 0/.test(memorySrc),
+    'a lost Memory game earns 0 stars'
+  );
+
   // --- Item 16: portal attendance counts the FULL history. ---
   // A completed lesson 90 days ago has aged out of the 60-day RAM window,
   // so the old publisher (windowed `lessons`) counted 1/1 while the full

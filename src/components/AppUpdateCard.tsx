@@ -18,7 +18,8 @@ import {
   Download,
   Loader2,
   RefreshCw,
-  Smartphone
+  Smartphone,
+  X
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { APP_BUILD_NUMBER, getRuntimeAppInfo } from '../shared/appVersion';
@@ -27,14 +28,19 @@ import {
   type ApkReleaseInfo
 } from '../shared/appUpdate';
 import {
+  cancelApkDownload,
+  computeDownloadPercent,
   downloadApkFile,
   fetchApkAssetSize,
   formatDownloadSize,
   getUpdateConnectionType,
   installDownloadedApk,
+  isDownloadCancelledError,
   openUnknownSourcesSettings,
   readWifiOnlyUpdateSetting,
+  resolveDownloadTotal,
   shouldWaitForWifi,
+  subscribeApkDownloadProgress,
   writeWifiOnlyUpdateSetting
 } from '../shared/appUpdateInstallerPlugin';
 
@@ -60,9 +66,17 @@ export default function AppUpdateCard() {
   const [errorMessage, setErrorMessage] = useState('');
   // X-P2-10: real APK size (bytes) from the release metadata; null = unknown.
   const [downloadSizeBytes, setDownloadSizeBytes] = useState<number | null>(null);
-  // X-P2-10: seconds since the download started — the native plugin reports
-  // no progress (see appUpdateInstallerPlugin.ts), so elapsed time + size is
-  // the honest live feedback instead of a fake progress bar.
+  // X-P2-10: live download progress from the native plugin. The raw
+  // event values are kept as-is (percent/total are -1 when the server
+  // sent no Content-Length); the effective % / total are derived below
+  // from the event AND the release asset size, so the bar appears even
+  // when one of the two sources is missing.
+  const [downloadProgress, setDownloadProgress] = useState<{ percent: number; total: number; bytes: number } | null>(null);
+  // X-P2-10: set when the user cancels a download, so the card can say so
+  // instead of showing a download-failed error.
+  const [downloadCancelledNote, setDownloadCancelledNote] = useState(false);
+  // X-P2-10: seconds since the download started — shown next to the
+  // progress % (or on its own while the total is unknown).
   const [downloadSeconds, setDownloadSeconds] = useState(0);
   // Idea 3 (2026-12-01): "Download update on Wi-Fi only" — DEFAULT ON
   // (persisted in localStorage as dl_update_wifi_only; only an explicit
@@ -81,6 +95,22 @@ export default function AppUpdateCard() {
     setDownloadSeconds(0);
     const timer = setInterval(() => setDownloadSeconds((s) => s + 1), 1000);
     return () => clearInterval(timer);
+  }, [phase]);
+
+  // X-P2-10: subscribe to the native downloadProgress events while
+  // downloading; the progress bar reads this state. Unsubscribes when the
+  // download ends (phase change) or the card unmounts.
+  useEffect(() => {
+    if (phase !== 'downloading') return;
+    setDownloadProgress(null);
+    const unsubscribe = subscribeApkDownloadProgress((event) => {
+      setDownloadProgress({
+        percent: event.percent,
+        total: event.total,
+        bytes: event.bytes
+      });
+    });
+    return unsubscribe;
   }, [phase]);
 
   useEffect(() => {
@@ -102,9 +132,31 @@ export default function AppUpdateCard() {
   const currentBuildNumber = Number.parseInt(build, 10);
   const downloadSizeLabel = formatDownloadSize(downloadSizeBytes);
 
+  // X-P2-10 progress bar (2026-12-01, Abdo: "البار بتاع التحميل مش بيظهر
+  // ولا حمل كام من حجم الملف"): the effective total comes from the native
+  // event's Content-Length first, the release asset size second — the
+  // card used to keep only the asset size, so when that lookup failed
+  // the bar never appeared even though bytes were counting up. The %
+  // comes from the native event when it has one, otherwise it is computed
+  // here from bytes + effective total. Both stay null when the total is
+  // genuinely unknown — then the bar renders indeterminate and the line
+  // shows downloaded MB + elapsed seconds only. Never a fake %.
+  const downloadedBytes = downloadProgress?.bytes ?? 0;
+  const downloadedLabel = formatDownloadSize(downloadedBytes) ?? '0 B';
+  const effectiveTotalBytes = downloadProgress
+    ? resolveDownloadTotal(downloadProgress.total, downloadSizeBytes)
+    : downloadSizeBytes;
+  const effectiveTotalLabel = effectiveTotalBytes !== null ? formatDownloadSize(effectiveTotalBytes) : null;
+  const downloadPercent = downloadProgress
+    ? (downloadProgress.percent >= 0
+        ? downloadProgress.percent
+        : computeDownloadPercent(downloadProgress.bytes, effectiveTotalBytes))
+    : null;
+
   const handleCheck = async () => {
     setPhase('checking');
     setErrorMessage('');
+    setDownloadCancelledNote(false);
     setDownloadSizeBytes(null);
     const result = await checkForAppUpdate(
       Number.isFinite(currentBuildNumber) ? currentBuildNumber : 0
@@ -149,6 +201,15 @@ export default function AppUpdateCard() {
     }
   };
 
+  // X-P2-10: cancel the in-progress download. The native call aborts the
+  // stream at once; the downloadApkFile promise below then rejects with
+  // DOWNLOAD_CANCELLED, and its catch returns the card to
+  // update-available with a "cancelled" note (not an error). If the
+  // download already finished, this is a harmless no-op.
+  const handleCancelDownload = async () => {
+    await cancelApkDownload();
+  };
+
   const handleDownloadAndInstall = async (allowCellular = false) => {
     if (!latest) return;
     if (downloaded) {
@@ -166,6 +227,7 @@ export default function AppUpdateCard() {
     }
     setPhase('downloading');
     setErrorMessage('');
+    setDownloadCancelledNote(false);
     // X-P2-10: if the size lookup at check time failed, try once more so the
     // downloading line can still show it; never blocks the download itself.
     if (downloadSizeBytes === null) {
@@ -175,7 +237,16 @@ export default function AppUpdateCard() {
       await downloadApkFile(latest.downloadUrl);
       setDownloaded(true);
       await handleInstall();
-    } catch {
+    } catch (err) {
+      // X-P2-10: a user cancel is not a failure — back to update-available
+      // with a short note, ready to retry. Anything else is a real error.
+      if (isDownloadCancelledError(err)) {
+        setDownloaded(false);
+        setDownloadProgress(null);
+        setDownloadCancelledNote(true);
+        setPhase('update-available');
+        return;
+      }
       setErrorMessage(
         _t(
           'تعذّر تنزيل التحديث — اتأكد من النت وجرّب تاني.',
@@ -247,27 +318,75 @@ export default function AppUpdateCard() {
       )}
 
       {phase === 'update-available' && latest && (
-        <p className="text-xs font-bold text-text-main">
-          {_t(
-            // X-P2-9: show the APK run number (e.g. 462), NOT the Android
-            // numeric version (e.g. 762 = 300 + 462) — "Build #" means the run.
-            `في نسخة جديدة (Build #${latest.runNumber})${downloadSizeLabel ? ` — حجمها ${downloadSizeLabel}` : ''}.`,
-            `A new version is available (Build #${latest.runNumber})${downloadSizeLabel ? ` — ${downloadSizeLabel}` : ''}.`,
-            `Eine neue Version ist verfügbar (Build #${latest.runNumber})${downloadSizeLabel ? ` — ${downloadSizeLabel}` : ''}.`
+        <div className="space-y-1">
+          <p className="text-xs font-bold text-text-main">
+            {_t(
+              // X-P2-9: show the APK run number (e.g. 462), NOT the Android
+              // numeric version (e.g. 762 = 300 + 462) — "Build #" means the run.
+              `في نسخة جديدة (Build #${latest.runNumber})${downloadSizeLabel ? ` — حجمها ${downloadSizeLabel}` : ''}.`,
+              `A new version is available (Build #${latest.runNumber})${downloadSizeLabel ? ` — ${downloadSizeLabel}` : ''}.`,
+              `Eine neue Version ist verfügbar (Build #${latest.runNumber})${downloadSizeLabel ? ` — ${downloadSizeLabel}` : ''}.`
+            )}
+          </p>
+          {downloadCancelledNote && (
+            <p className="text-[11px] font-medium text-text-muted">
+              {_t(
+                'تم إلغاء التنزيل — يمكنك إعادة المحاولة في أي وقت.',
+                'Download cancelled — you can retry any time.',
+                'Download abgebrochen — du kannst es jederzeit erneut versuchen.'
+              )}
+            </p>
           )}
-        </p>
+        </div>
       )}
 
       {phase === 'downloading' && (
-        <div className="space-y-1">
+        <div className="space-y-2">
           <p className="text-xs font-bold text-text-main flex items-center gap-1.5">
             <Loader2 className="w-4 h-4 animate-spin" />
             <span>{_t('جارٍ تنزيل التحديث…', 'Downloading the update…', 'Update wird heruntergeladen…')}</span>
           </p>
+          {/* X-P2-10: the bar is ALWAYS visible while downloading.
+              Determinate (fills with the %) when the total is known;
+              indeterminate (pulsing full bar) when the total is genuinely
+              unknown — never hidden, never a fake %. */}
+          <div
+            className="h-2.5 rounded-full bg-surface-border overflow-hidden"
+            role="progressbar"
+            {...(downloadPercent !== null
+              ? { 'aria-valuenow': downloadPercent, 'aria-valuemin': 0, 'aria-valuemax': 100 }
+              : { 'aria-label': _t('جارٍ تنزيل التحديث — حجم الملف الكلي غير معروف', 'Downloading the update — total file size unknown', 'Update wird heruntergeladen — Gesamtgröße unbekannt') })}
+          >
+            {downloadPercent !== null ? (
+              <div
+                className="h-full bg-primary rounded-full transition-all duration-300"
+                style={{ width: `${downloadPercent}%` }}
+              />
+            ) : (
+              <div className="h-full w-full bg-primary/60 rounded-full animate-pulse" />
+            )}
+          </div>
           <p className="text-[11px] font-medium text-text-muted" dir="auto">
-            {downloadSizeLabel ? `${downloadSizeLabel} · ` : ''}
-            {_t(`مرّ ${downloadSeconds} ث`, `${downloadSeconds}s elapsed`, `${downloadSeconds} s vergangen`)}
+            {downloadPercent !== null && effectiveTotalLabel
+              ? _t(
+                  `تم تنزيل ${downloadedLabel} من ${effectiveTotalLabel} · ${downloadPercent}% · مرّ ${downloadSeconds} ث`,
+                  `${downloadedLabel} of ${effectiveTotalLabel} · ${downloadPercent}% · ${downloadSeconds}s elapsed`,
+                  `${downloadedLabel} von ${effectiveTotalLabel} · ${downloadPercent} % · ${downloadSeconds} s vergangen`
+                )
+              : _t(
+                  `${downloadedLabel} · مرّ ${downloadSeconds} ث`,
+                  `${downloadedLabel} · ${downloadSeconds}s elapsed`,
+                  `${downloadedLabel} · ${downloadSeconds} s vergangen`
+                )}
           </p>
+          <button
+            type="button"
+            onClick={() => void handleCancelDownload()}
+            className="w-full min-h-[42px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>{_t('إلغاء التنزيل', 'Cancel Download', 'Download abbrechen')}</span>
+          </button>
         </div>
       )}
 

@@ -54,7 +54,7 @@ export function generateUniversalSmartLernstudioPrompt(teacherName?: string): st
      * "grammar" -> إذا كانت الصفحة تشرح قاعدة نحوية أو تدريبات قواعد فقط.
      * "mixed" -> إذا كانت الصفحة تجمع بين كلمات جديدة + شرح وتدريبات قواعد معاً.
    - الصف الدراسي المستهدف (grade: من "جريد 1" إلى "جريد 12").
-   - الكتاب والمرحلة إن كانا واضحين من الصورة (series: sonnenschein أو dabei أو beste_freunde أو deutsch_profis أو menschen أو schritte أو ping_pong، و edition: المرحلة داخل الكتاب مثل A1.1 أو A1.2 أو A2.1 أو A2.2 أو grade1 إلى grade6 أو grade10 أو vol1 إلى vol3) — وإن لم يكونا واضحين اتركهما وسيُحفظ السيت في "المنهج العام" (general).
+   - الكتاب والمرحلة إن كانا واضحين من الصورة (series: sonnenschein أو dabei أو beste_freunde أو deutsch_profis أو schritte أو ping_pong، و edition: المرحلة داخل الكتاب مثل A1.1 أو A1.2 أو A2.1 أو A2.2 أو grade1 إلى grade6 أو grade10 أو vol1 إلى vol3) — وإن لم يكونا واضحين اتركهما وسيُحفظ السيت في "المنهج العام" (general).
 
 2. قاعدة السؤال الذكي قبل التوليد (مهم جداً):
    - إذا لم أذكر لك (نوع السيت) أو (الصف الدراسي / الجريد) مع الصورة، ولم تكن واضحة بنسبة 100% من الصورة، توقف واسألني أولاً بالعربية في رسالة قصيرة جداً ومباشرة:

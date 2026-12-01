@@ -509,12 +509,6 @@ export type TranslationKey =
   | 'auto_teacher_reminder_motivation'
   | 'auto_another_message'
   | 'auto_dismiss'
-  | 'auto_present'
-  | 'auto_late'
-  | 'auto_absent'
-  | 'auto_completed'
-  | 'auto_assigned'
-  | 'auto_not_completed'
   | 'auto_before_starting'
   | 'auto_send_lesson_reminder'
   | 'auto_open_zoom_link'
@@ -523,10 +517,7 @@ export type TranslationKey =
   | 'auto_send_payment_request'
   | 'auto_open_google_maps_navigation'
   | 'auto_duration_selectedlesson_dur'
-  | 'auto_start_session'
   | 'auto_cancel_session'
-  | 'auto_resume_session'
-  | 'auto_pause'
   | 'auto_confirm_lesson_cancellation'
   | 'auto_are_you_sure_you_want_to_cance'
   | 'auto_enter_cancellation_reason_opt'
@@ -849,7 +840,6 @@ export type TranslationKey =
   | 'student_notizen'
   | 'notifications'
   | 'recently_deleted'
-  | 'auto_end_session'
   | 'start_lesson_now'
   | 'add_quick_lesson'
   | 'upcoming_lesson_alert'
@@ -1366,12 +1356,6 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_teacher_reminder_motivation: "تذكير للمعلم وخطوة للبركة",
     auto_another_message: "رسالة أخرى",
     auto_dismiss: "إغلاق",
-    auto_present: "✓ حاضر",
-    auto_late: "⚠️ متأخر",
-    auto_absent: "✕ غائب",
-    auto_completed: "مكتمل",
-    auto_assigned: "مطلوب",
-    auto_not_completed: "غير مكتمل",
     auto_before_starting: "قبل بدء الدرس",
     auto_send_lesson_reminder: "إرسال تذكير الحصة",
     auto_open_zoom_link: "فتح رابط زووم",
@@ -1380,10 +1364,7 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_send_payment_request: "إرسال مطالبة بالدفع",
     auto_open_google_maps_navigation: "فتح خرائط جوجل",
     auto_duration_selectedlesson_dur: "المدة: ${selectedLesson.durationMinutes} دقيقة",
-    auto_start_session: "بدء الحصة (Start)",
     auto_cancel_session: "إلغاء الحصة",
-    auto_resume_session: "استئناف الحصة",
-    auto_pause: "إيقاف مؤقت",
     auto_confirm_lesson_cancellation: "تأكيد إلغاء الحصة",
     auto_are_you_sure_you_want_to_cance: "هل أنت متأكد من إلغاء هذه الحصة؟ سيتم توثيق السبب وحفظ الحصة كـ ملغاة.",
     auto_enter_cancellation_reason_opt: "أدخل سبب إلغاء الحصة (اختياري)...",
@@ -1706,7 +1687,6 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     student_notizen: "ملاحظات",
     notifications: "الإشعارات",
     recently_deleted: "المحذوفات مؤخراً",
-    auto_end_session: "إنهاء الجلسة",
     start_lesson_now: "ابدأ الحصة الآن",
     add_quick_lesson: "إضافة حصة سريعة",
     upcoming_lesson_alert: "تنبيه بحصة قادمة",
@@ -2223,12 +2203,6 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_teacher_reminder_motivation: "Teacher Reminder & Motivation",
     auto_another_message: "Another Message",
     auto_dismiss: "Dismiss",
-    auto_present: "✓ Present",
-    auto_late: "⚠️ Late",
-    auto_absent: "✕ Absent",
-    auto_completed: "Completed",
-    auto_assigned: "Assigned",
-    auto_not_completed: "Not completed",
     auto_before_starting: "Before Starting",
     auto_send_lesson_reminder: "Send Lesson Reminder",
     auto_open_zoom_link: "Open Zoom Link",
@@ -2237,10 +2211,7 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_send_payment_request: "Send Payment Request",
     auto_open_google_maps_navigation: "Open Google Maps Navigation",
     auto_duration_selectedlesson_dur: "Duration: ${selectedLesson.durationMinutes} min",
-    auto_start_session: "Start Session",
     auto_cancel_session: "Cancel Session",
-    auto_resume_session: "Resume Session",
-    auto_pause: "Pause",
     auto_confirm_lesson_cancellation: "Confirm Lesson Cancellation",
     auto_are_you_sure_you_want_to_cance: "Are you sure you want to cancel this lesson? The reason will be documented and saved.",
     auto_enter_cancellation_reason_opt: "Enter cancellation reason (optional)...",
@@ -2563,7 +2534,6 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     student_notizen: "NOTES",
     notifications: "Notifications",
     recently_deleted: "Recently Deleted",
-    auto_end_session: "End Session",
     start_lesson_now: "Start Lesson Now",
     add_quick_lesson: "Add Quick Lesson",
     upcoming_lesson_alert: "Upcoming Lesson Alert",
@@ -3080,12 +3050,6 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_teacher_reminder_motivation: "Teacher Reminder & Motivation",
     auto_another_message: "Another Message",
     auto_dismiss: "Dismiss",
-    auto_present: "✓ Anwesend",
-    auto_late: "⚠️ Verspätet",
-    auto_absent: "✕ Abwesend",
-    auto_completed: "Erledigt",
-    auto_assigned: "Aufgegeben",
-    auto_not_completed: "Nicht erledigt",
     auto_before_starting: "Vor Unterrichtsbeginn",
     auto_send_lesson_reminder: "Erinnerung senden",
     auto_open_zoom_link: "Zoom-Link öffnen",
@@ -3094,10 +3058,7 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_send_payment_request: "Zahlungsaufforderung senden",
     auto_open_google_maps_navigation: "Google Maps Navigation öffnen",
     auto_duration_selectedlesson_dur: "Dauer: ${selectedLesson.durationMinutes} Min",
-    auto_start_session: "Unterricht starten",
     auto_cancel_session: "Unterricht stornieren",
-    auto_resume_session: "Fortsetzen",
-    auto_pause: "Pausieren",
     auto_confirm_lesson_cancellation: "Stornierung der Lektion bestätigen",
     auto_are_you_sure_you_want_to_cance: "Sind Sie sicher, dass Sie diese Lektion stornieren möchten? Der Grund wird dokumentiert.",
     auto_enter_cancellation_reason_opt: "Stornierungsgrund eingeben (optional)...",
@@ -3420,7 +3381,6 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     student_notizen: "NOTIZEN",
     notifications: "Benachrichtigungen",
     recently_deleted: "Kürzlich gelöscht",
-    auto_end_session: "Sitzung beenden",
     start_lesson_now: "Stunde jetzt starten",
     add_quick_lesson: "Schnellstunde hinzufügen",
     upcoming_lesson_alert: "Hinweis auf nächste Stunde",

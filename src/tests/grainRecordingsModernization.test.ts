@@ -808,7 +808,247 @@ async function runTests() {
     console.log('✓ Test 8: UI source audit confirmed zero obsolete Match/Confirm or Smart Group Learning UI');
   }
 
-  console.log(`\nALL ${passed}/8 GRAIN RECORDINGS MODERNIZATION ACCEPTANCE TESTS PASSED!`);
+  // =========================================================================
+  // TEST 9: Cancelled lessons — never searched for, never shown (2026-12-01)
+  // Abdo: a cancelled lesson's recording must not be searched for at all and
+  // must not appear on the Grain recordings page.
+  // =========================================================================
+  {
+    const lessonAMonCancelled: Lesson = {
+      ...lessonAMon,
+      id: 'les_a_mon_cancelled',
+      status: 'cancelled',
+      title: 'Monday A1 Lesson (cancelled)'
+    };
+    const lessonAMonCancelledNextWeek: Lesson = {
+      ...lessonAMon,
+      id: 'les_a_mon_cancelled_next',
+      date: '2026-11-23',
+      status: 'cancelled',
+      title: 'Monday A1 Lesson (cancelled next week)'
+    };
+    const lessonBMonCancelled: Lesson = {
+      ...lessonBMon,
+      id: 'les_b_mon_cancelled',
+      status: 'cancelled',
+      meetingLink: 'https://meet.google.com/abc-defg-hij',
+      title: 'Monday B1 Lesson (cancelled)'
+    };
+
+    // 9a. Zoom ID + same date, only a cancelled lesson exists → flagged, never a candidate.
+    const cxZoom = evaluateRecordingMatchAgainstLessons(
+      {
+        id: 'rec_cx_zoom',
+        title: 'Monday - 16:00 - Julia Ali A1',
+        startDatetime: toLocalIso(2026, 11, 16, 16, 1),
+        durationSeconds: 40 * 60,
+        recordingUrl: 'https://grain.com/share/recording/cx_zoom',
+        sourcePlatform: 'zoom',
+        zoomMeetingId: '81122334455',
+        zoomMeetingUrl: 'https://zoom.us/j/81122334455'
+      },
+      [lessonAMonCancelled],
+      [groupA, groupB],
+      students,
+      [],
+      undefined,
+      sessions,
+      zoomHistory
+    );
+    assert.equal(cxZoom.matchStatus, 'unmatched', 'cancelled-lesson recording must stay unmatched');
+    assert.deepEqual(cxZoom.candidates, [], 'cancelled lesson must never become a candidate');
+    assert.equal(cxZoom.cancelledLessonId, 'les_a_mon_cancelled', 'recording must be flagged with the cancelled lesson id');
+    assert.equal(cxZoom.suggestedLessonId, undefined);
+
+    // 9b. Standardized topic only (no Zoom ID exposed) → flagged via topic.
+    const cxTopic = evaluateRecordingMatchAgainstLessons(
+      {
+        id: 'rec_cx_topic',
+        title: 'Monday - 16:00 - Julia Ali A1',
+        startDatetime: toLocalIso(2026, 11, 16, 16, 2),
+        durationSeconds: 40 * 60,
+        recordingUrl: 'https://grain.com/share/recording/cx_topic',
+        sourcePlatform: 'zoom'
+      },
+      [lessonAMonCancelled],
+      [groupA, groupB],
+      students,
+      [],
+      undefined,
+      sessions,
+      zoomHistory
+    );
+    assert.equal(cxTopic.cancelledLessonId, 'les_a_mon_cancelled', 'topic-only recording must be flagged too');
+
+    // 9c. Calendar UID only → flagged via the slot session's UID.
+    const cxUid = evaluateRecordingMatchAgainstLessons(
+      {
+        id: 'rec_cx_uid',
+        title: 'Untitled Grain recording',
+        startDatetime: toLocalIso(2026, 11, 16, 16, 3),
+        durationSeconds: 40 * 60,
+        recordingUrl: 'https://grain.com/share/recording/cx_uid',
+        sourcePlatform: 'zoom',
+        calendarEventUid: 'gluck-session-sess_a_mon@glueck.app'
+      },
+      [lessonAMonCancelled],
+      [groupA, groupB],
+      students,
+      [],
+      undefined,
+      sessions,
+      zoomHistory
+    );
+    assert.equal(cxUid.cancelledLessonId, 'les_a_mon_cancelled', 'calendar-UID recording must be flagged too');
+
+    // 9d. Meet code only → flagged via the lesson's Meet link.
+    const cxMeet = evaluateRecordingMatchAgainstLessons(
+      {
+        id: 'rec_cx_meet',
+        title: 'B1 Lesson Recording',
+        startDatetime: toLocalIso(2026, 11, 16, 16, 1),
+        durationSeconds: 40 * 60,
+        recordingUrl: 'https://grain.com/share/recording/cx_meet',
+        sourcePlatform: 'google_meet',
+        meetCode: 'abc-defg-hij'
+      },
+      [lessonBMonCancelled],
+      [groupA, groupB],
+      students,
+      [],
+      undefined,
+      sessions,
+      zoomHistory
+    );
+    assert.equal(cxMeet.cancelledLessonId, 'les_b_mon_cancelled', 'Meet-code recording must be flagged too');
+
+    // 9e. Same identifiers, but the lesson is ACTIVE → matched, no flag.
+    const cxActive = evaluateRecordingMatchAgainstLessons(
+      {
+        id: 'rec_cx_active',
+        title: 'Monday - 16:00 - Julia Ali A1',
+        startDatetime: toLocalIso(2026, 11, 16, 16, 1),
+        durationSeconds: 58 * 60,
+        recordingUrl: 'https://grain.com/share/recording/cx_active',
+        sourcePlatform: 'zoom',
+        zoomMeetingId: '81122334455',
+        zoomMeetingUrl: 'https://zoom.us/j/81122334455',
+        hasAiSummary: true
+      },
+      [lessonAMon, lessonAMonCancelled],
+      [groupA, groupB],
+      students,
+      [],
+      undefined,
+      sessions,
+      zoomHistory
+    );
+    assert.equal(cxActive.matchStatus, 'automatically_matched');
+    assert.equal(cxActive.suggestedLessonId, 'les_a_mon');
+    assert.equal(cxActive.cancelledLessonId, undefined, 'active match must never carry the cancelled flag');
+
+    // 9f. Cancelled lesson on another date → no flag (date/time alone is never enough).
+    const cxOtherDate = evaluateRecordingMatchAgainstLessons(
+      {
+        id: 'rec_cx_other_date',
+        title: 'Monday - 16:00 - Julia Ali A1',
+        startDatetime: toLocalIso(2026, 11, 16, 16, 1),
+        durationSeconds: 40 * 60,
+        recordingUrl: 'https://grain.com/share/recording/cx_other_date',
+        sourcePlatform: 'zoom',
+        zoomMeetingId: '81122334455',
+        zoomMeetingUrl: 'https://zoom.us/j/81122334455'
+      },
+      [lessonAMonCancelledNextWeek],
+      [groupA, groupB],
+      students,
+      [],
+      undefined,
+      sessions,
+      zoomHistory
+    );
+    assert.equal(cxOtherDate.cancelledLessonId, undefined, 'cancelled lesson on another date must not flag the recording');
+
+    // 9g. Same date/time, different group identifiers → no flag.
+    const cxOtherGroup = evaluateRecordingMatchAgainstLessons(
+      {
+        id: 'rec_cx_other_group',
+        title: 'Monday - 16:00 - Julia Ali B1',
+        startDatetime: toLocalIso(2026, 11, 16, 16, 1),
+        durationSeconds: 40 * 60,
+        recordingUrl: 'https://grain.com/share/recording/cx_other_group',
+        sourcePlatform: 'zoom',
+        zoomMeetingId: '85544332211',
+        zoomMeetingUrl: 'https://zoom.us/j/85544332211'
+      },
+      [lessonAMonCancelled],
+      [groupA, groupB],
+      students,
+      [],
+      undefined,
+      sessions,
+      zoomHistory
+    );
+    assert.equal(cxOtherGroup.cancelledLessonId, undefined, "another group's identifiers must not flag the recording");
+
+    // 9h. Library: flagged + stale-linked + stale-suggested recordings are dropped; the active one stays.
+    const recStaleLink: GrainDiscoveredRecording = {
+      ...cxActive,
+      id: 'rec_stale_link',
+      matchStatus: 'already_linked',
+      confirmedLessonId: 'les_a_mon_cancelled'
+    };
+    const recStaleSuggestion: GrainDiscoveredRecording = {
+      ...cxActive,
+      id: 'rec_stale_sugg',
+      matchStatus: 'suggested_match',
+      confirmedLessonId: undefined,
+      suggestedLessonId: 'les_a_mon_cancelled'
+    };
+    const entries = buildGrainLibraryEntries({
+      recordings: [cxActive, cxZoom, recStaleLink, recStaleSuggestion],
+      lessons: [lessonAMon, lessonAMonCancelled, lessonAMonCancelledNextWeek, lessonBMonCancelled],
+      groups: [groupA, groupB],
+      weeklySessions: sessions,
+      zoomHistory
+    });
+    assert.equal(entries.length, 1, "only the active lesson's recording may appear on the library page");
+    assert.equal(entries[0].primaryRecording.id, 'rec_cx_active');
+    assert.equal(computeGrainLibraryStats(entries).total, 1, 'library stats must exclude dropped cancelled recordings');
+
+    // 9i. Source pins: the per-lesson panel returns nothing for a cancelled
+    // lesson, and the library cards carry a small corner play badge (never a
+    // big centered button covering the crest).
+    const panelSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/GrainLessonMatcherPanel.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      panelSrc.includes("if (selectedLesson.status === 'cancelled') return null;"),
+      'GrainLessonMatcherPanel must return null for a cancelled lesson'
+    );
+    const viewSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/GrainRecordingsLibraryView.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      !viewSrc.includes('w-12 h-12 rounded-full bg-primary'),
+      'library cards must not have a big centered play button covering the logo'
+    );
+    assert.ok(
+      viewSrc.includes('absolute bottom-2 start-2 w-8 h-8 rounded-full bg-primary'),
+      'mobile card must carry a small play badge in the corner'
+    );
+    assert.ok(
+      viewSrc.includes('absolute bottom-1.5 start-1.5 w-6 h-6 rounded-full bg-primary'),
+      'desktop thumb must carry a small play badge in the corner'
+    );
+
+    passed++;
+    console.log('✓ Test 9: Cancelled lessons are never matched, searched, or listed (matcher flag + library drop + panel guard + corner play badge)');
+  }
+
+  console.log(`\nALL ${passed}/9 GRAIN RECORDINGS MODERNIZATION ACCEPTANCE TESTS PASSED!`);
 }
 
 runTests().catch((err) => {

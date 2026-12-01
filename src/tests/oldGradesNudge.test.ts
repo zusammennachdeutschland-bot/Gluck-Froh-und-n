@@ -214,6 +214,157 @@ check('OGN-6: SessionHistoryView saves only via the modal onSaveReport callback'
 });
 
 
+// --- 7. Bypass save 4+5: explanation blur-save + attendance tap-save ----
+// Re-review 2026-12-01 (small-stuff P2): persistExplanationField (the
+// explanation textarea's onBlur) and handleStudentAttendanceChange (the
+// attendance tap) persisted straight past the gate — a report could be
+// saved with empty Grades/Level sections without ever seeing the nudge.
+// Both now funnel through the same deferSaveIfGradesMissing gate as
+// persistRecordings; the local UI state updates immediately, only the
+// persistence defers, and Skip runs the pending save of either kind.
+check('OGN-7: explanation blur-save + attendance tap-save go through the nudge gate', () => {
+  const reportSrc = src('../components/ArabicParentReportModal.tsx');
+  assert.ok(
+    reportSrc.includes('function deferSaveIfGradesMissing('),
+    'one shared gate function in the modal'
+  );
+  assert.ok(
+    reportSrc.includes("kind: 'explanation'"),
+    'explanation blur-save defers with a kind'
+  );
+  assert.ok(
+    reportSrc.includes("kind: 'attendance'"),
+    'attendance tap-save defers with a kind'
+  );
+  assert.ok(
+    reportSrc.includes('deferSaveIfGradesMissing(updatedReport'),
+    'both paths check the updated report before persisting'
+  );
+  assert.ok(
+    reportSrc.includes("pending.kind === 'recordings'"),
+    'Skip dispatches on the pending kind'
+  );
+  assert.ok(
+    reportSrc.includes('pending.report && lesson.id'),
+    'Skip runs a deferred direct (explanation/attendance) save'
+  );
+  // The gate is the only nudge check: no second copy of the predicate.
+  assert.equal(
+    count(reportSrc, 'getMissingGradesGapsForReport('),
+    1,
+    'one nudge check in the modal (inside the shared gate)'
+  );
+  // The funnel is unchanged: onSaveReport still has exactly one call site.
+  assert.equal(
+    count(reportSrc, 'onSaveReport('),
+    1,
+    'onSaveReport still has exactly one call site, inside persistRecordings'
+  );
+});
+
+// --- 8. Dead translation keys removed (small-stuff P2) --------------------
+// P2-19 (re-review 2026-12-01): the v2 redesign left auto_start_session /
+// auto_pause / auto_resume_session / auto_end_session with no caller, and
+// six older auto_present / auto_late / auto_absent / auto_completed /
+// auto_assigned / auto_not_completed keys were never called either (only
+// their suffixed siblings are used: auto_present_10, auto_absent_11,
+// auto_absent_exempt_from_grades, auto_completed_lesson_dates_17,
+// auto_assigned_group, auto_not_completed_13).
+check('SUM-5: the ten dead auto_* translation keys are gone from translations.ts', () => {
+  const i18nSrc = src('../i18n/translations.ts');
+  for (const key of [
+    'auto_start_session',
+    'auto_pause',
+    'auto_resume_session',
+    'auto_end_session',
+    'auto_present',
+    'auto_late',
+    'auto_absent',
+    'auto_completed',
+    'auto_assigned',
+    'auto_not_completed',
+  ]) {
+    // Exact-key match (word boundary): the live suffixed siblings
+    // (auto_present_10, auto_absent_11, ...) must NOT trip this check.
+    assert.ok(
+      !new RegExp(`'${key}'|${key}:`).test(i18nSrc),
+      `dead translation key still present: ${key}`
+    );
+  }
+  // The live suffixed siblings are untouched.
+  for (const key of [
+    'auto_present_10',
+    'auto_absent_11',
+    'auto_absent_exempt_from_grades',
+    'auto_completed_lesson_dates_17',
+    'auto_assigned_group',
+    'auto_not_completed_13',
+    'auto_cancel_session',
+  ]) {
+    assert.ok(i18nSrc.includes(key), `live key wrongly removed: ${key}`);
+  }
+});
+
+
+// --- 8b. Save + Send are large and sticky (2026-12-01 decision) --------
+// Abdo delegated the call ("شوف الصح إيه و اعمله"): LARGE + STICKY — the
+// report is a long scrolling form on a phone, so the primary action must
+// stay in the thumb zone. Save: a sticky bottom bar inside the modal's
+// scroll container (no overflow ancestor between it and the scrollport),
+// full-bleed, Save 56px. Send: the footer row was already pinned by the
+// flex-column structure (shrink-0 outside the scroll area); the Send
+// button itself grows to 56px and stays dominant. No new text labels.
+check('OGN-8: report Save is large + sticky, send-screen Send is large + pinned', () => {
+  const modalSrc = src('../components/LessonControlModal.tsx');
+  assert.ok(
+    modalSrc.includes('sticky bottom-0'),
+    'Save bar sticks to the bottom of the scroll container'
+  );
+  assert.ok(
+    modalSrc.includes('min-h-[56px]'),
+    'Save button is 56px tall (large, thumb-reachable)'
+  );
+  assert.ok(
+    modalSrc.includes("onClick={() => handleSaveReport()}"),
+    'sticky Save still calls handleSaveReport (gate + guards intact)'
+  );
+  assert.ok(
+    modalSrc.includes("t('auto_cancel_session')"),
+    'quiet red cancel line still under Save'
+  );
+  assert.ok(
+    modalSrc.includes('setShowCancelPrompt(true)'),
+    'cancel prompt still reachable from the sticky bar'
+  );
+  const reportSrc = src('../components/ArabicParentReportModal.tsx');
+  assert.ok(
+    reportSrc.includes('shrink-0 pb-[max(10px,env(safe-area-inset-bottom,10px))]'),
+    'send footer stays pinned below the scroll area'
+  );
+  assert.equal(
+    count(reportSrc, 'min-h-[56px]'),
+    2,
+    'both Send buttons (bulk + individual) are 56px tall'
+  );
+  assert.ok(
+    reportSrc.includes('id="send-whatsapp-parent-btn"'),
+    'individual Send button still present'
+  );
+  assert.ok(
+    reportSrc.includes('id="send-whatsapp-group-btn"'),
+    'bulk Send button still present'
+  );
+  assert.ok(
+    reportSrc.includes('pendingSendConfirm'),
+    'X-P1-9 send-confirmation banner still wired'
+  );
+  assert.ok(
+    reportSrc.includes('handleShareCertificatePdf'),
+    'Award (certificate PDF) button still wired'
+  );
+});
+
+
 // --- 7. KURZE ZUSAMMENFASSUNG card removed entirely -----------------------
 check('SUM-1: the quick-review summary card is gone from LessonControlModal', () => {
   const modalSrc = src('../components/LessonControlModal.tsx');
@@ -244,10 +395,13 @@ check('SUM-2: opening a lesson with a saved report pre-fills the form', () => {
   assert.ok(modalSrc.includes('handleSaveReport'), 'save handler still wired');
   // Lesson-report cleanup (approved 2026-12-01): the header bar with the
   // unified-report title + quick Save + "hide report" is REMOVED — Save
-  // lives at the bottom of the form only.
+  // lives at the bottom of the form only, now as a large sticky bar
+  // (LARGE + STICKY, 2026-12-01) so it stays reachable while scrolling.
   assert.ok(!modalSrc.includes('auto_unified_session_report'), 'report header bar removed');
   assert.ok(!modalSrc.includes('auto_hide_report'), 'hide-report button removed');
-  assert.ok(modalSrc.includes('Action Buttons: Save Edits / End Session'), 'bottom Save still present');
+  assert.ok(modalSrc.includes('sticky bottom-0'), 'Save lives in a sticky bottom bar');
+  assert.ok(modalSrc.includes('min-h-[56px]'), 'Save is large (56px)');
+  assert.ok(modalSrc.includes('onClick={() => handleSaveReport()}'), 'bottom Save still present and wired');
 });
 
 // --- 9. Send-screen back-to-report flow still works -----------------------

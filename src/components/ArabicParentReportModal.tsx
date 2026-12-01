@@ -467,6 +467,11 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     };
     setLocalReport(updatedReport);
     if (lesson.id) {
+      // Grades/level nudge gate (OLD-GRADES-NUDGE): the blur-save used to
+      // persist straight past the gate — a report could be saved with
+      // empty Grades/Level sections. The text stays in the local form;
+      // only the persistence defers until Skip / grades are added.
+      if (deferSaveIfGradesMissing(updatedReport, { kind: 'explanation', report: updatedReport })) return;
       updateLesson(lesson.id, { report: updatedReport });
       saveLessonReport(lesson.id, updatedReport);
     }
@@ -497,14 +502,48 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   const [autoSavedNotice, setAutoSavedNotice] = useState<boolean>(false);
   // Grades/level nudge (NON-BLOCKING, OLD-GRADES-NUDGE): same reminder as
   // the lesson-report form, shared helper src/utils/gradesNudge.ts. This
-  // modal's saves bypass handleSaveReport, so the gate lives in
-  // persistRecordings below (which also funnels both parents' onSaveReport
-  // callbacks — LessonControlModal and SessionHistoryView — since that is
-  // the only place onSaveReport is invoked). A deferred save waits here
+  // modal's saves bypass handleSaveReport, so the gate lives here — in
+  // deferSaveIfGradesMissing below, shared by persistRecordings, the
+  // explanation blur-save (persistExplanationField) and the attendance
+  // tap-save (handleStudentAttendanceChange). A deferred save waits here
   // until the teacher taps Skip (runs it) or "Add grades" (drops it).
   const [gradesNudge, setGradesNudge] = useState<{ students: ReportGradesGap[] } | null>(null);
   const gradesNudgeSkippedRef = React.useRef(false);
-  const pendingPersistRef = React.useRef<{ r1?: string; r2?: string; currentText?: string } | null>(null);
+  const pendingPersistRef = React.useRef<{
+    kind: 'recordings' | 'explanation' | 'attendance';
+    r1?: string;
+    r2?: string;
+    currentText?: string;
+    report?: LessonReport;
+  } | null>(null);
+
+  // Grades/level nudge gate (NON-BLOCKING, OLD-GRADES-NUDGE) — the single
+  // check every save path in this modal funnels through. Returns true when
+  // the save was deferred: the pending save is kept in pendingPersistRef
+  // and the banner is shown; Skip runs it, "Add grades" drops it. Local
+  // UI state (setLocalReport / setLocalAttendance) is updated by the caller
+  // BEFORE this call — only the persistence is deferred, so the teacher
+  // never loses what they typed or tapped.
+  function deferSaveIfGradesMissing(
+    report: LessonReport,
+    pending: {
+      kind: 'recordings' | 'explanation' | 'attendance';
+      r1?: string;
+      r2?: string;
+      currentText?: string;
+      report?: LessonReport;
+    }
+  ): boolean {
+    if (gradesNudgeSkippedRef.current) return false;
+    const nudgeStudents = groupStudents.length > 0
+      ? groupStudents
+      : (activeStudent ? [activeStudent] : []);
+    const gaps = getMissingGradesGapsForReport(nudgeStudents, report);
+    if (gaps.length === 0) return false;
+    pendingPersistRef.current = pending;
+    setGradesNudge({ students: gaps });
+    return true;
+  }
   const [teacherVerifiedPublicSlot1, setTeacherVerifiedPublicSlot1] = useState<boolean>(
     Boolean(
       lesson.grainMeta?.shareAccessClassification === 'public_access_verified' ||
@@ -631,6 +670,11 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     setLocalReport(updatedReport);
 
     if (lesson.id) {
+      // Grades/level nudge gate (OLD-GRADES-NUDGE): the attendance
+      // tap-save used to persist straight past the gate, like the
+      // explanation blur-save. The tap stays visible in the local UI;
+      // only the persistence defers until Skip / grades are added.
+      if (deferSaveIfGradesMissing(updatedReport, { kind: 'attendance', report: updatedReport })) return;
       updateLesson(lesson.id, {
         report: updatedReport
       });
@@ -647,22 +691,14 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     // Grades/level nudge (NON-BLOCKING, OLD-GRADES-NUDGE): this save
     // bypasses LessonControlModal.handleSaveReport, so without this gate a
     // report could go out with empty Grades + Level sections in the parent
-    // portal. Same shared check as the form (gradesNudge.ts). Defer this
-    // save only — "تخطي" runs the pending save below.
-    if (!gradesNudgeSkippedRef.current) {
-      const nudgeStudents = groupStudents.length > 0
-        ? groupStudents
-        : (activeStudent ? [activeStudent] : []);
-      const gaps = getMissingGradesGapsForReport(
-        nudgeStudents,
-        { ...(lesson.report || {}), ...(localReport || {}) }
-      );
-      if (gaps.length > 0) {
-        pendingPersistRef.current = { r1, r2, currentText };
-        setGradesNudge({ students: gaps });
-        return;
-      }
-    }
+    // portal. Same shared check as the form (gradesNudge.ts) — via
+    // deferSaveIfGradesMissing, which the explanation blur-save and the
+    // attendance tap-save also use. Defer this save only — "تخطي" runs the
+    // pending save below.
+    if (deferSaveIfGradesMissing(
+      { ...(lesson.report || {}), ...(localReport || {}) },
+      { kind: 'recordings', r1, r2, currentText }
+    )) return;
     let finalR1 = raw1.trim();
     let finalR2 = raw2.trim();
 
@@ -728,16 +764,26 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   // Grades/level nudge actions (NON-BLOCKING): Skip runs the deferred
   // persistRecordings call, then re-arms the nudge for the next save —
   // same as the report form, where a successful save clears the skip.
-  // "Add grades" only dismisses the banner and drops the deferred save;
-  // the teacher adds the grades from the report form (back-to-report) and
-  // the next save attempt nudges again if grades are still missing.
+  // The deferred save may be a recordings persist OR a direct report
+  // persist (explanation blur-save / attendance tap-save) — both run
+  // through the same pending slot. "Add grades" only dismisses the banner
+  // and drops the deferred save; the teacher adds the grades from the
+  // report form (back-to-report) and the next save attempt nudges again
+  // if grades are still missing.
   const handleGradesNudgeSkip = () => {
     gradesNudgeSkippedRef.current = true;
     setGradesNudge(null);
     const pending = pendingPersistRef.current;
     pendingPersistRef.current = null;
     if (pending) {
-      persistRecordings(pending.r1, pending.r2, pending.currentText);
+      if (pending.kind === 'recordings') {
+        persistRecordings(pending.r1, pending.r2, pending.currentText);
+      } else if (pending.report && lesson.id) {
+        // Deferred explanation / attendance save: the report snapshot was
+        // kept at defer time; run the same direct persist it skipped.
+        updateLesson(lesson.id, { report: pending.report });
+        saveLessonReport(lesson.id, pending.report);
+      }
     }
     gradesNudgeSkippedRef.current = false;
   };
@@ -3026,10 +3072,10 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                 e.stopPropagation();
                 handleWhatsAppSend('group');
               }}
-              className="flex-1 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs min-h-[48px] whitespace-nowrap disabled:opacity-60"
+              className="flex-1 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-sm min-h-[56px] py-3.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs whitespace-nowrap disabled:opacity-60"
               title={_t('إرسال تقرير الحصة لجروب الواتساب', 'Send report to WhatsApp Group', 'Bericht an WhatsApp-Gruppe senden')}
             >
-              <Users className="w-4 h-4 shrink-0" />
+              <Users className="w-5 h-5 shrink-0" />
               <span className="truncate">
                 {groupWhatsAppLink
                   ? t('auto_send_to_whatsapp_group')
@@ -3045,10 +3091,10 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                 e.stopPropagation();
                 handleWhatsAppSend('parent');
               }}
-              className="flex-1 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs min-h-[48px] whitespace-nowrap disabled:opacity-60"
+              className="flex-1 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-sm min-h-[56px] py-3.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs whitespace-nowrap disabled:opacity-60"
               title={_t(`إرسال تقرير لولي أمر (${activeStudent?.name || 'الطالب'})`, `Send to parent (${activeStudent?.name || 'Student'})`, `An Eltern senden`)}
             >
-              <Send className="w-4 h-4 shrink-0" />
+              <Send className="w-5 h-5 shrink-0" />
               <span className="truncate">
                 {_t('إرسال لولي الأمر', 'Send to Parent', 'An Eltern senden')}
               </span>

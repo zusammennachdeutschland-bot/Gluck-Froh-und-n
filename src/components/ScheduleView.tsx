@@ -1667,7 +1667,8 @@ export const ScheduleView: React.FC = () => {
               </h3>
               <button
                 onClick={() => setRescheduleLesson(null)}
-                className="p-1 hover:bg-surface-hover rounded-lg text-text-muted/70 cursor-pointer"
+                aria-label={t('close')}
+                className="min-h-[44px] min-w-[44px] p-2 flex items-center justify-center hover:bg-surface-hover rounded-lg text-text-muted/70 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>

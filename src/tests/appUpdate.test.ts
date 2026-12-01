@@ -22,8 +22,24 @@
  * - AU-08 (X-P2-10): fetchApkAssetSize reads the APK size from the release
  *   metadata (stub fetch) and formatDownloadSize renders it; the card shows
  *   the size + elapsed seconds while downloading. Live progress % and cancel
- *   are NOT testable here — the native plugin emits no progress and the
- *   WebView fetch is CORS-blocked (see appUpdateInstallerPlugin.ts).
+ *   are implemented by the Java change (AppUpdateInstallerPlugin.java emits
+ *   downloadProgress events and exposes cancelDownload) — wired through
+ *   subscribeApkDownloadProgress / cancelApkDownload in the TS wrapper and
+ *   a % bar + Cancel button in the card; isDownloadCancelledError lets the
+ *   card tell a user cancel apart from a real failure. The native download
+ *   itself cannot run under tsx — it is verified on a real device only.
+ * - AU-09 (update alert, 2026-12-01): once-per-version notify/dismiss
+ *   state + the 1-hour check throttle (pure helpers, fake storage), and
+ *   structural pins — the App.tsx watcher reuses checkForAppUpdate on
+ *   start + foreground, the Home banner + Settings badge exist, and the
+ *   notification tap opens Settings → About & Version.
+ * - AU-10 (X-P2-10 progress bar, 2026-12-01, Abdo: "البار بتاع التحميل
+ *   مش بيظهر ولا حمل كام من حجم الملف"): resolveDownloadTotal /
+ *   computeDownloadPercent (pure), the card keeps the native event total
+ *   and always renders a bar (determinate with "X of Y · N%", indeterminate
+ *   when the total is genuinely unknown), and the Java request sends
+ *   `Accept-Encoding: identity` so transparent gzip cannot strip the
+ *   Content-Length.
  *
  * The native install itself cannot run under tsx/jsdom — it is kept thin
  * (download + intent only) and is verified on a real device only.
@@ -45,9 +61,25 @@ import {
   type GitHubRelease
 } from '../shared/appUpdate';
 import {
+  computeDownloadPercent,
   fetchApkAssetSize,
-  formatDownloadSize
+  formatDownloadSize,
+  isDownloadCancelledError,
+  resolveDownloadTotal
 } from '../shared/appUpdateInstallerPlugin';
+import {
+  UPDATE_ALERT_CHECK_THROTTLE_MS,
+  UPDATE_ALERT_LAST_CHECK_KEY,
+  isUpdateAlertDismissed,
+  markUpdateAlertDismissed,
+  markUpdateAlertNotified,
+  markUpdateCheckRan,
+  shouldNotifyForVersion,
+  shouldRunUpdateCheck,
+  updateAlertDismissedKey,
+  updateAlertNotifiedKey,
+  wasUpdateAlertNotified
+} from '../shared/appUpdateAlert';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, '..', '..');
@@ -233,7 +265,8 @@ async function runAppUpdateTests() {
   console.log('✅ [AU-07] Update-available message shows the apk run number, not the versionCode');
 
   // AU-08 (X-P2-10): download size from the release metadata + live
-  // download feedback (size + elapsed seconds; no fake progress %).
+  // download feedback — real progress % bar + Cancel (Java change
+  // 2026-12-01), bytes + elapsed seconds while the total is unknown.
   console.log('Testing [AU-08] download size from release metadata...');
   const sizedFetch = (data: unknown, ok = true) =>
     (async () => ({ ok, status: ok ? 200 : 500, json: async () => data })) as never;
@@ -275,7 +308,163 @@ async function runAppUpdateTests() {
   assert.ok(cardSrc.includes('formatDownloadSize'), 'card formats the APK size for display');
   assert.ok(cardSrc.includes('downloadSeconds'), 'card shows elapsed seconds while downloading');
   assert.ok(cardSrc.includes('downloadSizeLabel'), 'card shows the size in the update/download UI');
-  console.log('✅ [AU-08] APK size comes from release metadata; card shows size + elapsed time while downloading');
+  // X-P2-10 (Java change 2026-12-01): live progress % + cancel — the
+  // native plugin emits downloadProgress and exposes cancelDownload; the
+  // wrapper subscribes/cancels; the card shows a % bar and a Cancel
+  // button, and tells a user cancel apart from a real failure.
+  const javaSrc = readFileSync(join(repoRoot, 'android', 'app', 'src', 'main', 'java', 'com', 'glueck', 'app', 'AppUpdateInstallerPlugin.java'), 'utf8');
+  assert.ok(javaSrc.includes('notifyListeners("downloadProgress"'), 'native plugin emits downloadProgress events');
+  assert.ok(javaSrc.includes('cancelDownload'), 'native plugin exposes cancelDownload');
+  assert.ok(javaSrc.includes('DOWNLOAD_CANCELLED'), 'native plugin reports cancellation distinctly');
+  assert.ok(javaSrc.includes('getContentLengthLong'), 'native plugin reads the total for the %');
+  assert.ok(javaSrc.includes('downloadCancelled'), 'native plugin tracks the cancel flag');
+  const wrapperSrc = readFileSync(join(repoRoot, 'src', 'shared', 'appUpdateInstallerPlugin.ts'), 'utf8');
+  assert.ok(wrapperSrc.includes('cancelApkDownload'), 'wrapper exposes cancelApkDownload');
+  assert.ok(wrapperSrc.includes('subscribeApkDownloadProgress'), 'wrapper exposes subscribeApkDownloadProgress');
+  assert.ok(wrapperSrc.includes('isDownloadCancelledError'), 'wrapper exposes isDownloadCancelledError');
+  assert.ok(wrapperSrc.includes("'downloadProgress'"), 'wrapper listens for the downloadProgress event');
+  assert.ok(cardSrc.includes('subscribeApkDownloadProgress'), 'card subscribes to live progress');
+  assert.ok(cardSrc.includes('downloadProgress'), 'card renders the live progress state');
+  assert.ok(cardSrc.includes('handleCancelDownload'), 'card has a cancel handler');
+  assert.ok(cardSrc.includes('إلغاء التنزيل'), 'card shows a Cancel button');
+  assert.ok(cardSrc.includes('isDownloadCancelledError'), 'card distinguishes a user cancel from a failure');
+  assert.ok(cardSrc.includes('downloadCancelledNote'), 'card shows a cancelled note, not an error');
+  assert.ok(cardSrc.includes('role="progressbar"'), 'progress bar is labelled for accessibility');
+  // isDownloadCancelledError, behaviourally: the native reject carries
+  // code DOWNLOAD_CANCELLED; anything else is a real failure.
+  assert.equal(isDownloadCancelledError({ code: 'DOWNLOAD_CANCELLED' }), true);
+  assert.equal(isDownloadCancelledError({ code: 'DOWNLOAD_CANCELLED', message: 'Download cancelled by the user.' }), true);
+  assert.equal(isDownloadCancelledError(new Error('DOWNLOAD_CANCELLED: aborted')), true, 'message fallback covers older bridges');
+  assert.equal(isDownloadCancelledError({ code: 'DOWNLOAD_FAILED' }), false);
+  assert.equal(isDownloadCancelledError(new Error('Network error')), false);
+  assert.equal(isDownloadCancelledError(null), false);
+  assert.equal(isDownloadCancelledError(undefined), false);
+  assert.equal(isDownloadCancelledError('DOWNLOAD_CANCELLED'), false, 'a bare string is not an error object');
+  console.log('✅ [AU-08] APK size comes from release metadata; card shows live % + Cancel while downloading');
+
+  // AU-09 (update alert, 2026-12-01): once per available version, never
+  // nag. Pure helpers with a fake storage — no real localStorage under tsx.
+  console.log('Testing [AU-09] update alert — once per version + hourly throttle...');
+  const fakeStorage = () => {
+    const map = new Map<string, string>();
+    return {
+      getItem: (k: string) => (map.has(k) ? map.get(k)! : null),
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+      removeItem: (k: string) => {
+        map.delete(k);
+      }
+    };
+  };
+  const store = fakeStorage();
+  // Fresh version: notify + not dismissed.
+  assert.equal(shouldNotifyForVersion(770, store), true);
+  assert.equal(isUpdateAlertDismissed(770, store), false);
+  assert.equal(wasUpdateAlertNotified(770, store), false);
+  // Notified once: never fires again for the same version.
+  markUpdateAlertNotified(770, store);
+  assert.equal(wasUpdateAlertNotified(770, store), true);
+  assert.equal(shouldNotifyForVersion(770, store), false);
+  // A newer version is unaffected by the old one's notified flag.
+  assert.equal(shouldNotifyForVersion(771, store), true);
+  // Dismissed ("later"): silenced for that version only.
+  markUpdateAlertDismissed(771, store);
+  assert.equal(isUpdateAlertDismissed(771, store), true);
+  assert.equal(shouldNotifyForVersion(771, store), false);
+  assert.equal(shouldNotifyForVersion(772, store), true);
+  // Keys are per-version — no cross-talk.
+  assert.ok(updateAlertNotifiedKey(770) !== updateAlertNotifiedKey(771), 'notified keys are per-version');
+  assert.ok(updateAlertDismissedKey(770) !== updateAlertDismissedKey(771), 'dismissed keys are per-version');
+  assert.ok(updateAlertNotifiedKey(770).includes('770'), 'notified key names the version');
+  // Invalid versions never notify.
+  assert.equal(shouldNotifyForVersion(0, store), false);
+  assert.equal(shouldNotifyForVersion(-1, store), false);
+  assert.equal(shouldNotifyForVersion(Number.NaN, store), false);
+  // Throttle: first check runs, then at most once an hour.
+  const store2 = fakeStorage();
+  assert.equal(shouldRunUpdateCheck(1_000_000, store2), true, 'no previous check → run');
+  markUpdateCheckRan(1_000_000, store2);
+  assert.equal(store2.getItem(UPDATE_ALERT_LAST_CHECK_KEY), '1000000');
+  assert.equal(shouldRunUpdateCheck(1_000_000 + 59 * 60 * 1000, store2), false, '59 min later → skip');
+  assert.equal(
+    shouldRunUpdateCheck(1_000_000 + UPDATE_ALERT_CHECK_THROTTLE_MS, store2),
+    true,
+    'an hour later → run again'
+  );
+  // Structural pins: the watcher, banner, badge and tap-to-updater.
+  const appSrc = readFileSync(join(repoRoot, 'src', 'App.tsx'), 'utf8');
+  assert.ok(appSrc.includes('checkForAppUpdate'), 'App.tsx watcher reuses the existing update check');
+  assert.ok(appSrc.includes('appStateChange'), 'watcher re-runs when the app returns to the foreground');
+  assert.ok(appSrc.includes('shouldRunUpdateCheck'), 'watcher throttles the automatic check');
+  assert.ok(appSrc.includes('fireAppUpdateNotification'), 'watcher fires the local notification');
+  assert.ok(appSrc.includes('localNotificationActionPerformed'), 'watcher listens for notification taps');
+  assert.ok(appSrc.includes('openUpdater'), 'notification tap opens the updater');
+  assert.ok(appSrc.includes('<AppUpdateBanner />'), 'Home renders the update banner');
+  const bannerSrc = readFileSync(join(repoRoot, 'src', 'components', 'AppUpdateBanner.tsx'), 'utf8');
+  assert.ok(bannerSrc.includes('usePendingUpdateAlert'), 'banner shows only while an update is pending');
+  assert.ok(bannerSrc.includes('markUpdateAlertDismissed'), 'banner dismiss marks the version dismissed');
+  assert.ok(bannerSrc.includes('requestOpenUpdater'), 'banner Update action opens the updater');
+  const bottomNavSrc = readFileSync(join(repoRoot, 'src', 'components', 'BottomNav.tsx'), 'utf8');
+  assert.ok(bottomNavSrc.includes('usePendingUpdateAlert'), 'bottom nav reads the pending update');
+  assert.ok(bottomNavSrc.includes('pendingUpdate ? 1 : null'), 'Settings tab gets a badge while an update is pending');
+  const settingsViewSrc = readFileSync(join(repoRoot, 'src', 'components', 'SettingsView.tsx'), 'utf8');
+  assert.ok(settingsViewSrc.includes('glueck:open-updater'), 'SettingsView handles the open-updater deep-link');
+  assert.ok(settingsViewSrc.includes("setActiveCategory('about')"), 'deep-link opens the About & Version category');
+  const alertSrc = readFileSync(join(repoRoot, 'src', 'shared', 'appUpdateAlert.ts'), 'utf8');
+  assert.ok(alertSrc.includes('LocalNotifications'), 'alert fires a real local notification');
+  assert.ok(alertSrc.includes('app_updates'), 'alert uses its own notification channel');
+  assert.ok(!alertSrc.includes('sendSystemNotification'), 'alert does not reuse the lesson/payment notification path');
+  assert.ok(alertSrc.includes('requestPermissions'), 'alert requests the Android 13+ notification permission');
+  console.log('✅ [AU-09] Update alert fires once per version; banner + badge + notification tap wired');
+
+  // AU-10 (X-P2-10 progress bar, 2026-12-01): the bar must appear with
+  // "X MB of Y MB · N%". The card used to drop event.total and keep only
+  // the asset-size lookup — when that lookup failed (rate limit, offline
+  // API) the bar never rendered even though bytes counted up.
+  console.log('Testing [AU-10] download progress bar — total from either source, always visible...');
+  // resolveDownloadTotal: native Content-Length wins, asset size is the fallback.
+  assert.equal(resolveDownloadTotal(45000000, 47000000), 45000000, 'native total wins');
+  assert.equal(resolveDownloadTotal(-1, 47000000), 47000000, 'unknown native total → asset size');
+  assert.equal(resolveDownloadTotal(0, 47000000), 47000000, 'zero native total → asset size');
+  assert.equal(resolveDownloadTotal(null, 47000000), 47000000, 'null native total → asset size');
+  assert.equal(resolveDownloadTotal(-1, null), null, 'both unknown → null');
+  assert.equal(resolveDownloadTotal(-1, 0), null, 'zero asset size is not a total');
+  assert.equal(resolveDownloadTotal(undefined, undefined), null);
+  // computeDownloadPercent: whole-number %, never > 100, null without a total.
+  assert.equal(computeDownloadPercent(8400000, 45000000), 18, '8.4 of 45 MB → 18%');
+  assert.equal(computeDownloadPercent(0, 45000000), 0);
+  assert.equal(computeDownloadPercent(45000000, 45000000), 100);
+  assert.equal(computeDownloadPercent(50000000, 45000000), 100, 'overshoot clamps to 100');
+  assert.equal(computeDownloadPercent(8400000, -1), null);
+  assert.equal(computeDownloadPercent(8400000, 0), null);
+  assert.equal(computeDownloadPercent(8400000, null), null);
+  assert.equal(computeDownloadPercent(-5, 45000000), null);
+  assert.equal(computeDownloadPercent(null, 45000000), null);
+  // Card wiring: the native event total is kept, the bar always renders.
+  assert.ok(cardSrc.includes('total: event.total'), 'card keeps the native event total');
+  assert.ok(cardSrc.includes('resolveDownloadTotal'), 'card resolves the total from either source');
+  assert.ok(cardSrc.includes('computeDownloadPercent'), 'card computes the % from bytes + total');
+  assert.ok(cardSrc.includes('downloadPercent !== null'), 'card branches on known vs unknown total');
+  assert.ok(cardSrc.includes('animate-pulse'), 'card shows an indeterminate bar when the total is unknown');
+  assert.ok(cardSrc.includes('من ${effectiveTotalLabel}'), 'card shows "X of Y" in Arabic');
+  assert.ok(cardSrc.includes('of ${effectiveTotalLabel}'), 'card shows "X of Y" in English');
+  assert.ok(cardSrc.includes('von ${effectiveTotalLabel}'), 'card shows "X of Y" in German');
+  // The downloading section must contain exactly one progressbar role and
+  // one Cancel button — the bar is not duplicated per branch.
+  const downloadingAt = cardSrc.indexOf("phase === 'downloading'");
+  const downloadingSection = cardSrc.slice(downloadingAt, cardSrc.indexOf("phase === 'waiting-wifi'", downloadingAt));
+  assert.equal(
+    downloadingSection.split('role="progressbar"').length - 1,
+    1,
+    'exactly one progress bar in the downloading section'
+  );
+  assert.ok(downloadingSection.includes('handleCancelDownload'), 'Cancel stays in the downloading section');
+  // Java: identity encoding keeps the Content-Length (transparent gzip
+  // used to strip it, so the total came back -1 and the bar never showed).
+  assert.ok(javaSrc.includes('Accept-Encoding'), 'native request sets Accept-Encoding');
+  assert.ok(javaSrc.includes('"identity"'), 'native request asks for identity encoding');
+  console.log('✅ [AU-10] Progress bar always shows: "X of Y · N%" when known, indeterminate + MB when not');
 
   console.log('================================================================================');
   console.log('🎉 ALL IN-APP UPDATER TESTS PASSED!');

@@ -2807,13 +2807,22 @@ export const LessonControlModal: React.FC = () => {
                       </div>
                     )}
 
-                    {/* Action Buttons: Save Edits / End Session */}
-                    <div className="flex items-center gap-2">
+                    {/* Sticky Save bar (large + sticky, 2026-12-01): the
+                        primary action stays in the thumb zone while the
+                        long report form scrolls — no scrolling back up to
+                        save. Sticky inside the modal's scroll container
+                        (no overflow ancestor between it and the scrollport);
+                        full-bleed via the negative margins, with a top
+                        border + shadow so scrolling content never shows
+                        through. The quiet red cancel line stays under Save
+                        inside the bar, and the cancel prompt opens there. */}
+                    <div className="sticky bottom-0 -mx-2.5 sm:-mx-3.5 -mb-[max(16px,env(safe-area-inset-bottom,16px))] mt-2 px-2.5 sm:px-3.5 pt-2.5 pb-[max(10px,env(safe-area-inset-bottom,10px))] bg-surface border-t border-surface-border shadow-[0_-4px_16px_rgba(0,0,0,0.08)] z-10">
+                      <div className="flex items-center gap-2">
                       {isEditingReport && (
                         <button
                           type="button"
                           onClick={() => setIsEditingReport(false)}
-                          className="px-3 py-2.5 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main font-bold text-xs rounded-xl border border-surface-border transition-all cursor-pointer"
+                          className="px-3 min-h-[56px] py-3.5 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main font-bold text-xs rounded-xl border border-surface-border transition-all cursor-pointer"
                         >
                           {_t('إلغاء التعديل', 'Cancel', 'Abbrechen')}
                         </button>
@@ -2821,9 +2830,9 @@ export const LessonControlModal: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => handleSaveReport()}
-                        className="flex-1 font-black text-xs py-2.5 rounded-xl shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer bg-primary hover:bg-primary-hover active:scale-95 text-white"
+                        className="flex-1 font-black text-sm min-h-[56px] py-3.5 rounded-xl shadow-2xs transition-all flex items-center justify-center gap-2 cursor-pointer bg-primary hover:bg-primary-hover active:scale-95 text-white"
                       >
-                        <Check className="w-4 h-4 stroke-[3]" />
+                        <Check className="w-5 h-5 stroke-[3]" />
                         <span>
                           {isEditingReport
                             ? _t('حفظ التعديلات في التقرير (زر الصح)', 'Save Edits (Checkmark)', 'Änderungen speichern')
@@ -2833,6 +2842,7 @@ export const LessonControlModal: React.FC = () => {
                           }
                         </span>
                       </button>
+                      </div>
                     {/* v2: cancel stays only as a small quiet red text line under Save. */}
                     {selectedLesson.status !== 'completed' && selectedLesson.status !== 'cancelled' && (
                       <button

@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { ReorderBottomNavModal } from './ReorderBottomNavModal';
+import { usePendingUpdateAlert } from '../shared/appUpdateAlert';
 
 export const BottomNav: React.FC = () => {
   const { 
@@ -25,6 +26,10 @@ export const BottomNav: React.FC = () => {
   } = useApp();
   
   const [seenDueCount, setSeenDueCount] = useState(0);
+
+  // App-update alert (2026-12-01): a pending newer build puts a badge on
+  // the Settings tab so he sees it without opening About & Version.
+  const pendingUpdate = usePendingUpdateAlert();
 
   const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
   const dueCount = dueCycles.length;
@@ -94,7 +99,8 @@ export const BottomNav: React.FC = () => {
     },
     settings: { 
       label: t('nav_settings') || (language === 'ar' ? 'الإعدادات' : language === 'de' ? 'Einstellungen' : 'Settings'), 
-      icon: Settings 
+      icon: Settings,
+      badge: pendingUpdate ? 1 : null
     }
   };
 

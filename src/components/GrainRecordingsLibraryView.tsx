@@ -209,7 +209,9 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
     return (
       <article className="px-3.5 py-3.5 space-y-2 transition-colors hover:bg-surface-hover/40">
         {/* Video card: teacher logo as the card image + play marker (display
-            only — no real Grain thumbnail). Group name + day/date below. */}
+            only — no real Grain thumbnail). Group name + day/date below.
+            The play marker is a small badge in the corner so the full logo
+            shows clearly (a centered button used to cover the crest). */}
         <button
           type="button"
           onClick={() => onOpenDetails(entry)}
@@ -219,10 +221,8 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
           <span className="absolute inset-0 flex items-center justify-center">
             <TeacherCrestLogo size="md" />
           </span>
-          <span className="absolute inset-0 flex items-center justify-center">
-            <span className="w-12 h-12 rounded-full bg-primary text-primary-fg flex items-center justify-center shadow-lg group-active:scale-95 transition-transform">
-              <Play className="w-5 h-5 fill-current ms-0.5" />
-            </span>
+          <span className="absolute bottom-2 start-2 w-8 h-8 rounded-full bg-primary text-primary-fg flex items-center justify-center shadow-md group-active:scale-95 transition-transform">
+            <Play className="w-4 h-4 fill-current ms-0.5" />
           </span>
           <span className="absolute bottom-2 end-2 bg-black/60 text-white text-[11px] font-semibold px-2 py-0.5 rounded-md tabular-nums">
             {entry.totalDurationMinutes} {tr('دقيقة', 'min', 'Min.')}
@@ -333,15 +333,14 @@ const DesktopRecordingRow = React.memo<RecordingRowProps>(
             onClick={() => onOpenDetails(entry)}
             className="text-start group cursor-pointer block w-full"
           >
-            {/* Video thumb: teacher logo + play marker (display only) */}
+            {/* Video thumb: teacher logo + play marker (display only).
+                Small corner badge so the full logo shows clearly. */}
             <div className="relative w-40 aspect-video rounded-lg overflow-hidden bg-[#141c2b] mb-1.5">
               <span className="absolute inset-0 flex items-center justify-center">
                 <TeacherCrestLogo size="card" />
               </span>
-              <span className="absolute inset-0 flex items-center justify-center">
-                <span className="w-8 h-8 rounded-full bg-primary text-primary-fg flex items-center justify-center shadow">
-                  <Play className="w-4 h-4 fill-current ms-0.5" />
-                </span>
+              <span className="absolute bottom-1.5 start-1.5 w-6 h-6 rounded-full bg-primary text-primary-fg flex items-center justify-center shadow">
+                <Play className="w-3 h-3 fill-current ms-0.5" />
               </span>
             </div>
             <div className="text-sm font-semibold text-text-main group-hover:text-primary transition-colors line-clamp-2 break-words leading-snug">

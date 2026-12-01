@@ -450,6 +450,14 @@ export const LernstudioWheelGame: React.FC<Props> = ({
     timeoutsRef.current.forEach(clearTimeout);
     timeoutsRef.current = [];
     turnsRef.current = 0;
+    // P2-1 (re-review 2026-12-01): a team-count change restarts the match,
+    // so the accuracy refs must restart too — otherwise the 60% gate is
+    // computed on answers from the abandoned match, and a stale reportedRef
+    // could swallow the new match's completion report entirely.
+    correctRef.current = 0;
+    totalRef.current = 0;
+    reportedRef.current = false;
+    setWheelPassed(false);
     setTurnsCompleted(0);
     setIsGameFinished(false);
     setTeams(buildInitialTeams(count));

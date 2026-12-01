@@ -138,9 +138,13 @@ export const SettingsView: React.FC = () => {
 
   const [activeCategory, setActiveCategory] = useState<SettingsCategory | null>(() => {
     try {
-      if ((window as any).__glueckPendingSettingsCategory === 'grain') {
+      // Deep-link from elsewhere in the app (see App.tsx): the updater
+      // banner / notification sets this to 'about', the integrations
+      // entry sets it to 'grain'. Consumed once on mount.
+      const pending = (window as any).__glueckPendingSettingsCategory;
+      if (pending === 'grain' || pending === 'about') {
         delete (window as any).__glueckPendingSettingsCategory;
-        return 'grain';
+        return pending;
       }
     } catch {}
     return null;
@@ -183,6 +187,23 @@ export const SettingsView: React.FC = () => {
     window.addEventListener('glueck:open-integrations', handleOpenIntegrations);
     return () => {
       window.removeEventListener('glueck:open-integrations', handleOpenIntegrations);
+    };
+  }, []);
+
+  // App-update alert (2026-12-01): the Home banner and the Android local
+  // notification deep-link here — opens Settings straight at About &
+  // Version, where the updater card lives. Mirrors the integrations
+  // deep-link above.
+  useEffect(() => {
+    const handleOpenUpdater = () => {
+      try {
+        delete (window as any).__glueckPendingSettingsCategory;
+      } catch {}
+      setActiveCategory('about');
+    };
+    window.addEventListener('glueck:open-updater', handleOpenUpdater);
+    return () => {
+      window.removeEventListener('glueck:open-updater', handleOpenUpdater);
     };
   }, []);
 

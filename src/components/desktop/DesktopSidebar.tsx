@@ -13,6 +13,7 @@ import { pairWithPeer } from '../../services/sync/syncClient';
 import { calculateDuePaymentCycles } from '../../utils/paymentUtils';
 import { formatLocalDate } from '../../utils/timeUtils';
 import { TeacherCrestLogo } from '../../shared/components/TeacherCrestLogo';
+import { usePendingUpdateAlert } from '../../shared/appUpdateAlert';
 
 interface DesktopSidebarProps {
   onOpenSyncModal?: () => void;
@@ -153,6 +154,10 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
 
   const unreadDueCount = (activeTab === 'payments' || activeTab === 'finance') ? 0 : Math.max(0, dueCount - seenDueCount);
 
+  // App-update alert (2026-12-01): a pending newer build puts a badge on
+  // the Settings entry so he sees it without opening About & Version.
+  const pendingUpdate = usePendingUpdateAlert();
+
   const onlineCount = syncState?.pairedPeers
     ? syncState.pairedPeers.filter(p => {
         const presence = devicePresences?.get(p.deviceId);
@@ -254,7 +259,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
     hod: { label: _t('إدارة القسم (HOD Hub)', 'HOD Hub', 'Fachleiter Hub'), icon: Layers, badge: null },
     lernstudio: { label: 'Glück Lernstudio 🇩🇪', icon: Gamepad2, badge: 'NEU' },
     grainRecordings: { label: _t('تسجيلات الحصص (Grain)', 'Grain Recordings', 'Grain-Aufzeichnungen'), icon: Video, badge: null },
-    settings: { label: t('nav_settings') || 'Einstellungen', icon: Settings, badge: null },
+    settings: { label: t('nav_settings') || 'Einstellungen', icon: Settings, badge: pendingUpdate ? '1' : null },
   };
 
   const sortedNavItems = navOrder.map(id => ({ id, ...(navItemMap[id] || navItemMap['home']) }));

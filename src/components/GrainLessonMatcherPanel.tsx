@@ -696,6 +696,9 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
   // input or attempt any Grain linking/sync for them.
   if (selectedLesson.type === 'offline') return null;
 
+  // Cancelled lessons have no recording either: never search Grain for one.
+  if (selectedLesson.status === 'cancelled') return null;
+
   return (
     <div className="pt-2.5 border-t border-surface-border space-y-2.5">
       {/* v2: the Zoom link is never typed — it comes from the synced session (single source of truth). Read-only row + open/copy; a warning row when unsynced. */}

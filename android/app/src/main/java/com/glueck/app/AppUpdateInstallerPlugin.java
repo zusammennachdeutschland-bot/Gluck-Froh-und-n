@@ -46,6 +46,29 @@ public class AppUpdateInstallerPlugin extends Plugin {
     private static final String ALLOWED_URL_PREFIX =
             "https://github.com/zusammennachdeutschland-bot/Gluck-Froh-und-n/releases/download/";
     private static final String APK_MIME_TYPE = "application/vnd.android.package-archive";
+    // X-P2-10 (2026-12-01): live download progress % + cancel. The download
+    // runs on a background thread; these fields are the only shared state
+    // between it and cancelDownload (called from the JS thread). Only one
+    // download runs at a time — a second downloadApk while one is in
+    // progress is rejected.
+    private static final long PROGRESS_EMIT_INTERVAL_MS = 250;
+    private volatile boolean downloadInProgress = false;
+    private volatile boolean downloadCancelled = false;
+    private volatile HttpURLConnection activeDownloadConnection = null;
+
+    /**
+     * Emit a downloadProgress event to JS ({ bytes, total, percent }).
+     * percent is -1 when the server did not send a Content-Length.
+     * Dispatched on the UI thread — notifyListeners must run there.
+     */
+    private void emitDownloadProgress(long bytes, long total) {
+        if (getActivity() == null) return;
+        JSObject data = new JSObject();
+        data.put("bytes", bytes);
+        data.put("total", total);
+        data.put("percent", total > 0 ? (int) Math.min(100, bytes * 100 / total) : -1);
+        getActivity().runOnUiThread(() -> notifyListeners("downloadProgress", data));
+    }
 
     @PluginMethod
     public void downloadApk(PluginCall call) {
@@ -61,6 +84,15 @@ public class AppUpdateInstallerPlugin extends Plugin {
             call.reject("INVALID_FILE", "Unexpected file name.");
             return;
         }
+        // X-P2-10: one download at a time — a second tap while downloading
+        // is rejected instead of racing the same cache file.
+        if (downloadInProgress) {
+            call.reject("DOWNLOAD_IN_PROGRESS",
+                    "An APK download is already running.");
+            return;
+        }
+        downloadInProgress = true;
+        downloadCancelled = false;
 
         // Network on a background thread — never on the main thread.
         new Thread(() -> {
@@ -68,31 +100,69 @@ public class AppUpdateInstallerPlugin extends Plugin {
             HttpURLConnection conn = null;
             try {
                 conn = (HttpURLConnection) new URL(url).openConnection();
+                activeDownloadConnection = conn;
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(60000);
                 conn.setInstanceFollowRedirects(true);
+                // X-P2-10 (2026-12-01, progress-bar fix): ask for the
+                // bytes as-is. Without this, Android's HttpURLConnection
+                // transparently advertises gzip and decompresses the
+                // response — and then getContentLengthLong() returns -1,
+                // so the UI never learns the total and the progress bar
+                // never appears (Abdo's screenshot: "8.4 MB · 17 s" with
+                // no bar and no total). The APK is already compressed;
+                // identity costs nothing and keeps Content-Length.
+                conn.setRequestProperty("Accept-Encoding", "identity");
                 conn.connect();
                 if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
                     call.reject("DOWNLOAD_FAILED",
                             "Server returned HTTP " + conn.getResponseCode());
                     return;
                 }
+                // X-P2-10: total bytes for the progress % (-1 when the
+                // server sends no Content-Length; the UI then shows bytes).
+                long total = conn.getContentLengthLong();
                 if (outFile.exists()) outFile.delete();
                 long bytes = 0;
+                long lastEmitMs = 0;
                 try (InputStream in = conn.getInputStream();
                      FileOutputStream out = new FileOutputStream(outFile)) {
                     byte[] buffer = new byte[8192];
                     int read;
                     while ((read = in.read(buffer)) != -1) {
+                        // X-P2-10: cancel is checked every chunk — a tap on
+                        // "Cancel" aborts the download mid-stream instead
+                        // of waiting for the whole file.
+                        if (downloadCancelled) {
+                            out.close();
+                            outFile.delete();
+                            call.reject("DOWNLOAD_CANCELLED",
+                                    "Download cancelled by the user.");
+                            return;
+                        }
                         out.write(buffer, 0, read);
                         bytes += read;
+                        long nowMs = System.currentTimeMillis();
+                        if (nowMs - lastEmitMs >= PROGRESS_EMIT_INTERVAL_MS) {
+                            lastEmitMs = nowMs;
+                            emitDownloadProgress(bytes, total);
+                        }
                     }
+                }
+                if (downloadCancelled) {
+                    outFile.delete();
+                    call.reject("DOWNLOAD_CANCELLED",
+                            "Download cancelled by the user.");
+                    return;
                 }
                 if (bytes <= 0 || !outFile.exists()) {
                     outFile.delete();
                     call.reject("DOWNLOAD_FAILED", "Downloaded file is empty.");
                     return;
                 }
+                // Final 100% event — the throttled loop may not have
+                // emitted the last chunk.
+                emitDownloadProgress(bytes, total);
                 JSObject result = new JSObject();
                 result.put("fileName", APK_FILE_NAME);
                 result.put("bytes", bytes);
@@ -100,11 +170,46 @@ public class AppUpdateInstallerPlugin extends Plugin {
             } catch (Exception e) {
                 Log.e(TAG, "APK download failed", e);
                 outFile.delete();
-                call.reject("DOWNLOAD_FAILED", e.getMessage());
+                // X-P2-10: a disconnect() from cancelDownload aborts a
+                // blocked read with an IOException — report that as a
+                // cancellation, not a failure.
+                if (downloadCancelled) {
+                    call.reject("DOWNLOAD_CANCELLED",
+                            "Download cancelled by the user.");
+                } else {
+                    call.reject("DOWNLOAD_FAILED", e.getMessage());
+                }
             } finally {
                 if (conn != null) conn.disconnect();
+                activeDownloadConnection = null;
+                downloadInProgress = false;
+                downloadCancelled = false;
             }
         }).start();
+    }
+
+    /**
+     * X-P2-10 (2026-12-01): cancel the in-progress APK download, if any.
+     * Sets the flag (the read loop checks it every chunk) and disconnects
+     * the connection so a blocked read aborts immediately. Resolves at
+     * once with { cancelled } — the original downloadApk call then rejects
+     * with DOWNLOAD_CANCELLED and the partial file is deleted. Calling it
+     * with no download running is a harmless no-op ({ cancelled: false }).
+     */
+    @PluginMethod
+    public void cancelDownload(PluginCall call) {
+        if (!downloadInProgress) {
+            JSObject result = new JSObject();
+            result.put("cancelled", false);
+            call.resolve(result);
+            return;
+        }
+        downloadCancelled = true;
+        HttpURLConnection conn = activeDownloadConnection;
+        if (conn != null) conn.disconnect();
+        JSObject result = new JSObject();
+        result.put("cancelled", true);
+        call.resolve(result);
     }
 
     @PluginMethod

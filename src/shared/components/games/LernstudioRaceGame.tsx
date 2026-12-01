@@ -136,6 +136,11 @@ export const LernstudioRaceGame: React.FC<Props> = ({
   const handleToggleTeamCount = (count: number) => {
     timeoutsRef.current.forEach(clearTimeout);
     timeoutsRef.current = [];
+    // P2-1 (re-review 2026-12-01): a team-count change restarts the match,
+    // so the accuracy refs must restart too — otherwise the 60% gate is
+    // computed on answers from the abandoned match.
+    correctRef.current = 0;
+    totalRef.current = 0;
     setTeams(buildInitialTeams(count));
     setActiveTeamIndex(0);
     setWinnerTeam(null);

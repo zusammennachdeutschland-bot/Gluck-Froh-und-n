@@ -1710,6 +1710,12 @@ export interface GrainDiscoveredRecording {
   matchedSessionCode?: string;
   suggestedLessonId?: string;
   confirmedLessonId?: string;
+  // Set by the matcher when the recording's programmatic identifiers point
+  // at a CANCELLED lesson only (2026-12-01): such a recording must never be
+  // matched, searched for, or shown on the Grain recordings page. Never a
+  // candidate — the library drops flagged recordings instead of listing
+  // them for review. Undefined on every other match outcome.
+  cancelledLessonId?: string;
   matchedGroupId?: string;
   matchedGroupName?: string;
   matchedStudentIds?: string[];

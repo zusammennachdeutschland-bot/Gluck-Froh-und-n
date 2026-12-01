@@ -14,9 +14,12 @@
  * Save paths routed through this helper:
  * - LessonControlModal.handleSaveReport (the original gate, extracted here
  *   with identical behaviour).
- * - ArabicParentReportModal.persistRecordings — the auto-save of recording
- *   links / generated text, which saves via saveLessonReport +
- *   updateLesson directly, bypassing handleSaveReport. Both parents'
+ * - ArabicParentReportModal — every save path in the modal funnels through
+ *   the single deferSaveIfGradesMissing gate there: persistRecordings
+ *   (auto-save of recording links / generated text, which saves via
+ *   saveLessonReport + updateLesson directly, bypassing handleSaveReport),
+ *   persistExplanationField (explanation textarea onBlur) and
+ *   handleStudentAttendanceChange (attendance tap-save). Both parents'
  *   onSaveReport callbacks (LessonControlModal and SessionHistoryView) are
  *   only invoked from inside persistRecordings, so gating it gates them
  *   too — there is exactly one call site of onSaveReport in the modal.

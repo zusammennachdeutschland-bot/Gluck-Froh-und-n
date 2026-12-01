@@ -245,4 +245,73 @@ check('reminder is still recorded ONLY after the teacher confirms it', () => {
   assert.ok(!handlerBody.includes('recordPaymentReminderSent'), 'Send handler must never record a reminder as sent');
 });
 
+// --- Report modes (2026-12-01, Abdo: "تقرير المجموعة يكون فيه كل حاجة
+// إلا تقييم الطالب ولينك المتابعة والفردي فيه كل حاجة") -----------------
+// GROUP/bulk report (shared group chat): everything EXCEPT per-student
+// evaluations and portal links. INDIVIDUAL report (one parent, private):
+// everything INCLUDING that student's evaluation + portal link. The
+// stored report is untouched — only what each send mode includes in the
+// message text differs. Structural pins on the message builders.
+const reportModesSrc = read('src/components/ArabicParentReportModal.tsx');
+const bulkStart = reportModesSrc.indexOf('const getBulkReportText = () => {');
+const bulkEnd = reportModesSrc.indexOf('const getStudentCleanReportText = () => {', bulkStart);
+assert.ok(bulkStart > 0 && bulkEnd > bulkStart, 'bulk builder must exist before the student builder');
+const bulkSrc = reportModesSrc.slice(bulkStart, bulkEnd);
+check('bulk/group text carries NO per-student evaluation', () => {
+  for (const forbidden of ['perfFeedback', 'studentPerformance', 'dictationGrade', 'examGrade', 'hwCompletion', 'studentDictationGrade', 'studentExamGrade']) {
+    assert.ok(!bulkSrc.includes(forbidden), `bulk text must not include ${forbidden}`);
+  }
+  assert.ok(!bulkSrc.includes('التقييم:'), 'bulk text must not include a per-student evaluation section');
+  assert.ok(!bulkSrc.includes('مستوى وأداء'), 'bulk text must not include a performance section');
+  assert.ok(!bulkSrc.includes('درجة الإملاء'), 'bulk text must not include dictation grades');
+  assert.ok(!bulkSrc.includes('درجة الكويز'), 'bulk text must not include quiz grades');
+});
+check('bulk/group text still carries the shared content', () => {
+  assert.ok(bulkSrc.includes('taughtToday'), 'bulk text keeps what was explained');
+  assert.ok(bulkSrc.includes('nextHomework'), 'bulk text keeps the homework');
+  assert.ok(bulkSrc.includes('formatRecordings'), 'bulk text keeps the recording links');
+  assert.ok(bulkSrc.includes('absentsOrLates'), 'bulk text keeps the attendance notes');
+});
+check('bulk/group text carries NO portal link', () => {
+  assert.ok(!bulkSrc.includes('appendParentPortalLinkLine'), 'bulk builder must never append a portal link');
+  assert.ok(!bulkSrc.includes('رابط المتابعة'), 'bulk text must not include a follow-up link line');
+});
+check('individual text DOES include the student evaluation', () => {
+  // The individual builder runs after the bulk tab branch in the same
+  // effect: all three style formulas include dictation + exam + performance.
+  const individualSrc = reportModesSrc.slice(bulkEnd);
+  const dictationCount = individualSrc.split('dictationSection').length - 1;
+  const perfCount = individualSrc.split('perfSection').length - 1;
+  assert.ok(dictationCount >= 3, `individual text must build a dictation section per style (found ${dictationCount})`);
+  assert.ok(perfCount >= 3, `individual text must build a performance section per style (found ${perfCount})`);
+  assert.ok(individualSrc.includes('درجة الإملاء'), 'individual text includes dictation grades');
+  assert.ok(individualSrc.includes('درجة الكويز') || individualSrc.includes('درجة الامتحان'), 'individual text includes quiz grades');
+  assert.ok(individualSrc.includes('مستوى وأداء'), 'individual text includes the performance feedback');
+});
+check('individual send appends the portal link, group send never does', () => {
+  const sendStart = reportModesSrc.indexOf("const handleWhatsAppSendInner = async");
+  assert.ok(sendStart > 0, 'send handler must exist');
+  const sendSrc = reportModesSrc.slice(sendStart);
+  const studentBranchAt = sendSrc.indexOf("if (target === 'student')");
+  const groupBranchAt = sendSrc.indexOf("if (target === 'group'");
+  const parentBranchAt = sendSrc.indexOf("// Send to student's parent", groupBranchAt);
+  assert.ok(studentBranchAt > 0 && groupBranchAt > studentBranchAt, 'student branch must precede the group branch');
+  assert.ok(parentBranchAt > groupBranchAt, 'group branch must precede the parent branch');
+  const studentBranch = sendSrc.slice(studentBranchAt, groupBranchAt);
+  assert.ok(studentBranch.includes('appendParentPortalLinkLine(studentReportText'), 'student send appends the portal link');
+  const groupBranch = sendSrc.slice(groupBranchAt, parentBranchAt);
+  assert.ok(!groupBranch.includes('appendParentPortalLinkLine'), 'group send must never append a portal link');
+  const parentBranch = sendSrc.slice(parentBranchAt);
+  assert.ok(parentBranch.includes('appendParentPortalLinkLine(finalGeneratedText'), 'individual parent send appends the portal link');
+});
+check('group send uses the bulk text, never the individual text', () => {
+  const sendStart = reportModesSrc.indexOf("const handleWhatsAppSendInner = async");
+  const sendSrc = reportModesSrc.slice(sendStart);
+  const groupBranchAt = sendSrc.indexOf("if (target === 'group'");
+  const parentBranchAt = sendSrc.indexOf("// Send to student's parent", groupBranchAt);
+  const groupBranch = sendSrc.slice(groupBranchAt, parentBranchAt);
+  assert.ok(groupBranch.includes('getBulkReportText()'), 'group send builds the bulk text');
+  assert.ok(groupBranch.includes("activeTab === 'bulk' ? finalGeneratedText : getBulkReportText()"), 'bulk tab sends its own generated text');
+});
+
 console.log('--- All Certificate-PDF-in-Report Tests passed ---');

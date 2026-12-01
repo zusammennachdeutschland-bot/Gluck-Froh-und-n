@@ -194,8 +194,16 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
     return `${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
-  // Meaningful star rating: 3 stars <= pairs*1.5, 2 stars <= pairs*2.5
-  const starsEarned = movesCount <= Math.ceil(cardsCount * 1.5) ? 3 : movesCount <= Math.ceil(cardsCount * 2.5) ? 2 : 1;
+  // Meaningful star rating: 3 stars <= pairs*1.5, 2 stars <= pairs*2.5.
+  // P2-2 (re-review 2026-12-01): a lost game earns 0 stars — the old
+  // formula floored at 1, so the failure screen lit a star it didn't earn.
+  const starsEarned = !gamePassed
+    ? 0
+    : movesCount <= Math.ceil(cardsCount * 1.5)
+      ? 3
+      : movesCount <= Math.ceil(cardsCount * 2.5)
+        ? 2
+        : 1;
 
   return (
     <div className="min-h-screen bg-slate-950 text-white flex flex-col font-sans select-none" dir={isRtl ? 'rtl' : 'ltr'}>
