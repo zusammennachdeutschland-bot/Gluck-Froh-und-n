@@ -50,7 +50,7 @@ import {
   getProjectedLessonsForRange,
   getUpcomingGroupSchedule
 } from '../utils/scheduleUtils';
-import { resolveLessonCycleNumber, resolveTaughtTodayTopic } from '../utils/lessonUtils';
+import { resolveLessonCycleNumber, resolveTaughtTodayTopic, isLessonTopicLeakedFromTeacherNotes } from '../utils/lessonUtils';
 import { calculateDuePaymentCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
 import { publishParentPortalSnapshot } from '../shared/parentPortalService';
 import type { Group, GroupWeeklySession, Lesson, PaymentRecord, Student } from '../types';
@@ -629,10 +629,15 @@ export function buildParentPortalSnapshotForStudent(
   let taught: string | null = null;
   for (const l of reportedDesc) {
     const { text } = resolveTaughtTodayTopic(l);
-    if (text) {
-      taught = text;
-      break;
-    }
+    if (!text) continue;
+    // P2-13 (re-review 2026-12-01): a topic copied from the teacher-private
+    // notes (pre-X-P1-2 lessons) must not reach parents. Only the topic
+    // fallback is suspect — a text from arabicTopicsExplained is
+    // parent-facing by design, so it is kept even if it matches the notes.
+    const fromTopicFallback = !(l.report?.arabicTopicsExplained || '').trim();
+    if (fromTopicFallback && isLessonTopicLeakedFromTeacherNotes(l)) continue;
+    taught = text;
+    break;
   }
 
   // --- Payment history: last 5 paid entries, newest first, from BOTH the
@@ -707,6 +712,12 @@ export function buildParentPortalSnapshotForStudent(
   // --- Recordings: past lesson video links only (never a live join link).
   const recordings: ParentPortalRecordingEntry[] = [];
   for (const l of byDateDesc) {
+    // P2-10 (re-review 2026-12-01): a cancelled lesson's recording never
+    // reaches parents — same F-P2-8 filter the other loops already have.
+    // X-P1-5: a recording from before the student joined the group never
+    // reaches them either.
+    if (l.status === 'cancelled') continue;
+    if (isLessonBeforeStudentJoinedGroup(l, student)) continue;
     const url = String(
       l.report?.recordingLink || l.report?.recordingLink2 || (l as any).recordingLink || ''
     ).trim();

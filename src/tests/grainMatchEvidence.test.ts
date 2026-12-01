@@ -25,12 +25,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   isGrainRecordingUrl,
+  isPlaceholderGrainRecordingUrl,
+  resolveExtractedRecordingEvidence,
+  applyExtractedLessonContentToLesson,
+  saveTeacherEditedGrainLessonContent,
   sanitizeGrainLessonMetadata,
   syncGrainRecordingsIncrementally,
   saveGrainPersonalToken,
   disconnectGrainAccount,
   __setGrainServiceTestAdapter
 } from '../services/grainService';
+import type { Lesson, GrainExtractedLessonContent } from '../types';
 
 async function runGrainMatchEvidenceTests(): Promise<void> {
   console.log('=== X-P2-4: Grain Match Evidence Tests ===');
@@ -234,6 +239,180 @@ async function runGrainMatchEvidenceTests(): Promise<void> {
   assert.ok(
     !(syncedNoDur.matchReasons || []).some((r) => r.toLowerCase().includes('duration')),
     'synced duration-less recording must not gain any duration match reason'
+  );
+
+  // 7. P2-15: placeholder Grain URLs must never be stamped 'confirmed'.
+  //    The extraction fallback meta (applyExtractedLessonContentToLesson,
+  //    all three branches + the teacher-edit path) used to stamp
+  //    'https://grain.com/app/recordings/unlinked' ('/manual') with
+  //    matchingStatus 'confirmed' whenever the lesson had no grainMeta.
+  assert.equal(
+    isPlaceholderGrainRecordingUrl('https://grain.com/app/recordings/unlinked'),
+    true,
+    'the /unlinked placeholder must be detected as a placeholder'
+  );
+  assert.equal(
+    isPlaceholderGrainRecordingUrl('https://grain.com/app/recordings/manual'),
+    true,
+    'the /manual placeholder must be detected as a placeholder'
+  );
+  assert.equal(
+    isPlaceholderGrainRecordingUrl('https://grain.com'),
+    true,
+    'the bare Grain homepage must be detected as a placeholder'
+  );
+  assert.equal(
+    isPlaceholderGrainRecordingUrl('https://grain.com/share/recording/rec_abc123'),
+    false,
+    'a real Grain recording page URL must NOT be detected as a placeholder'
+  );
+  assert.equal(
+    isPlaceholderGrainRecordingUrl('https://zoom.us/j/81122334455'),
+    false,
+    'a Zoom URL must NOT be detected as a placeholder'
+  );
+  assert.deepEqual(
+    resolveExtractedRecordingEvidence(
+      { recordingLink: 'https://grain.com/app/recordings/unlinked' } as unknown as Lesson,
+      []
+    ),
+    { realRecordingUrl: '', hasRealRecording: false },
+    'a stored placeholder link is not recording evidence'
+  );
+
+  const p215Lesson = {
+    id: 'lesson_p215',
+    title: 'P2-15 Test Lesson',
+    type: 'online',
+    groupId: 'group_p215',
+    date: '2026-12-01',
+    time: '16:00'
+  } as unknown as Lesson;
+  const p215Unavailable: GrainExtractedLessonContent = {
+    themaDerStunde: '',
+    behandelteInhalte: [],
+    neueWoerterUndRedemittel: [],
+    grammatik: [],
+    beispiele: [],
+    uebungenUndAktivitaeten: [],
+    offenePunkte: [],
+    formattedLessonSummaryDe: '',
+    sourceRecordingIds: [],
+    sourceContentFingerprint: 'fp_p215_unavailable',
+    extractedAt: new Date().toISOString(),
+    origin: 'grain_transcript_and_notes',
+    transcriptStatus: 'transcript_unavailable',
+    partCount: 1,
+    teacherEdited: false
+  };
+  // 7a. No evidence at all (no source id, no recording link): the fallback
+  //     meta must stay unconfirmed with an empty URL — never the placeholder.
+  const noEvidence = applyExtractedLessonContentToLesson(p215Lesson, p215Unavailable);
+  assert.equal(noEvidence.updated, true);
+  assert.equal(noEvidence.lessonPatch.grainMeta?.matchingStatus, 'unconfirmed');
+  assert.equal(noEvidence.lessonPatch.grainMeta?.recordingUrl, '');
+  assert.equal(noEvidence.lessonPatch.grainMeta?.recordingId, 'unlinked');
+  // 7b. A real source recording id is evidence even with no stored link:
+  //     confirmed — but the URL stays empty (never fabricated from the id).
+  const withSourceId: GrainExtractedLessonContent = { ...p215Unavailable, sourceRecordingIds: ['rec_abc123'] };
+  const withId = applyExtractedLessonContentToLesson(p215Lesson, withSourceId);
+  assert.equal(withId.lessonPatch.grainMeta?.matchingStatus, 'confirmed');
+  assert.equal(withId.lessonPatch.grainMeta?.recordingUrl, '');
+  assert.equal(withId.lessonPatch.grainMeta?.recordingId, 'rec_abc123');
+  // 7c. A real stored recording link is evidence: confirmed with that URL.
+  const withLinkLesson = { ...p215Lesson, recordingLink: 'https://grain.com/share/recording/rec_abc123' } as unknown as Lesson;
+  const withLink = applyExtractedLessonContentToLesson(withLinkLesson, p215Unavailable);
+  assert.equal(withLink.lessonPatch.grainMeta?.matchingStatus, 'confirmed');
+  assert.equal(withLink.lessonPatch.grainMeta?.recordingUrl, 'https://grain.com/share/recording/rec_abc123');
+  // 7d. A stored PLACEHOLDER as recordingLink is not evidence: unconfirmed + empty.
+  const placeholderLesson = { ...p215Lesson, recordingLink: 'https://grain.com/app/recordings/unlinked' } as unknown as Lesson;
+  const placeholderCase = applyExtractedLessonContentToLesson(placeholderLesson, p215Unavailable);
+  assert.equal(placeholderCase.lessonPatch.grainMeta?.matchingStatus, 'unconfirmed');
+  assert.equal(placeholderCase.lessonPatch.grainMeta?.recordingUrl, '');
+  // 7e. Complete extraction, teacher hand-wrote whatWasTaught (site 2,
+  //     preserved branch), no evidence: unconfirmed + empty.
+  const completeExt: GrainExtractedLessonContent = {
+    ...p215Unavailable,
+    themaDerStunde: 'Perfekt',
+    formattedLessonSummaryDe: 'Heute haben wir das Perfekt gelernt.',
+    transcriptStatus: 'complete',
+    sourceContentFingerprint: 'fp_p215_complete'
+  };
+  const handWrittenLesson = { ...p215Lesson, whatWasTaught: 'شرح المعلم بنفسه' } as unknown as Lesson;
+  const preserved = applyExtractedLessonContentToLesson(handWrittenLesson, completeExt);
+  assert.equal(preserved.lessonPatch.grainMeta?.matchingStatus, 'unconfirmed');
+  assert.equal(preserved.lessonPatch.grainMeta?.recordingUrl, '');
+  assert.equal(preserved.preservedTeacherEdits, true);
+  // 7f. Teacher-edit path (site 4) with no evidence: unconfirmed + empty.
+  const teacherEditPatch = saveTeacherEditedGrainLessonContent(p215Lesson, { themaDerStunde: 'Perfekt — ملاحظات المعلم' });
+  assert.equal(teacherEditPatch.grainMeta?.matchingStatus, 'unconfirmed');
+  assert.equal(teacherEditPatch.grainMeta?.recordingUrl, '');
+
+  // 7g. The sanitizer must keep a meta with a real recording id even when
+  //     the URL is empty (P2-15: no placeholder fabrication any more) —
+  //     its extracted content must still sync — while still dropping
+  //     no-evidence metas and stripping stale placeholder URLs.
+  const realIdNoUrl = sanitizeGrainLessonMetadata({
+    recordingId: 'rec_p1_m',
+    recordingUrl: '',
+    matchingStatus: 'confirmed',
+    extractedLessonContent: { themaDerStunde: 'Akkusativ' }
+  });
+  assert.ok(realIdNoUrl, 'a meta with a real recording id must survive even with an empty URL');
+  assert.equal(realIdNoUrl?.recordingUrl, '');
+  assert.equal(realIdNoUrl?.matchingStatus, 'confirmed');
+  assert.equal(realIdNoUrl?.extractedLessonContent?.themaDerStunde, 'Akkusativ');
+  const stalePlaceholder = sanitizeGrainLessonMetadata({
+    recordingId: 'unlinked',
+    recordingUrl: 'https://grain.com/app/recordings/unlinked',
+    matchingStatus: 'confirmed'
+  });
+  assert.equal(stalePlaceholder, undefined, 'a stale placeholder meta (no real id, placeholder URL) must be dropped');
+  const stalePlaceholderRealId = sanitizeGrainLessonMetadata({
+    recordingId: 'rec_real',
+    recordingUrl: 'https://grain.com/app/recordings/unlinked',
+    matchingStatus: 'confirmed'
+  });
+  assert.ok(stalePlaceholderRealId, 'a meta with a real id survives even if its stored URL was a placeholder');
+  assert.equal(stalePlaceholderRealId?.recordingUrl, '', 'the placeholder URL must be stripped, never persisted');
+
+  // 8. P2-16: a stored Grain URL must never be loaded as the Zoom link.
+  //    (The repo has no component renderer, so the modal/panel wiring is
+  //    pinned by source — same pattern as sections 2–3 above.)
+  const grainSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/grainService.ts'), 'utf8');
+  assert.ok(
+    !grainSrc.includes("|| 'https://grain.com/app/recordings/unlinked'"),
+    'grainService must not fall back to the /unlinked placeholder URL anywhere'
+  );
+  assert.ok(
+    !grainSrc.includes("|| 'https://grain.com/app/recordings/manual'"),
+    'grainService must not fall back to the /manual placeholder URL anywhere'
+  );
+  assert.ok(
+    grainSrc.includes('resolveExtractedRecordingEvidence'),
+    'grainService must route the extraction fallback meta through the evidence check'
+  );
+  const modalSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/LessonControlModal.tsx'), 'utf8');
+  assert.ok(
+    modalSrc.includes('sanitizeStoredZoomMeetingLink('),
+    'LessonControlModal must sanitize the stored Zoom link on load'
+  );
+  assert.ok(
+    modalSrc.includes('setLessonZoomMeetingLink(sanitizedStoredLinks.zoomLink)'),
+    'LessonControlModal must load the Zoom-link state only from the sanitized value'
+  );
+  assert.ok(
+    modalSrc.includes('setLessonRecordingLink(sanitizedStoredLinks.recordingLink)'),
+    'LessonControlModal must route a legacy Grain URL into the recording-link field, never the Zoom field'
+  );
+  const panelSrc2 = fs.readFileSync(path.resolve(process.cwd(), 'src/components/GrainLessonMatcherPanel.tsx'), 'utf8');
+  assert.ok(
+    panelSrc2.includes('zoomLinkIsGrainUrl'),
+    'GrainLessonMatcherPanel must guard the Zoom row against Grain URLs'
+  );
+  assert.ok(
+    panelSrc2.includes('هذا رابط تسجيل Grain وليس رابط اجتماع Zoom'),
+    'GrainLessonMatcherPanel must show the Grain-URL warning instead of the Zoom link row'
   );
 
   // Clean up ephemeral tests

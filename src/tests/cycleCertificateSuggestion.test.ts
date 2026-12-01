@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { Lesson } from '../types';
-import { countStudentAttendanceForCertificate } from '../components/LessonControlModal';
+import { countStudentAttendanceForCertificate } from '../utils/certificateUtils';
 
 // One-tap certificate suggestion on cycle completion — Idea 6
 // (REVIEW-2026-12-01-extra-ar.md, '💡 أفكار جديدة' #6).
 // The suggestion triggers ONLY when a cycle completes; the prefill needs
 // the student's attendance counts across completed lessons. The pure
 // counting lives in countStudentAttendanceForCertificate
-// (LessonControlModal.tsx): the lesson being saved right now is counted
-// with its just-saved attendance (the lessons list may not carry the fresh
-// report yet) and is never double-counted.
+// (utils/certificateUtils.ts — moved from LessonControlModal.tsx so the
+// parent-report modal can reuse it without a circular import): the lesson
+// being saved right now is counted with its just-saved attendance (the
+// lessons list may not carry the fresh report yet) and is never
+// double-counted.
 // Run with:
 //   npx tsx src/tests/cycleCertificateSuggestion.test.ts
 

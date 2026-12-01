@@ -316,20 +316,110 @@ export const buildMovedStudentRecord = (
   };
 };
 
+/**
+ * P2-5 (re-review 2026-12-01): the per-lesson fee a price on record actually
+ * yields for this student in this lesson's group — from the student's
+ * groupHistory entry for the group (recorded at move time, "never guess"),
+ * the group's current price, or the student's own explicit pricing (private
+ * lesson, or a custom-bundle override / per-lesson group). Null when NO
+ * price on record exists at all. Only null-ness is load-bearing: a stored
+ * fee is distrusted exactly when no real price exists anywhere to produce
+ * it (see isInventedStored200Fee below).
+ */
+export const corroboratedPerLessonFee = (
+  lesson: Lesson,
+  student: Student | undefined,
+  lessonGroup?: Group
+): number | null => {
+  if (student && lesson.groupId && Array.isArray(student.groupHistory)) {
+    const hist = student.groupHistory.find((h: any) => h && h.groupId === lesson.groupId);
+    if (hist) {
+      if (typeof hist.amountDue === 'number' && hist.amountDue > 0 && typeof hist.bundleSize === 'number' && hist.bundleSize > 0) {
+        return hist.amountDue / hist.bundleSize;
+      }
+      if (typeof hist.pricePerSession === 'number' && hist.pricePerSession > 0) {
+        return hist.pricePerSession;
+      }
+    }
+  }
+  if (lessonGroup) {
+    const isPerLesson = isGroupPerLesson(lessonGroup);
+    if (isPerLesson && typeof lessonGroup.pricePerSession === 'number' && lessonGroup.pricePerSession > 0) {
+      return lessonGroup.pricePerSession;
+    }
+    if (typeof lessonGroup.monthlyPackagePrice === 'number' && lessonGroup.monthlyPackagePrice > 0) {
+      const count = Math.max(1, lessonGroup.sessionCount || lesson.totalSessionsInPackage || 4);
+      return lessonGroup.monthlyPackagePrice / count;
+    }
+    if (typeof lessonGroup.pricePerSession === 'number' && lessonGroup.pricePerSession > 0) {
+      return lessonGroup.pricePerSession;
+    }
+    // Per-lesson group: the student's own per-lesson price is the fallback
+    // getStudentCyclePricing uses when the group sets no price.
+    if (isPerLesson && student && typeof student.pricePerLesson === 'number' && student.pricePerLesson > 0) {
+      return student.pricePerLesson;
+    }
+    // A custom-bundle override beats the group price (getStudentCyclePricing).
+    if (student && student.paymentPlan === 'custom_bundle' && typeof student.customBundlePrice === 'number' && student.customBundlePrice > 0) {
+      return student.customBundlePrice / Math.max(1, student.bundleSize || lessonGroup.sessionCount || 4);
+    }
+    return null;
+  }
+  if (student) {
+    if (typeof student.pricePerLesson === 'number' && student.pricePerLesson > 0) {
+      return student.pricePerLesson;
+    }
+    if (typeof student.customBundlePrice === 'number' && student.customBundlePrice > 0) {
+      return student.customBundlePrice / Math.max(1, student.bundleSize || 4);
+    }
+  }
+  return null;
+};
+
+/** The old `|| 200` fallback constant. Only this exact value is ambiguous:
+ * a real fee can also be exactly 200 (800 EGP package / 4 lessons, or a
+ * 200 EGP per-lesson price), so only the corroboration test below may
+ * call a stored 200 invented — never the value alone. */
+export const INVENTED_FALLBACK_FEE = 200;
+
+/**
+ * P2-5: is this stored per-lesson fee an invented 200? True only when ALL
+ * hold: the stored amountDue is exactly the old fallback constant, nothing
+ * was ever paid against it (amountPaid > 0 means real money was recorded,
+ * whatever the fee was), and NO price on record exists that could have
+ * produced it (groupHistory, group price, student pricing — see
+ * corroboratedPerLessonFee). Anything else — a paid 200, a 200 with a
+ * price on record, any non-200 amount — is left alone: if a 200 cannot be
+ * proven invented, it stays billed.
+ */
+export const isInventedStored200Fee = (
+  amountDue: number | undefined,
+  amountPaid: number | undefined,
+  lesson: Lesson,
+  student: Student | undefined,
+  lessonGroup?: Group
+): boolean => {
+  if (amountDue !== INVENTED_FALLBACK_FEE) return false;
+  if (typeof amountPaid === 'number' && amountPaid > 0) return false;
+  return corroboratedPerLessonFee(lesson, student, lessonGroup) === null;
+};
+
 export const resolveHistoricalLessonFeeForStudent = (
   lesson: Lesson,
   student: Student,
   lessonGroup?: Group
 ): { fee: number | null; reason?: string } => {
   const sp = lesson.studentPayments?.[student.id];
-  if (sp && typeof sp.amountDue === 'number' && sp.amountDue > 0) {
+  if (sp && typeof sp.amountDue === 'number' && sp.amountDue > 0 && !isInventedStored200Fee(sp.amountDue, sp.amountPaid, lesson, student, lessonGroup)) {
     const paidOnSp = typeof sp.amountPaid === 'number' ? sp.amountPaid : 0;
     return { fee: Math.max(0, sp.amountDue - paidOnSp) };
   }
   const repSp = (lesson.report?.studentPayments?.[student.id] as any);
   if (repSp && typeof repSp.amountDue === 'number' && repSp.amountDue > 0) {
     const paidOnRep = typeof repSp.amountPaid === 'number' ? repSp.amountPaid : (typeof repSp.amount === 'number' && repSp.status === 'paid' ? repSp.amount : 0);
-    return { fee: Math.max(0, repSp.amountDue - paidOnRep) };
+    if (!isInventedStored200Fee(repSp.amountDue, paidOnRep, lesson, student, lessonGroup)) {
+      return { fee: Math.max(0, repSp.amountDue - paidOnRep) };
+    }
   }
 
   // Check if student groupHistory recorded the historical package or per-session price for this old group
@@ -345,7 +435,7 @@ export const resolveHistoricalLessonFeeForStudent = (
     }
   }
 
-  if (typeof lesson.amountDue === 'number' && lesson.amountDue > 0) {
+  if (typeof lesson.amountDue === 'number' && lesson.amountDue > 0 && !isInventedStored200Fee(lesson.amountDue, 0, lesson, student, lessonGroup)) {
     return { fee: lesson.amountDue };
   }
 
@@ -366,6 +456,107 @@ export const resolveHistoricalLessonFeeForStudent = (
   return {
     fee: null,
     reason: `سعر الحصة التاريخي أو نسبة الطالب غير معروفين للحصة (${lesson.id}) بتاريخ ${lesson.date || 'غير محدد'} في المجموعة (${lesson.groupName || lesson.groupId || 'غير معروفة'})`
+  };
+};
+
+/**
+ * P2-5 stored-data cleanup: returns a copy of the lesson with every
+ * uncorroborated unpaid stored 200 zeroed — per-student entries in
+ * studentPayments and report.studentPayments, plus the lesson's own
+ * amountDue. Paid entries, corroborated 200s and non-200 amounts are
+ * returned untouched. Returns the SAME lesson object when nothing was
+ * cleaned (so callers can skip the write), plus the count of cleaned
+ * entries. Idempotent: a cleaned lesson no longer matches the rule, so
+ * running the cleanup again is a no-op.
+ */
+export const cleanInvented200FeesForLesson = (
+  lesson: Lesson,
+  students: Student[],
+  groups: Group[]
+): { lesson: Lesson; cleanedEntries: number } => {
+  const lessonGroup = groups.find(
+    (g) => g && (g.id === lesson.groupId || (g.name && lesson.groupId && g.name.trim().toLowerCase() === String(lesson.groupId).trim().toLowerCase()))
+  );
+  let cleanedEntries = 0;
+  let nextStudentPayments = lesson.studentPayments;
+  let nextReportPayments = lesson.report?.studentPayments as Record<string, any> | undefined;
+
+  const cleanMap = (map: Record<string, any> | undefined | null): Record<string, any> | undefined => {
+    if (!map || typeof map !== 'object') return undefined;
+    let changed: Record<string, any> | undefined;
+    for (const [stId, entry] of Object.entries(map)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const st = students.find((s) => s.id === stId);
+      // Two stored shapes: canonical { paymentStatus, amountPaid, amountDue }
+      // and the report map's { status, amount } — in the report shape the
+      // fee sits in `amount` while the entry is unpaid.
+      const isPaidShape = (entry as any).paymentStatus === 'paid' || (entry as any).status === 'paid';
+      const amountDue = typeof (entry as any).amountDue === 'number'
+        ? (entry as any).amountDue
+        : (!isPaidShape && typeof (entry as any).amount === 'number' ? (entry as any).amount : undefined);
+      const amountPaid = typeof (entry as any).amountPaid === 'number'
+        ? (entry as any).amountPaid
+        : (isPaidShape && typeof (entry as any).amount === 'number' ? (entry as any).amount : 0);
+      if (!isInventedStored200Fee(amountDue, amountPaid, lesson, st, lessonGroup)) continue;
+      if (!changed) changed = { ...map };
+      changed[stId] = typeof (entry as any).amountDue === 'number'
+        ? { ...(entry as any), amountDue: 0 }
+        : { ...(entry as any), amount: 0 };
+      cleanedEntries += 1;
+    }
+    return changed;
+  };
+
+  const cleanedTop = cleanMap(lesson.studentPayments as any);
+  if (cleanedTop) nextStudentPayments = cleanedTop as any;
+  const cleanedReport = cleanMap(lesson.report?.studentPayments as any);
+  if (cleanedReport) {
+    nextReportPayments = cleanedReport;
+  }
+
+  let nextAmountDue = lesson.amountDue;
+  if (lesson.amountDue === INVENTED_FALLBACK_FEE) {
+    // The lesson's own fee: corroborate against its student (private) or
+    // any student with an entry — a group price yielding 200 keeps it —
+    // and against a PAID 200 entry: real money recorded against this fee
+    // means the fee was real enough to collect, whatever stamped it.
+    const lessonStudent = students.find((s) => s.id === lesson.studentId);
+    const hasPaid200 = (map: Record<string, any> | undefined | null): boolean => {
+      if (!map || typeof map !== 'object') return false;
+      return Object.values(map).some((e: any) => {
+        if (!e || typeof e !== 'object') return false;
+        const paid = e.paymentStatus === 'paid' || e.status === 'paid';
+        const paidAmount = typeof e.amountPaid === 'number' ? e.amountPaid : (typeof e.amount === 'number' ? e.amount : 0);
+        return paid && paidAmount === INVENTED_FALLBACK_FEE;
+      });
+    };
+    const corroborated =
+      corroboratedPerLessonFee(lesson, lessonStudent, lessonGroup) !== null ||
+      hasPaid200(lesson.studentPayments as any) ||
+      hasPaid200(lesson.report?.studentPayments as any) ||
+      (lesson.studentPayments
+        ? Object.keys(lesson.studentPayments).some((stId) => {
+            const st = students.find((s) => s.id === stId);
+            return corroboratedPerLessonFee(lesson, st, lessonGroup) !== null;
+          })
+        : false);
+    if (!corroborated) {
+      nextAmountDue = 0;
+      cleanedEntries += 1;
+    }
+  }
+
+  if (cleanedEntries === 0) return { lesson, cleanedEntries: 0 };
+  return {
+    lesson: {
+      ...lesson,
+      amountDue: nextAmountDue,
+      studentPayments: nextStudentPayments,
+      report: nextReportPayments !== lesson.report?.studentPayments
+        ? { ...(lesson.report as any), studentPayments: nextReportPayments }
+        : lesson.report
+    } as Lesson,
+    cleanedEntries
   };
 };
 

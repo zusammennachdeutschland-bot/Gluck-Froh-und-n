@@ -351,6 +351,12 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // round while one is in flight; the state disables the send button.
   const isSendingRef = useRef(false);
   const [isSending, setIsSending] = useState(false);
+  // Same pattern for the A5 payment-reminder send (2026-12-01): it had no
+  // guard at all — a fast double-click opened two wa.me tabs, and a second
+  // reminder could overwrite the first one's pending confirmation, so the
+  // first was never recorded as sent.
+  const paymentReminderSendingRef = useRef(false);
+  const [isSendingPaymentReminder, setIsSendingPaymentReminder] = useState(false);
   const [activeFilter, setActiveFilter] = useState<'all' | 'pending' | 'sent' | 'skipped' | 'noNumber'>('all');
   
   // Sent & Skipped state
@@ -748,6 +754,19 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       : { contact: cycle.parentPhone || '', cleanForUrl: cycle.parentPhone || '', hasContact: Boolean((cycle.parentPhone || '').trim()) };
     const phoneToUse = contact.cleanForUrl || contact.contact;
     if (!phoneToUse) return;
+    // Double-send guard: a second tap while one reminder is in flight —
+    // or while another reminder still waits for its "yes, sent"
+    // confirmation — is ignored. The ref flips synchronously before the
+    // first await, so a fast double-click cannot open a second wa.me tab.
+    // The guard releases when the send finishes; the confirmation banner
+    // keeps blocking further reminder sends until the teacher confirms
+    // or dismisses it — otherwise the second reminder would overwrite the
+    // first one's pending confirmation and the first would never be
+    // recorded as sent.
+    if (paymentReminderSendingRef.current || pendingPaymentConfirm) return;
+    paymentReminderSendingRef.current = true;
+    setIsSendingPaymentReminder(true);
+    try {
     const textToSend = buildPaymentReminderMessage(cycle, profile, { language });
     try {
       await navigator.clipboard.writeText(textToSend);
@@ -761,6 +780,10 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       studentName: cycle.studentName,
       timeStr: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     });
+    } finally {
+      paymentReminderSendingRef.current = false;
+      setIsSendingPaymentReminder(false);
+    }
   };
 
   const handleConfirmPaymentReminderSent = () => {
@@ -1659,9 +1682,9 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                       <button
                         type="button"
                         onClick={() => handleSendPaymentReminder(cycle)}
-                        disabled={!cycleContact.hasContact || isPending}
+                        disabled={!cycleContact.hasContact || isPending || isSendingPaymentReminder || Boolean(pendingPaymentConfirm)}
                         className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black transition-all flex items-center justify-center gap-1 cursor-pointer shadow-xs shrink-0 ${
-                          cycleContact.hasContact && !isPending
+                          cycleContact.hasContact && !isPending && !isSendingPaymentReminder && !pendingPaymentConfirm
                             ? 'bg-amber-600 hover:bg-amber-700 text-white active:scale-98'
                             : 'bg-slate-300 dark:bg-slate-700 text-slate-500 cursor-not-allowed'
                         }`}

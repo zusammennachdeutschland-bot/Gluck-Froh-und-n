@@ -204,7 +204,11 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
       }
     } else {
       setIsGameOver(true);
-      const accuracy = totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 100;
+      // P1-1 (re-review 2026-12-01): 0 answered questions is 0%, never 100%.
+      // Unreachable today (Next only renders after Check, which increments
+      // totalRef) — but the default must never be a free pass if a future
+      // path reaches the end with no answers. SortingGame already uses : 0.
+      const accuracy = totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 0;
       const end = decideTemplateGameEnd(accuracy);
       setGamePassed(end.passed);
       if (end.showVictory) {

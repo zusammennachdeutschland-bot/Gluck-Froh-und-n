@@ -2120,7 +2120,18 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
   // Live submissions (defense in depth: enforce token.ownerUid === submission.ownerUid).
   let submissions: any[] = [];
   try {
-    submissions = await listSubmissionsByStudentId(ownerUid, studentId);
+    // P2-14 (re-review 2026-12-01): pass the assignment ids + the oldest
+    // assignment date so the lookup pages past the 100-doc owner-wide cap
+    // instead of crowding out this student's newest attempt.
+    const dtoAssignmentIds = [...rowsByAssignmentId.keys()];
+    const dtoAssignmentDates = [...rowsByAssignmentId.values()]
+      .map((r) => r.date)
+      .filter((d): d is string => !!d)
+      .sort();
+    submissions = await listSubmissionsByStudentId(ownerUid, studentId, {
+      assignmentIds: dtoAssignmentIds,
+      sinceIso: dtoAssignmentDates[0] || undefined
+    });
   } catch (err) {
     console.warn('Parent portal submissions lookup failed:', err);
     submissions = [];
@@ -2149,9 +2160,14 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     // overwritten on every iteration, so it ended up as the OLDEST attempt's
     // score (40% then 90% showed 40%). Latest attempt wins — same guard as
     // completedAt: only the newest completed submission sets the score.
+    // P2-11 (re-review 2026-12-01): a scoreless newest attempt must NOT lock
+    // the score to null — leave completedAt/scorePercent untouched so the
+    // newest SCORED attempt below can still set them.
     if (completedAt && (!row.completedAt || completedAt > row.completedAt)) {
-      row.completedAt = completedAt;
-      row.scorePercent = rawScore !== null && Number.isFinite(rawScore) ? rawScore : null;
+      if (rawScore !== null && Number.isFinite(rawScore)) {
+        row.completedAt = completedAt;
+        row.scorePercent = rawScore;
+      }
     } else if (!row.completedAt && !completedAt && row.scorePercent === null) {
       // Legacy completed submission with no completedAt: keep the first one
       // seen (newest-first order) so a score is shown at all.

@@ -22,12 +22,12 @@ import {
 } from '../services/notificationService';
 import { App as CapacitorApp } from '@capacitor/app';
 import { storage, recordStoragePersistenceFailure } from '../services/storageService';
-import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId } from '../utils/paymentUtils';
+import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId, cleanInvented200FeesForLesson } from '../utils/paymentUtils';
 import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek } from '../utils/scheduleUtils';
 import { formatLocalDate, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import { getPrunedLessonIds, addPrunedLessonIds, executeLessonCleanup, analyzeLessonCleanup, formatLocalDateStr, LAST_CLEANUP_DATE_KEY, PRUNED_LESSONS_BACKUP_KEY, repairFutureAutoLessonTombstones, repairFutureAutoLessonTombstonesFromStorage } from '../services/lessonCleanupService';
-import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicatePaymentsList, checkOverlap, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, buildGroupCycleAnchorFields, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime } from '../utils/lessonUtils';
+import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicatePaymentsList, checkOverlap, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, buildGroupCycleAnchorFields, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport } from '../utils/lessonUtils';
 import { filterActiveLessonsList, mergeLessonListsMonotonically, normalizeStudentPaymentsForLesson } from '../services/lessonPersistenceEngine';
 import { translations, TranslationKey } from '../i18n/translations';
 import { syncTodayLessonsToWidget } from '../services/widgetService';
@@ -186,6 +186,28 @@ export const planIncomeReversal = (
   }
   return actions;
 };
+
+/**
+ * P1-2 (re-review 2026-12-01): resolve the price a partial group update
+ * stamps onto the stored group — NEVER invent one. A price-less group
+ * stays price-less (0), so isGroupMissingPricing keeps flagging it and
+ * Finance/portal never charge a number Abdo never set ("صفر وأنا أكتب
+ * السعر بنفسي"). The per-lesson branch already fell back to 0; the
+ * package branch fell back to 1200 via the nullish operator — the 9th
+ * AppContext site the games5 patch missed because it only swept the
+ * `|| 1200` forms. Any partial update (e.g. reactivating an archived
+ * group, saving a WhatsApp link) used to stamp the invented 1200 into
+ * stored data.
+ * Pure: testable without a React/DOM harness.
+ */
+export const resolveGroupUpdatePrice = (
+  isPerLesson: boolean,
+  updates: { pricePerSession?: number; monthlyPackagePrice?: number },
+  existingGroup: { pricePerSession?: number; monthlyPackagePrice?: number }
+): number =>
+  isPerLesson
+    ? (updates.pricePerSession ?? existingGroup.pricePerSession ?? updates.monthlyPackagePrice ?? existingGroup.monthlyPackagePrice ?? 0)
+    : (updates.monthlyPackagePrice ?? existingGroup.monthlyPackagePrice ?? 0);
 
 /**
  * F-P1-5(b): derive a group lesson's overall payment status from the
@@ -1437,7 +1459,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         }
       });
 
-      return lessonChanges ? resequenced : allLessons;
+      // P2-5 (re-review 2026-12-01): one-time stored-data cleanup — zero
+      // uncorroborated unpaid 200 EGP fees stamped by the old `|| 200`
+      // fallbacks (see cleanInvented200FeesForLesson). Idempotent: a
+      // cleaned lesson no longer matches the rule, so re-running on later
+      // startups is a no-op. Paid entries, corroborated 200s and non-200
+      // amounts are never touched.
+      const cleaned = resequenced.map((l) => {
+        if (!l || l.deleted) return l;
+        const { lesson: next, cleanedEntries } = cleanInvented200FeesForLesson(l, students, healedGroups);
+        if (cleanedEntries > 0) lessonChanges = true;
+        return next;
+      });
+
+      return lessonChanges ? cleaned : allLessons;
     });
   }, []);
 
@@ -3661,9 +3696,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             cycleAnchorSessionNumber: existingGroup.cycleAnchorSessionNumber
           };
 
-    const effectivePrice = isPerLesson
-      ? (updates.pricePerSession ?? existingGroup.pricePerSession ?? updates.monthlyPackagePrice ?? existingGroup.monthlyPackagePrice ?? 0)
-      : (updates.monthlyPackagePrice ?? existingGroup.monthlyPackagePrice ?? 1200);
+    // P1-2 (re-review 2026-12-01): never invent a price on a partial
+    // update — resolveGroupUpdatePrice falls back to 0, not 1200.
+    const effectivePrice = resolveGroupUpdatePrice(isPerLesson, updates, existingGroup);
 
     const mergedGroup: Group = {
       ...existingGroup,
@@ -6033,6 +6068,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       lessonSnapshot;
     if (!targetLesson) return;
 
+    // P2-12 (re-review 2026-12-01): strip absent students' grades here, at
+    // the single choke point — bypass saves (parent-report modal's
+    // onSaveReport, history view, blur-saves, StartLessonNow, timeline)
+    // call saveLessonReport directly and used to persist unstripped grades.
+    // Idempotent: the main form path already strips before calling.
+    const reportToStore = stripAbsentStudentGradesFromReport(report);
+
     const targetGroup = groups.find(g => g.id === targetLesson.groupId || (g.name && targetLesson.groupId && g.name.trim().toLowerCase() === targetLesson.groupId.trim().toLowerCase()));
     const targetStudentObj = students.find(s => (targetLesson.studentId && s.id === targetLesson.studentId) || (targetLesson.studentName && s.name === targetLesson.studentName));
     const fullLessonsForCycle = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
@@ -6104,7 +6146,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             recordingLink: report.recordingLink !== undefined ? report.recordingLink : l.recordingLink,
             recordingLink2: report.recordingLink2 !== undefined ? report.recordingLink2 : l.recordingLink2,
             studentPayments: Object.keys(updatedStudentPayments).length > 0 ? updatedStudentPayments : l.studentPayments,
-            report
+            report: reportToStore
           } as Lesson);
           return stampFieldTimestamps(l, mutated);
         }
@@ -6130,7 +6172,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                 recordingLink: report.recordingLink !== undefined ? report.recordingLink : targetLesson.recordingLink,
                 recordingLink2: report.recordingLink2 !== undefined ? report.recordingLink2 : targetLesson.recordingLink2,
                 studentPayments: Object.keys(updatedStudentPayments).length > 0 ? updatedStudentPayments : targetLesson.studentPayments,
-                report
+                report: reportToStore
               } as Lesson)
             ),
             ...updated
@@ -7098,6 +7140,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     notes?: string;
     accountId?: string;
   }): Promise<{ ok: boolean; error?: unknown }> => {
+    // P2-3 (re-review 2026-12-01): a cycle with no amount due is "no
+    // price", never "0 due" — it must never be markable as paid. (Due
+    // cycles exclude zero cycles, so this is defence in depth; the
+    // prorate modal passes a teacher-typed amount that could still be 0.)
+    if ((data.amountDue ?? 0) <= 0 && (data.amountPaid ?? 0) <= 0) {
+      triggerToast(_t('لا يمكن تعليم الدورة مدفوعة — لا يوجد سعر مسجّل لها. أدخل السعر أولاً.', 'Cannot mark this cycle paid — it has no price recorded. Enter the price first.', 'Dieser Zyklus kann nicht als bezahlt markiert werden – es ist kein Preis hinterlegt. Bitte zuerst den Preis eintragen.'));
+      return Promise.resolve({ ok: false, error: 'no-price' });
+    }
     const today = formatLocalDate();
     const targetAccountId = data.accountId || financeAccounts.find(a => !a.deleted)?.id || 'acc_main_cash';
     const targetIds = new Set((data.lessonIds || []).filter(id => !id.startsWith('virtual_')));
@@ -7707,22 +7757,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const targetLesson = (fullLessonsRef.current || []).find(l => l.id === lessonId) || lessons.find(l => l.id === lessonId);
     if (!targetLesson) return;
 
-    // BUG-09 fix: a lesson with no recorded price is NEVER assumed to cost
-    // 200 EGP. Marking it paid without a price — and without an explicit
-    // amount passed by the caller — is blocked with a clear error instead
-    // of writing a fictional 200 EGP payment. (All LessonControlModal
-    // callers pass an explicit amount, so they are unaffected; the two
+    // BUG-09 fix (extended P2-3, re-review 2026-12-01): a lesson with no
+    // recorded price is NEVER assumed to cost 200 EGP — and a price of 0
+    // IS "no price", not a free lesson (a genuinely free lesson is
+    // 'exempted'). Marking a lesson paid when the amount that would be
+    // recorded is 0 is blocked with a clear error instead of writing a
+    // fictional payment. This covers the LessonControlModal toggle too:
+    // it passes an explicit amount, but that amount is the per-student
+    // fee — which is 0 when there is no price — so the old "no explicit
+    // amount" carve-out let paid-at-0 straight through. (The two
     // quick-mark buttons guard at the UI and never reach this branch
-    // without a price.) A price of 0 is a real (free) lesson, not missing.
+    // without a price.)
     const hasPrice = targetLesson.amountDue !== undefined && targetLesson.amountDue !== null;
     const due = hasPrice ? targetLesson.amountDue : 0;
-    if (status === 'paid' && customAmountPaid === undefined && !hasPrice) {
+    const finalPaid = customAmountPaid !== undefined
+      ? customAmountPaid
+      : (status === 'paid' ? due : 0);
+    if (status === 'paid' && finalPaid <= 0) {
       triggerToast(_t('لا يمكن تعليم الحصة مدفوعة — لا يوجد سعر مسجّل لها. أدخل السعر أولاً.', 'Cannot mark this lesson paid — it has no price recorded. Enter the price first.', 'Diese Stunde kann nicht als bezahlt markiert werden – es ist kein Preis hinterlegt. Bitte zuerst den Preis eintragen.'));
       return;
     }
-    const finalPaid = customAmountPaid !== undefined 
-      ? customAmountPaid 
-      : (status === 'paid' ? due : 0);
 
     const today = formatLocalDate();
     const targetAccountId = accountId || financeAccounts.find(a => !a.deleted)?.id || 'acc_main_cash';

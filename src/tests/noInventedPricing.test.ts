@@ -7,6 +7,12 @@ import {
   getRealPricePerSession,
   isGroupMissingPricing
 } from '../utils/paymentUtils';
+import { resolveGroupUpdatePrice } from '../context/AppContext';
+import {
+  computeTemplateGameAccuracy,
+  decideTemplateGameEnd,
+  isTemplateGamePassed
+} from '../shared/components/games/useTemplateGameQuestions';
 
 // NO-INVENTED-PRICING — Abdo's decision (2026-12-01, "صفر وأنا أكتب السعر
 // بنفسي", extended from the 200s to the 300/2400/1200/250/150 fallbacks):
@@ -16,6 +22,10 @@ import {
 // 300/2400 fallbacks, AddLessonModal's 1200/250, GroupForm's 1200/150, and
 // the AppContext/scheduleUtils 1200 derivations — plus the 5 leftover games
 // (Memory/Race/Sentence/Sorting/Wheel) whose victory was unconditional.
+// P1-1/P1-2 (re-review 2026-12-01): the Wheel 0-question finish hole
+// (inline `: 100` accuracy defaults) and updateGroup's `?? 1200` — the
+// string pins missed the `??` form, so the pins now cover `?? 1200` and
+// `: 1200` too, and both fixes have behavioural coverage below.
 // Run with:
 //   npx tsx src/tests/noInventedPricing.test.ts
 
@@ -113,6 +123,33 @@ check('pricing: missing-pricing helpers agree with the 0 fallback', () => {
   );
 });
 
+// P1-1 (re-review 2026-12-01): a Wheel finish with 0 questions answered
+// must NEVER pass. The shared rule already returns 0% for 0 attempts
+// (computeTemplateGameAccuracy(0, 0) === 0) — the hole was the games'
+// own inline `: 100` defaults feeding decideTemplateGameEnd(100).
+check('games: 0 answered questions is 0% and never passes', () => {
+  assert.equal(computeTemplateGameAccuracy(0, 0), 0);
+  assert.equal(decideTemplateGameEnd(0).passed, false);
+  assert.equal(decideTemplateGameEnd(0).showVictory, false);
+  assert.equal(isTemplateGamePassed(0, 0), false);
+  assert.equal(isTemplateGamePassed(6, 10), true);
+  assert.equal(isTemplateGamePassed(5, 10), false);
+});
+
+// P1-2 (re-review 2026-12-01): a partial updateGroup on a price-less
+// group must NOT stamp an invented price into stored data.
+check('pricing: resolveGroupUpdatePrice never invents 1200', () => {
+  // Package group, no price anywhere → 0 (was ?? 1200).
+  assert.equal(resolveGroupUpdatePrice(false, {}, {}), 0);
+  // A real stored price still flows through unchanged.
+  assert.equal(resolveGroupUpdatePrice(false, {}, { monthlyPackagePrice: 1200 }), 1200);
+  assert.equal(resolveGroupUpdatePrice(false, { monthlyPackagePrice: 800 }, {}), 800);
+  // Per-lesson branch: same 0 fallback, real prices untouched.
+  assert.equal(resolveGroupUpdatePrice(true, {}, {}), 0);
+  assert.equal(resolveGroupUpdatePrice(true, { pricePerSession: 250 }, {}), 250);
+  assert.equal(resolveGroupUpdatePrice(true, {}, { monthlyPackagePrice: 1200 }), 1200);
+});
+
 // ------------------------------------------------------------- pricing, SOURCE
 const paymentUtils = read('src/utils/paymentUtils.ts');
 const appContext = read('src/context/AppContext.tsx');
@@ -129,11 +166,20 @@ check('source: getStudentCyclePricing invents no 300/2400', () => {
 check('source: no invented 1200/250 in lesson/group creation paths', () => {
   assert.ok(!appContext.includes('monthlyPackagePrice || 1200'), 'AppContext still invents 1200');
   assert.ok(!appContext.includes('monthlyPackagePrice: 1200'), 'AppContext still stores invented 1200');
+  // P2-21 / P1-2 (re-review 2026-12-01): the string pins missed the `??`
+  // form — that is exactly how updateGroup's `?? 1200` slipped through.
+  // `: 1200` is checked too; the only other `1200` hits in these files
+  // are timeouts/comments/placeholders, never a price fallback.
+  assert.ok(!appContext.includes('?? 1200'), 'AppContext still invents 1200 via ??');
+  assert.ok(!appContext.includes(': 1200'), 'AppContext still invents 1200 via :');
   assert.ok(!addLesson.includes('monthlyPackagePrice || 1200'), 'AddLessonModal still invents 1200');
+  assert.ok(!addLesson.includes('?? 1200'), 'AddLessonModal still invents 1200 via ??');
   assert.ok(!addLesson.includes(': 250,'), 'AddLessonModal still invents 250 for no-group lessons');
   assert.ok(!groupForm.includes('|| 1200'), 'GroupForm still invents 1200');
+  assert.ok(!groupForm.includes('?? 1200'), 'GroupForm still invents 1200 via ??');
   assert.ok(!groupForm.includes(': 150)'), 'GroupForm still invents 150 per-session');
   assert.ok(!scheduleUtils.includes('monthlyPackagePrice || 1200'), 'scheduleUtils still invents 1200');
+  assert.ok(!scheduleUtils.includes('?? 1200'), 'scheduleUtils still invents 1200 via ??');
 });
 
 // ------------------------------------------------------- games, STRUCTURAL
@@ -161,7 +207,19 @@ for (const g of games) {
       src.includes('passed: end.passed') || src.includes('reportCompletion(end.passed'),
       `${short} payload must come from the gate`
     );
+    // P1-1 (re-review 2026-12-01): no accuracy default of `: 100;` — a
+    // 0-attempt finish must compute 0%, never a free 100% pass.
+    assert.ok(!src.includes(': 100;'), `${short} still defaults 0 attempts to 100% accuracy`);
   });
 }
+
+// P1-1 sweep: UltimateTicTacToe reported 100% accuracy with 0 vocab
+// attempts (its `passed` is winner-based, not accuracy-based, so it could
+// not fake a victory — but the reported accuracy was a lie). Same rule.
+check('games: LernstudioUltimateTicTacToeGame.tsx reports 0% for 0 attempts', () => {
+  const src = read('src/shared/components/games/LernstudioUltimateTicTacToeGame.tsx');
+  assert.ok(!src.includes(': 100;'), 'UltimateTicTacToe still defaults 0 attempts to 100% accuracy');
+  assert.ok(src.includes(') : 0;'), 'UltimateTicTacToe accuracy default must be 0');
+});
 
 console.log('--- All No-Invented-Pricing Tests passed ---');

@@ -120,6 +120,29 @@ check('unrecorded attendance offline + no entry => paid (unchanged default)', ()
   );
 });
 
+// P2-3 (re-review 2026-12-01): the offline default is fee-gated — fee 0
+// ("no price") never defaults to paid.
+check('P2-3: present offline + no entry + fee 0 => pending/0 (no price, no default paid)', () => {
+  assert.deepEqual(
+    resolveAbsentSafeStudentPayment('present', undefined, true, 0),
+    { status: 'pending', amount: 0 }
+  );
+});
+
+check('P2-3: present offline + prefilled paid amount 0 + fee 0 => paid/0 (explicit entry still wins)', () => {
+  assert.deepEqual(
+    resolveAbsentSafeStudentPayment('present', { status: 'paid', amount: 0 }, true, 0),
+    { status: 'paid', amount: 0 }
+  );
+});
+
+check('P2-3: present offline + explicit pending + fee 0 => pending/0', () => {
+  assert.deepEqual(
+    resolveAbsentSafeStudentPayment('present', { status: 'pending', amount: 0 }, true, 0),
+    { status: 'pending', amount: 0 }
+  );
+});
+
 // ------------------------------------------------------------- wiring pins
 const modal = readFileSync(join(root, 'src/components/LessonControlModal.tsx'), 'utf8');
 
@@ -162,6 +185,24 @@ check('pre-fill: students known absent at open are never pre-filled paid', () =>
   );
 });
 
+check('P2-3: pre-fill leaves fee-less offline students pending', () => {
+  assert.ok(
+    modal.includes('knownAbsentAtOpen(st.id) || fee <= 0'),
+    'buildInitialStudentPayments must not pre-fill paid for a fee-less student'
+  );
+});
+
+check('P2-3: payment toggle refuses a 0 fee', () => {
+  assert.ok(
+    modal.includes('if (markPaid && fee <= 0)'),
+    'handleTogglePaymentPaid (stId branch) must refuse a 0 fee'
+  );
+  assert.ok(
+    modal.includes('if (!isGroup && singleEffectiveMarkPaid && singleAmount <= 0)'),
+    'single toggle must refuse a 0 amount'
+  );
+});
+
 check('toggle (per-student): paid tap on an absent student records pending', () => {
   assert.ok(
     modal.includes("const effectiveMarkPaid = markPaid && studentAttendance[stId] !== 'absent';"),
@@ -171,8 +212,8 @@ check('toggle (per-student): paid tap on an absent student records pending', () 
 
 check('toggle (group/single): mark-all-paid skips absent students', () => {
   assert.ok(
-    modal.includes("const stMarkPaid = markPaid && studentAttendance[st.id] !== 'absent';"),
-    'group mark-all-paid must skip absent students'
+    modal.includes("const stMarkPaid = markPaid && studentAttendance[st.id] !== 'absent' && fee > 0;"),
+    'group mark-all-paid must skip absent students (P2-3: and fee-less ones)'
   );
   assert.ok(
     modal.includes('const singleEffectiveMarkPaid = markPaid && !singleTargetAbsent;'),

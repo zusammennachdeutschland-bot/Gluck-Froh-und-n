@@ -1180,26 +1180,77 @@ export async function getParentPortalSnapshot(
  * (ownerUid ASC, completedAt DESC) with .limit(100) and filters studentId in
  * code from the decoded document. The 100-doc cap keeps a single parent
  * visit far below quota even for the busiest teacher.
+ *
+ * P2-14 (re-review 2026-12-01): the single 100-doc page could crowd out
+ * this student's newest attempt on a busy account (the 100 newest
+ * owner-wide submissions can all belong to other students). So this pages
+ * with startAfter until every target assignment has a completed submission
+ * from this student, or until the page is older than every target
+ * assignment (a submission cannot predate its assignment), or a 5-page /
+ * 500-doc cap. Typical case still stops on page 1. Pass assignmentIds +
+ * sinceIso from the DTO builder; without them the old single-page
+ * behaviour is kept.
  */
 export async function listSubmissionsByStudentId(
   ownerUid: string,
-  studentId: string
+  studentId: string,
+  opts?: { assignmentIds?: string[]; sinceIso?: string }
 ): Promise<any[]> {
   if (!ownerUid || !studentId) return [];
   const db = getAuthoritativeFirestore();
-  const snap = await db
-    .collection('homework_submissions')
-    .where('ownerUid', '==', String(ownerUid).trim())
-    .orderBy('completedAt', 'desc')
-    .limit(100)
-    .get();
   const cleanStudentId = String(studentId).trim();
+  const targetIds =
+    opts?.assignmentIds && opts.assignmentIds.length > 0
+      ? new Set(
+          opts.assignmentIds.map((id) => String(id || '').trim()).filter(Boolean)
+        )
+      : null;
+  const sinceIso =
+    opts?.sinceIso && /^\d{4}-\d{2}-\d{2}/.test(opts.sinceIso) ? opts.sinceIso : null;
+  const covered = new Set<string>();
   const out: any[] = [];
-  for (const d of snap.docs || []) {
-    const decoded = decodeSubmissionDocument(d.data());
-    if (!decoded || decoded.deleted === true) continue;
-    if (String(decoded.studentId || '').trim() !== cleanStudentId) continue;
-    out.push(decoded);
+  const MAX_PAGES = 5;
+  let cursor: any = null;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    let q: any = db
+      .collection('homework_submissions')
+      .where('ownerUid', '==', String(ownerUid).trim())
+      .orderBy('completedAt', 'desc')
+      .limit(100);
+    if (cursor) q = q.startAfter(cursor);
+    const snap = await q.get();
+    const docs = snap.docs || [];
+    if (docs.length === 0) break;
+    cursor = docs[docs.length - 1];
+    for (const d of docs) {
+      const decoded = decodeSubmissionDocument(d.data());
+      if (!decoded || decoded.deleted === true) continue;
+      if (String(decoded.studentId || '').trim() !== cleanStudentId) continue;
+      out.push(decoded);
+      if (
+        decoded.status === 'completed' &&
+        targetIds &&
+        targetIds.has(String(decoded.assignmentId || ''))
+      ) {
+        covered.add(String(decoded.assignmentId));
+      }
+    }
+    // Every target assignment has this student's completed attempt: the
+    // newest per assignment is already in hand (global desc order).
+    if (targetIds && targetIds.size > 0 && covered.size >= targetIds.size) break;
+    // The page's oldest submission predates every target assignment: no
+    // later doc can belong to them. Only trusted for ISO dates — legacy
+    // non-ISO completedAt values sort unpredictably, so they never stop us.
+    const lastCompletedAt = String(
+      (docs[docs.length - 1].data() as any)?.completedAt || ''
+    );
+    if (
+      sinceIso &&
+      /^\d{4}-\d{2}-\d{2}/.test(lastCompletedAt) &&
+      lastCompletedAt < sinceIso
+    ) {
+      break;
+    }
   }
   return out;
 }

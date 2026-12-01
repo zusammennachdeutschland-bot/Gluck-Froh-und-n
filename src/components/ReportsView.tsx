@@ -189,12 +189,14 @@ export const ReportsView: React.FC = () => {
     ).length;
   }, [validLessons]);
 
-  // Mark as paid quick handler — BUG-09 fix: a lesson with no recorded
-  // price is NEVER assumed to cost 200 EGP. Block with an explicit error
-  // instead of writing a fictional payment.
+  // Mark as paid quick handler — BUG-09 fix (extended P2-3, re-review
+  // 2026-12-01): a lesson with no recorded price is NEVER assumed to cost
+  // 200 EGP. Block with an explicit error instead of writing a fictional
+  // payment — and a price of 0 IS "no price", so it blocks too instead of
+  // marking paid for 0.
   const handleMarkAsPaid = (e: React.MouseEvent, lesson: Lesson) => {
     e.stopPropagation();
-    if (lesson.amountDue === undefined || lesson.amountDue === null) {
+    if (lesson.amountDue === undefined || lesson.amountDue === null || lesson.amountDue <= 0) {
       triggerToast(reportT('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل تعليمها مدفوعة', 'This lesson has no price recorded — enter its price before marking it paid', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'));
       return;
     }

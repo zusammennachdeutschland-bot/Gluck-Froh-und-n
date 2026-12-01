@@ -1,0 +1,248 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Lesson } from '../types';
+import { countStudentAttendanceForCertificate } from '../utils/certificateUtils';
+import { buildOneTapCertificatePrefill } from '../components/certificates/CreateCertificateModal';
+
+// CERTIFICATE PDF WITH THE PARENT REPORT (2026-12-01, Abdo: "الشهادة PDF
+// باللوجو تتبعت مع التقرير"): the certificate PDF — with his logo — is sent
+// with the parent report. Two parts: (1) the teacher crest is rendered on
+// every certificate (inside the element html2canvas captures), and (2) the
+// send-to-parent screen has an attach-PDF action: latest certificate record
+// for the student is shared as PDF via the native share sheet, or the
+// one-tap create flow opens when the student has no certificate yet. The
+// wa.me text flow is untouched.
+//
+// PORTAL LINK IN THE REPORT (2026-12-01, Abdo: "عايزين ندخل لينك البوابة
+// في التقرير"): the fixed portal link is appended at send time to the
+// individual parent/student messages; the combined group message carries
+// NO per-student links (it goes to the shared group chat — passwordless
+// links would leak to all parents); token-less students get a visible
+// create-link action instead of silently losing the link; and the preview
+// shows what will actually be sent. Run with:
+//   npx tsx src/tests/certPdfInReport.test.ts
+
+console.log('--- Running Certificate-PDF-in-Report Tests ---');
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+function read(rel: string): string {
+  return readFileSync(join(root, rel), 'utf8');
+}
+
+function check(name: string, fn: () => void): void {
+  fn();
+  process.stdout.write(`✓ ${name}\n`);
+}
+
+// --- Part 1: the crest on the certificate (structural) -------------------
+const rendererSrc = read('src/components/certificates/templates/CertificateRenderer.tsx');
+check('renderer renders the teacher crest', () => {
+  assert.ok(rendererSrc.includes('TeacherCrestLogo'), 'CertificateRenderer must render TeacherCrestLogo');
+  assert.ok(
+    rendererSrc.includes("from '../../../shared/components/TeacherCrestLogo'"),
+    'Crest must come from the shared TeacherCrestLogo component'
+  );
+});
+check('crest sits inside the captured element, solid medallion', () => {
+  // The crest div must be inside the #elementId container (the node
+  // html2canvas captures) and before the template switch — i.e. above the
+  // isCustomBg branch in source order.
+  const crestAt = rendererSrc.indexOf('TeacherCrestLogo size=');
+  const branchAt = rendererSrc.indexOf('{isCustomBg ? (');
+  assert.ok(crestAt > 0 && branchAt > 0 && crestAt < branchAt, 'Crest must render inside the capture container, above the templates');
+  assert.ok(rendererSrc.includes('showFrameRing={false}'), 'Solid dark medallion (no radial gradient) so the white crest stays crisp in the html2canvas export');
+  assert.ok(rendererSrc.includes('absolute top-2 left-1/2'), 'Crest is a top-centre seal over the top border');
+});
+check('no certificate template bypasses the renderer crest', () => {
+  // Every template renders through CertificateRenderer (the only export
+  // path renders CertificateRenderer into the offscreen container).
+  const exportSrc = read('src/utils/certificateExportUtils.ts');
+  assert.ok(exportSrc.includes('React.createElement(CertificateRenderer'), 'PDF/PNG export renders through CertificateRenderer, so the crest is always in the file');
+});
+
+// --- Part 2: the attach-PDF action on the send screen (structural) ------
+const reportSrc = read('src/components/ArabicParentReportModal.tsx');
+check('send screen imports the certificate flow', () => {
+  assert.ok(reportSrc.includes('shareCertificate'), 'Report modal must use shareCertificate for the PDF');
+  assert.ok(reportSrc.includes('CreateCertificateModal'), 'Report modal must open the one-tap create flow when there is no certificate');
+  assert.ok(reportSrc.includes('buildOneTapCertificatePrefill'), 'Prefill must be reused (Idea 6), not duplicated');
+  assert.ok(reportSrc.includes('countStudentAttendanceForCertificate'), 'Attendance counts must be reused from certificateUtils');
+});
+check('send screen picks the latest certificate for the active student', () => {
+  assert.ok(reportSrc.includes('latestStudentCertificate'), 'Latest-certificate lookup must exist');
+  assert.ok(reportSrc.includes('c.studentId === activeStudent.id'), 'Lookup must match the active student');
+  assert.ok(reportSrc.includes('b.createdAt'), 'Latest (not first) certificate must win');
+});
+check('PDF share is an additional action, wa.me flow untouched', () => {
+  assert.ok(reportSrc.includes('handleWhatsAppSend'), 'The wa.me send handler must still exist');
+  assert.ok(reportSrc.includes('buildWhatsAppUrl'), 'The wa.me URL flow must still exist');
+  assert.ok(reportSrc.includes('handleShareCertificatePdf'), 'The separate PDF-share handler must exist');
+  // The PDF handler must never call the wa.me send itself.
+  const handlerAt = reportSrc.indexOf('const handleShareCertificatePdf');
+  const nextHandlerAt = reportSrc.indexOf('const handleWhatsAppSend', handlerAt);
+  const handlerBody = reportSrc.slice(handlerAt, nextHandlerAt);
+  assert.ok(!handlerBody.includes('handleWhatsAppSend'), 'PDF share must not trigger the wa.me send');
+  assert.ok(!handlerBody.includes('buildWhatsAppUrl'), 'PDF share must not build a wa.me URL');
+});
+check('create flow auto-shares the fresh PDF on save', () => {
+  assert.ok(reportSrc.includes('onCertificateSaved'), 'Create modal must report the saved certificate back');
+  const savedAt = reportSrc.indexOf('onCertificateSaved={(cert)');
+  assert.ok(savedAt > 0, 'onCertificateSaved handler must exist on the report screen');
+  const savedBody = reportSrc.slice(savedAt, savedAt + 400);
+  assert.ok(savedBody.includes("shareCertificate("), 'Fresh certificate must be shared as PDF right after save');
+  assert.ok(savedBody.includes("'pdf'"), 'Fresh certificate must be shared as PDF, not PNG');
+});
+
+// --- Part 3: the moved helper still counts correctly (behavioural) -------
+const baseLessons = (overrides: Partial<Lesson>[]): Lesson[] =>
+  overrides.map((o, i) => ({
+    id: `l${i + 1}`,
+    title: `Lesson ${i + 1}`,
+    date: '2026-12-01',
+    time: '15:00',
+    status: 'completed',
+    ...o
+  })) as Lesson[];
+
+check('helper moved to certificateUtils counts present/late/absent', () => {
+  const lessons = baseLessons([
+    { groupId: 'g1', report: { studentAttendance: { s1: 'present' } } },
+    { groupId: 'g1', report: { studentAttendance: { s1: 'late' } } },
+    { groupId: 'g1', report: { studentAttendance: { s1: 'absent' } } }
+  ]);
+  assert.deepEqual(
+    countStudentAttendanceForCertificate(lessons, 's1', 'g1', null, null),
+    { presentCount: 1, lateCount: 1, absentCount: 1 },
+    '1 present + 1 late + 1 absent'
+  );
+});
+check('current lesson counted once with its fresh attendance', () => {
+  const lessons = baseLessons([
+    { id: 'cur', groupId: 'g1', report: { studentAttendance: { s1: 'absent' } } }
+  ]);
+  assert.deepEqual(
+    countStudentAttendanceForCertificate(lessons, 's1', 'g1', 'cur', 'present'),
+    { presentCount: 1, lateCount: 0, absentCount: 0 },
+    'Stale report says absent, fresh attendance says present — present wins, counted once'
+  );
+});
+check('prefill from those counts picks the right certificate type', () => {
+  const prefill = buildOneTapCertificatePrefill({
+    level: 'A1.2',
+    grade: 'Grade 10',
+    presentCount: 9,
+    lateCount: 1,
+    absentCount: 0
+  });
+  assert.equal(prefill.type, 'perfect_attendance', '9 present + 1 late is 100%');
+  assert.equal(prefill.courseOrLevelTitle, 'Deutschkurs A1.2', 'Title uses the group level');
+});
+
+// --- Part 4: portal link in the report (structural) -----------------------
+check('individual parent + student sends append the portal link', () => {
+  const callSites = reportSrc.split('appendParentPortalLinkLine(').length - 1;
+  assert.equal(callSites, 2, `Expected exactly 2 send call sites (parent + student), found ${callSites}`);
+  assert.ok(reportSrc.includes('appendParentPortalLinkLine(studentReportText, activeStudent?.id)'), 'Student send must append the link');
+  assert.ok(reportSrc.includes('appendParentPortalLinkLine(finalGeneratedText, activeStudent?.id)'), 'Parent send must append the link');
+});
+check('link-appended text goes ONLY to the wa.me URL, never to the saved copy or clipboard', () => {
+  // parentTextToSend / studentTextToSend must each appear exactly twice:
+  // definition + buildWhatsAppUrl use. If either leaked into a save or a
+  // clipboard write, the count would be higher.
+  const parentUses = reportSrc.split('parentTextToSend').length - 1;
+  const studentUses = reportSrc.split('studentTextToSend').length - 1;
+  assert.equal(parentUses, 2, `parentTextToSend must appear exactly twice (define + wa.me), found ${parentUses}`);
+  assert.equal(studentUses, 2, `studentTextToSend must appear exactly twice (define + wa.me), found ${studentUses}`);
+});
+check('combined group message carries NO per-student portal links (privacy)', () => {
+  const groupStart = reportSrc.indexOf("if (target === 'group'");
+  const parentStart = reportSrc.indexOf("// Send to student's parent", groupStart);
+  assert.ok(groupStart > 0 && parentStart > groupStart, 'Group branch anchors must exist');
+  const groupBlock = reportSrc.slice(groupStart, parentStart);
+  assert.ok(!groupBlock.includes('appendParentPortalLinkLine'), 'Group message must NOT append any portal link — it goes to the shared group chat');
+  assert.ok(!groupBlock.includes('buildParentPortalLinkForStudent'), 'Group message must not look up any student link');
+  assert.ok(
+    groupBlock.includes('passwordless') || groupBlock.includes('shared WhatsApp group'),
+    'The group branch must carry the comment explaining why links are excluded'
+  );
+});
+check('token-less students get a visible create-link action, never a blocked send', () => {
+  assert.ok(reportSrc.includes('buildParentPortalLinkForStudent'), 'Preview must read the local token to show the link status');
+  assert.ok(reportSrc.includes('createParentPortalToken'), 'Create-link action must exist');
+  assert.ok(reportSrc.includes('handleCreatePortalLink'), 'Create-link handler must exist');
+  assert.ok(reportSrc.includes('إنشاء رابط البوابة'), 'Create-link button label must exist');
+  // The send handler must never call token creation — a slow/offline
+  // Firestore call must never block or fail a send.
+  const sendStart = reportSrc.indexOf('const handleWhatsAppSend');
+  const sendEnd = reportSrc.indexOf('const handleConfirmSent', sendStart);
+  const sendBody = reportSrc.slice(sendStart, sendEnd);
+  assert.ok(!sendBody.includes('createParentPortalToken'), 'handleWhatsAppSend must never create a token');
+});
+check('preview shows the portal-link status before sending', () => {
+  assert.ok(reportSrc.includes('activeStudentPortalLink'), 'Individual preview must show the link that will be added');
+  assert.ok(reportSrc.includes('bulkPortalCoverage'), 'Bulk preview must show how many students have a link');
+  assert.ok(reportSrc.includes('سيُضاف عند الإرسال'), 'Preview must state the link is added at send time');
+  assert.ok(reportSrc.includes('ليس لديه رابط بوابة بعد'), 'Preview must warn when the student has no link yet');
+});
+
+// --- Part 5: double-send guards (structural) -----------------------------
+const queueSrc = read('src/components/WhatsAppDispatchQueueModal.tsx');
+check('report send has a double-tap guard (ref + pending-confirm check)', () => {
+  assert.ok(reportSrc.includes('isReportSendingRef'), 'Report modal must have the sending ref');
+  assert.ok(reportSrc.includes('handleWhatsAppSendInner'), 'Inner send handler must exist behind the guard wrapper');
+  const wrapperAt = reportSrc.indexOf('const handleWhatsAppSend = async');
+  const innerAt = reportSrc.indexOf('const handleWhatsAppSendInner = async', wrapperAt);
+  const wrapperBody = reportSrc.slice(wrapperAt, innerAt);
+  assert.ok(wrapperBody.includes('isReportSendingRef.current'), 'Wrapper must check the ref');
+  assert.ok(wrapperBody.includes('pendingSendConfirm'), 'Wrapper must also block while a send waits for confirmation');
+  assert.ok(wrapperBody.includes('await handleWhatsAppSendInner(target)'), 'Wrapper must delegate to the inner handler');
+  assert.ok(wrapperBody.includes('finally'), 'Wrapper must release the guard in finally');
+});
+check('all three report send buttons disable while sending', () => {
+  const disabledCount = reportSrc.split('disabled={isSendingReport}').length - 1;
+  assert.equal(disabledCount, 3, `Group + parent + student send buttons must disable while sending, found ${disabledCount}`);
+});
+check('X-P1-9 confirmation flow survives the guard', () => {
+  assert.ok(reportSrc.includes('const handleConfirmSent'), 'Confirm-sent handler must still exist');
+  assert.ok(reportSrc.includes('setPendingSendConfirm(null)'), 'Confirm/dismiss must clear the pending confirmation (releasing the guard)');
+  // The guard wrapper must not record anything as sent itself.
+  const wrapperAt = reportSrc.indexOf('const handleWhatsAppSend = async');
+  const innerAt = reportSrc.indexOf('const handleWhatsAppSendInner = async', wrapperAt);
+  const wrapperBody = reportSrc.slice(wrapperAt, innerAt);
+  assert.ok(!wrapperBody.includes('recordStudentReportDispatched'), 'Guard wrapper must not record a dispatch');
+});
+check('payment reminder send has a busy guard', () => {
+  assert.ok(queueSrc.includes('paymentReminderSendingRef'), 'Queue must have the reminder sending ref');
+  assert.ok(queueSrc.includes('isSendingPaymentReminder'), 'Queue must have the reminder sending state');
+  const handlerAt = queueSrc.indexOf('const handleSendPaymentReminder = async');
+  const nextFnAt = queueSrc.indexOf('const handleConfirmPaymentReminderSent', handlerAt);
+  const handlerBody = queueSrc.slice(handlerAt, nextFnAt);
+  assert.ok(handlerBody.includes('paymentReminderSendingRef.current'), 'Reminder handler must check the ref');
+  assert.ok(handlerBody.includes('pendingPaymentConfirm'), 'Reminder handler must also block while another reminder waits for confirmation');
+  assert.ok(handlerBody.includes('finally'), 'Reminder handler must release the guard in finally');
+  assert.ok(handlerBody.includes("window.open(buildWhatsAppUrl(phoneToUse, textToSend), '_blank')"), 'Reminder must still open exactly one wa.me tab');
+  assert.equal(
+    handlerBody.split("window.open(buildWhatsAppUrl(phoneToUse, textToSend), '_blank')").length - 1,
+    1,
+    'Exactly one wa.me open per reminder send'
+  );
+});
+check('reminder buttons disable while sending or confirming', () => {
+  assert.ok(queueSrc.includes('disabled={!cycleContact.hasContact || isPending || isSendingPaymentReminder || Boolean(pendingPaymentConfirm)}'), 'Reminder button must disable while sending or while any reminder confirmation is pending');
+});
+check('reminder is still recorded ONLY after the teacher confirms it', () => {
+  assert.ok(queueSrc.includes('recordPaymentReminderSent'), 'Confirm handler must record the reminder');
+  const confirmAt = queueSrc.indexOf('const handleConfirmPaymentReminderSent');
+  const confirmBody = queueSrc.slice(confirmAt, confirmAt + 600);
+  assert.ok(confirmBody.includes('recordPaymentReminderSent('), 'Recording must happen in the confirm handler, not in the send handler');
+  assert.ok(confirmBody.includes('setPendingPaymentConfirm(null)'), 'Confirm must clear the pending confirmation (releasing the guard)');
+  const handlerAt = queueSrc.indexOf('const handleSendPaymentReminder = async');
+  const nextFnAt = queueSrc.indexOf('const handleConfirmPaymentReminderSent', handlerAt);
+  const handlerBody = queueSrc.slice(handlerAt, nextFnAt);
+  assert.ok(!handlerBody.includes('recordPaymentReminderSent'), 'Send handler must never record a reminder as sent');
+});
+
+console.log('--- All Certificate-PDF-in-Report Tests passed ---');

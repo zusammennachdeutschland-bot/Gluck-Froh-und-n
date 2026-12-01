@@ -13,9 +13,10 @@ export const PaymentAlertsCard: React.FC = () => {
     return calculateDuePaymentCycles(students, groups, lessons, payments);
   }, [students, groups, lessons, payments]);
 
-  // Groups with NO price at all: the pricing math silently invents 2400
-  // (cycle) / 300 (per lesson) for them, so they need a visible warning —
-  // never show the invented number as if it were real.
+  // Groups with NO price at all: the pricing math returns 0 for them (never
+  // an invented number since push2), so their cycles never appear in the due
+  // list — they need a visible warning so the teacher sets the price.
+  // Never show an invented number as if it were real.
   const pricingGroups = useMemo(() => {
     return (groups || []).filter(
       (g) => g && !g.deleted && g.status !== 'archived' && isGroupMissingPricing(g)
@@ -38,12 +39,16 @@ export const PaymentAlertsCard: React.FC = () => {
       : language === 'de'
         ? 'Gruppen ohne Preis — bitte prüfen'
         : 'Groups without a price — please review';
+  // P2-6 (re-review 2026-12-01): the old hint claimed the app assumed an
+  // invented package price for a group without a price. Since push2 it
+  // computes 0 and the cycle simply never appears in the due list — the
+  // hint now says so.
   const pricingHint =
     language === 'ar'
-      ? 'من غير سعر، البرنامج بيحسب 2400 جنيه من عنده — الرقم ده مش حقيقي. عدّل سعر المجموعة من إعداداتها.'
+      ? 'من غير سعر، البرنامج مش بيحسب أي مبلغ — والدورة مش هتظهر في المستحقات لحد ما تحدد سعر المجموعة من إعداداتها.'
       : language === 'de'
-        ? 'Ohne Preis rechnet das Programm mit 2400 EGP — diese Zahl ist erfunden. Bitte den Gruppenpreis prüfen.'
-        : 'Without a price the app assumes 2400 EGP — that number is invented. Please set the group price.';
+        ? 'Ohne Preis rechnet das Programm keinen Betrag — der Zyklus erscheint nicht in den fälligen Zahlungen, bis der Gruppenpreis gesetzt ist.'
+        : 'Without a price the app charges nothing — the cycle won\'t appear in due payments until you set the group price.';
 
   return (
     <div className="space-y-2">

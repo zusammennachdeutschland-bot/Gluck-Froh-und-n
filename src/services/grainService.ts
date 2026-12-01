@@ -1784,6 +1784,36 @@ export function isGrainRecordingUrl(rawUrl?: string | null): boolean {
 }
 
 /**
+ * P2-15: detects the dead placeholder URLs the extraction paths used to
+ * stamp when a lesson had no real recording (`/app/recordings/unlinked`,
+ * `/app/recordings/manual`, and the bare homepage). They are Grain URLs but
+ * never a recording — a placeholder must never count as a confirmed match
+ * and must never be stored (or re-stored) as a recording URL.
+ */
+export function isPlaceholderGrainRecordingUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const u = new URL(trimmed);
+    const host = u.hostname.toLowerCase();
+    const isGrainHost =
+      host === 'grain.com' ||
+      host.endsWith('.grain.com') ||
+      host === 'grain.co' ||
+      host.endsWith('.grain.co');
+    if (!isGrainHost) return false;
+    const path = u.pathname.toLowerCase();
+    if (path.length <= 1) return true;
+    const segments = path.split('/').filter(Boolean);
+    const last = segments[segments.length - 1] || '';
+    return last === 'unlinked' || last === 'manual';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Part 2 (FIX-1): Classifies a Grain recording's sharing/access permissions into:
  * 1. "public_access_verified" — Confirmed public/external link accessible without a Grain account or workspace login.
  * 2. "workspace_only" — Restricted to members of the teacher's Grain workspace.
@@ -4570,6 +4600,30 @@ export async function extractStructuredLessonContentForLesson(options: {
 }
 
 /**
+ * P2-15: what counts as real recording evidence when an extracted summary is
+ * applied to a lesson that has no `grainMeta` yet. A real recording id from
+ * the extraction source (a recording confirmed/suggested for this lesson)
+ * or a validated, non-placeholder recording link both prove a recording
+ * exists. Anything else — no source id and no real link — is no evidence:
+ * the match stays 'unconfirmed' and the URL stays empty, so a dead
+ * placeholder can never be stamped 'confirmed'. Never construct a URL from
+ * a recording id: real Grain recording pages live under
+ * `/share/recording/<id>`, which the id alone does not prove.
+ */
+export function resolveExtractedRecordingEvidence(
+  lesson: Lesson,
+  sourceRecordingIds: string[]
+): { realRecordingUrl: string; hasRealRecording: boolean } {
+  const rawLink = (lesson.recordingLink || '').trim();
+  const realRecordingUrl =
+    isGrainRecordingUrl(rawLink) && !isPlaceholderGrainRecordingUrl(rawLink) ? rawLink : '';
+  return {
+    realRecordingUrl,
+    hasRealRecording: Boolean(sourceRecordingIds[0] || realRecordingUrl)
+  };
+}
+
+/**
  * Requirement 5: Automatic Saving Inside Glück (`applyExtractedLessonContentToLesson`).
  * - Saves extracted lesson content inside `lesson.grainMeta.extractedLessonContent` and internal `lesson.whatWasTaught`.
  * - Avoids duplicate work on repeated syncs via `sourceContentFingerprint`.
@@ -4596,15 +4650,21 @@ export function applyExtractedLessonContentToLesson(
       ? existingExtracted
       : extracted;
 
+    // P2-15: never stamp a placeholder URL as a confirmed match (see
+    // resolveExtractedRecordingEvidence above).
+    const { realRecordingUrl, hasRealRecording } = resolveExtractedRecordingEvidence(
+      lesson,
+      extracted.sourceRecordingIds
+    );
     const nextMeta: GrainLessonMetadata = {
       ...(existingMeta || {
         recordingId: extracted.sourceRecordingIds[0] || 'unlinked',
         recordingTitle: lesson.title || 'Grain Recording',
         startTimestamp: new Date().toISOString(),
         durationMinutes: lesson.duration || 60,
-        recordingUrl: lesson.recordingLink || 'https://grain.com/app/recordings/unlinked',
+        recordingUrl: realRecordingUrl,
         source: 'zoom',
-        matchingStatus: 'confirmed',
+        matchingStatus: hasRealRecording ? 'confirmed' : 'unconfirmed',
         confirmedLessonId: lesson.id,
         lastSyncedAt: new Date().toISOString()
       }),
@@ -4691,15 +4751,21 @@ export function applyExtractedLessonContentToLesson(
           }
         };
 
+    // P2-15: never stamp a placeholder URL as a confirmed match (see
+    // resolveExtractedRecordingEvidence above).
+    const { realRecordingUrl, hasRealRecording } = resolveExtractedRecordingEvidence(
+      lesson,
+      extracted.sourceRecordingIds
+    );
     const nextMeta: GrainLessonMetadata = {
       ...(existingMeta || {
         recordingId: extracted.sourceRecordingIds[0] || 'unlinked',
         recordingTitle: lesson.title || 'Grain Recording',
         startTimestamp: new Date().toISOString(),
         durationMinutes: lesson.duration || 60,
-        recordingUrl: lesson.recordingLink || 'https://grain.com/app/recordings/unlinked',
+        recordingUrl: realRecordingUrl,
         source: 'zoom',
-        matchingStatus: 'confirmed',
+        matchingStatus: hasRealRecording ? 'confirmed' : 'unconfirmed',
         confirmedLessonId: lesson.id,
         lastSyncedAt: new Date().toISOString()
       }),
@@ -4720,15 +4786,21 @@ export function applyExtractedLessonContentToLesson(
   }
 
   // Not teacher-edited: save extracted 7-section summary into lesson.grainMeta and internal lesson.whatWasTaught
+  // P2-15: never stamp a placeholder URL as a confirmed match (see
+  // resolveExtractedRecordingEvidence above).
+  const { realRecordingUrl, hasRealRecording } = resolveExtractedRecordingEvidence(
+    lesson,
+    extracted.sourceRecordingIds
+  );
   const nextMeta: GrainLessonMetadata = {
     ...(existingMeta || {
       recordingId: extracted.sourceRecordingIds[0] || 'unlinked',
       recordingTitle: lesson.title || 'Grain Recording',
       startTimestamp: new Date().toISOString(),
       durationMinutes: lesson.duration || 60,
-      recordingUrl: lesson.recordingLink || 'https://grain.com/app/recordings/unlinked',
+      recordingUrl: realRecordingUrl,
       source: 'zoom',
-      matchingStatus: 'confirmed',
+      matchingStatus: hasRealRecording ? 'confirmed' : 'unconfirmed',
       confirmedLessonId: lesson.id,
       lastSyncedAt: new Date().toISOString()
     }),
@@ -4812,15 +4884,21 @@ export function saveTeacherEditedGrainLessonContent(
     pendingUpdatedExtraction: undefined
   };
 
+  // P2-15: same rule as applyExtractedLessonContentToLesson — a teacher edit
+  // with no real recording behind it must not stamp the '/manual'
+  // placeholder as a confirmed match. (A fallback meta only materializes
+  // here when the lesson has no grainMeta, so the only evidence is the
+  // stored recording link.)
+  const { realRecordingUrl, hasRealRecording } = resolveExtractedRecordingEvidence(lesson, []);
   const nextMeta: GrainLessonMetadata = {
     ...(lesson.grainMeta || {
       recordingId: 'teacher_edited',
       recordingTitle: lesson.title || 'Lesson',
       startTimestamp: nowIso,
       durationMinutes: lesson.duration || 60,
-      recordingUrl: lesson.recordingLink || 'https://grain.com/app/recordings/manual',
+      recordingUrl: realRecordingUrl,
       source: 'zoom',
-      matchingStatus: 'confirmed',
+      matchingStatus: hasRealRecording ? 'confirmed' : 'unconfirmed',
       confirmedLessonId: lesson.id,
       lastSyncedAt: nowIso
     }),
@@ -6755,15 +6833,14 @@ function sanitizeExtractedLessonContent(raw: any): GrainExtractedLessonContent |
 export function sanitizeGrainLessonMetadata(meta: any): GrainLessonMetadata | undefined {
   if (!meta || typeof meta !== 'object') return undefined;
   const recordingId = String(meta.recordingId || '').trim();
-  const recordingUrl = String(meta.recordingUrl || '').trim();
-  if (!recordingId || !recordingUrl) return undefined;
+  const rawRecordingUrl = String(meta.recordingUrl || '').trim();
 
   // X-P2-4: a bare https://grain.com URL is not a recording — never persist
   // it as recordingUrl, even inside an otherwise-valid meta (e.g. stale
   // data stamped before the picker/panel fixes). Real recording pages have
   // a path; the bare homepage has none.
   try {
-    const parsedUrl = new URL(recordingUrl);
+    const parsedUrl = new URL(rawRecordingUrl);
     const host = parsedUrl.hostname.toLowerCase();
     if (
       (host === 'grain.com' || host === 'grain.co' || host.endsWith('.grain.com') || host.endsWith('.grain.co')) &&
@@ -6774,6 +6851,19 @@ export function sanitizeGrainLessonMetadata(meta: any): GrainLessonMetadata | un
   } catch {
     // Not a parseable URL at all — leave the existing behaviour untouched.
   }
+
+  // P2-15: a placeholder URL ('/unlinked', '/manual') is not a recording
+  // URL — treat it as missing, so stale placeholder metas stop counting as
+  // confirmed matches at the persist/sync boundary.
+  const recordingUrl = isPlaceholderGrainRecordingUrl(rawRecordingUrl) ? '' : rawRecordingUrl;
+  const hasRealRecordingId =
+    recordingId !== '' && recordingId !== 'unlinked' && recordingId !== 'teacher_edited';
+  // P2-15: drop only when there is no recording evidence at all. The old
+  // rule dropped any meta with an empty URL, which only worked because the
+  // extraction paths fabricated a placeholder URL; a meta with a real
+  // recording id may legitimately carry extracted content with no URL yet,
+  // and that content must still sync.
+  if (!hasRealRecordingId && !recordingUrl) return undefined;
 
   const cleanExtracted = sanitizeExtractedLessonContent(meta.extractedLessonContent);
   const cleanWorkflowStatuses = Array.isArray(meta.workflowStatuses)

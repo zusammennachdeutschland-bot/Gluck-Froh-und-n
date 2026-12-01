@@ -127,8 +127,8 @@ async function run(): Promise<void> {
     assert.ok(!fn.includes('matchesDate'), 'date-only payment matching must be gone');
     assert.ok(fn.includes('hasPrice'), 'must compute an explicit hasPrice guard');
     assert.ok(
-      fn.includes("status === 'paid' && customAmountPaid === undefined && !hasPrice"),
-      'must block marking paid with no price and no explicit amount'
+      fn.includes("if (status === 'paid' && finalPaid <= 0)"),
+      'must block marking paid when the recorded amount is 0 (no price) — with or without an explicit amount (P2-3: the old no-explicit-amount carve-out let paid-at-0 through via the toggle fee)'
     );
     assert.ok(fn.includes('triggerToast'), 'block must show an explicit error');
     assert.ok(fn.includes('p.lessonId === lessonId'), 'matching must be by lessonId');
@@ -284,15 +284,15 @@ async function run(): Promise<void> {
   check('offline-auto-paid: modal init + per-student map use the effective rule', () => {
     const modal = read('src/components/LessonControlModal.tsx');
     assert.ok(
-      modal.includes('resolveEffectiveLessonPaid(selectedLesson, activeLessonStudents.map((st) => st.id))'),
-      'payment-sync effect must derive isLessonPaid from the effective rule'
+      modal.includes('resolveEffectiveLessonPaid(selectedLesson, activeLessonStudents.map((st) => st.id), activeLessonStudents.some((st) => getCollectionFeeForStudent(st) > 0))'),
+      'payment-sync effect must derive isLessonPaid from the effective rule (P2-3: price-aware)'
     );
     // extractFunction cannot be used here: the return-type annotation
     // `Record<string, { status: ... }>` contains braces, so brace-matching
     // stops at the signature. Slice a window past the signature instead.
     const buildIdx = modal.indexOf('const buildInitialStudentPayments =');
     assert.ok(buildIdx >= 0, 'buildInitialStudentPayments missing');
-    const buildWindow = modal.slice(buildIdx, buildIdx + 1500);
+    const buildWindow = modal.slice(buildIdx, buildIdx + 2500);
     assert.ok(
       buildWindow.includes('pDetail.status || pDetail.paymentStatus'),
       'per-student map must read both entry shapes (toggle writes paymentStatus)'

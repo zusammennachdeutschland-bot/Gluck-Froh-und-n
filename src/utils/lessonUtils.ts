@@ -1485,6 +1485,72 @@ export const resolveTaughtTodayTopic = (
 };
 
 /**
+ * P2-13 (re-review 2026-12-01): lessons saved before the X-P1-2 fix may carry
+ * a `topic` that was copied verbatim from the teacher-private `teacherNotes`.
+ * resolveTaughtTodayTopic falls back to lesson.topic, so the publisher would
+ * surface old private notes as "what was explained". A topic that matches the
+ * stored private notes (exactly, or as a long verbatim passage) is treated as
+ * leaked. Pure publish-time check — the stored lesson is NEVER rewritten.
+ * Short shared words (e.g. a one-word topic like "Verben" inside longer
+ * notes) are genuine topics, not a leak.
+ */
+export const isLessonTopicLeakedFromTeacherNotes = (
+  lesson: Partial<Lesson> | null | undefined
+): boolean => {
+  const topic = ((lesson as any)?.topic || '').trim();
+  const notes = ((lesson as any)?.report?.teacherNotes || '').trim();
+  if (!topic || !notes) return false;
+  const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
+  const t = norm(topic);
+  const n = norm(notes);
+  if (t === n) return true;
+  if (t.length >= 20 && n.includes(t)) return true;
+  if (n.length >= 20 && t.includes(n)) return true;
+  return false;
+};
+
+/**
+ * P2-12 (re-review 2026-12-01): the absent-student strip (delete grades /
+ * performance / homework-done for absent students) lived only in
+ * LessonControlModal.handleSaveReport, so saves that call saveLessonReport
+ * directly (parent-report modal's onSaveReport, history view, dispatch
+ * blur-saves, StartLessonNow, timeline) persisted unstripped grades.
+ * Single choke point: saveLessonReport applies this strip to every report
+ * it stores. Pure — returns a copy, never mutates the input. Idempotent:
+ * re-stripping an already-stripped report is a no-op. Only explicit
+ * 'absent' entries are stripped; a student with no attendance entry keeps
+ * their grades (the form defaults missing entries to 'present').
+ */
+export function stripAbsentStudentGradesFromReport(report: LessonReport): LessonReport {
+  if (!report) return report;
+  const attendance = report.studentAttendance || {};
+  const absentIds = new Set(
+    Object.keys(attendance).filter((id) => attendance[id] === 'absent')
+  );
+  if (absentIds.size === 0) return report;
+  const stripMap = <T>(m?: Record<string, T>): Record<string, T> | undefined => {
+    if (!m) return m;
+    let changed = false;
+    const copy = { ...m };
+    for (const id of absentIds) {
+      if (id in copy) {
+        delete copy[id];
+        changed = true;
+      }
+    }
+    return changed ? copy : m;
+  };
+  return {
+    ...report,
+    studentHomeworkDone: stripMap(report.studentHomeworkDone),
+    studentDictationGrade: stripMap(report.studentDictationGrade),
+    studentExamGrade: stripMap(report.studentExamGrade),
+    studentHomeworkGrade: stripMap(report.studentHomeworkGrade),
+    studentPerformance: stripMap(report.studentPerformance),
+  };
+}
+
+/**
  * Task 2.2: Single shared helper returning 'present' | 'absent' | 'late' | 'unrecorded'.
  * Used identically for both filtering and displaying absent/late students.
  */
@@ -1665,6 +1731,15 @@ export function findStudentsMissingGrades(
  * decision — otherwise the offline default never fires. A top-level status
  * of 'paid' (lesson or report) is always explicit: nothing in the system
  * stamps 'paid'. Cancelled lessons never default to paid.
+ *
+ * P2-3 (re-review 2026-12-01): the offline default is also price-aware.
+ * A lesson with no price at all (0 = "no price", never a real price — a
+ * genuinely free lesson is 'exempted', not 0) must NOT default to paid:
+ * stamping 'paid' on 0 settles the lesson without ever asking the teacher
+ * for the price, and Finance then never bills it. Pass hasPricedStudent
+ * false when no student of the lesson has a fee > 0; when the caller does
+ * not know (undefined), the old behaviour is kept so existing callers and
+ * tests are unaffected.
  */
 export function resolveEffectiveLessonPaid(
   lesson: {
@@ -1677,7 +1752,8 @@ export function resolveEffectiveLessonPaid(
       studentPayments?: Record<string, any> | null;
     } | null;
   } | null | undefined,
-  studentIds: string[]
+  studentIds: string[],
+  hasPricedStudent?: boolean
 ): boolean {
   if (!lesson) return false;
   if (lesson.paymentStatus === 'paid' || lesson.report?.paymentStatus === 'paid') return true;
@@ -1692,6 +1768,7 @@ export function resolveEffectiveLessonPaid(
     if (typeof s === 'string') explicit.push(s);
   }
   if (explicit.length > 0) return explicit.every((s) => s === 'paid');
+  if (hasPricedStudent === false) return false;
   return lesson.type === 'offline' && lesson.status !== 'cancelled';
 }
 

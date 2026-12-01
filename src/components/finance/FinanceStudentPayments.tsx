@@ -168,9 +168,11 @@ export const FinanceStudentPayments: React.FC = () => {
   const handleSingleLessonWhatsApp = (lesson: Lesson) => {
     const student = students.find(s => Boolean(lesson.studentId) && s.id === lesson.studentId);
     const phone = student?.parentPhone || student?.studentPhone || '';
-    // X-P1-7: never ask a parent for an invented amount. A lesson with no
-    // recorded price blocks here, like marking it paid does (BUG-09).
-    if (lesson.amountDue === undefined || lesson.amountDue === null) {
+    // X-P1-7 (extended P2-3, re-review 2026-12-01): never ask a parent for
+    // an invented amount. A lesson with no recorded price blocks here,
+    // like marking it paid does (BUG-09) — and a price of 0 IS "no price",
+    // so it blocks too instead of sending a "0 جنيه" notice.
+    if (lesson.amountDue === undefined || lesson.amountDue === null || lesson.amountDue <= 0) {
       triggerToast(_t('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل إرسال إشعار الدفع', 'This lesson has no price recorded — enter its price before sending a payment notice', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'));
       return;
     }
@@ -635,6 +637,13 @@ export const FinanceStudentPayments: React.FC = () => {
   // ACTIONS
   // --------------------------------------------------------------------------
   const handleMarkPaid = (item: DuePaymentCycle) => {
+    // P2-3 (re-review 2026-12-01): a cycle with no amount due is "no
+    // price", never "0 due" — it must never be markable as paid. (Due
+    // cycles exclude zero cycles, so this is defence in depth.)
+    if ((item.amountDue ?? 0) <= 0) {
+      triggerToast(_t('لا يمكن تعليم الدورة مدفوعة — لا يوجد سعر مسجّل لها. أدخل السعر أولاً.', 'Cannot mark this cycle paid — it has no price recorded. Enter the price first.', 'Dieser Zyklus kann nicht als bezahlt markiert werden – es ist kein Preis hinterlegt. Bitte zuerst den Preis eintragen.'));
+      return Promise.resolve({ ok: false, error: 'no-price' });
+    }
     const targetAccountId = getCardAccountId(item.id, item.groupId);
     // F-P2-18: return the outcome promise so the bulk handler can count
     // real storage results; single-item callers ignore it (it never rejects).
@@ -654,10 +663,12 @@ export const FinanceStudentPayments: React.FC = () => {
     /* confetti removed */
   };
 
-  // BUG-09 fix: a lesson with no recorded price is NEVER assumed to cost
-  // 200 EGP. Block with an explicit error instead of a fictional payment.
+  // BUG-09 fix (extended P2-3, re-review 2026-12-01): a lesson with no
+  // recorded price is NEVER assumed to cost 200 EGP. Block with an
+  // explicit error instead of a fictional payment — and a price of 0 IS
+  // "no price", so it blocks too instead of marking paid for 0.
   const handleMarkSingleLessonPaid = (lesson: Lesson) => {
-    if (lesson.amountDue === undefined || lesson.amountDue === null) {
+    if (lesson.amountDue === undefined || lesson.amountDue === null || lesson.amountDue <= 0) {
       triggerToast(_t('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل تعليمها مدفوعة', 'This lesson has no price recorded — enter its price before marking it paid', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'));
       return;
     }

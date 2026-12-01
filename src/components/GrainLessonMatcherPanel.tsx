@@ -22,6 +22,7 @@ import {
   generateEducationalDraftForRecording,
   buildLernstudioDraftFromGrainEducationalDraft,
   isGrainRecordingUrl,
+  isPlaceholderGrainRecordingUrl,
   extractStructuredLessonContentForLesson,
   applyExtractedLessonContentToLesson,
   saveTeacherEditedGrainLessonContent,
@@ -683,6 +684,14 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
   const extractedContent = effectiveSelectedLesson.grainMeta?.extractedLessonContent;
   const lessonWorkflowBadges = effectiveSelectedLesson.grainMeta?.workflowStatuses || [];
 
+  // P2-16 (restored guard): a Grain URL must never be displayed as the Zoom
+  // link. The v2 redesign removed the typing field and its guard, so a
+  // legacy Grain URL stored as zoomMeetingLink reached this row. The modal
+  // sanitizes it on load; this is the display-level safety net, with the
+  // old warning text.
+  const zoomLinkIsGrainUrl =
+    isGrainRecordingUrl(lessonZoomMeetingLink) || isPlaceholderGrainRecordingUrl(lessonZoomMeetingLink);
+
   // Offline (in-person) lessons have no recording: never show the Zoom-link
   // input or attempt any Grain linking/sync for them.
   if (selectedLesson.type === 'offline') return null;
@@ -712,7 +721,18 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
             )}
           </div>
         </div>
-        {lessonZoomMeetingLink ? (
+        {zoomLinkIsGrainUrl ? (
+          <div className="flex items-center gap-1.5 px-3 py-2 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl text-[11px] font-bold text-amber-800 dark:text-amber-300">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {_t(
+                'تنبيه: هذا رابط تسجيل Grain وليس رابط اجتماع Zoom. ضع رابط Grain في خانة التسجيل بالأعلى.',
+                'Note: This is a Grain recording URL, not a Zoom meeting URL. Place Grain URLs in the recording field above.',
+                'Hinweis: Dies ist eine Grain-Aufnahme-URL, keine Zoom-Meeting-URL.'
+              )}
+            </span>
+          </div>
+        ) : lessonZoomMeetingLink ? (
           <div className="flex items-center gap-2 px-3 py-2 bg-primary-soft/40 border border-primary-border/60 rounded-xl">
             <span className="flex-1 min-w-0 truncate font-mono text-xs text-text-main text-left" dir="ltr">
               {lessonZoomMeetingLink}

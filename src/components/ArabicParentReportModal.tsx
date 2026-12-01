@@ -1,5 +1,5 @@
 import { App as CapacitorApp } from '@capacitor/app';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Lesson, Student, TeacherProfile, LessonReport } from '../types';
 import { useApp } from '../context/AppContext';
 import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay } from '../utils/phoneUtils';
@@ -10,7 +10,7 @@ import { calculateSequentialSessionNumber, resolveLessonCycleNumber, resolveTaug
 import { getTimeBasedGreeting, getCairoHour } from '../utils/greetingUtils';
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { 
-  X, Copy, Check, Clock, Send, Sparkles, User, MessageSquare, Users, AtSign, Video, ExternalLink, Plus, RefreshCw, ClipboardCheck, BookOpen, Flame, ArrowRight, AlertCircle
+  X, Copy, Check, Clock, Send, Sparkles, User, MessageSquare, Users, AtSign, Video, ExternalLink, Plus, RefreshCw, ClipboardCheck, BookOpen, Flame, ArrowRight, AlertCircle, Award, Loader2
 } from 'lucide-react';
 import { GroupProfileModal } from './GroupProfileModal';
 import { ReportLanguageToggle } from './ReportLanguageToggle';
@@ -18,7 +18,7 @@ import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
 import { recordStudentReportDispatched, isStudentReportDispatched } from '../utils/whatsappQueueUtils';
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
-import { appendParentPortalLinkLine } from '../shared/parentPortalService';
+import { appendParentPortalLinkLine, buildParentPortalLinkForStudent, createParentPortalToken } from '../shared/parentPortalService';
 import {
   findLatestEligiblePreviousLesson,
   formatStudentPersonalPreviousHwLines,
@@ -36,6 +36,10 @@ import {
 } from '../services/grainService';
 import { mergeGrainSummaryIntoExplanation } from '../utils/grainSummaryInsert';
 import { getMissingGradesGapsForReport, type ReportGradesGap } from '../utils/gradesNudge';
+import { CreateCertificateModal, buildOneTapCertificatePrefill } from './certificates/CreateCertificateModal';
+import type { OneTapCertificatePrefill } from './certificates/CreateCertificateModal';
+import { shareCertificate } from '../utils/certificateExportUtils';
+import { countStudentAttendanceForCertificate } from '../utils/certificateUtils';
 
 export { isLikelyFemaleStudent } from '../utils/genderUtils';
 export { resolveTaughtTodayTopic, resolveStudentReportAttendance, resolveReportHomework, resolvePreviousHomeworkStatusText } from '../utils/lessonUtils';
@@ -138,7 +142,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   onSaveReport,
   onBackToReport
 }) => {
-  const { students, groups, lessons, getFullLessonsSnapshot, updateLesson, saveLessonReport, _t, language, t, reportLanguage, reportT } = useApp();
+  const { students, groups, lessons, certificates, getFullLessonsSnapshot, updateLesson, saveLessonReport, _t, language, t, reportLanguage, reportT } = useApp();
   const { assignments: syncedAssignments, submissions: syncedSubmissions, currentOwnerUid } = useSyncedHomeworkData();
   const [copied, setCopied] = useState(false);
   const [showGroupProfile, setShowGroupProfile] = useState(false);
@@ -219,6 +223,69 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   );
 
   const activeStudent = students.find(s => s.id === selectedStudentId) || initialResolvedStudent;
+
+  // Certificate PDF with the report (2026-12-01, Abdo: the certificate PDF
+  // with his logo is sent with the parent report). Individual mode only —
+  // one student, one certificate. The latest certificate record for this
+  // student wins; if there is none, the one-tap prefill opens the create
+  // flow for this student on the spot (same prefill as Idea 6).
+  const [isSharingCertPdf, setIsSharingCertPdf] = useState(false);
+  const [certCreatePrefill, setCertCreatePrefill] = useState<OneTapCertificatePrefill | null>(null);
+
+  const latestStudentCertificate = useMemo(() => {
+    if (!activeStudent?.id) return undefined;
+    const mine = (certificates || []).filter(c => c.studentId === activeStudent.id);
+    if (mine.length === 0) return undefined;
+    return [...mine].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
+  }, [certificates, activeStudent?.id]);
+
+  // Parent portal link in the report (2026-12-01, Abdo: the portal link
+  // belongs in the report). The link is read from the LOCAL token map at
+  // send time (appendParentPortalLinkLine) — it only exists when the
+  // student already has a token. portalLinkVersion re-reads the map after
+  // a token is created from this screen.
+  const [portalLinkVersion, setPortalLinkVersion] = useState(0);
+  const [isCreatingPortalLink, setIsCreatingPortalLink] = useState(false);
+  const [portalLinkError, setPortalLinkError] = useState<string | null>(null);
+  const [linkCopied, setLinkCopied] = useState(false);
+
+  const activeStudentPortalLink = useMemo(() => {
+    if (!activeStudent?.id) return null;
+    return buildParentPortalLinkForStudent(activeStudent.id);
+  }, [activeStudent?.id, portalLinkVersion]);
+
+  const bulkPortalCoverage = useMemo(() => {
+    const withLink = groupStudents.filter(st => !!buildParentPortalLinkForStudent(st.id)).length;
+    return { withLink, total: groupStudents.length };
+  }, [groupStudents, portalLinkVersion]);
+
+  // Create the student's portal link on demand (user-initiated, never
+  // inside the send — token creation is async Firestore + auth and must
+  // never block or fail a send). Matches the StudentProfileModal pattern.
+  const handleCreatePortalLink = async () => {
+    if (!activeStudent?.id || isCreatingPortalLink) return;
+    setIsCreatingPortalLink(true);
+    setPortalLinkError(null);
+    try {
+      await createParentPortalToken(activeStudent.id);
+      setPortalLinkVersion(v => v + 1);
+    } catch (err: any) {
+      setPortalLinkError(
+        err?.message || _t('تعذّر إنشاء الرابط', 'Could not create the link', 'Link konnte nicht erstellt werden')
+      );
+    } finally {
+      setIsCreatingPortalLink(false);
+    }
+  };
+
+  const handleCopyPortalLink = async () => {
+    if (!activeStudentPortalLink) return;
+    try {
+      await navigator.clipboard.writeText(activeStudentPortalLink);
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 2000);
+    } catch {}
+  };
 
   // Dynamically compute the exact sequential session number strictly among NON-CANCELLED lessons
   const cycleResolution = useMemo(() => {
@@ -1708,7 +1775,71 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     timeStr: string;
   } | null>(null);
 
+  // Certificate PDF with the report (2026-12-01): share the student's
+  // certificate as a PDF (with the teacher crest) via the native share
+  // sheet — Abdo picks WhatsApp and the parent receives the PDF. If the
+  // student has no certificate yet, open the one-tap create flow instead
+  // (same prefill as Idea 6); the PDF is shared right after it is saved.
+  // NOTE: the PDF and the report TEXT cannot go in one share call — on
+  // Android a file+text share turns text-only (see sendCertificateWhatsApp
+  // in certificateExportUtils). The report text still goes through the
+  // existing wa.me send button, untouched, as its own step.
+  const handleShareCertificatePdf = async () => {
+    if (!activeStudent?.id || isSharingCertPdf) return;
+    if (latestStudentCertificate) {
+      setIsSharingCertPdf(true);
+      try {
+        await shareCertificate(
+          latestStudentCertificate,
+          latestStudentCertificate.title,
+          latestStudentCertificate.recipientName || latestStudentCertificate.studentName,
+          'pdf'
+        );
+      } finally {
+        setIsSharingCertPdf(false);
+      }
+      return;
+    }
+    const currentAttendance =
+      lesson.report?.studentAttendance?.[activeStudent.id] ?? lesson.report?.attendanceStatus;
+    const counts = countStudentAttendanceForCertificate(
+      lessons,
+      activeStudent.id,
+      lesson.groupId || activeStudent.groupId,
+      lesson.id,
+      currentAttendance
+    );
+    setCertCreatePrefill(
+      buildOneTapCertificatePrefill({
+        level: associatedGroup?.level,
+        grade: activeStudent.grade,
+        ...counts
+      })
+    );
+  };
+
+  // Double-send guard (same F-P2-2 pattern as the dispatch queue): a
+  // second tap while a send is in flight — or while a send still waits for
+  // its "yes, sent" confirmation (X-P1-9) — is ignored. Without it, a fast
+  // double-click opened two wa.me tabs and saved two phone files. The
+  // guard releases as soon as the send finishes; the confirmation banner
+  // keeps blocking re-sends until the teacher confirms or dismisses it.
+  const isReportSendingRef = useRef(false);
+  const [isSendingReport, setIsSendingReport] = useState(false);
+
   const handleWhatsAppSend = async (target?: 'parent' | 'group' | 'student') => {
+    if (isReportSendingRef.current || pendingSendConfirm) return;
+    isReportSendingRef.current = true;
+    setIsSendingReport(true);
+    try {
+      await handleWhatsAppSendInner(target);
+    } finally {
+      isReportSendingRef.current = false;
+      setIsSendingReport(false);
+    }
+  };
+
+  const handleWhatsAppSendInner = async (target?: 'parent' | 'group' | 'student') => {
     persistRecordings(undefined, undefined, finalGeneratedText);
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -1765,6 +1896,12 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     }
 
     if (target === 'group' || (activeTab === 'bulk' && target !== 'parent')) {
+      // Portal link (2026-12-01): deliberately NOT appended here. This is
+      // ONE combined message to the shared WhatsApp group chat — every
+      // parent in the group would see every child's passwordless portal
+      // link. Each student's link belongs only in that student's own
+      // parent message (individual sends + the dispatch queue). The bulk
+      // preview row above shows how many students have a link.
       const groupText = activeTab === 'bulk' ? finalGeneratedText : getBulkReportText();
       // X-P1-9: record nothing yet — the send is recorded only after the
       // teacher confirms it (handleConfirmSent, after WhatsApp opens).
@@ -2764,6 +2901,62 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
               }}
               className="w-full h-28 sm:h-36 bg-surface-hover/80 border border-surface-border rounded-xl p-2.5 sm:p-3 text-xs font-semibold leading-relaxed text-text-main focus:outline-none focus:ring-2 focus:ring-primary/10 resize-none font-sans"
             />
+
+            {/* Parent portal link visibility (2026-12-01): the preview
+                shows the CLEAN text — the link is appended only to the
+                wa.me URL at send time. This row shows what will actually
+                happen, so the teacher can verify it before sending. */}
+            {activeTab === 'individual' ? (
+              activeStudentPortalLink ? (
+                <div className="mt-2 flex items-center gap-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300/60 dark:border-emerald-700/60 rounded-xl px-2.5 py-2">
+                  <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-200 shrink-0">🔗 {_t('رابط المتابعة سيُضاف عند الإرسال:', 'Follow-up link will be added on send:', 'Folge-Link wird beim Senden angehängt:')}</span>
+                  <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 truncate flex-1" dir="ltr" title={activeStudentPortalLink}>{activeStudentPortalLink}</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleCopyPortalLink();
+                    }}
+                    className="shrink-0 w-7 h-7 rounded-lg bg-surface hover:bg-surface-hover text-primary border border-surface-border flex items-center justify-center cursor-pointer"
+                    title={linkCopied ? t('auto_copied') : t('auto_copy_text')}
+                  >
+                    {linkCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              ) : (
+                <div className="mt-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl px-2.5 py-2 space-y-1.5">
+                  <p className="text-[11px] font-bold text-amber-800 dark:text-amber-200">
+                    {_t('⚠️ هذا الطالب ليس لديه رابط بوابة بعد — لن يُضاف رابط للتقرير.', '⚠️ This student has no portal link yet — no link will be added to the report.', '⚠️ Dieser Schüler hat noch keinen Portal-Link – dem Bericht wird kein Link angehängt.')}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={isCreatingPortalLink}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleCreatePortalLink();
+                    }}
+                    className="px-2.5 py-1.5 bg-primary hover:bg-primary-hover disabled:opacity-60 text-white rounded-lg text-[11px] font-black cursor-pointer"
+                  >
+                    {isCreatingPortalLink
+                      ? _t('جاري إنشاء الرابط…', 'Creating link…', 'Link wird erstellt…')
+                      : _t('إنشاء رابط البوابة', 'Create portal link', 'Portal-Link erstellen')}
+                  </button>
+                  {portalLinkError && (
+                    <p className="text-[11px] font-bold text-red-600 dark:text-red-400">{portalLinkError}</p>
+                  )}
+                </div>
+              )
+            ) : (
+              <div className="mt-2 bg-surface border border-surface-border rounded-xl px-2.5 py-2">
+                <p className="text-[11px] font-bold text-text-main">
+                  {_t(
+                    `🔗 روابط المتابعة: ${bulkPortalCoverage.withLink} من ${bulkPortalCoverage.total} طالب لديهم رابط — كل رابط يُضاف لرسالة ولي أمر صاحبه فقط، ولا تُضاف روابط خاصة للرسالة الجماعية.`,
+                    `🔗 Follow-up links: ${bulkPortalCoverage.withLink} of ${bulkPortalCoverage.total} students have one — each link goes only into its own parent's message, never into the shared group message.`,
+                    `🔗 Folge-Links: ${bulkPortalCoverage.withLink} von ${bulkPortalCoverage.total} Schülern haben einen – jeder Link geht nur in die Nachricht seiner eigenen Eltern, nie in die gemeinsame Gruppennachricht.`
+                  )}
+                </p>
+              </div>
+            )}
           </div>
 
         </div>
@@ -2828,11 +3021,12 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
             <button
               id="send-whatsapp-group-btn"
               type="button"
+              disabled={isSendingReport}
               onClick={(e) => {
                 e.stopPropagation();
                 handleWhatsAppSend('group');
               }}
-              className="flex-1 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs min-h-[48px] whitespace-nowrap"
+              className="flex-1 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs min-h-[48px] whitespace-nowrap disabled:opacity-60"
               title={_t('إرسال تقرير الحصة لجروب الواتساب', 'Send report to WhatsApp Group', 'Bericht an WhatsApp-Gruppe senden')}
             >
               <Users className="w-4 h-4 shrink-0" />
@@ -2846,11 +3040,12 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
             <button
               id="send-whatsapp-parent-btn"
               type="button"
+              disabled={isSendingReport}
               onClick={(e) => {
                 e.stopPropagation();
                 handleWhatsAppSend('parent');
               }}
-              className="flex-1 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs min-h-[48px] whitespace-nowrap"
+              className="flex-1 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs min-h-[48px] whitespace-nowrap disabled:opacity-60"
               title={_t(`إرسال تقرير لولي أمر (${activeStudent?.name || 'الطالب'})`, `Send to parent (${activeStudent?.name || 'Student'})`, `An Eltern senden`)}
             >
               <Send className="w-4 h-4 shrink-0" />
@@ -2865,14 +3060,43 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
           {activeTab === 'individual' && (
             <button
               type="button"
+              disabled={isSendingReport}
               onClick={(e) => {
                 e.stopPropagation();
                 handleWhatsAppSend('student');
               }}
-              className="w-12 h-12 min-h-[48px] bg-surface hover:bg-surface-hover active:scale-95 text-primary rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0 border border-surface-border"
+              className="w-12 h-12 min-h-[48px] bg-surface hover:bg-surface-hover active:scale-95 text-primary rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0 border border-surface-border disabled:opacity-60"
               title={_t('إرسال نسخة الطالب المنقحة (اليوم والتاريخ + اللي اتشرح + الهومورك الجاي بس)', 'Send clean student version (Date, Topic & Next Homework only)', 'Kurzversion an Schüler senden')}
             >
               <User className="w-5 h-5 shrink-0" />
+            </button>
+          )}
+
+          {/* Certificate PDF with the report (individual mode only; icon
+              only, like the student/queue buttons): if the student already
+              has a certificate, share its PDF via the native sheet; if
+              not, open the one-tap create flow for this student. The
+              report text itself still goes through the send button. */}
+          {activeTab === 'individual' && activeStudent?.id && (
+            <button
+              type="button"
+              disabled={isSharingCertPdf}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleShareCertificatePdf();
+              }}
+              className="w-12 h-12 min-h-[48px] bg-surface hover:bg-surface-hover active:scale-95 text-primary rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0 border border-surface-border disabled:opacity-60"
+              title={
+                latestStudentCertificate
+                  ? _t('إرسال شهادة الطالب PDF مع التقرير (باللوجو)', 'Send the student certificate PDF with the report (with logo)', 'Zertifikat-PDF mit dem Bericht senden (mit Logo)')
+                  : _t('إنشاء شهادة الطالب PDF وإرسالها مع التقرير', 'Create the student certificate PDF and send it with the report', 'Zertifikat-PDF erstellen und mit dem Bericht senden')
+              }
+            >
+              {isSharingCertPdf ? (
+                <Loader2 className="w-5 h-5 shrink-0 animate-spin" />
+              ) : (
+                <Award className="w-5 h-5 shrink-0" />
+              )}
             </button>
           )}
 
@@ -2909,6 +3133,26 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
           initialStudents={groupStudents}
           initialGroup={associatedGroup}
           title={associatedGroup?.name || lesson.title}
+        />
+      )}
+
+      {/* Certificate PDF with the report — one-tap create flow for this
+          student (no certificate yet). On save, the create modal closes
+          and the fresh certificate PDF is shared right away. */}
+      {certCreatePrefill && activeStudent?.id && (
+        <CreateCertificateModal
+          initialStudentId={activeStudent.id}
+          prefill={certCreatePrefill}
+          onClose={() => setCertCreatePrefill(null)}
+          onCertificateSaved={(cert) => {
+            setCertCreatePrefill(null);
+            void shareCertificate(
+              cert,
+              cert.title,
+              cert.recipientName || cert.studentName,
+              'pdf'
+            );
+          }}
         />
       )}
     </div>

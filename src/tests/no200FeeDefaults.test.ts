@@ -78,7 +78,7 @@ check('report modal: payment defaults are 0, not 200', () => {
     'sync-effect default amount must fall back to 0'
   );
   assert.ok(
-    reportModal.includes('paymentAmountInput : (selectedLesson.amountDue || 0)'),
+    reportModal.includes('const singleAmount = paymentAmountInput > 0 ? paymentAmountInput : (selectedLesson?.amountDue || 0);'),
     'toggle amount must fall back to 0'
   );
 });

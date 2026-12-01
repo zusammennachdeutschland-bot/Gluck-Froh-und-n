@@ -377,6 +377,8 @@ const T: Record<PortalLang, Record<string, string>> = {
     taught: 'ما تم شرحه في آخر حصة',
     payment: 'الدفع',
     amountDue: 'المبلغ المستحق',
+    paymentNoPrice: 'الرسوم لم تُحدَّد بعد',
+    paymentNoPriceSub: 'المعلم لسه ما حدّدش رسوم الدورة — هتظهر هنا أول ما تتحدد.',
     iPaid: 'أنا دفعت',
     paidSent: 'تم إرسال التأكيد',
     paidSentSub: 'المعلم هيشوف التأكيد ويسجّل الدفع',
@@ -455,6 +457,8 @@ const T: Record<PortalLang, Record<string, string>> = {
     taught: 'Zuletzt behandelter Stoff',
     payment: 'Zahlung',
     amountDue: 'Offener Betrag',
+    paymentNoPrice: 'Gebühr noch nicht festgelegt',
+    paymentNoPriceSub: 'Der Lehrer hat die Kursgebühr noch nicht festgelegt — sie erscheint hier, sobald sie gesetzt ist.',
     iPaid: 'Ich habe bezahlt',
     paidSent: 'Bestätigung gesendet',
     paidSentSub: 'Der Lehrer sieht die Bestätigung und trägt die Zahlung ein',
@@ -533,6 +537,8 @@ const T: Record<PortalLang, Record<string, string>> = {
     taught: 'Covered in the last lesson',
     payment: 'Payment',
     amountDue: 'Amount due',
+    paymentNoPrice: 'Fee not set yet',
+    paymentNoPriceSub: 'The teacher hasn\'t set the cycle fee yet — it will appear here as soon as it is set.',
     iPaid: 'I paid',
     paidSent: 'Confirmation sent',
     paidSentSub: 'The teacher will see the confirmation and record the payment',
@@ -1077,9 +1083,20 @@ export const ParentPortalPage: React.FC = () => {
   const attTotal = att.present + att.absent + att.late;
   const attPct = attTotal > 0 ? Math.round((att.present / attTotal) * 100) : 100;
   const hwDone = homework.filter((h) => h.done).length;
-  const paymentLabel = PAYMENT_LABELS[uiLang][dto.payment.status] || dto.payment.status;
-  const paymentClass =
-    dto.payment.status === 'paid' || dto.payment.status === 'exempted'
+  // P2-4 (re-review 2026-12-01): a "pending" with no amount is not a
+  // pending payment — it means the fee was never set. Show an honest
+  // "fee not set yet" state (neutral, no "I paid" button — there is
+  // nothing to pay) instead of a bare "pending" badge with no amount and
+  // no action.
+  const paymentNoPrice =
+    dto.payment.amountDue <= 0 &&
+    (dto.payment.status === 'pending' || dto.payment.status === 'due');
+  const paymentLabel = paymentNoPrice
+    ? t.paymentNoPrice
+    : PAYMENT_LABELS[uiLang][dto.payment.status] || dto.payment.status;
+  const paymentClass = paymentNoPrice
+    ? 'pp-muted'
+    : dto.payment.status === 'paid' || dto.payment.status === 'exempted'
       ? 'pp-good'
       : 'pp-warn';
   const levelLabel = dto.level ? LEVEL_LABELS[uiLang][dto.level.current] || dto.level.current : null;
@@ -1510,6 +1527,11 @@ export const ParentPortalPage: React.FC = () => {
           </span>
         ) : null}
       </p>
+      {paymentNoPrice ? (
+        <p className="pp-status" style={{ marginTop: 4 }}>
+          <span className="pp-muted">{t.paymentNoPriceSub}</span>
+        </p>
+      ) : null}
       {dto.paymentHistory && dto.paymentHistory.length > 0 ? (
         <div style={{ marginTop: 8 }}>
           <p className="pp-status" style={{ margin: 0 }}>

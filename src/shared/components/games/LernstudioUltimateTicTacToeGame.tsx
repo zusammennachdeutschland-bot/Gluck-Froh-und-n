@@ -684,7 +684,11 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
         }
         if (onGameComplete) {
           const attempts = Math.max(1, vocabTotalRef.current);
-          const acc = vocabTotalRef.current > 0 ? Math.round((vocabCorrectRef.current / attempts) * 100) : 100;
+          // P1-1 (re-review 2026-12-01): 0 vocab attempts is 0% accuracy,
+          // never 100%. `passed` here is winner-based, not accuracy-based,
+          // so this only fixes the reported accuracy — but a match won
+          // without answering any vocab question must not report 100%.
+          const acc = vocabTotalRef.current > 0 ? Math.round((vocabCorrectRef.current / attempts) * 100) : 0;
           onGameComplete({
             gameMode: 'ultimate_tictactoe',
             score: (sim.macroOutcome.winner === 'X' ? 200 : sim.macroOutcome.winner === 'draw' ? 100 : 50) + vocabCorrectRef.current * 20,

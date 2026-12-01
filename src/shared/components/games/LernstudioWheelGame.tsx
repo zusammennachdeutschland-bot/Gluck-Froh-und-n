@@ -285,7 +285,10 @@ export const LernstudioWheelGame: React.FC<Props> = ({
     setIsGameFinished(true);
     // OLD-12 (2026-12-01): finishing the turns is not a victory below 60%
     // first-attempt accuracy — the trophy, fanfare and `passed` are gated.
-    const accuracy = totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 100;
+    // P1-1 (re-review 2026-12-01): 0 answered questions is 0%, never 100% —
+    // the old `: 100` default let the always-enabled Finish button (and a
+    // bonus/steal-only run) report a trophy + passed:true with no answers.
+    const accuracy = totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 0;
     const end = decideTemplateGameEnd(accuracy);
     setWheelPassed(end.passed);
     if (end.showVictory) {

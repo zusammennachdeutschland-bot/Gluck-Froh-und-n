@@ -1,5 +1,6 @@
 import React from 'react';
 import { CertificateRecord } from '../../../types';
+import { TeacherCrestLogo } from '../../../shared/components/TeacherCrestLogo';
 import { NeutralTemplate } from './NeutralTemplate';
 import { BoysChampionTemplate } from './BoysChampionTemplate';
 import { GirlsPrincessTemplate } from './GirlsPrincessTemplate';
@@ -36,6 +37,14 @@ export const CertificateRenderer: React.FC<CertificateRendererProps> = ({
       id={elementId}
       className={`w-full ${hasCustomMaxWidth ? '' : 'max-w-4xl'} mx-auto overflow-hidden rounded-xl shadow-lg relative ${className}`}
     >
+      {/* Teacher crest seal (2026-12-01, Abdo: the certificate PDF carries
+          his logo): absolute top-centre seal over the top border, INSIDE
+          the captured element so html2canvas includes it in every PDF/PNG
+          export. Solid dark medallion (showFrameRing=false) — no radial
+          gradient, so the white crest stays crisp in the export. */}
+      <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 pointer-events-none" aria-hidden="true">
+        <TeacherCrestLogo size="card" showFrameRing={false} />
+      </div>
       {isCustomBg ? (
         <CustomAIBackgroundTemplate certificate={certificate} />
       ) : (

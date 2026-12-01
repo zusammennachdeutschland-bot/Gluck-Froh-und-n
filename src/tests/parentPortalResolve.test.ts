@@ -436,6 +436,128 @@ async function runParentPortalResolveTests() {
       console.log('✅ [PP-XP2-1] Latest homework attempt wins the portal score');
     }
 
+    // Test [PP-P2-11] (re-review P2-11): a scoreless NEWEST completed attempt
+    // must not hide an older scored attempt — the portal falls back to the
+    // newest SCORED attempt (90%), not null. sub_4 below is attempt 3, the
+    // newest (2026-11-29), with NO score at all (neither accuracyPercent
+    // nor score, top-level or payload — a legacy doc shape).
+    // Fresh token again: the resolve endpoint caches DTOs per token for 45s.
+    console.log('Testing [PP-P2-11] Scoreless newest attempt falls back to the newest scored one...');
+    {
+const P211_TOKEN = 'gy6LPe8gp3C4';
+      inMemDb.getPortalTokensMap().set(P211_TOKEN, {
+token: P211_TOKEN,
+        studentId: 'stu_1',
+        ownerUid: 'teacher_1',
+        createdAt: '2026-11-28T10:00:00.000Z',
+        revoked: false,
+        lastSnapshotAt: '2026-11-28T10:05:00.000Z'
+      });
+      inMemDb.getSubmissionsMap().set('sub_4', {
+        id: 'sub_4',
+        assignmentId: 'hw_1',
+        ownerUid: 'teacher_1',
+        studentName: 'Judy Hossam',
+        completedAt: '2026-11-29T09:00:00.000Z',
+        status: 'completed',
+        payloadJson: JSON.stringify({
+          id: 'sub_4',
+          assignmentId: 'hw_1',
+          ownerUid: 'teacher_1',
+          studentId: 'stu_1',
+          studentName: 'Judy Hossam',
+          attemptNumber: 3,
+          completedAt: '2026-11-29T09:00:00.000Z',
+          status: 'completed',
+          responses: []
+        })
+      });
+      const res = await postResolve({ token: P211_TOKEN });
+      assert.equal(res.status, 200);
+      const dto: any = await res.json();
+      const hw1 = dto.homework.find((h: any) => h.assignmentId === 'hw_1');
+      assert.ok(hw1, 'hw_1 row must exist');
+      assert.equal(hw1.scorePercent, 90, 'scoreless newest attempt must not hide the older 90%');
+      assert.equal(hw1.completedAt, '2026-11-28T09:00:00.000Z', 'completedAt follows the scored attempt');
+      assert.equal(hw1.attempts, 3, 'all three completed attempts count');
+      console.log('✅ [PP-P2-11] Scoreless newest attempt falls back to the newest scored one');
+    }
+
+    // Test [PP-P2-14] (re-review P2-14): the 100-doc owner-wide cap must not
+    // crowd out this student's newest attempt. 105 other students'
+    // submissions (all newer than stu_1's hw_2 attempt) push it past the
+    // first page — without paging the portal would show no score for hw_2.
+    // Fresh token again (45s DTO cache per token).
+    console.log('Testing [PP-P2-14] Newest attempt survives the 100-doc owner-wide cap...');
+    {
+const P214_TOKEN = 'TGNDQhFKbeoK';
+      inMemDb.getPortalTokensMap().set(P214_TOKEN, {
+token: P214_TOKEN,
+        studentId: 'stu_1',
+        ownerUid: 'teacher_1',
+        createdAt: '2026-11-28T10:00:00.000Z',
+        revoked: false,
+        lastSnapshotAt: '2026-11-28T10:05:00.000Z'
+      });
+      inMemDb.getSubmissionsMap().set('sub_hw2', {
+        id: 'sub_hw2',
+        assignmentId: 'hw_2',
+        ownerUid: 'teacher_1',
+        studentName: 'Judy Hossam',
+        score: 75,
+        accuracyPercent: 75,
+        completedAt: '2026-11-28T08:00:00.000Z',
+        status: 'completed',
+        payloadJson: JSON.stringify({
+          id: 'sub_hw2',
+          assignmentId: 'hw_2',
+          ownerUid: 'teacher_1',
+          studentId: 'stu_1',
+          studentName: 'Judy Hossam',
+          score: 75,
+          accuracyPercent: 75,
+          attemptNumber: 1,
+          completedAt: '2026-11-28T08:00:00.000Z',
+          status: 'completed',
+          responses: []
+        })
+      });
+      for (let i = 0; i < 105; i++) {
+        inMemDb.getSubmissionsMap().set(`sub_other_${i}`, {
+          id: `sub_other_${i}`,
+          assignmentId: 'hw_1',
+          ownerUid: 'teacher_1',
+          studentName: 'Other Student',
+          score: 50,
+          accuracyPercent: 50,
+          completedAt: '2026-11-28T09:00:00.000Z',
+          status: 'completed',
+          payloadJson: JSON.stringify({
+            id: `sub_other_${i}`,
+            assignmentId: 'hw_1',
+            ownerUid: 'teacher_1',
+            studentId: 'stu_other',
+            studentName: 'Other Student',
+            score: 50,
+            accuracyPercent: 50,
+            attemptNumber: 1,
+            completedAt: '2026-11-28T09:00:00.000Z',
+            status: 'completed',
+            responses: []
+          })
+        });
+      }
+      const res = await postResolve({ token: P214_TOKEN });
+      assert.equal(res.status, 200);
+      const dto: any = await res.json();
+      const hw2 = dto.homework.find((h: any) => h.assignmentId === 'hw_2');
+      assert.ok(hw2, 'hw_2 row must exist');
+      assert.equal(hw2.scorePercent, 75, 'hw_2 attempt past the 100-doc cap must still be found');
+      assert.equal(hw2.completedAt, '2026-11-28T08:00:00.000Z');
+      assert.equal(hw2.attempts, 1);
+      console.log('✅ [PP-P2-14] Newest attempt survives the 100-doc owner-wide cap');
+    }
+
     // Test [PP-FP29] (F-P2-9): an old/migrated snapshot WITHOUT lastUpdatedAt
     // (or with an unparseable one) must NOT be stamped "now" — the DTO
     // keeps an empty stamp so the page can show the ">48h" stale badge.

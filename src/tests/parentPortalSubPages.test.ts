@@ -831,6 +831,134 @@ check('PP-F8: teacherNotes alone never reaches the parent snapshot (P1-1)', () =
   assert.equal(snap2.taught, 'شرحنا قاعدة الجمع', 'taught field still publishes');
 });
 
+check('PP-P2-10: cancelled and pre-join lesson recordings never reach the portal', () => {
+  // Re-review 2026-12-01 (P2-10): the recordings loop had no cancelled
+  // filter (unlike every other publisher loop) and no join-date filter,
+  // so a cancelled lesson's recording — a video of a lesson that never
+  // happened — was listed as a past recording for the student.
+  const joinedStudent = makeStudent({ joinedDate: '2026-11-20' } as any);
+  const lessons = [
+    makeLesson({
+      id: 'l-rec-kept',
+      date: '2026-11-25',
+      report: { recordingLink: 'https://zoom.us/rec/kept' } as any
+    }),
+    makeLesson({
+      id: 'l-rec-cancelled',
+      date: '2026-11-26',
+      status: 'cancelled',
+      report: { recordingLink: 'https://zoom.us/rec/cancelled' } as any
+    }),
+    makeLesson({
+      id: 'l-rec-prejoin',
+      date: '2026-11-10',
+      report: { recordingLink: 'https://zoom.us/rec/prejoin' } as any
+    })
+  ];
+  const snap = buildParentPortalSnapshotForStudent(
+    joinedStudent,
+    cycleGroup,
+    lessons,
+    [cycleGroup],
+    [],
+    []
+  );
+  assert.equal(snap.recordings.length, 1, 'only the completed post-join recording is listed');
+  assert.equal(snap.recordings[0].url, 'https://zoom.us/rec/kept');
+  assert.ok(
+    !snap.recordings.some((r) => r.url.includes('cancelled') || r.url.includes('prejoin')),
+    'no cancelled / pre-join recording leaks through'
+  );
+});
+
+check('PP-P2-13: pre-fix teacherNotes→topic leak never reaches the portal taught field', () => {
+  // Re-review 2026-12-01 (P2-13): lessons saved before the X-P1-2 fix may
+  // carry a topic copied verbatim from the teacher-private teacherNotes.
+  // At publish time such a topic is suppressed; the stored lesson is not
+  // rewritten. Only the topic fallback is suspect — a text from
+  // arabicTopicsExplained is parent-facing by design.
+  const leakedExact = [
+    makeLesson({
+      id: 'l-topic-leak-exact',
+      date: '2026-11-28',
+      report: { teacherNotes: 'ملاحظة سرية عن الطالب لا تظهر' } as any,
+      topic: 'ملاحظة سرية عن الطالب لا تظهر'
+    } as any)
+  ];
+  const snapLeaked = buildParentPortalSnapshotForStudent(
+    student,
+    cycleGroup,
+    leakedExact,
+    [cycleGroup],
+    [],
+    []
+  );
+  assert.ok(!snapLeaked.taught, 'exact topic==teacherNotes copy is suppressed');
+
+  const leakedPassage = [
+    makeLesson({
+      id: 'l-topic-leak-passage',
+      date: '2026-11-28',
+      report: {
+        teacherNotes: 'شرحنا قاعدة الجمع بالتفصيل مع أمثلة كثيرة وكان الطالب ممتاز'
+      } as any,
+      topic: 'شرحنا قاعدة الجمع بالتفصيل مع أمثلة كثيرة'
+    } as any)
+  ];
+  const snapPassage = buildParentPortalSnapshotForStudent(
+    student,
+    cycleGroup,
+    leakedPassage,
+    [cycleGroup],
+    [],
+    []
+  );
+  assert.ok(!snapPassage.taught, 'long verbatim topic passage from the notes is suppressed');
+
+  const genuine = [
+    makeLesson({
+      id: 'l-topic-genuine',
+      date: '2026-11-28',
+      report: { teacherNotes: 'ملاحظة مختلفة تماما' } as any,
+      topic: 'الأفعال المنفصلة'
+    } as any)
+  ];
+  const snapGenuine = buildParentPortalSnapshotForStudent(
+    student,
+    cycleGroup,
+    genuine,
+    [cycleGroup],
+    [],
+    []
+  );
+  assert.equal(snapGenuine.taught, 'الأفعال المنفصلة', 'genuine topic still publishes');
+
+  const explainedSameAsNotes = [
+    makeLesson({
+      id: 'l-topic-explained',
+      date: '2026-11-28',
+      report: {
+        arabicTopicsExplained: 'شرحنا قاعدة الجمع',
+        teacherNotes: 'شرحنا قاعدة الجمع'
+      } as any,
+      topic: 'شرحنا قاعدة الجمع'
+    } as any)
+  ];
+  const snapExplained = buildParentPortalSnapshotForStudent(
+    student,
+    cycleGroup,
+    explainedSameAsNotes,
+    [cycleGroup],
+    [],
+    []
+  );
+  assert.equal(
+    snapExplained.taught,
+    'شرحنا قاعدة الجمع',
+    'text from arabicTopicsExplained publishes even when it matches the notes'
+  );
+});
+
 // ---------------------------------------------------------------------------
 // PP-P5..PP-P9 — portal "perfect" picks (2026-11-29): stale-data banner,
 // pricing alert, sibling detection, retry/refresh + dates on the page, and

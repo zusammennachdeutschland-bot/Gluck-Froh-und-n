@@ -1,4 +1,4 @@
-import { Student, CertificateRecord, CertificateLanguage } from '../types';
+import { Student, CertificateRecord, CertificateLanguage, Lesson, AttendanceStatus } from '../types';
 
 export interface RecipientNameResolution {
   name: string;
@@ -79,3 +79,52 @@ export function resolveCertificateRecipientName(
   }
 }
 
+
+export interface StudentAttendanceCounts {
+  presentCount: number;
+  lateCount: number;
+  absentCount: number;
+}
+
+// Idea 6 — attendance counts for the one-tap certificate prefill, for one
+// student across their completed lessons. The lesson being saved right now
+// is counted with its just-saved attendance (the lessons list may not carry
+// the fresh report yet) and is never double-counted. A lesson belongs to
+// the student when it names them (studentId), lists them in its report, or
+// — only for old-format reports with no attendance map — belongs to their
+// group. A student missing from a report's map was not in that lesson
+// (e.g. joined the group later) and is never counted present for it.
+export function countStudentAttendanceForCertificate(
+  lessons: Lesson[] | undefined | null,
+  studentId: string,
+  groupId: string | undefined | null,
+  currentLessonId: string | undefined | null,
+  currentAttendance: AttendanceStatus | undefined | null
+): StudentAttendanceCounts {
+  const counts: StudentAttendanceCounts = { presentCount: 0, lateCount: 0, absentCount: 0 };
+  const bump = (a: string | undefined | null) => {
+    if (a === 'late') counts.lateCount += 1;
+    else if (a === 'absent') counts.absentCount += 1;
+    else counts.presentCount += 1;
+  };
+  (lessons || []).forEach(l => {
+    if (!l || l.deleted || l.status === 'cancelled') return;
+    if (l.id === currentLessonId) return; // counted below with the fresh attendance
+    if (l.status !== 'completed' || !l.report) return;
+    // A report WITH an attendance map names exactly who was in that
+    // lesson — a student missing from it was not there (e.g. joined the
+    // group later) and must not be counted. The group fallback applies
+    // only to old-format reports with no map at all.
+    const hasMap = Boolean(l.report.studentAttendance) && Object.keys(l.report.studentAttendance || {}).length > 0;
+    const inScope =
+      l.studentId === studentId ||
+      l.report.studentAttendance?.[studentId] !== undefined ||
+      (Boolean(groupId) && l.groupId === groupId && !hasMap);
+    if (!inScope) return;
+    bump(l.report.studentAttendance?.[studentId] || l.report.attendanceStatus);
+  });
+  // The lesson just saved: completed now, with the attendance recorded in
+  // this report.
+  if (currentLessonId && currentAttendance) bump(currentAttendance);
+  return counts;
+}
