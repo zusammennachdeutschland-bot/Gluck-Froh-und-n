@@ -868,7 +868,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={startRetryRound}
-                  className="w-full py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-600 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-xs"
+                  className="w-full py-2.5 px-4 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-xs"
                 >
                   <RotateCcw className="w-4 h-4" />
                   <span>🔁 اتدرب على الكلمات دي (تدريب بدون نقاط)</span>

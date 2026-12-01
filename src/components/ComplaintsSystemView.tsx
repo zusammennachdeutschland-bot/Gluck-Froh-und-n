@@ -1201,7 +1201,7 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
                         onClick={() => toggleAction(act)}
                         className={`p-2 rounded-xl text-[11px] font-bold text-right transition-all border flex items-center gap-2 cursor-pointer ${
                           isSelected
-                            ? 'bg-emerald-500/10 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-500/40 shadow-2xs'
+                            ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary border-primary/40 shadow-2xs'
                             : 'bg-surface hover:bg-surface-hover text-text-main border-surface-border'
                         }`}
                       >
@@ -1343,7 +1343,7 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
                     onClick={() => setDispatchReportType('weekly')}
                     className={`py-2 rounded-lg font-bold transition-all cursor-pointer ${
                       dispatchReportType === 'weekly'
-                        ? 'bg-emerald-600 text-white shadow-xs'
+                        ? 'bg-primary text-white shadow-xs'
                         : 'text-text-muted hover:text-text-main'
                     }`}
                   >
@@ -1354,7 +1354,7 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
                     onClick={() => setDispatchReportType('monthly')}
                     className={`py-2 rounded-lg font-bold transition-all cursor-pointer ${
                       dispatchReportType === 'monthly'
-                        ? 'bg-emerald-600 text-white shadow-xs'
+                        ? 'bg-primary text-white shadow-xs'
                         : 'text-text-muted hover:text-text-main'
                     }`}
                   >
@@ -1365,7 +1365,7 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
                     onClick={() => setDispatchReportType('termly')}
                     className={`py-2 rounded-lg font-bold transition-all cursor-pointer ${
                       dispatchReportType === 'termly'
-                        ? 'bg-emerald-600 text-white shadow-xs'
+                        ? 'bg-primary text-white shadow-xs'
                         : 'text-text-muted hover:text-text-main'
                     }`}
                   >

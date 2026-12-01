@@ -15,6 +15,22 @@ interface StartLessonNowModalProps {
   onClose: () => void;
 }
 
+/**
+ * X-P2-24: which students get the direct-recording attendance control.
+ * Groups show their members; an individual ("student" target) shows the
+ * one selected student — previously `groupStudents` was empty for a
+ * student target, so the attendance section never rendered and an
+ * individual lesson was always recorded "present".
+ */
+export function getDirectRecordingAttendanceStudents(
+  targetType: 'group' | 'student',
+  groupStudents: Student[],
+  selectedStudent: Student | undefined
+): Student[] {
+  if (targetType === 'student') return selectedStudent ? [selectedStudent] : [];
+  return groupStudents;
+}
+
 export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClose }) => {
   const { groups, students, profile, lessons, getFullLessonsSnapshot, groupWeeklySessions, addLesson, updateLesson, openLessonControl, saveLessonReport, startActiveLessonTimer, t, language, _t } = useApp();
 
@@ -61,12 +77,16 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
   const [mode, setMode] = useState<'start_live' | 'record_completed'>('start_live');
 
   // Completion Form State (if recording directly)
+  // X-P1-1: direct-recording defaults are 100% on every item, and the
+  // homework is vocab memorization / exercise solving — never invented
+  // partial grades. There are no score inputs in this modal, so these
+  // defaults are saved verbatim.
   const [studentAttendance, setStudentAttendance] = useState<Record<string, AttendanceStatus>>({});
   const [homeworkStatus, setHomeworkStatus] = useState<HomeworkStatus>('assigned');
-  const [homeworkTitle, setHomeworkTitle] = useState('Übungen & Hausaufgabe');
-  const [homeworkDescription, setHomeworkDescription] = useState('Grammatik und Wortschatz wiederholen');
-  const [quizScore, setQuizScore] = useState<number>(85);
-  const [examScore, setExamScore] = useState<number>(90);
+  const [homeworkTitle, setHomeworkTitle] = useState('Wortschatz lernen & Übungen lösen');
+  const [homeworkDescription, setHomeworkDescription] = useState('Neue Wörter lernen und Übungen lösen');
+  const [quizScore, setQuizScore] = useState<number>(100);
+  const [examScore, setExamScore] = useState<number>(100);
   const [teacherNotes, setTeacherNotes] = useState('Spontane Lektion erfolgreich gestartet und durchgeführt.');
 
   const selectedGroup = activeGroups.find(g => g.id === selectedGroupId);
@@ -75,6 +95,11 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
   const groupStudents = selectedGroupId 
     ? activeStudents.filter(s => s.groupId === selectedGroupId)
     : [];
+
+  // X-P2-24: the attendance control also covers an individual student
+  // target — groupStudents is empty for a "student" target, so without
+  // this the section never rendered for 1-on-1 lessons.
+  const attendanceStudents = getDirectRecordingAttendanceStudents(targetType, groupStudents, selectedStudent);
 
   // Initialize attendance map when group changes
   const handleSelectGroup = (groupId: string) => {
@@ -176,6 +201,16 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
       ? Object.values(instantStudentPayments).reduce((sum, e) => sum + (e.amount || 0), 0)
       : 0;
 
+    // X-P1-1: the saved top-level attendance must follow the per-student
+    // map — a group where everyone is marked absent must not be saved
+    // as 'present'. An empty map means nobody was marked (the UI shows
+    // that as present), so it stays 'present'.
+    const recordedAttendance: AttendanceStatus =
+      Object.keys(studentAttendance).length > 0 &&
+      Object.values(studentAttendance).every((att) => att === 'absent')
+        ? 'absent'
+        : 'present';
+
     if (existingLesson) {
       if (mode === 'start_live') {
         /* confetti removed */
@@ -187,14 +222,14 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
       } else {
         // Save report to the existing lesson instead of creating duplicate
         saveLessonReport(existingLesson.id, {
-          attendanceStatus: 'present',
+          attendanceStatus: recordedAttendance,
           studentAttendance,
           homeworkStatus,
           homeworkTitle,
           homeworkDescription,
           quizScore,
           examScore,
-          participationScore: 95,
+          participationScore: 100,
           paymentStatus: instantPaymentStatus,
           amountPaid: instantAmountPaid,
           studentPayments: instantStudentPayments,
@@ -255,14 +290,14 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
     } else {
       // Save completed report immediately
       saveLessonReport(addedLesson.id, {
-        attendanceStatus: 'present',
+        attendanceStatus: recordedAttendance,
         studentAttendance,
         homeworkStatus,
         homeworkTitle,
         homeworkDescription,
         quizScore,
         examScore,
-        participationScore: 95,
+        participationScore: 100,
         paymentStatus: instantPaymentStatus,
         amountPaid: instantAmountPaid,
         studentPayments: instantStudentPayments,
@@ -582,14 +617,14 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
           </div>
 
           {/* Additional attendance checkboxes if Recording Completed Directly */}
-          {mode === 'record_completed' && groupStudents.length > 0 && (
+          {mode === 'record_completed' && attendanceStudents.length > 0 && (
             <div className="bg-surface-hover/40 p-3 rounded-xl border border-surface-border space-y-2">
               <span className="text-xs font-bold text-text-main block">
                 Anwesenheit der Schüler markieren:
               </span>
 
               <div className="divide-y divide-surface-border rounded-xl border border-surface-border bg-surface max-h-36 overflow-y-auto">
-                {groupStudents.map(st => {
+                {attendanceStudents.map(st => {
                   const currentAtt = studentAttendance[st.id] || 'present';
 
                   return (

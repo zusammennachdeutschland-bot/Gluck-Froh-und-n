@@ -11,8 +11,9 @@
  * Data: one Firestore query (parent_portal_tokens where ownerUid == uid)
  * via useParentPortalTokens; student/group names from AppContext (local).
  */
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Bell,
   Check,
   Copy,
   Link2,
@@ -37,6 +38,11 @@ import {
 import { getVercelPublicDomain } from '../shared/firebaseCloudSync';
 import { useParentPortalTokens } from '../hooks/useParentPortalTokens';
 import { publishParentPortalSnapshotForStudentNow } from '../services/parentPortalSnapshotPublisher';
+import {
+  listParentPaymentNotices,
+  markParentPaymentNoticeHandled,
+  type ParentPaymentNotice
+} from '../shared/parentPortalService';
 import { isGroupMissingPricing } from '../utils/paymentUtils';
 
 type Filter = 'all' | 'with_link' | 'without_link' | 'revoked';
@@ -89,6 +95,12 @@ export const ParentPortalManagementPage: React.FC = () => {
   // live only for this session — declining means "fix the phone number".
   const [dismissedSiblingKeys, setDismissedSiblingKeys] = useState<Set<string>>(new Set());
   const [confirmSiblingKey, setConfirmSiblingKey] = useState<string | null>(null);
+  // B6 "I paid" notices — loaded on mount + manual refresh only (no live
+  // listener: teacher UI uses manual refresh, same as homework submissions).
+  const [paymentNotices, setPaymentNotices] = useState<ParentPaymentNotice[]>([]);
+  const [noticesLoading, setNoticesLoading] = useState(false);
+  const [noticesError, setNoticesError] = useState<string | null>(null);
+  const [handlingNoticeId, setHandlingNoticeId] = useState<string | null>(null);
 
   const groupsById = useMemo(
     () => new Map((groups || []).map((g) => [g.id, g])),
@@ -120,6 +132,60 @@ export const ParentPortalManagementPage: React.FC = () => {
       (triggerToast as any)?.(msg);
     } catch {}
     setTimeout(() => setNotice((cur) => (cur === msg ? null : cur)), 4000);
+  };
+
+  // B6 "I paid" notices: unhandled only. A notice is a parent's claim, not
+  // a payment record — dismissing it only hides it; Abdo records the
+  // payment himself in Finance.
+  const loadPaymentNotices = useCallback(async () => {
+    setNoticesLoading(true);
+    setNoticesError(null);
+    try {
+      const list = await listParentPaymentNotices();
+      setPaymentNotices((list || []).filter((n) => n && !n.handled));
+    } catch (err: any) {
+      setNoticesError(
+        err?.message ||
+          _t(
+            'تعذر تحميل تأكيدات الدفع',
+            'Could not load payment confirmations',
+            'Zahlungsbestätigungen konnten nicht geladen werden'
+          )
+      );
+    } finally {
+      setNoticesLoading(false);
+    }
+  }, [_t]);
+
+  useEffect(() => {
+    void loadPaymentNotices();
+  }, [loadPaymentNotices]);
+
+  const handleMarkNoticeHandled = async (noticeId: string) => {
+    setHandlingNoticeId(noticeId);
+    try {
+      const ok = await markParentPaymentNoticeHandled(noticeId);
+      if (ok) {
+        setPaymentNotices((prev) => prev.filter((n) => n.id !== noticeId));
+        toast(
+          _t(
+            'تم إغلاق التأكيد — سجّل الدفع بنفسك من المالية',
+            'Dismissed — record the payment yourself in Finance',
+            'Geschlossen — bitte die Zahlung selbst in Finanzen eintragen'
+          )
+        );
+      } else {
+        toast(
+          _t(
+            'تعذر إغلاق التأكيد — حاول مرة أخرى',
+            'Could not dismiss — try again',
+            'Konnte nicht geschlossen werden — bitte erneut versuchen'
+          )
+        );
+      }
+    } finally {
+      setHandlingNoticeId(null);
+    }
   };
 
   const activeStudents = useMemo(
@@ -711,6 +777,83 @@ export const ParentPortalManagementPage: React.FC = () => {
           )}
         </div>
       ))}
+
+      {/* B6 "I paid" notices — a parent confirming they paid from the portal.
+          Dismissing only hides the notice; it never touches any payment
+          record. The section shows only while loading, on error, or when
+          there are unhandled notices. */}
+      {noticesLoading || noticesError || paymentNotices.length > 0 ? (
+        <div className="p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-black text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+              <Bell className="w-4 h-4 shrink-0" />
+              {_t(
+                'تأكيدات دفع من أولياء الأمور',
+                'Parent payment confirmations',
+                'Zahlungsbestätigungen von Eltern'
+              )}
+              {paymentNotices.length > 0 ? ` (${paymentNotices.length})` : ''}
+            </p>
+            <button
+              type="button"
+              disabled={noticesLoading}
+              onClick={() => void loadPaymentNotices()}
+              className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              {_t('تحديث', 'Refresh', 'Aktualisieren')}
+            </button>
+          </div>
+          <p className="text-[11px] font-bold text-amber-700 dark:text-amber-400 leading-relaxed">
+            {_t(
+              'ولي الأمر ضغط "أنا دفعت" من البوابة — ده إشعار بس، مش تسجيل دفع. سجّل الدفع بنفسك من المالية، وبعدها اقفل الإشعار من هنا.',
+              'A parent tapped “I paid” in the portal — this is a notice only, not a payment record. Record the payment yourself in Finance, then dismiss the notice here.',
+              'Ein Elternteil hat im Portal „Ich habe bezahlt“ getippt — das ist nur eine Mitteilung, kein Zahlungseintrag. Bitte die Zahlung selbst in Finanzen eintragen und die Mitteilung danach hier schließen.'
+            )}
+          </p>
+          {noticesError ? (
+            <p className="text-xs text-red-600 dark:text-red-400 font-bold">{noticesError}</p>
+          ) : null}
+          {noticesLoading ? (
+            <p className="text-xs text-text-muted text-center py-2">
+              {_t('جارٍ تحميل التأكيدات…', 'Loading confirmations…', 'Bestätigungen werden geladen…')}
+            </p>
+          ) : (
+            paymentNotices.map((n) => {
+              const student = (students || []).find((s) => s.id === n.studentId);
+              const groupName = student ? groupsById.get(student.groupId)?.name || '' : '';
+              return (
+                <div
+                  key={n.id}
+                  className="p-3 bg-white dark:bg-slate-900 border border-amber-200/70 dark:border-amber-800/60 rounded-xl"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-black text-text-main truncate">
+                        {n.studentName || _t('طالب', 'Student', 'Schüler')}
+                      </p>
+                      <p className="text-[11px] text-text-muted font-bold">
+                        {formatCairo(n.createdAt)}
+                        {groupName ? ` · ${groupName}` : ''}
+                        {n.amountDue > 0 ? ` · ${n.amountDue} ${_t('جنيه', 'EGP', 'EGP')}` : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={handlingNoticeId === n.id}
+                      onClick={() => void handleMarkNoticeHandled(n.id)}
+                      className="px-3 py-2 rounded-xl bg-amber-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5 shrink-0"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      {_t('سجّلت الدفع', 'Payment recorded', 'Zahlung eingetragen')}
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      ) : null}
 
       <div className="flex flex-col sm:flex-row gap-2">
         <div className="relative flex-1">

@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PaymentRecord, Student, Group, Lesson } from '../../types';
-import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, getStudentAdvanceLessonCredits, calculateEstimatedPastDate } from '../../utils/paymentUtils';
+import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, getStudentAdvanceLessonCredits, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup } from '../../utils/paymentUtils';
 import { formatLocalDate, normalizeDateToISO } from '../../utils/timeUtils';
 import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../../utils/phoneUtils';
 import { getTimeBasedGreeting } from '../../utils/greetingUtils';
@@ -168,7 +168,13 @@ export const FinanceStudentPayments: React.FC = () => {
   const handleSingleLessonWhatsApp = (lesson: Lesson) => {
     const student = students.find(s => Boolean(lesson.studentId) && s.id === lesson.studentId);
     const phone = student?.parentPhone || student?.studentPhone || '';
-    const due = Math.max(0, (lesson.amountDue || 200) - (lesson.amountPaid || 0));
+    // X-P1-7: never ask a parent for an invented amount. A lesson with no
+    // recorded price blocks here, like marking it paid does (BUG-09).
+    if (lesson.amountDue === undefined || lesson.amountDue === null) {
+      triggerToast(_t('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل إرسال إشعار الدفع', 'This lesson has no price recorded — enter its price before sending a payment notice', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'));
+      return;
+    }
+    const due = Math.max(0, lesson.amountDue - (lesson.amountPaid || 0));
     const dummyCycle: DuePaymentCycle = {
       id: `lesson_${lesson.id}`,
       studentId: lesson.studentId || student?.id || '',
@@ -299,6 +305,10 @@ export const FinanceStudentPayments: React.FC = () => {
         const matchesStudent = l.studentId === st.id || l.studentName === st.name;
         if (!matchesGroup && !matchesStudent) return false;
 
+        // X-P1-5: a group lesson completed before the student joined the group
+        // is not theirs — it must not count toward (or be billed in) a cycle.
+        if (isLessonBeforeStudentJoinedGroup(l, st, grp?.id)) return false;
+
         // Attendance check
         const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
         if (att === 'absent') return false;
@@ -346,9 +356,11 @@ export const FinanceStudentPayments: React.FC = () => {
       if (totalCompletedCount > 0 && !isCycleFinished) {
         const lessonDates: string[] = [];
         for (let i = 1; i <= virtualOffset; i++) {
-          const matched = lessons.find(l => 
-            ((st.groupId && l.groupId === st.groupId) || (l.studentId && l.studentId === st.id)) && 
-            l.sessionNumber === i
+          const matched = lessons.find(l =>
+            ((st.groupId && l.groupId === st.groupId) || (l.studentId && l.studentId === st.id)) &&
+            l.sessionNumber === i &&
+            // X-P1-5: a pre-join lesson must not lend its date to this cycle
+            !isLessonBeforeStudentJoinedGroup(l, st, grp?.id)
           );
           lessonDates.push(matched 
             ? `${formatDateDisplay(matched.date)} (Session ${i}/${cycleLength})`
@@ -368,9 +380,11 @@ export const FinanceStudentPayments: React.FC = () => {
           });
           for (let i = 1; i <= maxCompletedSessionNum; i++) {
             if (!existingNums.has(i)) {
-              const matched = lessons.find(l => 
-                ((st.groupId && l.groupId === st.groupId) || (l.studentId && l.studentId === st.id)) && 
-                l.sessionNumber === i
+              const matched = lessons.find(l =>
+                ((st.groupId && l.groupId === st.groupId) || (l.studentId && l.studentId === st.id)) &&
+                l.sessionNumber === i &&
+                // X-P1-5: a pre-join lesson must not lend its date to this cycle
+                !isLessonBeforeStudentJoinedGroup(l, st, grp?.id)
               );
               lessonDates.push(matched 
                 ? `${formatDateDisplay(matched.date)} (Session ${i}/${cycleLength})`
@@ -496,7 +510,10 @@ export const FinanceStudentPayments: React.FC = () => {
       }
 
       const isUnpaid = l.paymentStatus === 'pending' || l.paymentStatus === 'not_paid' || l.paymentStatus === 'partial';
-      const due = l.amountDue || 200;
+      // X-P1-7: a lesson with no recorded price has no known amount due — it
+      // is not "due 200". It stays out of the due list until it is priced.
+      if (typeof l.amountDue !== 'number') return false;
+      const due = l.amountDue;
       const paid = l.amountPaid || 0;
       const hasRemaining = (due - paid) > 0;
       if (!hasRemaining || (l.status !== 'completed' && !isUnpaid)) return false;
@@ -570,7 +587,10 @@ export const FinanceStudentPayments: React.FC = () => {
   // 2026-11-30 P1-11: the toast counts REAL outcomes — every item is
   // attempted inside try/catch and successes/failures are counted, so a
   // partial failure can no longer be reported as "all N cycles paid".
-  const handleMarkAllPaid = () => {
+  // F-P2-18: the outcome is awaited per item — markCyclePaymentPaid
+  // resolves only after its storage writes settle, so a storage-layer
+  // failure is counted as failed instead of being reported as paid.
+  const handleMarkAllPaid = async () => {
     if (filteredDueCycles.length === 0) return;
     if (!markAllPaidArmed) {
       setMarkAllPaidArmed(true);
@@ -583,15 +603,19 @@ export const FinanceStudentPayments: React.FC = () => {
     let succeeded = 0;
     let failed = 0;
     let succeededTotal = 0;
-    items.forEach((item) => {
+    for (const item of items) {
       try {
-        handleMarkPaid(item);
-        succeeded += 1;
-        succeededTotal += item.amountDue || 0;
+        const res = await handleMarkPaid(item);
+        if (res.ok) {
+          succeeded += 1;
+          succeededTotal += item.amountDue || 0;
+        } else {
+          failed += 1;
+        }
       } catch {
         failed += 1;
       }
-    });
+    }
     setMarkAllPaidArmed(false);
     if (failed === 0) {
       triggerToast(_t(
@@ -612,7 +636,9 @@ export const FinanceStudentPayments: React.FC = () => {
   // --------------------------------------------------------------------------
   const handleMarkPaid = (item: DuePaymentCycle) => {
     const targetAccountId = getCardAccountId(item.id, item.groupId);
-    markCyclePaymentPaid({
+    // F-P2-18: return the outcome promise so the bulk handler can count
+    // real storage results; single-item callers ignore it (it never rejects).
+    return markCyclePaymentPaid({
       studentId: item.studentId,
       studentName: item.studentName,
       groupId: item.groupId,
@@ -663,8 +689,9 @@ export const FinanceStudentPayments: React.FC = () => {
     
     const targetStudent = activeSts.find(s => s.id === stId);
     const grp = groups.find(g => g.id === targetStudent?.groupId);
-    const pricing = targetStudent ? getStudentCyclePricing(targetStudent, grp) : null;
-    const unitPrice = pricing?.pricePerSession || grp?.pricePerSession || 200;
+    // X-P1-7: prefill only from a RECORDED price; 0 when unknown (the amount
+    // field is editable) — never invent 200 per lesson.
+    const unitPrice = targetStudent ? (getRealPricePerSession(targetStudent, grp) ?? 0) : 0;
     setAdvanceCustomAmount(unitPrice * 4);
     
     const defaultAcc = getCardAccountId(`adv_${stId}`, targetStudent?.groupId);
@@ -678,8 +705,8 @@ export const FinanceStudentPayments: React.FC = () => {
     setAdvanceLessonsCount(validCount);
     const targetStudent = students.find(s => s.id === advanceStudentId);
     const grp = groups.find(g => g.id === targetStudent?.groupId);
-    const pricing = targetStudent ? getStudentCyclePricing(targetStudent, grp) : null;
-    const unitPrice = pricing?.pricePerSession || grp?.pricePerSession || 200;
+    // X-P1-7: prefill only from a RECORDED price; 0 when unknown — never invent 200.
+    const unitPrice = targetStudent ? (getRealPricePerSession(targetStudent, grp) ?? 0) : 0;
     setAdvanceCustomAmount(unitPrice * validCount);
     setAdvanceNotes(`سداد مقدماً (عدد ${validCount} حصص)`);
   };
@@ -688,8 +715,8 @@ export const FinanceStudentPayments: React.FC = () => {
     setAdvanceStudentId(stId);
     const targetStudent = students.find(s => s.id === stId);
     const grp = groups.find(g => g.id === targetStudent?.groupId);
-    const pricing = targetStudent ? getStudentCyclePricing(targetStudent, grp) : null;
-    const unitPrice = pricing?.pricePerSession || grp?.pricePerSession || 200;
+    // X-P1-7: prefill only from a RECORDED price; 0 when unknown — never invent 200.
+    const unitPrice = targetStudent ? (getRealPricePerSession(targetStudent, grp) ?? 0) : 0;
     setAdvanceCustomAmount(unitPrice * advanceLessonsCount);
     const defaultAcc = getCardAccountId(`adv_${stId}`, targetStudent?.groupId);
     setAdvanceAccountId(defaultAcc);
@@ -1084,7 +1111,7 @@ export const FinanceStudentPayments: React.FC = () => {
                             <select
                               value={targetAccountId}
                               onChange={(e) => setCardAccountMap(prev => ({ ...prev, [item.id]: e.target.value }))}
-                              className="h-6 pl-1.5 pr-4 bg-surface-hover/80 hover:bg-surface-hover border border-surface-border rounded-lg text-[10.5px] font-bold text-text-muted hover:text-text-main appearance-none cursor-pointer focus:outline-none transition-colors max-w-[130px] truncate"
+                              className="h-6 pl-1.5 pr-4 bg-surface-hover/80 hover:bg-surface-hover border border-surface-border rounded-lg text-[10.5px] font-bold text-text-muted hover:text-text-main appearance-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors max-w-[130px] truncate"
                               title={_t('تغيير حساب الإيداع', 'Change deposit account', 'Konto ändern')}
                             >
                               {financeAccounts.filter(a => !a.deleted).map(acc => (
@@ -1139,7 +1166,7 @@ export const FinanceStudentPayments: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setSelectedCycleForWhatsApp(item)}
-                        className="w-9 h-9 shrink-0 bg-surface hover:bg-primary-soft text-text-muted hover:text-primary active:scale-95 border border-surface-border hover:border-primary-border rounded-xl transition-all cursor-pointer flex items-center justify-center"
+                        className="w-11 h-11 shrink-0 bg-surface hover:bg-primary-soft text-text-muted hover:text-primary active:scale-95 border border-surface-border hover:border-primary-border rounded-xl transition-all cursor-pointer flex items-center justify-center"
                         title={t('payments_parent_notice')}
                       >
                         <Send className="w-4 h-4 shrink-0" />
@@ -1149,7 +1176,7 @@ export const FinanceStudentPayments: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => openAdvanceModal(item.studentId)}
-                        className="w-9 h-9 shrink-0 bg-surface hover:bg-primary-soft text-text-muted hover:text-primary active:scale-95 border border-surface-border hover:border-primary-border rounded-xl transition-all cursor-pointer flex items-center justify-center"
+                        className="w-11 h-11 shrink-0 bg-surface hover:bg-primary-soft text-text-muted hover:text-primary active:scale-95 border border-surface-border hover:border-primary-border rounded-xl transition-all cursor-pointer flex items-center justify-center"
                         title={_t('تسجيل حصص مدفوعة مقدماً', 'Pay lessons in advance', 'Vorauszahlung')}
                       >
                         <Coins className="w-4 h-4 shrink-0" />
@@ -1162,7 +1189,7 @@ export const FinanceStudentPayments: React.FC = () => {
                           setExemptModalCycle(item);
                           setExemptNotes('');
                         }}
-                        className="w-9 h-9 shrink-0 bg-surface hover:bg-primary-soft text-text-muted hover:text-primary active:scale-95 border border-surface-border hover:border-primary-border rounded-xl transition-all cursor-pointer flex items-center justify-center"
+                        className="w-11 h-11 shrink-0 bg-surface hover:bg-primary-soft text-text-muted hover:text-primary active:scale-95 border border-surface-border hover:border-primary-border rounded-xl transition-all cursor-pointer flex items-center justify-center"
                         title={_t('إعفاء من الدفع ومسح الاستحقاق', 'Exempt and clear due', 'Von Zahlung befreien')}
                       >
                         <ShieldX className="w-4 h-4 shrink-0" />
@@ -1210,9 +1237,12 @@ export const FinanceStudentPayments: React.FC = () => {
             <>
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 sm:gap-3">
                 {paginatedSingleLessons.map((lesson) => {
-                const due = lesson.amountDue || 200;
+                // X-P1-7: no recorded price → no invented 200; the card shows '—'
+                // (the due filter already keeps unpriced lessons out — this is
+                // defence in depth, so no path can render a made-up amount).
+                const due = typeof lesson.amountDue === 'number' ? lesson.amountDue : null;
                 const paid = lesson.amountPaid || 0;
-                const remaining = Math.max(0, due - paid);
+                const remaining = due === null ? null : Math.max(0, due - paid);
                 const cardKey = `lesson_${lesson.id}`;
                 const targetAccountId = getCardAccountId(cardKey, lesson.groupId);
                 const student = students.find(s => s.id === lesson.studentId || s.name === lesson.studentName);
@@ -1248,10 +1278,10 @@ export const FinanceStudentPayments: React.FC = () => {
                       </div>
                       <div className="text-right shrink-0">
                         <span className="text-base sm:text-lg font-black text-primary font-mono leading-none">
-                          {remaining}
+                          {remaining ?? '—'}
                         </span>
                         <span className="text-[10.5px] font-bold text-text-muted ml-1">
-                          {currency}
+                          {remaining === null ? _t('سعر ناقص', 'no price', 'kein Preis') : currency}
                         </span>
                       </div>
                     </div>
@@ -1274,7 +1304,7 @@ export const FinanceStudentPayments: React.FC = () => {
                             <select
                               value={targetAccountId}
                               onChange={(e) => setCardAccountMap(prev => ({ ...prev, [cardKey]: e.target.value }))}
-                              className="h-6 pl-1.5 pr-4 bg-surface-hover/80 hover:bg-surface-hover border border-surface-border rounded-lg text-[10.5px] font-bold text-text-muted hover:text-text-main appearance-none cursor-pointer focus:outline-none transition-colors max-w-[130px] truncate"
+                              className="h-6 pl-1.5 pr-4 bg-surface-hover/80 hover:bg-surface-hover border border-surface-border rounded-lg text-[10.5px] font-bold text-text-muted hover:text-text-main appearance-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors max-w-[130px] truncate"
                               title={_t('تغيير حساب الإيداع', 'Change deposit account', 'Konto ändern')}
                             >
                               {financeAccounts.filter(a => !a.deleted).map(acc => (
@@ -1324,7 +1354,7 @@ export const FinanceStudentPayments: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => handleSingleLessonWhatsApp(lesson)}
-                        className="w-9 h-9 shrink-0 bg-surface hover:bg-primary-soft text-text-muted hover:text-primary active:scale-95 border border-surface-border hover:border-primary-border rounded-xl transition-all cursor-pointer flex items-center justify-center"
+                        className="w-11 h-11 shrink-0 bg-surface hover:bg-primary-soft text-text-muted hover:text-primary active:scale-95 border border-surface-border hover:border-primary-border rounded-xl transition-all cursor-pointer flex items-center justify-center"
                         title={t('payments_parent_notice')}
                       >
                         <Send className="w-4 h-4 shrink-0" />
@@ -1334,7 +1364,7 @@ export const FinanceStudentPayments: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => openAdvanceModal(lesson.studentId || student?.id || '')}
-                        className="w-9 h-9 shrink-0 bg-surface hover:bg-primary-soft text-text-muted hover:text-primary active:scale-95 border border-surface-border hover:border-primary-border rounded-xl transition-all cursor-pointer flex items-center justify-center"
+                        className="w-11 h-11 shrink-0 bg-surface hover:bg-primary-soft text-text-muted hover:text-primary active:scale-95 border border-surface-border hover:border-primary-border rounded-xl transition-all cursor-pointer flex items-center justify-center"
                         title={_t('تسجيل حصص مدفوعة مقدماً', 'Pay lessons in advance', 'Vorauszahlung')}
                       >
                         <Coins className="w-4 h-4 shrink-0" />
@@ -1347,7 +1377,7 @@ export const FinanceStudentPayments: React.FC = () => {
                           setExemptModalLesson(lesson);
                           setExemptNotes('');
                         }}
-                        className="w-9 h-9 shrink-0 bg-surface hover:bg-primary-soft text-text-muted hover:text-primary active:scale-95 border border-surface-border hover:border-primary-border rounded-xl transition-all cursor-pointer flex items-center justify-center"
+                        className="w-11 h-11 shrink-0 bg-surface hover:bg-primary-soft text-text-muted hover:text-primary active:scale-95 border border-surface-border hover:border-primary-border rounded-xl transition-all cursor-pointer flex items-center justify-center"
                         title={_t('إعفاء من الدفع ومسح الحصة', 'Exempt and clear lesson', 'Lektion befreien')}
                       >
                         <ShieldX className="w-4 h-4 shrink-0" />
@@ -2146,7 +2176,7 @@ export const FinanceStudentPayments: React.FC = () => {
                     type="button"
                     onClick={() => handleUpdateAdvanceLessonsCount(advanceLessonsCount - 1)}
                     disabled={advanceLessonsCount <= 1}
-                    className="w-9 h-9 rounded-xl bg-surface border border-surface-border text-text-main hover:bg-surface-hover flex items-center justify-center font-black text-base disabled:opacity-40 cursor-pointer active:scale-95 transition-all"
+                    className="w-11 h-11 rounded-xl bg-surface border border-surface-border text-text-main hover:bg-surface-hover flex items-center justify-center font-black text-base disabled:opacity-40 cursor-pointer active:scale-95 transition-all"
                   >
                     -
                   </button>
@@ -2162,7 +2192,7 @@ export const FinanceStudentPayments: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleUpdateAdvanceLessonsCount(advanceLessonsCount + 1)}
-                    className="w-9 h-9 rounded-xl bg-surface border border-surface-border text-text-main hover:bg-surface-hover flex items-center justify-center font-black text-base cursor-pointer active:scale-95 transition-all"
+                    className="w-11 h-11 rounded-xl bg-surface border border-surface-border text-text-main hover:bg-surface-hover flex items-center justify-center font-black text-base cursor-pointer active:scale-95 transition-all"
                   >
                     +
                   </button>

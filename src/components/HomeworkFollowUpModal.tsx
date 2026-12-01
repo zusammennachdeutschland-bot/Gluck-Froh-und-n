@@ -55,6 +55,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
   );
   const [followUpStyle, setFollowUpStyle] = useState<'egyptian' | 'standard'>('egyptian');
   const [sentContacts, setSentContacts] = useState<Set<string>>(new Set());
+  const [resentLinkStudents, setResentLinkStudents] = useState<Set<string>>(new Set());
   const [copiedContact, setCopiedContact] = useState<string | null>(null);
   const [copiedGroupToast, setCopiedGroupToast] = useState<boolean>(false);
   const [copiedShortLinkToast, setCopiedShortLinkToast] = useState<boolean>(false);
@@ -238,6 +239,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
     updateLesson(lessonId, { homeworkFollowUpSentAt: new Date().toISOString() });
     setSelectedGroup(null);
     setSentContacts(new Set());
+    setResentLinkStudents(new Set());
     if (pendingFollowUps.length <= 1) {
       onClose();
     }
@@ -541,6 +543,55 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
 
     const isAllSent = individualMessages.length > 0 && individualMessages.every(m => sentContacts.has(m.contact));
 
+    // Idea 8: resend ONLY the homework link to one student's parent via WhatsApp,
+    // straight from that student's results row — no rebuilt follow-up message,
+    // no template library (NOT the rejected A9 message templates).
+    // Opens wa.me directly instead of handleSendIndividualWhatsApp so the full
+    // follow-up message is NOT marked as sent for that contact.
+    const handleResendHomeworkLink = (studentId: string, studentName: string) => {
+      if (!activeOnlineValidation?.isValid || !activeOnlineValidation.shareUrl) return;
+      const student = groupStudents.find((s) => s.id === studentId);
+      if (!student) return;
+      const resolved = resolveStudentWhatsAppContact(student);
+      if (!resolved.hasContact) return;
+      const shareUrl = activeOnlineValidation.shareUrl;
+      const message = _t(
+        `🔗 رابط واجب ${studentName}: ${shareUrl}`,
+        `🔗 Homework link for ${studentName}: ${shareUrl}`,
+        `🔗 Hausaufgaben-Link für ${studentName}: ${shareUrl}`
+      );
+      window.open(buildWhatsAppUrl(resolved.contact, message), '_blank');
+      setResentLinkStudents((prev) => {
+        const next = new Set(prev);
+        next.add(studentId);
+        return next;
+      });
+    };
+
+    const renderResendLinkButton = (st: { studentId: string; studentName: string }) => {
+      if (!activeOnlineValidation?.isValid || !activeOnlineValidation.shareUrl) return null;
+      const student = groupStudents.find((s) => s.id === st.studentId);
+      if (!student) return null;
+      if (!resolveStudentWhatsAppContact(student).hasContact) return null;
+      const wasResent = resentLinkStudents.has(st.studentId);
+      const label = _t(
+        `إعادة إرسال رابط الواجب إلى ولي أمر ${st.studentName} عبر واتساب`,
+        `Resend homework link to ${st.studentName}'s parent via WhatsApp`,
+        `Hausaufgaben-Link an Eltern von ${st.studentName} erneut per WhatsApp senden`
+      );
+      return (
+        <button
+          type="button"
+          onClick={() => handleResendHomeworkLink(st.studentId, st.studentName)}
+          title={label}
+          aria-label={label}
+          className="p-1.5 rounded-md bg-primary-soft text-primary hover:bg-primary/20 transition-colors cursor-pointer shrink-0"
+        >
+          {wasResent ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Send className="w-3.5 h-3.5" />}
+        </button>
+      );
+    };
+
     return (
       <div 
         onClick={(e) => {
@@ -563,6 +614,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                 onClick={() => {
                   setSelectedGroup(null);
                   setSentContacts(new Set());
+                  setResentLinkStudents(new Set());
                   setShowManualLinkInput(false);
                   setManualLinkInput('');
                   setLinkActionMessage(null);
@@ -642,6 +694,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                       value={manualLinkInput}
                       onChange={(e) => setManualLinkInput(e.target.value)}
                       placeholder="https://.../Herr-Abdul-rahman/XXXXXXX"
+                      aria-label={_t('الصق رابط الواجب الأونلاين — مثال: https://.../Herr-Abdul-rahman/XXXXXXX', 'Paste the online homework link, e.g. https://.../Herr-Abdul-rahman/XXXXXXX', 'Online-Aufgaben-Link einfügen, z. B. https://.../Herr-Abdul-rahman/XXXXXXX')}
                       className="w-full bg-background border border-surface-border rounded-lg px-3 py-2 text-xs font-mono text-text-main focus:outline-none focus:ring-2 focus:ring-primary/40"
                     />
                     <div className="flex items-center gap-2">
@@ -825,6 +878,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                           value={manualLinkInput}
                           onChange={(e) => setManualLinkInput(e.target.value)}
                           placeholder="https://.../Herr-Abdul-rahman/XXXXXXX"
+                          aria-label={_t('الصق رابط الواجب الأونلاين — مثال: https://.../Herr-Abdul-rahman/XXXXXXX', 'Paste the online homework link, e.g. https://.../Herr-Abdul-rahman/XXXXXXX', 'Online-Aufgaben-Link einfügen, z. B. https://.../Herr-Abdul-rahman/XXXXXXX')}
                           className="w-full bg-background border border-surface-border rounded-lg px-3 py-2 text-xs font-mono text-text-main focus:outline-none focus:ring-2 focus:ring-primary/40"
                         />
                         <div className="flex items-center gap-2">
@@ -838,7 +892,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                                 expectedGroupId: !isPrivateScope ? selectedGroup.groupId : null
                               })
                             }
-                            className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 min-h-[40px]"
+                            className="flex-1 bg-primary hover:bg-primary-hover text-white font-black text-xs py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 min-h-[40px]"
                           >
                             <Check className="w-3.5 h-3.5 shrink-0" />
                             <span>
@@ -939,6 +993,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                                     {st.attemptsCount} {_t('محاولة', 'att.', 'Vers.')}
                                   </span>
                                 )}
+                                {renderResendLinkButton(st)}
                               </div>
                             </div>
                           ))}
@@ -968,6 +1023,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                                 <span className="text-[9.5px] bg-surface px-1.5 py-0.5 rounded border border-surface-border text-text-muted">
                                   {st.attemptsCount} {_t('محاولة', 'att.', 'Vers.')}
                                 </span>
+                                {renderResendLinkButton(st)}
                               </div>
                             </div>
                           ))}
@@ -996,7 +1052,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                 onClick={() => setViewMode('group')}
                 className={`py-2 px-3 rounded-lg text-xs font-black flex items-center justify-center gap-2 transition-all cursor-pointer ${
                   viewMode === 'group'
-                    ? 'bg-emerald-600 text-white shadow-xs'
+                    ? 'bg-primary text-white shadow-xs'
                     : 'text-text-muted hover:text-text-main'
                 }`}
               >
@@ -1114,7 +1170,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                           type="button"
                           onClick={() => handleSaveGroupLink(associatedGroup.id)}
                           disabled={!newGroupLinkInput.trim()}
-                          className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs py-2 px-3 rounded-lg cursor-pointer transition-colors shrink-0"
+                          className="bg-primary hover:bg-primary-hover disabled:opacity-50 text-white font-bold text-xs py-2 px-3 rounded-lg cursor-pointer transition-colors shrink-0"
                         >
                           {_t('حفظ الرابط', 'Save Link', 'Link speichern')}
                         </button>
@@ -1128,7 +1184,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                   <button
                     type="button"
                     onClick={() => handleOpenGroupWhatsApp(savedGroupLink, groupBroadcastMsg)}
-                    className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm py-3 px-4 rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer shadow-sm"
+                    className="w-full bg-primary hover:bg-primary-hover text-white font-black text-sm py-3 px-4 rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer shadow-sm"
                   >
                     <Send className="w-4 h-4" />
                     <span>
@@ -1318,7 +1374,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
 
             <button
               onClick={() => handleMarkDone(selectedGroup.latestCompletedLesson.id)}
-              className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs sm:text-sm py-3 px-4 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs"
+              className="w-full bg-primary hover:bg-primary-hover text-white font-black text-xs sm:text-sm py-3 px-4 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs"
             >
               <Check className="w-4 h-4" />
               <span>{_t('تحديد كمكتمل وإغلاق المتابعة (Mark Done)', 'Mark as Done & Close', 'Als erledigt markieren & schließen')}</span>
@@ -1407,6 +1463,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                   setSelectedGroup(p);
                   setViewMode(p.scopeType === 'student' ? 'individual' : 'group');
                   setSentContacts(new Set());
+                  setResentLinkStudents(new Set());
                 }}
                 className="flex items-center justify-between gap-2 p-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer border-b border-surface-border last:border-0 transition-colors"
               >

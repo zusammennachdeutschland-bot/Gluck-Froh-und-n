@@ -75,7 +75,7 @@ export const SelectParentCallModal: React.FC<SelectParentCallModalProps> = ({
                 onClose();
                 onStartWhatsAppQueue();
               }}
-              className="px-3 py-1 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-lg text-xs font-black shadow-2xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+              className="px-3 py-1 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-black shadow-2xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
             >
               <Flame className="w-3.5 h-3.5 text-amber-300" />
               <span>{_t('طابور الإرسال ⚡', 'WhatsApp Queue ⚡', 'Warteschlange ⚡')}</span>

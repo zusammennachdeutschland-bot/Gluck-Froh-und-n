@@ -467,7 +467,7 @@ export const HodFamiliesView: React.FC<HodFamiliesViewProps> = ({
               type="button"
               onClick={handleCopyAllFamiliesWhatsApp}
               disabled={filteredFamilies.length === 0}
-              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-xl text-[11px] font-bold shadow-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+              className="px-3 py-1.5 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-[11px] font-bold shadow-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
             >
               <Copy className="w-3.5 h-3.5" />
               <span>نسخ العائلات واتساب ({filteredFamilies.length})</span>
@@ -567,8 +567,8 @@ export const HodFamiliesView: React.FC<HodFamiliesViewProps> = ({
               onClick={() => setFilterMode('all')}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
                 filterMode === 'all'
-                  ? 'bg-violet-600 text-white border-violet-600 shadow-2xs'
-                  : 'bg-surface-hover text-text-main border-surface-border hover:border-violet-500/40'
+                  ? 'bg-primary text-white border-primary shadow-2xs'
+                  : 'bg-surface-hover text-text-main border-surface-border hover:border-primary/40'
               }`}
             >
               الكل ({allFamilies.length})
@@ -589,8 +589,8 @@ export const HodFamiliesView: React.FC<HodFamiliesViewProps> = ({
               onClick={() => setFilterMode('twins')}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
                 filterMode === 'twins'
-                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                  : 'bg-surface-hover text-text-main border-surface-border hover:border-emerald-500/40'
+                  ? 'bg-primary text-white border-primary shadow-2xs'
+                  : 'bg-surface-hover text-text-main border-surface-border hover:border-primary/40'
               }`}
             >
               👯 إخوة/توائم بنفس الصف ({summaryStats.sameGradeCount})
@@ -600,8 +600,8 @@ export const HodFamiliesView: React.FC<HodFamiliesViewProps> = ({
               onClick={() => setFilterMode('bus')}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
                 filterMode === 'bus'
-                  ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
-                  : 'bg-surface-hover text-text-main border-surface-border hover:border-blue-500/40'
+                  ? 'bg-primary text-white border-primary shadow-2xs'
+                  : 'bg-surface-hover text-text-main border-surface-border hover:border-primary/40'
               }`}
             >
               🚌 إخوة مشتركين بالباص
@@ -662,7 +662,7 @@ export const HodFamiliesView: React.FC<HodFamiliesViewProps> = ({
                 setFilterMode('all');
                 setSelectedGradeFilter('all');
               }}
-              className="px-3 py-1.5 bg-violet-600 text-white rounded-xl text-xs font-bold cursor-pointer"
+              className="px-3 py-1.5 bg-primary text-white rounded-xl text-xs font-bold cursor-pointer"
             >
               إعادة ضبط الفلاتر
             </button>

@@ -22,7 +22,70 @@ import { DAY_KEY_TO_RRULE_BYDAY, getUpcomingDateForDayKey, formatIcsEventBlock, 
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { shareFileNative } from '../services/downloadedFilesService';
-import { resolveActiveMeetingLinkForLesson, resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
+import { resolveActiveMeetingLinkForLesson, resolveActiveWeeklySessionForLesson, resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
+import { patchZoomMeetingForLessonReschedule } from '../services/zoomService';
+import { isMeetGroup } from '../utils/groupPlatformUtils';
+
+export const SCHEDULE_ICS_TIMEZONE = 'Africa/Cairo';
+
+/**
+ * X-P2-5 — Pure ICS VEVENT builder for one tutoring lesson.
+ * Returns null for cancelled lessons: they are never exported.
+ * The UID is built from the stable lesson id only — never the date — so a
+ * rescheduled lesson keeps the same UID and does not duplicate in the
+ * calendar on re-import. DTSTART/DTEND carry TZID=Africa/Cairo: the old
+ * floating times were read in whatever zone the importing calendar assumed.
+ */
+export function buildTutoringLessonIcsEvent(params: {
+  lesson: Lesson;
+  groupName: string;
+  grade: string;
+  location: string;
+}): string[] | null {
+  const l = params.lesson;
+  if (l.status === 'cancelled') return null;
+
+  const cleanDate = l.date.replace(/-/g, '');
+  const cleanTime = (l.time || '17:00').replace(':', '') + '00';
+  const startDT = `${cleanDate}T${cleanTime}`;
+  const duration = l.durationMinutes || 60;
+
+  const endDateObj = new Date(`${l.date}T${l.time || '17:00'}:00`);
+  endDateObj.setMinutes(endDateObj.getMinutes() + duration);
+  const endY = endDateObj.getFullYear();
+  const endMo = String(endDateObj.getMonth() + 1).padStart(2, '0');
+  const endDa = String(endDateObj.getDate()).padStart(2, '0');
+  const endHStr = String(endDateObj.getHours()).padStart(2, '0');
+  const endMStr = String(endDateObj.getMinutes()).padStart(2, '0');
+  const endDT = `${endY}${endMo}${endDa}T${endHStr}${endMStr}00`;
+
+  const lines: string[] = [
+    'BEGIN:VEVENT',
+    `UID:lesson_${l.id}@teacherassistant`,
+    `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').split('.')[0]}Z`,
+    `SUMMARY:🇩🇪 German - ${params.groupName} (${params.grade})`,
+    `DESCRIPTION:Lesson ${l.sessionNumber || 1}/${l.totalSessionsInPackage || 8} - Type: ${(l.type || '').toUpperCase()}`,
+    `DTSTART;TZID=${SCHEDULE_ICS_TIMEZONE}:${startDT}`,
+    `DTEND;TZID=${SCHEDULE_ICS_TIMEZONE}:${endDT}`
+  ];
+  if (params.location) lines.push(`LOCATION:${params.location}`);
+
+  // Alarms
+  lines.push(
+    'BEGIN:VALARM',
+    'TRIGGER:-PT30M',
+    'ACTION:DISPLAY',
+    `DESCRIPTION:Reminder: German Lesson with ${params.groupName} in 30 minutes`,
+    'END:VALARM',
+    'BEGIN:VALARM',
+    'TRIGGER:-PT10M',
+    'ACTION:DISPLAY',
+    `DESCRIPTION:Reminder: German Lesson with ${params.groupName} in 10 minutes`,
+    'END:VALARM',
+    'END:VEVENT'
+  );
+  return lines;
+}
 
 export const ScheduleView: React.FC = () => {
   const { lessons, getFullLessonsSnapshot, groups, students, groupWeeklySessions, profile, openLessonControl, setIsAddLessonModalOpen, setIsAddQuickLessonModalOpen, updateLesson, deleteLesson, refreshCalendarAndDashboard, t, language, _t } = useApp();
@@ -116,6 +179,7 @@ export const ScheduleView: React.FC = () => {
   const [newDate, setNewDate] = useState<string>('');
   const [newTime, setNewTime] = useState<string>('');
   const [rescheduleSuccess, setRescheduleSuccess] = useState<string>('');
+  const [rescheduleZoomWarning, setRescheduleZoomWarning] = useState<string>('');
 
   // Working hours from profile
   const workingStart = profile.workingHours?.startTime || '09:00';
@@ -187,13 +251,13 @@ export const ScheduleView: React.FC = () => {
     return dayLessons.filter(l => l.id !== lesson.id && l.status !== 'cancelled' && l.status !== 'completed' && checkOverlap(lesson, l));
   };
 
-  const findConflictingLesson = (date: string, time: string, excludeLessonId?: string) => {
-    const dummy = { id: 'dummy', date, time, durationMinutes: 60 };
+  const findConflictingLesson = (date: string, time: string, excludeLessonId?: string, durationMinutes?: number) => {
+    const dummy = { id: 'dummy', date, time, durationMinutes: durationMinutes || 60 };
     return activeLessons.find(l => l.id !== excludeLessonId && l.status !== 'cancelled' && l.status !== 'completed' && checkOverlap(dummy, l));
   };
 
-  const checkTimeConflict = (date: string, time: string, excludeLessonId?: string) => {
-    return !!findConflictingLesson(date, time, excludeLessonId);
+  const checkTimeConflict = (date: string, time: string, excludeLessonId?: string, durationMinutes?: number) => {
+    return !!findConflictingLesson(date, time, excludeLessonId, durationMinutes);
   };
 
   // DAY VIEW CALCULATIONS
@@ -298,20 +362,68 @@ export const ScheduleView: React.FC = () => {
     setNewDate(lesson.date);
     setNewTime(lesson.time);
     setRescheduleSuccess('');
+    setRescheduleZoomWarning('');
   };
 
-  const handleSaveReschedule = () => {
+  const handleSaveReschedule = async () => {
     if (!rescheduleLesson || !newDate || !newTime) return;
 
+    const lessonBefore = rescheduleLesson;
+    const dateChanged = newDate !== lessonBefore.date;
+    const timeChanged = newTime !== lessonBefore.time;
+
+    // The local move always happens first: the lesson itself is the source of
+    // truth, and a Zoom failure must never block the teacher's schedule.
     updateLesson(rescheduleLesson.id, {
       date: newDate,
       time: newTime,
     });
 
+    // X-P2-6: an online lesson's date/time change must also move the meeting
+    // inside Zoom itself — same meeting, same join link, never a new meeting.
+    // The session is resolved from the lesson's ORIGINAL slot (before the move).
+    let zoomWarning = '';
+    if (dateChanged || timeChanged) {
+      const targetGroup = groups.find(g => g.id === lessonBefore.groupId)
+        || (lessonBefore.groupName
+          ? groups.find(g => g.name && g.name.trim().toLowerCase() === lessonBefore.groupName!.trim().toLowerCase())
+          : undefined);
+      const isOnlineLesson = lessonBefore.type === 'online' || targetGroup?.type === 'online';
+      if (isOnlineLesson && !isMeetGroup(targetGroup)) {
+        const session = resolveActiveWeeklySessionForLesson({
+          group: targetGroup,
+          lesson: lessonBefore,
+          groupWeeklySessions
+        });
+        if (session) {
+          const zoomRes = await patchZoomMeetingForLessonReschedule({
+            session,
+            newDate,
+            newTime,
+            // X-P1-12: the lesson's real duration, never an assumed 60 minutes.
+            durationMinutes: lessonBefore.durationMinutes || targetGroup?.lessonDurationMinutes || 60,
+            timezone: session.timezone
+          });
+          if (!zoomRes.ok && !zoomRes.skipped) {
+            // No API-managed meeting (skipped) needs no warning: there is
+            // nothing in Zoom to move. A real PATCH failure is shown so the
+            // teacher knows the link still points at the old time.
+            zoomWarning = _t(
+              'تعذّر نقل اجتماع Zoom — الرابط ما زال على الموعد القديم. انقل الاجتماع يدويًا من Zoom.',
+              'Could not move the Zoom meeting — the link still points to the old time. Please move the meeting manually in Zoom.',
+              'Das Zoom-Meeting konnte nicht verschoben werden — der Link zeigt noch auf die alte Zeit. Bitte verschiebe das Meeting manuell in Zoom.'
+            );
+          }
+        }
+      }
+    }
+
+    setRescheduleZoomWarning(zoomWarning);
     setRescheduleSuccess(t('schedule_reschedule_success'));
     setTimeout(() => {
       setRescheduleLesson(null);
       setRescheduleSuccess('');
+      setRescheduleZoomWarning('');
     }, 1200);
   };
 
@@ -421,21 +533,6 @@ export const ScheduleView: React.FC = () => {
     // 1. Export Private / Group Tutoring Lessons
     let tutoringLessonsCount = 0;
     lessons.forEach((l) => {
-      tutoringLessonsCount++;
-      const cleanDate = l.date.replace(/-/g, '');
-      const cleanTime = (l.time || '17:00').replace(':', '') + '00';
-      const startDT = `${cleanDate}T${cleanTime}`;
-      const duration = l.durationMinutes || 60;
-
-      const endDateObj = new Date(`${l.date}T${l.time || '17:00'}:00`);
-      endDateObj.setMinutes(endDateObj.getMinutes() + duration);
-      const endY = endDateObj.getFullYear();
-      const endMo = String(endDateObj.getMonth() + 1).padStart(2, '0');
-      const endDa = String(endDateObj.getDate()).padStart(2, '0');
-      const endHStr = String(endDateObj.getHours()).padStart(2, '0');
-      const endMStr = String(endDateObj.getMinutes()).padStart(2, '0');
-      const endDT = `${endY}${endMo}${endDa}T${endHStr}${endMStr}00`;
-
       const targetGroup = groups.find(g => g.id === l.groupId);
       const groupName = l.groupName || targetGroup?.name || 'Group';
       const grade = l.grade || targetGroup?.grade || 'General';
@@ -451,29 +548,11 @@ export const ScheduleView: React.FC = () => {
         ? resolvedOnlineLink
         : (l.locationAddress || targetGroup?.address || '');
 
-      icsContent.push('BEGIN:VEVENT');
-      icsContent.push(`UID:lesson_${l.id}_${cleanDate}@teacherassistant`);
-      icsContent.push(`DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').split('.')[0]}Z`);
-      icsContent.push(`SUMMARY:🇩🇪 German - ${groupName} (${grade})`);
-      icsContent.push(`DESCRIPTION:Lesson ${l.sessionNumber || 1}/${l.totalSessionsInPackage || 8} - Type: ${(l.type || '').toUpperCase()}`);
-      icsContent.push(`DTSTART:${startDT}`);
-      icsContent.push(`DTEND:${endDT}`);
-      if (location) icsContent.push(`LOCATION:${location}`);
-      
-      // Alarms
-      icsContent.push('BEGIN:VALARM');
-      icsContent.push('TRIGGER:-PT30M');
-      icsContent.push('ACTION:DISPLAY');
-      icsContent.push(`DESCRIPTION:Reminder: German Lesson with ${groupName} in 30 minutes`);
-      icsContent.push('END:VALARM');
-
-      icsContent.push('BEGIN:VALARM');
-      icsContent.push('TRIGGER:-PT10M');
-      icsContent.push('ACTION:DISPLAY');
-      icsContent.push(`DESCRIPTION:Reminder: German Lesson with ${groupName} in 10 minutes`);
-      icsContent.push('END:VALARM');
-
-      icsContent.push('END:VEVENT');
+      // X-P2-5: cancelled lessons are skipped (null) and never counted.
+      const eventLines = buildTutoringLessonIcsEvent({ lesson: l, groupName, grade, location });
+      if (!eventLines) return;
+      tutoringLessonsCount++;
+      icsContent.push(...eventLines);
     });
 
     // 2. Export Recurring Weekly School Schedule Periods
@@ -1606,6 +1685,13 @@ export const ScheduleView: React.FC = () => {
               </div>
             )}
 
+            {rescheduleZoomWarning && (
+              <div className="bg-amber-500/10 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 text-xs font-bold p-3 rounded-xl border border-amber-500/30 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <span>{rescheduleZoomWarning}</span>
+              </div>
+            )}
+
             <div className="space-y-3">
               <div>
                 <label className="text-xs font-bold text-text-main block mb-1">
@@ -1632,7 +1718,7 @@ export const ScheduleView: React.FC = () => {
               </div>
 
               {(() => {
-                const conflictingWith = findConflictingLesson(newDate, newTime, rescheduleLesson?.id);
+                const conflictingWith = findConflictingLesson(newDate, newTime, rescheduleLesson?.id, rescheduleLesson?.durationMinutes);
                 if (!conflictingWith) return null;
                 return (
                   <div className="bg-amber-500/10 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 text-xs font-bold p-3 rounded-xl border border-amber-500/30 flex items-start gap-2">
@@ -1652,14 +1738,14 @@ export const ScheduleView: React.FC = () => {
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 onClick={() => setRescheduleLesson(null)}
-                className="px-3.5 py-2 text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover rounded-xl cursor-pointer"
+                className="px-3.5 py-2 min-h-11 inline-flex items-center justify-center text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover rounded-xl cursor-pointer"
               >
                 {t('cancel')}
               </button>
               <button
                 onClick={handleSaveReschedule}
-                disabled={checkTimeConflict(newDate, newTime, rescheduleLesson?.id)}
-                className={`px-4 py-2 text-xs font-bold rounded-xl transition-all shadow-xs ${checkTimeConflict(newDate, newTime, rescheduleLesson?.id) ? 'bg-surface-border text-text-muted cursor-not-allowed' : 'bg-primary hover:bg-primary-hover text-white cursor-pointer active:scale-95'}`}
+                disabled={checkTimeConflict(newDate, newTime, rescheduleLesson?.id, rescheduleLesson?.durationMinutes)}
+                className={`px-4 py-2 min-h-11 inline-flex items-center justify-center text-xs font-bold rounded-xl transition-all shadow-xs ${checkTimeConflict(newDate, newTime, rescheduleLesson?.id, rescheduleLesson?.durationMinutes) ? 'bg-surface-border text-text-muted cursor-not-allowed' : 'bg-primary hover:bg-primary-hover text-white cursor-pointer active:scale-95'}`}
               >
                 {t('save')}
               </button>

@@ -14,7 +14,7 @@ import { BalanceAdjustmentModal } from './modals/BalanceAdjustmentModal';
 import { FinanceAccount } from '../../types';
 import { FinanceCategoryManagerModal } from './modals/FinanceCategoryManagerModal';
 import { calculateTodaysIncome, calculateStudentDueBannerTotals } from '../../services/financeService';
-import { calculateDuePaymentCycles } from '../../utils/paymentUtils';
+import { calculateDuePaymentCycles, calculateMonthlyIncomeForecast } from '../../utils/paymentUtils';
 import { BankCard } from './BankCard';
 
 interface FinanceDashboardProps {
@@ -56,6 +56,26 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
   const { totalStudentsNeedingPayment, totalAmountDueFromStudents } = useMemo(() => {
     return calculateStudentDueBannerTotals(dueCycles, payments);
   }, [dueCycles, payments]);
+
+  // --------------------------------------------------------------------------
+  // 0.5 MONTHLY INCOME FORECAST (I5 — DISPLAY ONLY)
+  // Due payment cycles grouped by the month their cycle completed.
+  // Pure aggregation — never changes any payment record or status.
+  // --------------------------------------------------------------------------
+  const incomeForecast = useMemo(() => {
+    return calculateMonthlyIncomeForecast(dueCycles);
+  }, [dueCycles]);
+
+  const forecastTotal = useMemo(() => {
+    return incomeForecast.reduce((sum, m) => sum + m.totalAmount, 0);
+  }, [incomeForecast]);
+
+  const forecastMonthLabel = (year: number, month: number): string => {
+    const monthNamesAr = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+    const monthNamesEn = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    const monthNamesDe = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+    return `${_t(monthNamesAr[month], monthNamesEn[month], monthNamesDe[month])} ${year}`;
+  };
 
   // --------------------------------------------------------------------------
   // FINANCIAL CALCULATIONS (THIS MONTH)
@@ -760,6 +780,78 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
           </ResponsiveContainer>
         </div>
       </div>
+
+      {/* ------------------------------------------------------------------ */}
+      {/* 5.5 MONTHLY INCOME FORECAST (I5 — DUE STUDENT CYCLES BY MONTH)    */}
+      {/* ------------------------------------------------------------------ */}
+      {incomeForecast.length > 0 && (
+        <div className="bg-surface border border-surface-border rounded-xl overflow-hidden shadow-2xs">
+          <div
+            onClick={() => onNavigateTab?.('student-payments')}
+            className="p-2 sm:p-2.5 border-b border-surface-border flex items-center justify-between cursor-pointer hover:bg-surface-hover/30 transition-colors group"
+          >
+            <div className="flex items-center gap-1.5">
+              <TrendingUp className="w-3.5 h-3.5 text-primary" />
+              <h3 className="font-black text-xs text-text-main uppercase tracking-wider group-hover:text-primary transition-colors">
+                {_t('توقّع الدخل الشهري', 'Monthly Income Forecast', 'Monatliche Einkommensprognose')}
+              </h3>
+            </div>
+            <span className="text-[11px] text-text-muted font-medium">
+              {_t('دورات مستحقة • للعرض فقط', 'Due cycles • display only', 'Fällige Zyklen • nur Anzeige')}
+            </span>
+          </div>
+
+          <div className="divide-y divide-surface-border">
+            {incomeForecast.map((monthRow) => (
+              <div
+                key={monthRow.monthKey}
+                onClick={() => onNavigateTab?.('student-payments')}
+                className="p-2 sm:p-2.5 flex items-center justify-between hover:bg-surface-hover/30 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5">
+                  <div className="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0">
+                    <CalendarDays className="w-3.5 h-3.5" />
+                  </div>
+                  <div>
+                    <h4 className="font-bold text-xs sm:text-sm text-text-main">
+                      {forecastMonthLabel(monthRow.year, monthRow.month)}
+                    </h4>
+                    <p className="text-[10px] text-text-muted">
+                      {monthRow.cycleCount} {_t('دورة', 'cycles', 'Zyklen')}
+                      {' • '}
+                      {monthRow.studentCount} {_t('طلاب', 'students', 'Schüler')}
+                    </p>
+                  </div>
+                </div>
+                <div className="text-end">
+                  <span className="text-sm sm:text-base font-black text-emerald-500 font-sans">
+                    +{monthRow.totalAmount.toLocaleString()}
+                  </span>
+                  <span className="text-[10px] font-bold text-emerald-500/80 ms-1">EGP</span>
+                </div>
+              </div>
+            ))}
+
+            {/* Total expected */}
+            <div className="p-2 sm:p-2.5 flex items-center justify-between bg-emerald-500/5">
+              <div className="flex items-center gap-2.5">
+                <div className="w-7 h-7 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <TrendingUp className="w-3.5 h-3.5" />
+                </div>
+                <h4 className="font-black text-xs sm:text-sm text-text-main">
+                  {_t('إجمالي الدخل المتوقع', 'Total Expected Income', 'Gesamte erwartete Einnahmen')}
+                </h4>
+              </div>
+              <div className="text-end">
+                <span className="text-sm sm:text-base font-black text-emerald-600 dark:text-emerald-400 font-sans">
+                  +{forecastTotal.toLocaleString()}
+                </span>
+                <span className="text-[10px] font-bold text-emerald-500/80 ms-1">EGP</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ------------------------------------------------------------------ */}
       {/* 6. TOP SPENDING & RECENT TRANSACTIONS                              */}

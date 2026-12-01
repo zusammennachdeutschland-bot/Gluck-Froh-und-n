@@ -161,17 +161,109 @@ export function isParentPortalTokenDoc(value: unknown): value is ParentPortalTok
   );
 }
 
-/** Portal data counts as stale when the snapshot is older than ~48h. */
+/**
+ * Portal data counts as stale when the snapshot is older than ~48h.
+ * A snapshot with NO (or unparseable) stamp predates stamping — an
+ * old/migrated snapshot whose age is unknown — so it counts as stale
+ * too: otherwise the ">48h" badge could never appear for exactly the
+ * snapshots it exists for (F-P2-9).
+ */
 export const PARENT_PORTAL_STALE_AFTER_MS = 48 * 60 * 60 * 1000;
 
 export function isPortalSnapshotStale(
   lastUpdatedAt: string | null | undefined,
   nowMs: number = Date.now()
 ): boolean {
-  if (!lastUpdatedAt) return false;
+  if (!lastUpdatedAt) return true;
   const t = new Date(lastUpdatedAt).getTime();
-  if (Number.isNaN(t)) return false;
+  if (Number.isNaN(t)) return true;
   return nowMs - t > PARENT_PORTAL_STALE_AFTER_MS;
+}
+
+/**
+ * OLD-C1 — pick the server token to reuse when the local token map has
+ * no entry for a student. The local map is only a cache: clearing it
+ * (or a new device) must not mint a second valid server token while the
+ * first still works, so creation first reuses what the server already
+ * holds for this student.
+ *
+ * - A family link covers siblings too, so it wins over a single-student
+ *   token even when the single token is newer.
+ * - `revoke` lists pre-existing duplicate single-student tokens only:
+ *   revoking a family token would cut off the siblings it covers.
+ * Returns null when no active server token covers the student.
+ */
+export function pickReusableParentPortalToken(
+  docs: ParentPortalTokenDoc[],
+  studentId: string
+): { reuse: ParentPortalTokenDoc; revoke: ParentPortalTokenDoc[] } | null {
+  if (!studentId) return null;
+  const active = (docs || []).filter(
+    (d) =>
+      d &&
+      !d.revoked &&
+      isValidParentPortalTokenFormat(d.token) &&
+      getFamilyStudentIds(d).includes(studentId)
+  );
+  if (active.length === 0) return null;
+  const byCreatedDesc = [...active].sort((a, b) =>
+    String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+  );
+  const reuse =
+    byCreatedDesc.find((d) => getFamilyStudentIds(d).length > 1) || byCreatedDesc[0];
+  const revoke = active.filter(
+    (d) => d.token !== reuse.token && getFamilyStudentIds(d).length <= 1
+  );
+  return { reuse, revoke };
+}
+
+/** Result of verifying a sibling-merge before it revokes anything. */
+export interface FamilyMergeVerification {
+  /** False when the merged-away doc is already gone/revoked — nothing to revoke. */
+  revokeMerge: boolean;
+}
+
+/**
+ * OLD-C4 — verify BOTH token docs before a sibling merge revokes
+ * anything. The kept token must exist, belong to this teacher, not be
+ * revoked, and cover at least one of the merged students; the
+ * merged-away token gets the same owner/coverage check before it is
+ * revoked, and must not cover a student outside the merge (revoking it
+ * would cut that student off). Throws (Arabic, UI-facing) on any
+ * failure — callers verify before writing, so a bad merge never
+ * half-applies.
+ */
+export function verifyFamilyMergeTokens(
+  keepDoc: ParentPortalTokenDoc | null,
+  mergeDoc: ParentPortalTokenDoc | null,
+  ownerUid: string,
+  studentIds: string[]
+): FamilyMergeVerification {
+  const ids = [...new Set((studentIds || []).filter(Boolean))];
+  if (!keepDoc) {
+    throw new Error('الرابط المحتفَظ به مش موجود — حدّث الصفحة وحاول مرة أخرى.');
+  }
+  if (keepDoc.revoked) {
+    throw new Error('الرابط المحتفَظ به موقوف — اختار رابط تاني.');
+  }
+  if (!ownerUid || keepDoc.ownerUid !== ownerUid) {
+    throw new Error('الرابط المحتفَظ به مش بتاع حسابك.');
+  }
+  if (!getFamilyStudentIds(keepDoc).some((id) => ids.includes(id))) {
+    throw new Error('الرابط المحتفَظ به مش بيغطي أي طالب من المجموعة دي.');
+  }
+  if (!mergeDoc) return { revokeMerge: false };
+  if (mergeDoc.revoked) return { revokeMerge: false };
+  if (mergeDoc.ownerUid !== ownerUid) {
+    throw new Error('الرابط التاني مش بتاع حسابك — مش هنلغي رابط معلم تاني.');
+  }
+  if (!getFamilyStudentIds(mergeDoc).some((id) => ids.includes(id))) {
+    throw new Error('الرابط التاني مش بيغطي أي طالب من المجموعة دي.');
+  }
+  if (!getFamilyStudentIds(mergeDoc).every((id) => ids.includes(id))) {
+    throw new Error('الرابط التاني بيغطي طالب برّه المجموعة دي — مش هنلغيه.');
+  }
+  return { revokeMerge: true };
 }
 
 // ---------------------------------------------------------------------------

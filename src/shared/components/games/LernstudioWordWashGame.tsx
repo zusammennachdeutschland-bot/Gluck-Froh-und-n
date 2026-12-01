@@ -259,7 +259,7 @@ export const LernstudioWordWashGame: React.FC<Props> = ({
               </div>
               <button
                 onClick={() => safeSpeak(currentQuestion.speakText)}
-                className="p-2 rounded-xl bg-sky-600 text-white hover:bg-sky-700 transition-colors cursor-pointer shrink-0"
+                className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer shrink-0"
               >
                 <Volume2 className="w-4 h-4" />
               </button>
@@ -317,7 +317,7 @@ export const LernstudioWordWashGame: React.FC<Props> = ({
             </p>
           </div>
           <div className="flex gap-3 justify-center">
-            <button onClick={handleRestart} className="px-6 py-3 bg-sky-600 text-white rounded-2xl font-bold flex items-center gap-2 cursor-pointer">
+            <button onClick={handleRestart} className="px-6 py-3 bg-primary text-white rounded-2xl font-bold flex items-center gap-2 cursor-pointer">
               <RotateCcw className="w-4 h-4" /> إعادة اللعب
             </button>
             <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer">

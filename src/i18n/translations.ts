@@ -422,14 +422,8 @@ export type TranslationKey =
   | 'auto_share_session_report'
   | 'auto_bulk_group_report_groups'
   | 'auto_individual_student_report'
-  | 'auto_select_a_student_to_preview'
-  | 'auto_student'
   | 'auto_not_specified'
-  | 'auto_parent_phone_7'
   | 'auto_not_registered'
-  | 'auto_group'
-  | 'auto_german_group'
-  | 'auto_whatsapp_group_connected'
   | 'auto_group_link_not_linked_yet'
   | 'auto_tip_you_can_edit_the_group_to'
   | 'auto_preview_edit_message'
@@ -515,18 +509,12 @@ export type TranslationKey =
   | 'auto_teacher_reminder_motivation'
   | 'auto_another_message'
   | 'auto_dismiss'
-  | 'auto_quick_review'
-  | 'auto_report_saved'
-  | 'auto_1_attendance'
   | 'auto_present'
   | 'auto_late'
   | 'auto_absent'
-  | 'auto_2_homework'
   | 'auto_completed'
   | 'auto_assigned'
   | 'auto_not_completed'
-  | 'auto_3_teacher_notes'
-  | 'auto_edit_report'
   | 'auto_before_starting'
   | 'auto_send_lesson_reminder'
   | 'auto_open_zoom_link'
@@ -534,14 +522,7 @@ export type TranslationKey =
   | 'auto_send_lesson_started_notice'
   | 'auto_send_payment_request'
   | 'auto_open_google_maps_navigation'
-  | 'auto_live_lesson_timer'
-  | 'auto_completed_9'
-  | 'auto_cancelled'
-  | 'auto_in_progress'
-  | 'auto_paused'
-  | 'auto_scheduled'
   | 'auto_duration_selectedlesson_dur'
-  | 'auto_elapsed_time'
   | 'auto_start_session'
   | 'auto_cancel_session'
   | 'auto_resume_session'
@@ -551,8 +532,6 @@ export type TranslationKey =
   | 'auto_enter_cancellation_reason_opt'
   | 'auto_back'
   | 'auto_yes_cancel_lesson'
-  | 'auto_unified_session_report'
-  | 'auto_hide_report'
   | 'auto_subject_taught_content_less'
   | 'auto_enter_topics_taught_new_gramm'
   | 'auto_next_homework_assigned_to_stud'
@@ -1300,14 +1279,8 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_share_session_report: "مشاركة تقرير الحصة",
     auto_bulk_group_report_groups: "📊 تقرير مجمع للمجموعة",
     auto_individual_student_report: "👤 تقرير فردي لكل طالب",
-    auto_select_a_student_to_preview: "👥 اختر طالب لمعاينة تقريره الفردي:",
-    auto_student: "👤 الطالب:",
     auto_not_specified: "غير محدد",
-    auto_parent_phone_7: "📱 رقم ولي الأمر:",
     auto_not_registered: "غير مسجل",
-    auto_group: "👥 مجموعة:",
-    auto_german_group: "مجموعة اللغة الألمانية",
-    auto_whatsapp_group_connected: "جروب الواتساب متصل ✅",
     auto_group_link_not_linked_yet: "⚠️ لم يتم ربط رابط الجروب بعد",
     auto_tip_you_can_edit_the_group_to: "نصيحة: يمكنك تعديل المجموعة لإدخال \"رابط جروب الواتساب\" الخاص بأولياء الأمور لتتمكن من إرسال هذا التقرير المجمع للجروب بنقرة واحدة!",
     auto_preview_edit_message: "معاينة وتعديل نص الرسالة:",
@@ -1393,18 +1366,12 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_teacher_reminder_motivation: "تذكير للمعلم وخطوة للبركة",
     auto_another_message: "رسالة أخرى",
     auto_dismiss: "إغلاق",
-    auto_quick_review: "ملخص سريع",
-    auto_report_saved: "✓ تم حفظ التقرير",
-    auto_1_attendance: "١. الحضور",
     auto_present: "✓ حاضر",
     auto_late: "⚠️ متأخر",
     auto_absent: "✕ غائب",
-    auto_2_homework: "٢. الواجب",
     auto_completed: "مكتمل",
     auto_assigned: "مطلوب",
     auto_not_completed: "غير مكتمل",
-    auto_3_teacher_notes: "٣. ملاحظات المعلم",
-    auto_edit_report: "تعديل التقرير",
     auto_before_starting: "قبل بدء الدرس",
     auto_send_lesson_reminder: "إرسال تذكير الحصة",
     auto_open_zoom_link: "فتح رابط زووم",
@@ -1412,14 +1379,7 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_send_lesson_started_notice: "إرسال إشعار بدء الحصة",
     auto_send_payment_request: "إرسال مطالبة بالدفع",
     auto_open_google_maps_navigation: "فتح خرائط جوجل",
-    auto_live_lesson_timer: "مؤقت الحصة المباشر",
-    auto_completed_9: "مكتملة ✅",
-    auto_cancelled: "ملغاة ✕",
-    auto_in_progress: "جاري التشغيل 🟢",
-    auto_paused: "موقوف مؤقتاً ⏸️",
-    auto_scheduled: "مجدولة 📅",
     auto_duration_selectedlesson_dur: "المدة: ${selectedLesson.durationMinutes} دقيقة",
-    auto_elapsed_time: "الوقت المنقضي",
     auto_start_session: "بدء الحصة (Start)",
     auto_cancel_session: "إلغاء الحصة",
     auto_resume_session: "استئناف الحصة",
@@ -1429,8 +1389,6 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_enter_cancellation_reason_opt: "أدخل سبب إلغاء الحصة (اختياري)...",
     auto_back: "عودة",
     auto_yes_cancel_lesson: "نعم، إلغاء الحصة",
-    auto_unified_session_report: "تقرير الحصة والطلاب الموحد",
-    auto_hide_report: "إخفاء التقرير",
     auto_subject_taught_content_less: "ماذا تم في الحصة (المحتوى والدروس المعطاة):",
     auto_enter_topics_taught_new_gramm: "أدخل الموضوعات التي تم شرحها، القواعد الجديدة، والكلمات التي تم تغطيتها في الحصة...",
     auto_next_homework_assigned_to_stud: "الواجب القادم المطلوب من الطلاب:",
@@ -2178,14 +2136,8 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_share_session_report: "Share Session Report",
     auto_bulk_group_report_groups: "📊 Bulk Group Report",
     auto_individual_student_report: "👤 Individual Student Report",
-    auto_select_a_student_to_preview: "👥 Select a student to preview individual report:",
-    auto_student: "👤 Student:",
     auto_not_specified: "Not specified",
-    auto_parent_phone_7: "📱 Parent Phone:",
     auto_not_registered: "Not registered",
-    auto_group: "👥 Group:",
-    auto_german_group: "German Group",
-    auto_whatsapp_group_connected: "WhatsApp Group Connected ✅",
     auto_group_link_not_linked_yet: "⚠️ Group link not linked yet",
     auto_tip_you_can_edit_the_group_to: "Tip: You can edit the group to enter the parents\\' \"WhatsApp Group Link\" to send this bulk report in one click!",
     auto_preview_edit_message: "Preview & Edit Message:",
@@ -2271,18 +2223,12 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_teacher_reminder_motivation: "Teacher Reminder & Motivation",
     auto_another_message: "Another Message",
     auto_dismiss: "Dismiss",
-    auto_quick_review: "Quick Review",
-    auto_report_saved: "✓ Report saved",
-    auto_1_attendance: "1. Attendance",
     auto_present: "✓ Present",
     auto_late: "⚠️ Late",
     auto_absent: "✕ Absent",
-    auto_2_homework: "2. Homework",
     auto_completed: "Completed",
     auto_assigned: "Assigned",
     auto_not_completed: "Not completed",
-    auto_3_teacher_notes: "3. Teacher Notes",
-    auto_edit_report: "Edit Report",
     auto_before_starting: "Before Starting",
     auto_send_lesson_reminder: "Send Lesson Reminder",
     auto_open_zoom_link: "Open Zoom Link",
@@ -2290,14 +2236,7 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_send_lesson_started_notice: "Send Lesson Started Notice",
     auto_send_payment_request: "Send Payment Request",
     auto_open_google_maps_navigation: "Open Google Maps Navigation",
-    auto_live_lesson_timer: "Live Lesson Timer",
-    auto_completed_9: "Completed ✅",
-    auto_cancelled: "Cancelled ✕",
-    auto_in_progress: "In Progress 🟢",
-    auto_paused: "Paused ⏸️",
-    auto_scheduled: "Scheduled 📅",
     auto_duration_selectedlesson_dur: "Duration: ${selectedLesson.durationMinutes} min",
-    auto_elapsed_time: "Elapsed Time",
     auto_start_session: "Start Session",
     auto_cancel_session: "Cancel Session",
     auto_resume_session: "Resume Session",
@@ -2307,8 +2246,6 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_enter_cancellation_reason_opt: "Enter cancellation reason (optional)...",
     auto_back: "Back",
     auto_yes_cancel_lesson: "Yes, Cancel Lesson",
-    auto_unified_session_report: "Unified Session Report",
-    auto_hide_report: "Hide Report",
     auto_subject_taught_content_less: "Subject Taught (Content & Lessons Covered):",
     auto_enter_topics_taught_new_gramm: "Enter topics taught, new grammar rules, and vocabulary covered in the lesson...",
     auto_next_homework_assigned_to_stud: "Next Homework Assigned to Students:",
@@ -3056,14 +2993,8 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_share_session_report: "Unterrichtsbericht teilen",
     auto_bulk_group_report_groups: "📊 Sammelbericht für Gruppe",
     auto_individual_student_report: "👤 Einzelner Schülerbericht",
-    auto_select_a_student_to_preview: "👥 Wählen Sie einen Schüler für die Vorschau aus:",
-    auto_student: "👤 Schüler:",
     auto_not_specified: "Nicht angegeben",
-    auto_parent_phone_7: "📱 Eltern-Telefon:",
     auto_not_registered: "Nicht registriert",
-    auto_group: "👥 Gruppe:",
-    auto_german_group: "Deutschgruppe",
-    auto_whatsapp_group_connected: "WhatsApp-Gruppe verbunden ✅",
     auto_group_link_not_linked_yet: "⚠️ Gruppenlink noch nicht verknüpft",
     auto_tip_you_can_edit_the_group_to: "Tipp: Sie können die Gruppe bearbeiten, um den \"WhatsApp-Gruppenlink\" der Eltern einzugeben und diesen Sammelbericht mit einem Klick zu senden!",
     auto_preview_edit_message: "Nachrichtenvorschau & Bearbeitung:",
@@ -3149,18 +3080,12 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_teacher_reminder_motivation: "Teacher Reminder & Motivation",
     auto_another_message: "Another Message",
     auto_dismiss: "Dismiss",
-    auto_quick_review: "Kurze Zusammenfassung",
-    auto_report_saved: "✓ Bericht gespeichert",
-    auto_1_attendance: "1. Anwesenheit",
     auto_present: "✓ Anwesend",
     auto_late: "⚠️ Verspätet",
     auto_absent: "✕ Abwesend",
-    auto_2_homework: "2. Hausaufgaben",
     auto_completed: "Erledigt",
     auto_assigned: "Aufgegeben",
     auto_not_completed: "Nicht erledigt",
-    auto_3_teacher_notes: "3. Lehrernotizen",
-    auto_edit_report: "Bericht bearbeiten",
     auto_before_starting: "Vor Unterrichtsbeginn",
     auto_send_lesson_reminder: "Lektionserinnerung senden",
     auto_open_zoom_link: "Zoom-Link öffnen",
@@ -3168,14 +3093,7 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_send_lesson_started_notice: "Unterrichtsbeginn senden",
     auto_send_payment_request: "Zahlungsaufforderung senden",
     auto_open_google_maps_navigation: "Google Maps Navigation öffnen",
-    auto_live_lesson_timer: "Live-Unterrichts-Timer",
-    auto_completed_9: "Abgeschlossen ✅",
-    auto_cancelled: "Storniert ✕",
-    auto_in_progress: "In Bearbeitung 🟢",
-    auto_paused: "Pausiert ⏸️",
-    auto_scheduled: "Geplant 📅",
     auto_duration_selectedlesson_dur: "Dauer: ${selectedLesson.durationMinutes} Min",
-    auto_elapsed_time: "Vergangene Zeit",
     auto_start_session: "Unterricht starten",
     auto_cancel_session: "Unterricht stornieren",
     auto_resume_session: "Fortsetzen",
@@ -3185,8 +3103,6 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_enter_cancellation_reason_opt: "Stornierungsgrund eingeben (optional)...",
     auto_back: "Back",
     auto_yes_cancel_lesson: "Ja, Lektion stornieren",
-    auto_unified_session_report: "Einheitlicher Unterrichtsbericht",
-    auto_hide_report: "Bericht ausblenden",
     auto_subject_taught_content_less: "Behandelter Stoff (Inhalt & durchgegangene Lektionen):",
     auto_enter_topics_taught_new_gramm: "Geben Sie die erklärten Themen, neue Grammatikregeln und den behandelten Wortschatz ein...",
     auto_next_homework_assigned_to_stud: "Nächste Hausaufgabe für die Schüler:",

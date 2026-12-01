@@ -21,6 +21,17 @@
  *   60s cooldown via a one-shot timer — no recurring interval.
  * - Archived students: kept (snapshot retained), never deleted here.
  *
+ * F-P2-5 (2026-12-01): the retry used to share one timer with the
+ * debounced pass, so a new event's schedulePass(5000) silently cleared a
+ * pending 60s retry, and a student skipped on cooldown never armed a
+ * retry at all — they stayed unpublished until the next save/cancel.
+ * The pass and the retry now have SEPARATE timers: a new event only
+ * (re)arms the debounced pass, never the retry; a cooldown-skipped
+ * student arms a retry at their own cooldown expiry. And a pending pass
+ * is flushed (best effort) on unmount / pagehide instead of being
+ * dropped — a save followed by closing the app within the 5s debounce
+ * used to lose the publish entirely.
+ *
  * Explicit one-shot publishes are NOT part of this hook and stay as they
  * are: the "حدّث البيانات الآن" buttons (StudentProfileModal,
  * ParentPortalManagementPage) and the publish right after a sibling merge
@@ -52,69 +63,141 @@ export function useParentPortalSnapshotPublisher(): void {
       return;
     }
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let passTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let passActive = false;
+    let cancelAfterPass = false;
 
-    const schedulePass = (delayMs: number) => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        timer = null;
-        void runPublishPass();
-      }, delayMs);
+    const clearPassTimer = () => {
+      if (passTimer) {
+        clearTimeout(passTimer);
+        passTimer = null;
+      }
+    };
+    const clearRetryTimer = () => {
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
     };
 
     const runPublishPass = async () => {
       if (cancelled) return;
-      const uid = auth?.currentUser?.uid || '';
-      if (!uid) return;
-      if (isFirestoreWriteQuotaExhaustedToday()) return;
-      const {
-        students: s,
-        groups: g,
-        lessons: l,
-        groupWeeklySessions: ws,
-        payments: p,
-        getFullLessonsSnapshot: getFull
-      } = dataRef.current;
-      // BUG-16/R4: attendance (and last-5 / open-homework) must be counted
-      // from the FULL lessons history, not the 60-day RAM window in `lessons`
-      // — otherwise the counts shrink as completed+paid lessons age out of
-      // RAM. getFullLessonsSnapshot() reads fullLessonsRef (dl_lessons mirror).
-      const fullLessons = getFull ? getFull() : (l || []);
-      const groupsById = new Map((g || []).map((gr) => [gr.id, gr]));
-      let anyFailed = false;
-      for (const student of s || []) {
-        if (cancelled) return;
-        if (!student?.id || student.status === 'archived') continue;
-        if (!getLocalParentPortalToken(student.id)) continue; // no portal link yet
-        const retryAt = retryAfterRef.current.get(student.id) || 0;
-        if (Date.now() < retryAt) continue;
-        const snapshot = buildParentPortalSnapshotForStudent(
-          student,
-          groupsById.get(student.groupId),
-          fullLessons,
-          g || [],
-          ws || [],
-          p || []
-        );
-        snapshot.ownerUid = uid;
-        const hash = hashParentPortalSnapshot(snapshot);
-        if (publishedHashesRef.current.get(student.id) === hash) continue; // unchanged
-        const ok = await publishParentPortalSnapshot(snapshot);
-        if (cancelled) return;
-        if (ok) {
-          publishedHashesRef.current.set(student.id, hash);
-          retryAfterRef.current.delete(student.id);
-        } else {
-          // Keep dirty; retry once after a 60s cooldown (one-shot timer,
-          // not an interval — the retry chain only lives while something
-          // is still dirty).
-          anyFailed = true;
-          retryAfterRef.current.set(student.id, Date.now() + 60 * 1000);
+      passActive = true;
+      try {
+        const uid = auth?.currentUser?.uid || '';
+        if (!uid) return;
+        if (isFirestoreWriteQuotaExhaustedToday()) return;
+        const {
+          students: s,
+          groups: g,
+          lessons: l,
+          groupWeeklySessions: ws,
+          payments: p,
+          getFullLessonsSnapshot: getFull
+        } = dataRef.current;
+        // BUG-16/R4: attendance (and last-5 / open-homework) must be counted
+        // from the FULL lessons history, not the 60-day RAM window in `lessons`
+        // — otherwise the counts shrink as completed+paid lessons age out of
+        // RAM. getFullLessonsSnapshot() reads fullLessonsRef (dl_lessons mirror).
+        const fullLessons = getFull ? getFull() : (l || []);
+        const groupsById = new Map((g || []).map((gr) => [gr.id, gr]));
+        let anyFailed = false;
+        // Earliest per-student cooldown expiry seen in this pass — a
+        // cooldown-skipped student arms the retry at their own expiry,
+        // a freshly failed student at now + 60s (F-P2-5).
+        let earliestRetryAt = 0;
+        const noteRetryAt = (at: number) => {
+          if (!at) return;
+          if (!earliestRetryAt || at < earliestRetryAt) earliestRetryAt = at;
+        };
+        for (const student of s || []) {
+          if (cancelled) return;
+          if (!student?.id || student.status === 'archived') continue;
+          if (!getLocalParentPortalToken(student.id)) continue; // no portal link yet
+          const retryAt = retryAfterRef.current.get(student.id) || 0;
+          if (Date.now() < retryAt) {
+            // Still inside the cooldown: skip the publish, but ARM a
+            // retry at the cooldown expiry (F-P2-5) — without this the
+            // student stayed unpublished until the next save/cancel.
+            noteRetryAt(retryAt);
+            continue;
+          }
+          const snapshot = buildParentPortalSnapshotForStudent(
+            student,
+            groupsById.get(student.groupId),
+            fullLessons,
+            g || [],
+            ws || [],
+            p || []
+          );
+          snapshot.ownerUid = uid;
+          const hash = hashParentPortalSnapshot(snapshot);
+          if (publishedHashesRef.current.get(student.id) === hash) continue; // unchanged
+          const ok = await publishParentPortalSnapshot(snapshot);
+          if (cancelled) return;
+          if (ok) {
+            publishedHashesRef.current.set(student.id, hash);
+            retryAfterRef.current.delete(student.id);
+          } else {
+            // Keep dirty; retry once after a 60s cooldown (one-shot timer,
+            // not an interval — the retry chain only lives while something
+            // is still dirty).
+            anyFailed = true;
+            const failRetryAt = Date.now() + 60 * 1000;
+            retryAfterRef.current.set(student.id, failRetryAt);
+            noteRetryAt(failRetryAt);
+          }
         }
+        if ((anyFailed || earliestRetryAt > 0) && !cancelled) {
+          scheduleRetry(Math.max(0, earliestRetryAt - Date.now()));
+        }
+        // Nothing left to retry (e.g. a debounced pass healed the failed
+        // student) — drop a stale retry timer instead of running a
+        // no-op pass when it fires.
+        if (retryAfterRef.current.size === 0) clearRetryTimer();
+      } finally {
+        passActive = false;
+        if (cancelAfterPass) cancelled = true;
       }
-      if (anyFailed && !cancelled) {
-        schedulePass(60 * 1000);
-      }
+    };
+
+    // Debounced event pass. A new event only (re)arms THIS timer — it
+    // must NEVER clear a pending retry (F-P2-5): the retry has its own
+    // timer below, and clearing it silently lost the retry.
+    const schedulePass = (delayMs: number) => {
+      clearPassTimer();
+      passTimer = setTimeout(() => {
+        passTimer = null;
+        void runPublishPass();
+      }, delayMs);
+    };
+
+    // One-shot retry pass, on its own timer so event passes cannot
+    // cancel it.
+    const scheduleRetry = (delayMs: number) => {
+      clearRetryTimer();
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        void runPublishPass();
+      }, Math.max(0, delayMs));
+    };
+
+    // Best-effort flush of a pending pass (F-P2-5): a save followed by
+    // closing the app within the 5s debounce used to lose the publish
+    // entirely. The pass is started now and runs to completion — when
+    // called from unmount, the `cancelled` flag flips only once it
+    // settles, so the flush is not aborted by its own unmount. The
+    // pagehide path passes false: the page may come back from the
+    // back/forward cache, and the hook must keep publishing afterwards.
+    // Returns true when a pass was started.
+    const flushPendingPass = (markCancelAfterPass: boolean): boolean => {
+      if (!passTimer && !retryTimer) return false;
+      clearPassTimer();
+      clearRetryTimer();
+      if (markCancelAfterPass) cancelAfterPass = true;
+      void runPublishPass();
+      return true;
     };
 
     // Lesson saved or cancelled → debounced publish pass. Nothing else
@@ -122,11 +205,25 @@ export function useParentPortalSnapshotPublisher(): void {
     const onRepublishRequested = () => {
       schedulePass(5000);
     };
+    // Tab/app closing while a pass is pending → flush it (best effort:
+    // the Firestore writes race the unload, but starting them beats
+    // dropping the publish outright). No cancel-after-pass: the page may
+    // be restored from the back/forward cache and must keep publishing.
+    const onPageHide = () => {
+      flushPendingPass(false);
+    };
     window.addEventListener(PORTAL_REPUBLISH_EVENT, onRepublishRequested);
+    window.addEventListener('pagehide', onPageHide);
     return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
       window.removeEventListener(PORTAL_REPUBLISH_EVENT, onRepublishRequested);
+      window.removeEventListener('pagehide', onPageHide);
+      if (!flushPendingPass(true) && passActive) {
+        // No timer was pending, but a pass is mid-flight — let it finish
+        // instead of aborting it; `cancelled` flips once it settles.
+        cancelAfterPass = true;
+      } else if (!passTimer && !retryTimer && !passActive) {
+        cancelled = true;
+      }
     };
     // Subscribe once: data is read from dataRef at pass time, so the effect
     // must NOT re-run (and re-subscribe) on data changes.

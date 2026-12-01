@@ -859,8 +859,11 @@ check('PP-P5: stale banner threshold is ~48h', () => {
     true,
     'just past 48h is stale'
   );
-  assert.equal(isPortalSnapshotStale(null, now), false, 'missing timestamp never shows a banner');
-  assert.equal(isPortalSnapshotStale('not-a-date', now), false, 'unparseable timestamp never shows a banner');
+  // F-P2-9 (2026-12-01): a missing/unparseable timestamp IS stale — the old
+  // behaviour (never show a banner) meant the ">48h" badge could never
+  // appear for a snapshot without a stamp.
+  assert.equal(isPortalSnapshotStale(null, now), true, 'missing timestamp shows the stale banner (F-P2-9)');
+  assert.equal(isPortalSnapshotStale('not-a-date', now), true, 'unparseable timestamp shows the stale banner (F-P2-9)');
 });
 
 check('PP-P6: a group with no price at all is flagged for the pricing alert', () => {
@@ -957,7 +960,10 @@ check('PP-P8: portal page has retry/refresh + stale banner + homework dates; ale
     fileURLToPath(new URL('../components/LessonControlModal.tsx', import.meta.url)),
     'utf8'
   );
-  assert.ok(modalSrc.includes('findStudentsMissingGrades'), 'modal uses the nudge predicate');
+  // OLD-GRADES-NUDGE (2026-12-01): the predicate moved behind the shared
+  // helper in src/utils/gradesNudge.ts (which wraps lessonUtils'
+  // findStudentsMissingGrades); the modal calls getMissingGradesGaps.
+  assert.ok(modalSrc.includes('getMissingGradesGaps'), 'modal uses the nudge predicate');
   assert.ok(modalSrc.includes('تخطي — احفظ من غير درجات'), 'skip button saves without grades');
   assert.ok(modalSrc.includes('gradesNudgeSkippedRef'), 'skip path re-enters the save');
   assert.ok(modalSrc.includes('أضف الدرجات'), 'add-grades button dismisses the banner');

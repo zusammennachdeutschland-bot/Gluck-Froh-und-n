@@ -485,7 +485,7 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
               type="button"
               disabled={isGenerating}
               onClick={() => handleGeneratePdf(true)}
-              className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-md cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed transition-all"
+              className="py-2.5 px-3 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed transition-all"
             >
               {isGenerating ? (
                 <>

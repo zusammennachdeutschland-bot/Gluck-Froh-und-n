@@ -457,7 +457,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsAddStudentModalOpen(true)}
-            className="p-2.5 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0"
+            className="p-2.5 bg-primary hover:bg-primary-hover active:scale-95 text-white rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0"
             title={_t('إضافة طالب جديد', 'Add New Student', 'Neuen Schüler hinzufügen')}
             aria-label={_t('إضافة طالب جديد', 'Add New Student', 'Neuen Schüler hinzufügen')}
           >
@@ -765,7 +765,7 @@ export const StudentsView: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsBulkWhatsAppQueueOpen(true)}
-              className="px-3 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-lg text-xs font-black shadow-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+              className="px-3 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-black shadow-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
             >
               <Flame className="w-3.5 h-3.5 text-amber-300" />
               <span>{_t('طابور إرسال واتساب ⚡', 'WhatsApp Queue ⚡', 'WhatsApp-Warteschlange ⚡')}</span>

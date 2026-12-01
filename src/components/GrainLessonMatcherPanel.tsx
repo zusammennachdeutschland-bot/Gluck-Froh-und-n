@@ -468,14 +468,20 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
 
   const handleApproveSummaryToLesson = () => {
     if (!activeDraft) return;
+    // X-P2-4: a bare https://grain.com link is not evidence. Only a real
+    // Grain recording URL counts as a confirmed match; with no real link the
+    // match stays unconfirmed and recordingUrl stays empty.
+    const realRecordingUrl = isGrainRecordingUrl(lessonRecordingLink)
+      ? lessonRecordingLink.trim()
+      : '';
     const baseMeta: GrainLessonMetadata = grainMeta || {
       recordingId: activeDraft.recordingId,
       recordingTitle: selectedLesson.title || 'Grain Recording',
       startTimestamp: new Date().toISOString(),
       durationMinutes: selectedLesson.durationMinutes || 60,
-      recordingUrl: lessonRecordingLink || 'https://grain.com',
+      recordingUrl: realRecordingUrl,
       source: 'zoom',
-      matchingStatus: 'confirmed',
+      matchingStatus: realRecordingUrl ? 'confirmed' : 'unconfirmed',
       confirmedLessonId: selectedLesson.id,
       lastSyncedAt: new Date().toISOString()
     };
@@ -666,6 +672,10 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
   const isZoomFieldHoldingGrainUrl = isGrainRecordingUrl(lessonZoomMeetingLink);
   const extractedContent = effectiveSelectedLesson.grainMeta?.extractedLessonContent;
   const lessonWorkflowBadges = effectiveSelectedLesson.grainMeta?.workflowStatuses || [];
+
+  // Offline (in-person) lessons have no recording: never show the Zoom-link
+  // input or attempt any Grain linking/sync for them.
+  if (selectedLesson.type === 'offline') return null;
 
   return (
     <div className="pt-2.5 border-t border-surface-border space-y-2.5">

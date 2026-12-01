@@ -23,6 +23,7 @@ import {
   PendingOutboxSummary,
   SyncHistoryEntry,
   SyncStateMetadata,
+  P2pDiagnosticAttempt,
   P2pHostStartResult,
   PresenceRoomState
 } from '../../types';
@@ -39,6 +40,7 @@ import {
   subscribeP2pHostStatus
 } from '../../services/sync/localServer';
 import { connectivityEngine } from '../../services/sync/connectivityEngine';
+import { getUnresolvedIceFailure } from '../../services/sync/peerNetwork';
 import { discoverNewDevices } from '../../services/sync/discoveryService';
 import { isLegacyLanOnlyPeer } from '../../services/sync/syncMigration';
 import {
@@ -120,8 +122,12 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
   );
   const [pendingHwCount, setPendingHwCount] = useState<number>(() => getPendingHomeworkSyncCount());
   const [isSyncingHwCloud, setIsSyncingHwCloud] = useState(false);
+  // Idea 2 (2026-12-01): the most recent unresolved ICE failure, if any —
+  // the overview shows the same-WiFi hint for it (see banner below).
+  const [iceFailure, setIceFailure] = useState<P2pDiagnosticAttempt | null>(null);
 
   const refreshData = useCallback(async () => {
+    setIceFailure(getUnresolvedIceFailure());
     setHwCloudAvailable(
       typeof navigator !== 'undefined' ? navigator.onLine && !isFirestoreReadQuotaExhausted() : !isFirestoreReadQuotaExhausted()
     );
@@ -365,6 +371,41 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  {/* Idea 2 (2026-12-01): ICE failed — the two devices are most
+                      likely on different networks. Same-WiFi-only sync is
+                      deliberate (X-P2-8); this hint only explains the failure,
+                      it does not change sync behaviour. Shown only while the
+                      newest failed diagnostic attempt is ICE_FAILED and no
+                      later attempt succeeded (getUnresolvedIceFailure). */}
+                  {iceFailure && (
+                    <div className="p-3.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 text-xs flex items-start gap-2.5">
+                      <Wifi className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="font-bold text-amber-800 dark:text-amber-300">
+                          {_t(
+                            'الجهازان على شبكتين مختلفتين — وصّلهما على نفس شبكة الواي فاي وحاول المزامنة تاني.',
+                            'The two devices are on different networks — connect them to the same Wi-Fi network and try syncing again.',
+                            'Die beiden Geräte sind in unterschiedlichen Netzwerken — verbinde sie mit demselben WLAN und versuche es erneut.'
+                          )}
+                        </div>
+                        <div className="text-amber-700/80 dark:text-amber-300/80">
+                          {_t(
+                            'تعذّر الاتصال المباشر بين الجهازين — المزامنة بتشتغل لما الجهازان على نفس الواي فاي.',
+                            'The direct connection between the devices failed — sync works when both devices are on the same Wi-Fi.',
+                            'Die direkte Verbindung zwischen den Geräten ist fehlgeschlagen — Sync funktioniert, wenn beide Geräte im selben WLAN sind.'
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('diagnostics')}
+                        className="px-2.5 py-1 rounded-lg bg-amber-500 text-white font-bold shrink-0 cursor-pointer"
+                      >
+                        {_t('التشخيص', 'Diagnostics', 'Diagnose')}
+                      </button>
+                    </div>
+                  )}
 
                   {/* Active P2P Pairing PIN Card (only displays when brokerConnected & valid PIN exists) */}
                   <div className="p-4 rounded-2xl border border-surface-border bg-surface flex flex-col sm:flex-row sm:items-center justify-between gap-3">

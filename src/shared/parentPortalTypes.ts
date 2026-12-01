@@ -4,6 +4,7 @@
  * server resolver. The server DTO is an allowlist: NOTHING outside these
  * shapes ever leaves the server.
  */
+import type { HomeworkLinkedRecording } from './homeworkTypes.js';
 
 /** One homework row as published by the teacher-side snapshot publisher. */
 export interface ParentPortalHomeworkRow {
@@ -85,6 +86,9 @@ export interface ParentPortalSnapshotDoc {
   nextLessons?: { date: string; time: string; type: string; title: string }[];
   /** Newest lesson where this student paid. */
   lastPayment?: { date: string; amount: number } | null;
+  /** Last 5 payments (date + amount), newest first, max 5.
+   * lastPayment is always paymentHistory[0] when present. */
+  paymentHistory?: { date: string; amount: number }[];
   /** Homework completion over the last 10 countable lessons. */
   homeworkCompletion?: { done: number; total: number } | null;
   /** Past lesson recordings (video links only), newest first, max 5. */
@@ -104,6 +108,10 @@ export interface ParentPortalHomeworkDtoRow {
   attempts: number;
   completedAt: string | null;
   shortId: string | null;
+  /** Linked past-lesson recording (B7) — the portal shows "watch first,
+   * then solve" only when this is set. Same shape as HomeworkLinkedRecording
+   * in homeworkTypes.ts; the server copies it field-by-field (allowlist). */
+  linkedRecording?: HomeworkLinkedRecording;
 }
 
 /** The ONLY data a parent ever receives (POST /api/parent/resolve). */
@@ -131,6 +139,9 @@ export interface ParentPortalDto {
   taught?: string | null;
   nextLessons?: { date: string; time: string; type: string; title: string }[];
   lastPayment?: { date: string; amount: number } | null;
+  /** Last 5 payments (date + amount), newest first, max 5.
+   * Absent on old snapshots — the page falls back to lastPayment. */
+  paymentHistory?: { date: string; amount: number }[];
   homeworkCompletion?: { done: number; total: number } | null;
   recordings?: ParentPortalRecordingEntry[];
 }

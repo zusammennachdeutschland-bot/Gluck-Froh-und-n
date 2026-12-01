@@ -5426,7 +5426,7 @@ export const HodHubView: React.FC = () => {
                                   onClick={() => setTeacherNotesFilterType('lesson')}
                                   className={`px-2 py-0.8 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
                                     teacherNotesFilterType === 'lesson'
-                                      ? 'bg-blue-600 text-white shadow-2xs'
+                                      ? 'bg-primary text-white shadow-2xs'
                                       : 'bg-surface text-text-muted border border-surface-border hover:bg-surface-hover'
                                   }`}
                                 >
@@ -5440,7 +5440,7 @@ export const HodHubView: React.FC = () => {
                                   onClick={() => setTeacherNotesFilterType('class')}
                                   className={`px-2 py-0.8 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
                                     teacherNotesFilterType === 'class'
-                                      ? 'bg-purple-600 text-white shadow-2xs'
+                                      ? 'bg-primary text-white shadow-2xs'
                                       : 'bg-surface text-text-muted border border-surface-border hover:bg-surface-hover'
                                   }`}
                                 >
@@ -5454,7 +5454,7 @@ export const HodHubView: React.FC = () => {
                                   onClick={() => setTeacherNotesFilterType('student')}
                                   className={`px-2 py-0.8 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
                                     teacherNotesFilterType === 'student'
-                                      ? 'bg-emerald-600 text-white shadow-2xs'
+                                      ? 'bg-primary text-white shadow-2xs'
                                       : 'bg-surface text-text-muted border border-surface-border hover:bg-surface-hover'
                                   }`}
                                 >
@@ -7521,7 +7521,7 @@ export const HodHubView: React.FC = () => {
                       onClick={() => setCustomSessionType(type)}
                       className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all border cursor-pointer ${
                         customSessionType === type
-                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                          ? 'bg-primary text-white border-primary shadow-2xs'
                           : 'bg-surface text-text-muted border-surface-border hover:bg-surface-hover hover:text-text-main'
                       }`}
                     >

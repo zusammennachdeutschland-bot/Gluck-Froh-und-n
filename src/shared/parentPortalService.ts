@@ -27,6 +27,8 @@ import {
   auth,
   db,
   executeSafeFirestoreWrite,
+  fetchHomeworkApi,
+  getHomeworkAuthToken,
   getVercelPublicDomain,
   isFirestoreWriteQuotaExhaustedToday
 } from './firebaseCloudSync';
@@ -35,6 +37,8 @@ import {
   generateParentPortalToken,
   getFamilyStudentIds,
   isValidParentPortalTokenFormat,
+  pickReusableParentPortalToken,
+  verifyFamilyMergeTokens,
   type ParentPortalTokenDoc
 } from './parentPortalToken';
 
@@ -180,9 +184,50 @@ export async function createParentPortalToken(studentId: string): Promise<string
   const ownerUid = requireTeacherUid();
   const existing = getLocalParentPortalToken(studentId);
   if (existing) return existing;
+  // OLD-C1: the local map is only a cache — it may have been cleared (or
+  // this is a new device) while the server doc is still valid. Minting a
+  // new token here would leave TWO valid links, so check the server first
+  // and reuse the token that is already valid for this student.
+  const serverDocs = await findActiveServerTokensForStudent(ownerUid, studentId);
+  const reusable = pickReusableParentPortalToken(serverDocs, studentId);
+  if (reusable) {
+    for (const extra of reusable.revoke) {
+      try {
+        await executeSafeFirestoreWrite(() =>
+          updateDoc(doc(db, 'parent_portal_tokens', extra.token), { revoked: true })
+        );
+      } catch (err) {
+        console.warn('Parent portal: could not revoke duplicate token doc:', err);
+      }
+    }
+    setLocalParentPortalToken(studentId, reusable.reuse.token);
+    return reusable.reuse.token;
+  }
   const token = await createTokenDoc(studentId, ownerUid);
   setLocalParentPortalToken(studentId, token);
   return token;
+}
+
+/**
+ * OLD-C1 — active server token docs covering one student. The local map
+ * is only a cache, so the server is the source of truth for "does this
+ * student already have a valid link". A failed lookup returns [] and the
+ * caller falls back to creating (the create itself fails if truly
+ * offline), preserving the old behaviour when the server can't be read.
+ */
+async function findActiveServerTokensForStudent(
+  ownerUid: string,
+  studentId: string
+): Promise<ParentPortalTokenDoc[]> {
+  try {
+    const docs = await listParentPortalTokens(ownerUid);
+    return docs.filter(
+      (d) => d && !d.revoked && getFamilyStudentIds(d).includes(studentId)
+    );
+  } catch (err) {
+    console.warn('Parent portal: could not list server tokens:', err);
+    return [];
+  }
 }
 
 /** Regenerate: revoke the old token doc, create a new one. */
@@ -196,6 +241,20 @@ export async function regenerateParentPortalToken(studentId: string): Promise<st
       );
     } catch (err) {
       console.warn('Parent portal: could not revoke old token doc:', err);
+    }
+  } else {
+    // OLD-C1: with a cleared local map the old server token would survive
+    // next to the new one — revoke every active server token for this
+    // student first, exactly as regenerating with the map intact does.
+    const serverDocs = await findActiveServerTokensForStudent(ownerUid, studentId);
+    for (const d of serverDocs) {
+      try {
+        await executeSafeFirestoreWrite(() =>
+          updateDoc(doc(db, 'parent_portal_tokens', d.token), { revoked: true })
+        );
+      } catch (err) {
+        console.warn('Parent portal: could not revoke old token doc:', err);
+      }
     }
   }
   const token = await createTokenDoc(studentId, ownerUid);
@@ -244,17 +303,28 @@ export async function mergeParentPortalTokensIntoFamily(
   mergeToken: string,
   studentIds: string[]
 ): Promise<string> {
-  requireTeacherUid();
+  const ownerUid = requireTeacherUid();
   const ids = [...new Set((studentIds || []).filter(Boolean))];
   if (!isValidParentPortalTokenFormat(keepToken) || ids.length < 2) {
     throw new Error('دمج الإخوات محتاج رابطين وطالبين على الأقل.');
   }
+  // OLD-C4: verify BOTH token docs BEFORE revoking anything — the kept
+  // token must exist, belong to this teacher, not be revoked, and cover
+  // one of the merged students; the merged-away token gets the same
+  // owner/coverage check before it is revoked. Verified before any write,
+  // so a bad merge never half-applies.
+  const keepDoc = await getParentPortalTokenDoc(keepToken);
+  const mergeDoc =
+    mergeToken && mergeToken !== keepToken
+      ? await getParentPortalTokenDoc(mergeToken)
+      : null;
+  const { revokeMerge } = verifyFamilyMergeTokens(keepDoc, mergeDoc, ownerUid, ids);
   // The kept doc must already exist (created for its student); update it
   // with the full family list.
   await executeSafeFirestoreWrite(() =>
     updateDoc(doc(db, 'parent_portal_tokens', keepToken), { studentIds: ids })
   );
-  if (mergeToken && mergeToken !== keepToken) {
+  if (revokeMerge && mergeToken && mergeToken !== keepToken) {
     try {
       await executeSafeFirestoreWrite(() =>
         updateDoc(doc(db, 'parent_portal_tokens', mergeToken), { revoked: true })
@@ -327,6 +397,78 @@ export async function getParentPortalTokenDoc(
     };
   } catch {
     return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// "I paid" notices (B6) — teacher-side, via the API (Admin SDK)
+// ---------------------------------------------------------------------------
+
+/** One parent "I paid" notice — Firestore parent_payment_notices/{id}.
+ * Same shape as ParentPaymentNotice in src/api/expressApp.ts (server). */
+export interface ParentPaymentNotice {
+  id: string;
+  token: string;
+  ownerUid: string;
+  studentId: string;
+  studentName: string;
+  parentName: string | null;
+  /** Amount shown on the portal at confirm time — informational only. */
+  amountDue: number;
+  paymentStatus: string;
+  createdAt: string;
+  handled: boolean;
+  handledAt: string | null;
+}
+
+/**
+ * List "I paid" notices for this teacher (unhandled first, newest first —
+ * the server sorts). Teacher UI reads via the API, never Firestore
+ * directly, so no firestore.rules change is needed for this collection.
+ * Throws on failure — the management page shows its own error + retry.
+ */
+export async function listParentPaymentNotices(): Promise<ParentPaymentNotice[]> {
+  const idToken = await getHomeworkAuthToken();
+  const res = await fetchHomeworkApi('/api/parent/payment-notices', {
+    headers: { Authorization: `Bearer ${idToken}` }
+  });
+  if (!res.ok) {
+    throw new Error('تعذر تحميل تأكيدات الدفع — حاول مرة أخرى.');
+  }
+  const data = (await res.json()) as any;
+  if (!Array.isArray(data?.notices)) return [];
+  return data.notices.filter(
+    (n: any) => n && typeof n.id === 'string' && typeof n.studentId === 'string'
+  );
+}
+
+/**
+ * Mark ONE notice handled — dismiss ONLY. This never touches any payment
+ * or finance record; Abdo records the payment himself. Returns false when
+ * the call fails (the notice stays visible).
+ */
+export async function markParentPaymentNoticeHandled(noticeId: string): Promise<boolean> {
+  const id = String(noticeId || '').trim();
+  if (!id) return false;
+  let idToken: string;
+  try {
+    idToken = await getHomeworkAuthToken();
+  } catch {
+    return false;
+  }
+  try {
+    const res = await fetchHomeworkApi(
+      `/api/parent/payment-notices/${encodeURIComponent(id)}/handle`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${idToken}` }
+      }
+    );
+    if (!res.ok) return false;
+    const data = (await res.json()) as any;
+    return data?.success === true;
+  } catch {
+    return false;
   }
 }
 

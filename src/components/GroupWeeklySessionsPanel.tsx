@@ -246,6 +246,11 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
       triggerToast(_t('المجموعة دي شغالة على Google Meet — مفيش اجتماع Zoom ليها.', 'This group runs on Google Meet — no Zoom meeting applies.', 'Diese Gruppe nutzt Google Meet — kein Zoom-Meeting.'));
       return;
     }
+    // Offline (in-person) sessions have no recording — never create or recover a Zoom meeting for them.
+    if (isOfflineGroup || session.sessionMode === 'offline') {
+      triggerToast(_t('المجموعة دي أوفلاين (حضور) — مفيش اجتماع Zoom ليها.', 'This group is offline (in-person) — no Zoom meeting applies.', 'Diese Gruppe ist offline — kein Zoom-Meeting.'));
+      return;
+    }
     const hasExplicitManual =
       session.meetingSource === 'manual' &&
       session.syncState !== 'pending' &&

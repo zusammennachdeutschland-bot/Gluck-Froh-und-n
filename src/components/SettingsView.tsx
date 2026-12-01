@@ -79,7 +79,6 @@ type SettingsCategory =
   | 'downloaded_files'
   | 'backup'
   | 'about'
-  | 'keystore'
   | 'danger';
 
 type SettingsGroupFilter =
@@ -597,19 +596,6 @@ export const SettingsView: React.FC = () => {
       metaText: `v${appVersionDisplay}`,
       keywords: 'about version build wizard developer update حول التطبيق إصدار نسخة مطور معالج'
     },
-    {
-      id: 'keystore',
-      group: 'system',
-      title: _t('توقيع أندرويد (متقدم)', 'Android Signing (Advanced)', 'Android-Signierung (Erweitert)'),
-      description: _t(
-        'إنشاء ملف Keystore وإعداد مفاتيح التوقيع لبناء التطبيق عبر GitHub Actions',
-        'Generate release Keystore & configure GitHub Actions signing',
-        'Release-Keystore generieren & GitHub Actions einrichten'
-      ),
-      icon: ShieldCheck,
-      metaText: 'Release',
-      keywords: 'android keystore signing release apk github sha256 توقيع أندرويد متقدم'
-    }
   ];
 
   const groupedVisibleSections = useMemo(() => {
