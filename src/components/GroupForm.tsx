@@ -47,8 +47,8 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
   const [type, setType] = useState<LessonType>(initialData?.type || 'online');
   const isInitialPerLesson = isGroupPerLesson(initialData);
   const [paymentCycle, setPaymentCycle] = useState<PaymentCycle>(isInitialPerLesson ? 'per_lesson' : (initialData?.paymentCycle || 'monthly'));
-  const [monthlyPackagePrice, setMonthlyPackagePrice] = useState(initialData?.monthlyPackagePrice || 1200);
-  const [pricePerSession, setPricePerSession] = useState(initialData?.pricePerSession || (initialData?.monthlyPackagePrice ? Math.round(initialData.monthlyPackagePrice / (initialData.sessionCount || 4)) : 150));
+  const [monthlyPackagePrice, setMonthlyPackagePrice] = useState(initialData?.monthlyPackagePrice || 0);
+  const [pricePerSession, setPricePerSession] = useState(initialData?.pricePerSession || (initialData?.monthlyPackagePrice ? Math.round(initialData.monthlyPackagePrice / (initialData.sessionCount || 4)) : 0));
   const initialSessionCount = isInitialPerLesson
     ? 1
     : ((initialData?.sessionCount && initialData.sessionCount > 1) 

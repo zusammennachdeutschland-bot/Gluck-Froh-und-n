@@ -406,7 +406,7 @@ export function getProjectedLessonsForRange(
           const isPerLesson = group.paymentCycle === 'per_lesson' || group.paymentModel === 'per_session';
           const perSessionPrice = isPerLesson && group.pricePerSession
             ? group.pricePerSession
-            : Math.round((group.monthlyPackagePrice || 1200) / (group.sessionCount || 8));
+            : Math.round((group.monthlyPackagePrice || 0) / (group.sessionCount || 8));
 
           const projectedWeekday = cursor.getDay();
           const resolvedSessionLink = Array.isArray(groupWeeklySessions)

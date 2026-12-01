@@ -9,6 +9,7 @@ import { getLernstudioTranslations, getLocalizedTeamName } from '../../../utils/
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/GameEffectsOverlay';
+import { decideTemplateGameEnd } from './useTemplateGameQuestions';
 import {
   ArrowLeft,
   Volume2,
@@ -108,6 +109,9 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
   const [soloScore, setSoloScore] = useState(0);
   const [showHint, setShowHint] = useState(false);
   const [isGameOver, setIsGameOver] = useState(false);
+  // OLD-12 (2026-12-01): finishing all sentences is not a victory below
+  // 60% first-attempt accuracy — the trophy and `passed` are gated.
+  const [gamePassed, setGamePassed] = useState(false);
 
   const correctRef = useRef(0);
   const totalRef = useRef(0);
@@ -200,11 +204,19 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
       }
     } else {
       setIsGameOver(true);
-      if (enableSoundFx) {
-        playLernstudioSound('fanfare_victory');
-        playGermanVoiceFeedback('gewonnen');
+      const accuracy = totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 100;
+      const end = decideTemplateGameEnd(accuracy);
+      setGamePassed(end.passed);
+      if (end.showVictory) {
+        if (enableSoundFx) {
+          playLernstudioSound('fanfare_victory');
+          playGermanVoiceFeedback('gewonnen');
+        }
+        triggerConfetti();
+      } else if (enableSoundFx) {
+        playLernstudioSound('wrong');
+        playGermanVoiceFeedback('noch_einmal');
       }
-      triggerConfetti();
       if (onGameComplete) {
         const finalScore =
           gameMode === 'solo'
@@ -220,8 +232,8 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
           gameMode: gameMode === 'solo' ? 'solo_sentence' : 'sentence_builder',
           score: finalScore,
           maxScore: Math.max(1, questions.length) * 15,
-          accuracy: totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 100,
-          passed: true,
+          accuracy,
+          passed: end.passed,
           durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
           teamScores: gameMode === 'team' ? teamScores : undefined,
           difficulty: gameConfig?.difficulty || set.difficulty
@@ -242,6 +254,7 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
     setSoloScore(0);
     setShowHint(false);
     setIsGameOver(false);
+    setGamePassed(false);
     setTeams(defaultTeams.slice(0, teamCountFromConfig));
     setCurrentTeamIndex(0);
   };
@@ -269,13 +282,21 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
     return (
       <div className={`p-6 rounded-3xl min-h-[85vh] flex flex-col items-center justify-center text-center space-y-6 ${activeTheme.bgGradient}`} dir={isRtl ? 'rtl' : 'ltr'}>
         <div className="bg-slate-900/90 border border-slate-800 p-8 rounded-3xl max-w-lg w-full space-y-6 shadow-2xl animate-scale-up">
-          <div className="w-24 h-24 rounded-2xl overflow-hidden border border-amber-500/40 mx-auto shadow-lg">
-            <SharedVictoryTrophyArt className="w-full h-full object-cover" />
-          </div>
+          {gamePassed && (
+            <div className="w-24 h-24 rounded-2xl overflow-hidden border border-amber-500/40 mx-auto shadow-lg">
+              <SharedVictoryTrophyArt className="w-full h-full object-cover" />
+            </div>
+          )}
 
           <div>
             <h2 className="text-xl font-black text-white mb-2">
-              {t.sentenceVictoryTitle}
+              {gamePassed
+                ? t.sentenceVictoryTitle
+                : language === 'ar'
+                  ? 'انتهت اللعبة — حاول مرة أخرى'
+                  : language === 'de'
+                    ? 'Spiel beendet – versuch es noch einmal'
+                    : 'Game over – try again'}
             </h2>
           </div>
 

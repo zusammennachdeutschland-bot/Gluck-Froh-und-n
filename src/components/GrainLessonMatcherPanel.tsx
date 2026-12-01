@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   RefreshCw, CheckCircle2, AlertTriangle, ExternalLink, Sparkles,
-  Check, X, BookOpen, ShieldCheck, Link2, Layers, ChevronDown, ChevronUp, Edit3
+  Check, X, BookOpen, ShieldCheck, Link2, Layers, ChevronDown, ChevronUp, Edit3, Copy
 } from 'lucide-react';
 import {
   Lesson,
@@ -39,7 +39,6 @@ interface GrainLessonMatcherPanelProps {
   lessonRecordingLink2: string;
   lessonZoomMeetingLink: string;
   grainMeta?: GrainLessonMetadata;
-  onChangeZoomMeetingLink: (url: string) => void;
   onApplyConfirmedMatch: (params: {
     targetSlot: 'part1' | 'part2';
     recordingUrl: string;
@@ -65,7 +64,6 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
   lessonRecordingLink2,
   lessonZoomMeetingLink,
   grainMeta,
-  onChangeZoomMeetingLink,
   onApplyConfirmedMatch,
   onApplyApprovedEducationalSummary,
   onApplyApprovedHomework,
@@ -74,6 +72,19 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
   triggerToast
 }) => {
   const [isExpanded, setIsExpanded] = useState(false);
+  const [zoomLinkCopied, setZoomLinkCopied] = useState(false);
+
+  // v2: the Zoom link is read-only — copy it to the clipboard on tap.
+  const handleCopyZoomLink = async () => {
+    if (!lessonZoomMeetingLink) return;
+    try {
+      await navigator.clipboard.writeText(lessonZoomMeetingLink);
+      setZoomLinkCopied(true);
+      window.setTimeout(() => setZoomLinkCopied(false), 1500);
+    } catch {
+      triggerToast?.(_t('تعذّر نسخ الرابط', 'Could not copy the link', 'Link konnte nicht kopiert werden'));
+    }
+  };
   const [connected, setConnected] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [extractingContent, setExtractingContent] = useState(false);
@@ -669,7 +680,6 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
     }
   };
 
-  const isZoomFieldHoldingGrainUrl = isGrainRecordingUrl(lessonZoomMeetingLink);
   const extractedContent = effectiveSelectedLesson.grainMeta?.extractedLessonContent;
   const lessonWorkflowBadges = effectiveSelectedLesson.grainMeta?.workflowStatuses || [];
 
@@ -679,16 +689,16 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
 
   return (
     <div className="pt-2.5 border-t border-surface-border space-y-2.5">
-      {/* Dedicated Zoom Meeting Link Input (Rule 1 separation: Zoom URL != Grain Recording URL) */}
+      {/* v2: the Zoom link is never typed — it comes from the synced session (single source of truth). Read-only row + open/copy; a warning row when unsynced. */}
       <div className="space-y-1">
         <div className="flex items-center justify-between flex-wrap gap-1.5 text-[11px] font-bold text-text-muted">
           <span className="flex items-center gap-1.5">
             <Link2 className="w-3.5 h-3.5 text-primary" />
             <span>
               {_t(
-                'رابط اجتماع Zoom الأصلي (للتحقق من مصدر التسجيل)',
-                'Zoom Meeting Link (for source verification)',
-                'Zoom-Meeting-Link (zur Quellenprüfung)'
+                'رابط Zoom — من البرنامج، مش منك',
+                'Zoom link — from the program, not from you',
+                'Zoom-Link — vom Programm, nicht von dir'
               )}
             </span>
           </span>
@@ -702,25 +712,40 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
             )}
           </div>
         </div>
-        <input
-          type="url"
-          value={lessonZoomMeetingLink}
-          onChange={(e) => onChangeZoomMeetingLink(e.target.value)}
-          className="w-full min-h-[38px] px-3 py-1.5 bg-surface-hover focus:bg-surface border border-surface-border rounded-xl text-xs focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-colors placeholder:text-text-muted/50 font-mono text-left text-text-main"
-          placeholder="https://zoom.us/j/... (Zoom meeting link, separate from Grain link)"
-          dir="ltr"
-        />
-        {isZoomFieldHoldingGrainUrl && (
-          <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-1">
+        {lessonZoomMeetingLink ? (
+          <div className="flex items-center gap-2 px-3 py-2 bg-primary-soft/40 border border-primary-border/60 rounded-xl">
+            <span className="flex-1 min-w-0 truncate font-mono text-xs text-text-main text-left" dir="ltr">
+              {lessonZoomMeetingLink}
+            </span>
+            <a
+              href={lessonZoomMeetingLink}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={_t('فتح رابط Zoom', 'Open Zoom link', 'Zoom-Link öffnen')}
+              className="text-primary hover:text-primary-hover shrink-0 cursor-pointer"
+            >
+              <ExternalLink className="w-4 h-4" />
+            </a>
+            <button
+              type="button"
+              onClick={handleCopyZoomLink}
+              aria-label={_t('نسخ رابط Zoom', 'Copy Zoom link', 'Zoom-Link kopieren')}
+              className="text-primary hover:text-primary-hover shrink-0 cursor-pointer"
+            >
+              {zoomLinkCopied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5 px-3 py-2 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl text-[11px] font-bold text-amber-800 dark:text-amber-300">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span>
               {_t(
-                'تنبيه: هذا رابط تسجيل Grain وليس رابط اجتماع Zoom. ضع رابط Grain في خانة التسجيل بالأعلى.',
-                'Note: This is a Grain recording URL, not a Zoom meeting URL. Place Grain URLs in the recording field above.',
-                'Hinweis: Dies ist eine Grain-Aufnahme-URL, keine Zoom-Meeting-URL.'
+                'رابط Zoom لسه متزامنش — زامن الجلسة من إدارة Zoom أولاً',
+                'Zoom link not synced yet — sync the session in Zoom Manager first',
+                'Zoom-Link noch nicht synchronisiert — bitte zuerst in der Zoom-Verwaltung synchronisieren'
               )}
             </span>
-          </p>
+          </div>
         )}
       </div>
 

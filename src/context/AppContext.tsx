@@ -2314,7 +2314,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       const targetSessionCount = isPerLesson ? 1 : Math.max(2, grp.sessionCount || 4);
       const targetPrice = isPerLesson
         ? (grp.pricePerSession || grp.monthlyPackagePrice || 0)
-        : (grp.monthlyPackagePrice || (grp.pricePerSession ? grp.pricePerSession * targetSessionCount : 1200));
+        : (grp.monthlyPackagePrice || (grp.pricePerSession ? grp.pricePerSession * targetSessionCount : 0));
 
       const targetPaymentPlan: PaymentPlanType = isPerLesson
         ? 'per_lesson'
@@ -3156,7 +3156,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       const isPerLesson = isGroupPerLesson(group);
       const perSessionPrice = isPerLesson && group.pricePerSession
         ? group.pricePerSession
-        : Math.round((group.monthlyPackagePrice || 1200) / (group.sessionCount || 4));
+        : Math.round((group.monthlyPackagePrice || 0) / (group.sessionCount || 4));
       let groupAddedCount = 0;
       const baseGroupCount = groupLessonCounts.get(group.id) || 0;
 
@@ -3588,7 +3588,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       sessionCount: isPerLesson ? 1 : (groupData.sessionCount || 4),
       startingSessionNumber: isPerLesson ? 1 : (groupData.startingSessionNumber || 1),
       pricePerSession: isPerLesson ? effectivePrice : groupData.pricePerSession,
-      monthlyPackagePrice: isPerLesson ? effectivePrice : (groupData.monthlyPackagePrice || 1200),
+      monthlyPackagePrice: isPerLesson ? effectivePrice : (groupData.monthlyPackagePrice || 0),
     };
 
     const newGroup: Group = wrapMutation({
@@ -3724,7 +3724,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       );
       const perSessionPrice = isPerLessonBool && updatedGroup.pricePerSession
         ? updatedGroup.pricePerSession
-        : Math.round((updatedGroup.monthlyPackagePrice || 1200) / sessionCount);
+        : Math.round((updatedGroup.monthlyPackagePrice || 0) / sessionCount);
 
       const existingSlotSet = buildLessonSlotSet(fullSourceLessons);
       const today = new Date();
@@ -3901,7 +3901,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const oldSessionCount = oldIsPerLesson ? 1 : (existingGroup.sessionCount || 4);
     const oldEffectivePrice = oldIsPerLesson
       ? (existingGroup.pricePerSession || existingGroup.monthlyPackagePrice || 0)
-      : (existingGroup.monthlyPackagePrice || 1200);
+      : (existingGroup.monthlyPackagePrice || 0);
     const oldDefaultPlan: PaymentPlanType = oldIsPerLesson
       ? 'per_lesson'
       : (oldSessionCount === 4 ? '4_lessons' : oldSessionCount === 8 ? '8_lessons' : oldSessionCount === 12 ? '12_lessons' : 'custom_bundle');
@@ -4160,7 +4160,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       ? 'per_lesson' 
       : (studentData.paymentPlan || (assignedGroup?.sessionCount === 8 ? '8_lessons' : assignedGroup?.sessionCount === 12 ? '12_lessons' : (assignedGroup?.sessionCount === 4 ? '4_lessons' : undefined)));
     const bundleSize = isGrpPerLesson ? 1 : (studentData.bundleSize || assignedGroup?.sessionCount);
-    const pricePerLesson = studentData.pricePerLesson || (assignedGroup ? (isGrpPerLesson ? (assignedGroup.pricePerSession || assignedGroup.monthlyPackagePrice) : Math.round((assignedGroup.monthlyPackagePrice || 1200) / (assignedGroup.sessionCount || 4))) : undefined);
+    const pricePerLesson = studentData.pricePerLesson || (assignedGroup ? (isGrpPerLesson ? (assignedGroup.pricePerSession || assignedGroup.monthlyPackagePrice) : Math.round((assignedGroup.monthlyPackagePrice || 0) / (assignedGroup.sessionCount || 4))) : undefined);
     const monthlyFee = studentData.monthlyFee || assignedGroup?.monthlyPackagePrice;
 
     const newStudent: Student = wrapMutation({
@@ -6816,7 +6816,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const isPerLesson = isGroupPerLesson(targetGroup);
     const perSessionPrice = isPerLesson && targetGroup.pricePerSession
       ? targetGroup.pricePerSession
-      : Math.round((targetGroup.monthlyPackagePrice || 1200) / (targetGroup.sessionCount || 4));
+      : Math.round((targetGroup.monthlyPackagePrice || 0) / (targetGroup.sessionCount || 4));
 
     const checkOverlap = (l1: { date: string; time: string; durationMinutes: number }, l2: { date: string; time: string; durationMinutes: number }) => {
       if (l1.date !== l2.date) return false;
@@ -8163,7 +8163,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         name: 'Einzelunterricht (1-on-1)',
         grade: targetLesson.grade || resolveDefaultGrade(groups, profile.defaultGrade),
         type: targetLesson.type || 'online',
-        monthlyPackagePrice: 1200,
+        monthlyPackagePrice: 0,
         sessionCount: 4,
         color: '#3b82f6'
       }, { silent: true });

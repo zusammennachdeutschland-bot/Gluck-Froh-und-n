@@ -275,8 +275,11 @@ check('SUM-4: the six card-only translation keys are gone from translations.ts',
   }
 });
 
-// --- 11. Lesson-report cleanup: timer card removed, actions kept --------
-check('LRC-1: timer display gone, lesson lifecycle buttons kept', () => {
+// --- 11. Lesson-report redesign v2: start/pause/end buttons removed -------
+// The report form IS the lesson flow now: Save marks the lesson completed
+// and ends the active timer session. The start/pause/end buttons (and their
+// handlers + labels) are gone; cancel stays as a small text line under Save.
+check('LRC-1: v2 — start/pause/end buttons gone, cancel kept, form always shown', () => {
   const modalSrc = src('../components/LessonControlModal.tsx');
   for (const needle of [
     'SECTION 2',
@@ -291,17 +294,27 @@ check('LRC-1: timer display gone, lesson lifecycle buttons kept', () => {
   ]) {
     assert.ok(!modalSrc.includes(needle), `timer remnant still present: ${needle}`);
   }
-  // The clock display is gone, but starting / pausing / ending a lesson
-  // still works from the modal — the buttons are lifecycle controls, not
-  // the timer. The timer state machine stays (it gates the report form
-  // and feeds the shared active-lesson session in AppContext).
-  assert.ok(modalSrc.includes('onClick={handleStartLesson}'), 'start button still wired');
-  assert.ok(modalSrc.includes('onClick={handlePauseLesson}'), 'pause button still wired');
-  assert.ok(modalSrc.includes("t('auto_start_session')"), 'start label still wired');
-  assert.ok(modalSrc.includes("t('auto_end_session')"), 'end-session label still wired');
+  for (const needle of [
+    'handleStartLesson',
+    'handlePauseLesson',
+    'handleEndLesson',
+    "t('auto_start_session')",
+    "t('auto_end_session')",
+    'auto_pause',
+    'auto_resume_session',
+  ]) {
+    assert.ok(!modalSrc.includes(needle), `removed lifecycle remnant still present: ${needle}`);
+  }
+  // Cancel stays — as a quiet text line under the Save button, opening the
+  // same confirmation prompt.
   assert.ok(modalSrc.includes("t('auto_cancel_session')"), 'cancel label still wired');
-  assert.ok(modalSrc.includes('timerSeconds > 0'), 'report-form gate on elapsed time kept');
+  assert.ok(modalSrc.includes('setShowCancelPrompt(true)'), 'cancel prompt still reachable');
+  // The report form is always shown on open now (fresh lessons too).
+  assert.ok(modalSrc.includes('setShowReportForm(true)'), 'form shown on open');
+  // The shared active-lesson timer is still started (auto-start effect for
+  // in_progress lessons) and ended by Save.
   assert.ok(modalSrc.includes('startActiveLessonTimer'), 'shared active-lesson timer still started');
+  assert.ok(modalSrc.includes('timerSeconds > 0'), 'report-form gate kept');
 });
 
 // --- 12. Lesson-report cleanup: no Zoom-link ask on offline lessons -------
@@ -320,12 +333,37 @@ check('LRC-2: Zoom-link field never shown for offline lessons', () => {
     'panel bails out for offline lessons'
   );
   // The modal itself asks for no Zoom link: the canonical online link is
-  // shown as an "open link" button (Zoom Manager / group profile), never
-  // as a typed field — the Zoom-link state is only passed down to the
-  // online-only Grain panel, never bound to an input in this modal. (The
-  // two type="url" inputs here are the Grain recording-link fields.)
+  // shown as an "open link" button (Zoom Manager / group profile) and as a
+  // read-only row in the Grain panel — never as a typed field. The Zoom-link
+  // state is only passed down to the online-only Grain panel, never bound
+  // to an input in this modal. (The two type="url" inputs here are the Grain
+  // recording-link fields.)
   assert.ok(!modalSrc.includes('value={lessonZoomMeetingLink}'), 'no Zoom-link input in the modal');
-  assert.ok(modalSrc.includes("selectedLesson.type === 'online' ? (() => {"), 'header Zoom button online-only');
+  assert.ok(
+    modalSrc.includes("selectedLesson.type === 'online' && canonicalZoomStatus?.url"),
+    'header Zoom button online-only, from the canonical synced link'
+  );
+  // v2: the Grain panel shows the canonical link read-only (open + copy) and
+  // a warning row when unsynced — no typing field anywhere.
+  assert.ok(!panelSrc.includes('onChangeZoomMeetingLink'), 'no Zoom-link typing callback in the panel');
+  assert.ok(panelSrc.includes('handleCopyZoomLink'), 'canonical link copyable from the panel');
+  assert.ok(panelSrc.includes('Zoom-Link — vom Programm, nicht von dir'), 'read-only Zoom row labelled as program-provided');
+});
+
+// --- 12b. Lesson-report redesign v2: compact grades + one session edit ---
+check('LRC-2b: v2 — 28px grade pills, one session-number edit', () => {
+  const modalSrc = src('../components/LessonControlModal.tsx');
+  // Dictation / quiz / homework grade pills shrank 44px -> 28px, one line.
+  assert.ok(!modalSrc.includes('min-h-11 min-w-11 rounded-lg text-xs font-black'), '44px grade pills still present');
+  assert.ok(modalSrc.includes('h-7 w-7 min-h-7 min-w-7 rounded-md text-[11px] font-black'), '28px grade pills present');
+  // Session number: the big "Sitzungsnummer bearbeiten" card + stepper +
+  // explicit save button are gone; one pencil opens a compact 30px pill row.
+  assert.ok(!modalSrc.includes('Zyklusänderung speichern'), 'big session-save button still present');
+  assert.ok(!modalSrc.includes('Save Cycle Edit & Apply Sequence'), 'big session-save button still present');
+  assert.ok(modalSrc.includes('w-[30px] h-[30px]'), 'compact session pill row present');
+  // The "none" toggles moved into the label rows (so the 11 pills fit).
+  assert.ok(modalSrc.includes("key={`dict-${st.id}-none`}"), 'dictation none-toggle present');
+  assert.ok(modalSrc.includes("key={`exam-${st.id}-none`}"), 'exam none-toggle present');
 });
 
 // --- 13. Lesson-report cleanup: removed translation keys are gone ---------

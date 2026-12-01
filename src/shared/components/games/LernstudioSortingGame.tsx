@@ -7,6 +7,7 @@ import { getLernstudioTranslations, getLocalizedSetTitle, getItemTranslation } f
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
+import { decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { GameEffectsOverlay, GameSettingsControls } from '../effects/GameEffectsOverlay';
 import {
   ArrowLeft,
@@ -57,6 +58,9 @@ export const LernstudioSortingGame: React.FC<Props> = ({
   const [feedback, setFeedback] = useState<{ isCorrect: boolean; selectedArticle: string } | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(gameConfig?.enableSoundFx ?? true);
   const [isGameOver, setIsGameOver] = useState(false);
+  // OLD-12 (2026-12-01): finishing all items is not a victory below 60%
+  // first-attempt accuracy — the trophy and `passed` are gated.
+  const [gamePassed, setGamePassed] = useState(false);
   const { particles, popups, triggerCorrect, triggerWrong, triggerVictory } = useGameEffects();
 
   const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -123,6 +127,7 @@ export const LernstudioSortingGame: React.FC<Props> = ({
       setLives(newLives);
       if (newLives <= 0) {
         setIsGameOver(true);
+        setGamePassed(false);
         reportCompletion(false, nextScore);
         return;
       }
@@ -133,10 +138,19 @@ export const LernstudioSortingGame: React.FC<Props> = ({
       if (currentIndex + 1 < itemsPool.length) {
         setCurrentIndex((prev) => prev + 1);
       } else {
+        // OLD-12 (2026-12-01): finishing all items is not a victory below
+        // 60% first-attempt accuracy — the trophy and `passed` are gated.
         setIsGameOver(true);
-        triggerVictory();
-        if (soundEnabled) playGermanVoiceFeedback('victory');
-        reportCompletion(true, nextScore);
+        const accuracy = totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 0;
+        const end = decideTemplateGameEnd(accuracy);
+        setGamePassed(end.passed);
+        if (end.showVictory) {
+          triggerVictory();
+          if (soundEnabled) playGermanVoiceFeedback('victory');
+        } else if (soundEnabled) {
+          playLernstudioSound('wrong');
+        }
+        reportCompletion(end.passed, nextScore);
       }
     }, isCorrect ? 1400 : 2000);
     timeoutsRef.current.push(tid);
@@ -156,6 +170,7 @@ export const LernstudioSortingGame: React.FC<Props> = ({
     setLives(maxLives);
     setFeedback(null);
     setIsGameOver(false);
+    setGamePassed(false);
   };
 
   if (itemsPool.length === 0) {
@@ -236,7 +251,7 @@ export const LernstudioSortingGame: React.FC<Props> = ({
         </div>
       </div>
 
-      <GameEffectsOverlay particles={particles} popups={popups} showConfetti={isGameOver && lives > 0} />
+      <GameEffectsOverlay particles={particles} popups={popups} showConfetti={isGameOver && gamePassed} />
 
       {/* Main Sorting Game Area */}
       <div className="flex-1 p-4 sm:p-6 max-w-4xl mx-auto w-full flex flex-col justify-between items-center py-6 gap-4">
@@ -344,10 +359,18 @@ export const LernstudioSortingGame: React.FC<Props> = ({
         {/* Game Over / Summary */}
         {isGameOver && (
           <div className="bg-slate-900 border-2 border-slate-800 rounded-3xl p-8 max-w-md w-full text-center shadow-2xl flex flex-col items-center gap-4 animate-scale-up">
-            <SharedVictoryTrophyArt className="w-24 h-24 rounded-3xl shadow-xl border border-amber-400/30" />
+            {gamePassed && (
+              <SharedVictoryTrophyArt className="w-24 h-24 rounded-3xl shadow-xl border border-amber-400/30" />
+            )}
             <div>
               <h2 className="text-2xl font-black text-white">
-                {t.completedGameTitle}
+                {gamePassed
+                  ? t.completedGameTitle
+                  : language === 'ar'
+                    ? 'انتهت اللعبة — حاول مرة أخرى'
+                    : language === 'de'
+                      ? 'Spiel beendet – versuch es noch einmal'
+                      : 'Game over – try again'}
               </h2>
               <p className="text-slate-400 text-sm mt-1">
                 {t.pointsLabel} <strong className="text-amber-300 font-mono text-lg">{score}</strong>

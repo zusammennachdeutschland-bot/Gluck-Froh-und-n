@@ -30,6 +30,7 @@ import {
   getLocalizedTeamName,
   WheelSegment
 } from '../../../utils/lernstudioTranslations';
+import { decideTemplateGameEnd } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -82,6 +83,9 @@ export const LernstudioWheelGame: React.FC<Props> = ({
   const [activeTeamIndex, setActiveTeamIndex] = useState(0);
   const [turnsCompleted, setTurnsCompleted] = useState(0);
   const [isGameFinished, setIsGameFinished] = useState(false);
+  // OLD-12 (2026-12-01): finishing the turns is not a victory below 60%
+  // first-attempt accuracy — the trophy and `passed` are gated.
+  const [wheelPassed, setWheelPassed] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(gameConfig?.enableSoundFx ?? true);
   const [sessionSeed, setSessionSeed] = useState<number>(() => Date.now());
 
@@ -279,11 +283,21 @@ export const LernstudioWheelGame: React.FC<Props> = ({
     setActiveQuestion(null);
     setEventAlert(null);
     setIsGameFinished(true);
-    if (soundEnabled) {
-      playLernstudioSound('victory');
-      playGermanVoiceFeedback('victory');
+    // OLD-12 (2026-12-01): finishing the turns is not a victory below 60%
+    // first-attempt accuracy — the trophy, fanfare and `passed` are gated.
+    const accuracy = totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 100;
+    const end = decideTemplateGameEnd(accuracy);
+    setWheelPassed(end.passed);
+    if (end.showVictory) {
+      if (soundEnabled) {
+        playLernstudioSound('victory');
+        playGermanVoiceFeedback('victory');
+      }
+      triggerCelebration(language === 'ar' ? 'انتهت جولات عجلة الحظ! 🎡🏆' : 'Wheel challenge complete! 🎡🏆');
+    } else if (soundEnabled) {
+      playLernstudioSound('wrong');
+      playGermanVoiceFeedback('try_again');
     }
-    triggerCelebration(language === 'ar' ? 'انتهت جولات عجلة الحظ! 🎡🏆' : 'Wheel challenge complete! 🎡🏆');
     if (!reportedRef.current && onGameComplete) {
       reportedRef.current = true;
       const latestTeams = teamsRef.current;
@@ -296,8 +310,8 @@ export const LernstudioWheelGame: React.FC<Props> = ({
         gameMode: 'wheel',
         score: bestScore,
         maxScore: maxTurns * 200,
-        accuracy: totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 100,
-        passed: true,
+        accuracy,
+        passed: end.passed,
         durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
         teamScores,
         difficulty: gameConfig?.difficulty || set.difficulty
@@ -419,6 +433,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
     setSessionSeed(Date.now());
     setTurnsCompleted(0);
     setIsGameFinished(false);
+    setWheelPassed(false);
     setIsSpinning(false);
     setSelectedSegment(null);
     setActiveQuestion(null);
@@ -793,11 +808,18 @@ export const LernstudioWheelGame: React.FC<Props> = ({
       {isGameFinished && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
           <div className="bg-slate-900 border-2 border-amber-400/50 rounded-3xl max-w-md w-full p-7 text-center space-y-5 shadow-2xl animate-scale-up">
-            <SharedVictoryTrophyArt className="w-24 h-24 mx-auto rounded-3xl shadow-xl border border-amber-400/40" />
+            {wheelPassed && (
+              <SharedVictoryTrophyArt className="w-24 h-24 mx-auto rounded-3xl shadow-xl border border-amber-400/40" />
+            )}
             <div>
               <h2 className="text-2xl font-black text-white">
                 {(() => {
                   const sorted = [...teams].sort((a, b) => b.score - a.score);
+                  if (!wheelPassed) {
+                    return language === 'ar'
+                      ? 'انتهت جولات عجلة الحظ — حاول مرة أخرى'
+                      : 'Wheel challenge over – try again';
+                  }
                   return language === 'ar'
                     ? `الفائز: ${sorted[0]?.name || ''}! 🏆`
                     : `Winner: ${sorted[0]?.name || ''}! 🏆`;

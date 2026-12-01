@@ -139,8 +139,8 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
       amountDue: selectedGroup 
         ? (selectedGroup.paymentCycle === 'per_lesson' || selectedGroup.paymentModel === 'per_session'
             ? (selectedGroup.pricePerSession || 0)
-            : Math.round((selectedGroup.monthlyPackagePrice || 1200) / (selectedGroup.sessionCount || 4)))
-        : 250,
+            : Math.round((selectedGroup.monthlyPackagePrice || 0) / (selectedGroup.sessionCount || 4)))
+        : 0,
       amountPaid: 0,
       recordingLink: recordingLink.trim() || undefined,
       recordingLink2: recordingLink2.trim() || undefined,

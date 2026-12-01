@@ -8,6 +8,7 @@ import {
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
+import { decideTemplateGameEnd } from './useTemplateGameQuestions';
 import {
   ArrowRight,
   Users,
@@ -83,6 +84,10 @@ export const LernstudioRaceGame: React.FC<Props> = ({
   const [teams, setTeams] = useState<RaceTeam[]>(() => buildInitialTeams());
   const [activeTeamIndex, setActiveTeamIndex] = useState(0);
   const [winnerTeam, setWinnerTeam] = useState<RaceTeam | null>(null);
+  // OLD-12 (2026-12-01): reaching the finish line is not a victory below
+  // 60% quiz accuracy — the champion banner and `passed` are gated.
+  const [racePassed, setRacePassed] = useState(false);
+  const [finalAccuracy, setFinalAccuracy] = useState(0);
   const [soundEnabled, setSoundEnabled] = useState(gameConfig?.enableSoundFx ?? true);
   const [sessionSeed, setSessionSeed] = useState<number>(() => Date.now());
 
@@ -134,6 +139,8 @@ export const LernstudioRaceGame: React.FC<Props> = ({
     setTeams(buildInitialTeams(count));
     setActiveTeamIndex(0);
     setWinnerTeam(null);
+    setRacePassed(false);
+    setFinalAccuracy(0);
     setAnsweredState(null);
     setSelectedOpt(null);
   };
@@ -172,17 +179,26 @@ export const LernstudioRaceGame: React.FC<Props> = ({
       setTeams(nextTeams);
 
       if (newDistance >= targetDistance) {
-        if (soundEnabled) {
-          playLernstudioSound('victory');
-          playGermanVoiceFeedback('victory');
+        const accuracy = Math.min(100, Math.round((correctRef.current / Math.max(1, totalRef.current)) * 100));
+        const end = decideTemplateGameEnd(accuracy);
+        setRacePassed(end.passed);
+        setFinalAccuracy(accuracy);
+        if (end.showVictory) {
+          if (soundEnabled) {
+            playLernstudioSound('victory');
+            playGermanVoiceFeedback('victory');
+          }
+          const victoryMsg =
+            language === 'ar'
+              ? `بطل السباق الكبير: ${updatedTeam.name}! 🏎️🏁`
+              : language === 'de'
+              ? `Großer Rennsieger: ${updatedTeam.name}! 🏎️🏁`
+              : `Grand Race Champion: ${updatedTeam.name}! 🏎️🏁`;
+          triggerCelebration(victoryMsg, `${t.scoreLabel}: ${updatedTeam.score}`);
+        } else if (soundEnabled) {
+          playLernstudioSound('wrong');
+          playGermanVoiceFeedback('wrong');
         }
-        const victoryMsg =
-          language === 'ar'
-            ? `بطل السباق الكبير: ${updatedTeam.name}! 🏎️🏁`
-            : language === 'de'
-            ? `Großer Rennsieger: ${updatedTeam.name}! 🏎️🏁`
-            : `Grand Race Champion: ${updatedTeam.name}! 🏎️🏁`;
-        triggerCelebration(victoryMsg, `${t.scoreLabel}: ${updatedTeam.score}`);
         setWinnerTeam(updatedTeam);
         if (onGameComplete) {
           const teamScores: Record<string, number> = {};
@@ -193,8 +209,8 @@ export const LernstudioRaceGame: React.FC<Props> = ({
             gameMode: 'race',
             score: updatedTeam.score,
             maxScore: targetDistance * 200,
-            accuracy: Math.min(100, Math.round((correctRef.current / Math.max(1, totalRef.current)) * 100)),
-            passed: true,
+            accuracy,
+            passed: end.passed,
             durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
             teamScores,
             difficulty: gameConfig?.difficulty || set.difficulty
@@ -235,6 +251,8 @@ export const LernstudioRaceGame: React.FC<Props> = ({
     );
     setActiveTeamIndex(0);
     setWinnerTeam(null);
+    setRacePassed(false);
+    setFinalAccuracy(0);
     setAnsweredState(null);
     setSelectedOpt(null);
     setQIndex(0);
@@ -559,20 +577,32 @@ export const LernstudioRaceGame: React.FC<Props> = ({
         {/* Victory Celebration Modal */}
         {winnerTeam && (
           <div className="bg-slate-900 border-2 border-amber-500/60 rounded-3xl p-8 text-center shadow-2xl flex flex-col items-center gap-4 animate-scale-up">
-            <SharedVictoryTrophyArt className="w-28 h-28 rounded-3xl shadow-xl border-2 border-amber-400/50" />
+            {racePassed && (
+              <SharedVictoryTrophyArt className="w-28 h-28 rounded-3xl shadow-xl border-2 border-amber-400/50" />
+            )}
             <div>
               <span className="text-xs font-black text-amber-400 uppercase tracking-widest block mb-1">
-                {language === 'ar' ? 'بطل السباق الكبير!' : language === 'de' ? 'Großer Rennsieger!' : 'Grand Race Champion!'}
+                {racePassed
+                  ? language === 'ar' ? 'بطل السباق الكبير!' : language === 'de' ? 'Großer Rennsieger!' : 'Grand Race Champion!'
+                  : language === 'ar' ? 'انتهى السباق!' : language === 'de' ? 'Rennen beendet!' : 'Race finished!'}
               </span>
               <h2 className="text-3xl font-black" style={{ color: winnerTeam.color }}>
-                {language === 'ar' ? `مبروك لـ ${winnerTeam.name}!` : language === 'de' ? `Glückwunsch an ${winnerTeam.name}!` : `Congratulations ${winnerTeam.name}!`}
+                {racePassed
+                  ? language === 'ar' ? `مبروك لـ ${winnerTeam.name}!` : language === 'de' ? `Glückwunsch an ${winnerTeam.name}!` : `Congratulations ${winnerTeam.name}!`
+                  : language === 'ar' ? `${winnerTeam.name} وصل أولاً` : language === 'de' ? `${winnerTeam.name} erreichte zuerst die Ziellinie` : `${winnerTeam.name} reached the finish first`}
               </h2>
               <p className="text-slate-400 text-sm mt-2">
-                {language === 'ar'
-                  ? `وصل أولاً إلى خط النهاية بنتيجة ${winnerTeam.score} نقطة!`
-                  : language === 'de'
-                  ? `Erreichte zuerst die Ziellinie mit ${winnerTeam.score} Punkten!`
-                  : `Reached the finish line first with ${winnerTeam.score} points!`}
+                {racePassed
+                  ? language === 'ar'
+                    ? `وصل أولاً إلى خط النهاية بنتيجة ${winnerTeam.score} نقطة!`
+                    : language === 'de'
+                    ? `Erreichte zuerst die Ziellinie mit ${winnerTeam.score} Punkten!`
+                    : `Reached the finish line first with ${winnerTeam.score} points!`
+                  : language === 'ar'
+                    ? `الدقة ${finalAccuracy}٪ — أقل من ٦٠٪، حاول مرة أخرى!`
+                    : language === 'de'
+                    ? `Genauigkeit ${finalAccuracy} % – unter 60 %, versuch es noch einmal!`
+                    : `Accuracy ${finalAccuracy}% – below 60%, try again!`}
               </p>
             </div>
             <div className="flex items-center gap-3 mt-4">

@@ -3,9 +3,9 @@ import { useApp } from '../context/AppContext';
 import { storage } from '../services/storageService';
 import { Lesson, Student, AttendanceStatus, HomeworkStatus, PaymentStatus, LessonReport, StudentSessionPerformance, GrainLessonMetadata } from '../types';
 import { 
-  X, Play, Pause, Square, Video, MapPin, Send, Phone, CheckCircle2, Check,
-  Clock, AlertCircle, Sparkles, Award, DollarSign, ExternalLink, Navigation,
-  Zap, UserPlus, XCircle, Ban, Edit2, Plus, Minus, ClipboardCheck, Wallet, Landmark,
+  X, Video, MapPin, Send, Phone, CheckCircle2, Check,
+  Clock, AlertCircle, Award, DollarSign, ExternalLink, Navigation,
+  Zap, UserPlus, XCircle, Ban, Edit2, Plus, ClipboardCheck, Wallet, Landmark,
   MessageCircle, Users, Copy, Trash2, RefreshCw, BookOpen, Link2
 } from 'lucide-react';
 import { ParentSummaryModal } from './ParentSummaryModal';
@@ -262,8 +262,6 @@ export const LessonControlModal: React.FC = () => {
     convertQuickLessonToStudent,
     activeLessonSession,
     startActiveLessonTimer,
-    pauseActiveLessonTimer,
-    resumeActiveLessonTimer,
     endActiveLessonTimer,
     t,
     _t,
@@ -588,7 +586,9 @@ export const LessonControlModal: React.FC = () => {
       }
 
       setStudentPayments(buildInitialStudentPayments(selectedLesson.studentPayments));
-      setShowReportForm(false);
+      // v2 redesign: the report form IS the modal now — always shown on open
+      // (previously it stayed hidden until the lesson was started).
+      setShowReportForm(true);
       setIsEditingReport(false);
 
       // Check for report draft if no finalized report yet
@@ -745,6 +745,12 @@ export const LessonControlModal: React.FC = () => {
     || (selectedLesson.groupName ? groups.find(g => typeof g.name === 'string' && g.name.trim().toLowerCase() === selectedLesson.groupName.trim().toLowerCase()) : undefined)
     || (safeLessonTitleLower ? groups.find(g => typeof g.name === 'string' && g.name.trim() && safeLessonTitleLower.includes(g.name.toLowerCase())) : undefined)
     || (safeCleanLessonTitleLower ? groups.find(g => typeof g.name === 'string' && g.name.trim() && g.name.toLowerCase().includes(safeCleanLessonTitleLower)) : undefined);
+  // v2 redesign: the Zoom link is never typed — it comes from the single
+  // source of truth (the synced Zoom session). Computed once here and reused
+  // by the actions grid, the Grain panel and the save path.
+  const canonicalZoomStatus = selectedLesson.type === 'online'
+    ? resolveCanonicalZoomLinkStatus({ group: targetGroup, lesson: selectedLesson, groupWeeklySessions })
+    : null;
   const isPerLessonGroup = Boolean(
     // P2-N6: a quick/trial lesson is always a single paid session, never part
     // of a billing cycle — so it stays per-lesson (its report always shows
@@ -1057,36 +1063,12 @@ export const LessonControlModal: React.FC = () => {
   };
 
 
-  const handleStartLesson = () => {
-    setIsTimerRunning(true);
-    if (selectedLesson) {
-      if (selectedLesson.status !== 'completed') {
-        updateLesson(selectedLesson.id, { status: 'in_progress' });
-      }
-      if (activeLessonSession && activeLessonSession.lessonId === selectedLesson.id) {
-         resumeActiveLessonTimer();
-      } else {
-         startActiveLessonTimer(selectedLesson);
-      }
-    }
-  };
-
-  const handlePauseLesson = () => {
-    setIsTimerRunning(false);
-    pauseActiveLessonTimer();
-  };
-
-  const handleEndLesson = () => {
-    setIsTimerRunning(false);
-    endActiveLessonTimer();
-    if (selectedLesson) {
-      updateLesson(selectedLesson.id, { status: 'completed' });
-    }
-    setShowReportForm(true);
-    try {
-      /* confetti removed */
-    } catch {}
-  };
+  // v2 redesign: the start / pause / end lesson buttons are gone — the report
+  // form IS the lesson flow now. Save (handleSaveReport) marks the lesson
+  // completed and ends the active timer session; a lesson already in_progress
+  // (e.g. started from StartLessonNowModal) still auto-attaches its timer
+  // via the effect above. (The old end handler was already dead code — the
+  // end buttons called handleSaveReport directly.)
 
   // Shared by GrainLessonMatcherPanel and the compact GrainTitlePicker: adopt an
   // approved Grain summary into "ما تم شرحه" (appended when the field already has text).
@@ -1272,7 +1254,7 @@ export const LessonControlModal: React.FC = () => {
       previousHomeworkDescription: resolveSavedPreviousHomework(lessonPreviousHomework, detectedPreviousHomework, previousHomeworkCleared),
       recordingLink: lessonRecordingLink.trim() || undefined,
       recordingLink2: lessonRecordingLink2.trim() || undefined,
-      zoomMeetingLink: lessonZoomMeetingLink.trim() || undefined,
+      zoomMeetingLink: (canonicalZoomStatus?.url || lessonZoomMeetingLink.trim()) || undefined,
       grainMeta: lessonGrainMeta,
       studentHomeworkDone: isSingleStudentAbsent ? {} : finalStudentHomeworkDone,
       studentDictationGrade: isSingleStudentAbsent ? {} : finalStudentDictationGrade,
@@ -1336,7 +1318,7 @@ export const LessonControlModal: React.FC = () => {
       amountPaid: reportData.amountPaid,
       recordingLink: lessonRecordingLink.trim() || undefined,
       recordingLink2: lessonRecordingLink2.trim() || undefined,
-      zoomMeetingLink: lessonZoomMeetingLink.trim() || undefined,
+      zoomMeetingLink: (canonicalZoomStatus?.url || lessonZoomMeetingLink.trim()) || undefined,
       grainMeta: lessonGrainMeta,
       report: reportData
     }, selectedLesson);
@@ -1533,9 +1515,10 @@ export const LessonControlModal: React.FC = () => {
                 </button>
                 <button
                   onClick={() => setDismissFollowUpBanner(true)}
-                  className="bg-amber-100 dark:bg-amber-900/40 hover:bg-amber-200 dark:hover:bg-amber-800 text-amber-700 dark:text-amber-300 text-[11px] font-bold px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
+                  aria-label={_t('إغلاق', 'Close', 'Schließen')}
+                  className="text-amber-700 dark:text-amber-300 hover:text-amber-900 dark:hover:text-amber-100 p-1 rounded-full transition-colors cursor-pointer shrink-0"
                 >
-                  Dismiss
+                  <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -1572,202 +1555,44 @@ export const LessonControlModal: React.FC = () => {
 
           {/* REPORT FORM (saved values pre-filled; the quick-review summary card was removed) */}
             <>
-              {/* QUICK PRE-LESSON ACTIONS */}
+              {/* QUICK PRE-LESSON ACTIONS — v2: reminder + canonical Zoom link only. Offline lessons show the reminder full-width and no Zoom mention at all. */}
               <div className="grid grid-cols-2 gap-1.5 pb-1.5 border-b border-surface-border">
                 {/* Main Send Lesson Reminder Button */}
                 <button
                   type="button"
                   onClick={() => setShowLessonReminderModal(true)}
-                  className="bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-2 px-2.5 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs min-w-0"
+                  className={`bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-2 px-2.5 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs min-w-0 ${selectedLesson.type !== 'online' || !canonicalZoomStatus?.url ? 'col-span-2' : ''}`}
                 >
                   <Send className="w-3.5 h-3.5 fill-white shrink-0" />
                   <span className="truncate">{t('auto_send_lesson_reminder')}</span>
                 </button>
 
-                {selectedLesson.type === 'online' ? (() => {
-                  const zoomStatus = resolveCanonicalZoomLinkStatus({
-                    group: targetGroup,
-                    lesson: selectedLesson,
-                    groupWeeklySessions
-                  });
-                  if (zoomStatus.url) {
-                    return (
-                      <a
-                        href={zoomStatus.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="bg-primary hover:bg-primary-hover text-white font-bold text-xs py-2 px-2.5 rounded-lg transition-all flex items-center justify-center gap-1 shadow-2xs active:scale-95 min-w-0"
-                      >
-                        <Video className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{t('auto_open_zoom_link')}</span>
-                        <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
-                      </a>
-                    );
-                  }
-                  const warningMsg =
-                    zoomStatus.status === 'needs_update'
-                      ? _t('اجتماع Zoom لهذه الحصة يحتاج تحديث أولاً من إدارة Zoom أو صفحة المجموعة', 'This slot’s Zoom meeting needs an update in Zoom Manager or Group profile first')
-                      : zoomStatus.status === 'error'
-                      ? _t('فشلت مزامنة Zoom لهذه الحصة — أعد المزامنة لاعتماد الرابط', 'Zoom sync failed for this slot — resync to approve its link')
-                      : zoomStatus.status === 'pending'
-                      ? _t('رابط Zoom لهذه الحصة بانتظار التحقق والمزامنة أولاً', 'This slot’s Zoom link is pending verification and sync')
-                      : _t('لا يوجد رابط Zoom معتمد لهذا الموعد — زامن الجلسة من إدارة Zoom أولاً', 'No approved Zoom link for this slot — sync the session in Zoom Manager first');
-                  const buttonLabel =
-                    zoomStatus.status === 'needs_update'
-                      ? _t('Zoom يحتاج تحديث', 'Zoom needs update')
-                      : zoomStatus.status === 'error'
-                      ? _t('خطأ في Zoom', 'Zoom sync error')
-                      : _t('Zoom غير متزامن', 'Zoom not synced');
-                  return (
-                    <button
-                      type="button"
-                      onClick={() => triggerToast(warningMsg)}
-                      className={`font-bold text-xs py-2 px-2.5 rounded-lg transition-all flex items-center justify-center gap-1 shadow-2xs active:scale-95 min-w-0 cursor-pointer border ${
-                        zoomStatus.status === 'error'
-                          ? 'bg-rose-500/15 border-rose-500/35 text-rose-700 dark:text-rose-300'
-                          : 'bg-amber-500/15 border-amber-500/35 text-amber-800 dark:text-amber-300'
-                      }`}
-                      title={warningMsg}
-                    >
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{buttonLabel}</span>
-                    </button>
-                  );
-                })() : null}
-              </div>
-
-              {/* Lesson actions — start / pause / resume / end / cancel. (Timer display removed: the report needs no clock.) */}
-              {selectedLesson.status !== 'completed' && selectedLesson.status !== 'cancelled' && (
-                <div className="grid grid-cols-2 gap-1.5">
-                  {/* If lesson has NOT started yet */}
-                  {selectedLesson.status === 'scheduled' && timerSeconds === 0 ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleStartLesson}
-                        className="bg-primary hover:bg-primary-hover active:scale-95 text-white font-black text-xs py-2 px-3 rounded-lg shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-white animate-pulse" />
-                        <span>{t('auto_start_session')}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleSaveReport()}
-                        className="bg-primary hover:bg-primary-hover active:scale-95 text-white font-black text-xs py-2 px-3 rounded-lg shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>{t('auto_end_session')}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setShowCancelPrompt(true)}
-                        className="col-span-2 bg-red-50/70 hover:bg-red-100 dark:bg-red-950/20 text-red-600 dark:text-red-400 font-bold text-[11px] py-1.5 px-2 rounded-lg border border-red-200/60 dark:border-red-900/40 transition-all flex items-center justify-center gap-1 cursor-pointer active:scale-95"
-                      >
-                        <Ban className="w-3 h-3 text-red-500" />
-                        <span>{t('auto_cancel_session')}</span>
-                      </button>
-                    </>
-                  ) : (
-                    /* If lesson is in progress or timer is active */
-                    <>
-                      {!isTimerRunning ? (
-                        <button
-                          type="button"
-                          onClick={handleStartLesson}
-                          className="bg-primary hover:bg-primary-hover active:scale-95 text-white font-black text-xs py-2 px-3 rounded-lg shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <Play className="w-3.5 h-3.5 fill-white" />
-                          <span>{t('auto_resume_session')}</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handlePauseLesson}
-                          className="bg-amber-500 hover:bg-amber-600 active:scale-95 text-white font-black text-xs py-2 px-3 rounded-lg shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <Pause className="w-3.5 h-3.5 fill-white" />
-                          <span>{t('auto_pause')}</span>
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => handleSaveReport()}
-                        className="bg-primary hover:bg-primary-hover active:scale-95 text-white font-black text-xs py-2 px-3 rounded-lg shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>{t('auto_end_session')}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setShowCancelPrompt(true)}
-                        className="col-span-2 bg-red-50/70 hover:bg-red-100 dark:bg-red-950/20 text-red-600 dark:text-red-400 font-bold text-[11px] py-1.5 px-2 rounded-lg border border-red-200/60 dark:border-red-900/40 transition-all flex items-center justify-center gap-1 cursor-pointer active:scale-95"
-                      >
-                        <Ban className="w-3 h-3 text-red-500" />
-                        <span>{t('auto_cancel_session')}</span>
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
-
-              {/* CANCELLATION PROMPT BOX */}
-                {showCancelPrompt && (
-                  <div className="mt-2.5 p-3 bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/50 rounded-xl space-y-2 animate-fade-in">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-black uppercase text-red-600 dark:text-red-400 flex items-center gap-1">
-                        <AlertCircle className="w-3.5 h-3.5" />
-                        <span>{t('auto_confirm_lesson_cancellation')}</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setShowCancelPrompt(false)}
-                        className="text-red-600/70 hover:text-red-600 dark:text-red-400/70 dark:hover:text-red-400 p-1 cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    <p className="text-[11px] text-red-800 dark:text-red-300">
-                      {t('auto_are_you_sure_you_want_to_cance')}
-                    </p>
-
-                    <textarea
-                      rows={2}
-                      value={cancelReasonNote}
-                      onChange={(e) => setCancelReasonNote(e.target.value)}
-                      placeholder={t('auto_enter_cancellation_reason_opt')}
-                      className="w-full p-2 bg-white dark:bg-slate-900 border border-red-200 dark:border-red-900/50 rounded-lg text-xs text-text-main placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-red-500/20"
-                    />
-
-                    <div className="flex items-center justify-end gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setShowCancelPrompt(false)}
-                        className="px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
-                      >
-                        {t('auto_back')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsTimerRunning(false);
-                          endActiveLessonTimer();
-                          storage.removeItem(`dl_draft_report_${selectedLesson.id}`);
-                          cancelLesson(selectedLesson.id, cancelReasonNote);
-                          setShowCancelPrompt(false);
-                        }}
-                        className="px-3 py-1.5 bg-red-600 hover:bg-red-700 active:scale-95 text-white font-black text-xs rounded-lg shadow-2xs cursor-pointer flex items-center gap-1 transition-all"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        <span>{t('auto_yes_cancel_lesson')}</span>
-                      </button>
-                    </div>
+                {selectedLesson.type === 'online' && canonicalZoomStatus?.url ? (
+                  <a
+                    href={canonicalZoomStatus.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="bg-primary hover:bg-primary-hover text-white font-bold text-xs py-2 px-2.5 rounded-lg transition-all flex items-center justify-center gap-1 shadow-2xs active:scale-95 min-w-0"
+                  >
+                    <Video className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{t('auto_open_zoom_link')}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
+                  </a>
+                ) : selectedLesson.type === 'online' ? (
+                  <div className="col-span-2 flex items-center gap-1.5 px-2.5 py-2 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {canonicalZoomStatus?.status === 'needs_update'
+                        ? _t('اجتماع Zoom لهذه الحصة يحتاج تحديث أولاً من إدارة Zoom أو صفحة المجموعة', 'This slot’s Zoom meeting needs an update in Zoom Manager or Group profile first')
+                        : canonicalZoomStatus?.status === 'error'
+                        ? _t('فشلت مزامنة Zoom لهذه الحصة — أعد المزامنة لاعتماد الرابط', 'Zoom sync failed for this slot — resync to approve its link')
+                        : canonicalZoomStatus?.status === 'pending'
+                        ? _t('رابط Zoom لهذه الحصة بانتظار التحقق والمزامنة أولاً', 'This slot’s Zoom link is pending verification and sync')
+                        : _t('لا يوجد رابط Zoom معتمد لهذا الموعد — زامن الجلسة من إدارة Zoom أولاً', 'No approved Zoom link for this slot — sync the session in Zoom Manager first')}
+                    </span>
                   </div>
-                )}
+                ) : null}
+              </div>
 
               {/* SECTION 3 – MANDATORY SESSION REPORT */}
               {(showReportForm || timerSeconds > 0 || selectedLesson.status === 'in_progress' || selectedLesson.status === 'completed') && (() => {
@@ -1812,55 +1637,40 @@ export const LessonControlModal: React.FC = () => {
                       </div>
                     ) : null}
 
-                    {/* Cycle Session Number Banner & Edit Button */}
+                    {/* Cycle Session Number — v2: slim row + compact pill row. One pencil (header or here) opens the pills; pills save immediately. */}
                     {hasCycle && (
                       <div className="space-y-2">
-                        <div className="bg-primary-soft/30 dark:bg-primary-soft/10 border border-primary-border/60 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                          <div className="flex items-center gap-2.5">
-                            <div className="w-8 h-8 rounded-lg bg-primary text-white flex items-center justify-center font-black text-sm shadow-2xs shrink-0">
-                              {currentSessionNumber}
+                        <div className="flex items-center gap-2 px-2.5 py-2 bg-surface border border-surface-border rounded-xl">
+                          <div className="w-7 h-7 rounded-lg bg-primary text-white flex items-center justify-center font-black text-[13px] shrink-0">
+                            {currentSessionNumber}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-text-main">
+                              {_t(`الحصة ${currentSessionNumber} من ${cycleTotalSessions}`, `Session ${currentSessionNumber} of ${cycleTotalSessions}`, `Sitzung ${currentSessionNumber} von ${cycleTotalSessions}`)}
                             </div>
-                            <div>
-                              <div className="text-[10px] font-black uppercase tracking-wider text-text-main">
-                                {_t('رقم الحصة في السايكل', 'Session in Cycle', 'Sitzungsnummer')}
-                              </div>
-                              <div className="text-xs font-bold text-text-main">
-                                {_t(`الحصة ${currentSessionNumber} من إجمالي ${cycleTotalSessions} حصص`, `Session ${currentSessionNumber} of ${cycleTotalSessions} total`, `Sitzung ${currentSessionNumber} von ${cycleTotalSessions}`)}
-                              </div>
+                            <div className="text-[10px] text-text-muted font-semibold">
+                              {_t('رقم الحصة في السايكل — القلم بيعدّلها', 'Session number in cycle — the pencil edits it', 'Sitzungsnummer — der Stift ändert sie')}
                             </div>
                           </div>
-
                           <button
                             type="button"
                             onClick={() => setIsEditingSessionNumber(prev => !prev)}
-                            className="px-3 py-1.5 bg-surface hover:bg-surface-hover border border-primary-border text-primary font-bold text-xs rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs active:scale-95 shrink-0"
+                            aria-label={_t('تعديل رقم الحصة', 'Edit session number', 'Sitzungsnummer bearbeiten')}
+                            className="ml-auto p-1.5 bg-primary-soft hover:bg-primary/20 border border-primary-border text-primary rounded-lg transition-all cursor-pointer shrink-0"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
-                            <span>{isEditingSessionNumber ? _t('إخفاء خيارات التعديل', 'Hide Edit', 'Ausblenden') : _t('تعديل رقم الحصة', 'Edit Session Number', 'Sitzungsnummer bearbeiten')}</span>
                           </button>
                         </div>
 
-                        {/* Inline Session Number Editor */}
                         {isEditingSessionNumber && (
-                          <div className="p-3 bg-surface border border-primary-border rounded-xl space-y-2.5 animate-fade-in shadow-xs">
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-black text-text-main flex items-center gap-1.5">
-                                <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
-                                <span>{_t('اختر رقم الحصة في السايكل:', 'Select session in cycle:', 'Sitzung wählen:')}</span>
-                              </span>
-                              <span className="text-[11px] text-text-main font-bold">
-                                {_t(`سايكل المجموعة: ${cycleTotalSessions} حصص`, `Group cycle: ${cycleTotalSessions} sessions`, `Gruppenzyklus: ${cycleTotalSessions}`)}
-                              </span>
-                            </div>
-
-                            {/* Dynamic Quick Number Pills strictly matching cycleTotalSessions */}
-                            <div className="flex items-center gap-1.5 flex-wrap">
+                          <div className="space-y-2 animate-fade-in">
+                            <div className="flex items-center gap-1 flex-wrap">
                               {Array.from({ length: cycleTotalSessions }, (_, i) => i + 1).map(num => (
                                 <button
                                   key={num}
                                   type="button"
                                   onClick={() => handleUpdateSessionNumber(num)}
-                                  className={`min-w-[38px] h-8 px-2.5 text-xs font-black rounded-lg transition-all cursor-pointer flex items-center justify-center ${
+                                  className={`w-[30px] h-[30px] text-xs font-black rounded-lg transition-all cursor-pointer flex items-center justify-center ${
                                     currentSessionNumber === num
                                       ? 'bg-primary text-white shadow-2xs scale-105 ring-2 ring-primary/30'
                                       : 'bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main border border-surface-border'
@@ -1870,71 +1680,12 @@ export const LessonControlModal: React.FC = () => {
                                 </button>
                               ))}
                             </div>
-
-                            {/* Manual Stepper & Input */}
-                            <div className="flex items-center gap-2 pt-1.5 border-t border-surface-border/60">
-                              <span className="text-xs text-text-main font-bold">{_t('أو اكتب الرقم:', 'Or enter number:', 'Oder Eingabe:')}</span>
-                              <div className="flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => handleUpdateSessionNumber(Math.max(1, currentSessionNumber - 1))}
-                                  className="min-h-11 min-w-11 rounded-md bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 border border-surface-border flex items-center justify-center text-xs font-black cursor-pointer"
-                                >
-                                  <Minus className="w-3 h-3" />
-                                </button>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={cycleTotalSessions}
-                                  value={currentSessionNumber}
-                                  onChange={(e) => {
-                                    const val = parseInt(e.target.value, 10);
-                                    if (!isNaN(val) && val >= 1 && val <= cycleTotalSessions) {
-                                      handleUpdateSessionNumber(val);
-                                    }
-                                  }}
-                                  className="w-14 text-center py-1 bg-surface border border-surface-border rounded-md text-xs font-black focus:ring-2 focus:ring-primary/20 outline-none"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => handleUpdateSessionNumber(Math.min(cycleTotalSessions, currentSessionNumber + 1))}
-                                  className="min-h-11 min-w-11 rounded-md bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 border border-surface-border flex items-center justify-center text-xs font-black cursor-pointer"
-                                >
-                                  <Plus className="w-3 h-3" />
-                                </button>
+                            {cycleSaveToast && (
+                              <div className="p-2 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold rounded-lg border border-emerald-200/60 dark:border-emerald-800/60 flex items-center gap-1.5 animate-scale-up">
+                                <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                <span>{cycleSaveToast}</span>
                               </div>
-                            </div>
-
-                            {/* Explicit Save Cycle Edit Button & Feedback */}
-                            <div className="pt-2 border-t border-surface-border/60 space-y-2">
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    handleUpdateSessionNumber(currentSessionNumber);
-                                    setIsEditingSessionNumber(false);
-                                  }}
-                                  className="flex-1 py-2 px-3 bg-primary hover:bg-primary-hover text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer active:scale-98"
-                                >
-                                  <Check className="w-4 h-4" />
-                                  <span>{_t('💾 حفظ تعديل السايكل وتطبيق التسلسل', 'Save Cycle Edit & Apply Sequence', 'Zyklusänderung speichern')}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setIsEditingSessionNumber(false)}
-                                  className="py-2 px-2.5 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main text-xs font-bold rounded-xl border border-surface-border transition-all cursor-pointer"
-                                >
-                                  {_t('إغلاق', 'Close', 'Schließen')}
-                                </button>
-                              </div>
-
-                              {cycleSaveToast && (
-                                <div className="p-2 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold rounded-lg border border-emerald-200/60 dark:border-emerald-800/60 flex items-center gap-1.5 animate-scale-up">
-                                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                                  <span>{cycleSaveToast}</span>
-                                </div>
-                              )}
-                            </div>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1949,9 +1700,8 @@ export const LessonControlModal: React.FC = () => {
                       students={students}
                       lessonRecordingLink={lessonRecordingLink}
                       lessonRecordingLink2={lessonRecordingLink2}
-                      lessonZoomMeetingLink={lessonZoomMeetingLink}
+                      lessonZoomMeetingLink={canonicalZoomStatus?.url || lessonZoomMeetingLink}
                       grainMeta={lessonGrainMeta}
-                      onChangeZoomMeetingLink={setLessonZoomMeetingLink}
                       onApplyConfirmedMatch={({ targetSlot, recordingUrl, updatedGrainMeta, targetLessonId }) => {
                         if (targetLessonId === selectedLesson.id) {
                           if (targetSlot === 'part2') {
@@ -1963,7 +1713,7 @@ export const LessonControlModal: React.FC = () => {
                           setLessonGrainMeta(updatedGrainMeta);
                           updateLesson(selectedLesson.id, {
                             ...(targetSlot === 'part2' ? { recordingLink2: recordingUrl } : { recordingLink: recordingUrl }),
-                            zoomMeetingLink: lessonZoomMeetingLink.trim() || undefined,
+                            zoomMeetingLink: (canonicalZoomStatus?.url || lessonZoomMeetingLink.trim()) || undefined,
                             grainMeta: updatedGrainMeta
                           });
                         } else {
@@ -2627,7 +2377,7 @@ export const LessonControlModal: React.FC = () => {
                                                 return next;
                                               });
                                             }}
-                                            className={`min-h-11 min-w-11 rounded-lg text-xs font-black flex items-center justify-center border transition-all cursor-pointer ${
+                                            className={`h-7 w-7 min-h-7 min-w-7 rounded-md text-[11px] font-black flex items-center justify-center border transition-all cursor-pointer ${
                                               stHwGrade === score
                                                 ? 'bg-primary text-white border-primary shadow-2xs scale-105'
                                                 : 'bg-surface-hover text-text-muted border-surface-border hover:bg-slate-200'
@@ -2640,17 +2390,10 @@ export const LessonControlModal: React.FC = () => {
                                     </div>
                                   )}
 
-                                  {/* Dictation Score (مكانش فيه + 0 to 10 pills) */}
+                                  {/* Dictation Score (مكانش فيه + 0 to 10 pills) — v2: the "none" toggle sits in the label row so all 11 pills fit on one line. */}
                                   <div className="space-y-1">
-                                    <div className="flex items-center justify-between">
+                                    <div className="flex items-center justify-between gap-2">
                                       <span className="text-[10.5px] font-black text-text-main block">{t('auto_dictation_grade_out_of_10')}</span>
-                                      {stDict === -1 && (
-                                        <span className="text-[9.5px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 px-1.5 py-0.5 rounded">
-                                          {_t('مكانش فيه إملاء', 'No Dictation', 'Kein Diktat')}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div className="flex flex-wrap items-center gap-1">
                                       <button
                                         key={`dict-${st.id}-none`}
                                         type="button"
@@ -2665,7 +2408,7 @@ export const LessonControlModal: React.FC = () => {
                                             return next;
                                           });
                                         }}
-                                        className={`px-2 h-7 sm:h-6 rounded-lg sm:rounded-md text-[10.5px] sm:text-[9.5px] font-black flex items-center justify-center border transition-all cursor-pointer ${
+                                        className={`px-2 h-7 sm:h-6 rounded-lg sm:rounded-md text-[10.5px] sm:text-[9.5px] font-black flex items-center justify-center border transition-all cursor-pointer shrink-0 ${
                                           stDict === -1
                                             ? 'bg-amber-600 text-white border-amber-600 shadow-2xs scale-105'
                                             : 'bg-surface-hover text-text-muted border-surface-border hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -2674,6 +2417,8 @@ export const LessonControlModal: React.FC = () => {
                                       >
                                         {_t('مكانش فيه', 'None', 'Keins')}
                                       </button>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1">
                                       {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(score => (
                                         <button
                                           key={`dict-${st.id}-${score}`}
@@ -2689,7 +2434,7 @@ export const LessonControlModal: React.FC = () => {
                                               return next;
                                             });
                                           }}
-                                          className={`min-h-11 min-w-11 rounded-lg text-xs font-black flex items-center justify-center border transition-all cursor-pointer ${
+                                          className={`h-7 w-7 min-h-7 min-w-7 rounded-md text-[11px] font-black flex items-center justify-center border transition-all cursor-pointer ${
                                             stDict === score
                                               ? 'bg-primary text-white border-primary shadow-2xs scale-105'
                                               : 'bg-surface-hover text-text-muted border-surface-border hover:bg-slate-200'
@@ -2701,17 +2446,10 @@ export const LessonControlModal: React.FC = () => {
                                     </div>
                                   </div>
 
-                                  {/* Exam Score (مكانش فيه + 0 to 10 pills) */}
+                                  {/* Exam Score (مكانش فيه + 0 to 10 pills) — v2: the "none" toggle sits in the label row so all 11 pills fit on one line. */}
                                   <div className="space-y-1">
-                                    <div className="flex items-center justify-between">
+                                    <div className="flex items-center justify-between gap-2">
                                       <span className="text-[10.5px] font-black text-text-main block">{t('auto_exam_quiz_grade_out_of_10')}</span>
-                                      {stExam === -1 && (
-                                        <span className="text-[9.5px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 px-1.5 py-0.5 rounded">
-                                          {_t('مكانش فيه امتحان', 'No Exam', 'Keine Prüfung')}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div className="flex flex-wrap items-center gap-1">
                                       <button
                                         key={`exam-${st.id}-none`}
                                         type="button"
@@ -2726,7 +2464,7 @@ export const LessonControlModal: React.FC = () => {
                                             return next;
                                           });
                                         }}
-                                        className={`px-2 h-7 sm:h-6 rounded-lg sm:rounded-md text-[10.5px] sm:text-[9.5px] font-black flex items-center justify-center border transition-all cursor-pointer ${
+                                        className={`px-2 h-7 sm:h-6 rounded-lg sm:rounded-md text-[10.5px] sm:text-[9.5px] font-black flex items-center justify-center border transition-all cursor-pointer shrink-0 ${
                                           stExam === -1
                                             ? 'bg-amber-600 text-white border-amber-600 shadow-2xs scale-105'
                                             : 'bg-surface-hover text-text-muted border-surface-border hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -2735,6 +2473,8 @@ export const LessonControlModal: React.FC = () => {
                                       >
                                         {_t('مكانش فيه', 'None', 'Keins')}
                                       </button>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1">
                                       {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(score => (
                                         <button
                                           key={`exam-${st.id}-${score}`}
@@ -2750,7 +2490,7 @@ export const LessonControlModal: React.FC = () => {
                                               return next;
                                             });
                                           }}
-                                          className={`min-h-11 min-w-11 rounded-lg text-xs font-black flex items-center justify-center border transition-all cursor-pointer ${
+                                          className={`h-7 w-7 min-h-7 min-w-7 rounded-md text-[11px] font-black flex items-center justify-center border transition-all cursor-pointer ${
                                             stExam === score
                                               ? 'bg-primary text-white border-primary shadow-2xs scale-105'
                                               : 'bg-surface-hover text-text-muted border-surface-border hover:bg-slate-200'
@@ -3058,6 +2798,72 @@ export const LessonControlModal: React.FC = () => {
                           }
                         </span>
                       </button>
+                    {/* v2: cancel stays only as a small quiet red text line under Save. */}
+                    {selectedLesson.status !== 'completed' && selectedLesson.status !== 'cancelled' && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCancelPrompt(true)}
+                        className="w-full text-center text-[11px] font-bold text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 py-1.5 cursor-pointer flex items-center justify-center gap-1 transition-colors"
+                      >
+                        <Ban className="w-3 h-3" />
+                        <span>{t('auto_cancel_session')}</span>
+                      </button>
+                    )}
+
+              {/* CANCELLATION PROMPT BOX */}
+                {showCancelPrompt && (
+                  <div className="mt-2.5 p-3 bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/50 rounded-xl space-y-2 animate-fade-in">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-black uppercase text-red-600 dark:text-red-400 flex items-center gap-1">
+                        <AlertCircle className="w-3.5 h-3.5" />
+                        <span>{t('auto_confirm_lesson_cancellation')}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowCancelPrompt(false)}
+                        className="text-red-600/70 hover:text-red-600 dark:text-red-400/70 dark:hover:text-red-400 p-1 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <p className="text-[11px] text-red-800 dark:text-red-300">
+                      {t('auto_are_you_sure_you_want_to_cance')}
+                    </p>
+
+                    <textarea
+                      rows={2}
+                      value={cancelReasonNote}
+                      onChange={(e) => setCancelReasonNote(e.target.value)}
+                      placeholder={t('auto_enter_cancellation_reason_opt')}
+                      className="w-full p-2 bg-white dark:bg-slate-900 border border-red-200 dark:border-red-900/50 rounded-lg text-xs text-text-main placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-red-500/20"
+                    />
+
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowCancelPrompt(false)}
+                        className="px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
+                      >
+                        {t('auto_back')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsTimerRunning(false);
+                          endActiveLessonTimer();
+                          storage.removeItem(`dl_draft_report_${selectedLesson.id}`);
+                          cancelLesson(selectedLesson.id, cancelReasonNote);
+                          setShowCancelPrompt(false);
+                        }}
+                        className="px-3 py-1.5 bg-red-600 hover:bg-red-700 active:scale-95 text-white font-black text-xs rounded-lg shadow-2xs cursor-pointer flex items-center gap-1 transition-all"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>{t('auto_yes_cancel_lesson')}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
                     </div>
                   </form>
                 );

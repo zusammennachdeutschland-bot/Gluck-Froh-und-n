@@ -955,8 +955,8 @@ export const calculateDuePaymentCycles = (
  * LIST ONLY — this never creates, edits or deletes a payment record.
  *
  * Guarded against messaging a parent a wrong amount: cycles whose group
- * has no usable price (getStudentCyclePricing silently invents 2400/300
- * in that case) and cycles flagged needsPricingReview (an unresolved
+ * has no usable price (getStudentCyclePricing returns 0 in that case)
+ * and cycles flagged needsPricingReview (an unresolved
  * historical fee means the amount may be incomplete) are left out.
  */
 export const getDuePaymentReminders = (
@@ -1082,13 +1082,19 @@ function lGroupMatches(a?: string, b?: string): boolean {
  * 1. Group Settings take precedence whenever a student belongs to a group:
  *    - Mode 1: Per Session (دفع بالحصة): group.paymentCycle === 'per_lesson'
  *      cycleLength = 1
- *      pricePerSession = group.pricePerSession || 300
+ *      pricePerSession = group.pricePerSession || 0
  *      amountDue = pricePerSession
  * 
  *    - Mode 2: Package Cycle (دفع بالدورة كل 4 أو 8 حصص): group.paymentCycle === 'monthly' or package
  *      cycleLength = group.sessionCount || 4
- *      amountDue = group.monthlyPackagePrice || (group.pricePerSession ? group.pricePerSession * cycleLength : 2400)
+ *      amountDue = group.monthlyPackagePrice || (group.pricePerSession ? group.pricePerSession * cycleLength : 0)
  *      pricePerSession = Math.round(amountDue / (cycleLength || 1))
+ *
+ * NOTE (2026-12-01, Abdo's decision "صفر وأنا أكتب السعر بنفسي"): when no
+ * real price is recorded anywhere, the fallbacks are 0 — the program NEVER
+ * invents a price (the old 300 / 2400 defaults are gone). A 0 means "price
+ * missing": callers surface it via isGroupMissingPricing /
+ * getRealPricePerSession instead of showing an invented number.
  * 
  * 2. Explicit Student Override (individual student or custom bundle with price):
  *    - If student has custom bundle with custom price, use student's custom settings.
@@ -1122,12 +1128,12 @@ export const getStudentCyclePricing = (
 
     if (isGroupPerLessonFlag || isStudentExplicitPerLesson) {
       const cycleLength = 1;
-      const pricePerSession = group.pricePerSession || (group.monthlyPackagePrice && group.sessionCount && group.sessionCount > 1 ? Math.round(group.monthlyPackagePrice / group.sessionCount) : (group.monthlyPackagePrice || student.pricePerLesson || 300));
+      const pricePerSession = group.pricePerSession || (group.monthlyPackagePrice && group.sessionCount && group.sessionCount > 1 ? Math.round(group.monthlyPackagePrice / group.sessionCount) : (group.monthlyPackagePrice || student.pricePerLesson || 0));
       const amountDue = pricePerSession;
       return { cycleLength, amountDue, pricePerSession, isCustomOverride: false };
     } else {
       const cycleLength = Math.max(2, group.sessionCount || 4);
-      const amountDue = group.monthlyPackagePrice || (group.pricePerSession ? group.pricePerSession * cycleLength : 2400);
+      const amountDue = group.monthlyPackagePrice || (group.pricePerSession ? group.pricePerSession * cycleLength : 0);
       const pricePerSession = Math.round(amountDue / (cycleLength || 1));
       return { cycleLength, amountDue, pricePerSession, isCustomOverride: false };
     }
@@ -1142,7 +1148,7 @@ export const getStudentCyclePricing = (
     (student.notes && (student.notes.includes('بالحصة') || student.notes.toLowerCase().includes('per_lesson')))
   ) {
     const cycleLength = 1;
-    const pricePerSession = student.pricePerLesson || 300;
+    const pricePerSession = student.pricePerLesson || 0;
     const amountDue = pricePerSession;
     return { cycleLength, amountDue, pricePerSession, isCustomOverride: true };
   }
@@ -1152,7 +1158,7 @@ export const getStudentCyclePricing = (
 
   if (hasExplicitCustomBundle) {
     const cycleLength = student.bundleSize || 4;
-    const amountDue = student.customBundlePrice || (student.pricePerLesson ? student.pricePerLesson * cycleLength : 2400);
+    const amountDue = student.customBundlePrice || (student.pricePerLesson ? student.pricePerLesson * cycleLength : 0);
     const pricePerSession = Math.round(amountDue / (cycleLength || 1));
     return { cycleLength, amountDue, pricePerSession, isCustomOverride: true };
   }
@@ -1165,7 +1171,7 @@ export const getStudentCyclePricing = (
     plan === '8_lessons' ? 8 : 
     plan === '12_lessons' ? 12 : 4
   ));
-  const pricePerSession = student.pricePerLesson || 300;
+  const pricePerSession = student.pricePerLesson || 0;
   const amountDue = isPerLesson ? pricePerSession : (
     student.customBundlePrice !== undefined && student.customBundlePrice !== null && student.customBundlePrice > 0
       ? student.customBundlePrice
@@ -1177,10 +1183,10 @@ export const getStudentCyclePricing = (
 
 /**
  * A group has NO usable price when it sets neither a package price nor a
- * per-lesson price. getStudentCyclePricing then silently invents 2400 (cycle)
- * or 300 (per-lesson) so downstream math never crashes — but that invented
- * number must never be shown to the teacher as if it were real. Callers
- * surface these groups as "needs pricing review" (PaymentAlertsCard,
+ * per-lesson price. getStudentCyclePricing then returns 0 (never an invented
+ * number) so downstream math never crashes — but that 0 must be surfaced to
+ * the teacher as "price missing", never shown as if it were a real price.
+ * Callers surface these groups as "needs pricing review" (PaymentAlertsCard,
  * parent-portal management page) instead.
  */
 export const isGroupMissingPricing = (
@@ -1194,8 +1200,8 @@ export const isGroupMissingPricing = (
 
 /**
  * X-P1-7: the per-session price from RECORDED prices only — same branches as
- * getStudentCyclePricing, but WITHOUT its invented 300 / 2400 fallbacks.
- * Returns null when no real price exists anywhere, so callers can show a
+ * getStudentCyclePricing. Returns null when no real price exists anywhere
+ * (getStudentCyclePricing returns 0 there), so callers can show a
  * "price missing" state (or prefill 0 in an editable amount field) instead
  * of inventing a number.
  */

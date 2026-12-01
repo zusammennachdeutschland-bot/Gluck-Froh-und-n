@@ -18,6 +18,7 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
+import { decideTemplateGameEnd } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -58,6 +59,9 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
   const [timerSeconds, setTimerSeconds] = useState(0);
   const [isTimerRunning, setIsTimerRunning] = useState(true);
   const [isGameCompleted, setIsGameCompleted] = useState(false);
+  // OLD-12 (2026-12-01): victory is gated on accuracy >= 60% — matching
+  // all pairs with too many wrong flips finishes the game, not a victory.
+  const [gamePassed, setGamePassed] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(gameConfig?.enableSoundFx ?? true);
   const { particles, popups, triggerCorrect, triggerWrong, triggerVictory } = useGameEffects();
 
@@ -84,26 +88,34 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
     };
   }, [isTimerRunning, isGameCompleted]);
 
-  // Check completion
+  // Check completion — OLD-12 (2026-12-01): the victory screen and the
+  // `passed` payload are gated on accuracy >= 60%; matching all pairs
+  // with too many wrong flips is a finished game, not a victory.
   useEffect(() => {
     if (cards.length > 0 && cards.every((c) => c.isMatched)) {
       setIsGameCompleted(true);
       setIsTimerRunning(false);
-      triggerVictory();
-      if (soundEnabled) {
-        playLernstudioSound('powerup_star');
-        playGermanVoiceFeedback('victory');
+      const pairs = Math.max(1, cards.length / 2);
+      const accuracy = Math.min(100, Math.round((pairs / Math.max(pairs, movesCount)) * 100));
+      const end = decideTemplateGameEnd(accuracy);
+      setGamePassed(end.passed);
+      if (end.showVictory) {
+        triggerVictory();
+        if (soundEnabled) {
+          playLernstudioSound('powerup_star');
+          playGermanVoiceFeedback('victory');
+        }
+      } else if (soundEnabled) {
+        playLernstudioSound('wrong');
       }
       if (!reportedRef.current && onGameComplete) {
         reportedRef.current = true;
-        const pairs = Math.max(1, cards.length / 2);
-        const accuracy = Math.min(100, Math.round((pairs / Math.max(pairs, movesCount)) * 100));
         onGameComplete({
           gameMode: 'memory',
           score: pairs * 100,
           maxScore: pairs * 100,
           accuracy,
-          passed: true,
+          passed: end.passed,
           durationSeconds: Math.max(1, timerSeconds),
           difficulty
         });
@@ -171,6 +183,7 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
       setTimerSeconds(0);
       setIsTimerRunning(true);
       setIsGameCompleted(false);
+      setGamePassed(false);
     },
     [cardsCount, set, language]
   );
@@ -225,7 +238,7 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
         </div>
       </div>
 
-      <GameEffectsOverlay particles={particles} popups={popups} showConfetti={isGameCompleted} />
+      <GameEffectsOverlay particles={particles} popups={popups} showConfetti={isGameCompleted && gamePassed} />
 
       {/* Main Board */}
       <div className="flex-1 p-4 sm:p-6 max-w-5xl mx-auto w-full flex flex-col items-center justify-center gap-4">
@@ -321,10 +334,14 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
       {isGameCompleted && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
           <div className="bg-slate-900 border-2 border-primary/60 rounded-3xl max-w-md w-full p-8 text-center shadow-2xl flex flex-col items-center gap-5 animate-scale-up">
-            <SharedVictoryTrophyArt className="w-24 h-24 rounded-3xl shadow-xl border border-amber-400/30" />
+            {gamePassed && (
+              <SharedVictoryTrophyArt className="w-24 h-24 rounded-3xl shadow-xl border border-amber-400/30" />
+            )}
 
             <div>
-              <h2 className="text-2xl font-black text-white">أحسنت! أتممت مطابقة البطاقات بنجاح</h2>
+              <h2 className="text-2xl font-black text-white">
+                {gamePassed ? 'أحسنت! أتممت مطابقة البطاقات بنجاح' : 'انتهت اللعبة — حاول مرة أخرى'}
+              </h2>
               <div className="flex items-center justify-center gap-1 mt-3">
                 {[1, 2, 3].map((star) => (
                   <Star
