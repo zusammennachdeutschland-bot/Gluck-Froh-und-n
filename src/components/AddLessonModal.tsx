@@ -138,7 +138,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
       paymentStatus: type === 'offline' ? undefined : 'pending',
       amountDue: selectedGroup 
         ? (selectedGroup.paymentCycle === 'per_lesson' || selectedGroup.paymentModel === 'per_session'
-            ? (selectedGroup.pricePerSession || 200)
+            ? (selectedGroup.pricePerSession || 0)
             : Math.round((selectedGroup.monthlyPackagePrice || 1200) / (selectedGroup.sessionCount || 4)))
         : 250,
       amountPaid: 0,

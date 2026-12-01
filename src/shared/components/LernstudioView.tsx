@@ -198,8 +198,9 @@ export function recordRecentSetId(prevIds: readonly string[], setId: string): st
 
 export function loadRecentSetIds(): string[] {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return [];
-    const raw = window.localStorage.getItem(RECENT_SETS_STORAGE_KEY);
+    const storage = (globalThis as any).localStorage as Storage | undefined;
+    if (!storage) return [];
+    const raw = storage.getItem(RECENT_SETS_STORAGE_KEY);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -211,8 +212,9 @@ export function loadRecentSetIds(): string[] {
 
 export function saveRecentSetIds(ids: readonly string[]): void {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(RECENT_SETS_STORAGE_KEY, JSON.stringify([...ids].slice(0, MAX_RECENT_SETS)));
+    const storage = (globalThis as any).localStorage as Storage | undefined;
+    if (!storage) return;
+    storage.setItem(RECENT_SETS_STORAGE_KEY, JSON.stringify([...ids].slice(0, MAX_RECENT_SETS)));
   } catch {
     // Local-only history is best-effort; a full/blocked storage must never
     // break opening a set.

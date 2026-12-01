@@ -135,7 +135,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
     let targetGroupName = '';
     let targetStudentId = '';
     let targetStudentName = '';
-    let amountDue = 200;
+    let amountDue = 0;
     let grade = selectedGroup?.grade || selectedStudent?.grade || 'Grade 10';
 
     if (targetType === 'group') {
@@ -143,7 +143,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
       targetTitle = selectedGroup.name;
       targetGroupId = selectedGroup.id;
       targetGroupName = selectedGroup.name;
-      amountDue = selectedGroup.monthlyPackagePrice || selectedGroup.pricePerSession || 200;
+      amountDue = selectedGroup.monthlyPackagePrice || selectedGroup.pricePerSession || 0;
     } else {
       if (!selectedStudent) return;
       targetTitle = `Einzelunterricht - ${selectedStudent.name}`;
@@ -152,7 +152,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
       targetGroupId = selectedStudent.groupId;
       const grp = activeGroups.find(g => g.id === selectedStudent.groupId);
       targetGroupName = grp?.name || 'Einzelunterricht';
-      amountDue = grp?.pricePerSession || grp?.monthlyPackagePrice || 200;
+      amountDue = grp?.pricePerSession || grp?.monthlyPackagePrice || 0;
     }
 
     // 1. Check if a lesson already exists on this date & time for the same group/student
@@ -186,8 +186,8 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
         const pricing = st ? getStudentCyclePricing(st, grp) : null;
         const fee = pricing
           ? (pricing.cycleLength <= 1
-              ? (pricing.pricePerSession || 200)
-              : (pricing.amountDue || (pricing.pricePerSession ? pricing.pricePerSession * (grp?.sessionCount || 4) : 200)))
+              ? (pricing.pricePerSession || 0)
+              : (pricing.amountDue || (pricing.pricePerSession ? pricing.pricePerSession * (grp?.sessionCount || 4) : 0)))
           : amountDue;
         entries[stId] = { status: 'paid', amount: fee };
       }

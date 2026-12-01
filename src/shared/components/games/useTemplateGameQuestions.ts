@@ -53,6 +53,26 @@ export function isTemplateGamePassed(correctAttempts: number, totalAttempts: num
   return computeTemplateGameAccuracy(correctAttempts, totalAttempts) >= TEMPLATE_GAME_PASS_THRESHOLD;
 }
 
+export interface TemplateGameEndOutcome {
+  /** First-attempt accuracy >= 60%: the player genuinely passed. */
+  passed: boolean;
+  /** The victory screen may show only when `passed` is true. */
+  showVictory: boolean;
+}
+
+/**
+ * Shared end-of-game decision (OLD-12, 2026-12-01): the victory screen is
+ * gated on first-attempt accuracy >= TEMPLATE_GAME_PASS_THRESHOLD — a correct
+ * last answer alone never shows victory below 60%. `showVictory` is always
+ * identical to `passed`, so the screen and the completion payload can never
+ * disagree. Pure: the whole win rule is testable without a React/DOM harness
+ * (F-P2-19 / P1-14: replaces the old `.includes()` source pins).
+ */
+export function decideTemplateGameEnd(accuracy: number): TemplateGameEndOutcome {
+  const passed = accuracy >= TEMPLATE_GAME_PASS_THRESHOLD;
+  return { passed, showVictory: passed };
+}
+
 export interface TemplateQuestion {
   id: string;
   prompt: string;

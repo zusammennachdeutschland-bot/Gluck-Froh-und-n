@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
+import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle, getItemTranslation } from '../../../utils/lernstudioTranslations';
 import { getSetVocabularyItems, AdaptedVocabItem, createSeededRandom } from '../../../utils/lernstudioVocabularyAdapter';
@@ -136,10 +137,17 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
         if (enableSoundFx) playGermanVoiceFeedback('correct');
 
         if (currentIndex + 1 >= items.length) {
-          setIsVictory(true);
-          triggerVictory();
-          if (enableSoundFx) playGermanVoiceFeedback('victory');
-          reportCompletion(true, nextScore);
+          // OLD-12: victory gated on first-attempt accuracy >= 60%.
+          const end = decideTemplateGameEnd(computeTemplateGameAccuracy(solvedCountRef.current, items.length));
+          if (end.showVictory) {
+            setIsVictory(true);
+            triggerVictory();
+            if (enableSoundFx) playGermanVoiceFeedback('victory');
+          } else {
+            setIsGameOver(true);
+            if (enableSoundFx) playLernstudioSound('wrong');
+          }
+          reportCompletion(end.passed, nextScore);
         } else {
           const tid = setTimeout(() => {
             handleNextWord();

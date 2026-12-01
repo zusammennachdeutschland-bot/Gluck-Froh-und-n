@@ -5,7 +5,7 @@ import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/GameEffectsOverlay';
 import { ArrowLeft, Volume2, RotateCcw, Palette, Heart, Clock } from 'lucide-react';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
-import { TEMPLATE_GAME_PASS_THRESHOLD, TemplateChoice, useTemplateGameSession } from './useTemplateGameQuestions';
+import { decideTemplateGameEnd, TemplateChoice, useTemplateGameSession } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -149,14 +149,22 @@ export const LernstudioColorMasterGame: React.FC<Props> = ({
 
       scheduleTimeout(() => {
         if (currentIndex + 1 >= totalQuestions) {
-          setIsVictory(true);
-          safePlaySound('fanfare_victory');
-          safePlayVoiceFeedback('gewonnen');
-          triggerConfetti();
+          // OLD-12: victory is gated on first-attempt accuracy >= 60% - a correct
+          // last answer alone never shows victory below the threshold.
+          const end = decideTemplateGameEnd(getAccuracy());
+          if (end.showVictory) {
+            setIsVictory(true);
+            safePlaySound('fanfare_victory');
+            safePlayVoiceFeedback('gewonnen');
+            triggerConfetti();
+          } else {
+            setIsGameOver(true);
+            safePlaySound('wrong');
+          }
           reportCompletion({
             score: nextScore,
             maxScore: totalQuestions * 100,
-            passed: getAccuracy() >= TEMPLATE_GAME_PASS_THRESHOLD
+            passed: end.passed
           });
         } else {
           setCurrentIndex((prev) => prev + 1);
@@ -185,7 +193,7 @@ export const LernstudioColorMasterGame: React.FC<Props> = ({
           // BUG-11: a wrong last answer ends the game — it is not a victory,
           // and `passed` comes from first-attempt accuracy, not from finishing.
           setIsGameOver(true);
-          reportCompletion({ score, maxScore: totalQuestions * 100, passed: getAccuracy() >= TEMPLATE_GAME_PASS_THRESHOLD });
+          reportCompletion({ score, maxScore: totalQuestions * 100, passed: decideTemplateGameEnd(getAccuracy()).passed });
         } else {
           setCurrentIndex((prev) => prev + 1);
           setIsAnswerSubmitted(false);

@@ -368,7 +368,7 @@ export const LessonControlModal: React.FC = () => {
   // Payment Status & Receiving Account Controls (Integrated with Finance System)
   const [isLessonPaid, setIsLessonPaid] = useState<boolean>(selectedLesson?.paymentStatus === 'paid');
   const [paymentAmountInput, setPaymentAmountInput] = useState<number>(() => {
-    return selectedLesson?.amountPaid || selectedLesson?.amountDue || 200;
+    return selectedLesson?.amountPaid || selectedLesson?.amountDue || 0;
   });
   const [selectedReceivingAccountId, setSelectedReceivingAccountId] = useState<string>(() => {
     return financeAccounts.find(a => !a.deleted)?.id || 'acc_main_cash';
@@ -788,12 +788,12 @@ export const LessonControlModal: React.FC = () => {
   });
 
   const getCollectionFeeForStudent = (st?: Student): number => {
-    if (!st) return selectedLesson.amountDue || 200;
+    if (!st) return selectedLesson.amountDue || 0;
     const stPricing = getStudentCyclePricing(st, targetGroup);
     if (isPerLessonGroup || stPricing.cycleLength <= 1) {
-      return stPricing.pricePerSession || 200;
+      return stPricing.pricePerSession || 0;
     }
-    return stPricing.amountDue || (stPricing.pricePerSession ? stPricing.pricePerSession * cycleTotalSessions : 200);
+    return stPricing.amountDue || (stPricing.pricePerSession ? stPricing.pricePerSession * cycleTotalSessions : 0);
   };
 
   const handleUpdateSessionNumber = (newNumber: number) => {
@@ -838,7 +838,7 @@ export const LessonControlModal: React.FC = () => {
       // studentPayments entry written by the toggle/save path) still wins.
       setIsLessonPaid(resolveEffectiveLessonPaid(selectedLesson, activeLessonStudents.map((st) => st.id)));
       const pricing = targetStudent ? getStudentCyclePricing(targetStudent, targetGroup) : null;
-      const defaultAmt = selectedLesson.amountPaid || selectedLesson.amountDue || pricing?.amountDue || pricing?.pricePerSession || 200;
+      const defaultAmt = selectedLesson.amountPaid || selectedLesson.amountDue || pricing?.amountDue || pricing?.pricePerSession || 0;
       setPaymentAmountInput(defaultAmt);
       if (targetGroup?.defaultFinanceAccountId && financeAccounts.some(a => a.id === targetGroup.defaultFinanceAccountId && !a.deleted)) {
         setSelectedReceivingAccountId(targetGroup.defaultFinanceAccountId);
@@ -891,7 +891,7 @@ export const LessonControlModal: React.FC = () => {
     if (!selectedLesson) return;
 
     const targetAcc = selectedReceivingAccountId || financeAccounts.find(a => !a.deleted)?.id || 'acc_main_cash';
-    const amount = paymentAmountInput > 0 ? paymentAmountInput : (selectedLesson.amountDue || 200);
+    const amount = paymentAmountInput > 0 ? paymentAmountInput : (selectedLesson.amountDue || 0);
 
     // The toast reports whether anything was actually funded: an absent
     // student is never funded, so "mark all paid" on a group of only absent

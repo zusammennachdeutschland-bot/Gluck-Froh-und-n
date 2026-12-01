@@ -6,6 +6,7 @@ import {
   LernstudioGameCompletionPayload
 } from '../../../types/lernstudio';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
+import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle, getItemTranslation } from '../../../utils/lernstudioTranslations';
 import {
@@ -312,11 +313,18 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
       // Check if finished whole set
       if (currentTargetIndex + 1 >= items.length) {
         safeTimeout(() => {
-          setIsVictory(true);
-          if (gameConfig?.enableSoundFx !== false) playLernstudioSound('victory');
-          if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('victory');
-          triggerCelebration('نينجا الكلمات الأسطوري! 🥷✨', `النتيجة: ${nextScore} نقطة`);
-          reportResultOnce(nextScore, true);
+          // OLD-12: victory gated on first-attempt accuracy >= 60%.
+          const end = decideTemplateGameEnd(computeTemplateGameAccuracy(correctRef.current, correctRef.current + wrongRef.current));
+          if (end.showVictory) {
+            setIsVictory(true);
+            if (gameConfig?.enableSoundFx !== false) playLernstudioSound('victory');
+            if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('victory');
+            triggerCelebration('نينجا الكلمات الأسطوري! 🥷✨', `النتيجة: ${nextScore} نقطة`);
+          } else {
+            setIsGameOver(true);
+            if (gameConfig?.enableSoundFx !== false) playLernstudioSound('wrong');
+          }
+          reportResultOnce(nextScore, end.passed);
         }, 600);
       } else {
         safeTimeout(() => {

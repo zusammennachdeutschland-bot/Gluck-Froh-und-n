@@ -11,6 +11,7 @@ import {
   createSeededRandom
 } from '../../../utils/lernstudioVocabularyAdapter';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
+import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations } from '../../../utils/lernstudioTranslations';
 import { ArrowLeft, Volume2, RotateCcw, Eye } from 'lucide-react';
@@ -69,6 +70,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
   const [isAnswerSubmitted, setIsAnswerSubmitted] = useState(false);
   const [isCorrect, setIsCorrect] = useState<boolean | null>(null);
   const [isVictory, setIsVictory] = useState(false);
+  const [isGameOver, setIsGameOver] = useState(false);
 
   const currentItem = vocabItems[currentIndex];
   const choices = useMemo(() => {
@@ -78,7 +80,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
   }, [currentItem, allVocabPool, set.id, sessionNonce, currentIndex]);
 
   useEffect(() => {
-    if (gameConfig?.enableAudio !== false && currentItem && !isVictory) {
+    if (gameConfig?.enableAudio !== false && currentItem && !isVictory && !isGameOver) {
       const timer = setTimeout(() => {
         speakGermanText(currentItem.german);
       }, 300);
@@ -87,7 +89,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
         stopGermanSpeech();
       };
     }
-  }, [currentIndex, isVictory, currentItem, gameConfig?.enableAudio]);
+  }, [currentIndex, isVictory, isGameOver, currentItem, gameConfig?.enableAudio]);
 
   if (!currentItem || vocabItems.length === 0) {
     return (
@@ -102,13 +104,14 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
     if (completedRef.current || !onGameComplete) return;
     completedRef.current = true;
     const total = Math.max(1, vocabItems.length);
-    const accuracy = Math.min(100, Math.round((correctRef.current / total) * 100));
+    const accuracy = computeTemplateGameAccuracy(correctRef.current, total);
+    const end = decideTemplateGameEnd(accuracy);
     onGameComplete({
       gameMode: 'whats_in_box',
       score: Math.max(finalTeamScores[0], finalTeamScores[1]),
       maxScore: total * 100,
       accuracy,
-      passed: accuracy >= 50,
+      passed: end.passed,
       difficulty: gameConfig?.difficulty,
       teamScores: {
         [team1Name]: finalTeamScores[0],
@@ -118,7 +121,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
   };
 
   const handleSelectChoice = (choice: AdaptedVocabItem) => {
-    if (isAnswerSubmitted) return;
+    if (isAnswerSubmitted || isGameOver) return;
     setSelectedChoice(choice.id);
     setIsAnswerSubmitted(true);
 
@@ -137,10 +140,17 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
 
       const tid = setTimeout(() => {
         if (currentIndex + 1 >= vocabItems.length) {
-          setIsVictory(true);
-          if (gameConfig?.enableSoundFx !== false) playLernstudioSound('victory');
-          if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('victory');
-          triggerCelebration('انفتح الصندوق الذهبي! 📦', 'اكتملت المسابقة!');
+          // OLD-12: victory gated on first-attempt accuracy >= 60%.
+          const end = decideTemplateGameEnd(computeTemplateGameAccuracy(correctRef.current, vocabItems.length));
+          if (end.showVictory) {
+            setIsVictory(true);
+            if (gameConfig?.enableSoundFx !== false) playLernstudioSound('victory');
+            if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('victory');
+            triggerCelebration('انفتح الصندوق الذهبي! 📦', 'اكتملت المسابقة!');
+          } else {
+            setIsGameOver(true);
+            if (gameConfig?.enableSoundFx !== false) playLernstudioSound('wrong');
+          }
           reportFinish(nextScores);
         } else {
           setCurrentIndex((prev) => prev + 1);
@@ -159,9 +169,17 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
 
       const tid = setTimeout(() => {
         if (currentIndex + 1 >= vocabItems.length) {
-          setIsVictory(true);
-          if (gameConfig?.enableSoundFx !== false) playLernstudioSound('victory');
-          triggerCelebration('انتهت المسابقة! 📦');
+          // OLD-12: victory gated on first-attempt accuracy >= 60% - a wrong
+          // last answer never shows victory below the threshold.
+          const end = decideTemplateGameEnd(computeTemplateGameAccuracy(correctRef.current, vocabItems.length));
+          if (end.showVictory) {
+            setIsVictory(true);
+            if (gameConfig?.enableSoundFx !== false) playLernstudioSound('victory');
+            triggerCelebration('انتهت المسابقة! 📦');
+          } else {
+            setIsGameOver(true);
+            if (gameConfig?.enableSoundFx !== false) playLernstudioSound('wrong');
+          }
           reportFinish(teamScores);
         } else {
           setCurrentIndex((prev) => prev + 1);
@@ -190,6 +208,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
     setSelectedChoice(null);
     setIsCorrect(null);
     setIsVictory(false);
+    setIsGameOver(false);
   };
 
   const winningTeamName =
@@ -228,7 +247,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
       </div>
 
       {/* Main Stage */}
-      {!isVictory ? (
+      {!isVictory && !isGameOver ? (
         <div className="max-w-2xl w-full mx-auto my-auto space-y-5">
           <GameStageBanner
             mode="whats_in_box"
@@ -317,7 +336,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
             })}
           </div>
         </div>
-      ) : (
+      ) : isVictory ? (
         /* Victory Screen */
         <div className="max-w-md w-full mx-auto my-auto bg-surface border border-surface-border p-8 rounded-3xl text-center space-y-6 shadow-2xl animate-scale-up">
           <div className="flex justify-center">
@@ -328,6 +347,26 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
             <div className="text-xs font-bold text-text-muted space-y-1">
               <p>نقاط فريق 1: {teamScores[0]}</p>
               <p>نقاط فريق 2: {teamScores[1]}</p>
+            </div>
+          </div>
+          <div className="flex gap-3 justify-center">
+            <button onClick={handleRestart} className="px-6 py-3 bg-primary text-white rounded-2xl font-bold flex items-center gap-2 cursor-pointer">
+              <RotateCcw className="w-4 h-4" /> إعادة اللعب
+            </button>
+            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer">
+              القائمة الرئيسية
+            </button>
+          </div>
+        </div>
+      ) : (
+        /* Game Over Screen */
+        <div className="max-w-md w-full mx-auto my-auto bg-surface border border-surface-border p-8 rounded-3xl text-center space-y-6 shadow-2xl animate-scale-up">
+          <div className="space-y-2">
+            <h2 className="text-2xl font-black text-text-main">انتهت المسابقة — الدقة أقل من 60%، حاول مرة أخرى! 📦</h2>
+            <div className="text-xs font-bold text-text-muted space-y-1">
+              <p>نقاط فريق 1: {teamScores[0]}</p>
+              <p>نقاط فريق 2: {teamScores[1]}</p>
+              <p>الدقة: {computeTemplateGameAccuracy(correctRef.current, vocabItems.length)}%</p>
             </div>
           </div>
           <div className="flex gap-3 justify-center">

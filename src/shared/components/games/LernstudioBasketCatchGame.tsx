@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
+import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle, getItemTranslation } from '../../../utils/lernstudioTranslations';
 import {
@@ -230,11 +231,19 @@ export const LernstudioBasketCatchGame: React.FC<Props> = ({
             triggerCorrect(100, 'Gefangen!', curBasketX, 80);
 
             if (targetIndexRef.current + 1 >= items.length) {
-              isVictoryRef.current = true;
-              setIsVictory(true);
-              triggerVictory();
-              if (enableSoundFx) playGermanVoiceFeedback('victory');
-              reportCompletion(true, nextScore);
+              // OLD-12: victory gated on first-attempt accuracy >= 60%.
+              const end = decideTemplateGameEnd(computeTemplateGameAccuracy(correctCountRef.current, attemptsCountRef.current));
+              if (end.showVictory) {
+                isVictoryRef.current = true;
+                setIsVictory(true);
+                triggerVictory();
+                if (enableSoundFx) playGermanVoiceFeedback('victory');
+              } else {
+                isGameOverRef.current = true;
+                setIsGameOver(true);
+                if (enableSoundFx) playLernstudioSound('wrong');
+              }
+              reportCompletion(end.passed, nextScore);
               fallingWordsRef.current = [];
               setFallingWords([]);
               return;

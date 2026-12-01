@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
+import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle, getItemTranslation } from '../../../utils/lernstudioTranslations';
 import {
@@ -196,13 +197,20 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
       }
 
       if (targetIndex + 1 >= items.length) {
-        setIsVictory(true);
-        if (enableSoundFx) {
-          playLernstudioSound('victory');
-          playGermanVoiceFeedback('victory');
+        // OLD-12: victory gated on first-attempt accuracy >= 60%.
+        const end = decideTemplateGameEnd(computeTemplateGameAccuracy(correctRef.current, totalRef.current));
+        if (end.showVictory) {
+          setIsVictory(true);
+          if (enableSoundFx) {
+            playLernstudioSound('victory');
+            playGermanVoiceFeedback('victory');
+          }
+          triggerCelebration('انتصار أسطوري! تم تدمير جميع الأهداف الفضائية! 🚀');
+        } else {
+          setIsGameOver(true);
+          if (enableSoundFx) playLernstudioSound('wrong');
         }
-        triggerCelebration('انتصار أسطوري! تم تدمير جميع الأهداف الفضائية! 🚀');
-        reportCompletion(true, nextScores);
+        reportCompletion(end.passed, nextScores);
       } else {
         const tid = setTimeout(() => {
           setTargetIndex((prev) => prev + 1);

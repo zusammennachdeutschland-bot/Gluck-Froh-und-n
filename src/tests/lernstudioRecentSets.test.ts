@@ -45,7 +45,11 @@ assert.deepEqual(recordRecentSetId(['set_a'], '   '), ['set_a']);
 const many = ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8'];
 assert.equal(recordRecentSetId(many, 's9').length, MAX_RECENT_SETS);
 assert.equal(recordRecentSetId(many, 's9')[0], 's9');
-assert.ok(!recordRecentSetId(many, 's9').includes('s1'));
+// Newest-first: the 6 most recent stay (s9 + s1..s5); the oldest drop out.
+assert.ok(recordRecentSetId(many, 's9').includes('s1'));
+assert.ok(!recordRecentSetId(many, 's9').includes('s8'));
+assert.ok(!recordRecentSetId(many, 's9').includes('s7'));
+assert.ok(!recordRecentSetId(many, 's9').includes('s6'));
 
 // Round-trip through localStorage under the dl_ key.
 saveRecentSetIds(['set_b', 'set_a']);

@@ -6,6 +6,7 @@ import {
   LernstudioGameCompletionPayload
 } from '../../../types/lernstudio';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
+import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle, getItemTranslation } from '../../../utils/lernstudioTranslations';
 import {
@@ -292,10 +293,17 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
 
       // Check if finished all words
       if (targetIndex + 1 >= items.length) {
-        setIsVictory(true);
-        triggerVictory();
-        if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('victory');
-        reportFinishOnce(nextScore, true);
+        // OLD-12: victory gated on first-attempt accuracy >= 60%.
+        const end = decideTemplateGameEnd(computeTemplateGameAccuracy(correctRef.current, correctRef.current + wrongRef.current));
+        if (end.showVictory) {
+          setIsVictory(true);
+          triggerVictory();
+          if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('victory');
+        } else {
+          setIsGameOver(true);
+          if (gameConfig?.enableSoundFx !== false) playLernstudioSound('wrong');
+        }
+        reportFinishOnce(nextScore, end.passed);
       } else {
         timeoutsRef.current.push(
           setTimeout(() => {

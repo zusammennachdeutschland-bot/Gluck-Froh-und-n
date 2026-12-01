@@ -3900,7 +3900,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const oldIsPerLesson = isGroupPerLesson(existingGroup);
     const oldSessionCount = oldIsPerLesson ? 1 : (existingGroup.sessionCount || 4);
     const oldEffectivePrice = oldIsPerLesson
-      ? (existingGroup.pricePerSession || existingGroup.monthlyPackagePrice || 200)
+      ? (existingGroup.pricePerSession || existingGroup.monthlyPackagePrice || 0)
       : (existingGroup.monthlyPackagePrice || 1200);
     const oldDefaultPlan: PaymentPlanType = oldIsPerLesson
       ? 'per_lesson'
@@ -7625,7 +7625,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       toggleQuickPaymentStatus(existingPayment.id);
     } else {
       // Create payment record and mark as paid
-      const fee = targetSt.monthlyFee || 200;
+      // No-fee rule (Abdo 2026-12-01): never invent 200 EGP. A student with
+      // no monthly fee gets amount 0; the record stays visible in Finance so
+      // he can type the real price himself. The finance transaction below is
+      // already guarded by `fee > 0`, so no invented income is recorded.
+      const fee = targetSt.monthlyFee || 0;
       const grp = groups.find(g => g.id === targetSt.groupId);
       const targetAccountId = financeAccounts.find(a => !a.deleted)?.id || 'acc_main_cash';
       const newPayId = `pay_st_${studentId}_${Date.now()}`;

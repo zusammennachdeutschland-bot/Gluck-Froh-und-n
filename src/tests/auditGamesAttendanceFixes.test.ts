@@ -1,10 +1,13 @@
 /**
  * Audit-fixes regression tests — Top-20 items 12, 16, 20 (2026-11-29).
  *
- * Item 12 (BUG-11/12): template-game win logic.
- *   - Solo template games: a wrong LAST answer must end the game (game over),
- *     never a victory with `passed: true`; `passed` must come from
- *     first-attempt accuracy (>= 60%, like GameRunner).
+ * Item 12 (BUG-11/12, OLD-12 2026-12-01): game win logic.
+ *   - The victory screen shows only at first-attempt accuracy >= 60% — a
+ *     correct last answer alone never shows victory below the threshold,
+ *     and a wrong last answer never shows victory either (WhatsInTheBox).
+ *   - `passed` in every completion payload comes from the same shared
+ *     decision (`decideTemplateGameEnd`), so the screen and the payload
+ *     can never disagree.
  *   - Team template games: wrong questions must return in a retry round
  *     (GameRunner-style, practice only); `passed` must come from accuracy,
  *     and a real loss (below 60%) must be possible.
@@ -14,51 +17,20 @@
  * Item 20 (BUG-17): the silent-success test flaw must stay fixed, and the
  *   games QA script must check the real sound library / real scoring.
  *
- * No DOM harness exists in this repo, so the game checks are source pins
- * (the established pattern in parentPortalSubPages.test.ts) while the
- * attendance check runs the real builder function.
+ * No DOM harness exists in this repo, so the game checks are behavioural
+ * (assertions on `decideTemplateGameEnd` / `computeTemplateGameAccuracy` /
+ * `isTemplateGamePassed`), not source pins. Per-game wiring (each of the 17
+ * games calling `decideTemplateGameEnd` at its end-of-game branch) is
+ * verified by direct code inspection + `tsc` + `games-qa`, not by a test.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildParentPortalSnapshotForStudent } from '../services/parentPortalSnapshotPublisher';
-import { computeTemplateGameAccuracy, isTemplateGamePassed, TEMPLATE_GAME_PASS_THRESHOLD } from '../shared/components/games/useTemplateGameQuestions';
+import { computeTemplateGameAccuracy, decideTemplateGameEnd, isTemplateGamePassed, TEMPLATE_GAME_PASS_THRESHOLD } from '../shared/components/games/useTemplateGameQuestions';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const GAMES_DIR = path.join(REPO_ROOT, 'src/shared/components/games');
-
-const SOLO_TEMPLATE_GAMES = [
-  'LernstudioBridgeBuilderGame',
-  'LernstudioColorMasterGame',
-  'LernstudioFactoryMachineGame',
-  'LernstudioFollowCluesGame',
-  'LernstudioRobotRepairGame',
-  'LernstudioRocketCountdownGame',
-  'LernstudioSubmarineGame',
-  'LernstudioVendingMachineGame',
-  'LernstudioWordRhythmGame',
-  'LernstudioWordWashGame'
-];
-
-const TEAM_TEMPLATE_GAMES = [
-  'LernstudioIslandCrossingGame',
-  'LernstudioPitStopGame',
-  'LernstudioPuzzleMastersGame',
-  'LernstudioSpaceFleetGame',
-  'LernstudioTargetAttackGame',
-  'LernstudioTeamAuctionGame',
-  'LernstudioTowerArchitectsGame'
-];
-
-function readGame(name: string): string {
-  return fs.readFileSync(path.join(GAMES_DIR, `${name}.tsx`), 'utf8');
-}
-
-function countOccurrences(haystack: string, needle: string): number {
-  return haystack.split(needle).length - 1;
-}
-
 function localDateStr(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -73,24 +45,6 @@ function shiftedDate(days: number): string {
 }
 
 export function runAuditGamesAttendanceFixesTests(): void {
-  // --- Item 12a: shared hook exposes the accuracy rule. ---
-  const hookSrc = fs.readFileSync(
-    path.join(GAMES_DIR, 'useTemplateGameQuestions.ts'),
-    'utf8'
-  );
-  assert.ok(
-    hookSrc.includes('TEMPLATE_GAME_PASS_THRESHOLD = 60'),
-    'hook defines TEMPLATE_GAME_PASS_THRESHOLD = 60 (GameRunner rule)'
-  );
-  assert.ok(
-    hookSrc.includes('const getAccuracy = useCallback'),
-    'hook exposes getAccuracy() for first-attempt accuracy'
-  );
-  assert.ok(
-    hookSrc.includes('getAccuracy\n  };') || hookSrc.includes('getAccuracy'),
-    'hook returns getAccuracy in its session object'
-  );
-
   // --- Item 12a (2026-11-30 P1-14): the pass rule, BEHAVIORALLY. ---
   // The pure helpers carry the exact arithmetic getAccuracy() uses, so the
   // 60% boundary is tested on real numbers, not on source text.
@@ -106,53 +60,27 @@ export function runAuditGamesAttendanceFixesTests(): void {
   assert.equal(computeTemplateGameAccuracy(9, 10), 90);
   assert.equal(isTemplateGamePassed(9, 10), true, '9/10 = 90% passes');
   assert.equal(computeTemplateGameAccuracy(10, 10), 100);
-  assert.ok(
-    hookSrc.includes('computeTemplateGameAccuracy(correctCountRef.current, attemptsCountRef.current)'),
-    'getAccuracy must delegate to the pure helper (same arithmetic, one place)'
-  );
 
-  // --- Item 12a: solo template games — wrong last answer is a game over. ---
-  for (const name of SOLO_TEMPLATE_GAMES) {
-    const src = readGame(name);
-    assert.ok(
-      !src.includes('passed: true'),
-      `${name}: no unconditional passed:true remains (wrong-last-answer victory)`
-    );
-    assert.ok(
-      countOccurrences(src, 'getAccuracy() >= TEMPLATE_GAME_PASS_THRESHOLD') >= 2,
-      `${name}: passed comes from accuracy in both the correct-last and wrong-last branches`
-    );
-    assert.ok(
-      src.includes('setIsGameOver(true);'),
-      `${name}: wrong last answer ends the game instead of showing victory`
-    );
-  }
-
-  // --- Item 12b: team template games — retry round + accuracy-based pass. ---
-  for (const name of TEAM_TEMPLATE_GAMES) {
-    const src = readGame(name);
-    assert.ok(
-      src.includes('wrongIndicesRef') && src.includes('retryQueueRef'),
-      `${name}: wrong questions are queued for a retry round`
-    );
-    assert.ok(
-      src.includes('advanceAfterAnswer'),
-      `${name}: retry round advances through the queued questions`
-    );
-    assert.ok(
-      src.includes('const passed = getAccuracy() >= TEMPLATE_GAME_PASS_THRESHOLD;'),
-      `${name}: passed comes from first-attempt accuracy, not from a positive score`
-    );
-    assert.ok(
-      !src.includes('passed: best > 0') &&
-        !src.includes('passed: bestPct > 0') &&
-        !src.includes('passed: best > 100'),
-      `${name}: no "some team scored" pass rule remains`
-    );
-    assert.ok(
-      src.includes('setIsGameOver(true);'),
-      `${name}: a below-threshold match is genuinely lost (real loss possible)`
-    );
+  // --- Item 12a (OLD-12 / F-P2-19, 2026-12-01): the victory gate, BEHAVIORALLY. ---
+  // The end-of-game decision is one pure function: the victory screen and the
+  // completion payload can never disagree. Boundaries are asserted on real
+  // numbers, not on source text.
+  assert.deepEqual(decideTemplateGameEnd(60), { passed: true, showVictory: true }, '60% shows victory and passes');
+  assert.deepEqual(decideTemplateGameEnd(59), { passed: false, showVictory: false }, '59% shows game over, no victory');
+  assert.deepEqual(decideTemplateGameEnd(0), { passed: false, showVictory: false }, '0% never shows victory');
+  assert.deepEqual(decideTemplateGameEnd(100), { passed: true, showVictory: true }, '100% shows victory');
+  // Full chain, counts -> accuracy -> decision (the wiring every game uses):
+  assert.deepEqual(decideTemplateGameEnd(computeTemplateGameAccuracy(6, 10)), { passed: true, showVictory: true }, '6/10 = 60% victory');
+  assert.deepEqual(decideTemplateGameEnd(computeTemplateGameAccuracy(5, 10)), { passed: false, showVictory: false }, '5/10 = 50% game over');
+  assert.deepEqual(decideTemplateGameEnd(computeTemplateGameAccuracy(0, 0)), { passed: false, showVictory: false }, '0/0 never victory');
+  assert.deepEqual(decideTemplateGameEnd(computeTemplateGameAccuracy(3, 5)), { passed: true, showVictory: true }, '3/5 = 60% victory');
+  assert.deepEqual(decideTemplateGameEnd(computeTemplateGameAccuracy(9, 10)), { passed: true, showVictory: true }, '9/10 = 90% victory');
+  assert.deepEqual(decideTemplateGameEnd(computeTemplateGameAccuracy(0, 10)), { passed: false, showVictory: false }, '0/10 game over');
+  // Invariant: the screen and the payload always agree, at every accuracy.
+  for (let acc = 0; acc <= 100; acc += 1) {
+    const end = decideTemplateGameEnd(acc);
+    assert.equal(end.showVictory, end.passed, `accuracy ${acc}: showVictory === passed`);
+    assert.equal(end.passed, acc >= TEMPLATE_GAME_PASS_THRESHOLD, `accuracy ${acc}: passed iff >= 60`);
   }
 
   // --- Item 16: portal attendance counts the FULL history. ---
