@@ -382,7 +382,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
               disabled={isSpinning}
               className={`px-2.5 py-1 rounded-md font-bold text-[11px] sm:text-xs transition-all ${
                 !isMergeMode
-                  ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-xs'
+                  ? 'bg-primary text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
               }`}
             >
@@ -401,7 +401,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
               disabled={isSpinning}
               className={`px-2.5 py-1 rounded-md font-bold text-[11px] sm:text-xs transition-all flex items-center gap-1 ${
                 isMergeMode
-                  ? 'bg-indigo-600 text-white shadow-xs'
+                  ? 'bg-primary text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
               }`}
             >
@@ -540,7 +540,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
                     disabled={isSpinning}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition border ${
                       isSelected
-                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                        ? 'bg-primary text-white border-primary shadow-xs'
                         : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-indigo-300'
                     }`}
                   >
@@ -728,7 +728,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
               className={`w-full py-2.5 sm:py-3.5 px-4 sm:px-6 rounded-xl font-bold text-sm sm:text-base shadow-lg transition-all flex items-center justify-center gap-2 ${
                 isSpinning || eligibleStudents.length === 0
                   ? 'bg-slate-300 dark:bg-slate-800 text-slate-500 cursor-not-allowed'
-                  : 'bg-indigo-600 hover:bg-indigo-700 text-white active:scale-95 hover:shadow-indigo-500/25'
+                  : 'bg-primary hover:bg-primary-hover text-white active:scale-95 hover:shadow-primary/25'
               }`}
             >
               {isSpinning ? (

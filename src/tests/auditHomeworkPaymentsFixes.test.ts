@@ -122,7 +122,7 @@ async function run(): Promise<void> {
     assert.ok(fn.includes('return;'), 'must block marking paid without a price');
   });
   check('14: updateLessonPaymentStatus has no magic 200 and no date-only match', () => {
-    const fn = extractFunction(appCtx, 'const updateLessonPaymentStatus = (');
+    const fn = extractFunction(appCtx, 'const updateLessonPaymentStatus = useCallback((');
     assert.ok(!fn.includes('|| 200'), 'magic 200 fallback still present in updateLessonPaymentStatus');
     assert.ok(!fn.includes('matchesDate'), 'date-only payment matching must be gone');
     assert.ok(fn.includes('hasPrice'), 'must compute an explicit hasPrice guard');
@@ -381,9 +381,15 @@ async function run(): Promise<void> {
     const modal = read('src/components/LessonControlModal.tsx');
     const saveFn = extractFunction(modal, 'const handleSaveReport =');
     assert.ok(saveFn.includes('delete finalStudentPerformance[st.id]'), 'absent student performance must be stripped on save');
-    assert.ok(saveFn.includes('absentBlocksAutoPaid'), 'group payment map must check attendance before offline auto-paid');
-    assert.ok(saveFn.includes("finalStudentAttendance[st.id] === 'absent'"), 'the block must key on absent attendance');
-    assert.ok(saveFn.includes('isSingleStudentAbsent && (isQuick || isPerLessonGroup)'), 'single-student auto-paid must be blocked for absent per-lesson/quick lessons');
+    // Unconditional absent-wins rule (replaces the old per-lesson-only
+    // 'absentBlocksAutoPaid' carve-out — absentPaymentGuard.test.ts forbids
+    // that string): every group-map entry goes through
+    // resolveAbsentSafeStudentPayment, which returns pending/0 for an
+    // absent student BEFORE any offline auto-paid default applies.
+    assert.ok(saveFn.includes('resolveAbsentSafeStudentPayment('), 'group payment map must check attendance before offline auto-paid');
+    assert.ok(saveFn.includes('finalStudentAttendance[st.id],'), 'the map must pass each student attendance into the absent-safe resolver');
+    assert.ok(saveFn.includes('const singleEffectivePaid = isSingleStudentAbsent'), 'single-student auto-paid must be blocked for absent students');
+    assert.ok(saveFn.includes("singleEffectivePaid ? 'paid' : (selectedLesson.paymentStatus || 'pending')"), 'the saved header status must follow the absent-safe effective paid flag');
   });
   check('P1-5: StartLessonNow instant save carries paid studentPayments for offline', () => {
     const modal = read('src/components/StartLessonNowModal.tsx');

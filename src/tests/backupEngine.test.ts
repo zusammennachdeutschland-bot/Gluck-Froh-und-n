@@ -6,7 +6,12 @@ import {
   decryptBackupData,
   hasBackupSection,
   applyPartialBackupSections,
+  sweepPurgedIdsFromReplace,
+  mergeBackupPayloadIntoWorkspace,
   ALL_BACKUP_CATEGORIES,
+  MAX_BACKUP_FILE_SIZE_BYTES,
+  isBackupFileSizeValid,
+  checkBackupPayloadSize,
 } from '../utils/backupEngine';
 import { shouldRetainLessonInActiveWindow } from '../utils/lessonUtils';
 import { isDateMatchingGroupRecurrence } from '../utils/scheduleUtils';
@@ -276,6 +281,131 @@ export async function runBackupEngineTests(): Promise<{ passed: boolean; log: st
   assert.equal(sanitizedSessions.data.activeLessonSessionState?.session?.lessonId, 'les_ip');
   assert.equal(sanitizedSessions.data.activeLessonSessionState?.updatedAt, 999999);
   log.push('[PASS] validateAndSanitizeBackupPayload preserves in_progress, pending_action, completed, cancelled, scheduled & activeLessonSessionState');
+
+  // 11. X-P2-7: a backup payload over MAX_BACKUP_FILE_SIZE_BYTES is refused/warned before export
+  const smallPayload = { app: 'TeacherAssistant', version: '2.5.0', data: { students: [{ id: 's1', name: 'Omar' }] } };
+  const small = checkBackupPayloadSize(smallPayload);
+  assert.equal(small.exportable, true);
+  assert.equal(isBackupFileSizeValid(small.sizeBytes), true);
+  // Compact serialization: no pretty-print whitespace inflating the file
+  assert.equal(small.jsonString, JSON.stringify(smallPayload));
+  assert.equal(small.jsonString.includes('\n  '), false);
+
+  // Oversized payload: one field padded past the 25MB limit
+  const oversizedPayload = { app: 'TeacherAssistant', version: '2.5.0', data: { notes: 'x'.repeat(MAX_BACKUP_FILE_SIZE_BYTES + 1024) } };
+  const oversized = checkBackupPayloadSize(oversizedPayload);
+  assert.equal(oversized.sizeBytes > MAX_BACKUP_FILE_SIZE_BYTES, true);
+  assert.equal(oversized.exportable, false);
+  assert.equal(isBackupFileSizeValid(oversized.sizeBytes), false);
+  log.push('[PASS] X-P2-7: a backup payload over MAX_BACKUP_FILE_SIZE_BYTES is refused/warned before export (compact serialization + pre-write size check)');
+
+  // 12. OLD-P1-12p: a replace-mode restore must not resurrect a permanently
+  // deleted payment or finance record. Merge mode already honours payment
+  // tombstones by id (mergeEntities, entityTypeName 'payment'), but the
+  // replace path copied data.payments + the five finance collections raw.
+  // The fix mirrors merge mode with the id-based sweepPurgedIdsFromReplace
+  // — type-agnostic, because the sanitizer coerces an unknown tombstone
+  // type (e.g. 'payment') to 'student' while keeping its id.
+  const purgedPaymentId = 'pay_purged_12p';
+  const livePaymentId = 'pay_live_12p';
+  const purgedTxId = 'tx_purged_12p';
+  const liveTxId = 'tx_live_12p';
+  const rawPurgedBackup: any = {
+    version: '2.0.0',
+    data: {
+      payments: [
+        { id: purgedPaymentId, studentId: 's1', status: 'paid', amountDue: 400, amountPaid: 400 },
+        { id: livePaymentId, studentId: 's1', status: 'paid', amountDue: 400, amountPaid: 400 },
+      ],
+      financeTransactions: [
+        { id: purgedTxId, type: 'income', amount: 400, categoryId: 'c1', accountId: 'a1', date: '2026-10-30' },
+        { id: liveTxId, type: 'income', amount: 400, categoryId: 'c1', accountId: 'a1', date: '2026-10-30' },
+      ],
+      recentlyDeleted: {
+        students: [],
+        groups: [],
+        lessons: [],
+        purgedRecords: [
+          { id: purgedPaymentId, type: 'payment', purgedAt: '2026-11-20T00:00:00.000Z', updatedAt: 1763600000000 },
+          { id: purgedTxId, type: 'financeTransactions', purgedAt: '2026-11-20T00:00:00.000Z', updatedAt: 1763600000000 },
+        ],
+      },
+    },
+  };
+  const purgedValidation = validateAndSanitizeBackupPayload(rawPurgedBackup);
+  assert.equal(purgedValidation.isValid, true);
+  // The sanitizer normalizes the unknown tombstone types but MUST keep the
+  // ids: if an id were dropped here, every sweep below would pass vacuously.
+  const sanitizedPurged: any[] = purgedValidation.data.recentlyDeleted?.purgedRecords || [];
+  assert.equal(sanitizedPurged.length, 2);
+  assert.deepEqual(sanitizedPurged.map((p: any) => p.id).sort(), [purgedPaymentId, purgedTxId].sort());
+  assert.equal(purgedValidation.data.payments.length, 2);
+  assert.equal(purgedValidation.data.financeTransactions.length, 2);
+
+  // (a) Replace-mode sweep (the fix): drops the purged records, keeps the
+  // live ones — on the exact sanitized tombstones the restore path sees.
+  assert.deepEqual(
+    sweepPurgedIdsFromReplace(purgedValidation.data.payments, sanitizedPurged).map((p: any) => p.id),
+    [livePaymentId]
+  );
+  assert.deepEqual(
+    sweepPurgedIdsFromReplace(purgedValidation.data.financeTransactions, sanitizedPurged).map((t: any) => t.id),
+    [liveTxId]
+  );
+  // Same for another finance collection, driven straight by its tombstone.
+  assert.deepEqual(
+    sweepPurgedIdsFromReplace(
+      [{ id: 'acc_purged' }, { id: 'acc_live' }],
+      [{ id: 'acc_purged', type: 'financeAccounts', purgedAt: '2026-11-20T00:00:00.000Z', updatedAt: 1763600000000 } as any]
+    ).map((a) => a.id),
+    ['acc_live']
+  );
+  // Edge cases: no tombstones -> copy with same contents; undefined incoming -> [].
+  assert.deepEqual(sweepPurgedIdsFromReplace([{ id: 'x' }], []), [{ id: 'x' }]);
+  assert.deepEqual(sweepPurgedIdsFromReplace(undefined, sanitizedPurged), []);
+  assert.deepEqual(sweepPurgedIdsFromReplace([{ id: 'x' }], undefined), [{ id: 'x' }]);
+  // Does not mutate the incoming array.
+  const paymentsBefore = purgedValidation.data.payments.map((p: any) => p.id);
+  sweepPurgedIdsFromReplace(purgedValidation.data.payments, sanitizedPurged);
+  assert.deepEqual(purgedValidation.data.payments.map((p: any) => p.id), paymentsBefore);
+
+  // (b) Merge-mode parity pin: mergeBackupPayloadIntoWorkspace drops the
+  // same purged payment + finance transaction (the mechanism the fix mirrors).
+  const emptyWorkspace: any = {
+    students: [],
+    groups: [],
+    lessons: [],
+    payments: [],
+    financeTransactions: [],
+    recentlyDeleted: { students: [], groups: [], lessons: [], purgedRecords: [] },
+  };
+  const mergedPurged = mergeBackupPayloadIntoWorkspace(emptyWorkspace, rawPurgedBackup);
+  assert.equal(mergedPurged.isValid, true);
+  assert.deepEqual((mergedPurged.mergedWorkspace.payments || []).map((p: any) => p.id), [livePaymentId]);
+  assert.deepEqual((mergedPurged.mergedWorkspace.financeTransactions || []).map((t: any) => t.id), [liveTxId]);
+
+  // (c) Negative control — same backup WITHOUT tombstones: nothing is swept
+  // in either path, so the drops in (a)/(b) are tombstone-driven, not
+  // unconditional.
+  const rawNoTombstones: any = {
+    ...rawPurgedBackup,
+    data: {
+      ...rawPurgedBackup.data,
+      recentlyDeleted: { students: [], groups: [], lessons: [], purgedRecords: [] },
+    },
+  };
+  const noTombValidation = validateAndSanitizeBackupPayload(rawNoTombstones);
+  assert.equal(noTombValidation.isValid, true);
+  assert.deepEqual(
+    sweepPurgedIdsFromReplace(noTombValidation.data.payments, noTombValidation.data.recentlyDeleted?.purgedRecords)
+      .map((p: any) => p.id).sort(),
+    [livePaymentId, purgedPaymentId].sort()
+  );
+  const mergedNoTomb = mergeBackupPayloadIntoWorkspace(emptyWorkspace, rawNoTombstones);
+  assert.equal(mergedNoTomb.isValid, true);
+  assert.deepEqual((mergedNoTomb.mergedWorkspace.payments || []).map((p: any) => p.id).sort(), [livePaymentId, purgedPaymentId].sort());
+  assert.deepEqual((mergedNoTomb.mergedWorkspace.financeTransactions || []).map((t: any) => t.id).sort(), [liveTxId, purgedTxId].sort());
+  log.push('[PASS] OLD-P1-12p: replace-mode sweep drops purged payments/finance by tombstone id (merge-mode parity, negative control included)');
 
   return { passed, log };
 }

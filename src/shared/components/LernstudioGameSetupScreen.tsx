@@ -65,6 +65,13 @@ interface Props {
   onBack: () => void;
 }
 
+// X-P2-14 — the "Start game" button must be disabled when the set has zero
+// playable items, exactly like the question-type options already are.
+// Exported for tests.
+export function isGameStartDisabled(playablePoolCount: number): boolean {
+  return playablePoolCount === 0;
+}
+
 export const LernstudioGameSetupScreen: React.FC<Props> = ({
   set,
   gameModeId,
@@ -259,6 +266,10 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
   };
 
   const handleStartGame = () => {
+    // X-P2-14: never start a game with zero playable items — the runner
+    // would open a dead-end "no groups" screen. The Start button is also
+    // disabled at playablePoolCount === 0; this is the backstop.
+    if (isGameStartDisabled(playablePoolCount)) return;
     onStart({
       questionCount,
       questionType,
@@ -647,9 +658,9 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
             <button
               type="button"
               onClick={handleDetectCurrentClass}
-              className="px-3.5 py-1.5 bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-600 hover:to-yellow-600 text-slate-950 rounded-xl text-xs font-black shadow-md transition-all transform hover:scale-105 cursor-pointer inline-flex items-center gap-1.5"
+              className="px-3.5 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md transition-all transform hover:scale-105 cursor-pointer inline-flex items-center gap-1.5"
             >
-              <Zap className="w-3.5 h-3.5 fill-slate-950" />
+              <Zap className="w-3.5 h-3.5 fill-white" />
               <span>{t.currentClassBtn}</span>
             </button>
           </div>
@@ -814,7 +825,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                     onClick={() => setGameMode(m.id as any)}
                     className={`p-3 rounded-2xl text-xs font-black border transition-all cursor-pointer text-center ${
                       isSelected
-                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm scale-105'
+                        ? 'bg-primary text-white border-primary shadow-sm scale-105'
                         : 'bg-surface-hover text-text-main border-surface-border hover:border-indigo-400'
                     }`}
                   >
@@ -1015,7 +1026,9 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
         <button
           type="button"
           onClick={handleStartGame}
-          className="flex-1 max-w-md py-2.5 px-6 bg-primary hover:bg-primary-hover text-white rounded-xl font-bold text-sm shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-2"
+          disabled={isGameStartDisabled(playablePoolCount)}
+          title={playablePoolCount === 0 ? (isRtl ? 'المجموعة فارغة — لا توجد عناصر قابلة للعب' : 'Set is empty — no playable items') : undefined}
+          className="flex-1 max-w-md py-2.5 px-6 bg-primary hover:bg-primary-hover text-white rounded-xl font-bold text-sm shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-primary"
         >
           <Play className="w-4 h-4 fill-current" />
           <span>{isRtl ? 'ابدأ اللعبة الآن' : 'Start Game Now'}</span>

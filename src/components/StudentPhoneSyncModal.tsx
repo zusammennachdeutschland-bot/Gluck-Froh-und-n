@@ -429,7 +429,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
               onClick={() => setStatusFilter('all')}
               className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between border ${
                 statusFilter === 'all'
-                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs font-extrabold'
+                  ? 'bg-primary text-white border-primary shadow-2xs font-extrabold'
                   : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
               }`}
             >
@@ -444,7 +444,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
               onClick={() => setStatusFilter('in_contacts')}
               className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between border ${
                 statusFilter === 'in_contacts'
-                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs font-extrabold'
+                  ? 'bg-primary text-white border-primary shadow-2xs font-extrabold'
                   : 'bg-emerald-50/60 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70 hover:bg-emerald-100/70'
               }`}
             >
@@ -703,8 +703,8 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
                         category === 'same_as_parent'
                           ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
                           : category === 'in_contacts'
-                          ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                          : 'bg-indigo-600 text-white hover:bg-indigo-700'
+                          ? 'bg-primary text-white hover:bg-primary-hover'
+                          : 'bg-primary text-white hover:bg-primary-hover'
                       }`}
                     >
                       {isSaving ? (
@@ -763,7 +763,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
             <button
               type="button"
               onClick={handleBatchSaveAll}
-              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold text-xs rounded-xl transition-all shadow-2xs flex items-center justify-center gap-1 cursor-pointer"
+              className="px-3 py-1.5 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs rounded-xl transition-all shadow-2xs flex items-center justify-center gap-1 cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>تسجيل غير المسجلين بالكونتاكتس ({counts.in_app_only})</span>

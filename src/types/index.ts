@@ -1910,7 +1910,9 @@ export interface GrainLessonMetadata {
   shareAccessClassificationPart2?: GrainShareAccessClassification;
   groupId?: string;
   source: string;
-  matchingStatus: 'confirmed';
+  // X-P2-4: a match may be 'unconfirmed' (recorded without evidence) —
+  // never stamp it 'confirmed' without real evidence.
+  matchingStatus: 'confirmed' | 'unconfirmed';
   matchedAutomatically?: boolean;
   learnedRecurringRuleId?: string;
   part2StartGapMinutes?: number;

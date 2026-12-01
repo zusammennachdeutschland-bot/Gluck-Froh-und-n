@@ -1,4 +1,7 @@
-import { LernstudioSet, LernstudioItem } from '../types/lernstudio';
+import { LernstudioSet, LernstudioSetKind, LernstudioItem } from '../types/lernstudio';
+import type { HomeworkContentSource } from './homeworkTypes';
+import { hasGrammarContent, isGrammarSet, isPureGrammarSet } from './grammarEngine';
+import { isVerbGroupSet } from './verbGroupSync';
 
 export type AppLanguage = 'ar' | 'en' | 'de';
 
@@ -1476,12 +1479,34 @@ export function matchesGradeFilter(set: Partial<LernstudioSet>, gradeFilterId: s
   const setTopic = (set.topic || '').toLowerCase();
   const fullText = `${setGrade} ${setTitle} ${setTopic}`;
 
-  return (
-    targetGrade.keywords.some((kw) => fullText.includes(kw.toLowerCase())) ||
-    fullText.includes(`grade ${targetGrade.num}`) ||
-    fullText.includes(`جريد ${targetGrade.num}`) ||
-    fullText.includes(`klasse ${targetGrade.num}`)
-  );
+  // X-P1-11: never match a grade by a bare digit substring. A '1' inside
+  // 'A1.2', '15' or 'Klasse 11' is not grade 1. A grade number only counts
+  // when it directly follows a grade word (grade / klasse / جريد / صف), or
+  // when the grade field itself is a bare number (e.g. grade: '3').
+  const mentionedGrades = new Set<number>();
+  for (const m of fullText.matchAll(/(?:grade|klasse|جريد|صف)\s*(\d{1,2})(?!\d)/g)) {
+    mentionedGrades.add(Number(m[1]));
+  }
+  const bareGrade = setGrade.trim().match(/^(\d{1,2})$/);
+  if (bareGrade) mentionedGrades.add(Number(bareGrade[1]));
+  if (mentionedGrades.has(targetGrade.num)) return true;
+
+  // Arabic ordinal words ('الأول' … 'السادس', 'المستوى الأول' …) only match
+  // as whole tokens, never as substrings.
+  const tokens = fullText.split(/[\s\-–—_,.;:()\/\\!؟?]+/).filter(Boolean);
+  const matchesKeyword = (kw: string): boolean => {
+    const kwTokens = kw.toLowerCase().split(/[\s\-–—_,.;:()\/\\!؟?]+/).filter(Boolean);
+    if (kwTokens.length === 0) return false;
+    if (kwTokens.length === 1) return tokens.includes(kwTokens[0]);
+    return tokens.some((_, i) => kwTokens.every((t, j) => tokens[i + j] === t));
+  };
+  return targetGrade.keywords.some((kw) => {
+    // Digit keywords ('1' … '6') are handled by the grade-number parse
+    // above; a bare digit must never match as a token either ('15' and
+    // 'A1.2' tokenise to '15' / 'a1' / '2', never to '1').
+    if (/^\d+$/.test(kw)) return false;
+    return matchesKeyword(kw);
+  });
 }
 
 /**
@@ -1521,3 +1546,52 @@ export function filterLernstudioSetsByQuery<T extends Partial<LernstudioSet>>(
   });
 }
 
+/**
+ * F-P1-8: the sets a homework content source can pick from in the set picker
+ * (LernstudioHomeworkModal). Pure verb-group sets are selectable from the
+ * vocab/mixed picker — they used to live in neither the vocab list (which
+ * excludes them) nor the grammar list (which needs grammar content), so the
+ * 'أفعال' (verb_group) filter chip always matched nothing.
+ */
+export function buildSelectableHomeworkSets(
+  sets: readonly LernstudioSet[],
+  contentSource: HomeworkContentSource
+): LernstudioSet[] {
+  if (contentSource === 'grammar') {
+    return sets.filter((s) => isGrammarSet(s) || hasGrammarContent(s));
+  }
+  // Vocab + mixed (the verb-library source shares this list, its dropdown is
+  // hidden): every set except pure grammar lessons — i.e. vocab sets plus
+  // pure verb-group sets.
+  return sets.filter((s) => !isPureGrammarSet(s) || isVerbGroupSet(s));
+}
+
+// Set-picker filters (online homework creation, LernstudioHomeworkModal):
+// resolve a set's kind even when setKind was never stored (older / builtin
+// sets), then newest first.
+export type HomeworkSetKindFilter = 'all' | LernstudioSetKind;
+
+export function resolveHomeworkSetKind(set: LernstudioSet): LernstudioSetKind {
+  if (set.setKind) return set.setKind;
+  if (isVerbGroupSet(set)) return 'verb_group';
+  if (isGrammarSet(set)) return 'grammar';
+  if (hasGrammarContent(set)) return 'mixed';
+  return 'vocab';
+}
+
+export function filterAndSortHomeworkSets(
+  source: readonly LernstudioSet[],
+  query: string,
+  kindFilter: HomeworkSetKindFilter
+): LernstudioSet[] {
+  const byQuery = filterLernstudioSetsByQuery(source, query);
+  const byKind =
+    kindFilter === 'all'
+      ? byQuery
+      : byQuery.filter((s) => resolveHomeworkSetKind(s) === kindFilter);
+  return [...byKind].sort((a, b) => {
+    const aTime = a?.createdAt ? Date.parse(a.createdAt) : NaN;
+    const bTime = b?.createdAt ? Date.parse(b.createdAt) : NaN;
+    return (Number.isNaN(bTime) ? 0 : bTime) - (Number.isNaN(aTime) ? 0 : aTime);
+  });
+}

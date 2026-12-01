@@ -1264,9 +1264,9 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handleDetectCurrentClass}
-                className="px-3.5 py-1.5 bg-gradient-to-r from-amber-400 to-yellow-500 hover:from-amber-500 hover:to-yellow-600 text-slate-950 rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-3.5 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5"
               >
-                <Zap className="w-3.5 h-3.5 fill-slate-950" />
+                <Zap className="w-3.5 h-3.5 fill-white" />
                 <span>{t.currentClassBtn}</span>
               </button>
             </div>
@@ -1493,9 +1493,9 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
               whileHover={{ scale: 1.01 }}
               whileTap={{ scale: 0.98 }}
               onClick={handleStartGame}
-              className="w-full py-4 bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-500 text-slate-950 rounded-2xl text-base font-black shadow-xl shadow-amber-500/20 cursor-pointer inline-flex items-center justify-center gap-2.5"
+              className="w-full py-4 bg-primary hover:bg-primary-hover text-white rounded-2xl text-base font-black shadow-xl shadow-primary/20 cursor-pointer inline-flex items-center justify-center gap-2.5"
             >
-              <Play className="w-5 h-5 fill-slate-950" />
+              <Play className="w-5 h-5 fill-white" />
               <span>{t.launchBoardBtn}</span>
             </motion.button>
           </div>
@@ -1620,7 +1620,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
               whileHover={{ scale: 1.04 }}
               whileTap={{ scale: 0.96 }}
               onClick={handleStartGame}
-              className="px-7 py-3.5 bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 rounded-2xl text-xs sm:text-sm font-black shadow-xl cursor-pointer inline-flex items-center gap-2"
+              className="px-7 py-3.5 bg-primary hover:bg-primary-hover text-white rounded-2xl text-xs sm:text-sm font-black shadow-xl cursor-pointer inline-flex items-center gap-2"
             >
               <RotateCcw className="w-4 h-4" />
               <span>{t.playNewGame}</span>

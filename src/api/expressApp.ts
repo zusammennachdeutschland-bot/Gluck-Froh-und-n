@@ -18,6 +18,7 @@ import {
   getAuthoritativeAssignment,
   getAuthoritativeShortLink,
   hasRevokedShortLinkForAssignment,
+  getAuthoritativeFirestore,
   getParentPortalToken,
   getParentPortalSnapshot,
   listSubmissionsByStudentId,
@@ -47,6 +48,7 @@ import {
   type ParentPortalDto,
   type ParentPortalHomeworkDtoRow
 } from '../shared/parentPortalTypes.js';
+import type { HomeworkLinkedRecording } from '../shared/homeworkTypes.js';
 import { getFamilyStudentIds } from '../shared/parentPortalToken.js';
 
 const app = express();
@@ -1556,6 +1558,316 @@ app.post('/api/parent/resolve', async (req, res) => {
   }
 });
 
+// PARENT PORTAL — B6 "I paid" (POST /api/parent/confirm-payment +
+// teacher list/handle endpoints below)
+// ============================================================================
+// The portal's read-only v1 is broken for this ONE button only: a parent
+// confirms they paid. The button changes NO number, status, or record —
+// it writes a NOTICE document (parent_payment_notices) that the teacher
+// sees in the portal management page and dismisses after recording the
+// payment himself. The write goes through the Admin SDK, which bypasses
+// firestore.rules entirely, so NO rules change is needed for the portal
+// write. Teacher list + "mark handled" go through Bearer-auth endpoints
+// (same pattern as GET /api/homework/submissions), so no rules change is
+// needed for those either. The parent response carries NO student data
+// and NO finance data — just { success: true }.
+
+export const PARENT_PAYMENT_NOTICES_COLLECTION = 'parent_payment_notices';
+
+/** One parent "I paid" notice — Firestore parent_payment_notices/{id}. */
+export interface ParentPaymentNotice {
+  id: string;
+  /** Portal token the confirmation came through (lets the teacher trace the link). */
+  token: string;
+  ownerUid: string;
+  studentId: string;
+  studentName: string;
+  /** Not known from the snapshot — always null for now. */
+  parentName: string | null;
+  /** Amount shown on the portal at confirm time — informational only. */
+  amountDue: number;
+  /** Snapshot payment.status at confirm time — informational only. */
+  paymentStatus: string;
+  createdAt: string;
+  handled: boolean;
+  handledAt: string | null;
+}
+
+/** Build the notice document for one confirmed payment (pure, testable). */
+export function buildParentPaymentNotice(input: {
+  id: string;
+  token: string;
+  ownerUid: string;
+  studentId: string;
+  studentName: string;
+  parentName?: string | null;
+  amountDue: number;
+  paymentStatus: string;
+  createdAt?: string;
+}): ParentPaymentNotice {
+  return {
+    id: String(input.id),
+    token: String(input.token),
+    ownerUid: String(input.ownerUid),
+    studentId: String(input.studentId),
+    studentName: String(input.studentName || ''),
+    parentName:
+      typeof input.parentName === 'string' && input.parentName.trim()
+        ? input.parentName.trim()
+        : null,
+    amountDue:
+      Number.isFinite(Number(input.amountDue)) && Number(input.amountDue) >= 0
+        ? Number(input.amountDue)
+        : 0,
+    paymentStatus: String(input.paymentStatus || 'pending'),
+    createdAt: input.createdAt || new Date().toISOString(),
+    handled: false,
+    handledAt: null
+  };
+}
+
+/** Normalize a raw notice doc (defensive read for the teacher list). */
+export function normalizeParentPaymentNotice(raw: any): ParentPaymentNotice | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '').trim();
+  const studentId = String(raw.studentId || '').trim();
+  const ownerUid = String(raw.ownerUid || '').trim();
+  if (!id || !studentId || !ownerUid) return null;
+  return {
+    id,
+    token: String(raw.token || ''),
+    ownerUid,
+    studentId,
+    studentName: String(raw.studentName || ''),
+    parentName:
+      typeof raw.parentName === 'string' && raw.parentName.trim()
+        ? raw.parentName.trim()
+        : null,
+    amountDue:
+      Number.isFinite(Number(raw.amountDue)) && Number(raw.amountDue) >= 0
+        ? Number(raw.amountDue)
+        : 0,
+    paymentStatus: String(raw.paymentStatus || 'pending'),
+    createdAt: String(raw.createdAt || ''),
+    handled: raw.handled === true,
+    handledAt: typeof raw.handledAt === 'string' ? raw.handledAt : null
+  };
+}
+
+/** Unhandled first, newest first — what the teacher sees on top. */
+export function sortParentPaymentNotices(
+  notices: ParentPaymentNotice[]
+): ParentPaymentNotice[] {
+  return [...notices].sort((a, b) => {
+    if (a.handled !== b.handled) return a.handled ? 1 : -1;
+    const at = Date.parse(a.createdAt || '') || 0;
+    const bt = Date.parse(b.createdAt || '') || 0;
+    if (bt !== at) return bt - at;
+    return String(a.id).localeCompare(String(b.id));
+  });
+}
+
+/** Unhandled notices of ONE student (dedupe check for confirm-payment). */
+async function listUnhandledParentPaymentNotices(
+  ownerUid: string,
+  studentId: string
+): Promise<ParentPaymentNotice[]> {
+  const db = getAuthoritativeFirestore();
+  // Single-field query (ownerUid) + in-code filter: no composite index
+  // needed (same pattern as listSubmissionsByStudentId in firebaseAdmin).
+  const snap = await db
+    .collection(PARENT_PAYMENT_NOTICES_COLLECTION)
+    .where('ownerUid', '==', String(ownerUid).trim())
+    .limit(100)
+    .get();
+  const out: ParentPaymentNotice[] = [];
+  for (const d of snap.docs || []) {
+    const n = normalizeParentPaymentNotice({ ...(d.data() || {}), id: d.id });
+    if (n && !n.handled && n.studentId === String(studentId).trim()) out.push(n);
+  }
+  return out;
+}
+
+app.post('/api/parent/confirm-payment', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+
+  const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+  if (!token) {
+    return res.status(404).json(PARENT_PORTAL_NOT_FOUND);
+  }
+  // Family token: the parent must have picked a child — confirming "for the
+  // family" would file the notice under the wrong child.
+  const requestedStudentId =
+    typeof req.body?.studentId === 'string' ? req.body.studentId.trim() : '';
+  let resolved: Awaited<ReturnType<typeof getParentPortalToken>>;
+  try {
+    resolved = await getParentPortalToken(token);
+  } catch (err) {
+    console.error('Parent portal confirm-payment token lookup failed:', err);
+    return res.status(500).json({
+      success: false,
+      error: 'تعذر إرسال التأكيد الآن — حاول مرة أخرى.'
+    });
+  }
+  if (resolved.status !== 'resolved' || !resolved.doc) {
+    return res.status(404).json(PARENT_PORTAL_NOT_FOUND);
+  }
+  const familyIds = getFamilyStudentIds(resolved.doc);
+  if (requestedStudentId) {
+    if (!familyIds.includes(requestedStudentId)) {
+      return res.status(404).json(PARENT_PORTAL_NOT_FOUND);
+    }
+  } else if (familyIds.length > 1) {
+    return res.status(400).json({
+      success: false,
+      error: 'اختار الطفل الأول — التأكيد لازم يكون لطالب محدد.'
+    });
+  }
+  const targetStudentId = requestedStudentId || familyIds[0];
+  // The snapshot is the source of the student name + the amount the parent
+  // saw. A missing snapshot still confirms (the link is valid) — the notice
+  // just carries an empty name and a 0 amount.
+  let snapshot: Awaited<ReturnType<typeof getParentPortalSnapshot>> = null;
+  try {
+    snapshot = await getParentPortalSnapshot(targetStudentId);
+  } catch (err) {
+    console.warn('Parent portal confirm-payment snapshot lookup failed:', err);
+    snapshot = null;
+  }
+  const studentName = String(snapshot?.student?.name || '');
+  const amountDue = Number(snapshot?.payment?.amountDue) || 0;
+  const paymentStatus = String(snapshot?.payment?.status || 'pending');
+  try {
+    const db = getAuthoritativeFirestore();
+    // Idempotent: one unhandled notice per student. A repeat tap (or a
+    // double-submit) returns success without filing a second notice.
+    const existing = await listUnhandledParentPaymentNotices(
+      resolved.doc.ownerUid,
+      targetStudentId
+    );
+    if (existing.length === 0) {
+      const notice = buildParentPaymentNotice({
+        id: `ppn_${crypto.randomUUID()}`,
+        token,
+        ownerUid: resolved.doc.ownerUid,
+        studentId: targetStudentId,
+        studentName,
+        parentName: null,
+        amountDue,
+        paymentStatus
+      });
+      await db.collection(PARENT_PAYMENT_NOTICES_COLLECTION).doc(notice.id).set(notice);
+    }
+    // Deliberately minimal: no student data, no finance data — just the
+    // confirmation. The button changes nothing on the portal itself.
+    return res.json({ success: true });
+  } catch (err) {
+    console.error('Parent portal confirm-payment write failed:', err);
+    return res.status(500).json({
+      success: false,
+      error: 'تعذر إرسال التأكيد الآن — حاول مرة أخرى.'
+    });
+  }
+});
+
+// Teacher-side: list "I paid" notices (Bearer auth, ownerUid-scoped —
+// same pattern as GET /api/homework/submissions). No firestore.rules
+// change: the Admin SDK reads, the teacher never reads Firestore directly.
+app.get('/api/parent/payment-notices', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const authHeader = String(req.headers.authorization || '');
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  if (!bearerToken) {
+    return res.status(401).json({
+      error: 'Unauthorized: Firebase Bearer token is required',
+      notices: []
+    });
+  }
+  const verification = await verifyFirebaseIdToken(bearerToken);
+  if (!verification.isValid || !verification.payload) {
+    return res.status(401).json({
+      error: `Unauthorized: ${verification.error || 'Invalid Firebase ID token'}`,
+      notices: []
+    });
+  }
+  const ownerUid = verification.payload.sub;
+  try {
+    const db = getAuthoritativeFirestore();
+    const snap = await db
+      .collection(PARENT_PAYMENT_NOTICES_COLLECTION)
+      .where('ownerUid', '==', ownerUid)
+      .limit(100)
+      .get();
+    const notices: ParentPaymentNotice[] = [];
+    for (const d of snap.docs || []) {
+      const n = normalizeParentPaymentNotice({ ...(d.data() || {}), id: d.id });
+      if (n) notices.push(n);
+    }
+    return res.json({ notices: sortParentPaymentNotices(notices) });
+  } catch (err: any) {
+    return res.status(err?.status || 500).json({
+      error: err?.message || 'Failed to list payment notices',
+      notices: []
+    });
+  }
+});
+
+// Teacher-side: mark ONE notice handled. Dismiss ONLY — this flips `handled`
+// on the notice doc and touches NO payment or finance record; Abdo records
+// the payment himself.
+app.post('/api/parent/payment-notices/:id/handle', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const authHeader = String(req.headers.authorization || '');
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  if (!bearerToken) {
+    return res.status(401).json({
+      success: false,
+      error: 'Unauthorized: Firebase Bearer token is required'
+    });
+  }
+  const verification = await verifyFirebaseIdToken(bearerToken);
+  if (!verification.isValid || !verification.payload) {
+    return res.status(401).json({
+      success: false,
+      error: `Unauthorized: ${verification.error || 'Invalid Firebase ID token'}`
+    });
+  }
+  const ownerUid = verification.payload.sub;
+  const noticeId = String(req.params.id || '').trim();
+  if (!noticeId) {
+    return res.status(400).json({ success: false, error: 'Notice id is required' });
+  }
+  try {
+    const db = getAuthoritativeFirestore();
+    const ref = db.collection(PARENT_PAYMENT_NOTICES_COLLECTION).doc(noticeId);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      return res.status(404).json({ success: false, error: 'Notice not found' });
+    }
+    const raw = snap.data() || {};
+    // Owner check first: a teacher must never dismiss another teacher's notice.
+    if (String(raw.ownerUid || '') !== ownerUid) {
+      return res.status(403).json({
+        success: false,
+        error: "Forbidden: Notice belongs to another teacher account"
+      });
+    }
+    await ref.set({
+      ...raw,
+      handled: true,
+      handledAt: new Date().toISOString()
+    });
+    return res.json({ success: true, id: noticeId });
+  } catch (err: any) {
+    return res.status(err?.status || 500).json({
+      success: false,
+      error: err?.message || 'Failed to mark notice handled'
+    });
+  }
+});
+
 /**
  * Build the parent portal DTO field-by-field (allowlist only).
  * Deliberately NOT derived from toPublicAssignmentDto: that DTO carries the
@@ -1573,11 +1885,38 @@ function assignmentDatePart(createdAt: unknown): string | null {
   return /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : null;
 }
 
+/**
+ * B7 — sanitize a linked recording for the parent DTO: allowlist only the
+ * five HomeworkLinkedRecording fields, and only when the URL is a real
+ * http(s) link. Anything else yields undefined, so the row renders exactly
+ * as before (no recording link). Pure — covered by portalPaymentNotice tests.
+ */
+export function sanitizePortalLinkedRecording(raw: unknown): HomeworkLinkedRecording | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const rec = raw as Record<string, unknown>;
+  const url = typeof rec.url === 'string' ? rec.url.trim() : '';
+  if (!/^https?:\/\//i.test(url)) return undefined;
+  const out: HomeworkLinkedRecording = {
+    id: typeof rec.id === 'string' ? rec.id.trim() : '',
+    url
+  };
+  if (typeof rec.title === 'string' && rec.title.trim()) out.title = rec.title.trim();
+  if (typeof rec.recordedAt === 'string' && rec.recordedAt.trim()) out.recordedAt = rec.recordedAt.trim();
+  if (typeof rec.sourcePlatform === 'string' && rec.sourcePlatform.trim()) {
+    out.sourcePlatform = rec.sourcePlatform.trim();
+  }
+  return out;
+}
+
 async function buildParentPortalDto(studentId: string, ownerUid: string): Promise<ParentPortalDto> {
   const snapshot = await getParentPortalSnapshot(studentId);
   // snapshot == null returns a DTO with empty fields, NOT a 404: the link is
   // valid, the teacher simply has not published data for this student yet.
   const dto = emptyParentPortalDto();
+  // F-P2-9: no snapshot published yet — there is no "last updated" to
+  // report, and stamping "now" here would show today's date for data
+  // that was never published. The page treats the empty stamp as stale.
+  dto.lastUpdatedAt = '';
 
   if (snapshot) {
     dto.student = {
@@ -1615,7 +1954,12 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       snapshot.feedback && typeof snapshot.feedback.text === 'string' && snapshot.feedback.text.trim()
         ? { text: String(snapshot.feedback.text) }
         : null;
-    dto.lastUpdatedAt = String(snapshot.lastUpdatedAt || new Date().toISOString());
+    // F-P2-9: never invent "now" for a missing/invalid stamp — an old or
+    // migrated snapshot without lastUpdatedAt keeps an empty stamp, and
+    // the page treats it as stale so the ">48h" badge can appear.
+    const stamp =
+      typeof snapshot.lastUpdatedAt === 'string' ? snapshot.lastUpdatedAt.trim() : '';
+    dto.lastUpdatedAt = stamp && !Number.isNaN(Date.parse(stamp)) ? stamp : '';
 
     // Redesign fields (all optional on old snapshots — sanitize defensively).
     const snapAny: any = snapshot as any;
@@ -1675,6 +2019,15 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       snapAny.lastPayment && snapAny.lastPayment.date && Number.isFinite(Number(snapAny.lastPayment.amount)) && Number(snapAny.lastPayment.amount) >= 0
         ? { date: String(snapAny.lastPayment.date), amount: Number(snapAny.lastPayment.amount) }
         : null;
+    // Payment history: same {date, amount} sanitization as lastPayment,
+    // newest first, max 5. Old snapshots lack the field → empty array.
+    dto.paymentHistory = (Array.isArray(snapAny.paymentHistory) ? snapAny.paymentHistory : [])
+      .slice(0, 5)
+      .map((p: any) => ({
+        date: String(p?.date || ''),
+        amount: Number(p?.amount)
+      }))
+      .filter((p: any) => p.date && Number.isFinite(p.amount) && p.amount >= 0);
     dto.homeworkCompletion =
       snapAny.homeworkCompletion &&
       Number.isFinite(Number(snapAny.homeworkCompletion.done)) &&
@@ -1737,10 +2090,15 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
           ? String(a.dueDate)
           : existing?.deadline || null;
       const shortId = a?.shortId ? String(a.shortId) : existing?.shortId || null;
+      // B7 — the linked recording (if the teacher set one) rides on the live
+      // assignment, not on the snapshot row: copy it sanitized into the row
+      // in BOTH branches below, so the portal can show "watch first, then solve".
+      const linkedRecording = sanitizePortalLinkedRecording(a?.linkedRecording);
       if (existing) {
         existing.title = title;
         existing.deadline = deadline;
         existing.shortId = shortId;
+        if (linkedRecording) existing.linkedRecording = linkedRecording;
       } else {
         rowsByAssignmentId.set(assignmentId, {
           assignmentId,
@@ -1752,7 +2110,8 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
           scorePercent: null,
           attempts: 0,
           completedAt: null,
-          shortId
+          shortId,
+          ...(linkedRecording ? { linkedRecording } : {})
         });
       }
     }
@@ -1772,6 +2131,11 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     if (!assignmentId) continue;
     const row = rowsByAssignmentId.get(assignmentId);
     if (!row) continue; // submission for an assignment the parent never sees — skip
+    // X-P1-8: a mid-solving save (status 'in_progress', completedAt '') is NOT
+    // a finished homework — only an explicitly 'completed' submission counts
+    // as done. Otherwise the parent portal shows "done ✅" for homework the
+    // child only started.
+    if (String(sub?.status || '') !== 'completed') continue;
     const rawScore =
       sub?.accuracyPercent !== undefined && sub?.accuracyPercent !== null
         ? Number(sub.accuracyPercent)
@@ -1779,11 +2143,19 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
           ? Number(sub.score)
           : null;
     row.done = true;
-    row.scorePercent = rawScore !== null && Number.isFinite(rawScore) ? rawScore : null;
     row.attempts = Math.max(row.attempts, Number(sub?.attemptNumber) || 1);
     const completedAt = sub?.completedAt ? String(sub.completedAt) : null;
+    // X-P2-1: submissions arrive newest-first, but scorePercent was
+    // overwritten on every iteration, so it ended up as the OLDEST attempt's
+    // score (40% then 90% showed 40%). Latest attempt wins — same guard as
+    // completedAt: only the newest completed submission sets the score.
     if (completedAt && (!row.completedAt || completedAt > row.completedAt)) {
       row.completedAt = completedAt;
+      row.scorePercent = rawScore !== null && Number.isFinite(rawScore) ? rawScore : null;
+    } else if (!row.completedAt && !completedAt && row.scorePercent === null) {
+      // Legacy completed submission with no completedAt: keep the first one
+      // seen (newest-first order) so a score is shown at all.
+      row.scorePercent = rawScore !== null && Number.isFinite(rawScore) ? rawScore : null;
     }
   }
 

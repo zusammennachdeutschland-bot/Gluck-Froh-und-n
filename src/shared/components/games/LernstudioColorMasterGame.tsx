@@ -334,7 +334,7 @@ export const LernstudioColorMasterGame: React.FC<Props> = ({
             </p>
           </div>
           <div className="flex gap-3 justify-center">
-            <button onClick={handleRestart} className="px-6 py-3 bg-purple-600 text-white rounded-2xl font-bold flex items-center gap-2 cursor-pointer">
+            <button onClick={handleRestart} className="px-6 py-3 bg-primary text-white rounded-2xl font-bold flex items-center gap-2 cursor-pointer">
               <RotateCcw className="w-4 h-4" /> إعادة اللعب
             </button>
             <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer">

@@ -1131,6 +1131,14 @@ export function registerZoomServerRoutes(
     };
     if (topic) patchBody.topic = topic;
     if (startTime) patchBody.start_time = startTime;
+    // OLD-ZOOM-REC: a pre-existing meeting updated via PATCH must get cloud
+    // auto-recording like a newly created one, or its recording never arrives
+    // via Grain. Only ever ADD it: when the caller does not ask for 'cloud',
+    // leave the setting untouched — never send 'none', which would switch off
+    // recording on a meeting that already had it.
+    if (req.body?.autoRecording === 'cloud') {
+      patchBody.settings.auto_recording = 'cloud';
+    }
 
     const apiRes = await performZoomFetch(`${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}`, {
       method: 'PATCH',

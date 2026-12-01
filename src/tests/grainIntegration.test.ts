@@ -425,6 +425,259 @@ async function runGrainIntegrationTests() {
   assert.equal(multiEval.matchStatus, 'multiple_possible_lessons');
   assert.equal(multiEval.candidates.length, 2);
 
+  // Case C2 (X-P2-3): a recording without duration fields gets ZERO duration
+  // points. Same evidence as the control below (standardized Zoom topic +
+  // close start time, 12 minutes after the 60-minute lesson's start), but
+  // no duration: the score must be exactly 14 points lower — the old code
+  // assumed 3600s = 60m and awarded +14 "Duration matches lesson" on a
+  // 60-minute lesson. The fixture is deliberately kept below the 100-point
+  // clamp so the 14-point difference is observable (a maxed-out fixture
+  // would hide it), and with no duration the recording must NOT be
+  // automatically matched on the strength of an invented duration.
+  const xp23Start = new Date(recStart.getTime() + 12 * 60000).toISOString();
+  const xp23Base: any = {
+    id: 'rec_xp23',
+    title: `Wednesday - ${recLocalTime} - Klasse 4 Gruppe A`,
+    startDatetime: xp23Start,
+    recordingUrl: 'https://grain.com/share/recording/rec_xp23',
+    sourcePlatform: 'zoom',
+    participantNames: []
+  };
+  const withDurationEval = evaluateRecordingMatchAgainstLessons(
+    { ...xp23Base, durationSeconds: 3600 },
+    sampleLessons,
+    sampleGroups,
+    groupStudents
+  );
+  const noDurationEval = evaluateRecordingMatchAgainstLessons(
+    { ...xp23Base, durationSeconds: 0 },
+    sampleLessons,
+    sampleGroups,
+    groupStudents
+  );
+  assert.equal(noDurationEval.suggestedLessonId, 'lesson_exact_1');
+  assert.equal(noDurationEval.candidates.length, 1);
+  const noDurationCandidate = noDurationEval.candidates[0];
+  const withDurationCandidate = withDurationEval.candidates[0];
+  assert.ok(
+    withDurationCandidate.evidence.reasons.some((r) =>
+      r.includes('Duration matches lesson (60m vs 60m)')
+    ),
+    'control recording with a real 60m duration must earn the duration points'
+  );
+  assert.equal(
+    withDurationCandidate.confidenceScore - noDurationCandidate.confidenceScore,
+    14,
+    'recording without duration fields must earn zero duration points (exactly -14 vs the 60m control)'
+  );
+  assert.ok(
+    !noDurationCandidate.evidence.reasons.some((r) => r.toLowerCase().includes('duration')),
+    'no duration reason may be recorded when Grain reported no duration'
+  );
+  assert.equal(
+    noDurationCandidate.evidence.durationMinutesRecording,
+    0,
+    'recording duration must be reported as unknown (0), never invented'
+  );
+
+  // Case C3 (X-P2-3): duration field missing entirely (not just 0) — same
+  // zero-points behaviour.
+  const missingDurationRec: any = {
+    ...xp23Base,
+    id: 'rec_missing_duration',
+    recordingUrl: 'https://grain.com/share/recording/rec_missing_duration'
+    // NOTE: no durationSeconds property at all (unlike the 0 above).
+  };
+  const missingDurationEval = evaluateRecordingMatchAgainstLessons(
+    missingDurationRec,
+    sampleLessons,
+    sampleGroups,
+    groupStudents
+  );
+  assert.equal(
+    withDurationCandidate.confidenceScore - missingDurationEval.candidates[0].confidenceScore,
+    14,
+    'recording with the duration field missing entirely must also earn zero duration points'
+  );
+  assert.ok(
+    !missingDurationEval.candidates[0].evidence.reasons.some((r) =>
+      r.toLowerCase().includes('duration')
+    ),
+    'no duration reason may be recorded when the duration field is missing'
+  );
+
+  // Case F-P2-15a: an already-linked recording reports the confidence its
+  // OWN link deserves — the recomputed candidate for the linked lesson —
+  // never the old hardcoded 100/high. Control: the same recording against
+  // the same lessons WITHOUT the link (standardized topic + 12m offset +
+  // 60m duration = 92, 'standardized_topic'); the linked result must carry
+  // exactly that score/level/tier/evidence, and must be below 100.
+  const fp215LinkedLesson: Lesson = {
+    ...sampleLessons[0],
+    recordingLink: 'https://grain.com/share/recording/rec_xp23',
+    grainMeta: {
+      recordingId: 'rec_xp23',
+      recordingTitle: `Wednesday - ${recLocalTime} - Klasse 4 Gruppe A`,
+      startTimestamp: xp23Start,
+      durationMinutes: 60,
+      recordingUrl: 'https://grain.com/share/recording/rec_xp23',
+      source: 'zoom',
+      matchingStatus: 'confirmed',
+      matchedAutomatically: true,
+      confirmedLessonId: 'lesson_exact_1',
+      lastSyncedAt: new Date().toISOString()
+    }
+  };
+  const fp215aEval = evaluateRecordingMatchAgainstLessons(
+    { ...xp23Base, durationSeconds: 3600 },
+    [fp215LinkedLesson, sampleLessons[1]],
+    sampleGroups,
+    groupStudents
+  );
+  assert.equal(fp215aEval.matchStatus, 'already_linked');
+  assert.equal(fp215aEval.suggestedLessonId, 'lesson_exact_1');
+  assert.equal(fp215aEval.confirmedLessonId, 'lesson_exact_1');
+  assert.equal(
+    fp215aEval.confidenceScore,
+    withDurationCandidate.confidenceScore,
+    'already-linked must report its own recomputed candidate score, not 100'
+  );
+  assert.ok(
+    fp215aEval.confidenceScore < 100,
+    'a 92-point link must not be reported as 100'
+  );
+  assert.equal(fp215aEval.confidenceLevel, withDurationCandidate.confidenceLevel);
+  assert.equal(fp215aEval.matchTier, withDurationCandidate.matchTier);
+  assert.deepEqual(
+    fp215aEval.evidence,
+    withDurationCandidate.evidence,
+    'already-linked must carry the linked lesson’s own evidence'
+  );
+  assert.ok(
+    (fp215aEval.workflowStatuses || []).includes('automatically_matched'),
+    'matchedAutomatically badge must be kept'
+  );
+
+  // Case F-P2-15b: a MANUAL link with no verifiable evidence must report
+  // 0/low with NO evidence — even when another lesson on the same date
+  // DOES have strong evidence for this recording (the old code borrowed
+  // candidates[0] — the other lesson — and stamped 100/high on this link).
+  const fp215ManualLesson: Lesson = {
+    ...sampleLessons[0],
+    id: 'lesson_manual_1',
+    zoomMeetingLink: undefined,
+    recordingLink: 'https://grain.com/share/recording/rec_manual_1',
+    grainMeta: {
+      recordingId: 'rec_manual_1',
+      recordingTitle: 'Weekly Sync Call',
+      startTimestamp: '2026-11-18T16:00:00.000Z',
+      durationMinutes: 60,
+      recordingUrl: 'https://grain.com/share/recording/rec_manual_1',
+      source: 'zoom',
+      matchingStatus: 'confirmed',
+      confirmedLessonId: 'lesson_manual_1',
+      lastSyncedAt: new Date().toISOString()
+    }
+  };
+  const fp215OtherLesson: Lesson = {
+    ...sampleLessons[0],
+    id: 'lesson_other_1',
+    zoomMeetingLink: 'https://zoom.us/j/9988776655'
+  };
+  const fp215bEval = evaluateRecordingMatchAgainstLessons(
+    {
+      id: 'rec_manual_1',
+      title: 'Weekly Sync Call',
+      startDatetime: '2026-11-18T16:00:00.000Z',
+      durationSeconds: 3600,
+      recordingUrl: 'https://grain.com/share/recording/rec_manual_1',
+      sourcePlatform: 'zoom',
+      zoomMeetingUrl: 'https://zoom.us/j/9988776655?pwd=abc',
+      participantNames: []
+    },
+    [fp215ManualLesson, fp215OtherLesson],
+    sampleGroups,
+    groupStudents
+  );
+  assert.equal(fp215bEval.matchStatus, 'already_linked');
+  assert.equal(fp215bEval.suggestedLessonId, 'lesson_manual_1');
+  // The other lesson IS a strong candidate for this recording (Zoom ID
+  // match, clamped to 100) — the borrowable evidence is right there.
+  assert.equal(fp215bEval.candidates.length, 1);
+  assert.equal(fp215bEval.candidates[0].lessonId, 'lesson_other_1');
+  assert.equal(fp215bEval.candidates[0].confidenceScore, 100);
+  // ...and yet the manual link must NOT report any of it.
+  assert.equal(
+    fp215bEval.confidenceScore,
+    0,
+    'a manual link with no verifiable evidence must not show 100'
+  );
+  assert.equal(fp215bEval.confidenceLevel, 'low');
+  assert.equal(fp215bEval.evidence, undefined, 'must not borrow another lesson’s evidence');
+  assert.equal(fp215bEval.matchTier, undefined, 'no tier may be claimed without evidence');
+  assert.equal(fp215bEval.matchedStudentIds, undefined);
+  assert.equal(fp215bEval.matchedSessionId, undefined);
+  assert.ok(
+    (fp215bEval.matchReasons || []).some((r) => r.includes('manually')),
+    'the UI reason must say the link was manual'
+  );
+
+  // Case F-P2-15c: an 'unconfirmed' stored link (X-P2-4: recorded without
+  // evidence) with no identifiers at all must also report 0/low, no
+  // evidence, and name the unconfirmed state.
+  const fp215UnconfirmedLesson: Lesson = {
+    ...sampleLessons[0],
+    id: 'lesson_unconf_1',
+    zoomMeetingLink: undefined,
+    recordingLink: 'https://grain.com/share/recording/rec_unconf_1',
+    grainMeta: {
+      recordingId: 'rec_unconf_1',
+      recordingTitle: 'Weekly Sync Call',
+      startTimestamp: '2026-11-18T16:00:00.000Z',
+      durationMinutes: 60,
+      recordingUrl: 'https://grain.com/share/recording/rec_unconf_1',
+      source: 'zoom',
+      matchingStatus: 'unconfirmed',
+      confirmedLessonId: 'lesson_unconf_1',
+      lastSyncedAt: new Date().toISOString()
+    }
+  };
+  const fp215cEval = evaluateRecordingMatchAgainstLessons(
+    {
+      id: 'rec_unconf_1',
+      title: 'Weekly Sync Call',
+      startDatetime: '2026-11-18T16:00:00.000Z',
+      durationSeconds: 3600,
+      recordingUrl: 'https://grain.com/share/recording/rec_unconf_1',
+      sourcePlatform: 'zoom',
+      participantNames: []
+    },
+    [fp215UnconfirmedLesson],
+    sampleGroups,
+    groupStudents
+  );
+  assert.equal(fp215cEval.matchStatus, 'already_linked');
+  assert.equal(fp215cEval.confidenceScore, 0);
+  assert.equal(fp215cEval.confidenceLevel, 'low');
+  assert.equal(fp215cEval.evidence, undefined);
+  assert.equal(fp215cEval.matchTier, undefined);
+  assert.equal(fp215cEval.candidates.length, 0);
+  assert.ok(
+    (fp215cEval.matchReasons || []).some((r) => r.includes('unconfirmed')),
+    'the UI reason must say the link is unconfirmed'
+  );
+
+  // Case F-P2-15d (source guard): the hardcoded 100 must be gone from the
+  // matcher — no already-linked result anywhere may stamp it again.
+  const grainServiceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/grainService.ts'),
+    'utf8'
+  );
+  assert.ok(
+    !grainServiceSrc.includes('confidenceScore: 100'),
+    'grainService must not contain a hardcoded confidenceScore: 100 anywhere'
+  );
+
   // Case D: Incremental sync deduplicates duplicate recordings
   const syncResult = await syncGrainRecordingsIncrementally({
     lessons: sampleLessons,

@@ -194,6 +194,49 @@ export const doesLessonIncludeMovedStudent = (lesson: Lesson, student: Student):
 };
 
 /**
+ * X-P1-5: the date (ISO) from which a student belongs to a group. Lessons in
+ * that group completed BEFORE this date are not theirs — never billed, never
+ * counted present. For the student's CURRENT group this is student.joinedDate
+ * (set at creation, refreshed to the move date on every transfer); for an OLD
+ * group only the groupHistory entry knows the join date. '' = unknown, and an
+ * unknown join date must never silently drop billing (fail open).
+ */
+export const getStudentGroupJoinedIso = (
+  student: Student,
+  groupId?: string | null,
+  currentGroupId?: string | null
+): string => {
+  if (!student || !groupId) return '';
+  const resolvedCurrent = currentGroupId || student.groupId;
+  if (groupId === resolvedCurrent && student.joinedDate) {
+    return normalizeDateToISO(student.joinedDate);
+  }
+  if (Array.isArray(student.groupHistory)) {
+    const hist = student.groupHistory.find(h => h && h.groupId === groupId && h.joinedDate);
+    if (hist?.joinedDate) return normalizeDateToISO(hist.joinedDate);
+  }
+  return '';
+};
+
+/**
+ * X-P1-5: true when a GROUP lesson was completed before the student joined
+ * that group. Private (1-on-1) lessons name the student explicitly and are
+ * never bounded by a join date; a lesson dated ON the join date counts.
+ */
+export const isLessonBeforeStudentJoinedGroup = (
+  lesson: Pick<Lesson, 'groupId' | 'studentId' | 'date'>,
+  student: Student,
+  currentGroupId?: string | null
+): boolean => {
+  if (!lesson || !student || !lesson.groupId || lesson.studentId) return false;
+  const lessonIso = normalizeDateToISO(lesson.date || '');
+  if (!lessonIso) return false;
+  const joinedIso = getStudentGroupJoinedIso(student, lesson.groupId, currentGroupId);
+  if (!joinedIso) return false;
+  return lessonIso < joinedIso;
+};
+
+/**
  * P19: Pure helper used by both single (`moveStudent`) and bulk (`moveStudentsBulk`) moves.
  * Preserves the student's previous group ID and historical pricing snapshot in `groupHistory`
  * and `previousGroupIds` without altering payment plan fields (P18 stays untouched pending user decision).
@@ -256,12 +299,19 @@ export const buildMovedStudentRecord = (
     }
   }
 
+  const isActualMove = Boolean(oldGroupId && oldGroupId !== newGroupId);
+  // X-P1-5: joinedDate tracks the CURRENT group — a transfer resets it to
+  // the move date, so later billing/attendance bounds use the new group's
+  // join date. The old group's join date is preserved in groupHistory above.
+  const joinedDate = isActualMove ? moveDate : student.joinedDate;
+
   return {
     ...student,
     groupId: newGroupId || student.groupId,
     grade: newGroup?.grade || student.grade,
     groupHistory: nextGroupHistory,
     previousGroupIds: nextPreviousGroupIds,
+    joinedDate,
     updatedAt: Date.now()
   };
 };
@@ -434,6 +484,11 @@ export const calculateDuePaymentCycles = (
       const matchesStudentInCurrentGroup = matchesGroup || matchesStudent || (Boolean(l.studentId && l.studentId === st.id) && (!l.groupId || l.groupId === (grp?.id || st.groupId)));
       if (!matchesStudentInCurrentGroup) return false;
 
+      // X-P1-5: a group lesson completed before the student joined the group
+      // is not theirs — never billed, never counted as attended. (Old-group
+      // lessons are bounded the same way via doesLessonIncludeMovedStudent.)
+      if (isLessonBeforeStudentJoinedGroup(l, st, grp?.id || st.groupId)) return false;
+
       const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
       if (att === 'absent') return false;
 
@@ -593,9 +648,11 @@ export const calculateDuePaymentCycles = (
     
     // Add virtual lessons with estimated past dates
     for (let i = 1; i <= virtualOffset; i++) {
-      const matched = (activeLessons || []).find(l => 
-        ((st.groupId && l.groupId === st.groupId) || (l.studentId && l.studentId === st.id)) && 
-        l.sessionNumber === i
+      const matched = (activeLessons || []).find(l =>
+        ((st.groupId && l.groupId === st.groupId) || (l.studentId && l.studentId === st.id)) &&
+        l.sessionNumber === i &&
+        // X-P1-5: a pre-join lesson must not lend its date/id to this cycle
+        !isLessonBeforeStudentJoinedGroup(l, st, grp?.id || st.groupId)
       );
       const pastDate = matched?.date || calculateEstimatedPastDate(latestLessonDate, i, anchorSessionNum, grp?.scheduleDays, st.scheduleRecurrence || grp?.scheduleRecurrence);
       const dLabel = `${formatDateDisplay(pastDate)} (Session ${i}/${cycleLength})`;
@@ -629,9 +686,11 @@ export const calculateDuePaymentCycles = (
       const cycleEnd = cycleStart + cycleLength - 1;
       for (let s = cycleStart; s <= cycleEnd; s++) {
         if (!existingSessionNums.has(s)) {
-          const matched = (activeLessons || []).find(l => 
-            ((st.groupId && l.groupId === st.groupId) || (l.studentId && l.studentId === st.id)) && 
-            l.sessionNumber === s
+          const matched = (activeLessons || []).find(l =>
+            ((st.groupId && l.groupId === st.groupId) || (l.studentId && l.studentId === st.id)) &&
+            l.sessionNumber === s &&
+            // X-P1-5: a pre-join lesson must not lend its date/id to this cycle
+            !isLessonBeforeStudentJoinedGroup(l, st, grp?.id || st.groupId)
           );
           const pastDate = matched?.date || calculateEstimatedPastDate(latestLessonDate, s, anchorSessionNum, grp?.scheduleDays, st.scheduleRecurrence || grp?.scheduleRecurrence);
           const dLabel = `${formatDateDisplay(pastDate)} (Session ${s}/${cycleLength})`;
@@ -886,6 +945,131 @@ export const calculateDuePaymentCycles = (
   return uniqueList;
 };
 
+/**
+ * A5 — Payment reminders in the dispatch queue.
+ * The queue lists parents with a DUE payment: a cycle from
+ * calculateDuePaymentCycles with a positive net remaining amount
+ * (after paid amounts and discounts). Reuses the Finance page's own
+ * due-cycle computation — no new payment logic here.
+ *
+ * LIST ONLY — this never creates, edits or deletes a payment record.
+ *
+ * Guarded against messaging a parent a wrong amount: cycles whose group
+ * has no usable price (getStudentCyclePricing silently invents 2400/300
+ * in that case) and cycles flagged needsPricingReview (an unresolved
+ * historical fee means the amount may be incomplete) are left out.
+ */
+export const getDuePaymentReminders = (
+  students: Student[],
+  groups: Group[],
+  lessons: Lesson[],
+  payments: PaymentRecord[]
+): DuePaymentCycle[] => {
+  return calculateDuePaymentCycles(students, groups, lessons, payments).filter((cycle) => {
+    if (!(cycle.amountDue > 0)) return false;
+    if (cycle.needsPricingReview) return false;
+    const grp = groups.find((g) => g.id === cycle.groupId);
+    if (grp && isGroupMissingPricing(grp)) return false;
+    return true;
+  });
+};
+
+export interface MonthlyIncomeForecast {
+  monthKey: string; // 'YYYY-MM'
+  year: number;
+  month: number; // 0-based, like Date.getMonth()
+  totalAmount: number;
+  cycleCount: number;
+  studentCount: number;
+}
+
+/**
+ * Parse one lesson date out of a DuePaymentCycle lessonDates entry.
+ * Cycle labels are built by formatDateDisplay as `DD/MM/YYYY (Session n/m)`,
+ * while standalone payment records may carry raw ISO dates (`YYYY-MM-DD`).
+ * Returns null when no recognisable date is present.
+ */
+const parseCycleLessonDate = (label: string): Date | null => {
+  if (!label || typeof label !== 'string') return null;
+  const match = label.match(/(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
+  if (!match) return null;
+  const raw = match[1];
+  let year: number;
+  let month: number;
+  let day: number;
+  if (raw.includes('/')) {
+    const parts = raw.split('/');
+    day = parseInt(parts[0], 10);
+    month = parseInt(parts[1], 10);
+    year = parseInt(parts[2], 10);
+  } else {
+    const parts = raw.split('-');
+    year = parseInt(parts[0], 10);
+    month = parseInt(parts[1], 10);
+    day = parseInt(parts[2], 10);
+  }
+  if (!year || !month || !day || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const date = new Date(year, month - 1, day);
+  // Reject overflowed dates (e.g. 31/02 normalises to March).
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  return date;
+};
+
+/**
+ * I5 — Monthly income forecast in Finance.
+ * Sums DUE payment cycles from calculateDuePaymentCycles, grouped by the
+ * month of each cycle's latest lesson date (the month the cycle completed).
+ * Only cycles with status 'due' count: 'not_yet' cycles are incomplete, so
+ * their money is not yet owed. A cycle whose lesson dates cannot be parsed
+ * falls back to the current month — the money is due now, so it is expected
+ * this month.
+ *
+ * DISPLAY ONLY — pure aggregation over the given cycles; never creates,
+ * edits or deletes any payment record or status.
+ */
+export const calculateMonthlyIncomeForecast = (
+  dueCycles: DuePaymentCycle[],
+  now: Date = new Date()
+): MonthlyIncomeForecast[] => {
+  const safeCycles = Array.isArray(dueCycles) ? dueCycles : [];
+  const byMonth = new Map<string, { year: number; month: number; totalAmount: number; cycleCount: number; studentIds: Set<string> }>();
+
+  safeCycles.forEach((cycle) => {
+    if (!cycle || cycle.status !== 'due') return;
+    const amount = Number(cycle.amountDue) || 0;
+    if (!(amount > 0)) return;
+
+    let latest: Date | null = null;
+    (cycle.lessonDates || []).forEach((label) => {
+      const parsed = parseCycleLessonDate(label);
+      if (parsed && (!latest || parsed.getTime() > latest.getTime())) latest = parsed;
+    });
+
+    const bucket = latest || now;
+    const year = bucket.getFullYear();
+    const month = bucket.getMonth();
+    const monthKey = `${year}-${String(month + 1).padStart(2, '0')}`;
+    if (!byMonth.has(monthKey)) {
+      byMonth.set(monthKey, { year, month, totalAmount: 0, cycleCount: 0, studentIds: new Set<string>() });
+    }
+    const entry = byMonth.get(monthKey)!;
+    entry.totalAmount += amount;
+    entry.cycleCount += 1;
+    if (cycle.studentId) entry.studentIds.add(cycle.studentId);
+  });
+
+  return [...byMonth.entries()]
+    .map(([monthKey, entry]) => ({
+      monthKey,
+      year: entry.year,
+      month: entry.month,
+      totalAmount: Math.round(entry.totalAmount * 100) / 100,
+      cycleCount: entry.cycleCount,
+      studentCount: entry.studentIds.size,
+    }))
+    .sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+};
+
 function lGroupMatches(a?: string, b?: string): boolean {
   if (!a || !b) return false;
   return a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -1006,6 +1190,62 @@ export const isGroupMissingPricing = (
   const hasPackage = typeof group.monthlyPackagePrice === 'number' && group.monthlyPackagePrice > 0;
   const hasPerLesson = typeof group.pricePerSession === 'number' && group.pricePerSession > 0;
   return !hasPackage && !hasPerLesson;
+};
+
+/**
+ * X-P1-7: the per-session price from RECORDED prices only — same branches as
+ * getStudentCyclePricing, but WITHOUT its invented 300 / 2400 fallbacks.
+ * Returns null when no real price exists anywhere, so callers can show a
+ * "price missing" state (or prefill 0 in an editable amount field) instead
+ * of inventing a number.
+ */
+export const getRealPricePerSession = (
+  student?: Student | null,
+  group?: Group | null
+): number | null => {
+  if (!student && !group) return null;
+  // Explicit student custom-bundle override (same precedence as pricing).
+  if (
+    student?.paymentPlan === 'custom_bundle' &&
+    typeof student.customBundlePrice === 'number' &&
+    student.customBundlePrice > 0
+  ) {
+    const cycleLength = student.bundleSize || group?.sessionCount || 4;
+    return Math.round(student.customBundlePrice / (cycleLength || 1));
+  }
+  if (group) {
+    if (isGroupPerLesson(group)) {
+      if (typeof group.pricePerSession === 'number' && group.pricePerSession > 0) {
+        return group.pricePerSession;
+      }
+      if (typeof group.monthlyPackagePrice === 'number' && group.monthlyPackagePrice > 0) {
+        if (group.sessionCount && group.sessionCount > 1) {
+          return Math.round(group.monthlyPackagePrice / group.sessionCount);
+        }
+        return group.monthlyPackagePrice;
+      }
+      if (typeof student?.pricePerLesson === 'number' && student.pricePerLesson > 0) {
+        return student.pricePerLesson;
+      }
+      return null;
+    }
+    // Package cycle: one session's slice of the recorded package price.
+    const cycleLength = Math.max(2, group.sessionCount || 4);
+    if (typeof group.monthlyPackagePrice === 'number' && group.monthlyPackagePrice > 0) {
+      return Math.round(group.monthlyPackagePrice / cycleLength);
+    }
+    if (typeof group.pricePerSession === 'number' && group.pricePerSession > 0) {
+      return group.pricePerSession;
+    }
+    return null;
+  }
+  if (typeof student?.pricePerLesson === 'number' && student.pricePerLesson > 0) {
+    return student.pricePerLesson;
+  }
+  if (typeof student?.customBundlePrice === 'number' && student.customBundlePrice > 0) {
+    return Math.round(student.customBundlePrice / (student.bundleSize || 4));
+  }
+  return null;
 };
 
 const isAdvanceCreditPaymentRecord = (p: PaymentRecord): boolean => {
@@ -1138,8 +1378,10 @@ export const allocateAdvancePaymentFifo = (
   const requestedLessons = Math.max(0, Number(input.numberOfLessons) || 0);
   const student = students.find(s => s.id === input.studentId);
   const group = groups.find(g => g.id === (input.groupId || student?.groupId));
-  const pricing = student ? getStudentCyclePricing(student, group) : null;
-  const fallbackUnitPrice = pricing?.pricePerSession || group?.pricePerSession || 200;
+  // X-P1-7: the fallback unit price comes from RECORDED prices only — never
+  // an invented 200. When no real price exists it is 0, so excess advance
+  // cash buys 0 prepaid lessons (the cash itself is still recorded).
+  const fallbackUnitPrice = student ? (getRealPricePerSession(student, group) ?? 0) : 0;
   const unitPrice = requestedLessons > 0 && safeTotalAmount > 0
     ? (safeTotalAmount / requestedLessons)
     : fallbackUnitPrice;
@@ -1274,7 +1516,10 @@ export const allocateAdvancePaymentFifo = (
   }
 
   const excessAdvanceAmount = Math.max(0, Math.round((safeTotalAmount - allocatedToDebtAmount) * 100) / 100);
-  const effectiveAdvanceUnitPrice = fallbackUnitPrice > 0 ? fallbackUnitPrice : unitPrice;
+  // X-P1-7: prefer the price actually paid per lesson (amount / lessons);
+  // the old code preferred the invented fallback instead. When neither is
+  // known, unitPrice is 0 and the excess buys 0 lessons — no phantom credit.
+  const effectiveAdvanceUnitPrice = unitPrice;
   const excessAdvanceLessons =
     excessAdvanceAmount <= 0
       ? 0

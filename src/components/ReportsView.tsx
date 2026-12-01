@@ -288,7 +288,7 @@ export const ReportsView: React.FC = () => {
         <div className="report-actions flex items-center gap-2 shrink-0">
           <button
             onClick={handleShareReport}
-            className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10.5px] sm:text-xs px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs shrink-0"
+            className="bg-primary hover:bg-primary-hover text-white font-bold text-[10.5px] sm:text-xs px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs shrink-0"
           >
             <Share2 className="w-3.5 h-3.5" />
             <span>{reportT('مشاركة', 'Share', 'Teilen')}</span>

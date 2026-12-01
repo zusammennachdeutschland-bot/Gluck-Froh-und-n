@@ -68,6 +68,173 @@ export function isBuiltinLernstudioSet(set: Partial<LernstudioSet> | null | unde
   return set.id.startsWith('curric_') || set.id.startsWith('set_def_') || BUILTIN_SET_IDS.has(set.id);
 }
 
+// X-P2-11 — content fingerprint of a set, used to tell "the same set synced
+// twice" apart from "two different sets that happen to share a title".
+// Built from the actual words (german + arabic), verb ids and grammar topic,
+// NOT from item ids: a P2P/imported copy may arrive with regenerated ids
+// while keeping the same words, and it must still collapse. Two sets with
+// the same title but different words get different fingerprints and both show.
+export function getSetContentFingerprint(set: Partial<LernstudioSet> | null | undefined): string {
+  if (!set) return '';
+  const wordParts = (set.items || [])
+    .map((it) => `${(it.german || '').trim().toLowerCase()}␞${(it.arabic || '').trim().toLowerCase()}`)
+    .filter((p) => p !== '␞')
+    .sort();
+  const verbParts = [...(set.verbIds || [])].map((v) => String(v).trim().toLowerCase()).sort();
+  const grammarParts: string[] = [];
+  if (set.grammarContent?.grammarTopic) grammarParts.push(`g:${set.grammarContent.grammarTopic.trim().toLowerCase()}`);
+  if (set.grammarContent?.lessonTitle) grammarParts.push(`l:${set.grammarContent.lessonTitle.trim().toLowerCase()}`);
+  const parts = [...wordParts, ...verbParts.map((v) => `v:${v}`), ...grammarParts];
+  return parts.length === 0 ? '' : `${parts.length}#${parts.join('|')}`;
+}
+
+// X-P2-11 — library dedup key. Built-ins dedup by title only (fixed data).
+// Custom sets dedup by title + creator teacher + level/grade/topic + content
+// fingerprint, so a same-title set with different words is a different set.
+// A set with no content at all (empty import) falls back to its id, so two
+// distinct empty sets with the same title both stay visible.
+export function getLibraryDedupKey(
+  set: Partial<LernstudioSet> | null | undefined,
+  effectiveTeacher: string
+): string {
+  if (!set) return '';
+  const cleanTitleBase = (set.title || '').replace(/\((Copy|نسخة)\)/gi, '').trim().toLowerCase();
+  if (!cleanTitleBase) return '';
+  if (isBuiltinLernstudioSet(set)) return cleanTitleBase;
+  const fingerprint = getSetContentFingerprint(set);
+  const teacherPart = (effectiveTeacher || '').toLowerCase() || set.id || '';
+  const metaPart = `${(set.level || '').toString().toLowerCase()}::${(set.grade || '').trim().toLowerCase()}::${(set.topic || '').trim().toLowerCase()}`;
+  return fingerprint
+    ? `${cleanTitleBase}::${teacherPart}::${metaPart}::${fingerprint}`
+    : `${cleanTitleBase}::${teacherPart}::${metaPart}::id:${set.id || ''}`;
+}
+
+// X-P2-11 — pure library dedup pass (id dedup + title/content dedup), the same
+// rule the library list uses. Exported for tests.
+export function dedupeLibrarySets<T extends Partial<LernstudioSet>>(
+  sets: readonly T[],
+  getTeacherName: (set: T) => string
+): T[] {
+  const seenIds = new Set<string>();
+  const seenKeys = new Set<string>();
+  const out: T[] = [];
+  for (const set of sets) {
+    if (!set || !set.id || set.isArchived) continue;
+    if (seenIds.has(set.id)) continue;
+    const key = getLibraryDedupKey(set, getTeacherName(set));
+    if (key && seenKeys.has(key)) continue;
+    seenIds.add(set.id);
+    if (key) seenKeys.add(key);
+    out.push(set);
+  }
+  return out;
+}
+
+// X-P2-13 — clamp the library page when the list shrinks (e.g. after deletes)
+// so the view never sits on a page past the last one. Exported for tests.
+export function clampLibraryPage(currentPage: number, totalPages: number): number {
+  const safeTotal = Math.max(1, totalPages || 1);
+  return Math.min(Math.max(1, currentPage || 1), safeTotal);
+}
+
+// OLD-C3 — main-library search. The homework picker already searches inside
+// the set's words (filterLernstudioSetsByQuery in lernstudioTranslations);
+// the main library's matchQuery only checked title/topic/grade/teacher/
+// grammar titles, so searching for a word a set contains found nothing.
+// This keeps every field the old inline check had and adds the words
+// (German + Arabic), mirroring the picker. Exported for tests.
+export function matchesLibrarySearchQuery(
+  set: Partial<LernstudioSet> | null | undefined,
+  query: string,
+  effectiveTeacher: string
+): boolean {
+  const q = (query || '').trim().toLowerCase();
+  if (!q) return true;
+  if (!set) return false;
+  if ((set.title || '').toLowerCase().includes(q)) return true;
+  if ((set.topic || '').toLowerCase().includes(q)) return true;
+  if ((set.grade || '').toLowerCase().includes(q)) return true;
+  if ((effectiveTeacher || '').toLowerCase().includes(q)) return true;
+  if ((set.grammarContent?.lessonTitleAr || '').toLowerCase().includes(q)) return true;
+  if ((set.grammarContent?.lessonTitleDe || '').toLowerCase().includes(q)) return true;
+  if (
+    Array.isArray(set.items) &&
+    set.items.some(
+      (it) =>
+        (it.german || '').toLowerCase().includes(q) ||
+        (it.arabic || '').toLowerCase().includes(q)
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+// OLD-C3 — newest-first ordering for the main library, same rule as the
+// homework picker (filterAndSortHomeworkSets): valid createdAt descending;
+// sets without a parseable date sink to the bottom in stable input order.
+// Exported for tests.
+export function sortSetsNewestFirst<T extends Partial<LernstudioSet>>(sets: readonly T[]): T[] {
+  return [...sets].sort((a, b) => {
+    const aTime = a?.createdAt ? Date.parse(a.createdAt) : NaN;
+    const bTime = b?.createdAt ? Date.parse(b.createdAt) : NaN;
+    return (Number.isNaN(bTime) ? 0 : bTime) - (Number.isNaN(aTime) ? 0 : aTime);
+  });
+}
+
+// Idea 7 — "Recently used sets" row at the top of Lernstudio. Tracked
+// locally in localStorage ONLY: no sync, no Firestore, never leaves the
+// device. Stores set ids only (most-recent first, capped); the row resolves
+// them against the current library, so deleted/archived sets just drop out.
+// Exported for tests.
+export const RECENT_SETS_STORAGE_KEY = 'dl_lernstudio_recent_sets';
+export const MAX_RECENT_SETS = 6;
+
+export function recordRecentSetId(prevIds: readonly string[], setId: string): string[] {
+  const id = (setId || '').trim();
+  if (!id) return [...prevIds];
+  return [id, ...prevIds.filter((x) => x !== id)].slice(0, MAX_RECENT_SETS);
+}
+
+export function loadRecentSetIds(): string[] {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(RECENT_SETS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, MAX_RECENT_SETS);
+  } catch {
+    return [];
+  }
+}
+
+export function saveRecentSetIds(ids: readonly string[]): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(RECENT_SETS_STORAGE_KEY, JSON.stringify([...ids].slice(0, MAX_RECENT_SETS)));
+  } catch {
+    // Local-only history is best-effort; a full/blocked storage must never
+    // break opening a set.
+  }
+}
+
+export function resolveRecentSets<T extends { id: string }>(
+  recentIds: readonly string[],
+  sets: readonly T[]
+): T[] {
+  const byId = new Map(sets.map((s) => [s.id, s]));
+  const out: T[] = [];
+  const seen = new Set<string>();
+  for (const id of recentIds) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const set = byId.get(id);
+    if (set) out.push(set);
+  }
+  return out;
+}
+
 import { CHILDREN_LEVEL_CATEGORIES } from '../../data/childrenTopicsPreset';
 import { useApp } from '../../context/AppContext';
 import { auth } from '../firebaseCloudSync';
@@ -140,7 +307,8 @@ import {
   Volume2,
   X,
   RefreshCw,
-  Camera
+  Camera,
+  History
 } from 'lucide-react';
 
 interface Props {
@@ -173,6 +341,23 @@ export const LernstudioView: React.FC<Props> = ({
     loadLernstudioGameResults().then(res => {
       setGameStatsMap(buildSetGameStatsMap(res));
     }).catch(() => {});
+  }, []);
+
+  // Idea 7 — recently used sets (local only, no sync, no Firestore).
+  // Verb-group temp sets are not vocabulary sets, so they are never
+  // recorded — the row only ever shows real library sets.
+  const [recentSetIds, setRecentSetIds] = useState<string[]>(() => loadRecentSetIds());
+  const recordRecentSet = React.useCallback((set: LernstudioSet | null | undefined) => {
+    if (!set?.id || isVerbGroupSet(set)) return;
+    setRecentSetIds((prev) => {
+      const next = recordRecentSetId(prev, set.id);
+      saveRecentSetIds(next);
+      return next;
+    });
+  }, []);
+  const clearRecentSets = React.useCallback(() => {
+    setRecentSetIds([]);
+    saveRecentSetIds([]);
   }, []);
 
   const handleSaveSetLocal = (set: LernstudioSet) => {
@@ -262,6 +447,7 @@ export const LernstudioView: React.FC<Props> = ({
     }
   };
   const openTeachPage = (set: LernstudioSet) => {
+    recordRecentSet(set);
     setTeachPageSet(set);
     try {
       window.history.pushState(null, '', `${TEACH_HASH_PREFIX}${encodeURIComponent(set.id)}`);
@@ -582,8 +768,20 @@ export const LernstudioView: React.FC<Props> = ({
   const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>('all');
 
   const vocabSets = useMemo(
-    () => sets.filter((s) => s && s.id && !s.isArchived && !isVerbGroupSet(s)),
+    // OLD-C3: newest first, same as the homework set picker — the list used
+    // to show in raw insertion order, burying the set just created.
+    () =>
+      sortSetsNewestFirst(
+        sets.filter((s) => s && s.id && !s.isArchived && !isVerbGroupSet(s))
+      ),
     [sets]
+  );
+
+  // Idea 7 — resolve the stored recent ids against the live library, so
+  // deleted/archived sets silently drop out of the row.
+  const recentSets = useMemo(
+    () => resolveRecentSets(recentSetIds, vocabSets),
+    [recentSetIds, vocabSets]
   );
 
   const getEffectiveSetTeacherName = React.useCallback(
@@ -599,14 +797,13 @@ export const LernstudioView: React.FC<Props> = ({
     [teacherName, activeAuthUid]
   );
 
-  // Dynamic count for custom created sets (shown on the "مجموعاتي" folder)
+  // Dynamic count for custom created sets (shown on the "مجموعاتي" folder).
+  // X-P2-11: counted with the SAME dedup rule the library list uses, so the
+  // counter can never say 5 while only 4 cards show.
   const customSetsCount = useMemo(() => {
-    let custom = 0;
-    vocabSets.forEach((s) => {
-      if (!isBuiltinLernstudioSet(s)) custom++;
-    });
-    return custom;
-  }, [vocabSets]);
+    const custom = vocabSets.filter((s) => s && !s.isArchived && !isBuiltinLernstudioSet(s));
+    return dedupeLibrarySets(custom, (s) => getEffectiveSetTeacherName(s)).length;
+  }, [vocabSets, getEffectiveSetTeacherName]);
 
   // Dynamic Creator Teachers from custom/shared sets
   const availableTeachers = useMemo(() => {
@@ -666,11 +863,12 @@ export const LernstudioView: React.FC<Props> = ({
       const isBuiltin = isBuiltinLernstudioSet(set);
       const effectiveTeacher = getEffectiveSetTeacherName(set);
 
-      // Deduplicate built-in sets by title, and custom sets by (title + creator teacher)
-      const cleanTitleBase = (set.title || '').replace(/\((Copy|نسخة)\)/gi, '').trim().toLowerCase();
-      const cleanTitleKey = isBuiltin
-        ? cleanTitleBase
-        : `${cleanTitleBase}::${effectiveTeacher.toLowerCase() || set.id}`;
+      // Deduplicate built-in sets by title, and custom sets by
+      // (title + creator teacher + level/grade/topic + content fingerprint) —
+      // X-P2-11: two different sets that share a title but have different
+      // words must BOTH show; only a true duplicate (same content, e.g. a
+      // P2P copy) collapses.
+      const cleanTitleKey = getLibraryDedupKey(set, effectiveTeacher);
       if (cleanTitleKey && seenTitles.has(cleanTitleKey)) {
         return false;
       }
@@ -711,14 +909,10 @@ export const LernstudioView: React.FC<Props> = ({
       const matchCategory = selectedCategoryFilter === 'all' || set.topic === selectedCategoryFilter;
       const matchGroup = selectedGroupFilter === 'all' || set.assignedGroupId === selectedGroupFilter;
 
-      const matchQuery =
-        !q ||
-        set.title.toLowerCase().includes(q) ||
-        (set.topic && set.topic.toLowerCase().includes(q)) ||
-        (set.grade && set.grade.toLowerCase().includes(q)) ||
-        (effectiveTeacher && effectiveTeacher.toLowerCase().includes(q)) ||
-        (set.grammarContent?.lessonTitleAr && set.grammarContent.lessonTitleAr.toLowerCase().includes(q)) ||
-        (set.grammarContent?.lessonTitleDe && set.grammarContent.lessonTitleDe.toLowerCase().includes(q));
+      // OLD-C3: search also looks inside the set's words (German + Arabic),
+      // like the homework picker — the old inline check only matched
+      // title/topic/grade/teacher/grammar titles.
+      const matchQuery = matchesLibrarySearchQuery(set, searchTerm, effectiveTeacher);
 
       if (matchFolder && matchTeacher && matchGrade && matchKind && matchCategory && matchGroup && matchQuery) {
         seenIds.add(set.id);
@@ -738,6 +932,14 @@ export const LernstudioView: React.FC<Props> = ({
   }, [searchTerm, folderViewMode, selectedSeriesFolder, selectedStageFolder, selectedGradeFolder, selectedGradeBookFolder, selectedSetKindFilter, selectedTeacherFilter, selectedGradeFilter, selectedCategoryFilter, selectedGroupFilter]);
 
   const totalPages = Math.ceil(filteredSets.length / ITEMS_PER_PAGE) || 1;
+
+  // X-P2-13: deleting sets from a late page can shrink totalPages below
+  // currentPage (e.g. "page 3 of 1" with no cards) — clamp back to the last
+  // existing page. (Filter changes already reset to page 1 above.)
+  React.useEffect(() => {
+    if (currentPage > totalPages) setCurrentPage(totalPages);
+  }, [currentPage, totalPages]);
+
   const paginatedSets = useMemo(() => {
     const start = (currentPage - 1) * ITEMS_PER_PAGE;
     return filteredSets.slice(start, start + ITEMS_PER_PAGE);
@@ -1563,6 +1765,46 @@ export const LernstudioView: React.FC<Props> = ({
           </div>
         </div>
 
+        {/* Idea 7 — Recently used sets: one-tap jump back into the sets opened
+            most recently (local only, no sync). Compact horizontal chip row,
+            icons + set title only, above the library switcher. */}
+        {hubSection === 'vocab' && recentSets.length > 0 && (
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1 text-[11px] font-black text-text-muted shrink-0">
+              <History className="w-3.5 h-3.5 text-primary" />
+              <span>{language === 'ar' ? 'آخر السيتات' : language === 'de' ? 'Zuletzt verwendet' : 'Recent'}</span>
+            </span>
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar flex-1 min-w-0">
+              {recentSets.map((set) => (
+                <button
+                  key={set.id}
+                  type="button"
+                  onClick={() => {
+                    recordRecentSet(set);
+                    setSelectedSetForWordsModal(set);
+                    setIsWordsModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface border border-surface-border text-[11px] font-bold text-text-main cursor-pointer hover:border-primary/60 hover:text-primary transition-all shrink-0 max-w-[180px]"
+                  title={getLocalizedSetTitle(set, language)}
+                  aria-label={getLocalizedSetTitle(set, language)}
+                >
+                  <BookOpen className="w-3.5 h-3.5 shrink-0 text-primary" />
+                  <span className="truncate">{getLocalizedSetTitle(set, language)}</span>
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={clearRecentSets}
+              className="p-1.5 text-text-muted hover:text-primary hover:bg-surface-hover rounded-lg transition-colors cursor-pointer shrink-0"
+              title={language === 'ar' ? 'مسح آخر السيتات' : language === 'de' ? 'Verlauf löschen' : 'Clear recent sets'}
+              aria-label={language === 'ar' ? 'مسح آخر السيتات' : language === 'de' ? 'Verlauf löschen' : 'Clear recent sets'}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Top Unified Library Switcher: Vocabulary Sets vs Verb Library (2,206) vs Verb Groups */}
         <div className="grid grid-cols-3 gap-1 bg-surface-hover p-1 rounded-xl border border-surface-border text-[11px] sm:text-xs font-black">
           <button
@@ -1938,6 +2180,7 @@ export const LernstudioView: React.FC<Props> = ({
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   placeholder={t.searchPlaceholder}
+                  aria-label={t.searchPlaceholder}
                   className={`w-full py-2 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary truncate ${
                     language === 'ar' ? 'pr-9 pl-3' : 'pl-9 pr-3'
                   }`}
@@ -2135,7 +2378,7 @@ export const LernstudioView: React.FC<Props> = ({
                 setAiModalInitialTab('generate');
                 setIsAiModalOpen(true);
               }}
-              className="px-5 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 text-white rounded-xl text-xs font-black shadow-md inline-flex items-center gap-1.5 cursor-pointer"
+              className="px-5 py-2.5 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Sparkles className="w-4 h-4" />
               <span>{t.aiImport}</span>
@@ -2227,6 +2470,7 @@ export const LernstudioView: React.FC<Props> = ({
 
                       <div
                         onClick={() => {
+                          recordRecentSet(set);
                           setSelectedSetForWordsModal(set);
                           setIsWordsModalOpen(true);
                         }}
@@ -2248,6 +2492,7 @@ export const LernstudioView: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          recordRecentSet(set);
                           setSelectedSetForMode(set);
                           setActiveMode('games_portal');
                         }}
@@ -2561,7 +2806,7 @@ export const LernstudioView: React.FC<Props> = ({
                         verbIds: [...selectedVerbIds]
                       });
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1"
+                    className="px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>{language === 'ar' ? 'حفظ كمجموعة مخصصة' : 'Save as Group'}</span>
@@ -2889,7 +3134,7 @@ export const LernstudioView: React.FC<Props> = ({
                         verbIds: combined.map((v) => v.id)
                       });
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1"
+                    className="px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>{language === 'ar' ? 'دمج كمجموعة جديدة' : 'Merge as New Group'}</span>

@@ -145,6 +145,48 @@ export function renderTeachEmoji(emoji: string | undefined): React.ReactNode {
   return <span className="font-black tracking-wide">{digits}</span>;
 }
 
+// X-P2-12: per-question answer tracking for the teach page. A question is
+// keyed per stage (`s2:0`, `s3:5`, …) or per grammar exercise (`gram:1`).
+// "Previous" resets the visible answer state but must NOT reset the fact
+// that the question was already answered: re-answering grants no stars a
+// second time, and a correct answer after a wrong one is the moment the
+// word leaves the review list. The map lives in a ref inside the component
+// (synchronous reads — state would be stale inside the answer handlers);
+// this pure decision is exported so tests can pin it without a DOM.
+export type TeachAnswerOutcome = 'correct' | 'wrong';
+
+export interface TeachReanswerDecision {
+  /** True only for the very first answer to this question — only then do stars change. */
+  firstAnswer: boolean;
+  /** True when a question first answered wrong is now answered correctly. */
+  wasWrongBefore: boolean;
+}
+
+export function resolveTeachReanswer(
+  answered: Map<string, TeachAnswerOutcome>,
+  questionKey: string,
+  correct: boolean
+): TeachReanswerDecision {
+  const prev = answered.get(questionKey);
+  if (!prev) {
+    answered.set(questionKey, correct ? 'correct' : 'wrong');
+    return { firstAnswer: true, wasWrongBefore: false };
+  }
+  if (prev === 'wrong' && correct) {
+    answered.set(questionKey, 'correct');
+    return { firstAnswer: false, wasWrongBefore: true };
+  }
+  return { firstAnswer: false, wasWrongBefore: false };
+}
+
+/** Pure removal of one word from the stage-9 review list (X-P2-12). */
+export function removeTeachWrongItem(
+  wrongItems: LernstudioItem[],
+  itemId: string
+): LernstudioItem[] {
+  return wrongItems.filter((w) => w.id !== itemId);
+}
+
 interface MissingLetterQuestion {
   targetItem: LernstudioItem;
   article: string;
@@ -247,6 +289,26 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     setWrongItems((prev) => (prev.some((w) => w.id === item.id) ? prev : [...prev, item]));
   };
 
+  const removeWrongItem = (itemId: string) => {
+    setWrongItems((prev) => removeTeachWrongItem(prev, itemId));
+  };
+
+  // X-P2-12: answered questions per stage, keyed `s<stage>:<index>` (vocab
+  // stages 2–8) or `gram:<exerciseIndex>` (grammar practice). "Previous"
+  // resets the visible answer state but never clears this map, so a
+  // re-answer after Previous grants no stars a second time. A correct
+  // answer after a wrong one also removes the word from the review list.
+  const answeredQuestionsRef = useRef<Map<string, TeachAnswerOutcome>>(new Map());
+  const applyTeachAnswer = (
+    questionKey: string,
+    correct: boolean,
+    item: LernstudioItem
+  ): TeachReanswerDecision => {
+    const decision = resolveTeachReanswer(answeredQuestionsRef.current, questionKey, correct);
+    if (decision.wasWrongBefore) removeWrongItem(item.id);
+    return decision;
+  };
+
   const clearAutoAdvanceTimer = () => {
     if (autoAdvanceTimerRef.current) {
       clearTimeout(autoAdvanceTimerRef.current);
@@ -288,6 +350,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     setRetryFeedback(null);
     setRetryFinishedClean(false);
     retryRemainingIdsRef.current = new Set();
+    answeredQuestionsRef.current = new Map();
     clearAutoAdvanceTimer();
     try {
       if (set?.id) {
@@ -848,21 +911,35 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     setIsAnswerSubmitted(true);
     setIsCorrectAnswer(correct);
 
+    // X-P2-12: re-answering after "Previous" grants no stars a second time;
+    // a correct answer after a wrong one removes the word from the review list.
+    const decision = applyTeachAnswer(`s2:${stageQuestionIndex}`, correct, currentQ.targetItem);
+
     if (correct) {
-      setStars((prev) => prev + 100);
-      setFeedbackMessage('ممتاز! إجابة صحيحة +100 💰 🌟');
+      if (decision.firstAnswer) setStars((prev) => prev + 100);
+      setFeedbackMessage(
+        decision.firstAnswer
+          ? 'ممتاز! إجابة صحيحة +100 💰 🌟'
+          : 'ممتاز! إجابة صحيحة 🌟 (سبق الإجابة على هذا السؤال — بدون نجوم إضافية)'
+      );
       // Advance to next question without repeating pronunciation
       handleCorrectAnswerAdvance(handleStage2NextQuestion);
     } else {
-      recordWrongItem(currentQ.targetItem);
-      setStars((prev) => Math.max(0, prev - 50));
+      if (decision.firstAnswer) {
+        recordWrongItem(currentQ.targetItem);
+        setStars((prev) => Math.max(0, prev - 50));
+      }
       if (soundEnabled) {
         playLernstudioSound('wrong');
       }
       setFeedbackMessage(
-        `إجابة خاطئة (-50 💰)! الإجابة الصحيحة هي: الكلمة ${
-          currentQ.isMatch ? 'مطابقة بالفعل' : 'غير مطابقة'
-        } (${currentQ.targetItem.german} = ${currentQ.targetItem.arabic})`
+        decision.firstAnswer
+          ? `إجابة خاطئة (-50 💰)! الإجابة الصحيحة هي: الكلمة ${
+              currentQ.isMatch ? 'مطابقة بالفعل' : 'غير مطابقة'
+            } (${currentQ.targetItem.german} = ${currentQ.targetItem.arabic})`
+          : `إجابة خاطئة! الإجابة الصحيحة هي: الكلمة ${
+              currentQ.isMatch ? 'مطابقة بالفعل' : 'غير مطابقة'
+            } (${currentQ.targetItem.german} = ${currentQ.targetItem.arabic})`
       );
     }
   };
@@ -890,20 +967,31 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     setIsAnswerSubmitted(true);
     setIsCorrectAnswer(correct);
 
+    // X-P2-12: re-answering after "Previous" grants no stars a second time.
+    const decision = applyTeachAnswer(`s3:${stageQuestionIndex}`, correct, currentQ.targetItem);
+
     if (correct) {
-      setStars((prev) => prev + 100);
-      setFeedbackMessage('رائع جداً! إجابة صحيحة +100 💰 👏');
+      if (decision.firstAnswer) setStars((prev) => prev + 100);
+      setFeedbackMessage(
+        decision.firstAnswer
+          ? 'رائع جداً! إجابة صحيحة +100 💰 👏'
+          : 'رائع جداً! إجابة صحيحة 👏 (سبق الإجابة على هذا السؤال — بدون نجوم إضافية)'
+      );
       // Advance to next question without repeating pronunciation
       handleCorrectAnswerAdvance(handleStage3NextQuestion);
     } else {
-      recordWrongItem(currentQ.targetItem);
-      setStars((prev) => Math.max(0, prev - 50));
+      if (decision.firstAnswer) {
+        recordWrongItem(currentQ.targetItem);
+        setStars((prev) => Math.max(0, prev - 50));
+      }
       if (soundEnabled) {
         playLernstudioSound('wrong');
         handleSpeakGerman(currentQ.targetItem.german);
       }
       setFeedbackMessage(
-        `اختيار خاطئ (-50 💰)! الاختيار الصحيح هو: ${currentQ.targetItem.german} (${currentQ.targetItem.arabic})`
+        decision.firstAnswer
+          ? `اختيار خاطئ (-50 💰)! الاختيار الصحيح هو: ${currentQ.targetItem.german} (${currentQ.targetItem.arabic})`
+          : `اختيار خاطئ! الاختيار الصحيح هو: ${currentQ.targetItem.german} (${currentQ.targetItem.arabic})`
       );
     }
   };
@@ -931,20 +1019,31 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     setIsAnswerSubmitted(true);
     setIsCorrectAnswer(correct);
 
+    // X-P2-12: re-answering after "Previous" grants no stars a second time.
+    const decision = applyTeachAnswer(`s4:${stageQuestionIndex}`, correct, currentQ.targetItem);
+
     if (correct) {
-      setStars((prev) => prev + 100);
-      setFeedbackMessage('بطل! إجابة صحيحة +100 💰 🌟');
+      if (decision.firstAnswer) setStars((prev) => prev + 100);
+      setFeedbackMessage(
+        decision.firstAnswer
+          ? 'بطل! إجابة صحيحة +100 💰 🌟'
+          : 'بطل! إجابة صحيحة 🌟 (سبق الإجابة على هذا السؤال — بدون نجوم إضافية)'
+      );
       // Advance to next question without repeating pronunciation
       handleCorrectAnswerAdvance(handleStage4NextQuestion);
     } else {
-      recordWrongItem(currentQ.targetItem);
-      setStars((prev) => Math.max(0, prev - 50));
+      if (decision.firstAnswer) {
+        recordWrongItem(currentQ.targetItem);
+        setStars((prev) => Math.max(0, prev - 50));
+      }
       if (soundEnabled) {
         playLernstudioSound('wrong');
         handleSpeakGerman(currentQ.targetItem.german);
       }
       setFeedbackMessage(
-        `إجابة خاطئة (-50 💰)! الإجابة الصحيحة هي: ${currentQ.targetItem.german} (${currentQ.targetItem.arabic})`
+        decision.firstAnswer
+          ? `إجابة خاطئة (-50 💰)! الإجابة الصحيحة هي: ${currentQ.targetItem.german} (${currentQ.targetItem.arabic})`
+          : `إجابة خاطئة! الإجابة الصحيحة هي: ${currentQ.targetItem.german} (${currentQ.targetItem.arabic})`
       );
     }
   };
@@ -985,10 +1084,17 @@ export const LernstudioTeachPage: React.FC<Props> = ({
 
       if (nextStepIndex >= currentQ.expectedSyllables.length) {
         // Completed all syllables!
+        // X-P2-12: re-answering after "Previous" grants no stars a second time;
+        // a correct answer after a wrong one removes the word from the review list.
+        const decision = applyTeachAnswer(`s5:${stageQuestionIndex}`, true, currentQ.targetItem);
         setIsAnswerSubmitted(true);
         setIsCorrectAnswer(true);
-        setStars((prev) => prev + 100);
-        setFeedbackMessage('ممتاز! تم تركيب المقاطع الصوتية بنجاح +100 💰 🧩🌟');
+        if (decision.firstAnswer) setStars((prev) => prev + 100);
+        setFeedbackMessage(
+          decision.firstAnswer
+            ? 'ممتاز! تم تركيب المقاطع الصوتية بنجاح +100 💰 🧩🌟'
+            : 'ممتاز! تم تركيب المقاطع الصوتية بنجاح 🧩🌟 (سبق الإجابة على هذا السؤال — بدون نجوم إضافية)'
+        );
         handleCorrectAnswerAdvance(handleSyllableNextQuestion);
       } else {
         if (soundEnabled) {
@@ -997,8 +1103,12 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       }
     } else {
       // Incorrect choice — first wrong pick locks the question (no full-credit retry)
-      recordWrongItem(currentQ.targetItem);
-      setStars((prev) => Math.max(0, prev - 25));
+      // X-P2-12: a re-answer after "Previous" applies no second penalty.
+      const decision = applyTeachAnswer(`s5:${stageQuestionIndex}`, false, currentQ.targetItem);
+      if (decision.firstAnswer) {
+        recordWrongItem(currentQ.targetItem);
+        setStars((prev) => Math.max(0, prev - 25));
+      }
       if (soundEnabled) {
         playLernstudioSound('wrong');
       }
@@ -1007,7 +1117,9 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       setIsAnswerSubmitted(true);
       setIsCorrectAnswer(false);
       setFeedbackMessage(
-        `مقطع غير مطابق (-25 💰)! الكلمة الصحيحة هي: ${currentQ.targetItem.german} (${currentQ.targetItem.arabic})`
+        decision.firstAnswer
+          ? `مقطع غير مطابق (-25 💰)! الكلمة الصحيحة هي: ${currentQ.targetItem.german} (${currentQ.targetItem.arabic})`
+          : `مقطع غير مطابق! الكلمة الصحيحة هي: ${currentQ.targetItem.german} (${currentQ.targetItem.arabic})`
       );
     }
   };
@@ -1035,18 +1147,31 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     setIsAnswerSubmitted(true);
     setIsCorrectAnswer(isCorrect);
 
+    // X-P2-12: re-answering after "Previous" grants no stars a second time.
+    const decision = applyTeachAnswer(`s6:${stageQuestionIndex}`, isCorrect, currentQ.targetItem);
+
     if (isCorrect) {
-      setStars((prev) => prev + 100);
-      setFeedbackMessage('ممتاز! تم إكمال الحرف الناقص بنجاح +100 💰 🌟');
+      if (decision.firstAnswer) setStars((prev) => prev + 100);
+      setFeedbackMessage(
+        decision.firstAnswer
+          ? 'ممتاز! تم إكمال الحرف الناقص بنجاح +100 💰 🌟'
+          : 'ممتاز! تم إكمال الحرف الناقص بنجاح 🌟 (سبق الإجابة على هذا السؤال — بدون نجوم إضافية)'
+      );
       handleCorrectAnswerAdvance(handleStage5NextQuestion);
     } else {
-      recordWrongItem(currentQ.targetItem);
-      setStars((prev) => Math.max(0, prev - 50));
+      if (decision.firstAnswer) {
+        recordWrongItem(currentQ.targetItem);
+        setStars((prev) => Math.max(0, prev - 50));
+      }
       if (soundEnabled) {
         playLernstudioSound('wrong');
         handleSpeakGerman(currentQ.targetItem.german);
       }
-      setFeedbackMessage(`إجابة خاطئة (-50 💰)! الحرف الصحيح هو: "${currentQ.missingChar.toUpperCase()}"`);
+      setFeedbackMessage(
+        decision.firstAnswer
+          ? `إجابة خاطئة (-50 💰)! الحرف الصحيح هو: "${currentQ.missingChar.toUpperCase()}"`
+          : `إجابة خاطئة! الحرف الصحيح هو: "${currentQ.missingChar.toUpperCase()}"`
+      );
     }
   };
 
@@ -1086,10 +1211,16 @@ export const LernstudioTeachPage: React.FC<Props> = ({
 
       if (nextStepIndex >= currentQ.expectedChars.length) {
         // Completed sequence!
+        // X-P2-12: re-answering after "Previous" grants no stars a second time.
+        const decision = applyTeachAnswer(`s7:${stageQuestionIndex}`, true, currentQ.targetItem);
         setIsAnswerSubmitted(true);
         setIsCorrectAnswer(true);
-        setStars((prev) => prev + 100);
-        setFeedbackMessage('رائع جدًا! اكتملت الحروف المتتالية بنجاح +100 💰 🧩');
+        if (decision.firstAnswer) setStars((prev) => prev + 100);
+        setFeedbackMessage(
+          decision.firstAnswer
+            ? 'رائع جدًا! اكتملت الحروف المتتالية بنجاح +100 💰 🧩'
+            : 'رائع جدًا! اكتملت الحروف المتتالية بنجاح 🧩 (سبق الإجابة على هذا السؤال — بدون نجوم إضافية)'
+        );
         handleCorrectAnswerAdvance(handleStage6NextQuestion);
       } else {
         if (soundEnabled) {
@@ -1098,8 +1229,12 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       }
     } else {
       // Incorrect choice — first wrong pick locks the question (no full-credit retry)
-      recordWrongItem(currentQ.targetItem);
-      setStars((prev) => Math.max(0, prev - 25));
+      // X-P2-12: a re-answer after "Previous" applies no second penalty.
+      const decision = applyTeachAnswer(`s7:${stageQuestionIndex}`, false, currentQ.targetItem);
+      if (decision.firstAnswer) {
+        recordWrongItem(currentQ.targetItem);
+        setStars((prev) => Math.max(0, prev - 25));
+      }
       if (soundEnabled) {
         playLernstudioSound('wrong');
       }
@@ -1108,7 +1243,9 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       setIsAnswerSubmitted(true);
       setIsCorrectAnswer(false);
       setFeedbackMessage(
-        `حرف غير مطابق (-25 💰)! الكلمة الصحيحة هي: ${currentQ.targetItem.german} (${currentQ.targetItem.arabic})`
+        decision.firstAnswer
+          ? `حرف غير مطابق (-25 💰)! الكلمة الصحيحة هي: ${currentQ.targetItem.german} (${currentQ.targetItem.arabic})`
+          : `حرف غير مطابق! الكلمة الصحيحة هي: ${currentQ.targetItem.german} (${currentQ.targetItem.arabic})`
       );
     }
   };
@@ -1148,10 +1285,16 @@ export const LernstudioTeachPage: React.FC<Props> = ({
 
       if (nextSlotIndex >= currentQ.targetChars.length) {
         // Completed full word!
+        // X-P2-12: re-answering after "Previous" grants no stars a second time.
+        const decision = applyTeachAnswer(`s8:${stageQuestionIndex}`, true, currentQ.targetItem);
         setIsAnswerSubmitted(true);
         setIsCorrectAnswer(true);
-        setStars((prev) => prev + 200);
-        setFeedbackMessage('عبقري! تم كِتابة الكلمة كاملة بالترتيب الصحيح +200 💰 ✍️🌟');
+        if (decision.firstAnswer) setStars((prev) => prev + 200);
+        setFeedbackMessage(
+          decision.firstAnswer
+            ? 'عبقري! تم كِتابة الكلمة كاملة بالترتيب الصحيح +200 💰 ✍️🌟'
+            : 'عبقري! تم كِتابة الكلمة كاملة بالترتيب الصحيح ✍️🌟 (سبق الإجابة على هذا السؤال — بدون نجوم إضافية)'
+        );
         handleCorrectAnswerAdvance(handleStage7NextQuestion);
       } else {
         if (soundEnabled) {
@@ -1160,8 +1303,12 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       }
     } else {
       // Incorrect choice — first wrong pick locks the question (no full-credit retry)
-      recordWrongItem(currentQ.targetItem);
-      setStars((prev) => Math.max(0, prev - 25));
+      // X-P2-12: a re-answer after "Previous" applies no second penalty.
+      const decision = applyTeachAnswer(`s8:${stageQuestionIndex}`, false, currentQ.targetItem);
+      if (decision.firstAnswer) {
+        recordWrongItem(currentQ.targetItem);
+        setStars((prev) => Math.max(0, prev - 25));
+      }
       if (soundEnabled) {
         playLernstudioSound('wrong');
       }
@@ -1170,7 +1317,9 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       setIsAnswerSubmitted(true);
       setIsCorrectAnswer(false);
       setFeedbackMessage(
-        `حرف غير مطابق (-25 💰)! الكلمة الصحيحة هي: ${currentQ.targetItem.german} (${currentQ.targetItem.arabic})`
+        decision.firstAnswer
+          ? `حرف غير مطابق (-25 💰)! الكلمة الصحيحة هي: ${currentQ.targetItem.german} (${currentQ.targetItem.arabic})`
+          : `حرف غير مطابق! الكلمة الصحيحة هي: ${currentQ.targetItem.german} (${currentQ.targetItem.arabic})`
       );
     }
   };
@@ -1250,13 +1399,29 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       totalAttempted: prev.totalAttempted + 1
     }));
 
+    // X-P2-12: grammar prev/next resets the exercise state, so the same
+    // "Previous" bypass applies here — re-checking after navigation grants
+    // no stars a second time, and a correct re-check removes the item from
+    // the review list.
+    const gramItem: LernstudioItem = {
+      id: `teach_gram_${grammarExIndex}`,
+      german: currentEx.question,
+      arabic: currentEx.correctAnswer,
+      emoji: '📝'
+    };
+    const decision = applyTeachAnswer(`gram:${grammarExIndex}`, ok, gramItem);
+
     if (ok) {
-      setStars((s) => s + 100);
+      if (decision.firstAnswer) setStars((s) => s + 100);
       setGrammarFeedback({
         isCorrect: true,
         message: isRtl
-          ? `أحسنت! إجابة صحيحة (+100 💰): ${currentEx.correctAnswer}`
-          : `Richtig! (+100 💰): ${currentEx.correctAnswer}`
+          ? decision.firstAnswer
+            ? `أحسنت! إجابة صحيحة (+100 💰): ${currentEx.correctAnswer}`
+            : `أحسنت! إجابة صحيحة: ${currentEx.correctAnswer} (سبق الإجابة على هذا التمرين — بدون نجوم إضافية)`
+          : decision.firstAnswer
+            ? `Richtig! (+100 💰): ${currentEx.correctAnswer}`
+            : `Richtig!: ${currentEx.correctAnswer}`
       });
     } else {
       setGrammarFeedback({
@@ -1268,12 +1433,9 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       // P2: a wrong grammar exercise joins the stage-9 review list and the
       // final retry round as a text item (question -> correct answer), just
       // like a wrong vocab word. Without this it silently never came back.
-      recordWrongItem({
-        id: `teach_gram_${grammarExIndex}`,
-        german: currentEx.question,
-        arabic: currentEx.correctAnswer,
-        emoji: '📝'
-      });
+      // X-P2-12: only the first wrong check records it — a re-check after
+      // navigation must not re-add (or re-penalise) it.
+      if (decision.firstAnswer) recordWrongItem(gramItem);
     }
   };
 
@@ -3015,7 +3177,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={startRetryRound}
-                    className="w-full py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-600 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-xs"
+                    className="w-full py-2.5 px-4 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-xs"
                   >
                     <RotateCcw className="w-4 h-4" />
                     <span>🔁 اتدرب على الكلمات دي (تدريب بدون نقاط)</span>

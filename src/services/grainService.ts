@@ -2503,9 +2503,13 @@ export function evaluateGroupLearningBoostForCandidate(options: {
     }
 
     // 4. Duration similarity with learned group duration
-    const durMatched = confirmedForGroup.some(
-      (r) => Math.abs((r.recordingDuration || 60) - recordingDurationMinutes) <= 15
-    );
+    // X-P2-3: only when this recording actually has a duration — an unknown
+    // duration must never match a learned one (and earn the +2 below).
+    const durMatched =
+      recordingDurationMinutes > 0 &&
+      confirmedForGroup.some(
+        (r) => Math.abs((r.recordingDuration || 60) - recordingDurationMinutes) <= 15
+      );
     if (durMatched && boost > 0) {
       boost += 2;
     }
@@ -2738,7 +2742,12 @@ export function evaluateRecordingMatchAgainstLessons(
   explicitWeeklySessions?: GroupWeeklySession[],
   explicitZoomHistory?: ZoomMeetingHistory[]
 ): GrainDiscoveredRecording {
-  const durationMinutes = Math.max(1, Math.round((recording.durationSeconds || 0) / 60));
+  // X-P2-3: a recording with no duration from Grain must earn ZERO duration
+  // points — never invent one. hasDuration is false when durationSeconds is
+  // missing, 0, or non-positive; durationMinutes is then 0 (unknown).
+  const hasDuration =
+    typeof recording.durationSeconds === 'number' && recording.durationSeconds > 0;
+  const durationMinutes = hasDuration ? Math.max(1, Math.round(recording.durationSeconds / 60)) : 0;
   const cleanRecUrl = String(recording.recordingUrl || '').trim();
   const part2Config = normalizePart2DetectionConfig(part2ConfigInput);
 
@@ -2862,6 +2871,9 @@ export function evaluateRecordingMatchAgainstLessons(
   const candidates: GrainLessonMatchCandidate[] = [];
 
   for (const lesson of activeLessons) {
+    // Offline (in-person) lessons have no recording: never match a Grain
+    // recording to them — date/time coincidence alone is never a link.
+    if (lesson.type === 'offline') continue;
     const lessonTime = parseLessonDateTimeMinutes(lesson.date, lesson.time);
     if (!lessonTime.valid || !recTime.valid) continue;
 
@@ -3107,17 +3119,20 @@ export function evaluateRecordingMatchAgainstLessons(
     }
 
     // 4. Secondary Evidence: Duration consistency (up to 14 points)
-    const durationDiff = Math.abs(durationMinutes - lessonDuration);
+    // X-P2-3: only when Grain actually reported a duration. Without one,
+    // durationDiff is -1 (no comparison made) and no points are awarded.
+    const durationDiff = hasDuration ? Math.abs(durationMinutes - lessonDuration) : -1;
     const isLikelySplitPart =
-      Math.abs(durationMinutes - Math.round(lessonDuration / 2)) <= 15 ||
-      (durationMinutes >= 25 && durationMinutes <= 45);
-    if (durationDiff <= 15) {
+      hasDuration &&
+      (Math.abs(durationMinutes - Math.round(lessonDuration / 2)) <= 15 ||
+        (durationMinutes >= 25 && durationMinutes <= 45));
+    if (hasDuration && durationDiff <= 15) {
       score += 14;
       reasons.push(`Duration matches lesson (${durationMinutes}m vs ${lessonDuration}m)`);
-    } else if (isLikelySplitPart) {
+    } else if (hasDuration && isLikelySplitPart) {
       score += 12;
       reasons.push(`Duration matches multi-part session segment (${durationMinutes}m of ${lessonDuration}m)`);
-    } else if (durationDiff <= 30) {
+    } else if (hasDuration && durationDiff <= 30) {
       score += 6;
       reasons.push(`Duration reasonably close (${durationMinutes}m vs ${lessonDuration}m)`);
     }
@@ -3341,7 +3356,15 @@ export function evaluateRecordingMatchAgainstLessons(
 
   if (alreadyLinkedLesson) {
     const linkedGroup = activeGroups.find((g) => g.id === alreadyLinkedLesson.groupId);
-    const topCandidate = candidates.find((c) => c.lessonId === alreadyLinkedLesson.id) || candidates[0];
+    // F-P2-15: an already-linked result must report the confidence the LINK
+    // itself deserves — never a hardcoded 100/high, and never evidence
+    // borrowed from another lesson's candidate. The only evidence this
+    // result may carry is the recomputed candidate for the linked lesson
+    // itself (real programmatic evidence under the X-P2-3/X-P2-4 rules:
+    // identifier-gated, no time-based confidence, no match without
+    // evidence). A manual, legacy, or unconfirmed link has no such
+    // candidate and reports 0/low with no evidence instead of 100/high.
+    const ownCandidate = candidates.find((c) => c.lessonId === alreadyLinkedLesson.id);
     const isLinkedInPart2 =
       (alreadyLinkedLesson.recordingLink2 || alreadyLinkedLesson.report?.recordingLink2 || '').trim() === cleanRecUrl ||
       alreadyLinkedLesson.grainMeta?.recordingIdPart2 === recording.id;
@@ -3357,6 +3380,13 @@ export function evaluateRecordingMatchAgainstLessons(
         statuses.push('lesson_content_extracted');
       }
     }
+    const noVerifiableEvidenceReason = !ownCandidate
+      ? alreadyLinkedLesson.grainMeta?.matchingStatus === 'unconfirmed'
+        ? 'Link was recorded without match evidence (unconfirmed) — confidence not verified.'
+        : alreadyLinkedLesson.grainMeta?.matchedAutomatically
+          ? 'Previously linked automatically, but the match evidence cannot be verified from the current recording and lesson data.'
+          : 'Linked manually by the teacher — no automatic match evidence recorded.'
+      : undefined;
     return {
       ...recording,
       durationMinutes,
@@ -3366,16 +3396,19 @@ export function evaluateRecordingMatchAgainstLessons(
       confirmedLessonId: alreadyLinkedLesson.id,
       matchedGroupId: alreadyLinkedLesson.groupId || undefined,
       matchedGroupName: linkedGroup?.name || alreadyLinkedLesson.groupName || undefined,
-      matchedStudentIds: topCandidate?.evidence?.matchedStudentIds,
-      confidenceScore: 100,
-      matchTier: topCandidate?.matchTier || 'date_and_session',
-      confidenceLevel: 'high',
-      matchedSessionId: topCandidate?.evidence?.matchedSessionId,
-      matchedSessionCode: topCandidate?.evidence?.matchedSessionCode,
+      matchedStudentIds: ownCandidate?.evidence?.matchedStudentIds,
+      confidenceScore: ownCandidate ? ownCandidate.confidenceScore : 0,
+      // No tier is claimed when the link has no verifiable evidence — the
+      // old 'date_and_session' fallback overstated it the same way 100 did.
+      matchTier: ownCandidate?.matchTier,
+      confidenceLevel: ownCandidate ? ownCandidate.confidenceLevel : 'low',
+      matchedSessionId: ownCandidate?.evidence?.matchedSessionId,
+      matchedSessionCode: ownCandidate?.evidence?.matchedSessionCode,
       matchReasons: [
-        `Already linked to lesson "${alreadyLinkedLesson.title || linkedGroup?.name || alreadyLinkedLesson.groupName}" (${alreadyLinkedLesson.date})`
+        `Already linked to lesson "${alreadyLinkedLesson.title || linkedGroup?.name || alreadyLinkedLesson.groupName}" (${alreadyLinkedLesson.date})`,
+        ...(noVerifiableEvidenceReason ? [noVerifiableEvidenceReason] : [])
       ],
-      evidence: topCandidate?.evidence,
+      evidence: ownCandidate?.evidence,
       candidates,
       detectedPartSlot: partSlot,
       workflowStatuses: statuses,
@@ -3558,6 +3591,8 @@ export function detectGrainTwoPartRecordingPairs(options: {
 
   // Group recordings by candidate/confirmed lessonId
   for (const lesson of activeLessons) {
+    // Offline (in-person) lessons have no recording: never pair a Part 2 to them.
+    if (lesson.type === 'offline') continue;
     const lessonTime = parseLessonDateTimeMinutes(lesson.date, lesson.time);
     if (!lessonTime.valid) continue;
 
@@ -4928,7 +4963,7 @@ export function applyAutomaticGrainMatchesAndTwoPartPairs(options: {
 
   // Group candidate automatic recordings by target lesson
   for (const lesson of options.lessons || []) {
-    if (!lesson || lesson.deleted || lesson.status === 'cancelled') continue;
+    if (!lesson || lesson.deleted || lesson.status === 'cancelled' || lesson.type === 'offline') continue;
 
     let workingLesson = lessonById.get(lesson.id)!;
     let lessonModified = false;
@@ -5279,6 +5314,10 @@ export async function syncGrainRecordingsIncrementally(options: {
       newCount++;
     }
 
+    // X-P2-3: NEVER invent a duration. When Grain reports no duration fields
+    // the recording carries 0 seconds, and the matcher awards zero duration
+    // points for it (the old 3600s fallback silently earned +14 toward the
+    // auto-link threshold on every 60-minute lesson).
     const durationSec =
       typeof raw.duration_ms === 'number'
         ? Math.round(raw.duration_ms / 1000)
@@ -5286,7 +5325,7 @@ export async function syncGrainRecordingsIncrementally(options: {
         ? raw.duration_seconds
         : typeof raw.duration === 'number'
         ? raw.duration
-        : 3600;
+        : 0;
 
     const rawUrlCandidate = String(raw.share_url || raw.public_url || raw.url || '').trim();
     const shareClassified = classifyGrainRecordingShareAccess({
@@ -6719,6 +6758,23 @@ export function sanitizeGrainLessonMetadata(meta: any): GrainLessonMetadata | un
   const recordingUrl = String(meta.recordingUrl || '').trim();
   if (!recordingId || !recordingUrl) return undefined;
 
+  // X-P2-4: a bare https://grain.com URL is not a recording — never persist
+  // it as recordingUrl, even inside an otherwise-valid meta (e.g. stale
+  // data stamped before the picker/panel fixes). Real recording pages have
+  // a path; the bare homepage has none.
+  try {
+    const parsedUrl = new URL(recordingUrl);
+    const host = parsedUrl.hostname.toLowerCase();
+    if (
+      (host === 'grain.com' || host === 'grain.co' || host.endsWith('.grain.com') || host.endsWith('.grain.co')) &&
+      parsedUrl.pathname.length <= 1
+    ) {
+      return undefined;
+    }
+  } catch {
+    // Not a parseable URL at all — leave the existing behaviour untouched.
+  }
+
   const cleanExtracted = sanitizeExtractedLessonContent(meta.extractedLessonContent);
   const cleanWorkflowStatuses = Array.isArray(meta.workflowStatuses)
     ? meta.workflowStatuses.filter((s: any): s is GrainWorkflowStatusBadge => VALID_WORKFLOW_STATUSES.has(s))
@@ -6752,7 +6808,9 @@ export function sanitizeGrainLessonMetadata(meta: any): GrainLessonMetadata | un
       ? { groupId: redactGrainSecrets(meta.groupId.trim()).slice(0, 128) }
       : {}),
     source: String(meta.source || 'zoom').slice(0, 32),
-    matchingStatus: 'confirmed',
+    // X-P2-4: preserve an 'unconfirmed' match — never upgrade a match with
+    // no recording evidence back to 'confirmed' on persist/sync/backup.
+    matchingStatus: meta.matchingStatus === 'unconfirmed' ? 'unconfirmed' : 'confirmed',
     ...(typeof meta.matchedAutomatically === 'boolean' ? { matchedAutomatically: meta.matchedAutomatically } : {}),
     ...(typeof meta.learnedRecurringRuleId === 'string' && meta.learnedRecurringRuleId.trim()
       ? { learnedRecurringRuleId: redactGrainSecrets(meta.learnedRecurringRuleId.trim()).slice(0, 128) }

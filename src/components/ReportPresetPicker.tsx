@@ -8,9 +8,10 @@ import React, { useMemo, useState } from 'react';
  * (most-chosen first); usage counts persist in localStorage so the ordering
  * survives reloads. Tapping a preset appends one line to the field — lines
  * stay editable/deletable because the fields are plain textareas.
- * The "(عنوان الدرس)" placeholder is auto-filled from the chosen lesson
- * title (Grain title picker / lesson title); every other placeholder
- * (e.g. "(اسم القاعدة)", "…") is left for the teacher to fill in the text.
+ * The "(عنوان الدرس)" and "(عنوانه)" placeholders are auto-filled from
+ * the chosen lesson title (Grain title picker / lesson title); every other
+ * placeholder (e.g. "(اسم القاعدة)", "…") is left for the teacher to fill
+ * in the text.
  */
 
 export interface ReportPreset {
@@ -47,6 +48,17 @@ export const EXPLANATION_REPORT_PRESETS: ReportPreset[] = [
   { id: 'exp-review-game', text: 'لعبة مراجعة' },
   { id: 'exp-short-quiz', text: 'اختبار قصير' },
 ];
+
+/**
+ * X-P2-25: fill the lesson-title placeholder in a preset line.
+ * Both "(عنوان الدرس)" and "(عنوانه)" mean the lesson title — the two
+ * presets using "(عنوانه)" used to be inserted literally.
+ */
+export function resolvePresetLine(presetText: string, lessonTitle: string): string {
+  const title = lessonTitle.trim();
+  if (!title) return presetText;
+  return presetText.split('(عنوان الدرس)').join(title).split('(عنوانه)').join(title);
+}
 
 function readUsage(): Record<string, number> {
   try {
@@ -94,8 +106,7 @@ export const ReportPresetPicker: React.FC<ReportPresetPickerProps> = ({
   const quickPresets = orderedPresets.slice(0, 3);
 
   const insertPreset = (preset: ReportPreset) => {
-    const title = lessonTitle.trim();
-    const line = title ? preset.text.split('(عنوان الدرس)').join(title) : preset.text;
+    const line = resolvePresetLine(preset.text, lessonTitle);
     // Read fresh from storage so the sibling picker (homework / explanation)
     // sharing the same key cannot have its counts overwritten.
     const stored = readUsage();

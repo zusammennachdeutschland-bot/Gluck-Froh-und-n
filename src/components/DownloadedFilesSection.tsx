@@ -487,7 +487,7 @@ export const DownloadedFilesSection: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => reshareRegisteredFileToWhatsApp(rec)}
-                    className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 shadow-2xs"
+                    className="px-2.5 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 shadow-2xs"
                     title={_t('إرسال عبر واتساب', 'Send via WhatsApp', 'Per WhatsApp senden')}
                   >
                     <Send className="w-3.5 h-3.5" />
@@ -600,7 +600,7 @@ export const DownloadedFilesSection: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => reshareRegisteredFileToWhatsApp(previewRecord)}
-                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-3 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>{_t('إرسال عبر واتساب', 'Send WhatsApp', 'Per WhatsApp')}</span>

@@ -89,6 +89,17 @@ async function runParentPortalResolveTests() {
       },
       nextLesson: { date: '2026-11-30', time: '08:00', type: 'online', title: 'Lektion 16' },
       payment: { status: 'pending', amountDue: 200 },
+      // Idea 4: 7 seeded entries — the DTO must cap at 5 and drop the
+      // invalid (negative-amount) entry inside the window.
+      paymentHistory: [
+        { date: '2026-11-28', amount: 100 },
+        { date: '2026-11-21', amount: 100 },
+        { date: '2026-11-14', amount: -50 },
+        { date: '2026-11-07', amount: 200 },
+        { date: '2026-10-31', amount: 150 },
+        { date: '2026-10-24', amount: 100 },
+        { date: '2026-10-17', amount: 100 }
+      ],
       feedback: { text: 'كانت شاطرة معايا النهاردة' },
       lastUpdatedAt: '2026-11-28T10:05:00.000Z'
     });
@@ -216,6 +227,14 @@ async function runParentPortalResolveTests() {
       assert.equal(dto.attendance.cancelled, 2, 'cancelled count passes through the DTO');
       assert.equal(dto.nextLesson.title, 'Lektion 16');
       assert.equal(dto.payment.amountDue, 200);
+      // Idea 4: payment history passes through capped at 5, newest first,
+      // with the invalid (negative) entry dropped.
+      assert.deepEqual(dto.paymentHistory, [
+        { date: '2026-11-28', amount: 100 },
+        { date: '2026-11-21', amount: 100 },
+        { date: '2026-11-07', amount: 200 },
+        { date: '2026-10-31', amount: 150 }
+      ]);
       assert.equal(dto.feedback.text, 'كانت شاطرة معايا النهاردة');
       const hw1 = dto.homework.find((h: any) => h.assignmentId === 'hw_1');
       assert.ok(hw1, 'hw_1 row must exist');
@@ -297,6 +316,9 @@ async function runParentPortalResolveTests() {
       assert.deepEqual(dto.homework, []);
       assert.equal(dto.nextLesson, null);
       assert.equal(dto.feedback, null);
+      // F-P2-9: no snapshot published yet — no "last updated" to report;
+      // the DTO must carry an empty stamp, never a stamped "now".
+      assert.equal(dto.lastUpdatedAt, '');
       console.log('✅ [PP-06] Valid token without snapshot returns empty DTO, not 404');
     }
 
@@ -325,6 +347,9 @@ async function runParentPortalResolveTests() {
       assert.equal(dtoAdam.student.name, 'Adam Ramy');
       assert.equal(dtoAdam.student.groupName, 'Adam Group');
       assert.equal(dtoAdam.payment.status, 'paid');
+      // Idea 4: old snapshot without paymentHistory → empty array;
+      // the page falls back to the single lastPayment line.
+      assert.deepEqual(dtoAdam.paymentHistory, []);
       const resJudy = await postResolve({ token: FAMILY_TOKEN, studentId: 'stu_1' });
       assert.equal(resJudy.status, 200);
       const dtoJudy: any = await resJudy.json();
@@ -356,6 +381,125 @@ async function runParentPortalResolveTests() {
       assert.ok(hw2, 'hw_2 row must exist');
       assert.equal(hw2.date, '2026-11-27', 'live-only row date comes from assignment createdAt');
       console.log('✅ [PP-P4] Homework rows carry a date');
+    }
+
+    // Test PP-XP2-1 (X-P2-1): two completed attempts on hw_1 — the portal
+    // must show the LATEST attempt's score (90%), not the oldest (40%).
+    // sub_1 (seeded above) is attempt 2, 90%, 2026-11-28; sub_3 below is
+    // attempt 1, 40%, 2026-11-27. A SECOND token for stu_1 is used here:
+    // the resolve endpoint caches DTOs per token for 45s, and PP-01 already
+    // cached VALID_TOKEN's DTO (built before sub_3 existed), so resolving
+    // with VALID_TOKEN again would return the stale cached DTO and the test
+    // would pass vacuously.
+    console.log('Testing [PP-XP2-1] Latest homework attempt wins the portal score...');
+    {
+      const XP2_TOKEN = 'ZxCvBnMkLpQw';
+      inMemDb.getPortalTokensMap().set(XP2_TOKEN, {
+        token: XP2_TOKEN,
+        studentId: 'stu_1',
+        ownerUid: 'teacher_1',
+        createdAt: '2026-11-28T10:00:00.000Z',
+        revoked: false,
+        lastSnapshotAt: '2026-11-28T10:05:00.000Z'
+      });
+      inMemDb.getSubmissionsMap().set('sub_3', {
+        id: 'sub_3',
+        assignmentId: 'hw_1',
+        ownerUid: 'teacher_1',
+        studentName: 'Judy Hossam',
+        score: 40,
+        accuracyPercent: 40,
+        completedAt: '2026-11-27T09:00:00.000Z',
+        status: 'completed',
+        payloadJson: JSON.stringify({
+          id: 'sub_3',
+          assignmentId: 'hw_1',
+          ownerUid: 'teacher_1',
+          studentId: 'stu_1',
+          studentName: 'Judy Hossam',
+          score: 40,
+          accuracyPercent: 40,
+          attemptNumber: 1,
+          completedAt: '2026-11-27T09:00:00.000Z',
+          status: 'completed',
+          responses: []
+        })
+      });
+      const res = await postResolve({ token: XP2_TOKEN });
+      assert.equal(res.status, 200);
+      const dto: any = await res.json();
+      const hw1 = dto.homework.find((h: any) => h.assignmentId === 'hw_1');
+      assert.ok(hw1, 'hw_1 row must exist');
+      assert.equal(hw1.scorePercent, 90, 'latest attempt (90%) wins, not the oldest (40%)');
+      assert.equal(hw1.completedAt, '2026-11-28T09:00:00.000Z');
+      assert.equal(hw1.attempts, 2);
+      console.log('✅ [PP-XP2-1] Latest homework attempt wins the portal score');
+    }
+
+    // Test [PP-FP29] (F-P2-9): an old/migrated snapshot WITHOUT lastUpdatedAt
+    // (or with an unparseable one) must NOT be stamped "now" — the DTO
+    // keeps an empty stamp so the page can show the ">48h" stale badge.
+    // Fresh tokens per case: the resolve endpoint caches DTOs per token
+    // for 45s, so reusing VALID_TOKEN would return its cached DTO.
+    console.log('Testing [PP-FP29] Snapshot without a stamp keeps an empty lastUpdatedAt...');
+    {
+      const NO_STAMP_TOKEN = 'Fp29NoStampX';
+      const BAD_STAMP_TOKEN = 'Fp29BadStamp';
+      inMemDb.getPortalTokensMap().set(NO_STAMP_TOKEN, {
+        token: NO_STAMP_TOKEN,
+        studentId: 'stu_4',
+        ownerUid: 'teacher_1',
+        createdAt: '2026-11-28T10:00:00.000Z',
+        revoked: false,
+        lastSnapshotAt: null
+      });
+      inMemDb.getPortalTokensMap().set(BAD_STAMP_TOKEN, {
+        token: BAD_STAMP_TOKEN,
+        studentId: 'stu_5',
+        ownerUid: 'teacher_1',
+        createdAt: '2026-11-28T10:00:00.000Z',
+        revoked: false,
+        lastSnapshotAt: null
+      });
+      const minimalSnapshot = (studentId: string, name: string, stamp: any) => ({
+        studentId,
+        ownerUid: 'teacher_1',
+        groupId: 'grp_1',
+        student: { name, groupName: 'Kinda and Judy' },
+        openHomework: [],
+        attendance: { present: 1, absent: 0, late: 0, cancelled: 0, last: [] },
+        nextLesson: null,
+        payment: { status: 'pending', amountDue: 200 },
+        feedback: null,
+        ...(stamp === undefined ? {} : { lastUpdatedAt: stamp })
+      });
+      inMemDb
+        .getPortalSnapshotsMap()
+        .set('stu_4', minimalSnapshot('stu_4', 'No Stamp', undefined));
+      inMemDb
+        .getPortalSnapshotsMap()
+        .set('stu_5', minimalSnapshot('stu_5', 'Bad Stamp', 'not-a-date'));
+
+      const resNoStamp = await postResolve({ token: NO_STAMP_TOKEN });
+      assert.equal(resNoStamp.status, 200);
+      const dtoNoStamp: any = await resNoStamp.json();
+      assert.equal(dtoNoStamp.student.name, 'No Stamp');
+      assert.equal(
+        dtoNoStamp.lastUpdatedAt,
+        '',
+        'missing stamp must stay empty, never stamped "now"'
+      );
+
+      const resBadStamp = await postResolve({ token: BAD_STAMP_TOKEN });
+      assert.equal(resBadStamp.status, 200);
+      const dtoBadStamp: any = await resBadStamp.json();
+      assert.equal(dtoBadStamp.student.name, 'Bad Stamp');
+      assert.equal(
+        dtoBadStamp.lastUpdatedAt,
+        '',
+        'unparseable stamp must stay empty, never stamped "now"'
+      );
+      console.log('✅ [PP-FP29] Snapshot without a stamp keeps an empty lastUpdatedAt');
     }
 
     console.log('\n🎉 ALL PARENT PORTAL RESOLVE TESTS PASSED!');

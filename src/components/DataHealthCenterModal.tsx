@@ -850,7 +850,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
                       <span className="font-medium text-text-main">{g.name}</span>
                       <button 
                         onClick={() => setSelectedGroup(g)}
-                        className="px-3 py-1 bg-sky-500 text-white rounded-md font-bold hover:bg-sky-600 transition-colors cursor-pointer"
+                        className="px-3 py-1 bg-primary text-white rounded-md font-bold hover:bg-primary-hover transition-colors cursor-pointer"
                       >
                         {_t('إصلاح', 'Fix Now')}
                       </button>

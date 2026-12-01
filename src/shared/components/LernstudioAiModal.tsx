@@ -673,7 +673,7 @@ export const LernstudioAiModal: React.FC<Props> = ({
                     value={generatedPrompt}
                     rows={6}
                     dir="rtl"
-                    className="w-full p-3 bg-surface border border-surface-border rounded-xl text-[11px] font-mono text-text-main focus:outline-none resize-none"
+                    className="w-full p-3 bg-surface border border-surface-border rounded-xl text-[11px] font-mono text-text-main focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary resize-none"
                   />
                 )}
               </div>
@@ -1116,7 +1116,7 @@ export const LernstudioAiModal: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={handleSaveExtractedDraft}
-                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-xs cursor-pointer inline-flex items-center gap-1.5"
+                      className="px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-xs cursor-pointer inline-flex items-center gap-1.5"
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>{isRtl ? 'حفظ واعتماد المجموعة' : 'Save Set'}</span>

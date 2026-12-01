@@ -1137,7 +1137,7 @@ export const arabicProgressFemale = {
 
 // ==========================================
 // MEMORIZATION (حفظ الكلمات) — numeric-only skill (0-10 slider, no legacy
-// enum). Bands: excellent 9-10, good 7-8, developing 5-6, needs_practice 0-4.
+// enum). Bands: excellent 9-10, very_good 7-8, good 5-6, developing 3-4, needs_practice 0-2.
 // ==========================================
 
 export const arabicMemorizationMale = {
@@ -1151,6 +1151,12 @@ export const arabicMemorizationMale = {
     'وحافظ كلمات الدرس كلها وبيفتكرها بسرعة',
     'وبيسمع الكلمات الجديدة بطلاقة وبيستخدمها في كلامه',
     'وما شاء الله حفظه للكلمات الجديدة ممتاز جداً',
+  ],
+  very_good: [
+    'وحافظ الكلمات الجديدة كويس جداً وبيسمعها صح',
+    'وبيفتكر الكلمات الجديدة بسرعة وبيستخدمها صح',
+    'وحفظه للكلمات الجديدة قوي جداً وبيفتكرهم بسرعة',
+    'وبيسمع الكلمات الجديدة بثقة ومن غير ما يتلخبط',
   ],
   good: [
     'وحافظ معظم الكلمات الجديدة بشكل كويس',
@@ -1199,6 +1205,12 @@ export const arabicMemorizationFemale = {
     'وبتسمع الكلمات الجديدة بطلاقة وبتستخدمها في كلامها',
     'وما شاء الله حفظها للكلمات الجديدة ممتاز جداً',
   ],
+  very_good: [
+    'وحافظة الكلمات الجديدة كويس جداً وبتسمعها صح',
+    'وبتفتكر الكلمات الجديدة بسرعة وبتستخدمها صح',
+    'وحفظها للكلمات الجديدة قوي جداً وبتفتكرهم بسرعة',
+    'وبتسمع الكلمات الجديدة بثقة ومن غير ما تتلخبط',
+  ],
   good: [
     'وحافظة معظم الكلمات الجديدة بشكل كويس',
     'وبتفتكر الكلمات الجديدة أغلب الوقت صح',
@@ -1236,7 +1248,7 @@ export const arabicMemorizationFemale = {
 
 // ==========================================
 // LISTENING (الاستماع) — numeric-only skill (0-10 slider, no legacy enum).
-// Bands: excellent 9-10, good 7-8, developing 5-6, needs_practice 0-4.
+// Bands: excellent 9-10, very_good 7-8, good 5-6, developing 3-4, needs_practice 0-2.
 // ==========================================
 
 export const arabicListeningMale = {
@@ -1250,6 +1262,12 @@ export const arabicListeningMale = {
     'وسمعه قوي جداً، بيفهم الكلام الألماني بسهولة',
     'وبيفهم النصوص المسموعة كلها وبيتفاعل معاها',
     'وما شاء الله مهارة الاستماع عنده ممتازة جداً',
+  ],
+  very_good: [
+    'وبيفهم النصوص المسموعة كويس جداً من أول مرة',
+    'وسمعه للألماني قوي جداً وبيفهم الحوارات بسهولة',
+    'وبيركز في الاستماع وبيستوعب الحوارات المسموعة',
+    'ومهارة الاستماع عنده ممتازة وبيتفاعل مع النصوص',
   ],
   good: [
     'وبيفهم النصوص المسموعة بشكل كويس',
@@ -1297,6 +1315,12 @@ export const arabicListeningFemale = {
     'وسمعها قوي جداً، بتفهم الكلام الألماني بسهولة',
     'بتسمع النصوص المسموعة كلها وبتتفاعل معاها',
     'وما شاء الله مهارة الاستماع عندها ممتازة جداً',
+  ],
+  very_good: [
+    'وبتستوعب النصوص المسموعة كويس جداً من أول مرة',
+    'وسمعها للألماني قوي جداً وبتستوعب الحوارات بسهولة',
+    'وبتركز في الاستماع وبتستوعب الحوارات المسموعة',
+    'ومهارة الاستماع عندها ممتازة وبتتفاعل مع النصوص',
   ],
   good: [
     'بتفهم النصوص المسموعة بشكل كويس',
@@ -1388,9 +1412,10 @@ const germanFocus = {
 };
 
 // Numeric-only skills (0-10 slider, no legacy enum) — banded by score:
-// excellent 9-10, good 7-8, developing 5-6, needs_practice 0-4.
+// excellent 9-10, very_good 7-8, good 5-6, developing 3-4, needs_practice 0-2.
 const germanMemorization = {
   excellent: ['und kann alle neuen Vokabeln sicher und fehlerfrei', 'mit hervorragendem Wortschatz — alle neuen Wörter sitzen'],
+  very_good: ['und hat die neuen Vokabeln sehr gut gelernt', 'mit sehr gutem Wortschatz — fast alle neuen Wörter sitzen'],
   good: ['und hat die neuen Vokabeln gut gelernt', 'mit solidem Wortschatz'],
   developing: ['und die neuen Vokabeln müssen noch gefestigt werden', 'das Vokabellernen verbessert sich stetig'],
   needs_practice: ['sollte die neuen Vokabeln zu Hause noch mehr wiederholen', 'braucht noch mehr Übung beim Vokabellernen']
@@ -1398,6 +1423,7 @@ const germanMemorization = {
 
 const germanListening = {
   excellent: ['und versteht gehörte Texte hervorragend', 'mit ausgezeichnetem Hörverstehen'],
+  very_good: ['und versteht gehörte Texte sehr gut', 'mit sehr gutem Hörverstehen'],
   good: ['und versteht gehörte Texte gut', 'mit solidem Hörverstehen'],
   developing: ['und das Hörverstehen verbessert sich stetig', 'versteht gehörte Texte zunehmend besser'],
   needs_practice: ['sollte das Hörverstehen zu Hause noch mehr üben', 'braucht noch mehr Hörübung']
@@ -1464,9 +1490,10 @@ const englishFocus = {
 };
 
 // Numeric-only skills (0-10 slider, no legacy enum) — banded by score:
-// excellent 9-10, good 7-8, developing 5-6, needs_practice 0-4.
+// excellent 9-10, very_good 7-8, good 5-6, developing 3-4, needs_practice 0-2.
 const englishMemorization = {
   excellent: ['and memorized all the new vocabulary perfectly', 'with excellent vocabulary recall'],
+  very_good: ['and learned the new vocabulary very well', 'with very good vocabulary memorization'],
   good: ['and learned the new vocabulary well', 'with solid vocabulary memorization'],
   developing: ['and vocabulary memorization is steadily improving', 'with growing vocabulary recall'],
   needs_practice: ['but needs more practice memorizing the new vocabulary', 'and should review the new words at home more']
@@ -1474,6 +1501,7 @@ const englishMemorization = {
 
 const englishListening = {
   excellent: ['and understands spoken texts excellently', 'with outstanding listening comprehension'],
+  very_good: ['and understands spoken texts very well', 'with very good listening comprehension'],
   good: ['and understands spoken texts well', 'with solid listening comprehension'],
   developing: ['and listening comprehension is steadily improving', 'understands spoken texts increasingly well'],
   needs_practice: ['but needs more listening practice at home', 'and should practice listening more']
@@ -1490,12 +1518,18 @@ const englishProgress = {
 // ==========================================
 
 /** Numeric 0-10 skill score → sentence band for the numeric-only skills
- * (memorization, listening). null = no score set, no sentence. */
-function scoreBand(score: unknown): 'excellent' | 'good' | 'developing' | 'needs_practice' | null {
+ * (memorization, listening). Bands match the 5 performance levels:
+ * 9-10 excellent, 7-8 very_good, 5-6 good, 3-4 developing, 0-2
+ * needs_practice (F-P2-13: the old 4-band map had no very_good band, so a
+ * 7-8 score read as 'good', 5-6 as 'developing' and 3-4 as
+ * 'needs_practice' — one band below the level label). null = no score set,
+ * no sentence. */
+function scoreBand(score: unknown): 'excellent' | 'very_good' | 'good' | 'developing' | 'needs_practice' | null {
   if (typeof score !== 'number' || !Number.isFinite(score)) return null;
   if (score >= 9) return 'excellent';
-  if (score >= 7) return 'good';
-  if (score >= 5) return 'developing';
+  if (score >= 7) return 'very_good';
+  if (score >= 5) return 'good';
+  if (score >= 3) return 'developing';
   return 'needs_practice';
 }
 
