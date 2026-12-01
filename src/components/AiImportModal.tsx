@@ -351,7 +351,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
 
                   <button
                     onClick={() => setSelectedGroupForContacts(importedGroups[0])}
-                    className="self-end sm:self-center px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800 text-white font-black text-xs flex items-center gap-2 transition-all shadow-md cursor-pointer active:scale-95 shrink-0"
+                    className="self-end sm:self-center px-4 py-2.5 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs flex items-center gap-2 transition-all shadow-md cursor-pointer active:scale-95 shrink-0"
                   >
                     <UserPlus className="w-4 h-4" />
                     <span>{language === 'ar' ? 'تسجيل وتعديل جهات الاتصال الآن' : 'Save & Update Contacts Now'}</span>

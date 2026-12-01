@@ -1,5 +1,6 @@
 /**
- * Parent portal page — public, read-only.
+ * Parent portal page — public, read-only except the B6 "I paid" button
+ * (POST /api/parent/confirm-payment, files a notice for the teacher only).
  * Route: #/parent/<token> (token in the URL hash fragment, never in path/query).
  * Data comes ONLY from POST /api/parent/resolve (token in the JSON body).
  * The parent browser never reads Firestore directly.
@@ -360,6 +361,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     pending: 'لسه',
     attempts: 'المحاولات',
     enterHw: 'ادخل الواجب',
+    watchFirst: 'شاهد التسجيل أولاً ثم حل الواجب',
     deadlineUntil: 'حتى',
     attendance: 'الحضور',
     present: 'حاضر',
@@ -375,7 +377,12 @@ const T: Record<PortalLang, Record<string, string>> = {
     taught: 'ما تم شرحه في آخر حصة',
     payment: 'الدفع',
     amountDue: 'المبلغ المستحق',
+    iPaid: 'أنا دفعت',
+    paidSent: 'تم إرسال التأكيد',
+    paidSentSub: 'المعلم هيشوف التأكيد ويسجّل الدفع',
+    paidError: 'تعذّر الإرسال — حاول مرة أخرى',
     lastPayment: 'آخر دفعة',
+    paymentHistory: 'آخر المدفوعات',
     currency: 'جنيه',
     feedback: 'آخر ملاحظة من المعلم',
     noFeedback: 'لا توجد ملاحظة بعد',
@@ -383,6 +390,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     retry: 'حاول مرة أخرى',
     refresh: 'تحديث',
     stalePrefix: 'البيانات دي من يوم',
+    staleUnknown: 'البيانات دي قديمة، وتاريخ آخر تحديث غير معروف',
     pickChild: 'مين اللي عايز تتابعه؟',
     pickChildSub: 'اختار واحد من ولادك عشان تشوف بياناته',
     switchChild: 'تبديل الطفل',
@@ -431,6 +439,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     pending: 'Offen',
     attempts: 'Versuche',
     enterHw: 'Hausaufgabe öffnen',
+    watchFirst: 'Erst Aufnahme ansehen, dann Hausaufgabe lösen',
     deadlineUntil: 'bis',
     attendance: 'Anwesenheit',
     present: 'Anwesend',
@@ -446,7 +455,12 @@ const T: Record<PortalLang, Record<string, string>> = {
     taught: 'Zuletzt behandelter Stoff',
     payment: 'Zahlung',
     amountDue: 'Offener Betrag',
+    iPaid: 'Ich habe bezahlt',
+    paidSent: 'Bestätigung gesendet',
+    paidSentSub: 'Der Lehrer sieht die Bestätigung und trägt die Zahlung ein',
+    paidError: 'Senden fehlgeschlagen — bitte erneut versuchen',
     lastPayment: 'Letzte Zahlung',
+    paymentHistory: 'Letzte Zahlungen',
     currency: '£',
     feedback: 'Neueste Notiz',
     noFeedback: 'Keine Notiz',
@@ -454,6 +468,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     retry: 'Erneut versuchen',
     refresh: 'Aktualisieren',
     stalePrefix: 'Diese Daten sind vom',
+    staleUnknown: 'Diese Daten sind veraltet – das letzte Update ist unbekannt',
     pickChild: 'Welches Kind möchtest du verfolgen?',
     pickChildSub: 'Wähle eines deiner Kinder, um seine Daten zu sehen',
     switchChild: 'Kind wechseln',
@@ -502,6 +517,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     pending: 'Pending',
     attempts: 'Attempts',
     enterHw: 'Open homework',
+    watchFirst: 'Watch the recording first, then solve the homework',
     deadlineUntil: 'until',
     attendance: 'Attendance',
     present: 'Present',
@@ -517,7 +533,12 @@ const T: Record<PortalLang, Record<string, string>> = {
     taught: 'Covered in the last lesson',
     payment: 'Payment',
     amountDue: 'Amount due',
+    iPaid: 'I paid',
+    paidSent: 'Confirmation sent',
+    paidSentSub: 'The teacher will see the confirmation and record the payment',
+    paidError: 'Could not send — please try again',
     lastPayment: 'Last payment',
+    paymentHistory: 'Recent payments',
     currency: 'EGP',
     feedback: 'Latest Note',
     noFeedback: 'No note yet',
@@ -525,6 +546,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     retry: 'Try again',
     refresh: 'Refresh',
     stalePrefix: 'This data is from',
+    staleUnknown: 'This data is outdated – the last update date is unknown',
     pickChild: 'Which child do you want to follow?',
     pickChildSub: 'Choose one of your children to see their progress',
     switchChild: 'Switch child',
@@ -622,6 +644,10 @@ export const ParentPortalPage: React.FC = () => {
     extractParentPortalSubPage(window.location.pathname, window.location.hash)
   );
   const [token, setToken] = useState<string | null>(null);
+  // B6 "I paid" — local UI state only. The button writes a NOTICE on the
+  // server (POST /api/parent/confirm-payment); it never changes any number,
+  // status, or record shown on the portal.
+  const [paidState, setPaidState] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
   const lastTokenRef = useRef<string | null>(null);
   // Family token: the children list from the picker step (for "switch child").
   const [familyStudents, setFamilyStudents] = useState<
@@ -685,6 +711,9 @@ export const ParentPortalPage: React.FC = () => {
     lastTokenRef.current = tok;
     setToken(tok);
     setState({ kind: 'loading' });
+    // A fresh resolve (new link / switched child) clears the B6 "I paid"
+    // confirmation — it belongs to the previous child/visit.
+    setPaidState('idle');
     try {
       const res = await fetchHomeworkApi('/api/parent/resolve', {
         method: 'POST',
@@ -774,6 +803,36 @@ export const ParentPortalPage: React.FC = () => {
     }
   }, [familyStudents, resolve]);
 
+  // B6 "I paid": confirm to the teacher that this child was paid for. The
+  // server files a NOTICE only — the portal's numbers and status stay
+  // exactly as they are until the teacher records the payment himself.
+  // Family token: the picked child (currentStudentIdRef) is sent so the
+  // notice lands on the right child.
+  const confirmPayment = useCallback(async () => {
+    const tok = token || lastTokenRef.current;
+    if (!tok || paidState === 'sending' || paidState === 'sent') return;
+    setPaidState('sending');
+    try {
+      const res = await fetchHomeworkApi('/api/parent/confirm-payment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          currentStudentIdRef.current
+            ? { token: tok, studentId: currentStudentIdRef.current }
+            : { token: tok }
+        )
+      });
+      if (!res.ok) {
+        setPaidState('error');
+        return;
+      }
+      const data = (await res.json()) as any;
+      setPaidState(data?.success === true ? 'sent' : 'error');
+    } catch {
+      setPaidState('error');
+    }
+  }, [token, paidState]);
+
   useEffect(() => {
     void resolve();
     const onHash = () => {
@@ -857,6 +916,15 @@ export const ParentPortalPage: React.FC = () => {
         .pp-spinner { width:28px; height:28px; margin:0 auto; border-radius:50%; border:2px solid var(--pp-border); border-top-color:var(--pp-accent); animation:pp-spin 1s linear infinite; }
         @keyframes pp-spin { to { transform:rotate(360deg); } }
         @keyframes pp-fade { from { opacity:0; } to { opacity:1; } }
+        /* OLD-C5: respect prefers-reduced-motion — no fade-in, no spinning
+           loader, no sliding bars/rings; the spinner stays as a static
+           ring next to the loading text. */
+        @media (prefers-reduced-motion: reduce) {
+          .pp-wrap { animation:none; }
+          .pp-spinner { animation:none; }
+          .pp-ring .fg, .pp-scorebar i, .pp-skillbar i { transition:none; }
+          .pp-lang:active { transform:none; }
+        }
         .pp-ringwrap { display:flex; align-items:center; gap:16px; }
         .pp-ring { width:72px; height:72px; flex:none; }
         .pp-ring circle { fill:none; stroke-width:7; }
@@ -1066,7 +1134,22 @@ export const ParentPortalPage: React.FC = () => {
   );
 
   // --- Row renderers (shared by the full pages and the home previews) ---
-  const renderHwRow = (hw: ParentPortalHomeworkDtoRow, idx: number) => (
+  // B7 — the linked recording arrives on the homework row once the server
+  // allowlist copies `linkedRecording` from the assignment into the DTO row
+  // (buildParentPortalDto). Read defensively: rows published before that
+  // change simply have no recording and render exactly as before.
+  const getLinkedRecording = (hw: ParentPortalHomeworkDtoRow): { url: string; title: string } | null => {
+    const rec = (hw as unknown as { linkedRecording?: unknown }).linkedRecording;
+    if (!rec || typeof rec !== 'object') return null;
+    const url = (rec as { url?: unknown }).url;
+    if (typeof url !== 'string' || !url.trim()) return null;
+    const title = (rec as { title?: unknown }).title;
+    return { url: url.trim(), title: typeof title === 'string' ? title : '' };
+  };
+
+  const renderHwRow = (hw: ParentPortalHomeworkDtoRow, idx: number) => {
+    const linkedRec = getLinkedRecording(hw);
+    return (
     <div className="pp-row" key={hw.assignmentId || `open-${idx}`}>
       <p className="pp-title">
         {hw.title}
@@ -1101,6 +1184,17 @@ export const ParentPortalPage: React.FC = () => {
           <i style={{ width: `${Math.min(100, Math.max(0, hw.scorePercent))}%` }} />
         </div>
       ) : null}
+      {linkedRec ? (
+        <a
+          className="pp-btn"
+          href={linkedRec.url}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          🎥 {t.watchFirst}
+          {linkedRec.title ? ` — ${linkedRec.title}` : ''}
+        </a>
+      ) : null}
       {hw.shortId ? (
         <a
           className="pp-btn"
@@ -1110,7 +1204,8 @@ export const ParentPortalPage: React.FC = () => {
         </a>
       ) : null}
     </div>
-  );
+    );
+  };
 
   const renderRecRow = (rec: ParentPortalRecordingEntry, idx: number) => (
     <div className="pp-row" key={`rec-${idx}`}>
@@ -1415,13 +1510,55 @@ export const ParentPortalPage: React.FC = () => {
           </span>
         ) : null}
       </p>
-      {dto.lastPayment ? (
+      {dto.paymentHistory && dto.paymentHistory.length > 0 ? (
+        <div style={{ marginTop: 8 }}>
+          <p className="pp-status" style={{ margin: 0 }}>
+            <span className="pp-muted">{t.paymentHistory}</span>
+          </p>
+          {dto.paymentHistory.map((p, idx) => (
+            <p className="pp-status" key={`ph-${idx}`} style={{ marginTop: 4 }}>
+              <span className="pp-muted">
+                {formatDateShort(p.date, uiLang)} · {p.amount} {t.currency}
+              </span>
+            </p>
+          ))}
+        </div>
+      ) : dto.lastPayment ? (
         <p className="pp-status" style={{ marginTop: 8 }}>
           <span className="pp-muted">
             {t.lastPayment}: {formatDateShort(dto.lastPayment.date, uiLang)} ·{' '}
             {dto.lastPayment.amount} {t.currency}
           </span>
         </p>
+      ) : null}
+      {/* B6 "I paid" — the portal's only write. It files a NOTICE for the
+          teacher; it never changes the status or amount shown above. Shown
+          only while something is due. */}
+      {dto.payment.amountDue > 0 ? (
+        paidState === 'sent' ? (
+          <p className="pp-status" style={{ marginTop: 12 }}>
+            <span className="pp-good">✓ {t.paidSent}</span>
+            <span className="pp-muted" style={{ display: 'block', marginTop: 4 }}>
+              {t.paidSentSub}
+            </span>
+          </p>
+        ) : (
+          <div style={{ marginTop: 12 }}>
+            <button
+              type="button"
+              className="pp-btn"
+              disabled={paidState === 'sending'}
+              onClick={() => void confirmPayment()}
+            >
+              {paidState === 'sending' ? `${t.iPaid}…` : t.iPaid}
+            </button>
+            {paidState === 'error' ? (
+              <p className="pp-muted" style={{ marginTop: 8 }}>
+                {t.paidError}
+              </p>
+            ) : null}
+          </div>
+        )
       ) : null}
     </section>
   );
@@ -1482,7 +1619,13 @@ export const ParentPortalPage: React.FC = () => {
 
       {isPortalSnapshotStale(dto.lastUpdatedAt) ? (
         <div className="pp-stale">
-          {t.stalePrefix} {formatDate(dto.lastUpdatedAt, uiLang)}
+          {dto.lastUpdatedAt ? (
+            <>
+              {t.stalePrefix} {formatDate(dto.lastUpdatedAt, uiLang)}
+            </>
+          ) : (
+            t.staleUnknown
+          )}
         </div>
       ) : null}
 
@@ -1508,7 +1651,7 @@ export const ParentPortalPage: React.FC = () => {
       {activeTab === 'recordings' ? recordingsSection : null}
 
       <p className="pp-updated">
-        {t.updated}: {formatDateTime(dto.lastUpdatedAt, uiLang)}{' '}
+        {t.updated}: {dto.lastUpdatedAt ? formatDateTime(dto.lastUpdatedAt, uiLang) : '—'}{' '}
         <button
           type="button"
           className="pp-btn ghost"

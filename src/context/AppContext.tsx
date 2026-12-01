@@ -114,6 +114,138 @@ export const DEFAULT_BOTTOM_NAV_ORDER = [
   'settings'
 ];
 
+// ---------------------------------------------------------------------------
+// F-P1-4 / F-P1-5 — payment-record amount helpers (pure; unit-tested in
+// src/tests/cyclePaymentFixes.test.ts). A payment record is 'paid' ONLY when
+// nothing remains due: any positive amount paid against a positive remaining
+// balance is 'partial', never 'paid'. Marking one lesson of a cycle paid
+// must therefore leave the cycle partial with the rest still due.
+// ---------------------------------------------------------------------------
+
+const round2 = (v: number): number => Math.round((Number(v) || 0) * 100) / 100;
+
+/** Remaining balance of a payment record, never below zero. */
+export const computePaymentRemainingBalance = (amountDue: number, amountPaid: number, discountAmount?: number): number =>
+  Math.max(0, round2((Number(amountDue) || 0) - (Number(amountPaid) || 0) - (Number(discountAmount) || 0)));
+
+/** Derive a payment record's status from its amounts — never from the status a caller asked for. */
+export const derivePaymentRecordStatus = (amountPaid: number, amountDue: number, discountAmount?: number): PaymentStatus => {
+  const paid = round2(amountPaid);
+  const remaining = computePaymentRemainingBalance(amountDue, paid, discountAmount);
+  if (remaining <= 0) return 'paid';
+  if (paid > 0) return 'partial';
+  return 'pending';
+};
+
+/**
+ * F-P1-4: apply one lesson's payment to a record that may already cover
+ * other lessons of the same cycle. The lesson's previous contribution is
+ * swapped out for the new amount instead of being added on top, so paying
+ * a second lesson accumulates (600 + 600 = 1200 of 2400) while re-saving
+ * an already-paid lesson is a no-op and correcting the amount adjusts the
+ * total instead of double-counting it.
+ */
+export const applyLessonPaymentToRecord = (prevAmountPaid: number, prevLessonContribution: number, newLessonPayment: number): number =>
+  Math.max(0, round2(round2(prevAmountPaid) - round2(prevLessonContribution) + round2(newLessonPayment)));
+
+/** F-P1-5: take one lesson's contribution back out of a record's collected amount (un-pay / cancel). Never below zero. */
+export const removeLessonPaymentFromRecord = (prevAmountPaid: number, lessonContribution: number): number =>
+  Math.max(0, round2(round2(prevAmountPaid) - round2(lessonContribution)));
+
+export interface IncomeReversalAction {
+  id: string;
+  action: 'delete' | 'update';
+  /** New amount for an 'update' action (tx shrunk by the reversed remainder). */
+  amount?: number;
+}
+
+/**
+ * F-P1-5: walk the income transactions linked to a payment record, newest
+ * first, and consume the reversed amount: a transaction fully covered by
+ * the reversal is deleted, a partly-covered one is shrunk by the rest.
+ * Any amount with no linked transaction has no money to reverse.
+ */
+export const planIncomeReversal = (
+  transactions: { id: string; amount: number }[],
+  amountToReverse: number
+): IncomeReversalAction[] => {
+  let remaining = round2(amountToReverse);
+  const actions: IncomeReversalAction[] = [];
+  if (remaining <= 0) return actions;
+  for (const tx of transactions) {
+    if (remaining <= 0) break;
+    const txAmount = round2(tx.amount);
+    if (txAmount <= 0) continue;
+    if (txAmount <= remaining) {
+      actions.push({ id: tx.id, action: 'delete' });
+      remaining = round2(remaining - txAmount);
+    } else {
+      actions.push({ id: tx.id, action: 'update', amount: round2(txAmount - remaining) });
+      remaining = 0;
+    }
+  }
+  return actions;
+};
+
+/**
+ * F-P1-5(b): derive a group lesson's overall payment status from the
+ * per-student entries that remain — never from the stale lesson-level
+ * paymentStatus. Un-marking one student of a fully-paid group leaves
+ * 'partial' (or 'pending' when nobody remains paid), never 'paid'.
+ * Students with no entry count as unpaid.
+ */
+export const deriveGroupLessonPaymentStatus = (
+  studentPayments: Record<string, { paymentStatus?: PaymentStatus; status?: PaymentStatus } | undefined>,
+  groupStudentIds: string[]
+): PaymentStatus => {
+  if (groupStudentIds.length === 0) return 'pending';
+  const paidCount = groupStudentIds.filter(id => {
+    const sp = studentPayments[id];
+    return sp?.paymentStatus === 'paid' || sp?.status === 'paid';
+  }).length;
+  if (paidCount === groupStudentIds.length) return 'paid';
+  if (paidCount > 0) return 'partial';
+  return 'pending';
+};
+
+/**
+ * F-P2-8: fields stripped from a lesson report when the lesson is
+ * cancelled, so the cancelled lesson contributes nothing — no grades, no
+ * per-student performance, no homework, no attendance, no per-student
+ * payment entries. Teacher notes survive (they carry the cancel note) and
+ * are set separately by the caller.
+ */
+const CANCELLED_LESSON_REPORT_STRIP: Partial<LessonReport> = {
+  attendanceStatus: undefined,
+  studentAttendance: undefined,
+  homeworkStatus: 'not_completed',
+  homeworkTitle: undefined,
+  homeworkDescription: undefined,
+  quizScore: undefined,
+  examScore: undefined,
+  participationScore: undefined,
+  dictationScore: undefined,
+  arabicExamScore: undefined,
+  arabicPerformance: undefined,
+  arabicHomeworkOption: undefined,
+  arabicHomeworkRequired: undefined,
+  arabicPreviousHomework: undefined,
+  previousHomeworkDescription: undefined,
+  studentHomeworkDone: undefined,
+  studentDictationGrade: undefined,
+  studentExamGrade: undefined,
+  studentHomeworkGrade: undefined,
+  studentPerformance: undefined,
+  studentNotes: undefined,
+  scores: undefined,
+  studentScores: undefined,
+  onlineHomeworkAssignmentId: undefined,
+  onlineHomeworkShortId: undefined,
+  onlineHomeworkTitle: undefined,
+  studentPayments: undefined,
+  paymentStatus: 'pending'
+};
+
 interface AppContextType {
   todos: TodoItem[];
   setTodos: React.Dispatch<React.SetStateAction<TodoItem[]>>;
@@ -248,7 +380,10 @@ interface AppContextType {
     existingPaymentRecordId?: string;
     notes?: string;
     accountId?: string;
-  }) => void;
+    // F-P2-18: resolves when the payment + lesson storage writes settle —
+    // ok:false (never a rejection) when a storage write fails, so the
+    // "mark all paid" toast can count real outcomes.
+  }) => Promise<{ ok: boolean; error?: unknown }>;
   markCyclePaymentNotYet: (data: {
     studentId: string;
     studentName: string;
@@ -1202,28 +1337,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }
   }, [_t, profile, wrapMutation]);
 
-  const deleteLernstudioSet = (setId: string) => {
-    setLernstudioSets(prev => {
-      const target = prev.find(s => s.id === setId);
-      if (target) {
-        wrapDeletion(target);
-        const nowMs = Date.now();
-        const nowStr = new Date(nowMs).toISOString();
-        const purgeTombstone: PurgedRecordTombstone = {
-          id: setId,
-          type: 'lernstudioSet',
-          purgedAt: nowStr,
-          updatedAt: nowMs,
-          originRevision: (target.originRevision || 1) + 1
-        };
-        applyCascadePurgeTombstonesToAppState([purgeTombstone]);
-      }
-      const updated = prev.filter(s => s.id !== setId);
-      storage.setItem('dl_lernstudio_sets', updated);
-      return updated;
-    });
-    autoSyncEngine.notifyMutation('lernstudioSets', setId);
-  };
+  // OLD-17: deleteLernstudioSet lives below applyCascadePurgeTombstonesToAppState
+  // (after its definition) so it can list it in useCallback deps.
 
   // Persist cleaned deduplicated records on startup if duplicates were found
   useEffect(() => {
@@ -1525,11 +1640,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               return wrapMutation({
                 ...l,
                 paymentStatus: 'paid' as const,
-                amountPaid: l.amountPaid || l.amountDue || 200,
+                // F-P2-10: never invent a 200 EGP amountPaid for a lesson
+                // with no recorded price — 0 means "paid, amount unknown".
+                amountPaid: l.amountPaid || l.amountDue || 0,
                 report: l.report ? {
                   ...l.report,
                   paymentStatus: 'paid',
-                  amountPaid: l.report.amountPaid || l.amountPaid || l.amountDue || 200
+                  amountPaid: l.report.amountPaid || l.amountPaid || l.amountDue || 0
                 } : undefined
               } as Lesson);
             }
@@ -4477,20 +4594,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setCertificates(prev => (prev || []).map(c => (c.id === id ? wrapMutation({ ...c, ...updates, updatedAt: Date.now() } as CertificateRecord) : c)));
   }, [wrapMutation]);
 
-  const deleteCertificate = (id: string) => {
-    setCertificates(prev => (prev || []).map(c => (c.id === id ? wrapDeletion(c) : c)));
-    if (id) {
-      applyCascadePurgeTombstonesToAppState([
-        {
-          id: id.trim(),
-          type: 'certificates',
-          purgedAt: new Date().toISOString(),
-          updatedAt: Date.now(),
-          originRevision: (syncRevisionRef.current || 1) + 1
-        }
-      ]);
-    }
-  };
+  // OLD-17: deleteCertificate lives below applyCascadePurgeTombstonesToAppState
+  // (after its definition) so it can list it in useCallback deps.
 
   // Quick Todos Methods
   const addTodo = useCallback((text: string, options?: { completed?: boolean; dueDate?: string; category?: string }): TodoItem => {
@@ -5281,6 +5386,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }
   }, [bumpSyncRevision, recentlyDeleted, updateFullLessonsStorage]);
 
+  // OLD-17: moved here from the Lernstudio / certificates sections above —
+  // both call applyCascadePurgeTombstonesToAppState, so they must be
+  // declared AFTER it to list it in useCallback deps. Behaviour unchanged.
+  const deleteLernstudioSet = useCallback((setId: string) => {
+    setLernstudioSets(prev => {
+      const target = prev.find(s => s.id === setId);
+      if (target) {
+        wrapDeletion(target);
+        const nowMs = Date.now();
+        const nowStr = new Date(nowMs).toISOString();
+        const purgeTombstone: PurgedRecordTombstone = {
+          id: setId,
+          type: 'lernstudioSet',
+          purgedAt: nowStr,
+          updatedAt: nowMs,
+          originRevision: (target.originRevision || 1) + 1
+        };
+        applyCascadePurgeTombstonesToAppState([purgeTombstone]);
+      }
+      const updated = prev.filter(s => s.id !== setId);
+      storage.setItem('dl_lernstudio_sets', updated);
+      return updated;
+    });
+    autoSyncEngine.notifyMutation('lernstudioSets', setId);
+  }, [applyCascadePurgeTombstonesToAppState, setLernstudioSets, wrapDeletion]);
+
+  const deleteCertificate = useCallback((id: string) => {
+    setCertificates(prev => (prev || []).map(c => (c.id === id ? wrapDeletion(c) : c)));
+    if (id) {
+      applyCascadePurgeTombstonesToAppState([
+        {
+          id: id.trim(),
+          type: 'certificates',
+          purgedAt: new Date().toISOString(),
+          updatedAt: Date.now(),
+          originRevision: (syncRevisionRef.current || 1) + 1
+        }
+      ]);
+    }
+  }, [applyCascadePurgeTombstonesToAppState, setCertificates, syncRevisionRef, wrapDeletion]);
+
   const permanentlyDeleteItem = useCallback((type: 'student' | 'group' | 'lesson', id: string) => {
     const targetId = (id || '').trim();
     const nowStr = new Date().toISOString();
@@ -5834,7 +5980,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       });
   }, [groups, lessons, students, updateLesson]);
 
-  const saveLessonReport = (
+  // OLD-17: moved up from the timer-engine section below — these must be
+  // declared BEFORE saveLessonReport / cancelLesson / performBackup /
+  // importBackupFile, which list them in useCallback deps (a dep declared
+  // later would throw a TDZ error on every render). Behaviour unchanged.
+  const closeLessonControl = useCallback(() => {
+    setIsControlModalOpen(false);
+    setSelectedLesson(null);
+  }, []);
+
+  // Active Running Lesson Timer Engine State
+  const activeLessonSessionUpdatedAtRef = useRef<number>((() => {
+    const storedTs = initialData['dl_active_lesson_session_updated_at'];
+    if (typeof storedTs === 'number' && Number.isFinite(storedTs)) return storedTs;
+    const saved = initialData['dl_active_lesson_session'];
+    if (saved && typeof saved.updatedAt === 'number') return saved.updatedAt;
+    return 0;
+  })());
+
+  const [activeLessonSession, setActiveLessonSession] = useState<ActiveLessonSession | null>(() => {
+    const saved = initialData['dl_active_lesson_session'];
+    if (!saved || typeof saved !== 'object' || !saved.lessonId) return null;
+    const allL = initialLessonDeduplication.deduplicated;
+    const existing = allL.find(l => l && l.id === saved.lessonId);
+    if (!existing || existing.status === 'completed' || existing.status === 'cancelled' || existing.deleted) {
+      storage.removeItem('dl_active_lesson_session');
+      return null;
+    }
+    return saved;
+  });
+
+  useEffect(() => {
+    if (activeLessonSession) {
+      storage.setItem('dl_active_lesson_session', activeLessonSession);
+    } else {
+      storage.removeItem('dl_active_lesson_session');
+      clearActiveLessonNotification();
+    }
+  }, [activeLessonSession]);
+
+  const saveLessonReport = useCallback((
     lessonId: string,
     report: LessonReport,
     packageCount?: number,
@@ -5888,7 +6073,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }
 
     const finalAmountPaid = report.amountPaid ?? targetLesson.amountPaid;
-    const finalAmountDue = targetLesson.amountDue || 200;
     const today = formatLocalDate();
 
     const groupSts = targetLesson.groupId 
@@ -5898,7 +6082,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const reportUpdater = (allLessons: Lesson[]) => {
       let found = false;
       const updatedStudentPayments =
-        normalizeStudentPaymentsForLesson(report.studentPayments as any, students, targetLesson.amountDue || 200) || {};
+        // F-P2-10: never invent a 200 EGP fee for a lesson with no price —
+        // unknown amountDue normalizes to 0 ("no fee recorded").
+        normalizeStudentPaymentsForLesson(report.studentPayments as any, students, targetLesson.amountDue ?? 0) || {};
 
       const updated = allLessons.map(l => {
         if (l.id === lessonId) {
@@ -5909,7 +6095,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             isAutoGenerated: false,
             sessionNumber: finalSessionNumber,
             totalSessionsInPackage: updatedTotalSessions,
-            topic: report.arabicTopicsExplained || report.teacherNotes || (l as any).topic,
+            // X-P1-2: teacherNotes is teacher-private and must never land in
+            // topic — the parent portal reads topic as "what was explained".
+            // No explanation saved => keep the previous topic (or none).
+            topic: report.arabicTopicsExplained || (l as any).topic,
             paymentStatus: report.paymentStatus !== undefined ? report.paymentStatus : (l.paymentStatus || 'pending'),
             amountPaid: report.amountPaid !== undefined ? report.amountPaid : (l.amountPaid ?? finalAmountPaid),
             recordingLink: report.recordingLink !== undefined ? report.recordingLink : l.recordingLink,
@@ -5932,7 +6121,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                 isAutoGenerated: false,
                 sessionNumber: finalSessionNumber,
                 totalSessionsInPackage: updatedTotalSessions,
-                topic: report.arabicTopicsExplained || report.teacherNotes || (targetLesson as any).topic,
+                // X-P1-2: teacherNotes is teacher-private and must never land in
+                // topic — the parent portal reads topic as "what was explained".
+                // No explanation saved => keep the previous topic (or none).
+                topic: report.arabicTopicsExplained || (targetLesson as any).topic,
                 paymentStatus: report.paymentStatus !== undefined ? report.paymentStatus : (targetLesson.paymentStatus || 'pending'),
                 amountPaid: report.amountPaid !== undefined ? report.amountPaid : (targetLesson.amountPaid ?? finalAmountPaid),
                 recordingLink: report.recordingLink !== undefined ? report.recordingLink : targetLesson.recordingLink,
@@ -6122,17 +6314,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               }
             }
 
-            const curPaid = stPayChoice?.amount !== undefined ? stPayChoice.amount : currentRec.amountPaid;
-            const curStatus = stPayChoice?.status || (currentRec.status === 'paid' ? 'paid' : (curPaid >= bundlePrice ? 'paid' : (curPaid > 0 ? 'partial' : 'pending')));
+            // F-P2-11: accumulate — swap THIS lesson's previous share out
+            // for the new amount instead of replacing the cycle's collected
+            // total. A Finance-paid partial (e.g. 1200 of 2400) is never
+            // regressed by a later report save, and re-saving the same
+            // report is a no-op. The previous share counts only when this
+            // lesson is already inside the record; the status is derived
+            // from the amounts, never from the status the report asked for
+            // (F-P1-4). An exempted record is never re-billed here.
+            const prevEntry: any = targetLesson.studentPayments?.[st.id]
+              || (targetLesson.report?.studentPayments as any)?.[st.id];
+            const lessonAlreadyInRecord = (currentRec.lessonIds || []).includes(targetLesson.id)
+              || currentRec.lessonId === targetLesson.id;
+            const prevLessonContribution = lessonAlreadyInRecord
+              && (prevEntry?.paymentStatus === 'paid' || prevEntry?.status === 'paid')
+              ? (Number(prevEntry?.amountPaid ?? prevEntry?.amount ?? 0) || 0)
+              : 0;
+            const newLessonAmount = stPayChoice?.amount !== undefined
+              ? stPayChoice.amount
+              : prevLessonContribution;
+            const recDue = currentRec.amountDue || bundlePrice;
+            const recDiscount = Number(currentRec.discountAmount || 0);
+            const curPaid = currentRec.status === 'exempted'
+              ? (currentRec.amountPaid || 0)
+              : applyLessonPaymentToRecord(currentRec.amountPaid || 0, prevLessonContribution, newLessonAmount);
+            const curStatus = currentRec.status === 'exempted'
+              ? currentRec.status
+              : derivePaymentRecordStatus(curPaid, recDue, recDiscount);
 
             const updatedRecord: PaymentRecord = wrapMutation({
               ...currentRec,
               groupId: st.groupId || targetLesson.groupId || '',
               groupName: grp?.name || targetLesson.groupName || 'Gruppe',
               bundleSize: currentRec.bundleSize || bundleSize,
-              amountDue: currentRec.amountDue || bundlePrice,
-              amountPaid: (currentRec.status === 'paid' && curPaid < currentRec.amountPaid) ? currentRec.amountPaid : curPaid,
-              remainingBalance: Math.max(0, (currentRec.amountDue || bundlePrice) - curPaid - (currentRec.discountAmount || 0)),
+              amountDue: recDue,
+              amountPaid: curPaid,
+              remainingBalance: computePaymentRemainingBalance(recDue, curPaid, recDiscount),
               dueDate: targetLesson.date,
               lessonIds: updatedIds,
               lessonDates: updatedDates,
@@ -6307,10 +6524,98 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     requestPortalRepublish();
 
     /* confetti removed */
-  };
+    // OLD-17: memoized so the provider value holds its identity across
+    // renders that do not touch this function's inputs.
+  }, [
+    activeLessonSession,
+    activeLessonSessionUpdatedAtRef,
+    addAppNotification,
+    bumpSettingsTimestamp,
+    bumpSyncRevision,
+    fullLessonsRef,
+    groups,
+    lessons,
+    selectedLesson,
+    setActiveLessonSession,
+    setGroups,
+    setSelectedLesson,
+    setStudents,
+    students,
+    triggerBackgroundGrainFetch,
+    updateFullLessonsStorage,
+    updateFullPaymentsStorage,
+    wrapMutation
+  ]);
 
-  const cancelLesson = (lessonId: string, notes?: string) => {
+  // F-P1-5: reverse the income transaction(s) linked to a payment record.
+  // Consumes `amountToReverse` from the linked transactions, newest first:
+  // a transaction fully covered by the reversal is soft-deleted (so the
+  // account balance is recomputed without it by deleteFinanceTransaction),
+  // a partly-covered one is shrunk by the rest. Any amount with no linked
+  // transaction simply has no money to reverse here — e.g. cash that entered
+  // through a multi-record FIFO advance whose transaction is linked to
+  // another record; that case is reported, not guessed at.
+  // OLD-17: memoized — recordPayment, cancelLesson and
+  // updateLessonPaymentStatus list it in their useCallback deps.
+  const reverseRecordIncomeTransactions = useCallback((paymentRecordId: string, amountToReverse: number, extraRelatedId?: string) => {
+    const linked = (financeTransactions || []).filter(tx =>
+      !tx.deleted && tx.type === 'income' &&
+      (tx.relatedPaymentId === paymentRecordId || (extraRelatedId !== undefined && tx.relatedPaymentId === extraRelatedId))
+    );
+    const actions = planIncomeReversal(linked.map(tx => ({ id: tx.id, amount: tx.amount })), amountToReverse);
+    actions.forEach(a => {
+      if (a.action === 'delete') {
+        deleteFinanceTransaction(a.id);
+      } else if (a.action === 'update' && typeof a.amount === 'number') {
+        updateFinanceTransaction(a.id, { amount: a.amount });
+      }
+    });
+  }, [deleteFinanceTransaction, financeTransactions, updateFinanceTransaction]);
+
+  const cancelLesson = useCallback((lessonId: string, notes?: string) => {
     syncEventQueue.enqueue('session_cancelled', { lessonId, notes, timestamp: Date.now() });
+
+    // F-P1-5(c): snapshot the lesson BEFORE it is sealed as cancelled, so
+    // its paid share can be reversed from the payment records and Finance
+    // below. (The lesson updater itself runs async in the storage queue.)
+    const cancelTarget = (fullLessonsRef.current || []).find(l => l.id === lessonId)
+      || lessons.find(l => l.id === lessonId)
+      || (selectedLesson?.id === lessonId ? selectedLesson : null);
+    // Per payment record containing this lesson: how much of the record's
+    // collected money belongs to this lesson, and whether the record covers
+    // only this lesson (then the debt dies with it).
+    const cancelPaymentReversals: { recordId: string; contribution: number; singleLesson: boolean; lessonFee: number }[] = [];
+    if (cancelTarget) {
+      const cancelPaymentSources = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) ? fullPaymentsRef.current : payments;
+      cancelPaymentSources.forEach(p => {
+        if (!p || p.deleted) return;
+        if (!(p.lessonId === lessonId || (p.lessonIds && p.lessonIds.includes(lessonId)))) return;
+        const ids = [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])].filter(Boolean);
+        const uniqueRealIds = [...new Set(ids)].filter(id => id && !id.startsWith('virtual_'));
+        const singleLesson = uniqueRealIds.length <= 1;
+        const entry: any = p.studentId
+          ? (cancelTarget.studentPayments?.[p.studentId] || (cancelTarget.report?.studentPayments as any)?.[p.studentId])
+          : undefined;
+        const entryPaid = entry?.paymentStatus === 'paid' || entry?.status === 'paid';
+        const entryAmount = Number(entry?.amountPaid ?? entry?.amount ?? 0) || 0;
+        const lessonFee = Number(entry?.amountDue ?? cancelTarget.amountDue ?? 0) || 0;
+        let contribution = 0;
+        if (singleLesson) {
+          // The record IS this lesson's money, whatever the lesson state
+          // says (e.g. it was marked paid from Finance without touching
+          // the lesson). The whole collected amount is reversed.
+          contribution = Number(p.amountPaid) || 0;
+        } else if (entryPaid) {
+          contribution = entryAmount;
+        } else if (!cancelTarget.groupId && cancelTarget.paymentStatus === 'paid') {
+          contribution = Number(cancelTarget.amountPaid) || 0;
+        }
+        // Otherwise the lesson's share cannot be attributed from the
+        // lesson state (e.g. paid via a multi-record FIFO advance) — the
+        // record is left untouched rather than guessed at.
+        cancelPaymentReversals.push({ recordId: p.id, contribution, singleLesson, lessonFee });
+      });
+    }
 
     const updater = (allLessons: Lesson[]): Lesson[] => {
       let found = false;
@@ -6334,7 +6639,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             paymentStatus: 'pending' as PaymentStatus,
             report: l.report ? {
               ...l.report,
-              attendanceStatus: undefined,
+              // F-P2-8: a cancelled lesson contributes nothing — strip
+              // grades, per-student performance, homework, attendance and
+              // per-student payment entries from the kept report.
+              ...CANCELLED_LESSON_REPORT_STRIP,
               teacherNotes: combinedNotes,
               savedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
             } : {
@@ -6384,13 +6692,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     updateFullLessonsStorage(updater);
 
+    // F-P1-5(c): a paid lesson that is cancelled must give its money back.
+    // Every payment record containing the lesson loses the lesson's share
+    // (and the lesson itself); a record left with no lessons is
+    // soft-deleted — the cancelled lesson no longer owes anything. The
+    // linked income transactions are reversed by the same amounts.
+    if (cancelPaymentReversals.length > 0) {
+      const cancelledDateIso = cancelTarget?.date ? normalizeDateToISO(cancelTarget.date) : '';
+      updateFullPaymentsStorage(prev => prev.map(p => {
+        const plan = cancelPaymentReversals.find(r => r.recordId === p.id);
+        if (!plan || p.deleted) return p;
+        const remainingIds = (p.lessonIds || []).filter(id => id !== lessonId);
+        const lessonIdGone = p.lessonId === lessonId || !p.lessonId;
+        if (plan.singleLesson || (remainingIds.length === 0 && lessonIdGone)) {
+          return wrapDeletion(p);
+        }
+        const nextPaid = removeLessonPaymentFromRecord(p.amountPaid || 0, plan.contribution);
+        const nextDue = Math.max(0, round2((Number(p.amountDue) || 0) - plan.lessonFee));
+        const discount = Number(p.discountAmount || 0);
+        const remainingDates = (p.lessonDates || []).filter(d => {
+          if (!cancelledDateIso) return true;
+          const m = d?.match(/(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
+          return !(m && normalizeDateToISO(m[1]) === cancelledDateIso);
+        });
+        return wrapMutation({
+          ...p,
+          amountDue: nextDue,
+          amountPaid: nextPaid,
+          remainingBalance: computePaymentRemainingBalance(nextDue, nextPaid, discount),
+          status: derivePaymentRecordStatus(nextPaid, nextDue, discount),
+          lessonId: lessonIdGone ? (remainingIds[0] || undefined) : p.lessonId,
+          lessonIds: remainingIds,
+          lessonDates: remainingDates,
+          paidDate: nextPaid > 0 ? p.paidDate : undefined
+        } as PaymentRecord);
+      }));
+      cancelPaymentReversals.forEach(r => {
+        if (r.contribution > 0) reverseRecordIncomeTransactions(r.recordId, r.contribution);
+      });
+      autoSyncEngine.notifyMutation('payments', lessonId);
+    }
+
     if (selectedLesson && selectedLesson.id === lessonId) {
       setSelectedLesson(prev => prev ? {
         ...prev,
         status: 'cancelled',
         report: prev.report ? {
           ...prev.report,
-          attendanceStatus: undefined,
+          // F-P2-8: same strip as the storage updater above.
+          ...CANCELLED_LESSON_REPORT_STRIP,
           teacherNotes: notes ? (prev.report.teacherNotes ? `${prev.report.teacherNotes} | Absage-Notiz: ${notes}` : `Absage-Notiz: ${notes}`) : prev.report.teacherNotes
         } : {
           homeworkStatus: 'not_completed',
@@ -6419,7 +6769,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // P0 — snapshots publish ONLY on lesson save / cancel). A cancelled
     // lesson changes attendance counts and the next-lesson slot.
     requestPortalRepublish();
-  };
+    // OLD-17: memoized so the provider value holds its identity across
+    // renders that do not touch this function's inputs.
+  }, [
+    activeLessonSession,
+    activeLessonSessionUpdatedAtRef,
+    bumpSettingsTimestamp,
+    bumpSyncRevision,
+    closeLessonControl,
+    fullLessonsRef,
+    fullPaymentsRef,
+    groups,
+    lessons,
+    payments,
+    reverseRecordIncomeTransactions,
+    selectedLesson,
+    setActiveLessonSession,
+    setSelectedLesson,
+    students,
+    updateFullLessonsStorage,
+    updateFullPaymentsStorage,
+    wrapDeletion,
+    wrapMutation
+  ]);
 
   const generateGroupScheduleLessons = useCallback((groupId: string, days: string[], defaultTime: string, numWeeks: number = 52, customDayTimes?: Record<string, string>, groupOverride?: Group) => {
     const targetGroup = groupOverride || groups.find(g => g.id === groupId && !g.deleted);
@@ -6563,10 +6935,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [groups, lessons, profile, students, updateFullLessonsStorage, wrapDeletion, wrapMutation]);
 
   // Payments
+  // F-P2-12: this path has no UI caller today, but it must be correct if
+  // ever called: the collected amount is clamped at zero, a refund that
+  // drops the record out of 'paid' un-marks its lessons, and the refunded
+  // money is reversed out of Finance (linked income transactions are
+  // deleted/shrunk, F-P1-5) instead of staying as income. The lesson and
+  // reversal steps run after the storage write resolves — the updater runs
+  // async in the storage queue, so reading coveredLessonIds synchronously
+  // here would always see an empty list.
   const recordPayment = useCallback((
-    paymentId: string, 
-    paidAmount: number, 
-    method: 'cash' | 'vodafone_cash' | 'bank_transfer' | 'instapay' | 'paypal', 
+    paymentId: string,
+    paidAmount: number,
+    method: 'cash' | 'vodafone_cash' | 'bank_transfer' | 'instapay' | 'paypal',
     notes?: string,
     discountAmount: number = 0,
     advanceAmount: number = 0,
@@ -6576,22 +6956,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const today = formatLocalDate();
     const targetAccountId = accountId || financeAccounts.find(a => !a.deleted)?.id || 'acc_main_cash';
     let coveredLessonIds: string[] = [];
+    let refundUnmarksLessonIds: string[] = [];
+    let refundedAmount = 0;
+    let refundRemainingPaid = 0;
 
-    updateFullPaymentsStorage(prev => prev.map(p => {
+    const paymentsPromise = updateFullPaymentsStorage(prev => prev.map(p => {
       if (p.id === paymentId) {
-        const newPaid = (p.amountPaid || 0) + paidAmount + advanceAmount - refundAmount;
+        // F-P2-12: clamp at zero — a refund larger than the collected
+        // amount must never drive amountPaid negative.
+        const newPaid = Math.max(0, (p.amountPaid || 0) + paidAmount + advanceAmount - refundAmount);
         const totalDiscount = (p.discountAmount || 0) + discountAmount;
         const netDue = Math.max(0, p.amountDue - totalDiscount);
         const rem = Math.max(0, netDue - newPaid);
         const newStatus: PaymentStatus = rem === 0 ? 'paid' : newPaid > 0 ? 'partial' : 'pending';
+        const wasPaid = p.status === 'paid';
+
+        const recordLessonIds: string[] = [];
+        if (p.lessonId && !p.lessonId.startsWith('virtual_')) recordLessonIds.push(p.lessonId);
+        if (p.lessonIds && Array.isArray(p.lessonIds)) {
+          p.lessonIds.forEach(id => {
+            if (id && !id.startsWith('virtual_')) recordLessonIds.push(id);
+          });
+        }
 
         if (newStatus === 'paid') {
-          if (p.lessonId) coveredLessonIds.push(p.lessonId);
-          if (p.lessonIds && Array.isArray(p.lessonIds)) {
-            p.lessonIds.forEach(id => {
-              if (!id.startsWith('virtual_')) coveredLessonIds.push(id);
-            });
-          }
+          coveredLessonIds = recordLessonIds;
+        } else if (refundAmount > 0 && wasPaid) {
+          // F-P2-12: a refund that drops the record out of 'paid' must
+          // un-mark its lessons — they are no longer paid.
+          refundUnmarksLessonIds = recordLessonIds;
+          refundedAmount = refundAmount;
+          refundRemainingPaid = newPaid;
         }
 
         // Auto-create transaction in Finance
@@ -6616,7 +7011,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           refundAmount: (p.refundAmount || 0) + refundAmount,
           remainingBalance: rem,
           status: newStatus,
-          paidDate: today,
+          paidDate: newStatus === 'paid' ? today : (newPaid > 0 ? p.paidDate : undefined),
           financeAccountId: targetAccountId,
           notes: notes ? (p.notes ? `${p.notes} • ${notes}` : notes) : p.notes
         } as PaymentRecord);
@@ -6624,27 +7019,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return p;
     }));
 
-    if (coveredLessonIds.length > 0) {
-      const idsSet = new Set(coveredLessonIds);
-      updateFullLessonsStorage(allLessons => allLessons.map(l => {
-        if (idsSet.has(l.id)) {
-          return wrapMutation({
-            ...l,
-            paymentStatus: 'paid',
-            amountPaid: l.amountPaid || l.amountDue || 200,
-            report: l.report ? {
-              ...l.report,
+    paymentsPromise.then(() => {
+      if (coveredLessonIds.length > 0) {
+        const idsSet = new Set(coveredLessonIds);
+        updateFullLessonsStorage(allLessons => allLessons.map(l => {
+          if (idsSet.has(l.id)) {
+            return wrapMutation({
+              ...l,
               paymentStatus: 'paid',
-              amountPaid: l.report.amountPaid || l.amountPaid || l.amountDue || 200
-            } : undefined
-          } as Lesson);
-        }
-        return l;
-      }));
-    }
+              // F-P2-10: never invent a 200 EGP amountPaid.
+              amountPaid: l.amountPaid || l.amountDue || 0,
+              report: l.report ? {
+                ...l.report,
+                paymentStatus: 'paid',
+                amountPaid: l.report.amountPaid || l.amountPaid || l.amountDue || 0
+              } : undefined
+            } as Lesson);
+          }
+          return l;
+        }));
+      }
+      if (refundUnmarksLessonIds.length > 0) {
+        const idsSet = new Set(refundUnmarksLessonIds);
+        updateFullLessonsStorage(allLessons => allLessons.map(l => {
+          if (idsSet.has(l.id)) {
+            return wrapMutation({
+              ...l,
+              paymentStatus: 'pending',
+              // Fully refunded: nothing was collected for this lesson.
+              // Partially refunded: the remaining collected amount lives
+              // on the record — attributing it per lesson would be a guess.
+              amountPaid: refundRemainingPaid === 0 ? 0 : (l.amountPaid || 0),
+              report: l.report ? {
+                ...l.report,
+                paymentStatus: 'pending',
+                amountPaid: refundRemainingPaid === 0 ? 0 : (l.report.amountPaid || l.amountPaid || 0)
+              } : undefined
+            } as Lesson);
+          }
+          return l;
+        }));
+      }
+      if (refundedAmount > 0) {
+        // F-P2-12: reverse the refunded money out of Finance — the linked
+        // income transaction(s) are deleted/shrunk, so the account balance
+        // no longer counts money that was given back.
+        reverseRecordIncomeTransactions(paymentId, refundedAmount);
+      }
+    }).catch(() => {
+      // The storage write itself already logs the failure; the lesson and
+      // reversal steps simply do not run when the refund never landed.
+    });
 
     /* confetti removed */
-  }, [addFinanceTransaction, financeAccounts, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
+  }, [addFinanceTransaction, financeAccounts, reverseRecordIncomeTransactions, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
 
   const addPaymentRecord = useCallback((record: Omit<PaymentRecord, 'id'>) => {
     const rem = Math.max(0, (record.amountDue || 0) - (record.amountPaid || 0) - (record.discountAmount || 0));
@@ -6669,7 +7097,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     existingPaymentRecordId?: string;
     notes?: string;
     accountId?: string;
-  }) => {
+  }): Promise<{ ok: boolean; error?: unknown }> => {
     const today = formatLocalDate();
     const targetAccountId = data.accountId || financeAccounts.find(a => !a.deleted)?.id || 'acc_main_cash';
     const targetIds = new Set((data.lessonIds || []).filter(id => !id.startsWith('virtual_')));
@@ -6691,7 +7119,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const resolvedExistingId = data.existingPaymentRecordId || matchedExistingRecord?.id;
     let finalPaymentId = resolvedExistingId || buildCyclePaymentId(data.studentId);
 
-    updateFullPaymentsStorage(prev => {
+    // F-P2-18: capture the storage promises so the caller can learn
+    // whether the writes actually persisted (a failure used to vanish
+    // into an unhandled rejection while the toast claimed success).
+    const paymentsPromise = updateFullPaymentsStorage(prev => {
       let updatedExisting = false;
 
       const next = prev.map(p => {
@@ -6761,7 +7192,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       });
     }
 
-    updateFullLessonsStorage(allLessons => {
+    // F-P2-18: capture the storage promise — see paymentsPromise above.
+    const lessonsPromise = updateFullLessonsStorage(allLessons => {
       const matchingIndices: number[] = [];
       allLessons.forEach((l, idx) => {
         const matchesId = targetIds.has(l.id);
@@ -6857,6 +7289,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     autoSyncEngine.notifyMutation('payments', finalPaymentId);
     autoSyncEngine.notifyMutation('lessons', data.studentId);
     /* confetti removed */
+    // F-P2-18: resolve with the real outcome of both storage writes —
+    // ok:false (never a rejection) when either write failed.
+    return Promise.all([paymentsPromise, lessonsPromise]).then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
   }, [
     addFinanceTransaction,
     financeAccounts,
@@ -7235,8 +7673,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     wrapMutation
   ]);
 
-  const updateStudentPaymentPlan = (
-    studentId: string, 
+  // OLD-17: memoized so the provider value holds its identity across
+  // renders that do not touch this function's inputs.
+  const updateStudentPaymentPlan = useCallback((
+    studentId: string,
     paymentPlan: 'per_lesson' | '4_lessons' | '8_lessons' | '12_lessons' | 'custom_bundle',
     pricePerLesson?: number,
     bundleSize?: number,
@@ -7255,9 +7695,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return s;
     }));
     /* confetti removed */
-  };
+  }, [setStudents, wrapMutation]);
 
-  const updateLessonPaymentStatus = (lessonId: string, status: PaymentStatus, customAmountPaid?: number, accountId?: string, targetStudentId?: string) => {
+  // OLD-17: memoized so the provider value holds its identity across
+  // renders that do not touch this function's inputs.
+  const updateLessonPaymentStatus = useCallback((lessonId: string, status: PaymentStatus, customAmountPaid?: number, accountId?: string, targetStudentId?: string) => {
     const targetLesson = (fullLessonsRef.current || []).find(l => l.id === lessonId) || lessons.find(l => l.id === lessonId);
     if (!targetLesson) return;
 
@@ -7283,6 +7725,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     const effectiveStudentId = targetStudentId || targetLesson.studentId;
 
+    // F-P1-4/F-P1-5(a): what this lesson already contributed to the student's
+    // payment record (pre-call snapshot). Paying swaps this share out for
+    // the new amount instead of adding on top (re-saving an already-paid
+    // lesson is a no-op, correcting the amount adjusts the total); un-paying
+    // subtracts exactly this share — and its income transaction — back out.
+    const prevStudentPayEntry: any = effectiveStudentId
+      ? (targetLesson.studentPayments?.[effectiveStudentId] || (targetLesson.report?.studentPayments as any)?.[effectiveStudentId])
+      : undefined;
+    const lessonAlreadyPaidForStudent = effectiveStudentId
+      ? (prevStudentPayEntry?.paymentStatus === 'paid' || prevStudentPayEntry?.status === 'paid')
+      : targetLesson.paymentStatus === 'paid';
+    const prevLessonContribution = lessonAlreadyPaidForStudent
+      ? (Number(prevStudentPayEntry?.amountPaid ?? prevStudentPayEntry?.amount ?? targetLesson.amountPaid) || 0)
+      : 0;
+
     // Update lesson status, studentPayments, and report
     const lessonUpdater = (allLessons: Lesson[]) => allLessons.map(l => {
       if (l.id === lessonId) {
@@ -7299,17 +7756,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         } : currentStudentPayments;
 
         const isGroupLesson = Boolean(l.groupId);
-        let allGroupStudentsPaid = false;
-        if (isGroupLesson) {
-          const groupSts = students.filter(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived');
-          allGroupStudentsPaid = groupSts.length > 0 && groupSts.every(gst => {
-            const sp = updatedStudentPayments[gst.id];
-            return sp?.paymentStatus === 'paid' || (sp as any)?.status === 'paid';
-          });
-        }
-
+        const groupStudentIds = isGroupLesson
+          ? students.filter(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived').map(s => s.id)
+          : [];
+        // F-P1-5(b): the overall status is recomputed from the per-student
+        // entries that remain — never from the stale l.paymentStatus, so
+        // un-marking one student of a fully-paid group cannot leave the
+        // lesson reading 'paid'.
         const overallStatus = isGroupLesson
-          ? (allGroupStudentsPaid ? status : (status === 'paid' ? 'partial' : (l.paymentStatus || 'pending')))
+          ? (groupStudentIds.length === 0 ? status : deriveGroupLessonPaymentStatus(updatedStudentPayments, groupStudentIds))
           : status;
 
         const totalPaidOnLesson = Object.keys(updatedStudentPayments).length > 0
@@ -7370,17 +7825,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         if (matchesId) {
           matchedAny = true;
           paymentRecordId = p.id;
-          const rem = Math.max(0, p.amountDue - finalPaid - (p.discountAmount || 0));
+          // F-P1-4/F-P1-5: an exempted record is never re-billed here.
+          if (p.status === 'exempted') return p;
+          const discount = Number(p.discountAmount || 0);
+          // ADD, don't replace: paying swaps this lesson's previous share
+          // for the new amount on top of what the cycle already collected;
+          // un-paying takes exactly this lesson's share back out. The
+          // status is derived from the amounts — 'paid' ONLY when nothing
+          // remains due, so one paid lesson leaves a 2400 cycle partial
+          // at 600 with 1800 still due instead of flipping it to 'paid'.
+          const nextPaid = status === 'paid'
+            ? applyLessonPaymentToRecord(p.amountPaid || 0, prevLessonContribution, finalPaid)
+            : removeLessonPaymentFromRecord(p.amountPaid || 0, prevLessonContribution);
+          const nextStatus = derivePaymentRecordStatus(nextPaid, p.amountDue, discount);
           const existingIds = p.lessonIds || [];
           const updatedIds = existingIds.includes(lessonId) ? existingIds : [...existingIds, lessonId];
           return wrapMutation({
             ...p,
-            amountPaid: finalPaid,
-            remainingBalance: rem,
-            status,
+            amountPaid: nextPaid,
+            remainingBalance: computePaymentRemainingBalance(p.amountDue, nextPaid, discount),
+            status: nextStatus,
             lessonIds: updatedIds,
             financeAccountId: targetAccountId,
-            paidDate: status === 'paid' ? (p.paidDate || today) : p.paidDate
+            paidDate: nextStatus === 'paid' ? (p.paidDate || today) : (nextPaid > 0 ? p.paidDate : undefined)
           } as PaymentRecord);
         }
         return p;
@@ -7406,10 +7873,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           lessonDates: [targetLesson.date],
           amountDue: due,
           amountPaid: finalPaid,
-          remainingBalance: Math.max(0, due - finalPaid),
+          remainingBalance: computePaymentRemainingBalance(due, finalPaid, 0),
           dueDate: targetLesson.date,
-          paidDate: status === 'paid' ? today : undefined,
-          status,
+          paidDate: finalPaid > 0 ? today : undefined,
+          status: derivePaymentRecordStatus(finalPaid, due, 0),
           financeAccountId: targetAccountId,
           notes: `حصة منتهية (${targetLesson.date}): ${targetLesson.title}`
         } as PaymentRecord);
@@ -7420,18 +7887,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     updateFullPaymentsStorage(paymentUpdater);
     autoSyncEngine.notifyMutation('payments', lessonId);
 
+    // F-P1-4/F-P1-5(a): keep the linked income in step with the record.
+    // The storage updater above runs async in its queue, so the record's
+    // new total is mirrored here from the pre-call snapshot using the same
+    // math as the updater. Paying only ever adds the NEW money (a re-save
+    // tops nothing up); un-paying reverses exactly this lesson's share.
+    const nextRecordPaid = preMatchedPayment && preMatchedPayment.status !== 'exempted'
+      ? (status === 'paid'
+          ? applyLessonPaymentToRecord(preMatchedPayment.amountPaid || 0, prevLessonContribution, finalPaid)
+          : removeLessonPaymentFromRecord(preMatchedPayment.amountPaid || 0, prevLessonContribution))
+      : (preMatchedPayment ? (preMatchedPayment.amountPaid || 0) : null);
+    const txNote = `سداد حصة: ${targetLesson.studentName || targetLesson.groupName || targetLesson.title}`;
     if (status === 'paid' && finalPaid > 0) {
-      const txNote = `سداد حصة: ${targetLesson.studentName || targetLesson.groupName || targetLesson.title}`;
-      const existingTx = financeTransactions.find(
+      const nextPaid = nextRecordPaid ?? finalPaid;
+      const linkedTxs = (financeTransactions || []).filter(
         tx => !tx.deleted && tx.type === 'income' && (tx.relatedPaymentId === paymentRecordId || tx.relatedPaymentId === `pay_l_${lessonId}`)
       );
-      if (existingTx) {
-        updateFinanceTransaction(existingTx.id, {
-          amount: finalPaid,
-          accountId: targetAccountId,
-          note: txNote
-        });
-      } else {
+      const linkedTotal = linkedTxs.reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+      if (linkedTxs.length === 0) {
         addFinanceTransaction({
           type: 'income',
           amount: finalPaid,
@@ -7442,10 +7915,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           relatedStudentId: targetLesson.studentId,
           relatedPaymentId: paymentRecordId || `pay_l_${lessonId}`
         });
+      } else if (linkedTotal < nextPaid) {
+        const newestTx = linkedTxs[0];
+        updateFinanceTransaction(newestTx.id, {
+          amount: Math.round(((Number(newestTx.amount) || 0) + (nextPaid - linkedTotal)) * 100) / 100,
+          accountId: targetAccountId,
+          note: txNote
+        });
+      } else if (linkedTotal > nextPaid) {
+        // Amount corrected downwards while still paid: shrink the linked income.
+        reverseRecordIncomeTransactions(paymentRecordId, linkedTotal - nextPaid, `pay_l_${lessonId}`);
       }
       /* confetti removed */
+    } else if (status !== 'paid' && prevLessonContribution > 0) {
+      // F-P1-5(a): reversing a payment takes its money back out of
+      // Finance — the income transaction and the account balance go with it.
+      reverseRecordIncomeTransactions(paymentRecordId, prevLessonContribution, `pay_l_${lessonId}`);
     }
-  };
+    // OLD-17: memoized so the provider value holds its identity across
+    // renders that do not touch this function's inputs.
+  }, [
+    _t,
+    addFinanceTransaction,
+    financeAccounts,
+    financeTransactions,
+    fullLessonsRef,
+    fullPaymentsRef,
+    lessons,
+    payments,
+    reverseRecordIncomeTransactions,
+    setStudents,
+    students,
+    triggerToast,
+    updateFinanceTransaction,
+    updateFullLessonsStorage,
+    updateFullPaymentsStorage,
+    wrapMutation
+  ]);
 
   // Notifications
   const markNotificationRead = useCallback((id: string) => {
@@ -7707,7 +8213,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [addGroup, groups, lessons, profile, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
 
   // BACKUP & SYNC VERIFICATION SYSTEM
-  const performBackup = async (): Promise<string> => {
+  // OLD-17: memoized so the provider value holds its identity across
+  // renders that do not touch this function's inputs.
+  const performBackup = useCallback(async (): Promise<string> => {
     const hwAssignments = getLocalAssignments();
     const hwSubmissions = getLocalSubmissions();
 
@@ -7781,9 +8289,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     await storage.setItem('dl_last_backup_time', now);
     setLastBackupTime(now);
     return jsonStr;
-  };
+  }, [
+    accentColor,
+    activeLessonSession,
+    activeLessonSessionUpdatedAtRef,
+    bottomNavOrder,
+    certificates,
+    customAiBackgrounds,
+    dismissedDashboardLessonIds,
+    financeAccounts,
+    financeCategories,
+    financeInstallments,
+    financeNotifications,
+    financeRecurring,
+    financeTransactions,
+    fullLessonsRef,
+    fullPaymentsRef,
+    grainRecordingMatches,
+    groupWeeklySessions,
+    groups,
+    hodActionPlans,
+    hodComplaints,
+    hodStudents,
+    hodVisits,
+    inspirationMessages,
+    inspirationSettings,
+    lernstudioSets,
+    lessons,
+    notificationSettings,
+    notifications,
+    payments,
+    profile,
+    recentlyDeleted,
+    recentlyDeletedRef,
+    reportLanguage,
+    schoolNotes,
+    setLastBackupTime,
+    sidebarNavOrder,
+    students,
+    theme,
+    todos,
+    zoomMeetingHistory,
+    zoomMeetingRecords
+  ]);
 
-  const importBackupFile = async (customJson?: string): Promise<boolean> => {
+  // OLD-17: memoized so the provider value holds its identity across
+  // renders that do not touch this function's inputs.
+  const importBackupFile = useCallback(async (customJson?: string): Promise<boolean> => {
     try {
       const sourceStr = customJson || await storage.getItem('dl_local_backup_data');
       if (!sourceStr) return false;
@@ -8429,7 +8981,90 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       console.error('Failed to restore backup', e);
       return false;
     }
-  };
+    // OLD-17: memoized so the provider value holds its identity across
+    // renders that do not touch this function's inputs.
+  }, [
+    activeLessonSession,
+    activeLessonSessionUpdatedAtRef,
+    certificates,
+    customAiBackgrounds,
+    dismissedDashboardLessonIds,
+    filterActiveLessons,
+    filterActivePayments,
+    financeAccounts,
+    financeCategories,
+    financeInstallments,
+    financeRecurring,
+    financeTransactions,
+    fullLessonsRef,
+    fullPaymentsRef,
+    grainRecordingMatches,
+    groupWeeklySessionsRef,
+    groups,
+    hodActionPlans,
+    hodComplaints,
+    hodStudents,
+    hodVisits,
+    language,
+    lastBackupTime,
+    lernstudioSets,
+    lessons,
+    notificationSettings,
+    notifications,
+    payments,
+    profile,
+    recentlyDeleted,
+    recentlyDeletedRef,
+    schoolNotes,
+    selectedLessonRef,
+    setAccentColorState,
+    setActiveLessonSession,
+    setBottomNavOrderState,
+    setCertificates,
+    setCustomAiBackgrounds,
+    setDismissedDashboardLessonIds,
+    setExternalDataVersion,
+    setFinanceAccounts,
+    setFinanceCategories,
+    setFinanceInstallments,
+    setFinanceNotifications,
+    setFinanceRecurring,
+    setFinanceTransactions,
+    setGrainRecordingMatches,
+    setGroupWeeklySessions,
+    setGroups,
+    setHodActionPlans,
+    setHodComplaints,
+    setHodStudents,
+    setHodVisits,
+    setInspirationMessages,
+    setInspirationSettings,
+    setLastBackupTime,
+    setLernstudioSets,
+    setLessons,
+    setNotificationSettings,
+    setNotifications,
+    setPayments,
+    setPickerNamesVersion,
+    setProfile,
+    setRecentlyDeleted,
+    setReportLanguageState,
+    setSchoolNotes,
+    setSelectedLesson,
+    setSidebarNavOrderState,
+    setStudents,
+    setSyncState,
+    setThemeState,
+    setTodos,
+    setZoomMeetingHistory,
+    setZoomMeetingRecords,
+    students,
+    syncRevisionRef,
+    syncStateRef,
+    todos,
+    zoomMeetingHistoryRef,
+    zoomMeetingRecordsRef
+  ]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -8710,40 +9345,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setIsControlModalOpen(true);
   }, []);
 
-  const closeLessonControl = useCallback(() => {
-    setIsControlModalOpen(false);
-    setSelectedLesson(null);
-  }, []);
-
-  // Active Running Lesson Timer Engine State
-  const activeLessonSessionUpdatedAtRef = useRef<number>((() => {
-    const storedTs = initialData['dl_active_lesson_session_updated_at'];
-    if (typeof storedTs === 'number' && Number.isFinite(storedTs)) return storedTs;
-    const saved = initialData['dl_active_lesson_session'];
-    if (saved && typeof saved.updatedAt === 'number') return saved.updatedAt;
-    return 0;
-  })());
-
-  const [activeLessonSession, setActiveLessonSession] = useState<ActiveLessonSession | null>(() => {
-    const saved = initialData['dl_active_lesson_session'];
-    if (!saved || typeof saved !== 'object' || !saved.lessonId) return null;
-    const allL = initialLessonDeduplication.deduplicated;
-    const existing = allL.find(l => l && l.id === saved.lessonId);
-    if (!existing || existing.status === 'completed' || existing.status === 'cancelled' || existing.deleted) {
-      storage.removeItem('dl_active_lesson_session');
-      return null;
-    }
-    return saved;
-  });
-
-  useEffect(() => {
-    if (activeLessonSession) {
-      storage.setItem('dl_active_lesson_session', activeLessonSession);
-    } else {
-      storage.removeItem('dl_active_lesson_session');
-      clearActiveLessonNotification();
-    }
-  }, [activeLessonSession]);
+  // OLD-17: closeLessonControl and the active-lesson-session state live
+  // above saveLessonReport (before its first use) so the report/cancel/
+  // backup functions can list them in useCallback deps without a TDZ
+  // crash — they must be declared before the functions that depend on them.
 
   const startActiveLessonTimer = useCallback((lesson: Lesson) => {
     const startTimeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -9023,7 +9628,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     };
   }, []);
 
-  const syncDataSource: SyncDataSource = {
+  // OLD-17: memoized — a fresh object literal every render voided the
+  // providerValue memo (and the four sync helpers that list it as a dep).
+  // The deps are exactly the live values its methods read; everything else
+  // they touch is a ref, a stable setter, or a module import. Note the
+  // auto-sync engine keeps the instance passed to init() — that predates
+  // this change (the effect does not re-run on identity change).
+  const syncDataSource: SyncDataSource = useMemo(() => ({
     getLocalData: () => {
       const data: Record<string, any[]> = { ...localDataRef.current };
       const localDeviceId = syncStateRef.current?.localDeviceId || 'local';
@@ -9511,7 +10122,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         window.dispatchEvent(new CustomEvent('dl_sync_state_changed', { detail: sanitized }));
       }
     }
-  };
+  }), [
+    applyCascadePurgeTombstonesToAppState,
+    dismissedDashboardLessonIds,
+    filterActiveLessons,
+    filterActivePayments,
+    financeAccounts,
+    financeTransactions,
+    lessons,
+    students
+  ]);
 
   useEffect(() => {
     if (syncState && isSyncReady) {

@@ -102,6 +102,29 @@ export function getLastP2pAttempts(): P2pDiagnosticAttempt[] {
   return [...recentP2pAttempts];
 }
 
+/**
+ * Idea 2 (2026-12-01): the most recent ICE failure that no later success
+ * has superseded, or null — the Sync Center UI shows the same-WiFi hint
+ * for exactly this case. The newest failure decides: a newer non-ICE
+ * failure (e.g. TIMEOUT = peer offline) or any newer success hides the
+ * hint. Same-WiFi-only sync itself is deliberate (X-P2-8 left as-is) —
+ * this only *explains* the failure; it changes no sync behaviour.
+ * Array order is newest-first (recordP2pDiagnosticAttempt unshifts), so
+ * index comparison — not timestamps — decides what supersedes what.
+ */
+export function getUnresolvedIceFailure(): P2pDiagnosticAttempt | null {
+  const latestFailure = recentP2pAttempts.find((a) => !a.ok);
+  if (!latestFailure || latestFailure.errorCode !== 'ICE_FAILED') return null;
+  const latestSuccess = recentP2pAttempts.find((a) => a.ok);
+  if (
+    latestSuccess &&
+    recentP2pAttempts.indexOf(latestSuccess) < recentP2pAttempts.indexOf(latestFailure)
+  ) {
+    return null;
+  }
+  return latestFailure;
+}
+
 export interface StartHostResult {
   peerId: string;
   brokerConnected: boolean;

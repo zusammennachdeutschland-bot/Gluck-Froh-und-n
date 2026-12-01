@@ -978,7 +978,7 @@ export const SetupWizard: React.FC = () => {
                         <button
                           type="button"
                           onClick={handleFinish}
-                          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 shrink-0"
+                          className="px-4 py-2 bg-primary hover:bg-primary-hover text-white font-black text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 shrink-0"
                         >
                           <span>دخول البرنامج والمتابعة فوراً 🚀</span>
                         </button>
@@ -1099,7 +1099,7 @@ export const SetupWizard: React.FC = () => {
                             type="button"
                             disabled={isGoogleSigningIn}
                             onClick={handleSetupEmailPasswordSignIn}
-                            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs rounded-xl transition-all cursor-pointer"
+                            className="px-4 py-2 bg-primary hover:bg-primary-hover text-white font-black text-xs rounded-xl transition-all cursor-pointer"
                           >
                             {_t('دخول وجلب البيانات الآن', 'Sign In & Restore', 'Jetzt anmelden')}
                           </button>

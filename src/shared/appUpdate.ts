@@ -16,8 +16,27 @@
 
 export const GITHUB_OWNER = 'zusammennachdeutschland-bot';
 export const GITHUB_REPO = 'Gluck-Froh-und-n';
+/**
+ * Releases list endpoint (no query string). The update check pages through
+ * it below; `fetchApkAssetSize` (appUpdateInstallerPlugin.ts) fetches the
+ * first page only, via GITHUB_RELEASES_API_URL.
+ */
+export const GITHUB_RELEASES_API_BASE_URL =
+  `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases`;
+/** GitHub's per-page maximum — the old `per_page=10` could not see any
+ * build older than the latest 10 releases (OLD-C6, 2026-12-01). */
+export const RELEASES_PAGE_SIZE = 100;
+/** First page of the releases list, at the maximum page size. */
 export const GITHUB_RELEASES_API_URL =
-  `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases?per_page=10`;
+  `${GITHUB_RELEASES_API_BASE_URL}?per_page=${RELEASES_PAGE_SIZE}`;
+/**
+ * Paging cap for the update check: 10 pages x 100 releases = 1,000
+ * releases, far beyond one build per CI run. The loop also stops early on
+ * the first page that holds a usable APK release (releases come
+ * newest-first, so that page holds the newest usable build) or on an empty
+ * page (past the end of the list).
+ */
+export const MAX_RELEASE_PAGES = 10;
 export const APK_ASSET_NAME = 'app-release.apk';
 /** Android versionCode = VERSION_CODE_BASE + GitHub run number. */
 export const VERSION_CODE_BASE = 300;
@@ -129,6 +148,13 @@ type FetchLike = (
  * invoke this from the update button, never in the background. Any network
  * failure, HTTP error or malformed body becomes a plain `error` result —
  * never a throw — so the UI can show a short Arabic message instead.
+ *
+ * Pages through the releases list (100 per page, newest first) instead of
+ * reading only the first 10 (OLD-C6): CI publishes one release per build,
+ * so the newest usable APK build can sit well past page 1 once the repo
+ * has more than 10 releases. Stops at the first page holding a usable APK
+ * release — that page holds the newest usable build, since the API returns
+ * releases newest-first. The single timeout covers the whole page walk.
  */
 export async function checkForAppUpdate(
   currentBuildNumber: number,
@@ -142,18 +168,31 @@ export async function checkForAppUpdate(
       controller = new AbortController();
       timer = setTimeout(() => controller!.abort(), timeoutMs);
     }
-    const res = await fetchImpl(GITHUB_RELEASES_API_URL, {
+    const init = {
       headers: { Accept: 'application/vnd.github+json' },
       ...(controller ? { signal: controller.signal } : {})
-    });
-    if (!res.ok) return { status: 'error', message: 'network' };
-    const data = await res.json();
-    if (!Array.isArray(data)) return { status: 'error', message: 'bad-response' };
-    const latest = findLatestApkRelease(data);
-    if (!latest) return { status: 'up-to-date', latest: null };
-    return isUpdateAvailable(currentBuildNumber, latest.versionCode)
-      ? { status: 'update-available', latest }
-      : { status: 'up-to-date', latest };
+    };
+    for (let page = 1; page <= MAX_RELEASE_PAGES; page++) {
+      const res = await fetchImpl(
+        `${GITHUB_RELEASES_API_BASE_URL}?per_page=${RELEASES_PAGE_SIZE}&page=${page}`,
+        init
+      );
+      if (!res.ok) return { status: 'error', message: 'network' };
+      const data = await res.json();
+      if (!Array.isArray(data)) return { status: 'error', message: 'bad-response' };
+      if (data.length === 0) break;
+      const latest = findLatestApkRelease(data);
+      if (latest) {
+        return isUpdateAvailable(currentBuildNumber, latest.versionCode)
+          ? { status: 'update-available', latest }
+          : { status: 'up-to-date', latest };
+      }
+      // No usable release on this page: keep walking until an empty page
+      // (past the end) or the page cap. A short page is NOT treated as the
+      // last page — the walk costs one extra request at most, and stopping
+      // early on a short page could miss a usable build on the next page.
+    }
+    return { status: 'up-to-date', latest: null };
   } catch {
     return { status: 'error', message: 'network' };
   } finally {

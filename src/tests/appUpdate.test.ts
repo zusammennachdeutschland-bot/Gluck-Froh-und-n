@@ -17,6 +17,13 @@
  *   MainActivity, the Java plugin validates the GitHub URL and uses the
  *   FileProvider install intent, and Settings renders AppUpdateCard in the
  *   About section.
+ * - AU-07 (X-P2-9): the update-available message shows the APK run number
+ *   (latest.runNumber), never the Android versionCode.
+ * - AU-08 (X-P2-10): fetchApkAssetSize reads the APK size from the release
+ *   metadata (stub fetch) and formatDownloadSize renders it; the card shows
+ *   the size + elapsed seconds while downloading. Live progress % and cancel
+ *   are NOT testable here — the native plugin emits no progress and the
+ *   WebView fetch is CORS-blocked (see appUpdateInstallerPlugin.ts).
  *
  * The native install itself cannot run under tsx/jsdom — it is kept thin
  * (download + intent only) and is verified on a real device only.
@@ -37,6 +44,10 @@ import {
   VERSION_CODE_BASE,
   type GitHubRelease
 } from '../shared/appUpdate';
+import {
+  fetchApkAssetSize,
+  formatDownloadSize
+} from '../shared/appUpdateInstallerPlugin';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, '..', '..');
@@ -202,6 +213,69 @@ async function runAppUpdateTests() {
   assert.ok(cardSrc.includes('downloadApkFile'), 'card uses the native download');
   assert.ok(cardSrc.includes('installDownloadedApk'), 'card uses the native install');
   console.log('✅ [AU-06] Manifest, MainActivity, plugin, and Settings are wired');
+
+  // AU-07 (X-P2-9): update-available message shows the apk run number, not
+  // the versionCode. runNumber 462 vs versionCode 762 (300 + 462): the user
+  // knows builds by their run number, so "Build #762" is wrong.
+  console.log('Testing [AU-07] update-available message shows the apk run number...');
+  assert.ok(
+    cardSrc.includes('latest.runNumber'),
+    'card must show latest.runNumber in the update-available message'
+  );
+  assert.ok(
+    !cardSrc.includes('latest.versionCode'),
+    'card must never display latest.versionCode as "Build #"'
+  );
+  assert.ok(
+    !cardSrc.includes('versionCode'),
+    'card must not reference versionCode anywhere in its UI'
+  );
+  console.log('✅ [AU-07] Update-available message shows the apk run number, not the versionCode');
+
+  // AU-08 (X-P2-10): download size from the release metadata + live
+  // download feedback (size + elapsed seconds; no fake progress %).
+  console.log('Testing [AU-08] download size from release metadata...');
+  const sizedFetch = (data: unknown, ok = true) =>
+    (async () => ({ ok, status: ok ? 200 : 500, json: async () => data })) as never;
+  const sizedReleases = [
+    release('apk-462', {
+      assets: [
+        {
+          name: APK_ASSET_NAME,
+          browser_download_url:
+            'https://github.com/zusammennachdeutschland-bot/Gluck-Froh-und-n/releases/download/apk-462/app-release.apk',
+          size: 8743346
+        } as never
+      ]
+    }),
+    release('apk-447')
+  ];
+  assert.equal(await fetchApkAssetSize('apk-462', sizedFetch(sizedReleases)), 8743346);
+  assert.equal(await fetchApkAssetSize('apk-447', sizedFetch(sizedReleases)), null);
+  assert.equal(await fetchApkAssetSize('apk-999', sizedFetch(sizedReleases)), null);
+  assert.equal(await fetchApkAssetSize('apk-462', sizedFetch(sizedReleases, false)), null);
+  assert.equal(await fetchApkAssetSize('apk-462', sizedFetch({ not: 'an array' })), null);
+  assert.equal(
+    await fetchApkAssetSize('apk-462', (async () => {
+      throw new Error('offline');
+    }) as never),
+    null
+  );
+  assert.equal(formatDownloadSize(8743346), '8.3 MB');
+  assert.equal(formatDownloadSize(2048), '2 KB');
+  assert.equal(formatDownloadSize(512), '512 B');
+  assert.equal(formatDownloadSize(null), null);
+  assert.equal(formatDownloadSize(0), null);
+  assert.equal(formatDownloadSize(-5), null);
+  assert.equal(formatDownloadSize(Number.NaN), null);
+  // Card wiring: size shown in the update-available message and while
+  // downloading, plus an elapsed-seconds ticker (honest live feedback —
+  // the native plugin reports no progress, so no % bar is faked).
+  assert.ok(cardSrc.includes('fetchApkAssetSize'), 'card fetches the APK size from release metadata');
+  assert.ok(cardSrc.includes('formatDownloadSize'), 'card formats the APK size for display');
+  assert.ok(cardSrc.includes('downloadSeconds'), 'card shows elapsed seconds while downloading');
+  assert.ok(cardSrc.includes('downloadSizeLabel'), 'card shows the size in the update/download UI');
+  console.log('✅ [AU-08] APK size comes from release metadata; card shows size + elapsed time while downloading');
 
   console.log('================================================================================');
   console.log('🎉 ALL IN-APP UPDATER TESTS PASSED!');

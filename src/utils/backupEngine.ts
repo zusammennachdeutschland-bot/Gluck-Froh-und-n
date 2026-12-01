@@ -28,6 +28,26 @@ export function isBackupFileSizeValid(sizeBytes: number): boolean {
   return typeof sizeBytes === 'number' && !isNaN(sizeBytes) && sizeBytes >= 0 && sizeBytes <= MAX_BACKUP_FILE_SIZE_BYTES;
 }
 
+// X-P2-7: serialize a backup payload COMPACTLY (no pretty-print whitespace,
+// which inflated exports) and measure its exact on-disk size BEFORE anything
+// is written, so a backup that import would refuse (> MAX_BACKUP_FILE_SIZE_BYTES)
+// is never exported successfully in the first place. Size is measured in
+// UTF-8 bytes — the real file size — which is >= the char length the import
+// gate checks, so anything that passes this export check is guaranteed
+// importable.
+export function serializeBackupPayload(payload: unknown): { jsonString: string; sizeBytes: number } {
+  const jsonString = JSON.stringify(payload);
+  const sizeBytes = typeof TextEncoder !== 'undefined'
+    ? new TextEncoder().encode(jsonString).length
+    : jsonString.length;
+  return { jsonString, sizeBytes };
+}
+
+export function checkBackupPayloadSize(payload: unknown): { jsonString: string; sizeBytes: number; exportable: boolean } {
+  const { jsonString, sizeBytes } = serializeBackupPayload(payload);
+  return { jsonString, sizeBytes, exportable: isBackupFileSizeValid(sizeBytes) };
+}
+
 export type BackupCategory = 
   | 'students'
   | 'groups'
@@ -1739,6 +1759,40 @@ export function analyzeBackupPayload(
       errorMessage: err.message || 'Failed to parse backup JSON.'
     };
   }
+}
+
+/**
+ * OLD-P1-12p: replace-mode tombstone sweep for collections with no
+ * tombstone type — payments and the five finance collections.
+ *
+ * There is no 'payment' / finance entry in the PurgedRecordTombstone
+ * type union, and both validateAndSanitizeBackupPayload and
+ * mergePurgedTombstones coerce an unknown tombstone type to 'student' —
+ * so a type-filtered sweep (SmartBackupCenter's sweepPurgedFromReplace)
+ * can never match a payment or finance record. But merge mode honours
+ * them anyway: mergeEntities keys its purge map by tombstone *id*
+ * (mergeEngine.ts), so any tombstone carrying a payment/finance
+ * record's id sweeps it, whatever its type field says — and the cascade
+ * check has no payment/finance branch, so the id match is the whole
+ * mechanism. This helper mirrors exactly that: sweep by id against
+ * every merged tombstone, type-agnostic. Used by SmartBackupCenter's
+ * 'replace' restore for payments + finance collections, so a stale
+ * backup can no longer resurrect a permanently deleted payment or
+ * finance record. Returns a copy; never mutates `incoming`.
+ */
+export function sweepPurgedIdsFromReplace<T extends { id: string }>(
+  incoming: T[] | undefined,
+  purgedRecords: PurgedRecordTombstone[] | undefined | null
+): T[] {
+  if (!incoming) return [];
+  if (!Array.isArray(purgedRecords) || purgedRecords.length === 0) return [...incoming];
+  const purgedIds = new Set(
+    purgedRecords
+      .filter((p) => p && typeof p.id === 'string' && p.id.trim())
+      .map((p) => p.id.trim())
+  );
+  if (purgedIds.size === 0) return [...incoming];
+  return incoming.filter((it) => it && it.id && !purgedIds.has(String(it.id).trim()));
 }
 
 /**

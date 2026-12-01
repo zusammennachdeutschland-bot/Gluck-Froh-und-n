@@ -8,8 +8,11 @@
  *
  * Data rules (plan §7 + review corrections + 2026-11-28 redesign):
  * - Attendance counts come from Lesson.report.studentAttendance over the
- *   student's group lessons (past lessons with a report only). CANCELLED
- *   lessons are EXCLUDED from the counts and the last-list (Abdo 2026-11-28:
+ *   student's group lessons (COMPLETED past lessons with a report only —
+ *   F-P2-14: the app's StudentProfileModal counts only status ===
+ *   'completed' with a report, so a scheduled lesson carrying a report
+ *   must not count here either). CANCELLED lessons are EXCLUDED from the
+ *   counts and the last-list (Abdo 2026-11-28:
  *   a cancelled lesson is not an absence — the parent would read "8/11" as
  *   the child skipping lessons). They are counted separately in
  *   attendance.cancelled and shown as one quiet line on the page.
@@ -26,7 +29,11 @@
  *   payments/discounts). When no due cycle exists, the PP-F fallback applies
  *   (cycle-scoped, evidence-based — see the payment block): the current
  *   cycle's completed lessons decide the status, and the amount is one
- *   lesson's slice from CURRENT pricing. It must NEVER copy a payment
+ *   lesson's slice from CURRENT pricing — but only when the current cycle
+ *   actually has billable completed lessons. With ZERO completed lessons
+ *   in the current cycle nothing is owed yet (OLD-PP-S4: amountDue is 0,
+ *   not one slice — parents of a student who has not taken a lesson yet
+ *   must not see "pending · one lesson slice"). It must NEVER copy a payment
  *   status/amount from the newest lesson detail — a previous cycle's 'paid'
  *   detail (and a Finance split share such as 800/5 = 160 written into
  *   detail.amountDue) leaked into the current cycle's display as
@@ -44,7 +51,7 @@ import {
   getUpcomingGroupSchedule
 } from '../utils/scheduleUtils';
 import { resolveLessonCycleNumber, resolveTaughtTodayTopic } from '../utils/lessonUtils';
-import { calculateDuePaymentCycles, getStudentCyclePricing } from '../utils/paymentUtils';
+import { calculateDuePaymentCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
 import { publishParentPortalSnapshot } from '../shared/parentPortalService';
 import type { Group, GroupWeeklySession, Lesson, PaymentRecord, Student } from '../types';
 import type {
@@ -92,6 +99,34 @@ function nextDateForWeekday(dayKey: string, time: string, now: Date): string {
 
 function lessonKey(l: Lesson): string {
   return `${l.date || ''}T${l.time || '00:00'}`;
+}
+
+/**
+ * F-P1-7: a lesson belongs to exactly one portal student. `groupId` is
+ * optional, and students/lessons without a group are stored sometimes as
+ * '' and sometimes as `undefined` (AppContext writes '' when a group is
+ * deleted/archived; the types leave groupId optional) — so a bare
+ * `l.groupId === student.groupId` matches ANY groupless lesson to ANY
+ * groupless student, and the old next-lesson filter (groupId only) never
+ * matched a private student's own lessons at all. A 1-on-1 lesson names
+ * its student (`studentId`, set only for Einzelunterricht — see
+ * StartLessonNowModal) and belongs to that student only, even when it
+ * also carries that student's groupId; a group lesson carries no
+ * studentId and belongs to the group named by a non-empty groupId.
+ */
+function normalizedGroupId(groupId: string | undefined | null): string | null {
+  const v = typeof groupId === 'string' ? groupId.trim() : '';
+  return v ? v : null;
+}
+
+export function isLessonForStudent(
+  lesson: Pick<Lesson, 'groupId' | 'studentId'>,
+  student: Pick<Student, 'id' | 'groupId'>
+): boolean {
+  if (lesson.studentId) return lesson.studentId === student.id;
+  const lessonGroup = normalizedGroupId(lesson.groupId);
+  const studentGroup = normalizedGroupId(student.groupId);
+  return lessonGroup !== null && lessonGroup === studentGroup;
 }
 
 /**
@@ -174,20 +209,28 @@ export function buildParentPortalSnapshotForStudent(
   const nowTime = todayTimeStr(now);
 
   const studentLessons = (lessons || []).filter(
-    (l) => !l.deleted && (l.groupId === student.groupId || l.studentId === student.id)
+    (l) => !l.deleted && isLessonForStudent(l, student)
   );
 
   // --- Attendance: past lessons with a report only (future lessons excluded).
   // Cancelled lessons are EXCLUDED from the counts and the last-list
   // (Abdo 2026-11-28 — a cancelled lesson is not an absence). They are
   // counted separately in `cancelled` and shown as one quiet line.
+  // F-P2-14: only status === 'completed' counts as present/absent/late —
+  // the app's StudentProfileModal counts exactly that, so a scheduled
+  // lesson carrying a report (e.g. via the session-number edit path)
+  // must not count here. Cancelled lessons stay in the list only so the
+  // separate `cancelled` count below still sees them.
   let present = 0;
   let absent = 0;
   let late = 0;
   let cancelled = 0;
   const last: ParentPortalAttendanceEntry[] = [];
   const counted = studentLessons
-    .filter((l) => l.report && l.date && l.date <= todayStr)
+    // X-P1-5: a group lesson completed before the student joined the group
+    // is not theirs — it must not count as 'present' (or absent/late) here.
+    // Private lessons name the student explicitly and are never bounded.
+    .filter((l) => l.report && l.date && l.date <= todayStr && !isLessonBeforeStudentJoinedGroup(l, student) && (l.status === 'completed' || l.status === 'cancelled'))
     .sort((a, b) => (lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0));
   const resolveAttendance = (l: Lesson): 'present' | 'absent' | 'late' => {
     const status =
@@ -218,9 +261,11 @@ export function buildParentPortalSnapshotForStudent(
 
   // --- Open homework: latest lessons with written homework text.
   // Placeholder "no homework" rows are skipped entirely.
+  // F-P2-8: cancelled lessons never supply homework — a lesson that did
+  // not happen must not show its (retained) report homework to parents.
   const openHomework: ParentPortalHomeworkRow[] = [];
   const withHomework = studentLessons
-    .filter((l) => l.report)
+    .filter((l) => l.report && l.status !== 'cancelled')
     .sort((a, b) => (lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0));
   for (const l of withHomework) {
     const writtenText = String(
@@ -242,7 +287,14 @@ export function buildParentPortalSnapshotForStudent(
       shortId: l.report?.onlineHomeworkShortId
         ? String(l.report.onlineHomeworkShortId)
         : null,
-      done: l.report?.studentHomeworkDone?.[student.id] === 'yes'
+      // F-P2-6 (same stale 'yes' as the completion count): the save-time
+      // strip deletes studentHomeworkDone for absent students, but a
+      // report saved before the strip still carries 'yes' — an absent
+      // student never did that homework, so it must not show as done.
+      done:
+        resolveAttendance(l) === 'absent'
+          ? false
+          : l.report?.studentHomeworkDone?.[student.id] === 'yes'
     });
     if (openHomework.length >= 5) break;
   }
@@ -264,7 +316,7 @@ export function buildParentPortalSnapshotForStudent(
     const upcoming = (projected || [])
       .filter(
         (l) =>
-          l.groupId === student.groupId &&
+          isLessonForStudent(l, student) &&
           l.status === 'scheduled' &&
           l.date &&
           (l.date > todayStr || (l.date === todayStr && (l.time || '00:00') >= nowTime))
@@ -283,6 +335,11 @@ export function buildParentPortalSnapshotForStudent(
   } catch (err) {
     console.warn('Parent portal: projected-lessons lookup failed:', err);
   }
+  // Weekly-schedule fallback stays group-only by construction: there is
+  // no weekly schedule stored for a groupless (private) student — Student
+  // has no schedule fields and GroupWeeklySession is keyed by groupId. A
+  // private student's next lesson comes from the projected explicit
+  // lessons above (matched by studentId via isLessonForStudent).
   if (!nextLesson && group) {
     try {
       const slot = getUpcomingGroupSchedule(group);
@@ -425,14 +482,18 @@ export function buildParentPortalSnapshotForStudent(
         paymentStatus = 'paid';
         amountDue = 0;
       } else {
-        // No completed lesson in the current cycle yet — nothing owed so
-        // far; keep the stored status, amount is one slice.
-        amountDue = perSession;
+        // OLD-PP-S4: no completed lesson in the current cycle yet —
+        // nothing owed so far, so amountDue is 0, NOT one slice. The old
+        // code kept the stored status ('pending' by default) AND set
+        // amountDue = perSession, so parents of a student who had not
+        // taken a lesson yet saw "pending · one lesson slice".
+        // (The stored status is still kept — only the amount is fixed.)
+        amountDue = 0;
       }
     } else {
-      // No anchor lesson at all (no reported lessons): keep the stored
-      // status, amount is one slice from current pricing.
-      amountDue = perSession;
+      // OLD-PP-S4: no anchor lesson at all (no reported lessons) — same
+      // as above: nothing taken yet, nothing owed, amountDue is 0.
+      amountDue = 0;
     }
   }
   // A paid (or exempted) student never shows an amount due.
@@ -447,6 +508,9 @@ export function buildParentPortalSnapshotForStudent(
   // the strip existed.)
   let feedback: { text: string } | null = null;
   for (const l of byDateDesc) {
+    // F-P2-8: a cancelled lesson never supplies feedback — its retained
+    // report praise is about a lesson that did not happen.
+    if (l.status === 'cancelled') continue;
     if (resolveAttendance(l) === 'absent') continue;
     const perf = l.report?.studentPerformance?.[student.id];
     const fb: any = perf?.generatedFeedback;
@@ -476,11 +540,24 @@ export function buildParentPortalSnapshotForStudent(
   }
 
   // --- Grades, level, skills, taught: newest reported lessons first.
-  const reportedDesc = byDateDesc.filter((l) => l.report);
+  // F-P2-8: cancelled lessons are excluded here — cancelLesson keeps the
+  // report's grades/performance/homework and only clears attendance, so
+  // without this check a cancelled lesson's retained grades, level,
+  // skills and "what was explained" would still reach the parents.
+  // (The taught loop below is guarded by this same list, so
+  // resolveTaughtTodayTopic's fallback to lesson.topic can no longer
+  // surface a cancelled lesson's topic either.)
+  const reportedDesc = byDateDesc.filter((l) => l.report && l.status !== 'cancelled');
   const dictationGrades: ParentPortalGradeEntry[] = [];
   const examGrades: ParentPortalGradeEntry[] = [];
   const homeworkGrades: ParentPortalGradeEntry[] = [];
   for (const l of reportedDesc) {
+    // F-P2-6: a lesson the student was ABSENT from never supplies grades
+    // — the save-time strip deletes these fields for new reports, but a
+    // report saved before the strip still carries the old grades, and
+    // they reached the portal. (Ratings :449-451 and level/skills
+    // :515-516 already had this filter; the grade loops did not.)
+    if (resolveAttendance(l) === 'absent') continue;
     if (dictationGrades.length < 3) {
       const g = validGrade(l.report?.studentDictationGrade?.[student.id]);
       if (g !== null) {
@@ -558,22 +635,66 @@ export function buildParentPortalSnapshotForStudent(
     }
   }
 
-  // --- Last payment: newest lesson where this student paid.
-  let lastPayment: { date: string; amount: number } | null = null;
-  for (const l of byDateDesc) {
-    const detail = l.report?.studentPayments?.[student.id];
-    if (detail && detail.status === 'paid') {
-      lastPayment = { date: l.date, amount: Number(detail.amount) || 0 };
-      break;
+  // --- Payment history: last 5 paid entries, newest first, from BOTH the
+  // lesson-report source and the Finance payment records the publisher
+  // already receives (the hook passes `payments` through). F-P2-7: a cycle
+  // paid via Finance writes the payment record, but the report copy only
+  // ever held the per-lesson split share — and in the Finance shape
+  // (`paymentStatus` / `amountPaid`) that the old report-only loop did
+  // not recognise (`status` / `amount`) — so Finance-paid cycles showed
+  // no last payment (or a stale one). The two sources are deduped per
+  // lesson: a lesson covered by a Finance payment record is represented
+  // once, by that record (whole amount, payment date); report details are
+  // used only for lessons no record covers. lastPayment stays history[0]
+  // so history and lastPayment always agree (Idea 4 consistency).
+  // Only fully-paid records count — same rule as the old report loop
+  // (partials/exemptions are not "last payment" entries).
+  const paymentHistory: { date: string; amount: number }[] = [];
+  {
+    const coveredLessonIds = new Set<string>();
+    const recordEntries: { date: string; amount: number }[] = [];
+    if (payments) {
+      for (const p of payments) {
+        if (!p || p.deleted || p.studentId !== student.id) continue;
+        if (p.status !== 'paid') continue;
+        const date = String(p.paidDate || p.createdAt || p.dueDate || '').slice(0, 10);
+        if (!date) continue;
+        (p.lessonIds || []).forEach((id) => {
+          if (id) coveredLessonIds.add(id);
+        });
+        if (p.lessonId) coveredLessonIds.add(p.lessonId);
+        recordEntries.push({ date, amount: Number(p.amountPaid ?? p.amount ?? 0) || 0 });
+      }
     }
+    const reportEntries: { date: string; amount: number }[] = [];
+    for (const l of byDateDesc) {
+      if (isLessonBeforeStudentJoinedGroup(l, student)) continue;
+      if (coveredLessonIds.has(l.id)) continue;
+      const detail = l.report?.studentPayments?.[student.id];
+      if (detail && detail.status === 'paid') {
+        reportEntries.push({ date: l.date, amount: Number(detail.amount) || 0 });
+      }
+    }
+    const merged = [...recordEntries, ...reportEntries].sort((a, b) =>
+      a.date < b.date ? 1 : a.date > b.date ? -1 : 0
+    );
+    paymentHistory.push(...merged.slice(0, 5));
   }
+  const lastPayment: { date: string; amount: number } | null =
+    paymentHistory[0] ?? null;
 
   // --- Homework completion: last 10 countable reported lessons.
+  // F-P2-6: a lesson the student was ABSENT from is not countable at
+  // all — the save-time strip deletes studentHomeworkDone for absent
+  // students, but a report saved before the strip still carries 'yes',
+  // and that stale 'yes' inflated the completion rate. (Same absent
+  // filter the ratings and level/skills loops already had.)
   let homeworkCompletion: { done: number; total: number } | null = null;
   {
     let done = 0;
     let total = 0;
     for (const l of reportedDesc) {
+      if (resolveAttendance(l) === 'absent') continue;
       const v = l.report?.studentHomeworkDone?.[student.id];
       if (v !== 'yes' && v !== 'no') continue;
       total += 1;
@@ -621,6 +742,7 @@ export function buildParentPortalSnapshotForStudent(
     taught,
     nextLessons,
     lastPayment,
+    paymentHistory,
     homeworkCompletion,
     recordings
   };

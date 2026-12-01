@@ -972,7 +972,7 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
                         onClick={() => toggleActionStep(step)}
                         className={`p-2 rounded-xl text-[11px] font-bold text-right transition-all border flex items-center gap-2 cursor-pointer ${
                           isSelected
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/40 shadow-2xs'
+                            ? 'bg-primary/10 text-primary dark:text-primary border-primary/40 shadow-2xs'
                             : 'bg-surface hover:bg-surface-hover text-text-main border-surface-border'
                         }`}
                       >

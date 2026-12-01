@@ -28,8 +28,14 @@ import {
 } from '../shared/appUpdate';
 import {
   downloadApkFile,
+  fetchApkAssetSize,
+  formatDownloadSize,
+  getUpdateConnectionType,
   installDownloadedApk,
-  openUnknownSourcesSettings
+  openUnknownSourcesSettings,
+  readWifiOnlyUpdateSetting,
+  shouldWaitForWifi,
+  writeWifiOnlyUpdateSetting
 } from '../shared/appUpdateInstallerPlugin';
 
 type Phase =
@@ -38,6 +44,7 @@ type Phase =
   | 'up-to-date'
   | 'update-available'
   | 'downloading'
+  | 'waiting-wifi'
   | 'install-started'
   | 'needs-permission'
   | 'error';
@@ -51,6 +58,30 @@ export default function AppUpdateCard() {
   const [latest, setLatest] = useState<ApkReleaseInfo | null>(null);
   const [downloaded, setDownloaded] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  // X-P2-10: real APK size (bytes) from the release metadata; null = unknown.
+  const [downloadSizeBytes, setDownloadSizeBytes] = useState<number | null>(null);
+  // X-P2-10: seconds since the download started — the native plugin reports
+  // no progress (see appUpdateInstallerPlugin.ts), so elapsed time + size is
+  // the honest live feedback instead of a fake progress bar.
+  const [downloadSeconds, setDownloadSeconds] = useState(0);
+  // Idea 3 (2026-12-01): "Download update on Wi-Fi only" — DEFAULT ON
+  // (persisted in localStorage as dl_update_wifi_only; only an explicit
+  // 'false' turns it off). On mobile data the download waits instead of
+  // eating the data plan.
+  const [wifiOnly, setWifiOnly] = useState<boolean>(() => readWifiOnlyUpdateSetting());
+
+  const handleWifiOnlyToggle = (next: boolean) => {
+    setWifiOnly(next);
+    writeWifiOnlyUpdateSetting(next);
+  };
+
+  // Elapsed-time ticker for the download phase only.
+  useEffect(() => {
+    if (phase !== 'downloading') return;
+    setDownloadSeconds(0);
+    const timer = setInterval(() => setDownloadSeconds((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [phase]);
 
   useEffect(() => {
     let isMounted = true;
@@ -69,16 +100,20 @@ export default function AppUpdateCard() {
   if (!isNative) return null;
 
   const currentBuildNumber = Number.parseInt(build, 10);
+  const downloadSizeLabel = formatDownloadSize(downloadSizeBytes);
 
   const handleCheck = async () => {
     setPhase('checking');
     setErrorMessage('');
+    setDownloadSizeBytes(null);
     const result = await checkForAppUpdate(
       Number.isFinite(currentBuildNumber) ? currentBuildNumber : 0
     );
     if (result.status === 'update-available') {
       setLatest(result.latest);
       setPhase('update-available');
+      // X-P2-10: fetch the APK size from the release metadata (never throws).
+      fetchApkAssetSize(result.latest.tag).then(setDownloadSizeBytes);
     } else if (result.status === 'up-to-date') {
       setLatest(result.latest);
       setPhase('up-to-date');
@@ -114,14 +149,28 @@ export default function AppUpdateCard() {
     }
   };
 
-  const handleDownloadAndInstall = async () => {
+  const handleDownloadAndInstall = async (allowCellular = false) => {
     if (!latest) return;
     if (downloaded) {
       await handleInstall();
       return;
     }
+    // Idea 3: Wi-Fi-only (default ON) — on mobile data the download waits
+    // instead of downloading. `allowCellular` is the explicit one-time
+    // "download on mobile data anyway" override; it never changes the
+    // saved option. Unknown connection types never wait (see
+    // getUpdateConnectionType) — only a confirmed cellular connection does.
+    if (!allowCellular && shouldWaitForWifi(wifiOnly, getUpdateConnectionType())) {
+      setPhase('waiting-wifi');
+      return;
+    }
     setPhase('downloading');
     setErrorMessage('');
+    // X-P2-10: if the size lookup at check time failed, try once more so the
+    // downloading line can still show it; never blocks the download itself.
+    if (downloadSizeBytes === null) {
+      fetchApkAssetSize(latest.tag).then(setDownloadSizeBytes);
+    }
     try {
       await downloadApkFile(latest.downloadUrl);
       setDownloaded(true);
@@ -173,6 +222,23 @@ export default function AppUpdateCard() {
         )}
       </p>
 
+      {/* Idea 3 (2026-12-01): Wi-Fi-only downloads, default ON. */}
+      <label className="flex items-center gap-2 text-[11px] font-bold text-text-main cursor-pointer select-none">
+        <input
+          type="checkbox"
+          checked={wifiOnly}
+          onChange={(e) => handleWifiOnlyToggle(e.target.checked)}
+          className="w-3.5 h-3.5 rounded text-primary focus:ring-primary cursor-pointer shrink-0"
+        />
+        <span>
+          {_t(
+            'تنزيل التحديث على الواي فاي فقط',
+            'Download updates on Wi-Fi only',
+            'Updates nur über WLAN herunterladen'
+          )}
+        </span>
+      </label>
+
       {phase === 'up-to-date' && (
         <p className="text-xs font-bold text-primary flex items-center gap-1.5">
           <CheckCircle2 className="w-4 h-4" />
@@ -183,18 +249,59 @@ export default function AppUpdateCard() {
       {phase === 'update-available' && latest && (
         <p className="text-xs font-bold text-text-main">
           {_t(
-            `في نسخة جديدة (Build #${latest.versionCode}).`,
-            `A new version is available (Build #${latest.versionCode}).`,
-            `Eine neue Version ist verfügbar (Build #${latest.versionCode}).`
+            // X-P2-9: show the APK run number (e.g. 462), NOT the Android
+            // numeric version (e.g. 762 = 300 + 462) — "Build #" means the run.
+            `في نسخة جديدة (Build #${latest.runNumber})${downloadSizeLabel ? ` — حجمها ${downloadSizeLabel}` : ''}.`,
+            `A new version is available (Build #${latest.runNumber})${downloadSizeLabel ? ` — ${downloadSizeLabel}` : ''}.`,
+            `Eine neue Version ist verfügbar (Build #${latest.runNumber})${downloadSizeLabel ? ` — ${downloadSizeLabel}` : ''}.`
           )}
         </p>
       )}
 
       {phase === 'downloading' && (
-        <p className="text-xs font-bold text-text-main flex items-center gap-1.5">
-          <Loader2 className="w-4 h-4 animate-spin" />
-          <span>{_t('جارٍ تنزيل التحديث…', 'Downloading the update…', 'Update wird heruntergeladen…')}</span>
-        </p>
+        <div className="space-y-1">
+          <p className="text-xs font-bold text-text-main flex items-center gap-1.5">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>{_t('جارٍ تنزيل التحديث…', 'Downloading the update…', 'Update wird heruntergeladen…')}</span>
+          </p>
+          <p className="text-[11px] font-medium text-text-muted" dir="auto">
+            {downloadSizeLabel ? `${downloadSizeLabel} · ` : ''}
+            {_t(`مرّ ${downloadSeconds} ث`, `${downloadSeconds}s elapsed`, `${downloadSeconds} s vergangen`)}
+          </p>
+        </div>
+      )}
+
+      {phase === 'waiting-wifi' && (
+        <div className="space-y-2">
+          <p className="text-xs font-bold text-amber-600 flex items-start gap-1.5">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              {_t(
+                `أنت على بيانات الهاتف — التنزيل مستنّي الواي فاي${downloadSizeLabel ? ` (حجم التحديث ${downloadSizeLabel})` : ''}. وصّل الجهاز بواي فاي ودوس "إعادة التحقق"، أو نزّل على بيانات الهاتف لو مستعجل.`,
+                `You are on mobile data — the download is waiting for Wi-Fi${downloadSizeLabel ? ` (update size ${downloadSizeLabel})` : ''}. Connect to Wi-Fi and tap "Check Again", or download over mobile data if you are in a hurry.`,
+                `Du bist in einem Mobilfunknetz — der Download wartet auf WLAN${downloadSizeLabel ? ` (Update-Größe ${downloadSizeLabel})` : ''}. Verbinde dich mit einem WLAN und tippe auf „Erneut prüfen“, oder lade über Mobilfunkdaten herunter, wenn es eilig ist.`
+              )}
+            </span>
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <button
+              type="button"
+              onClick={() => void handleDownloadAndInstall()}
+              className="w-full min-h-[42px] py-2.5 px-3 bg-primary hover:bg-primary-dark text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{_t('إعادة التحقق من الشبكة', 'Check Network Again', 'Netzwerk erneut prüfen')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDownloadAndInstall(true)}
+              className="w-full min-h-[42px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{_t('تنزيل على بيانات الهاتف', 'Download on Mobile Data', 'Über Mobilfunkdaten laden')}</span>
+            </button>
+          </div>
+        </div>
       )}
 
       {phase === 'install-started' && (
@@ -241,7 +348,7 @@ export default function AppUpdateCard() {
       )}
 
       <div className="flex flex-col sm:flex-row gap-2">
-        {phase !== 'update-available' && phase !== 'downloading' && phase !== 'needs-permission' && (
+        {phase !== 'update-available' && phase !== 'downloading' && phase !== 'waiting-wifi' && phase !== 'needs-permission' && (
           <button
             type="button"
             onClick={handleCheck}
@@ -266,7 +373,10 @@ export default function AppUpdateCard() {
         {(phase === 'update-available' || (phase === 'needs-permission' && downloaded)) && (
           <button
             type="button"
-            onClick={handleDownloadAndInstall}
+            // Arrow wrapper on purpose: passing handleDownloadAndInstall
+            // directly would feed the click event in as `allowCellular`
+            // and silently bypass the Wi-Fi-only gate.
+            onClick={() => void handleDownloadAndInstall()}
             className="w-full min-h-[42px] py-2.5 px-3 bg-primary hover:bg-primary-dark text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />

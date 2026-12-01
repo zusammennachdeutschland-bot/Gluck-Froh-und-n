@@ -42,11 +42,64 @@ import {
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 
+export interface OneTapCertificatePrefill {
+  type: CertificateTypeKey;
+  language: CertificateLanguage;
+  courseOrLevelTitle?: string;
+  gradeOrScore?: string;
+}
+
+export interface OneTapCertificateInput {
+  /** Academic level, e.g. the student's group level ('A1.2'). */
+  level?: string;
+  /** School grade / CEFR level, e.g. 'Grade 10' or 'A1'. */
+  grade?: string;
+  presentCount: number;
+  lateCount: number;
+  absentCount: number;
+}
+
+const CEFR_LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
+
+/**
+ * One-tap certificate (A7): map a student's EXISTING data to prefilled
+ * certificate fields. No new generator — the result feeds the existing
+ * CreateCertificateModal flow (template pick + live preview + PDF/WhatsApp
+ * share), so the teacher only confirms the template and issues.
+ * - Type follows attendance: 100% -> perfect_attendance, >=90% ->
+ *   excellent_attendance, otherwise the general achievement type.
+ * - Late counts as attended (the student was there).
+ * - Title uses the academic level (group level first, else a CEFR grade);
+ *   a plain school grade ('Grade 10') is NOT forced into the title —
+ *   leaving it unset lets the modal fall back to its default title.
+ */
+export function buildOneTapCertificatePrefill(input: OneTapCertificateInput): OneTapCertificatePrefill {
+  const completed = input.presentCount + input.lateCount + input.absentCount;
+  const attended = input.presentCount + input.lateCount;
+  const attendanceRate = completed > 0 ? Math.round((attended / completed) * 100) : null;
+  const level = (input.level || '').trim();
+  const grade = (input.grade || '').trim();
+  const courseLevel = level || (CEFR_LEVELS.includes(grade) ? grade : '');
+  return {
+    type:
+      attendanceRate === 100
+        ? 'perfect_attendance'
+        : attendanceRate !== null && attendanceRate >= 90
+          ? 'excellent_attendance'
+          : 'achievement',
+    language: 'de',
+    courseOrLevelTitle: courseLevel ? `Deutschkurs ${courseLevel}` : undefined,
+    gradeOrScore: attendanceRate !== null ? `${attendanceRate}% (${attended}/${completed})` : undefined
+  };
+}
+
 interface CreateCertificateModalProps {
   onClose: () => void;
   initialStudentId?: string;
   initialCertificate?: CertificateRecord;
   initialCustomBackground?: AICertificateBackground;
+  /** One-tap prefill (A7): student + level + attendance already filled in. */
+  prefill?: OneTapCertificatePrefill;
   onOpenAIDesigner?: () => void;
   onCertificateSaved?: (cert: CertificateRecord) => void;
 }
@@ -56,6 +109,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
   initialStudentId,
   initialCertificate,
   initialCustomBackground,
+  prefill,
   onOpenAIDesigner,
   onCertificateSaved
 }) => {
@@ -99,24 +153,26 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
   }, [activeStudents, groups, filterGroupId, filterDay]);
 
   // Keep studentId synchronized when filtered list changes
+  // (skipped for a one-tap prefill: the certificate is for THIS student)
   useEffect(() => {
+    if (prefill) return;
     if (filteredStudents.length > 0) {
       const isCurrentInFiltered = filteredStudents.some(s => s.id === studentId);
       if (!isCurrentInFiltered) {
         setStudentId(filteredStudents[0].id);
       }
     }
-  }, [filteredStudents, studentId]);
+  }, [filteredStudents, studentId, prefill]);
 
   const selectedStudent = students.find(s => s.id === studentId);
   const selectedGroup = selectedStudent ? groups.find(g => g.id === selectedStudent.groupId) : undefined;
 
   const [language, setLanguage] = useState<CertificateLanguage>(
-    initialCertificate?.language || 'de'
+    initialCertificate?.language || prefill?.language || 'de'
   );
 
   const [type, setType] = useState<CertificateTypeKey>(
-    initialCertificate?.type || initialCertificate?.certificateType || 'achievement'
+    initialCertificate?.type || initialCertificate?.certificateType || prefill?.type || 'achievement'
   );
 
   const [templateTab, setTemplateTab] = useState<'standard' | 'ai_custom'>(
@@ -166,7 +222,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
   });
 
   const [courseOrLevelTitle, setCourseOrLevelTitle] = useState<string>(
-    initialCertificate?.courseOrLevelTitle || initialCertificate?.title || 'Deutschkurs A1'
+    initialCertificate?.courseOrLevelTitle || initialCertificate?.title || prefill?.courseOrLevelTitle || 'Deutschkurs A1'
   );
 
   const [description, setDescription] = useState<string>(() => {
@@ -176,7 +232,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
   });
 
   const [gradeOrScore, setGradeOrScore] = useState<string>(
-    initialCertificate?.gradeOrScore || initialCertificate?.score || ''
+    initialCertificate?.gradeOrScore || initialCertificate?.score || prefill?.gradeOrScore || ''
   );
 
   const [issueDate, setIssueDate] = useState<string>(
@@ -216,7 +272,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
     setType(newType);
     const defaults = getCertificateDefaultText(newType, language);
     setDescription(defaults.description);
-    if (!initialCertificate) {
+    if (!initialCertificate && !prefill) {
       setCourseOrLevelTitle(defaults.title);
     }
   };
@@ -225,7 +281,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
     setLanguage(newLang);
     const defaults = getCertificateDefaultText(type, newLang);
     setDescription(defaults.description);
-    if (!initialCertificate) {
+    if (!initialCertificate && !prefill) {
       setCourseOrLevelTitle(defaults.title);
     }
     // Update recipient name input when switching between Arabic and Latin languages
@@ -583,9 +639,15 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
                     <label className="block text-xs font-black text-text-main">
                       {_t('اختر الطالب المكرم *', 'Select Student *', 'Schüler auswählen *')}
                     </label>
-                    <span className="text-[10px] font-bold text-text-muted bg-surface-hover dark:bg-slate-800 px-1.5 py-0.5 rounded-md border border-surface-border-soft dark:border-slate-800">
-                      {filteredStudents.length} {_t('طالب', 'students', 'Schüler')}
-                    </span>
+                    {prefill ? (
+                      <span className="text-[10px] font-bold text-primary bg-primary-soft px-1.5 py-0.5 rounded-md border border-primary-border/40">
+                        {_t('الطالب ثابت — شهادة بضغطة واحدة', 'Fixed student — one-tap certificate', 'Fester Schüler')}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-bold text-text-muted bg-surface-hover dark:bg-slate-800 px-1.5 py-0.5 rounded-md border border-surface-border-soft dark:border-slate-800">
+                        {filteredStudents.length} {_t('طالب', 'students', 'Schüler')}
+                      </span>
+                    )}
                   </div>
 
                   {(filterGroupId !== 'all' || filterDay !== 'all') && (
@@ -604,7 +666,8 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
                   )}
                 </div>
 
-                {/* Compact Mini Filters: Group & Day */}
+                {/* Compact Mini Filters: Group & Day (hidden for a one-tap prefill — the student is fixed) */}
+                {!prefill && (
                 <div className="grid grid-cols-2 gap-1.5">
                   {/* Group Filter */}
                   <div className="relative">
@@ -651,11 +714,13 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
                     </select>
                   </div>
                 </div>
+                )}
 
                 {/* Main Student Select */}
                 <select
                   value={studentId}
                   onChange={e => setStudentId(e.target.value)}
+                  disabled={!!prefill}
                   className="w-full bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary"
                   required
                 >

@@ -357,7 +357,7 @@ Glück fröhlich und froh 🇩🇪`;
                     setEditableGrainSummary(clean);
                     setApprovedGrainSummaryText(clean);
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-black flex items-center gap-1 cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg bg-primary hover:bg-primary-hover text-white text-[10px] font-black flex items-center gap-1 cursor-pointer"
                 >
                   <Check className="w-3 h-3" />
                   <span>{reportT('اعتماد وإدراج', 'Approve & Include', 'Bestätigen & einfügen')}</span>

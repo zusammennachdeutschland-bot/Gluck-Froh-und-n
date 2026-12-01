@@ -48,11 +48,17 @@ function getNumericTimestamp(val: unknown): number {
 /**
  * Normalizes student payment entries from either LessonReport `{ status, amount }`
  * or canonical `StudentPaymentDetail` into canonical `StudentPaymentDetail` records.
+ *
+ * F-P2-10 (BUG-09): a lesson with no recorded price must NEVER be stamped
+ * with an invented fee. The fallback for an unknown amountDue is 0
+ * ("no fee recorded") — `resolveHistoricalLessonFeeForStudent` only trusts
+ * amountDue > 0, so 0 falls through to the real historical sources instead
+ * of being treated as a 200 EGP price.
  */
 export function normalizeStudentPaymentsForLesson(
   rawPayments: Record<string, any> | undefined,
   students: Student[],
-  fallbackAmountDue = 200
+  fallbackAmountDue = 0
 ): Record<string, StudentPaymentDetail> | undefined {
   if (!rawPayments || typeof rawPayments !== 'object') return undefined;
   const entries = Object.entries(rawPayments);
@@ -424,7 +430,8 @@ export function createLessonPersistenceController(deps: LessonPersistenceControl
       const normalizedPayments = normalizeStudentPaymentsForLesson(
         params.report.studentPayments as any,
         students,
-        targetLesson.amountDue || 200
+        // F-P2-10: never invent a 200 EGP fee for a lesson with no price.
+        targetLesson.amountDue ?? 0
       );
 
       const extraUpdates = params.extraLessonUpdates || {};
@@ -433,7 +440,8 @@ export function createLessonPersistenceController(deps: LessonPersistenceControl
         const normalizedExtra = normalizeStudentPaymentsForLesson(
           safeExtraUpdates.studentPayments as any,
           students,
-          targetLesson.amountDue || 200
+          // F-P2-10: never invent a 200 EGP fee for a lesson with no price.
+          targetLesson.amountDue ?? 0
         );
         if (normalizedExtra) {
           safeExtraUpdates.studentPayments = normalizedExtra;

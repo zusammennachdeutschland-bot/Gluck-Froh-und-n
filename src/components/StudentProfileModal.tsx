@@ -23,7 +23,7 @@ import {
 } from '../shared/parentPortalService';
 import { publishParentPortalSnapshotForStudentNow } from '../services/parentPortalSnapshotPublisher';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
-import { CreateCertificateModal } from './certificates/CreateCertificateModal';
+import { CreateCertificateModal, buildOneTapCertificatePrefill } from './certificates/CreateCertificateModal';
 import { CertificatePreviewModal } from './certificates/CertificatePreviewModal';
 import { downloadCertificatePDF, shareCertificateWhatsApp } from '../utils/certificateExportUtils';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
@@ -395,6 +395,16 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const lateCount = studentLessons.filter(l => l.status === 'completed' && l.report && (l.report.studentAttendance?.[currentStudent.id] || l.report.attendanceStatus || 'present') === 'late').length;
   const absentCount = studentLessons.filter(l => l.status === 'completed' && l.report && (l.report.studentAttendance?.[currentStudent.id] || l.report.attendanceStatus || 'present') === 'absent').length;
 
+  // One-tap certificate (A7): prefill from the student's EXISTING data —
+  // academic level (group level, else CEFR grade) + attendance.
+  const oneTapCertificatePrefill = buildOneTapCertificatePrefill({
+    level: assignedGroup?.level,
+    grade: currentStudent.grade,
+    presentCount,
+    lateCount,
+    absentCount
+  });
+
   const handleSaveStudent = (e: React.FormEvent) => {
     e.preventDefault();
     const normalizedEditName = editName.trim().toLowerCase();
@@ -678,6 +688,17 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
             </div>
           </div>
 
+          {/* One-tap certificate (A7) — opens the certificate flow pre-filled
+              from this student's name, level and attendance; no re-typing */}
+          <button
+            type="button"
+            onClick={() => setIsIssueCertModalOpen(true)}
+            className="w-full py-2.5 px-3 bg-amber-500 hover:bg-amber-600 active:scale-[0.98] text-white rounded-xl font-black text-xs flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs"
+          >
+            <Award className="w-4 h-4 shrink-0" />
+            <span>{_t('شهادة بضغطة واحدة 🏆', 'One-tap certificate 🏆', 'Zertifikat mit einem Klick 🏆')}</span>
+          </button>
+
           {/* Tabs Navigation (Same UI as HOD Hub) */}
           <div className="flex w-full items-center justify-start sm:justify-center gap-1 bg-surface p-1 rounded-xl border border-surface-border shadow-2xs overflow-x-auto no-scrollbar scrollbar-none [&::-webkit-scrollbar]:hidden">
             {[
@@ -894,7 +915,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                           type="button"
                           disabled={portalBusy}
                           onClick={handlePortalWhatsApp}
-                          className="px-3 py-2 rounded-xl bg-emerald-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                          className="px-3 py-2 rounded-xl bg-primary text-white text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                         >
                           <MessageCircle className="w-3.5 h-3.5" />
                           {_t('إرسال واتساب', 'Send WhatsApp', 'Per WhatsApp senden')}
@@ -1224,7 +1245,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl font-black text-xs flex items-center gap-1 shadow-xs transition-all cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>{_t('إصدار شهادة', 'Issue Certificate', 'Zertifikat ausstellen')}</span>
+                    <span>{_t('شهادة بضغطة واحدة', 'One-tap certificate', 'Zertifikat mit einem Klick')}</span>
                   </button>
                 </div>
 
@@ -2115,6 +2136,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       {isIssueCertModalOpen && (
         <CreateCertificateModal
           initialStudentId={student.id}
+          prefill={oneTapCertificatePrefill}
           onClose={() => setIsIssueCertModalOpen(false)}
         />
       )}

@@ -14,7 +14,8 @@ import {
   X,
   RotateCcw,
   Settings,
-  Download
+  Download,
+  Play
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
@@ -58,6 +59,7 @@ import {
 } from './GrainRecordingActionSheets';
 import { GrainRecordingDetailsSheet } from './GrainRecordingDetailsSheet';
 import { GroupProfileModal } from './GroupProfileModal';
+import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
 
 type Translator = (ar: string, en: string, de: string) => string;
 
@@ -206,13 +208,33 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
 
     return (
       <article className="px-3.5 py-3.5 space-y-2 transition-colors hover:bg-surface-hover/40">
-        {/* Row 1: Title + Status (semantic icon + label, no static pill box) */}
-        <div
-          className="flex items-start justify-between gap-3 cursor-pointer"
+        {/* Video card: teacher logo as the card image + play marker (display
+            only — no real Grain thumbnail). Group name + day/date below. */}
+        <button
+          type="button"
           onClick={() => onOpenDetails(entry)}
+          aria-label={entry.title}
+          className="relative block w-full aspect-video rounded-xl overflow-hidden bg-[#141c2b] cursor-pointer group"
         >
+          <span className="absolute inset-0 flex items-center justify-center">
+            <TeacherCrestLogo size="md" />
+          </span>
+          <span className="absolute inset-0 flex items-center justify-center">
+            <span className="w-12 h-12 rounded-full bg-primary text-primary-fg flex items-center justify-center shadow-lg group-active:scale-95 transition-transform">
+              <Play className="w-5 h-5 fill-current ms-0.5" />
+            </span>
+          </span>
+          <span className="absolute bottom-2 end-2 bg-black/60 text-white text-[11px] font-semibold px-2 py-0.5 rounded-md tabular-nums">
+            {entry.totalDurationMinutes} {tr('دقيقة', 'min', 'Min.')}
+          </span>
+        </button>
+
+        {/* Caption: group name (or recording title when unrecognized) + status */}
+        <div className="flex items-start justify-between gap-3">
           <h3 className="text-[15px] font-semibold text-text-main leading-snug line-clamp-2 break-words min-w-0 flex-1">
-            {entry.title}
+            {entry.recognition.status === 'recognized'
+              ? (entry.recognition.groupName || tr('حصة مرتبطة', 'Linked session', 'Verknüpfte Sitzung'))
+              : entry.title}
           </h3>
           <span
             className={`inline-flex items-center gap-1 text-xs font-semibold shrink-0 whitespace-nowrap pt-0.5 ${statusMeta.textClass}`}
@@ -245,23 +267,8 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
           )}
         </div>
 
-        {/* Row 3: Linked Group / Session (or exceptional review reason) */}
-        {entry.recognition.status === 'recognized' ? (
-          <div className="text-xs text-text-main flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-            <span className="text-text-muted">{tr('المجموعة:', 'Group:', 'Gruppe:')}</span>
-            <span className="font-medium break-words">
-              {entry.recognition.groupName || tr('حصة مرتبطة', 'Linked session', 'Verknüpfte Sitzung')}
-            </span>
-            {entry.recognition.session && (
-              <>
-                <span aria-hidden="true" className="text-text-muted">·</span>
-                <span className="text-text-muted tabular-nums">
-                  {entry.recognition.session.weekdayName} {entry.recognition.session.startTime}
-                </span>
-              </>
-            )}
-          </div>
-        ) : (
+        {/* Unrecognized: review reason (group name already sits under the video) */}
+        {entry.recognition.status !== 'recognized' && (
           <p className="text-xs text-amber-700 dark:text-amber-300 leading-relaxed">
             {entry.recognition.reviewReasonDetail}
           </p>
@@ -326,6 +333,17 @@ const DesktopRecordingRow = React.memo<RecordingRowProps>(
             onClick={() => onOpenDetails(entry)}
             className="text-start group cursor-pointer block w-full"
           >
+            {/* Video thumb: teacher logo + play marker (display only) */}
+            <div className="relative w-40 aspect-video rounded-lg overflow-hidden bg-[#141c2b] mb-1.5">
+              <span className="absolute inset-0 flex items-center justify-center">
+                <TeacherCrestLogo size="card" />
+              </span>
+              <span className="absolute inset-0 flex items-center justify-center">
+                <span className="w-8 h-8 rounded-full bg-primary text-primary-fg flex items-center justify-center shadow">
+                  <Play className="w-4 h-4 fill-current ms-0.5" />
+                </span>
+              </span>
+            </div>
             <div className="text-sm font-semibold text-text-main group-hover:text-primary transition-colors line-clamp-2 break-words leading-snug">
               {entry.title}
             </div>
@@ -443,6 +461,9 @@ export const GrainRecordingsLibraryView: React.FC = () => {
   const [isSyncing, setIsSyncing] = useState(false);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [feedbackNotice, setFeedbackNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  // Idea 1 — "Import from date": re-fetch recordings from a chosen date
+  // (uses the existing afterDatetime filter in syncGrainRecordingsIncrementally).
+  const [importFromDate, setImportFromDate] = useState('');
 
   // Per-recording processing & failure state
   const [processingRecordingIds, setProcessingRecordingIds] = useState<Set<string>>(() => new Set());
@@ -599,7 +620,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
   }, []);
 
   const handleSyncFromGrain = useCallback(
-    async (forceFull: boolean = false) => {
+    async (forceFull: boolean = false, afterDatetime?: string) => {
       setIsSyncing(true);
       setShowHeaderMenu(false);
       setFeedbackNotice(null);
@@ -610,6 +631,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
           students: students || [],
           weeklySessions: groupWeeklySessions || [],
           zoomMeetingHistory: zoomMeetingHistory || [],
+          ...(afterDatetime ? { afterDatetime } : {}),
           maxPages: forceFull ? 5 : 2,
           onUpdateLesson: updateLesson
         });
@@ -647,6 +669,14 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     },
     [lessons, groups, students, groupWeeklySessions, zoomMeetingHistory, updateLesson, refreshLocalLibrary, tr]
   );
+
+  // Idea 1 — "Import from date": re-fetch recordings from the chosen date
+  // onward (afterDatetime filter, full 5-page sweep) to recover recordings
+  // missed by paging / the incremental since-last-sync cutoff.
+  const handleImportFromDate = useCallback(() => {
+    if (!importFromDate) return;
+    void handleSyncFromGrain(true, importFromDate);
+  }, [importFromDate, handleSyncFromGrain]);
 
   const handleRetryProcessing = useCallback(
     async (entry: GrainLibraryEntry) => {
@@ -1042,15 +1072,30 @@ export const GrainRecordingsLibraryView: React.FC = () => {
 
         <div className="flex items-center gap-1.5 shrink-0 relative">
           {hasConnectedToken ? (
-            <button
-              type="button"
-              onClick={() => handleSyncFromGrain(false)}
-              disabled={isSyncing}
-              className="min-h-[40px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover disabled:opacity-50 text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-2xs"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-              <span>{tr('مزامنة', 'Sync', 'Sync')}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => handleSyncFromGrain(false)}
+                disabled={isSyncing}
+                className="min-h-[40px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover disabled:opacity-50 text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-2xs"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                <span>{tr('مزامنة', 'Sync', 'Sync')}</span>
+              </button>
+              {/* D6 — "Import all pages" is the only rescue from the X-P1-6
+                  sync gap, so it is a visible icon-only button next to Sync
+                  (icons only, no menu), not hidden behind the ⋮ menu. */}
+              <button
+                type="button"
+                onClick={() => handleSyncFromGrain(true)}
+                disabled={isSyncing}
+                title={tr('استيراد جميع الصفحات', 'Import All Pages', 'Alle Seiten importieren')}
+                aria-label={tr('استيراد جميع الصفحات', 'Import All Pages', 'Alle Seiten importieren')}
+                className="min-h-[40px] min-w-[40px] rounded-xl border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main flex items-center justify-center disabled:opacity-50 cursor-pointer transition-colors shrink-0"
+              >
+                <Download className="w-4 h-4" />
+              </button>
+            </>
           ) : (
             <button
               type="button"
@@ -1079,17 +1124,6 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                 onClick={() => setShowHeaderMenu(false)}
               />
               <div className="absolute top-11 end-0 z-50 w-56 rounded-2xl border border-surface-border bg-surface shadow-lg p-1.5 space-y-0.5">
-                {hasConnectedToken && (
-                  <button
-                    type="button"
-                    disabled={isSyncing}
-                    onClick={() => handleSyncFromGrain(true)}
-                    className="w-full min-h-[42px] px-3 rounded-xl flex items-center gap-2.5 text-start text-xs font-medium text-text-main hover:bg-surface-hover disabled:opacity-50 cursor-pointer"
-                  >
-                    <Download className="w-4 h-4 text-text-muted shrink-0" />
-                    <span>{tr('استيراد جميع الصفحات', 'Import All Pages', 'Alle Seiten importieren')}</span>
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={handleRestoreRemoved}
@@ -1111,6 +1145,40 @@ export const GrainRecordingsLibraryView: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Idea 1 — "Import from date": re-fetch recordings from a chosen date
+          onward (afterDatetime filter) to recover recordings missed by paging.
+          Hidden until Grain is connected; the button stays disabled with no
+          date picked, and isSyncing disables it during a fetch. */}
+      {hasConnectedToken && (
+        <div className="flex items-center gap-1.5">
+          <label
+            htmlFor="grain-import-from-date"
+            className="text-[11px] font-bold text-text-muted whitespace-nowrap shrink-0"
+          >
+            {tr('استيراد من تاريخ:', 'Import from date:', 'Ab Datum importieren:')}
+          </label>
+          <input
+            id="grain-import-from-date"
+            type="date"
+            value={importFromDate}
+            onChange={(e) => setImportFromDate(e.target.value)}
+            disabled={isSyncing}
+            aria-label={tr('استيراد التسجيلات من هذا التاريخ', 'Import recordings from this date', 'Aufzeichnungen ab diesem Datum importieren')}
+            className="min-h-[40px] min-w-0 flex-1 sm:flex-none rounded-xl border border-surface-border bg-surface px-2.5 text-xs font-medium text-text-main focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors disabled:opacity-50"
+          />
+          <button
+            type="button"
+            onClick={handleImportFromDate}
+            disabled={isSyncing || !importFromDate}
+            title={tr('استيراد التسجيلات من هذا التاريخ', 'Import recordings from this date', 'Aufzeichnungen ab diesem Datum importieren')}
+            aria-label={tr('استيراد التسجيلات من هذا التاريخ', 'Import recordings from this date', 'Aufzeichnungen ab diesem Datum importieren')}
+            className="min-h-[40px] min-w-[40px] rounded-xl bg-primary hover:bg-primary-hover disabled:opacity-50 text-primary-fg flex items-center justify-center cursor-pointer transition-colors shrink-0"
+          >
+            <Download className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Inline Feedback Notice */}
       {feedbackNotice && (

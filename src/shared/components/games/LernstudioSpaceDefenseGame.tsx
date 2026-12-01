@@ -503,7 +503,7 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handleRestart}
-                className="px-6 py-3 bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-2xl font-black text-sm shadow-xl transition-all cursor-pointer inline-flex items-center gap-2"
+                className="px-6 py-3 bg-primary hover:bg-primary-hover text-white rounded-2xl font-black text-sm shadow-xl transition-all cursor-pointer inline-flex items-center gap-2"
               >
                 <RotateCcw className="w-4 h-4" />
                 <span>{t.playAgain}</span>
@@ -533,7 +533,7 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handleRestart}
-                className="px-6 py-3 bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-2xl font-black text-sm shadow-xl transition-all cursor-pointer inline-flex items-center gap-2"
+                className="px-6 py-3 bg-primary hover:bg-primary-hover text-white rounded-2xl font-black text-sm shadow-xl transition-all cursor-pointer inline-flex items-center gap-2"
               >
                 <RotateCcw className="w-4 h-4" />
                 <span>إعادة المحاولة</span>

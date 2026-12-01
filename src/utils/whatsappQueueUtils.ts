@@ -5,6 +5,7 @@ import { isLikelyFemaleStudent } from './genderUtils';
 import { resolveTaughtTodayTopic, resolveReportHomework, resolvePreviousHomeworkStatusText, resolveStudentReportAttendance } from './lessonUtils';
 import { getCairoHour, getTimeBasedGreeting } from './greetingUtils';
 import { resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from './phoneUtils';
+import { DuePaymentCycle } from './paymentUtils';
 
 export type QueueTemplateType = 'egyptian' | 'streamlined' | 'standard' | 'reminder' | 'custom';
 
@@ -114,8 +115,14 @@ export function buildMorningReminderMessage(
       : '';
     const nextHomework = [baseNextHomework.trim(), onlineHwPart].filter(Boolean).join('\n');
 
-    const zoomLine = (lesson.type === 'online' && meetingLink?.trim())
-      ? `\n🔗 لينك الحصة:\n${meetingLink.trim()}`
+    // F-P2-1 — never silently drop a link line: an online lesson with no
+    // synced link gets an explicit "link not available yet" line instead
+    // of vanishing from the message, so the parent can see the link is
+    // missing (and in morning mode the send gate blocks the send anyway).
+    const zoomLine = lesson.type === 'online'
+      ? (meetingLink?.trim()
+        ? `\n🔗 لينك الحصة:\n${meetingLink.trim()}`
+        : `\n⚠️ لينك الحصة: غير متوفر بعد — سيتم إرساله لاحقاً`)
       : '';
 
     return [
@@ -402,6 +409,102 @@ export interface DispatchedRecord {
 }
 
 /**
+ * X-P2-18: key for one entry in the per-date dispatch index.
+ * `studentId::lessonId` when the lesson is known, bare `studentId` for
+ * legacy entries (or records written without a lesson). The record itself
+ * always carries `lessonId`, so reads can scope by lesson either way.
+ */
+function dateDispatchedKey(studentId: string, lessonId?: string): string {
+  return lessonId ? `${studentId}::${lessonId}` : studentId;
+}
+
+/**
+ * X-P2-18: newest dispatch record for a student inside a parsed date
+ * index, scoped to one lesson when a lessonId is given. A record written
+ * for another lesson never counts for this one; a legacy record that
+ * carries no lessonId (its lesson is unknown) still counts, preserving
+ * the old behaviour for data written before this fix.
+ */
+function findDateDispatchedRecord(
+  dateMap: Record<string, DispatchedRecord>,
+  studentId: string,
+  lessonId?: string
+): DispatchedRecord | undefined {
+  const candidates: DispatchedRecord[] = [];
+  const consider = (rec: DispatchedRecord | undefined) => {
+    if (!rec) return;
+    if (lessonId && rec.lessonId && rec.lessonId !== lessonId) return;
+    candidates.push(rec);
+  };
+  if (lessonId) consider(dateMap[`${studentId}::${lessonId}`]);
+  consider(dateMap[studentId]); // legacy bare-student entry
+  if (!lessonId) {
+    // Date-only lookup: a record for any of the student's lessons counts.
+    for (const [key, rec] of Object.entries(dateMap)) {
+      if (key.startsWith(`${studentId}::`)) consider(rec);
+    }
+  }
+  if (candidates.length === 0) return undefined;
+  candidates.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+  return candidates[0];
+}
+
+/**
+ * X-P2-19 — order-independent hash of a set of student ids (FNV-1a, hex).
+ * The queue progress key used to embed the raw student COUNT
+ * (`students_all_${n}`), so filtering/adding a student wiped all send
+ * progress, and two different selections with the same count collided on
+ * one key. The key now embeds this hash instead: the same selection
+ * always yields the same key, a different selection a different one —
+ * regardless of the count.
+ */
+export function hashQueueStudentIds(studentIds: string[]): string {
+  const uniqueSorted = [...new Set(studentIds.filter(Boolean))].sort();
+  let h = 0x811c9dc5;
+  for (const id of uniqueSorted) {
+    for (let i = 0; i < id.length; i++) {
+      h ^= id.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    h ^= 0x2f; // separator: ['ab', 'c'] must differ from ['a', 'bc']
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16);
+}
+
+export interface QueueProgressKeyInput {
+  morningMode?: boolean;
+  /** 'all' or a YYYY-MM-DD date */
+  dateStr: string;
+  /** 'all' or a lesson id when the queue is filtered to one session */
+  sessionId?: string;
+  lessonId?: string;
+  groupId?: string;
+  studentIds: string[];
+}
+
+/**
+ * X-P2-19 — builds the localStorage key for a dispatch queue's send
+ * progress. 'all' mode keeps its stable lesson/group key when the queue
+ * is scoped to one; the old `students_all_${count}` fallback is replaced
+ * by a hash of the student ids. Date mode no longer uses a bare
+ * `date_X` key shared by every lesson of the day — it is scoped by the
+ * same student-id hash, so progress recorded for one day's selection
+ * cannot leak into a different selection on that date. Morning mode keys
+ * are unchanged (separate store by design).
+ */
+export function buildQueueProgressKey(input: QueueProgressKeyInput): string {
+  const sess = input.sessionId && input.sessionId !== 'all' ? `_sess_${input.sessionId}` : '';
+  if (input.morningMode) {
+    return input.dateStr === 'all' ? 'morning_all' : `morning_date_${input.dateStr}${sess}`;
+  }
+  if (input.dateStr === 'all') {
+    return input.lessonId || input.groupId || `students_all_${hashQueueStudentIds(input.studentIds)}`;
+  }
+  return `date_${input.dateStr}_${hashQueueStudentIds(input.studentIds)}${sess}`;
+}
+
+/**
  * Records that a student's report was dispatched (sent via WhatsApp),
  * synchronizing across the session report modal, the dispatch queue, and localStorage.
  */
@@ -431,9 +534,14 @@ export function recordStudentReportDispatched(
     localStorage.setItem(`gluck_dispatched_student_${studentId}_${effectiveDate}`, JSON.stringify(record));
 
     // 2. By date index
+    // X-P2-18: keyed by student + lesson, NOT by student alone. A student
+    // with two lessons in one day (private + group) used to share one
+    // date-map slot, so sending lesson A marked lesson B "sent" as well.
+    // Entries written before this fix used the bare student id; reads in
+    // isStudentReportDispatched still understand them.
     const dateMapRaw = localStorage.getItem(`gluck_date_dispatched_${effectiveDate}`);
     const dateMap: Record<string, DispatchedRecord> = dateMapRaw ? JSON.parse(dateMapRaw) : {};
-    dateMap[studentId] = record;
+    dateMap[dateDispatchedKey(studentId, lessonId)] = record;
     localStorage.setItem(`gluck_date_dispatched_${effectiveDate}`, JSON.stringify(dateMap));
 
     // 3. By lesson index (if lessonId present)
@@ -517,30 +625,37 @@ export function isStudentReportDispatched(
   }
 
   // 3. Check date dispatched index
+  // X-P2-18: scoped by lesson — a record written for lesson A must not
+  // mark lesson B (same student, same day) as sent.
   try {
     const dateMapRaw = localStorage.getItem(`gluck_date_dispatched_${effectiveDate}`);
     if (dateMapRaw) {
       const dateMap: Record<string, DispatchedRecord> = JSON.parse(dateMapRaw);
-      if (dateMap[studentId]) {
+      const rec = findDateDispatchedRecord(dateMap, studentId, context?.lessonId);
+      if (rec) {
         return {
           isSent: true,
-          time: dateMap[studentId].time,
-          source: dateMap[studentId].source,
-          target: dateMap[studentId].target
+          time: rec.time,
+          source: rec.source,
+          target: rec.target
         };
       }
     }
 
-    // 4. Direct student date key
+    // 4. Direct student date key — same lesson scoping as step 3. This key
+    // holds only the latest send of the day for the student, so a record
+    // for another lesson is skipped here (step 2 covers its own lesson).
     const directRaw = localStorage.getItem(`gluck_dispatched_student_${studentId}_${effectiveDate}`);
     if (directRaw) {
       const rec: DispatchedRecord = JSON.parse(directRaw);
-      return {
-        isSent: true,
-        time: rec.time,
-        source: rec.source,
-        target: rec.target
-      };
+      if (!context?.lessonId || !rec.lessonId || rec.lessonId === context.lessonId) {
+        return {
+          isSent: true,
+          time: rec.time,
+          source: rec.source,
+          target: rec.target
+        };
+      }
     }
   } catch {}
 
@@ -549,6 +664,7 @@ export function isStudentReportDispatched(
 
 /**
  * Returns all dispatched students with their send times for a specific date
+ * (latest send of the day per student when they had several lessons).
  */
 export function getAllDispatchedStudentsForDate(dateStr: string): Record<string, string> {
   const result: Record<string, string> = {};
@@ -556,8 +672,15 @@ export function getAllDispatchedStudentsForDate(dateStr: string): Record<string,
     const raw = localStorage.getItem(`gluck_date_dispatched_${dateStr}`);
     if (raw) {
       const map: Record<string, DispatchedRecord> = JSON.parse(raw);
-      Object.keys(map).forEach(stId => {
-        result[stId] = map[stId].time;
+      // X-P2-18: keys are `studentId::lessonId` (legacy: bare studentId).
+      const bestTs: Record<string, number> = {};
+      Object.entries(map).forEach(([key, rec]) => {
+        const stId = key.split('::')[0];
+        const ts = rec.timestamp || 0;
+        if (!result[stId] || ts >= (bestTs[stId] || 0)) {
+          result[stId] = rec.time;
+          bestTs[stId] = ts;
+        }
       });
     }
   } catch {}
@@ -732,27 +855,151 @@ export function isMorningReminderSent(
   return { isSent: true, time: rec.time, studentIds: rec.studentIds };
 }
 
+// ============================================================================
+// A5 — PAYMENT REMINDERS in the dispatch queue
+// ============================================================================
+
 /**
- * Morning-button visibility: is there anything left to confirm today?
- * Takes the day's ELIGIBLE morning lessons (already through
- * filterMorningLessons) and today's sent map, and returns true when the
- * button should hide:
- * - no eligible lessons left at all (everything sent, cancelled,
- *   completed, or already past), or
- * - every parent who CAN be messaged (a real WhatsApp contact — keys
- *   starting with `none:` have no usable number, so they can never be
- *   sent and must not keep the button alive) already has a sent record
- *   for today.
- * Student resolution mirrors the dispatch queue exactly (groupId, then
- * studentId, then studentName), so the button and the queue can never
- * disagree about who still needs a confirmation.
+ * Builds the payment-due reminder message for one due cycle, in the same
+ * style as the other queue templates (greeting, amount, group, signature).
+ * Arabic by default; German / English when options.language is 'de' / 'en'.
+ * LIST + MESSAGE ONLY — sending this never changes any payment record.
  */
-export function isMorningConfirmDone(
+export function buildPaymentReminderMessage(
+  cycle: DuePaymentCycle,
+  profile: TeacherProfile,
+  options?: { language?: 'ar' | 'en' | 'de' }
+): string {
+  const language = options?.language || 'ar';
+  const isMorning = getCairoHour() < 12;
+
+  const teacherArName = getTeacherArabicName(profile, 'المعلم');
+  const hasPrefix = /^(أ\.|أ\/|أستاذ|الأستاذ|د\.|د\/|دكتور|م\.|م\/|مهندس)/.test(teacherArName);
+  const teacherSig = hasPrefix ? teacherArName : `أ. ${teacherArName}`;
+  const teacherEnName = getTeacherEnglishName(profile, 'Teacher');
+
+  const studentName = cycle.studentName || 'الطالب';
+  const groupName = cycle.groupName || 'مجموعة الألماني';
+  const amount = cycle.amountDue;
+
+  if (language === 'de') {
+    const greeting = isMorning
+      ? 'Guten Morgen! 👋'
+      : 'Guten Tag! 👋';
+    return [
+      `${greeting}`,
+      `💰 Erinnerung an die fällige Zahlung für den Deutschunterricht von *${studentName}* 🇩🇪`,
+      `👥 Gruppe: ${groupName}`,
+      `💰 Fälliger Betrag: ${amount} EGP${cycle.cycleLength > 1 ? ` (Paket mit ${cycle.cycleLength} Sitzungen)` : ''}`,
+      `Bitte begleichen Sie den Betrag sobald wie möglich. Vielen Dank! 🙏`,
+      `Mit freundlichen Grüßen\n*${teacherEnName}* 🇩🇪`
+    ].join('\n\n');
+  }
+
+  if (language === 'en') {
+    const greeting = isMorning
+      ? 'Good morning! 👋'
+      : 'Good afternoon! 👋';
+    return [
+      `${greeting}`,
+      `💰 Payment reminder for the German lessons of *${studentName}* 🇩🇪`,
+      `👥 Group: ${groupName}`,
+      `💰 Amount due: ${amount} EGP${cycle.cycleLength > 1 ? ` (${cycle.cycleLength}-session package)` : ''}`,
+      `Kindly settle the amount as soon as possible. Thank you! 🙏`,
+      `Best regards\n*${teacherEnName}* 🇩🇪`
+    ].join('\n\n');
+  }
+
+  const greeting = isMorning
+    ? 'السلام عليكم ورحمة الله وبركاته، صباح الخير يا فندم 👋'
+    : 'السلام عليكم ورحمة الله وبركاته، مساء الخير يا فندم 👋';
+  return [
+    `${greeting}`,
+    `💰 تذكير بالمبلغ المستحق لحصة الألماني لـ الطالب *${studentName}* 🇩🇪`,
+    `👥 المجموعة: ${groupName}`,
+    `💰 المبلغ المستحق: ${amount} جنيه${cycle.cycleLength > 1 ? ` (باقة ${cycle.cycleLength} حصص)` : ''}`,
+    `برجاء سداد المبلغ في أقرب وقت، وشكراً لحضرتك 🙏`,
+    `مع تحيات: *${teacherSig}* 🇩🇪`
+  ].join('\n\n');
+}
+
+export interface PaymentReminderSentRecord {
+  time: string; // e.g. '12:30 م'
+  studentId: string;
+  timestamp: number;
+}
+
+/**
+ * Payment-reminder sent record — DELIBERATELY separate from
+ * recordStudentReportDispatched (and from the morning store). A payment
+ * reminder must never mark a parent report as sent (and vice versa).
+ * Stored per day, keyed by the due-cycle id, so a reminder sent today
+ * does not reappear in the queue until tomorrow.
+ */
+export function recordPaymentReminderSent(
+  cycleId: string,
+  studentId: string,
+  dateStr?: string,
+  timeStr?: string
+): void {
+  const effectiveDate = dateStr || getLocalDateStr();
+  const now = new Date();
+  const record: PaymentReminderSentRecord = {
+    time: timeStr || now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    studentId,
+    timestamp: now.getTime()
+  };
+  try {
+    const raw = localStorage.getItem(`gluck_payment_reminder_${effectiveDate}`);
+    const map: Record<string, PaymentReminderSentRecord> = raw ? JSON.parse(raw) : {};
+    map[cycleId] = record;
+    localStorage.setItem(`gluck_payment_reminder_${effectiveDate}`, JSON.stringify(map));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('gluck_payment_reminder_sent', {
+          detail: { cycleId, studentId, dateStr: effectiveDate, timeStr: record.time }
+        })
+      );
+    }
+  } catch (err) {
+    console.warn('Error saving payment reminder sent status:', err);
+  }
+}
+
+export function getPaymentRemindersSentForDate(dateStr: string): Record<string, PaymentReminderSentRecord> {
+  try {
+    const raw = localStorage.getItem(`gluck_payment_reminder_${dateStr}`);
+    if (raw) return JSON.parse(raw);
+  } catch {}
+  return {};
+}
+
+export function isPaymentReminderSent(
+  cycleId: string,
+  dateStr?: string
+): { isSent: boolean; time?: string; studentId?: string } {
+  const map = getPaymentRemindersSentForDate(dateStr || getLocalDateStr());
+  const rec = map[cycleId];
+  if (!rec) return { isSent: false };
+  return { isSent: true, time: rec.time, studentId: rec.studentId };
+}
+
+/**
+ * Shared student → parent-key resolution for the morning button. Takes the
+ * day's ELIGIBLE morning lessons (already through filterMorningLessons)
+ * and returns the set of parent contact keys behind them (siblings sharing
+ * one resolved WhatsApp contact collapse into one key — one merged
+ * message). Student resolution mirrors the dispatch queue exactly
+ * (groupId, then studentId, then studentName), so the button, its
+ * remaining count, and the queue can never disagree about who still
+ * needs a confirmation. Keys starting with `none:` have no usable
+ * number, so they can never be sent.
+ */
+function collectMorningParentKeys(
   eligibleLessons: Lesson[],
   students: Student[],
-  sentForDate: Record<string, MorningSentRecord>,
   targetRecipient: 'parent' | 'student' = 'parent'
-): boolean {
+): Set<string> {
   const seenStudentIds = new Set<string>();
   const parentKeys = new Set<string>();
   for (const ls of eligibleLessons || []) {
@@ -776,8 +1023,49 @@ export function isMorningConfirmDone(
       parentKeys.add(getMorningParentKey(st, targetRecipient));
     }
   }
-  const sendableKeys = [...parentKeys].filter((k) => !k.startsWith('none:'));
-  if (sendableKeys.length === 0) return true;
-  return sendableKeys.every((k) => Boolean(sentForDate[k]));
+  return parentKeys;
+}
+
+/**
+ * Morning-button remaining count (idea 10): how many sendable parents
+ * still have no morning confirmation recorded for today. Counts merged
+ * sibling messages once (one key per parent contact), ignores students
+ * with no usable number, and hits 0 exactly when isMorningConfirmDone
+ * turns true — so the button's label and its hide behaviour can never
+ * disagree.
+ */
+export function getMorningRemainingCount(
+  eligibleLessons: Lesson[],
+  students: Student[],
+  sentForDate: Record<string, MorningSentRecord>,
+  targetRecipient: 'parent' | 'student' = 'parent'
+): number {
+  const parentKeys = collectMorningParentKeys(eligibleLessons, students, targetRecipient);
+  let remaining = 0;
+  for (const key of parentKeys) {
+    if (!key.startsWith('none:') && !sentForDate[key]) remaining++;
+  }
+  return remaining;
+}
+
+/**
+ * Morning-button visibility: is there anything left to confirm today?
+ * Takes the day's ELIGIBLE morning lessons (already through
+ * filterMorningLessons) and today's sent map, and returns true when the
+ * button should hide:
+ * - no eligible lessons left at all (everything sent, cancelled,
+ *   completed, or already past), or
+ * - every parent who CAN be messaged (a real WhatsApp contact — keys
+ *   starting with `none:` have no usable number, so they can never be
+ *   sent and must not keep the button alive) already has a sent record
+ *   for today.
+ */
+export function isMorningConfirmDone(
+  eligibleLessons: Lesson[],
+  students: Student[],
+  sentForDate: Record<string, MorningSentRecord>,
+  targetRecipient: 'parent' | 'student' = 'parent'
+): boolean {
+  return getMorningRemainingCount(eligibleLessons, students, sentForDate, targetRecipient) === 0;
 }
 

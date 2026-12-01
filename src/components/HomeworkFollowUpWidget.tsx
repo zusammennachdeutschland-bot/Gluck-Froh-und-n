@@ -1,15 +1,28 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { BookOpen, ChevronRight, AlertCircle, CheckCircle2, Globe, FileText } from 'lucide-react';
-import { buildSeparatedHomeworkTrackingLists, HomeworkTrackingMode } from '../utils/homeworkFollowUpUtils';
+import { BookOpen, ChevronRight } from 'lucide-react';
+import { buildSeparatedHomeworkTrackingLists } from '../utils/homeworkFollowUpUtils';
 import { HomeworkFollowUpModal } from './HomeworkFollowUpModal';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
 
+/**
+ * Homework follow-up card on Home.
+ *
+ * Approved home-top redesign (2026-12-01): NO Offline/Online filter
+ * at all. The card shows only the full name (HAUSAUFGABEN — the h3 is
+ * uppercased by CSS), the total count of all pending follow-ups
+ * (offline + online), and the Öffnen button. Removing the filter pill
+ * also frees the room the title needs to display in full instead of
+ * truncating to "HAUSAU…".
+ *
+ * The modal itself keeps its own internal Normal/Online toggle
+ * (separatedLists is still passed through), so nothing is lost inside
+ * the follow-up screen — only the Home card loses the filter.
+ */
 export const HomeworkFollowUpWidget: React.FC = () => {
   const { lessons, groups, students, _t, isRtl } = useApp();
   const { assignments, submissions, currentOwnerUid } = useSyncedHomeworkData();
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [trackingMode, setTrackingMode] = useState<HomeworkTrackingMode>('normal');
 
   const separatedLists = useMemo(
     () =>
@@ -24,20 +37,9 @@ export const HomeworkFollowUpWidget: React.FC = () => {
     [lessons, groups, students, assignments, submissions, currentOwnerUid]
   );
 
-  const currentList = trackingMode === 'online' ? separatedLists.onlineFollowUps : separatedLists.normalFollowUps;
   const totalCount = separatedLists.normalFollowUps.length + separatedLists.onlineFollowUps.length;
 
   if (totalCount === 0) return null;
-
-  const onlineLinkedItems = separatedLists.onlineFollowUps;
-  const totalNeedsFollowUpStudents = onlineLinkedItems.reduce(
-    (sum, p) => sum + (p.needsFollowUpCount || 0),
-    0
-  );
-  const totalSolvedStudents = onlineLinkedItems.reduce(
-    (sum, p) => sum + (p.onlineFollowUpSummary?.solvedCount || 0),
-    0
-  );
 
   return (
     <>
@@ -55,41 +57,9 @@ export const HomeworkFollowUpWidget: React.FC = () => {
               {_t('متابعة الواجبات', 'Homework Follow-Up', 'Hausaufgaben')}
             </h3>
             <span className="text-[10px] font-extrabold bg-primary-soft text-primary px-1.5 py-0.2 rounded-full font-mono shrink-0">
-              {currentList.length}
+              {totalCount}
             </span>
           </div>
-        </div>
-
-        {/* Middle: Normal vs Online mini-toggle pill */}
-        <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900/60 p-0.5 rounded-lg border border-surface-border shrink-0">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setTrackingMode('normal');
-            }}
-            className={`px-2 py-0.5 text-[10px] font-black rounded-md transition-all cursor-pointer ${
-              trackingMode === 'normal'
-                ? 'bg-surface text-primary shadow-2xs'
-                : 'text-text-muted hover:text-text-main'
-            }`}
-          >
-            {_t('عادي', 'Normal', 'Offline')} ({separatedLists.normalFollowUps.length})
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setTrackingMode('online');
-            }}
-            className={`px-2 py-0.5 text-[10px] font-black rounded-md transition-all cursor-pointer ${
-              trackingMode === 'online'
-                ? 'bg-surface text-primary shadow-2xs'
-                : 'text-text-muted hover:text-text-main'
-            }`}
-          >
-            {_t('أونلاين', 'Online', 'Online')} ({separatedLists.onlineFollowUps.length})
-          </button>
         </div>
 
         {/* Right: Open / View Button */}
@@ -105,8 +75,7 @@ export const HomeworkFollowUpWidget: React.FC = () => {
 
       {isModalOpen && (
         <HomeworkFollowUpModal
-          pendingFollowUps={currentList}
-          initialTrackingMode={trackingMode}
+          pendingFollowUps={[...separatedLists.normalFollowUps, ...separatedLists.onlineFollowUps]}
           separatedLists={separatedLists}
           onClose={() => setIsModalOpen(false)}
         />

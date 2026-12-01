@@ -59,6 +59,15 @@ export interface AssignedStudentSnapshot {
   groupId?: string;
 }
 
+/** Optional past lesson recording linked to a homework (B7, teacher's choice only). */
+export interface HomeworkLinkedRecording {
+  id: string; // Grain recording id
+  url: string; // Shareable recording URL (Grain/Zoom)
+  title?: string;
+  recordedAt?: string; // ISO start datetime of the recording
+  sourcePlatform?: string; // e.g. 'zoom' | 'google_meet'
+}
+
 export interface HomeworkQuestionResponse {
   questionId: string;
   questionType?: HomeworkQuestionType;
@@ -189,6 +198,7 @@ export interface HomeworkAssignment {
   groupId?: string;
   groupName?: string;
   assignedStudents?: AssignedStudentSnapshot[]; // Selected group students snapshot (only in 'group' mode)
+  linkedRecording?: HomeworkLinkedRecording; // Optional past lesson recording (B7) — portal shows 'watch first, then solve' only when set
   createdAt: string;
   updatedAt?: string | number;
   createdBy: string;

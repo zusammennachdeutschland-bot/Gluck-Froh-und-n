@@ -92,7 +92,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
         <button
           onClick={handleSpin}
           disabled={isSpinning || candidates.length === 0}
-          className="w-full py-3.5 bg-gradient-to-r from-indigo-500 to-indigo-600 hover:from-indigo-400 hover:to-indigo-500 disabled:opacity-50 text-white font-black rounded-2xl shadow-lg shadow-indigo-500/25 active:scale-98 transition-all mb-4 text-base"
+          className="w-full py-3.5 bg-primary hover:bg-primary-hover disabled:opacity-50 text-white font-black rounded-2xl shadow-lg shadow-primary/25 active:scale-98 transition-all mb-4 text-base"
         >
           {isSpinning ? 'Dreht sich...' : '🎲 Jetzt drehen!'}
         </button>

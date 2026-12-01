@@ -1273,7 +1273,7 @@ export const HodStudentsView: React.FC = () => {
                 setFamiliesInitialSearch('');
                 setIsFamiliesViewOpen(true);
               }}
-              className="px-2.5 py-1 bg-violet-600 hover:bg-violet-700 text-white rounded-lg text-[11px] font-black border border-violet-500 shadow-2xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+              className="px-2.5 py-1 bg-primary hover:bg-primary-hover text-white rounded-lg text-[11px] font-black border border-primary shadow-2xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
               title="فتح صفحة العائلات والبحث عن أسماء الإخوة والأشقاء"
             >
               <span>👨‍👩‍👧‍👦</span>

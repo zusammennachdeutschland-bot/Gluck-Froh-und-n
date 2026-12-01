@@ -58,6 +58,7 @@ import {
 import { LernstudioSet } from '../types/lernstudio';
 import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets';
 import { sanitizeShortLinkAssignmentSnapshot } from './shortLinkSanitizer';
+import { storage } from '../services/storageService';
 
 const BUILTIN_CURRICULUM_SET_ID_SET = new Set<string>(DEFAULT_LERNSTUDIO_SETS.map((s) => s.id));
 
@@ -877,6 +878,14 @@ export async function signOutTeacherFirebase(): Promise<void> {
  */
 export async function signOutTeacherFirebaseAndWipeDeviceData(): Promise<void> {
   await signOutTeacherFirebase();
+  // Drain the storage service's debounced (250ms) write queue FIRST: a write
+  // that fires mid-wipe would resurrect a key in a database we just deleted.
+  // (The flush writes pending values, then the wipe below removes them all.)
+  try {
+    await storage.flushPendingWrites();
+  } catch (err) {
+    console.warn('Device wipe: pending-write flush notice:', err);
+  }
   // 1. Web storage (all app keys live here: dl_*, glueck_*, homework state)
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -928,6 +937,17 @@ export async function signOutTeacherFirebaseAndWipeDeviceData(): Promise<void> {
     }
   } catch (err) {
     console.warn('Device wipe: IndexedDB clear notice:', err);
+  }
+  // 3. Reboot into a clean signed-out state. Without this the app keeps
+  // running with the full workspace in memory, and any later state change
+  // could re-persist data we just wiped. Guarded so node tests (no window)
+  // can call this function without reloading.
+  try {
+    if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+      window.location.reload();
+    }
+  } catch (err) {
+    console.warn('Device wipe: reload notice:', err);
   }
 }
 

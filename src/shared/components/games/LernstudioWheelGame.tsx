@@ -599,7 +599,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
             <button
               onClick={handleSpin}
               disabled={isSpinning || !!activeQuestion}
-              className="px-6 py-3 rounded-2xl bg-gradient-to-r from-primary to-blue-600 hover:from-primary/90 hover:to-blue-700 text-white font-black text-sm shadow-xl hover:shadow-primary/30 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              className="px-6 py-3 rounded-2xl bg-primary hover:bg-primary-hover text-white font-black text-sm shadow-xl hover:shadow-primary/30 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
             >
               <Play className="w-4 h-4 fill-current" />
               <span>{t.spinWheelFor} ({activeTeam.name})</span>
@@ -724,7 +724,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
                     const built = sentenceArranged.join(' ').trim();
                     handleAnswerSubmit(evaluateGameQuestionAnswer(built, activeQuestion));
                   }}
-                  className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm transition-colors cursor-pointer disabled:opacity-40"
+                  className="w-full py-3 rounded-2xl bg-primary hover:bg-primary-hover text-white font-black text-sm transition-colors cursor-pointer disabled:opacity-40"
                 >
                   {t.confirmSentenceAnswer}
                 </button>
@@ -759,7 +759,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
                   <button
                     type="submit"
                     disabled={!!answeredState || !typedAnswer.trim()}
-                    className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm transition-colors cursor-pointer disabled:opacity-40"
+                    className="w-full py-3 rounded-2xl bg-primary hover:bg-primary-hover text-white font-black text-sm transition-colors cursor-pointer disabled:opacity-40"
                   >
                     {t.confirmSentenceAnswer}
                   </button>

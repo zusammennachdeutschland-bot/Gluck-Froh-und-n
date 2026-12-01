@@ -43,6 +43,133 @@ import {
   syncAndFetchTeacherAssignments,
   migrateLegacyHomeworkForAccount
 } from '../shared/homeworkStorageSync';
+import { signOutTeacherFirebaseAndWipeDeviceData } from '../shared/firebaseCloudSync';
+import { validateAndSanitizeBackupPayload } from '../utils/backupEngine';
+
+/**
+ * OLD-18 — 'Erase this device' backup gate.
+ *
+ * Why the gate checks the CLOUD copy, not the on-device backup: the wipe
+ * (signOutTeacherFirebaseAndWipeDeviceData) deletes localStorage,
+ * sessionStorage and EVERY IndexedDB database — including the localforage
+ * store that holds `dl_local_backup_data` / `dl_last_backup_time`. A local
+ * backup therefore does NOT survive the wipe and must never count as
+ * protection. Only a cloud workspace copy (Firestore `user_workspaces`)
+ * survives, so the gate downloads it read-only, validates it with the same
+ * validator the restore flow (importBackupFile) uses, and requires it to be
+ * recent. The check runs only on demand (button tap + re-check at confirm
+ * time), never on mount, so it costs no Firestore reads until the teacher
+ * actually wants to erase the device.
+ */
+export const ERASE_DEVICE_MAX_BACKUP_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+export type EraseDeviceBackupGateReason =
+  | 'no-cloud-copy'
+  | 'cloud-copy-invalid'
+  | 'cloud-copy-stale'
+  | 'check-failed'
+  | 'ok';
+
+export interface EraseDeviceBackupGateStatus {
+  ok: boolean;
+  reason: EraseDeviceBackupGateReason;
+  /** ISO timestamp of the cloud copy, when one was found. */
+  backupTimeIso: string | null;
+  /** When this check ran. */
+  checkedAtIso: string;
+  /** Raw detail (validator / network message) for the UI to surface. */
+  detail?: string;
+}
+
+/**
+ * Pure evaluation of a downloaded cloud copy: restorable (same validator as
+ * a real restore) AND recent (at most ERASE_DEVICE_MAX_BACKUP_AGE_MS old).
+ * `remoteTimestampIso` is the cloud snapshot's own date; the payload's
+ * `timestamp` field is the fallback when the snapshot carries no date.
+ */
+export function evaluateEraseDeviceBackupGate(
+  backupJsonStr: string | null,
+  remoteTimestampIso: string | null,
+  nowMs: number = Date.now()
+): EraseDeviceBackupGateStatus {
+  const checkedAtIso = new Date(nowMs).toISOString();
+  if (!backupJsonStr) {
+    return { ok: false, reason: 'no-cloud-copy', backupTimeIso: null, checkedAtIso };
+  }
+  let parsed: any = null;
+  try {
+    parsed = JSON.parse(backupJsonStr);
+  } catch {
+    return {
+      ok: false,
+      reason: 'cloud-copy-invalid',
+      backupTimeIso: null,
+      checkedAtIso,
+      detail: 'Cloud copy is not valid JSON.'
+    };
+  }
+  // Same validator the restore flow (importBackupFile) uses: a cloud copy
+  // only counts as a backup if the app could actually restore it.
+  const validation = validateAndSanitizeBackupPayload(parsed);
+  if (!validation.isValid) {
+    return {
+      ok: false,
+      reason: 'cloud-copy-invalid',
+      backupTimeIso: null,
+      checkedAtIso,
+      detail: validation.errorMessage || 'Cloud copy failed validation.'
+    };
+  }
+  const tsRaw = remoteTimestampIso || parsed?.timestamp || parsed?.data?.timestamp || null;
+  const tsMs = tsRaw ? new Date(String(tsRaw)).getTime() : NaN;
+  if (!tsRaw || Number.isNaN(tsMs)) {
+    return {
+      ok: false,
+      reason: 'cloud-copy-stale',
+      backupTimeIso: null,
+      checkedAtIso,
+      detail: 'Cloud copy has no usable date.'
+    };
+  }
+  if (nowMs - tsMs > ERASE_DEVICE_MAX_BACKUP_AGE_MS) {
+    return {
+      ok: false,
+      reason: 'cloud-copy-stale',
+      backupTimeIso: new Date(tsMs).toISOString(),
+      checkedAtIso,
+      detail: 'Cloud copy is older than 7 days.'
+    };
+  }
+  return { ok: true, reason: 'ok', backupTimeIso: new Date(tsMs).toISOString(), checkedAtIso };
+}
+
+/** Downloads the cloud workspace copy (read-only, no restore) and evaluates it. */
+export async function checkEraseDeviceBackupGate(): Promise<EraseDeviceBackupGateStatus> {
+  const nowMs = Date.now();
+  const checkedAtIso = new Date(nowMs).toISOString();
+  let res: Awaited<ReturnType<typeof downloadWorkspaceFromGoogleCloud>>;
+  try {
+    res = await downloadWorkspaceFromGoogleCloud();
+  } catch (err: any) {
+    return {
+      ok: false,
+      reason: 'check-failed',
+      backupTimeIso: null,
+      checkedAtIso,
+      detail: err?.message || 'Could not reach the cloud.'
+    };
+  }
+  if (res.error || !res.hasRemoteData || !res.backupJsonStr) {
+    return {
+      ok: false,
+      reason: res.error ? 'check-failed' : 'no-cloud-copy',
+      backupTimeIso: null,
+      checkedAtIso,
+      detail: res.error || undefined
+    };
+  }
+  return evaluateEraseDeviceBackupGate(res.backupJsonStr, res.remoteTimestampIso, nowMs);
+}
 
 interface GoogleCloudSyncCardProps {
   compact?: boolean;
@@ -57,6 +184,7 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
     updateProfile,
     importBackupFile,
     triggerToast,
+    lastBackupTime,
     _t
   } = useApp();
 
@@ -67,7 +195,7 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
   const [lastSyncTime, setLastSyncTime] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState<
-    'sync_hw' | 'flush_hw' | 'login' | 'email_login' | 'clear' | null
+    'sync_hw' | 'flush_hw' | 'login' | 'email_login' | 'clear' | 'erase' | null
   >(null);
   const [feedbackMsg, setFeedbackMsg] = useState<{
     type: 'success' | 'error';
@@ -84,6 +212,13 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
   );
   const [cloudPasswordInput, setCloudPasswordInput] = useState<string>('');
   const [showClearConfirmModal, setShowClearConfirmModal] = useState(false);
+
+  // OLD-18: 'Erase this device' — gated on a recent verified cloud backup.
+  // eraseGate is null until the teacher taps "check": the check costs a
+  // Firestore read pass, so it never runs on mount.
+  const [eraseGate, setEraseGate] = useState<EraseDeviceBackupGateStatus | null>(null);
+  const [eraseGateChecking, setEraseGateChecking] = useState(false);
+  const [showEraseConfirmModal, setShowEraseConfirmModal] = useState(false);
 
   // Q29: honest data location + manual restore from the cloud (one tap, confirmed).
   const [restoreState, setRestoreState] = useState<'idle' | 'downloading' | 'confirm' | 'restoring'>('idle');
@@ -547,6 +682,61 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
     }
   };
 
+  // OLD-18: on-demand backup-gate check (one Firestore read pass).
+  const handleCheckEraseBackupGate = async () => {
+    if (eraseGateChecking || actionLoading !== null) return;
+    setEraseGateChecking(true);
+    try {
+      const status = await checkEraseDeviceBackupGate();
+      setEraseGate(status);
+    } finally {
+      setEraseGateChecking(false);
+    }
+  };
+
+  // OLD-18: erase only after a FRESH gate check at the moment of no return.
+  const handleConfirmEraseDevice = async () => {
+    if (actionLoading !== null) return;
+    const fresh = await checkEraseDeviceBackupGate();
+    setEraseGate(fresh);
+    if (!fresh.ok) {
+      setShowEraseConfirmModal(false);
+      setFeedbackMsg({
+        type: 'error',
+        text: _t(
+          'تعذّر التحقق من نسخة سحابية حديثة وصالحة قبل المسح — لم يُمسح أي شيء.',
+          'Could not verify a recent valid cloud copy before erasing — nothing was erased.',
+          'Keine aktuelle gültige Cloud-Kopie verifiziert — nichts wurde gelöscht.'
+        )
+      });
+      return;
+    }
+    setActionLoading('erase');
+    try {
+      await signOutTeacherFirebaseAndWipeDeviceData();
+      // The wipe reloads the page in a real browser; this is only reached in
+      // runtimes without a reload (or if the reload was skipped).
+      setFeedbackMsg({
+        type: 'success',
+        text: _t(
+          'تم تسجيل الخروج ومسح بيانات هذا الجهاز.',
+          'Signed out and erased this device.',
+          'Abgemeldet und dieses Gerät gelöscht.'
+        )
+      });
+    } catch (err: any) {
+      setFeedbackMsg({
+        type: 'error',
+        text:
+          err?.message ||
+          _t('تعذّر مسح هذا الجهاز.', 'Failed to erase this device.', 'Gerät konnte nicht gelöscht werden.')
+      });
+    } finally {
+      setActionLoading(null);
+      setShowEraseConfirmModal(false);
+    }
+  };
+
   const quotaCooldownActive =
     isFirestoreReadQuotaExhausted() || isFirestoreWriteQuotaExhaustedToday();
   const homeworkCloudAvailable = Boolean(firebaseUser && isOnline && !quotaCooldownActive);
@@ -862,7 +1052,7 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
                     type="button"
                     disabled={actionLoading !== null}
                     onClick={handleEmailPasswordCloudSignIn}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                    className="px-4 py-2 bg-primary hover:bg-primary-hover text-white font-black text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
                   >
                     {actionLoading === 'email_login' ? (
                       <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -1056,6 +1246,136 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
               </button>
             </div>
           )}
+
+          {/* OLD-18: Erase this device — gated on a recent verified cloud backup. */}
+          {!compact && (
+            <div className="pt-3 mt-1 border-t border-red-500/20 space-y-3">
+              <div className="flex items-start gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-red-500/10 border border-red-500/25 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                  <ShieldAlert className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-xs font-black text-text-main">
+                    {_t('مسح هذا الجهاز', 'Erase this device', 'Dieses Gerät löschen')}
+                  </h4>
+                  <p className="text-[11px] text-text-muted leading-relaxed">
+                    {_t(
+                      'يسجّل خروجك ويمسح كل بيانات التطبيق من هذا الجهاز نهائياً (طلاب، مجموعات، حصص، مدفوعات، واجبات). استخدمه فقط قبل ما تسلّم الجهاز لحد تاني.',
+                      'Signs you out and permanently deletes all app data from this device (students, groups, lessons, payments, homework). Only use it before handing the device to someone else.',
+                      'Meldet Sie ab und löscht alle App-Daten dieses Geräts endgültig (Schüler, Gruppen, Stunden, Zahlungen, Hausaufgaben). Nur vor der Weitergabe des Geräts verwenden.'
+                    )}
+                  </p>
+                  <p className="text-[11px] text-text-muted leading-relaxed mt-1">
+                    {lastBackupTime
+                      ? _t(
+                          `النسخة المحلية على الجهاز ده بتاريخ ${new Date(lastBackupTime).toLocaleString()} — هتتمسح مع المسح نفسه، فمش حماية. الحماية الوحيدة نسخة سحابية حديثة وصالحة.`,
+                          `The on-device backup from ${new Date(lastBackupTime).toLocaleString()} will be deleted by the wipe itself, so it does not protect you. Only a recent valid cloud copy does.`,
+                          `Die lokale Sicherung vom ${new Date(lastBackupTime).toLocaleString()} wird beim Löschen selbst entfernt und schützt Sie nicht. Nur eine aktuelle gültige Cloud-Kopie schützt Sie.`
+                        )
+                      : _t(
+                          'مفيش نسخة محلية على الجهاز ده. الحماية الوحيدة نسخة سحابية حديثة وصالحة.',
+                          'There is no on-device backup. Only a recent valid cloud copy protects you.',
+                          'Keine lokale Sicherung auf diesem Gerät. Nur eine aktuelle gültige Cloud-Kopie schützt Sie.'
+                        )}
+                  </p>
+                </div>
+              </div>
+
+              {/* Backup-gate status (shown after a check) */}
+              {eraseGate && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-bold flex items-start gap-2 ${
+                    eraseGate.ok
+                      ? 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400'
+                  }`}
+                >
+                  {eraseGate.ok ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-px" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-px" />
+                  )}
+                  <span className="leading-relaxed">
+                    {eraseGate.ok
+                      ? _t(
+                          `✓ نسخة سحابية صالحة وحديثة بتاريخ ${eraseGate.backupTimeIso ? new Date(eraseGate.backupTimeIso).toLocaleString() : ''} — تقدر تمسح الجهاز وتستعد منها بعدين.`,
+                          `✓ Valid recent cloud copy from ${eraseGate.backupTimeIso ? new Date(eraseGate.backupTimeIso).toLocaleString() : ''} — you can erase this device and restore from it afterwards.`,
+                          `✓ Gültige aktuelle Cloud-Kopie vom ${eraseGate.backupTimeIso ? new Date(eraseGate.backupTimeIso).toLocaleString() : ''} — Sie können dieses Gerät löschen und danach daraus wiederherstellen.`
+                        )
+                      : eraseGate.reason === 'no-cloud-copy'
+                      ? _t(
+                          'مفيش نسخة سحابية لبياناتك — المسح مقفول لحد ما يبقى فيه نسخة سحابية. (المزامنة السحابية التلقائية بترفع نسخة، أو صدّر نسخة احتياطية من مركز النسخ الاحتياطي.)',
+                          'No cloud copy of your data exists — erasing is locked until there is one. (Automatic cloud sync uploads a copy, or export a backup from the Backup Center.)',
+                          'Keine Cloud-Kopie Ihrer Daten vorhanden — Löschen ist gesperrt, bis eine existiert. (Die automatische Cloud-Sync lädt eine Kopie hoch, oder exportieren Sie eine Sicherung aus dem Backup-Center.)'
+                        )
+                      : eraseGate.reason === 'cloud-copy-invalid'
+                      ? _t(
+                          `نسخة السحابة موجودة بس مش صالحة للاستعادة${eraseGate.detail ? ` (${eraseGate.detail})` : ''} — المسح مقفول.`,
+                          `A cloud copy exists but is not restorable${eraseGate.detail ? ` (${eraseGate.detail})` : ''} — erasing is locked.`,
+                          `Eine Cloud-Kopie existiert, ist aber nicht wiederherstellbar${eraseGate.detail ? ` (${eraseGate.detail})` : ''} — Löschen ist gesperrt.`
+                        )
+                      : eraseGate.reason === 'cloud-copy-stale'
+                      ? _t(
+                          `نسخة السحابة${eraseGate.backupTimeIso ? ` بتاريخ ${new Date(eraseGate.backupTimeIso).toLocaleString()}` : ''} أقدم من ٧ أيام — اعمل نسخة سحابية جديدة الأول، وبعدين المسح هيتفتح.`,
+                          `The cloud copy${eraseGate.backupTimeIso ? ` from ${new Date(eraseGate.backupTimeIso).toLocaleString()}` : ''} is older than 7 days — make a fresh cloud copy first, then erasing unlocks.`,
+                          `Die Cloud-Kopie${eraseGate.backupTimeIso ? ` vom ${new Date(eraseGate.backupTimeIso).toLocaleString()}` : ''} ist älter als 7 Tage — erstellen Sie zuerst eine neue Cloud-Kopie, dann wird das Löschen freigeschaltet.`
+                        )
+                      : _t(
+                          `تعذّر التحقق من السحابة دلوقتي${eraseGate.detail ? ` (${eraseGate.detail})` : ''} — اتأكد من الإنترنت وحاول تاني. المسح مقفول لحد ما التحقق ينجح.`,
+                          `Could not verify the cloud copy right now${eraseGate.detail ? ` (${eraseGate.detail})` : ''} — check your connection and try again. Erasing stays locked until the check succeeds.`,
+                          `Cloud-Kopie konnte gerade nicht geprüft werden${eraseGate.detail ? ` (${eraseGate.detail})` : ''} — bitte Verbindung prüfen und erneut versuchen. Löschen bleibt gesperrt, bis die Prüfung gelingt.`
+                        )}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={eraseGateChecking || actionLoading !== null || !isOnline}
+                  onClick={handleCheckEraseBackupGate}
+                  className="py-2 px-3.5 bg-surface hover:bg-surface-hover border border-surface-border disabled:opacity-50 text-text-main font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                  title={
+                    !isOnline
+                      ? _t('محتاج إنترنت عشان تتحقق من النسخة السحابية', 'Internet needed to verify the cloud copy', 'Internet zum Prüfen der Cloud-Kopie nötig')
+                      : _t('نزّل نسخة السحابة وتحقق إنها صالحة وحديثة (من غير ما تستعدها)', 'Download the cloud copy and verify it is valid and recent (without restoring it)', 'Cloud-Kopie laden und prüfen, ob sie gültig und aktuell ist (ohne Wiederherstellung)')
+                  }
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${eraseGateChecking ? 'animate-spin' : ''}`} />
+                  <span>
+                    {eraseGateChecking
+                      ? _t('جاري التحقق من النسخة...', 'Verifying the copy...', 'Kopie wird geprüft...')
+                      : _t('تحقق من النسخة السحابية', 'Verify cloud backup', 'Cloud-Backup prüfen')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!eraseGate?.ok || eraseGateChecking || actionLoading !== null}
+                  onClick={() => setShowEraseConfirmModal(true)}
+                  className="py-2 px-3.5 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed shadow-xs"
+                  title={
+                    !eraseGate
+                      ? _t('تحقق من النسخة السحابية الأول', 'Verify the cloud backup first', 'Bitte zuerst das Cloud-Backup prüfen')
+                      : !eraseGate.ok
+                      ? _t('مقفول: لازم نسخة سحابية حديثة وصالحة الأول', 'Locked: a recent valid cloud copy is required first', 'Gesperrt: zuerst ist eine aktuelle gültige Cloud-Kopie nötig')
+                      : _t('هيسجّل خروجك ويمسح كل بيانات الجهاز نهائياً', 'Signs you out and permanently erases all data on this device', 'Meldet Sie ab und löscht alle Daten dieses Geräts endgültig')
+                  }
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{_t('امسح هذا الجهاز', 'Erase this device', 'Dieses Gerät löschen')}</span>
+                </button>
+              </div>
+              {!eraseGate?.ok && (
+                <p className="text-[11px] text-text-muted leading-relaxed">
+                  {_t(
+                    'زر المسح مقفول لحد ما تتأكد من نسخة سحابية صالحة وحديثة (آخر ٧ أيام). النسخة المحلية على الجهاز مش كفاية لأن المسح نفسه بيمسحها.',
+                    'The erase button stays locked until a valid recent cloud copy (last 7 days) is verified. The on-device backup is not enough, because the wipe deletes it too.',
+                    'Die Löschen-Schaltfläche bleibt gesperrt, bis eine gültige aktuelle Cloud-Kopie (letzte 7 Tage) verifiziert ist. Die Sicherung auf dem Gerät reicht nicht, da das Löschen sie ebenfalls entfernt.'
+                  )}
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1122,6 +1442,73 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
                   <>
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>{_t('نعم، نظّف السحابة الآن', 'Yes, Clear Cloud Now', 'Ja, jetzt bereinigen')}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* OLD-18: Confirmation Modal for Erasing This Device */}
+      {showEraseConfirmModal && eraseGate?.ok && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+          <div className="bg-surface border border-surface-border rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-500 shrink-0">
+                <ShieldAlert className="w-6 h-6" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="font-black text-sm text-text-main">
+                  {_t('تأكيد مسح هذا الجهاز نهائياً', 'Confirm Erasing This Device', 'Löschen dieses Geräts bestätigen')}
+                </h3>
+                <p className="text-xs text-text-muted leading-relaxed">
+                  {_t(
+                    'هيسجّل خروجك ويمسح كل بيانات التطبيق من الجهاز ده نهائياً — طلاب، مجموعات، حصص، مدفوعات، واجبات، والنسخة المحلية نفسها. مفيش تراجع بعد المسح.',
+                    'This signs you out and permanently deletes all app data from this device — students, groups, lessons, payments, homework, and the on-device backup itself. There is no undo after erasing.',
+                    'Dies meldet Sie ab und löscht alle App-Daten dieses Geräts endgültig — Schüler, Gruppen, Stunden, Zahlungen, Hausaufgaben und die lokale Sicherung selbst. Nach dem Löschen gibt es kein Zurück.'
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-xs space-y-1 text-emerald-700 dark:text-emerald-400 font-medium">
+              <div className="font-bold flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span>
+                  {_t(
+                    `فيه نسخة سحابية صالحة بتاريخ ${eraseGate.backupTimeIso ? new Date(eraseGate.backupTimeIso).toLocaleString() : ''} — دي اللي هتقدر تستعد منها بعد المسح.`,
+                    `A valid cloud copy from ${eraseGate.backupTimeIso ? new Date(eraseGate.backupTimeIso).toLocaleString() : ''} exists — that is what you can restore from after erasing.`,
+                    `Eine gültige Cloud-Kopie vom ${eraseGate.backupTimeIso ? new Date(eraseGate.backupTimeIso).toLocaleString() : ''} existiert — daraus können Sie nach dem Löschen wiederherstellen.`
+                  )}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={actionLoading === 'erase'}
+                onClick={() => setShowEraseConfirmModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {_t('إلغاء', 'Cancel', 'Abbrechen')}
+              </button>
+              <button
+                type="button"
+                disabled={actionLoading === 'erase'}
+                onClick={handleConfirmEraseDevice}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                {actionLoading === 'erase' ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>{_t('جاري المسح...', 'Erasing...', 'Wird gelöscht...')}</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{_t('أيوه، امسح الجهاز نهائياً', 'Yes, erase this device', 'Ja, Gerät endgültig löschen')}</span>
                   </>
                 )}
               </button>

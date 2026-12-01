@@ -632,7 +632,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
               onClick={() => setActiveTab('standardized')}
               className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all shrink-0 cursor-pointer ${
                 activeTab === 'standardized'
-                  ? 'bg-emerald-600 text-white shadow-2xs'
+                  ? 'bg-primary text-white shadow-2xs'
                   : 'text-text-muted hover:text-text-main hover:bg-surface-hover'
               }`}
             >
@@ -642,7 +642,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
               onClick={() => setActiveTab('duplicates')}
               className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all shrink-0 cursor-pointer ${
                 activeTab === 'duplicates'
-                  ? 'bg-purple-600 text-white shadow-2xs'
+                  ? 'bg-primary text-white shadow-2xs'
                   : 'text-text-muted hover:text-text-main hover:bg-surface-hover'
               }`}
             >
@@ -778,7 +778,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                   <button
                     onClick={handleBatchCreateSelectedMissing}
                     disabled={isExecuting || selectedMissingPhones.size === 0}
-                    className="self-end sm:self-center px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                    className="self-end sm:self-center px-3.5 py-1.5 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
                     <span>{_t(`تسجيل المحدد بالهاتف (${selectedMissingPhones.size})`, `Save Selected (${selectedMissingPhones.size})`, `Ausgewählte speichern (${selectedMissingPhones.size})`)}</span>
@@ -845,7 +845,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                                   <button
                                     type="button"
                                     onClick={() => handleSaveEditMissing(item.phone)}
-                                    className="p-1 rounded-md bg-emerald-600 text-white cursor-pointer hover:bg-emerald-700"
+                                    className="p-1 rounded-md bg-primary text-white cursor-pointer hover:bg-primary-hover"
                                   >
                                     <Check className="w-3.5 h-3.5" />
                                   </button>
@@ -908,7 +908,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                                 type="button"
                                 onClick={() => handleCreateSingleMissingContact(item)}
                                 disabled={isExecuting}
-                                className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-2xs active:scale-95 transition-all cursor-pointer disabled:opacity-40"
+                                className="px-3 py-1 rounded-lg bg-primary hover:bg-primary-hover text-white font-bold text-xs flex items-center gap-1.5 shadow-2xs active:scale-95 transition-all cursor-pointer disabled:opacity-40"
                               >
                                 <UserPlus className="w-3.5 h-3.5" />
                                 <span>{_t('تسجيل بالهاتف', 'Save to phone', 'Auf Telefon speichern')}</span>
@@ -1178,7 +1178,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
               <button
                 onClick={handleBatchCreateSelectedMissing}
                 disabled={isExecuting || selectedMissingPhones.size === 0}
-                className="flex-1 sm:flex-none px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-black shadow-md transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                className="flex-1 sm:flex-none px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-primary hover:bg-primary-hover active:scale-95 text-white text-xs font-black shadow-md transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>
