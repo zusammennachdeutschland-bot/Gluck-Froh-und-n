@@ -53,7 +53,17 @@ export interface ParentPortalSnapshotDoc {
   ownerUid: string;
   /** The student's current group id (lets the server query group homework). */
   groupId: string;
-  student: { name: string; groupName: string };
+  student: {
+    name: string;
+    groupName: string;
+    /**
+     * Student.grade (GradeLevel) as published by the teacher-side snapshot
+     * publisher (Phase 1, course identity). Optional: old snapshots lack
+     * it — all readers must treat it as possibly undefined. A CEFR value
+     * (A1..C2) means the student has no school grade.
+     */
+    grade?: string | null;
+  };
   openHomework: ParentPortalHomeworkRow[];
   attendance: {
     present: number;

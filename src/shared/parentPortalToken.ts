@@ -67,14 +67,15 @@ export function buildParentPortalLink(domain: string, token: string): string {
 }
 
 /** Portal sub-pages under one token: #/parent/<token>[/<page>]. */
-export type ParentPortalSubPage = 'home' | 'recordings' | 'homework' | 'grades' | 'attendance';
+export type ParentPortalSubPage = 'home' | 'recordings' | 'homework' | 'grades' | 'attendance' | 'learn';
 
 const PORTAL_SUB_PAGES: ParentPortalSubPage[] = [
   'home',
   'recordings',
   'homework',
   'grades',
-  'attendance'
+  'attendance',
+  'learn'
 ];
 
 /**
@@ -82,19 +83,22 @@ const PORTAL_SUB_PAGES: ParentPortalSubPage[] = [
  * the page; missing or unknown segments fall back to the home overview.
  * An invalid token is never a sub-page — it falls back to home (the page
  * itself then shows "link not found").
+ * A `?...` query after the segment is ignored for routing
+ * (#/parent/<token>/learn?lesson=l351 is the 'learn' page).
  */
 export function extractParentPortalSubPage(
   pathname: string,
   hash: string
 ): ParentPortalSubPage {
   if (!extractParentPortalTokenFromLocation(pathname, hash)) return 'home';
-  const hashPath = String(hash || '').replace(/^#/, '');
+  const hashPath = String(hash || '').replace(/^#/, '').split('?')[0];
   const hashMatch = hashPath.match(/^\/parent\/[A-Za-z0-9]+\/([A-Za-z0-9_-]+)\/?$/);
   const segment = hashMatch ? hashMatch[1] : null;
   if (segment && (PORTAL_SUB_PAGES as string[]).includes(segment)) {
     return segment as ParentPortalSubPage;
   }
-  const pathMatch = String(pathname || '').match(/^\/parent\/[A-Za-z0-9]+\/([A-Za-z0-9_-]+)\/?$/);
+  const pathNoQuery = String(pathname || '').split('?')[0];
+  const pathMatch = pathNoQuery.match(/^\/parent\/[A-Za-z0-9]+\/([A-Za-z0-9_-]+)\/?$/);
   const pathSegment = pathMatch ? pathMatch[1] : null;
   if (pathSegment && (PORTAL_SUB_PAGES as string[]).includes(pathSegment)) {
     return pathSegment as ParentPortalSubPage;
@@ -108,15 +112,45 @@ export function extractParentPortalTokenFromLocation(
   hash: string
 ): string | null {
   const hashPath = String(hash || '').replace(/^#/, '');
+  // A `?...` query may follow the token or the sub-page segment
+  // (#/parent/<token>/learn?lesson=l351) — strip it before matching.
+  const hashNoQuery = hashPath.split('?')[0];
   // An optional sub-page segment may follow the token (#/parent/<token>/grades).
-  const hashMatch = hashPath.match(/^\/parent\/([A-Za-z0-9]+)(?:\/[A-Za-z0-9_-]+)?\/?$/);
+  const hashMatch = hashNoQuery.match(/^\/parent\/([A-Za-z0-9]+)(?:\/[A-Za-z0-9_-]+)?\/?$/);
   if (hashMatch && isValidParentPortalTokenFormat(hashMatch[1])) return hashMatch[1];
   const frag = new URLSearchParams(
     hashPath.startsWith('?') ? hashPath : `?${hashPath}`
   ).get('token');
   if (frag && isValidParentPortalTokenFormat(frag)) return frag;
-  const pathMatch = String(pathname || '').match(/^\/parent\/([A-Za-z0-9]+)(?:\/[A-Za-z0-9_-]+)?\/?$/);
+  const pathNoQuery = String(pathname || '').split('?')[0];
+  const pathMatch = pathNoQuery.match(/^\/parent\/([A-Za-z0-9]+)(?:\/[A-Za-z0-9_-]+)?\/?$/);
   if (pathMatch && isValidParentPortalTokenFormat(pathMatch[1])) return pathMatch[1];
+  return null;
+}
+
+/**
+ * Deep-link lesson id for the Learn page, from the hash query
+ * (#/parent/<token>/learn?lesson=l351). Phase 1 accepts lesson ids only
+ * (/^l\d+$/) — other course content ids (k/s/g) are out of scope for the
+ * link. Anything else (missing, malformed, non-lesson id) returns null.
+ */
+const COURSE_LEARN_LESSON_ID_RE = /^l\d+$/;
+
+export function extractParentPortalLearnLesson(
+  pathname: string,
+  hash: string
+): string | null {
+  const queryOf = (value: string): string | null => {
+    const at = String(value || '').indexOf('?');
+    return at >= 0 ? String(value).slice(at + 1) : null;
+  };
+  // The hash query wins; a pathname query is the fallback.
+  for (const source of [hash, pathname]) {
+    const query = queryOf(source);
+    if (!query) continue;
+    const lesson = new URLSearchParams(query).get('lesson');
+    if (lesson && COURSE_LEARN_LESSON_ID_RE.test(lesson)) return lesson;
+  }
   return null;
 }
 

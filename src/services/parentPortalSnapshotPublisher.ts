@@ -736,7 +736,12 @@ export function buildParentPortalSnapshotForStudent(
     groupId: student.groupId || 'ungrouped',
     student: {
       name: student.name || '',
-      groupName: group?.name || ''
+      groupName: group?.name || '',
+      // Phase 1 (course identity): the student's grade (GradeLevel) travels
+      // in the snapshot so the course-identity endpoint can return it
+      // without a new Firestore read. Teacher-side local data only.
+      // `?? null` covers test/legacy Student objects built without grade.
+      grade: student.grade ?? null
     },
     openHomework,
     attendance: { present, absent, late, cancelled, last },
