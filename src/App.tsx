@@ -123,7 +123,8 @@ function MainApp() {
   // App-update alert (2026-12-01, Abdo: "عايز البرنامج يبعت اشعار لو في
   // تحديث") — LOCAL teacher-only alert, reusing the existing
   // checkForAppUpdate (GitHub releases). Runs on app start and whenever
-  // the app returns to the foreground, throttled to once an hour. When a
+  // the app returns to the foreground, throttled to at most once every
+  // 5 minutes (2026-12-02: check on every app open). When a
   // newer build exists it shows the Home banner (AppUpdateBanner) + a
   // Settings badge and fires one Android local notification per version.
   // Tapping the notification opens Settings → About & Version. Never
@@ -150,9 +151,9 @@ function MainApp() {
         const result = await checkForAppUpdate(currentBuild);
         if (cancelled) return;
         if (result.status === 'update-available') {
-          // P2-10: the 1-hour throttle is consumed ONLY by a successful
+          // P2-10: the 5-minute throttle is consumed ONLY by a successful
           // check — marking it ran BEFORE the check meant a failed
-          // (offline) check burned the whole hour.
+          // (offline) check burned the whole window.
           markUpdateCheckRan();
           const latest = result.latest;
           if (!isUpdateAlertDismissed(latest.versionCode)) {
@@ -166,12 +167,12 @@ function MainApp() {
         } else {
           // 'error' (offline / GitHub unreachable): leave pending as-is
           // and do NOT mark the check ran — the next check retries after
-          // minutes, not an hour.
+          // minutes.
           markUpdateCheckErrored();
         }
       } catch (err) {
         // A thrown check is a failed check too: same short retry, no
-        // hour burn.
+        // throttle burn.
         try {
           markUpdateCheckErrored();
         } catch {}
@@ -756,7 +757,7 @@ function MainApp() {
         >
           <div
             key={`mobile-${activeTab}`}
-            className="space-y-2.5 sm:space-y-3 animate-in fade-in duration-150"
+            className="space-y-2.5 sm:space-y-3 animate-tab-switch"
           >
             <React.Suspense fallback={<LoadingScreen />}>
               {activeTab === 'home' && (
@@ -850,7 +851,7 @@ function MainApp() {
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -6 }}
-                  transition={{ duration: 0.15 }}
+                  transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
                 >
                   <React.Suspense fallback={<LoadingScreen />}>
                     {activeTab === 'home' && <DesktopDashboard />}

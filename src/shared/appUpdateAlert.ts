@@ -14,8 +14,11 @@
  *
  * Behaviour:
  * - The check runs on app start and when the app returns to the foreground
- *   (App.tsx watcher), throttled to at most once an hour so it never
- *   hammers the GitHub API.
+ *   (App.tsx watcher), throttled to at most once every 5 minutes
+ *   (2026-12-02, Abdo: "كل لما افتح البرنامج يعمل تشيك أوتوماتيك"):
+ *   a release published minutes ago is found on the next open, while
+ *   rapid re-opens still cannot hammer the GitHub API (max ~12
+ *   checks/hour, far under the unauthenticated limit).
  * - When a newer versionCode exists: a persistent in-app banner appears at
  *   the top of Home (AppUpdateBanner) with an Update action + a "later"
  *   dismiss, and the Settings tab gets a badge dot.
@@ -45,12 +48,18 @@ import type { ApkReleaseInfo } from './appUpdate';
 export const UPDATE_ALERT_CHANNEL_ID = 'app_updates';
 /** Fixed notification id, so a re-fire replaces the old notice. */
 export const UPDATE_ALERT_NOTIFICATION_ID = 777001;
-/** Automatic checks run at most once an hour (foreground returns). */
-export const UPDATE_ALERT_CHECK_THROTTLE_MS = 60 * 60 * 1000;
+/**
+ * Automatic checks run at most once every 5 minutes (foreground
+ * returns) — every app open re-checks unless one ran in the last
+ * 5 minutes. Rapid re-opens stay cheap (max ~12 checks/hour, well
+ * under the unauthenticated GitHub API limit) while a release
+ * published minutes ago is found on the next open.
+ */
+export const UPDATE_ALERT_CHECK_THROTTLE_MS = 5 * 60 * 1000;
 /**
  * P2-10 (review 2026-12-02): a FAILED check (offline / GitHub unreachable)
- * retries after minutes, not an hour — the hour throttle is only ever
- * consumed by a SUCCESSFUL check (see markUpdateCheckRan).
+ * retries after minutes — the 5-minute throttle is only ever consumed
+ * by a SUCCESSFUL check (see markUpdateCheckRan).
  */
 export const UPDATE_ALERT_CHECK_ERROR_RETRY_MS = 5 * 60 * 1000;
 export const UPDATE_ALERT_LAST_CHECK_ERROR_KEY = 'gluck_update_alert_last_check_error';
@@ -162,13 +171,13 @@ export function shouldNotifyForVersion(
 }
 
 /**
- * Throttle: automatic checks run at most once an hour — but a FAILED check
- * (offline / GitHub unreachable) must NOT burn that hour: it retries after
- * UPDATE_ALERT_CHECK_ERROR_RETRY_MS (P2-10, review 2026-12-02). A
- * successful check still gates the next run for the full hour. The two
- * gates compose: a recent error blocks for minutes, a recent success
- * blocks for the hour, and either one passing alone is not enough to run
- * while the other still blocks.
+ * Throttle: automatic checks run at most once every 5 minutes — but a
+ * FAILED check (offline / GitHub unreachable) must NOT burn that window:
+ * it retries after UPDATE_ALERT_CHECK_ERROR_RETRY_MS (P2-10, review
+ * 2026-12-02). A successful check still gates the next run for the full
+ * 5 minutes. The two gates compose: a recent error blocks for minutes,
+ * a recent success blocks for 5 minutes, and either one passing alone is
+ * not enough to run while the other still blocks.
  */
 export function shouldRunUpdateCheck(
   now: number = Date.now(),
@@ -195,9 +204,9 @@ export function shouldRunUpdateCheck(
 
 /**
  * Record a SUCCESSFUL check (update-available or up-to-date) — ONLY this
- * consumes the one-hour throttle. Callers must NOT call this before the
+ * consumes the 5-minute throttle. Callers must NOT call this before the
  * check runs: a failed check that marked itself ran would push the next
- * retry a full hour out (P2-10).
+ * retry a full 5 minutes out (P2-10).
  */
 export function markUpdateCheckRan(
   now: number = Date.now(),

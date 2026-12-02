@@ -29,7 +29,7 @@
  *   card tell a user cancel apart from a real failure. The native download
  *   itself cannot run under tsx — it is verified on a real device only.
  * - AU-09 (update alert, 2026-12-01): once-per-version notify/dismiss
- *   state + the 1-hour check throttle (pure helpers, fake storage), and
+ *   state + the 5-minute check throttle (pure helpers, fake storage), and
  *   structural pins — the App.tsx watcher reuses checkForAppUpdate on
  *   start + foreground, the Home banner + Settings badge exist, and the
  *   notification tap opens Settings → About & Version.
@@ -354,7 +354,7 @@ async function runAppUpdateTests() {
 
   // AU-09 (update alert, 2026-12-01): once per available version, never
   // nag. Pure helpers with a fake storage — no real localStorage under tsx.
-  console.log('Testing [AU-09] update alert — once per version + hourly throttle...');
+  console.log('Testing [AU-09] update alert — once per version + 5-minute throttle...');
   const fakeStorage = () => {
     const map = new Map<string, string>();
     return {
@@ -391,16 +391,17 @@ async function runAppUpdateTests() {
   assert.equal(shouldNotifyForVersion(0, store), false);
   assert.equal(shouldNotifyForVersion(-1, store), false);
   assert.equal(shouldNotifyForVersion(Number.NaN, store), false);
-  // Throttle: first check runs, then at most once an hour.
+  // Throttle: first check runs, then at most once every 5 minutes.
   const store2 = fakeStorage();
   assert.equal(shouldRunUpdateCheck(1_000_000, store2), true, 'no previous check → run');
   markUpdateCheckRan(1_000_000, store2);
   assert.equal(store2.getItem(UPDATE_ALERT_LAST_CHECK_KEY), '1000000');
-  assert.equal(shouldRunUpdateCheck(1_000_000 + 59 * 60 * 1000, store2), false, '59 min later → skip');
+  assert.equal(shouldRunUpdateCheck(1_000_000 + 4 * 60 * 1000, store2), false, '4 min later → skip');
+  assert.equal(shouldRunUpdateCheck(1_000_000 + 6 * 60 * 1000, store2), true, '6 min later → run again');
   assert.equal(
     shouldRunUpdateCheck(1_000_000 + UPDATE_ALERT_CHECK_THROTTLE_MS, store2),
     true,
-    'an hour later → run again'
+    '5 min later → run again'
   );
   // Structural pins: the watcher, banner, badge and tap-to-updater.
   const appSrc = readFileSync(join(repoRoot, 'src', 'App.tsx'), 'utf8');
@@ -477,8 +478,8 @@ async function runAppUpdateTests() {
   console.log('✅ [AU-10] Progress bar always shows: "X of Y · N%" when known, indeterminate + MB when not');
 
   // AU-11 (P2-9 Java edges + P2-10 throttle-on-error, review 2026-12-02).
-  console.log('Testing [AU-11] Java updater edges + failed check must not burn the hour...');
-  // P2-10, behaviourally: a failed check retries after minutes, not an hour.
+  console.log('Testing [AU-11] Java updater edges + failed check must not burn the throttle...');
+  // P2-10, behaviourally: a failed check retries after minutes.
   const storeG1a = fakeStorage();
   const t0G1 = 2_000_000;
   assert.equal(shouldRunUpdateCheck(t0G1, storeG1a), true, 'no previous check → run');
@@ -492,24 +493,23 @@ async function runAppUpdateTests() {
   assert.equal(
     shouldRunUpdateCheck(t0G1 + UPDATE_ALERT_CHECK_ERROR_RETRY_MS, storeG1a),
     true,
-    '5 min after a failed check → retry (not an hour later)'
+    '5 min after a failed check → retry'
   );
-  // A successful check within the hour still gates, even once the error
-  // window has passed.
+  // A recent error still blocks even once the success gate has expired.
   const storeG1b = fakeStorage();
   markUpdateCheckRan(t0G1, storeG1b);
   markUpdateCheckErrored(t0G1 + 10 * 60 * 1000, storeG1b);
   assert.equal(
-    shouldRunUpdateCheck(t0G1 + 10 * 60 * 1000 + UPDATE_ALERT_CHECK_ERROR_RETRY_MS, storeG1b),
+    shouldRunUpdateCheck(t0G1 + 12 * 60 * 1000, storeG1b),
     false,
-    'error window passed but a success 15 min ago still throttles'
+    'error 2 min ago still blocks (success 12 min old is past the throttle)'
   );
   assert.equal(
-    shouldRunUpdateCheck(t0G1 + UPDATE_ALERT_CHECK_THROTTLE_MS, storeG1b),
+    shouldRunUpdateCheck(t0G1 + 15 * 60 * 1000, storeG1b),
     true,
-    'an hour after the success → run again'
+    'error window passed and success 15 min old → run again'
   );
-  // P2-10, watcher wiring (structural pins on App.tsx): the hour mark is
+  // P2-10, watcher wiring (structural pins on App.tsx): the throttle mark is
   // only written AFTER a successful check, a failed check records the
   // short retry, and parallel checks are guarded.
   const appSrc2 = readFileSync(join(repoRoot, 'src', 'App.tsx'), 'utf8');
@@ -518,7 +518,7 @@ async function runAppUpdateTests() {
   assert.ok(
     appSrc2.indexOf('checkForAppUpdate(currentBuild)') <
       appSrc2.indexOf('markUpdateCheckRan()'),
-    'the hour mark is written only after the check succeeded, never before it'
+    'the throttle mark is written only after the check succeeded, never before it'
   );
   // P2-9, Java edges (structural pins — no javac on this box, CI verifies
   // the compile): stale APK deleted on non-200, atomic one-download
