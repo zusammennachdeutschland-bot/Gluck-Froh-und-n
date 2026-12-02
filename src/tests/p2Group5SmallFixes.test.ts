@@ -130,4 +130,37 @@ check('P2-22: bottom-nav tabs are 44px targets with labels for assistive tech', 
   assert.ok(!src.includes('text-[8px]'), 'no 8px badge text may remain');
 });
 
+// Liquid-glass dock (approved preview 2026-12-02): the bar looked static
+// because every tab owned a pill that only faded in/out. Now ONE shared
+// 40px glass pill glides between tabs (WAAPI squash-stretch + overshoot),
+// with a blurred accent trail lagging behind. P2-22 pins still apply.
+check('Liquid glass: one shared pill glides between tabs', () => {
+  const src = read('src/components/BottomNav.tsx');
+  // Exactly one shared pill + one trail in the component (first children
+  // of the dock container), no per-tab pills left.
+  assert.equal((src.match(/liquid-glass-pill/g) || []).length, 1, 'exactly one shared liquid-glass pill');
+  assert.equal((src.match(/liquid-glass-trail/g) || []).length, 1, 'exactly one liquid-glass trail');
+  assert.ok(!src.includes('bg-primary/10'), 'no per-tab fading pill may remain');
+  assert.ok(
+    src.indexOf('liquid-glass-pill') < src.indexOf('LEFT TABS'),
+    'shared pill is a first child of the dock container, before the tab rows'
+  );
+  // Position is measured from the button rects (RTL-safe), not index math.
+  assert.ok(src.includes('getBoundingClientRect'), 'pill position is measured from button rects');
+  // The glide: WAAPI keyframes with squash-stretch + overshoot, 480 ms.
+  assert.ok(src.includes('pill.animate('), 'pill glides via WAAPI');
+  assert.ok(src.includes('scale(${stretch}, 1)'), 'mid-flight squash-stretch');
+  assert.ok(src.includes('duration: 480'), 'glide lasts 480 ms like the preview');
+  // Trail lags on a slower CSS transition (defined in index.css).
+  const css = read('src/index.css');
+  assert.ok(css.includes('.liquid-glass-trail'), 'trail style lives in index.css');
+  assert.ok(css.includes('transition: transform 0.6s'), 'trail lags on a 600 ms transition');
+  assert.ok(css.includes('.liquid-glass-pill'), 'pill glass style lives in index.css');
+  assert.ok(css.includes('backdrop-filter: blur(10px) saturate(160%)'), 'pill is liquid glass');
+  // Reduced motion: instant switch, no glide, no icon pop.
+  assert.ok(src.includes('prefers-reduced-motion'), 'reduced-motion is respected');
+  // First render places the pill on the active tab instantly (no glide from tab 0).
+  assert.ok(src.includes('useLayoutEffect'), 'first render seats the pill before paint');
+});
+
 console.log('--- All P2 Group 5 Small Fixes Tests passed ---');
