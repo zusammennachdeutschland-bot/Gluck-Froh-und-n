@@ -86,6 +86,10 @@ export const LernstudioWheelGame: React.FC<Props> = ({
   // OLD-12 (2026-12-01): finishing the turns is not a victory below 60%
   // first-attempt accuracy — the trophy and `passed` are gated.
   const [wheelPassed, setWheelPassed] = useState(false);
+  // P2-1 (review 2026-12-02): how many questions were actually answered
+  // (mirrors totalRef as state) — the Finish button stays disabled until
+  // the first answer, so an accidental tap can never report a result.
+  const [answeredCount, setAnsweredCount] = useState(0);
   const [soundEnabled, setSoundEnabled] = useState(gameConfig?.enableSoundFx ?? true);
   const [sessionSeed, setSessionSeed] = useState<number>(() => Date.now());
 
@@ -283,6 +287,11 @@ export const LernstudioWheelGame: React.FC<Props> = ({
     setActiveQuestion(null);
     setEventAlert(null);
     setIsGameFinished(true);
+    // P2-1 (review 2026-12-02): no answered question → no learning signal
+    // to report. A tap before the first question (or a bonus/steal-only
+    // run) must not record a phantom loss in the record/homework — the
+    // game still ends visually, but onGameComplete is never called.
+    if (totalRef.current === 0) return;
     // OLD-12 (2026-12-01): finishing the turns is not a victory below 60%
     // first-attempt accuracy — the trophy, fanfare and `passed` are gated.
     // P1-1 (re-review 2026-12-01): 0 answered questions is 0%, never 100% —
@@ -397,6 +406,9 @@ export const LernstudioWheelGame: React.FC<Props> = ({
 
     setAnsweredState(isCorrect ? 'correct' : 'wrong');
     totalRef.current += 1;
+    // P2-1 (review 2026-12-02): mirror the counter as state so the
+    // Finish button can stay disabled until the first answer.
+    setAnsweredCount((c) => c + 1);
 
     if (isCorrect) {
       correctRef.current += 1;
@@ -437,6 +449,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
     setTurnsCompleted(0);
     setIsGameFinished(false);
     setWheelPassed(false);
+    setAnsweredCount(0);
     setIsSpinning(false);
     setSelectedSegment(null);
     setActiveQuestion(null);
@@ -447,6 +460,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
 
   // Add / Remove teams
   const handleToggleTeamCount = (count: number) => {
+    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     timeoutsRef.current.forEach(clearTimeout);
     timeoutsRef.current = [];
     turnsRef.current = 0;
@@ -458,6 +472,17 @@ export const LernstudioWheelGame: React.FC<Props> = ({
     totalRef.current = 0;
     reportedRef.current = false;
     setWheelPassed(false);
+    setAnsweredCount(0);
+    // P2-17 (review 2026-12-02): the toggle must restart the match like
+    // handleRestartWheel does — clock, pool seed and the spin/question UI
+    // too — otherwise the "new" match inherits the abandoned match's
+    // start time (inflated durationSeconds) and stale spin/question state.
+    startedAtRef.current = Date.now();
+    setSessionSeed(Date.now());
+    setIsSpinning(false);
+    setSelectedSegment(null);
+    setActiveQuestion(null);
+    setEventAlert(null);
     setTurnsCompleted(0);
     setIsGameFinished(false);
     setTeams(buildInitialTeams(count));
@@ -488,7 +513,16 @@ export const LernstudioWheelGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={finishWheelMatch}
-            disabled={isGameFinished}
+            disabled={isGameFinished || answeredCount === 0}
+            title={
+              answeredCount === 0
+                ? language === 'ar'
+                  ? 'متاح بعد أول إجابة'
+                  : 'Available after the first answer'
+                : language === 'ar'
+                  ? 'إنهاء وإعلان الفائز'
+                  : 'Finish'
+            }
             className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-300 text-xs font-black cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-40"
           >
             <Crown className="w-3.5 h-3.5" />

@@ -1088,8 +1088,12 @@ export const ParentPortalPage: React.FC = () => {
   // "fee not set yet" state (neutral, no "I paid" button — there is
   // nothing to pay) instead of a bare "pending" badge with no amount and
   // no action.
+  // P2-7 (review 2026-12-02): an old stored snapshot may lack amountDue
+  // entirely — `undefined <= 0` is false, which hid the honest "fee not
+  // set yet" state. Normalize once and use it for every comparison below.
+  const paymentAmountDue = dto.payment.amountDue ?? 0;
   const paymentNoPrice =
-    dto.payment.amountDue <= 0 &&
+    paymentAmountDue <= 0 &&
     (dto.payment.status === 'pending' || dto.payment.status === 'due');
   const paymentLabel = paymentNoPrice
     ? t.paymentNoPrice
@@ -1520,10 +1524,10 @@ export const ParentPortalPage: React.FC = () => {
       <h2>{t.payment}</h2>
       <p className="pp-status" style={{ margin: 0 }}>
         <span className={paymentClass}>{paymentLabel}</span>
-        {dto.payment.amountDue > 0 ? (
+        {paymentAmountDue > 0 ? (
           <span className="pp-muted">
             {' '}
-            · {t.amountDue}: {dto.payment.amountDue} {t.currency}
+            · {t.amountDue}: {paymentAmountDue} {t.currency}
           </span>
         ) : null}
       </p>
@@ -1556,7 +1560,7 @@ export const ParentPortalPage: React.FC = () => {
       {/* B6 "I paid" — the portal's only write. It files a NOTICE for the
           teacher; it never changes the status or amount shown above. Shown
           only while something is due. */}
-      {dto.payment.amountDue > 0 ? (
+      {paymentAmountDue > 0 ? (
         paidState === 'sent' ? (
           <p className="pp-status" style={{ marginTop: 12 }}>
             <span className="pp-good">✓ {t.paidSent}</span>

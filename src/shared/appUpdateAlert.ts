@@ -24,6 +24,14 @@
  * - Never nag: dismissing ("later") or already having been notified for a
  *   versionCode silences that version for good; a NEWER version alerts
  *   again. Up-to-date installs clear any stale pending alert.
+ * - One gentle reminder (2026-12-02, P2-25, Abdo: "تذكير بعد 7 أيام"):
+ *   a dismiss is NOT forever — 7 days after the dismiss the banner (and
+ *   the Settings badge) come back once. Dismissing the reminder starts a
+ *   fresh 7-day clock; the OS notification still fires at most once per
+ *   version, so the reminder is banner-only in the normal flow. A dismiss
+ *   recorded before this feature (flag with no timestamp) is treated as
+ *   due: its age is unknown, and silently leaving the teacher on an old
+ *   build is exactly what the reminder exists to prevent.
  *
  * Pure state helpers take an injectable storage (like
  * readWifiOnlyUpdateSetting) so they are unit-testable under tsx.
@@ -39,12 +47,23 @@ export const UPDATE_ALERT_CHANNEL_ID = 'app_updates';
 export const UPDATE_ALERT_NOTIFICATION_ID = 777001;
 /** Automatic checks run at most once an hour (foreground returns). */
 export const UPDATE_ALERT_CHECK_THROTTLE_MS = 60 * 60 * 1000;
+/**
+ * P2-10 (review 2026-12-02): a FAILED check (offline / GitHub unreachable)
+ * retries after minutes, not an hour — the hour throttle is only ever
+ * consumed by a SUCCESSFUL check (see markUpdateCheckRan).
+ */
+export const UPDATE_ALERT_CHECK_ERROR_RETRY_MS = 5 * 60 * 1000;
+export const UPDATE_ALERT_LAST_CHECK_ERROR_KEY = 'gluck_update_alert_last_check_error';
+/** One gentle reminder 7 days after a dismiss (P2-25, 2026-12-02). */
+export const UPDATE_ALERT_REMINDER_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
 export const UPDATE_ALERT_LAST_CHECK_KEY = 'gluck_update_alert_last_check';
 
 export const updateAlertNotifiedKey = (versionCode: number): string =>
   `gluck_update_alert_notified_${versionCode}`;
 export const updateAlertDismissedKey = (versionCode: number): string =>
   `gluck_update_alert_dismissed_${versionCode}`;
+export const updateAlertDismissedAtKey = (versionCode: number): string =>
+  `gluck_update_alert_dismissed_at_${versionCode}`;
 
 export type AlertStorage =
   | Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
@@ -68,19 +87,49 @@ function writeFlag(key: string, storage: AlertStorage): void {
   } catch {}
 }
 
-/** True once the teacher dismissed ("later") this version's banner. */
-export function isUpdateAlertDismissed(
+/** When the teacher dismissed ("later") this version's banner, in ms since epoch — null when never dismissed or the stored value is invalid. */
+export function getUpdateAlertDismissedAt(
   versionCode: number,
   storage: AlertStorage = defaultStorage()
+): number | null {
+  try {
+    const raw = storage?.getItem(updateAlertDismissedAtKey(versionCode));
+    const at = raw ? Number(raw) : 0;
+    return Number.isFinite(at) && at > 0 ? at : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True while the teacher's dismiss ("later") for this version is still in
+ * force: dismissed AND less than 7 days have passed since the dismiss.
+ * Once 7 days pass the dismiss expires and the banner/badge come back
+ * once (P2-25) — dismissing the reminder starts a fresh 7-day clock.
+ * A dismiss recorded before the reminder feature (flag with no
+ * timestamp) counts as expired: its age is unknown, and the reminder is
+ * due rather than the teacher silently staying on an old build.
+ */
+export function isUpdateAlertDismissed(
+  versionCode: number,
+  storage: AlertStorage = defaultStorage(),
+  now: number = Date.now()
 ): boolean {
-  return readFlag(updateAlertDismissedKey(versionCode), storage);
+  if (!readFlag(updateAlertDismissedKey(versionCode), storage)) return false;
+  const dismissedAt = getUpdateAlertDismissedAt(versionCode, storage);
+  if (dismissedAt === null) return false;
+  return now - dismissedAt < UPDATE_ALERT_REMINDER_DELAY_MS;
 }
 
 export function markUpdateAlertDismissed(
   versionCode: number,
-  storage: AlertStorage = defaultStorage()
+  storage: AlertStorage = defaultStorage(),
+  now: number = Date.now()
 ): void {
   writeFlag(updateAlertDismissedKey(versionCode), storage);
+  try {
+    storage?.setItem(updateAlertDismissedAtKey(versionCode), String(now));
+  } catch {}
 }
 
 /** True once the OS notification already fired for this version. */
@@ -100,22 +149,41 @@ export function markUpdateAlertNotified(
 
 /**
  * The OS notification may fire for this version only when the teacher
- * neither dismissed it nor was already notified about it.
+ * neither dismissed it (dismiss still in force — see
+ * isUpdateAlertDismissed) nor was already notified about it.
  */
 export function shouldNotifyForVersion(
   versionCode: number,
-  storage: AlertStorage = defaultStorage()
+  storage: AlertStorage = defaultStorage(),
+  now: number = Date.now()
 ): boolean {
   if (!Number.isFinite(versionCode) || versionCode <= 0) return false;
-  return !isUpdateAlertDismissed(versionCode, storage) && !wasUpdateAlertNotified(versionCode, storage);
+  return !isUpdateAlertDismissed(versionCode, storage, now) && !wasUpdateAlertNotified(versionCode, storage);
 }
 
-/** Throttle: automatic checks run at most once an hour. */
+/**
+ * Throttle: automatic checks run at most once an hour — but a FAILED check
+ * (offline / GitHub unreachable) must NOT burn that hour: it retries after
+ * UPDATE_ALERT_CHECK_ERROR_RETRY_MS (P2-10, review 2026-12-02). A
+ * successful check still gates the next run for the full hour. The two
+ * gates compose: a recent error blocks for minutes, a recent success
+ * blocks for the hour, and either one passing alone is not enough to run
+ * while the other still blocks.
+ */
 export function shouldRunUpdateCheck(
   now: number = Date.now(),
   storage: AlertStorage = defaultStorage()
 ): boolean {
   try {
+    const rawErr = storage?.getItem(UPDATE_ALERT_LAST_CHECK_ERROR_KEY);
+    const lastErr = rawErr ? Number(rawErr) : 0;
+    if (
+      Number.isFinite(lastErr) &&
+      lastErr > 0 &&
+      now - lastErr < UPDATE_ALERT_CHECK_ERROR_RETRY_MS
+    ) {
+      return false;
+    }
     const raw = storage?.getItem(UPDATE_ALERT_LAST_CHECK_KEY);
     const last = raw ? Number(raw) : 0;
     if (!Number.isFinite(last) || last <= 0) return true;
@@ -125,12 +193,28 @@ export function shouldRunUpdateCheck(
   }
 }
 
+/**
+ * Record a SUCCESSFUL check (update-available or up-to-date) — ONLY this
+ * consumes the one-hour throttle. Callers must NOT call this before the
+ * check runs: a failed check that marked itself ran would push the next
+ * retry a full hour out (P2-10).
+ */
 export function markUpdateCheckRan(
   now: number = Date.now(),
   storage: AlertStorage = defaultStorage()
 ): void {
   try {
     storage?.setItem(UPDATE_ALERT_LAST_CHECK_KEY, String(now));
+  } catch {}
+}
+
+/** Record a FAILED check (offline / GitHub unreachable / thrown error). */
+export function markUpdateCheckErrored(
+  now: number = Date.now(),
+  storage: AlertStorage = defaultStorage()
+): void {
+  try {
+    storage?.setItem(UPDATE_ALERT_LAST_CHECK_ERROR_KEY, String(now));
   } catch {}
 }
 

@@ -53,6 +53,7 @@ import {
   resolveLinkedOnlineHomeworkForLesson,
   resolveStudentPersonalOnlineHomeworkResult
 } from '../utils/lessonHomeworkLinkUtils';
+import { buildParentPortalLinkForStudent } from '../shared/parentPortalService';
 
 interface WhatsAppDispatchQueueModalProps {
   isOpen: boolean;
@@ -670,6 +671,15 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     if (!activeStudent) return '';
     return buildMessageTextForStudent(activeStudent, activeStudentLesson);
   }, [activeStudent, activeStudentLesson, buildMessageTextForStudent]);
+
+  // P1-1 — portal-link coverage for the queue (X of Y students have a
+  // link), shown next to the preview so Abdo sees it like the report
+  // screen's bulk coverage. The link line itself is already inside the
+  // preview text (appended by the message builders).
+  const portalLinkCoverage = useMemo(() => {
+    const withLink = queueStudents.filter(st => !!buildParentPortalLinkForStudent(st.id)).length;
+    return { withLink, total: queueStudents.length };
+  }, [queueStudents]);
 
   // Reset custom edit when active student changes
   useEffect(() => {
@@ -1467,6 +1477,9 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                     <span className="flex items-center gap-1 text-[11px]">
                       <MessageSquare className="w-3.5 h-3.5 text-primary" />
                       <span>{_t('نص رسالة الواتساب:', 'Message to Send:', 'Nachricht:')}</span>
+                    </span>
+                    <span className="text-[11px] text-text-muted" title={_t('عدد الطلاب اللي عندهم رابط متابعة', 'Students with a portal link', 'Schüler mit Portal-Link')}>
+                      🔗 {_t(`رابط المتابعة: ${portalLinkCoverage.withLink} من ${portalLinkCoverage.total}`, `Portal link: ${portalLinkCoverage.withLink} of ${portalLinkCoverage.total}`, `Portal-Link: ${portalLinkCoverage.withLink} von ${portalLinkCoverage.total}`)}
                     </span>
                     <button
                       type="button"

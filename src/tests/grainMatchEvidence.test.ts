@@ -376,6 +376,65 @@ async function runGrainMatchEvidenceTests(): Promise<void> {
   assert.ok(stalePlaceholderRealId, 'a meta with a real id survives even if its stored URL was a placeholder');
   assert.equal(stalePlaceholderRealId?.recordingUrl, '', 'the placeholder URL must be stripped, never persisted');
 
+  // 7h. P1-3 (review round 3): a teacher-edited meta with NO recording
+  //     evidence must SURVIVE sanitization. The manual-edit path builds
+  //     fallback meta with recordingId 'teacher_edited' + empty URL, which
+  //     matches the no-evidence deletion rule exactly — before this fix the
+  //     structured edit (topic/words/grammar/exercises) was wiped at the
+  //     first sync/backup, leaving only the plain report text.
+  const teacherEditNoEvidence = saveTeacherEditedGrainLessonContent(p215Lesson, {
+    themaDerStunde: 'Perfekt — ملاحظات المعلم',
+    behandelteInhalte: ['Perfekt mit haben/sein'],
+    grammatik: [{ topic: 'Partizip II', explanationDe: 'Partizip II' }]
+  });
+  assert.equal(teacherEditNoEvidence.grainMeta?.recordingId, 'teacher_edited');
+  assert.equal(teacherEditNoEvidence.grainMeta?.recordingUrl, '');
+  assert.equal(teacherEditNoEvidence.grainMeta?.extractedLessonContent?.teacherEdited, true);
+  const sanitizedTeacherEdit = sanitizeGrainLessonMetadata(teacherEditNoEvidence.grainMeta);
+  assert.ok(sanitizedTeacherEdit, 'P1-3: a teacher-edited meta with no recording evidence must survive sanitization');
+  assert.equal(sanitizedTeacherEdit?.recordingUrl, '', 'P1-3: the kept meta must carry an empty URL, never a fabricated one');
+  assert.equal(
+    sanitizedTeacherEdit?.matchingStatus,
+    'unconfirmed',
+    'P1-3: a teacher-edited meta with no evidence must stay unconfirmed, never confirmed'
+  );
+  assert.equal(sanitizedTeacherEdit?.extractedLessonContent?.themaDerStunde, 'Perfekt — ملاحظات المعلم');
+  assert.deepEqual(sanitizedTeacherEdit?.extractedLessonContent?.behandelteInhalte, ['Perfekt mit haben/sein']);
+  assert.equal(sanitizedTeacherEdit?.extractedLessonContent?.grammatik?.[0]?.topic, 'Partizip II');
+  assert.equal(
+    sanitizedTeacherEdit?.extractedLessonContent?.teacherEdited,
+    true,
+    'P1-3: the teacherEdited flag must survive so repeated sanitizations keep protecting the edit'
+  );
+  assert.equal(sanitizedTeacherEdit?.extractedLessonContent?.origin, 'teacher_edited');
+  // Idempotence: a second sanitization must keep it too.
+  const sanitizedTwice = sanitizeGrainLessonMetadata(sanitizedTeacherEdit);
+  assert.ok(sanitizedTwice, 'P1-3: the teacher-edited meta must survive a second sanitization as well');
+  assert.equal(sanitizedTwice?.extractedLessonContent?.themaDerStunde, 'Perfekt — ملاحظات المعلم');
+  // Negative control: the same fallback shape WITHOUT a teacher edit is
+  // still dropped (section 5 pin — the no-evidence rule still works).
+  const noEditNoEvidence = sanitizeGrainLessonMetadata({
+    recordingId: 'teacher_edited',
+    recordingTitle: 'P2-15 Test Lesson',
+    startTimestamp: new Date().toISOString(),
+    durationMinutes: 60,
+    recordingUrl: '',
+    source: 'zoom',
+    matchingStatus: 'unconfirmed',
+    confirmedLessonId: 'lesson_p215',
+    lastSyncedAt: new Date().toISOString()
+  });
+  assert.equal(noEditNoEvidence, undefined, 'P1-3: a no-evidence meta WITHOUT a teacher edit must still be dropped');
+  // Bare-homepage URL on a teacher-edited meta: the edit survives, the
+  // bare URL is stripped to empty (never persisted as a recording URL).
+  const bareUrlTeacherEdit = sanitizeGrainLessonMetadata({
+    ...(teacherEditNoEvidence.grainMeta as object),
+    recordingUrl: 'https://grain.com'
+  });
+  assert.ok(bareUrlTeacherEdit, 'P1-3: a teacher-edited meta with a bare homepage URL must survive sanitization');
+  assert.equal(bareUrlTeacherEdit?.recordingUrl, '', 'P1-3: the bare homepage URL must be stripped, never persisted');
+  assert.equal(bareUrlTeacherEdit?.extractedLessonContent?.themaDerStunde, 'Perfekt — ملاحظات المعلم');
+
   // 8. P2-16: a stored Grain URL must never be loaded as the Zoom link.
   //    (The repo has no component renderer, so the modal/panel wiring is
   //    pinned by source — same pattern as sections 2–3 above.)

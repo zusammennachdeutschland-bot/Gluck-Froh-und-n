@@ -28,6 +28,8 @@ export interface LessonCleanupAnalysis {
   // Historical
   historicalEligibleToPrune: Lesson[];
   historicalProtectedCount: number;
+  // Historical lessons kept ONLY because they feed the parent portal (P2-24)
+  historicalProtectedByReportCount: number;
   // Future
   futureBloatToPrune: Lesson[];
   futureProtectedCount: number;
@@ -488,6 +490,22 @@ export function isLessonFullySettled(
 }
 
 /**
+ * P2-24 (review 2026-12-02): does this lesson feed the parent portal?
+ * The portal snapshot counts a lesson only when it carries a report —
+ * attendance, homework, grades, recordings and "what was explained" all
+ * live in `lesson.report` (see buildParentPortalSnapshotForStudent). A
+ * lesson with a report must therefore never be pruned, or the portal's
+ * attendance/history silently shrinks after 30 days. Mirrors the
+ * publisher's truthy `l.report` gate, so even an (unusual) empty report
+ * object protects the lesson. Lesson-level `attendance` is included too.
+ */
+export function hasPortalFeedingReport(lesson: Lesson): boolean {
+  if (lesson.report) return true;
+  const att = lesson.attendance;
+  return Boolean(att && typeof att === 'object' && Object.keys(att).length > 0);
+}
+
+/**
  * Analyzes the lessons collection according to the 30-day historical and 14-day future window rules,
  * running a full pre-check and post-check invariant audit on finances and student balances.
  */
@@ -513,6 +531,7 @@ export function analyzeLessonCleanup(
 
   const historicalEligibleToPrune: Lesson[] = [];
   let historicalProtectedCount = 0;
+  let historicalProtectedByReportCount = 0;
 
   const futureBloatToPrune: Lesson[] = [];
   let futureProtectedCount = 0;
@@ -574,7 +593,16 @@ export function analyzeLessonCleanup(
       const isFullySettled = isLessonFullySettled(l, groups, payments);
 
       if (isCompleted && isFullySettled) {
-        historicalEligibleToPrune.push(l);
+        // P2-24: a lesson that feeds the parent portal (report / attendance)
+        // is NEVER pruned — otherwise the portal's attendance/history
+        // silently shrinks after 30 days. Only a completed + settled lesson
+        // with no report and no attendance is eligible.
+        if (hasPortalFeedingReport(l)) {
+          historicalProtectedCount++;
+          historicalProtectedByReportCount++;
+        } else {
+          historicalEligibleToPrune.push(l);
+        }
       } else {
         historicalProtectedCount++;
       }
@@ -629,6 +657,7 @@ export function analyzeLessonCleanup(
     totalLessons: lessons.length,
     historicalEligibleToPrune,
     historicalProtectedCount,
+    historicalProtectedByReportCount,
     futureBloatToPrune,
     futureProtectedCount,
     totalToPrune,
@@ -670,6 +699,77 @@ export function exportPrunedLessonsBackupJson(prunedLessons: Lesson[]): void {
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+}
+
+/**
+ * P2-24 (review 2026-12-02): the automatic daily cleanup only keeps its
+ * pruned lessons in the LOCAL archive (`gluck_pruned_lessons_archive`,
+ * 1000-item cap, same device) — there is no external copy. Record what the
+ * last automatic run archived so the cleanup card can show it and warn
+ * that the archive lives on this device only.
+ */
+export const LAST_AUTO_CLEANUP_SUMMARY_KEY = 'gluck_last_auto_cleanup_summary';
+
+export interface AutoCleanupSummary {
+  date: string; // YYYY-MM-DD of the run
+  prunedCount: number;
+  prunedLessonIds: string[];
+  archiveKey: string;
+}
+
+export function getLastAutoCleanupSummary(): AutoCleanupSummary | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LAST_AUTO_CLEANUP_SUMMARY_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.date !== 'string' || typeof parsed.prunedCount !== 'number') return null;
+    return parsed as AutoCleanupSummary;
+  } catch {
+    return null;
+  }
+}
+
+export function recordLastAutoCleanupSummary(summary: AutoCleanupSummary): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(LAST_AUTO_CLEANUP_SUMMARY_KEY, JSON.stringify(summary));
+  } catch {
+    // Ignore storage errors — the summary is informational only
+  }
+}
+
+/**
+ * Downloads a timestamped JSON backup of the LOCAL pruned-lessons archive
+ * (what the automatic runs removed). Returns how many lessons were in the
+ * archive (0 when there is nothing to export). This is the external copy
+ * the automatic path never produced on its own.
+ */
+export async function exportArchiveLessonsBackupJson(): Promise<number> {
+  if (typeof window === 'undefined') return 0;
+  const archived = (await storage.getItem<Lesson[]>(PRUNED_LESSONS_BACKUP_KEY)) || [];
+  if (archived.length === 0) return 0;
+
+  const backupData = {
+    app: 'Glück German Language Studio',
+    backupType: 'pruned_lessons_archive',
+    timestamp: new Date().toISOString(),
+    totalArchivedLessons: archived.length,
+    lessons: archived
+  };
+
+  const jsonStr = JSON.stringify(backupData, null, 2);
+  const blob = new Blob([jsonStr], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  const dateStr = formatLocalDateStr(new Date());
+  link.download = `glueck-lessons-archive-backup-${dateStr}.json`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+  return archived.length;
 }
 
 /**

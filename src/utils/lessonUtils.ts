@@ -1493,7 +1493,47 @@ export const resolveTaughtTodayTopic = (
  * leaked. Pure publish-time check — the stored lesson is NEVER rewritten.
  * Short shared words (e.g. a one-word topic like "Verben" inside longer
  * notes) are genuine topics, not a leak.
+ *
+ * P2-11 (review round 3): the old bounds were too narrow — a SHORT topic
+ * copied verbatim from the notes (e.g. "الطالب ضعيف" inside longer notes)
+ * slipped through because the whole-topic rule needed ≥ 20 chars, and a
+ * notes passage copied into a longer topic slipped through because the
+ * whole-notes rule needed the ENTIRE notes inside the topic. Widened:
+ * the whole topic inside the notes counts at ANY length (unless it is a
+ * single common curriculum word), and any ≥ 20-char SEGMENT of the notes
+ * inside the topic counts. A paraphrase (same meaning, different words)
+ * still passes — only verbatim copying is detectable here.
+ * Single common words are exempt via the dictionary below so ordinary
+ * one-word topics ("Verben", "الأفعال") never false-positive.
  */
+const COMMON_SINGLE_WORD_TOPICS = new Set([
+  // German curriculum words (lowercase).
+  'verben', 'nomen', 'adjektive', 'artikel', 'sätze', 'zahlen', 'farben',
+  'tiere', 'familie', 'schule', 'körper', 'essen', 'kleidung', 'wetter',
+  'berufe', 'hobbys', 'freizeit', 'freunde', 'haus', 'stadt', 'land',
+  'zeit', 'tage', 'monate', 'jahreszeiten', 'grammatik', 'lesen', 'schreiben',
+  'hören', 'sprechen', 'wortschatz', 'aussprache', 'dialog', 'text', 'übung',
+  'wiederholung', 'prüfung', 'hausaufgabe', 'fragen', 'antworten', 'uhrzeit',
+  'verkehr', 'einkaufen', 'gesundheit', 'natur', 'musik', 'sport',
+  'präpositionen', 'konjugation', 'deklination', 'plural', 'singular',
+  'vergangenheit', 'gegenwart', 'zukunft', 'perfekt', 'präteritum',
+  'imperativ', 'konjunktiv', 'passiv', 'modalverben', 'dativ', 'akkusativ',
+  'genitiv', 'nominativ', 'komparativ', 'superlativ', 'adverbien',
+  'konjunktionen', 'pronomen', 'possessiv', 'demonstrativ', 'relativ',
+  'partizip', 'infinitiv', 'wortstellung', 'satzbau', 'alltag', 'ferien',
+  'reise', 'urlaub', 'montag', 'dienstag', 'mittwoch', 'donnerstag',
+  'freitag', 'samstag', 'sonntag', 'frühling', 'sommer', 'herbst', 'winter',
+  // Arabic curriculum words.
+  'الأفعال', 'الأسماء', 'الصفات', 'الأعداد', 'الألوان', 'الحيوانات',
+  'العائلة', 'المدرسة', 'الجسم', 'الطعام', 'الملابس', 'الطقس', 'المهن',
+  'الأيام', 'الشهور', 'الفصول', 'القواعد', 'القراءة', 'الكتابة', 'الاستماع',
+  'المحادثة', 'المفردات', 'النطق', 'الحوار', 'النص', 'التدريب', 'المراجعة',
+  'الامتحان', 'الواجب', 'الجمل', 'الضمائر', 'الجمع', 'المفرد', 'الماضي',
+  'المضارع', 'المستقبل', 'الأمر', 'الاستفهام', 'النفي', 'الربيع', 'الصيف',
+  'الخريف', 'الشتاء', 'الصباح', 'المساء', 'الليل', 'النهار', 'اليوم',
+  'الأسبوع', 'الشهر', 'السنة', 'الساعة'
+]);
+
 export const isLessonTopicLeakedFromTeacherNotes = (
   lesson: Partial<Lesson> | null | undefined
 ): boolean => {
@@ -1504,8 +1544,20 @@ export const isLessonTopicLeakedFromTeacherNotes = (
   const t = norm(topic);
   const n = norm(notes);
   if (t === n) return true;
-  if (t.length >= 20 && n.includes(t)) return true;
-  if (n.length >= 20 && t.includes(n)) return true;
+  const isSingleCommonWord = (s: string): boolean => {
+    const bare = s.replace(/[.,;:!?؟،؛]+$/g, '').trim();
+    return !bare.includes(' ') && COMMON_SINGLE_WORD_TOPICS.has(bare.toLowerCase());
+  };
+  // Whole topic inside the notes, any length — unless it is a single
+  // common curriculum word (a genuine one-word topic).
+  if (n.includes(t) && !isSingleCommonWord(t)) return true;
+  // A long verbatim segment of the notes inside the topic — the 20-char
+  // rule now applies to the segment, not to the whole notes string.
+  const segments = n.split(/[.!?;،؛\n]+/).map((s) => s.trim()).filter((s) => s.length >= 20);
+  if (segments.some((seg) => t.includes(seg))) return true;
+  // Whole notes inside the topic, any length — unless the notes are a
+  // single common curriculum word.
+  if (t.includes(n) && !isSingleCommonWord(n)) return true;
   return false;
 };
 

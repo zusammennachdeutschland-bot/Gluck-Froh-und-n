@@ -311,6 +311,41 @@ export function buildGrainLibraryEntries(options: {
     return false;
   };
 
+  // P2-19 (review round 3): a recording whose ONLY tie to a cancelled
+  // lesson is a stale suggestion must not be hidden. The lesson may have
+  // been cancelled and then replaced (rescheduled) after the suggestion
+  // was stored — the recording belongs back in review so the next Grain
+  // sync can re-match it against the replacement lesson. The stale
+  // suggestion is cleared and the match reset to unmatched; the stored
+  // recording itself is untouched (the matcher re-evaluates it on the
+  // next sync). A matcher flag (cancelledLessonId) or a confirmed link
+  // to a cancelled lesson still drops the recording.
+  const withStaleSuggestionCleared = (
+    rec: GrainDiscoveredRecording
+  ): GrainDiscoveredRecording => {
+    if (!rec) return rec;
+    if (rec.cancelledLessonId) return rec;
+    if (rec.confirmedLessonId && cancelledLessonIds.has(rec.confirmedLessonId)) return rec;
+    if (!rec.suggestedLessonId || !cancelledLessonIds.has(rec.suggestedLessonId)) return rec;
+    return {
+      ...rec,
+      matchStatus: 'unmatched',
+      cancelledLessonId: undefined,
+      suggestedLessonId: undefined,
+      confirmedLessonId: undefined,
+      matchedGroupId: undefined,
+      matchedGroupName: undefined,
+      matchedStudentIds: undefined,
+      confidenceScore: 0,
+      confidenceLevel: 'low',
+      matchTier: undefined,
+      matchReasons: [
+        'Previous suggestion points at a cancelled lesson — re-checking against current lessons.'
+      ],
+      workflowStatuses: ['needs_teacher_confirmation']
+    };
+  };
+
   const lessonById = new Map<string, Lesson>();
   for (const l of activeLessons) lessonById.set(l.id, l);
 
@@ -343,20 +378,23 @@ export function buildGrainLibraryEntries(options: {
 
   for (const rec of orderedRecordings) {
     if (consumedPart2Ids.has(rec.id)) continue;
+    // P2-19: a recording tied to a cancelled lesson only through a stale
+    // suggestion is re-evaluated (suggestion cleared) instead of dropped.
+    const entryRec = withStaleSuggestionCleared(rec);
     // Cancelled lessons' recordings never appear on the page — not even as
     // a review item. Skipping here also keeps them from being consumed as a
     // Part 2 partner below (a partner check below guards the other path).
-    if (isCancelledTiedRecording(rec)) continue;
+    if (isCancelledTiedRecording(entryRec)) continue;
 
-    const confirmedLesson = rec.confirmedLessonId ? lessonById.get(rec.confirmedLessonId) : undefined;
+    const confirmedLesson = entryRec.confirmedLessonId ? lessonById.get(entryRec.confirmedLessonId) : undefined;
 
     // Look for a confirmed or confidently paired Part 2 partner
     let partner: GrainDiscoveredRecording | undefined;
-    if (rec.detectedPartSlot !== 'part2') {
-      if (rec.pairedRecordingId && recById.has(rec.pairedRecordingId)) {
-        const candidatePartner = recById.get(rec.pairedRecordingId)!;
+    if (entryRec.detectedPartSlot !== 'part2') {
+      if (entryRec.pairedRecordingId && recById.has(entryRec.pairedRecordingId)) {
+        const candidatePartner = withStaleSuggestionCleared(recById.get(entryRec.pairedRecordingId)!);
         if (
-          candidatePartner.id !== rec.id &&
+          candidatePartner.id !== entryRec.id &&
           !consumedPart2Ids.has(candidatePartner.id) &&
           !isCancelledTiedRecording(candidatePartner) &&
           candidatePartner.matchStatus !== 'needs_confirmation' &&
@@ -365,13 +403,13 @@ export function buildGrainLibraryEntries(options: {
           partner = candidatePartner;
         }
       } else if (
-        confirmedLesson?.grainMeta?.recordingId === rec.id &&
+        confirmedLesson?.grainMeta?.recordingId === entryRec.id &&
         confirmedLesson.grainMeta?.recordingIdPart2 &&
         recById.has(confirmedLesson.grainMeta.recordingIdPart2)
       ) {
-        const candidatePartner = recById.get(confirmedLesson.grainMeta.recordingIdPart2)!;
+        const candidatePartner = withStaleSuggestionCleared(recById.get(confirmedLesson.grainMeta.recordingIdPart2)!);
         if (
-          candidatePartner.id !== rec.id &&
+          candidatePartner.id !== entryRec.id &&
           !consumedPart2Ids.has(candidatePartner.id) &&
           !isCancelledTiedRecording(candidatePartner)
         ) {
@@ -385,7 +423,7 @@ export function buildGrainLibraryEntries(options: {
     }
 
     pairedGroups.push({
-      primary: rec,
+      primary: entryRec,
       secondary: partner,
       lesson: confirmedLesson
     });

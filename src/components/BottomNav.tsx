@@ -129,12 +129,12 @@ export const BottomNav: React.FC = () => {
         <div className="relative w-full flex justify-center">
           {/* Floating Dock near-transparent pure glass container */}
           <div 
-            className="w-full bg-white/[0.06] dark:bg-black/[0.12] backdrop-blur-[6px] backdrop-saturate-125 border border-white/30 dark:border-white/10 rounded-[26px] shadow-[0_8px_30px_0_rgba(0,0,0,0.04),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_8px_30px_0_rgba(0,0,0,0.25),inset_0_1px_1px_0_rgba(255,255,255,0.08)] px-2 sm:px-3 py-1.5 sm:py-2 flex items-center justify-center gap-0.5 sm:gap-1 pointer-events-auto relative transition-colors duration-200"
+            className="w-full bg-white/[0.06] dark:bg-black/[0.12] backdrop-blur-[6px] backdrop-saturate-125 border border-white/30 dark:border-white/10 rounded-[26px] shadow-[0_8px_30px_0_rgba(0,0,0,0.04),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_8px_30px_0_rgba(0,0,0,0.25),inset_0_1px_1px_0_rgba(255,255,255,0.08)] px-1 sm:px-2 py-1.5 sm:py-2 flex items-center justify-center gap-0 sm:gap-0.5 pointer-events-auto relative transition-colors duration-200"
             style={{ WebkitBackdropFilter: 'blur(6px) saturate(125%)' }}
           >
             
             {/* LEFT TABS */}
-            <div className="flex items-center gap-0.5 sm:gap-1">
+            <div className="flex items-center gap-0 sm:gap-0.5">
               {leftTabs.map((tab) => {
                 const IconComponent = tab.icon;
                 const isActive = activeTab === tab.id;
@@ -143,9 +143,11 @@ export const BottomNav: React.FC = () => {
                   <button
                     key={tab.id}
                     onClick={() => handleTabClick(tab.id)}
-                    className="relative flex items-center justify-center py-1.5 sm:py-2 px-2 sm:px-2.5 rounded-full cursor-pointer focus:outline-none shrink-0"
+                    className="relative flex items-center justify-center min-h-[44px] min-w-[44px] py-1.5 sm:py-2 px-1 sm:px-1.5 rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary shrink-0"
                     style={{ WebkitTapHighlightColor: 'transparent' }}
                     title={tab.label}
+                    aria-label={tab.label}
+                    aria-current={isActive ? 'page' : undefined}
                   >
                     {/* Active background Pill with subtle glass tint */}
                     <div
@@ -164,7 +166,7 @@ export const BottomNav: React.FC = () => {
                           }`}
                         />
                         {(tab as any).badge && (
-                          <span className="absolute -top-1 -right-1 bg-primary text-white text-[8px] font-bold px-1 min-w-[14px] h-[14px] rounded-full flex items-center justify-center shadow-xs">
+                          <span className="absolute -top-1 -right-1 bg-primary text-white text-[10px] font-bold px-1 min-w-[16px] h-[16px] rounded-full flex items-center justify-center shadow-xs">
                             {(tab as any).badge}
                           </span>
                         )}
@@ -177,7 +179,7 @@ export const BottomNav: React.FC = () => {
             </div>
 
             {/* RIGHT TABS */}
-            <div className="flex items-center gap-0.5 sm:gap-1">
+            <div className="flex items-center gap-0 sm:gap-0.5">
               {rightTabs.map((tab) => {
                 const IconComponent = tab.icon;
                 const isActive = activeTab === tab.id;
@@ -186,9 +188,11 @@ export const BottomNav: React.FC = () => {
                   <button
                     key={tab.id}
                     onClick={() => handleTabClick(tab.id)}
-                    className="relative flex items-center justify-center py-1.5 sm:py-2 px-2 sm:px-2.5 rounded-full cursor-pointer focus:outline-none shrink-0"
+                    className="relative flex items-center justify-center min-h-[44px] min-w-[44px] py-1.5 sm:py-2 px-1 sm:px-1.5 rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary shrink-0"
                     style={{ WebkitTapHighlightColor: 'transparent' }}
                     title={tab.label}
+                    aria-label={tab.label}
+                    aria-current={isActive ? 'page' : undefined}
                   >
                     <div
                       className={`absolute inset-0 bg-primary/10 dark:bg-primary/20 border border-primary/20 dark:border-primary/30 shadow-[inset_0_1px_1px_0_rgba(255,255,255,0.3)] rounded-full -z-10 transition-all duration-150 ease-out ${
@@ -206,7 +210,7 @@ export const BottomNav: React.FC = () => {
                           }`}
                         />
                         {(tab as any).badge && (
-                          <span className="absolute -top-1 -right-1 bg-primary text-white text-[8px] font-bold px-1 min-w-[14px] h-[14px] rounded-full flex items-center justify-center shadow-xs">
+                          <span className="absolute -top-1 -right-1 bg-primary text-white text-[10px] font-bold px-1 min-w-[16px] h-[16px] rounded-full flex items-center justify-center shadow-xs">
                             {(tab as any).badge}
                           </span>
                         )}

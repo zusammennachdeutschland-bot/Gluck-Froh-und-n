@@ -1,5 +1,6 @@
 package com.glueck.app;
 
+import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
@@ -18,6 +19,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * AppUpdateInstaller — minimal native bridge for the in-app updater.
@@ -52,8 +54,15 @@ public class AppUpdateInstallerPlugin extends Plugin {
     // download runs at a time — a second downloadApk while one is in
     // progress is rejected.
     private static final long PROGRESS_EMIT_INTERVAL_MS = 250;
-    private volatile boolean downloadInProgress = false;
+    // P2-9 (review 2026-12-02): the one-download-at-a-time guard must be
+    // atomic — a plain check-then-set on a volatile boolean races if two
+    // calls land together. compareAndSet makes it one indivisible step.
+    private final AtomicBoolean downloadInProgress = new AtomicBoolean(false);
     private volatile boolean downloadCancelled = false;
+    // P2-9: set the moment the read loop has written the last chunk, so a
+    // cancel pressed after the download finished cannot delete the
+    // complete APK (the post-loop check below tells the two apart).
+    private volatile boolean downloadCompleted = false;
     private volatile HttpURLConnection activeDownloadConnection = null;
 
     /**
@@ -62,12 +71,18 @@ public class AppUpdateInstallerPlugin extends Plugin {
      * Dispatched on the UI thread — notifyListeners must run there.
      */
     private void emitDownloadProgress(long bytes, long total) {
-        if (getActivity() == null) return;
+        // P2-9 (review 2026-12-02): capture the Activity ONCE. The old code
+        // checked getActivity() == null and then called getActivity() again
+        // for runOnUiThread — if the Activity was destroyed in between, the
+        // second call threw NPE on the download thread and the outer catch
+        // turned a healthy download into DOWNLOAD_FAILED + deleted file.
+        Activity activity = getActivity();
+        if (activity == null) return;
         JSObject data = new JSObject();
         data.put("bytes", bytes);
         data.put("total", total);
         data.put("percent", total > 0 ? (int) Math.min(100, bytes * 100 / total) : -1);
-        getActivity().runOnUiThread(() -> notifyListeners("downloadProgress", data));
+        activity.runOnUiThread(() -> notifyListeners("downloadProgress", data));
     }
 
     @PluginMethod
@@ -86,13 +101,16 @@ public class AppUpdateInstallerPlugin extends Plugin {
         }
         // X-P2-10: one download at a time — a second tap while downloading
         // is rejected instead of racing the same cache file.
-        if (downloadInProgress) {
+        // P2-9: compareAndSet is the atomic check-and-set; the old
+        // `if (downloadInProgress) ... downloadInProgress = true` could
+        // let two simultaneous calls both pass the check.
+        if (!downloadInProgress.compareAndSet(false, true)) {
             call.reject("DOWNLOAD_IN_PROGRESS",
                     "An APK download is already running.");
             return;
         }
-        downloadInProgress = true;
         downloadCancelled = false;
+        downloadCompleted = false;
 
         // Network on a background thread — never on the main thread.
         new Thread(() -> {
@@ -115,6 +133,11 @@ public class AppUpdateInstallerPlugin extends Plugin {
                 conn.setRequestProperty("Accept-Encoding", "identity");
                 conn.connect();
                 if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                    // P2-9 (review 2026-12-02): delete any stale APK from a
+                    // previous download before returning — the old code
+                    // returned here WITHOUT deleting, so a later installApk
+                    // could silently install the stale version.
+                    if (outFile.exists()) outFile.delete();
                     call.reject("DOWNLOAD_FAILED",
                             "Server returned HTTP " + conn.getResponseCode());
                     return;
@@ -149,11 +172,17 @@ public class AppUpdateInstallerPlugin extends Plugin {
                         }
                     }
                 }
+                // P2-9 (review 2026-12-02): the read loop finished — mark
+                // the download complete BEFORE looking at the cancel flag.
+                // A cancel pressed DURING the read was already handled by
+                // the in-loop check above (partial file deleted,
+                // DOWNLOAD_CANCELLED). A cancel landing after the last chunk
+                // must NOT delete the finished APK: it is ignored and the
+                // download reports success. (The old code deleted the
+                // complete file and reported "cancelled" for that race.)
+                downloadCompleted = true;
                 if (downloadCancelled) {
-                    outFile.delete();
-                    call.reject("DOWNLOAD_CANCELLED",
-                            "Download cancelled by the user.");
-                    return;
+                    Log.i(TAG, "Download finished before late cancel; ignoring cancel.");
                 }
                 if (bytes <= 0 || !outFile.exists()) {
                     outFile.delete();
@@ -169,7 +198,10 @@ public class AppUpdateInstallerPlugin extends Plugin {
                 call.resolve(result);
             } catch (Exception e) {
                 Log.e(TAG, "APK download failed", e);
-                outFile.delete();
+                // P2-9: never delete a finished APK — only a partial one
+                // (e.g. the final progress emit failing must not wipe a
+                // complete download).
+                if (!downloadCompleted) outFile.delete();
                 // X-P2-10: a disconnect() from cancelDownload aborts a
                 // blocked read with an IOException — report that as a
                 // cancellation, not a failure.
@@ -182,8 +214,9 @@ public class AppUpdateInstallerPlugin extends Plugin {
             } finally {
                 if (conn != null) conn.disconnect();
                 activeDownloadConnection = null;
-                downloadInProgress = false;
+                downloadInProgress.set(false);
                 downloadCancelled = false;
+                downloadCompleted = false;
             }
         }).start();
     }
@@ -198,7 +231,7 @@ public class AppUpdateInstallerPlugin extends Plugin {
      */
     @PluginMethod
     public void cancelDownload(PluginCall call) {
-        if (!downloadInProgress) {
+        if (!downloadInProgress.get()) {
             JSObject result = new JSObject();
             result.put("cancelled", false);
             call.resolve(result);

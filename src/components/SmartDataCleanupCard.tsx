@@ -4,6 +4,8 @@ import {
   analyzeLessonCleanup,
   executeLessonCleanup,
   exportPrunedLessonsBackupJson,
+  exportArchiveLessonsBackupJson,
+  getLastAutoCleanupSummary,
   LessonCleanupAnalysis
 } from '../services/lessonCleanupService';
 import {
@@ -55,6 +57,9 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
     );
   }, [lessons, groups, students, payments, financeTransactions]);
 
+  // P2-24: what the last AUTOMATIC run archived (local archive only).
+  const lastAutoCleanup = useMemo(() => getLastAutoCleanupSummary(), [lessons]);
+
   const handleDownloadBackup = () => {
     const allPrunable = [
       ...analysis.historicalEligibleToPrune,
@@ -67,19 +72,38 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
     exportPrunedLessonsBackupJson(allPrunable);
   };
 
+  // P2-24: download the LOCAL archive (what the automatic runs removed).
+  // The archive lives on this device only — this is its external copy.
+  const handleDownloadArchive = async () => {
+    try {
+      const count = await exportArchiveLessonsBackupJson();
+      if (count === 0) {
+        alert(isRtl ? 'لا توجد حصص مؤرشفة بعد.' : 'Keine archivierten Lektionen vorhanden.');
+      }
+    } catch (err) {
+      console.error('Archive download error:', err);
+      alert(isRtl ? 'حدث خطأ أثناء تنزيل الأرشيف.' : 'Fehler beim Herunterladen des Archivs.');
+    }
+  };
+
   const handleExecuteCleanup = async () => {
     if (analysis.totalToPrune === 0) {
       alert(isRtl ? 'قاعدة البيانات محسنة بالفعل ولا توجد حصص زائدة.' : 'Die Datenbank ist bereits optimal bereinigt.');
       return;
     }
 
+    // P2-20 (review 2026-12-02): the old confirm() promised an override
+    // that executeLessonCleanup can never honour — it throws outright when
+    // invariance fails. No override exists, so the block is shown as a
+    // block, with the reason, instead of asking a question whose "yes"
+    // answer always ends in a generic error.
     if (!analysis.financialInvarianceVerified) {
-      const proceed = confirm(
+      alert(
         isRtl
-          ? 'تحذير: حدث تباين في الحسابات المالية. هل أنت متأكد من المتابعة؟'
-          : 'Warnung: Finanzielle Abweichung festgestellt. Trotzdem fortfahren?'
+          ? 'التنظيف موقوف: الأرصدة قبل/بعد غير متطابقة — راجع الحسابات أولاً ثم أعد المحاولة.'
+          : 'Bereinigung gestoppt: Salden vor/nach stimmen nicht überein — bitte zuerst die Konten prüfen.'
       );
-      if (!proceed) return;
+      return;
     }
 
     setIsExecuting(true);
@@ -133,17 +157,24 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
               </h3>
               <p className="text-xs text-text-muted mt-0.5">
                 {isRtl
-                  ? 'نافذة مستقبلية متحركة 14 يوماً وحفظ أحدث 30 يوماً من الحصص التاريخية المسددة'
-                  : 'Rollendes 14-Tage-Zukunftsfenster & 30 Tage bezahlte historische Lektionen'}
+                  ? 'نافذة مستقبلية متحركة 14 يوماً وحفظ أحدث 30 يوماً من الحصص التاريخية المسددة — الحصص التي لها تقرير تُحفظ للبوابة مهما طال عمرها'
+                  : 'Rollendes 14-Tage-Zukunftsfenster & 30 Tage bezahlte historische Lektionen — Lektionen mit Bericht bleiben für das Elternportal erhalten'}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-lg flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>{isRtl ? 'آمن مالياً 100%' : 'Finanzsicher'}</span>
-            </span>
+            {analysis.financialInvarianceVerified ? (
+              <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-lg flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>{isRtl ? 'آمن مالياً 100%' : 'Finanzsicher'}</span>
+              </span>
+            ) : (
+              <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-lg flex items-center gap-1">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>{isRtl ? 'التحقق المالي فاشل' : 'Finanzprüfung fehlgeschlagen'}</span>
+              </span>
+            )}
           </div>
         </div>
 
@@ -174,7 +205,37 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
               {analysis.totalRemaining}
             </span>
           </div>
+          <span className="text-surface-border font-normal">·</span>
+          <div>
+            <span className="text-text-muted font-medium">{isRtl ? 'محمي للبوابة:' : 'Portal-geschützt:'} </span>
+            <span className="font-mono text-emerald-600 dark:text-emerald-400">
+              {analysis.historicalProtectedByReportCount}
+            </span>
+          </div>
         </div>
+
+        {/* P2-24: the automatic run archives locally only — show what it
+            removed and offer the external copy. */}
+        {lastAutoCleanup && (
+          <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1">
+              <span className="font-bold">
+                {isRtl
+                  ? `آخر تنظيف تلقائي (${lastAutoCleanup.date}): أرشف ${lastAutoCleanup.prunedCount} حصة. الأرشيف محفوظ على هذا الجهاز فقط — حمّل نسخة خارجية.`
+                  : `Letzte automatische Bereinigung (${lastAutoCleanup.date}): ${lastAutoCleanup.prunedCount} Lektionen archiviert. Das Archiv liegt nur auf diesem Gerät — bitte eine externe Kopie herunterladen.`}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleDownloadArchive}
+              className="px-2 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-surface-border text-text-main text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              <Download className="w-3.5 h-3.5 text-primary" />
+              <span>{isRtl ? 'تحميل الأرشيف (.json)' : 'Archiv (.json)'}</span>
+            </button>
+          </div>
+        )}
 
         {cleanupMessage && (
           <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center gap-2">
@@ -295,8 +356,8 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
                     </div>
                     <p className="text-[11px] text-text-muted">
                       {isRtl
-                        ? 'مكتملة ومسددة بنسبة 100% بدون أي ديون معلقة على الطلاب.'
-                        : 'Vollständig abgeschlossen & bezahlt ohne offene Posten.'}
+                        ? 'مكتملة ومسددة بنسبة 100% بدون أي ديون معلقة على الطلاب وبدون تقرير (الحصص ذات التقارير محفوظة للبوابة).'
+                        : 'Vollständig abgeschlossen & bezahlt ohne offene Posten und ohne Bericht (Lektionen mit Bericht bleiben für das Portal).'}
                     </p>
                   </div>
 

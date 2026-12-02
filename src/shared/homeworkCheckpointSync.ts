@@ -122,6 +122,112 @@ export function serializeKeepaliveCheckpointBody(bodyObj: Record<string, any>): 
   return JSON.stringify(ultraCompactObj);
 }
 
+// P2-23 (review 2026-12-02): the exit checkpoint was best-effort only —
+// offline (or a failed fetch) dropped the progress with no retry, while
+// the final submission has a durable retry queue. A failed checkpoint is
+// now stored locally and re-sent on the next online event / checkpoint
+// attempt. One entry per submission (the latest progress wins).
+export const PENDING_EXIT_CHECKPOINT_KEY_PREFIX = 'gluck_hw_pending_checkpoint_';
+
+function pendingExitCheckpointKey(submissionId: string): string {
+  return `${PENDING_EXIT_CHECKPOINT_KEY_PREFIX}${submissionId}`;
+}
+
+function readPendingExitCheckpointIds(): string[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const ids: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(PENDING_EXIT_CHECKPOINT_KEY_PREFIX)) {
+        ids.push(key.slice(PENDING_EXIT_CHECKPOINT_KEY_PREFIX.length));
+      }
+    }
+    return ids;
+  } catch {
+    return [];
+  }
+}
+
+export function storePendingExitCheckpoint(submissionId: string, bodyJson: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(
+      pendingExitCheckpointKey(submissionId),
+      JSON.stringify({ bodyJson, savedAt: new Date().toISOString() })
+    );
+  } catch {}
+}
+
+export function clearPendingExitCheckpoint(submissionId: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.removeItem(pendingExitCheckpointKey(submissionId));
+  } catch {}
+}
+
+let pendingExitCheckpointFlushInFlight = false;
+let pendingExitCheckpointOnlineListenerRegistered = false;
+
+/** Re-sends stored exit checkpoints. Returns how many were delivered. */
+export async function flushPendingExitCheckpoints(exceptSubmissionId?: string): Promise<number> {
+  if (pendingExitCheckpointFlushInFlight) return 0;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return 0;
+  if (typeof fetch !== 'function') return 0;
+  const ids = readPendingExitCheckpointIds();
+  if (ids.length === 0) return 0;
+  pendingExitCheckpointFlushInFlight = true;
+  let flushed = 0;
+  try {
+    const url = resolveHomeworkApiUrl('/api/homework/submit');
+    for (const id of ids) {
+      if (exceptSubmissionId && id === exceptSubmissionId) continue;
+      let stored: { bodyJson?: string } | null = null;
+      try {
+        const raw =
+          typeof localStorage !== 'undefined' ? localStorage.getItem(pendingExitCheckpointKey(id)) : null;
+        stored = raw ? JSON.parse(raw) : null;
+      } catch {
+        stored = null;
+      }
+      if (!stored?.bodyJson) {
+        clearPendingExitCheckpoint(id);
+        continue;
+      }
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: stored.bodyJson
+        });
+        if (res && typeof res.ok === 'boolean' && res.ok) {
+          clearPendingExitCheckpoint(id);
+          flushed++;
+        } else if (res && typeof res.status === 'number' && res.status >= 400 && res.status < 500) {
+          // Non-retryable (e.g. rejected/closed assignment) — drop it.
+          clearPendingExitCheckpoint(id);
+        }
+        // 5xx / network failure: keep it stored for the next flush.
+      } catch {
+        // Network failure — keep it stored for the next flush.
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
+    }
+  } finally {
+    pendingExitCheckpointFlushInFlight = false;
+  }
+  return flushed;
+}
+
+function ensurePendingExitCheckpointOnlineListener(): void {
+  if (pendingExitCheckpointOnlineListenerRegistered) return;
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  pendingExitCheckpointOnlineListenerRegistered = true;
+  window.addEventListener('online', () => {
+    void flushPendingExitCheckpoints();
+  });
+}
+
 /**
  * Best-effort keepalive checkpoint when the student exits, hides, or backgrounds
  * the tab/app mid-quiz. Preserves status 'in_progress', deduplicates across multiple
@@ -158,12 +264,11 @@ export async function sendExitProgressCheckpointKeepalive(
     return false;
   }
 
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return false;
-  }
-  if (typeof fetch !== 'function') {
-    return false;
-  }
+  // P2-23: retry checkpoints stored by earlier failed attempts (except
+  // this submission — its fresh checkpoint is sent below), and listen for
+  // the browser coming back online.
+  ensurePendingExitCheckpointOnlineListener();
+  void flushPendingExitCheckpoints(submission.id);
 
   const payload = buildInProgressCheckpointSubmission(submission);
   const url = resolveHomeworkApiUrl('/api/homework/submit');
@@ -189,6 +294,17 @@ export async function sendExitProgressCheckpointKeepalive(
     return false;
   }
 
+  // P2-23: offline (or no fetch) no longer drops the progress — store it
+  // locally for the next online event / checkpoint attempt.
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    storePendingExitCheckpoint(submission.id, bodyJson);
+    return false;
+  }
+  if (typeof fetch !== 'function') {
+    storePendingExitCheckpoint(submission.id, bodyJson);
+    return false;
+  }
+
   inFlightExitCheckpointIds.add(submission.id);
   lastExitCheckpointSignatureById.set(submission.id, signature);
   try {
@@ -200,11 +316,14 @@ export async function sendExitProgressCheckpointKeepalive(
     });
     if (res && typeof res.ok === 'boolean' && !res.ok && res.status >= 500) {
       lastExitCheckpointSignatureById.delete(submission.id);
+      storePendingExitCheckpoint(submission.id, bodyJson);
       return false;
     }
+    clearPendingExitCheckpoint(submission.id);
     return true;
   } catch {
     lastExitCheckpointSignatureById.delete(submission.id);
+    storePendingExitCheckpoint(submission.id, bodyJson);
     return false;
   } finally {
     inFlightExitCheckpointIds.delete(submission.id);

@@ -141,6 +141,13 @@ export const LernstudioRaceGame: React.FC<Props> = ({
     // computed on answers from the abandoned match.
     correctRef.current = 0;
     totalRef.current = 0;
+    // P2-17 (review 2026-12-02): the toggle must restart the match like
+    // handleRestart does — question index, clock and pool seed too —
+    // otherwise the "new" match starts mid-list (questions repeat via the
+    // modulo) and durationSeconds is computed from the abandoned match.
+    setQIndex(0);
+    startedAtRef.current = Date.now();
+    setSessionSeed(Date.now());
     setTeams(buildInitialTeams(count));
     setActiveTeamIndex(0);
     setWinnerTeam(null);

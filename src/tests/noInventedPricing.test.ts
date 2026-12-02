@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -220,6 +220,23 @@ check('games: LernstudioUltimateTicTacToeGame.tsx reports 0% for 0 attempts', ()
   const src = read('src/shared/components/games/LernstudioUltimateTicTacToeGame.tsx');
   assert.ok(!src.includes(': 100;'), 'UltimateTicTacToe still defaults 0 attempts to 100% accuracy');
   assert.ok(src.includes(') : 0;'), 'UltimateTicTacToe accuracy default must be 0');
+});
+
+// P2-14 (review 2026-12-02): the structural sweep above checks a FIXED
+// list of game files — a new template game would slip through (the same
+// pattern as the `?? 1200` pins missing the `??` form). This sweep reads
+// EVERY Lernstudio*Game.tsx from disk and rejects the two
+// unconditional-victory forms in ANY game file. No decideTemplateGameEnd
+// requirement here — winner-based games legitimately end differently.
+check('games: glob sweep — no : 100 accuracy default or passed:true in ANY game file', () => {
+  const gamesDir = join(root, 'src', 'shared', 'components', 'games');
+  const allGameFiles = readdirSync(gamesDir).filter((f) => /^Lernstudio.*Game\.tsx$/.test(f));
+  assert.ok(allGameFiles.length >= 30, `expected many game files, found ${allGameFiles.length}`);
+  for (const f of allGameFiles) {
+    const src = read(`src/shared/components/games/${f}`);
+    assert.ok(!src.includes(': 100;'), `${f} defaults 0 attempts to 100% accuracy`);
+    assert.ok(!src.includes('passed: true'), `${f} has an unconditional passed: true`);
+  }
 });
 
 console.log('--- All No-Invented-Pricing Tests passed ---');

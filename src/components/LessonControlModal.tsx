@@ -48,19 +48,31 @@ import { isGrainRecordingUrl, isPlaceholderGrainRecordingUrl } from '../services
 // 2026-12-01): the offline default fires only when there IS a fee to pay.
 // With fee 0 ("no price") a present student stays 'pending': stamping
 // 'paid' on 0 would settle the lesson without ever asking the teacher for
-// the price, and Finance would never bill it. (An explicit saved entry
-// still wins — only the DEFAULT is fee-gated.)
+// the price, and Finance would never bill it.
+// P2-6 (review round 3; Abdo 2026-12-02 "حوّل القديم لـ pending"): the
+// same "no price" rule now also applies to an EXPLICIT saved entry — a
+// 'paid' entry with no money behind it (amount 0 and fee 0) is "no price",
+// not a payment, so it returns to 'pending' instead of being re-saved as
+// paid forever. This supersedes the old "explicit entry still wins"
+// behaviour for the paid-on-0 case only: an explicit paid entry WITH money
+// (amount > 0) or a fee still wins. A truly free (exempted) lesson is the
+// only exception — pass isExempted for it.
 export function resolveAbsentSafeStudentPayment(
   attendance: AttendanceStatus | undefined,
   entry: { status: PaymentStatus; amount: number } | undefined,
   isOfflineLesson: boolean,
-  fee: number
+  fee: number,
+  isExempted?: boolean
 ): { status: PaymentStatus; amount: number } {
   if (attendance === 'absent') {
     return { status: 'pending', amount: 0 };
   }
   const status: PaymentStatus = entry?.status || (isOfflineLesson && fee > 0 ? 'paid' : 'pending');
-  return { status, amount: status === 'paid' ? (entry?.amount || fee) : 0 };
+  const amount = status === 'paid' ? (entry?.amount || fee) : 0;
+  if (status === 'paid' && amount <= 0 && !isExempted) {
+    return { status: 'pending', amount: 0 };
+  }
+  return { status, amount };
 }
 
 // X-P2-16 — previous-homework detection, pure and testable. Candidates are
@@ -184,17 +196,26 @@ export type { StudentAttendanceCounts } from '../utils/certificateUtils';
 // covered too — a Grain URL can never be shown or re-saved as the Zoom link.
 export function sanitizeStoredZoomMeetingLink(
   storedZoom: string | undefined | null,
-  storedRecording: string | undefined | null
-): { zoomLink: string; recordingLink: string } {
+  storedRecording: string | undefined | null,
+  storedRecording2?: string | undefined | null
+): { zoomLink: string; recordingLink: string; recordingLink2: string; overflowGrainUrl?: string } {
   const zoom = (storedZoom || '').trim();
   const recording = (storedRecording || '').trim();
+  const recording2 = (storedRecording2 || '').trim();
   if (!isGrainRecordingUrl(zoom) && !isPlaceholderGrainRecordingUrl(zoom)) {
-    return { zoomLink: zoom, recordingLink: recording };
+    return { zoomLink: zoom, recordingLink: recording, recordingLink2: recording2 };
   }
-  return {
-    zoomLink: '',
-    recordingLink: isPlaceholderGrainRecordingUrl(zoom) ? recording : recording || zoom
-  };
+  if (isPlaceholderGrainRecordingUrl(zoom)) {
+    return { zoomLink: '', recordingLink: recording, recordingLink2: recording2 };
+  }
+  // P2-5 (review round 3): a real Grain URL in the Zoom field used to be
+  // DELETED when the recording field was busy (recording || zoom kept the
+  // old link and dropped the Zoom-field one). Rescue it into recordingLink2
+  // when free; only when both recording fields are busy is it returned as
+  // overflowGrainUrl so the caller can keep it in grainMeta instead.
+  if (!recording) return { zoomLink: '', recordingLink: zoom, recordingLink2: recording2 };
+  if (!recording2) return { zoomLink: '', recordingLink: recording, recordingLink2: zoom };
+  return { zoomLink: '', recordingLink: recording, recordingLink2: recording2, overflowGrainUrl: zoom };
 }
 
 // X-P2-15 — what saving the "previous homework" field stores. An explicitly
@@ -399,6 +420,12 @@ export const LessonControlModal: React.FC = () => {
     // from the offline default below.
     const knownAbsentAtOpen = (stId: string) =>
       selectedLesson?.report?.studentAttendance?.[stId] === 'absent';
+    // P2-6 (review round 3; Abdo 2026-12-02 "حوّل القديم لـ pending"): a
+    // truly free (exempted) lesson keeps its paid-on-0 entries — they are
+    // legitimate there. Every other lesson converts them to pending.
+    const isExemptedLesson =
+      selectedLesson?.paymentStatus === 'exempted' ||
+      selectedLesson?.report?.paymentStatus === 'exempted';
     if (saved) {
       Object.entries(saved).forEach(([stId, pDetail]: [string, any]) => {
         if (pDetail) {
@@ -412,12 +439,18 @@ export const LessonControlModal: React.FC = () => {
           // silently settled at 0.
           const savedSt = students.find((s) => s.id === stId);
           const savedFee = getCollectionFeeForStudent(savedSt);
-          initialMap[stId] = knownAbsentAtOpen(stId)
+          const savedStatus: PaymentStatus = pDetail.status || pDetail.paymentStatus || (isOfflineLesson && savedFee > 0 ? 'paid' : 'pending');
+          const savedAmount: number = typeof pDetail.amount === 'number' ? pDetail.amount : (typeof pDetail.amountPaid === 'number' ? pDetail.amountPaid : 0);
+          // P2-6: an old saved 'paid' entry with no money behind it
+          // (amount 0) and no fee to resolve it to is "no price", not a
+          // payment — return it to pending on open, so the next save
+          // persists pending and Finance bills it. An entry whose amount
+          // resolves to the fee (savedFee > 0) is a real paid entry and
+          // stays paid.
+          const isOldPaidOnZero = savedStatus === 'paid' && (savedAmount || savedFee) <= 0 && !isExemptedLesson;
+          initialMap[stId] = knownAbsentAtOpen(stId) || isOldPaidOnZero
             ? { status: 'pending', amount: 0 }
-            : {
-              status: pDetail.status || pDetail.paymentStatus || (isOfflineLesson && savedFee > 0 ? 'paid' : 'pending'),
-              amount: typeof pDetail.amount === 'number' ? pDetail.amount : (typeof pDetail.amountPaid === 'number' ? pDetail.amountPaid : 0)
-            };
+            : { status: savedStatus, amount: savedAmount };
         }
       });
     }
@@ -472,13 +505,23 @@ export const LessonControlModal: React.FC = () => {
       // P2-16: never load a legacy Grain URL into the Zoom-link state.
       const sanitizedStoredLinks = sanitizeStoredZoomMeetingLink(
         selectedLesson.report.zoomMeetingLink || selectedLesson.zoomMeetingLink || '',
-        selectedLesson.report.recordingLink || selectedLesson.recordingLink || ''
+        selectedLesson.report.recordingLink || selectedLesson.recordingLink || '',
+        selectedLesson.report.recordingLink2 || selectedLesson.recordingLink2 || ''
       );
       setLessonRecordingLink(sanitizedStoredLinks.recordingLink);
-      setLessonRecordingLink2(selectedLesson.report.recordingLink2 || selectedLesson.recordingLink2 || '');
+      setLessonRecordingLink2(sanitizedStoredLinks.recordingLink2);
       setLessonZoomMeetingLink(sanitizedStoredLinks.zoomLink);
-      setLessonGrainMeta(selectedLesson.report.grainMeta || selectedLesson.grainMeta);
-      if (selectedLesson.report?.recordingLink2 || selectedLesson.recordingLink2) {
+      // P2-5: a Grain URL rescued as overflow (both recording fields busy)
+      // is kept in grainMeta instead of being deleted — the meta is saved
+      // with the report, so the link survives.
+      setLessonGrainMeta(
+        sanitizedStoredLinks.overflowGrainUrl &&
+        (selectedLesson.report.grainMeta || selectedLesson.grainMeta) &&
+        !(selectedLesson.report.grainMeta || selectedLesson.grainMeta)?.recordingUrl
+          ? { ...(selectedLesson.report.grainMeta || selectedLesson.grainMeta), recordingUrl: sanitizedStoredLinks.overflowGrainUrl }
+          : (selectedLesson.report.grainMeta || selectedLesson.grainMeta)
+      );
+      if (sanitizedStoredLinks.recordingLink2) {
         setShowRecordingLink2(true);
       }
       
@@ -558,13 +601,21 @@ export const LessonControlModal: React.FC = () => {
       // P2-16: never load a legacy Grain URL into the Zoom-link state.
       const sanitizedStoredLinks = sanitizeStoredZoomMeetingLink(
         selectedLesson.zoomMeetingLink || '',
-        selectedLesson.recordingLink || ''
+        selectedLesson.recordingLink || '',
+        selectedLesson.recordingLink2 || ''
       );
       setLessonRecordingLink(sanitizedStoredLinks.recordingLink);
-      setLessonRecordingLink2(selectedLesson.recordingLink2 || '');
+      setLessonRecordingLink2(sanitizedStoredLinks.recordingLink2);
       setLessonZoomMeetingLink(sanitizedStoredLinks.zoomLink);
-      setLessonGrainMeta(selectedLesson.grainMeta);
-      setShowRecordingLink2(!!selectedLesson.recordingLink2);
+      // P2-5: same overflow rescue as the report branch above.
+      setLessonGrainMeta(
+        sanitizedStoredLinks.overflowGrainUrl &&
+        selectedLesson.grainMeta &&
+        !selectedLesson.grainMeta.recordingUrl
+          ? { ...selectedLesson.grainMeta, recordingUrl: sanitizedStoredLinks.overflowGrainUrl }
+          : selectedLesson.grainMeta
+      );
+      setShowRecordingLink2(!!sanitizedStoredLinks.recordingLink2);
       setStudentHomeworkDone({});
       setStudentDictationGrade({});
       setStudentExamGrade({});
@@ -1260,12 +1311,18 @@ export const LessonControlModal: React.FC = () => {
         ? undefined
         : (() => {
           const finalMap: Record<string, { status: PaymentStatus; amount: number }> = {};
+          // P2-6: an explicitly exempted lesson is truly free — its paid-on-0
+          // entries are legitimate and must not be converted to pending.
+          const isExemptedLesson =
+            selectedLesson?.paymentStatus === 'exempted' ||
+            selectedLesson?.report?.paymentStatus === 'exempted';
           activeLessonStudents.forEach(st => {
             finalMap[st.id] = resolveAbsentSafeStudentPayment(
               finalStudentAttendance[st.id],
               studentPayments[st.id],
               selectedLesson.type === 'offline',
-              getCollectionFeeForStudent(st)
+              getCollectionFeeForStudent(st),
+              isExemptedLesson
             );
           });
           return finalMap;

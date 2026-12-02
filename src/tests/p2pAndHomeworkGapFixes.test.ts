@@ -1341,14 +1341,17 @@ async function runAll16GapFixTests() {
     }
 
     // (2) Icon-only pills: tab.label may only appear as the button's
-    // title={...} tooltip, never as rendered label text.
+    // title={...} tooltip or aria-label={...} (screen-reader only, never
+    // rendered), never as visible label text. P2-22 (review 2026-12-02)
+    // added aria-label for accessibility — D1 icons-only still respected.
     const labelUses = navSrc.match(/tab\.label/g) || [];
     const titleUses = navSrc.match(/title=\{tab\.label\}/g) || [];
+    const ariaUses = navSrc.match(/aria-label=\{tab\.label\}/g) || [];
     assert.ok(titleUses.length >= 2, 'each tab button keeps its title tooltip');
     assert.equal(
       labelUses.length,
-      titleUses.length,
-      'tab.label must only be used as the title attribute (no visible label text)'
+      titleUses.length + ariaUses.length,
+      'tab.label must only be used as the title/aria-label attributes (no visible label text)'
     );
 
     // (3) 8 visible tabs from the current (possibly user-reordered) order:

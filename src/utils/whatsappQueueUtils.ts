@@ -6,6 +6,7 @@ import { resolveTaughtTodayTopic, resolveReportHomework, resolvePreviousHomework
 import { getCairoHour, getTimeBasedGreeting } from './greetingUtils';
 import { resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from './phoneUtils';
 import { DuePaymentCycle } from './paymentUtils';
+import { appendParentPortalLinkLine, buildParentPortalLinkForStudent } from '../shared/parentPortalService';
 
 export type QueueTemplateType = 'egyptian' | 'streamlined' | 'standard' | 'reminder' | 'custom';
 
@@ -77,6 +78,15 @@ export interface MorningReminderEntry {
  * contact) merge into ONE message: a single greeting, one block per child
  * (name, date, time, group, link, homework), a single signature.
  */
+/** Display name for one morning-reminder entry, in the message language. */
+function getMorningStudentDisplayName(student: Student, language: 'ar' | 'en' | 'de'): string {
+  const rawStudent = student as any;
+  const englishStudentName = student.certificateName || rawStudent.displayNameEn || rawStudent.nameEn;
+  return (language === 'de' || language === 'en')
+    ? (englishStudentName || student.name || 'Student')
+    : (rawStudent.displayNameAr || rawStudent.nameAr || student.name || 'الطالب');
+}
+
 export function buildMorningReminderMessage(
   entries: MorningReminderEntry[],
   profile: TeacherProfile,
@@ -97,11 +107,7 @@ export function buildMorningReminderMessage(
     const dateFormatted = formatArabicDateDisplay(lesson.date);
     const timeFormatted = formatArabicTimeDisplay(lesson.time);
 
-    const rawStudent = student as any;
-    const englishStudentName = student.certificateName || rawStudent.displayNameEn || rawStudent.nameEn;
-    const studentDisplayName = (language === 'de' || language === 'en')
-      ? (englishStudentName || student.name || 'Student')
-      : (rawStudent.displayNameAr || rawStudent.nameAr || student.name || 'الطالب');
+    const studentDisplayName = getMorningStudentDisplayName(student, language);
 
     const explicitGender = student.gender || lesson.report?.studentPerformance?.[student.id]?.gender;
     const isFemale = isLikelyFemaleStudent(studentDisplayName, explicitGender);
@@ -136,13 +142,27 @@ export function buildMorningReminderMessage(
   });
 
   if (blocks.length === 0) return [greeting, closing].join('\n');
-  return [greeting, blocks.join('\n\n'), closing].join('\n');
+
+  // P1-1 — portal link, one line per child (Abdo's pick: "سطر لكل طفل"):
+  // every child with a token gets their own "رابط المتابعة لـ <name>: <link>"
+  // line from their own token. A child without a token simply gets no line —
+  // the send is never blocked. Appended at the end, so the queue preview
+  // shows the line(s) exactly as they will be sent.
+  const portalLinkLines = entries
+    .map((entry) => {
+      const link = buildParentPortalLinkForStudent(entry.student.id);
+      if (!link) return null;
+      return `رابط المتابعة لـ ${getMorningStudentDisplayName(entry.student, language)}: ${link}`;
+    })
+    .filter((line): line is string => line !== null);
+  return [greeting, blocks.join('\n\n'), closing, portalLinkLines.join('\n')].filter(Boolean).join('\n');
 }
 
 /**
- * Builds the exact personalized message for a student in the WhatsApp dispatch queue.
+ * Message body for one queue student (all five templates). The exported
+ * buildQueueMessageForStudent wraps this and appends the portal link.
  */
-export function buildQueueMessageForStudent(
+function buildQueueMessageBodyForStudent(
   student: Student,
   lesson: Lesson,
   profile: TeacherProfile,
@@ -347,6 +367,46 @@ export function buildQueueMessageForStudent(
   }
 
   body += `\n\nمع تحيات: *${teacherSig}* 🇩🇪`;
+  return body;
+}
+
+/**
+ * Builds the exact personalized message for a student in the WhatsApp dispatch queue.
+ *
+ * P1-1 — portal link at send time: appendParentPortalLinkLine on the send
+ * copy (the queue preview shows the same text, so Abdo sees the coverage),
+ * for 1:1 targets only (parent / student). A group WhatsApp target must
+ * never receive an individual portal link. The 'reminder' template is
+ * exempt: it delegates to buildMorningReminderMessage, which already
+ * appends one line per child. No token = no line, send never blocked.
+ */
+export function buildQueueMessageForStudent(
+  student: Student,
+  lesson: Lesson,
+  profile: TeacherProfile,
+  options: {
+    templateType: QueueTemplateType;
+    customTemplate?: string;
+    language?: 'ar' | 'en' | 'de';
+    group?: Group;
+    currentSessionNumber?: number;
+    totalCycleSessions?: number;
+    targetRecipient?: 'parent' | 'student';
+    onlineHomeworkTitle?: string;
+    onlineHomeworkShareUrl?: string | null;
+    previousOnlineResultLines?: string[];
+    /** Canonical meeting link (Zoom / Meet) for the lesson — shown in the
+     *  reminder template for online lessons only. Resolved by the caller via
+     *  resolveCanonicalZoomLinkStatus (same resolver as LessonReminderModal). */
+    meetingLink?: string;
+  }
+): string {
+  const body = buildQueueMessageBodyForStudent(student, lesson, profile, options);
+  if (options.templateType === 'reminder') return body;
+  const targetRecipient = options.targetRecipient || 'parent';
+  if (targetRecipient === 'parent' || targetRecipient === 'student') {
+    return appendParentPortalLinkLine(body, student.id);
+  }
   return body;
 }
 
@@ -865,7 +925,7 @@ export function isMorningReminderSent(
  * Arabic by default; German / English when options.language is 'de' / 'en'.
  * LIST + MESSAGE ONLY — sending this never changes any payment record.
  */
-export function buildPaymentReminderMessage(
+export function buildPaymentReminderBody(
   cycle: DuePaymentCycle,
   profile: TeacherProfile,
   options?: { language?: 'ar' | 'en' | 'de' }
@@ -921,6 +981,21 @@ export function buildPaymentReminderMessage(
     `برجاء سداد المبلغ في أقرب وقت، وشكراً لحضرتك 🙏`,
     `مع تحيات: *${teacherSig}* 🇩🇪`
   ].join('\n\n');
+}
+
+/**
+ * A5 payment reminder for one due cycle.
+ *
+ * P1-1 — the reminder goes to the parent 1:1, so the portal link belongs
+ * here too: the parent gets "you owe X" with a link to see the details.
+ * No token = no line, send never blocked.
+ */
+export function buildPaymentReminderMessage(
+  cycle: DuePaymentCycle,
+  profile: TeacherProfile,
+  options?: { language?: 'ar' | 'en' | 'de' }
+): string {
+  return appendParentPortalLinkLine(buildPaymentReminderBody(cycle, profile, options), cycle.studentId);
 }
 
 export interface PaymentReminderSentRecord {

@@ -1789,6 +1789,11 @@ export function isGrainRecordingUrl(rawUrl?: string | null): boolean {
  * `/app/recordings/manual`, and the bare homepage). They are Grain URLs but
  * never a recording — a placeholder must never count as a confirmed match
  * and must never be stored (or re-stored) as a recording URL.
+ * P2-4 (review round 3): the bare recordings listing page
+ * (`/app/recordings`, last segment `recordings`) is a placeholder too —
+ * it is an empty list page, not a recording, so it must never be stamped
+ * `confirmed` either. A real recording URL always ends in an ID/slug,
+ * never in the bare `recordings` segment.
  */
 export function isPlaceholderGrainRecordingUrl(rawUrl?: string | null): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
@@ -1807,7 +1812,7 @@ export function isPlaceholderGrainRecordingUrl(rawUrl?: string | null): boolean 
     if (path.length <= 1) return true;
     const segments = path.split('/').filter(Boolean);
     const last = segments[segments.length - 1] || '';
-    return last === 'unlinked' || last === 'manual';
+    return last === 'unlinked' || last === 'manual' || last === 'recordings';
   } catch {
     return false;
   }
@@ -2794,6 +2799,15 @@ export function findCancelledLessonForRecording(
     // different lesson, and date/time alone never identifies a recording.
     const lessonTime = parseLessonDateTimeMinutes(lesson.date, lesson.time);
     if (!lessonTime.valid || lessonTime.dateYmd !== recTime.dateYmd) continue;
+    // P2-19 (review round 3): with a fixed group Zoom/Meet link, the
+    // identifier alone cannot tell two same-day lessons apart — a
+    // recording of an ACTIVE lesson later that day would be flagged as
+    // the cancelled one's and hidden. Require the recording to start
+    // near the cancelled lesson's scheduled start too (±30 min, the
+    // same window the matcher uses for slot matching). A recording far
+    // from the scheduled start is never hidden: at worst it shows in
+    // review as unmatched instead of disappearing.
+    if (Math.abs(recTime.minutesOfDay - lessonTime.minutesOfDay) > 30) continue;
     const group = activeGroups.find((g) => g.id === lesson.groupId);
     const groupSessions = sessions.filter((s) => s.groupId === lesson.groupId);
     const slotSession = groupSessions.find(
@@ -4766,9 +4780,20 @@ export function resolveExtractedRecordingEvidence(
   lesson: Lesson,
   sourceRecordingIds: string[]
 ): { realRecordingUrl: string; hasRealRecording: boolean } {
-  const rawLink = (lesson.recordingLink || '').trim();
+  // P2-4 (review round 3): the real recording link may live in the second
+  // field (recordingLink2) or in the lesson's grainMeta — reading only
+  // recordingLink left real recordings "unconfirmed" for no reason. Take
+  // the first REAL (Grain, non-placeholder) URL across the fields: a dead
+  // placeholder stamped in link 1 must not hide a real URL in link 2.
+  const candidates = [
+    lesson.recordingLink || '',
+    lesson.recordingLink2 || '',
+    lesson.grainMeta?.recordingUrl || ''
+  ];
   const realRecordingUrl =
-    isGrainRecordingUrl(rawLink) && !isPlaceholderGrainRecordingUrl(rawLink) ? rawLink : '';
+    candidates
+      .map((u) => u.trim())
+      .find((u) => isGrainRecordingUrl(u) && !isPlaceholderGrainRecordingUrl(u)) || '';
   return {
     realRecordingUrl,
     hasRealRecording: Boolean(sourceRecordingIds[0] || realRecordingUrl)
@@ -6985,7 +7010,20 @@ function sanitizeExtractedLessonContent(raw: any): GrainExtractedLessonContent |
 export function sanitizeGrainLessonMetadata(meta: any): GrainLessonMetadata | undefined {
   if (!meta || typeof meta !== 'object') return undefined;
   const recordingId = String(meta.recordingId || '').trim();
-  const rawRecordingUrl = String(meta.recordingUrl || '').trim();
+  let rawRecordingUrl = String(meta.recordingUrl || '').trim();
+
+  // P1-3 (review round 3): a teacher's manual edit must never be dropped
+  // by sanitization. The manual-edit path builds fallback meta with
+  // recordingId 'teacher_edited' + recordingUrl '' (no real recording
+  // behind it), which matches the no-evidence deletion rule exactly — so
+  // a teacher edit would be wiped at the first sync/backup. The extracted
+  // content keeps its teacherEdited flag/origin through
+  // sanitizeExtractedLessonContent, so this guard is stable across
+  // repeated sanitizations.
+  const hasTeacherEditedContent =
+    meta.extractedLessonContent?.teacherEdited === true ||
+    meta.extractedLessonContent?.origin === 'teacher_edited' ||
+    meta.extractedLessonContent?.origin === 'teacher_written';
 
   // X-P2-4: a bare https://grain.com URL is not a recording — never persist
   // it as recordingUrl, even inside an otherwise-valid meta (e.g. stale
@@ -6998,7 +7036,10 @@ export function sanitizeGrainLessonMetadata(meta: any): GrainLessonMetadata | un
       (host === 'grain.com' || host === 'grain.co' || host.endsWith('.grain.com') || host.endsWith('.grain.co')) &&
       parsedUrl.pathname.length <= 1
     ) {
-      return undefined;
+      // P1-3: a teacher-edited meta survives — the bare URL is stripped
+      // to empty instead of dropping the whole edit with it.
+      if (hasTeacherEditedContent) rawRecordingUrl = '';
+      else return undefined;
     }
   } catch {
     // Not a parseable URL at all — leave the existing behaviour untouched.
@@ -7015,7 +7056,8 @@ export function sanitizeGrainLessonMetadata(meta: any): GrainLessonMetadata | un
   // extraction paths fabricated a placeholder URL; a meta with a real
   // recording id may legitimately carry extracted content with no URL yet,
   // and that content must still sync.
-  if (!hasRealRecordingId && !recordingUrl) return undefined;
+  // P1-3: ... except a teacher's manual edit — it is never dropped.
+  if (!hasRealRecordingId && !recordingUrl && !hasTeacherEditedContent) return undefined;
 
   const cleanExtracted = sanitizeExtractedLessonContent(meta.extractedLessonContent);
   const cleanWorkflowStatuses = Array.isArray(meta.workflowStatuses)
@@ -7052,7 +7094,13 @@ export function sanitizeGrainLessonMetadata(meta: any): GrainLessonMetadata | un
     source: String(meta.source || 'zoom').slice(0, 32),
     // X-P2-4: preserve an 'unconfirmed' match — never upgrade a match with
     // no recording evidence back to 'confirmed' on persist/sync/backup.
-    matchingStatus: meta.matchingStatus === 'unconfirmed' ? 'unconfirmed' : 'confirmed',
+    // P1-3: a teacher-edited meta kept without recording evidence is
+    // likewise always 'unconfirmed', never 'confirmed'.
+    matchingStatus:
+      meta.matchingStatus === 'unconfirmed' ||
+      (hasTeacherEditedContent && !hasRealRecordingId && !recordingUrl)
+        ? 'unconfirmed'
+        : 'confirmed',
     ...(typeof meta.matchedAutomatically === 'boolean' ? { matchedAutomatically: meta.matchedAutomatically } : {}),
     ...(typeof meta.learnedRecurringRuleId === 'string' && meta.learnedRecurringRuleId.trim()
       ? { learnedRecurringRuleId: redactGrainSecrets(meta.learnedRecurringRuleId.trim()).slice(0, 128) }

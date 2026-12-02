@@ -991,7 +991,11 @@ async function runTests() {
     );
     assert.equal(cxOtherGroup.cancelledLessonId, undefined, "another group's identifiers must not flag the recording");
 
-    // 9h. Library: flagged + stale-linked + stale-suggested recordings are dropped; the active one stays.
+    // 9h. Library: flagged + stale-linked recordings are dropped; the
+    // active one stays. P2-19 (review round 3): a stale SUGGESTION alone
+    // no longer hides a recording — the lesson may have been replaced
+    // (rescheduled) after the suggestion was stored, so the recording
+    // re-enters review with the stale suggestion cleared.
     const recStaleLink: GrainDiscoveredRecording = {
       ...cxActive,
       id: 'rec_stale_link',
@@ -1012,9 +1016,15 @@ async function runTests() {
       weeklySessions: sessions,
       zoomHistory
     });
-    assert.equal(entries.length, 1, "only the active lesson's recording may appear on the library page");
-    assert.equal(entries[0].primaryRecording.id, 'rec_cx_active');
-    assert.equal(computeGrainLibraryStats(entries).total, 1, 'library stats must exclude dropped cancelled recordings');
+    assert.equal(entries.length, 2, 'flagged + stale-linked recordings are dropped; the active one and the re-checked suggestion stay');
+    assert.ok(entries.some((e) => e.primaryRecording.id === 'rec_cx_active'), "the active lesson's recording stays");
+    const staleSuggEntry = entries.find((e) => e.primaryRecording.id === 'rec_stale_sugg');
+    assert.ok(staleSuggEntry, 'a recording tied to a cancelled lesson only by a stale suggestion re-enters review');
+    assert.equal(staleSuggEntry!.primaryRecording.matchStatus, 'unmatched', 'the stale suggestion is cleared and the match reset to unmatched');
+    assert.equal(staleSuggEntry!.primaryRecording.suggestedLessonId, undefined, 'the stale suggestedLessonId is cleared');
+    assert.equal(staleSuggEntry!.lifecycleStatus, 'review_required', 'the re-checked recording lands in the review queue');
+    assert.equal(computeGrainLibraryStats(entries).total, 2, 'library stats must count the re-checked recording');
+    assert.equal(computeGrainLibraryStats(entries).reviewRequired, 1, 'the re-checked recording counts as review-required');
 
     // 9i. Source pins: the per-lesson panel returns nothing for a cancelled
     // lesson, and the library cards carry a small corner play badge (never a

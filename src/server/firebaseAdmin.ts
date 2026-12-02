@@ -1188,8 +1188,26 @@ export async function getParentPortalSnapshot(
  * from this student, or until the page is older than every target
  * assignment (a submission cannot predate its assignment), or a 5-page /
  * 500-doc cap. Typical case still stops on page 1. Pass assignmentIds +
- * sinceIso from the DTO builder; without them the old single-page
- * behaviour is kept.
+ * sinceIso from the DTO builder.
+ *
+ * P2-8 (review 2026-12-02): the paging above had three quota holes.
+ * (a) The date stop compared the page's oldest FULL completedAt timestamp
+ * ('2026-11-28T08:00:00.000Z') against the date-only sinceIso
+ * ('2026-11-28') — compare DATE to DATE instead, so the stop means what
+ * its comment says (the page predates every target assignment).
+ * (b) With no sinceIso at all (every assignment lacks a date) the date
+ * stop could never fire, so any assignment without a completed attempt
+ * made the lookup scan all 5 pages (500 docs) on EVERY portal visit.
+ * Now a page that adds no doc of this student stops the scan when there
+ * is no date bound. Trade-off, stated plainly: an attempt buried past a
+ * student-empty page is missed when assignments have no dates at all —
+ * the DTO always passes sinceIso when any assignment has a date, so this
+ * only bites fully dateless assignment lists, and the alternative is the
+ * 500-doc scan on every visit.
+ * (c) Without ANY opts the old code did NOT keep the single-page
+ * behaviour its comment claimed — neither stop could fire, so any caller
+ * without opts silently scanned up to 5 pages. No-opts callers are now
+ * capped at ONE page, and the comment says so.
  */
 export async function listSubmissionsByStudentId(
   ownerUid: string,
@@ -1210,8 +1228,12 @@ export async function listSubmissionsByStudentId(
   const covered = new Set<string>();
   const out: any[] = [];
   const MAX_PAGES = 5;
+  // P2-8 (review 2026-12-02): no opts at all → ONE page, the old
+  // single-page behaviour (the previous code scanned up to 5 pages here
+  // because neither stop below could ever fire without opts).
+  const maxPages = targetIds || sinceIso ? MAX_PAGES : 1;
   let cursor: any = null;
-  for (let page = 0; page < MAX_PAGES; page++) {
+  for (let page = 0; page < maxPages; page++) {
     let q: any = db
       .collection('homework_submissions')
       .where('ownerUid', '==', String(ownerUid).trim())
@@ -1222,10 +1244,12 @@ export async function listSubmissionsByStudentId(
     const docs = snap.docs || [];
     if (docs.length === 0) break;
     cursor = docs[docs.length - 1];
+    let pageStudentDocs = 0;
     for (const d of docs) {
       const decoded = decodeSubmissionDocument(d.data());
       if (!decoded || decoded.deleted === true) continue;
       if (String(decoded.studentId || '').trim() !== cleanStudentId) continue;
+      pageStudentDocs += 1;
       out.push(decoded);
       if (
         decoded.status === 'completed' &&
@@ -1241,16 +1265,23 @@ export async function listSubmissionsByStudentId(
     // The page's oldest submission predates every target assignment: no
     // later doc can belong to them. Only trusted for ISO dates — legacy
     // non-ISO completedAt values sort unpredictably, so they never stop us.
+    // P2-8: compare DATE to DATE (lastCompletedAt.slice(0, 10)) — the
+    // full timestamp against a date-only sinceIso never expressed "the
+    // page predates the oldest assignment".
     const lastCompletedAt = String(
       (docs[docs.length - 1].data() as any)?.completedAt || ''
     );
     if (
       sinceIso &&
       /^\d{4}-\d{2}-\d{2}/.test(lastCompletedAt) &&
-      lastCompletedAt < sinceIso
+      lastCompletedAt.slice(0, 10) < sinceIso
     ) {
       break;
     }
+    // P2-8: no date bound at all (every assignment lacks a date) — a page
+    // with no doc of this student ends the scan instead of paging through
+    // up to 500 owner-wide docs on every portal visit.
+    if (!sinceIso && pageStudentDocs === 0) break;
   }
   return out;
 }

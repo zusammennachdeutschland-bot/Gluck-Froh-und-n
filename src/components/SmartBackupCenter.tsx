@@ -11,6 +11,10 @@ import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { shareFileNative } from '../services/downloadedFilesService';
 import {
+  AUTO_BACKUP_LAST_EXTERNAL_EXPORT_KEY,
+  AUTO_BACKUP_EXPORT_REMINDER_DUE_KEY
+} from '../hooks/useAutomatedDailyBackup';
+import {
   ALL_BACKUP_CATEGORIES, BackupCategory, calculateBackupStats,
   generateBackupFilename, encryptBackupData, decryptBackupData,
   analyzeBackupPayload, validateAndSanitizeBackupPayload, hasBackupSection,
@@ -111,6 +115,16 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
   const [autoWeekly, setAutoWeekly] = useState<boolean>(() => localStorage.getItem('dl_auto_backup_weekly') !== 'false');
   const [autoMonthly, setAutoMonthly] = useState<boolean>(() => localStorage.getItem('dl_auto_backup_monthly') === 'true');
   const [retentionCount, setRetentionCount] = useState<number>(() => Number(localStorage.getItem('dl_backup_retention')) || 10);
+
+  // P2-21 (review 2026-12-02): auto backups live on this device only —
+  // the hook flags when no off-device export happened in 30 days.
+  const [exportReminderDue, setExportReminderDue] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(AUTO_BACKUP_EXPORT_REMINDER_DUE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
 
   // History Log
   const [historyLogs, setHistoryLogs] = useState<RestoreHistoryEntry[]>([]);
@@ -390,6 +404,13 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
         setExportProgress(100);
         setExportStatusMsg(t('auto_backup_file_created_and_down'));
+        // P2-21: an off-device export just happened — record it and clear
+        // the reminder flag.
+        try {
+          localStorage.setItem(AUTO_BACKUP_LAST_EXTERNAL_EXPORT_KEY, new Date().toISOString());
+          localStorage.removeItem(AUTO_BACKUP_EXPORT_REMINDER_DUE_KEY);
+        } catch {}
+        setExportReminderDue(false);
       } catch (e: any) {
         console.error('Backup creation error', e);
         setExportStatusMsg(`❌ Error: ${e.message || 'Failed to create backup'}`);
@@ -2569,6 +2590,27 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
               {t('auto_automatic_backup_retention_s')}
             </h3>
           </div>
+
+          {/* P2-21: auto backups live on this device only — remind the
+              teacher to export a copy outside the device. */}
+          {exportReminderDue && (
+            <div className="p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-lg flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-amber-700 dark:text-amber-400">
+                {_t(
+                  'النسخ التلقائية على جهازك بس — صدّر نسخة برّه الجهاز',
+                  'Automatic backups stay on this device — export a copy outside the device',
+                  'Automatische Sicherungen bleiben auf diesem Gerät — exportiere eine Kopie nach außen'
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleCreateAndDownloadBackup()}
+                className="px-3 py-1.5 bg-amber-500 text-white rounded-lg text-xs font-bold hover:bg-amber-600 transition-colors cursor-pointer shrink-0"
+              >
+                {_t('تصدير', 'Export', 'Exportieren')}
+              </button>
+            </div>
+          )}
 
           <div className="space-y-2">
             {/* Daily */}

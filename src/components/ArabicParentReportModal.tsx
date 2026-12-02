@@ -1,4 +1,5 @@
 import { App as CapacitorApp } from '@capacitor/app';
+import { Toast } from '@capacitor/toast';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Lesson, Student, TeacherProfile, LessonReport } from '../types';
 import { useApp } from '../context/AppContext';
@@ -6,7 +7,7 @@ import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cl
 import { getTeacherArabicName } from '../utils/teacherUtils';
 import { formatTimeDisplay, parseLocalDate, getLocalDateStr } from '../utils/timeUtils';
 import { isLikelyFemaleStudent, getStudentRoleLabel, getArabicAttendanceString } from '../utils/genderUtils';
-import { calculateSequentialSessionNumber, resolveLessonCycleNumber, resolveTaughtTodayTopic, resolveStudentReportAttendance, resolveReportHomework, resolvePreviousHomeworkStatusText } from '../utils/lessonUtils';
+import { calculateSequentialSessionNumber, resolveLessonCycleNumber, resolveTaughtTodayTopic, resolveStudentReportAttendance, resolveReportHomework, resolvePreviousHomeworkStatusText, stripAbsentStudentGradesFromReport } from '../utils/lessonUtils';
 import { getTimeBasedGreeting, getCairoHour } from '../utils/greetingUtils';
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { 
@@ -18,7 +19,7 @@ import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
 import { recordStudentReportDispatched, isStudentReportDispatched } from '../utils/whatsappQueueUtils';
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
-import { appendParentPortalLinkLine, buildParentPortalLinkForStudent, createParentPortalToken } from '../shared/parentPortalService';
+import { appendParentPortalLinkLine, buildParentPortalLinkForStudent, createParentPortalToken, PARENT_PORTAL_TOKEN_MAP_KEY } from '../shared/parentPortalService';
 import {
   findLatestEligiblePreviousLesson,
   formatStudentPersonalPreviousHwLines,
@@ -35,7 +36,7 @@ import {
   buildMultiLessonParentReportData
 } from '../services/grainService';
 import { mergeGrainSummaryIntoExplanation } from '../utils/grainSummaryInsert';
-import { getMissingGradesGapsForReport, type ReportGradesGap } from '../utils/gradesNudge';
+import { createPendingPersistQueue, getMissingGradesGapsForReport, stableStringify, type ReportGradesGap } from '../utils/gradesNudge';
 import { CreateCertificateModal, buildOneTapCertificatePrefill } from './certificates/CreateCertificateModal';
 import type { OneTapCertificatePrefill } from './certificates/CreateCertificateModal';
 import { shareCertificate } from '../utils/certificateExportUtils';
@@ -239,6 +240,19 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     return [...mine].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
   }, [certificates, activeStudent?.id]);
 
+  // P2-2 (review 2026-12-02): the Award button shares the latest
+  // certificate as-is — show its issue date in the button title, so an
+  // old certificate from a past cycle is visible before it is shared.
+  // (No reliable "current cycle" boundary exists on the record itself,
+  // so the date is always shown and the teacher judges the staleness.)
+  const latestCertDateStr = useMemo(() => {
+    const c = latestStudentCertificate;
+    if (!c) return '';
+    const iso = c.issueDate || (c.createdAt ? new Date(c.createdAt).toISOString().slice(0, 10) : '');
+    if (!iso) return '';
+    return iso.split('-').reverse().join('.');
+  }, [latestStudentCertificate]);
+
   // Parent portal link in the report (2026-12-01, Abdo: the portal link
   // belongs in the report). The link is read from the LOCAL token map at
   // send time (appendParentPortalLinkLine) — it only exists when the
@@ -258,6 +272,32 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     const withLink = groupStudents.filter(st => !!buildParentPortalLinkForStudent(st.id)).length;
     return { withLink, total: groupStudents.length };
   }, [groupStudents, portalLinkVersion]);
+
+  // P2-18 (review round 3): the preview above is a useMemo over
+  // [activeStudent?.id, portalLinkVersion] — portalLinkVersion only grew
+  // when a link was created from this screen, so a token arriving while
+  // the modal is open (management page in another tab, a sync) left the
+  // preview saying "no link" while the send itself re-reads the map and
+  // ADDS the link. Re-read the map when it changes anywhere (storage
+  // event), when the tab comes back to the foreground, and when the
+  // window regains focus — the send already reads live at send time.
+  useEffect(() => {
+    const bump = () => setPortalLinkVersion((v) => v + 1);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === PARENT_PORTAL_TOKEN_MAP_KEY) bump();
+    };
+    const onVisibility = () => {
+      if (!document.hidden) bump();
+    };
+    window.addEventListener('storage', onStorage);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', bump);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', bump);
+    };
+  }, []);
 
   // Create the student's portal link on demand (user-initiated, never
   // inside the send — token creation is async Firestore + auth and must
@@ -472,8 +512,14 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       // empty Grades/Level sections. The text stays in the local form;
       // only the persistence defers until Skip / grades are added.
       if (deferSaveIfGradesMissing(updatedReport, { kind: 'explanation', report: updatedReport })) return;
-      updateLesson(lesson.id, { report: updatedReport });
-      saveLessonReport(lesson.id, updatedReport);
+      // P2-12 (review round 3): the absent-strip lived only in
+      // saveLessonReport, so updateLesson wrote the unstripped report
+      // into state first — a momentary state with an absent student's
+      // grades that a listener (P2P sync, portal publisher) could read.
+      // Strip before ANY write.
+      const reportToWrite = stripAbsentStudentGradesFromReport(updatedReport);
+      updateLesson(lesson.id, { report: reportToWrite });
+      saveLessonReport(lesson.id, reportToWrite);
     }
   };
 
@@ -509,21 +555,33 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   // until the teacher taps Skip (runs it) or "Add grades" (drops it).
   const [gradesNudge, setGradesNudge] = useState<{ students: ReportGradesGap[] } | null>(null);
   const gradesNudgeSkippedRef = React.useRef(false);
-  const pendingPersistRef = React.useRef<{
-    kind: 'recordings' | 'explanation' | 'attendance';
-    r1?: string;
-    r2?: string;
-    currentText?: string;
-    report?: LessonReport;
-  } | null>(null);
+  // P1-2 (review round 3): the deferred saves are a PER-KIND queue, not
+  // one slot — a single slot let a deferred recordings save overwrite a
+  // deferred attendance save (the attendance tap was silently lost), and
+  // Skip replayed a stale snapshot over a newer saved report. One pending
+  // per kind, latest per kind wins; Skip drains them all (direct report
+  // saves first, then recordings) and ignores entries deferred before
+  // the last successful save.
+  const pendingPersistRef = React.useRef(createPendingPersistQueue());
+  // Monotonic save sequence: stamped whenever a save succeeds — at
+  // gate-pass time here, or when a newer saved report arrives via
+  // lesson.report (report-form save, or a P2P-synced save from another
+  // device; see the sync effect below). A pending deferred before the
+  // last successful save is stale and Skip ignores it.
+  const saveSeqRef = React.useRef(0);
+  const lastSeenSavedReportRef = React.useRef<string | null>(null);
 
   // Grades/level nudge gate (NON-BLOCKING, OLD-GRADES-NUDGE) — the single
   // check every save path in this modal funnels through. Returns true when
-  // the save was deferred: the pending save is kept in pendingPersistRef
-  // and the banner is shown; Skip runs it, "Add grades" drops it. Local
-  // UI state (setLocalReport / setLocalAttendance) is updated by the caller
-  // BEFORE this call — only the persistence is deferred, so the teacher
-  // never loses what they typed or tapped.
+  // the save was deferred: the pending save is kept in the per-kind queue
+  // (pendingPersistRef) and the banner is shown; Skip runs all pendings,
+  // "Add grades" drops them. Local UI state (setLocalReport /
+  // setLocalAttendance) is updated by the caller BEFORE this call — only
+  // the persistence is deferred, so the teacher never loses what they
+  // typed or tapped. When the gate PASSES (grades present), the save about
+  // to run supersedes anything deferred earlier — the queue is cleared,
+  // the save sequence is stamped and the banner hides, so no stale Skip
+  // is left behind (P1-2).
   function deferSaveIfGradesMissing(
     report: LessonReport,
     pending: {
@@ -539,8 +597,13 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       ? groupStudents
       : (activeStudent ? [activeStudent] : []);
     const gaps = getMissingGradesGapsForReport(nudgeStudents, report);
-    if (gaps.length === 0) return false;
-    pendingPersistRef.current = pending;
+    if (gaps.length === 0) {
+      saveSeqRef.current += 1;
+      pendingPersistRef.current.clear();
+      setGradesNudge(null);
+      return false;
+    }
+    pendingPersistRef.current.defer(pending, saveSeqRef.current);
     setGradesNudge({ students: gaps });
     return true;
   }
@@ -620,6 +683,20 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
 
   useEffect(() => {
     if (lesson.report) {
+      // P1-2: a newer saved report arriving here (report-form save, or a
+      // P2P-synced save from another device) supersedes anything deferred
+      // before it — stamp the save sequence so Skip ignores those stale
+      // pendings instead of replaying them over the newer report. Own
+      // saves stamp the sequence at gate-pass time already; stamping
+      // again here is harmless (the sequence only moves forward).
+      // Fingerprint is content-based (stableStringify: key order does
+      // not matter), so a mere object-identity change with identical
+      // content does not falsely stale a pending.
+      const fingerprint = stableStringify(lesson.report);
+      if (lastSeenSavedReportRef.current !== fingerprint) {
+        lastSeenSavedReportRef.current = fingerprint;
+        saveSeqRef.current += 1;
+      }
       setLocalReport(prev => ({ ...prev, ...lesson.report }));
       if (lesson.report.studentAttendance) {
         setLocalAttendance(prev => ({ ...prev, ...lesson.report?.studentAttendance }));
@@ -675,10 +752,13 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       // explanation blur-save. The tap stays visible in the local UI;
       // only the persistence defers until Skip / grades are added.
       if (deferSaveIfGradesMissing(updatedReport, { kind: 'attendance', report: updatedReport })) return;
+      // P2-12 (review round 3): strip before ANY write — see
+      // persistExplanationField above.
+      const reportToWrite = stripAbsentStudentGradesFromReport(updatedReport);
       updateLesson(lesson.id, {
-        report: updatedReport
+        report: reportToWrite
       });
-      saveLessonReport(lesson.id, updatedReport);
+      saveLessonReport(lesson.id, reportToWrite);
     }
   };
 
@@ -720,11 +800,21 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     const rec1 = finalR1 || undefined;
     const rec2 = finalR2 || undefined;
 
+    // P2-12 (review round 3): strip absent-student grades before ANY
+    // write — the strip lived only in saveLessonReport, so updateLesson
+    // wrote the unstripped report into state first. Both literals keep
+    // the P1-2 local-report spread: a recordings save must not wipe local
+    // edits from the stored report.
     updateLesson(lesson.id, {
       recordingLink: rec1,
       recordingLink2: rec2,
-      report: {
+      report: stripAbsentStudentGradesFromReport({
         ...(lesson.report || {}),
+        // P1-2: spread the modal's local report — without it a recordings
+        // save built from lesson.report alone wiped local edits (an
+        // attendance tap / explanation text deferred earlier) from the
+        // stored report while the UI and the sent text still showed them.
+        ...(localReport || {}),
         onlineHomeworkAssignmentId: localReport?.onlineHomeworkAssignmentId ?? lesson.report?.onlineHomeworkAssignmentId,
         onlineHomeworkShortId: localReport?.onlineHomeworkShortId ?? lesson.report?.onlineHomeworkShortId,
         onlineHomeworkTitle: localReport?.onlineHomeworkTitle ?? lesson.report?.onlineHomeworkTitle,
@@ -733,11 +823,14 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
         arabicFullGeneratedReport: textToCheck,
         arabicPreviousHomework: previousHomework.trim() || undefined,
         previousHomeworkDescription: previousHomework.trim() || undefined
-      }
+      })
     });
 
-    saveLessonReport(lesson.id, {
+    saveLessonReport(lesson.id, stripAbsentStudentGradesFromReport({
       ...(lesson.report || {}),
+      // P1-2: same local-report spread as the updateLesson above — a
+      // recordings save must not wipe local edits from the stored report.
+      ...(localReport || {}),
       onlineHomeworkAssignmentId: localReport?.onlineHomeworkAssignmentId ?? lesson.report?.onlineHomeworkAssignmentId,
       onlineHomeworkShortId: localReport?.onlineHomeworkShortId ?? lesson.report?.onlineHomeworkShortId,
       onlineHomeworkTitle: localReport?.onlineHomeworkTitle ?? lesson.report?.onlineHomeworkTitle,
@@ -746,7 +839,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       arabicFullGeneratedReport: textToCheck,
       arabicPreviousHomework: previousHomework.trim() || undefined,
       previousHomeworkDescription: previousHomework.trim() || undefined
-    });
+    }));
 
     if (onSaveReport) {
       onSaveReport(textToCheck, {
@@ -761,21 +854,20 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     setTimeout(() => setAutoSavedNotice(false), 2500);
   }, [lesson.id, lesson.report, localReport, groupStudents, activeStudent, recordingLink, recordingLink2, finalGeneratedText, previousHomework, updateLesson, saveLessonReport, onSaveReport]);
 
-  // Grades/level nudge actions (NON-BLOCKING): Skip runs the deferred
-  // persistRecordings call, then re-arms the nudge for the next save —
-  // same as the report form, where a successful save clears the skip.
-  // The deferred save may be a recordings persist OR a direct report
-  // persist (explanation blur-save / attendance tap-save) — both run
-  // through the same pending slot. "Add grades" only dismisses the banner
-  // and drops the deferred save; the teacher adds the grades from the
-  // report form (back-to-report) and the next save attempt nudges again
-  // if grades are still missing.
+  // Grades/level nudge actions (NON-BLOCKING): Skip runs ALL deferred
+  // saves — direct report saves first (in deferral order), then
+  // recordings — then re-arms the nudge for the next save, same as the
+  // report form, where a successful save clears the skip. Pendings
+  // deferred before the last successful save are stale and ignored:
+  // replaying them would write the old snapshot over the newer report.
+  // "Add grades" only dismisses the banner and drops the deferred saves;
+  // the teacher adds the grades from the report form (back-to-report) and
+  // the next save attempt nudges again if grades are still missing.
   const handleGradesNudgeSkip = () => {
     gradesNudgeSkippedRef.current = true;
     setGradesNudge(null);
-    const pending = pendingPersistRef.current;
-    pendingPersistRef.current = null;
-    if (pending) {
+    const pendings = pendingPersistRef.current.drain(saveSeqRef.current);
+    for (const pending of pendings) {
       if (pending.kind === 'recordings') {
         persistRecordings(pending.r1, pending.r2, pending.currentText);
       } else if (pending.report && lesson.id) {
@@ -788,7 +880,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     gradesNudgeSkippedRef.current = false;
   };
   const handleGradesNudgeDismiss = () => {
-    pendingPersistRef.current = null;
+    pendingPersistRef.current.clear();
     setGradesNudge(null);
   };
 
@@ -1822,6 +1914,47 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
   } | null>(null);
 
   // Certificate PDF with the report (2026-12-01): share the student's
+  // P2-2 (review 2026-12-02): shareCertificate returns false on a real
+  // failure (render/save), so its result must not be discarded — the
+  // teacher otherwise believes the certificate was sent. On failure show
+  // a clear error toast; on success, if the report text for this
+  // lesson+student has not been sent yet, remind the teacher that the
+  // PDF and the text are two separate steps ("مع التقرير" in the button
+  // title notwithstanding). The toast is fire-and-forget with a swallowed
+  // rejection (same pattern as RandomStudentPickerModal) so the web
+  // build — where the native Toast plugin is absent — never throws.
+  const notifyCertShareResult = (shared: boolean) => {
+    if (!shared) {
+      void Toast.show({
+        text: _t(
+          '❌ تعذّرت مشاركة شهادة PDF — حاول مرة أخرى',
+          '❌ Certificate PDF share failed — please try again',
+          '❌ Teilen des Zertifikat-PDFs fehlgeschlagen — bitte erneut versuchen'
+        ),
+        duration: 'long'
+      }).catch(() => {});
+      return;
+    }
+    if (!activeStudent?.id) return;
+    const reportAlreadySent =
+      !!pendingSendConfirm ||
+      isStudentReportDispatched(activeStudent.id, {
+        lessonId: lesson.id,
+        dateStr: lesson.date,
+        lessonDispatchedStudents: lesson.whatsAppDispatchedStudents
+      }).isSent;
+    if (!reportAlreadySent) {
+      void Toast.show({
+        text: _t(
+          '✅ الشهادة اتبعتت — ابعت نص التقرير دلوقتي',
+          '✅ Certificate sent — now send the report text',
+          '✅ Zertifikat gesendet — jetzt den Berichtstext senden'
+        ),
+        duration: 'long'
+      }).catch(() => {});
+    }
+  };
+
   // certificate as a PDF (with the teacher crest) via the native share
   // sheet — Abdo picks WhatsApp and the parent receives the PDF. If the
   // student has no certificate yet, open the one-tap create flow instead
@@ -1835,12 +1968,13 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     if (latestStudentCertificate) {
       setIsSharingCertPdf(true);
       try {
-        await shareCertificate(
+        const shared = await shareCertificate(
           latestStudentCertificate,
           latestStudentCertificate.title,
           latestStudentCertificate.recipientName || latestStudentCertificate.studentName,
           'pdf'
         );
+        notifyCertShareResult(shared);
       } finally {
         setIsSharingCertPdf(false);
       }
@@ -1911,19 +2045,33 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       });
 
       // Save report to phone internal folder (Documents/Gluck_Lernstudio/Parent_Reports) BEFORE sharing to WhatsApp
-      await saveToPhoneSubfolderAndRegister({
-        title: `تقرير طالب (واتساب): ${activeStudent?.name || 'طالب'}`,
-        fileName: `Student_Report_${activeStudent?.name || 'Student'}_${lesson.date || getLocalDateStr()}.txt`,
-        category: 'parent_reports',
-        actionType: 'whatsapp',
-        format: 'txt',
-        textContent: studentReportText,
-        studentId: activeStudent?.id,
-        studentName: activeStudent?.name,
-        groupId: lesson.groupId,
-        groupName: lesson.groupName || lesson.title,
-        recipientPhone: studentContact.hasContact ? studentContact.contact : ''
-      });
+      // P2-13 (review 2026-12-02): a failed save must not kill the send
+      // silently — warn and continue to WhatsApp (the text is in the clipboard).
+      try {
+        await saveToPhoneSubfolderAndRegister({
+          title: `تقرير طالب (واتساب): ${activeStudent?.name || 'طالب'}`,
+          fileName: `Student_Report_${activeStudent?.name || 'Student'}_${lesson.date || getLocalDateStr()}.txt`,
+          category: 'parent_reports',
+          actionType: 'whatsapp',
+          format: 'txt',
+          textContent: studentReportText,
+          studentId: activeStudent?.id,
+          studentName: activeStudent?.name,
+          groupId: lesson.groupId,
+          groupName: lesson.groupName || lesson.title,
+          recipientPhone: studentContact.hasContact ? studentContact.contact : ''
+        });
+      } catch (err) {
+        console.warn('Saving the report copy to the phone failed:', err);
+        await Toast.show({
+          text: _t(
+            'تعذّر حفظ نسخة التقرير على الهاتف — سيتم فتح واتساب بالنص المنسوخ.',
+            'Could not save the report copy on the phone — opening WhatsApp with the copied text.',
+            'Berichtskopie konnte nicht auf dem Telefon gespeichert werden — WhatsApp wird mit dem kopierten Text geöffnet.'
+          ),
+          duration: 'long'
+        }).catch(() => {});
+      }
 
       // Parent portal link: appended at SEND time only, in a local variable —
       // the saved report copy and the clipboard keep the clean text.
@@ -1961,16 +2109,30 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       }
 
       // Save group report to phone internal folder BEFORE sharing on WhatsApp
-      await saveToPhoneSubfolderAndRegister({
-        title: `تقرير مجموعة مجمع (واتساب): ${lesson.groupName || lesson.title || 'مجموعة'}`,
-        fileName: `Group_Report_${lesson.groupName || lesson.title || 'Group'}_${lesson.date || getLocalDateStr()}.txt`,
-        category: 'parent_reports',
-        actionType: 'whatsapp',
-        format: 'txt',
-        textContent: groupText,
-        groupId: lesson.groupId,
-        groupName: lesson.groupName || lesson.title
-      });
+      // P2-13 (review 2026-12-02): a failed save must not kill the send
+      // silently — warn and continue to WhatsApp (the text is in the clipboard).
+      try {
+        await saveToPhoneSubfolderAndRegister({
+          title: `تقرير مجموعة مجمع (واتساب): ${lesson.groupName || lesson.title || 'مجموعة'}`,
+          fileName: `Group_Report_${lesson.groupName || lesson.title || 'Group'}_${lesson.date || getLocalDateStr()}.txt`,
+          category: 'parent_reports',
+          actionType: 'whatsapp',
+          format: 'txt',
+          textContent: groupText,
+          groupId: lesson.groupId,
+          groupName: lesson.groupName || lesson.title
+        });
+      } catch (err) {
+        console.warn('Saving the report copy to the phone failed:', err);
+        await Toast.show({
+          text: _t(
+            'تعذّر حفظ نسخة التقرير على الهاتف — سيتم فتح واتساب بالنص المنسوخ.',
+            'Could not save the report copy on the phone — opening WhatsApp with the copied text.',
+            'Berichtskopie konnte nicht auf dem Telefon gespeichert werden — WhatsApp wird mit dem kopierten Text geöffnet.'
+          ),
+          duration: 'long'
+        }).catch(() => {});
+      }
 
       if (groupWhatsAppLink) {
         let link = groupWhatsAppLink.trim();
@@ -2005,19 +2167,33 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     } catch {}
 
     // Save parent report to phone internal folder BEFORE sharing on WhatsApp
-    await saveToPhoneSubfolderAndRegister({
-      title: `تقرير ولي أمر (واتساب): ${activeStudent?.name || lesson.groupName || 'طالب'}`,
-      fileName: `Parent_Report_${activeStudent?.name || 'Student'}_${lesson.date || getLocalDateStr()}.txt`,
-      category: 'parent_reports',
-      actionType: 'whatsapp',
-      format: 'txt',
-      textContent: finalGeneratedText,
-      studentId: activeStudent?.id,
-      studentName: activeStudent?.name,
-      groupId: lesson.groupId,
-      groupName: lesson.groupName || lesson.title,
-      recipientPhone: parentPhone
-    });
+    // P2-13 (review 2026-12-02): a failed save must not kill the send
+    // silently — warn and continue to WhatsApp (the text is in the clipboard).
+    try {
+      await saveToPhoneSubfolderAndRegister({
+        title: `تقرير ولي أمر (واتساب): ${activeStudent?.name || lesson.groupName || 'طالب'}`,
+        fileName: `Parent_Report_${activeStudent?.name || 'Student'}_${lesson.date || getLocalDateStr()}.txt`,
+        category: 'parent_reports',
+        actionType: 'whatsapp',
+        format: 'txt',
+        textContent: finalGeneratedText,
+        studentId: activeStudent?.id,
+        studentName: activeStudent?.name,
+        groupId: lesson.groupId,
+        groupName: lesson.groupName || lesson.title,
+        recipientPhone: parentPhone
+      });
+    } catch (err) {
+      console.warn('Saving the report copy to the phone failed:', err);
+      await Toast.show({
+        text: _t(
+          'تعذّر حفظ نسخة التقرير على الهاتف — سيتم فتح واتساب بالنص المنسوخ.',
+          'Could not save the report copy on the phone — opening WhatsApp with the copied text.',
+          'Berichtskopie konnte nicht auf dem Telefon gespeichert werden — WhatsApp wird mit dem kopierten Text geöffnet.'
+        ),
+        duration: 'long'
+      }).catch(() => {});
+    }
 
     // Parent portal link: appended at SEND time only, in a local variable —
     // the saved report copy and the clipboard keep the clean text.
@@ -3134,7 +3310,11 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
               className="w-12 h-12 min-h-[48px] bg-surface hover:bg-surface-hover active:scale-95 text-primary rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0 border border-surface-border disabled:opacity-60"
               title={
                 latestStudentCertificate
-                  ? _t('إرسال شهادة الطالب PDF مع التقرير (باللوجو)', 'Send the student certificate PDF with the report (with logo)', 'Zertifikat-PDF mit dem Bericht senden (mit Logo)')
+                  ? _t(
+                      `إرسال شهادة الطالب PDF مع التقرير (باللوجو)${latestCertDateStr ? ` — صادرة في ${latestCertDateStr}` : ''}`,
+                      `Send the student certificate PDF with the report (with logo)${latestCertDateStr ? ` — issued ${latestCertDateStr}` : ''}`,
+                      `Zertifikat-PDF mit dem Bericht senden (mit Logo)${latestCertDateStr ? ` — ausgestellt am ${latestCertDateStr}` : ''}`
+                    )
                   : _t('إنشاء شهادة الطالب PDF وإرسالها مع التقرير', 'Create the student certificate PDF and send it with the report', 'Zertifikat-PDF erstellen und mit dem Bericht senden')
               }
             >
@@ -3192,12 +3372,16 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
           onClose={() => setCertCreatePrefill(null)}
           onCertificateSaved={(cert) => {
             setCertCreatePrefill(null);
-            void shareCertificate(
-              cert,
-              cert.title,
-              cert.recipientName || cert.studentName,
-              'pdf'
-            );
+            // P2-2 (review 2026-12-02): capture the result — a failed share must toast, a success reminds about the report text.
+            void (async () => {
+              const shared = await shareCertificate(
+                cert,
+                cert.title,
+                cert.recipientName || cert.studentName,
+                'pdf'
+              );
+              notifyCertShareResult(shared);
+            })();
           }}
         />
       )}

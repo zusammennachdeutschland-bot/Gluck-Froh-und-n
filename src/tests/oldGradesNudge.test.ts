@@ -24,7 +24,10 @@ import { findStudentsMissingGrades } from '../utils/lessonUtils';
 import {
   getMissingGradesGaps,
   getMissingGradesGapsForReport,
+  createPendingPersistQueue,
+  stableStringify,
 } from '../utils/gradesNudge';
+import type { LessonReport } from '../types';
 
 let passed = 0;
 function check(name: string, fn: () => void): void {
@@ -536,6 +539,103 @@ check('LRC-3: the nine timer/header translation keys are gone', () => {
   ]) {
     assert.ok(!i18nSrc.includes(key), `translation key still present: ${key}`);
   }
+});
+
+// --- 14. P1-2 (review round 3): the grades-nudge gate must not lose edits
+// Push 4 unified the gate but kept ONE pending slot for the three save
+// paths, so (a) Skip replayed a stale snapshot over a newer saved report,
+// and (b) a deferred recordings save overwrote a deferred attendance save
+// — the attendance tap vanished from the stored report (and the portal)
+// while the UI and the sent WhatsApp text still showed it. The fix is a
+// per-kind queue (one pending per kind, latest wins), Skip drains them all
+// (direct first, then recordings), a successful save stamps the sequence
+// and clears the queue, Skip ignores pendings deferred before the last
+// successful save, and persistRecordings spreads the local report into
+// the saved report.
+check('OGN-9a: P1-2 regression — defer attendance then recordings, Skip keeps both', () => {
+  const queue = createPendingPersistQueue();
+  const attendanceReport = {
+    studentAttendance: { s1: 'absent', single: 'absent' },
+    arabicTopicsExplained: 'شرح الدرس',
+  } as LessonReport;
+  // Teacher taps attendance (grades missing) -> deferred ...
+  queue.defer({ kind: 'attendance', report: attendanceReport }, 0);
+  // ... then pastes a recording link -> also deferred (before the fix it
+  // overwrote the single slot and the attendance tap was lost).
+  queue.defer({ kind: 'recordings', r1: 'https://grain.co/r/1', currentText: 'تقرير الواتساب' }, 0);
+  assert.equal(queue.count(), 2, 'both pendings kept — one slot per kind');
+  // Skip drains both, direct first, then recordings (no successful save in between).
+  const drained = queue.drain(0);
+  assert.deepEqual(drained.map((e) => e.kind), ['attendance', 'recordings'], 'direct save runs before recordings');
+  assert.equal(queue.count(), 0, 'queue emptied by drain');
+  // Mirror what Skip + persistRecordings do with the drained pendings: the
+  // direct save stores its snapshot, then the recordings save spreads the
+  // newest local report (which holds the same attendance tap) over it.
+  let stored: Record<string, unknown> = {};
+  for (const pending of drained) {
+    if (pending.kind === 'recordings') {
+      stored = { ...stored, ...(attendanceReport as unknown as Record<string, unknown>), recordingLink: pending.r1 };
+    } else if (pending.report) {
+      stored = { ...(pending.report as unknown as Record<string, unknown>) };
+    }
+  }
+  assert.equal((stored.studentAttendance as Record<string, string>).s1, 'absent', 'stored report keeps the attendance tap');
+  assert.equal(stored.recordingLink, 'https://grain.co/r/1', 'stored report keeps the recording link');
+});
+
+check('OGN-9b: same kind deferred twice — latest snapshot wins, one entry', () => {
+  const queue = createPendingPersistQueue();
+  queue.defer({ kind: 'attendance', report: { studentAttendance: { s1: 'absent' } } as LessonReport }, 0);
+  queue.defer({ kind: 'attendance', report: { studentAttendance: { s1: 'present' } } as LessonReport }, 0);
+  assert.equal(queue.count(), 1, 'one pending per kind');
+  const [only] = queue.drain(0);
+  assert.equal((only.report as LessonReport).studentAttendance?.s1, 'present', 'latest snapshot wins');
+});
+
+check('OGN-9c: pending deferred before a successful save is stale and skipped', () => {
+  const queue = createPendingPersistQueue();
+  queue.defer({ kind: 'explanation', report: { arabicTopicsExplained: 'قديم' } as LessonReport }, 0);
+  // A save succeeded afterwards (sequence 1) — replaying would clobber it.
+  assert.deepEqual(queue.drain(1), [], 'stale pending dropped');
+  // But a pending deferred AFTER that save still runs.
+  queue.defer({ kind: 'explanation', report: { arabicTopicsExplained: 'جديد' } as LessonReport }, 1);
+  const [fresh] = queue.drain(1);
+  assert.equal((fresh.report as LessonReport).arabicTopicsExplained, 'جديد', 'fresh pending runs');
+  queue.clear();
+  assert.equal(queue.count(), 0, 'clear empties the queue');
+});
+
+check('OGN-9d: stableStringify fingerprints content, not key order', () => {
+  assert.equal(
+    stableStringify({ b: 1, a: { d: 4, c: 3 } }),
+    stableStringify({ a: { c: 3, d: 4 }, b: 1 }),
+    'same content, different key order — same fingerprint'
+  );
+  assert.notEqual(
+    stableStringify({ a: 1 }),
+    stableStringify({ a: 2 }),
+    'different content — different fingerprint'
+  );
+  assert.equal(
+    stableStringify([1, { b: 2, a: 1 }]),
+    stableStringify([1, { a: 1, b: 2 }]),
+    'arrays keep order, objects sort keys'
+  );
+});
+
+check('OGN-9e: modal wires the per-kind queue + staleness guard + localReport spread', () => {
+  const reportSrc = src('../components/ArabicParentReportModal.tsx');
+  assert.ok(reportSrc.includes('createPendingPersistQueue'), 'modal uses the per-kind queue');
+  assert.ok(reportSrc.includes('pendingPersistRef.current.defer('), 'defer stores per kind');
+  assert.ok(reportSrc.includes('pendingPersistRef.current.drain(saveSeqRef.current)'), 'Skip drains with the save sequence');
+  assert.ok(reportSrc.includes('pendingPersistRef.current.clear()'), 'gate-pass and dismiss clear the queue');
+  assert.ok(reportSrc.includes('saveSeqRef.current += 1'), 'successful saves stamp the sequence');
+  assert.ok(reportSrc.includes('stableStringify(lesson.report)'), 'newer saved reports stamp the sequence too');
+  // persistRecordings spreads the local report into BOTH saved reports
+  // (updateLesson + saveLessonReport) so a recordings save cannot wipe
+  // local edits; the other two occurrences are the gate's gap check and
+  // the merged-report memo.
+  assert.equal(count(reportSrc, '...(localReport || {})'), 4, 'localReport spread in gate check + both recordings saves + merged memo');
 });
 
 console.log(`\n🎉 ALL OLD-GRADES-NUDGE TESTS PASSED (${passed} checks)!`);

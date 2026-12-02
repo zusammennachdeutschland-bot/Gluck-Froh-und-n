@@ -404,6 +404,52 @@ export const isInventedStored200Fee = (
   return corroboratedPerLessonFee(lesson, student, lessonGroup) === null;
 };
 
+/**
+ * P2-6 (review round 3; Abdo 2026-12-02 "حوّل القديم لـ pending"): a
+ * stored 'paid' entry with no money and no price behind it is "no price",
+ * not a payment. Returns a copy of the map with such entries flipped to
+ * 'pending' (plus the ids that were converted), or the SAME map object
+ * when nothing changed — so callers can skip the write. A truly free
+ * (exempted) lesson is never converted — pass isExempted for it. Handles
+ * both stored shapes: canonical { paymentStatus, amountPaid, amountDue }
+ * and the report map's { status, amount }. An entry is converted only
+ * when its status is 'paid' AND its money (amountPaid ?? amount) is 0
+ * AND its price (amountDue, when present) is 0 — a paid entry with money
+ * moved, or with a price on record, is a real payment and stays paid.
+ * Used by the saveLessonReport choke point, where the per-student fee is
+ * not available — the normalized amountDue is the price signal there.
+ */
+export const convertPaidOnZeroEntriesToPending = (
+  map: Record<string, any> | undefined | null,
+  isExempted: boolean
+): { map: Record<string, any> | undefined; convertedIds: string[] } => {
+  if (!map || typeof map !== 'object' || isExempted) {
+    return { map, convertedIds: [] };
+  }
+  const convertedIds: string[] = [];
+  let next: Record<string, any> | undefined;
+  for (const [stId, entry] of Object.entries(map)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const status = (entry as any).paymentStatus ?? (entry as any).status;
+    if (status !== 'paid') continue;
+    const money = Number((entry as any).amountPaid ?? (entry as any).amount ?? 0);
+    const price = Number((entry as any).amountDue ?? 0);
+    if (money <= 0 && price <= 0) {
+      if (!next) next = { ...map };
+      const flipped: Record<string, any> = { ...(entry as any) };
+      // Flip whichever status key the shape carries — never leave the two
+      // keys disagreeing (readers check either one first).
+      if ('paymentStatus' in flipped) flipped.paymentStatus = 'pending';
+      else flipped.status = 'pending';
+      if ('amountPaid' in flipped) flipped.amountPaid = 0;
+      if ('amount' in flipped) flipped.amount = 0;
+      next[stId] = flipped;
+      convertedIds.push(stId);
+    }
+  }
+  return { map: next ?? map, convertedIds };
+};
+
 export const resolveHistoricalLessonFeeForStudent = (
   lesson: Lesson,
   student: Student,
@@ -477,6 +523,19 @@ export const cleanInvented200FeesForLesson = (
   const lessonGroup = groups.find(
     (g) => g && (g.id === lesson.groupId || (g.name && lesson.groupId && g.name.trim().toLowerCase() === String(lesson.groupId).trim().toLowerCase()))
   );
+  // P2-16 (review round 3): a lesson whose group is GONE (deleted and
+  // purged, so it is not in the groups array at all) has no price on
+  // record to corroborate against — but that proves nothing about the
+  // fee: an original student has no groupHistory entry, so a REAL 200
+  // (e.g. an 800/4 package) would read as "invented" and be zeroed
+  // irreversibly. A missing group makes the fee AMBIGUOUS, not invented
+  // — leave the whole lesson alone. A lesson with no groupId at all is a
+  // private lesson: its price comes from the student, so the normal
+  // corroboration still applies to it.
+  const hasGroupId = Boolean(lesson.groupId && String(lesson.groupId).trim());
+  if (hasGroupId && !lessonGroup) {
+    return { lesson, cleanedEntries: 0 };
+  }
   let cleanedEntries = 0;
   let nextStudentPayments = lesson.studentPayments;
   let nextReportPayments = lesson.report?.studentPayments as Record<string, any> | undefined;

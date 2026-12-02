@@ -28,6 +28,7 @@ import {
   findStudentsMissingGrades,
   type ReportGradesGap,
 } from './lessonUtils';
+import type { LessonReport } from '../types';
 
 export type { ReportGradesGap };
 
@@ -81,4 +82,95 @@ export function getMissingGradesGapsForReport(
     report?.studentExamGrade || {},
     report?.studentPerformance || {}
   );
+}
+
+// ---------------------------------------------------------------------------
+// Deferred-save queue (P1-2, review round 3 — REVIEW-2026-12-02-ar.md).
+//
+// Push 4 unified the nudge gate but kept ONE pending slot for the three
+// save paths in ArabicParentReportModal (recordings / explanation /
+// attendance), so a deferred recordings save overwrote a deferred
+// attendance save — the attendance tap was silently lost — and Skip
+// replayed a stale snapshot over a newer saved report. The queue keeps
+// one pending per kind (latest per kind wins), drains direct report
+// saves first and recordings last, and drops entries deferred before the
+// last successful save (stale: replaying them would clobber newer
+// content with the old snapshot).
+// ---------------------------------------------------------------------------
+
+/** The save paths the grades-nudge gate can defer. */
+export type PendingPersistKind = 'recordings' | 'explanation' | 'attendance';
+
+export interface PendingPersistEntry {
+  kind: PendingPersistKind;
+  /** Monotonic save-sequence at defer time — Skip ignores entries older than the last successful save. */
+  deferredSeq: number;
+  /** Recording-link values, for a deferred recordings save. */
+  r1?: string;
+  r2?: string;
+  /** Generated report text at defer time, for a deferred recordings save. */
+  currentText?: string;
+  /** Full report snapshot, for a deferred direct (explanation / attendance) save. */
+  report?: LessonReport;
+}
+
+export interface PendingPersistQueue {
+  /** Store (or replace, for the same kind) a deferred save. */
+  defer(entry: Omit<PendingPersistEntry, 'deferredSeq'>, seq: number): void;
+  /**
+   * Take every runnable pending in run order — direct report saves first
+   * (in deferral order), then recordings — and empty the queue. Entries
+   * deferred before `lastSuccessfulSaveSeq` are stale and dropped.
+   */
+  drain(lastSuccessfulSaveSeq: number): PendingPersistEntry[];
+  /** Drop every pending (the "Add grades" dismiss). */
+  clear(): void;
+  count(): number;
+}
+
+export function createPendingPersistQueue(): PendingPersistQueue {
+  const byKind = new Map<PendingPersistKind, PendingPersistEntry>();
+  return {
+    defer(entry, seq) {
+      byKind.set(entry.kind, { ...entry, deferredSeq: seq });
+    },
+    drain(lastSuccessfulSaveSeq) {
+      const entries = [...byKind.values()];
+      byKind.clear();
+      const direct = entries.filter((e) => e.kind !== 'recordings');
+      const recordings = entries.filter((e) => e.kind === 'recordings');
+      return [...direct, ...recordings].filter(
+        (e) => e.deferredSeq >= lastSuccessfulSaveSeq
+      );
+    },
+    clear() {
+      byKind.clear();
+    },
+    count() {
+      return byKind.size;
+    },
+  };
+}
+
+/**
+ * Deterministic JSON for change detection — object keys sorted, so equal
+ * content always fingerprints equal regardless of key order (a plain
+ * JSON.stringify would false-positive whenever a round-trip rebuilds the
+ * object with a different key order). Used by the modal to notice a newer
+ * saved report arriving via lesson.report (form save, or a P2P-synced
+ * save from another device) and stamp the save sequence.
+ */
+export function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    const raw = JSON.stringify(value);
+    return raw === undefined ? 'null' : raw;
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(stableStringify).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  return `{${Object.keys(obj)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`)
+    .join(',')}}`;
 }

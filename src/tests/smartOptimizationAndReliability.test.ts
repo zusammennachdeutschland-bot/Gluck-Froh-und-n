@@ -21,6 +21,8 @@ import {
   sendExitProgressCheckpointKeepalive,
   serializeKeepaliveCheckpointBody,
   resetExitCheckpointDedupeForTesting,
+  flushPendingExitCheckpoints,
+  PENDING_EXIT_CHECKPOINT_KEY_PREFIX,
   MAX_KEEPALIVE_PAYLOAD_BYTES
 } from '../shared/homeworkCheckpointSync';
 import {
@@ -42,7 +44,7 @@ import {
   __setHomeworkSyncTransportForTests
 } from '../shared/homeworkStorageSync';
 import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets';
-import type { HomeworkAssignment, HomeworkSubmission } from '../shared/homeworkTypes';
+import type { HomeworkAssignment, HomeworkQuestionResponse, HomeworkSubmission } from '../shared/homeworkTypes';
 import type { LernstudioSet } from '../types/lernstudio';
 
 const testRsaKeyPair = crypto.generateKeyPairSync('rsa', {
@@ -441,6 +443,121 @@ async function runTests(): Promise<void> {
 
       (globalThis as any).fetch = expressFetch;
       pass('2. 40Q quiz sends 1 start + 3 checkpoints + 1 final (Q40 replaces checkpoint); multiple exit events deduplicate to 1 keepalive (<56KB)');
+    }
+
+    // =========================================================================
+    // TEST 2b: P2-23 — failed exit checkpoints are stored locally and retried
+    // =========================================================================
+    {
+      resetExitCheckpointDedupeForTesting();
+      localStorageMock.clear();
+      (globalThis as any).fetch = expressFetch;
+
+      // Own assignment for this block (TEST 2's hw40/responses40 are block-scoped).
+      const hwRetryRes = await expressFetch(`${baseUrl}/api/teacher/assignments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${teacherA.token}` },
+        body: JSON.stringify({
+          id: 'hw_exit_retry_test',
+          shortId: 'CkPtRtry',
+          ownerUid: teacherA.uid,
+          title: 'واجب إعادة محاولة التشيكبوينت',
+          audienceMode: 'open',
+          questionTypes: ['choice_all'],
+          questionCount: 40,
+          targetQuestionCount: 40,
+          setSnapshot: {
+            id: 'set_retry',
+            title: 'Retry Words',
+            category: 'A1',
+            items: Array.from({ length: 40 }, (_, i) => ({
+              id: `wr_${i + 1}`,
+              german: `Wort_${i + 1}`,
+              arabic: `كلمة_${i + 1}`,
+              emoji: '📘'
+            }))
+          }
+        })
+      });
+      assert.equal(hwRetryRes.status, 200);
+      const { assignment: hwRetry } = await hwRetryRes.json();
+      const responses2b: HomeworkQuestionResponse[] = Array.from({ length: 4 }, (_, i) => ({
+        questionId: `q_r_${i + 1}`,
+        questionType: 'choice_all',
+        germanWord: `Wort_${i + 1}`,
+        promptText: '',
+        sentence: '',
+        studentAnswer: `كلمة_${i + 1}`,
+        correctAnswer: `كلمة_${i + 1}`,
+        isCorrect: true,
+        timeSpentSeconds: 2
+      }));
+
+      const exitPayload2b: HomeworkSubmission = {
+        id: 'sub_exit_retry_1',
+        assignmentId: hwRetry.id,
+        ownerUid: teacherA.uid,
+        attemptSecret: 'sec_exit_retry_1',
+        audienceMode: 'open',
+        participantId: 'p_exit_retry_1',
+        studentName: 'سلمى',
+        attemptNumber: 1,
+        status: 'in_progress',
+        startedAt: '2026-11-14T10:00:00.000Z',
+        completedAt: '',
+        timeSpentSeconds: 15,
+        totalQuestions: 40,
+        correctAnswersCount: 3,
+        scorePercentage: 8,
+        score: 3,
+        accuracyPercent: 8,
+        responses: responses2b
+      };
+      const pendingKey1 = `${PENDING_EXIT_CHECKPOINT_KEY_PREFIX}sub_exit_retry_1`;
+
+      // Offline: the keepalive returns false AND the checkpoint is stored.
+      (globalThis as any).navigator.onLine = false;
+      assert.equal(
+        await sendExitProgressCheckpointKeepalive(exitPayload2b, { shortId: 'CkPtRtry' }),
+        false,
+        'offline exit checkpoint must return false'
+      );
+      const storedRaw = localStorageMock.getItem(pendingKey1);
+      assert.ok(storedRaw, 'offline exit checkpoint must be stored locally for retry');
+      const storedBody = JSON.parse(String(storedRaw)).bodyJson as string;
+      assert.ok(storedBody.includes('sub_exit_retry_1'), 'stored checkpoint must carry the submission');
+      assert.equal(JSON.parse(storedBody).status, 'in_progress');
+
+      // Back online: an explicit flush delivers it and clears the store.
+      (globalThis as any).navigator.onLine = true;
+      assert.equal(await flushPendingExitCheckpoints(), 1, 'one stored checkpoint must be delivered on flush');
+      assert.equal(localStorageMock.getItem(pendingKey1), null, 'delivered checkpoint must be cleared');
+
+      // A 5xx failure also stores the checkpoint (not just the offline path).
+      resetExitCheckpointDedupeForTesting();
+      (globalThis as any).fetch = (async () => ({ ok: false, status: 500 })) as unknown as typeof fetch;
+      assert.equal(
+        await sendExitProgressCheckpointKeepalive(
+          { ...exitPayload2b, id: 'sub_exit_retry_2', attemptSecret: 'sec_exit_retry_2' },
+          { shortId: 'CkPtRtry' }
+        ),
+        false,
+        '5xx exit checkpoint must return false'
+      );
+      const pendingKey2 = `${PENDING_EXIT_CHECKPOINT_KEY_PREFIX}sub_exit_retry_2`;
+      assert.ok(
+        localStorageMock.getItem(pendingKey2),
+        '5xx exit checkpoint must be stored locally for retry'
+      );
+
+      // Restore the working fetch and flush the 5xx-stored checkpoint too.
+      (globalThis as any).fetch = expressFetch;
+      assert.equal(await flushPendingExitCheckpoints(), 1, '5xx-stored checkpoint must be delivered on flush');
+      assert.equal(localStorageMock.getItem(pendingKey2), null, 'delivered 5xx checkpoint must be cleared');
+
+      (globalThis as any).navigator.onLine = true;
+      (globalThis as any).fetch = expressFetch;
+      pass('2b. P2-23: failed exit checkpoints (offline / 5xx) are stored locally and re-sent on flush');
     }
 
     // =========================================================================

@@ -77,6 +77,7 @@ import { getRuntimeAppInfo } from './shared/appVersion';
 import {
   fireAppUpdateNotification,
   isUpdateAlertDismissed,
+  markUpdateCheckErrored,
   markUpdateCheckRan,
   requestOpenUpdater,
   setPendingUpdateAlert,
@@ -129,33 +130,54 @@ function MainApp() {
   // throws, never blocks the app.
   useEffect(() => {
     let cancelled = false;
+    // P2-10 (review 2026-12-02): no parallel checks — two quick foreground
+    // returns before the first getRuntimeAppInfo() finishes used to run
+    // two checks at once. The in-flight call's result still applies, so
+    // skipping the second loses nothing.
+    let checkInFlight = false;
     let stateListener: any = null;
     let notifListener: any = null;
 
     const runCheck = async () => {
+      if (checkInFlight) return;
+      checkInFlight = true;
       try {
         const info = await getRuntimeAppInfo();
         if (cancelled || !info.isNative) return;
         const currentBuild = Number.parseInt(info.build, 10);
         if (!Number.isFinite(currentBuild)) return;
         if (!shouldRunUpdateCheck()) return;
-        markUpdateCheckRan();
         const result = await checkForAppUpdate(currentBuild);
         if (cancelled) return;
         if (result.status === 'update-available') {
+          // P2-10: the 1-hour throttle is consumed ONLY by a successful
+          // check — marking it ran BEFORE the check meant a failed
+          // (offline) check burned the whole hour.
+          markUpdateCheckRan();
           const latest = result.latest;
           if (!isUpdateAlertDismissed(latest.versionCode)) {
             setPendingUpdateAlert(latest);
             await fireAppUpdateNotification(latest);
           }
         } else if (result.status === 'up-to-date') {
+          markUpdateCheckRan();
           // He updated (or nothing new): clear any stale pending alert.
           setPendingUpdateAlert(null);
+        } else {
+          // 'error' (offline / GitHub unreachable): leave pending as-is
+          // and do NOT mark the check ran — the next check retries after
+          // minutes, not an hour.
+          markUpdateCheckErrored();
         }
-        // 'error' (offline / GitHub unreachable): leave pending as-is;
-        // the next throttled check retries.
       } catch (err) {
+        // A thrown check is a failed check too: same short retry, no
+        // hour burn.
+        try {
+          markUpdateCheckErrored();
+        } catch {}
         console.warn('App-update background check notice:', err);
+      } finally {
+        checkInFlight = false;
       }
     };
 

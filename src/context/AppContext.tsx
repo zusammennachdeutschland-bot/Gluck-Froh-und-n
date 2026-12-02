@@ -22,11 +22,11 @@ import {
 } from '../services/notificationService';
 import { App as CapacitorApp } from '@capacitor/app';
 import { storage, recordStoragePersistenceFailure } from '../services/storageService';
-import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId, cleanInvented200FeesForLesson } from '../utils/paymentUtils';
+import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId, cleanInvented200FeesForLesson, convertPaidOnZeroEntriesToPending } from '../utils/paymentUtils';
 import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek } from '../utils/scheduleUtils';
 import { formatLocalDate, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
-import { getPrunedLessonIds, addPrunedLessonIds, executeLessonCleanup, analyzeLessonCleanup, formatLocalDateStr, LAST_CLEANUP_DATE_KEY, PRUNED_LESSONS_BACKUP_KEY, repairFutureAutoLessonTombstones, repairFutureAutoLessonTombstonesFromStorage } from '../services/lessonCleanupService';
+import { getPrunedLessonIds, addPrunedLessonIds, executeLessonCleanup, analyzeLessonCleanup, formatLocalDateStr, LAST_CLEANUP_DATE_KEY, PRUNED_LESSONS_BACKUP_KEY, recordLastAutoCleanupSummary, repairFutureAutoLessonTombstones, repairFutureAutoLessonTombstonesFromStorage } from '../services/lessonCleanupService';
 import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicatePaymentsList, checkOverlap, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, buildGroupCycleAnchorFields, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport } from '../utils/lessonUtils';
 import { filterActiveLessonsList, mergeLessonListsMonotonically, normalizeStudentPaymentsForLesson } from '../services/lessonPersistenceEngine';
 import { translations, TranslationKey } from '../i18n/translations';
@@ -6075,6 +6075,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // Idempotent: the main form path already strips before calling.
     const reportToStore = stripAbsentStudentGradesFromReport(report);
 
+    // P2-6 (review round 3; Abdo 2026-12-02 "حوّل القديم لـ pending"): an
+    // old saved 'paid' entry with no money and no price behind it is "no
+    // price", not a payment — return it to pending at the save choke
+    // point, except for a truly free (exempted) lesson. The converted map
+    // feeds every consumer below (stored report, normalized top-level
+    // map, payment-record updater, student status), so a paid-on-0 entry
+    // can no longer create or settle a Finance record either: without
+    // this, a 'paid'/0 entry on the cycle's last lesson would create a
+    // PaymentRecord marked paid for the full bundle price (initPaid falls
+    // back to bundlePrice whenever the entry status is 'paid').
+    const isExemptedLesson =
+      targetLesson.paymentStatus === 'exempted' ||
+      report.paymentStatus === 'exempted';
+    const { map: convertedReportPayments } = convertPaidOnZeroEntriesToPending(report.studentPayments as any, isExemptedLesson);
+    const reportPaymentsForSave = convertedReportPayments ?? report.studentPayments;
+    const { map: convertedStoredPayments } = convertPaidOnZeroEntriesToPending(reportToStore.studentPayments as any, isExemptedLesson);
+    const reportToStoreFinal =
+      convertedStoredPayments !== reportToStore.studentPayments
+        ? { ...reportToStore, studentPayments: convertedStoredPayments as any }
+        : reportToStore;
+
     const targetGroup = groups.find(g => g.id === targetLesson.groupId || (g.name && targetLesson.groupId && g.name.trim().toLowerCase() === targetLesson.groupId.trim().toLowerCase()));
     const targetStudentObj = students.find(s => (targetLesson.studentId && s.id === targetLesson.studentId) || (targetLesson.studentName && s.name === targetLesson.studentName));
     const fullLessonsForCycle = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
@@ -6126,7 +6147,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       const updatedStudentPayments =
         // F-P2-10: never invent a 200 EGP fee for a lesson with no price —
         // unknown amountDue normalizes to 0 ("no fee recorded").
-        normalizeStudentPaymentsForLesson(report.studentPayments as any, students, targetLesson.amountDue ?? 0) || {};
+        normalizeStudentPaymentsForLesson(reportPaymentsForSave as any, students, targetLesson.amountDue ?? 0) || {};
 
       const updated = allLessons.map(l => {
         if (l.id === lessonId) {
@@ -6146,7 +6167,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             recordingLink: report.recordingLink !== undefined ? report.recordingLink : l.recordingLink,
             recordingLink2: report.recordingLink2 !== undefined ? report.recordingLink2 : l.recordingLink2,
             studentPayments: Object.keys(updatedStudentPayments).length > 0 ? updatedStudentPayments : l.studentPayments,
-            report: reportToStore
+            report: reportToStoreFinal
           } as Lesson);
           return stampFieldTimestamps(l, mutated);
         }
@@ -6172,7 +6193,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                 recordingLink: report.recordingLink !== undefined ? report.recordingLink : targetLesson.recordingLink,
                 recordingLink2: report.recordingLink2 !== undefined ? report.recordingLink2 : targetLesson.recordingLink2,
                 studentPayments: Object.keys(updatedStudentPayments).length > 0 ? updatedStudentPayments : targetLesson.studentPayments,
-                report: reportToStore
+                report: reportToStoreFinal
               } as Lesson)
             ),
             ...updated
@@ -6241,7 +6262,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             p.status !== 'paid'
           );
           
-          const stPayChoice = report.studentPayments?.[st.id];
+          const stPayChoice = reportPaymentsForSave?.[st.id];
 
           // Compute how many unbilled lessons this student has right now
           const paidLessonIds = new Set<string>();
@@ -6508,7 +6529,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       const isIndividual = targetLesson.studentId ? s.id === targetLesson.studentId : (!!targetLesson.studentName && s.name === targetLesson.studentName);
 
       if (isGroupMember || isIndividual) {
-        const stPayChoice = report.studentPayments?.[s.id];
+        const stPayChoice = reportPaymentsForSave?.[s.id];
         // If it's a group member, only set paid if this student specifically has paid in stPayChoice
         const newStatus = isGroupMember
           ? (stPayChoice?.status || 'pending')
@@ -7196,7 +7217,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           } as PaymentRecord);
         }
         // Settle any duplicate or lingering pending record for the same student whose lesson IDs are covered
-        if (shouldSettlePendingCycleRecord(p, { studentId: data.studentId, lessonIds: data.lessonIds, lessonDates: data.lessonDates })) {
+        // P2-15 (review round 3): a pending record with no price
+        // (amountDue 0) must never be settled as paid by another cycle's
+        // payment — leave it pending until a price is set.
+        if ((p.amountDue ?? 0) > 0 && shouldSettlePendingCycleRecord(p, { studentId: data.studentId, lessonIds: data.lessonIds, lessonDates: data.lessonDates })) {
           return wrapMutation({
             ...p,
             status: 'paid',
@@ -9378,6 +9402,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setLessons(res.cleanedLessons);
     fullLessonsRef.current = res.cleanedLessons;
     await storage.setItem('dl_lessons', res.cleanedLessons);
+
+    // P2-24: the automatic run only archives locally (no external copy).
+    // Record what it pruned so the cleanup card can show it and warn that
+    // the archive lives on this device only.
+    if (res.prunedCount > 0) {
+      recordLastAutoCleanupSummary({
+        date: formatLocalDateStr(new Date()),
+        prunedCount: res.prunedCount,
+        prunedLessonIds: res.prunedLessons.map((l) => l.id),
+        archiveKey: PRUNED_LESSONS_BACKUP_KEY
+      });
+    }
 
     // Notify auto-sync engine of cleanup
     autoSyncEngine.notifyMutation('lessons', 'cleanup_batch');

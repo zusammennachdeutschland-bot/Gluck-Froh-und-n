@@ -8,6 +8,51 @@ import { storage } from '../services/storageService';
  * Performs silent background backups to persistent local storage (IndexedDB/Storage)
  * keeping up to the configured retention count (e.g. 10 snapshots).
  */
+
+// P2-21 (review 2026-12-02): retention was capped by COUNT only — 10
+// full snapshots with no size cap, all on the same device. The total cap
+// below (20 MB) is the binding constraint: snapshots are dropped oldest
+// first until both the count and the size cap hold. Sizes are UTF-8 byte
+// estimates (TextEncoder), not string lengths.
+export const AUTO_BACKUP_MAX_TOTAL_BYTES = 20 * 1024 * 1024; // 20 MB
+export const AUTO_BACKUP_EXPORT_REMINDER_DAYS = 30;
+export const AUTO_BACKUP_LAST_FAILURE_KEY = 'dl_auto_backup_last_failure';
+export const AUTO_BACKUP_LAST_EXTERNAL_EXPORT_KEY = 'dl_last_external_backup_export';
+export const AUTO_BACKUP_EXPORT_REMINDER_DUE_KEY = 'dl_backup_export_reminder_due';
+
+export type AutoBackupSnapshot = { date: string; timestamp: string; data: string };
+
+export function autoBackupSnapshotByteSize(snapshot: AutoBackupSnapshot): number {
+  try {
+    return new TextEncoder().encode(snapshot.data || '').length;
+  } catch {
+    return (snapshot.data || '').length;
+  }
+}
+
+/** Newest first. Keeps at most maxCount AND at most maxTotalBytes — drops the oldest first. Always keeps at least one snapshot. */
+export function pruneAutoBackupSnapshots(
+  snapshots: AutoBackupSnapshot[],
+  maxCount: number,
+  maxTotalBytes: number = AUTO_BACKUP_MAX_TOTAL_BYTES
+): AutoBackupSnapshot[] {
+  const kept = snapshots.slice(0, Math.max(1, maxCount));
+  let total = kept.reduce((sum, s) => sum + autoBackupSnapshotByteSize(s), 0);
+  while (kept.length > 1 && total > maxTotalBytes) {
+    const dropped = kept.pop();
+    total -= dropped ? autoBackupSnapshotByteSize(dropped) : 0;
+  }
+  return kept;
+}
+
+/** True when no external (off-device) export exists, or the last one is older than 30 days. */
+export function isExternalBackupExportOverdue(lastExportIso: string | null, nowMs: number = Date.now()): boolean {
+  if (!lastExportIso) return true;
+  const last = Date.parse(lastExportIso);
+  if (Number.isNaN(last)) return true;
+  return nowMs - last > AUTO_BACKUP_EXPORT_REMINDER_DAYS * 24 * 60 * 60 * 1000;
+}
+
 export function shouldRunAutomatedBackup(params: {
   todayStr: string;
   lastAutoBackupDate?: string | null;
@@ -103,20 +148,39 @@ export const useAutomatedDailyBackup = () => {
               data: dataStr
             });
 
-            // Enforce retention limit
-            if (historySnapshots.length > retentionCount) {
-              historySnapshots = historySnapshots.slice(0, retentionCount);
-            }
+            // Enforce retention limit: the user-configured count AND the
+            // 20 MB total size cap (P2-21) — oldest snapshots drop first.
+            historySnapshots = pruneAutoBackupSnapshots(historySnapshots, retentionCount);
 
             await storage.setItem('dl_auto_backup_history_snapshots', JSON.stringify(historySnapshots));
           }
 
           // 3. Update last auto backup date marker
           await storage.setItem('dl_last_auto_backup_date', todayStr);
+          // A backup succeeded — any earlier failure flag is stale.
+          await storage.removeItem(AUTO_BACKUP_LAST_FAILURE_KEY).catch(() => {});
+          // Auto backups live on this device only — flag a reminder to
+          // export a copy outside the device if none in 30 days (P2-21).
+          try {
+            if (isExternalBackupExportOverdue(localStorage.getItem(AUTO_BACKUP_LAST_EXTERNAL_EXPORT_KEY))) {
+              localStorage.setItem(AUTO_BACKUP_EXPORT_REMINDER_DUE_KEY, 'true');
+            }
+          } catch {}
           console.log('[Auto Daily Backup] Backup completed and saved to in-storage retention queue.');
         }
       } catch (err) {
         console.warn('[Auto Daily Backup] Failed to execute background backup:', err);
+        // P2-21: a failed backup used to fail silently (console.warn
+        // only) — record it so the Data Health Center can show it.
+        try {
+          await storage.setItem(
+            AUTO_BACKUP_LAST_FAILURE_KEY,
+            JSON.stringify({
+              at: new Date().toISOString(),
+              reason: err instanceof Error ? err.message : String(err)
+            })
+          );
+        } catch {}
       }
     };
 

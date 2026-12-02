@@ -54,7 +54,14 @@ check('crest sits inside the captured element, solid medallion', () => {
   const branchAt = rendererSrc.indexOf('{isCustomBg ? (');
   assert.ok(crestAt > 0 && branchAt > 0 && crestAt < branchAt, 'Crest must render inside the capture container, above the templates');
   assert.ok(rendererSrc.includes('showFrameRing={false}'), 'Solid dark medallion (no radial gradient) so the white crest stays crisp in the html2canvas export');
-  assert.ok(rendererSrc.includes('absolute top-2 left-1/2'), 'Crest is a top-centre seal over the top border');
+  // P2-3 (review 2026-12-02): the crest is a top-RIGHT corner seal below
+  // the corner ornaments (top-16 clears the tallest top-7 + 32px
+  // ornament), at size md (96–112px) — the old top-centre spot sat exactly
+  // on the Classic gold Award circle, and the old card size (56–64px) was
+  // under 5% of the 1200px export and looked tiny on A4.
+  assert.ok(rendererSrc.includes('absolute top-16 right-6'), 'Crest is a top-right corner seal, clear of the centred emblem and the corner ornaments');
+  assert.ok(rendererSrc.includes('TeacherCrestLogo size="md"'), 'Crest is size md (96–112px) so the seal reads on A4');
+  assert.ok(!rendererSrc.includes('absolute top-2 left-1/2'), 'Crest must NOT sit top-centre over the template emblem anymore');
 });
 check('no certificate template bypasses the renderer crest', () => {
   // Every template renders through CertificateRenderer (the only export
@@ -91,7 +98,11 @@ check('create flow auto-shares the fresh PDF on save', () => {
   assert.ok(reportSrc.includes('onCertificateSaved'), 'Create modal must report the saved certificate back');
   const savedAt = reportSrc.indexOf('onCertificateSaved={(cert)');
   assert.ok(savedAt > 0, 'onCertificateSaved handler must exist on the report screen');
-  const savedBody = reportSrc.slice(savedAt, savedAt + 400);
+  // P2-2 (review 2026-12-02): the handler now captures shareCertificate's
+  // boolean and toasts on failure, so the share call sits ~150 chars
+  // further down than the old bare `void shareCertificate(` form — the
+  // window is 600, still inside this one handler.
+  const savedBody = reportSrc.slice(savedAt, savedAt + 600);
   assert.ok(savedBody.includes("shareCertificate("), 'Fresh certificate must be shared as PDF right after save');
   assert.ok(savedBody.includes("'pdf'"), 'Fresh certificate must be shared as PDF, not PNG');
 });

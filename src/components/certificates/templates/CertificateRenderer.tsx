@@ -38,12 +38,19 @@ export const CertificateRenderer: React.FC<CertificateRendererProps> = ({
       className={`w-full ${hasCustomMaxWidth ? '' : 'max-w-4xl'} mx-auto overflow-hidden rounded-xl shadow-lg relative ${className}`}
     >
       {/* Teacher crest seal (2026-12-01, Abdo: the certificate PDF carries
-          his logo): absolute top-centre seal over the top border, INSIDE
-          the captured element so html2canvas includes it in every PDF/PNG
-          export. Solid dark medallion (showFrameRing=false) — no radial
-          gradient, so the white crest stays crisp in the export. */}
-      <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 pointer-events-none" aria-hidden="true">
-        <TeacherCrestLogo size="card" showFrameRing={false} />
+          his logo): a seal at the top-right corner, INSIDE the captured
+          element so html2canvas includes it in every PDF/PNG export. It
+          sits BELOW the corner ornaments (top-16 clears the tallest
+          top-7 + 32px ornament) and clear of every template's centred
+          emblem/title — the old top-centre spot (top-2 left-1/2) sat
+          exactly on top of the Classic gold Award circle and looked like
+          two circles on top of each other (P2-3, review 2026-12-02).
+          Size md (96–112px, ~9% of the 1200px export) so the seal reads
+          on A4 — the old card size (56–64px) was under 5% and looked
+          tiny in the PDF. Solid dark medallion (showFrameRing=false) —
+          no radial gradient, so the white crest stays crisp. */}
+      <div className="absolute top-16 right-6 z-20 pointer-events-none" aria-hidden="true">
+        <TeacherCrestLogo size="md" showFrameRing={false} />
       </div>
       {isCustomBg ? (
         <CustomAIBackgroundTemplate certificate={certificate} />

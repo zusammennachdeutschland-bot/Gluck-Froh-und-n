@@ -40,6 +40,10 @@
  *   when the total is genuinely unknown), and the Java request sends
  *   `Accept-Encoding: identity` so transparent gzip cannot strip the
  *   Content-Length.
+ * - AU-12 (P2-25, 2026-12-02, Abdo: "تذكير بعد 7 أيام"): dismissing the
+ *   banner is quiet for 7 days, then one gentle reminder (banner + badge
+ *   come back once); re-dismissing restarts the 7-day clock; the OS
+ *   notification still fires at most once per version.
  *
  * The native install itself cannot run under tsx/jsdom — it is kept thin
  * (download + intent only) and is verified on a real device only.
@@ -68,14 +72,20 @@ import {
   resolveDownloadTotal
 } from '../shared/appUpdateInstallerPlugin';
 import {
+  UPDATE_ALERT_CHECK_ERROR_RETRY_MS,
   UPDATE_ALERT_CHECK_THROTTLE_MS,
+  UPDATE_ALERT_LAST_CHECK_ERROR_KEY,
   UPDATE_ALERT_LAST_CHECK_KEY,
+  UPDATE_ALERT_REMINDER_DELAY_MS,
+  getUpdateAlertDismissedAt,
   isUpdateAlertDismissed,
   markUpdateAlertDismissed,
   markUpdateAlertNotified,
+  markUpdateCheckErrored,
   markUpdateCheckRan,
   shouldNotifyForVersion,
   shouldRunUpdateCheck,
+  updateAlertDismissedAtKey,
   updateAlertDismissedKey,
   updateAlertNotifiedKey,
   wasUpdateAlertNotified
@@ -465,6 +475,129 @@ async function runAppUpdateTests() {
   assert.ok(javaSrc.includes('Accept-Encoding'), 'native request sets Accept-Encoding');
   assert.ok(javaSrc.includes('"identity"'), 'native request asks for identity encoding');
   console.log('✅ [AU-10] Progress bar always shows: "X of Y · N%" when known, indeterminate + MB when not');
+
+  // AU-11 (P2-9 Java edges + P2-10 throttle-on-error, review 2026-12-02).
+  console.log('Testing [AU-11] Java updater edges + failed check must not burn the hour...');
+  // P2-10, behaviourally: a failed check retries after minutes, not an hour.
+  const storeG1a = fakeStorage();
+  const t0G1 = 2_000_000;
+  assert.equal(shouldRunUpdateCheck(t0G1, storeG1a), true, 'no previous check → run');
+  markUpdateCheckErrored(t0G1, storeG1a);
+  assert.equal(storeG1a.getItem(UPDATE_ALERT_LAST_CHECK_ERROR_KEY), '2000000');
+  assert.equal(
+    shouldRunUpdateCheck(t0G1 + 60 * 1000, storeG1a),
+    false,
+    '1 min after a failed check → still cooling down'
+  );
+  assert.equal(
+    shouldRunUpdateCheck(t0G1 + UPDATE_ALERT_CHECK_ERROR_RETRY_MS, storeG1a),
+    true,
+    '5 min after a failed check → retry (not an hour later)'
+  );
+  // A successful check within the hour still gates, even once the error
+  // window has passed.
+  const storeG1b = fakeStorage();
+  markUpdateCheckRan(t0G1, storeG1b);
+  markUpdateCheckErrored(t0G1 + 10 * 60 * 1000, storeG1b);
+  assert.equal(
+    shouldRunUpdateCheck(t0G1 + 10 * 60 * 1000 + UPDATE_ALERT_CHECK_ERROR_RETRY_MS, storeG1b),
+    false,
+    'error window passed but a success 15 min ago still throttles'
+  );
+  assert.equal(
+    shouldRunUpdateCheck(t0G1 + UPDATE_ALERT_CHECK_THROTTLE_MS, storeG1b),
+    true,
+    'an hour after the success → run again'
+  );
+  // P2-10, watcher wiring (structural pins on App.tsx): the hour mark is
+  // only written AFTER a successful check, a failed check records the
+  // short retry, and parallel checks are guarded.
+  const appSrc2 = readFileSync(join(repoRoot, 'src', 'App.tsx'), 'utf8');
+  assert.ok(appSrc2.includes('markUpdateCheckErrored'), 'watcher records a failed check for the short retry');
+  assert.ok(appSrc2.includes('checkInFlight'), 'watcher guards against parallel checks');
+  assert.ok(
+    appSrc2.indexOf('checkForAppUpdate(currentBuild)') <
+      appSrc2.indexOf('markUpdateCheckRan()'),
+    'the hour mark is written only after the check succeeded, never before it'
+  );
+  // P2-9, Java edges (structural pins — no javac on this box, CI verifies
+  // the compile): stale APK deleted on non-200, atomic one-download
+  // guard, Activity captured once, late cancel cannot delete a finished
+  // APK, and the failure path never deletes a finished APK.
+  assert.ok(javaSrc.includes('AtomicBoolean'), 'one-download guard is atomic');
+  assert.ok(javaSrc.includes('compareAndSet(false, true)'), 'guard is a single atomic check-and-set');
+  assert.ok(javaSrc.includes('downloadInProgress.get()'), 'cancel path reads the atomic guard');
+  assert.ok(javaSrc.includes('Activity activity = getActivity()'), 'progress emit captures the Activity once');
+  assert.ok(javaSrc.includes('downloadCompleted'), 'download tracks completion for the late-cancel race');
+  assert.ok(
+    javaSrc.includes('Download finished before late cancel'),
+    'a cancel after the last chunk is ignored, not treated as a cancel'
+  );
+  assert.ok(javaSrc.includes('if (!downloadCompleted) outFile.delete()'), 'failure path never deletes a finished APK');
+  // The non-200 branch deletes the stale file: the delete must sit in the
+  // same branch as the HTTP-code reject.
+  const non200Idx = javaSrc.indexOf('Server returned HTTP');
+  assert.ok(non200Idx > 0, 'non-200 branch exists');
+  assert.ok(
+    javaSrc.lastIndexOf('outFile.delete()', non200Idx) >
+      javaSrc.lastIndexOf('HTTP_OK', non200Idx),
+    'non-200 branch deletes any stale APK before returning'
+  );
+  console.log('✅ [AU-11] Failed check retries after minutes; Java edges pinned (non-200 stale delete, atomic guard, single Activity capture, late cancel ignored)');
+
+  // AU-12 (P2-25, 2026-12-02, Abdo: "تذكير بعد 7 أيام"): dismissing the
+  // banner is not forever — one gentle reminder 7 days later. Pure
+  // helpers with a fake storage + a fake clock (explicit `now`).
+  console.log('Testing [AU-12] dismiss reminder — one gentle reminder after 7 days...');
+  const store3 = fakeStorage();
+  const T0 = 1_800_000_000_000;
+  const DAY = 24 * 60 * 60 * 1000;
+  assert.equal(UPDATE_ALERT_REMINDER_DELAY_MS, 7 * DAY, 'reminder delay is 7 days');
+  // Fresh version: notify, not dismissed, no timestamp yet.
+  assert.equal(shouldNotifyForVersion(780, store3, T0), true);
+  assert.equal(isUpdateAlertDismissed(780, store3, T0), false);
+  assert.equal(getUpdateAlertDismissedAt(780, store3), null);
+  // Dismiss at T0: quiet, timestamp recorded.
+  markUpdateAlertDismissed(780, store3, T0);
+  assert.equal(isUpdateAlertDismissed(780, store3, T0), true);
+  assert.equal(shouldNotifyForVersion(780, store3, T0), false);
+  assert.equal(getUpdateAlertDismissedAt(780, store3), T0);
+  // Still quiet 6 days later (and 1 ms before the 7-day mark).
+  assert.equal(shouldNotifyForVersion(780, store3, T0 + 6 * DAY), false);
+  assert.equal(isUpdateAlertDismissed(780, store3, T0 + 7 * DAY - 1), true);
+  assert.equal(shouldNotifyForVersion(780, store3, T0 + 7 * DAY - 1), false);
+  // At exactly 7 days the dismiss expires: the reminder is due.
+  assert.equal(isUpdateAlertDismissed(780, store3, T0 + 7 * DAY), false);
+  assert.equal(shouldNotifyForVersion(780, store3, T0 + 7 * DAY), true);
+  // Dismiss the reminder again at T0 + 7d: quiet for another 7 days.
+  markUpdateAlertDismissed(780, store3, T0 + 7 * DAY);
+  assert.equal(getUpdateAlertDismissedAt(780, store3), T0 + 7 * DAY);
+  assert.equal(shouldNotifyForVersion(780, store3, T0 + 13 * DAY), false);
+  assert.equal(shouldNotifyForVersion(780, store3, T0 + 14 * DAY), true);
+  // A notified version never re-notifies even after the reminder is due
+  // (the reminder is banner-only in the normal flow).
+  markUpdateAlertNotified(780, store3);
+  assert.equal(shouldNotifyForVersion(780, store3, T0 + 14 * DAY), false);
+  // Legacy dismiss (flag with no timestamp — recorded before this fix):
+  // age unknown, so the reminder is due rather than staying silent.
+  const store4 = fakeStorage();
+  store4.setItem(updateAlertDismissedKey(781), '1');
+  assert.equal(getUpdateAlertDismissedAt(781, store4), null);
+  assert.equal(isUpdateAlertDismissed(781, store4, T0), false);
+  assert.equal(shouldNotifyForVersion(781, store4, T0), true);
+  // An invalid timestamp is treated the same as missing.
+  store4.setItem(updateAlertDismissedKey(782), '1');
+  store4.setItem(updateAlertDismissedAtKey(782), 'not-a-number');
+  assert.equal(getUpdateAlertDismissedAt(782, store4), null);
+  assert.equal(isUpdateAlertDismissed(782, store4, T0), false);
+  // Dismissed-at keys are per-version.
+  assert.ok(updateAlertDismissedAtKey(780) !== updateAlertDismissedAtKey(781), 'dismissed-at keys are per-version');
+  assert.ok(updateAlertDismissedAtKey(780).includes('780'), 'dismissed-at key names the version');
+  // Structural pin: the App.tsx watcher gates the pending alert on the
+  // (now time-aware) dismiss check, so the reminder needs no new wiring —
+  // the next throttled check re-shows the banner + badge after 7 days.
+  assert.ok(appSrc.includes('isUpdateAlertDismissed'), 'watcher gates the pending alert on the dismiss check');
+  console.log('✅ [AU-12] Dismiss is quiet for 7 days, then one reminder; re-dismiss restarts the clock');
 
   console.log('================================================================================');
   console.log('🎉 ALL IN-APP UPDATER TESTS PASSED!');

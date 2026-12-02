@@ -5,8 +5,9 @@
  * Shown only while a newer build is pending (usePendingUpdateAlert).
  * - "تحديث" opens Settings → About & Version (the updater card).
  * - The X dismisses for THIS version only ("later") — a newer build will
- *   alert again. Dismissing never blocks the OS notification for a future
- *   version, and updating clears the banner on the next check.
+ *   alert again, and one gentle reminder returns 7 days after the dismiss
+ *   (P2-25, 2026-12-02). Dismissing never blocks the OS notification for a
+ *   future version, and updating clears the banner on the next check.
  */
 import React from 'react';
 import { Download, X } from 'lucide-react';

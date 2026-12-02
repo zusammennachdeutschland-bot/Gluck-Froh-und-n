@@ -129,9 +129,21 @@ check('P2-3: present offline + no entry + fee 0 => pending/0 (no price, no defau
   );
 });
 
-check('P2-3: present offline + prefilled paid amount 0 + fee 0 => paid/0 (explicit entry still wins)', () => {
+// P2-6 (review round 3; Abdo 2026-12-02 "حوّل القديم لـ pending"): the
+// old "explicit entry still wins" rule no longer applies to a paid entry
+// with no money and no fee behind it — that is "no price", not a
+// payment, so it returns to pending. A truly free (exempted) lesson is
+// the only exception.
+check('P2-6: present offline + prefilled paid amount 0 + fee 0 => pending/0 (no price, not a payment)', () => {
   assert.deepEqual(
     resolveAbsentSafeStudentPayment('present', { status: 'paid', amount: 0 }, true, 0),
+    { status: 'pending', amount: 0 }
+  );
+});
+
+check('P2-6: present offline + prefilled paid amount 0 + fee 0 + exempted => paid/0 (truly free lesson)', () => {
+  assert.deepEqual(
+    resolveAbsentSafeStudentPayment('present', { status: 'paid', amount: 0 }, true, 0, true),
     { status: 'paid', amount: 0 }
   );
 });

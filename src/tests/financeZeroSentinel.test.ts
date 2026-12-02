@@ -6,7 +6,8 @@ import {
   resolveHistoricalLessonFeeForStudent,
   corroboratedPerLessonFee,
   isInventedStored200Fee,
-  cleanInvented200FeesForLesson
+  cleanInvented200FeesForLesson,
+  convertPaidOnZeroEntriesToPending
 } from '../utils/paymentUtils';
 import { resolveEffectiveLessonPaid } from '../utils/lessonUtils';
 
@@ -189,6 +190,73 @@ check('P2-5 cleaner: idempotent — second run changes nothing', () => {
   assert.equal(second.lesson, first.lesson);
 });
 
+// ------------------------------------------------- P2-16: deleted group => ambiguous, left alone
+check('P2-16 cleaner: a 200 in a lesson whose group is deleted is AMBIGUOUS, left alone', () => {
+  const lesson = lessonWith({
+    amountDue: 200,
+    studentPayments: { st_1: { studentId: 'st_1', paymentStatus: 'pending', amountPaid: 0, amountDue: 200 } },
+    report: { studentPayments: { st_1: { status: 'pending', amount: 200 } } }
+  });
+  // g_old is NOT in the groups array at all — the group was deleted, so
+  // no price on record can corroborate the fee, but that proves nothing:
+  // an original student has no groupHistory entry, so a REAL 200 (e.g. an
+  // 800/4 package) would read as "invented". Leave the whole lesson alone.
+  const { lesson: cleaned, cleanedEntries } = cleanInvented200FeesForLesson(lesson, [stNoHistory], []);
+  assert.equal(cleanedEntries, 0);
+  assert.equal(cleaned, lesson);
+  assert.equal(cleaned.amountDue, 200);
+});
+
+check('P2-16 cleaner: a private lesson (no groupId) still cleans an uncorroborated 200', () => {
+  const lesson = lessonWith({
+    groupId: undefined,
+    groupName: undefined,
+    amountDue: 200,
+    studentPayments: { st_1: { studentId: 'st_1', paymentStatus: 'pending', amountPaid: 0, amountDue: 200 } }
+  });
+  const { lesson: cleaned, cleanedEntries } = cleanInvented200FeesForLesson(lesson, [stNoHistory], []);
+  assert.equal(cleanedEntries, 2);
+  assert.equal(cleaned.amountDue, 0);
+  assert.equal((cleaned.studentPayments as any).st_1.amountDue, 0);
+});
+
+// ------------------------------------------------------- P2-6: paid-on-0 -> pending
+check('P2-6: convertPaidOnZeroEntriesToPending flips paid/0/0 to pending, keeps real payments (canonical shape)', () => {
+  const map: any = {
+    st_1: { studentId: 'st_1', paymentStatus: 'paid', amountPaid: 0, amountDue: 0 },
+    st_2: { studentId: 'st_2', paymentStatus: 'paid', amountPaid: 200, amountDue: 200 },
+    st_3: { studentId: 'st_3', paymentStatus: 'paid', amountPaid: 0, amountDue: 200 },
+    st_4: { studentId: 'st_4', paymentStatus: 'pending', amountPaid: 0, amountDue: 0 }
+  };
+  const { map: out, convertedIds } = convertPaidOnZeroEntriesToPending(map, false);
+  assert.deepEqual(convertedIds, ['st_1']);
+  assert.equal((out as any).st_1.paymentStatus, 'pending');
+  assert.equal((out as any).st_1.amountPaid, 0);
+  assert.equal((out as any).st_2.paymentStatus, 'paid');
+  assert.equal((out as any).st_3.paymentStatus, 'paid');
+  assert.equal((out as any).st_4.paymentStatus, 'pending');
+  assert.notEqual(out, map);
+});
+
+check('P2-6: convertPaidOnZeroEntriesToPending flips the report shape, never touches an exempted lesson', () => {
+  const map: any = {
+    st_1: { status: 'paid', amount: 0 },
+    st_2: { status: 'paid', amount: 150 }
+  };
+  const { map: out, convertedIds } = convertPaidOnZeroEntriesToPending(map, false);
+  assert.deepEqual(convertedIds, ['st_1']);
+  assert.equal((out as any).st_1.status, 'pending');
+  assert.equal((out as any).st_1.amount, 0);
+  assert.equal((out as any).st_2.status, 'paid');
+  const exempted = convertPaidOnZeroEntriesToPending(map, true);
+  assert.deepEqual(exempted.convertedIds, []);
+  assert.equal(exempted.map, map);
+  const cleanInput: any = { st_2: { status: 'paid', amount: 150 } };
+  const clean = convertPaidOnZeroEntriesToPending(cleanInput, false);
+  assert.deepEqual(clean.convertedIds, []);
+  assert.equal(clean.map, cleanInput);
+});
+
 // ------------------------------------------------- P2-3: offline default, price-aware
 check('P2-3: offline fresh lesson with no priced student does NOT default to paid', () => {
   assert.equal(
@@ -311,6 +379,55 @@ check('P2-6: PaymentAlertsCard no longer claims the app assumes 2400', () => {
   assert.ok(alerts.includes('مش بيحسب أي مبلغ'), 'the hint must say the app charges nothing without a price');
 });
 
+check('P2-6: saveLessonReport converts old paid-on-0 entries at the choke point', () => {
+  assert.ok(
+    appContext.includes('convertPaidOnZeroEntriesToPending(report.studentPayments as any, isExemptedLesson)'),
+    'saveLessonReport must convert the report map before storing'
+  );
+  assert.ok(
+    appContext.includes('convertPaidOnZeroEntriesToPending(reportToStore.studentPayments as any, isExemptedLesson)'),
+    'the stored report map must be converted too'
+  );
+  assert.ok(
+    appContext.includes('normalizeStudentPaymentsForLesson(reportPaymentsForSave as any, students, targetLesson.amountDue ?? 0)'),
+    'the normalized top-level map must come from the converted map'
+  );
+  assert.ok(
+    appContext.includes('report: reportToStoreFinal'),
+    'the stored report must carry the converted map'
+  );
+  assert.ok(
+    appContext.includes('const stPayChoice = reportPaymentsForSave?.[st.id];'),
+    'the payment-record updater must read the converted map (a paid/0 entry must not create a paid bundle record)'
+  );
+  assert.ok(
+    appContext.includes('const stPayChoice = reportPaymentsForSave?.[s.id];'),
+    'the student status update must read the converted map'
+  );
+});
+
+check('P2-6: modal save passes the exempted flag to the resolver and converts old entries on open', () => {
+  assert.ok(
+    modal.includes('isExempted?: boolean'),
+    'resolveAbsentSafeStudentPayment must accept the exempted flag'
+  );
+  assert.ok(
+    modal.includes("if (status === 'paid' && amount <= 0 && !isExempted)"),
+    'the resolver must return a paid-on-0 entry to pending unless exempted'
+  );
+  assert.ok(
+    modal.includes('isOldPaidOnZero'),
+    'buildInitialStudentPayments must convert old paid-on-0 entries on open'
+  );
+});
+
+check('P2-15: markCyclePaymentPaid settlement branch skips a 0-amount pending record', () => {
+  assert.ok(
+    appContext.includes('if ((p.amountDue ?? 0) > 0 && shouldSettlePendingCycleRecord('),
+    'the settlement branch must skip records with amountDue <= 0'
+  );
+});
+
 check('P2-4: portal shows an honest "fee not set yet" state, not a bare pending badge', () => {
   assert.ok(portal.includes('paymentNoPrice'), 'the page must compute a no-price state');
   assert.ok(portal.includes("paymentNoPrice: 'الرسوم لم تُحدَّد بعد'"), 'Arabic no-price label must exist');
@@ -318,11 +435,11 @@ check('P2-4: portal shows an honest "fee not set yet" state, not a bare pending 
   assert.ok(portal.includes("paymentNoPrice: 'Fee not set yet'"), 'English no-price label must exist');
   assert.ok(portal.includes('paymentNoPriceSub'), 'the explanation line must exist');
   assert.ok(
-    portal.includes('dto.payment.amountDue <= 0'),
+    portal.includes('paymentAmountDue <= 0'),
     'the no-price state must key on a 0/missing amount'
   );
   assert.ok(
-    portal.includes('dto.payment.amountDue > 0 ? ('),
+    portal.includes('paymentAmountDue > 0 ? ('),
     'the "I paid" button must stay gated on a real amount due'
   );
 });

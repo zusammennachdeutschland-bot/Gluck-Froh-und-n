@@ -69,6 +69,9 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
   // Health Stats
   const [healthyRecordsCount, setHealthyRecordsCount] = useState(0);
   const [storageUsedMb, setStorageUsedMb] = useState(0);
+  // P2-21 (review 2026-12-02): a failed automatic backup used to fail
+  // silently (console.warn only) — surface it here.
+  const [autoBackupFailure, setAutoBackupFailure] = useState<{ at: string; reason: string } | null>(null);
 
   // Interactive Modals
   const [viewCategory, setViewCategory] = useState<OrphanCategoryType | null>(null);
@@ -199,6 +202,26 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
   useEffect(() => {
     scanDatabaseAsync();
   }, [scanDatabaseAsync]);
+
+  // P2-21: read the automatic-backup failure flag (written by
+  // useAutomatedDailyBackup; cleared on the next successful backup).
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { storage } = await import('../services/storageService');
+        const failureRaw = await storage.getItem('dl_auto_backup_last_failure');
+        if (cancelled || !failureRaw) return;
+        const parsed = typeof failureRaw === 'string' ? JSON.parse(failureRaw) : failureRaw;
+        if (parsed && typeof parsed.at === 'string') {
+          setAutoBackupFailure({ at: parsed.at, reason: String(parsed.reason || '') });
+        }
+      } catch {}
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Calculated totals
   const totalOrphanedRecords = useMemo(() => {
@@ -744,6 +767,25 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>{healthData.completeStudentsCount} {_t('طالب مكتمل البيانات', 'Students with complete data', 'Schüler mit vollständigen Daten')}</span>
             </div>
+
+            {/* Automatic backup failure (P2-21) */}
+            {autoBackupFailure && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-bold text-xs">
+                  <AlertTriangle className="w-4 h-4" />
+                  <span>{_t('فشل آخر نسخة احتياطية تلقائية — لم تُحفظ', 'Last automatic backup failed — nothing was saved', 'Letzte automatische Sicherung fehlgeschlagen — nichts gespeichert')}</span>
+                </div>
+                <div className="p-2 bg-amber-500/10 border border-amber-500/30 rounded-lg text-xs text-text-main">
+                  {_t(
+                    'النسخ التلقائية على جهازك بس، وآخر محاولة فشلت — صدّر نسخة برّه الجهاز من مركز النسخ الاحتياطي.',
+                    'Automatic backups stay on this device only, and the last attempt failed — export a copy outside the device from the Backup Center.',
+                    'Automatische Sicherungen bleiben nur auf diesem Gerät, und der letzte Versuch ist fehlgeschlagen — exportiere eine Kopie aus dem Backup-Center.'
+                  )}
+                  {autoBackupFailure.at ? ` · ${new Date(autoBackupFailure.at).toLocaleDateString()}` : ''}
+                  {autoBackupFailure.reason ? ` — ${autoBackupFailure.reason}` : ''}
+                </div>
+              </div>
+            )}
 
             {/* Missing Parent Phone (Students) */}
             {healthData.studentsWithoutParentPhone.length > 0 && (
