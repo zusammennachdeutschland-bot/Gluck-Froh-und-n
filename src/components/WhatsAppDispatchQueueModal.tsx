@@ -712,7 +712,11 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   const pendingCount = Math.max(0, totalCount - sentCount - skippedCount);
   const noNumberCount = queueStudents.filter(st => !getQueueStudentContact(st).hasContact).length;
   const percentComplete = totalCount > 0 ? Math.round((sentCount / totalCount) * 100) : 0;
-  const isAllDone = totalCount > 0 && sentCount + skippedCount === totalCount;
+  // Success-card truth (2026-12-02, Abdo's screenshot): "Alle Berichte
+  // gesendet!" must only claim a full SEND. Skipped students used to count
+  // as done, so an all-skipped queue showed "all sent" with 0 sent.
+  const isAllSent = totalCount > 0 && sentCount === totalCount;
+  const isAllResolved = totalCount > 0 && sentCount + skippedCount === totalCount;
 
   // Count how many were already dispatched outside
   const alreadyDispatchedCount = useMemo(() => {
@@ -1123,21 +1127,23 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
   return (
     <div 
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-3 overflow-hidden animate-fade-in"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start justify-center overflow-hidden animate-fade-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div 
-        className="bg-surface border border-surface-border w-full max-w-4xl rounded-2xl shadow-2xl flex flex-col max-h-[96vh] h-auto overflow-hidden animate-scale-up"
+        className="bg-surface border border-surface-border w-full max-w-4xl rounded-b-3xl shadow-2xl flex flex-col max-h-[96vh] h-auto overflow-hidden animate-scale-up"
         dir={language === 'ar' ? 'rtl' : 'ltr'}
       >
+        {/* Top-anchored sheet: drag handle, rounded bottom corners only */}
+        <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-300 dark:bg-slate-600" aria-hidden="true" />
         {/* COMPACT TOP HEADER (< 85px total height) */}
-        <div className="bg-surface px-3 py-2 sm:px-5 sm:py-2.5 border-b border-surface-border shrink-0 space-y-1.5">
+        <div className="bg-surface px-2.5 py-2 sm:px-4 sm:py-2 border-b border-surface-border shrink-0 space-y-1">
           {/* Top Title & Progress Counter */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <div className="p-1.5 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 rounded-lg shrink-0">
+              <div className="p-1.5 bg-primary/15 text-primary rounded-lg shrink-0">
                 <Flame className="w-4 h-4" />
               </div>
               <div className="min-w-0 flex items-center gap-2 flex-wrap">
@@ -1146,11 +1152,11 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                     ? _t('🌅 تأكيد مواعيد اليوم', '🌅 Confirm Today\'s Lessons', '🌅 Heutige Termine bestätigen')
                     : _t('طابور الواتساب ⚡', 'WhatsApp Queue ⚡', 'WhatsApp-Warteschlange ⚡')}
                 </h2>
-                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-primary/15 text-primary">
                   {sentCount}/{totalCount} ({percentComplete}%)
                 </span>
                 {alreadyDispatchedCount > 0 && (
-                  <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-1.5 py-0.2 rounded-md hidden sm:inline-flex items-center gap-1">
+                  <span className="text-[10px] font-bold text-primary bg-primary/10 px-1.5 py-0.2 rounded-md hidden sm:inline-flex items-center gap-1">
                     <CheckCircle2 className="w-3 h-3" />
                     <span>متزامن: {alreadyDispatchedCount} مرسل</span>
                   </span>
@@ -1171,7 +1177,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
           {/* Slim Progress Bar */}
           <div className="w-full bg-slate-200 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
             <div 
-              className="bg-emerald-500 h-1.5 rounded-full transition-all duration-300"
+              className="bg-primary h-1.5 rounded-full transition-all duration-300"
               style={{ width: `${percentComplete}%` }}
             />
           </div>
@@ -1182,7 +1188,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 lesson reminder — one tap in the morning, no choices. */}
             {morningMode ? (
               <div className="inline-flex items-center gap-1.5 flex-wrap">
-                <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white font-black shadow-2xs text-[11px]">
+                <span className="px-2 py-0.5 rounded-md bg-primary text-white font-black shadow-2xs text-[11px]">
                   ⭐ {_t('اليوم', 'Today', 'Heute')} • {formatArabicDateDisplay(effectiveDateStr === 'all' ? getLocalDateStr() : effectiveDateStr)}
                 </span>
                 <span className="px-2 py-0.5 rounded-md bg-surface-hover border border-surface-border text-[11px] font-bold text-text-main">
@@ -1233,7 +1239,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                     setSelectedDateMode('custom');
                   }}
                   className={`px-1 py-0.5 text-[10px] font-mono rounded-md border-0 bg-transparent cursor-pointer ${
-                    selectedDateMode === 'custom' ? 'bg-emerald-600 text-white font-black' : 'text-text-muted'
+                    selectedDateMode === 'custom' ? 'bg-primary text-white font-black' : 'text-text-muted'
                   }`}
                   title={_t('تاريخ محدد', 'Custom Date', 'Anderes Datum')}
                 />
@@ -1318,7 +1324,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
         </div>
 
         {/* Modal Body: Split-pane Layout */}
-        <div className="flex-1 overflow-y-auto min-h-0 p-3 sm:p-4 grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4">
+        <div className="flex-1 overflow-y-auto min-h-0 p-2 sm:p-3 grid grid-cols-1 lg:grid-cols-12 gap-2 sm:gap-3">
           
           {/* LEFT / HERO DISPATCH CARD (Takes 7 cols on desktop) */}
           <div className="lg:col-span-7 flex flex-col space-y-2.5">
@@ -1356,12 +1362,14 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
               </div>
             )}
 
-            {isAllDone && queueStudents.length > 0 && (
-              <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-500/50 rounded-2xl p-4 text-center space-y-2 animate-fade-in">
-                <div className="w-10 h-10 bg-emerald-500 text-white rounded-full flex items-center justify-center mx-auto shadow-sm">
+            {/* Success card — ONLY when everything was actually sent.
+                All-skipped / mixed queues get the truthful state below. */}
+            {isAllSent && queueStudents.length > 0 && (
+              <div className="bg-primary/10 dark:bg-primary/20 border border-primary/50 rounded-2xl p-4 text-center space-y-2 animate-fade-in">
+                <div className="w-10 h-10 bg-primary text-white rounded-full flex items-center justify-center mx-auto shadow-sm">
                   <Sparkles className="w-5 h-5" />
                 </div>
-                <h3 className="text-sm font-black text-emerald-800 dark:text-emerald-300">
+                <h3 className="text-sm font-black text-primary">
                   {_t('اكتمل الطابور! تم إرسال رسائل جميع الطلاب 🎉', 'All Reports Sent! 🎉', 'Alle Berichte gesendet! 🎉')}
                 </h3>
                 <div className="pt-1 flex items-center justify-center gap-2">
@@ -1384,13 +1392,46 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
               </div>
             )}
 
+            {/* All resolved but not all sent (some skipped): truthful
+                completion — never the "sent" claim. */}
+            {isAllResolved && !isAllSent && queueStudents.length > 0 && (
+              <div className="bg-primary/10 dark:bg-primary/20 border border-primary/50 rounded-2xl p-4 text-center space-y-2 animate-fade-in">
+                <div className="w-10 h-10 bg-primary text-white rounded-full flex items-center justify-center mx-auto shadow-sm">
+                  <Check className="w-5 h-5" />
+                </div>
+                <h3 className="text-sm font-black text-primary">
+                  {_t('اكتمل الطابور!', 'Queue Complete!', 'Alle bearbeitet!')}
+                </h3>
+                <p className="text-xs font-bold text-text-muted">
+                  {_t(`تم إرسال ${sentCount} • تم تخطي ${skippedCount}`, `${sentCount} sent • ${skippedCount} skipped`, `${sentCount} gesendet • ${skippedCount} übersprungen`)}
+                </p>
+                <div className="pt-1 flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleResetQueue}
+                    className="px-3 py-1.5 bg-surface hover:bg-surface-hover text-text-main text-xs font-bold rounded-xl border border-surface-border transition-all cursor-pointer inline-flex items-center gap-1"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>{_t('إعادة ضبط', 'Reset', 'Neu starten')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-4 py-1.5 bg-primary hover:bg-primary-hover text-white text-xs font-bold rounded-xl transition-all cursor-pointer shadow-xs"
+                  >
+                    {_t('إغلاق', 'Close', 'Schließen')}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Active Student Hero Card */}
             {activeStudent && (
-              <div className="bg-surface-hover/60 border border-surface-border rounded-2xl p-3 sm:p-3.5 space-y-2.5 shadow-xs">
+              <div className="bg-surface-hover/60 border border-surface-border rounded-2xl p-2.5 sm:p-3 space-y-2 shadow-xs">
                 {/* Active Student Top Info */}
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black text-sm shadow-2xs shrink-0">
+                    <div className="w-9 h-9 rounded-xl bg-primary text-white flex items-center justify-center font-black text-sm shadow-2xs shrink-0">
                       {currentIndex + 1}
                     </div>
                     <div className="min-w-0">
@@ -1400,7 +1441,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                         </span>
                         {/* Morning mode: one merged message for the whole parent group */}
                         {morningMode && morningGroupEntries.length > 1 && (
-                          <span className="text-[10px] font-black px-1.5 py-0.2 rounded-md bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/30">
+                          <span className="text-[10px] font-black px-1.5 py-0.2 rounded-md bg-primary/10 text-primary border border-primary/30">
                             📩 {_t(
                               `رسالة مجمّعة لـ: ${morningGroupEntries.map(e => e.student.name).join('، ')}`,
                               `Merged message for: ${morningGroupEntries.map(e => e.student.name).join(', ')}`,
@@ -1409,7 +1450,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                           </span>
                         )}
                         {sentMap[activeStudent.id] && (
-                          <span className="text-[10px] font-black px-1.5 py-0.2 rounded-md bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                          <span className="text-[10px] font-black px-1.5 py-0.2 rounded-md bg-primary/10 text-primary border border-primary/30">
                             ✅ أُرسل ({sentMap[activeStudent.id]})
                           </span>
                         )}
@@ -1439,7 +1480,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                   {/* Contact Badge */}
                   <div className="text-left shrink-0">
                     <div className="inline-flex items-center gap-1 px-2 py-0.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main font-mono">
-                      <Smartphone className="w-3 h-3 text-emerald-500 shrink-0" />
+                      <Smartphone className="w-3 h-3 text-primary shrink-0" />
                       <span>{activeContact.hasContact ? formatContactDisplay(activeContact.contact) : _t('بدون رقم ⚠️', 'No Number ⚠️', 'Keine Nummer ⚠️')}</span>
                     </div>
                   </div>
@@ -1447,7 +1488,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
                 {/* Already Sent Notice */}
                 {sentMap[activeStudent.id] && (
-                  <div className="p-2 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-xs text-emerald-800 dark:text-emerald-300 font-bold flex items-center justify-between gap-1.5">
+                  <div className="p-2 bg-primary/10 border border-primary/30 rounded-xl text-xs text-primary font-bold flex items-center justify-between gap-1.5">
                     <span>
                       {morningMode
                         ? _t(
@@ -1504,7 +1545,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                       className="w-full p-2.5 bg-surface border-2 border-primary/50 rounded-xl text-xs leading-relaxed text-text-main focus:outline-none focus:ring-2 focus:ring-primary/40 font-sans"
                     />
                   ) : (
-                    <div className="p-2.5 bg-surface border border-surface-border rounded-xl text-xs leading-relaxed text-text-main whitespace-pre-wrap max-h-40 overflow-y-auto font-sans shadow-2xs select-text">
+                    <div className="p-2.5 bg-surface border border-surface-border rounded-xl text-xs leading-relaxed text-text-main whitespace-pre-wrap max-h-[80px] overflow-y-auto font-sans shadow-2xs select-text">
                       {activeMessageText}
                     </div>
                   )}
@@ -1536,7 +1577,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                     className={`w-full py-2.5 px-3 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md active:scale-98 ${
                       activeContact.hasContact && !morningZoomBlocked && !isSending && !pendingSendConfirm
                         ? sentMap[activeStudent.id]
-                          ? 'bg-emerald-700 text-white'
+                          ? 'bg-primary hover:bg-primary-hover text-white'
                           : 'bg-primary hover:bg-primary-hover text-white'
                         : 'bg-slate-300 dark:bg-slate-700 text-slate-500 cursor-not-allowed'
                     }`}
@@ -1631,7 +1672,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                       className="py-1.5 px-3 bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main rounded-xl text-xs font-bold border border-surface-border transition-all cursor-pointer flex items-center justify-center gap-1"
                       title={_t('نسخ الرسالة فقط للحافظة', 'Copy message only', 'Nur kopieren')}
                     >
-                      {copiedNotice ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5 text-primary" />}
+                      {copiedNotice ? <Check className="w-3.5 h-3.5 text-primary" /> : <Copy className="w-3.5 h-3.5 text-primary" />}
                       <span>{copiedNotice ? _t('تم النسخ ✓', 'Copied ✓', 'Kopiert ✓') : _t('نسخ النص', 'Copy Text', 'Kopieren')}</span>
                     </button>
 
@@ -1864,7 +1905,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                     }}
                     className={`p-2 rounded-xl border transition-all flex items-center justify-between gap-2 cursor-pointer ${
                       isCurrent
-                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 shadow-xs ring-2 ring-emerald-500/20'
+                        ? 'bg-primary/10 dark:bg-primary/20 border-primary/50 shadow-xs ring-2 ring-primary/20'
                         : isSent
                           ? 'bg-surface border-surface-border opacity-70 hover:opacity-100 hover:bg-slate-50'
                           : isSkipped
@@ -1875,9 +1916,9 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                     <div className="flex items-center gap-2 min-w-0">
                       <div className={`w-5 h-5 rounded-md flex items-center justify-center font-black text-[10px] shrink-0 ${
                         isCurrent
-                          ? 'bg-emerald-600 text-white'
+                          ? 'bg-primary text-white'
                           : isSent
-                            ? 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300'
+                            ? 'bg-primary/10 dark:bg-primary/20 text-primary'
                             : isSkipped
                               ? 'bg-amber-100 text-amber-700'
                               : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
@@ -1897,7 +1938,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                         <div className="text-[10px] text-text-muted truncate flex items-center gap-1 mt-0.5">
                           <span>{contactInfo.hasContact ? formatContactDisplay(contactInfo.contact) : _t('بدون رقم', 'No number', 'Keine Nr.')}</span>
                           <span className={`px-1 rounded font-bold ${
-                            attStatus === 'present' ? 'text-emerald-600 bg-emerald-50' : attStatus === 'late' ? 'text-amber-600 bg-amber-50' : attStatus === 'absent' ? 'text-red-600 bg-red-50' : 'text-slate-500 bg-slate-100'
+                            attStatus === 'present' ? 'text-primary bg-primary/10' : attStatus === 'late' ? 'text-amber-600 bg-amber-50' : attStatus === 'absent' ? 'text-red-600 bg-red-50' : 'text-slate-500 bg-slate-100'
                           }`}>
                             {attStatus === 'present' ? 'حاضر' : attStatus === 'late' ? 'متأخر' : attStatus === 'absent' ? 'غائب' : 'غير مسجل'}
                           </span>
@@ -1921,13 +1962,13 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                         aria-label={_t('نسخ رسالة الطالب', 'Copy student message', 'Nachricht kopieren')}
                       >
                         {copiedStudentId === st.id ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          <Check className="w-3.5 h-3.5 text-primary" />
                         ) : (
                           <Copy className="w-3.5 h-3.5" />
                         )}
                       </button>
                       {isSent ? (
-                        <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5 bg-emerald-50 dark:bg-emerald-950/40 px-1 py-0.5 rounded">
+                        <span className="text-[10px] font-black text-primary flex items-center gap-0.5 bg-primary/10 dark:bg-primary/20 px-1 py-0.5 rounded">
                           <Check className="w-2.5 h-2.5" />
                           <span>{sentMap[st.id]}</span>
                         </span>
@@ -1951,7 +1992,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
               <button
                 type="button"
                 onClick={handleMarkAllSent}
-                className="text-[11px] font-bold text-emerald-600 hover:underline cursor-pointer flex items-center gap-1"
+                className="text-[11px] font-bold text-primary hover:underline cursor-pointer flex items-center gap-1"
                 title={_t('وسم جميع الطلاب كمرسل', 'Mark all sent', 'Alle als gesendet')}
               >
                 <CheckSquare className="w-3 h-3" />

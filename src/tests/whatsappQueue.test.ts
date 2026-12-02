@@ -178,4 +178,48 @@ assert.equal(isStudentReportDispatched('st_3', { lessonId: 'les_new', dateStr: '
 assert.equal(isStudentReportDispatched('st_3', { lessonId: 'les_old', dateStr: '2026-11-03' }).isSent, true, 'Legacy date entry still counts for its own lesson');
 assert.equal(getAllDispatchedStudentsForDate('2026-11-03')['st_3'], '09:00 ص', 'Date index still reads legacy bare-key entries');
 
+// Dispatch-queue redesign (2026-12-02, approved preview "نفّذها زي ما هي"):
+// success-card truth + top-anchored accent sheet. Source pins on the modal.
+import { readFileSync as dqReadFileSync } from 'node:fs';
+const dqModalSrc = dqReadFileSync(new URL('../components/WhatsAppDispatchQueueModal.tsx', import.meta.url), 'utf8');
+
+// Success logic: the "Alle Berichte gesendet!" card must ONLY claim a full
+// send. Skipped students used to count as done, so an all-skipped queue
+// (0 sent) showed "all sent" — Abdo's screenshot, 2026-12-02.
+assert.ok(
+  dqModalSrc.includes('const isAllSent = totalCount > 0 && sentCount === totalCount'),
+  'success requires ALL sent (sentCount === totalCount)'
+);
+assert.ok(
+  dqModalSrc.includes('const isAllResolved = totalCount > 0 && sentCount + skippedCount === totalCount'),
+  'resolved state must track sent + skipped'
+);
+assert.ok(!dqModalSrc.includes('isAllDone'), 'the old sent+skipped "done" flag must be gone');
+// The "gesendet" copy lives inside the isAllSent block only — the resolved
+// (some skipped) block carries the truthful "Alle bearbeitet!" copy instead.
+const dqSentBlockAt = dqModalSrc.indexOf('{isAllSent && queueStudents.length > 0 && (');
+const dqGesendetAt = dqModalSrc.indexOf('Alle Berichte gesendet!');
+const dqResolvedAt = dqModalSrc.indexOf('{isAllResolved && !isAllSent &&');
+assert.ok(dqSentBlockAt > -1 && dqGesendetAt > dqSentBlockAt, 'the sent card must be gated on isAllSent');
+assert.ok(dqResolvedAt > dqGesendetAt, 'the "gesendet" claim must come before the resolved block, never inside it');
+assert.ok(dqModalSrc.includes('Alle bearbeitet!'), 'resolved-but-not-all-sent needs the truthful completion copy');
+assert.ok(dqModalSrc.includes('übersprungen'), 'the resolved state must show the skipped count');
+
+// Redesign pins: top-anchored sheet, accent (no fixed green), compact message.
+assert.ok(
+  dqModalSrc.includes('flex items-start justify-center overflow-hidden'),
+  'sheet must anchor to the top, not float centered'
+);
+assert.ok(
+  !dqModalSrc.includes('flex items-center justify-center p-2 sm:p-3'),
+  'the old centered overlay must be gone'
+);
+assert.ok(dqModalSrc.includes('rounded-b-3xl'), 'sheet has rounded bottom corners only');
+assert.ok(dqModalSrc.includes('mx-auto mt-2 h-1 w-10'), 'sheet has a drag handle');
+assert.ok(!dqModalSrc.includes('emerald'), 'no hardcoded emerald/green may remain in the queue modal');
+assert.ok(!dqModalSrc.includes('sky-500'), 'the merged-message pill must use the accent, not sky');
+assert.ok(dqModalSrc.includes('max-h-[80px]'), 'message preview capped at ~3 lines');
+assert.ok(!dqModalSrc.includes('max-h-40'), 'the old 160px message box must be gone');
+assert.ok(dqModalSrc.includes('bg-primary'), 'the accent must drive the progress/success states');
+
 console.log('✅ All WhatsApp Queue Unit Tests Passed Successfully!');
