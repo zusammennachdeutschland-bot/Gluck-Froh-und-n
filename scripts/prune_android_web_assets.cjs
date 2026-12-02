@@ -30,6 +30,13 @@ const PRUNABLE_FILES = [
   'pwa-192x192.png',
   'pwa-maskable-512x512.png',
   path.join('assets', 'brand', 'teacher-crest-logo.png'),
+  // Phase 1 (portal course): the course lazy chunk is portal-only (the
+  // "تعلّم" route is hidden from the teacher app) — keep it out of the APK.
+  // Mirrors the ':!course-app.js:!course-app.css' entries in
+  // android/app/build.gradle's aaptOptions.ignoreAssetsPattern; the web
+  // build in dist/ is untouched.
+  path.join('assets', 'course-app.js'),
+  path.join('assets', 'course-app.css'),
 ];
 
 const PRUNABLE_DIRS = ['icons'];
