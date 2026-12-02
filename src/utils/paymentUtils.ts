@@ -64,9 +64,15 @@ export const formatDateDisplay = (dateStr: string) => {
  * was silently dropped by id-dedupe while the toast claimed all paid.
  * The random suffix makes same-millisecond collisions practically
  * impossible; existing ids are always reused when one is known.
+ * A monotonic counter is appended as well (2026-12-02): the 5-char
+ * random suffix alone still collides about once in ~120 runs of the
+ * 1000-ids-in-one-tick test (birthday paradox over 36^5 values), so
+ * the counter is what actually guarantees uniqueness.
  */
+let cyclePaymentIdCounter = 0;
 export function buildCyclePaymentId(studentId: string): string {
-  return `pay_paid_${studentId}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  cyclePaymentIdCounter += 1;
+  return `pay_paid_${studentId}_${Date.now()}_${cyclePaymentIdCounter.toString(36)}_${Math.random().toString(36).substring(2, 7)}`;
 }
 
 /**

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { Lesson, Student, TeacherProfile, Group } from '../types';
 import { useApp } from '../context/AppContext';
 import { 
@@ -1125,8 +1126,8 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
   if (!isOpen) return null;
 
-  return (
-    <div 
+  return createPortal(
+    <div
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start justify-center overflow-hidden animate-fade-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -2015,5 +2016,5 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
       </div>
     </div>
-  );
+  , document.body);
 };

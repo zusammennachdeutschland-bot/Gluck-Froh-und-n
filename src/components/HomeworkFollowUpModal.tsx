@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useApp } from '../context/AppContext';
 import { PendingFollowUp, SeparatedHomeworkTrackingLists } from '../utils/homeworkFollowUpUtils';
 import { X, Check, Send, BookOpen, User, Sparkles, AtSign, Phone, Copy, Users, CheckCircle2, Link as LinkIcon, ExternalLink, MessageSquare, AlertCircle, Clock, RefreshCw } from 'lucide-react';
@@ -592,23 +593,23 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
       );
     };
 
-    return (
+    return createPortal(
       <div 
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             onClose();
           }
         }}
-        className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 pb-0 font-sans"
+        className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-start justify-center p-0 font-sans"
       >
         <div 
           onClick={(e) => e.stopPropagation()}
-          className="bg-surface w-full max-w-lg rounded-t-[28px] sm:rounded-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[92vh]"
+          className="bg-surface w-full max-w-lg rounded-b-3xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[92vh]"
         >
-          <div className="w-12 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-2.5 mb-1 sm:hidden shrink-0" />
+          <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-300 dark:bg-slate-600" />
           
           {/* Header */}
-          <div className="px-3.5 py-2.5 sm:p-4 flex items-center justify-between border-b border-surface-border sticky top-0 bg-surface z-10 shrink-0">
+          <div className="px-2.5 py-2 sm:px-4 flex items-center justify-between border-b border-surface-border sticky top-0 bg-surface z-10 shrink-0">
             <div className="min-w-0">
               <button 
                 onClick={() => {
@@ -619,12 +620,12 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                   setManualLinkInput('');
                   setLinkActionMessage(null);
                 }}
-                className="text-[10px] sm:text-xs font-bold text-emerald-600 dark:text-emerald-400 mb-0.5 flex items-center hover:underline cursor-pointer"
+                className="text-[10px] sm:text-xs font-bold text-primary mb-0.5 flex items-center hover:underline cursor-pointer"
               >
                 {_t('← عودة للقائمة', '← Back to list', '← Zurück zur Liste')}
               </button>
               <h2 className="text-xs sm:text-base font-black text-text-main flex items-center gap-1.5 truncate">
-                <BookOpen className="w-4 h-4 text-amber-500 shrink-0" />
+                <span className="w-7 h-7 rounded-lg bg-primary-soft text-primary flex items-center justify-center shrink-0"><BookOpen className="w-4 h-4" /></span>
                 <span className="truncate">{selectedGroup.groupName}</span>
               </h2>
             </div>
@@ -636,23 +637,23 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
             </div>
           </div>
 
-          <div className="p-3.5 sm:p-5 overflow-y-auto space-y-4">
+          <div className="p-2.5 sm:p-3 pb-24 overflow-y-auto space-y-4">
             {/* Homework & Lesson Summary Card */}
-            <div className="bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 p-3.5 rounded-xl space-y-2">
+            <div className="bg-primary-soft border border-primary-border p-2.5 rounded-xl space-y-2">
               <div className="flex items-center justify-between">
-                <h3 className="text-xs font-black text-amber-900 dark:text-amber-300 uppercase tracking-wide flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <h3 className="text-xs font-black text-primary uppercase tracking-wide flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-primary" />
                   {_t('بيانات الدرس والواجب المطلوبة', 'Lesson & Homework Info', 'Lektion & Hausaufgaben')}
                 </h3>
               </div>
               
-              <div className="space-y-1.5 text-xs bg-white/70 dark:bg-slate-900/60 p-2.5 rounded-lg border border-amber-100 dark:border-amber-900/40">
+              <div className="space-y-1.5 text-xs bg-surface p-2.5 rounded-lg border border-surface-border">
                 <div className="flex items-start gap-2">
-                  <span className="font-black text-amber-950 dark:text-amber-200 shrink-0">{_t('📖 الدرس:', '📖 Topic:', '📖 Thema:')}</span>
+                  <span className="font-black text-text-main shrink-0">{_t('📖 الدرس:', '📖 Topic:', '📖 Thema:')}</span>
                   <span className="font-bold text-text-main">{lessonTitle}</span>
                 </div>
-                <div className="flex items-start gap-2 pt-1 border-t border-amber-100/60 dark:border-slate-800">
-                  <span className="font-black text-amber-950 dark:text-amber-200 shrink-0">{_t('📝 الواجب:', '📝 Homework:', '📝 Hausaufgabe:')}</span>
+                <div className="flex items-start gap-2 pt-1 border-t border-surface-border">
+                  <span className="font-black text-text-main shrink-0">{_t('📝 الواجب:', '📝 Homework:', '📝 Hausaufgabe:')}</span>
                   <span className="font-medium text-text-main whitespace-pre-wrap">{homeworkText}</span>
                 </div>
               </div>
@@ -1382,27 +1383,27 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
           </div>
         </div>
       </div>
-    );
+    , document.body);
   }
 
-  return (
+  return createPortal(
     <div 
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
         }
       }}
-      className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 pb-0 font-sans"
+      className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-start justify-center p-0 font-sans"
     >
       <div 
         onClick={(e) => e.stopPropagation()}
-        className="bg-surface w-full max-w-lg rounded-t-[28px] sm:rounded-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[80vh]"
+        className="bg-surface w-full max-w-lg rounded-b-3xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[80vh]"
       >
-        <div className="w-12 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-2.5 mb-1 sm:hidden shrink-0" />
+        <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-300 dark:bg-slate-600" />
         
-        <div className="px-3.5 py-2.5 sm:p-4 flex items-center justify-between border-b border-surface-border sticky top-0 bg-surface z-10 shrink-0">
+        <div className="px-2.5 py-2 sm:px-4 flex items-center justify-between border-b border-surface-border sticky top-0 bg-surface z-10 shrink-0">
           <h2 className="text-xs sm:text-base font-black text-text-main flex items-center gap-2 truncate">
-            <BookOpen className="w-4 h-4 sm:w-5 sm:h-5 text-amber-500 shrink-0" />
+            <span className="w-7 h-7 rounded-lg bg-primary-soft text-primary flex items-center justify-center shrink-0"><BookOpen className="w-4 h-4" /></span>
             <span className="truncate">{_t('متابعة الواجبات وإرسال الرسائل', 'Homework Follow-up & Messaging', 'Hausaufgaben-Nachverfolgung')}</span>
           </h2>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -1414,7 +1415,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
         </div>
 
         {separatedLists && (
-          <div className="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900/50 border-b border-surface-border shrink-0">
+          <div className="px-2.5 py-2 sm:px-4 bg-slate-50 dark:bg-slate-900/50 border-b border-surface-border shrink-0">
             <div className="grid grid-cols-2 gap-1 bg-slate-200 dark:bg-slate-800 p-0.5 rounded-lg">
               <button
                 type="button"
@@ -1448,7 +1449,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
           </div>
         )}
 
-        <div className="p-2 overflow-y-auto">
+        <div className="p-2 pb-24 overflow-y-auto">
           {modalList.length === 0 ? (
             <div className="p-8 text-center text-text-muted text-xs sm:text-sm font-medium">
               {trackingMode === 'online'
@@ -1465,11 +1466,11 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                   setSentContacts(new Set());
                   setResentLinkStudents(new Set());
                 }}
-                className="flex items-center justify-between gap-2 p-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer border-b border-surface-border last:border-0 transition-colors"
+                className="flex items-center justify-between gap-2 p-2.5 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer border-b border-surface-border last:border-0 transition-colors"
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-2">
-                    <BookOpen className="w-4 h-4 text-amber-500 shrink-0" />
+                    <BookOpen className="w-4 h-4 text-primary shrink-0" />
                     <span className="font-bold text-sm sm:text-base text-text-main truncate">{p.groupName}</span>
                     {p.scopeType === 'student' && (
                       <span className="text-[10px] font-bold bg-primary-soft text-primary px-1.5 py-0.5 rounded">
@@ -1496,7 +1497,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                   )}
                 </div>
                 {p.nextLessonDateStr ? (
-                  <span className="text-xs font-black bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-400 px-2 py-1 rounded-md shrink-0">
+                  <span className={`text-xs font-black px-2 py-1 rounded-md shrink-0 ${p.isToday ? 'bg-primary text-white' : 'bg-primary-soft text-primary'}`}>
                     {p.isToday ? _t('اليوم', 'Today', 'Heute') : p.isTomorrow ? _t('غداً', 'Tomorrow', 'Morgen') : p.nextLessonDateStr}
                   </span>
                 ) : (
@@ -1510,5 +1511,5 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
         </div>
       </div>
     </div>
-  );
+  , document.body);
 };

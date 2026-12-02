@@ -208,6 +208,58 @@ function runCiWorkflowAssertions(rootDir: string): void {
   assert.ok(gradleSrc.includes('300 + System.getenv("GITHUB_RUN_NUMBER").toInteger()'), 'D1: versionCode = 300 + GITHUB_RUN_NUMBER must remain unchanged');
 }
 
+// Homework follow-up redesign (approved preview 2026-12-02):
+// the modal opened as a bottom sheet in the middle of the screen and the
+// dock floated OVER it — the modal renders inside the Home tab's
+// `animate-tab-switch` wrapper, whose `forwards` fill keeps a transform
+// applied forever, making it a permanent stacking context. The modal now
+// renders top-anchored via createPortal to document.body, so it escapes
+// the wrapper; the dispatch-queue modal gets the same portal fix (its
+// push-7 design is untouched — portal only).
+function runHomeworkFollowUpRedesignAssertions(rootDir: string): void {
+  const modalSrc = fs.readFileSync(path.join(rootDir, 'src/components/HomeworkFollowUpModal.tsx'), 'utf8');
+  const queueSrc = fs.readFileSync(path.join(rootDir, 'src/components/WhatsAppDispatchQueueModal.tsx'), 'utf8');
+
+  // Portal: both modal views escape the tab wrapper's stacking context.
+  assert.ok(modalSrc.includes("import { createPortal } from 'react-dom';"), 'Follow-up modal must import createPortal from react-dom');
+  assert.equal((modalSrc.match(/return createPortal\(/g) || []).length, 2, 'Follow-up modal must portal both its detail and list returns');
+  assert.equal((modalSrc.match(/, document\.body\);/g) || []).length, 2, 'Follow-up modal must close both portals on document.body');
+
+  // Top-anchored sheet (was a bottom sheet: items-end + rounded-t-[28px]).
+  assert.ok(!modalSrc.includes('items-end'), 'Follow-up modal must not anchor to the bottom (items-end)');
+  assert.ok(!modalSrc.includes('rounded-t-[28px]'), 'Follow-up modal must not use the bottom-sheet top rounding');
+  assert.equal((modalSrc.match(/flex items-start justify-center p-0 font-sans/g) || []).length, 2, 'Both follow-up views must be top-anchored');
+  assert.equal((modalSrc.match(/rounded-b-3xl/g) || []).length, 2, 'Both follow-up sheets must have rounded bottom corners only');
+  assert.equal((modalSrc.match(/mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-300/g) || []).length, 2, 'Both follow-up sheets must show the drag handle');
+
+  // Compact rows + scroll clearance so rows never flow under the dock.
+  assert.ok(modalSrc.includes('className="p-2 pb-24 overflow-y-auto"'), 'Follow-up list must have bottom padding clearing the dock');
+  assert.ok(modalSrc.includes('className="p-2.5 sm:p-3 pb-24 overflow-y-auto space-y-4"'), 'Follow-up detail body must have bottom padding clearing the dock');
+  assert.ok(modalSrc.includes('gap-2 p-2.5 hover:bg-slate-50'), 'Follow-up rows must be compact (p-2.5)');
+
+  // Theme colors: "Heute" solid primary, other dates primary-soft, back link + card primary.
+  assert.ok(modalSrc.includes("p.isToday ? 'bg-primary text-white' : 'bg-primary-soft text-primary'"), 'Follow-up date pill must be solid primary for today, primary-soft otherwise');
+  assert.ok(!modalSrc.includes('text-xs font-black bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-400 px-2 py-1 rounded-md shrink-0'), 'Follow-up date pill must not use the fixed amber (the same amber classes on the \'not set\' link warning badge stay)');
+  assert.ok(modalSrc.includes('className="text-[10px] sm:text-xs font-bold text-primary mb-0.5'), 'Follow-up back link must use the theme primary, not emerald');
+  assert.ok(modalSrc.includes('className="bg-primary-soft border border-primary-border p-2.5 rounded-xl space-y-2"'), 'Follow-up lesson/homework card must use primary-soft, not amber-50');
+  assert.ok(!modalSrc.includes('bg-amber-50/90'), 'Follow-up lesson/homework card must not use amber-50');
+  // Amber kept only for the genuine warning chip (needs-follow-up count).
+  assert.ok(modalSrc.includes('needsFollowUpCount'), 'Follow-up warning chip (needs-follow-up count) must stay');
+
+  // The fix lives in the modal, not by moving the widget: the widget still
+  // renders inside the tab wrapper, so only the portal saves it.
+  const appSrc = fs.readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8');
+  assert.ok(appSrc.includes('<HomeworkFollowUpWidget />'), 'App must still render the follow-up widget in the Home tab');
+
+  // Dispatch-queue modal: same stacking-context exposure, portal only.
+  assert.ok(queueSrc.includes("import { createPortal } from 'react-dom';"), 'Queue modal must import createPortal from react-dom');
+  assert.ok(queueSrc.includes('return createPortal('), 'Queue modal must render via createPortal');
+  assert.ok(queueSrc.includes(', document.body);'), 'Queue modal must portal to document.body');
+  // Push-7 design untouched by the portal change.
+  assert.ok(queueSrc.includes('isAllSent'), 'Queue modal must keep the push-7 all-sent success logic');
+  assert.ok(queueSrc.includes('rounded-b-3xl'), 'Queue modal must keep the push-7 top-anchored sheet');
+}
+
 function runVercelVaultSubprocessAssertions(rootDir: string): void {
   const tsxCli = path.join(rootDir, 'node_modules', 'tsx', 'dist', 'cli.mjs');
   const tmpMissing = fs.mkdtempSync(path.join(os.tmpdir(), 'glueck-vercel-missing-key-'));
@@ -485,6 +537,9 @@ async function main() {
 
   runCiWorkflowAssertions(rootDir);
   console.log('✓ B1 & D1 workflow and release gating checks passed');
+
+  runHomeworkFollowUpRedesignAssertions(rootDir);
+  console.log('✓ Homework follow-up top-anchored redesign + portal checks passed');
 
   runVercelVaultSubprocessAssertions(rootDir);
   console.log('✓ C1 Vercel vault explicit key-not-configured & secret-redaction checks passed');
