@@ -55,7 +55,6 @@ import {
   extractParentPortalLearnLesson,
   extractParentPortalSubPage,
   extractParentPortalTokenFromLocation,
-  isPortalSnapshotStale,
   type ParentPortalSubPage
 } from '../shared/parentPortalToken';
 import { CourseLearnPage } from './CourseLearnPage';
@@ -919,8 +918,14 @@ export const ParentPortalPage: React.FC = () => {
         .pp-btn { display:inline-block; margin-top:8px; padding:8px 16px; border-radius:12px; background:var(--pp-accent); color:var(--pp-on-accent); font-size:14px; font-weight:700; text-decoration:none; line-height:1.6; border:none; cursor:pointer; font-family:inherit; box-shadow:0 1px 2px rgba(15,23,42,.12); }
         .pp-btn.ghost { background:transparent; color:var(--pp-accent-text); border:1px solid var(--pp-accent-border); box-shadow:none; }
         .pp-updated { font-size:13px; color:var(--pp-muted); line-height:1.7; text-align:center; margin-top:24px; font-variant-numeric:tabular-nums; }
-        .pp-stale { font-size:13px; font-weight:500; color:#92400e; background:#fef3c7; border:1px solid #fcd34d; border-radius:12px; padding:10px 12px; margin:12px 0; text-align:center; line-height:1.6; }
-        html[data-theme="dark"] .pp-stale { color:#fcd34d; background:#451a03; border-color:#92400e; }
+        .pp-rec-card { background:var(--pp-card); border:1px solid var(--pp-border); border-radius:16px; padding:0 0 16px; margin-bottom:14px; overflow:hidden; box-shadow:0 1px 2px rgba(15,23,42,.05); }
+        .pp-rec-card:last-of-type { margin-bottom:0; }
+        .pp-rec-thumb { position:relative; aspect-ratio:16 / 9; background:radial-gradient(120% 130% at 50% 0%, #1c2436 0%, #0d1117 55%, #07090c 100%); display:flex; align-items:center; justify-content:center; }
+        .pp-rec-body { padding:14px 16px 0; }
+        .pp-rec-title { font-size:15px; font-weight:700; line-height:1.5; margin:0; }
+        .pp-rec-card .pp-btn { margin-top:12px; border-radius:999px; padding:9px 18px; }
+        .pp-rec-list { margin-bottom:12px; }
+        .pp-rec-list h2 { font-size:13px; font-weight:800; color:var(--pp-text); margin:0 0 10px; }
         .pp-center { text-align:center; padding:64px 16px; }
         .pp-center h1 { font-size:20px; font-weight:800; letter-spacing:-.01em; line-height:1.35; margin:16px 0 8px; }
         .pp-center p { font-size:15px; font-weight:400; line-height:1.7; color:var(--pp-secondary); margin:0; }
@@ -962,13 +967,21 @@ export const ParentPortalPage: React.FC = () => {
         .pp-grade:last-child { border-bottom:none; }
         .pp-grade b { font-size:14px; font-weight:700; font-variant-numeric:tabular-nums; }
         .pp-bar { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(12px + env(safe-area-inset-bottom,0px)); width:min(640px, calc(100% - 24px)); z-index:20; display:flex; gap:2px; background:rgba(255,255,255,.78); -webkit-backdrop-filter:blur(6px) saturate(1.25); backdrop-filter:blur(6px) saturate(1.25); border:1px solid rgba(255,255,255,.6); outline:1px solid var(--pp-border); border-radius:26px; box-shadow:0 8px 30px rgba(0,0,0,.08), inset 0 1px 1px rgba(255,255,255,.4); padding:6px 8px; }
-        .pp-bar button { flex:1; border:1px solid transparent; background:transparent; color:var(--pp-muted); font-size:12px; font-weight:700; line-height:1.3; padding:8px 2px; cursor:pointer; border-radius:999px; font-family:inherit; }
+        .pp-bar button { flex:1 1 auto; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border:1px solid transparent; background:transparent; color:var(--pp-muted); font-size:12px; font-weight:700; line-height:1.3; padding:8px 2px; cursor:pointer; border-radius:999px; font-family:inherit; }
         .pp-bar button svg { display:block; margin:0 auto; }
         .pp-bar button.on { color:var(--pp-accent-text); font-weight:700; background:var(--pp-accent-soft); border-color:var(--pp-accent-border); }
         /* Dark-mode bar override MUST stay after the base .pp-bar rules:
            same specificity, so source order decides. Defined before the
            base rule it was dead code and the light slab showed in dark mode. */
         @media (prefers-color-scheme: dark) { .pp-bar { background:rgba(10,12,16,.72); border-color:rgba(255,255,255,.1); outline-color:rgba(255,255,255,.08); } }
+        /* 6 text tabs must fit on a phone: let buttons shrink below their
+           label width (min-width:0 above) and tighten the bar on narrow
+           screens. Buttons size to their label (flex:1 1 auto) so short
+           labels give room to long ones; ellipsis is a last-resort guard
+           only — no label should truncate in EN/AR at phone widths.
+           German labels are much longer, so they get one step smaller. */
+        @media (max-width:480px) { .pp-bar { gap:1px; padding:5px 4px; width:calc(100% - 8px); } .pp-bar button { font-size:11px; padding:8px 0; } .pp-root:lang(de) .pp-bar button { font-size:9.5px; } }
+        @media (max-width:380px) { .pp-bar button { font-size:10px; } .pp-root:lang(de) .pp-bar button { font-size:9px; } }
         .pp-foot { border-top:1px solid var(--pp-border); padding:16px; font-size:13px; color:var(--pp-secondary); text-align:center; line-height:1.7; }
         .pp-foot .pp-btn { margin:8px 4px 0; }
         .pp-picker { text-align:center; padding:48px 16px 32px; }
@@ -1235,18 +1248,23 @@ export const ParentPortalPage: React.FC = () => {
   };
 
   const renderRecRow = (rec: ParentPortalRecordingEntry, idx: number) => (
-    <div className="pp-row" key={`rec-${idx}`}>
-      <p className="pp-title" style={{ fontSize: 14 }}>
-        {rec.title} · {formatDate(rec.date, uiLang)}
-      </p>
-      <a
-        className="pp-btn"
-        href={rec.url}
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        {t.watch}
-      </a>
+    <div className="pp-rec-card" key={`rec-${idx}`}>
+      <div className="pp-rec-thumb">
+        <TeacherCrestLogo size="lg" />
+      </div>
+      <div className="pp-rec-body">
+        <p className="pp-rec-title">
+          {rec.title} · {formatDate(rec.date, uiLang)}
+        </p>
+        <a
+          className="pp-btn"
+          href={rec.url}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          ▶&nbsp;{t.watch}
+        </a>
+      </div>
     </div>
   );
 
@@ -1482,7 +1500,7 @@ export const ParentPortalPage: React.FC = () => {
   );
 
   const recordingsSection = (
-    <section className="pp-card">
+    <section className="pp-rec-list">
       <h2>{t.recordings}</h2>
       {!dto.recordings || dto.recordings.length === 0 ? (
         <p className="pp-text" style={{ marginTop: 0 }}>
@@ -1648,18 +1666,6 @@ export const ParentPortalPage: React.FC = () => {
   return shell(
     <>
       {header}
-
-      {isPortalSnapshotStale(dto.lastUpdatedAt) ? (
-        <div className="pp-stale">
-          {dto.lastUpdatedAt ? (
-            <>
-              {t.stalePrefix} {formatDate(dto.lastUpdatedAt, uiLang)}
-            </>
-          ) : (
-            t.staleUnknown
-          )}
-        </div>
-      ) : null}
 
       {activeTab === 'home' ? (
         <>

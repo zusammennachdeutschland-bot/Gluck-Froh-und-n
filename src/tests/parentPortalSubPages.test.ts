@@ -1107,7 +1107,7 @@ check('PP-P7: siblings are two active students sharing one parent phone, any for
   );
 });
 
-check('PP-P8: portal page has retry/refresh + stale banner + homework dates; alerts + sibling card + nudge exist', () => {
+check('PP-P8: portal page has retry/refresh + homework dates; alerts + sibling card + nudge exist (stale banner removed 2026-12-02)', () => {
   // Retry on the error and no_snapshot states, refresh on the ready page.
   assert.ok(PAGE_SRC.includes('حاول مرة أخرى'), 'retry button text exists (ar)');
   assert.ok(PAGE_SRC.includes('Erneut versuchen'), 'retry button text exists (de)');
@@ -1116,9 +1116,12 @@ check('PP-P8: portal page has retry/refresh + stale banner + homework dates; ale
     PAGE_SRC.includes('onClick={() => void resolve()}'),
     'retry re-runs the resolve'
   );
-  assert.ok(PAGE_SRC.includes('isPortalSnapshotStale'), 'page imports the stale check');
-  assert.ok(PAGE_SRC.includes('pp-stale'), 'stale banner renders');
-  assert.ok(PAGE_SRC.includes('البيانات دي من يوم'), 'stale banner text exists (ar)');
+  // 2026-12-02 (Abdo): the big yellow stale-data banner was removed from the
+  // whole portal — the page must no longer import the stale check nor render
+  // the banner. (The stalePrefix/staleUnknown strings stay as dead translation
+  // properties, so they are not asserted on here.)
+  assert.ok(!PAGE_SRC.includes('isPortalSnapshotStale'), 'page no longer imports the stale check');
+  assert.ok(!PAGE_SRC.includes('pp-stale'), 'stale banner no longer renders');
   assert.ok(
     PAGE_SRC.includes('formatDate(hw.date, uiLang)'),
     'homework rows render their date'
