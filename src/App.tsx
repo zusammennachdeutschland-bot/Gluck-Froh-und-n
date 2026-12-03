@@ -141,6 +141,8 @@ function MainApp() {
     addLesson: appContextValue.addLesson,
     updateLesson: appContextValue.updateLesson,
     cancelLesson: appContextValue.cancelLesson,
+    deleteLesson: appContextValue.deleteLesson,
+    getFullLessonsSnapshot: appContextValue.getFullLessonsSnapshot,
     deleteFutureGroupLessons: appContextValue.deleteFutureGroupLessons,
     generateGroupScheduleLessons: appContextValue.generateGroupScheduleLessons,
     recordPayment: appContextValue.recordPayment,

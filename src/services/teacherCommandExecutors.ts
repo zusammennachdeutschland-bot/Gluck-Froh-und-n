@@ -34,7 +34,10 @@ import type {
   TeacherCommandContext,
   CreateLearningSetWord,
 } from '../shared/teacherCommands';
-import type { GradeLevel, Group, GroupScheduleSlot, Lesson, PaymentRecord, Student, TeacherProfile } from '../types';
+import type { GradeLevel, Group, GroupScheduleSlot, GroupWeeklySession, Lesson, PaymentRecord, Student, TeacherProfile } from '../types';
+import { getDayNumber, NUM_TO_SHORT_DAY } from '../utils/scheduleUtils';
+import { resolveActiveWeeklySessionForLesson } from '../services/zoomSessionStandardizer';
+import { isMeetGroup } from '../utils/groupPlatformUtils';
 import type { CertificateRecord } from '../types';
 import type { HomeworkAssignment, HomeworkContentSource } from '../shared/homeworkTypes';
 import type { LernstudioItem, LernstudioSet, LernstudioSetKind } from '../types/lernstudio';
@@ -94,6 +97,23 @@ export interface TeacherCommandServiceOverrides {
    */
   requestPortalRepublish?: () => void;
   findCourseLessonTitle?: (lessonId: string) => Promise<string | null>;
+  /** Push 16 (group-time change): the group's weekly Zoom/Calendar sessions. */
+  getGroupWeeklySessions?: () => GroupWeeklySession[];
+  /** Push 16: persist an updated session list (local record + storage). */
+  applyZoomWorkspaceSnapshot?: (snapshot: { sessions?: GroupWeeklySession[] }) => Promise<{ ok: boolean; verified?: boolean }>;
+  /** Push 16: PATCH one rescheduled lesson's Zoom meeting (same meeting/link). */
+  patchZoomMeetingForReschedule?: (params: {
+    session: GroupWeeklySession;
+    newDate: string;
+    newTime: string;
+    durationMinutes: number;
+    timezone?: string;
+  }) => Promise<{ ok: boolean; zoomMeetingId: string; joinUrl: string; skipped?: string; error?: string }>;
+  /** Push 16: UPDATE one session's existing Google Calendar event (never create a duplicate). */
+  syncSessionToGoogleCalendar?: (params: {
+    session: GroupWeeklySession;
+    allSessions: GroupWeeklySession[];
+  }) => Promise<{ ok: boolean; updated: boolean; skipped?: string; error?: string; sessions?: GroupWeeklySession[] }>;
 }
 
 /** The `app` escape hatch may carry test/listener-provided overrides. */
@@ -131,17 +151,102 @@ function getLernstudioSets(ctx: TeacherCommandContext): LernstudioSet[] {
 const EN_DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const AR_DAY_NAMES = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
 
-function dayNameToNumber(day: string): number {
-  const n = (day || '').trim().toLowerCase();
-  const full = EN_DAY_NAMES.findIndex((d) => d.toLowerCase() === n);
-  if (full >= 0) return full;
-  const short = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
-  const s = short.findIndex((k) => k === n.slice(0, 3));
-  if (s >= 0) return s;
-  const de = ['sonntag', 'montag', 'dienstag', 'mittwoch', 'donnerstag', 'freitag', 'samstag'];
-  const d = de.findIndex((k) => k === n);
-  if (d >= 0) return d;
-  return -1;
+/**
+ * Push 16 — rebuild a group's weekly slots for a time change.
+ *
+ * THE LIVE BUG (2026-12-03): the old local dayNameToNumber knew English
+ * + German-full only, so 'Fr' (what the app's own group form stores) and
+ * 'الجمعة' both mapped to -1 and the Friday slot was APPENDED instead of
+ * replaced. The group then held BOTH Friday times and every regeneration
+ * recreated the old-time lessons, so the teacher's manual deletes never
+ * stuck. This builder uses the app's own Arabic-aware getDayNumber and
+ * collapses to EXACTLY ONE slot per weekday — the changed weekday at the
+ * new time (keeping its existing day spelling), every other weekday
+ * untouched (first occurrence wins, spelling preserved so the group form's
+ * day toggles keep working).
+ */
+export interface GroupTimeChangeSlots {
+  schedules: GroupScheduleSlot[];
+  scheduleDays: string[];
+  scheduleDayTimes: Record<string, string>;
+  scheduleTime?: string;
+}
+
+export function buildGroupTimeChangeSlots(group: Group, weekday: number, time: string): GroupTimeChangeSlots {
+  const spellingByWeekday = new Map<number, string>();
+  const timeByWeekday = new Map<number, string>();
+  for (const s of Array.isArray(group.schedules) ? group.schedules : []) {
+    const n = getDayNumber(s.day);
+    if (n < 0) continue;
+    if (!spellingByWeekday.has(n)) spellingByWeekday.set(n, s.day);
+    if (!timeByWeekday.has(n) && s.time) timeByWeekday.set(n, s.time);
+  }
+  for (const d of Array.isArray(group.scheduleDays) ? group.scheduleDays : []) {
+    const n = getDayNumber(d);
+    if (n < 0) continue;
+    if (!spellingByWeekday.has(n)) spellingByWeekday.set(n, d);
+    if (!timeByWeekday.has(n)) {
+      const dayTimes = group.scheduleDayTimes || {};
+      const shortKey = NUM_TO_SHORT_DAY[n];
+      const found = dayTimes[d] ?? dayTimes[shortKey] ?? dayTimes[EN_DAY_NAMES[n]] ?? group.scheduleTime;
+      if (found) timeByWeekday.set(n, found);
+    }
+  }
+  // The changed weekday: new time, existing spelling (or English when new).
+  spellingByWeekday.set(weekday, spellingByWeekday.get(weekday) ?? EN_DAY_NAMES[weekday]);
+  timeByWeekday.set(weekday, time);
+  const ordered = [...spellingByWeekday.keys()].sort((a, b) => a - b);
+  const schedules: GroupScheduleSlot[] = ordered.map((n) => ({
+    day: spellingByWeekday.get(n) as string,
+    time: timeByWeekday.get(n) ?? time,
+  }));
+  const scheduleDays = ordered.map((n) => spellingByWeekday.get(n) as string);
+  const scheduleDayTimes: Record<string, string> = {};
+  for (const s of schedules) scheduleDayTimes[s.day] = s.time;
+  return {
+    schedules,
+    scheduleDays,
+    scheduleDayTimes,
+    ...(schedules.length === 1 ? { scheduleTime: time } : {}),
+  };
+}
+
+/** 'HH:mm' normalizer for lesson-time comparison (strips seconds, pads). */
+function normalizeHm(time: string | undefined | null): string {
+  const parts = String(time || '').trim().split(':');
+  if (parts.length < 2) return String(time || '').trim();
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return String(time || '').trim();
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+/** Next date on/after `fromDateStr` (YYYY-MM-DD) whose weekday is `weekday`. */
+function nextWeekdayDate(weekday: number, fromDateStr: string): string {
+  const [y, m, d] = fromDateStr.split('-').map(Number);
+  const base = new Date(y, (m || 1) - 1, d || 1);
+  for (let i = 0; i < 7; i++) {
+    const cand = new Date(base);
+    cand.setDate(base.getDate() + i);
+    if (cand.getDay() === weekday) return todayLocalDateStr(cand);
+  }
+  return fromDateStr;
+}
+
+/**
+ * A lesson whose record carries no attendance, payment or notes yet — the
+ * regenerated duplicate of a moved lesson. Only such a fresh record may be
+ * deleted to make room for the original lesson moving into its slot.
+ */
+function isFreshLesson(l: Lesson): boolean {
+  if (!l || l.deleted) return false;
+  if (l.status !== 'scheduled') return false;
+  const report = l.report as { attendanceStatus?: unknown; teacherNotes?: unknown; homeworkTitle?: unknown; quizScore?: unknown } | undefined;
+  if (report && (report.attendanceStatus || report.teacherNotes || report.homeworkTitle || report.quizScore !== undefined)) return false;
+  const sp = (l as { studentPayments?: Record<string, unknown> }).studentPayments;
+  if (sp && Object.keys(sp).length > 0) return false;
+  if ((l.amountPaid || 0) > 0) return false;
+  return true;
 }
 
 export function todayLocalDateStr(d = new Date()): string {
@@ -253,45 +358,291 @@ async function execChangeGroupTime(
   }
   const group = findGroup(ctx, groupId);
   if (!group) return fail('المجموعة غير موجودة.');
-  const dayName = EN_DAY_NAMES[weekday];
+  const todayStr = todayLocalDateStr();
 
-  // New slot list: replace the slot for this weekday, or append it.
-  const existingSchedules: GroupScheduleSlot[] = Array.isArray(group.schedules) ? group.schedules : [];
-  let replaced = false;
-  const schedules: GroupScheduleSlot[] = existingSchedules.map((s) => {
-    if (dayNameToNumber(s.day) === weekday) {
-      replaced = true;
-      return { day: dayName, time };
-    }
-    return { day: s.day, time: s.time };
-  });
-  if (!replaced) schedules.push({ day: dayName, time });
-
-  const existingDays: string[] = Array.isArray(group.scheduleDays) ? group.scheduleDays : [];
-  const scheduleDays = existingDays.some((d) => dayNameToNumber(d) === weekday)
-    ? existingDays
-    : [...existingDays, dayName];
-  const scheduleDayTimes: Record<string, string> = {
-    ...(group.scheduleDayTimes || {}),
-    [dayName]: time,
-  };
+  // 1. Fixed slots: EXACTLY ONE slot per weekday (Arabic-aware match).
+  //    The old code appended a second Friday slot for 'Fr'/'الجمعة'
+  //    groups, which made every regeneration recreate the old-time
+  //    lessons forever. This also repairs already-broken groups: their
+  //    stale slot is dropped here, so nothing can regenerate it again.
+  const slots = buildGroupTimeChangeSlots(group, weekday, time);
+  const { schedules, scheduleDays, scheduleDayTimes } = slots;
   const updates: Partial<Group> = { schedules, scheduleDays, scheduleDayTimes };
-  if (schedules.length === 1) updates.scheduleTime = time;
-
+  if (slots.scheduleTime) updates.scheduleTime = slots.scheduleTime;
   const updatedGroup: Group = { ...group, ...updates };
-  ctx.updateGroup(group.id, updates);
-  // Regenerate from today for ALL of the group's slots (not just the
-  // changed one — deleteFutureGroupLessons removes every future lesson
-  // of the group, so the other weekdays must be regenerated too).
-  ctx.deleteFutureGroupLessons(group.id, todayLocalDateStr());
+  const timeByWeekday = new Map<number, string>();
+  for (const s of schedules) {
+    const n = getDayNumber(s.day);
+    if (n >= 0) timeByWeekday.set(n, normalizeHm(s.time));
+  }
+  const newTimeForWeekday = (dateStr: string): string | null => {
+    const d = new Date(`${dateStr}T00:00:00`);
+    if (Number.isNaN(d.getTime())) return null;
+    return timeByWeekday.get(d.getDay()) ?? null;
+  };
+  const slotMatches = (l: Lesson): boolean => {
+    const target = newTimeForWeekday(l.date);
+    return target !== null && normalizeHm(l.time) === target;
+  };
+
+  // 2. Move the existing future lessons IN PLACE (never delete+regenerate):
+  //    the record keeps its id, session number, payment stamps, report and
+  //    Zoom link — so numbering (Session x/4) and the cycle anchor survive.
+  //    Only 'scheduled' lessons move: completed/cancelled/in-progress
+  //    lessons are history and must never be moved or counted as leftovers.
+  //    Planned up front from the authoritative snapshot, then applied in
+  //    date order so every storage write is awaited before the next step.
+  const before = (ctx.getFullLessonsSnapshot?.() ?? ctx.lessons ?? []).filter((l) => l && !l.deleted);
+  const futureGroupLessons = before.filter(
+    (l) => l.groupId === group.id && l.status === 'scheduled' && l.date >= todayStr,
+  );
+  const plannedOccupancy = new Map<string, string>();
+  for (const l of futureGroupLessons) {
+    if (slotMatches(l)) plannedOccupancy.set(`${l.date}_${normalizeHm(l.time)}`, l.id);
+  }
+  let movedCount = 0;
+  let deletedDupCount = 0;
+  const conflicts: string[] = [];
+  const movedLessons: Lesson[] = [];
+  const toMove = futureGroupLessons
+    .filter((l) => !slotMatches(l))
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.time < b.time ? -1 : 1)));
+  for (const lesson of toMove) {
+    const newTime = newTimeForWeekday(lesson.date);
+    if (newTime === null) continue; // Weekday left the schedule: deleteFuture below handles it.
+    const targetKey = `${lesson.date}_${newTime}`;
+    const occupantId = plannedOccupancy.get(targetKey);
+    if (occupantId && occupantId !== lesson.id) {
+      const occupant = before.find((l) => l.id === occupantId);
+      if (occupant && isFreshLesson(occupant) && ctx.deleteLesson) {
+        // Already-broken group: a fresh regenerated duplicate sits on the
+        // new slot. Remove it so the ORIGINAL record can move in.
+        await ctx.deleteLesson(occupant.id);
+        deletedDupCount++;
+        plannedOccupancy.delete(targetKey);
+      } else {
+        conflicts.push(`${lesson.date} ${lesson.time}`);
+        continue;
+      }
+    }
+    await ctx.updateLesson(lesson.id, { time: newTime });
+    movedCount++;
+    movedLessons.push({ ...lesson, time: newTime });
+    plannedOccupancy.set(targetKey, lesson.id);
+  }
+
+  // 3. Persist the fixed schedule, then fill ONLY weeks that have no lesson
+  //    at all. NO blanket deleteFutureGroupLessons here — G3 (audit
+  //    2026-12-03): the old delete+regenerate wiped UNCHANGED weekdays,
+  //    because a regenerated lesson's deterministic id
+  //    (l_auto_<group>_<date>_<time>) equals the just-soft-deleted one's
+  //    and the generator filters it out as a duplicate. Unchanged
+  //    weekdays are never touched now: their lessons stay in place and the
+  //    generator's slot check skips their dates. The updateGroup sweep can
+  //    still remove an unlocked lesson that no longer matches any slot
+  //    (only a conflict leftover, see below) — that is reported, not hidden.
+  await ctx.updateGroup(group.id, updates);
   const allDays = schedules.map((s) => s.day);
   const allDayTimes: Record<string, string> = {};
   for (const s of schedules) allDayTimes[s.day] = s.time;
-  ctx.generateGroupScheduleLessons(group.id, allDays, time, 8, allDayTimes, updatedGroup);
-  return {
-    ok: true,
-    message: `تم تغيير ميعاد مجموعة ${group.name} إلى يوم ${AR_DAY_NAMES[weekday]} الساعة ${time}، وتم تجديد الحصص القادمة لمدة 8 أسابيع.`,
-  };
+  await ctx.generateGroupScheduleLessons(group.id, allDays, time, 8, allDayTimes, updatedGroup);
+
+  // 4. Verify against the authoritative list: no future SCHEDULED lesson may
+  //    sit on a time the group no longer holds, and no slot may hold two
+  //    lessons.
+  const after = (ctx.getFullLessonsSnapshot?.() ?? ctx.lessons ?? []).filter((l) => l && !l.deleted);
+  const leftovers = after.filter(
+    (l) => l.groupId === group.id && l.status === 'scheduled' && l.date >= todayStr && !slotMatches(l),
+  );
+  const seenSlots = new Set<string>();
+  let duplicateSlots = 0;
+  for (const l of after) {
+    if (l.groupId !== group.id || l.status !== 'scheduled' || l.date < todayStr) continue;
+    const key = `${l.date}_${normalizeHm(l.time)}`;
+    if (seenSlots.has(key)) duplicateSlots++;
+    seenSlots.add(key);
+  }
+
+  // 5. Zoom + Google Calendar for the changed weekday's recurring session.
+  //    The meeting is PATCHED (same meeting, same link); the calendar
+  //    event is UPDATED (same event). Nothing is ever created twice.
+  let zoomNote = '';
+  let calendarNote = '';
+  const isOnline = group.type === 'online' && !isMeetGroup(group);
+  if (isOnline) {
+    const sessions = getGroupWeeklySessions(ctx);
+    const originalLesson =
+      futureGroupLessons
+        .filter((l) => new Date(`${l.date}T00:00:00`).getDay() === weekday)
+        .sort((a, b) => (a.date < b.date ? -1 : 1))[0] ?? null;
+    const session =
+      (originalLesson
+        ? resolveActiveWeeklySessionForLesson({ group, lesson: originalLesson, groupWeeklySessions: sessions })
+        : null) ??
+      resolveActiveWeeklySessionForLesson({ group, groupWeeklySessions: sessions, targetDay: weekday, targetTime: group.scheduleTime });
+    if (session) {
+      const nearestDate =
+        movedLessons
+          .filter((l) => new Date(`${l.date}T00:00:00`).getDay() === weekday)
+          .sort((a, b) => (a.date < b.date ? -1 : 1))[0]?.date ?? nextWeekdayDate(weekday, todayStr);
+      const updatedSession: GroupWeeklySession = {
+        ...session,
+        startTime: time,
+        weekdayName: EN_DAY_NAMES[weekday],
+        standardizedTitle: `${EN_DAY_NAMES[weekday]} - ${time} - ${group.name}`,
+        calendarSyncStatus:
+          session.googleCalendarEventId || session.calendarSyncStatus === 'synced' || session.calendarSyncStatus === 'needs_update'
+            ? 'needs_update'
+            : session.calendarSyncStatus,
+        updatedAt: Date.now(),
+        version: (session.version || 1) + 1,
+      };
+      const sessionsAfterUpdate = sessions.map((s) => (s.id === session.id ? updatedSession : s));
+      await applyZoomWorkspaceSnapshot(ctx, { sessions: sessionsAfterUpdate });
+      const zoomRes = await patchZoomForReschedule(ctx, {
+        session: updatedSession,
+        newDate: nearestDate,
+        newTime: time,
+        durationMinutes: group.lessonDurationMinutes || session.durationMinutes || 60,
+        timezone: session.timezone,
+      });
+      if (zoomRes.ok) {
+        zoomNote = ` تم نقل اجتماع Zoom إلى الساعة ${time} بنفس الرابط.`;
+      } else if (!zoomRes.skipped) {
+        zoomNote = ' تحذير: تعذّر نقل اجتماع Zoom — الرابط ما زال على الميعاد القديم. انقله يدويًا من Zoom.';
+      }
+      const wasCalendarSynced = Boolean(session.googleCalendarEventId) || session.calendarSyncStatus === 'synced' || session.calendarSyncStatus === 'needs_update';
+      if (wasCalendarSynced) {
+        const calRes = await syncSessionCalendar(ctx, { session: updatedSession, allSessions: sessionsAfterUpdate });
+        if (calRes.ok && calRes.updated) {
+          calendarNote = ' تم تحديث حدث Google Calendar إلى الميعاد الجديد.';
+        } else if (calRes.ok) {
+          calendarNote = '';
+        } else if (calRes.skipped === 'calendar_not_connected') {
+          calendarNote = ' ملاحظة: Google Calendar غير متصل — حدّث الحدث يدويًا إن وُجد.';
+        } else if (calRes.skipped === 'calendar_auth_expired') {
+          calendarNote = ' ملاحظة: انتهت صلاحية اتصال Google Calendar — أعد الاتصال ثم حدّث الحدث يدويًا.';
+        } else {
+          calendarNote = ' تحذير: تعذّر تحديث Google Calendar — حدّث الحدث يدويًا.';
+        }
+      }
+    } else if (sessions.some((s) => s && !s.deleted && s.groupId === group.id && s.weekday === weekday && s.meetingSource === 'zoom_api')) {
+      zoomNote = ' ملاحظة: لم يتم العثور على اجتماع Zoom مرتبط بهذا الميعاد — راجع إعدادات Zoom للمجموعة.';
+    }
+  }
+
+  const parts = [
+    `تم تغيير ميعاد مجموعة ${group.name} إلى يوم ${AR_DAY_NAMES[weekday]} الساعة ${time}، وتم تجديد الحصص القادمة لمدة 8 أسابيع.`,
+  ];
+  if (movedCount > 0) parts.push(`تم نقل ${movedCount} ${movedCount === 1 ? 'حصة' : 'حصص'} إلى الميعاد الجديد دون تغيير أرقام الحصص.`);
+  if (deletedDupCount > 0) parts.push(`تم حذف ${deletedDupCount} ${deletedDupCount === 1 ? 'حصة' : 'حصص'} مكررة من الميعاد الجديد.`);
+  if (zoomNote) parts.push(zoomNote.trim());
+  if (calendarNote) parts.push(calendarNote.trim());
+  if (duplicateSlots > 0) parts.push(`تحذير: ما زالت هناك ${duplicateSlots} خانات مكررة — راجع الحصص يدويًا.`);
+  // A conflict lesson that is still present is a real failure (ok:false).
+  // One the updateGroup sweep already removed is gone — say so honestly
+  // instead of claiming it "could not be moved".
+  const leftoverKeys = new Set(leftovers.map((l) => `${l.date} ${l.time}`));
+  const remainingConflicts = conflicts.filter((c) => leftoverKeys.has(c));
+  const removedConflicts = conflicts.filter((c) => !leftoverKeys.has(c));
+  if (remainingConflicts.length > 0) {
+    parts.push(
+      `تعذّر نقل ${remainingConflicts.length} ${remainingConflicts.length === 1 ? 'حصة' : 'حصص'} (ميعادها محجوز بحصة لها بيانات): ${remainingConflicts.join('، ')}.`,
+    );
+  }
+  if (removedConflicts.length > 0) {
+    parts.push(`تم حذف ${removedConflicts.length} ${removedConflicts.length === 1 ? 'حصة' : 'حصص'} قديمة لم يعد لها ميعاد (${removedConflicts.join('، ')}).`);
+  }
+  if (leftovers.length > 0) {
+    parts.push(
+      `بقيت ${leftovers.length} ${leftovers.length === 1 ? 'حصة' : 'حصص'} على الميعاد القديم (${leftovers.map((l) => `${l.date} ${l.time}`).join('، ')}) — راجعها يدويًا.`,
+    );
+  }
+  const ok = leftovers.length === 0 && remainingConflicts.length === 0 && duplicateSlots === 0;
+  return { ok, message: parts.join(' ') };
+}
+
+function getGroupWeeklySessions(ctx: TeacherCommandContext): GroupWeeklySession[] {
+  const overrides = getOverrides(ctx);
+  if (overrides.getGroupWeeklySessions) return overrides.getGroupWeeklySessions();
+  const sessions = getAppField<GroupWeeklySession[]>(ctx, 'groupWeeklySessions');
+  return Array.isArray(sessions) ? sessions : [];
+}
+
+async function applyZoomWorkspaceSnapshot(
+  ctx: TeacherCommandContext,
+  snapshot: { sessions?: GroupWeeklySession[] },
+): Promise<{ ok: boolean; verified?: boolean }> {
+  const overrides = getOverrides(ctx);
+  if (overrides.applyZoomWorkspaceSnapshot) return overrides.applyZoomWorkspaceSnapshot(snapshot);
+  const apply = getAppField<(snapshot: { sessions?: GroupWeeklySession[] }) => Promise<{ ok: boolean; verified?: boolean }>>(
+    ctx,
+    'applyZoomWorkspaceSnapshot',
+  );
+  if (apply) {
+    try {
+      return await apply(snapshot);
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: false };
+}
+
+async function patchZoomForReschedule(
+  ctx: TeacherCommandContext,
+  params: { session: GroupWeeklySession; newDate: string; newTime: string; durationMinutes: number; timezone?: string },
+): Promise<{ ok: boolean; zoomMeetingId: string; joinUrl: string; skipped?: string; error?: string }> {
+  const overrides = getOverrides(ctx);
+  if (overrides.patchZoomMeetingForReschedule) return overrides.patchZoomMeetingForReschedule(params);
+  try {
+    const mod = await import('../services/zoomService');
+    return await mod.patchZoomMeetingForLessonReschedule(params);
+  } catch (err) {
+    return { ok: false, zoomMeetingId: '', joinUrl: '', error: err instanceof Error ? err.message : 'Zoom patch failed' };
+  }
+}
+
+async function syncSessionCalendar(
+  ctx: TeacherCommandContext,
+  params: { session: GroupWeeklySession; allSessions: GroupWeeklySession[] },
+): Promise<{ ok: boolean; updated: boolean; skipped?: string; error?: string }> {
+  const overrides = getOverrides(ctx);
+  if (overrides.syncSessionToGoogleCalendar) {
+    const res = await overrides.syncSessionToGoogleCalendar(params);
+    return { ok: res.ok, updated: res.updated, skipped: res.skipped, error: res.error };
+  }
+  try {
+    const cal = await import('../services/calendarSyncService');
+    const authRes = await cal.verifyOrSilentlyReauthorizeGoogleCalendar({ forceSilentCheck: true });
+    if (!authRes.ok || !authRes.accessToken) {
+      const code = (authRes as { code?: string }).code;
+      return {
+        ok: false,
+        updated: false,
+        skipped: code === 'NOT_CONNECTED' ? 'calendar_not_connected' : 'calendar_auth_expired',
+        error: (authRes as { error?: string }).error || 'Google Calendar is not connected.',
+      };
+    }
+    const syncRes = await cal.syncSingleSessionToGoogleCalendar({
+      allSessions: params.allSessions,
+      sessionId: params.session.id,
+      accessToken: authRes.accessToken,
+      forceUpdateSynced: true,
+    });
+    if (syncRes.authExpired) {
+      return { ok: false, updated: false, skipped: 'calendar_auth_expired', error: 'Google Calendar authorization expired.' };
+    }
+    if (syncRes.failedCount > 0) {
+      return { ok: false, updated: false, error: syncRes.errors[0]?.error || 'Google Calendar sync failed.' };
+    }
+    if (syncRes.sessions) {
+      await applyZoomWorkspaceSnapshot(ctx, { sessions: syncRes.sessions });
+    }
+    return { ok: true, updated: syncRes.updatedCount > 0 };
+  } catch (err) {
+    return { ok: false, updated: false, error: err instanceof Error ? err.message : 'Google Calendar sync failed' };
+  }
 }
 
 /* ------------------------------------------------------------------ */

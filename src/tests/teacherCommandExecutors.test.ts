@@ -14,6 +14,14 @@ import {
   openCourseLevelForStudent,
   getOpenCourseLevelsForStudent,
 } from '../shared/courseLevelUnlocks';
+import { getGroupScheduleSlots, getDayNumber } from '../utils/scheduleUtils';
+import {
+  buildLessonSlotSet,
+  makeLessonSlotKey,
+  deduplicateLessonList,
+  resequenceScheduledLessonsAfterChange,
+} from '../utils/lessonUtils';
+import type { GroupWeeklySession } from '../types';
 
 // Teacher command executors — all 17 commands, happy path + guards.
 // Run with:
@@ -273,10 +281,16 @@ function makeCtx(opts?: {
     addGroup: (group: Omit<Group, 'id'>) => ({ ...group, id: 'g_new' }) as Group,
     updateGroup: (id: string, updates: Partial<Group>) => {
       spies.updateGroup.push({ id, updates });
+      const g = groups.find((x) => x.id === id);
+      if (g) Object.assign(g, updates);
     },
     addLesson: () => [],
     updateLesson: (id: string, updates: Partial<Lesson>) => {
       spies.updateLesson.push({ id, updates });
+      // Push 16: the executor verifies against ctx.lessons, so the spy
+      // must apply the move — otherwise every moved lesson looks leftover.
+      const l = lessons.find((x) => x.id === id);
+      if (l) Object.assign(l, updates);
     },
     cancelLesson: (lessonId: string, notes?: string) => {
       spies.cancelLesson.push({ lessonId, notes });
@@ -320,6 +334,321 @@ function makeCmd(type: TeacherCommandType, payload: Record<string, unknown>): Te
   };
 }
 
+/* ---------------------------------- change_group_time: store harness (push 16)
+ * Stateful fake store mirroring the real updateFullLessonsStorage queue
+ * (serialized promise chain + real dedup/resequence) so the executor's
+ * orchestration can be tested end-to-end without React. The fake
+ * updateGroup/deleteFuture/generate use the REAL slot math
+ * (getGroupScheduleSlots / buildLessonSlotSet) and the REAL modifiable
+ * predicate (scheduled + no report attendance/notes), verbatim from
+ * src/context/AppContext.tsx. */
+
+function makeSession(partial: Partial<GroupWeeklySession> & { id: string }): GroupWeeklySession {
+  return {
+    groupId: 'g1',
+    weekday: 5,
+    weekdayName: 'Friday',
+    startTime: '08:00',
+    durationMinutes: 60,
+    timezone: 'Africa/Cairo',
+    recurrence: 'weekly',
+    sessionCode: 'ABD-FRI-0800',
+    standardizedTitle: 'Friday - 08:00 - Abdullah Ahmed',
+    meetingSource: 'zoom_api',
+    syncState: 'synced',
+    zoomMeetingId: '123456789',
+    zoomJoinUrl: 'https://zoom.us/j/123456789',
+    calendarEventUid: 'gluck-session-sess1@glueck.app',
+    googleCalendarEventId: 'cal-event-1',
+    calendarSyncStatus: 'synced',
+    ...partial,
+  } as GroupWeeklySession;
+}
+
+function makePaidLesson(partial: Partial<Lesson> & { id: string }): Lesson {
+  return makeLesson({
+    amountDue: 200,
+    amountPaid: 200,
+    paymentStatus: 'paid',
+    studentPayments: {
+      s1: { studentId: 's1', studentName: 'عبد الله', paymentStatus: 'paid', amountPaid: 200, amountDue: 200 },
+    } as never,
+    ...partial,
+  });
+}
+
+function makeStoreCtx(opts: { group: Group; lessons: Lesson[]; sessions?: GroupWeeklySession[] }): {
+  ctx: TeacherCommandContext;
+  storeLessons: () => Lesson[];
+  storeGroups: () => Group[];
+  storeSessions: () => GroupWeeklySession[];
+  spies: {
+    updateLesson: Array<{ id: string; updates: Partial<Lesson> }>;
+    deleteLesson: string[];
+    updateGroup: Array<{ id: string; updates: Partial<Group> }>;
+    deleteFuture: Array<{ groupId: string; fromDate: string }>;
+    generate: Array<{ groupId: string; days: string[]; time: string; numWeeks?: number }>;
+    patchZoom: Array<{ session: GroupWeeklySession; newDate: string; newTime: string; durationMinutes: number }>;
+    applySessions: Array<GroupWeeklySession[]>;
+    syncCalendar: Array<{ session: GroupWeeklySession; allSessions: GroupWeeklySession[] }>;
+  };
+} {
+  const students: Student[] = [makeStudent({ id: 's1', name: 'عبد الله', grade: 'Grade 4', groupId: 'g1' })];
+  let storeGroups: Group[] = [{ ...opts.group }];
+  let storeLessons: Lesson[] = opts.lessons.map((l) => ({ ...l }));
+  let storeSessions: GroupWeeklySession[] = (opts.sessions ?? []).map((s) => ({ ...s }));
+  const spies = {
+    updateLesson: [] as Array<{ id: string; updates: Partial<Lesson> }>,
+    deleteLesson: [] as string[],
+    updateGroup: [] as Array<{ id: string; updates: Partial<Group> }>,
+    deleteFuture: [] as Array<{ groupId: string; fromDate: string }>,
+    generate: [] as Array<{ groupId: string; days: string[]; time: string; numWeeks?: number }>,
+    patchZoom: [] as Array<{ session: GroupWeeklySession; newDate: string; newTime: string; durationMinutes: number }>,
+    applySessions: [] as Array<GroupWeeklySession[]>,
+    syncCalendar: [] as Array<{ session: GroupWeeklySession; allSessions: GroupWeeklySession[] }>,
+  };
+  let queue: Promise<void> = Promise.resolve();
+  const stamp = <T>(item: T): T => ({
+    ...item,
+    updatedAt: Date.now(),
+    version: (((item as unknown as { version?: number }).version || 0) + 1),
+  });
+  const runOp = (updater: (all: Lesson[]) => Lesson[]): Promise<void> => {
+    const op = queue.then(() => {
+      const next = updater(storeLessons);
+      const seen = new Set<string>();
+      const byId: Lesson[] = [];
+      for (let i = next.length - 1; i >= 0; i--) {
+        const item = next[i];
+        if (item && item.id && !seen.has(item.id)) {
+          seen.add(item.id);
+          byId.unshift(item);
+        }
+      }
+      storeLessons = deduplicateLessonList(byId, students as never).deduplicated as Lesson[];
+    });
+    queue = op.catch(() => {});
+    return op;
+  };
+  const groupOf = (id: string): Group | undefined => storeGroups.find((g) => g.id === id);
+  const isModifiable = (l: Lesson): boolean =>
+    l.status === 'scheduled' &&
+    (!l.report || (!(l.report as { attendanceStatus?: unknown }).attendanceStatus && !(l.report as { teacherNotes?: unknown }).teacherNotes));
+  const genLessons = (group: Group, days: string[], defaultTime: string, numWeeks: number, customDayTimes?: Record<string, string>): Lesson[] => {
+    const effective: Group = {
+      ...group,
+      scheduleDays: days && days.length > 0 ? days : group.scheduleDays,
+      scheduleTime: defaultTime || group.scheduleTime,
+      scheduleDayTimes: customDayTimes || group.scheduleDayTimes,
+    };
+    const slots = getGroupScheduleSlots(effective);
+    if (slots.length === 0) return [];
+    const active = storeLessons.filter((l) => !l.deleted && l.status !== 'cancelled');
+    const slotSet = buildLessonSlotSet(active as never);
+    const count = active.filter((l) => l.groupId === group.id).length;
+    const perSession = Math.round((group.monthlyPackagePrice || 0) / (group.sessionCount || 4));
+    const out: Lesson[] = [];
+    const today = new Date();
+    for (let off = 0; off < numWeeks * 7; off++) {
+      const d = new Date(today);
+      d.setDate(today.getDate() + off);
+      for (const s of slots) {
+        if (getDayNumber(s.day) !== d.getDay()) continue;
+        const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        const t = s.time || defaultTime || '17:00';
+        const key = makeLessonSlotKey(group.id, dateStr, t);
+        if (slotSet.has(key)) continue;
+        slotSet.add(key);
+        out.push(stamp({
+          id: `l_auto_${group.id}_${dateStr}_${t.replace(':', '')}`,
+          isAutoGenerated: true,
+          groupId: group.id,
+          groupName: group.name,
+          title: `${group.name} Lektion`,
+          date: dateStr,
+          time: t,
+          durationMinutes: group.lessonDurationMinutes || 60,
+          type: group.type,
+          grade: group.grade,
+          sessionNumber: ((((group.startingSessionNumber || 1) - 1 + count + out.length) % (group.sessionCount || 4)) + 1),
+          totalSessionsInPackage: group.sessionCount || 4,
+          status: 'scheduled',
+          paymentStatus: group.type === 'offline' ? undefined : 'pending',
+          amountDue: perSession,
+          amountPaid: 0,
+        } as unknown as Lesson) as Lesson);
+      }
+    }
+    return out;
+  };
+  const updateLesson = (id: string, updates: Partial<Lesson>): Promise<void> => {
+    spies.updateLesson.push({ id, updates });
+    return runOp((all) => {
+      let target: Lesson | undefined;
+      const updated = all.map((l) => {
+        if (l.id !== id) return l;
+        const next = stamp({
+          ...l,
+          ...updates,
+          ...((updates.date !== undefined || updates.time !== undefined) ? { isAutoGenerated: false } : {}),
+        }) as Lesson;
+        target = next;
+        return next;
+      });
+      if (target && (updates.date !== undefined || updates.time !== undefined)) {
+        const grp = groupOf(target.groupId);
+        return resequenceScheduledLessonsAfterChange(updated, target, {
+          group: grp,
+          students: students as never,
+          wrapMutation: stamp,
+        }) as Lesson[];
+      }
+      return updated;
+    });
+  };
+  const deleteLesson = (id: string): Promise<void> => {
+    spies.deleteLesson.push(id);
+    return runOp((all) => {
+      const target = all.find((l) => l.id === id);
+      const updated = all.map((l) => (l.id === id ? ({ ...stamp(l), deleted: true }) as Lesson : l));
+      if (target && target.status !== 'cancelled') {
+        const grp = groupOf(target.groupId);
+        return resequenceScheduledLessonsAfterChange(updated, { ...target, deleted: true }, {
+          group: grp,
+          students: students as never,
+          wrapMutation: stamp,
+        }) as Lesson[];
+      }
+      return updated;
+    });
+  };
+  const updateGroup = (id: string, updates: Partial<Group>): Promise<void> => {
+    spies.updateGroup.push({ id, updates });
+    const g = groupOf(id);
+    if (!g) return Promise.resolve();
+    Object.assign(g, updates);
+    const todayStr = todayLocalDateStr();
+    const newSlots = getGroupScheduleSlots(g);
+    return runOp((all) => {
+      let updated = all.map((l) => {
+        if (l.groupId !== id || l.deleted) return l;
+        if (l.date < todayStr) return l;
+        const dayNum = new Date(`${l.date}T00:00:00`).getDay();
+        const matches = newSlots.some((s) => getDayNumber(s.day) === dayNum && (s.time || '') === (l.time || ''));
+        if (matches) return l;
+        // Real AppContext sweep skips locked lessons (paid / reported).
+        if ((l as { studentPayments?: Record<string, unknown> }).studentPayments && Object.keys((l as { studentPayments: Record<string, unknown> }).studentPayments).length > 0) return l;
+        if ((l.amountPaid || 0) > 0) return l;
+        return isModifiable(l) ? ({ ...stamp(l), deleted: true }) as Lesson : l;
+      });
+      const fresh = genLessons(
+        g,
+        (updates.scheduleDays as string[]) || g.scheduleDays || [],
+        (updates.scheduleTime as string) || g.scheduleTime || '17:00',
+        2,
+        (updates.scheduleDayTimes as Record<string, string>) || g.scheduleDayTimes,
+      );
+      if (fresh.length > 0) {
+        const ids = new Set(updated.map((l) => l.id));
+        const slotSet = buildLessonSlotSet(updated as never);
+        const add = fresh.filter((nl) => !ids.has(nl.id) && !slotSet.has(makeLessonSlotKey(nl.groupId || '', nl.date, nl.time)));
+        if (add.length > 0) {
+          updated = [...updated, ...add];
+          updated = resequenceScheduledLessonsAfterChange(updated, { groupId: g.id, groupName: g.name }, {
+            group: g,
+            students: students as never,
+            wrapMutation: stamp,
+          }) as Lesson[];
+        }
+      }
+      return updated;
+    });
+  };
+  const deleteFutureGroupLessons = (groupId: string, fromDate: string): Promise<void> => {
+    spies.deleteFuture.push({ groupId, fromDate });
+    return runOp((all) => all.map((l) => {
+      if (l.groupId !== groupId || l.deleted) return l;
+      if (!(l.date >= fromDate)) return l;
+      return isModifiable(l) ? ({ ...stamp(l), deleted: true }) as Lesson : l;
+    }));
+  };
+  const generateGroupScheduleLessons = (
+    groupId: string,
+    days: string[],
+    time: string,
+    numWeeks = 8,
+    customDayTimes?: Record<string, string>,
+    groupOverride?: Group,
+  ): Promise<void> => {
+    spies.generate.push({ groupId, days, time, numWeeks });
+    const g = groupOverride ?? groupOf(groupId);
+    if (!g) return Promise.resolve();
+    const fresh = genLessons(g, days, time, numWeeks, customDayTimes);
+    if (fresh.length === 0) return Promise.resolve();
+    return runOp((prev) => {
+      const ids = new Set(prev.map((l) => l.id));
+      const slotSet = buildLessonSlotSet(prev as never);
+      const add = fresh.filter((nl) => !ids.has(nl.id) && !slotSet.has(makeLessonSlotKey(nl.groupId || '', nl.date, nl.time)));
+      if (add.length === 0) return prev;
+      let combined = [...prev, ...add];
+      combined = resequenceScheduledLessonsAfterChange(combined, { groupId: g.id, groupName: g.name }, {
+        group: g,
+        students: students as never,
+        wrapMutation: stamp,
+      }) as Lesson[];
+      return combined;
+    });
+  };
+  const storeServices = {
+    getGroupWeeklySessions: () => storeSessions.map((s) => ({ ...s })),
+    applyZoomWorkspaceSnapshot: async (snapshot: { sessions?: GroupWeeklySession[] }) => {
+      if (snapshot.sessions) {
+        storeSessions = snapshot.sessions.map((s) => ({ ...s }));
+        spies.applySessions.push(storeSessions);
+      }
+      return { ok: true, verified: true };
+    },
+    patchZoomMeetingForReschedule: async (params: { session: GroupWeeklySession; newDate: string; newTime: string; durationMinutes: number }) => {
+      spies.patchZoom.push(params);
+      return { ok: true, zoomMeetingId: params.session.zoomMeetingId || '', joinUrl: params.session.zoomJoinUrl || '' };
+    },
+    syncSessionToGoogleCalendar: async (params: { session: GroupWeeklySession; allSessions: GroupWeeklySession[] }) => {
+      spies.syncCalendar.push(params);
+      return { ok: true, updated: true, sessions: storeSessions };
+    },
+  };
+  const initialLessons = opts.lessons.map((l) => ({ ...l }));
+  const ctx = {
+    students,
+    groups: storeGroups,
+    lessons: initialLessons,
+    payments: [],
+    addStudent: () => ({ id: 's_new' }) as Student,
+    updateStudent: () => {},
+    moveStudent: () => {},
+    addGroup: (group: Omit<Group, 'id'>) => ({ ...group, id: 'g_new' }) as Group,
+    updateGroup,
+    addLesson: () => [],
+    updateLesson,
+    deleteLesson,
+    cancelLesson: () => {},
+    deleteFutureGroupLessons,
+    generateGroupScheduleLessons,
+    recordPayment: () => {},
+    addPaymentRecord: () => {},
+    markCyclePaymentPaid: async () => ({ ok: true }),
+    getFullLessonsSnapshot: () => storeLessons.map((l) => ({ ...l })),
+    app: { teacherCommandServices: storeServices },
+  } as unknown as TeacherCommandContext;
+  return {
+    ctx,
+    storeLessons: () => storeLessons.map((l) => ({ ...l })),
+    storeGroups: () => storeGroups.map((g) => ({ ...g })),
+    storeSessions: () => storeSessions.map((s) => ({ ...s })),
+    spies,
+  };
+}
+
 /* ---------------------------------------------------------- promote */
 await check('promote: Grade 6→7, Grade 12 kept, CEFR skipped, Klasse 5 kept, except honored', async () => {
   const { ctx, spies } = makeCtx();
@@ -344,7 +673,7 @@ await check('promote: empty except list promotes Grade 11 too', async () => {
 });
 
 /* ------------------------------------------------- change_group_time */
-await check('change_group_time: updates slot, deletes future, regenerates 8 weeks', async () => {
+await check('change_group_time: updates slot, moves lessons in place, regenerates 8 weeks, never blanket-deletes', async () => {
   const { ctx, spies } = makeCtx();
   const res = await executeTeacherCommand(makeCmd('change_group_time', { groupId: 'g1', weekday: 5, time: '17:00' }), ctx);
   assert.equal(res.ok, true);
@@ -354,11 +683,15 @@ await check('change_group_time: updates slot, deletes future, regenerates 8 week
   assert.deepEqual(updates.scheduleDays, ['Friday']);
   assert.deepEqual(updates.scheduleDayTimes, { Friday: '17:00' });
   assert.equal(updates.scheduleTime, '17:00');
-  assert.deepEqual(spies.deleteFuture, [{ groupId: 'g1', fromDate: todayLocalDateStr() }]);
+  // G3: no blanket delete — unchanged weekdays must never be wiped.
+  assert.deepEqual(spies.deleteFuture, []);
   assert.equal(spies.generate.length, 1);
   assert.deepEqual(spies.generate[0].days, ['Friday']);
   assert.equal(spies.generate[0].time, '17:00');
   assert.equal(spies.generate[0].numWeeks, 8);
+  // The scheduled Friday lesson moved in place (same id, new time);
+  // the completed Thursday lesson was never touched.
+  assert.deepEqual(spies.updateLesson, [{ id: 'l1', updates: { time: '17:00' } }]);
   assert.match(res.message, /Freitag/);
   assert.match(res.message, /17:00/);
 });
@@ -375,6 +708,258 @@ await check('change_group_time: bad time fails', async () => {
   const { ctx } = makeCtx();
   const res = await executeTeacherCommand(makeCmd('change_group_time', { groupId: 'g1', weekday: 5, time: '25:00' }), ctx);
   assert.equal(res.ok, false);
+});
+
+/* ------------------------------------------- change_group_time: day-name bug (push 16)
+ * Live bug 2026-12-03: the executor's local dayNameToNumber knew English
+ * + German-full only, so 'Fr' (what the app stores) and 'الجمعة' both
+ * mapped to -1 and the Friday slot was APPENDED instead of replaced —
+ * the group then held both times and every regeneration recreated the
+ * old-time lessons, so Abdo's manual deletes never stuck. */
+await check('change_group_time: Arabic-day group (الجمعة) is REPLACED, not appended', async () => {
+  const { ctx, spies } = makeCtx({
+    groups: [
+      makeGroup({
+        id: 'g1',
+        name: 'Yemna',
+        schedules: [{ day: 'الجمعة', time: '16:00' }],
+        scheduleDays: ['الجمعة'],
+        scheduleDayTimes: { 'الجمعة': '16:00' },
+        scheduleTime: '16:00',
+      }),
+      makeGroup({ id: 'g2', name: 'Samstag', grade: 'Grade 11', scheduleDays: ['Saturday'], scheduleTime: '10:00' }),
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('change_group_time', { groupId: 'g1', weekday: 5, time: '13:00' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.updateGroup.length, 1);
+  const updates = spies.updateGroup[0].updates;
+  assert.deepEqual(updates.schedules, [{ day: 'الجمعة', time: '13:00' }]);
+  assert.deepEqual(updates.scheduleDays, ['الجمعة']);
+  assert.deepEqual(updates.scheduleDayTimes, { 'الجمعة': '13:00' });
+  assert.equal(updates.scheduleTime, '13:00');
+});
+
+await check('change_group_time: German-short group (Fr) is REPLACED, not appended', async () => {
+  const { ctx, spies } = makeCtx({
+    groups: [
+      makeGroup({
+        id: 'g1',
+        name: 'Abdullah Ahmed',
+        schedules: [{ day: 'Fr', time: '08:00' }],
+        scheduleDays: ['Fr'],
+        scheduleDayTimes: { Fr: '08:00' },
+        scheduleTime: '08:00',
+      }),
+      makeGroup({ id: 'g2', name: 'Samstag', grade: 'Grade 11', scheduleDays: ['Saturday'], scheduleTime: '10:00' }),
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('change_group_time', { groupId: 'g1', weekday: 5, time: '07:30' }), ctx);
+  assert.equal(res.ok, true);
+  const updates = spies.updateGroup[0].updates;
+  assert.deepEqual(updates.schedules, [{ day: 'Fr', time: '07:30' }]);
+  assert.deepEqual(updates.scheduleDays, ['Fr']);
+  assert.deepEqual(updates.scheduleDayTimes, { Fr: '07:30' });
+  assert.equal(updates.scheduleTime, '07:30');
+});
+
+await check('change_group_time: moves Friday lessons in place — no 08:00 left, numbers 3/4 + 4/4 intact', async () => {
+  const group = makeGroup({
+    id: 'g1',
+    name: 'Abdullah Ahmed',
+    schedules: [{ day: 'Fr', time: '08:00' }],
+    scheduleDays: ['Fr'],
+    scheduleDayTimes: { Fr: '08:00' },
+    scheduleTime: '08:00',
+    monthlyPackagePrice: 800,
+    sessionCount: 4,
+    startingSessionNumber: 1,
+  });
+  const h = makeStoreCtx({
+    group,
+    lessons: [
+      makeLesson({ id: 'l_p1', date: '2026-11-20', time: '08:00', status: 'completed', sessionNumber: 1 }),
+      makeLesson({ id: 'l_p2', date: '2026-11-27', time: '08:00', status: 'completed', sessionNumber: 2 }),
+      makePaidLesson({ id: 'l_f1', date: '2026-12-04', time: '08:00', status: 'scheduled', sessionNumber: 3 }),
+      makePaidLesson({ id: 'l_f2', date: '2026-12-11', time: '08:00', status: 'scheduled', sessionNumber: 4 }),
+    ],
+    sessions: [makeSession({ id: 'sess1' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('change_group_time', { groupId: 'g1', weekday: 5, time: '07:30' }), h.ctx);
+  assert.equal(res.ok, true);
+  const live = h.storeLessons().filter((l) => !l.deleted && l.status !== 'cancelled');
+  // No old-time lesson survives on any future date.
+  assert.equal(live.filter((l) => l.groupId === 'g1' && l.date >= '2026-12-03' && l.time === '08:00').length, 0);
+  // Same records, moved in place — ids, payment stamps and numbers kept.
+  const dec4 = live.find((l) => l.date === '2026-12-04');
+  const dec11 = live.find((l) => l.date === '2026-12-11');
+  assert.equal(dec4?.id, 'l_f1');
+  assert.equal(dec4?.time, '07:30');
+  assert.equal(dec4?.sessionNumber, 3);
+  assert.equal(dec4?.amountPaid, 200);
+  assert.ok((dec4?.studentPayments as Record<string, unknown>)?.s1);
+  assert.equal(dec11?.id, 'l_f2');
+  assert.equal(dec11?.time, '07:30');
+  assert.equal(dec11?.sessionNumber, 4);
+  // Exactly one lesson per Friday (no duplicates).
+  assert.equal(live.filter((l) => l.date === '2026-12-04').length, 1);
+  assert.equal(live.filter((l) => l.date === '2026-12-11').length, 1);
+  // The group holds exactly one Friday slot now.
+  assert.deepEqual(h.storeGroups()[0].schedules, [{ day: 'Fr', time: '07:30' }]);
+  // Zoom: the recurring Friday meeting is patched once, same meeting.
+  assert.equal(h.spies.patchZoom.length, 1);
+  assert.equal(h.spies.patchZoom[0].newDate, '2026-12-04');
+  assert.equal(h.spies.patchZoom[0].newTime, '07:30');
+  assert.equal(h.spies.patchZoom[0].session.zoomMeetingId, '123456789');
+  // Local session record moved too (new time + title), so Calendar sees it.
+  const sess = h.storeSessions()[0];
+  assert.equal(sess.startTime, '07:30');
+  assert.equal(sess.standardizedTitle, 'Friday - 07:30 - Abdullah Ahmed');
+  // Google Calendar: the existing event is updated once, never duplicated.
+  assert.equal(h.spies.syncCalendar.length, 1);
+  assert.equal(h.spies.syncCalendar[0].session.id, 'sess1');
+  assert.match(res.message, /Zoom/);
+  assert.match(res.message, /Google Calendar/);
+});
+
+await check('change_group_time: repair — already-broken group converges, originals kept, fresh dupes deleted', async () => {
+  const group = makeGroup({
+    id: 'g1',
+    name: 'Abdullah Ahmed',
+    schedules: [{ day: 'Fr', time: '08:00' }, { day: 'Friday', time: '07:30' }],
+    scheduleDays: ['Fr', 'Friday'],
+    scheduleDayTimes: { Fr: '08:00', Friday: '07:30' },
+    scheduleTime: '08:00',
+    monthlyPackagePrice: 800,
+    sessionCount: 4,
+    startingSessionNumber: 1,
+  });
+  const h = makeStoreCtx({
+    group,
+    lessons: [
+      makeLesson({ id: 'l_p1', date: '2026-11-20', time: '08:00', status: 'completed', sessionNumber: 1 }),
+      makeLesson({ id: 'l_p2', date: '2026-11-27', time: '08:00', status: 'completed', sessionNumber: 2 }),
+      makeLesson({ id: 'l_n1', date: '2026-12-04', time: '07:30', status: 'scheduled', sessionNumber: 3, amountPaid: 0 }),
+      makePaidLesson({ id: 'l_o1', date: '2026-12-04', time: '08:00', status: 'scheduled', sessionNumber: 4 }),
+      makeLesson({ id: 'l_n2', date: '2026-12-11', time: '07:30', status: 'scheduled', sessionNumber: 1, amountPaid: 0 }),
+      makePaidLesson({ id: 'l_o2', date: '2026-12-11', time: '08:00', status: 'scheduled', sessionNumber: 2 }),
+    ],
+    sessions: [makeSession({ id: 'sess1' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('change_group_time', { groupId: 'g1', weekday: 5, time: '07:30' }), h.ctx);
+  assert.equal(res.ok, true);
+  // The stale slot is gone from the group itself.
+  assert.deepEqual(h.storeGroups()[0].schedules, [{ day: 'Fr', time: '07:30' }]);
+  assert.deepEqual(h.storeGroups()[0].scheduleDays, ['Fr']);
+  const live = h.storeLessons().filter((l) => !l.deleted && l.status !== 'cancelled');
+  assert.equal(live.filter((l) => l.groupId === 'g1' && l.date >= '2026-12-03' && l.time === '08:00').length, 0);
+  assert.equal(live.filter((l) => l.date === '2026-12-04').length, 1);
+  assert.equal(live.filter((l) => l.date === '2026-12-11').length, 1);
+  const dec4 = live.find((l) => l.date === '2026-12-04');
+  const dec11 = live.find((l) => l.date === '2026-12-11');
+  // The ORIGINAL records survive (payment stamps intact), the fresh regen dupes are gone.
+  assert.equal(dec4?.id, 'l_o1');
+  assert.equal(dec4?.time, '07:30');
+  assert.equal(dec4?.sessionNumber, 3);
+  assert.equal(dec4?.amountPaid, 200);
+  assert.equal(dec11?.id, 'l_o2');
+  assert.equal(dec11?.time, '07:30');
+  assert.equal(dec11?.sessionNumber, 4);
+  assert.equal(dec11?.amountPaid, 200);
+  assert.ok(h.spies.deleteLesson.includes('l_n1'));
+  assert.ok(h.spies.deleteLesson.includes('l_n2'));
+  assert.equal(h.spies.patchZoom.length, 1);
+  assert.equal(h.spies.syncCalendar.length, 1);
+});
+
+await check('change_group_time: a deleted old lesson is NOT regenerated (slot is gone)', async () => {
+  const group = makeGroup({
+    id: 'g1',
+    name: 'Abdullah Ahmed',
+    schedules: [{ day: 'Fr', time: '08:00' }],
+    scheduleDays: ['Fr'],
+    scheduleDayTimes: { Fr: '08:00' },
+    scheduleTime: '08:00',
+    monthlyPackagePrice: 800,
+    sessionCount: 4,
+    startingSessionNumber: 1,
+  });
+  const h = makeStoreCtx({
+    group,
+    lessons: [
+      makeLesson({ id: 'l_p1', date: '2026-11-20', time: '08:00', status: 'completed', sessionNumber: 1 }),
+      makePaidLesson({ id: 'l_f1', date: '2026-12-04', time: '08:00', status: 'scheduled', sessionNumber: 3 }),
+    ],
+    sessions: [makeSession({ id: 'sess1' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('change_group_time', { groupId: 'g1', weekday: 5, time: '07:30' }), h.ctx);
+  assert.equal(res.ok, true);
+  // Simulate the rolling-window regeneration pass twice: nothing at 08:00 may come back.
+  await h.ctx.generateGroupScheduleLessons('g1', ['Fr'], '07:30', 2);
+  await h.ctx.generateGroupScheduleLessons('g1', ['Fr'], '07:30', 2);
+  const live = h.storeLessons().filter((l) => !l.deleted && l.status !== 'cancelled');
+  assert.equal(live.filter((l) => l.groupId === 'g1' && l.time === '08:00' && l.date >= '2026-12-03').length, 0);
+  assert.equal(live.filter((l) => l.date === '2026-12-04').length, 1);
+  assert.equal(live.find((l) => l.date === '2026-12-04')?.time, '07:30');
+});
+
+await check('change_group_time: G3 — UNCHANGED weekday (Saturday) lessons survive untouched, no blanket delete', async () => {
+  const group = makeGroup({
+    id: 'g1',
+    name: 'Abdullah Ahmed',
+    schedules: [{ day: 'Fr', time: '08:00' }, { day: 'Sa', time: '10:00' }],
+    scheduleDays: ['Fr', 'Sa'],
+    scheduleDayTimes: { Fr: '08:00', Sa: '10:00' },
+    monthlyPackagePrice: 800,
+    sessionCount: 4,
+    startingSessionNumber: 1,
+  });
+  const h = makeStoreCtx({
+    group,
+    lessons: [
+      makeLesson({ id: 'l_p1', date: '2026-11-20', time: '08:00', status: 'completed', sessionNumber: 1 }),
+      makeLesson({ id: 'l_p2', date: '2026-11-27', time: '08:00', status: 'completed', sessionNumber: 2 }),
+      makePaidLesson({ id: 'l_f1', date: '2026-12-04', time: '08:00', status: 'scheduled', sessionNumber: 3 }),
+      // Realistic auto-generated ids: in production Saturday lessons ARE
+      // l_auto_<group>_<date>_<time> — exactly the ids the blanket
+      // delete+regen collides with (tombstone id == regenerated id).
+      makeLesson({ id: 'l_auto_g1_2026-12-05_1000', date: '2026-12-05', time: '10:00', status: 'scheduled', sessionNumber: 4, amountPaid: 0 }),
+      makePaidLesson({ id: 'l_f2', date: '2026-12-11', time: '08:00', status: 'scheduled', sessionNumber: 1 }),
+      makeLesson({ id: 'l_auto_g1_2026-12-12_1000', date: '2026-12-12', time: '10:00', status: 'scheduled', sessionNumber: 2, amountPaid: 0 }),
+    ],
+    sessions: [makeSession({ id: 'sess1' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('change_group_time', { groupId: 'g1', weekday: 5, time: '07:30' }), h.ctx);
+  assert.equal(res.ok, true);
+  // G3: the blanket delete never runs — that is what used to wipe the
+  // other weekdays (regenerated lessons collide on deterministic ids
+  // with the just-soft-deleted tombstones and are filtered out).
+  assert.deepEqual(h.spies.deleteFuture, []);
+  const live = h.storeLessons().filter((l) => !l.deleted && l.status !== 'cancelled');
+  // Saturday lessons: same records, same times, still there.
+  const sat5 = live.find((l) => l.date === '2026-12-05');
+  const sat12 = live.find((l) => l.date === '2026-12-12');
+  assert.equal(sat5?.id, 'l_auto_g1_2026-12-05_1000');
+  assert.equal(sat5?.time, '10:00');
+  assert.equal(sat12?.id, 'l_auto_g1_2026-12-12_1000');
+  assert.equal(sat12?.time, '10:00');
+  assert.equal(live.filter((l) => l.date === '2026-12-05').length, 1);
+  assert.equal(live.filter((l) => l.date === '2026-12-12').length, 1);
+  // Friday lessons moved in place to the new time.
+  assert.equal(live.find((l) => l.date === '2026-12-04')?.id, 'l_f1');
+  assert.equal(live.find((l) => l.date === '2026-12-04')?.time, '07:30');
+  assert.equal(live.find((l) => l.date === '2026-12-11')?.id, 'l_f2');
+  assert.equal(live.find((l) => l.date === '2026-12-11')?.time, '07:30');
+  // No old-time lesson survives anywhere.
+  assert.equal(live.filter((l) => l.groupId === 'g1' && l.date >= '2026-12-03' && l.time === '08:00').length, 0);
+  // Both weekdays still in the group.
+  assert.deepEqual(h.storeGroups()[0].schedules, [
+    { day: 'Fr', time: '07:30' },
+    { day: 'Sa', time: '10:00' },
+  ]);
+  // Exactly one Zoom patch (Friday only) and one Calendar update.
+  assert.equal(h.spies.patchZoom.length, 1);
+  assert.equal(h.spies.syncCalendar.length, 1);
 });
 
 /* ----------------------------------------------------- record_payment */

@@ -302,15 +302,16 @@ export interface TeacherCommandContext {
   updateStudent: (id: string, updates: Partial<Student>) => void;
   moveStudent: (studentId: string, newGroupId: string) => void;
   addGroup: (group: Omit<Group, 'id'>, opts?: { silent?: boolean }) => Group;
-  updateGroup: (id: string, updates: Partial<Group>) => void;
+  updateGroup: (id: string, updates: Partial<Group>) => void | Promise<void>;
   addLesson: (
     lesson: Omit<Lesson, 'id' | 'sessionNumber' | 'totalSessionsInPackage'> & { id?: string },
     repeatWeeks?: number,
     opts?: { silent?: boolean },
   ) => Lesson[];
-  updateLesson: (id: string, updates: Partial<Lesson>, lessonSnapshot?: Lesson) => void;
+  updateLesson: (id: string, updates: Partial<Lesson>, lessonSnapshot?: Lesson) => void | Promise<void>;
+  deleteLesson?: (id: string) => void | Promise<void>;
   cancelLesson: (lessonId: string, notes?: string) => void;
-  deleteFutureGroupLessons: (groupId: string, fromDate: string, currentLessonId?: string) => void;
+  deleteFutureGroupLessons: (groupId: string, fromDate: string, currentLessonId?: string) => void | Promise<void>;
   generateGroupScheduleLessons: (
     groupId: string,
     days: string[],
@@ -318,7 +319,9 @@ export interface TeacherCommandContext {
     numWeeks?: number,
     customDayTimes?: Record<string, string>,
     groupOverride?: Group,
-  ) => void;
+  ) => void | Promise<void>;
+  /** Authoritative lesson list (full storage, incl. deleted) for verification. Falls back to `lessons` when absent. */
+  getFullLessonsSnapshot?: () => Lesson[];
   recordPayment: (
     paymentId: string,
     paidAmount: number,

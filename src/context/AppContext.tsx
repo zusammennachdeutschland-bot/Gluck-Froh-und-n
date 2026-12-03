@@ -3840,7 +3840,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       : Math.round(effectivePrice / Math.max(1, mergedSessionCount));
     const todayIsoForPricing = formatLocalDate();
 
-    updateFullLessonsStorage(all => {
+    const lessonStoragePromise = updateFullLessonsStorage(all => {
       let updated = all.map(l => {
         if (l.groupId !== id) return l;
 
@@ -4026,6 +4026,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setTimeout(() => {
       refreshCalendarAndDashboard();
     }, 50);
+    return lessonStoragePromise;
   }, [
     groups,
     lessons,
@@ -5769,11 +5770,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
       return updated;
     };
-    updateFullLessonsStorage(updater);
+    const storagePromise = updateFullLessonsStorage(updater);
     if (selectedLesson && selectedLesson.id === id) {
       setSelectedLesson(prev => prev ? { ...prev, ...updates } : null);
     }
     autoSyncEngine.notifyMutation('lessons', id);
+    return storagePromise;
   }, [groups, lessons, selectedLesson, students, updateFullLessonsStorage, wrapMutation]);
 
   /**
@@ -5915,13 +5917,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       }
       return updated;
     };
-    updateFullLessonsStorage(updater);
+    const storagePromise = updateFullLessonsStorage(updater);
     setNotifications(prev => prev.map(n => n.lessonId === id ? wrapDeletion(n) : n));
     if (selectedLesson?.id === id) {
       closeLessonControl();
     }
     refreshCalendarAndDashboard();
     autoSyncEngine.notifyMutation('lessons', id);
+    return storagePromise;
   }, [
     groups,
     lessons,
@@ -5944,11 +5947,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       }
       return l;
     });
-    updateFullLessonsStorage(updater);
+    const storagePromise = updateFullLessonsStorage(updater);
     if (selectedLesson && selectedLesson.groupId === groupId && (selectedLesson.id === currentLessonId || selectedLesson.date >= fromDate)) {
       closeLessonControl();
     }
     autoSyncEngine.notifyMutation('lessons', groupId);
+    return storagePromise;
   }, [selectedLesson, updateFullLessonsStorage, wrapDeletion]);
 
   const deleteAllGroupLessons = useCallback((groupId: string, onlyScheduled: boolean = false) => {
@@ -6964,7 +6968,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }
 
     const todayIso = formatLocalDate();
-    updateFullLessonsStorage(prev => {
+    return updateFullLessonsStorage(prev => {
       // Soft-delete stale future scheduled lessons of this group that don't match the new alternating week recurrence
       let cleanedPrev = prev;
       if (targetGroup.scheduleRecurrence && targetGroup.scheduleRecurrence !== 'weekly') {
