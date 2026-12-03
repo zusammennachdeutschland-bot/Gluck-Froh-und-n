@@ -198,6 +198,36 @@ function validGrade(value: unknown): number | null {
   return value;
 }
 
+/**
+ * Rules-guard clamps (Taleen, 2026-12-03): Firestore rejects the WHOLE
+ * snapshot when a single value breaks `isValidParentPortalSnapshot`
+ * (firestore.rules) — e.g. `taught` over 2000 chars, `level.current` over
+ * 32 chars, or a non-finite `amountDue` (NaN fails `amountDue >= 0`, and
+ * the client SDK rejects NaN/Infinity as field values outright). The
+ * builder applies these clamps before returning, so one bad value can
+ * never fail the publish. Only values the rules would reject are clamped;
+ * no section is dropped and no stored data is changed. Exported so tests
+ * can pin the guard directly.
+ */
+export function clampSnapshotToRules(snapshot: ParentPortalSnapshotDoc): ParentPortalSnapshotDoc {
+  const clampText = (value: string | null, maxChars: number): string | null =>
+    value === null || value === undefined ? null : String(value).slice(0, maxChars);
+  const clampAmount = (value: number): number =>
+    Number.isFinite(value) ? Math.max(0, value) : 0;
+  return {
+    ...snapshot,
+    payment: {
+      ...snapshot.payment,
+      amountDue: clampAmount(snapshot.payment?.amountDue ?? 0)
+    },
+    level: snapshot.level
+      ? { ...snapshot.level, current: clampText(snapshot.level.current, 32) ?? '' }
+      : null,
+    skills: snapshot.skills ? snapshot.skills.slice(0, 8) : null,
+    taught: clampText(snapshot.taught ?? null, 2000)
+  };
+}
+
 export function buildParentPortalSnapshotForStudent(
   student: Student,
   group: Group | undefined,
@@ -751,7 +781,7 @@ export function buildParentPortalSnapshotForStudent(
     if (recordings.length >= 5) break;
   }
 
-  return {
+  return clampSnapshotToRules({
     studentId: student.id,
     ownerUid: '',
     groupId: student.groupId || 'ungrouped',
@@ -790,7 +820,7 @@ export function buildParentPortalSnapshotForStudent(
     // course-identity), which never shares this localStorage. A student
     // with no unlocks publishes [] (locked).
     openCourseLevels: getOpenCourseLevelsForStudent(student.id)
-  };
+  });
 }
 
 /**

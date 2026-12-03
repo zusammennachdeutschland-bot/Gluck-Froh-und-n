@@ -653,6 +653,45 @@ export function hashParentPortalSnapshot(snapshot: ParentPortalSnapshotDoc): str
  * depending on it made the whole bulk loop fail. The map stays as the
  * fallback for callers with no docs (e.g. the auto-publisher hook).
  */
+/**
+ * Publish steps with injectable writes — the split try/catch lives here so
+ * a failure names WHICH write failed (snapshot vs token update) in the
+ * onError message. Production callers use publishParentPortalSnapshot
+ * below, which passes the real Firestore writes; tests pass stubs so each
+ * branch can be failed independently (the live SDK uses gRPC, so the token
+ * branch cannot be forced to fail any other way in a test).
+ * The underlying Firestore reason is preserved after the prefix, so the
+ * management page still shows it (e.g. "snapshot write failed:
+ * 7 PERMISSION_DENIED: Missing or insufficient permissions.").
+ */
+export async function publishParentPortalSnapshotWithWrites(
+  snapshot: ParentPortalSnapshotDoc,
+  onError: ((err: unknown) => void) | undefined,
+  token: string,
+  writeSnapshot: (snapshot: ParentPortalSnapshotDoc) => Promise<void>,
+  updateToken: (token: string, nowIso: string) => Promise<void>
+): Promise<boolean> {
+  const reason = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+  try {
+    await executeSafeFirestoreWrite(() => writeSnapshot(snapshot));
+  } catch (err) {
+    // On-device console only: the rejected payload, so the next failure is
+    // diagnosable without guessing which value the rules rejected.
+    console.warn('Parent portal snapshot publish failed (snapshot write):', err);
+    console.warn('Parent portal rejected snapshot:', JSON.stringify(snapshot));
+    onError?.(new Error(`snapshot write failed: ${reason(err)}`));
+    return false;
+  }
+  try {
+    await executeSafeFirestoreWrite(() => updateToken(token, new Date().toISOString()));
+  } catch (err) {
+    console.warn('Parent portal snapshot publish failed (token update):', err);
+    onError?.(new Error(`token update failed: ${reason(err)}`));
+    return false;
+  }
+  return true;
+}
+
 export async function publishParentPortalSnapshot(
   snapshot: ParentPortalSnapshotDoc,
   onError?: (err: unknown) => void,
@@ -671,20 +710,13 @@ export async function publishParentPortalSnapshot(
     onError?.(new Error('no local token for student'));
     return false;
   }
-  try {
-    await executeSafeFirestoreWrite(() =>
-      setDoc(doc(db, 'parent_portal_snapshots', snapshot.studentId), snapshot)
-    );
-    const now = new Date().toISOString();
-    await executeSafeFirestoreWrite(() =>
-      updateDoc(doc(db, 'parent_portal_tokens', token), { lastSnapshotAt: now })
-    );
-    return true;
-  } catch (err) {
-    console.warn('Parent portal snapshot publish failed (will retry):', err);
-    onError?.(err);
-    return false;
-  }
+  return publishParentPortalSnapshotWithWrites(
+    snapshot,
+    onError,
+    token,
+    (s) => setDoc(doc(db, 'parent_portal_snapshots', s.studentId), s),
+    (t, now) => updateDoc(doc(db, 'parent_portal_tokens', t), { lastSnapshotAt: now })
+  );
 }
 
 /** Delete one student's snapshot doc (used on revoke). */

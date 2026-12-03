@@ -76,6 +76,7 @@ import {
   groupPaymentHistoryRows,
   hasSameDayPaidRecord,
   publishParentPortalSnapshot,
+  publishParentPortalSnapshotWithWrites,
   revokeParentPortalToken,
   setLocalParentPortalToken,
   syncLocalParentPortalTokens
@@ -1950,6 +1951,91 @@ await checkAsync('PP-TOKEN-DIRECT-1: publish passes the token gate on the doc to
     clearFirestoreWriteQuotaFlag();
     restore();
   }
+});
+
+// --- Split publish try/catch (Taleen, 2026-12-03) ------------------------
+// Her publish failed with permission-denied and the single try/catch could
+// not say WHICH of the two writes failed (snapshot doc vs token update).
+// The split names the failing write in the onError message and warns the
+// rejected snapshot JSON on the device console.
+await checkAsync('PP-SPLIT-1: a snapshot-write failure reports "snapshot" (live permission-denied)', async () => {
+  const restore = installPortalLocalStorage();
+  try {
+    clearFirestoreWriteQuotaFlag();
+    const reasons: string[] = [];
+    const ok = await publishParentPortalSnapshot(
+      { studentId: 'stu_split_snap' } as any,
+      (err) => {
+        reasons.push(err instanceof Error ? err.message : String(err));
+      },
+      TOKEN
+    );
+    assert.equal(ok, false, 'unauthenticated write fails in the test env');
+    assert.equal(reasons.length, 1, 'exactly one reason is reported');
+    assert.ok(
+      reasons[0].includes('snapshot write failed'),
+      'failure names the snapshot write (got: ' + reasons[0] + ')'
+    );
+    assert.ok(
+      reasons[0].includes('Missing or insufficient permissions'),
+      'the underlying Firestore reason is preserved (got: ' + reasons[0] + ')'
+    );
+  } finally {
+    clearFirestoreWriteQuotaFlag();
+    restore();
+  }
+});
+
+await checkAsync('PP-SPLIT-2: a token-update failure reports "token" (stubbed writes)', async () => {
+  clearFirestoreWriteQuotaFlag();
+  const reasons: string[] = [];
+  const ok = await publishParentPortalSnapshotWithWrites(
+    { studentId: 'stu_split_token' } as any,
+    (err) => {
+      reasons.push(err instanceof Error ? err.message : String(err));
+    },
+    TOKEN,
+    async () => {
+      /* snapshot write succeeds */
+    },
+    async () => {
+      throw new Error('7 PERMISSION_DENIED: Missing or insufficient permissions.');
+    }
+  );
+  assert.equal(ok, false, 'token failure fails the publish');
+  assert.equal(reasons.length, 1, 'exactly one reason is reported');
+  assert.ok(
+    reasons[0].includes('token update failed'),
+    'failure names the token update (got: ' + reasons[0] + ')'
+  );
+  assert.ok(
+    !reasons[0].includes('snapshot'),
+    'a token failure must not be blamed on the snapshot (got: ' + reasons[0] + ')'
+  );
+});
+
+await checkAsync('PP-SPLIT-3: a stubbed snapshot-write failure reports "snapshot"', async () => {
+  clearFirestoreWriteQuotaFlag();
+  const reasons: string[] = [];
+  const ok = await publishParentPortalSnapshotWithWrites(
+    { studentId: 'stu_split_snap2' } as any,
+    (err) => {
+      reasons.push(err instanceof Error ? err.message : String(err));
+    },
+    TOKEN,
+    async () => {
+      throw new Error('7 PERMISSION_DENIED: Missing or insufficient permissions.');
+    },
+    async () => {
+      throw new Error('token write must not run after a snapshot failure');
+    }
+  );
+  assert.equal(ok, false, 'snapshot failure fails the publish');
+  assert.equal(reasons.length, 1, 'exactly one reason is reported');
+  assert.ok(
+    reasons[0].includes('snapshot write failed'),
+    'failure names the snapshot write (got: ' + reasons[0] + ')'
+  );
 });
 
 check('PP-TOKEN-DIRECT-2: management page passes the doc token into both publish calls', () => {
