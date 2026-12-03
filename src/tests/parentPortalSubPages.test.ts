@@ -72,8 +72,16 @@ import { findStudentsMissingGrades } from '../utils/lessonUtils';
 import { runBulkPublish } from '../shared/bulkPublish';
 import {
   getLocalParentPortalToken,
+  publishParentPortalSnapshot,
+  revokeParentPortalToken,
+  setLocalParentPortalToken,
   syncLocalParentPortalTokens
 } from '../shared/parentPortalService';
+import {
+  clearFirestoreWriteQuotaFlag,
+  isFirestoreWriteQuotaExhaustedToday,
+  markFirestoreWriteQuotaExhaustedToday
+} from '../shared/firebaseCloudSync';
 import type { ParentPortalTokenDoc } from '../shared/parentPortalToken';
 import {
   PORTAL_ACCENT_KEY,
@@ -1644,6 +1652,163 @@ check('PP-SCAN-1: built snapshots carry no undefined/NaN for any lesson shape', 
     'groupless-title-less',
     [makeLesson({ id: 'l-notitle-2', date: '2026-11-07', title: '', report: {} as any })],
     undefined
+  );
+});
+
+// --- Honest publish / revoke (2026-12-03, push 14) ----------------------
+// The bulk "Updated 0" run carried no error suffix because the publish
+// returned plain false for silent skips, and revoke toasted success while
+// the server write had failed. Both now report reality: the publish calls
+// onError for silent skips too, and revoke returns false when the server
+// write fails (keeping the still-live local token).
+
+/** Install the PP-SYNC-1 localStorage shim; returns a restore function. */
+function installPortalLocalStorage(): () => void {
+  const prevWindow = (globalThis as any).window;
+  const prevLocalStorage = (globalThis as any).localStorage;
+  const store = new Map<string, string>();
+  (globalThis as any).window = globalThis;
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    clear: () => {
+      store.clear();
+    }
+  };
+  return () => {
+    if (prevWindow === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWindow;
+    if (prevLocalStorage === undefined) delete (globalThis as any).localStorage;
+    else (globalThis as any).localStorage = prevLocalStorage;
+  };
+}
+
+await checkAsync('PP-PUB-1: publish reports "quota cooldown active" when the flag is set', async () => {
+  clearFirestoreWriteQuotaFlag();
+  markFirestoreWriteQuotaExhaustedToday();
+  try {
+    assert.equal(isFirestoreWriteQuotaExhaustedToday(), true, 'flag is set for the test');
+    const reasons: string[] = [];
+    const ok = await publishParentPortalSnapshot(
+      { studentId: 'stu_pub_quota' } as any,
+      (err) => {
+        reasons.push(err instanceof Error ? err.message : String(err));
+      }
+    );
+    assert.equal(ok, false, 'publish is skipped while the cooldown is active');
+    assert.deepEqual(reasons, ['quota cooldown active'], 'silent skip reports its reason via onError');
+  } finally {
+    clearFirestoreWriteQuotaFlag();
+  }
+  assert.equal(isFirestoreWriteQuotaExhaustedToday(), false, 'flag cleared afterwards');
+});
+
+await checkAsync('PP-PUB-2: publish reports "no local token for student" when the map is empty', async () => {
+  const restore = installPortalLocalStorage();
+  try {
+    clearFirestoreWriteQuotaFlag();
+    assert.equal(getLocalParentPortalToken('stu_pub_notoken'), null, 'map starts empty');
+    const reasons: string[] = [];
+    const ok = await publishParentPortalSnapshot(
+      { studentId: 'stu_pub_notoken' } as any,
+      (err) => {
+        reasons.push(err instanceof Error ? err.message : String(err));
+      }
+    );
+    assert.equal(ok, false, 'publish is skipped without a token');
+    assert.deepEqual(reasons, ['no local token for student'], 'missing-token skip reports its reason via onError');
+  } finally {
+    clearFirestoreWriteQuotaFlag();
+    restore();
+  }
+});
+
+await checkAsync('PP-REV-1: revoke returns false when the server write fails and keeps the token', async () => {
+  const restore = installPortalLocalStorage();
+  try {
+    clearFirestoreWriteQuotaFlag();
+    setLocalParentPortalToken('stu_revoke', TOKEN);
+    assert.equal(getLocalParentPortalToken('stu_revoke'), TOKEN, 'token present before revoke');
+    // The quota flag makes executeSafeFirestoreWrite throw immediately
+    // (no network): the revoke write fails deterministically here.
+    markFirestoreWriteQuotaExhaustedToday();
+    const ok = await revokeParentPortalToken('stu_revoke');
+    assert.equal(ok, false, 'failed server revoke returns false');
+    assert.equal(
+      getLocalParentPortalToken('stu_revoke'),
+      TOKEN,
+      'local token is kept — the link is still live'
+    );
+  } finally {
+    clearFirestoreWriteQuotaFlag();
+    restore();
+  }
+});
+
+check('PP-REV-2: revoke handlers only toast success when the server revoke landed', () => {
+  const pageSrc = readFileSync(
+    fileURLToPath(new URL('../pages/ParentPortalManagementPage.tsx', import.meta.url)),
+    'utf8'
+  );
+  const revoke = pageSrc.split('const handleRevoke')[1].split('const handleUpdateNow')[0];
+  assert.ok(revoke.includes('const ok = await revokeFor(studentId)'), 'handleRevoke reads the revoke result');
+  assert.ok(
+    revoke.indexOf('const ok = await revokeFor(studentId)') < revoke.indexOf('تم إلغاء الرابط'),
+    'success toast comes only after the ok check'
+  );
+  assert.ok(
+    revoke.includes('Link konnte nicht widerrufen werden'),
+    'handleRevoke toasts the honest failure message'
+  );
+  const modalSrc = readFileSync(
+    fileURLToPath(new URL('../components/StudentProfileModal.tsx', import.meta.url)),
+    'utf8'
+  );
+  const modalRevoke = modalSrc.split('const handlePortalRevoke')[1].split('const handlePortalCopy')[0];
+  assert.ok(
+    modalRevoke.includes('const ok = await revokeParentPortalToken'),
+    'modal revoke reads the result'
+  );
+  assert.ok(
+    modalRevoke.indexOf('return;') < modalRevoke.indexOf('setPortalToken(null)'),
+    'modal keeps the token when the revoke failed'
+  );
+});
+
+check('PP-REG-1: regenerate aborts (throws) when the old-token revoke fails', () => {
+  const svcSrc = readFileSync(
+    fileURLToPath(new URL('../shared/parentPortalService.ts', import.meta.url)),
+    'utf8'
+  );
+  const regen = svcSrc
+    .split('export async function regenerateParentPortalToken')[1]
+    .split('export async function revokeParentPortalToken')[0];
+  assert.ok(
+    regen.includes("throw new Error('تعذر إيقاف الرابط القديم"),
+    'failed old-token revoke throws instead of being swallowed'
+  );
+  assert.ok(
+    regen.indexOf("throw new Error('تعذر إيقاف الرابط القديم") <
+      regen.indexOf('createTokenDoc(studentId'),
+    'no new token is minted after a failed revoke'
+  );
+});
+
+check('PP-PUB-3: single-update toast appends the real failure reason', () => {
+  const pageSrc = readFileSync(
+    fileURLToPath(new URL('../pages/ParentPortalManagementPage.tsx', import.meta.url)),
+    'utf8'
+  );
+  const updateNow = pageSrc.split('const handleUpdateNow')[1].split('const handleCreateAll')[0];
+  assert.ok(updateNow.includes('failReason'), 'handleUpdateNow collects the publish reason');
+  assert.ok(
+    updateNow.includes('${failReason}'),
+    'failure toast appends the reason instead of a bare "failed"'
   );
 });
 

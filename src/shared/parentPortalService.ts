@@ -240,7 +240,11 @@ export async function regenerateParentPortalToken(studentId: string): Promise<st
         updateDoc(doc(db, 'parent_portal_tokens', oldToken), { revoked: true })
       );
     } catch (err) {
+      // Honest failure (2026-12-03): swallowing this left the OLD link
+      // live next to the new one while the UI claimed it had stopped.
+      // Abort before minting anything — the old link stays, nothing changes.
       console.warn('Parent portal: could not revoke old token doc:', err);
+      throw new Error('تعذر إيقاف الرابط القديم — لم يتم إنشاء رابط جديد');
     }
   } else {
     // OLD-C1: with a cleared local map the old server token would survive
@@ -253,7 +257,10 @@ export async function regenerateParentPortalToken(studentId: string): Promise<st
           updateDoc(doc(db, 'parent_portal_tokens', d.token), { revoked: true })
         );
       } catch (err) {
+        // Same honesty rule as above: a half-revoked set plus a fresh
+        // token would leave two live links.
         console.warn('Parent portal: could not revoke old token doc:', err);
+        throw new Error('تعذر إيقاف الرابط القديم — لم يتم إنشاء رابط جديد');
       }
     }
   }
@@ -265,8 +272,13 @@ export async function regenerateParentPortalToken(studentId: string): Promise<st
 /**
  * Revoke a student's portal link: token doc marked revoked, snapshot deleted,
  * local map entry removed. The old link resolves to a uniform 404 afterwards.
+ * Returns true ONLY when the server revoke write actually landed. The
+ * snapshot delete is best-effort (it must not turn a successful revoke
+ * into a failure), and on a failed revoke the local token is KEPT — the
+ * link is still live, so dropping it locally would lie to the teacher
+ * (2026-12-03: revoke toasted "Link revoked" while the link stayed).
  */
-export async function revokeParentPortalToken(studentId: string): Promise<void> {
+export async function revokeParentPortalToken(studentId: string): Promise<boolean> {
   const token = getLocalParentPortalToken(studentId);
   if (token) {
     try {
@@ -275,16 +287,12 @@ export async function revokeParentPortalToken(studentId: string): Promise<void> 
       );
     } catch (err) {
       console.warn('Parent portal: could not revoke token doc:', err);
+      return false;
     }
   }
   removeLocalParentPortalToken(studentId);
-  try {
-    await executeSafeFirestoreWrite(() =>
-      deleteDoc(doc(db, 'parent_portal_snapshots', studentId))
-    );
-  } catch (err) {
-    console.warn('Parent portal: could not delete snapshot doc:', err);
-  }
+  await deleteParentPortalSnapshot(studentId);
+  return true;
 }
 
 /**
@@ -500,16 +508,29 @@ export function hashParentPortalSnapshot(snapshot: ParentPortalSnapshotDoc): str
  * lastSnapshotAt). Returns false when skipped (no token / quota cooldown /
  * offline) so the caller keeps the dirty flag and retries after cooldown.
  * `onError` (optional) receives the thrown error when a write fails, so
- * bulk callers can surface the real reason instead of a bare "failed".
+ * bulk callers can surface the real reason instead of a bare "failed" —
+ * and it is ALSO called for the silent skips (quota cooldown / no local
+ * token), which previously returned false without any reason and left the
+ * bulk toast unable to say WHY nothing published (2026-12-03: "Updated 0"
+ * with no error suffix).
  */
 export async function publishParentPortalSnapshot(
   snapshot: ParentPortalSnapshotDoc,
   onError?: (err: unknown) => void
 ): Promise<boolean> {
-  if (!snapshot?.studentId) return false;
-  if (isFirestoreWriteQuotaExhaustedToday()) return false;
+  if (!snapshot?.studentId) {
+    onError?.(new Error('no student id'));
+    return false;
+  }
+  if (isFirestoreWriteQuotaExhaustedToday()) {
+    onError?.(new Error('quota cooldown active'));
+    return false;
+  }
   const token = getLocalParentPortalToken(snapshot.studentId);
-  if (!token) return false;
+  if (!token) {
+    onError?.(new Error('no local token for student'));
+    return false;
+  }
   try {
     await executeSafeFirestoreWrite(() =>
       setDoc(doc(db, 'parent_portal_snapshots', snapshot.studentId), snapshot)

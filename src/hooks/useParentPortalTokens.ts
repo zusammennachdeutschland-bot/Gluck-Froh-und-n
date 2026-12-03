@@ -28,7 +28,7 @@ export interface UseParentPortalTokensResult {
   refresh: () => Promise<void>;
   createFor: (studentId: string) => Promise<string>;
   regenerateFor: (studentId: string) => Promise<string>;
-  revokeFor: (studentId: string) => Promise<void>;
+  revokeFor: (studentId: string) => Promise<boolean>;
   mergeFamily: (keepToken: string, mergeToken: string, studentIds: string[]) => Promise<string>;
   tokenFor: (studentId: string) => string | null;
 }
@@ -90,8 +90,12 @@ export function useParentPortalTokens(): UseParentPortalTokensResult {
 
   const revokeFor = useCallback(
     async (studentId: string) => {
-      await revokeParentPortalToken(studentId);
+      // Honest result (2026-12-03): callers must only toast success when
+      // the server revoke actually landed — revokeParentPortalToken
+      // returns false when the write failed.
+      const ok = await revokeParentPortalToken(studentId);
       await refresh();
+      return ok;
     },
     [refresh]
   );

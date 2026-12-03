@@ -133,7 +133,14 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     setPortalBusy(true);
     setPortalNotice(null);
     try {
-      await revokeParentPortalToken(currentStudent.id);
+      // Honest result (2026-12-03): on a failed server revoke the link
+      // is still live, so keep the token and say so — don't clear it
+      // and toast success.
+      const ok = await revokeParentPortalToken(currentStudent.id);
+      if (!ok) {
+        setPortalNotice(_t('تعذر إلغاء الرابط — حاول مرة أخرى', 'Could not revoke the link — please try again', 'Link konnte nicht widerrufen werden — bitte erneut versuchen'));
+        return;
+      }
       setPortalToken(null);
       setPortalNotice(_t('تم إلغاء الرابط', 'Link revoked', 'Link widerrufen'));
     } catch (err: any) {

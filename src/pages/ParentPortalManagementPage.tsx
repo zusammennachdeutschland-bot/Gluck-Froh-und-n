@@ -298,8 +298,14 @@ export const ParentPortalManagementPage: React.FC = () => {
   const handleRevoke = async (studentId: string) => {
     setBusyId(studentId);
     try {
-      await revokeFor(studentId);
-      toast(_t('تم إلغاء الرابط', 'Link revoked', 'Link widerrufen'));
+      // Honest toast (2026-12-03): revoke used to toast success even when
+      // the server write failed and the link stayed live.
+      const ok = await revokeFor(studentId);
+      toast(
+        ok
+          ? _t('تم إلغاء الرابط', 'Link revoked', 'Link widerrufen')
+          : _t('تعذر إلغاء الرابط — حاول مرة أخرى', 'Could not revoke the link — please try again', 'Link konnte nicht widerrufen werden — bitte erneut versuchen')
+      );
     } catch (err: any) {
       toast(err?.message || _t('تعذر الإلغاء', 'Could not revoke', 'Widerruf fehlgeschlagen'));
     } finally {
@@ -319,6 +325,10 @@ export const ParentPortalManagementPage: React.FC = () => {
     syncLocalParentPortalTokens(tokens);
     setBusyId(studentId);
     try {
+      // Surface the real reason on failure (2026-12-03): the publish
+      // reports silent skips (quota cooldown / no local token) via
+      // onError now, so a bare "failed" becomes "failed — <reason>".
+      let failReason: string | null = null;
       const ok = await publishParentPortalSnapshotForStudentNow(
         student,
         groupsById.get(student.groupId),
@@ -326,12 +336,16 @@ export const ParentPortalManagementPage: React.FC = () => {
         groups || [],
         groupWeeklySessions || [],
         uid,
-        payments || []
+        payments || [],
+        (err) => {
+          if (failReason === null) failReason = err instanceof Error ? err.message : String(err);
+        }
       );
       toast(
         ok
           ? _t('تم تحديث بيانات البوابة', 'Portal data updated', 'Portaldaten aktualisiert')
-          : _t('تعذر التحديث الآن (تحقق من الإنترنت أو الكوتا) — سيُعاد تلقائياً', 'Update failed — will retry automatically', 'Aktualisierung fehlgeschlagen')
+          : _t('تعذر التحديث الآن (تحقق من الإنترنت أو الكوتا) — سيُعاد تلقائياً', 'Update failed — will retry automatically', 'Aktualisierung fehlgeschlagen') +
+            (failReason ? ` — ${failReason}` : '')
       );
     } finally {
       setBusyId(null);
