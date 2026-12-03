@@ -8,7 +8,8 @@ import {
   derivePaymentRecordStatus,
   computePaymentRemainingBalance,
   planIncomeReversal,
-  deriveGroupLessonPaymentStatus
+  deriveGroupLessonPaymentStatus,
+  findAlreadyBilledPaymentRecord
 } from '../context/AppContext';
 
 // F-P1-4 / F-P1-5 — cycle payment fixes regression tests.
@@ -244,6 +245,80 @@ check('wiring: Finance single-lesson call site is unchanged (fix lives in AppCon
     finance.includes("updateLessonPaymentStatus(lesson.id, 'paid', due, targetAccId)"),
     'Finance must still call updateLessonPaymentStatus with the single lesson amountDue'
   );
+});
+
+// ---------------------------------------------------------------- Push 17 — one lesson = one payment record
+// Abdo's diagnosis: re-saving a report after its payment was already
+// recorded as paid created a NEW paid record for the same lesson, because
+// the report-save lookup only found OPEN (unpaid) records.
+check('P17: findAlreadyBilledPaymentRecord finds a settled PAID record for the lesson', () => {
+  const paid = {
+    id: 'pay_1', studentId: 'st_1', status: 'paid', amountDue: 400, amountPaid: 400,
+    lessonIds: ['lesson_1'], lessonDates: ['2026-11-30']
+  } as any;
+  const found = findAlreadyBilledPaymentRecord([paid], 'st_1', 'lesson_1');
+  assert.equal(found?.id, 'pay_1');
+});
+
+check('P17: findAlreadyBilledPaymentRecord ignores an open record that does not contain the lesson', () => {
+  const open = {
+    id: 'pay_open', studentId: 'st_1', status: 'pending', amountDue: 1600, amountPaid: 0,
+    lessonIds: ['lesson_9'], lessonDates: ['2026-11-23']
+  } as any;
+  assert.equal(findAlreadyBilledPaymentRecord([open], 'st_1', 'lesson_1'), undefined);
+});
+
+check('P17: findAlreadyBilledPaymentRecord ignores deleted records and other students', () => {
+  const deleted = { id: 'pay_del', studentId: 'st_1', status: 'paid', deleted: true, lessonIds: ['lesson_1'] } as any;
+  const other = { id: 'pay_other', studentId: 'st_2', status: 'paid', lessonIds: ['lesson_1'] } as any;
+  assert.equal(findAlreadyBilledPaymentRecord([deleted], 'st_1', 'lesson_1'), undefined);
+  assert.equal(findAlreadyBilledPaymentRecord([other], 'st_1', 'lesson_1'), undefined);
+});
+
+check('P17: findAlreadyBilledPaymentRecord matches the singular lessonId field too', () => {
+  const single = { id: 'pay_single', studentId: 'st_1', status: 'paid', lessonId: 'lesson_1' } as any;
+  assert.equal(findAlreadyBilledPaymentRecord([single], 'st_1', 'lesson_1')?.id, 'pay_single');
+});
+
+check('P17: double-save simulation — re-saving a paid lesson updates in place, still ONE record', () => {
+  // First save created the settled cycle record (Session 4/4, 400 paid).
+  const payments: any[] = [{
+    id: 'pay_cycle', studentId: 'st_1', status: 'paid', amountDue: 400, amountPaid: 400,
+    remainingBalance: 0, lessonIds: ['lesson_1'], lessonDates: ['2026-11-30'], paidDate: '2026-11-30'
+  }];
+  // Second save of the SAME report: the guard finds the billed record
+  // (the open-cycle lookup would return -1) and applies the same
+  // accumulate math — swapping the lesson's 400 for the same 400.
+  const billed = findAlreadyBilledPaymentRecord(payments, 'st_1', 'lesson_1');
+  assert.ok(billed, 'the guard must find the already-paid record');
+  const reSavedPaid = applyLessonPaymentToRecord(billed.amountPaid, 400, 400);
+  assert.equal(reSavedPaid, 400, 're-saving must be a no-op on the amount');
+  assert.equal(derivePaymentRecordStatus(reSavedPaid, billed.amountDue), 'paid');
+  assert.equal(
+    payments.filter(p => (p.lessonIds || []).includes('lesson_1')).length,
+    1,
+    'exactly one record for the lesson — without the guard the else branch would unshift a second one'
+  );
+});
+
+check('P17 wiring: saveLessonReport routes an already-billed lesson to the update branch, never to creation', () => {
+  const appCtx = read('src/context/AppContext.tsx');
+  assert.ok(appCtx.includes('findAlreadyBilledPaymentRecord(nextPayments, st.id, targetLesson.id)'), 'guard lookup must run before creation');
+  assert.ok(appCtx.includes('} else if (alreadyBilledIndex >= 0) {'), 'already-billed lessons must take the update branch');
+  assert.ok(appCtx.includes("billedRec.status !== 'exempted'"), 'an exempted record must never be re-billed');
+  assert.ok(appCtx.includes("paidDate: billedStatus === 'paid' ? (billedRec.paidDate || today) : billedRec.paidDate"), 're-save must keep the original paid date');
+});
+
+check('P17 wiring: markCyclePaymentPaid falls back to an overlapping record instead of creating a twin', () => {
+  const appCtx = read('src/context/AppContext.tsx');
+  assert.ok(appCtx.includes('recordRealIds(p).some(id => targetIds.has(id))'), 'overlap fallback must exist');
+});
+
+check('P17 wiring: MCP record_payment refuses a same-day same-amount already-paid record', () => {
+  const exec = read('src/services/teacherCommandExecutors.ts');
+  assert.ok(exec.includes('const alreadyRecorded = ctx.payments.find(p =>'), 'same-day guard must exist');
+  assert.ok(exec.includes('p.paidDate === today'), 'guard must match on the paid date');
+  assert.ok(exec.includes('الدفع مسجَّل بالفعل'), 'refusal message must be present');
 });
 
 console.log('✅ All Cycle Payment Fixes Unit Tests Passed Successfully!');

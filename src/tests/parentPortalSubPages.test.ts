@@ -73,6 +73,7 @@ import { runBulkPublish } from '../shared/bulkPublish';
 import {
   buildNoticePaymentInput,
   getLocalParentPortalToken,
+  groupPaymentHistoryRows,
   hasSameDayPaidRecord,
   publishParentPortalSnapshot,
   revokeParentPortalToken,
@@ -313,6 +314,46 @@ check('PP-S5: DTO placeholder rows are filtered out, real rows kept', () => {
   );
   assert.ok(!JSON.stringify(visible).includes('Keine Hausaufgabe'));
   assert.ok(!JSON.stringify(visible).includes('None assigned'));
+});
+
+// Push 17 — display-only grouping for the portal's "latest payments" list:
+// identical rows (same amount AND same date) fold into ONE line with a
+// count ("400 × 2"). Stored records are NOT changed.
+check('PP-S7: identical payment rows group into one "400 × 2" line', () => {
+  const rows = groupPaymentHistoryRows([
+    { date: '2026-11-30', amount: 400 },
+    { date: '2026-11-30', amount: 400 },
+    { date: '2026-11-23', amount: 400 }
+  ]);
+  assert.deepEqual(rows, [
+    { date: '2026-11-30', amount: 400, count: 2 },
+    { date: '2026-11-23', amount: 400, count: 1 }
+  ]);
+});
+
+check('PP-S8: different amounts or dates stay separate lines, order kept', () => {
+  const rows = groupPaymentHistoryRows([
+    { date: '2026-11-30', amount: 400 },
+    { date: '2026-11-30', amount: 200 },
+    { date: '2026-11-23', amount: 400 },
+    { date: '2026-11-23', amount: 400 }
+  ]);
+  assert.deepEqual(rows, [
+    { date: '2026-11-30', amount: 400, count: 1 },
+    { date: '2026-11-30', amount: 200, count: 1 },
+    { date: '2026-11-23', amount: 400, count: 2 }
+  ]);
+  assert.deepEqual(groupPaymentHistoryRows([]), []);
+  assert.deepEqual(groupPaymentHistoryRows(undefined), []);
+});
+
+check('PP-S9: portal page renders grouped rows with the × count (source)', () => {
+  const page = readFileSync(
+    fileURLToPath(new URL('../pages/ParentPortalPage.tsx', import.meta.url)),
+    'utf8'
+  );
+  assert.ok(page.includes('groupPaymentHistoryRows(dto.paymentHistory)'), 'page must group the history before rendering');
+  assert.ok(page.includes("` × ${row.count}`"), 'grouped rows must show the × N count');
 });
 
 // --- 3. Sub-page routing ----------------------------------------------------

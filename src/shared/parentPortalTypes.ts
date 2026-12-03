@@ -47,6 +47,25 @@ export interface ParentPortalRecordingEntry {
   url: string;
 }
 
+/**
+ * One payment-history entry in a published snapshot. Record-derived
+ * entries (from Finance payment records) carry the record id, the lesson
+ * ids the record covers, and the record creation time, so the MCP
+ * get_payments_overview tool can return record-level detail (Push 17).
+ * Report-derived entries carry only the lesson id. All three fields are
+ * optional: snapshots published before Push 17 have {date, amount} only,
+ * and every reader must treat them as possibly undefined. The parent DTO
+ * (expressApp.ts) deliberately strips these back to {date, amount} —
+ * parents never see record ids.
+ */
+export interface ParentPortalPaymentHistoryEntry {
+  date: string;
+  amount: number;
+  id?: string;
+  lessonIds?: string[];
+  createdAt?: string;
+}
+
 /** Teacher-published snapshot doc: Firestore parent_portal_snapshots/{studentId}. */
 export interface ParentPortalSnapshotDoc {
   studentId: string;
@@ -97,8 +116,10 @@ export interface ParentPortalSnapshotDoc {
   /** Newest lesson where this student paid. */
   lastPayment?: { date: string; amount: number } | null;
   /** Last 5 payments (date + amount), newest first, max 5.
-   * lastPayment is always paymentHistory[0] when present. */
-  paymentHistory?: { date: string; amount: number }[];
+   * lastPayment is always paymentHistory[0] when present. Record-derived
+   * entries also carry id / lessonIds / createdAt (see
+   * ParentPortalPaymentHistoryEntry); old snapshots have date+amount only. */
+  paymentHistory?: ParentPortalPaymentHistoryEntry[];
   /** Homework completion over the last 10 countable lessons. */
   homeworkCompletion?: { done: number; total: number } | null;
   /** Past lesson recordings (video links only), newest first, max 5. */
@@ -159,8 +180,9 @@ export interface ParentPortalDto {
   nextLessons?: { date: string; time: string; type: string; title: string }[];
   lastPayment?: { date: string; amount: number } | null;
   /** Last 5 payments (date + amount), newest first, max 5.
-   * Absent on old snapshots — the page falls back to lastPayment. */
-  paymentHistory?: { date: string; amount: number }[];
+   * Absent on old snapshots — the page falls back to lastPayment.
+   * The server DTO strips this to {date, amount} only (no record ids). */
+  paymentHistory?: ParentPortalPaymentHistoryEntry[];
   homeworkCompletion?: { done: number; total: number } | null;
   recordings?: ParentPortalRecordingEntry[];
 }

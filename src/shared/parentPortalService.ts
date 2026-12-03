@@ -698,3 +698,40 @@ export async function deleteParentPortalSnapshot(studentId: string): Promise<voi
     console.warn('Parent portal: could not delete snapshot doc:', err);
   }
 }
+
+/**
+ * Push 17 — display-only grouping for the parent portal's "latest
+ * payments" list. The stored records are NOT changed (no dedupe, no
+ * migration): identical rows (same amount AND same date) are folded into
+ * one line with a count, so a doubled payment reads as "400 × 2" instead
+ * of two identical lines. Consecutive rows only — the history is
+ * newest-first, so same-day duplicates are always adjacent. Rows are
+ * compared by amount + date only (the snapshot's paymentHistory entries
+ * carry no record id); two genuinely separate payments of the same amount
+ * on the same day fold the same way, which is the honest reading: same
+ * amount, same day, paid together.
+ */
+export interface GroupedPaymentHistoryRow {
+  date: string;
+  amount: number;
+  count: number;
+}
+
+export function groupPaymentHistoryRows(
+  history: Array<{ date: string; amount: number }> | undefined | null
+): GroupedPaymentHistoryRow[] {
+  if (!history || history.length === 0) return [];
+  const rows: GroupedPaymentHistoryRow[] = [];
+  for (const entry of history) {
+    const date = String(entry?.date || '');
+    const amount = Number(entry?.amount);
+    if (!date || !Number.isFinite(amount)) continue;
+    const last = rows[rows.length - 1];
+    if (last && last.date === date && last.amount === amount) {
+      last.count += 1;
+    } else {
+      rows.push({ date, amount, count: 1 });
+    }
+  }
+  return rows;
+}

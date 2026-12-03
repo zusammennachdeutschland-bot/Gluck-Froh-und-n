@@ -610,11 +610,11 @@ check('PP-R7b: payment history is newest-first, capped at 5, lastPayment = histo
   );
   const snap = buildParentPortalSnapshotForStudent(student, group, lessons, [group], []);
   assert.deepEqual(snap.paymentHistory, [
-    { date: '2026-11-28', amount: 100 },
-    { date: '2026-11-21', amount: 110 },
-    { date: '2026-11-14', amount: 120 },
-    { date: '2026-11-07', amount: 130 },
-    { date: '2026-10-31', amount: 140 }
+    { date: '2026-11-28', amount: 100, lessonIds: ['l-pay-0'] },
+    { date: '2026-11-21', amount: 110, lessonIds: ['l-pay-1'] },
+    { date: '2026-11-14', amount: 120, lessonIds: ['l-pay-2'] },
+    { date: '2026-11-07', amount: 130, lessonIds: ['l-pay-3'] },
+    { date: '2026-10-31', amount: 140, lessonIds: ['l-pay-4'] }
   ]);
   assert.deepEqual(snap.lastPayment, { date: '2026-11-28', amount: 100 });
 });
@@ -647,8 +647,8 @@ check('PP-R7c: X-P1-5 join-date guard — paid lesson before joining is not hist
   const snap = buildParentPortalSnapshotForStudent(joinedStudent, group, lessons, [group], []);
   // The pre-join payment (500) is excluded; the join-day lesson counts.
   assert.deepEqual(snap.paymentHistory, [
-    { date: '2026-11-28', amount: 100 },
-    { date: '2026-11-20', amount: 100 }
+    { date: '2026-11-28', amount: 100, lessonIds: ['l-join-new'] },
+    { date: '2026-11-20', amount: 100, lessonIds: ['l-join-day'] }
   ]);
   assert.deepEqual(snap.lastPayment, { date: '2026-11-28', amount: 100 });
 });

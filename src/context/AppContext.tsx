@@ -152,6 +152,25 @@ export const applyLessonPaymentToRecord = (prevAmountPaid: number, prevLessonCon
 export const removeLessonPaymentFromRecord = (prevAmountPaid: number, lessonContribution: number): number =>
   Math.max(0, round2(round2(prevAmountPaid) - round2(lessonContribution)));
 
+/**
+ * Push 17 — one lesson = one payment record. Find ANY existing payment
+ * record for a student that already contains a lesson — even if already
+ * 'paid' (the report-save open-cycle lookup only sees unpaid records, so
+ * a settled cycle was invisible and every re-save minted a twin record).
+ * Deleted records never count: a deleted record is not a billing. The
+ * caller decides what to do with the hit — an 'exempted' record must be
+ * left untouched, never re-billed.
+ */
+export const findAlreadyBilledPaymentRecord = (
+  payments: Array<PaymentRecord | undefined | null>,
+  studentId: string,
+  lessonId: string
+): PaymentRecord | undefined =>
+  payments.find((p): p is PaymentRecord =>
+    !!p && !p.deleted && p.studentId === studentId &&
+    ((p.lessonIds || []).includes(lessonId) || p.lessonId === lessonId)
+  );
+
 export interface IncomeReversalAction {
   id: string;
   action: 'delete' | 'update';
@@ -6265,6 +6284,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             (p.lessonDates?.length || 0) < (p.bundleSize || bundleSize) &&
             p.status !== 'paid'
           );
+
+          // GUARD (push 17 — one lesson = one payment record): the lookup
+          // above only finds OPEN records, so a settled (paid) cycle was
+          // invisible here and every re-save of the same report minted a
+          // twin record (same amount, same date). Before creating anything,
+          // look for ANY existing record for this student that already
+          // contains this lesson — even if already 'paid'.
+          const alreadyBilledRecord = findAlreadyBilledPaymentRecord(nextPayments, st.id, targetLesson.id);
+          const alreadyBilledIndex = alreadyBilledRecord ? nextPayments.indexOf(alreadyBilledRecord) : -1;
           
           const stPayChoice = reportPaymentsForSave?.[st.id];
 
@@ -6426,6 +6454,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             });
 
             nextPayments[openCycleIndex] = updatedRecord;
+          } else if (alreadyBilledIndex >= 0) {
+            // GUARD (push 17): this lesson is already billed — update the
+            // existing record in place with the same accumulate math as the
+            // open branch (a plain re-save is a no-op: the lesson's previous
+            // share is swapped out for the same new amount). Never mint a
+            // second record for the same lesson. An exempted record is never
+            // re-billed: it is left untouched and no record is created.
+            const billedRec = nextPayments[alreadyBilledIndex];
+            if (billedRec.status !== 'exempted') {
+              const prevEntry: any = targetLesson.studentPayments?.[st.id]
+                || (targetLesson.report?.studentPayments as any)?.[st.id];
+              const prevLessonContribution = (prevEntry?.paymentStatus === 'paid' || prevEntry?.status === 'paid')
+                ? (Number(prevEntry?.amountPaid ?? prevEntry?.amount ?? 0) || 0)
+                : 0;
+              const newLessonAmount = stPayChoice?.amount !== undefined
+                ? stPayChoice.amount
+                : prevLessonContribution;
+              const billedDue = billedRec.amountDue || bundlePrice;
+              const billedDiscount = Number(billedRec.discountAmount || 0);
+              const billedPaid = applyLessonPaymentToRecord(billedRec.amountPaid || 0, prevLessonContribution, newLessonAmount);
+              const billedStatus = derivePaymentRecordStatus(billedPaid, billedDue, billedDiscount);
+              const mergedIds = [...(billedRec.lessonIds || [])];
+              if (!mergedIds.includes(targetLesson.id)) mergedIds.push(targetLesson.id);
+              nextPayments[alreadyBilledIndex] = wrapMutation({
+                ...billedRec,
+                amountPaid: billedPaid,
+                remainingBalance: computePaymentRemainingBalance(billedDue, billedPaid, billedDiscount),
+                status: billedStatus,
+                lessonIds: mergedIds,
+                // Keep the original paid date: a re-save must not make the
+                // payment look freshly paid.
+                paidDate: billedStatus === 'paid' ? (billedRec.paidDate || today) : billedRec.paidDate
+              });
+            }
           } else {
             // Create a brand new payment cycle record for student
             const initPaid = stPayChoice?.status === 'paid' ? bundlePrice : (stPayChoice?.amount || 0);
@@ -7178,16 +7240,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const targetIds = new Set((data.lessonIds || []).filter(id => !id.startsWith('virtual_')));
 
     const existingSources = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) ? fullPaymentsRef.current : payments;
+    const recordRealIds = (p: any): string[] => [
+      ...(p.lessonId ? [p.lessonId] : []),
+      ...(Array.isArray(p.lessonIds) ? p.lessonIds : [])
+    ].filter((id: any) => id && !id.startsWith('virtual_'));
     const matchedExistingRecord = data.existingPaymentRecordId
       ? existingSources.find(p => p && !p.deleted && p.id === data.existingPaymentRecordId)
       : (targetIds.size > 0
           ? existingSources.find(p => {
               if (!p || p.deleted || p.studentId !== data.studentId) return false;
-              const recIds = [
-                ...(p.lessonId ? [p.lessonId] : []),
-                ...(Array.isArray(p.lessonIds) ? p.lessonIds : [])
-              ].filter(id => id && !id.startsWith('virtual_'));
+              const recIds = recordRealIds(p);
               return recIds.length === targetIds.size && recIds.every(id => targetIds.has(id));
+            })
+            // GUARD (push 17 — one lesson = one payment record): the exact
+            // set match above misses a paid record that covers only some of
+            // these lessons (e.g. a single-lesson record made when the
+            // lesson was marked paid, now settled again as a whole cycle).
+            // Fall back to ANY record for this student that already contains
+            // one of the target lessons — even if already 'paid' — and update
+            // it in place instead of minting a second record for the same
+            // lesson. The updater's accumulate math keeps re-settling an
+            // already-paid record a no-op.
+            ?? existingSources.find(p => {
+              if (!p || p.deleted || p.studentId !== data.studentId) return false;
+              return recordRealIds(p).some(id => targetIds.has(id));
             })
           : undefined);
 

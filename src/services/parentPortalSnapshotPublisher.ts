@@ -59,6 +59,7 @@ import type {
   ParentPortalAttendanceEntry,
   ParentPortalGradeEntry,
   ParentPortalHomeworkRow,
+  ParentPortalPaymentHistoryEntry,
   ParentPortalRecordingEntry,
   ParentPortalSkillEntry,
   ParentPortalSnapshotDoc
@@ -655,10 +656,10 @@ export function buildParentPortalSnapshotForStudent(
   // so history and lastPayment always agree (Idea 4 consistency).
   // Only fully-paid records count — same rule as the old report loop
   // (partials/exemptions are not "last payment" entries).
-  const paymentHistory: { date: string; amount: number }[] = [];
+  const paymentHistory: ParentPortalPaymentHistoryEntry[] = [];
   {
     const coveredLessonIds = new Set<string>();
-    const recordEntries: { date: string; amount: number }[] = [];
+    const recordEntries: ParentPortalPaymentHistoryEntry[] = [];
     if (payments) {
       for (const p of payments) {
         if (!p || p.deleted || p.studentId !== student.id) continue;
@@ -669,16 +670,33 @@ export function buildParentPortalSnapshotForStudent(
           if (id) coveredLessonIds.add(id);
         });
         if (p.lessonId) coveredLessonIds.add(p.lessonId);
-        recordEntries.push({ date, amount: Number(p.amountPaid ?? p.amount ?? 0) || 0 });
+        // Push 17: record-derived entries carry the record id, the lesson
+        // ids the record covers, and the record creation time, so the MCP
+        // get_payments_overview tool can return record-level detail and
+        // Abdo can tell duplicate records apart. createdAt is included
+        // only when present — Firestore rejects undefined field values.
+        // lessonIds is always an array (possibly empty) per the entry shape.
+        const lessonIds = [
+          ...new Set([...(p.lessonIds || []).filter(Boolean), ...(p.lessonId ? [p.lessonId] : [])])
+        ];
+        recordEntries.push({
+          date,
+          amount: Number(p.amountPaid ?? p.amount ?? 0) || 0,
+          id: p.id,
+          lessonIds,
+          ...(p.createdAt ? { createdAt: p.createdAt } : {})
+        });
       }
     }
-    const reportEntries: { date: string; amount: number }[] = [];
+    const reportEntries: ParentPortalPaymentHistoryEntry[] = [];
     for (const l of byDateDesc) {
       if (isLessonBeforeStudentJoinedGroup(l, student)) continue;
       if (coveredLessonIds.has(l.id)) continue;
       const detail = l.report?.studentPayments?.[student.id];
       if (detail && detail.status === 'paid') {
-        reportEntries.push({ date: l.date, amount: Number(detail.amount) || 0 });
+        // Push 17: report-derived entries carry the lesson id so the MCP
+        // tool can link the payment back to its lesson.
+        reportEntries.push({ date: l.date, amount: Number(detail.amount) || 0, lessonIds: [l.id] });
       }
     }
     const merged = [...recordEntries, ...reportEntries].sort((a, b) =>
@@ -686,8 +704,10 @@ export function buildParentPortalSnapshotForStudent(
     );
     paymentHistory.push(...merged.slice(0, 5));
   }
+  // lastPayment stays {date, amount} only — the record ids live on the
+  // history entries, not on lastPayment (the parent DTO copies it as-is).
   const lastPayment: { date: string; amount: number } | null =
-    paymentHistory[0] ?? null;
+    paymentHistory[0] ? { date: paymentHistory[0].date, amount: paymentHistory[0].amount } : null;
 
   // --- Homework completion: last 10 countable reported lessons.
   // F-P2-6: a lesson the student was ABSENT from is not countable at

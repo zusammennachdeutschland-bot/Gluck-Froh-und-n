@@ -535,7 +535,26 @@ const WRITE_TOOL_DEFS: Array<{
 export function createMcpServer(clientId: McpClientId): McpServer {
   const server = new McpServer({ name: 'gluck-teacher-mcp', version: '1.0.0' });
 
-  // ---- Read tools (7) ------------------------------------------------------
+  // ---- Read tools (9) ------------------------------------------------------
+
+  /**
+   * Strip every key containing 'phone' (case-insensitive) at any depth.
+   * Command payloads can carry parentPhone (e.g. add_student) and phone
+   * numbers must NEVER be returned by a read tool. Arrays are walked too;
+   * primitives pass through unchanged.
+   */
+  function stripPhoneKeys(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(stripPhoneKeys);
+    if (value !== null && typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+        if (key.toLowerCase().includes('phone')) continue;
+        out[key] = stripPhoneKeys(val);
+      }
+      return out;
+    }
+    return value;
+  }
 
   server.registerTool(
     'list_students',
@@ -744,6 +763,121 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         available: false,
         note: 'course progress sync is not live yet; progress is local-only on the device'
       });
+    }
+  );
+
+  server.registerTool(
+    'get_payments_overview',
+    {
+      title: 'Get Payments Overview',
+      description:
+        'Who has paid and who has not, for every student: current-cycle payment status, amount due, last payment date, and the record-level payment history (record id, lesson ids, amount, paid date, creation time) — so duplicate payment records can be told apart. Reads the teacher-published parent-portal snapshots only, never phone numbers. NOTE: full record ids appear only for snapshots published after this push; older snapshots return null ids and empty lessonIds until they are republished.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    },
+    async () => {
+      try {
+        const snaps = await listAllSnapshots();
+        const students = snaps
+          .map((snap) => {
+            const status = String(snap.payment?.status ?? 'pending');
+            const history = Array.isArray(snap.paymentHistory) ? snap.paymentHistory : [];
+            return {
+              studentId: snap.studentId,
+              name: snap.student?.name ?? '',
+              group: snap.student?.groupName ?? '',
+              paid: status === 'paid',
+              amount: Number(snap.payment?.amountDue ?? 0),
+              lastPaymentDate: snap.lastPayment?.date ?? null,
+              // Full record ids appear only for snapshots published after
+              // this push; older snapshots return null ids / empty lessonIds.
+              records: history.map((entry) => ({
+                id: entry.id ?? null,
+                lessonIds: Array.isArray(entry.lessonIds) ? entry.lessonIds : [],
+                amount: Number(entry.amount ?? 0),
+                paidDate: entry.date,
+                createdAt: entry.createdAt ?? null
+              }))
+            };
+          })
+          .sort((a, b) => a.name.localeCompare(b.name));
+        return textResult({ students, count: students.length });
+      } catch {
+        return errorResult('Could not read payment data right now. Try again later.');
+      }
+    }
+  );
+
+  server.registerTool(
+    'get_pending_commands',
+    {
+      title: 'Get Pending Commands',
+      description:
+        'Commands waiting for the teacher\'s on-device confirmation: live (unexpired) pending commands from the teacher_commands inbox, oldest first. Returns command id, type, student (best-effort id + name), the command details, and creation time. Phone numbers are stripped from the details at any depth. Read-only: it only reads — it never writes or changes any command.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    },
+    async () => {
+      // Fail closed, exactly like queueTeacherCommand: without the
+      // teacher's uid the inbox cannot be scoped to its owner.
+      const ownerUid = process.env.MCP_TEACHER_UID;
+      if (typeof ownerUid !== 'string' || ownerUid.trim().length === 0) {
+        return errorResult(
+          'MCP_TEACHER_UID is not configured on the server, so pending commands cannot be listed. Ask the teacher to set it and try again.'
+        );
+      }
+      try {
+        const db = getAuthoritativeFirestore();
+        const snap = await db
+          .collection(TEACHER_COMMANDS_COLLECTION)
+          .where('status', '==', 'pending')
+          .get();
+        const now = Date.now();
+        const live = ((snap.docs || []) as any[])
+          .map((d: any) => d.data())
+          .filter((doc: any) => {
+            if (!doc || doc.ownerUid !== ownerUid.trim()) return false;
+            // Unexpired only; docs with unparsable expiresAt are skipped.
+            const expiresMs = Date.parse(String(doc.expiresAt ?? ''));
+            return Number.isFinite(expiresMs) && expiresMs > now;
+          })
+          .sort((a: any, b: any) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+        // Resolve payload.studentId -> {id, name} from the snapshots, only
+        // when at least one live command actually carries a studentId.
+        let byStudentId: Map<string, ParentPortalSnapshotDoc> | null = null;
+        const resolveStudent = async (
+          payload: Record<string, unknown>
+        ): Promise<{ id: string | null; name: string } | null> => {
+          const studentId = typeof payload.studentId === 'string' ? payload.studentId : '';
+          const studentName = typeof payload.studentName === 'string' ? payload.studentName : '';
+          if (studentId) {
+            if (!byStudentId) {
+              const snaps = await listAllSnapshots();
+              byStudentId = new Map(snaps.map((s) => [s.studentId, s]));
+            }
+            const found = byStudentId.get(studentId);
+            if (found) return { id: found.studentId, name: found.student?.name ?? '' };
+            return { id: studentId, name: studentName };
+          }
+          if (studentName) return { id: null, name: studentName };
+          return null;
+        };
+        const commands = [];
+        for (const doc of live) {
+          const payload =
+            doc.payload && typeof doc.payload === 'object' ? (doc.payload as Record<string, unknown>) : {};
+          commands.push({
+            commandId: doc.id,
+            type: doc.type,
+            student: await resolveStudent(payload),
+            details: stripPhoneKeys(payload),
+            createdAt: doc.createdAt
+          });
+        }
+        return textResult({ commands });
+      } catch {
+        return errorResult('Could not read pending commands right now. Try again later.');
+      }
     }
   );
 

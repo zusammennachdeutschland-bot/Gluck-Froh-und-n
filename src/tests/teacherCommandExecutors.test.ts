@@ -1005,6 +1005,39 @@ await check('record_payment: no open record creates a standalone paid record', a
   assert.equal(spies.markCycle.length, 0);
 });
 
+await check('record_payment: already-paid same amount TODAY refuses — no second record (push 17)', async () => {
+  const today = todayLocalDateStr();
+  const { ctx, spies } = makeCtx({
+    payments: [makePayment({ id: 'p_paid', studentId: 's1', amountDue: 400, amountPaid: 400, status: 'paid', paidDate: today, lessonIds: ['l1'], lessonDates: ['2026-12-04'] })]
+  });
+  const res = await executeTeacherCommand(makeCmd('record_payment', { studentId: 's1', amount: 400 }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message || '', /مسجَّل بالفعل/);
+  assert.equal(spies.addPaymentRecord.length, 0);
+  assert.equal(spies.markCycle.length, 0);
+  assert.equal(spies.recordPayment.length, 0);
+});
+
+await check('record_payment: same amount paid on ANOTHER day still creates a record (guard is same-day only)', async () => {
+  const { ctx, spies } = makeCtx({
+    payments: [makePayment({ id: 'p_paid', studentId: 's1', amountDue: 400, amountPaid: 400, status: 'paid', paidDate: '2026-11-30', lessonIds: ['l1'], lessonDates: ['2026-11-30'] })]
+  });
+  const res = await executeTeacherCommand(makeCmd('record_payment', { studentId: 's1', amount: 400 }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.addPaymentRecord.length, 1);
+});
+
+await check('record_payment: different amount paid today still creates a record (guard is same-amount only)', async () => {
+  const today = todayLocalDateStr();
+  const { ctx, spies } = makeCtx({
+    payments: [makePayment({ id: 'p_paid', studentId: 's1', amountDue: 400, amountPaid: 400, status: 'paid', paidDate: today, lessonIds: ['l1'], lessonDates: ['2026-12-04'] })]
+  });
+  const res = await executeTeacherCommand(makeCmd('record_payment', { studentId: 's1', amount: 500 }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.addPaymentRecord.length, 1);
+  assert.equal(spies.addPaymentRecord[0].amountPaid, 500);
+});
+
 await check('record_payment: unknown student fails', async () => {
   const { ctx, spies } = makeCtx();
   const res = await executeTeacherCommand(makeCmd('record_payment', { studentId: 'ghost', amount: 100 }), ctx);

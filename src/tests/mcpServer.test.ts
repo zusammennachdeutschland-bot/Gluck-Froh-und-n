@@ -38,7 +38,9 @@ const READ_TOOLS = [
   'list_recordings',
   'get_next_lessons',
   'search_sets',
-  'get_course_progress'
+  'get_course_progress',
+  'get_payments_overview',
+  'get_pending_commands'
 ];
 
 async function runMcpServerTests() {
@@ -130,10 +132,23 @@ async function runMcpServerTests() {
       ...extra
     });
     // stu_1 carries a parentPhone in the RAW snapshot on purpose: the
-    // list_students allowlist must never surface it.
+    // list_students allowlist must never surface it. Its paymentHistory is
+    // ENRICHED (Push 17 publisher shape: record id + lessonIds + createdAt)
+    // while stu_2/stu_3 keep the old-style {date, amount} only, so
+    // get_payments_overview must handle both shapes.
     inMemDb.getPortalSnapshotsMap().set(
       'stu_1',
-      snapshot('stu_1', { name: 'Judy Hossam', groupName: 'Kinda and Judy', grade: 'Grade 3', parentPhone: '01001234567' })
+      snapshot('stu_1', { name: 'Judy Hossam', groupName: 'Kinda and Judy', grade: 'Grade 3', parentPhone: '01001234567' }, {
+        paymentHistory: [
+          {
+            date: '2026-11-01',
+            amount: 500,
+            id: 'pay_rec_1',
+            lessonIds: ['les_1', 'les_2'],
+            createdAt: '2026-11-01T09:00:00.000Z'
+          }
+        ]
+      })
     );
     inMemDb.getPortalSnapshotsMap().set(
       'stu_2',
@@ -222,9 +237,9 @@ async function runMcpServerTests() {
       console.log('✅ [MCP-04] No tokens configured returns 401 for every request');
     }
 
-    // Test 5: initialize handshake + tools/list exposes exactly 24 tools
-    // (7 read + 17 write), read tools readOnly, write tools not.
-    console.log('Testing [MCP-05] initialize + tools/list exposes 7 read + 17 write tools...');
+    // Test 5: initialize handshake + tools/list exposes exactly 26 tools
+    // (9 read + 17 write), read tools readOnly, write tools not.
+    console.log('Testing [MCP-05] initialize + tools/list exposes 9 read + 17 write tools...');
     {
       const init = await postMcp(
         {
@@ -254,7 +269,7 @@ async function runMcpServerTests() {
           assert.equal(tool.annotations?.destructiveHint, false, `${tool.name} only queues, never destructive`);
         }
       }
-      console.log('✅ [MCP-05] initialize + tools/list exposes 7 read + 17 write tools');
+      console.log('✅ [MCP-05] initialize + tools/list exposes 9 read + 17 write tools');
     }
 
     // Test 6: list_students — exact allowlist shape, no phones/tokens.
@@ -450,7 +465,7 @@ async function runMcpServerTests() {
       console.log('✅ [MCP-16] MCP_TEACHER_UID unset queues nothing');
     }
 
-    // Test 17 (LAST): rate limit — burst past the cap -> 429 with Retry-After.
+    // Test 17: rate limit — burst past the cap -> 429 with Retry-After.
     console.log('Testing [MCP-17] Rate limit burst returns 429 with Retry-After...');
     {
       __setMcpRateLimitForTesting(3, 60000);
@@ -470,6 +485,211 @@ async function runMcpServerTests() {
       const res = await postMcp({ jsonrpc: '2.0', id: ++rpcId, method: 'tools/list', params: {} }, TOKEN_MUSE);
       assert.equal(res.status, 200);
       console.log('✅ [MCP-17] Rate limit burst returns 429 with Retry-After');
+    }
+
+    // Test 18: get_payments_overview — enriched + old-style records, no phones.
+    console.log('Testing [MCP-18] get_payments_overview returns record-level detail...');
+    {
+      const data = toolJson(await callTool('get_payments_overview', {}));
+      assert.equal(data.count, 3);
+      const byId = new Map(data.students.map((s: any) => [s.studentId, s]));
+      // stu_1: ENRICHED snapshot — the record keeps its real id/lessonIds/createdAt.
+      assert.deepEqual(byId.get('stu_1'), {
+        studentId: 'stu_1',
+        name: 'Judy Hossam',
+        group: 'Kinda and Judy',
+        paid: false,
+        amount: 500,
+        lastPaymentDate: '2026-11-01',
+        records: [
+          {
+            id: 'pay_rec_1',
+            lessonIds: ['les_1', 'les_2'],
+            amount: 500,
+            paidDate: '2026-11-01',
+            createdAt: '2026-11-01T09:00:00.000Z'
+          }
+        ]
+      });
+      // stu_2: OLD-STYLE snapshot ({date, amount} only) — id null, lessonIds [].
+      assert.deepEqual(byId.get('stu_2'), {
+        studentId: 'stu_2',
+        name: 'Adam Ramy',
+        group: 'Kinda and Judy',
+        paid: true,
+        amount: 0,
+        lastPaymentDate: '2026-11-01',
+        records: [{ id: null, lessonIds: [], amount: 500, paidDate: '2026-11-01', createdAt: null }]
+      });
+      // stu_3: old-style too.
+      assert.equal((byId.get('stu_3') as any).records[0].id, null);
+      assert.deepEqual((byId.get('stu_3') as any).records[0].lessonIds, []);
+      // No phone number anywhere in the output (stu_1's raw snapshot
+      // carries parentPhone 01001234567 on purpose).
+      const raw = JSON.stringify(data);
+      for (const forbidden of ['01001234567', 'parentPhone', 'phone']) {
+        assert.equal(raw.includes(forbidden), false, `get_payments_overview must not contain ${forbidden}`);
+      }
+      console.log('✅ [MCP-18] get_payments_overview returns record-level detail');
+    }
+
+    // Test 19: get_pending_commands — only live pending, phones stripped, read-only.
+    console.log('Testing [MCP-19] get_pending_commands returns only live pending, phones stripped...');
+    {
+      // Fail closed first: MCP_TEACHER_UID unset -> error, nothing listed.
+      delete process.env.MCP_TEACHER_UID;
+      try {
+        assertToolError(await callTool('get_pending_commands', {}), 'MCP_TEACHER_UID');
+      } finally {
+        process.env.MCP_TEACHER_UID = TEACHER_UID;
+      }
+
+      // Clean inbox: earlier write tests (MCP-12/15/16) queued live pending
+      // docs, so exact-set assertions need a known starting state.
+      const commandsMap = inMemDb.getTeacherCommandsMap();
+      commandsMap.clear();
+      const seedCommand = (doc: any) => commandsMap.set(doc.id, doc);
+      seedCommand({
+        id: 'cmd_live',
+        type: 'record_payment',
+        payload: { studentId: 'stu_1', amount: 500 },
+        status: 'pending',
+        createdAt: '2026-12-03T10:00:00.000Z',
+        expiresAt: '2027-12-03T10:00:00.000Z',
+        createdBy: 'muse',
+        ownerUid: TEACHER_UID
+      });
+      // Live pending whose payload carries phone numbers (top-level and
+      // nested) — must be returned with every phone key stripped.
+      seedCommand({
+        id: 'cmd_phone',
+        type: 'add_student',
+        payload: {
+          name: 'New Kid',
+          grade: 'Grade 1',
+          parentPhone: '01009998888',
+          phone: '01005554444',
+          extra: { emergencyPhone: '01001112222' }
+        },
+        status: 'pending',
+        createdAt: '2026-12-03T11:00:00.000Z',
+        expiresAt: '2027-12-03T11:00:00.000Z',
+        createdBy: 'muse',
+        ownerUid: TEACHER_UID
+      });
+      // Live pending resolved via payload.studentName (no studentId).
+      seedCommand({
+        id: 'cmd_name_only',
+        type: 'send_payment_reminder',
+        payload: { studentName: 'Ghost Kid' },
+        status: 'pending',
+        createdAt: '2026-12-03T12:00:00.000Z',
+        expiresAt: '2027-12-03T12:00:00.000Z',
+        createdBy: 'muse',
+        ownerUid: TEACHER_UID
+      });
+      // Expired but still status pending — must be excluded.
+      seedCommand({
+        id: 'cmd_expired',
+        type: 'record_payment',
+        payload: { studentId: 'stu_2', amount: 400 },
+        status: 'pending',
+        createdAt: '2026-12-01T10:00:00.000Z',
+        expiresAt: '2020-01-01T00:00:00.000Z',
+        createdBy: 'muse',
+        ownerUid: TEACHER_UID
+      });
+      // Unparsable expiresAt — must be skipped, not crash the tool.
+      seedCommand({
+        id: 'cmd_bad_expiry',
+        type: 'record_payment',
+        payload: { studentId: 'stu_2', amount: 400 },
+        status: 'pending',
+        createdAt: '2026-12-03T10:00:00.000Z',
+        expiresAt: 'not-a-date',
+        createdBy: 'muse',
+        ownerUid: TEACHER_UID
+      });
+      // Applied / rejected — not pending, must be excluded.
+      seedCommand({
+        id: 'cmd_applied',
+        type: 'cancel_lesson',
+        payload: { lessonId: 'les_9' },
+        status: 'applied',
+        createdAt: '2026-12-03T09:00:00.000Z',
+        expiresAt: '2027-12-03T09:00:00.000Z',
+        createdBy: 'muse',
+        ownerUid: TEACHER_UID
+      });
+      seedCommand({
+        id: 'cmd_rejected',
+        type: 'cancel_lesson',
+        payload: { lessonId: 'les_8' },
+        status: 'rejected',
+        createdAt: '2026-12-03T09:00:00.000Z',
+        expiresAt: '2027-12-03T09:00:00.000Z',
+        createdBy: 'muse',
+        ownerUid: TEACHER_UID
+      });
+      // Live pending but another teacher's inbox — must be excluded.
+      seedCommand({
+        id: 'cmd_other_owner',
+        type: 'record_payment',
+        payload: { studentId: 'stu_1', amount: 100 },
+        status: 'pending',
+        createdAt: '2026-12-03T10:00:00.000Z',
+        expiresAt: '2027-12-03T10:00:00.000Z',
+        createdBy: 'muse',
+        ownerUid: 'teacher_2'
+      });
+
+      // Read-only proof: doc counts before the calls must be unchanged after.
+      const commandsBefore = commandsMap.size;
+      const snapshotsBefore = inMemDb.getPortalSnapshotsMap().size;
+      assert.equal(commandsBefore, 8);
+      assert.equal(snapshotsBefore, 3);
+
+      const data = toolJson(await callTool('get_pending_commands', {}));
+      assert.deepEqual(data, {
+        commands: [
+          {
+            commandId: 'cmd_live',
+            type: 'record_payment',
+            student: { id: 'stu_1', name: 'Judy Hossam' },
+            details: { studentId: 'stu_1', amount: 500 },
+            createdAt: '2026-12-03T10:00:00.000Z'
+          },
+          {
+            commandId: 'cmd_phone',
+            type: 'add_student',
+            student: null,
+            details: { name: 'New Kid', grade: 'Grade 1', extra: {} },
+            createdAt: '2026-12-03T11:00:00.000Z'
+          },
+          {
+            commandId: 'cmd_name_only',
+            type: 'send_payment_reminder',
+            student: { id: null, name: 'Ghost Kid' },
+            details: { studentName: 'Ghost Kid' },
+            createdAt: '2026-12-03T12:00:00.000Z'
+          }
+        ]
+      });
+      // No phone number string anywhere in the output.
+      const raw = JSON.stringify(data);
+      for (const forbidden of ['01009998888', '01005554444', '01001112222', 'parentPhone', '01001234567']) {
+        assert.equal(raw.includes(forbidden), false, `get_pending_commands must not contain ${forbidden}`);
+      }
+      // A second read of both new tools must not write anything either.
+      toolJson(await callTool('get_pending_commands', {}));
+      toolJson(await callTool('get_payments_overview', {}));
+      assert.equal(commandsMap.size, commandsBefore, 'get_pending_commands / get_payments_overview must not write commands');
+      assert.equal(
+        inMemDb.getPortalSnapshotsMap().size,
+        snapshotsBefore,
+        'get_pending_commands / get_payments_overview must not write snapshots'
+      );
+      console.log('✅ [MCP-19] get_pending_commands returns only live pending, phones stripped');
     }
 
     console.log('\n🎉 ALL MCP SERVER TESTS PASSED!');

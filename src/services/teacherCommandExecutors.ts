@@ -705,6 +705,22 @@ async function execRecordPayment(
     return { ok: true, message: `تم تسجيل دفع ${amount} جنيه للطالب ${student.name}.` };
   }
 
+  // GUARD (push 17 — one lesson = one payment record): the open-record
+  // lookup above only finds unpaid records, so a second approval (or a
+  // re-run) of the same payment would mint a twin record. The MCP payload
+  // carries no lessonIds, so match on what it does carry: if this student
+  // already has a non-deleted PAID record with the same amount and the
+  // same paid date (today), the payment is already recorded — refuse
+  // instead of creating a duplicate. A 0 amount can never be marked paid
+  // (validated above).
+  const alreadyRecorded = ctx.payments.find(p =>
+    p && !p.deleted && p.studentId === studentId && p.status === 'paid' &&
+    Number(p.amountPaid || 0) === amount && p.paidDate === today
+  );
+  if (alreadyRecorded) {
+    return fail(`الدفع مسجَّل بالفعل للطالب ${student.name} (${amount} جنيه اليوم) — لم يتم إنشاء سجل ثانٍ.`);
+  }
+
   ctx.addPaymentRecord({
     studentId: student.id,
     studentName: student.name,

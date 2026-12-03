@@ -60,6 +60,7 @@ import {
 import { CourseLearnPage } from './CourseLearnPage';
 import { buildShortHomeworkShareUrl } from '../shared/homeworkStorageSync';
 import { filterPortalHomeworkRows } from '../services/parentPortalSnapshotPublisher';
+import { groupPaymentHistoryRows } from '../shared/parentPortalService';
 import type {
   ParentPortalDto,
   ParentPortalHomeworkDtoRow,
@@ -1565,10 +1566,11 @@ export const ParentPortalPage: React.FC = () => {
           <p className="pp-status" style={{ margin: 0 }}>
             <span className="pp-muted">{t.paymentHistory}</span>
           </p>
-          {dto.paymentHistory.map((p, idx) => (
+          {groupPaymentHistoryRows(dto.paymentHistory).map((row, idx) => (
             <p className="pp-status" key={`ph-${idx}`} style={{ marginTop: 4 }}>
               <span className="pp-muted">
-                {formatDateShort(p.date, uiLang)} · {p.amount} {t.currency}
+                {formatDateShort(row.date, uiLang)} · {row.amount} {t.currency}
+                {row.count > 1 ? ` × ${row.count}` : ''}
               </span>
             </p>
           ))}
