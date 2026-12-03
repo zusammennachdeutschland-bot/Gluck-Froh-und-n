@@ -499,9 +499,12 @@ export function hashParentPortalSnapshot(snapshot: ParentPortalSnapshotDoc): str
  * Publish one student's snapshot (2 writes: snapshot doc + token
  * lastSnapshotAt). Returns false when skipped (no token / quota cooldown /
  * offline) so the caller keeps the dirty flag and retries after cooldown.
+ * `onError` (optional) receives the thrown error when a write fails, so
+ * bulk callers can surface the real reason instead of a bare "failed".
  */
 export async function publishParentPortalSnapshot(
-  snapshot: ParentPortalSnapshotDoc
+  snapshot: ParentPortalSnapshotDoc,
+  onError?: (err: unknown) => void
 ): Promise<boolean> {
   if (!snapshot?.studentId) return false;
   if (isFirestoreWriteQuotaExhaustedToday()) return false;
@@ -518,6 +521,7 @@ export async function publishParentPortalSnapshot(
     return true;
   } catch (err) {
     console.warn('Parent portal snapshot publish failed (will retry):', err);
+    onError?.(err);
     return false;
   }
 }

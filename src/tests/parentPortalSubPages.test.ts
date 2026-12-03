@@ -69,6 +69,12 @@ import {
 } from '../shared/parentPortalToken';
 import { isGroupMissingPricing } from '../utils/paymentUtils';
 import { findStudentsMissingGrades } from '../utils/lessonUtils';
+import { runBulkPublish } from '../shared/bulkPublish';
+import {
+  getLocalParentPortalToken,
+  syncLocalParentPortalTokens
+} from '../shared/parentPortalService';
+import type { ParentPortalTokenDoc } from '../shared/parentPortalToken';
 import {
   PORTAL_ACCENT_KEY,
   PORTAL_ACCENTS,
@@ -149,6 +155,12 @@ const fourCycleLessons = (amountDuePerLesson = 300): Lesson[] =>
 let passed = 0;
 function check(name: string, fn: () => void): void {
   fn();
+  passed += 1;
+  console.log(`  ✓ ${name}`);
+}
+
+async function checkAsync(name: string, fn: () => Promise<void>): Promise<void> {
+  await fn();
   passed += 1;
   console.log(`  ✓ ${name}`);
 }
@@ -1400,6 +1412,238 @@ check('PP-C1: every accent passes 4.5:1 in light + dark, buttons and text', () =
   assert.ok(
     worst.ratio >= 4.5,
     `worst case ${worst.accent} ${worst.surface} ${worst.ratio.toFixed(2)}:1`
+  );
+});
+
+// --- Bulk publish runner (2026-12-03: 1 of 70 published, 69 failed) ------
+// One slow write used to poison the whole "Alle Daten aktualisieren" loop.
+// runBulkPublish paces the loop, stops after 3 consecutive failures, and
+// keeps the first error so the toast can show the real reason.
+await checkAsync('PP-BULK-1: continues past a single failure and finishes all', async () => {
+  const seen: string[] = [];
+  const result = await runBulkPublish(
+    ['a', 'b', 'c', 'd'],
+    async (item) => {
+      seen.push(item);
+      return item !== 'b';
+    },
+    { sleep: async () => {} }
+  );
+  assert.deepEqual(seen, ['a', 'b', 'c', 'd']);
+  assert.equal(result.done, 3);
+  assert.equal(result.failed, 1);
+  assert.equal(result.stoppedEarly, false);
+  assert.equal(result.firstError, null);
+});
+
+await checkAsync('PP-BULK-2: stops after 3 consecutive failures, rest untouched', async () => {
+  const seen: string[] = [];
+  const result = await runBulkPublish(
+    ['a', 'b', 'c', 'd', 'e', 'f'],
+    async (item) => {
+      seen.push(item);
+      return false;
+    },
+    { sleep: async () => {} }
+  );
+  assert.deepEqual(seen, ['a', 'b', 'c']);
+  assert.equal(result.done, 0);
+  assert.equal(result.failed, 3);
+  assert.equal(result.stoppedEarly, true);
+});
+
+await checkAsync('PP-BULK-3: consecutive counter resets after a success', async () => {
+  const plan: Record<string, boolean> = { a: false, b: false, c: true, d: false, e: false, f: true };
+  const seen: string[] = [];
+  const result = await runBulkPublish(
+    ['a', 'b', 'c', 'd', 'e', 'f'],
+    async (item) => {
+      seen.push(item);
+      return plan[item];
+    },
+    { sleep: async () => {} }
+  );
+  assert.deepEqual(seen, ['a', 'b', 'c', 'd', 'e', 'f']);
+  assert.equal(result.done, 2);
+  assert.equal(result.failed, 4);
+  assert.equal(result.stoppedEarly, false);
+});
+
+await checkAsync('PP-BULK-4: thrown errors count as failures and first error is kept', async () => {
+  const result = await runBulkPublish(
+    ['a', 'b', 'c', 'd'],
+    async (item, onError) => {
+      if (item === 'a') throw new Error('Network slow: Firestore write timed out after 20000ms');
+      if (item === 'c') {
+        onError(new Error('second error'));
+        return false;
+      }
+      return true;
+    },
+    { sleep: async () => {} }
+  );
+  assert.equal(result.done, 2);
+  assert.equal(result.failed, 2);
+  assert.equal(result.stoppedEarly, false);
+  assert.equal(result.firstError, 'Network slow: Firestore write timed out after 20000ms');
+});
+
+await checkAsync('PP-BULK-5: pauses ~300ms between students (not after the last)', async () => {
+  const pauses: number[] = [];
+  await runBulkPublish(['a', 'b', 'c'], async () => true, {
+    sleep: async (ms) => {
+      pauses.push(ms);
+    }
+  });
+  assert.deepEqual(pauses, [300, 300]);
+});
+
+// --- Local-token sync (2026-12-03: old-link students fail, Bana works) -----
+// publishParentPortalSnapshot refuses to run when the LOCAL token map has
+// no entry for the student. syncLocalParentPortalTokens restores the map
+// from the already-loaded server docs — no network.
+await checkAsync('PP-SYNC-1: sync from server docs re-opens the publish gate', async () => {
+  const prevWindow = (globalThis as any).window;
+  const prevLocalStorage = (globalThis as any).localStorage;
+  const store = new Map<string, string>();
+  (globalThis as any).window = globalThis;
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    clear: () => {
+      store.clear();
+    }
+  };
+  try {
+    // Local map starts empty (old Nov-28 link, map cleared) → gate closed.
+    assert.equal(getLocalParentPortalToken('stu_old_link'), null);
+    const docs: ParentPortalTokenDoc[] = [
+      {
+        token: TOKEN,
+        studentId: 'stu_old_link',
+        ownerUid: 'uid_teacher',
+        createdAt: '2026-11-28T08:00:00.000Z',
+        revoked: false,
+        lastSnapshotAt: null
+      }
+    ];
+    syncLocalParentPortalTokens(docs);
+    assert.equal(getLocalParentPortalToken('stu_old_link'), TOKEN);
+    // Family expansion: one family doc restores every covered child.
+    syncLocalParentPortalTokens([
+      {
+        token: TOKEN,
+        studentId: 'stu_a',
+        ownerUid: 'uid_teacher',
+        createdAt: '2026-11-28T08:00:00.000Z',
+        revoked: false,
+        lastSnapshotAt: null,
+        studentIds: ['stu_a', 'stu_b']
+      }
+    ]);
+    assert.equal(getLocalParentPortalToken('stu_a'), TOKEN);
+    assert.equal(getLocalParentPortalToken('stu_b'), TOKEN);
+    // Revoked docs never restore a token.
+    syncLocalParentPortalTokens([
+      {
+        token: TOKEN,
+        studentId: 'stu_revoked',
+        ownerUid: 'uid_teacher',
+        createdAt: '2026-11-28T08:00:00.000Z',
+        revoked: true,
+        lastSnapshotAt: null
+      }
+    ]);
+    assert.equal(getLocalParentPortalToken('stu_revoked'), null);
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWindow;
+    if (prevLocalStorage === undefined) delete (globalThis as any).localStorage;
+    else (globalThis as any).localStorage = prevLocalStorage;
+  }
+});
+
+check('PP-SYNC-2: management page re-syncs local tokens before every publish', () => {
+  const pageSrc = readFileSync(
+    fileURLToPath(new URL('../pages/ParentPortalManagementPage.tsx', import.meta.url)),
+    'utf8'
+  );
+  const updateNow = pageSrc.split('const handleUpdateNow')[1].split('const handleCreateAll')[0];
+  assert.ok(updateNow.includes('syncLocalParentPortalTokens(tokens)'), 'handleUpdateNow syncs');
+  assert.ok(
+    updateNow.indexOf('syncLocalParentPortalTokens(tokens)') <
+      updateNow.indexOf('publishParentPortalSnapshotForStudentNow'),
+    'handleUpdateNow syncs BEFORE publishing'
+  );
+  const updateAll = pageSrc.split('const handleUpdateAll')[1].split('const handleConfirmSiblings')[0];
+  assert.ok(updateAll.includes('syncLocalParentPortalTokens(tokens)'), 'handleUpdateAll syncs');
+  assert.ok(
+    updateAll.indexOf('syncLocalParentPortalTokens(tokens)') < updateAll.indexOf('runBulkPublish('),
+    'handleUpdateAll syncs BEFORE the bulk loop'
+  );
+});
+
+// --- Snapshot poison scan: the client Firestore SDK rejects undefined -----
+// (no ignoreUndefinedProperties on the client init) and NaN, so a built
+// snapshot carrying either makes setDoc throw for THAT student only —
+// which fits "Bana always works, Judy/Arwa always fail" better than a
+// flaky timeout. Every built snapshot must be Firestore-clean.
+function assertNoFirestorePoison(value: unknown, path = '$'): void {
+  assert.notStrictEqual(value, undefined, `undefined value at ${path} — Firestore setDoc rejects it`);
+  if (typeof value === 'number') {
+    assert.ok(Number.isFinite(value), `non-finite number at ${path} — Firestore rejects NaN`);
+  }
+  if (Array.isArray(value)) {
+    value.forEach((v, i) => assertNoFirestorePoison(v, `${path}[${i}]`));
+  } else if (value !== null && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      assertNoFirestorePoison(v, `${path}.${k}`);
+    }
+  }
+}
+
+check('PP-SCAN-1: built snapshots carry no undefined/NaN for any lesson shape', () => {
+  const scanStudent = makeStudent({ id: 'stu_scan' });
+  const scanGroup = makeCycleGroup();
+  const groups = [scanGroup];
+  const scan = (label: string, lessons: Lesson[], group: Group | undefined = scanGroup) => {
+    const doc = buildParentPortalSnapshotForStudent(
+      scanStudent,
+      group,
+      lessons,
+      groups,
+      [],
+      []
+    );
+    assertNoFirestorePoison(doc, label);
+  };
+  // Baseline: titled lessons, no grades.
+  scan('baseline', fourCycleLessons());
+  // Title-less completed lesson (empty title saved at creation).
+  scan('title-less', [
+    makeLesson({ id: 'l-notitle', date: '2026-11-07', title: '', report: {} as any })
+  ]);
+  // Title-less lesson carrying a dictation grade for this student.
+  scan('title-less-graded', [
+    makeLesson({
+      id: 'l-notitle-g',
+      date: '2026-11-07',
+      title: '',
+      report: { studentDictationGrade: { stu_scan: 8 } } as any
+    })
+  ]);
+  // No lessons at all.
+  scan('no-lessons', []);
+  // Groupless student, title-less lesson.
+  scan(
+    'groupless-title-less',
+    [makeLesson({ id: 'l-notitle-2', date: '2026-11-07', title: '', report: {} as any })],
+    undefined
   );
 });
 

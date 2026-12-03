@@ -32,7 +32,10 @@ import {
   getShortLinkGetDocCheckCountForTests,
   resetShortLinkGetDocCheckCountForTests,
   __setShortLinkGetDocOverrideForTests,
-  isShortLinkOwnershipVerified
+  isShortLinkOwnershipVerified,
+  executeSafeFirestoreWrite,
+  isFirestoreWriteQuotaExhaustedToday,
+  clearFirestoreWriteQuotaFlag
 } from '../shared/firebaseCloudSync';
 import { __setNativeAuthTestAdapter } from '../shared/googleCredentialAuthPlugin';
 import { getInMemoryAdminFirestore } from '../server/firebaseAdmin';
@@ -1412,10 +1415,60 @@ async function runAll16GapFixTests() {
     logs.push('[PASS] Test 20: ReorderBottomNavModal uses the 8-page bar boundary, no FAB row, no 3-before/after text');
   }
 
+  {
+    // Test 21: a timed-out write must NOT arm the 45s quota cooldown.
+    // (2026-12-03: one slow write marked the cooldown and the bulk
+    // portal publish then failed instantly for the other 69 students.)
+    clearFirestoreWriteQuotaFlag();
+    assert.equal(isFirestoreWriteQuotaExhaustedToday(), false, 'flag starts clear');
+    let timeoutErr: unknown = null;
+    try {
+      await executeSafeFirestoreWrite(new Promise(() => {}), 50);
+    } catch (err) {
+      timeoutErr = err;
+    }
+    assert.ok(timeoutErr instanceof Error, 'timed-out write rejects');
+    assert.match(timeoutErr.message, /timed out/i, 'timeout error says timed out');
+    assert.doesNotMatch(
+      timeoutErr.message,
+      /quota exceeded|resource-exhausted|429/i,
+      'timeout error must not look like a quota error'
+    );
+    assert.equal(
+      isFirestoreWriteQuotaExhaustedToday(),
+      false,
+      'a timeout must NOT arm the quota cooldown'
+    );
+    // ...so the very next write is attempted instead of failing instantly.
+    const ok = await executeSafeFirestoreWrite(Promise.resolve('done'), 1000);
+    assert.equal(ok, 'done', 'next write after a timeout is attempted');
+
+    // Guard the other direction: a genuine quota error DOES arm it.
+    let quotaErr: unknown = null;
+    try {
+      await executeSafeFirestoreWrite(
+        Promise.reject(new Error('Quota exceeded: resource-exhausted')),
+        1000
+      );
+    } catch (err) {
+      quotaErr = err;
+    }
+    assert.ok(quotaErr instanceof Error, 'quota write rejects');
+    assert.equal(
+      isFirestoreWriteQuotaExhaustedToday(),
+      true,
+      'a genuine quota error arms the cooldown'
+    );
+    clearFirestoreWriteQuotaFlag();
+    assert.equal(isFirestoreWriteQuotaExhaustedToday(), false, 'flag cleared afterwards');
+
+    logs.push('[PASS] Test 21: timed-out write does not arm the quota cooldown; genuine quota error still does');
+  }
+
   for (const line of logs) {
     console.log(line);
   }
-  console.log(`\nALL 20 P2P & HOMEWORK CLOUD GAP-FIX TESTS PASSED (${logs.length}/20).`);
+  console.log(`\nALL 21 P2P & HOMEWORK CLOUD GAP-FIX TESTS PASSED (${logs.length}/21).`);
 }
 
 runAll16GapFixTests().catch((err) => {

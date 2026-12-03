@@ -38,9 +38,11 @@ import {
 import { getVercelPublicDomain } from '../shared/firebaseCloudSync';
 import { useParentPortalTokens } from '../hooks/useParentPortalTokens';
 import { publishParentPortalSnapshotForStudentNow } from '../services/parentPortalSnapshotPublisher';
+import { runBulkPublish } from '../shared/bulkPublish';
 import {
   listParentPaymentNotices,
   markParentPaymentNoticeHandled,
+  syncLocalParentPortalTokens,
   type ParentPaymentNotice
 } from '../shared/parentPortalService';
 import { isGroupMissingPricing } from '../utils/paymentUtils';
@@ -310,6 +312,11 @@ export const ParentPortalManagementPage: React.FC = () => {
     const student = (students || []).find((s) => s.id === studentId);
     const uid = auth?.currentUser?.uid || '';
     if (!student || !uid) return;
+    // Defence (2026-12-03): the publish refuses to run when the LOCAL
+    // token map has no entry for the student, and that map can be empty
+    // for old (Nov 28) links even though the server docs are loaded.
+    // Re-sync it from the already-loaded docs first — no network, free.
+    syncLocalParentPortalTokens(tokens);
     setBusyId(studentId);
     try {
       const ok = await publishParentPortalSnapshotForStudentNow(
@@ -355,34 +362,57 @@ export const ParentPortalManagementPage: React.FC = () => {
   const handleUpdateAll = async () => {
     const uid = auth?.currentUser?.uid || '';
     if (!uid) return;
-    let done = 0;
-    let failed = 0;
-    for (const s of activeStudents) {
+    // Token-less/revoked students are skipped (not counted as failed):
+    // their links must be created first — update-all alone cannot fix them.
+    const attemptable = activeStudents.filter((s) => {
       const doc = tokensByStudent.get(s.id);
-      if (!doc || doc.revoked) continue;
+      return doc && !doc.revoked;
+    });
+    // Defence (2026-12-03): re-sync the LOCAL token map from the
+    // already-loaded server docs before publishing — a stale/empty local
+    // map made publishParentPortalSnapshot return false for old-link
+    // students even though their links exist. No network, idempotent.
+    syncLocalParentPortalTokens(tokens);
+    // Paced + breaker (see runBulkPublish): ~300ms between students, stop
+    // after 3 consecutive failures instead of burning through all 70.
+    const result = await runBulkPublish(attemptable, async (s, onError) => {
       setBusyId(s.id);
       try {
-        const ok = await publishParentPortalSnapshotForStudentNow(
+        return await publishParentPortalSnapshotForStudentNow(
           s,
           groupsById.get(s.groupId),
           lessons || [],
           groups || [],
           groupWeeklySessions || [],
           uid,
-          payments || []
+          payments || [],
+          onError
         );
-        if (ok) done += 1;
-        else failed += 1;
-      } catch {
-        failed += 1;
+      } catch (err) {
+        onError(err);
+        return false;
       }
-    }
+    });
     setBusyId(null);
     void refresh();
+    // When nothing at all published, append the first real error message
+    // (raw, language-neutral) so the teacher sees WHY it failed.
+    const firstErrorSuffix =
+      result.done === 0 && result.firstError ? ` — ${result.firstError}` : '';
     toast(
-      failed === 0
-        ? _t(`تم تحديث بيانات ${done} طالب`, `Updated ${done} students`, `${done} Schüler aktualisiert`)
-        : _t(`تم تحديث ${done} — تعذر تحديث ${failed} (سيُعاد تلقائياً)`, `Updated ${done}, ${failed} failed`, `${done} aktualisiert, ${failed} fehlgeschlagen`)
+      result.failed === 0
+        ? _t(`تم تحديث بيانات ${result.done} طالب`, `Updated ${result.done} students`, `${result.done} Schüler aktualisiert`)
+        : result.stoppedEarly
+          ? _t(
+              `تم تحديث ${result.done} — الشبكة بطيئة، توقفنا مؤقتاً وسيُعاد الباقي تلقائياً${firstErrorSuffix}`,
+              `Updated ${result.done} — network too slow, paused; the rest will retry automatically${firstErrorSuffix}`,
+              `${result.done} aktualisiert — Netzwerk zu langsam, pausiert; der Rest wird automatisch erneut versucht${firstErrorSuffix}`
+            )
+          : _t(
+              `تم تحديث ${result.done} — تعذر تحديث ${result.failed} (سيُعاد تلقائياً)${firstErrorSuffix}`,
+              `Updated ${result.done}, ${result.failed} failed${firstErrorSuffix}`,
+              `${result.done} aktualisiert, ${result.failed} fehlgeschlagen${firstErrorSuffix}`
+            )
     );
   };
 

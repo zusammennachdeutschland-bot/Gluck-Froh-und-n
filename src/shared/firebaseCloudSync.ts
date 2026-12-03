@@ -191,9 +191,18 @@ export async function executeSafeFirestoreWrite<T>(
 
     const res = await Promise.race([currentPromise, timeoutPromise]);
     if (res === timeoutSymbol) {
-      // Firestore SDK keeps the write in its internal pending queue when daily free-tier quota is reached or network is slow
-      markFirestoreWriteQuotaExhaustedToday();
-      throw new Error('Quota exceeded or network slow: Firestore write buffered.');
+      // A timeout is a slow network, NOT quota exhaustion: the Firestore
+      // SDK keeps the write in its internal pending queue and it may still
+      // land. Marking the 45s quota cooldown here poisoned whole bulk
+      // loops (one slow write made every following publish fail instantly),
+      // so a timeout throws WITHOUT touching the quota flag. Only a
+      // genuine quota error (isQuotaErrorLike) may arm the cooldown.
+      // NOTE: this message must stay free of quota-like phrases
+      // ('quota exceeded', 'resource-exhausted', '429') or the catch
+      // below would treat it as a quota error and arm the cooldown.
+      throw new Error(
+        'Network slow: Firestore write timed out after ' + timeoutMs + 'ms (the write may still complete in the background).'
+      );
     }
     return res as T;
   } catch (err: any) {

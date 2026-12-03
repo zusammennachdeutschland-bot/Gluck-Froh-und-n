@@ -255,7 +255,7 @@ export function buildParentPortalSnapshotForStudent(
   for (const l of counted.filter((x) => x.status !== 'cancelled').slice(0, 5)) {
     last.push({
       date: l.date,
-      title: l.title || undefined,
+      title: l.title || '',
       status: resolveAttendance(l)
     });
   }
@@ -562,13 +562,13 @@ export function buildParentPortalSnapshotForStudent(
     if (dictationGrades.length < 3) {
       const g = validGrade(l.report?.studentDictationGrade?.[student.id]);
       if (g !== null) {
-        dictationGrades.push({ date: l.date, title: l.title || undefined, grade: g });
+        dictationGrades.push({ date: l.date, title: l.title || '', grade: g });
       }
     }
     if (examGrades.length < 2) {
       const g = validGrade(l.report?.studentExamGrade?.[student.id]);
       if (g !== null) {
-        examGrades.push({ date: l.date, title: l.title || undefined, grade: g });
+        examGrades.push({ date: l.date, title: l.title || '', grade: g });
       }
     }
     if (homeworkGrades.length < 3) {
@@ -578,7 +578,7 @@ export function buildParentPortalSnapshotForStudent(
       if (l.report?.studentHomeworkDone?.[student.id] === 'yes') {
         const g = validGrade(l.report?.studentHomeworkGrade?.[student.id]);
         if (g !== null) {
-          homeworkGrades.push({ date: l.date, title: l.title || undefined, grade: g });
+          homeworkGrades.push({ date: l.date, title: l.title || '', grade: g });
         }
       }
     }
@@ -785,7 +785,8 @@ export async function publishParentPortalSnapshotForStudentNow(
   groups: Group[],
   groupWeeklySessions: GroupWeeklySession[],
   ownerUid: string,
-  payments?: PaymentRecord[]
+  payments?: PaymentRecord[],
+  onError?: (err: unknown) => void
 ): Promise<boolean> {
   const snapshot = buildParentPortalSnapshotForStudent(
     student,
@@ -796,5 +797,5 @@ export async function publishParentPortalSnapshotForStudentNow(
     payments
   );
   snapshot.ownerUid = ownerUid;
-  return publishParentPortalSnapshot(snapshot);
+  return publishParentPortalSnapshot(snapshot, onError);
 }
