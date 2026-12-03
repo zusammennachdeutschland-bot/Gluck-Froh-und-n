@@ -41,6 +41,7 @@ import {
   verifyFamilyMergeTokens,
   type ParentPortalTokenDoc
 } from './parentPortalToken';
+import { safeLocalStorageSetItem } from '../services/storageService';
 
 // Re-exported for callers that already hold a token (e.g. StudentProfileModal).
 export { buildParentPortalLink };
@@ -81,7 +82,14 @@ export function setLocalParentPortalToken(studentId: string, token: string): voi
   try {
     const map = listLocalParentPortalTokens();
     map[studentId] = token;
-    localStorage.setItem(PARENT_PORTAL_TOKEN_MAP_KEY, JSON.stringify(map));
+    // Quota-safe write (2026-12-03): raw setItem throws QuotaExceededError
+    // on a full WebView localStorage and the old silent catch dropped the
+    // whole map write — publishing then failed with "no local token" even
+    // though the server docs were loaded. The safe writer evicts heavy keys
+    // and retries, and reports failure instead of swallowing it.
+    if (!safeLocalStorageSetItem(PARENT_PORTAL_TOKEN_MAP_KEY, JSON.stringify(map))) {
+      console.warn('Parent portal: could not persist local token map (storage full?)');
+    }
   } catch {
     // Ignore storage errors — the Firestore doc is the source of truth.
   }
@@ -92,29 +100,59 @@ export function removeLocalParentPortalToken(studentId: string): void {
   try {
     const map = listLocalParentPortalTokens();
     delete map[studentId];
-    localStorage.setItem(PARENT_PORTAL_TOKEN_MAP_KEY, JSON.stringify(map));
+    if (!safeLocalStorageSetItem(PARENT_PORTAL_TOKEN_MAP_KEY, JSON.stringify(map))) {
+      console.warn('Parent portal: could not persist local token map removal (storage full?)');
+    }
   } catch {
     // Ignore storage errors.
   }
 }
 
-/** Merge server-side tokens into the local map (management page load). */
-export function syncLocalParentPortalTokens(docs: ParentPortalTokenDoc[]): void {
-  if (typeof window === 'undefined') return;
+/**
+ * Merge server-side tokens into the local map (management page load).
+ * Returns how many map entries this call (re)wrote. Callers must NOT
+ * assume the map worked: on a full localStorage the write can still fail,
+ * and the return value + the warning below are the only visible signal
+ * (the old void version swallowed storage errors, so a map that never
+ * persisted looked identical to a healthy one until publishing failed as
+ * "no local token" — 2026-12-03, 21:59 bulk run with 70 live links).
+ */
+export function syncLocalParentPortalTokens(docs: ParentPortalTokenDoc[]): number {
+  if (typeof window === 'undefined') return 0;
   try {
     const map = listLocalParentPortalTokens();
-    for (const d of docs) {
+    let restored = 0;
+    const wanted = new Set<string>();
+    for (const d of docs || []) {
       if (d && !d.revoked && isValidParentPortalTokenFormat(d.token) && d.studentId) {
         // Family token: every covered student maps to the same link, so
         // reports and snapshot publishing find it for each child.
         for (const id of getFamilyStudentIds(d)) {
+          if (!id) continue;
+          wanted.add(id);
+          if (map[id] !== d.token) restored += 1;
           map[id] = d.token;
         }
       }
     }
-    localStorage.setItem(PARENT_PORTAL_TOKEN_MAP_KEY, JSON.stringify(map));
+    if (!safeLocalStorageSetItem(PARENT_PORTAL_TOKEN_MAP_KEY, JSON.stringify(map))) {
+      console.warn(
+        'Parent portal: local token map could not be saved (storage full?) — publishing falls back to the server token docs'
+      );
+      return 0;
+    }
+    const stillMissing = [...wanted].filter((id) => !listLocalParentPortalTokens()[id]);
+    if (stillMissing.length > 0) {
+      console.warn(
+        'Parent portal: token sync could not restore',
+        stillMissing.length,
+        'student(s):',
+        stillMissing.join(',')
+      );
+    }
+    return restored;
   } catch {
-    // Ignore storage errors.
+    return 0;
   }
 }
 
@@ -134,9 +172,18 @@ export function buildParentPortalLinkForStudent(studentId: string): string | nul
  * never block the send. The saved report copy stays clean (the line is added
  * to a local variable, never to the stored text).
  */
-export function appendParentPortalLinkLine(text: string, studentId?: string | null): string {
+export function appendParentPortalLinkLine(
+  text: string,
+  studentId?: string | null,
+  // 2026-12-03: callers that already hold the server token doc pass its
+  // token directly (validated) instead of depending on the local map.
+  tokenOverride?: string | null
+): string {
   if (!studentId) return text;
-  const link = buildParentPortalLinkForStudent(studentId);
+  const link =
+    tokenOverride && isValidParentPortalTokenFormat(tokenOverride)
+      ? buildParentPortalLink(getVercelPublicDomain(), tokenOverride)
+      : buildParentPortalLinkForStudent(studentId);
   if (!link) return text;
   return `${text}\nرابط المتابعة: ${link}`;
 }
@@ -480,6 +527,92 @@ export async function markParentPaymentNoticeHandled(noticeId: string): Promise<
   }
 }
 
+// --- One-tap record from an "I paid" notice (2026-12-03) ------------------
+// The parent's tap only creates the notice — it never records anything.
+// When ABDO taps the notice button, the payment is recorded through the
+// SAME markCyclePaymentPaid path the Finance screen uses (same
+// PaymentRecord + income transaction + lesson updates), then the notice is
+// dismissed. Amount = the amount shown on the portal at confirm time.
+
+/** Payload for markCyclePaymentPaid built from a parent "I paid" notice. */
+export interface NoticePaymentInput {
+  studentId: string;
+  studentName: string;
+  groupId: string;
+  groupName: string;
+  amountDue: number;
+  amountPaid: number;
+  lessonDates: string[];
+  lessonIds: string[];
+  notes: string;
+  accountId?: string;
+}
+
+export type NoticePaymentBuildResult =
+  | { ok: true; input: NoticePaymentInput }
+  | { ok: false; reason: 'no-price' | 'no-student' };
+
+export function buildNoticePaymentInput(
+  notice: ParentPaymentNotice,
+  student: { id: string; name?: string; groupId?: string } | undefined | null,
+  group:
+    | { id?: string; name?: string; defaultFinanceAccountId?: string }
+    | undefined
+    | null,
+  financeAccounts: Array<{ id: string; deleted?: boolean }> = []
+): NoticePaymentBuildResult {
+  // P2-3 / BUG-09: a 0-amount must never be recorded as paid — a missing
+  // price is "no price", not "0 due". Fall back to manual recording.
+  if (!notice || (notice.amountDue ?? 0) <= 0) return { ok: false, reason: 'no-price' };
+  if (!student?.id) return { ok: false, reason: 'no-student' };
+  // Same account priority as the manual Finance flow (getCardAccountId):
+  // the group's default account when it is still a live account, else let
+  // markCyclePaymentPaid fall back to the first live account.
+  const groupDefault = group?.defaultFinanceAccountId;
+  const accountId =
+    groupDefault && financeAccounts.some((a) => a.id === groupDefault && !a.deleted)
+      ? groupDefault
+      : undefined;
+  return {
+    ok: true,
+    input: {
+      studentId: student.id,
+      studentName: notice.studentName || student.name || '',
+      groupId: group?.id || student.groupId || '',
+      groupName: group?.name || '',
+      amountDue: notice.amountDue,
+      amountPaid: notice.amountDue,
+      lessonDates: [],
+      lessonIds: [],
+      notes: 'تأكيد دفع من البوابة (ولي الأمر ضغط "أنا دفعت")',
+      ...(accountId ? { accountId } : {})
+    }
+  };
+}
+
+/** True when the student already has a paid record for the same amount
+ * today — guards the retry-after-failed-dismiss path from recording the
+ * same payment twice in Finance. */
+export function hasSameDayPaidRecord(
+  payments:
+    | Array<{ studentId?: string; status?: string; amountPaid?: number; paidDate?: string }>
+    | undefined
+    | null,
+  studentId: string,
+  amount: number,
+  today: string
+): boolean {
+  if (!payments || !studentId || !today) return false;
+  return payments.some(
+    (p) =>
+      p &&
+      p.studentId === studentId &&
+      p.status === 'paid' &&
+      (p.amountPaid ?? 0) === amount &&
+      p.paidDate === today
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Snapshot publish
 // ---------------------------------------------------------------------------
@@ -513,10 +646,17 @@ export function hashParentPortalSnapshot(snapshot: ParentPortalSnapshotDoc): str
  * token), which previously returned false without any reason and left the
  * bulk toast unable to say WHY nothing published (2026-12-03: "Updated 0"
  * with no error suffix).
+ * `tokenOverride` (optional): callers that already hold the server token
+ * doc pass its token directly. The local map is only a cache and has
+ * proven it can be empty on-device even when the server docs are loaded
+ * (21:59 bulk run: "no local token for student" with 70 live links) —
+ * depending on it made the whole bulk loop fail. The map stays as the
+ * fallback for callers with no docs (e.g. the auto-publisher hook).
  */
 export async function publishParentPortalSnapshot(
   snapshot: ParentPortalSnapshotDoc,
-  onError?: (err: unknown) => void
+  onError?: (err: unknown) => void,
+  tokenOverride?: string | null
 ): Promise<boolean> {
   if (!snapshot?.studentId) {
     onError?.(new Error('no student id'));
@@ -526,7 +666,7 @@ export async function publishParentPortalSnapshot(
     onError?.(new Error('quota cooldown active'));
     return false;
   }
-  const token = getLocalParentPortalToken(snapshot.studentId);
+  const token = tokenOverride || getLocalParentPortalToken(snapshot.studentId);
   if (!token) {
     onError?.(new Error('no local token for student'));
     return false;

@@ -71,7 +71,9 @@ import { isGroupMissingPricing } from '../utils/paymentUtils';
 import { findStudentsMissingGrades } from '../utils/lessonUtils';
 import { runBulkPublish } from '../shared/bulkPublish';
 import {
+  buildNoticePaymentInput,
   getLocalParentPortalToken,
+  hasSameDayPaidRecord,
   publishParentPortalSnapshot,
   revokeParentPortalToken,
   setLocalParentPortalToken,
@@ -1809,6 +1811,267 @@ check('PP-PUB-3: single-update toast appends the real failure reason', () => {
   assert.ok(
     updateNow.includes('${failReason}'),
     'failure toast appends the reason instead of a bare "failed"'
+  );
+});
+
+// --- Token-map root cause (2026-12-03): the sync looked correct and passed
+// in tests, yet the live bulk run failed with "no local token for student"
+// while 70 server docs were loaded. The map persists via raw
+// localStorage.setItem inside a silent try/catch — on a full WebView
+// localStorage (this app has a whole quota-eviction subsystem in
+// storageService because quota errors happen) the write throws and is
+// swallowed, so the map never persists. The fix routes map writes through
+// the quota-safe writer (evict + retry) AND makes publishing use the doc
+// token directly, so it no longer depends on the map at all.
+await checkAsync('PP-SYNC-3: sync survives a quota-throwing localStorage (evict + retry)', async () => {
+  const prevWindow = (globalThis as any).window;
+  const prevLocalStorage = (globalThis as any).localStorage;
+  const store = new Map<string, string>();
+  let setAttempts = 0;
+  (globalThis as any).window = globalThis;
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    // First write throws QuotaExceededError (full storage), later writes land
+    // (eviction freed space) — exactly the live device behaviour.
+    setItem: (k: string, v: string) => {
+      setAttempts += 1;
+      if (setAttempts === 1) {
+        throw Object.assign(new Error('Quota exceeded'), { name: 'QuotaExceededError' });
+      }
+      store.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    clear: () => {
+      store.clear();
+    }
+  };
+  try {
+    assert.equal(getLocalParentPortalToken('stu_sync3'), null, 'map starts empty');
+    const restored = syncLocalParentPortalTokens([
+      {
+        token: TOKEN,
+        studentId: 'stu_sync3',
+        ownerUid: 'uid_teacher',
+        createdAt: '2026-11-28T08:00:00.000Z',
+        revoked: false,
+        lastSnapshotAt: null
+      }
+    ]);
+    assert.equal(restored, 1, 'sync reports the restored entry');
+    assert.equal(getLocalParentPortalToken('stu_sync3'), TOKEN, 'token survives a quota error via evict + retry');
+    // Family doc restores every covered child and reports the count.
+    const restoredFamily = syncLocalParentPortalTokens([
+      {
+        token: TOKEN,
+        studentId: 'stu_fam_a',
+        ownerUid: 'uid_teacher',
+        createdAt: '2026-11-28T08:00:00.000Z',
+        revoked: false,
+        lastSnapshotAt: null,
+        studentIds: ['stu_fam_a', 'stu_fam_b']
+      }
+    ]);
+    assert.equal(restoredFamily, 2, 'family doc restores both children');
+    assert.equal(getLocalParentPortalToken('stu_fam_b'), TOKEN, 'second family child restored');
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWindow;
+    if (prevLocalStorage === undefined) delete (globalThis as any).localStorage;
+    else (globalThis as any).localStorage = prevLocalStorage;
+  }
+});
+
+// NOTE: this test lets the Firestore write attempt run — in this sandbox it
+// fails fast (no auth) or at the 20s write timeout, so it can take up to
+// ~20s. It proves the gate, not the write: with the doc token passed
+// directly, publishing must NOT fail as "no local token for student".
+await checkAsync('PP-TOKEN-DIRECT-1: publish passes the token gate on the doc token with an empty map', async () => {
+  const restore = installPortalLocalStorage();
+  try {
+    clearFirestoreWriteQuotaFlag();
+    assert.equal(getLocalParentPortalToken('stu_direct'), null, 'map starts empty');
+    const reasons: string[] = [];
+    const ok = await publishParentPortalSnapshot(
+      { studentId: 'stu_direct' } as any,
+      (err) => {
+        reasons.push(err instanceof Error ? err.message : String(err));
+      },
+      TOKEN
+    );
+    assert.equal(ok, false, 'write itself cannot succeed without auth — the gate is what matters');
+    assert.ok(
+      !reasons.includes('no local token for student'),
+      'doc-token override gets past the token gate (got: ' + reasons.join(' | ') + ')'
+    );
+  } finally {
+    clearFirestoreWriteQuotaFlag();
+    restore();
+  }
+});
+
+check('PP-TOKEN-DIRECT-2: management page passes the doc token into both publish calls', () => {
+  const pageSrc = readFileSync(
+    fileURLToPath(new URL('../pages/ParentPortalManagementPage.tsx', import.meta.url)),
+    'utf8'
+  );
+  const updateNow = pageSrc.split('const handleUpdateNow')[1].split('const handleCreateAll')[0];
+  assert.ok(
+    updateNow.includes('tokensByStudent.get(studentId)?.token'),
+    'handleUpdateNow passes the doc token to the publisher'
+  );
+  const updateAll = pageSrc.split('const handleUpdateAll')[1].split('const handleConfirmSiblings')[0];
+  assert.ok(
+    updateAll.includes('tokensByStudent.get(s.id)?.token'),
+    'handleUpdateAll passes the doc token to the publisher'
+  );
+});
+
+check('PP-REPORT-LINK-1: report resolves the portal link from loaded server docs first', () => {
+  const modalSrc = readFileSync(
+    fileURLToPath(new URL('../components/ArabicParentReportModal.tsx', import.meta.url)),
+    'utf8'
+  );
+  assert.ok(modalSrc.includes('useParentPortalTokens'), 'report modal loads the server token docs');
+  assert.ok(modalSrc.includes('portalTokensByStudent'), 'report modal maps docs by student');
+  assert.ok(modalSrc.includes('portalTokenForStudent'), 'report modal resolves tokens docs-first');
+  assert.ok(
+    modalSrc.includes('portalTokenForStudent(activeStudent.id)'),
+    'send path passes the docs-first token so the link is appended even with an empty local map'
+  );
+  assert.ok(
+    modalSrc.includes('portalLinkForStudent(activeStudent.id)'),
+    'report preview shows the docs-first link'
+  );
+});
+
+// --- One-tap record from an "I paid" notice (2026-12-03) -----------------
+check('PP-NOTICE-1: notice builds the Finance payload from the portal amount', () => {
+  const built = buildNoticePaymentInput(
+    {
+      id: 'n1',
+      token: TOKEN,
+      ownerUid: 'uid_teacher',
+      studentId: 'stu_notice',
+      studentName: 'Youssef Test',
+      parentName: null,
+      amountDue: 400,
+      paymentStatus: 'pending',
+      createdAt: '2026-12-03T20:00:00.000Z',
+      handled: false,
+      handledAt: null
+    } as any,
+    { id: 'stu_notice', name: 'Youssef Test', groupId: 'grp_notice' },
+    { id: 'grp_notice', name: 'Youssef Ahmed', defaultFinanceAccountId: 'acc_cash' },
+    [{ id: 'acc_cash' }]
+  );
+  assert.equal(built.ok, true, 'valid notice builds');
+  if (built.ok) {
+    assert.equal(built.input.amountDue, 400, 'amountDue is the portal amount');
+    assert.equal(built.input.amountPaid, 400, 'amountPaid is the portal amount');
+    assert.deepEqual(built.input.lessonIds, [], 'no cycle lessons — the notice carries none');
+    assert.deepEqual(built.input.lessonDates, [], 'no lesson dates — the notice carries none');
+    assert.equal(built.input.accountId, 'acc_cash', 'group default account is used when live');
+  }
+  const noGroupAccount = buildNoticePaymentInput(
+    {
+      id: 'n1',
+      token: TOKEN,
+      ownerUid: 'uid_teacher',
+      studentId: 'stu_notice',
+      studentName: 'Youssef Test',
+      parentName: null,
+      amountDue: 400,
+      paymentStatus: 'pending',
+      createdAt: '2026-12-03T20:00:00.000Z',
+      handled: false,
+      handledAt: null
+    } as any,
+    { id: 'stu_notice', name: 'Youssef Test', groupId: 'grp_notice' },
+    { id: 'grp_notice', name: 'Youssef Ahmed', defaultFinanceAccountId: 'acc_deleted' },
+    [{ id: 'acc_cash' }]
+  );
+  assert.equal(noGroupAccount.ok, true, 'deleted group account still builds');
+  if (noGroupAccount.ok) {
+    assert.equal(noGroupAccount.input.accountId, undefined, 'deleted group account falls back to the Finance default');
+  }
+});
+
+check('PP-NOTICE-2: 0-amount notice never builds a payment (no-price)', () => {
+  const zero = buildNoticePaymentInput(
+    {
+      id: 'n0',
+      token: TOKEN,
+      ownerUid: 'uid_teacher',
+      studentId: 'stu_notice',
+      studentName: 'Youssef Test',
+      parentName: null,
+      amountDue: 0,
+      paymentStatus: 'pending',
+      createdAt: '2026-12-03T20:00:00.000Z',
+      handled: false,
+      handledAt: null
+    } as any,
+    { id: 'stu_notice', name: 'Youssef Test', groupId: 'grp_notice' },
+    { id: 'grp_notice', name: 'Youssef Ahmed' },
+    []
+  );
+  assert.deepEqual(zero, { ok: false, reason: 'no-price' }, '0 amount is no price, never a payment');
+  const missing = buildNoticePaymentInput(
+    {
+      id: 'n0',
+      token: TOKEN,
+      ownerUid: 'uid_teacher',
+      studentId: 'stu_gone',
+      studentName: 'Gone',
+      parentName: null,
+      amountDue: 400,
+      paymentStatus: 'pending',
+      createdAt: '2026-12-03T20:00:00.000Z',
+      handled: false,
+      handledAt: null
+    } as any,
+    undefined,
+    undefined,
+    []
+  );
+  assert.deepEqual(missing, { ok: false, reason: 'no-student' }, 'missing student never builds a payment');
+});
+
+check('PP-NOTICE-3: same-day duplicate guard only matches the same paid record', () => {
+  const payments = [
+    { studentId: 'stu_notice', status: 'paid', amountPaid: 400, paidDate: '2026-12-03' },
+    { studentId: 'stu_notice', status: 'pending', amountPaid: 400, paidDate: '2026-12-03' },
+    { studentId: 'stu_other', status: 'paid', amountPaid: 400, paidDate: '2026-12-03' }
+  ];
+  assert.equal(hasSameDayPaidRecord(payments, 'stu_notice', 400, '2026-12-03'), true, 'same student + amount + day + paid');
+  assert.equal(hasSameDayPaidRecord(payments, 'stu_notice', 300, '2026-12-03'), false, 'different amount is not a duplicate');
+  assert.equal(hasSameDayPaidRecord(payments, 'stu_notice', 400, '2026-12-02'), false, 'different day is not a duplicate');
+  assert.equal(hasSameDayPaidRecord(payments, 'stu_other', 400, '2026-12-03'), true, 'other student with own paid record');
+  assert.equal(hasSameDayPaidRecord([], 'stu_notice', 400, '2026-12-03'), false, 'no payments, no duplicate');
+});
+
+check('PP-NOTICE-4: notice button records the payment (same Finance path) then dismisses', () => {
+  const pageSrc = readFileSync(
+    fileURLToPath(new URL('../pages/ParentPortalManagementPage.tsx', import.meta.url)),
+    'utf8'
+  );
+  assert.ok(
+    pageSrc.includes('handleRecordNoticePayment(n)'),
+    'notice button calls the record handler, not dismiss-only'
+  );
+  assert.ok(!pageSrc.includes('handleMarkNoticeHandled'), 'dismiss-only handler is gone');
+  const handler = pageSrc.split('const handleRecordNoticePayment')[1].split('const activeStudents')[0];
+  assert.ok(handler.includes('buildNoticePaymentInput'), 'handler builds the Finance payload from the notice');
+  assert.ok(handler.includes('markCyclePaymentPaid(built.input)'), 'handler records through the Finance path');
+  assert.ok(
+    handler.includes('markParentPaymentNoticeHandled(notice.id)'),
+    'handler dismisses the notice after recording'
+  );
+  assert.ok(
+    !pageSrc.includes('ده إشعار بس'),
+    'explainer no longer claims the notice is dismiss-only'
   );
 });
 

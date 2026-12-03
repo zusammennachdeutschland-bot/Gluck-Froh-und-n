@@ -777,6 +777,8 @@ export function buildParentPortalSnapshotForStudent(
  * Force-publish one student's snapshot right now (used by "حدّث البيانات
  * الآن" buttons). Returns false when skipped (no token / quota cooldown /
  * offline) — the caller shows that to the teacher.
+ * `tokenOverride`: the server token doc's token when the caller already
+ * holds it — bypasses the local token map (see publishParentPortalSnapshot).
  */
 export async function publishParentPortalSnapshotForStudentNow(
   student: Student,
@@ -786,7 +788,8 @@ export async function publishParentPortalSnapshotForStudentNow(
   groupWeeklySessions: GroupWeeklySession[],
   ownerUid: string,
   payments?: PaymentRecord[],
-  onError?: (err: unknown) => void
+  onError?: (err: unknown) => void,
+  tokenOverride?: string | null
 ): Promise<boolean> {
   const snapshot = buildParentPortalSnapshotForStudent(
     student,
@@ -797,5 +800,5 @@ export async function publishParentPortalSnapshotForStudentNow(
     payments
   );
   snapshot.ownerUid = ownerUid;
-  return publishParentPortalSnapshot(snapshot, onError);
+  return publishParentPortalSnapshot(snapshot, onError, tokenOverride);
 }

@@ -156,8 +156,18 @@ check('prefill from those counts picks the right certificate type', () => {
 check('individual parent + student sends append the portal link', () => {
   const callSites = reportSrc.split('appendParentPortalLinkLine(').length - 1;
   assert.equal(callSites, 2, `Expected exactly 2 send call sites (parent + student), found ${callSites}`);
-  assert.ok(reportSrc.includes('appendParentPortalLinkLine(studentReportText, activeStudent?.id)'), 'Student send must append the link');
-  assert.ok(reportSrc.includes('appendParentPortalLinkLine(finalGeneratedText, activeStudent?.id)'), 'Parent send must append the link');
+  // Both sends pass the docs-first token so the link is appended even when
+  // the local token map is empty (2026-12-03: Youssef false "no link").
+  assert.ok(
+    reportSrc.includes('portalTokenForStudent(activeStudent.id)'),
+    'Student + parent sends pass the docs-first token'
+  );
+  const studentSend = reportSrc.split('const studentTextToSend')[1].split('const url')[0];
+  assert.ok(studentSend.includes('appendParentPortalLinkLine('), 'Student send must append the link');
+  assert.ok(studentSend.includes('studentReportText'), 'Student send appends to the student text');
+  const parentSend = reportSrc.split('const parentTextToSend')[1].split('const fallbackUrl')[0];
+  assert.ok(parentSend.includes('appendParentPortalLinkLine('), 'Parent send must append the link');
+  assert.ok(parentSend.includes('finalGeneratedText'), 'Parent send appends to the parent text');
 });
 check('link-appended text goes ONLY to the wa.me URL, never to the saved copy or clipboard', () => {
   // parentTextToSend / studentTextToSend must each appear exactly twice:
@@ -309,11 +319,13 @@ check('individual send appends the portal link, group send never does', () => {
   assert.ok(studentBranchAt > 0 && groupBranchAt > studentBranchAt, 'student branch must precede the group branch');
   assert.ok(parentBranchAt > groupBranchAt, 'group branch must precede the parent branch');
   const studentBranch = sendSrc.slice(studentBranchAt, groupBranchAt);
-  assert.ok(studentBranch.includes('appendParentPortalLinkLine(studentReportText'), 'student send appends the portal link');
+  // Call sites are multi-line since 2026-12-03 (docs-first token override);
+  // the pin is that the student send appends the link to the student text.
+  assert.ok(studentBranch.includes('appendParentPortalLinkLine(') && studentBranch.includes('studentReportText'), 'student send appends the portal link');
   const groupBranch = sendSrc.slice(groupBranchAt, parentBranchAt);
   assert.ok(!groupBranch.includes('appendParentPortalLinkLine'), 'group send must never append a portal link');
   const parentBranch = sendSrc.slice(parentBranchAt);
-  assert.ok(parentBranch.includes('appendParentPortalLinkLine(finalGeneratedText'), 'individual parent send appends the portal link');
+  assert.ok(parentBranch.includes('appendParentPortalLinkLine(') && parentBranch.includes('finalGeneratedText'), 'individual parent send appends the portal link');
 });
 check('group send uses the bulk text, never the individual text', () => {
   const sendStart = reportModesSrc.indexOf("const handleWhatsAppSendInner = async");

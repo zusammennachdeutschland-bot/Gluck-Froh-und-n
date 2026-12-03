@@ -1,6 +1,6 @@
 import { App as CapacitorApp } from '@capacitor/app';
 import { Toast } from '@capacitor/toast';
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Lesson, Student, TeacherProfile, LessonReport } from '../types';
 import { useApp } from '../context/AppContext';
 import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay } from '../utils/phoneUtils';
@@ -20,6 +20,9 @@ import { recordStudentReportDispatched, isStudentReportDispatched } from '../uti
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
 import { appendParentPortalLinkLine, buildParentPortalLinkForStudent, createParentPortalToken, PARENT_PORTAL_TOKEN_MAP_KEY } from '../shared/parentPortalService';
+import { buildParentPortalLink, getFamilyStudentIds, type ParentPortalTokenDoc } from '../shared/parentPortalToken';
+import { getVercelPublicDomain } from '../shared/firebaseCloudSync';
+import { useParentPortalTokens } from '../hooks/useParentPortalTokens';
 import {
   findLatestEligiblePreviousLesson,
   formatStudentPersonalPreviousHwLines,
@@ -258,6 +261,35 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   // send time (appendParentPortalLinkLine) — it only exists when the
   // student already has a token. portalLinkVersion re-reads the map after
   // a token is created from this screen.
+  //
+  // Docs-first resolution (2026-12-03): the local map has proven it can be
+  // empty on-device even when the server docs are loaded (Youssef: the
+  // report said "no link" although his token + snapshot exist on the
+  // server) — never say "no link" while a server doc exists. The loaded
+  // docs win; the local map stays as the fallback.
+  const { tokens: portalTokenDocs } = useParentPortalTokens();
+  const portalTokensByStudent = useMemo(() => {
+    const map = new Map<string, ParentPortalTokenDoc>();
+    for (const doc of portalTokenDocs || []) {
+      if (!doc || doc.revoked) continue;
+      for (const id of getFamilyStudentIds(doc)) {
+        if (id) map.set(id, doc);
+      }
+    }
+    return map;
+  }, [portalTokenDocs]);
+  const portalTokenForStudent = useCallback(
+    (studentId: string): string | null =>
+      portalTokensByStudent.get(studentId)?.token || buildParentPortalLinkForStudent(studentId),
+    [portalTokensByStudent]
+  );
+  const portalLinkForStudent = useCallback(
+    (studentId: string): string | null => {
+      const token = portalTokenForStudent(studentId);
+      return token ? buildParentPortalLink(getVercelPublicDomain(), token) : null;
+    },
+    [portalTokenForStudent]
+  );
   const [portalLinkVersion, setPortalLinkVersion] = useState(0);
   const [isCreatingPortalLink, setIsCreatingPortalLink] = useState(false);
   const [portalLinkError, setPortalLinkError] = useState<string | null>(null);
@@ -265,13 +297,13 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
 
   const activeStudentPortalLink = useMemo(() => {
     if (!activeStudent?.id) return null;
-    return buildParentPortalLinkForStudent(activeStudent.id);
-  }, [activeStudent?.id, portalLinkVersion]);
+    return portalLinkForStudent(activeStudent.id);
+  }, [activeStudent?.id, portalLinkVersion, portalLinkForStudent]);
 
   const bulkPortalCoverage = useMemo(() => {
-    const withLink = groupStudents.filter(st => !!buildParentPortalLinkForStudent(st.id)).length;
+    const withLink = groupStudents.filter(st => !!portalLinkForStudent(st.id)).length;
     return { withLink, total: groupStudents.length };
-  }, [groupStudents, portalLinkVersion]);
+  }, [groupStudents, portalLinkVersion, portalLinkForStudent]);
 
   // P2-18 (review round 3): the preview above is a useMemo over
   // [activeStudent?.id, portalLinkVersion] — portalLinkVersion only grew
@@ -2075,7 +2107,11 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
 
       // Parent portal link: appended at SEND time only, in a local variable —
       // the saved report copy and the clipboard keep the clean text.
-      const studentTextToSend = appendParentPortalLinkLine(studentReportText, activeStudent?.id);
+      const studentTextToSend = appendParentPortalLinkLine(
+        studentReportText,
+        activeStudent?.id,
+        activeStudent ? portalTokenForStudent(activeStudent.id) : null
+      );
       const url = buildWhatsAppUrl(
         studentContact.hasContact ? studentContact.contact : '',
         studentTextToSend
@@ -2197,7 +2233,11 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
 
     // Parent portal link: appended at SEND time only, in a local variable —
     // the saved report copy and the clipboard keep the clean text.
-    const parentTextToSend = appendParentPortalLinkLine(finalGeneratedText, activeStudent?.id);
+    const parentTextToSend = appendParentPortalLinkLine(
+      finalGeneratedText,
+      activeStudent?.id,
+      activeStudent ? portalTokenForStudent(activeStudent.id) : null
+    );
     const fallbackUrl = buildWhatsAppUrl(parentPhone, parentTextToSend);
     window.open(fallbackUrl, '_blank');
     setPendingSendConfirm({

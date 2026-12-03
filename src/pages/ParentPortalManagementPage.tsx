@@ -40,12 +40,15 @@ import { useParentPortalTokens } from '../hooks/useParentPortalTokens';
 import { publishParentPortalSnapshotForStudentNow } from '../services/parentPortalSnapshotPublisher';
 import { runBulkPublish } from '../shared/bulkPublish';
 import {
+  buildNoticePaymentInput,
+  hasSameDayPaidRecord,
   listParentPaymentNotices,
   markParentPaymentNoticeHandled,
   syncLocalParentPortalTokens,
   type ParentPaymentNotice
 } from '../shared/parentPortalService';
 import { isGroupMissingPricing } from '../utils/paymentUtils';
+import { formatLocalDate } from '../utils/timeUtils';
 
 type Filter = 'all' | 'with_link' | 'without_link' | 'revoked';
 
@@ -78,6 +81,8 @@ export const ParentPortalManagementPage: React.FC = () => {
     lessons,
     groupWeeklySessions,
     payments,
+    financeAccounts,
+    markCyclePaymentPaid,
     t,
     _t,
     language,
@@ -163,25 +168,79 @@ export const ParentPortalManagementPage: React.FC = () => {
     void loadPaymentNotices();
   }, [loadPaymentNotices]);
 
-  const handleMarkNoticeHandled = async (noticeId: string) => {
-    setHandlingNoticeId(noticeId);
+  // One-tap record from an "I paid" notice (2026-12-03, Abdo's request):
+  // the parent's tap only CREATES the notice. When Abdo taps this button,
+  // the payment is recorded through the SAME markCyclePaymentPaid path the
+  // Finance screen uses (same PaymentRecord + income transaction), then the
+  // notice is dismissed. Never auto-records from the parent's tap.
+  const handleRecordNoticePayment = async (notice: ParentPaymentNotice) => {
+    setHandlingNoticeId(notice.id);
     try {
-      const ok = await markParentPaymentNoticeHandled(noticeId);
-      if (ok) {
-        setPaymentNotices((prev) => prev.filter((n) => n.id !== noticeId));
+      const student = (students || []).find((s) => s.id === notice.studentId);
+      const built = buildNoticePaymentInput(
+        notice,
+        student,
+        student ? groupsById.get(student.groupId) : undefined,
+        financeAccounts || []
+      );
+      // NOTE: `built.ok === false` (not `!built.ok`) — this repo runs with
+      // strictNullChecks off, where a negated discriminant does NOT narrow
+      // the union (ok could be null/undefined), while `=== false` does.
+      if (built.ok === false) {
+        toast(
+          built.reason === 'no-price'
+            ? _t(
+                'لا يوجد سعر مسجّل لهذا الطالب — سجّل الدفع يدوياً من المالية',
+                'No price recorded for this student — record the payment manually in Finance',
+                'Für diesen Schüler ist kein Preis hinterlegt — bitte die Zahlung manuell in Finanzen eintragen'
+              )
+            : _t('تعذّر تسجيل الدفع — الطالب غير موجود', 'Could not record the payment — student not found', 'Zahlung konnte nicht eingetragen werden — Schüler nicht gefunden')
+        );
+        return;
+      }
+      // Retry guard: a notice left over after a failed dismiss must not
+      // record the same payment twice in Finance.
+      if (hasSameDayPaidRecord(payments || [], notice.studentId, notice.amountDue, formatLocalDate())) {
+        const dismissed = await markParentPaymentNoticeHandled(notice.id);
+        if (dismissed) setPaymentNotices((prev) => prev.filter((n) => n.id !== notice.id));
         toast(
           _t(
-            'تم إغلاق التأكيد — سجّل الدفع بنفسك من المالية',
-            'Dismissed — record the payment yourself in Finance',
-            'Geschlossen — bitte die Zahlung selbst in Finanzen eintragen'
+            `الدفع مسجّل بالفعل اليوم (${notice.amountDue} جنيه) — تم إغلاق التأكيد`,
+            `Payment already recorded today (${notice.amountDue} EGP) — notice closed`,
+            `Zahlung heute bereits eingetragen (${notice.amountDue} EGP) — Mitteilung geschlossen`
+          )
+        );
+        return;
+      }
+      const res = await markCyclePaymentPaid(built.input);
+      if (!res.ok) {
+        toast(
+          _t(
+            'تعذّر تسجيل الدفع — حاول مرة أخرى',
+            'Could not record the payment — please try again',
+            'Zahlung konnte nicht eingetragen werden — bitte erneut versuchen'
+          )
+        );
+        return;
+      }
+      const dismissed = await markParentPaymentNoticeHandled(notice.id);
+      if (dismissed) {
+        setPaymentNotices((prev) => prev.filter((n) => n.id !== notice.id));
+        toast(
+          _t(
+            `تم تسجيل الدفع (${notice.amountDue} جنيه) في المالية`,
+            `Payment recorded (${notice.amountDue} EGP) in Finance`,
+            `Zahlung (${notice.amountDue} EGP) in Finanzen eingetragen`
           )
         );
       } else {
+        // The money IS recorded; only the notice could not be closed —
+        // say so honestly instead of hiding the notice.
         toast(
           _t(
-            'تعذر إغلاق التأكيد — حاول مرة أخرى',
-            'Could not dismiss — try again',
-            'Konnte nicht geschlossen werden — bitte erneut versuchen'
+            `تم تسجيل الدفع (${notice.amountDue} جنيه)، لكن تعذّر إغلاق التأكيد — حدّث القائمة`,
+            `Payment recorded (${notice.amountDue} EGP), but the notice could not be closed — refresh the list`,
+            `Zahlung (${notice.amountDue} EGP) eingetragen, aber die Mitteilung konnte nicht geschlossen werden — bitte Liste aktualisieren`
           )
         );
       }
@@ -339,7 +398,11 @@ export const ParentPortalManagementPage: React.FC = () => {
         payments || [],
         (err) => {
           if (failReason === null) failReason = err instanceof Error ? err.message : String(err);
-        }
+        },
+        // 2026-12-03: pass the server token doc's token directly — the
+        // local map has proven it can be empty on-device even when the
+        // server docs are loaded ("no local token for student", 21:59).
+        tokensByStudent.get(studentId)?.token
       );
       toast(
         ok
@@ -400,7 +463,11 @@ export const ParentPortalManagementPage: React.FC = () => {
           groupWeeklySessions || [],
           uid,
           payments || [],
-          onError
+          onError,
+          // 2026-12-03: the doc token directly — never depend on the local
+          // map here (see handleUpdateNow). The doc is what qualified the
+          // student as attemptable, so its token is always available.
+          tokensByStudent.get(s.id)?.token
         );
       } catch (err) {
         onError(err);
@@ -850,9 +917,9 @@ export const ParentPortalManagementPage: React.FC = () => {
           </div>
           <p className="text-[11px] font-bold text-amber-700 dark:text-amber-400 leading-relaxed">
             {_t(
-              'ولي الأمر ضغط "أنا دفعت" من البوابة — ده إشعار بس، مش تسجيل دفع. سجّل الدفع بنفسك من المالية، وبعدها اقفل الإشعار من هنا.',
-              'A parent tapped “I paid” in the portal — this is a notice only, not a payment record. Record the payment yourself in Finance, then dismiss the notice here.',
-              'Ein Elternteil hat im Portal „Ich habe bezahlt“ getippt — das ist nur eine Mitteilung, kein Zahlungseintrag. Bitte die Zahlung selbst in Finanzen eintragen und die Mitteilung danach hier schließen.'
+              'ولي الأمر ضغط "أنا دفعت" من البوابة — دوس "سجّلت الدفع" عشان يتسجّل الدفع في المالية ويتقفل التنبيه. لو مفيش سعر مسجّل للطالب، سجّل الدفع يدوياً من المالية.',
+              'A parent tapped “I paid” in the portal — tap “Payment recorded” to record the payment in Finance and close the notice. If the student has no price recorded, record the payment manually in Finance.',
+              'Ein Elternteil hat im Portal „Ich habe bezahlt“ getippt — tippe auf „Zahlung eingetragen“, um die Zahlung in Finanzen einzutragen und die Mitteilung zu schließen. Wenn für den Schüler kein Preis hinterlegt ist, trage die Zahlung manuell in Finanzen ein.'
             )}
           </p>
           {noticesError ? (
@@ -885,7 +952,7 @@ export const ParentPortalManagementPage: React.FC = () => {
                     <button
                       type="button"
                       disabled={handlingNoticeId === n.id}
-                      onClick={() => void handleMarkNoticeHandled(n.id)}
+                      onClick={() => void handleRecordNoticePayment(n)}
                       className="px-3 py-2 rounded-xl bg-amber-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5 shrink-0"
                     >
                       <Check className="w-3.5 h-3.5" />
