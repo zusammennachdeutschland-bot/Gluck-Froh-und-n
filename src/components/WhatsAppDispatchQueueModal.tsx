@@ -31,7 +31,13 @@ import {
   getMorningSentForDate,
   buildPaymentReminderMessage,
   recordPaymentReminderSent,
-  getPaymentRemindersSentForDate
+  getPaymentRemindersSentForDate,
+  getPendingDispatchMessages,
+  clearPendingDispatchMessage,
+  getVisiblePendingDispatchMessages,
+  applyPendingDispatchConfirmed,
+  PendingDispatchMessage,
+  PendingDispatchKind
 } from '../utils/whatsappQueueUtils';
 import { getDuePaymentReminders, DuePaymentCycle } from '../utils/paymentUtils';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
@@ -378,7 +384,15 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     dateStr: string;
     recipient: 'parent' | 'student';
     timeStr: string;
+    /** Set when the send came from an MCP-queued outbox entry (see the
+     *  pending-dispatch section): handleConfirmSent clears that entry. */
+    pendingDispatchId?: string;
+    pendingDispatchKind?: PendingDispatchKind;
   } | null>(null);
+  // MCP — pending dispatch outbox (prepare_parent_reports /
+  // send_payment_reminder QUEUE ONLY). Loaded on open / date change;
+  // the section below renders the visible entries.
+  const [pendingDispatchEntries, setPendingDispatchEntries] = useState<PendingDispatchMessage[]>([]);
   // A5 — Payment reminders: sent-today state lives in its own store
   // (never in the parent-report dispatch store, never as a payment change).
   const [paymentSentToday, setPaymentSentToday] = useState<Record<string, { time: string; studentId: string }>>({});
@@ -394,6 +408,13 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     setPaymentSentToday(getPaymentRemindersSentForDate(getLocalDateStr()));
     setPendingPaymentConfirm(null);
   }, [isOpen]);
+  // MCP — pending dispatch outbox: read on open and whenever the
+  // selected date changes. Read-only: loading never sends or clears
+  // anything; the teacher sends or skips each entry by hand below.
+  useEffect(() => {
+    if (!isOpen) return;
+    setPendingDispatchEntries(getPendingDispatchMessages());
+  }, [isOpen, effectiveDateStr]);
   // BUG-07/F1 fix: a failed save-to-phone must surface instead of a dead click.
   const [saveError, setSaveError] = useState<string | null>(null);
   const [editedPreviewText, setEditedPreviewText] = useState<string>('');
@@ -682,6 +703,16 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     return { withLink, total: queueStudents.length };
   }, [queueStudents]);
 
+  // MCP — pending outbox entries for the date on screen (all dates in
+  // 'all' mode, none in morning mode). The section below renders these.
+  const visiblePendingDispatch = useMemo(
+    () => getVisiblePendingDispatchMessages(pendingDispatchEntries, {
+      dateStr: effectiveDateStr,
+      morningMode
+    }),
+    [pendingDispatchEntries, effectiveDateStr, morningMode]
+  );
+
   // Reset custom edit when active student changes
   useEffect(() => {
     setIsEditingActiveMessage(false);
@@ -705,6 +736,16 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     }
     return resolveStudentWhatsAppContact(st);
   }, [effectiveRecipientTarget]);
+
+  // MCP — contact for one pending outbox entry. The stored message was
+  // built for the parent (parent reports and payment reminders both go
+  // to the parent), so this always resolves the parent contact. No
+  // student on file for the entry → no contact → Send stays disabled.
+  const getPendingDispatchContact = useCallback((entry: PendingDispatchMessage) => {
+    const st = (students || []).find(s => s.id === entry.studentId);
+    if (!st) return { contact: '', cleanForUrl: '', hasContact: false };
+    return resolveStudentWhatsAppContact(st);
+  }, [students]);
 
   // Counts & Progress
   const totalCount = queueStudents.length;
@@ -927,6 +968,82 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     }
   };
 
+  // MCP — send one pending outbox entry. Reuses the EXISTING send path
+  // (copy + save-to-phone + wa.me), but with the STORED message text —
+  // the text the MCP command built — instead of rebuilding it from the
+  // lesson. Like the main queue, opening WhatsApp is NOT a send: the
+  // teacher confirms the actual send in the banner, and only then does
+  // handleConfirmSent clear the outbox entry.
+  const handleSendPendingDispatch = async (entry: PendingDispatchMessage) => {
+    // Same busy guard as the main send: no second send while one is in
+    // flight or waiting for its "yes, sent" confirmation.
+    if (isSendingRef.current || isSending || pendingSendConfirm) return;
+    const contact = getPendingDispatchContact(entry);
+    const phoneToUse = contact.cleanForUrl || contact.contact;
+    if (!phoneToUse) return;
+    isSendingRef.current = true;
+    setIsSending(true);
+    try {
+      const textToSend = entry.message;
+
+      // 1. Copy to clipboard
+      try {
+        await navigator.clipboard.writeText(textToSend);
+        setCopiedNotice(true);
+        setTimeout(() => setCopiedNotice(false), 2000);
+      } catch (e) {
+        console.warn('Clipboard write failed:', e);
+      }
+
+      // 2. Save a copy to the phone (same folder as queue reports)
+      try {
+        await saveToPhoneSubfolderAndRegister({
+          title: entry.kind === 'payment_reminder'
+            ? `تذكير دفع (MCP): ${entry.studentName}`
+            : `تقرير (MCP): ${entry.studentName}`,
+          fileName: entry.kind === 'payment_reminder'
+            ? `Queue_PaymentReminder_MCP_${entry.studentName}_${entry.dateStr}.txt`
+            : `Queue_Report_MCP_${entry.studentName}_${entry.dateStr}.txt`,
+          category: 'parent_reports',
+          actionType: 'whatsapp',
+          format: 'txt',
+          textContent: textToSend,
+          studentId: entry.studentId,
+          studentName: entry.studentName,
+          groupId: entry.groupId,
+          groupName: entry.groupName,
+          recipientPhone: phoneToUse
+        });
+        setSaveError(null);
+      } catch (e) {
+        console.warn('Saving report copy to phone failed:', e);
+        setSaveError(_t('تعذّر حفظ نسخة التقرير على الهاتف — يمكنك إرسال الرسالة، لكن النسخة المحفوظة غير مضمونة.', 'Could not save a copy of the report on the phone — you can still send the message, but the saved copy is not guaranteed.', 'Kopie des Berichts konnte nicht auf dem Handy gespeichert werden – du kannst die Nachricht trotzdem senden.'));
+      }
+
+      // 3. Open WhatsApp wa.me link
+      const url = buildWhatsAppUrl(phoneToUse, textToSend);
+      window.open(url, '_blank');
+
+      // BUG-07: record nothing yet — the teacher confirms the actual
+      // send, and only then is the outbox entry cleared (see
+      // handleConfirmSent).
+      const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setPendingSendConfirm({
+        studentId: entry.studentId,
+        studentName: entry.studentName,
+        lessonId: entry.lessonId || '',
+        dateStr: entry.dateStr,
+        recipient: 'parent',
+        timeStr,
+        pendingDispatchId: entry.id,
+        pendingDispatchKind: entry.kind
+      });
+    } finally {
+      isSendingRef.current = false;
+      setIsSending(false);
+    }
+  };
+
   // CONFIRM-SENT HANDLER — runs only after the teacher confirms they
   // actually sent the WhatsApp message. This is the ONLY place a queue
   // student is marked "sent" / recorded as dispatched.
@@ -972,7 +1089,12 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       return;
     }
 
-    const newSent = { ...sentMap, [studentId]: timeStr };
+    // MCP: a pending outbox entry's student may not be in this queue
+    // (its lesson may be gone) — only mark queue members "sent", so a
+    // pending send can never inflate sentCount or fake the "all sent"
+    // success card.
+    const inQueue = queueStudents.some(s => s.id === studentId);
+    const newSent = inQueue ? { ...sentMap, [studentId]: timeStr } : { ...sentMap };
     const newSkipped = new Set<string>(skippedSet);
     newSkipped.delete(studentId);
 
@@ -980,17 +1102,30 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     setSkippedSet(newSkipped);
     syncToStorage(newSent, newSkipped);
 
-    // Two-way Cross-Modal Dispatch Record
-    recordStudentReportDispatched(
-      lessonId,
-      studentId,
-      dateStr,
-      recipient,
-      'queue',
-      timeStr
-    );
+    // MCP: the send came from a pending outbox entry — clear that entry
+    // (and, for a parent report, record the dispatch). A payment
+    // reminder clears only. Otherwise the normal cross-modal record.
+    if (pendingSendConfirm.pendingDispatchId) {
+      const entry = pendingDispatchEntries.find(m => m.id === pendingSendConfirm.pendingDispatchId);
+      if (entry) applyPendingDispatchConfirmed(entry, timeStr);
+      else clearPendingDispatchMessage(pendingSendConfirm.pendingDispatchId);
+      setPendingDispatchEntries(prev => prev.filter(m => m.id !== pendingSendConfirm.pendingDispatchId));
+    } else {
+      // Two-way Cross-Modal Dispatch Record
+      recordStudentReportDispatched(
+        lessonId,
+        studentId,
+        dateStr,
+        recipient,
+        'queue',
+        timeStr
+      );
+    }
 
-    if (lessonId && updateLesson && lessonForDispatch) {
+    // A pending payment reminder must never touch the lesson's dispatch
+    // record; a pending parent report records like a normal queue send.
+    if (lessonId && updateLesson && lessonForDispatch &&
+      (!pendingSendConfirm.pendingDispatchId || pendingSendConfirm.pendingDispatchKind === 'parent_report')) {
       updateLesson(lessonId, {
         whatsAppDispatchedStudents: {
           ...(lessonForDispatch.whatsAppDispatchedStudents || {}),
@@ -1041,6 +1176,14 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     syncToStorage(newSent, newSkipped);
 
     advanceToNextPending(currentIndex, newSent, newSkipped);
+  };
+
+  // MCP — skip one pending outbox entry: just clears it from the outbox.
+  // It deliberately does NOT mark the student skipped in the main queue
+  // (the entry is a separate MCP-queued message, not a queue row).
+  const handleSkipPendingDispatch = (entry: PendingDispatchMessage) => {
+    clearPendingDispatchMessage(entry.id);
+    setPendingDispatchEntries(prev => prev.filter(m => m.id !== entry.id));
   };
 
   // RESET QUEUE HANDLER
@@ -1603,8 +1746,10 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                   </button>
 
                   {/* BUG-07 fix: confirm the actual send — nothing is recorded
-                      as "sent" until the teacher taps "Yes, sent". */}
-                  {pendingSendConfirm && (
+                      as "sent" until the teacher taps "Yes, sent". A send
+                      that came from the MCP pending section confirms in
+                      that section instead (one banner, not two). */}
+                  {pendingSendConfirm && !pendingSendConfirm.pendingDispatchId && (
                     <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl p-2.5 space-y-2">
                       <p className="text-xs font-bold text-amber-800 dark:text-amber-200">
                         {morningMode && morningGroupEntries.length > 1
@@ -1688,6 +1833,112 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                     </button>
                   </div>
                 </div>
+              </div>
+            )}
+
+            {/* MCP — pending dispatch outbox (prepare_parent_reports /
+                send_payment_reminder QUEUE ONLY). Messages an MCP teacher
+                command built and queued: the teacher sends or skips each
+                one by hand from here — nothing is ever sent automatically.
+                Hidden in morning mode (confirmations only). */}
+            {!morningMode && visiblePendingDispatch.length > 0 && (
+              <div className="bg-surface border border-primary/40 rounded-2xl p-3 sm:p-3.5 space-y-2 shadow-xs">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <h4 className="text-xs font-black text-text-main flex items-center gap-1.5">
+                    <span>📥 {_t('رسائل مجهّزة عبر MCP', 'Messages queued via MCP', 'Über MCP vorbereitete Nachrichten')}</span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/30">
+                      {visiblePendingDispatch.length}
+                    </span>
+                  </h4>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/30">
+                    {_t('مُجهَّزة عبر MCP — لم تُرسَل بعد', 'Queued by MCP — not sent yet', 'Über MCP in Warteschlange – noch nicht gesendet')}
+                  </span>
+                </div>
+                <p className="text-[11px] text-text-muted font-bold">
+                  {_t('رسائل جهّزها أمر MCP — أرسلها أو تخطَّها بنفسك من هنا. لا يُرسَل شيء تلقائياً.', 'Messages prepared by an MCP command — send or skip each one by hand here. Nothing is sent automatically.', 'Von einem MCP-Befehl vorbereitete Nachrichten – hier von Hand senden oder überspringen. Nichts wird automatisch gesendet.')}
+                </p>
+                {visiblePendingDispatch.map((entry) => {
+                  const contact = getPendingDispatchContact(entry);
+                  const isPending = pendingSendConfirm?.pendingDispatchId === entry.id;
+                  return (
+                    <div key={entry.id} className="bg-surface-hover/60 border border-surface-border rounded-xl p-2 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="min-w-0">
+                          <div className="text-xs font-black text-text-main truncate flex items-center gap-1 flex-wrap">
+                            <span>{entry.studentName}</span>
+                            <span className="text-[10px] font-black px-1.5 py-0.2 rounded-md bg-primary/10 text-primary border border-primary/30">
+                              {entry.kind === 'payment_reminder'
+                                ? _t('تذكير دفع', 'Payment reminder', 'Zahlungserinnerung')
+                                : _t('تقرير ولي أمر', 'Parent report', 'Elternbericht')}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-text-muted truncate mt-0.5">
+                            {entry.groupName && <span>{entry.groupName} • </span>}
+                            <span>{formatArabicDateDisplay(entry.dateStr)}</span>
+                            <span> • {contact.hasContact ? formatContactDisplay(contact.contact) : _t('بدون رقم ⚠️', 'No number ⚠️', 'Keine Nr. ⚠️')}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="p-2 bg-surface border border-surface-border rounded-lg text-xs leading-relaxed text-text-main whitespace-pre-wrap max-h-[80px] overflow-y-auto font-sans shadow-2xs select-text">
+                        {entry.message}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleSendPendingDispatch(entry)}
+                          disabled={!contact.hasContact || isSending || Boolean(pendingSendConfirm)}
+                          className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1 cursor-pointer shadow-xs ${
+                            contact.hasContact && !isSending && !pendingSendConfirm
+                              ? 'bg-primary hover:bg-primary-hover text-white active:scale-98'
+                              : 'bg-slate-300 dark:bg-slate-700 text-slate-500 cursor-not-allowed'
+                          }`}
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>{isPending ? _t('بانتظار التأكيد…', 'Waiting for confirmation…', 'Wartet auf Bestätigung…') : _t('إرسال', 'Send', 'Senden')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSkipPendingDispatch(entry)}
+                          disabled={Boolean(pendingSendConfirm)}
+                          className="py-1.5 px-3 bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main rounded-xl text-xs font-bold border border-surface-border transition-all cursor-pointer flex items-center justify-center gap-1"
+                        >
+                          <FastForward className="w-3.5 h-3.5 text-amber-500" />
+                          <span>{_t('تخطي ⏭️', 'Skip ⏭️', 'Überspringen ⏭️')}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {/* BUG-07 pattern for the pending send: opening WhatsApp
+                    is NOT a send — the teacher confirms the actual send
+                    here, and only then is the outbox entry cleared. */}
+                {pendingSendConfirm?.pendingDispatchId && (
+                  <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl p-2.5 space-y-2">
+                    <p className="text-xs font-bold text-amber-800 dark:text-amber-200">
+                      {_t(
+                        `هل أرسلت الرسالة لـ ${pendingSendConfirm.studentName} على واتساب فعلاً؟`,
+                        `Did you actually send the message to ${pendingSendConfirm.studentName} on WhatsApp?`,
+                        `Hast du die Nachricht an ${pendingSendConfirm.studentName} wirklich über WhatsApp gesendet?`
+                      )}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleConfirmSent}
+                        className="flex-1 py-1.5 px-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer"
+                      >
+                        {_t('✅ نعم، تم الإرسال', '✅ Yes, sent', '✅ Ja, gesendet')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingSendConfirm(null)}
+                        className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
+                      >
+                        {_t('❌ لا، لم أرسل بعد', '❌ No, not yet', '❌ Nein, noch nicht')}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

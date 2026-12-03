@@ -442,6 +442,131 @@ export function clearQueueProgress(queueKey: string): void {
 }
 
 /**
+ * Pending dispatch outbox (MCP teacher commands).
+ *
+ * The dispatch queue itself is DERIVED live from lessons/students for a
+ * date — there is no stored "pending message" list in the app, only
+ * sent/skipped progress (`gluck_queue_*`). `prepare_parent_reports` /
+ * `send_payment_reminder` must QUEUE messages without sending them, so
+ * they persist the fully-built message text here. The teacher still sends
+ * each message by hand from the dispatch queue; nothing in this store is
+ * ever sent automatically. The dispatch-queue modal does not read this
+ * store yet — surfacing pending entries there is follow-up work.
+ */
+export type PendingDispatchKind = 'parent_report' | 'payment_reminder';
+
+export interface PendingDispatchMessage {
+  id: string;
+  kind: PendingDispatchKind;
+  studentId: string;
+  studentName: string;
+  groupId?: string;
+  groupName?: string;
+  lessonId?: string;
+  /** YYYY-MM-DD the message belongs to. */
+  dateStr: string;
+  /** Fully-built message text, ready to send. */
+  message: string;
+  createdAt: string;
+  status: 'pending' | 'sent' | 'dismissed';
+}
+
+export const PENDING_DISPATCH_STORAGE_KEY = 'gluck_pending_dispatch_v1';
+
+// In-memory fallback when localStorage is unavailable (node/tsx tests).
+const pendingDispatchMemoryFallback: PendingDispatchMessage[] = [];
+
+function readPendingDispatchRaw(): PendingDispatchMessage[] {
+  try {
+    if (typeof localStorage === 'undefined') return [...pendingDispatchMemoryFallback];
+    const raw = localStorage.getItem(PENDING_DISPATCH_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PendingDispatchMessage[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePendingDispatchRaw(list: PendingDispatchMessage[]): void {
+  try {
+    if (typeof localStorage === 'undefined') {
+      pendingDispatchMemoryFallback.length = 0;
+      pendingDispatchMemoryFallback.push(...list);
+      return;
+    }
+    localStorage.setItem(PENDING_DISPATCH_STORAGE_KEY, JSON.stringify(list));
+  } catch {}
+}
+
+export function getPendingDispatchMessages(): PendingDispatchMessage[] {
+  return readPendingDispatchRaw();
+}
+
+export function enqueuePendingDispatchMessage(
+  entry: Omit<PendingDispatchMessage, 'id' | 'createdAt' | 'status'>,
+): PendingDispatchMessage {
+  const record: PendingDispatchMessage = {
+    ...entry,
+    id: `pd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+    createdAt: new Date().toISOString(),
+    status: 'pending',
+  };
+  writePendingDispatchRaw([...readPendingDispatchRaw(), record]);
+  return record;
+}
+
+export function clearPendingDispatchMessage(id: string): void {
+  writePendingDispatchRaw(readPendingDispatchRaw().filter((m) => m.id !== id));
+}
+
+/**
+ * MCP wiring (W4) — which pending outbox entries the dispatch queue
+ * shows. The queue is derived live from lessons/students for one date,
+ * so an MCP-queued message is only visible when it belongs to the date
+ * the teacher is looking at ('all' shows every date). Morning mode
+ * never shows them: it confirms today's lesson times only, from its
+ * own separate store. Read-only: surfacing never sends or clears
+ * anything — the teacher sends or skips each entry by hand.
+ */
+export function getVisiblePendingDispatchMessages(
+  entries: PendingDispatchMessage[],
+  options: { dateStr: string; morningMode?: boolean }
+): PendingDispatchMessage[] {
+  if (options.morningMode) return [];
+  return (entries || []).filter(
+    (m) =>
+      m.status === 'pending' &&
+      (options.dateStr === 'all' || m.dateStr === options.dateStr)
+  );
+}
+
+/**
+ * MCP wiring (W4) — the teacher confirmed they actually sent a pending
+ * outbox message on WhatsApp (same BUG-07 rule as the main queue:
+ * opening WhatsApp is NOT a send). Clears the outbox entry; a parent
+ * report is additionally recorded as dispatched, so the normal queue
+ * sees it as sent. A payment reminder clears ONLY — it never marks a
+ * parent report as sent and never changes any payment record.
+ */
+export function applyPendingDispatchConfirmed(
+  entry: PendingDispatchMessage,
+  timeStr?: string
+): void {
+  clearPendingDispatchMessage(entry.id);
+  if (entry.kind === 'parent_report') {
+    recordStudentReportDispatched(
+      entry.lessonId,
+      entry.studentId,
+      entry.dateStr,
+      'parent',
+      'queue',
+      timeStr
+    );
+  }
+}
+
+/**
  * Date helper: Yesterday in local YYYY-MM-DD
  */
 export function getYesterdayLocalDateStr(): string {

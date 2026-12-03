@@ -161,6 +161,42 @@ service cloud.firestore {
         && (!('recordings' in data) || data.recordings == null || (data.recordings is list && data.recordings.size() <= 5));
     }
 
+    function isValidTeacherCommand(data) {
+      // Teacher command inbox doc — written ONLY by the MCP server via the
+      // Admin SDK (client create is denied below); the client only reads its
+      // own docs and writes back status + result after the teacher confirms
+      // or rejects. Payload shape is validated client-side
+      // (validateTeacherCommand in src/shared/teacherCommands.ts) and
+      // server-side before the doc is written; the rule pins the envelope.
+      return data.keys().hasAll(['id', 'type', 'payload', 'status', 'createdAt', 'expiresAt', 'createdBy', 'ownerUid'])
+        && data.keys().hasOnly(['id', 'type', 'payload', 'status', 'createdAt', 'expiresAt', 'createdBy', 'ownerUid', 'result'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.type is string && data.type in ['promote_students', 'change_group_time', 'record_payment', 'create_homework', 'reschedule_lesson', 'cancel_lesson', 'add_student', 'prepare_parent_reports', 'generate_certificate', 'move_student_to_group', 'assign_course_lesson', 'extend_homework_deadline', 'open_level_for_student', 'regenerate_portal_link', 'send_payment_reminder', 'block_date', 'create_learning_set']
+        && data.payload is map
+        && data.status is string && data.status in ['pending', 'applied', 'rejected', 'failed']
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
+        && data.expiresAt is string && data.expiresAt.size() >= 1 && data.expiresAt.size() <= 64
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && (!('result' in data) || data.result == null || (data.result is map && data.result.ok is bool && data.result.message is string && data.result.message.size() <= 500));
+    }
+
+    function isTeacherCommandStatusTransition(existingData, incomingData) {
+      // The ONLY client write allowed on this collection: pending ->
+      // applied / rejected / failed, changing status + result and nothing
+      // else. This is the single-use guard: once the status leaves
+      // 'pending' the doc can never transition again.
+      return existingData.status == 'pending'
+        && incomingData.status in ['applied', 'rejected', 'failed']
+        && incomingData.id == existingData.id
+        && incomingData.type == existingData.type
+        && incomingData.payload == existingData.payload
+        && incomingData.createdAt == existingData.createdAt
+        && incomingData.expiresAt == existingData.expiresAt
+        && incomingData.createdBy == existingData.createdBy
+        && incomingData.ownerUid == existingData.ownerUid;
+    }
+
     // --- COLLECTION RULES ---
 
     // Connection test doc (Safe public read)
@@ -315,6 +351,26 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidId(studentId)
         && existing().ownerUid == request.auth.uid;
+    }
+
+    // Teacher command inbox (MCP write path) — see
+    // src/shared/teacherCommands.ts and src/services/teacherCommandListener.ts.
+    // Client create/delete are DENIED entirely: commands are written ONLY by
+    // the MCP server via the Admin SDK (which bypasses rules). The single
+    // allowed client update is the status write-back after the teacher
+    // confirms/rejects in the app (pending -> applied/rejected/failed,
+    // status + result only). Reads are owner-only.
+    match /teacher_commands/{commandId} {
+      allow get, list: if isSignedIn()
+        && existing().ownerUid == request.auth.uid;
+
+      allow update: if isSignedIn()
+        && isValidId(commandId)
+        && isValidTeacherCommand(incoming())
+        && incoming().id == commandId
+        && isTeacherCommandStatusTransition(existing(), incoming())
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid;
     }
 
     // Student Submissions (Strictly readable/deletable only by owning teacher.

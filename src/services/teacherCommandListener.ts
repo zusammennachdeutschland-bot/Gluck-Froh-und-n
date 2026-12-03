@@ -1,0 +1,314 @@
+/**
+ * Teacher command inbox listener (MCP write path — client side).
+ *
+ * Flow (see ~/workspace/review/mcp-plan-ar.md):
+ *   MCP server --Admin SDK--> Firestore `teacher_commands` (status 'pending')
+ *   --onSnapshot--> this listener validates --> confirmation card
+ *   --teacher taps approve--> executeTeacherCommand(cmd, ctx) --> the doc's
+ *   status is written back ('applied' / 'failed'). Reject writes 'rejected'.
+ *
+ * Safety, enforced here and nowhere else on the client:
+ * - NEVER auto-apply anything: execution happens only from approve().
+ * - Single-use: a doc id is executed at most once per app run (executedIds
+ *   set) AND only while its status is 'pending'; the status write-back is
+ *   what moves it out of the 'pending' query, so a second device never
+ *   sees it as pending again.
+ * - Expired / invalid docs are marked 'failed' on receipt and never shown
+ *   or executed. Validation is the pure validateTeacherCommand() in the
+ *   shared contract (unit-tested, no Firestore needed).
+ * - The hook never writes any other field and never deletes docs.
+ *
+ * Executor wiring: W3 owns src/services/teacherCommandExecutors.ts and its
+ * executeTeacherCommand(cmd, ctx). It does not exist in this work clone yet,
+ * so the default executor loads it with a literal dynamic import guarded by
+ * // @ts-ignore (see loadExecutor): the literal specifier is what lets
+ * Vite/Rollup bundle the module at merge — do NOT turn it into a variable
+ * import. Tests and the hook call-site may inject an executor instead.
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { collection, doc, onSnapshot, orderBy, query, updateDoc, where } from 'firebase/firestore';
+import { auth, db } from '../shared/firebaseCloudSync';
+import {
+  TEACHER_COMMANDS_COLLECTION,
+  validateTeacherCommand,
+  type TeacherCommandContext,
+  type TeacherCommandDoc,
+  type TeacherCommandResult,
+} from '../shared/teacherCommands';
+
+export type TeacherCommandExecutor = (
+  cmd: TeacherCommandDoc,
+  ctx: TeacherCommandContext,
+) => Promise<TeacherCommandResult>;
+
+/** Minimal Firestore surface the inbox needs — faked in unit tests. */
+export interface TeacherCommandStore {
+  subscribe(onDocs: (docs: TeacherCommandDoc[]) => void): () => void;
+  updateStatus(
+    id: string,
+    status: 'applied' | 'rejected' | 'failed',
+    result: TeacherCommandResult,
+  ): Promise<void>;
+}
+
+/** Real store: pending docs owned by this teacher, oldest first. */
+export function createFirestoreTeacherCommandStore(uid: string): TeacherCommandStore {
+  return {
+    subscribe(onDocs) {
+      const q = query(
+        collection(db, TEACHER_COMMANDS_COLLECTION),
+        where('ownerUid', '==', uid),
+        where('status', '==', 'pending'),
+        orderBy('createdAt', 'asc'),
+      );
+      return onSnapshot(
+        q,
+        (snap) => {
+          const docs = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TeacherCommandDoc, 'id'>) }));
+          onDocs(docs);
+        },
+        (err) => {
+          console.warn('[teacherCommands] listener error:', err);
+        },
+      );
+    },
+    async updateStatus(id, status, result) {
+      await updateDoc(doc(db, TEACHER_COMMANDS_COLLECTION, id), { status, result });
+    },
+  };
+}
+
+async function loadExecutor(): Promise<TeacherCommandExecutor> {
+  // W3 owns src/services/teacherCommandExecutors.ts — it does not exist in
+  // this work clone yet, so the literal dynamic import below would fail tsc
+  // here (TS2307). The @ts-ignore keeps this clone green; at merge the
+  // module exists, Vite/Rollup bundles it (literal specifier — do NOT turn
+  // it into a variable, or the bundler can no longer resolve it), and the
+  // ignore becomes a harmless no-op.
+  // @ts-ignore
+  const mod = await import('../services/teacherCommandExecutors');
+  return mod.executeTeacherCommand as TeacherCommandExecutor;
+}
+
+export interface TeacherCommandInboxOptions {
+  store: TeacherCommandStore;
+  executor?: TeacherCommandExecutor;
+}
+
+/**
+ * Framework-free inbox state machine: owns the pending queue, validation
+ * on receipt, and the approve/reject transitions. The React hook below is
+ * a thin wrapper over it, so the whole machine is unit-testable with a
+ * fake store + fake executor (src/tests/teacherCommands.test.ts).
+ */
+export class TeacherCommandInbox {
+  private queue: TeacherCommandDoc[] = [];
+  private executedIds = new Set<string>();
+  private busy = false;
+  private unsub: (() => void) | null = null;
+  private listeners = new Set<() => void>();
+
+  constructor(
+    private ctx: TeacherCommandContext,
+    private opts: TeacherCommandInboxOptions,
+  ) {}
+
+  /** Oldest pending command, or null when the queue is empty. */
+  get pending(): TeacherCommandDoc | null {
+    return this.queue[0] ?? null;
+  }
+
+  get queueCount(): number {
+    return this.queue.length;
+  }
+
+  /** Refresh the context handed to the executor (the hook calls this every render). */
+  setContext(ctx: TeacherCommandContext): void {
+    this.ctx = ctx;
+  }
+
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+
+  private emit(): void {
+    this.listeners.forEach((fn) => {
+      try {
+        fn();
+      } catch {
+        // A listener throwing must never break the inbox.
+      }
+    });
+  }
+
+  start(): void {
+    if (this.unsub) return;
+    this.unsub = this.opts.store.subscribe((docs) => {
+      void this.handleDocs(docs);
+    });
+  }
+
+  stop(): void {
+    if (this.unsub) {
+      try {
+        this.unsub();
+      } catch {
+        // Unsubscribe is best-effort on teardown.
+      }
+      this.unsub = null;
+    }
+  }
+
+  private async handleDocs(docs: TeacherCommandDoc[]): Promise<void> {
+    const sorted = [...docs].sort((a, b) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')));
+    const valid: TeacherCommandDoc[] = [];
+    for (const d of sorted) {
+      if (!d || typeof d !== 'object') continue;
+      // Already executed (or being executed) in this run: never again.
+      if (this.executedIds.has(d.id)) continue;
+      const v = validateTeacherCommand(d);
+      if (!v.ok) {
+        // Expired or invalid: mark failed so it leaves 'pending' and is
+        // never shown or executed. The write is best-effort — a failure
+        // here only means the doc stays pending until the next snapshot,
+        // where it is rejected again (never executed).
+        const message = v.reason === 'expired' ? 'expired' : `invalid command: ${v.reason}`;
+        try {
+          await this.opts.store.updateStatus(d.id, 'failed', { ok: false, message });
+        } catch (err) {
+          console.warn('[teacherCommands] could not mark invalid doc failed:', d.id, err);
+        }
+        continue;
+      }
+      valid.push(d);
+    }
+    this.queue = valid;
+    this.emit();
+  }
+
+  /** Execute the pending command (teacher tapped approve). Never auto-called. */
+  async approve(): Promise<void> {
+    const cmd = this.queue[0];
+    if (!cmd || this.busy) return;
+    if (this.executedIds.has(cmd.id)) return;
+    this.busy = true;
+    this.executedIds.add(cmd.id);
+    try {
+      const executor = this.opts.executor ?? (await loadExecutor());
+      const result = await executor(cmd, this.ctx);
+      await this.opts.store.updateStatus(cmd.id, result.ok ? 'applied' : 'failed', result);
+    } catch (err) {
+      // Executor threw or the executor module failed to load: failed, never applied.
+      const message = err instanceof Error ? err.message : 'execution failed';
+      try {
+        await this.opts.store.updateStatus(cmd.id, 'failed', { ok: false, message });
+      } catch {
+        // The status write itself failed (offline) — the doc stays pending
+        // in Firestore, but executedIds still guards this run against a
+        // second execution; the next app run re-validates it.
+      }
+    } finally {
+      this.queue = this.queue.filter((d) => d.id !== cmd.id);
+      this.busy = false;
+      this.emit();
+    }
+  }
+
+  /** Teacher tapped reject: no execution, doc marked 'rejected'. */
+  async reject(): Promise<void> {
+    const cmd = this.queue[0];
+    if (!cmd || this.busy) return;
+    this.busy = true;
+    this.executedIds.add(cmd.id);
+    try {
+      await this.opts.store.updateStatus(cmd.id, 'rejected', { ok: false, message: 'rejected by teacher' });
+    } catch {
+      // Same offline note as in approve(): guarded for this run by executedIds.
+    } finally {
+      this.queue = this.queue.filter((d) => d.id !== cmd.id);
+      this.busy = false;
+      this.emit();
+    }
+  }
+}
+
+export interface UseTeacherCommandsResult {
+  pending: TeacherCommandDoc | null;
+  approve: () => Promise<void>;
+  reject: () => Promise<void>;
+  queueCount: number;
+}
+
+/**
+ * Mount in MainApp (inside AppProvider): subscribes to the teacher's
+ * pending commands while signed in, unsubscribes when signed out. No uid
+ * (signed out) → no subscription, no errors, no pending card.
+ */
+export function useTeacherCommands(
+  ctx: TeacherCommandContext,
+  opts?: { executor?: TeacherCommandExecutor },
+): UseTeacherCommandsResult {
+  const [uid, setUid] = useState<string>(() => auth?.currentUser?.uid || '');
+  const [pending, setPending] = useState<TeacherCommandDoc | null>(null);
+  const [queueCount, setQueueCount] = useState(0);
+  const ctxRef = useRef(ctx);
+  ctxRef.current = ctx;
+  const executorRef = useRef(opts?.executor);
+  executorRef.current = opts?.executor;
+  const inboxRef = useRef<TeacherCommandInbox | null>(null);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setUid(user?.uid || '');
+    });
+    return () => {
+      unsub();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!uid) {
+      setPending(null);
+      setQueueCount(0);
+      return;
+    }
+    const inbox = new TeacherCommandInbox(ctxRef.current, {
+      store: createFirestoreTeacherCommandStore(uid),
+      executor: executorRef.current,
+    });
+    inboxRef.current = inbox;
+    const sync = () => {
+      setPending(inbox.pending);
+      setQueueCount(inbox.queueCount);
+    };
+    const unsub = inbox.subscribe(sync);
+    inbox.start();
+    sync();
+    return () => {
+      unsub();
+      inbox.stop();
+      inboxRef.current = null;
+    };
+  }, [uid]);
+
+  // The AppContext value is a new object identity on data changes — hand
+  // the fresh one to the inbox every render so approve() executes against
+  // current students/groups/lessons, not a stale snapshot.
+  useEffect(() => {
+    inboxRef.current?.setContext(ctx);
+  });
+
+  const approve = useCallback(async () => {
+    await inboxRef.current?.approve();
+  }, []);
+
+  const reject = useCallback(async () => {
+    await inboxRef.current?.reject();
+  }, []);
+
+  return { pending, approve, reject, queueCount };
+}

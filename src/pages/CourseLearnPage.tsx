@@ -10,9 +10,11 @@
  * Host contract (W1): before the lazy import is first triggered, the host
  * object window.__ER4_COURSE must be set synchronously:
  *   { studentId, studentName?, hideIdentityUi: true,
- *     theme: { accent, lang }, initialLesson?, b1b2Open: false }
+ *     theme: { accent, lang }, initialLesson?, b1b2Open: boolean }
  * The course reads it at mount. Phase 1 leaves audioBase unset (the
- * course keeps its current audio host) and B1/B2 closed.
+ * course keeps its current audio host). B1/B2 stay closed by default and
+ * open per student only when the teacher unlocked them via the MCP
+ * `open_level_for_student` command (courseLevelUnlocks store).
  *
  * Deep links: #/parent/<token>/learn?lesson=l351 opens that lesson. The
  * lesson is read from the hash on mount and re-read on every hashchange
@@ -21,6 +23,7 @@
 import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { fetchHomeworkApi } from '../shared/firebaseCloudSync';
 import { extractParentPortalLearnLesson } from '../shared/parentPortalToken';
+import { getOpenCourseLevelsForStudent } from '../shared/courseLevelUnlocks';
 
 // The lazy import must resolve to W1's src/course/CourseApp (default
 // export). It is only ever rendered after window.__ER4_COURSE is set, so
@@ -43,6 +46,12 @@ export interface CourseIdentity {
   studentName?: string;
   grade?: string | null;
   level?: string | null;
+  /**
+   * Per-student B1/B2 unlocks from the snapshot (W5). Present on
+   * snapshots published after the unlock-sync change; absent on older
+   * snapshots, where the gate falls back to the local unlock store.
+   */
+  openCourseLevels?: ('B1' | 'B2')[];
 }
 
 /** Error thrown by fetchCourseIdentity; `status` is the HTTP status. */
@@ -101,7 +110,69 @@ export interface CourseHostConfig {
   audioBase?: string;
   theme?: { accent?: string; lang?: 'ar' | 'de' | 'en' };
   initialLesson?: string;
-  b1b2Open: false;
+  b1b2Open: boolean;
+}
+
+/**
+ * MCP wiring (W4 + W5): the B1/B2 gate for one student.
+ *
+ * Phase 1 left B1/B2 closed for everyone. The MCP
+ * `open_level_for_student` command records per-student unlocks in the
+ * courseLevelUnlocks store — the gate ALSO consults that store, so a
+ * student the teacher unlocked actually sees B1/B2. The global/host
+ * gate stays as-is for everyone else, and the unlock is per-student:
+ * opening a level for one child never opens it for another.
+ *
+ * W5: the local store lives on the TEACHER's device, but this page runs
+ * in the PARENT's browser — a different device with different
+ * localStorage. So the gate PREFERS the unlocks the server returns in
+ * the course identity (`identityOpenLevels`, carried from the snapshot
+ * the teacher app publishes): when the identity carries the field, it
+ * is the answer — even when it is [] (an empty identity list means the
+ * teacher has not unlocked anything for this child, and must win over
+ * a stale same-device local entry). Only when the identity does NOT
+ * carry the field (a snapshot published before the unlock-sync change)
+ * does the gate fall back to the local store — the same-device case,
+ * e.g. Abdo testing the portal on his own phone.
+ *
+ * NOTE: the course host contract carries a single boolean (b1b2Open),
+ * so unlocking B1 alone also opens B2 in the course UI — per-level
+ * granularity is not expressible through the current host flag.
+ */
+export function resolveCourseB1B2Open(
+  studentId: string | null | undefined,
+  globalOpen = false,
+  identityOpenLevels?: Array<'B1' | 'B2'> | null
+): boolean {
+  if (globalOpen) return true;
+  if (!studentId) return false;
+  // Identity (snapshot) wins when the server carried it — including [].
+  if (Array.isArray(identityOpenLevels)) return identityOpenLevels.length > 0;
+  // Fallback: same-device local store (snapshot predates the field).
+  return getOpenCourseLevelsForStudent(studentId).length > 0;
+}
+
+/**
+ * Open course levels for one student: A1/A2 always, plus any per-student
+ * B1/B2 unlocks (or all four when the global gate is open). The child
+ * still self-selects their level among the open ones — this only widens
+ * which levels are open for them. Same precedence as
+ * resolveCourseB1B2Open: identity unlocks win when carried, local store
+ * otherwise.
+ */
+export function resolveOpenCourseLevelsForStudent(
+  studentId: string | null | undefined,
+  globalOpen = false,
+  identityOpenLevels?: Array<'B1' | 'B2'> | null
+): Array<'A1' | 'A2' | 'B1' | 'B2'> {
+  if (globalOpen) return ['A1', 'A2', 'B1', 'B2'];
+  const unlocked = Array.isArray(identityOpenLevels)
+    ? identityOpenLevels
+    : getOpenCourseLevelsForStudent(studentId ?? '');
+  const levels: Array<'A1' | 'A2' | 'B1' | 'B2'> = ['A1', 'A2'];
+  if (unlocked.includes('B1')) levels.push('B1');
+  if (unlocked.includes('B2')) levels.push('B2');
+  return levels;
 }
 
 declare global {
@@ -175,7 +246,12 @@ export const CourseLearnPage: React.FC<CourseLearnPageProps> = ({
           hideIdentityUi: true,
           theme: { accent: accentHex, lang },
           initialLesson: lessonRef.current ?? undefined,
-          b1b2Open: false
+          // MCP wiring (W4 + W5): B1/B2 open when the teacher unlocked
+          // them for THIS student. The identity carries the unlocks
+          // from the snapshot (the parent's browser never shares the
+          // teacher's localStorage); the gate falls back to the local
+          // store only when the identity does not carry them.
+          b1b2Open: resolveCourseB1B2Open(id.studentId, false, id.openCourseLevels)
         };
         window.__ER4_COURSE = host;
         identityRef.current = id;

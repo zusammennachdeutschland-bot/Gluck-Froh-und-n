@@ -1,5 +1,5 @@
 import { App as CapacitorApp } from '@capacitor/app';
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { Header } from './components/Header';
 import { PullToRefresh } from './components/PullToRefresh';
@@ -22,6 +22,9 @@ import { DesktopTopBar } from './components/desktop/DesktopTopBar';
 import { DesktopDashboard } from './components/desktop/DesktopDashboard';
 import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
 import { useParentPortalSnapshotPublisher } from './hooks/useParentPortalSnapshotPublisher';
+import { useTeacherCommands } from './services/teacherCommandListener';
+import { TeacherCommandConfirmModal } from './components/TeacherCommandConfirmModal';
+import type { TeacherCommandContext } from './shared/teacherCommands';
 import { ParentPortalManagementPage } from './pages/ParentPortalManagementPage';
 
 import { FinanceView } from './components/finance/FinanceView';
@@ -119,6 +122,38 @@ function MainApp() {
     profile,
     triggerToast
   } = useApp();
+
+  // Teacher command inbox (MCP write path): subscribes to the teacher's
+  // pending commands in Firestore and shows ONE confirmation card at a
+  // time. Nothing executes without the teacher tapping approve in the
+  // card — see src/services/teacherCommandListener.ts.
+  const appContextValue = useApp();
+  const teacherCommandContext = useMemo<TeacherCommandContext>(() => ({
+    students: appContextValue.students,
+    groups: appContextValue.groups,
+    lessons: appContextValue.lessons,
+    payments: appContextValue.payments,
+    addStudent: appContextValue.addStudent,
+    updateStudent: appContextValue.updateStudent,
+    moveStudent: appContextValue.moveStudent,
+    addGroup: appContextValue.addGroup,
+    updateGroup: appContextValue.updateGroup,
+    addLesson: appContextValue.addLesson,
+    updateLesson: appContextValue.updateLesson,
+    cancelLesson: appContextValue.cancelLesson,
+    deleteFutureGroupLessons: appContextValue.deleteFutureGroupLessons,
+    generateGroupScheduleLessons: appContextValue.generateGroupScheduleLessons,
+    recordPayment: appContextValue.recordPayment,
+    addPaymentRecord: appContextValue.addPaymentRecord,
+    markCyclePaymentPaid: appContextValue.markCyclePaymentPaid,
+    app: appContextValue,
+  }), [appContextValue]);
+  const {
+    pending: pendingTeacherCommand,
+    approve: approveTeacherCommand,
+    reject: rejectTeacherCommand,
+    queueCount: teacherCommandQueueCount,
+  } = useTeacherCommands(teacherCommandContext);
 
   // App-update alert (2026-12-01, Abdo: "عايز البرنامج يبعت اشعار لو في
   // تحديث") — LOCAL teacher-only alert, reusing the existing
@@ -898,6 +933,13 @@ function MainApp() {
         {isBackupModalOpen && <BackupModal onClose={() => setIsBackupModalOpen(false)} />}
         <GlobalSearchModal />
         <RecentlyDeletedModal />
+        <TeacherCommandConfirmModal
+          command={pendingTeacherCommand}
+          onApprove={() => void approveTeacherCommand()}
+          onReject={() => void rejectTeacherCommand()}
+          ctx={teacherCommandContext}
+          queueCount={teacherCommandQueueCount}
+        />
         <SetupWizard />
         {quickTransactionType && (
           <AddFinanceTransactionModal

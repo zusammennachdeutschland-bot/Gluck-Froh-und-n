@@ -1,4 +1,4 @@
-import { LernstudioSet } from './lernstudio';
+import { LernstudioSet } from './lernstudio.js';
 
 export type GradeLevel = 
   | 'Grade 1' | 'Grade 2' | 'Grade 3' | 'Grade 4' 

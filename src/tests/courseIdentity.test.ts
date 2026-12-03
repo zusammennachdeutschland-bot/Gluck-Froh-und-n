@@ -130,12 +130,13 @@ async function runCourseIdentityTests() {
       const res = await postIdentity({ token: VALID_TOKEN });
       assert.equal(res.status, 200);
       const body: any = await res.json();
-      assert.deepEqual(Object.keys(body).sort(), ['grade', 'level', 'studentId', 'studentName']);
+      assert.deepEqual(Object.keys(body).sort(), ['grade', 'level', 'openCourseLevels', 'studentId', 'studentName']);
       assert.deepEqual(body, {
         studentId: 'stu_1',
         studentName: 'Judy Hossam',
         grade: 'Grade 3',
-        level: 'A1'
+        level: 'A1',
+        openCourseLevels: []
       });
       // Allowlist: no token, no phones, no finance, no meeting links.
       const raw = JSON.stringify(body);
@@ -207,7 +208,8 @@ async function runCourseIdentityTests() {
         studentId: 'stu_3',
         studentName: 'Adam Ramy',
         grade: null,
-        level: 'A2'
+        level: 'A2',
+        openCourseLevels: []
       });
       console.log('✅ [CI-07] Family token with studentId resolves that child');
     }
@@ -223,7 +225,8 @@ async function runCourseIdentityTests() {
         studentId: 'stu_cefr',
         studentName: 'Cefr Kid',
         grade: null,
-        level: 'B1'
+        level: 'B1',
+        openCourseLevels: []
       });
       console.log("✅ [CI-08] CEFR grade 'B1' becomes level, grade null");
     }
@@ -262,7 +265,8 @@ async function runCourseIdentityTests() {
         studentId: 'stu_nograde',
         studentName: 'No Grade',
         grade: null,
-        level: null
+        level: null,
+        openCourseLevels: []
       });
       console.log('✅ [CI-11] No grade and no snapshot level → both null');
     }
@@ -277,7 +281,8 @@ async function runCourseIdentityTests() {
         studentId: 'stu_school',
         studentName: 'School Kid',
         grade: 'Grade 5',
-        level: null
+        level: null,
+        openCourseLevels: []
       });
       console.log('✅ [CI-12] School grade without snapshot level → level null');
     }

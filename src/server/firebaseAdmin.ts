@@ -43,6 +43,7 @@ export class InMemoryAdminFirestore {
   private lernstudioSets = new Map<string, any>();
   private portalTokens = new Map<string, any>();
   private portalSnapshots = new Map<string, any>();
+  private teacherCommands = new Map<string, any>();
   private docReadCounts = new Map<string, number>();
   private collectionReadCounts = new Map<string, number>();
   private shouldFailWrites = false;
@@ -55,6 +56,7 @@ export class InMemoryAdminFirestore {
     this.lernstudioSets.clear();
     this.portalTokens.clear();
     this.portalSnapshots.clear();
+    this.teacherCommands.clear();
     this.docReadCounts.clear();
     this.collectionReadCounts.clear();
     this.shouldFailWrites = false;
@@ -102,12 +104,18 @@ export class InMemoryAdminFirestore {
     return this.portalSnapshots;
   }
 
+  /** MCP command inbox docs (collection `teacher_commands`). */
+  public getTeacherCommandsMap(): Map<string, any> {
+    return this.teacherCommands;
+  }
+
   private resolveStore(name: string): Map<string, any> {
     if (name === 'homework_assignments') return this.assignments;
     if (name === 'homework_short_links') return this.shortLinks;
     if (name === 'lernstudio_sets') return this.lernstudioSets;
     if (name === 'parent_portal_tokens') return this.portalTokens;
     if (name === 'parent_portal_snapshots') return this.portalSnapshots;
+    if (name === 'teacher_commands') return this.teacherCommands;
     return this.submissions;
   }
 

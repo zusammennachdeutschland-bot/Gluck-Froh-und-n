@@ -1,0 +1,1224 @@
+/**
+ * Teacher command executors (MCP write path).
+ *
+ * One small function per command in TEACHER_COMMAND_TYPES. The listener
+ * (Firestore `teacher_commands` onSnapshot + confirmation card) guarantees
+ * single-use: each doc is executed at most once. These functions just do
+ * the work once and return { ok, message } (message in Arabic, naming
+ * what changed). Unknown type -> { ok:false, message:'unknown command type' }.
+ *
+ * Safety rules (see ~/workspace/review/mcp-plan-ar.md + teacherCommands.ts):
+ * - record_payment: a 0 amount can NEVER be marked paid; the amount comes
+ *   only from the payload — never invent a price.
+ * - prepare_parent_reports / send_payment_reminder QUEUE ONLY — the message
+ *   text is built with the existing builders and persisted in the pending
+ *   dispatch outbox (enqueuePendingDispatchMessage); nothing is ever sent.
+ * - generate_certificate builds the PDF only (downloadCertificatePDF);
+ *   sending is the teacher's own tap.
+ * - create_learning_set NEVER publishes to Firestore — sets live in the
+ *   app + P2P only (saveLernstudioSet).
+ * - NEVER delete a student/group/lesson/set. NEVER send WhatsApp/email.
+ *
+ * Service seams: executors prefer the named ctx fields, then
+ * `ctx.app` (the whole AppContext value: saveLernstudioSet,
+ * lernstudioSets, profile), then lazy dynamic imports of the service
+ * modules. Tests inject fakes via `ctx.app.teacherCommandServices`
+ * (see TeacherCommandServiceOverrides) so the test run under tsx never
+ * loads Firebase/DOM-heavy modules.
+ */
+
+import type {
+  TeacherCommandDoc,
+  TeacherCommandResult,
+  TeacherCommandPayloads,
+  TeacherCommandContext,
+  CreateLearningSetWord,
+} from '../shared/teacherCommands';
+import type { GradeLevel, Group, GroupScheduleSlot, Lesson, PaymentRecord, Student, TeacherProfile } from '../types';
+import type { CertificateRecord } from '../types';
+import type { HomeworkAssignment, HomeworkContentSource } from '../shared/homeworkTypes';
+import type { LernstudioItem, LernstudioSet, LernstudioSetKind } from '../types/lernstudio';
+import type { PendingDispatchMessage } from '../utils/whatsappQueueUtils';
+import { openCourseLevelForStudent as openCourseLevelForStudentReal } from '../shared/courseLevelUnlocks';
+
+export interface TeacherCommandServiceOverrides {
+  saveLernstudioSet?: (set: LernstudioSet, opts?: { silent?: boolean }) => void;
+  getLernstudioSets?: () => LernstudioSet[];
+  getTeacherProfile?: () => TeacherProfile | null;
+  createHomeworkIds?: () => { id: string; shortId: string; shareToken: string };
+  saveAssignmentWithConfirmation?: (hw: HomeworkAssignment) => Promise<{
+    assignment: HomeworkAssignment;
+    cloudSynced: boolean;
+  }>;
+  saveLocalAssignment?: (hw: HomeworkAssignment, syncCloud?: boolean, opts?: { throwOnError?: boolean }) => boolean;
+  getLocalAssignments?: () => HomeworkAssignment[];
+  buildQueueMessageForStudent?: (
+    student: Student,
+    lesson: Lesson,
+    profile: TeacherProfile | null,
+    options: { templateType: string; group?: Group },
+  ) => string;
+  buildPaymentReminderMessage?: (cycle: {
+    studentName: string;
+    groupName: string;
+    amountDue: number;
+    cycleLength: number;
+  }) => string;
+  getDuePaymentReminders?: (
+    students: Student[],
+    groups: Group[],
+    lessons: Lesson[],
+    payments: PaymentRecord[],
+  ) => Array<{
+    studentId: string;
+    studentName: string;
+    groupId: string;
+    groupName: string;
+    cycleLength: number;
+    amountDue: number;
+    lessonDates: string[];
+    lessonIds: string[];
+  }>;
+  enqueuePendingDispatchMessage?: (
+    entry: Omit<PendingDispatchMessage, 'id' | 'createdAt' | 'status'>,
+  ) => PendingDispatchMessage;
+  downloadCertificatePDF?: (cert: Partial<CertificateRecord>) => Promise<{ success: boolean; path?: string }>;
+  regenerateParentPortalToken?: (studentId: string) => Promise<string>;
+  openCourseLevelForStudent?: (studentId: string, level: 'B1' | 'B2') => void;
+  /**
+   * W5: ask the portal snapshot publisher for a republish pass after
+   * `open_level_for_student` (the hook debounces ~5s and hash-dedupes,
+   * so only the unlocked student's changed snapshot is written).
+   * Tests inject a spy here; production falls back to the lazy import
+   * of requestPortalRepublish from portalPublishEvents.
+   */
+  requestPortalRepublish?: () => void;
+  findCourseLessonTitle?: (lessonId: string) => Promise<string | null>;
+}
+
+/** The `app` escape hatch may carry test/listener-provided overrides. */
+function getOverrides(ctx: TeacherCommandContext): TeacherCommandServiceOverrides {
+  const app = (ctx as { app?: unknown }).app as
+    | { teacherCommandServices?: TeacherCommandServiceOverrides }
+    | null
+    | undefined;
+  return (app && typeof app === 'object' && app.teacherCommandServices) || {};
+}
+
+function getAppField<T>(ctx: TeacherCommandContext, key: string): T | undefined {
+  const app = (ctx as { app?: unknown }).app as Record<string, unknown> | null | undefined;
+  if (app && typeof app === 'object') return app[key] as T | undefined;
+  return undefined;
+}
+
+function getTeacherProfile(ctx: TeacherCommandContext): TeacherProfile | null {
+  const overrides = getOverrides(ctx);
+  if (overrides.getTeacherProfile) return overrides.getTeacherProfile();
+  return getAppField<TeacherProfile>(ctx, 'profile') ?? null;
+}
+
+function getLernstudioSets(ctx: TeacherCommandContext): LernstudioSet[] {
+  const overrides = getOverrides(ctx);
+  if (overrides.getLernstudioSets) return overrides.getLernstudioSets();
+  const sets = getAppField<LernstudioSet[]>(ctx, 'lernstudioSets');
+  return Array.isArray(sets) ? sets : [];
+}
+
+/* ------------------------------------------------------------------ */
+/* Small pure helpers                                                  */
+/* ------------------------------------------------------------------ */
+
+const EN_DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const AR_DAY_NAMES = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+
+function dayNameToNumber(day: string): number {
+  const n = (day || '').trim().toLowerCase();
+  const full = EN_DAY_NAMES.findIndex((d) => d.toLowerCase() === n);
+  if (full >= 0) return full;
+  const short = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+  const s = short.findIndex((k) => k === n.slice(0, 3));
+  if (s >= 0) return s;
+  const de = ['sonntag', 'montag', 'dienstag', 'mittwoch', 'donnerstag', 'freitag', 'samstag'];
+  const d = de.findIndex((k) => k === n);
+  if (d >= 0) return d;
+  return -1;
+}
+
+export function todayLocalDateStr(d = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function isValidDateStr(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
+function isValidTimeStr(value: unknown): value is string {
+  return typeof value === 'string' && /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(value);
+}
+
+function asNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const t = value.trim();
+  return t ? t : null;
+}
+
+function fail(message: string): TeacherCommandResult {
+  return { ok: false, message };
+}
+
+function findStudent(ctx: TeacherCommandContext, id: string): Student | undefined {
+  return ctx.students.find((s) => s.id === id && !s.deleted);
+}
+
+function findGroup(ctx: TeacherCommandContext, id: string): Group | undefined {
+  return ctx.groups.find((g) => g.id === id && !g.deleted);
+}
+
+function findLesson(ctx: TeacherCommandContext, id: string): Lesson | undefined {
+  return ctx.lessons.find((l) => l.id === id && !l.deleted);
+}
+
+/* ------------------------------------------------------------------ */
+/* 1. promote_students                                                 */
+/* ------------------------------------------------------------------ */
+
+const CEFR_LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
+
+/** Next school grade, or null when the grade has no next step. */
+function nextGrade(grade: string): { next: string | null; reason: 'grade12' | 'klasse5' | 'cefr' | 'unknown' } {
+  const g = (grade || '').trim();
+  const m = /^Grade (\d+)$/.exec(g);
+  if (m) {
+    const n = Number(m[1]);
+    if (n >= 1 && n < 12) return { next: `Grade ${n + 1}`, reason: 'unknown' };
+    if (n === 12) return { next: null, reason: 'grade12' };
+    return { next: null, reason: 'unknown' };
+  }
+  if (g === 'Klasse 5') return { next: null, reason: 'klasse5' };
+  if (CEFR_LEVELS.includes(g)) return { next: null, reason: 'cefr' };
+  return { next: null, reason: 'unknown' };
+}
+
+async function execPromoteStudents(
+  payload: TeacherCommandPayloads['promote_students'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const except = new Set(payload.exceptStudentIds || []);
+  let promoted = 0;
+  let keptGrade12 = 0;
+  let keptKlasse5 = 0;
+  let skippedCefr = 0;
+  let skippedUnknown = 0;
+  for (const student of ctx.students) {
+    if (student.deleted || except.has(student.id)) continue;
+    const { next, reason } = nextGrade(student.grade);
+    if (!next) {
+      if (reason === 'grade12') keptGrade12++;
+      else if (reason === 'klasse5') keptKlasse5++;
+      else if (reason === 'cefr') skippedCefr++;
+      else skippedUnknown++;
+      continue;
+    }
+    ctx.updateStudent(student.id, { grade: next as GradeLevel });
+    promoted++;
+  }
+  const parts = [`تم ترقية ${promoted} طالباً إلى الصف التالي`];
+  if (keptGrade12 > 0) parts.push(`بقي ${keptGrade12} في Grade 12 (لا يوجد صف أعلى)`);
+  if (keptKlasse5 > 0) parts.push(`بقي ${keptKlasse5} في Klasse 5 (لا يوجد ترقية رقمية)`);
+  if (skippedCefr > 0) parts.push(`تم تخطي ${skippedCefr} بمستويات CEFR (ليست صفوفاً مدرسية)`);
+  if (skippedUnknown > 0) parts.push(`تم تخطي ${skippedUnknown} بصف غير معروف`);
+  return { ok: true, message: parts.join('، ') + '.' };
+}
+
+/* ------------------------------------------------------------------ */
+/* 2. change_group_time                                                */
+/* ------------------------------------------------------------------ */
+
+async function execChangeGroupTime(
+  payload: TeacherCommandPayloads['change_group_time'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const { groupId, weekday, time } = payload;
+  if (typeof weekday !== 'number' || !Number.isInteger(weekday) || weekday < 0 || weekday > 6) {
+    return fail('يوم الأسبوع غير صحيح — يجب أن يكون رقماً من 0 (الأحد) إلى 6 (السبت).');
+  }
+  if (!isValidTimeStr(time)) {
+    return fail('الوقت غير صحيح — استخدم صيغة HH:mm مثل 17:00.');
+  }
+  const group = findGroup(ctx, groupId);
+  if (!group) return fail('المجموعة غير موجودة.');
+  const dayName = EN_DAY_NAMES[weekday];
+
+  // New slot list: replace the slot for this weekday, or append it.
+  const existingSchedules: GroupScheduleSlot[] = Array.isArray(group.schedules) ? group.schedules : [];
+  let replaced = false;
+  const schedules: GroupScheduleSlot[] = existingSchedules.map((s) => {
+    if (dayNameToNumber(s.day) === weekday) {
+      replaced = true;
+      return { day: dayName, time };
+    }
+    return { day: s.day, time: s.time };
+  });
+  if (!replaced) schedules.push({ day: dayName, time });
+
+  const existingDays: string[] = Array.isArray(group.scheduleDays) ? group.scheduleDays : [];
+  const scheduleDays = existingDays.some((d) => dayNameToNumber(d) === weekday)
+    ? existingDays
+    : [...existingDays, dayName];
+  const scheduleDayTimes: Record<string, string> = {
+    ...(group.scheduleDayTimes || {}),
+    [dayName]: time,
+  };
+  const updates: Partial<Group> = { schedules, scheduleDays, scheduleDayTimes };
+  if (schedules.length === 1) updates.scheduleTime = time;
+
+  const updatedGroup: Group = { ...group, ...updates };
+  ctx.updateGroup(group.id, updates);
+  // Regenerate from today for ALL of the group's slots (not just the
+  // changed one — deleteFutureGroupLessons removes every future lesson
+  // of the group, so the other weekdays must be regenerated too).
+  ctx.deleteFutureGroupLessons(group.id, todayLocalDateStr());
+  const allDays = schedules.map((s) => s.day);
+  const allDayTimes: Record<string, string> = {};
+  for (const s of schedules) allDayTimes[s.day] = s.time;
+  ctx.generateGroupScheduleLessons(group.id, allDays, time, 8, allDayTimes, updatedGroup);
+  return {
+    ok: true,
+    message: `تم تغيير ميعاد مجموعة ${group.name} إلى يوم ${AR_DAY_NAMES[weekday]} الساعة ${time}، وتم تجديد الحصص القادمة لمدة 8 أسابيع.`,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* 3. record_payment                                                   */
+/* ------------------------------------------------------------------ */
+
+async function execRecordPayment(
+  payload: TeacherCommandPayloads['record_payment'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const { studentId, amount, method, notes } = payload;
+  // Standing rule: a 0 (or invalid) amount can NEVER be marked paid.
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
+    return fail('مبلغ 0 لا يمكن تسجيله مدفوعاً أبداً');
+  }
+  const student = findStudent(ctx, studentId);
+  if (!student) return fail('الطالب غير موجود.');
+  const group = findGroup(ctx, student.groupId);
+  const groupId = group?.id ?? student.groupId;
+  const groupName = group?.name ?? '';
+
+  // An existing open cycle record for this student (same group first)
+  // is settled through markCyclePaymentPaid (it accumulates partials and
+  // only flips to 'paid' when fully covered). Otherwise a standalone
+  // paid record is created. The amount comes ONLY from the payload.
+  const openRecord = ctx.payments
+    .filter(
+      (p) =>
+        !p.deleted &&
+        p.studentId === studentId &&
+        (p.status === 'pending' || p.status === 'partial' || p.status === 'due' || p.status === 'not_paid') &&
+        (p.amountDue ?? 0) > 0,
+    )
+    .sort((a, b) => {
+      const aSame = a.groupId === groupId ? 0 : 1;
+      const bSame = b.groupId === groupId ? 0 : 1;
+      if (aSame !== bSame) return aSame - bSame;
+      return String(b.dueDate || '').localeCompare(String(a.dueDate || ''));
+    })[0];
+
+  const today = todayLocalDateStr();
+  if (openRecord) {
+    const lessonIds = [
+      ...(Array.isArray(openRecord.lessonIds) ? openRecord.lessonIds : []),
+      ...(openRecord.lessonId ? [openRecord.lessonId] : []),
+    ].filter(Boolean);
+    const res = await ctx.markCyclePaymentPaid({
+      studentId: student.id,
+      studentName: student.name,
+      groupId,
+      groupName,
+      amountDue: openRecord.amountDue,
+      amountPaid: amount,
+      lessonDates: openRecord.lessonDates || [],
+      lessonIds,
+      existingPaymentRecordId: openRecord.id,
+      notes: notes || `دفعة ${amount} جنيه`,
+    });
+    if (!res.ok) return fail('تعذر تسجيل الدفع — لم يتم حفظ أي مبلغ.');
+    return { ok: true, message: `تم تسجيل دفع ${amount} جنيه للطالب ${student.name}.` };
+  }
+
+  ctx.addPaymentRecord({
+    studentId: student.id,
+    studentName: student.name,
+    groupId,
+    groupName,
+    amountDue: amount,
+    amountPaid: amount,
+    remainingBalance: 0,
+    dueDate: today,
+    paidDate: today,
+    status: 'paid',
+    paymentType: 'lesson_fee',
+    ...(method ? { paymentMethod: method } : {}),
+    notes: notes || `دفعة ${amount} جنيه`,
+    createdAt: new Date().toISOString(),
+  });
+  return { ok: true, message: `تم تسجيل دفع ${amount} جنيه للطالب ${student.name}.` };
+}
+
+/* ------------------------------------------------------------------ */
+/* Homework helpers (create_homework / assign_course_lesson /          */
+/* extend_homework_deadline share the app's save path)                 */
+/* ------------------------------------------------------------------ */
+
+interface HomeworkServiceSet {
+  createHomeworkIds: () => { id: string; shortId: string; shareToken: string };
+  saveAssignmentWithConfirmation: NonNullable<TeacherCommandServiceOverrides['saveAssignmentWithConfirmation']>;
+  saveLocalAssignment: NonNullable<TeacherCommandServiceOverrides['saveLocalAssignment']>;
+  getLocalAssignments: NonNullable<TeacherCommandServiceOverrides['getLocalAssignments']>;
+}
+
+async function resolveHomeworkServices(ctx: TeacherCommandContext): Promise<HomeworkServiceSet> {
+  const overrides = getOverrides(ctx);
+  if (
+    overrides.createHomeworkIds &&
+    overrides.saveAssignmentWithConfirmation &&
+    overrides.saveLocalAssignment &&
+    overrides.getLocalAssignments
+  ) {
+    return {
+      createHomeworkIds: overrides.createHomeworkIds,
+      saveAssignmentWithConfirmation: overrides.saveAssignmentWithConfirmation,
+      saveLocalAssignment: overrides.saveLocalAssignment,
+      getLocalAssignments: overrides.getLocalAssignments,
+    };
+  }
+  const mod = await import('../shared/homeworkStorageSync');
+  return {
+    createHomeworkIds: () => ({
+      id: mod.createHomeworkAssignmentId(),
+      shortId: mod.createHomeworkShortId(7),
+      shareToken: mod.createHomeworkShareToken(),
+    }),
+    saveAssignmentWithConfirmation: mod.saveAssignmentWithConfirmation,
+    saveLocalAssignment: mod.saveLocalAssignment,
+    getLocalAssignments: mod.getLocalAssignments,
+  };
+}
+
+function mapSetKindToContentSource(kind: LernstudioSetKind | undefined): HomeworkContentSource {
+  if (kind === 'verb_group') return 'verb';
+  if (kind === 'grammar') return 'grammar';
+  if (kind === 'mixed') return 'mixed';
+  return 'vocab';
+}
+
+interface HomeworkAudience {
+  audienceMode: 'group';
+  groupId: string;
+  groupName?: string;
+  assignedStudents: Array<{ id: string; name: string; code?: string; groupId: string }>;
+}
+
+/** Resolve groupId/studentIds payloads into an assignment audience. */
+function resolveHomeworkAudience(
+  ctx: TeacherCommandContext,
+  groupId: string | undefined,
+  studentIds: string[] | undefined,
+): { audience: HomeworkAudience | null; error?: string } {
+  let targetGroup: Group | undefined;
+  let targetStudents: Student[] = [];
+  if (groupId) {
+    targetGroup = findGroup(ctx, groupId);
+    if (!targetGroup) return { audience: null, error: 'المجموعة غير موجودة.' };
+    targetStudents = ctx.students.filter((s) => !s.deleted && s.groupId === targetGroup!.id);
+  } else if (studentIds && studentIds.length > 0) {
+    const found: Student[] = [];
+    for (const sid of studentIds) {
+      const st = findStudent(ctx, sid);
+      if (!st) return { audience: null, error: 'أحد الطلبة المحددين غير موجود.' };
+      found.push(st);
+    }
+    targetStudents = found;
+    targetGroup = found[0] ? findGroup(ctx, found[0].groupId) : undefined;
+  } else {
+    return { audience: null, error: 'حدد المجموعة أو الطلبة للواجب.' };
+  }
+  if (targetStudents.length === 0) return { audience: null, error: 'لا يوجد طلبة في المجموعة المحددة.' };
+  return {
+    audience: {
+      audienceMode: 'group',
+      groupId: targetGroup?.id ?? targetStudents[0].groupId,
+      groupName: targetGroup?.name,
+      assignedStudents: targetStudents.map((s) => ({
+        id: s.id,
+        name: s.name,
+        ...((s as unknown as { code?: string }).code ? { code: (s as unknown as { code: string }).code } : {}),
+        groupId: s.groupId,
+      })),
+    },
+  };
+}
+
+async function saveHomeworkAssignment(
+  ctx: TeacherCommandContext,
+  assignment: HomeworkAssignment,
+): Promise<HomeworkAssignment> {
+  const services = await resolveHomeworkServices(ctx);
+  const res = await services.saveAssignmentWithConfirmation(assignment);
+  const finalAssignment: HomeworkAssignment = { ...res.assignment, id: assignment.id };
+  services.saveLocalAssignment(finalAssignment, false, { throwOnError: true });
+  return finalAssignment;
+}
+
+async function execCreateHomework(
+  payload: TeacherCommandPayloads['create_homework'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const sets = getLernstudioSets(ctx);
+  const set = sets.find((s) => s.id === payload.setId && !s.deleted);
+  if (!set) return fail('السيت التعليمي غير موجود.');
+  const { audience, error } = resolveHomeworkAudience(ctx, payload.groupId, payload.studentIds);
+  if (!audience || error) return fail(error || 'تعذر تحديد المستلمين.');
+  const services = await resolveHomeworkServices(ctx);
+  const ids = services.createHomeworkIds();
+  const title = payload.title?.trim() || `واجب: ${set.title}`;
+  const items = Array.isArray(set.items) ? set.items : [];
+  const assignment: HomeworkAssignment = {
+    id: ids.id,
+    shortId: ids.shortId,
+    shareToken: ids.shareToken,
+    title,
+    contentSource: mapSetKindToContentSource(set.setKind),
+    setId: set.id,
+    setSnapshot: {
+      id: set.id,
+      title: set.title,
+      category: set.category || set.topic || '',
+      ...(set.setKind ? { setKind: set.setKind } : {}),
+      ...(set.level ? { level: set.level } : {}),
+      items,
+    },
+    selectedItemIds: items.map((it) => it.id),
+    allowedGameModes: ['classic_quiz'],
+    questionCount: items.length,
+    targetQuestionCount: items.length,
+    flowMode: 'teacher_then_quiz',
+    maxAttempts: 3,
+    allowReplay: true,
+    ...(payload.dueDate && isValidDateStr(payload.dueDate)
+      ? { dueDate: payload.dueDate, deadline: new Date(`${payload.dueDate}T00:00:00`).toISOString() }
+      : {}),
+    audienceMode: audience.audienceMode,
+    groupId: audience.groupId,
+    groupName: audience.groupName,
+    assignedStudents: audience.assignedStudents,
+    isActive: true,
+    status: 'active',
+    createdAt: new Date().toISOString(),
+    createdBy: 'Teacher',
+  };
+  try {
+    const saved = await saveHomeworkAssignment(ctx, assignment);
+    return { ok: true, message: `تم إنشاء الواجب «${title}» (معرّف ${saved.id}).` };
+  } catch (err) {
+    return fail(`تعذر إنشاء الواجب: ${err instanceof Error ? err.message : 'خطأ غير معروف'}`);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 5. reschedule_lesson / 6. cancel_lesson                            */
+/* ------------------------------------------------------------------ */
+
+async function execRescheduleLesson(
+  payload: TeacherCommandPayloads['reschedule_lesson'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const lesson = findLesson(ctx, payload.lessonId);
+  if (!lesson) return fail('الحصة غير موجودة.');
+  if (lesson.status === 'completed') return fail('لا يمكن تأجيل حصة مكتملة.');
+  if (lesson.status === 'cancelled') return fail('لا يمكن تأجيل حصة ملغاة.');
+  if (!isValidDateStr(payload.newDate)) return fail('التاريخ الجديد غير صحيح — استخدم صيغة YYYY-MM-DD.');
+  // Keep the original time-of-day; only the date moves.
+  ctx.updateLesson(lesson.id, { date: payload.newDate });
+  return { ok: true, message: `تم تأجيل الحصة من ${lesson.date} إلى ${payload.newDate} (الوقت ${lesson.time} كما هو).` };
+}
+
+async function execCancelLesson(
+  payload: TeacherCommandPayloads['cancel_lesson'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const lesson = findLesson(ctx, payload.lessonId);
+  if (!lesson) return fail('الحصة غير موجودة.');
+  if (lesson.status === 'cancelled') return fail('الحصة ملغاة بالفعل.');
+  ctx.cancelLesson(lesson.id, payload.notes);
+  return { ok: true, message: `تم إلغاء حصة ${lesson.date} الساعة ${lesson.time}.` };
+}
+
+/* ------------------------------------------------------------------ */
+/* 7. add_student                                                      */
+/* ------------------------------------------------------------------ */
+
+const ALL_GRADES: GradeLevel[] = [
+  'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6',
+  'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12',
+  'Klasse 5', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2',
+];
+
+async function execAddStudent(
+  payload: TeacherCommandPayloads['add_student'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const name = asNonEmptyString(payload.name);
+  if (!name) return fail('اسم الطالب مطلوب.');
+  // Parent phone is required by the app's own rule for adding a student.
+  const parentPhone = asNonEmptyString(payload.parentPhone);
+  if (!parentPhone) return fail('رقم هاتف ولي الأمر مطلوب لإضافة الطالب.');
+  if (!ALL_GRADES.includes(payload.grade)) return fail('الصف الدراسي غير صحيح.');
+  if (payload.groupId) {
+    const group = findGroup(ctx, payload.groupId);
+    if (!group) return fail('المجموعة غير موجودة.');
+  }
+  const duplicate = ctx.students.find(
+    (s) => !s.deleted && (s.name || '').trim().toLowerCase() === name.toLowerCase(),
+  );
+  if (duplicate) return fail(`يوجد طالب بنفس الاسم بالفعل (${duplicate.name}).`);
+  const created = ctx.addStudent({
+    name,
+    grade: payload.grade,
+    groupId: payload.groupId ?? '',
+    // The MCP payload carries no parent name / student phone: the app's
+    // own type requires both fields, so they default to '' (the modal
+    // derives a parent name from the relation, which the command lacks).
+    parentName: '',
+    parentPhone,
+    studentPhone: payload.phone ?? '',
+    ...(payload.phone ? { phone: payload.phone } : {}),
+  });
+  return { ok: true, message: `تمت إضافة الطالب ${name} (معرّف ${created.id}).` };
+}
+
+/* ------------------------------------------------------------------ */
+/* Dispatch-queue helpers (QUEUE ONLY — never send)                    */
+/* ------------------------------------------------------------------ */
+
+async function resolveQueueServices(ctx: TeacherCommandContext): Promise<{
+  buildQueueMessageForStudent: NonNullable<TeacherCommandServiceOverrides['buildQueueMessageForStudent']>;
+  buildPaymentReminderMessage: NonNullable<TeacherCommandServiceOverrides['buildPaymentReminderMessage']>;
+  enqueuePendingDispatchMessage: NonNullable<TeacherCommandServiceOverrides['enqueuePendingDispatchMessage']>;
+}> {
+  const overrides = getOverrides(ctx);
+  if (overrides.buildQueueMessageForStudent && overrides.buildPaymentReminderMessage && overrides.enqueuePendingDispatchMessage) {
+    return {
+      buildQueueMessageForStudent: overrides.buildQueueMessageForStudent,
+      buildPaymentReminderMessage: overrides.buildPaymentReminderMessage,
+      enqueuePendingDispatchMessage: overrides.enqueuePendingDispatchMessage,
+    };
+  }
+  const mod = await import('../utils/whatsappQueueUtils');
+  return {
+    buildQueueMessageForStudent: overrides.buildQueueMessageForStudent ?? (mod.buildQueueMessageForStudent as never),
+    buildPaymentReminderMessage: overrides.buildPaymentReminderMessage ?? (mod.buildPaymentReminderMessage as never),
+    enqueuePendingDispatchMessage:
+      overrides.enqueuePendingDispatchMessage ?? mod.enqueuePendingDispatchMessage,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* 8. prepare_parent_reports (QUEUE ONLY)                              */
+/* ------------------------------------------------------------------ */
+
+async function execPrepareParentReports(
+  payload: TeacherCommandPayloads['prepare_parent_reports'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const dateStr = payload.date && isValidDateStr(payload.date) ? payload.date : todayLocalDateStr();
+  if (payload.groupId && !findGroup(ctx, payload.groupId)) return fail('المجموعة غير موجودة.');
+  const lessons = ctx.lessons.filter(
+    (l) =>
+      !l.deleted &&
+      l.date === dateStr &&
+      l.status !== 'cancelled' &&
+      (!payload.groupId || l.groupId === payload.groupId),
+  );
+  if (lessons.length === 0) return fail(`لا توجد حصص في ${dateStr} لتجهيز تقاريرها.`);
+  const { buildQueueMessageForStudent, enqueuePendingDispatchMessage } = await resolveQueueServices(ctx);
+  const profile = getTeacherProfile(ctx);
+  const seenStudents = new Set<string>();
+  let queued = 0;
+  for (const lesson of lessons) {
+    const group = findGroup(ctx, lesson.groupId);
+    const students = ctx.students.filter((s) => !s.deleted && s.groupId === lesson.groupId);
+    for (const student of students) {
+      if (seenStudents.has(student.id)) continue;
+      seenStudents.add(student.id);
+      const message = buildQueueMessageForStudent(student, lesson, profile, {
+        templateType: 'egyptian',
+        group,
+      });
+      enqueuePendingDispatchMessage({
+        kind: 'parent_report',
+        studentId: student.id,
+        studentName: student.name,
+        groupId: lesson.groupId,
+        groupName: group?.name,
+        lessonId: lesson.id,
+        dateStr,
+        message,
+      });
+      queued++;
+    }
+  }
+  if (queued === 0) return fail(`لا يوجد طلبة في حصص ${dateStr} لتجهيز تقاريرهم.`);
+  return {
+    ok: true,
+    message: `تم تجهيز ${queued} تقريراً لأولياء الأمور في طابور الإرسال لتاريخ ${dateStr} — لم يُرسل شيء.`,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* 9. generate_certificate (build the PDF only — NEVER send)           */
+/* ------------------------------------------------------------------ */
+
+async function execGenerateCertificate(
+  payload: TeacherCommandPayloads['generate_certificate'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const student = findStudent(ctx, payload.studentId);
+  if (!student) return fail('الطالب غير موجود.');
+  const group = findGroup(ctx, student.groupId);
+  // Attendance counts — same formula as StudentProfileModal: completed
+  // lessons with a report; per-student status, else the lesson-wide
+  // status, else 'present'.
+  const studentLessons = ctx.lessons.filter(
+    (l) => !l.deleted && (l.groupId === student.groupId || l.studentId === student.id),
+  );
+  const completed = studentLessons.filter((l) => l.status === 'completed' && l.report);
+  const statusOf = (l: Lesson): 'present' | 'late' | 'absent' => {
+    const perStudent = l.report?.studentAttendance?.[student.id];
+    if (perStudent === 'present' || perStudent === 'late' || perStudent === 'absent') return perStudent;
+    const wide = l.report?.attendanceStatus;
+    if (wide === 'present' || wide === 'late' || wide === 'absent') return wide;
+    return 'present';
+  };
+  const presentCount = completed.filter((l) => statusOf(l) === 'present').length;
+  const lateCount = completed.filter((l) => statusOf(l) === 'late').length;
+  const absentCount = completed.filter((l) => statusOf(l) === 'absent').length;
+  const total = presentCount + lateCount + absentCount;
+  const attended = presentCount + lateCount;
+  const attendanceRate = total > 0 ? Math.round((attended / total) * 100) : null;
+  const level = (group?.level || '').trim();
+  const grade = (student.grade || '').trim();
+  const courseLevel = level || (CEFR_LEVELS.includes(grade) ? grade : '');
+  // Certificate type rule mirrors buildOneTapCertificatePrefill
+  // (CreateCertificateModal): 100% -> perfect_attendance,
+  // >=90% -> excellent_attendance, else achievement.
+  const type =
+    attendanceRate === 100
+      ? 'perfect_attendance'
+      : attendanceRate !== null && attendanceRate >= 90
+        ? 'excellent_attendance'
+        : 'achievement';
+  // German certificates need a Latin/transliterated name; without one the
+  // app falls back to an Arabic certificate (uses the student's own name).
+  const latinName = (student.certificateName || '').trim();
+  const language = latinName ? 'de' : 'ar';
+  const recipientName = latinName || student.name;
+  const cert: Partial<CertificateRecord> = {
+    studentId: student.id,
+    studentName: student.name,
+    recipientName,
+    certificateType: type,
+    type,
+    language,
+    template: 'classic',
+    templateId: 'classic',
+    title: courseLevel ? `Deutschkurs ${courseLevel}` : 'شهادة تقدير',
+    description: `شهادة تقدير للطالب ${student.name}`,
+    issueDate: todayLocalDateStr(),
+    groupId: group?.id,
+    groupName: group?.name,
+    courseOrLevelTitle: courseLevel ? `Deutschkurs ${courseLevel}` : undefined,
+    gradeOrScore: attendanceRate !== null ? `${attendanceRate}% (${attended}/${total})` : undefined,
+    level: courseLevel || undefined,
+  };
+
+  const overrides = getOverrides(ctx);
+  let downloadCertificatePDF = overrides.downloadCertificatePDF;
+  if (!downloadCertificatePDF) {
+    const mod = await import('../utils/certificateExportUtils');
+    downloadCertificatePDF = mod.downloadCertificatePDF;
+  }
+  let res: { success: boolean; path?: string };
+  try {
+    res = await downloadCertificatePDF(cert);
+  } catch (err) {
+    return fail(`تعذر إنشاء الشهادة: ${err instanceof Error ? err.message : 'خطأ غير معروف'}`);
+  }
+  if (!res.success) return fail('تعذر إنشاء ملف الشهادة PDF.');
+  return { ok: true, message: `تم إنشاء شهادة PDF للطالب ${student.name} — لم تُرسل لأحد.` };
+}
+
+/* ------------------------------------------------------------------ */
+/* 10. move_student_to_group                                           */
+/* ------------------------------------------------------------------ */
+
+async function execMoveStudentToGroup(
+  payload: TeacherCommandPayloads['move_student_to_group'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const student = findStudent(ctx, payload.studentId);
+  if (!student) return fail('الطالب غير موجود.');
+  const group = findGroup(ctx, payload.toGroupId);
+  if (!group) return fail('المجموعة المستهدفة غير موجودة.');
+  if (student.groupId === group.id) return fail(`الطالب ${student.name} في مجموعة ${group.name} بالفعل.`);
+  ctx.moveStudent(student.id, group.id);
+  return { ok: true, message: `تم نقل الطالب ${student.name} إلى مجموعة ${group.name}.` };
+}
+
+/* ------------------------------------------------------------------ */
+/* 11. assign_course_lesson                                            */
+/* ------------------------------------------------------------------ */
+
+const COURSE_LESSON_ID_RE = /^l\d+$/;
+
+async function resolveCourseLessonTitle(
+  ctx: TeacherCommandContext,
+  lessonId: string,
+): Promise<string | null> {
+  const overrides = getOverrides(ctx);
+  if (overrides.findCourseLessonTitle) return overrides.findCourseLessonTitle(lessonId);
+  try {
+    const mod = await import('../course/data');
+    const lessons = (mod as { LESSONS?: Array<{ id: string; title?: { ar?: string; en?: string } | string }> }).LESSONS;
+    const found = Array.isArray(lessons) ? lessons.find((l) => l.id === lessonId) : undefined;
+    if (!found?.title) return null;
+    if (typeof found.title === 'string') return found.title;
+    return found.title.ar || found.title.en || null;
+  } catch {
+    return null;
+  }
+}
+
+async function execAssignCourseLesson(
+  payload: TeacherCommandPayloads['assign_course_lesson'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  if (!COURSE_LESSON_ID_RE.test(payload.lessonId || '')) {
+    return fail('معرّف درس الكورس غير صحيح — يجب أن يكون مثل l351.');
+  }
+  if (!payload.studentId && !payload.groupId) {
+    return fail('حدد الطالب أو المجموعة لتكليف درس الكورس.');
+  }
+  let audience: { audienceMode: 'group'; groupId: string; groupName?: string; assignedStudents: Array<{ id: string; name: string; groupId: string }> } | null = null;
+  if (payload.studentId) {
+    const st = findStudent(ctx, payload.studentId);
+    if (!st) return fail('الطالب غير موجود.');
+    const grp = findGroup(ctx, st.groupId);
+    audience = {
+      audienceMode: 'group',
+      groupId: st.groupId,
+      groupName: grp?.name,
+      assignedStudents: [{ id: st.id, name: st.name, groupId: st.groupId }],
+    };
+  } else {
+    const resolved = resolveHomeworkAudience(ctx, payload.groupId, undefined);
+    if (!resolved.audience || resolved.error) return fail(resolved.error || 'تعذر تحديد المستلمين.');
+    audience = resolved.audience;
+  }
+  const lessonTitle = (await resolveCourseLessonTitle(ctx, payload.lessonId)) || `درس ${payload.lessonId}`;
+  const services = await resolveHomeworkServices(ctx);
+  const ids = services.createHomeworkIds();
+  const title = `واجب كورس: ${lessonTitle}`;
+  const assignment: HomeworkAssignment = {
+    id: ids.id,
+    shortId: ids.shortId,
+    shareToken: ids.shareToken,
+    title,
+    contentSource: 'course_lesson',
+    courseLessonId: payload.lessonId,
+    setSnapshot: {
+      id: `course_${payload.lessonId}`,
+      title: lessonTitle,
+      courseLessonId: payload.lessonId,
+      items: [],
+    },
+    selectedItemIds: [],
+    allowedGameModes: ['classic_quiz'],
+    questionCount: 0,
+    targetQuestionCount: 0,
+    flowMode: 'teacher_then_quiz',
+    maxAttempts: 3,
+    allowReplay: true,
+    audienceMode: audience.audienceMode,
+    groupId: audience.groupId,
+    groupName: audience.groupName,
+    assignedStudents: audience.assignedStudents,
+    isActive: true,
+    status: 'active',
+    createdAt: new Date().toISOString(),
+    createdBy: 'Teacher',
+  };
+  try {
+    const saved = await saveHomeworkAssignment(ctx, assignment);
+    return { ok: true, message: `تم تكليف درس الكورس «${lessonTitle}» كواجب (معرّف ${saved.id}).` };
+  } catch (err) {
+    return fail(`تعذر تكليف درس الكورس: ${err instanceof Error ? err.message : 'خطأ غير معروف'}`);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 12. extend_homework_deadline                                        */
+/* ------------------------------------------------------------------ */
+
+async function execExtendHomeworkDeadline(
+  payload: TeacherCommandPayloads['extend_homework_deadline'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  if (!isValidDateStr(payload.newDueDate)) {
+    return fail('التاريخ الجديد غير صحيح — استخدم صيغة YYYY-MM-DD.');
+  }
+  const services = await resolveHomeworkServices(ctx);
+  const assignments = services.getLocalAssignments();
+  const assignment = assignments.find((a) => a.id === payload.assignmentId);
+  if (!assignment) return fail('الواجب غير موجود.');
+  const updated: HomeworkAssignment = {
+    ...assignment,
+    dueDate: payload.newDueDate,
+    deadline: new Date(`${payload.newDueDate}T00:00:00`).toISOString(),
+    updatedAt: Date.now(),
+  };
+  services.saveLocalAssignment(updated, true, { throwOnError: true });
+  return { ok: true, message: `تم مدّ ميعاد تسليم الواجب «${assignment.title}» إلى ${payload.newDueDate}.` };
+}
+
+/* ------------------------------------------------------------------ */
+/* 13. open_level_for_student                                          */
+/* ------------------------------------------------------------------ */
+
+async function execOpenLevelForStudent(
+  payload: TeacherCommandPayloads['open_level_for_student'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  if (payload.level !== 'B1' && payload.level !== 'B2') {
+    return fail('المستوى غير صحيح — يمكن فتح B1 أو B2 فقط.');
+  }
+  const student = findStudent(ctx, payload.studentId);
+  if (!student) return fail('الطالب غير موجود.');
+  const overrides = getOverrides(ctx);
+  const opener = overrides.openCourseLevelForStudent ?? openCourseLevelForStudentReal;
+  opener(student.id, payload.level);
+  // Best-effort snapshot republish (W5): the unlock lives in the
+  // teacher's LOCAL store until the next snapshot publish, and the
+  // parent's browser only learns it from the snapshot (via
+  // course-identity). Ask the publisher hook for a republish pass —
+  // it debounces ~5s and hash-dedupes, so only this student's
+  // (changed) snapshot is actually written. The trigger is the
+  // publisher's own exposed entry point (requestPortalRepublish, the
+  // same one AppContext fires after a lesson save/cancel) — NOT a new
+  // per-student publish call: the executor's context carries no
+  // ownerUid / weekly sessions, so the direct per-student publisher
+  // (publishParentPortalSnapshotForStudentNow) cannot be invoked
+  // correctly from here. A republish failure must NEVER fail the
+  // command: the unlock itself already succeeded, and the next lesson
+  // save/cancel (or manual "حدّث البيانات الآن") publishes it.
+  let republishNote = '';
+  try {
+    const republish =
+      overrides.requestPortalRepublish ??
+      (await import('../shared/portalPublishEvents')).requestPortalRepublish;
+    republish();
+  } catch (err) {
+    console.warn(
+      'open_level_for_student: portal republish request failed (unlock kept, will publish on next save):',
+      err
+    );
+    republishNote =
+      ' (تعذّر تحديث بوابة ولي الأمر تلقائيًا — سيصل الفتح مع تحديث البيانات التالي.)';
+  }
+  return { ok: true, message: `تم فتح مستوى ${payload.level} في الكورس للطالب ${student.name}.${republishNote}` };
+}
+
+/* ------------------------------------------------------------------ */
+/* 14. regenerate_portal_link (NEVER return the token value)           */
+/* ------------------------------------------------------------------ */
+
+async function execRegeneratePortalLink(
+  payload: TeacherCommandPayloads['regenerate_portal_link'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const student = findStudent(ctx, payload.studentId);
+  if (!student) return fail('الطالب غير موجود.');
+  const overrides = getOverrides(ctx);
+  let regen = overrides.regenerateParentPortalToken;
+  if (!regen) {
+    const mod = await import('../shared/parentPortalService');
+    regen = mod.regenerateParentPortalToken;
+  }
+  // The new token is intentionally discarded — the result must never
+  // contain it; the teacher opens the portal link from the app.
+  await regen(student.id);
+  return { ok: true, message: `تم تجديد الرابط الخاص ببورتال الطالب ${student.name}.` };
+}
+
+/* ------------------------------------------------------------------ */
+/* 15. send_payment_reminder (QUEUE ONLY)                              */
+/* ------------------------------------------------------------------ */
+
+async function execSendPaymentReminder(
+  payload: TeacherCommandPayloads['send_payment_reminder'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const student = findStudent(ctx, payload.studentId);
+  if (!student) return fail('الطالب غير موجود.');
+  const overrides = getOverrides(ctx);
+  let getDue: NonNullable<TeacherCommandServiceOverrides['getDuePaymentReminders']>;
+  if (overrides.getDuePaymentReminders) {
+    getDue = overrides.getDuePaymentReminders;
+  } else {
+    const mod = await import('../utils/paymentUtils');
+    getDue = mod.getDuePaymentReminders;
+  }
+  const cycles = getDue(ctx.students, ctx.groups, ctx.lessons, ctx.payments);
+  const cycle = cycles.find((c) => c.studentId === student.id);
+  if (!cycle) return fail(`لا يوجد مبلغ مستحق على الطالب ${student.name} حالياً.`);
+  if (!(cycle.amountDue > 0)) return fail(`لا يوجد مبلغ مستحق على الطالب ${student.name} حالياً.`);
+  const { buildPaymentReminderMessage, enqueuePendingDispatchMessage } = await resolveQueueServices(ctx);
+  const message = buildPaymentReminderMessage({
+    studentName: cycle.studentName,
+    groupName: cycle.groupName,
+    amountDue: cycle.amountDue,
+    cycleLength: cycle.cycleLength,
+  });
+  enqueuePendingDispatchMessage({
+    kind: 'payment_reminder',
+    studentId: student.id,
+    studentName: student.name,
+    groupId: cycle.groupId,
+    groupName: cycle.groupName,
+    dateStr: todayLocalDateStr(),
+    message,
+  });
+  return {
+    ok: true,
+    message: `تم تجهيز تذكير بالدفع للطالب ${student.name} (${cycle.amountDue} جنيه) في طابور الإرسال — لم يُرسل شيء.`,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* 16. block_date                                                      */
+/* ------------------------------------------------------------------ */
+
+async function execBlockDate(
+  payload: TeacherCommandPayloads['block_date'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  if (!isValidDateStr(payload.date)) {
+    return fail('التاريخ غير صحيح — استخدم صيغة YYYY-MM-DD.');
+  }
+  // Design choice: the app has NO holidays/blocked-dates store, so a
+  // blocked day is implemented by cancelling that date's scheduled
+  // lessons (notes = reason). Completed lessons are never touched.
+  const reason = payload.reason?.trim() || 'يوم إجازة';
+  const todays = ctx.lessons.filter((l) => !l.deleted && l.date === payload.date);
+  let cancelled = 0;
+  let keptCompleted = 0;
+  for (const lesson of todays) {
+    if (lesson.status === 'completed') {
+      keptCompleted++;
+      continue;
+    }
+    if (lesson.status === 'cancelled') continue;
+    ctx.cancelLesson(lesson.id, reason);
+    cancelled++;
+  }
+  if (cancelled === 0 && keptCompleted === 0) {
+    return { ok: true, message: `لا توجد حصص مجدولة في ${payload.date} — اليوم مسجل إجازة ولا شيء لإلغائه.` };
+  }
+  const extra = keptCompleted > 0 ? `، وبقيت ${keptCompleted} حصة مكتملة كما هي` : '';
+  return { ok: true, message: `تم إلغاء ${cancelled} حصة في ${payload.date} (يوم إجازة: ${reason})${extra}.` };
+}
+
+/* ------------------------------------------------------------------ */
+/* 17. create_learning_set (+ pure validator)                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * v1 kids-safety denylist (case-insensitive substring on de + ar).
+ * Deliberately small and strict: clearly adult/vulgar terms only.
+ * A body-part word that is also a normal curriculum word (e.g. Brust)
+ * is NOT on this list. Expand only with the teacher's approval.
+ */
+export const LEARNING_SET_DENYLIST: readonly string[] = [
+  // German — adult / vulgar
+  'sex', 'porno', 'penis', 'vagina', 'arsch', 'scheiße', 'scheisse',
+  'fick', 'hure', 'wichs', 'titten',
+  // Arabic — adult / vulgar
+  'جنس', 'إباح', 'شرموط', 'نيك', 'قضيب', 'مهبل', 'طيز',
+];
+
+export type LearningSetValidationResult = { ok: true } | { ok: false; reason: string };
+
+const SCHOOL_GRADES: readonly string[] = [
+  'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6',
+  'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12',
+  'Klasse 5',
+];
+
+function mapSetType(input: string): LernstudioSetKind | null {
+  if (input === 'vocab') return 'vocab';
+  if (input === 'verbs') return 'verb_group';
+  if (input === 'grammar') return 'grammar';
+  if (input === 'mixed') return 'mixed';
+  return null;
+}
+
+export function validateLearningSetInput(
+  input: TeacherCommandPayloads['create_learning_set'],
+): LearningSetValidationResult {
+  const title = typeof input.title === 'string' ? input.title.trim() : '';
+  if (!title) return { ok: false, reason: 'عنوان السيت مطلوب.' };
+  if (title.length > 300) return { ok: false, reason: 'عنوان السيت طويل جداً (الحد الأقصى 300 حرف).' };
+  if (!mapSetType(input.type)) {
+    return { ok: false, reason: 'نوع السيت غير صحيح — يجب أن يكون vocab أو verbs أو grammar أو mixed.' };
+  }
+  const level = typeof input.level === 'string' ? input.level.trim() : '';
+  if (!level) return { ok: false, reason: 'مستوى السيت مطلوب.' };
+  if (level === 'A1' || level === 'A2') {
+    // allowed CEFR levels
+  } else if (level === 'B1' || level === 'B2' || level === 'C1' || level === 'C2') {
+    return { ok: false, reason: 'مستوى B1 أو أعلى مرفوض — البرنامج للأطفال حتى A2 كحد أقصى.' };
+  } else if (SCHOOL_GRADES.includes(level)) {
+    // allowed school grade
+  } else {
+    return { ok: false, reason: 'مستوى السيت غير معروف.' };
+  }
+  if (!Array.isArray(input.words)) return { ok: false, reason: 'قائمة الكلمات مطلوبة.' };
+  if (input.words.length === 0) return { ok: false, reason: 'السيت يحتاج كلمة واحدة على الأقل.' };
+  if (input.words.length > 200) {
+    return { ok: false, reason: 'عدد الكلمات كبير جداً — الحد الأقصى 200 كلمة للأمر الواحد.' };
+  }
+  for (const w of input.words) {
+    const de = typeof w?.de === 'string' ? w.de.trim() : '';
+    if (!de) return { ok: false, reason: 'كل كلمة تحتاج نصاً ألمانياً (de).' };
+    const ar = typeof w?.ar === 'string' ? w.ar : '';
+    const haystack = `${de}\n${ar}`.toLowerCase();
+    const hit = LEARNING_SET_DENYLIST.find((bad) => haystack.includes(bad.toLowerCase()));
+    if (hit) return { ok: false, reason: `محتوى غير مناسب للأطفال — تم رفض كلمة تحتوي على «${hit}».` };
+  }
+  return { ok: true };
+}
+
+function parseArticle(de: string): { german: string; article?: 'der' | 'die' | 'das' } {
+  const m = /^(der|die|das)\s+(.+)$/i.exec(de.trim());
+  if (m) return { german: m[2].trim(), article: m[1].toLowerCase() as 'der' | 'die' | 'das' };
+  return { german: de.trim() };
+}
+
+async function execCreateLearningSet(
+  payload: TeacherCommandPayloads['create_learning_set'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const validation = validateLearningSetInput(payload);
+  if (validation.ok === false) return fail(validation.reason);
+  const kind = mapSetType(payload.type)!;
+  const level = payload.level.trim();
+  // LernstudioSet.level is CEFR-only in the type; a school grade lives
+  // in `grade`, with level defaulting to A1.
+  const cefrLevel = level === 'A1' || level === 'A2' ? level : 'A1';
+  const grade = SCHOOL_GRADES.includes(level) ? level : payload.grade?.trim() || undefined;
+  const setId = `set_mcp_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const title = payload.title.trim();
+  const items: LernstudioItem[] = (payload.words as CreateLearningSetWord[]).map((w, i) => {
+    const { german, article } = parseArticle(w.de);
+    const explicit = (w.article || '').trim().toLowerCase();
+    const resolvedArticle =
+      explicit === 'der' || explicit === 'die' || explicit === 'das' ? explicit : article;
+    return {
+      id: `${setId}_it${i + 1}`,
+      german,
+      arabic: (w.ar || '').trim(),
+      ...(resolvedArticle ? { article: resolvedArticle } : {}),
+    };
+  });
+  const set: LernstudioSet = {
+    id: setId,
+    title,
+    level: cefrLevel,
+    topic: title,
+    ...(grade ? { grade } : {}),
+    ...(payload.series?.trim() ? { series: payload.series.trim() } : {}),
+    difficulty: 'easy',
+    setKind: kind,
+    contentOrigin: 'teacher_created',
+    items,
+    createdAt: new Date().toISOString(),
+    updatedAt: Date.now(),
+  };
+  const overrides = getOverrides(ctx);
+  const saver = overrides.saveLernstudioSet ?? getAppField<(s: LernstudioSet, o?: { silent?: boolean }) => void>(ctx, 'saveLernstudioSet');
+  if (!saver) return fail('تعذر حفظ السيت — مسار حفظ السيتات غير متاح.');
+  // saveLernstudioSet persists locally + notifies P2P (lernstudioSets).
+  // Sets are NEVER published to Firestore.
+  saver(set, { silent: true });
+  return { ok: true, message: `تم إنشاء السيت التعليمي «${title}» (${items.length} كلمة).` };
+}
+
+/* ------------------------------------------------------------------ */
+/* Dispatcher                                                          */
+/* ------------------------------------------------------------------ */
+
+export async function executeTeacherCommand(
+  cmd: TeacherCommandDoc,
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  try {
+    switch (cmd.type) {
+      case 'promote_students':
+        return await execPromoteStudents(cmd.payload as unknown as TeacherCommandPayloads['promote_students'], ctx);
+      case 'change_group_time':
+        return await execChangeGroupTime(cmd.payload as unknown as TeacherCommandPayloads['change_group_time'], ctx);
+      case 'record_payment':
+        return await execRecordPayment(cmd.payload as unknown as TeacherCommandPayloads['record_payment'], ctx);
+      case 'create_homework':
+        return await execCreateHomework(cmd.payload as unknown as TeacherCommandPayloads['create_homework'], ctx);
+      case 'reschedule_lesson':
+        return await execRescheduleLesson(cmd.payload as unknown as TeacherCommandPayloads['reschedule_lesson'], ctx);
+      case 'cancel_lesson':
+        return await execCancelLesson(cmd.payload as unknown as TeacherCommandPayloads['cancel_lesson'], ctx);
+      case 'add_student':
+        return await execAddStudent(cmd.payload as unknown as TeacherCommandPayloads['add_student'], ctx);
+      case 'prepare_parent_reports':
+        return await execPrepareParentReports(cmd.payload as unknown as TeacherCommandPayloads['prepare_parent_reports'], ctx);
+      case 'generate_certificate':
+        return await execGenerateCertificate(cmd.payload as unknown as TeacherCommandPayloads['generate_certificate'], ctx);
+      case 'move_student_to_group':
+        return await execMoveStudentToGroup(cmd.payload as unknown as TeacherCommandPayloads['move_student_to_group'], ctx);
+      case 'assign_course_lesson':
+        return await execAssignCourseLesson(cmd.payload as unknown as TeacherCommandPayloads['assign_course_lesson'], ctx);
+      case 'extend_homework_deadline':
+        return await execExtendHomeworkDeadline(cmd.payload as unknown as TeacherCommandPayloads['extend_homework_deadline'], ctx);
+      case 'open_level_for_student':
+        return await execOpenLevelForStudent(cmd.payload as unknown as TeacherCommandPayloads['open_level_for_student'], ctx);
+      case 'regenerate_portal_link':
+        return await execRegeneratePortalLink(cmd.payload as unknown as TeacherCommandPayloads['regenerate_portal_link'], ctx);
+      case 'send_payment_reminder':
+        return await execSendPaymentReminder(cmd.payload as unknown as TeacherCommandPayloads['send_payment_reminder'], ctx);
+      case 'block_date':
+        return await execBlockDate(cmd.payload as unknown as TeacherCommandPayloads['block_date'], ctx);
+      case 'create_learning_set':
+        return await execCreateLearningSet(cmd.payload as unknown as TeacherCommandPayloads['create_learning_set'], ctx);
+      default:
+        return { ok: false, message: 'unknown command type' };
+    }
+  } catch (err) {
+    return { ok: false, message: `تعذر تنفيذ الأمر: ${err instanceof Error ? err.message : 'خطأ غير معروف'}` };
+  }
+}

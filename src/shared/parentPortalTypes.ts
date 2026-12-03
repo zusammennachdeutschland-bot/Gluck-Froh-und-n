@@ -103,6 +103,15 @@ export interface ParentPortalSnapshotDoc {
   homeworkCompletion?: { done: number; total: number } | null;
   /** Past lesson recordings (video links only), newest first, max 5. */
   recordings?: ParentPortalRecordingEntry[];
+  /**
+   * Per-student B1/B2 course unlocks (MCP `open_level_for_student`, W5).
+   * Published by the teacher-side snapshot publisher from the teacher's
+   * local courseLevelUnlocks store, so the unlock reaches the parent's
+   * browser through the snapshot (the parent never shares the teacher's
+   * localStorage). Optional: snapshots published before this field exist
+   * lack it — all readers must default to [] (locked).
+   */
+  openCourseLevels?: ('B1' | 'B2')[];
 }
 
 /** One homework row in the server-built parent DTO. */

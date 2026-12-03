@@ -53,6 +53,7 @@ import {
 import { resolveLessonCycleNumber, resolveTaughtTodayTopic, isLessonTopicLeakedFromTeacherNotes } from '../utils/lessonUtils';
 import { calculateDuePaymentCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
 import { publishParentPortalSnapshot } from '../shared/parentPortalService';
+import { getOpenCourseLevelsForStudent } from '../shared/courseLevelUnlocks';
 import type { Group, GroupWeeklySession, Lesson, PaymentRecord, Student } from '../types';
 import type {
   ParentPortalAttendanceEntry,
@@ -760,7 +761,15 @@ export function buildParentPortalSnapshotForStudent(
     lastPayment,
     paymentHistory,
     homeworkCompletion,
-    recordings
+    recordings,
+    // W5 (MCP unlock sync): the student's B1/B2 unlocks, read from the
+    // teacher's LOCAL courseLevelUnlocks store. This read is correct
+    // here — the publisher runs in the teacher app, on the device that
+    // executed `open_level_for_student`. The snapshot is the channel
+    // that carries the unlock to the parent's browser (via
+    // course-identity), which never shares this localStorage. A student
+    // with no unlocks publishes [] (locked).
+    openCourseLevels: getOpenCourseLevelsForStudent(student.id)
   };
 }
 

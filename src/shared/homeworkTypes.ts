@@ -1,6 +1,6 @@
 import type { VerbEntry } from './verbLibrary/verbTypes.js';
 
-export type HomeworkContentSource = 'vocab' | 'verb' | 'mixed' | 'grammar';
+export type HomeworkContentSource = 'vocab' | 'verb' | 'mixed' | 'grammar' | 'course_lesson';
 
 export type HomeworkQuestionType =
   | 'true_false'          // صح أم خطأ (Richtig / Falsch)
@@ -172,7 +172,8 @@ export interface HomeworkAssignment {
   selectedItemIds?: string[]; // Specific word IDs selected by teacher
   selectedGrammarExerciseIds?: string[]; // Specific grammar exercise IDs selected by teacher
   includeGrammarStudy?: boolean; // Whether to show grammar explanation/rules cards before quiz
-  contentSource?: HomeworkContentSource; // 'vocab' | 'verb' | 'mixed' | 'grammar'
+  contentSource?: HomeworkContentSource; // 'vocab' | 'verb' | 'mixed' | 'grammar' | 'course_lesson'
+  courseLessonId?: string; // Course lesson id (e.g. 'l351') when contentSource is 'course_lesson' (MCP assign_course_lesson)
   selectedVerbGroupIds?: string[]; // Ready-made or custom verb group IDs selected
   selectedVerbIds?: string[]; // Specific verb IDs selected by teacher
   verbSnapshot?: VerbEntry[]; // Immutable verb library records captured when assignment was created
