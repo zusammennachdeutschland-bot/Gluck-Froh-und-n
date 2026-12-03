@@ -130,16 +130,16 @@ check('P2-22: bottom-nav tabs are 44px targets with labels for assistive tech', 
   assert.ok(!src.includes('text-[8px]'), 'no 8px badge text may remain');
 });
 
-// Liquid-glass dock (approved preview 2026-12-02): the bar looked static
-// because every tab owned a pill that only faded in/out. Now ONE shared
-// 40px glass pill glides between tabs (WAAPI squash-stretch + overshoot),
-// with a blurred accent trail lagging behind. P2-22 pins still apply.
-check('Liquid glass: one shared pill glides between tabs', () => {
+// Liquid-glass dock (2026-12-03 rework): the user rejected the 480 ms
+// travelling pill (squash + overshoot + trail). Now ONE shared 40px
+// glass pill shifts between tabs with a very light, very quick motion
+// (140 ms, translateX only, ease-out) — no glide, no scale games, no
+// trail. The glass look at rest is unchanged. P2-22 pins still apply.
+check('Liquid glass: one shared pill shifts lightly between tabs', () => {
   const src = read('src/components/BottomNav.tsx');
-  // Exactly one shared pill + one trail in the component (first children
-  // of the dock container), no per-tab pills left.
+  // Exactly one shared pill, no trail, no per-tab pills left.
   assert.equal((src.match(/liquid-glass-pill/g) || []).length, 1, 'exactly one shared liquid-glass pill');
-  assert.equal((src.match(/liquid-glass-trail/g) || []).length, 1, 'exactly one liquid-glass trail');
+  assert.equal((src.match(/liquid-glass-trail/g) || []).length, 0, 'no trail may remain');
   assert.ok(!src.includes('bg-primary/10'), 'no per-tab fading pill may remain');
   assert.ok(
     src.indexOf('liquid-glass-pill') < src.indexOf('LEFT TABS'),
@@ -147,19 +147,25 @@ check('Liquid glass: one shared pill glides between tabs', () => {
   );
   // Position is measured from the button rects (RTL-safe), not index math.
   assert.ok(src.includes('getBoundingClientRect'), 'pill position is measured from button rects');
-  // The glide: WAAPI keyframes with squash-stretch + overshoot, 480 ms.
-  assert.ok(src.includes('pill.animate('), 'pill glides via WAAPI');
-  assert.ok(src.includes('scale(${stretch}, 1)'), 'mid-flight squash-stretch');
-  assert.ok(src.includes('duration: 480'), 'glide lasts 480 ms like the preview');
-  // Trail lags on a slower CSS transition (defined in index.css).
+  // The shift: WAAPI, translateX only, 140 ms ease-out — no scale games,
+  // no 480 ms travel, no settling wobble.
+  assert.ok(src.includes('pill.animate('), 'pill moves via WAAPI');
+  assert.ok(src.includes('duration: 140'), 'shift lasts 140 ms');
+  assert.ok(src.includes("easing: 'ease-out'"), 'shift eases out');
+  assert.ok(!src.includes('stretch'), 'no squash-stretch may remain');
+  assert.ok(!src.includes('duration: 480'), 'no 480 ms travel may remain');
+  assert.ok(!src.includes('overshoot'), 'no overshoot may remain');
+  // No trail styles in index.css; the glass pill style is unchanged.
   const css = read('src/index.css');
-  assert.ok(css.includes('.liquid-glass-trail'), 'trail style lives in index.css');
-  assert.ok(css.includes('transition: transform 0.6s'), 'trail lags on a 600 ms transition');
+  assert.ok(!css.includes('.liquid-glass-trail'), 'no trail style may remain');
   assert.ok(css.includes('.liquid-glass-pill'), 'pill glass style lives in index.css');
   assert.ok(css.includes('backdrop-filter: blur(10px) saturate(160%)'), 'pill is liquid glass');
-  // Reduced motion: instant switch, no glide, no icon pop.
+  // Icon pop is a quick subtle pulse now, not the old 420 ms spring.
+  assert.ok(src.includes('duration: 200'), 'icon pulse lasts 200 ms');
+  assert.ok(!src.includes('scale(1.32)'), 'no spring pop may remain');
+  // Reduced motion: instant switch, no shift, no icon pop.
   assert.ok(src.includes('prefers-reduced-motion'), 'reduced-motion is respected');
-  // First render places the pill on the active tab instantly (no glide from tab 0).
+  // First render places the pill on the active tab instantly (no shift from tab 0).
   assert.ok(src.includes('useLayoutEffect'), 'first render seats the pill before paint');
 });
 

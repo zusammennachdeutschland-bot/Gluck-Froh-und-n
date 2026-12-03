@@ -78,8 +78,17 @@ export interface MorningReminderEntry {
  * contact) merge into ONE message: a single greeting, one block per child
  * (name, date, time, group, link, homework), a single signature.
  */
-/** Display name for one morning-reminder entry, in the message language. */
-function getMorningStudentDisplayName(student: Student, language: 'ar' | 'en' | 'de'): string {
+/**
+ * Display name for one message entry, in the message language.
+ * Same rule the message builders use (de/en: certificateName /
+ * displayNameEn / nameEn, else the stored name; ar: the Arabic name
+ * fields, else the stored name) — so a name shown on a button always
+ * matches the name inside the message that will be sent. Exported for
+ * the dispatch queue's send button: the raw stored name is often Arabic
+ * ("بانا"), and embedded mid-German-sentence it is misread at phone
+ * size as a Latin name ("Lily"), while the message itself says "Bana".
+ */
+export function getMorningStudentDisplayName(student: Student, language: 'ar' | 'en' | 'de'): string {
   const rawStudent = student as any;
   const englishStudentName = student.certificateName || rawStudent.displayNameEn || rawStudent.nameEn;
   return (language === 'de' || language === 'en')
@@ -90,9 +99,15 @@ function getMorningStudentDisplayName(student: Student, language: 'ar' | 'en' | 
 export function buildMorningReminderMessage(
   entries: MorningReminderEntry[],
   profile: TeacherProfile,
-  options?: { language?: 'ar' | 'en' | 'de' }
+  options?: { language?: 'ar' | 'en' | 'de'; includePortalLinks?: boolean }
 ): string {
   const language = options?.language || 'ar';
+  // Group messages NEVER carry portal links (1:1 only — privacy): a
+  // group chat is visible to other parents, so each child's personal
+  // portal link stays out. Callers pass includePortalLinks: false
+  // (see buildGroupReminderMessage). Default true — every existing
+  // 1:1 caller keeps its link lines.
+  const includePortalLinks = options?.includePortalLinks !== false;
   const isMorning = getCairoHour() < 12;
   const greeting = `السلام عليكم ورحمة الله وبركاته، ${isMorning ? 'صباح الخير يا فندم 👋' : 'مساء الخير يا فندم 👋'}`;
 
@@ -147,8 +162,9 @@ export function buildMorningReminderMessage(
   // every child with a token gets their own "رابط المتابعة لـ <name>: <link>"
   // line from their own token. A child without a token simply gets no line —
   // the send is never blocked. Appended at the end, so the queue preview
-  // shows the line(s) exactly as they will be sent.
-  const portalLinkLines = entries
+  // shows the line(s) exactly as they will be sent. Skipped entirely for
+  // group messages (includePortalLinks: false) — see above.
+  const portalLinkLines = !includePortalLinks ? [] : entries
     .map((entry) => {
       const link = buildParentPortalLinkForStudent(entry.student.id);
       if (!link) return null;
@@ -156,6 +172,25 @@ export function buildMorningReminderMessage(
     })
     .filter((line): line is string => line !== null);
   return [greeting, blocks.join('\n\n'), closing, portalLinkLines.join('\n')].filter(Boolean).join('\n');
+}
+
+/**
+ * One combined lesson-time message for a whole WhatsApp group (all
+ * children of one lesson group, one block per child — same merged format
+ * as the siblings message). Portal links are NEVER included: the group
+ * chat is visible to other parents, so each child's personal portal
+ * link is 1:1 only. Lesson (Zoom/Meet) links ARE included — they belong
+ * to the lesson, not to one child.
+ */
+export function buildGroupReminderMessage(
+  entries: MorningReminderEntry[],
+  profile: TeacherProfile,
+  options?: { language?: 'ar' | 'en' | 'de' }
+): string {
+  return buildMorningReminderMessage(entries, profile, {
+    language: options?.language,
+    includePortalLinks: false
+  });
 }
 
 /**

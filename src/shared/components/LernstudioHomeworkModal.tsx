@@ -1633,8 +1633,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 font-sans" dir="rtl">
-      <div className="bg-surface border border-surface-border rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[92vh] text-text-main">
+    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-start justify-center p-0 sm:p-4 font-sans" dir="rtl">
+      <div className="bg-surface border border-surface-border rounded-b-2xl sm:rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[96vh] sm:max-h-[92vh] text-text-main">
         
         {/* Header (Glück Standard - Mobile Responsive) */}
         <div className="px-4 py-3 sm:px-5 sm:py-3.5 border-b border-surface-border flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-surface">
@@ -1752,7 +1752,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         )}
 
         {/* Modal Body */}
-        <div ref={modalBodyRef} className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
+        <div ref={modalBodyRef} className="p-4 pb-24 sm:p-6 sm:pb-6 overflow-y-auto flex-1 space-y-4">
           
           {activeTab === 'create' ? (
             !createdShareLink ? (

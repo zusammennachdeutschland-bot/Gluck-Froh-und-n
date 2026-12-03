@@ -11,6 +11,8 @@ import {
 import { 
   buildQueueMessageForStudent, 
   buildMorningReminderMessage,
+  buildGroupReminderMessage,
+  getMorningStudentDisplayName,
   MorningReminderEntry,
   QueueTemplateType, 
   getSavedQueueProgress, 
@@ -27,6 +29,7 @@ import {
   hashQueueStudentIds,
   filterMorningLessons,
   getMorningParentKey,
+  groupMorningEntriesByParent,
   recordMorningReminderSent,
   getMorningSentForDate,
   buildPaymentReminderMessage,
@@ -389,6 +392,16 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     pendingDispatchId?: string;
     pendingDispatchKind?: PendingDispatchKind;
   } | null>(null);
+  // Group send — one combined message to the lesson group's WhatsApp
+  // group instead of per-student sends. Same BUG-07 confirm pattern as
+  // the individual send: opening WhatsApp is NOT a send.
+  const [pendingGroupSendConfirm, setPendingGroupSendConfirm] = useState<{
+    groupId: string;
+    groupName: string;
+    studentIds: string[];
+    dateStr: string;
+    timeStr: string;
+  } | null>(null);
   // MCP — pending dispatch outbox (prepare_parent_reports /
   // send_payment_reminder QUEUE ONLY). Loaded on open / date change;
   // the section below renders the visible entries.
@@ -593,15 +606,95 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   const morningZoomBlocked = morningZoomBlockedEntries.length > 0;
   const morningZoomBlockedNames = morningZoomBlockedEntries.map(e => e.student.name).join('، ');
 
+  // --- Group send: the active lesson's whole WhatsApp group ---
+  // Every queue student whose lesson belongs to the active lesson's
+  // group (one WhatsApp group per lesson group — Group.whatsAppGroupLink,
+  // the same stored invite link LessonReminderModal opens). Only students
+  // still pending in this queue are listed: already-sent or skipped
+  // members are never re-covered, so a group send can never double-count
+  // them. The combined message is one reminder block per child (same
+  // merged format as the siblings message) and NEVER carries portal
+  // links (1:1 only — privacy: the group chat is visible to other
+  // parents). 'all' mode is excluded: its lessons span many days, so a
+  // single "today's times" group message would be wrong there.
+  const activeLessonGroup = useMemo(() => {
+    const gid = activeStudentLesson.groupId;
+    if (gid) {
+      const found = (groups || []).find(g => g.id === gid);
+      if (found) return found;
+    }
+    return targetGroup;
+  }, [activeStudentLesson, groups, targetGroup]);
+
+  // Canonical meeting link for one lesson, in both modes (morning mode
+  // reads the pre-resolved morning map; otherwise the same resolver).
+  const resolveLessonMeetingLink = useCallback((ls: Lesson): string => {
+    if (ls.type !== 'online') return '';
+    if (morningMode) return morningMeetingLinks[ls.id] || '';
+    const grp = (groups || []).find(g => g.id === ls.groupId) || targetGroup;
+    try {
+      return resolveCanonicalZoomLinkStatus({
+        group: grp ?? null,
+        groupId: ls.groupId,
+        lesson: ls,
+        groupWeeklySessions
+      }).url || '';
+    } catch {
+      return '';
+    }
+  }, [morningMode, morningMeetingLinks, groups, targetGroup, groupWeeklySessions]);
+
+  const groupSendEntries: MorningReminderEntry[] = useMemo(() => {
+    if (!activeStudent || !activeLessonGroup || effectiveDateStr === 'all') return [];
+    const gid = activeLessonGroup.id;
+    return queueStudents
+      .filter(st => {
+        if (sentMap[st.id] || skippedSet.has(st.id)) return false;
+        const ls = studentLessonMap[st.id];
+        return Boolean(ls) && ls.groupId === gid;
+      })
+      .map(st => {
+        const ls = studentLessonMap[st.id] || fallbackSyntheticLesson;
+        return {
+          student: st,
+          lesson: ls,
+          group: activeLessonGroup,
+          meetingLink: resolveLessonMeetingLink(ls)
+        };
+      });
+  }, [activeStudent, activeLessonGroup, effectiveDateStr, queueStudents, studentLessonMap, fallbackSyntheticLesson, sentMap, skippedSet, resolveLessonMeetingLink]);
+
+  // Same Zoom-link gate as the individual morning send, scoped to the
+  // group: any online lesson of the group without a synced link blocks
+  // the group send, so no child in the group message can silently lose
+  // its link line.
+  const groupSendZoomBlockedEntries = useMemo(
+    () => groupSendEntries.filter(e => e.lesson.type === 'online' && !e.meetingLink),
+    [groupSendEntries]
+  );
+  const groupSendZoomBlocked = groupSendZoomBlockedEntries.length > 0;
+  const groupSendZoomBlockedNames = groupSendZoomBlockedEntries.map(e => getMorningStudentDisplayName(e.student, language)).join('، ');
+
+  const groupSendMessageText = useMemo(() => {
+    if (groupSendEntries.length === 0) return '';
+    return buildGroupReminderMessage(groupSendEntries, profile, { language });
+  }, [groupSendEntries, profile, language]);
+
   // Label for the send button / confirm banner: in morning mode with a
   // merged sibling group, the message goes to the shared parent, not one child.
+  // The name uses the SAME language-aware display name the message
+  // builders use (de/en: certificateName / displayNameEn / nameEn, else
+  // the stored name) — never the raw stored name: a stored Arabic name
+  // ("بانا") embedded mid-German-sentence is misread at phone size as a
+  // Latin name ("Lily"), while the message itself addresses "Bana".
+  // Button and message can never name different recipients now.
   const sendTargetDisplayName = morningMode && morningGroupEntries.length > 1
     ? _t(
-        `ولي أمر ${morningGroupEntries.map(e => e.student.name).join(' و ')}`,
-        `the parent of ${morningGroupEntries.map(e => e.student.name).join(' & ')}`,
-        `die Eltern von ${morningGroupEntries.map(e => e.student.name).join(' & ')}`
+        `ولي أمر ${morningGroupEntries.map(e => getMorningStudentDisplayName(e.student, language)).join(' و ')}`,
+        `the parent of ${morningGroupEntries.map(e => getMorningStudentDisplayName(e.student, language)).join(' & ')}`,
+        `die Eltern von ${morningGroupEntries.map(e => getMorningStudentDisplayName(e.student, language)).join(' & ')}`
       )
-    : activeStudent?.name || '';
+    : activeStudent ? getMorningStudentDisplayName(activeStudent, language) : '';
 
   // Resolve message for any queue student (strictly isolated personal
   // previous HW result + valid current HW short link). Shared by the active
@@ -882,7 +975,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     // a fast double-click used to open two wa.me tabs and write two
     // Morning_Reminder_*.txt files. The ref check is synchronous, so the
     // second invocation sees it before the first await yields.
-    if (isSendingRef.current || isSending || pendingSendConfirm) return;
+    if (isSendingRef.current || isSending || pendingSendConfirm || pendingGroupSendConfirm) return;
     isSendingRef.current = true;
     setIsSending(true);
     try {
@@ -951,6 +1044,111 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     }
   };
 
+  // GROUP SEND — one combined message to the lesson group's WhatsApp
+  // group (LessonReminderModal's mechanism, reused here): copy the text,
+  // then open the group's stored invite link (Group.whatsAppGroupLink),
+  // or wa.me with the prefilled text when no link is stored yet so the
+  // teacher picks the group by hand. Opening WhatsApp is NOT a send —
+  // the teacher confirms below, and only then is the whole group marked
+  // sent (see handleConfirmGroupSent).
+  const handleSendGroup = async () => {
+    if (!activeLessonGroup || groupSendEntries.length < 2) return;
+    if (isSendingRef.current || isSending || pendingSendConfirm || pendingGroupSendConfirm) return;
+    isSendingRef.current = true;
+    setIsSending(true);
+    try {
+      const textToSend = groupSendMessageText;
+
+      // 1. Copy to clipboard
+      try {
+        await navigator.clipboard.writeText(textToSend);
+        setCopiedNotice(true);
+        setTimeout(() => setCopiedNotice(false), 2000);
+      } catch (e) {
+        console.warn('Clipboard write failed:', e);
+      }
+
+      // 2. Save one copy to the phone (same folder as queue reports)
+      const reportDate = effectiveDateStr === 'all' ? activeStudentLesson.date : effectiveDateStr;
+      try {
+        await saveToPhoneSubfolderAndRegister({
+          title: `تذكير جروب (واتساب): ${activeLessonGroup.name}`,
+          fileName: `Group_Reminder_${activeLessonGroup.id}_${reportDate || getLocalDateStr()}.txt`,
+          category: 'parent_reports',
+          actionType: 'whatsapp',
+          format: 'txt',
+          textContent: textToSend,
+          groupId: activeLessonGroup.id,
+          groupName: activeLessonGroup.name,
+          recipientPhone: ''
+        });
+        setSaveError(null);
+      } catch (e) {
+        console.warn('Saving group reminder copy to phone failed:', e);
+        setSaveError(_t('تعذّر حفظ نسخة رسالة الجروب على الهاتف — يمكنك إرسال الرسالة، لكن النسخة المحفوظة غير مضمونة.', 'Could not save a copy of the group message on the phone — you can still send the message, but the saved copy is not guaranteed.', 'Kopie der Gruppennachricht konnte nicht auf dem Handy gespeichert werden – du kannst die Nachricht trotzdem senden.'));
+      }
+
+      // 3. Open the WhatsApp group (stored invite link, else wa.me with
+      // the prefilled text so the teacher picks the group by hand).
+      const groupLink = (activeLessonGroup.whatsAppGroupLink || '').trim();
+      window.open(groupLink || buildWhatsAppUrl('', textToSend), '_blank');
+
+      const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setPendingGroupSendConfirm({
+        groupId: activeLessonGroup.id,
+        groupName: activeLessonGroup.name,
+        studentIds: groupSendEntries.map(e => e.student.id),
+        dateStr: effectiveDateStr === 'all' ? activeStudentLesson.date : effectiveDateStr,
+        timeStr
+      });
+    } finally {
+      isSendingRef.current = false;
+      setIsSending(false);
+    }
+  };
+
+  // CONFIRM-GROUP-SENT — runs only after the teacher confirms they
+  // actually sent the group message. Marks EVERY student the group
+  // message covered as sent in the queue progress (sentMap + queue
+  // store), so the group is never re-offered as individuals afterwards
+  // and the progress can never double-count them. Morning mode
+  // additionally records one morning record PER PARENT contact (siblings
+  // share one) — exactly like the merged-sibling confirm — so the
+  // morning button hides once every parent is covered. Non-morning mode
+  // deliberately records NO parent-report dispatch: the group message
+  // is a time confirmation, not a report.
+  const handleConfirmGroupSent = () => {
+    if (!pendingGroupSendConfirm) return;
+    const { studentIds, dateStr, timeStr } = pendingGroupSendConfirm;
+    const newSent = { ...sentMap };
+    studentIds.forEach(id => { newSent[id] = timeStr; });
+    const newSkipped = new Set<string>(skippedSet);
+    studentIds.forEach(id => newSkipped.delete(id));
+
+    setSentMap(newSent);
+    setSkippedSet(newSkipped);
+    syncToStorage(newSent, newSkipped);
+
+    if (morningMode) {
+      const groupStudents = studentIds
+        .map(id => queueStudents.find(s => s.id === id))
+        .filter((s): s is Student => Boolean(s));
+      groupMorningEntriesByParent(
+        groupStudents.map(student => ({ student })),
+        effectiveRecipientTarget
+      ).forEach(({ parentKey, entries }) => {
+        recordMorningReminderSent(parentKey, entries.map(e => e.student.id), dateStr, timeStr);
+      });
+    }
+
+    try {
+      playLernstudioSound('combo_ding');
+    } catch {}
+
+    setPendingGroupSendConfirm(null);
+    advanceToNextPending(currentIndex, newSent, newSkipped);
+  };
+
   // IDEA 12 — "Copy only" for one row: copy that student's message text
   // to the clipboard WITHOUT opening WhatsApp and WITHOUT marking anything
   // as sent (no wa.me, no save-to-phone, no pendingSendConfirm, no
@@ -977,7 +1175,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   const handleSendPendingDispatch = async (entry: PendingDispatchMessage) => {
     // Same busy guard as the main send: no second send while one is in
     // flight or waiting for its "yes, sent" confirmation.
-    if (isSendingRef.current || isSending || pendingSendConfirm) return;
+    if (isSendingRef.current || isSending || pendingSendConfirm || pendingGroupSendConfirm) return;
     const contact = getPendingDispatchContact(entry);
     const phoneToUse = contact.cleanForUrl || contact.contact;
     if (!phoneToUse) return;
@@ -1265,7 +1463,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, activeStudent, activeMessageText, editedPreviewText, isEditingActiveMessage, activeContact, currentIndex, sentMap, skippedSet]);
+  }, [isOpen, activeStudent, activeMessageText, editedPreviewText, isEditingActiveMessage, activeContact, currentIndex, sentMap, skippedSet, pendingGroupSendConfirm]);
 
   if (!isOpen) return null;
 
@@ -1284,46 +1482,52 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
         <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-300 dark:bg-slate-600" aria-hidden="true" />
         {/* COMPACT TOP HEADER (< 85px total height) */}
         <div className="bg-surface px-2.5 py-2 sm:px-4 sm:py-2 border-b border-surface-border shrink-0 space-y-1">
-          {/* Top Title & Progress Counter */}
+          {/* Top Title & Close — the title owns the whole row, so a long
+              German title ("Heutige Termine bestätigen") can never crowd
+              or clip the progress pill or the X: the pill moved down next
+              to the progress bar it describes, and the X gets a real
+              36px tap target. */}
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
               <div className="p-1.5 bg-primary/15 text-primary rounded-lg shrink-0">
                 <Flame className="w-4 h-4" />
               </div>
-              <div className="min-w-0 flex items-center gap-2 flex-wrap">
-                <h2 className="text-xs sm:text-sm font-black text-text-main truncate">
-                  {morningMode
-                    ? _t('🌅 تأكيد مواعيد اليوم', '🌅 Confirm Today\'s Lessons', '🌅 Heutige Termine bestätigen')
-                    : _t('طابور الواتساب ⚡', 'WhatsApp Queue ⚡', 'WhatsApp-Warteschlange ⚡')}
-                </h2>
-                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-primary/15 text-primary">
-                  {sentCount}/{totalCount} ({percentComplete}%)
-                </span>
-                {alreadyDispatchedCount > 0 && (
-                  <span className="text-[10px] font-bold text-primary bg-primary/10 px-1.5 py-0.2 rounded-md hidden sm:inline-flex items-center gap-1">
-                    <CheckCircle2 className="w-3 h-3" />
-                    <span>متزامن: {alreadyDispatchedCount} مرسل</span>
-                  </span>
-                )}
-              </div>
+              <h2 className="text-xs sm:text-sm font-black text-text-main truncate min-w-0 flex-1">
+                {morningMode
+                  ? _t('🌅 تأكيد مواعيد اليوم', '🌅 Confirm Today\'s Lessons', '🌅 Heutige Termine bestätigen')
+                  : _t('طابور الواتساب ⚡', 'WhatsApp Queue ⚡', 'WhatsApp-Warteschlange ⚡')}
+              </h2>
             </div>
 
             <button
               type="button"
               onClick={onClose}
-              className="p-1 text-text-muted hover:text-text-main hover:bg-surface-hover rounded-lg border border-surface-border transition-all cursor-pointer shrink-0"
+              className="p-2 w-9 h-9 flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover rounded-lg border border-surface-border transition-all cursor-pointer shrink-0"
               title={t('auto_cancel')}
+              aria-label={t('auto_cancel')}
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Slim Progress Bar */}
-          <div className="w-full bg-slate-200 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
-            <div 
-              className="bg-primary h-1.5 rounded-full transition-all duration-300"
-              style={{ width: `${percentComplete}%` }}
-            />
+          {/* Slim Progress Bar + Counter (the pill lives here now, next
+              to the bar it describes — never next to the title). */}
+          <div className="flex items-center gap-2">
+            <div className="flex-1 bg-slate-200 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
+              <div 
+                className="bg-primary h-1.5 rounded-full transition-all duration-300"
+                style={{ width: `${percentComplete}%` }}
+              />
+            </div>
+            <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-primary/15 text-primary shrink-0 whitespace-nowrap">
+              {sentCount}/{totalCount} ({percentComplete}%)
+            </span>
+            {alreadyDispatchedCount > 0 && (
+              <span className="text-[10px] font-bold text-primary bg-primary/10 px-1.5 py-0.2 rounded-md hidden sm:inline-flex items-center gap-1 shrink-0 whitespace-nowrap">
+                <CheckCircle2 className="w-3 h-3" />
+                <span>متزامن: {alreadyDispatchedCount} مرسل</span>
+              </span>
+            )}
           </div>
 
           {/* STREAMLINED CONTROL STRIP: Date + Session + Template + Recipient (Single Row) */}
@@ -1717,9 +1921,9 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                   <button
                     type="button"
                     onClick={handleSendAndAdvance}
-                    disabled={!activeContact.hasContact || morningZoomBlocked || isSending || Boolean(pendingSendConfirm)}
+                    disabled={!activeContact.hasContact || morningZoomBlocked || isSending || Boolean(pendingSendConfirm) || Boolean(pendingGroupSendConfirm)}
                     className={`w-full py-2.5 px-3 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md active:scale-98 ${
-                      activeContact.hasContact && !morningZoomBlocked && !isSending && !pendingSendConfirm
+                      activeContact.hasContact && !morningZoomBlocked && !isSending && !pendingSendConfirm && !pendingGroupSendConfirm
                         ? sentMap[activeStudent.id]
                           ? 'bg-primary hover:bg-primary-hover text-white'
                           : 'bg-primary hover:bg-primary-hover text-white'
@@ -1727,7 +1931,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                     }`}
                   >
                     <Send className="w-4 h-4 shrink-0 stroke-[2.5]" />
-                    <span>
+                    <span dir="auto">
                       {sentMap[activeStudent.id]
                         ? _t(
                             `🔄 إعادة إرسال لـ ${sendTargetDisplayName} والتالي`,
@@ -1775,6 +1979,84 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                         <button
                           type="button"
                           onClick={() => setPendingSendConfirm(null)}
+                          className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
+                        >
+                          {_t('❌ لا، لم أرسل بعد', '❌ No, not yet', '❌ Nein, noch nicht')}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* GROUP SEND — one combined message to the lesson
+                      group's WhatsApp group instead of per-student sends.
+                      Same mechanism as LessonReminderModal: the group's
+                      stored invite link, wa.me fallback when none is
+                      stored. Never carries portal links (1:1 only).
+                      Shown only while at least two group members are
+                      still pending — sent/skipped members are never
+                      re-covered. */}
+                  {activeLessonGroup && groupSendEntries.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={handleSendGroup}
+                      disabled={groupSendZoomBlocked || isSending || Boolean(pendingSendConfirm) || Boolean(pendingGroupSendConfirm)}
+                      className={`w-full py-2.5 px-2 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md active:scale-98 ${
+                        !groupSendZoomBlocked && !isSending && !pendingSendConfirm && !pendingGroupSendConfirm
+                          ? 'bg-primary/10 dark:bg-primary/20 text-primary border-2 border-primary/40 hover:bg-primary/20'
+                          : 'bg-slate-300 dark:bg-slate-700 text-slate-500 cursor-not-allowed'
+                      }`}
+                    >
+                      <Users className="w-4 h-4 shrink-0 stroke-[2.5]" />
+                      <span dir="auto" className="truncate min-w-0">
+                        {_t(
+                          `إرسال للجروب مرة واحدة • ${groupSendEntries.length} طلاب`,
+                          `Send to the whole group at once • ${groupSendEntries.length} students`,
+                          `An WhatsApp-Gruppe senden • ${groupSendEntries.length} Schüler`
+                        )}
+                      </span>
+                    </button>
+                  )}
+                  {activeLessonGroup && groupSendEntries.length > 1 && !(activeLessonGroup.whatsAppGroupLink || '').trim() && (
+                    <p className="text-[11px] font-bold text-text-muted text-center">
+                      {_t('لا يوجد لينك جروب محفوظ — سيفتح واتساب بالنص جاهزاً لاختيار الجروب. (احفظ اللينك من تذكير الحصة أو إدارة الجروب)', 'No group link saved yet — WhatsApp opens with the text ready so you can pick the group. (Save the link from the lesson reminder or group settings)', 'Kein Gruppenlink hinterlegt – WhatsApp öffnet sich mit dem Text zur Auswahl. (Link in der Lektionserinnerung oder den Gruppeneinstellungen speichern)')}
+                    </p>
+                  )}
+                  {activeLessonGroup && groupSendEntries.length > 1 && groupSendZoomBlocked && (
+                    <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl px-2.5 py-2 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                      <span className="text-xs font-bold text-amber-800 dark:text-amber-200">
+                        {_t(
+                          `لا يوجد لينك حصة متزامن للحصص الأونلاين الخاصة بـ ${groupSendZoomBlockedNames} — زامن جلسات Zoom من إدارة Zoom أولاً.`,
+                          `No synced lesson link for the online lessons of ${groupSendZoomBlockedNames} — sync the Zoom sessions from Zoom Manager first.`,
+                          `Kein synchronisierter Link für die Online-Stunden von ${groupSendZoomBlockedNames} – synchronisieren Sie die Zoom-Sitzungen zuerst im Zoom-Manager.`
+                        )}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* BUG-07 pattern for the group send: opening WhatsApp
+                      is NOT a send — the teacher confirms the actual send
+                      here, and only then is the whole group marked sent. */}
+                  {pendingGroupSendConfirm && (
+                    <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl p-2.5 space-y-2">
+                      <p className="text-xs font-bold text-amber-800 dark:text-amber-200">
+                        {_t(
+                          `هل أرسلت رسالة الجروب لـ ${pendingGroupSendConfirm.groupName} على واتساب فعلاً؟ (سيُسجَّل إرسال لكل طلاب الجروب — ${pendingGroupSendConfirm.studentIds.length} طلاب)`,
+                          `Did you actually send the group message to ${pendingGroupSendConfirm.groupName} on WhatsApp? (All ${pendingGroupSendConfirm.studentIds.length} group students will be marked as sent)`,
+                          `Hast du die Gruppennachricht an ${pendingGroupSendConfirm.groupName} wirklich über WhatsApp gesendet? (Alle ${pendingGroupSendConfirm.studentIds.length} Gruppenschüler werden als gesendet markiert)`
+                        )}
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleConfirmGroupSent}
+                          className="flex-1 py-1.5 px-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer"
+                        >
+                          {_t('✅ نعم، تم الإرسال', '✅ Yes, sent', '✅ Ja, gesendet')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingGroupSendConfirm(null)}
                           className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
                         >
                           {_t('❌ لا، لم أرسل بعد', '❌ No, not yet', '❌ Nein, noch nicht')}

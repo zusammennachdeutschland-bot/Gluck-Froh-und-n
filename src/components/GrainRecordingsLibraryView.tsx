@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   RefreshCw,
   Search,
@@ -60,11 +60,20 @@ import {
 import { GrainRecordingDetailsSheet } from './GrainRecordingDetailsSheet';
 import { GroupProfileModal } from './GroupProfileModal';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
+import { Pagination } from './common/Pagination';
 
 type Translator = (ar: string, en: string, de: string) => string;
 
-const INITIAL_VISIBLE_COUNT = 40;
-const LOAD_MORE_STEP = 40;
+// Grain library pager: 10 recording cards per page.
+export const GRAIN_LIBRARY_PAGE_SIZE = 10;
+
+// Clamp a requested page into the existing range (same semantics as
+// clampLibraryPage in LernstudioView): a filter/search that shrinks the
+// list must never leave the view on an empty "page 3 of 1".
+export function clampGrainLibraryPage(currentPage: number, totalPages: number): number {
+  const safeTotal = Math.max(1, totalPages);
+  return Math.min(Math.max(1, currentPage), safeTotal);
+}
 
 function formatCompactDate(dateYmd: string, language: string): string {
   if (!dateYmd || !/^\d{4}-\d{2}-\d{2}$/.test(dateYmd)) return dateYmd || '—';
@@ -476,9 +485,8 @@ export const GrainRecordingsLibraryView: React.FC = () => {
   const [dateFilter, setDateFilter] = useState('');
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
 
-  // Windowed pagination for 100s of recordings
-  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT);
-  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+  // Pager for the recording list: 10 cards per page.
+  const [currentPage, setCurrentPage] = useState(1);
 
   // Contextual Sheets & Modals
   const [detailsEntryId, setDetailsEntryId] = useState<string | null>(null);
@@ -567,31 +575,25 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     [libraryEntries, searchQuery, statusFilter, groupFilter, studentFilter, dateFilter, students]
   );
 
-  // Reset visible window when filters change
+  // Reset to page 1 whenever any filter/search changes.
   useEffect(() => {
-    setVisibleCount(INITIAL_VISIBLE_COUNT);
+    setCurrentPage(1);
   }, [searchQuery, statusFilter, groupFilter, studentFilter, dateFilter]);
 
-  // Smooth incremental loading when scrolling large libraries
-  useEffect(() => {
-    if (visibleCount >= filteredEntries.length) return;
-    const el = loadMoreRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setVisibleCount((prev) => Math.min(filteredEntries.length, prev + LOAD_MORE_STEP));
-        }
-      },
-      { rootMargin: '240px' }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [visibleCount, filteredEntries.length]);
+  // Pagination is computed from the FILTERED list, so the status tabs,
+  // search, advanced filters and date filter all compose with the pager.
+  // A filter that shrinks the list clamps the page back into range
+  // instead of landing on an empty page.
+  const totalPages = Math.max(1, Math.ceil(filteredEntries.length / GRAIN_LIBRARY_PAGE_SIZE));
+  const safePage = clampGrainLibraryPage(currentPage, totalPages);
 
   const visibleEntries = useMemo(
-    () => filteredEntries.slice(0, visibleCount),
-    [filteredEntries, visibleCount]
+    () =>
+      filteredEntries.slice(
+        (safePage - 1) * GRAIN_LIBRARY_PAGE_SIZE,
+        safePage * GRAIN_LIBRARY_PAGE_SIZE
+      ),
+    [filteredEntries, safePage]
   );
 
   const entryById = useMemo(() => {
@@ -1365,30 +1367,19 @@ export const GrainRecordingsLibraryView: React.FC = () => {
               </table>
             </div>
 
-            {/* Smooth Incremental Loading Footer for Large Libraries */}
-            {visibleCount < filteredEntries.length && (
-              <div
-                ref={loadMoreRef}
-                className="p-3 border-t border-surface-border flex items-center justify-center"
-              >
-                <button
-                  type="button"
-                  onClick={() =>
-                    setVisibleCount((prev) => Math.min(filteredEntries.length, prev + LOAD_MORE_STEP))
-                  }
-                  className="min-h-[44px] px-4 rounded-xl border border-surface-border bg-background hover:bg-surface-hover text-xs font-semibold text-text-main tabular-nums cursor-pointer"
-                >
-                  {tr(
-                    `عرض المزيد (${visibleEntries.length} من ${filteredEntries.length})`,
-                    `Load more (${visibleEntries.length} of ${filteredEntries.length})`,
-                    `Mehr laden (${visibleEntries.length} von ${filteredEntries.length})`
-                  )}
-                </button>
-              </div>
-            )}
           </>
         )}
       </section>
+
+      {/* Pager below the list (10 cards per page; hidden when one page fits) */}
+      <Pagination
+        currentPage={safePage}
+        totalPages={totalPages}
+        totalItems={filteredEntries.length}
+        pageSize={GRAIN_LIBRARY_PAGE_SIZE}
+        onPageChange={setCurrentPage}
+        itemName={tr('تسجيل', 'recordings', 'Aufzeichnungen')}
+      />
 
       {/* Contextual Overflow Action Sheet */}
       <GrainOverflowActionSheet

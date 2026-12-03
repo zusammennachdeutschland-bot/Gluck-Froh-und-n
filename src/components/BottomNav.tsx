@@ -27,14 +27,14 @@ export const BottomNav: React.FC = () => {
   
   const [seenDueCount, setSeenDueCount] = useState(0);
 
-  // Liquid-glass dock pill (2026-12-02, approved preview): ONE shared 40px
-  // glass pill glides between tabs instead of one fading pill per tab
-  // (the old per-tab pills only faded in/out, so the bar looked static).
-  // Position is measured from the button rects — direction-independent,
-  // so it works in RTL exactly like in LTR.
+  // Liquid-glass dock pill: ONE shared 40px glass pill that moves
+  // between tabs with a very light, very quick shift (2026-12-03: the
+  // user rejected the 480 ms travelling pill — no glide, no scale games,
+  // no trail; the pill just hops to the new tab in 140 ms). Position is
+  // measured from the button rects — direction-independent, so it works
+  // in RTL exactly like in LTR.
   const dockRef = useRef<HTMLDivElement>(null);
   const pillRef = useRef<HTMLDivElement>(null);
-  const trailRef = useRef<HTMLDivElement>(null);
   const tabButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const pillXRef = useRef<number | null>(null);
   const dockMountedRef = useRef(false);
@@ -58,14 +58,14 @@ export const BottomNav: React.FC = () => {
       pill.getAnimations().forEach((a) => a.cancel());
       pill.style.transform = `translateX(${x}px)`;
     }
-    const trail = trailRef.current;
-    if (trail) trail.style.transform = `translateX(${x}px)`;
   };
 
-  const glidePillTo = (to: number) => {
-    const from = pillXRef.current;
+  // Light, quick reposition (2026-12-03): the pill shifts to the new tab
+  // in 140 ms, translateX only, ease-out — no glide, no scale games, no
+  // trail, no settling wobble. Feels instant but not jarring.
+  const movePillTo = (to: number) => {
     const pill = pillRef.current;
-    if (!pill || from === null || from === to) {
+    if (!pill) {
       placePillInstantly(to);
       return;
     }
@@ -73,26 +73,26 @@ export const BottomNav: React.FC = () => {
       placePillInstantly(to);
       return;
     }
-    const dir = Math.sign(to - from);
-    const dist = Math.abs(to - from);
-    const stretch = Math.min(1.45, 1 + dist / 320); // farther = more liquid stretch
-    const over = Math.min(10, 4 + dist / 40); // overshoot past the target
+    // Start from the pill's live visual position so a mid-flight re-tap
+    // never snaps it back to the previous target.
+    const running = pill.getAnimations().find((a) => a.playState === 'running');
+    const from = running !== undefined
+      ? new DOMMatrixReadOnly(getComputedStyle(pill).transform).e
+      : pillXRef.current;
+    if (from === null || from === to) {
+      placePillInstantly(to);
+      return;
+    }
     pillXRef.current = to;
-    // Trail lags behind on its slower CSS transition -> liquid smear.
-    const trail = trailRef.current;
-    if (trail) trail.style.transform = `translateX(${to}px)`;
     pill.getAnimations().forEach((a) => a.cancel());
     // Final resting spot, already in place once the WAAPI fill ends.
     pill.style.transform = `translateX(${to}px)`;
     pill.animate(
       [
-        { transform: `translateX(${from}px) scale(1, 1)`, easing: 'cubic-bezier(.22,1,.36,1)' },
-        { transform: `translateX(${from + (to - from) * 0.45}px) scale(${stretch}, 1)`, offset: 0.38, easing: 'cubic-bezier(.22,1,.36,1)' },
-        { transform: `translateX(${to + dir * over}px) scale(0.94, 1.06)`, offset: 0.68, easing: 'cubic-bezier(.22,1,.36,1)' },
-        { transform: `translateX(${to - dir * over * 0.35}px) scale(1.03, 0.97)`, offset: 0.85, easing: 'cubic-bezier(.22,1,.36,1)' },
-        { transform: `translateX(${to}px) scale(1, 1)`, offset: 1 },
+        { transform: `translateX(${from}px)` },
+        { transform: `translateX(${to}px)` },
       ],
-      { duration: 480, fill: 'forwards' }
+      { duration: 140, easing: 'ease-out', fill: 'forwards' }
     );
   };
 
@@ -105,12 +105,12 @@ export const BottomNav: React.FC = () => {
       if (x !== null) placePillInstantly(x);
     }
     dockMountedRef.current = true;
-    // Mount only — later activeTab changes glide via the effect below.
+    // Mount only — later activeTab changes move the pill via the effect below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Tab changes (dock tap or programmatic navigation) glide the pill.
-  // The <1px guard keeps re-renders during a glide from cancelling it.
+  // Tab changes (dock tap or programmatic navigation) shift the pill.
+  // The <1px guard keeps re-renders during a shift from cancelling it.
   useEffect(() => {
     if (!dockMountedRef.current) return;
     const btn = tabButtonRefs.current.get(activeTab);
@@ -118,12 +118,12 @@ export const BottomNav: React.FC = () => {
     const x = pillCenterX(btn);
     if (x === null) return;
     if (pillXRef.current !== null && Math.abs(x - pillXRef.current) < 1) return;
-    glidePillTo(x);
+    movePillTo(x);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, bottomNavOrder]);
 
   // Layout shifts (rotation, window resize) re-seat the pill instantly —
-  // never mid-glide from a stale position.
+  // never mid-shift from a stale position.
   useEffect(() => {
     const onResize = () => {
       const btn = tabButtonRefs.current.get(activeTab);
@@ -230,17 +230,17 @@ export const BottomNav: React.FC = () => {
 
   const handleTabClick = (tabId: string, btn: HTMLButtonElement) => {
     if (tabId === activeTab) return;
-    // Tapped icon pops as the pill arrives (spring, like the preview).
+    // Tapped icon gives a quick subtle pulse (2026-12-03: the old 420 ms
+    // spring pop went with the rejected travelling pill).
     if (!prefersReducedMotion()) {
       const svg = btn.querySelector('svg');
       svg?.animate(
         [
           { transform: 'scale(1)' },
-          { transform: 'scale(1.32)', offset: 0.45 },
-          { transform: 'scale(0.94)', offset: 0.7 },
+          { transform: 'scale(1.15)', offset: 0.5 },
           { transform: 'scale(1)' },
         ],
-        { duration: 420, easing: 'cubic-bezier(.34,1.56,.64,1)' }
+        { duration: 200, easing: 'ease-out' }
       );
     }
     setActiveTab(tabId as any);
@@ -256,13 +256,7 @@ export const BottomNav: React.FC = () => {
             className="w-full bg-white/[0.06] dark:bg-black/[0.12] backdrop-blur-[6px] backdrop-saturate-125 border border-white/30 dark:border-white/10 rounded-[26px] shadow-[0_8px_30px_0_rgba(0,0,0,0.04),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_8px_30px_0_rgba(0,0,0,0.25),inset_0_1px_1px_0_rgba(255,255,255,0.08)] px-1 sm:px-2 py-1.5 sm:py-2 flex items-center justify-center gap-0 sm:gap-0.5 pointer-events-auto relative overflow-hidden transition-colors duration-200"
             style={{ WebkitBackdropFilter: 'blur(6px) saturate(125%)' }}
           >
-            {/* Liquid-glass trail: blurred accent smear lagging behind the pill */}
-            <div
-              ref={trailRef}
-              aria-hidden="true"
-              className="liquid-glass-trail pointer-events-none absolute left-0 top-1/2 -mt-5 h-10 w-10 rounded-full z-[1]"
-            />
-            {/* Liquid-glass pill: ONE shared pill that glides between tabs */}
+            {/* Liquid-glass pill: ONE shared pill that shifts between tabs */}
             <div
               ref={pillRef}
               aria-hidden="true"

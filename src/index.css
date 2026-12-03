@@ -105,13 +105,25 @@
     }
   }
 
+  /* No `forwards` fill here — deliberately. The `forwards` fill used to
+     retain the `to` keyframe's transform forever, and a retained transform
+     (even `translateY(0)`, even `transform: none` — Chromium computes a
+     filled `none` as an identity matrix) turns this wrapper into a
+     permanent containing block + stacking context for `position: fixed`
+     descendants (CSS Transforms §3). Every modal opened from a mobile tab
+     was then centred in the WHOLE (tall, scrollable) tab page instead of
+     the viewport, and the floating dock (z-40, root context) painted OVER
+     the modal's own z-50. Without the fill the element returns to its
+     natural styles after the 0.25s slide-in (opacity 1, transform none),
+     so fixed modals are viewport-relative again; the slide-in look is
+     unchanged. (2026-12-03 center-fix; verified in a Playwright replica.) */
   .animate-tab-switch {
-    animation: tabSwitchIn 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    animation: tabSwitchIn 0.25s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
-  /* Liquid-glass dock pill (2026-12-02, approved preview): one shared
-     40px pill glides between tabs; accent-tinted glass, follows the
-     user's chosen accent via --primary. */
+  /* Liquid-glass dock pill: one shared 40px pill; accent-tinted glass,
+     follows the user's chosen accent via --primary. It moves between
+     tabs with a light 140 ms shift (2026-12-03) — no glide, no trail. */
   .liquid-glass-pill {
     background:
       linear-gradient(180deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0.12) 38%, rgba(255, 255, 255, 0) 60%),
@@ -124,15 +136,6 @@
       inset 0 -1px 2px color-mix(in srgb, var(--primary) 18%, transparent),
       0 4px 16px color-mix(in srgb, var(--primary) 28%, transparent),
       0 0 0 1px color-mix(in srgb, var(--primary) 10%, transparent);
-    will-change: transform;
-  }
-
-  /* Liquid-glass trail: blurred accent smear that lags behind the pill
-     on a slower transition. */
-  .liquid-glass-trail {
-    background: color-mix(in srgb, var(--primary) 20%, transparent);
-    filter: blur(10px);
-    transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
     will-change: transform;
   }
 }

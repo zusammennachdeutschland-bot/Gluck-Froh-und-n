@@ -41,7 +41,7 @@ export const Pagination: React.FC<PaginationProps> = ({
     const pages: (number | string)[] = [];
     const maxVisible = 5;
 
-    if (totalPages <= maxVisible + 2) {
+    if (totalPages <= maxVisible) {
       for (let i = 1; i <= totalPages; i++) {
         pages.push(i);
       }
@@ -138,14 +138,15 @@ export const Pagination: React.FC<PaginationProps> = ({
         )}
       </div>
 
-      {/* Right side: Page Navigation Controls */}
-      <div className="flex items-center gap-1 sm:gap-1.5 w-full sm:w-auto justify-center sm:justify-end">
-        {/* First Page */}
+      {/* Right side: Page Navigation Controls (wraps on narrow phones
+          so 7 page buttons + arrows never overflow or force h-scroll) */}
+      <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 w-full sm:w-auto justify-center sm:justify-end">
+        {/* First Page (tablet/desktop only — phones keep prev/numbers/next) */}
         <button
           type="button"
           onClick={handleFirst}
           disabled={safePage <= 1}
-          className="w-8 h-8 rounded-lg flex items-center justify-center border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main disabled:opacity-30 disabled:pointer-events-none transition-all cursor-pointer active:scale-95"
+          className="w-8 h-8 rounded-lg hidden sm:flex items-center justify-center border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main disabled:opacity-30 disabled:pointer-events-none transition-all cursor-pointer active:scale-95"
           title={_t('الصفحة الأولى', 'First Page', 'Erste Seite')}
           aria-label={_t('الصفحة الأولى', 'First Page', 'Erste Seite')}
         >
@@ -211,12 +212,12 @@ export const Pagination: React.FC<PaginationProps> = ({
           <NextIcon className="w-4 h-4" />
         </button>
 
-        {/* Last Page */}
+        {/* Last Page (tablet/desktop only — phones keep prev/numbers/next) */}
         <button
           type="button"
           onClick={handleLast}
           disabled={safePage >= totalPages}
-          className="w-8 h-8 rounded-lg flex items-center justify-center border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main disabled:opacity-30 disabled:pointer-events-none transition-all cursor-pointer active:scale-95"
+          className="w-8 h-8 rounded-lg hidden sm:flex items-center justify-center border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main disabled:opacity-30 disabled:pointer-events-none transition-all cursor-pointer active:scale-95"
           title={_t('الصفحة الأخيرة', 'Last Page', 'Letzte Seite')}
           aria-label={_t('الصفحة الأخيرة', 'Last Page', 'Letzte Seite')}
         >

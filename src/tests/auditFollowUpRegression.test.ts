@@ -211,11 +211,14 @@ function runCiWorkflowAssertions(rootDir: string): void {
 // Homework follow-up redesign (approved preview 2026-12-02):
 // the modal opened as a bottom sheet in the middle of the screen and the
 // dock floated OVER it — the modal renders inside the Home tab's
-// `animate-tab-switch` wrapper, whose `forwards` fill keeps a transform
-// applied forever, making it a permanent stacking context. The modal now
-// renders top-anchored via createPortal to document.body, so it escapes
-// the wrapper; the dispatch-queue modal gets the same portal fix (its
-// push-7 design is untouched — portal only).
+// `animate-tab-switch` wrapper. Originally that wrapper's `forwards` fill
+// kept a transform applied forever, making it a permanent stacking context,
+// so the modal escaped via createPortal to document.body (kept as
+// belt-and-braces). Since the 2026-12-03 center-fix the `forwards` fill was
+// removed from `.animate-tab-switch`, so the wrapper no longer contains
+// fixed descendants at all — see tabSwitchCentering.test.ts. The modal
+// stays top-anchored via createPortal; the dispatch-queue modal gets the
+// same portal fix (its push-7 design is untouched — portal only).
 function runHomeworkFollowUpRedesignAssertions(rootDir: string): void {
   const modalSrc = fs.readFileSync(path.join(rootDir, 'src/components/HomeworkFollowUpModal.tsx'), 'utf8');
   const queueSrc = fs.readFileSync(path.join(rootDir, 'src/components/WhatsAppDispatchQueueModal.tsx'), 'utf8');
