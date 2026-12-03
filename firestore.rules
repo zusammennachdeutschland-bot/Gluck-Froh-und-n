@@ -129,7 +129,7 @@ service cloud.firestore {
       // ONE student. Top-level keys are enumerated exactly; deep content is
       // validated server-side when the portal DTO is built (allowlist only).
       return data.keys().hasAll(['studentId', 'ownerUid', 'groupId', 'student', 'openHomework', 'attendance', 'nextLesson', 'payment', 'feedback', 'lastUpdatedAt'])
-        && data.keys().hasOnly(['studentId', 'ownerUid', 'groupId', 'student', 'openHomework', 'attendance', 'nextLesson', 'payment', 'feedback', 'lastUpdatedAt', 'cycle', 'dictationGrades', 'examGrades', 'homeworkGrades', 'level', 'skills', 'taught', 'nextLessons', 'lastPayment', 'homeworkCompletion', 'recordings'])
+        && data.keys().hasOnly(['studentId', 'ownerUid', 'groupId', 'student', 'openHomework', 'attendance', 'nextLesson', 'payment', 'feedback', 'lastUpdatedAt', 'cycle', 'dictationGrades', 'examGrades', 'homeworkGrades', 'level', 'skills', 'taught', 'nextLessons', 'lastPayment', 'homeworkCompletion', 'recordings', 'paymentHistory', 'openCourseLevels'])
         && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && data.groupId is string && data.groupId.size() >= 1 && data.groupId.size() <= 128
@@ -158,7 +158,9 @@ service cloud.firestore {
         && (!('nextLessons' in data) || data.nextLessons == null || (data.nextLessons is list && data.nextLessons.size() <= 3))
         && (!('lastPayment' in data) || data.lastPayment == null || (data.lastPayment is map && data.lastPayment.date is string && data.lastPayment.amount is number && data.lastPayment.amount >= 0))
         && (!('homeworkCompletion' in data) || data.homeworkCompletion == null || (data.homeworkCompletion is map && data.homeworkCompletion.done is number && data.homeworkCompletion.total is number && data.homeworkCompletion.total >= 1))
-        && (!('recordings' in data) || data.recordings == null || (data.recordings is list && data.recordings.size() <= 5));
+        && (!('recordings' in data) || data.recordings == null || (data.recordings is list && data.recordings.size() <= 5))
+        && (!('paymentHistory' in data) || data.paymentHistory == null || (data.paymentHistory is list && data.paymentHistory.size() <= 5))
+        && (!('openCourseLevels' in data) || data.openCourseLevels == null || (data.openCourseLevels is list && data.openCourseLevels.size() <= 2));
     }
 
     function isValidTeacherCommand(data) {
