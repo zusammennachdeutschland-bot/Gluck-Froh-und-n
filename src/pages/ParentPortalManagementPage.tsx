@@ -4,7 +4,7 @@
  *
  * Complements (does not replace) the token section in StudentProfileModal.
  * Lists every student with their fixed portal link status; per-student
- * actions: create / copy / send via WhatsApp / regenerate / revoke /
+ * actions: create / copy / open / send via WhatsApp / regenerate / revoke /
  * "update data now" (force snapshot publish). Header actions: create links
  * for all students without one, update all, filter, search.
  *
@@ -16,6 +16,7 @@ import {
   Bell,
   Check,
   Copy,
+  ExternalLink,
   Link2,
   RefreshCw,
   Search,
@@ -318,6 +319,16 @@ export const ParentPortalManagementPage: React.FC = () => {
     } catch {
       toast(_t('تعذر النسخ — انسخ الرابط يدوياً', 'Copy failed', 'Kopieren fehlgeschlagen'));
     }
+  };
+
+  // Open the portal itself in the browser — same link the copy button
+  // copies (token-based URL from linkFor, family link included). Uses the
+  // app's established window.open('_blank') pattern (see handleWhatsApp
+  // below and GroupProfileModal / StudentProfileModal).
+  const handleOpen = (studentId: string) => {
+    const link = linkFor(studentId);
+    if (!link) return;
+    window.open(link, '_blank');
   };
 
   const handleWhatsApp = (studentId: string) => {
@@ -684,6 +695,15 @@ export const ParentPortalManagementPage: React.FC = () => {
               >
                 <Copy className="w-3.5 h-3.5" />
                 {_t('نسخ الرابط', 'Copy link', 'Link kopieren')}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleOpen(student.id)}
+                className="px-3 py-2 rounded-xl bg-primary text-white text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                {_t('فتح البورتال', 'Open portal', 'Portal öffnen')}
               </button>
               <button
                 type="button"
