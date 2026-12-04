@@ -9,6 +9,7 @@ import type { TeacherCommandServiceOverrides } from '../services/teacherCommandE
 import type { TeacherCommandContext, TeacherCommandDoc, TeacherCommandStatus, TeacherCommandType } from '../shared/teacherCommands';
 import { validateTeacherCommand, getCreateLearningSetSummary } from '../shared/teacherCommands';
 import type { Group, Lesson, PaymentRecord, Student } from '../types';
+import type { FinanceTransaction } from '../types';
 import type { CertificateRecord } from '../types';
 import type { HomeworkAssignment, HomeworkSubmission } from '../shared/homeworkTypes';
 import type { LernstudioSet } from '../types/lernstudio';
@@ -41,8 +42,12 @@ import { buildTeacherCommandDetailLines } from '../components/TeacherCommandConf
 //   NODE_OPTIONS=--max-old-space-size=2048 ./node_modules/.bin/tsx src/tests/teacherCommandExecutors.test.ts
 //
 // The context is fully mocked (fake students/groups/lessons + spy actions);
-// the real AppContext is never imported. Service overrides are injected via
-// ctx.app.teacherCommandServices so no Firebase/DOM module is loaded.
+// the real AppContext is never imported statically. Service overrides are
+// injected via ctx.app.teacherCommandServices so no Firebase/DOM module is
+// loaded. One exception (Fix #2): the executor lazily imports AppContext's
+// planIncomeReversal only on the payment-record Finance decrease path,
+// when linked income exists — the same pure function the app itself uses
+// (cyclePaymentFixes.test.ts already imports it statically).
 
 console.log('--- Running Teacher Command Executors Unit Tests ---');
 
@@ -129,7 +134,6 @@ interface Spies {
   regenToken: string[];
   saveAssignment: HomeworkAssignment[];
   saveLocal: HomeworkAssignment[];
-  openLevel: Array<{ studentId: string; level: string }>;
   createdStudentId: string;
   /** Full-payments seam writes (record ids after each call). */
   paymentsWrites: string[][];
@@ -143,8 +147,6 @@ interface Spies {
   recordAdvanceAllocation: AdvanceFifoAllocationResult[];
   /** Certificates saved via the addCertificate fake (generate_certificate). */
   savedCerts: CertificateRecord[];
-  /** Course levels opened per student (open_level_for_student read-back). */
-  openLevels: Record<string, Array<'B1' | 'B2'>>;
   /** Options passed to buildQueueMessageForStudent (prepare_parent_reports G1-B). */
   queueMessageOptions: Array<Record<string, unknown>>;
   /** (cycle, profile) passed to buildPaymentReminderMessage (reminder S1). */
@@ -157,6 +159,12 @@ interface Spies {
   deletedLessons: string[];
   /** Students passed to the snapshot-publish fake (publish_portal_snapshot). */
   publishedSnapshots: Array<{ studentId: string; ownerUid: string }>;
+  /** Finance transaction ids passed to the deleteFinanceTransaction fake. */
+  financeDeleted: string[];
+  /** Finance transaction updates via the updateFinanceTransaction fake. */
+  financeUpdated: Array<{ id: string; updates: Partial<FinanceTransaction> }>;
+  /** Finance transactions created via the addFinanceTransaction fake. */
+  financeAdded: FinanceTransaction[];
 }
 
 interface CtxBundle {
@@ -167,6 +175,8 @@ interface CtxBundle {
   assignments: HomeworkAssignment[];
   /** Current full payments list as the updateFullPaymentsStorage fake sees it. */
   paymentsStore: () => PaymentRecord[];
+  /** Current Finance transactions as the Finance fakes see them. */
+  financeStore: () => FinanceTransaction[];
   cycles: Array<{
     id: string;
     studentId: string;
@@ -199,10 +209,6 @@ function makeCtx(opts?: {
   noCertificateSeam?: boolean;
   /** Make the downloadCertificatePDF fake report failure. */
   certPdfFails?: boolean;
-  /** Make getLocalParentPortalToken return null (open_level G4-C). */
-  noPortalToken?: boolean;
-  /** Make the open-level read-back return [] (write did not land). */
-  openLevelReadBackFails?: boolean;
   /** Local homework submissions (prepare_parent_reports G1-B). */
   submissions?: HomeworkSubmission[];
   /** Pending outbox entries for dedup (prepare/reminder). */
@@ -215,6 +221,10 @@ function makeCtx(opts?: {
   publishFails?: boolean;
   /** Student ids whose local portal token is missing (publish all: skipped). */
   tokenlessStudentIds?: string[];
+  /** Initial Finance transactions (Fix #2: linked income for payment records). */
+  finance?: FinanceTransaction[];
+  /** Build the ctx WITHOUT the Finance seams (Fix #2 honest failure). */
+  noFinanceSeam?: boolean;
 }): CtxBundle {
   const spies: Spies = {
     updateStudent: [],
@@ -234,7 +244,6 @@ function makeCtx(opts?: {
     regenToken: [],
     saveAssignment: [],
     saveLocal: [],
-    openLevel: [],
     createdStudentId: 's_new_1',
     paymentsWrites: [],
     cancelCommands: [],
@@ -242,13 +251,15 @@ function makeCtx(opts?: {
     recordAdvance: [],
     recordAdvanceAllocation: [],
     savedCerts: [],
-    openLevels: {},
     queueMessageOptions: [],
     reminderMessages: [],
     savedReports: [],
     addedLessons: [],
     deletedLessons: [],
     publishedSnapshots: [],
+    financeDeleted: [],
+    financeUpdated: [],
+    financeAdded: [],
   };
   const students: Student[] =
     opts?.students ??
@@ -362,16 +373,8 @@ function makeCtx(opts?: {
       spies.regenToken.push(studentId);
       return 'SECRET_TOKEN_VALUE_DO_NOT_USE';
     },
-    openCourseLevelForStudent: (studentId, level) => {
-      spies.openLevel.push({ studentId, level });
-      const current = spies.openLevels[studentId] ?? [];
-      if (!current.includes(level as 'B1' | 'B2')) spies.openLevels[studentId] = [...current, level as 'B1' | 'B2'];
-    },
-    getOpenCourseLevelsForStudent: (studentId) =>
-      opts?.openLevelReadBackFails ? [] : (spies.openLevels[studentId] ?? []),
     getLocalParentPortalToken: (studentId) =>
-      (opts?.tokenlessStudentIds ?? []).includes(studentId) || opts?.noPortalToken ? null : 'tok_test_123456',
-    findCourseLessonTitle: async () => 'Hallo! قابل آنا وبن',
+      (opts?.tokenlessStudentIds ?? []).includes(studentId) ? null : 'tok_test_123456',
     requestPortalRepublish: () => {
       spies.republish.push(1);
     },
@@ -426,6 +429,47 @@ function makeCtx(opts?: {
         fullPayments = updater(fullPayments.map((p) => ({ ...p })));
         spies.paymentsWrites.push(fullPayments.map((p) => p.id));
         return fullPayments.map((p) => ({ ...p }));
+      };
+  // Fix #2: stateful Finance fakes — the executor's linked-income
+  // adjustment reads ctx.app.financeTransactions and calls the three
+  // Finance functions, mirroring the AppContext value. Mutations apply
+  // in place so the executor's reads always see the current list.
+  let financeTxs: FinanceTransaction[] = (opts?.finance ?? []).map((t) => ({ ...t }));
+  let financeCounter = 0;
+  const financeSeams = opts?.noFinanceSeam
+    ? {}
+    : {
+        financeTransactions: financeTxs,
+        financeAccounts: [{ id: 'acc_main_cash' }],
+        addFinanceTransaction: (
+          data: Omit<
+            FinanceTransaction,
+            'id' | 'createdAt' | 'updatedAt' | 'originRevision' | 'originDeviceId' | 'updatedByDeviceId' | 'deleted' | 'version'
+          >,
+        ): FinanceTransaction => {
+          financeCounter++;
+          const created = {
+            ...data,
+            id: `tx_test_${financeCounter}`,
+            createdAt: '2026-12-04T00:00:00.000Z',
+            updatedAt: Date.now(),
+            deleted: false,
+            version: 1,
+          } as FinanceTransaction;
+          financeTxs.push(created);
+          spies.financeAdded.push(created);
+          return created;
+        },
+        updateFinanceTransaction: (id: string, updates: Partial<FinanceTransaction>) => {
+          spies.financeUpdated.push({ id, updates });
+          const tx = financeTxs.find((t) => t.id === id);
+          if (tx) Object.assign(tx, updates);
+        },
+        deleteFinanceTransaction: (id: string) => {
+          spies.financeDeleted.push(id);
+          const tx = financeTxs.find((t) => t.id === id);
+          if (tx) tx.deleted = true;
+        },
       };
   const ctx = {
     students,
@@ -510,6 +554,8 @@ function makeCtx(opts?: {
       saveLernstudioSet: services.saveLernstudioSet,
       lernstudioSets: sets,
       profile: { displayNameAr: 'أ. عبد الرحمن' },
+      // Fix #2: Finance seams (omitted when noFinanceSeam is set).
+      ...financeSeams,
       // Coverage expansion 1: the saveLessonReport fake records the
       // report and applies the app's visible effect (completed + report).
       ...(opts?.noSaveReportSeam
@@ -583,7 +629,7 @@ function makeCtx(opts?: {
       }
     };
   }
-  return { ctx, spies, services, sets, assignments, cycles, paymentsStore: () => fullPayments };
+  return { ctx, spies, services, sets, assignments, cycles, paymentsStore: () => fullPayments, financeStore: () => financeTxs };
 }
 
 function makeCmd(type: TeacherCommandType, payload: Record<string, unknown>): TeacherCommandDoc {
@@ -1862,29 +1908,6 @@ await check('move_student_to_group: unknown ids fail', async () => {
   assert.equal(res2.ok, false);
 });
 
-/* -------------------------------------------------- assign_course_lesson */
-// DISABLED (item 4): the tool is removed from the MCP server list, and the
-// executor refuses even a stale queued doc — the course player has no
-// course_lesson branch yet (portal-course Phase 3).
-await check('assign_course_lesson: DISABLED — refuses, nothing saved', async () => {
-  const { ctx, spies } = makeCtx();
-  const res = await executeTeacherCommand(makeCmd('assign_course_lesson', { groupId: 'g1', lessonId: 'l351' }), ctx);
-  assert.equal(res.ok, false);
-  assert.match(res.message || '', /موقوف مؤقتاً/);
-  assert.equal(spies.saveAssignment.length, 0);
-});
-
-await check('assign_course_lesson: DISABLED — refuses a bad lesson id too (no validation leak)', async () => {
-  const { ctx, spies } = makeCtx();
-  const res = await executeTeacherCommand(makeCmd('assign_course_lesson', { groupId: 'g1', lessonId: 'xyz' }), ctx);
-  assert.equal(res.ok, false);
-  assert.match(res.message || '', /موقوف مؤقتاً/);
-  assert.equal(spies.saveAssignment.length, 0);
-});
-
-/* -------------------------------------------- extend_homework_deadline */
-// DISABLED (item 4): the tool is removed from the MCP server list, and the
-// executor refuses even a stale queued doc — deadline = 00:00 closes the
 // homework on its due day while reporting success.
 await check('extend_homework_deadline: DISABLED — refuses, nothing saved', async () => {
   const { ctx, spies } = makeCtx();
@@ -1902,55 +1925,6 @@ await check('extend_homework_deadline: DISABLED — refuses an unknown assignmen
   assert.equal(spies.saveLocal.length, 0);
 });
 
-/* ------------------------------------------------ open_level_for_student */
-await check('open_level_for_student: opens B1 — message warns B1 also opens B2 (G4-B) and names the next update (G4-A)', async () => {
-  const { ctx, spies } = makeCtx();
-  const res = await executeTeacherCommand(makeCmd('open_level_for_student', { studentId: 's1', level: 'B1' }), ctx);
-  assert.equal(res.ok, true);
-  assert.deepEqual(spies.openLevel, [{ studentId: 's1', level: 'B1' }]);
-  assert.match(res.message, /B1/);
-  assert.match(res.message, /يفتح B2 أيضاً/);
-  assert.match(res.message, /مع تحديث البيانات التالي/);
-  assert.doesNotMatch(res.message, /تم فتح مستوى B1 في الكورس/);
-});
-
-await check('open_level_for_student: opening B2 carries no B2 warning', async () => {
-  const { ctx, spies } = makeCtx();
-  const res = await executeTeacherCommand(makeCmd('open_level_for_student', { studentId: 's1', level: 'B2' }), ctx);
-  assert.equal(res.ok, true);
-  assert.deepEqual(spies.openLevel, [{ studentId: 's1', level: 'B2' }]);
-  assert.doesNotMatch(res.message, /يفتح B2 أيضاً/);
-  assert.match(res.message, /مع تحديث البيانات التالي/);
-});
-
-await check('open_level_for_student: read-back failure fails honestly — nothing claimed (G4)', async () => {
-  const { ctx, spies } = makeCtx({ openLevelReadBackFails: true });
-  const res = await executeTeacherCommand(makeCmd('open_level_for_student', { studentId: 's1', level: 'B1' }), ctx);
-  assert.equal(res.ok, false);
-  assert.match(res.message || '', /تعذّر حفظ فتح مستوى/);
-  // The opener ran (the write was attempted) but success is not claimed.
-  assert.equal(spies.openLevel.length, 1);
-});
-
-await check('open_level_for_student: no portal token warns instead of refusing (G4-C)', async () => {
-  const { ctx, spies } = makeCtx({ noPortalToken: true });
-  const res = await executeTeacherCommand(makeCmd('open_level_for_student', { studentId: 's1', level: 'B1' }), ctx);
-  assert.equal(res.ok, true);
-  assert.equal(spies.openLevel.length, 1);
-  assert.match(res.message, /ليس له رابط بورتال/);
-});
-
-await check('open_level_for_student: other levels fail', async () => {
-  const { ctx, spies } = makeCtx();
-  const res = await executeTeacherCommand(
-    makeCmd('open_level_for_student', { studentId: 's1', level: 'A2' }) as never,
-    ctx,
-  );
-  assert.equal(res.ok, false);
-  assert.equal(spies.openLevel.length, 0);
-});
-
-/* ------------------------------------------------ regenerate_portal_link */
 await check('regenerate_portal_link: regenerates but never leaks the token', async () => {
   const { ctx, spies } = makeCtx();
   const res = await executeTeacherCommand(makeCmd('regenerate_portal_link', { studentId: 's1' }), ctx);
@@ -2173,6 +2147,21 @@ function makePaidRecord(partial: Partial<PaymentRecord> & { id: string }): Payme
   });
 }
 
+/** Fix #2: an income transaction linked to a payment record. */
+function makeFinanceTx(partial: Partial<FinanceTransaction> & { id: string }): FinanceTransaction {
+  return {
+    type: 'income',
+    amount: 1600,
+    accountId: 'acc_main_cash',
+    categoryId: 'cat_student_fees',
+    date: '2026-11-30',
+    relatedStudentId: 's1',
+    relatedPaymentId: 'p1',
+    createdAt: '2026-11-30T00:00:00.000Z',
+    ...partial,
+  } as FinanceTransaction;
+}
+
 await check('update_payment_record: lowering a paid record → partial, remaining recomputed', async () => {
   const { ctx, paymentsStore } = makeCtx({ payments: [makePaidRecord({ id: 'p1' })] });
   const res = await executeTeacherCommand(
@@ -2315,6 +2304,174 @@ await check('delete_payment_record: missing seam fails honestly', async () => {
   assert.equal(res.ok, false);
   assert.ok(res.message.includes('مسار التعديل غير متاح'));
   assert.equal(paymentsStore().find((p) => p.id === 'p1')!.deleted, undefined);
+});
+
+/* ------------------------------------------- Fix #2: payment records also adjust Finance */
+await check('Fix #2 delete: linked income transaction is deleted with the record', async () => {
+  const { ctx, paymentsStore, financeStore, spies } = makeCtx({
+    payments: [makePaidRecord({ id: 'p1' })],
+    finance: [makeFinanceTx({ id: 'tx1', amount: 1600, relatedPaymentId: 'p1' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('delete_payment_record', { recordId: 'p1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(paymentsStore().find((p) => p.id === 'p1')!.deleted, true);
+  assert.equal(financeStore().find((t) => t.id === 'tx1')!.deleted, true);
+  assert.deepEqual(spies.financeDeleted, ['tx1']);
+  assert.ok(res.message.includes('المالية'), 'message states the Finance change');
+  assert.ok(res.message.includes('1600'), 'message names the reversed amount');
+});
+
+await check('Fix #2 delete: no linked transaction → honest message, no crash', async () => {
+  const { ctx, paymentsStore, spies } = makeCtx({ payments: [makePaidRecord({ id: 'p1' })], finance: [] });
+  const res = await executeTeacherCommand(makeCmd('delete_payment_record', { recordId: 'p1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(paymentsStore().find((p) => p.id === 'p1')!.deleted, true);
+  assert.equal(spies.financeDeleted.length, 0);
+  assert.equal(spies.financeUpdated.length, 0);
+  assert.ok(res.message.includes('لا توجد معاملة إيراد مرتبطة'), 'message says no linked transaction');
+});
+
+await check('Fix #2 delete: linked income bigger than the record (FIFO excess) → shrunk by exactly the record amount', async () => {
+  const { ctx, financeStore, spies } = makeCtx({
+    payments: [makePaidRecord({ id: 'p1' })],
+    finance: [makeFinanceTx({ id: 'tx1', amount: 2400, relatedPaymentId: 'p1' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('delete_payment_record', { recordId: 'p1' }), ctx);
+  assert.equal(res.ok, true);
+  const tx = financeStore().find((t) => t.id === 'tx1')!;
+  assert.equal(tx.deleted, undefined);
+  assert.equal(tx.amount, 800);
+  assert.deepEqual(spies.financeDeleted, []);
+  assert.equal(spies.financeUpdated.length, 1);
+  assert.ok(res.message.includes('1600'), 'message names the reversed amount');
+});
+
+await check('Fix #2 delete: legacy pay_l_ link is reversed too', async () => {
+  const { ctx, financeStore } = makeCtx({
+    payments: [makePaidRecord({ id: 'p1', lessonIds: ['l1'] })],
+    finance: [makeFinanceTx({ id: 'tx1', amount: 1600, relatedPaymentId: 'pay_l_l1' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('delete_payment_record', { recordId: 'p1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(financeStore().find((t) => t.id === 'tx1')!.deleted, true);
+});
+
+await check('Fix #2 update: lowering the amount shrinks the linked income by the delta', async () => {
+  const { ctx, financeStore } = makeCtx({
+    payments: [makePaidRecord({ id: 'p1' })],
+    finance: [makeFinanceTx({ id: 'tx1', amount: 1600, relatedPaymentId: 'p1' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('update_payment_record', { recordId: 'p1', amount: 1200 }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(financeStore().find((t) => t.id === 'tx1')!.amount, 1200);
+  assert.ok(res.message.includes('المالية'), 'message states the Finance change');
+  assert.ok(res.message.includes('400'), 'message names the delta');
+});
+
+await check('Fix #2 update: raising the amount grows the linked income by the delta', async () => {
+  const { ctx, financeStore } = makeCtx({
+    payments: [makePaidRecord({ id: 'p1', amountPaid: 1200, amountDue: 1600, status: 'partial' })],
+    finance: [makeFinanceTx({ id: 'tx1', amount: 1200, relatedPaymentId: 'p1' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('update_payment_record', { recordId: 'p1', amount: 1600 }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(financeStore().find((t) => t.id === 'tx1')!.amount, 1600);
+  assert.ok(res.message.includes('المالية'), 'message states the Finance change');
+});
+
+await check('Fix #2 update: raising with no linked transaction creates one for the full new amount', async () => {
+  const { ctx, spies } = makeCtx({
+    payments: [makePaidRecord({ id: 'p1', amountPaid: 1200, amountDue: 1600, status: 'partial' })],
+    finance: [],
+  });
+  const res = await executeTeacherCommand(makeCmd('update_payment_record', { recordId: 'p1', amount: 1600 }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.financeAdded.length, 1);
+  assert.equal(spies.financeAdded[0].amount, 1600);
+  assert.equal(spies.financeAdded[0].relatedPaymentId, 'p1');
+  assert.equal(spies.financeAdded[0].type, 'income');
+  assert.ok(res.message.includes('أُنشئت معاملة إيراد'), 'message states a new income transaction was created');
+});
+
+await check('Fix #2 update: amount 0 reverses the full linked income', async () => {
+  const { ctx, financeStore } = makeCtx({
+    payments: [makePaidRecord({ id: 'p1' })],
+    finance: [makeFinanceTx({ id: 'tx1', amount: 1600, relatedPaymentId: 'p1' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('update_payment_record', { recordId: 'p1', amount: 0 }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(financeStore().find((t) => t.id === 'tx1')!.deleted, true);
+  assert.ok(res.message.includes('غير مدفوع'), 'message states the record is unpaid now');
+});
+
+await check('Fix #2 update: missing Finance seam fails honestly before any write', async () => {
+  const { ctx, spies } = makeCtx({ payments: [makePaidRecord({ id: 'p1' })], noFinanceSeam: true });
+  const res = await executeTeacherCommand(makeCmd('update_payment_record', { recordId: 'p1', amount: 1200 }), ctx);
+  assert.equal(res.ok, false);
+  assert.ok(res.message.includes('المالية'), 'message names Finance');
+  assert.equal(spies.paymentsWrites.length, 0);
+});
+
+await check('Fix #2 delete: missing Finance seam fails honestly before any write', async () => {
+  const { ctx, paymentsStore } = makeCtx({ payments: [makePaidRecord({ id: 'p1' })], noFinanceSeam: true });
+  const res = await executeTeacherCommand(makeCmd('delete_payment_record', { recordId: 'p1' }), ctx);
+  assert.equal(res.ok, false);
+  assert.ok(res.message.includes('المالية'), 'message names Finance');
+  assert.equal(paymentsStore().find((p) => p.id === 'p1')!.deleted, undefined);
+});
+
+await check('Fix #2 update: date-only edit needs no Finance seam', async () => {
+  const { ctx, paymentsStore } = makeCtx({ payments: [makePaidRecord({ id: 'p1' })], noFinanceSeam: true });
+  const res = await executeTeacherCommand(makeCmd('update_payment_record', { recordId: 'p1', paidDate: '2026-12-01' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(paymentsStore().find((p) => p.id === 'p1')!.paidDate, '2026-12-01');
+});
+
+await check('Fix #2 card: update shows the Finance change (decrease)', async () => {
+  const ctx = {
+    students: [{ id: 's1', name: 'علي' }],
+    groups: [],
+    lessons: [],
+    payments: [makePaidRecord({ id: 'p1' })],
+    app: { financeTransactions: [makeFinanceTx({ id: 'tx1', amount: 1600, relatedPaymentId: 'p1' })] },
+  } as unknown as Parameters<typeof buildTeacherCommandDetailLines>[1];
+  const lines = buildTeacherCommandDetailLines(
+    { type: 'update_payment_record', payload: { recordId: 'p1', amount: 1200 } } as never,
+    ctx,
+  );
+  const text = lines.map((l) => `${l.label}:${l.value}`).join(' | ');
+  assert.ok(text.includes('المالية'), 'Finance line shown');
+  assert.ok(text.includes('400'), 'delta shown');
+});
+
+await check('Fix #2 card: delete shows the Finance change; no linked tx says so', async () => {
+  const withTx = {
+    students: [{ id: 's1', name: 'علي' }],
+    groups: [],
+    lessons: [],
+    payments: [makePaidRecord({ id: 'p1' })],
+    app: { financeTransactions: [makeFinanceTx({ id: 'tx1', amount: 1600, relatedPaymentId: 'p1' })] },
+  } as unknown as Parameters<typeof buildTeacherCommandDetailLines>[1];
+  const lines = buildTeacherCommandDetailLines(
+    { type: 'delete_payment_record', payload: { recordId: 'p1' } } as never,
+    withTx,
+  );
+  const text = lines.map((l) => `${l.label}:${l.value}`).join(' | ');
+  assert.ok(text.includes('المالية'), 'Finance line shown');
+  assert.ok(text.includes('1600'), 'amount shown');
+  const withoutTx = {
+    students: [{ id: 's1', name: 'علي' }],
+    groups: [],
+    lessons: [],
+    payments: [makePaidRecord({ id: 'p1' })],
+    app: { financeTransactions: [] },
+  } as unknown as Parameters<typeof buildTeacherCommandDetailLines>[1];
+  const lines2 = buildTeacherCommandDetailLines(
+    { type: 'delete_payment_record', payload: { recordId: 'p1' } } as never,
+    withoutTx,
+  );
+  const text2 = lines2.map((l) => `${l.label}:${l.value}`).join(' | ');
+  assert.ok(text2.includes('لا توجد معاملة إيراد مرتبطة'), 'no-linked note shown');
 });
 
 /* -------------------------------------------------- push 19: update_student */

@@ -63,7 +63,7 @@ import {
 import { normalizeGrammarContent } from '../shared/grammarEngine';
 import type { GrammarContent } from '../types/lernstudio';
 import { TEACHER_COMMANDS_COLLECTION, TYPE_LABELS_AR } from '../shared/teacherCommands';
-import type { AttendanceStatus, GradeLevel, Group, GroupScheduleSlot, GroupWeeklySession, Lesson, LessonReport, PaymentRecord, PerformanceLevel, Student, TeacherProfile } from '../types';
+import type { AttendanceStatus, FinanceTransaction, GradeLevel, Group, GroupScheduleSlot, GroupWeeklySession, Lesson, LessonReport, PaymentRecord, PerformanceLevel, Student, TeacherProfile } from '../types';
 import type { BulkPublishResult } from '../shared/bulkPublish';
 import { getDayNumber, NUM_TO_SHORT_DAY } from '../utils/scheduleUtils';
 import { resolveActiveWeeklySessionForLesson } from '../services/zoomSessionStandardizer';
@@ -75,7 +75,6 @@ import type { AdvanceFifoAllocationInput, AdvanceFifoAllocationResult, DuePaymen
 import type { HomeworkAssignment, HomeworkContentSource, HomeworkQuestionType, HomeworkSubmission } from '../shared/homeworkTypes';
 import type { LernstudioItem, LernstudioSet, LernstudioSetKind } from '../types/lernstudio';
 import type { PendingDispatchMessage } from '../utils/whatsappQueueUtils';
-import { openCourseLevelForStudent as openCourseLevelForStudentReal } from '../shared/courseLevelUnlocks';
 import { getFamilyStudentIds, type ParentPortalTokenDoc } from '../shared/parentPortalToken';
 // MCP8 A3: the app's own phone normalizer (contactsStandardizer — the
 // audit pin said phoneUtils, but the function lives here; AddStudentModal
@@ -180,19 +179,11 @@ export interface TeacherCommandServiceOverrides {
    */
   buildHomeworkShareUrl?: (hw: HomeworkAssignment) => string;
   /**
-   * open_level_for_student (G4): read-back for the local unlock store
-   * (getOpenCourseLevelsForStudent — the unlock write swallows a full
-   * localStorage silently, so the executor verifies the write landed).
-   * Tests inject a fake backed by the openLevel spy; production falls
-   * back to the lazy import of ../shared/courseLevelUnlocks.
-   */
-  getOpenCourseLevelsForStudent?: (studentId: string) => Array<'B1' | 'B2'>;
-  /**
-   * open_level_for_student (G4-C): the student's local portal token, if
-   * any (getLocalParentPortalToken — local map only; the publisher is
-   * docs-first since push 15, so a missing local token is a warning,
-   * not a refusal). Tests inject a fake; production falls back to the
-   * lazy import of ../shared/parentPortalService.
+   * The student's local portal token, if any (getLocalParentPortalToken
+   * — local map only; the publisher is docs-first since push 15, so a
+   * missing local token is a warning, not a refusal). Tests inject a
+   * fake; production falls back to the lazy import of
+   * ../shared/parentPortalService.
    */
   getLocalParentPortalToken?: (studentId: string) => string | null;
   /**
@@ -277,16 +268,14 @@ export interface TeacherCommandServiceOverrides {
   listLocalParentPortalTokens?: () => Record<string, string>;
   listParentPortalTokens?: (ownerUid: string) => Promise<ParentPortalTokenDoc[]>;
   getCurrentHomeworkOwnerUid?: () => string | null;
-  openCourseLevelForStudent?: (studentId: string, level: 'B1' | 'B2') => void;
   /**
-   * W5: ask the portal snapshot publisher for a republish pass after
-   * `open_level_for_student` (the hook debounces ~5s and hash-dedupes,
-   * so only the unlocked student's changed snapshot is written).
+   * Ask the portal snapshot publisher for a republish pass after a
+   * command that changed portal-visible data (the hook debounces ~5s
+   * and hash-dedupes, so only changed snapshots are actually written).
    * Tests inject a spy here; production falls back to the lazy import
    * of requestPortalRepublish from portalPublishEvents.
    */
   requestPortalRepublish?: () => void;
-  findCourseLessonTitle?: (lessonId: string) => Promise<string | null>;
   /**
    * Push 19: cancel a still-pending command (cancel_pending_command).
    * Returns the target's LIVE status as read just before the write:
@@ -1039,8 +1028,7 @@ async function execRecordPayment(
 }
 
 /* ------------------------------------------------------------------ */
-/* Homework helpers (create_homework / assign_course_lesson /          */
-/* extend_homework_deadline share the app's save path)                 */
+/* Homework helpers (create_homework / extend_homework_deadline share the app's save path) */
 /* ------------------------------------------------------------------ */
 
 interface HomeworkServiceSet {
@@ -1814,21 +1802,6 @@ async function execMoveStudentToGroup(
 }
 
 /* ------------------------------------------------------------------ */
-/* 11. assign_course_lesson — DISABLED (item 4)                        */
-/* ------------------------------------------------------------------ */
-
-async function execAssignCourseLesson(
-  payload: TeacherCommandPayloads['assign_course_lesson'],
-  ctx: TeacherCommandContext,
-): Promise<TeacherCommandResult> {
-  // DISABLED (item 4): the tool is removed from the MCP server list, and
-  // any stale queued doc for it must refuse here too — the course player
-  // has no course_lesson branch yet (portal-course Phase 3), so the
-  // assignment would be a dead 0-question homework.
-  return fail('أمر تكليف درس الكورس موقوف مؤقتاً — مشغّل الكورس لا يعرض واجبات الكورس بعد (المرحلة 3 من خطة الكورس). لم يُنفَّذ أي شيء.');
-}
-
-/* ------------------------------------------------------------------ */
 /* 12. extend_homework_deadline                                        */
 /* ------------------------------------------------------------------ */
 
@@ -1841,91 +1814,6 @@ async function execExtendHomeworkDeadline(
   // closes the homework on its due day while reporting success, and a
   // closed homework cannot be reopened.
   return fail('أمر مدّ ميعاد الواجب موقوف مؤقتاً — كان يمكن أن يُغلق الواجب في يوم ميعاده مع إظهار نجاح. لم يُنفَّذ أي شيء.');
-}
-
-/* ------------------------------------------------------------------ */
-/* 13. open_level_for_student                                          */
-/* ------------------------------------------------------------------ */
-
-async function execOpenLevelForStudent(
-  payload: TeacherCommandPayloads['open_level_for_student'],
-  ctx: TeacherCommandContext,
-): Promise<TeacherCommandResult> {
-  if (payload.level !== 'B1' && payload.level !== 'B2') {
-    return fail('المستوى غير صحيح — يمكن فتح B1 أو B2 فقط.');
-  }
-  const student = findStudent(ctx, payload.studentId);
-  if (!student) return fail('الطالب غير موجود.');
-  const overrides = getOverrides(ctx);
-  const opener = overrides.openCourseLevelForStudent ?? openCourseLevelForStudentReal;
-  opener(student.id, payload.level);
-  // G4 — verify the local write actually landed: the unlock store
-  // swallows a full-localStorage failure silently, so a read-back is the
-  // only proof the unlock exists on this device.
-  const readBack =
-    overrides.getOpenCourseLevelsForStudent ??
-    (await import('../shared/courseLevelUnlocks')).getOpenCourseLevelsForStudent;
-  if (!readBack(student.id).includes(payload.level)) {
-    return fail(`تعذّر حفظ فتح مستوى ${payload.level} للطالب ${student.name} على هذا الجهاز — لم يُحفظ شيء.`);
-  }
-  // G4-C — the unlock reaches the parent's portal only through the next
-  // snapshot publish, which needs the student's portal token. A missing
-  // LOCAL token is a warning, not a refusal: the publisher is docs-first
-  // since push 15, so a server-side token still publishes.
-  let hasPortalToken = true;
-  try {
-    const getToken =
-      overrides.getLocalParentPortalToken ??
-      (await import('../shared/parentPortalService')).getLocalParentPortalToken;
-    hasPortalToken = getToken(student.id) !== null;
-  } catch {
-    hasPortalToken = true;
-  }
-  // Best-effort snapshot republish (W5): the unlock lives in the
-  // teacher's LOCAL store until the next snapshot publish, and the
-  // parent's browser only learns it from the snapshot (via
-  // course-identity). Ask the publisher hook for a republish pass —
-  // it debounces ~5s and hash-dedupes, so only this student's
-  // (changed) snapshot is actually written. The trigger is the
-  // publisher's own exposed entry point (requestPortalRepublish, the
-  // same one AppContext fires after a lesson save/cancel) — NOT a new
-  // per-student publish call: the executor's context carries no
-  // ownerUid / weekly sessions, so the direct per-student publisher
-  // (publishParentPortalSnapshotForStudentNow) cannot be invoked
-  // correctly from here. A republish failure must NEVER fail the
-  // command: the unlock itself already succeeded, and the next lesson
-  // save/cancel (or manual "حدّث البيانات الآن") publishes it.
-  let republishNote = '';
-  try {
-    const republish =
-      overrides.requestPortalRepublish ??
-      (await import('../shared/portalPublishEvents')).requestPortalRepublish;
-    republish();
-  } catch (err) {
-    console.warn(
-      'open_level_for_student: portal republish request failed (unlock kept, will publish on next save):',
-      err
-    );
-    republishNote =
-      ' (تعذّر تحديث بوابة ولي الأمر تلقائيًا — سيصل الفتح مع تحديث البيانات التالي.)';
-  }
-  // G4-A — the message must NOT claim the portal already has it: the
-  // republish is fire-and-forget (~5s debounce), so the unlock is saved
-  // on this device and reaches the portal with the next data update.
-  // G4-B — opening B1 also opens B2 in the course UI: the host contract
-  // is a single boolean (resolveCourseB1B2Open — ANY open level opens
-  // both B1 and B2), so the teacher must know.
-  const b2Note =
-    payload.level === 'B1'
-      ? ' تنبيه: فتح B1 يفتح B2 أيضاً في الكورس (عقد البوابة الحالي لا يفرّق بينهما).'
-      : '';
-  const tokenNote = hasPortalToken
-    ? ''
-    : ' تنبيه: الطالب ليس له رابط بورتال على هذا الجهاز — تأكد من إنشاء رابطه حتى يصل الفتح.';
-  return {
-    ok: true,
-    message: `تم حفظ فتح مستوى ${payload.level} للطالب ${student.name} على هذا الجهاز، وسيصل إلى بوابة ولي الأمر مع تحديث البيانات التالي.${b2Note}${tokenNote}${republishNote}`,
-  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -2836,6 +2724,158 @@ function paymentRecordAmount(p: PaymentRecord): number {
 }
 
 /**
+ * Finance income linked to a payment record — the app's own link
+ * (AppContext F-P1-4/5): an income transaction whose relatedPaymentId is
+ * the record id, or the legacy per-lesson id `pay_l_<lessonId>` (used
+ * when the payment was recorded through a lesson's payment status before
+ * any Finance record existed). Array order is the app's (newest first).
+ */
+function linkedRecordIncomeTransactions(
+  ctx: TeacherCommandContext,
+  record: PaymentRecord,
+): FinanceTransaction[] {
+  const all = getAppField<FinanceTransaction[]>(ctx, 'financeTransactions');
+  if (!Array.isArray(all)) return [];
+  const legacy = new Set(paymentRecordLessonIds(record).map((id) => `pay_l_${id}`));
+  return all.filter(
+    (tx) =>
+      !tx.deleted &&
+      tx.type === 'income' &&
+      (tx.relatedPaymentId === record.id ||
+        (tx.relatedPaymentId !== undefined && legacy.has(tx.relatedPaymentId))),
+  );
+}
+
+/**
+ * The Finance seams the record-amount adjustment needs. All four live on
+ * the AppContext value (App.tsx passes it as ctx.app). Null when the app
+ * does not expose them — the caller fails honestly instead of changing a
+ * record while Finance stays inflated.
+ */
+function getFinanceSeams(ctx: TeacherCommandContext): {
+  addFinanceTransaction: (
+    transaction: Omit<
+      FinanceTransaction,
+      'id' | 'createdAt' | 'updatedAt' | 'originRevision' | 'originDeviceId' | 'updatedByDeviceId' | 'deleted' | 'version'
+    >,
+  ) => FinanceTransaction;
+  updateFinanceTransaction: (id: string, updates: Partial<FinanceTransaction>) => void;
+  deleteFinanceTransaction: (id: string) => void;
+} | null {
+  const addFinanceTransaction = getAppField<
+    (
+      transaction: Omit<
+        FinanceTransaction,
+        'id' | 'createdAt' | 'updatedAt' | 'originRevision' | 'originDeviceId' | 'updatedByDeviceId' | 'deleted' | 'version'
+      >,
+    ) => FinanceTransaction
+  >(ctx, 'addFinanceTransaction');
+  const updateFinanceTransaction = getAppField<(id: string, updates: Partial<FinanceTransaction>) => void>(
+    ctx,
+    'updateFinanceTransaction',
+  );
+  const deleteFinanceTransaction = getAppField<(id: string) => void>(ctx, 'deleteFinanceTransaction');
+  if (
+    typeof addFinanceTransaction !== 'function' ||
+    typeof updateFinanceTransaction !== 'function' ||
+    typeof deleteFinanceTransaction !== 'function'
+  ) {
+    return null;
+  }
+  return { addFinanceTransaction, updateFinanceTransaction, deleteFinanceTransaction };
+}
+
+/** Account for a newly created income transaction — same fallback chain as the app's toggleQuickPaymentStatus. */
+function resolveFinanceAccountId(ctx: TeacherCommandContext, record: PaymentRecord): string {
+  if (record.financeAccountId) return record.financeAccountId;
+  const student = findStudent(ctx, record.studentId);
+  const group = student ? findGroup(ctx, student.groupId) : undefined;
+  if (group?.defaultFinanceAccountId) return group.defaultFinanceAccountId;
+  const accounts = getAppField<Array<{ id: string; deleted?: boolean }>>(ctx, 'financeAccounts');
+  return accounts?.find((a) => !a.deleted)?.id || 'acc_main_cash';
+}
+
+/**
+ * Keep the Finance income in step with a payment record's paid amount
+ * (Abdo 2026-12-04: delete/update_payment_record must also adjust the
+ * linked revenue transaction, or totals stay inflated). The linked income
+ * moves BY THE DELTA — the app's own rule (AppContext
+ * updateLessonPaymentStatus, F-P1-4/5):
+ * - decrease (incl. to 0, and delete): reverse the amount from the linked
+ *   income transactions, newest first, via the app's own
+ *   planIncomeReversal (fully covered → deleted, partly covered →
+ *   shrunk). Money with no linked transaction has nothing to reverse —
+ *   reported, not guessed at (the app's own caveat: cash that entered
+ *   through a multi-record FIFO advance whose transaction is linked to
+ *   another record).
+ * - increase: grow the newest linked transaction by the delta; with no
+ *   linked transaction, create one for the full new amount (same as the
+ *   app does when a payment has no income transaction yet).
+ * Returns the Arabic note for the result message ('' when nothing
+ * changed). Throws when the Finance seams are absent — the caller checks
+ * this BEFORE any record write, so a record is never changed while
+ * Finance stays inflated.
+ */
+async function adjustFinanceForRecordAmount(
+  ctx: TeacherCommandContext,
+  record: PaymentRecord,
+  oldAmount: number,
+  newAmount: number,
+): Promise<string> {
+  const delta = Math.round((newAmount - oldAmount) * 100) / 100;
+  if (delta === 0) return '';
+  const seams = getFinanceSeams(ctx);
+  if (!seams) throw new Error('FINANCE_SEAM_MISSING');
+  const linked = linkedRecordIncomeTransactions(ctx, record);
+  const linkedTotal = linked.reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+  const studentName = record.studentName || findStudent(ctx, record.studentId)?.name || 'الطالب';
+  const groupName = record.groupName || findGroup(ctx, record.groupId)?.name || '';
+  if (delta < 0) {
+    const toReverse = -delta;
+    if (linked.length === 0) {
+      return 'لا توجد معاملة إيراد مرتبطة بهذا السجل في المالية، فلم يتغير أي شيء في المالية.';
+    }
+    const { planIncomeReversal } = await import('../context/AppContext');
+    const actions = planIncomeReversal(
+      linked.map((tx) => ({ id: tx.id, amount: tx.amount })),
+      toReverse,
+    );
+    for (const action of actions) {
+      if (action.action === 'delete') seams.deleteFinanceTransaction(action.id);
+      else if (action.action === 'update' && typeof action.amount === 'number') {
+        seams.updateFinanceTransaction(action.id, { amount: action.amount });
+      }
+    }
+    const reversed = Math.min(linkedTotal, toReverse);
+    const remainder = Math.round((toReverse - reversed) * 100) / 100;
+    let note = `وتم تعديل المالية: معاملة الإيراد المرتبطة نقصت ${reversed} جنيه.`;
+    if (remainder > 0) {
+      note += ` (${remainder} جنيه من المبلغ لم يكن لها معاملة إيراد مرتبطة.)`;
+    }
+    return note;
+  }
+  // delta > 0 — grow the linked income by the delta.
+  if (linked.length === 0) {
+    seams.addFinanceTransaction({
+      type: 'income',
+      amount: newAmount,
+      accountId: resolveFinanceAccountId(ctx, record),
+      categoryId: 'cat_student_fees',
+      date: todayLocalDateStr(),
+      note: `زيادة مبلغ سجل دفع: ${studentName}${groupName ? ` (${groupName})` : ''}`,
+      relatedStudentId: record.studentId,
+      relatedPaymentId: record.id,
+    });
+    return `وتم تعديل المالية: أُنشئت معاملة إيراد جديدة بمبلغ ${newAmount} جنيه لأنه لم تكن هناك معاملة مرتبطة.`;
+  }
+  const newest = linked[0];
+  seams.updateFinanceTransaction(newest.id, {
+    amount: Math.round(((Number(newest.amount) || 0) + delta) * 100) / 100,
+  });
+  return `وتم تعديل المالية: معاملة الإيراد المرتبطة زادت ${delta} جنيه.`;
+}
+
+/**
  * Does a lesson's REPORT still say this student paid? The portal
  * snapshot publisher rebuilds paymentHistory from Finance records AND
  * from lesson reports: a lesson whose report says 'paid' and which no
@@ -2866,6 +2906,13 @@ async function execUpdatePaymentRecord(
   const oldDate = record.paidDate ?? record.dueDate ?? '—';
   const amountDue = Number(record.amountDue ?? 0) || 0;
   const newAmount = payload.amount !== undefined ? payload.amount : oldAmount;
+  // Fix #2 (Abdo 2026-12-04): the linked Finance income moves with the
+  // record — check the Finance seams BEFORE any write, so a record is
+  // never changed while Finance stays inflated.
+  const amountChanges = newAmount !== oldAmount;
+  if (amountChanges && !getFinanceSeams(ctx)) {
+    return fail('تعذر تعديل سجل الدفع — مسار تعديل المالية غير متاح في هذا الإصدار من التطبيق.');
+  }
   const newRemaining = Math.max(0, amountDue - newAmount);
   // Standing rule: a 0 amount can NEVER be paid — it flips the record to
   // pending AND clears the payment date. Below due on a paid record ->
@@ -2903,6 +2950,16 @@ async function execUpdatePaymentRecord(
   if (!saved.some((p) => p.id === record.id && !p.deleted)) {
     return fail('تعذر تعديل سجل الدفع — لم يتم حفظ التعديل.');
   }
+  // Fix #2: adjust the linked Finance income by the same amount, after
+  // the record itself is saved.
+  let financeNote = '';
+  if (amountChanges) {
+    try {
+      financeNote = await adjustFinanceForRecordAmount(ctx, record, oldAmount, newAmount);
+    } catch {
+      return fail('تم حفظ تعديل السجل، لكن تعذّر تعديل معاملة الإيراد المرتبطة — راجع المالية يدويًا.');
+    }
+  }
   const studentName = record.studentName || findStudent(ctx, record.studentId)?.name || 'الطالب';
   const bits = [`تم تعديل سجل دفع الطالب ${studentName}`];
   if (payload.amount !== undefined) bits.push(`المبلغ من ${oldAmount} إلى ${newAmount} جنيه`);
@@ -2917,7 +2974,7 @@ async function execUpdatePaymentRecord(
   } else {
     consequence = 'تم حفظ التعديل.';
   }
-  return { ok: true, message: `${bits.join('، ')} — ${consequence}` };
+  return { ok: true, message: `${bits.join('، ')} — ${consequence}${financeNote ? ` ${financeNote}` : ''}` };
 }
 
 async function execDeletePaymentRecord(
@@ -2934,6 +2991,13 @@ async function execDeletePaymentRecord(
   const amount = paymentRecordAmount(record);
   const date = record.paidDate ?? record.dueDate ?? '—';
   const studentName = record.studentName || findStudent(ctx, record.studentId)?.name || 'الطالب';
+  // Fix #2 (Abdo 2026-12-04): the linked Finance income goes with the
+  // record — check the Finance seams BEFORE any write, so a record is
+  // never deleted while Finance stays inflated. A 0-amount record holds
+  // no money, so there is nothing to adjust.
+  if (amount > 0 && !getFinanceSeams(ctx)) {
+    return fail('تعذر حذف سجل الدفع — مسار تعديل المالية غير متاح في هذا الإصدار من التطبيق.');
+  }
   let saved: PaymentRecord[];
   try {
     saved = await seam((all) => all.map((p) => (p.id === record.id ? { ...p, deleted: true } : p)));
@@ -2944,6 +3008,15 @@ async function execDeletePaymentRecord(
     return fail('تعذر حذف سجل الدفع — لم يتم حفظ الحذف.');
   }
   const parts = [`تم حذف سجل دفع الطالب ${studentName} (${amount} جنيه، بتاريخ ${date}).`];
+  // Fix #2: reverse the record's full amount from the linked Finance
+  // income, after the record itself is deleted.
+  if (amount > 0) {
+    try {
+      parts.push(await adjustFinanceForRecordAmount(ctx, record, amount, 0));
+    } catch {
+      return fail('تم حذف السجل، لكن تعذّر تعديل معاملة الإيراد المرتبطة — راجع المالية يدويًا.');
+    }
+  }
   if (lessons.length > 0) {
     const labels = lessons.map((l) => `${l.date}${l.groupName ? ` (${l.groupName})` : ''}`);
     parts.push(`الحصص المرتبطة (${labels.join('، ')}) أصبحت غير مدفوعة الآن.`);
@@ -3031,7 +3104,7 @@ async function execUpdateStudent(
   }
   if (Object.keys(updates).length === 0) return fail('لا توجد حقول لتعديلها.');
   ctx.updateStudent(student.id, updates);
-  // Best-effort portal republish (same pattern as open_level_for_student):
+  // Best-effort portal republish after a portal-visible change:
   // a price/plan change propagates to cycles/portal/reminders on the next
   // computation + republish. A republish failure must NEVER fail the
   // command — the student edit itself already succeeded.
@@ -3493,12 +3566,8 @@ export async function executeTeacherCommand(
         return await execGenerateCertificate(cmd.payload as unknown as TeacherCommandPayloads['generate_certificate'], ctx);
       case 'move_student_to_group':
         return await execMoveStudentToGroup(cmd.payload as unknown as TeacherCommandPayloads['move_student_to_group'], ctx);
-      case 'assign_course_lesson':
-        return await execAssignCourseLesson(cmd.payload as unknown as TeacherCommandPayloads['assign_course_lesson'], ctx);
       case 'extend_homework_deadline':
         return await execExtendHomeworkDeadline(cmd.payload as unknown as TeacherCommandPayloads['extend_homework_deadline'], ctx);
-      case 'open_level_for_student':
-        return await execOpenLevelForStudent(cmd.payload as unknown as TeacherCommandPayloads['open_level_for_student'], ctx);
       case 'regenerate_portal_link':
         return await execRegeneratePortalLink(cmd.payload as unknown as TeacherCommandPayloads['regenerate_portal_link'], ctx);
       case 'send_payment_reminder':

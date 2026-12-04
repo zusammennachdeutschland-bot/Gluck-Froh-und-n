@@ -8,7 +8,7 @@
  *   the change to the teacher's other device; there is NO second sync path.
  *
  * Rules that must never be broken:
- * - Only the 31 types in TEACHER_COMMAND_TYPES exist. Anything else is
+ * - Only the 29 types in TEACHER_COMMAND_TYPES exist. Anything else is
  *   rejected twice: by the MCP server (tool does not exist) and by the app
  *   listener (type not in the whitelist).
  * - A command is single-use (status leaves 'pending' exactly once) and
@@ -39,9 +39,7 @@ export const TEACHER_COMMAND_TYPES = [
   'prepare_parent_reports',
   'generate_certificate',
   'move_student_to_group',
-  'assign_course_lesson',
   'extend_homework_deadline',
-  'open_level_for_student',
   'regenerate_portal_link',
   'send_payment_reminder',
   'block_date',
@@ -81,9 +79,7 @@ export const TYPE_LABELS_AR: Record<TeacherCommandType, string> = {
   prepare_parent_reports: 'تجهيز تقارير أولياء الأمور',
   generate_certificate: 'إصدار شهادة',
   move_student_to_group: 'نقل طالب لمجموعة',
-  assign_course_lesson: 'تكليف درس من الكورس كواجب',
   extend_homework_deadline: 'مدّ ميعاد تسليم واجب',
-  open_level_for_student: 'فتح مستوى B1/B2 لطالب',
   regenerate_portal_link: 'تجديد لينك بورتال طالب',
   send_payment_reminder: 'تجهيز تذكير بالدفع',
   block_date: 'تسجيل يوم إجازة',
@@ -462,16 +458,8 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
     }
     case 'move_student_to_group':
       return needStr('studentId') ?? needStr('toGroupId') ?? { ok: true };
-    case 'assign_course_lesson':
-      return needStr('lessonId') ?? { ok: true };
     case 'extend_homework_deadline':
       return needStr('assignmentId') ?? needStr('newDueDate') ?? { ok: true };
-    case 'open_level_for_student': {
-      const bad = needStr('studentId');
-      if (bad) return bad;
-      if (p.level !== 'B1' && p.level !== 'B2') return missing('level');
-      return { ok: true };
-    }
     case 'regenerate_portal_link':
       return needStr('studentId') ?? { ok: true };
     case 'send_payment_reminder':
@@ -962,9 +950,7 @@ export interface TeacherCommandPayloads {
    */
   generate_certificate: { studentId: string; certificateName?: string; language?: 'de' | 'en' | 'ar' };
   move_student_to_group: { studentId: string; toGroupId: string };
-  assign_course_lesson: { studentId?: string; groupId?: string; lessonId: string };
   extend_homework_deadline: { assignmentId: string; newDueDate: string };
-  open_level_for_student: { studentId: string; level: 'B1' | 'B2' };
   regenerate_portal_link: { studentId: string };
   send_payment_reminder: { studentId: string };
   block_date: { date: string; reason?: string };

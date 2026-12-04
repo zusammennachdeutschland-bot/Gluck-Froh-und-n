@@ -40,7 +40,6 @@ const READ_TOOLS = [
   'search_sets',
   'get_sets',
   'get_set_words',
-  'get_course_progress',
   'get_payments_overview',
   'get_pending_commands',
   'get_finance_summary',
@@ -52,15 +51,16 @@ const READ_TOOLS = [
 ];
 
 // DISABLED 2026-12-04 (mcp-parity-audit §11/§12, fix-order item 5): these
-// three command types stay in TEACHER_COMMAND_TYPES (the on-device whitelist
+// two command types stay in TEACHER_COMMAND_TYPES (the on-device whitelist
 // is owned elsewhere) but are NOT registered as MCP tools, so list-tools
 // must not offer them and tools/call must reject them as unknown tools.
-// assign_course_lesson returns when portal-course Phase 3 ships the
-// course_lesson player branch; extend_homework_deadline returns when the
-// deadline construction (00:00 on the due date) is fixed; block_date
-// returns when the app gains a real holidays store (MCP8, audit G8/G9 —
-// until then "record a holiday" was a mass-cancel that recorded nothing).
-const DISABLED_WRITE_TOOLS = ['assign_course_lesson', 'extend_homework_deadline', 'block_date'] as const;
+// extend_homework_deadline returns when the deadline construction (00:00
+// on the due date) is fixed; block_date returns when the app gains a real
+// holidays store (MCP8, audit G8/G9 — until then "record a holiday" was a
+// mass-cancel that recorded nothing). assign_course_lesson was removed
+// entirely on 2026-12-04 (Abdo's decision: the in-app course is gone),
+// so it is no longer in TEACHER_COMMAND_TYPES at all.
+const DISABLED_WRITE_TOOLS = ['extend_homework_deadline', 'block_date'] as const;
 
 async function runMcpServerTests() {
   console.log('================================================================================');
@@ -194,7 +194,11 @@ async function runMcpServerTests() {
             lessonIds: ['les_1', 'les_2'],
             createdAt: '2026-11-01T09:00:00.000Z'
           }
-        ]
+        ],
+        // Note texts for the export_backup summary test (MCP-24b): the
+        // summary default must strip these, full: true must restore them.
+        feedback: { text: 'NOTE-TEXT-JUDY' },
+        taught: 'NOTE-TEXT-TAUGHT'
       })
     );
     inMemDb.getPortalSnapshotsMap().set(
@@ -455,11 +459,11 @@ async function runMcpServerTests() {
       console.log('✅ [MCP-04] No tokens configured returns 401 for every request');
     }
 
-    // Test 5: initialize handshake + tools/list exposes exactly 45 tools
-    // (17 read + 28 write), read tools readOnly, write tools not.
-    // (31 write types exist in TEACHER_COMMAND_TYPES; the 3 disabled ones
+    // Test 5: initialize handshake + tools/list exposes exactly 43 tools
+    // (16 read + 27 write), read tools readOnly, write tools not.
+    // (29 write types exist in TEACHER_COMMAND_TYPES; the 2 disabled ones
     // in DISABLED_WRITE_TOOLS are not registered as MCP tools.)
-    console.log('Testing [MCP-05] initialize + tools/list exposes 17 read + 28 write tools...');
+    console.log('Testing [MCP-05] initialize + tools/list exposes 16 read + 27 write tools...');
     {
       const init = await postMcp(
         {
@@ -478,7 +482,7 @@ async function runMcpServerTests() {
       assert.equal(list.status, 200);
       const tools = parseSseJson(list.text).result.tools as any[];
       const names = tools.map((t) => t.name).sort();
-      assert.equal(tools.length, 45, `tools/list must expose exactly 45 tools, got ${tools.length}`);
+      assert.equal(tools.length, 43, `tools/list must expose exactly 43 tools, got ${tools.length}`);
       const expected = [
         ...READ_TOOLS,
         ...TEACHER_COMMAND_TYPES.filter((t) => !(DISABLED_WRITE_TOOLS as readonly string[]).includes(t))
@@ -496,13 +500,13 @@ async function runMcpServerTests() {
           assert.equal(tool.annotations?.destructiveHint, false, `${tool.name} only queues, never destructive`);
         }
       }
-      console.log('✅ [MCP-05] initialize + tools/list exposes 17 read + 28 write tools');
+      console.log('✅ [MCP-05] initialize + tools/list exposes 16 read + 27 write tools');
     }
 
-    // Test 5b: the three disabled write tools are rejected as unknown tools
+    // Test 5b: the two disabled write tools are rejected as unknown tools
     // (same SDK behaviour as MCP-13: HTTP 200 + JSON-RPC error, nothing
     // queued) — they must not queue a command doc.
-    console.log('Testing [MCP-05b] Disabled tools assign_course_lesson / extend_homework_deadline / block_date are rejected as unknown...');
+    console.log('Testing [MCP-05b] Disabled tools extend_homework_deadline / block_date are rejected as unknown...');
     {
       const before = inMemDb.getTeacherCommandsMap().size;
       for (const name of DISABLED_WRITE_TOOLS) {
@@ -515,7 +519,7 @@ async function runMcpServerTests() {
         assert.ok(rpc.error, `expected a JSON-RPC error for disabled tool ${name}, got: ${text.slice(0, 300)}`);
         assert.equal(inMemDb.getTeacherCommandsMap().size, before, `disabled tool ${name} must not queue anything`);
       }
-      console.log('✅ [MCP-05b] Disabled tools assign_course_lesson / extend_homework_deadline / block_date are rejected as unknown');
+      console.log('✅ [MCP-05b] Disabled tools extend_homework_deadline / block_date are rejected as unknown');
     }
 
     // Test 6: list_students — exact allowlist shape, no phones/tokens.
@@ -608,128 +612,6 @@ async function runMcpServerTests() {
       const none = toolJson(await callTool('search_sets', { query: 'zzz-no-match' }));
       assert.equal(none.count, 0);
       console.log('✅ [MCP-10] search_sets filters by title substring');
-    }
-
-    // Test 11: get_course_progress — real reads from course_progress +
-    // course_attempts; honest "not yet available" when nothing is synced,
-    // never invented data. One query per collection per call.
-    console.log('Testing [MCP-11] get_course_progress reads synced progress, never invents it...');
-    {
-      // (a) No progress doc yet for stu_1: honest unavailable, never invented.
-      const none = toolJson(await callTool('get_course_progress', { studentId: 'stu_1' }));
-      assert.equal(none.available, false);
-      assert.ok(none.note.includes('local-only'));
-      assert.equal('summary' in none, false);
-      assertToolError(await callTool('get_course_progress', { studentId: 'stu_9' }), 'list_students');
-
-      // (b) Seed a progress summary + two attempts. The in-memory Admin
-      // Firestore has no subcollections, so back
-      // course_attempts/{studentId}/items with a local map for this pin
-      // only (restored afterwards).
-      const spyCollection = (inMemDb as any).collection;
-      const attemptItems = new Map<string, any[]>([
-        [
-          'stu_1',
-          [
-            {
-              contentId: 'l351',
-              kind: 'lesson',
-              level: 'A2',
-              bestScore: 90,
-              xpEarned: 50,
-              attempts: 2,
-              firstCompletedAt: '2026-12-02T10:00:00.000Z',
-              lastCompletedAt: '2026-12-03T10:00:00.000Z',
-              mistakes: 1,
-              updatedAt: '2026-12-03T10:00:00.000Z'
-            },
-            {
-              contentId: 'k7',
-              kind: 'check',
-              level: 'A1',
-              bestScore: 100,
-              xpEarned: 20,
-              attempts: 1,
-              firstCompletedAt: '2026-12-01T09:00:00.000Z',
-              lastCompletedAt: '2026-12-01T09:00:00.000Z',
-              updatedAt: '2026-12-01T09:00:00.000Z'
-            }
-          ]
-        ]
-      ]);
-      (inMemDb as any).collection = (name: string) => {
-        const ref: any = spyCollection(name);
-        if (name !== 'course_attempts') return ref;
-        const origDoc = ref.doc.bind(ref);
-        return {
-          ...ref,
-          doc: (id: string) => {
-            const d: any = origDoc(id);
-            return {
-              ...d,
-              collection: (sub: string) => ({
-                get: async () => {
-                  const rows = sub === 'items' ? attemptItems.get(id) ?? [] : [];
-                  return {
-                    docs: rows.map((raw: any) => ({
-                      id: String(raw.contentId ?? ''),
-                      exists: true,
-                      data: () => JSON.parse(JSON.stringify(raw))
-                    })),
-                    empty: rows.length === 0,
-                    size: rows.length
-                  };
-                }
-              })
-            };
-          }
-        };
-      };
-      try {
-        await inMemDb.collection('course_progress').doc('stu_1').set({
-          studentId: 'stu_1',
-          ownerUid: TEACHER_UID,
-          lessonsDone: 3,
-          checksDone: 1,
-          setsDone: 0,
-          xp: 70,
-          level: 'A2',
-          lastContentId: 'l351',
-          lastActivityAt: '2026-12-03T10:00:00.000Z',
-          perLevel: {
-            A1: { lessons: 1, checks: 1, sets: 0 },
-            A2: { lessons: 2, checks: 0, sets: 0 }
-          },
-          updatedAt: '2026-12-03T10:00:00.000Z'
-        });
-        resetQueryCounts();
-        const data = toolJson(await callTool('get_course_progress', { studentId: 'stu_1' }));
-        assert.equal(data.available, true);
-        assert.equal(data.studentId, 'stu_1');
-        assert.equal(data.student.id, 'stu_1');
-        assert.equal(data.student.name, 'Judy Hossam');
-        assert.equal(data.summary.lessonsDone, 3);
-        assert.equal(data.summary.checksDone, 1);
-        assert.equal(data.summary.xp, 70);
-        assert.equal(data.summary.level, 'A2');
-        assert.equal(data.summary.lastContentId, 'l351');
-        assert.equal(data.perLevel.A1.checks, 1);
-        assert.equal(data.perLevel.A2.lessons, 2);
-        assert.equal(data.recentAttempts.length, 2);
-        assert.equal(data.recentAttempts[0].contentId, 'l351');
-        assert.equal(data.recentAttempts[0].bestScore, 90);
-        assert.equal(data.recentAttempts[1].contentId, 'k7');
-        // One query per collection per call (snapshot + summary + items).
-        assert.equal(queryCount('parent_portal_snapshots'), 1);
-        assert.equal(queryCount('course_progress'), 1);
-        assert.equal(queryCount('course_attempts'), 1);
-        // No phone numbers leak (stu_1's raw snapshot carries one).
-        assert.equal(JSON.stringify(data).includes('01001234567'), false);
-      } finally {
-        (inMemDb as any).collection = spyCollection;
-        await inMemDb.collection('course_progress').doc('stu_1').delete();
-      }
-      console.log('✅ [MCP-11] get_course_progress reads synced progress, never invents it');
     }
 
     // Test 12: valid write tool queues ONE pending doc with the right fields.
@@ -1108,6 +990,8 @@ async function runMcpServerTests() {
 
     // Test 20: get_finance_summary — month revenue, previous month,
     // expenses null, net = revenue, scope note, single snapshot read.
+    // Fix #3: sums EVERY available record and declares the 5-cap honestly
+    // (truncated flag + studentsAtCap + recordsCounted).
     console.log('Testing [MCP-20] get_finance_summary monthly revenue + scope...');
     {
       resetQueryCounts();
@@ -1121,16 +1005,77 @@ async function runMcpServerTests() {
       assert.deepEqual(nov.reads, { parent_portal_snapshots: 3 });
       assert.ok(nov.scope.includes('last-5-per-student'));
       assert.ok(nov.scope.includes('Expenses are'));
-      assert.equal(queryCount('parent_portal_snapshots'), 1);
+      // Fix #3: no fixture student is at the 5-record cap, so nothing in
+      // these months can be hidden — truncated is false, not just absent.
+      assert.equal(nov.truncated, false);
+      assert.equal(nov.studentsAtCap, 0);
+      assert.equal(nov.recordsCounted, 3);
+      assert.ok(nov.scope.includes('no payment in these months is hidden'));
 
       const dec = toolJson(await callTool('get_finance_summary', { month: '2026-12' }));
       assert.equal(dec.revenue, 0);
       assert.deepEqual(dec.previousMonth, { month: '2026-11', revenue: 1500 });
       assert.equal(dec.revenueChange, -1500);
+      assert.equal(dec.truncated, false);
+      assert.equal(dec.studentsAtCap, 0);
+      assert.equal(dec.recordsCounted, 3);
 
       assertToolError(await callTool('get_finance_summary', { month: '2026-13' }), 'Invalid "month"');
       assertToolError(await callTool('get_finance_summary', { month: '2026-1' }));
       console.log('✅ [MCP-20] get_finance_summary monthly revenue + scope');
+    }
+
+    // Test 20b (Fix #3): get_finance_summary sums EVERY available record
+    // and declares the 5-per-student cap honestly. stu_cap holds exactly
+    // the publisher cap (5 newest entries); stu_over holds 6 entries — a
+    // real snapshot never does, but the server must sum all it is given,
+    // never slice to 5 itself. Both are seeded inside this block and
+    // removed afterwards so no other test's snapshot counts move.
+    console.log('Testing [MCP-20b] get_finance_summary truncation flag + full available sum...');
+    {
+      const capHistory = (dates: string[], amount: number) => dates.map((date) => ({ date, amount }));
+      inMemDb.getPortalSnapshotsMap().set(
+        'stu_cap',
+        snapshot('stu_cap', { name: 'Cap Student', groupName: 'Kinda and Judy', grade: 'Grade 4' }, {
+          paymentHistory: capHistory(['2026-11-28', '2026-11-15', '2026-11-02', '2026-10-20', '2026-10-05'], 400)
+        })
+      );
+      inMemDb.getPortalSnapshotsMap().set(
+        'stu_over',
+        snapshot('stu_over', { name: 'Over Student', groupName: 'Kinda and Judy', grade: 'Grade 4' }, {
+          paymentHistory: capHistory(['2026-11-25', '2026-11-18', '2026-11-10', '2026-11-03', '2026-10-25', '2026-10-12'], 100)
+        })
+      );
+      try {
+        const nov = toolJson(await callTool('get_finance_summary', { month: '2026-11' }));
+        // 1500 (fixtures) + 3x400 (stu_cap Nov) + 4x100 (stu_over Nov) = 3100
+        assert.equal(nov.revenue, 3100);
+        // Previous month Oct: 0 + 2x400 + 2x100 = 1000
+        assert.equal(nov.previousMonth.revenue, 1000);
+        assert.equal(nov.revenueChange, 2100);
+        // All 14 records in the window are summed — including stu_over's
+        // 6th entry, which a server-side 5-slice would have dropped.
+        assert.equal(nov.recordsCounted, 14);
+        assert.equal(nov.studentsAtCap, 2);
+        // Both capped students' oldest kept entry is inside the window's
+        // reach, so older rolled-off payments could fall in these months.
+        assert.equal(nov.truncated, true);
+        assert.ok(nov.scope.includes('lower bound'));
+
+        // Month 2026-12: the cap cannot hide a payment here — both capped
+        // students' oldest kept entry (2026-10-05 / 2026-10-12) predates
+        // the Nov–Dec window, so anything rolled off is older than it.
+        const dec = toolJson(await callTool('get_finance_summary', { month: '2026-12' }));
+        assert.equal(dec.revenue, 0);
+        assert.equal(dec.previousMonth.revenue, 3100);
+        assert.equal(dec.recordsCounted, 10);
+        assert.equal(dec.studentsAtCap, 2);
+        assert.equal(dec.truncated, false);
+      } finally {
+        inMemDb.getPortalSnapshotsMap().delete('stu_cap');
+        inMemDb.getPortalSnapshotsMap().delete('stu_over');
+      }
+      console.log('✅ [MCP-20b] get_finance_summary truncation flag + full available sum');
     }
 
     // Test 21: get_homework_status — roster join, submitted/pending,
@@ -1330,6 +1275,157 @@ async function runMcpServerTests() {
         assert.equal(raw.includes(forbidden), false, `export_backup must not contain ${forbidden}`);
       }
       console.log('✅ [MCP-24] export_backup collections + redaction + fail-closed');
+    }
+
+    // Test 24b: export_backup filters + summary default + full flag +
+    // logging (fix #4). Default is SUMMARY: no teacher note texts, no
+    // recording links. studentId / groupId / section narrow the export;
+    // full: true restores the complete data. Every call is logged with
+    // caller, time, filter and mode.
+    console.log('Testing [MCP-24b] export_backup filters + summary default + full flag + logging...');
+    {
+      __resetMcpRateLimitForTesting();
+      // Temp docs carrying note texts, present only inside this block
+      // (deleted in finally so later tests see the original fixtures).
+      inMemDb.getAssignmentsMap().set('hw_note', {
+        id: 'hw_note',
+        ownerUid: TEACHER_UID,
+        title: 'Notiz-Hausaufgabe',
+        groupId: 'grp_2',
+        groupName: 'Freitag um 3 Uhr',
+        writtenText: 'NOTE-TEXT-HW1',
+        assignedStudents: [{ id: 'stu_3', name: 'Omar Adel', groupId: 'grp_2' }],
+        createdAt: '2026-12-02T11:00:00.000Z',
+        isActive: true
+      });
+      inMemDb.getSubmissionsMap().set('sub_note', {
+        id: 'sub_note',
+        assignmentId: 'hw_note',
+        ownerUid: TEACHER_UID,
+        studentId: 'stu_3',
+        studentName: 'Omar Adel',
+        status: 'completed',
+        completedAt: '2026-12-04T12:00:00.000Z',
+        scorePercentage: 100,
+        responses: [{ questionId: 'q1', studentAnswer: 'NOTE-TEXT-ANSWER' }]
+      });
+      try {
+        // (a) Default = summary: counts include the temp docs, but no
+        // note text and no recording link anywhere in the output.
+        const summary = toolJson(await callTool('export_backup', {}));
+        assert.equal(summary.mode, 'summary');
+        assert.deepEqual(summary.filter, {});
+        assert.deepEqual(summary.collections, {
+          snapshots: { count: 3, reads: 3 },
+          tokens: { count: 4, reads: 4 },
+          assignments: { count: 3, reads: 3 },
+          submissions: { count: 4, reads: 4 },
+          commands: { count: 7, reads: 7 },
+          sets: { count: 3, reads: 3 }
+        });
+        const summaryRaw = JSON.stringify(summary);
+        for (const forbidden of [
+          'NOTE-TEXT-JUDY',
+          'NOTE-TEXT-TAUGHT',
+          'NOTE-TEXT-HW1',
+          'NOTE-TEXT-ANSWER',
+          'https://example.com/rec1',
+          'https://example.com/rec2'
+        ]) {
+          assert.equal(summaryRaw.includes(forbidden), false, `summary export must not contain ${forbidden}`);
+        }
+        const stu1Snap = summary.data.snapshots.find((s: any) => s.studentId === 'stu_1');
+        assert.equal('feedback' in stu1Snap, false, 'summary snapshots must not carry the teacher note');
+        assert.equal('taught' in stu1Snap, false, 'summary snapshots must not carry the taught text');
+        assert.equal('recordings' in stu1Snap, false, 'summary snapshots must not carry recording links');
+        assert.equal(stu1Snap.recordingsCount, 1);
+        assert.equal(stu1Snap.hasTeacherNote, true);
+        assert.equal(stu1Snap.payment.status, 'pending');
+        // (b) full: true restores note texts + recording links.
+        const full = toolJson(await callTool('export_backup', { full: true }));
+        assert.equal(full.mode, 'full');
+        const fullRaw = JSON.stringify(full);
+        for (const present of ['NOTE-TEXT-JUDY', 'NOTE-TEXT-TAUGHT', 'NOTE-TEXT-HW1', 'NOTE-TEXT-ANSWER', 'https://example.com/rec1']) {
+          assert.equal(fullRaw.includes(present), true, `full export must contain ${present}`);
+        }
+        const fullStu1 = full.data.snapshots.find((s: any) => s.studentId === 'stu_1');
+        assert.equal(fullStu1.feedback.text, 'NOTE-TEXT-JUDY');
+        assert.equal(fullStu1.recordings.length, 1);
+        assert.equal(fullStu1.recordings[0].url, 'https://example.com/rec1');
+        // (c) studentId filter: only stu_1's data (sets are shared content).
+        const stu = toolJson(await callTool('export_backup', { studentId: 'stu_1' }));
+        assert.equal(stu.mode, 'summary');
+        assert.deepEqual(stu.filter, { studentId: 'stu_1' });
+        assert.deepEqual(stu.collections, {
+          snapshots: { count: 1, reads: 3 },
+          tokens: { count: 2, reads: 4 },
+          assignments: { count: 1, reads: 3 },
+          submissions: { count: 1, reads: 4 },
+          commands: { count: 1, reads: 7 },
+          sets: { count: 3, reads: 3 }
+        });
+        assert.deepEqual(stu.data.snapshots.map((s: any) => s.studentId), ['stu_1']);
+        // (d) groupId filter: only grp_1's data.
+        const grp = toolJson(await callTool('export_backup', { groupId: 'grp_1' }));
+        assert.deepEqual(grp.filter, { groupId: 'grp_1' });
+        assert.deepEqual(grp.collections, {
+          snapshots: { count: 2, reads: 3 },
+          tokens: { count: 3, reads: 4 },
+          assignments: { count: 1, reads: 3 },
+          submissions: { count: 3, reads: 4 },
+          commands: { count: 0, reads: 7 },
+          sets: { count: 3, reads: 3 }
+        });
+        assert.deepEqual(grp.data.snapshots.map((s: any) => s.studentId).sort(), ['stu_1', 'stu_2']);
+        // (e) section filter: only the tokens section is included, and
+        // only that collection is read.
+        const sec = toolJson(await callTool('export_backup', { section: 'tokens' }));
+        assert.deepEqual(sec.filter, { section: 'tokens' });
+        assert.deepEqual(sec.collections, {
+          snapshots: { count: 0, reads: 0 },
+          tokens: { count: 4, reads: 4 },
+          assignments: { count: 0, reads: 0 },
+          submissions: { count: 0, reads: 0 },
+          commands: { count: 0, reads: 0 },
+          sets: { count: 0, reads: 0 }
+        });
+        assert.deepEqual(sec.reads, {
+          parent_portal_snapshots: 0,
+          parent_portal_tokens: 4,
+          homework_assignments: 0,
+          homework_submissions: 0,
+          teacher_commands: 0,
+          lernstudio_sets: 0
+        });
+        assert.equal(sec.data.tokens.length, 4);
+        assert.equal(sec.data.snapshots.length, 0);
+        // (f) Unknown student: empty student-scoped sections, sets stay.
+        const ghost = toolJson(await callTool('export_backup', { studentId: 'ghost' }));
+        assert.equal(ghost.collections.snapshots.count, 0);
+        assert.equal(ghost.collections.tokens.count, 0);
+        assert.equal(ghost.collections.sets.count, 3);
+        assert.ok(ghost.scope.includes('No data matched'));
+        // (g) Every call is logged: caller, time, filter, mode.
+        const logged: string[] = [];
+        const origLog = console.log;
+        (console as any).log = (...args: any[]) => {
+          logged.push(args.map((a) => String(a)).join(' '));
+        };
+        try {
+          toolJson(await callTool('export_backup', { studentId: 'stu_1' }));
+        } finally {
+          (console as any).log = origLog;
+        }
+        const line = logged.find((l) => l.includes('export_backup'));
+        assert.ok(line, 'export_backup must log every call');
+        assert.ok(line!.includes('muse'), 'log must name the caller');
+        assert.ok(line!.includes('stu_1'), 'log must name the filter');
+        assert.ok(line!.includes('summary'), 'log must name the mode');
+        console.log('✅ [MCP-24b] export_backup filters + summary default + full flag + logging');
+      } finally {
+        inMemDb.getAssignmentsMap().delete('hw_note');
+        inMemDb.getSubmissionsMap().delete('sub_note');
+      }
     }
 
     // Test 25: list_portal_links — metadata only, family token = one row

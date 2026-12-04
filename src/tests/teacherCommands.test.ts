@@ -60,9 +60,7 @@ const VALID_PAYLOADS: Record<TeacherCommandType, PayloadMap> = {
   prepare_parent_reports: {},
   generate_certificate: { studentId: 's1' },
   move_student_to_group: { studentId: 's1', toGroupId: 'g2' },
-  assign_course_lesson: { lessonId: 'c1' },
   extend_homework_deadline: { assignmentId: 'a1', newDueDate: '2026-12-15' },
-  open_level_for_student: { studentId: 's1', level: 'B1' },
   regenerate_portal_link: { studentId: 's1' },
   send_payment_reminder: { studentId: 's1' },
   block_date: { date: '2026-12-25' },
@@ -177,7 +175,7 @@ async function main(): Promise<void> {
     // ------------------------------------------------------------ validator
     console.log('\n[validator]');
 
-    await check('all 31 whitelisted types have an Arabic label', () => {
+    await check('all 29 whitelisted types have an Arabic label', () => {
       for (const type of TEACHER_COMMAND_TYPES) {
         assert.ok(TYPE_LABELS_AR[type], `missing label for ${type}`);
         assert.ok(TYPE_LABELS_AR[type].trim().length > 0);

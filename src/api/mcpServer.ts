@@ -185,6 +185,12 @@ function errorResult(message: string): ToolTextResult {
 const UNKNOWN_STUDENT_ERROR = 'Unknown studentId — call list_students first to get valid student ids.';
 const UNKNOWN_GROUP_ERROR = 'Unknown groupId — call list_students first to see the students and their groups.';
 
+/** Publisher cap: each snapshot's paymentHistory keeps only the 5 newest
+ * paid entries (parentPortalSnapshotPublisher.ts: `merged.slice(0, 5)`).
+ * get_finance_summary uses it to decide whether the cap may hide a
+ * payment in the queried months (see the Fix #3 comment there). */
+const PAYMENT_HISTORY_CAP_PER_STUDENT = 5;
+
 /** Owner-scoped reads fail closed without MCP_TEACHER_UID, exactly like
  * queueTeacherCommand / get_pending_commands. Returns the trimmed uid, or
  * an error result when it is not configured. */
@@ -509,15 +515,6 @@ const WRITE_TOOL_DEFS: Array<{
     })
   },
   {
-    type: 'open_level_for_student',
-    title: 'Open Level for Student',
-    description: `Queue opening a higher course level (B1/B2, normally closed until the teacher opens it) for one student. Opening B1 also opens B2 in the course — the course sees one open flag for both. The unlock is saved on the teacher's device and reaches the parent portal with the next data update. ${QUEUE_NOTE}`,
-    inputSchema: z.object({
-      studentId: z.string().min(1).describe('Student id (from list_students).'),
-      level: z.enum(['B1', 'B2']).describe('Level to open for this student.')
-    })
-  },
-  {
     type: 'regenerate_portal_link',
     title: 'Regenerate Portal Link',
     description: `Queue generating a fresh parent-portal link for a student (e.g. when the old link stopped working). The old link stops working as soon as the new one is created, so SEND THE NEW LINK to the parent afterwards — the tool never returns the link itself, open it from the app. A family-shared link (siblings on one link) is refused on-device: regenerate the family link from the portal management page in the app instead. ${QUEUE_NOTE}`,
@@ -670,7 +667,7 @@ const WRITE_TOOL_DEFS: Array<{
   {
     type: 'update_payment_record',
     title: 'Update Payment Record',
-    description: `Queue editing the amount and/or paid date of one existing payment record (a 0 amount makes the record unpaid — a 0-amount lesson can never be paid). The record, student, old and new values are shown in the on-device confirmation. ${QUEUE_NOTE}`,
+    description: `Queue editing the amount and/or paid date of one existing payment record (a 0 amount makes the record unpaid — a 0-amount lesson can never be paid). The linked Finance income transaction is adjusted by the same amount (down when the amount drops, up when it rises), and the on-device confirmation states the Finance change. The record, student, old and new values are shown in the on-device confirmation. ${QUEUE_NOTE}`,
     inputSchema: z
       .object({
         recordId: z.string().min(1).describe('Payment record id (from get_payments_overview records[].recordId).'),
@@ -689,7 +686,7 @@ const WRITE_TOOL_DEFS: Array<{
   {
     type: 'delete_payment_record',
     title: 'Delete Payment Record',
-    description: `Queue soft-deleting one payment record (its lessons become unpaid in Finance). The record, student, amount and affected lessons are shown in the on-device confirmation. ${QUEUE_NOTE}`,
+    description: `Queue soft-deleting one payment record (its lessons become unpaid in Finance). The linked Finance income transaction is reduced by the record's amount with the record (deleted when fully covered), and the on-device confirmation states the Finance change. The record, student, amount and affected lessons are shown in the on-device confirmation. ${QUEUE_NOTE}`,
     inputSchema: z.object({
       recordId: z.string().min(1).describe('Payment record id (from get_payments_overview records[].recordId).')
     })
@@ -833,6 +830,56 @@ const WRITE_TOOL_DEFS: Array<{
 ];
 
 // ============================================================================
+// export_backup (fix #4): sections, summary mode, logging.
+// ============================================================================
+
+/** The six exportable sections (also the `section` filter values). */
+const EXPORT_SECTIONS = ['snapshots', 'tokens', 'assignments', 'submissions', 'commands', 'sets'] as const;
+type ExportSection = (typeof EXPORT_SECTIONS)[number];
+
+/**
+ * Free-text keys removed from every section in summary mode (the
+ * default): teacher note texts and recording links. `feedback` is the
+ * snapshot teacher note, `taught` the taught-text, `recordings` the
+ * lesson-recording links, `writtenText`/`description` assignment text,
+ * `responses` student answers, `notes`/`note` command notes.
+ */
+const EXPORT_SUMMARY_STRIPPED_KEYS = new Set([
+  'feedback',
+  'taught',
+  'recordings',
+  'writtenText',
+  'description',
+  'notes',
+  'note',
+  'responses'
+]);
+
+/** Recursively drop the summary-stripped keys (arrays walked too). */
+function summarizeExportValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(summarizeExportValue);
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (EXPORT_SUMMARY_STRIPPED_KEYS.has(key)) continue;
+      out[key] = summarizeExportValue(val);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Summary form of a portal snapshot: note text and recording links are
+ * gone, but the caller still learns that they exist (counts/flag).
+ */
+function summarizeSnapshot(snap: any): any {
+  const recordings = Array.isArray(snap?.recordings) ? snap.recordings : [];
+  const stripped = summarizeExportValue(snap) as Record<string, unknown>;
+  return { ...stripped, recordingsCount: recordings.length, hasTeacherNote: snap?.feedback != null };
+}
+
+// ============================================================================
 // Server factory: a fresh McpServer per HTTP request (stateless).
 // The matched client id is closed over so write tools can stamp createdBy.
 // ============================================================================
@@ -840,7 +887,7 @@ const WRITE_TOOL_DEFS: Array<{
 export function createMcpServer(clientId: McpClientId): McpServer {
   const server = new McpServer({ name: 'gluck-teacher-mcp', version: '1.0.0' });
 
-  // ---- Read tools (17) ------------------------------------------------------
+  // ---- Read tools (16) ------------------------------------------------------
 
   /**
    * Strip every key containing 'phone' (case-insensitive) at any depth.
@@ -1160,96 +1207,6 @@ export function createMcpServer(clientId: McpClientId): McpServer {
   );
 
   server.registerTool(
-    'get_course_progress',
-    {
-      title: 'Get Course Progress',
-      description:
-        'Progress of a student in the self-study course: lessons/checks/sets done, XP, level and recent attempts, read from the course_progress summary doc and the course_attempts subcollection (Phase 2 shape). When the student has no synced course progress yet, the tool says so honestly instead of inventing progress. Never returns phone numbers or answer keys.',
-      inputSchema: z.object({
-        studentId: z.string().min(1).describe('Student id (from list_students).')
-      }),
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
-    },
-    async ({ studentId }) => {
-      const snap = await loadSnapshotOrError(studentId);
-      if (isToolError(snap)) return snap;
-      // Fast path: the per-student summary doc (one doc read).
-      let progress: any = null;
-      try {
-        const db = getAuthoritativeFirestore();
-        const docSnap = await db.collection('course_progress').doc(studentId).get();
-        if (docSnap.exists) progress = docSnap.data() || null;
-      } catch {
-        return errorResult('Could not read course progress right now. Try again later.');
-      }
-      // Absent collection / no doc for this student: the Phase-2 writer
-      // has not recorded anything for them (or progress is still
-      // local-only on the device). Say so honestly — never invent data.
-      if (!progress || typeof progress !== 'object' || String(progress.studentId || '') !== studentId) {
-        return textResult({
-          studentId,
-          student: studentSummary(snap),
-          available: false,
-          note: 'No synced course progress for this student yet — progress is local-only on the device, or course progress sync (Phase 2) has not recorded anything for them. Nothing was invented.'
-        });
-      }
-      // Details: ONE read of the attempts subcollection, newest first.
-      // Only whitelisted fields are returned (no answer keys exist in
-      // this shape, and no contact data is read at all).
-      let recentAttempts: Array<Record<string, unknown>> = [];
-      let attemptsNote: string | undefined;
-      try {
-        const db = getAuthoritativeFirestore();
-        const itemsSnap = await db.collection('course_attempts').doc(studentId).collection('items').get();
-        const rows = ((itemsSnap.docs || []) as any[])
-          .map((d) => d.data())
-          .filter((r) => r && typeof r === 'object');
-        rows.sort((a, b) =>
-          String(b.lastCompletedAt || b.updatedAt || '').localeCompare(
-            String(a.lastCompletedAt || a.updatedAt || '')
-          )
-        );
-        recentAttempts = rows
-          .slice(0, 10)
-          .map((raw) => ({
-            contentId: String(raw.contentId || ''),
-            kind: String(raw.kind || ''),
-            level: String(raw.level || ''),
-            bestScore: Number(raw.bestScore ?? 0) || 0,
-            xpEarned: Number(raw.xpEarned ?? 0) || 0,
-            attempts: Number(raw.attempts ?? 0) || 0,
-            firstCompletedAt: typeof raw.firstCompletedAt === 'string' ? raw.firstCompletedAt : null,
-            lastCompletedAt: typeof raw.lastCompletedAt === 'string' ? raw.lastCompletedAt : null,
-            ...(typeof raw.mistakes === 'number' ? { mistakes: raw.mistakes } : {})
-          }))
-          .filter((a) => a.contentId !== '');
-      } catch {
-        attemptsNote =
-          'Attempt details could not be read right now — the summary below is complete, the per-attempt list is not.';
-      }
-      const perLevel = progress.perLevel && typeof progress.perLevel === 'object' ? progress.perLevel : {};
-      return textResult({
-        studentId,
-        student: studentSummary(snap),
-        available: true,
-        summary: {
-          lessonsDone: Number(progress.lessonsDone ?? 0) || 0,
-          checksDone: Number(progress.checksDone ?? 0) || 0,
-          setsDone: Number(progress.setsDone ?? 0) || 0,
-          xp: Number(progress.xp ?? 0) || 0,
-          level: typeof progress.level === 'string' ? progress.level : null,
-          lastContentId: typeof progress.lastContentId === 'string' ? progress.lastContentId : null,
-          lastActivityAt: typeof progress.lastActivityAt === 'string' ? progress.lastActivityAt : null,
-          updatedAt: typeof progress.updatedAt === 'string' ? progress.updatedAt : null
-        },
-        perLevel,
-        recentAttempts,
-        ...(attemptsNote ? { attemptsNote } : {})
-      });
-    }
-  );
-
-  server.registerTool(
     'get_payments_overview',
     {
       title: 'Get Payments Overview',
@@ -1338,7 +1295,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     {
       title: 'Get Finance Summary',
       description:
-        'Monthly revenue from the last-5-per-student payment history in published snapshots, plus the previous month for comparison. Expenses are device-local Finance data the server cannot see, so expenses is null and net equals revenue. Optional month (YYYY-MM, default = current UTC month).',
+        'Monthly revenue from the last-5-per-student payment history in published snapshots, plus the previous month for comparison. The response carries truncated=true when a student at the 5-record cap may hide older payments in these months — then the total is a lower bound, not the full revenue. Expenses are device-local Finance data the server cannot see, so expenses is null and net equals revenue. Optional month (YYYY-MM, default = current UTC month).',
       inputSchema: z.object({
         month: z
           .string()
@@ -1358,13 +1315,42 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         const snaps = await listAllSnapshots();
         let revenue = 0;
         let prevRevenue = 0;
+        // Fix #3: the server sums EVERY payment record the snapshots hold
+        // — there is no fuller server-side source (Finance records live on
+        // the phone; no `payments` collection exists). But each snapshot's
+        // paymentHistory is capped at 5 entries by the publisher
+        // (parentPortalSnapshotPublisher.ts: `merged.slice(0, 5)`, newest
+        // first), so older payments may have rolled off. truncated=true
+        // when the cap may hide a payment in THESE months: a capped
+        // student can only hide one when its oldest kept entry is still
+        // inside (or after) the queried window — anything rolled off is
+        // older than that entry, so when the oldest kept entry predates
+        // the window, no payment in these months can be hidden.
+        let recordsCounted = 0;
+        let studentsAtCap = 0;
+        let truncated = false;
+        const windowStart = `${prevMonth}-01`;
         for (const snap of snaps) {
           const history = Array.isArray(snap.paymentHistory) ? snap.paymentHistory : [];
+          if (history.length >= PAYMENT_HISTORY_CAP_PER_STUDENT) {
+            studentsAtCap += 1;
+            const dated = history
+              .map((entry: any) => String(entry?.date || ''))
+              .filter((date) => date.length >= 10)
+              .sort();
+            const oldestKept = dated.length > 0 ? dated[0] : null;
+            if (oldestKept === null || oldestKept >= windowStart) truncated = true;
+          }
           for (const entry of history) {
             const date = String(entry.date || '');
             const amount = Number(entry.amount ?? 0) || 0;
-            if (date.startsWith(targetMonth)) revenue += amount;
-            else if (date.startsWith(prevMonth)) prevRevenue += amount;
+            if (date.startsWith(targetMonth)) {
+              revenue += amount;
+              recordsCounted += 1;
+            } else if (date.startsWith(prevMonth)) {
+              prevRevenue += amount;
+              recordsCounted += 1;
+            }
           }
         }
         return textResult({
@@ -1374,9 +1360,16 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           net: revenue,
           previousMonth: { month: prevMonth, revenue: prevRevenue },
           revenueChange: revenue - prevRevenue,
+          truncated,
+          studentsAtCap,
+          recordsCounted,
           reads: { parent_portal_snapshots: snaps.length },
           scope:
-            'Revenue is computed from the last-5-per-student payment history in published snapshots; older payments that rolled off the 5-cap are not counted. Expenses are device-local Finance data the server cannot see — net equals revenue here.'
+            'Revenue is computed from the last-5-per-student payment history in published snapshots; ' +
+            (truncated
+              ? 'at least one student is at the 5-record cap and older payments that rolled off the cap could fall in these months, so this total is a lower bound — the full revenue may be higher. '
+              : 'no payment in these months is hidden by the 5-record cap, so this total covers every payment the snapshots hold for the period. ') +
+            'Expenses are device-local Finance data the server cannot see — net equals revenue here.'
         });
       } catch {
         return errorResult('Could not read finance data right now. Try again later.');
@@ -1600,28 +1593,112 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     {
       title: 'Export Backup',
       description:
-        'Export the Firestore-visible data (snapshots, portal-link metadata, homework assignments + submissions, teacher commands, published sets) as one JSON backup. Token VALUES are redacted (metadata only) and phone numbers are stripped. Full Finance transactions/accounts and raw lessons are device-local and are NOT in this export.',
-      inputSchema: z.object({}),
+        'Export the Firestore-visible data (snapshots, portal-link metadata, homework assignments + submissions, teacher commands, published sets) as one JSON backup. Filters narrow the export: studentId (one student), groupId (one group), section (one of snapshots/tokens/assignments/submissions/commands/sets). Default is SUMMARY mode: teacher note texts (snapshot feedback and taught text, assignment written text, submission answers, command notes) and recording links are removed; pass full: true for the complete data. Every call is logged (caller, time, filter, mode). Token VALUES are redacted (metadata only) and phone numbers are stripped. Full Finance transactions/accounts and raw lessons are device-local and are NOT in this export.',
+      inputSchema: z.object({
+        studentId: z.string().min(1).optional().describe('Only data for this student.'),
+        groupId: z.string().min(1).optional().describe('Only data for this group.'),
+        section: z
+          .enum(EXPORT_SECTIONS)
+          .optional()
+          .describe('Only this section of the export (snapshots, tokens, assignments, submissions, commands or sets).'),
+        full: z
+          .boolean()
+          .optional()
+          .describe('Set true for the full export (note texts + recording links included). Default false = summary.')
+      }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     },
-    async () => {
+    async ({ studentId, groupId, section, full }) => {
       const ownerUid = getOwnerUidOrError();
       if (isErrorResult(ownerUid)) return ownerUid;
+      const mode = full === true ? 'full' : 'summary';
+      const filter: Record<string, string> = {
+        ...(studentId ? { studentId } : {}),
+        ...(groupId ? { groupId } : {}),
+        ...(section ? { section } : {})
+      };
       try {
         const db = getAuthoritativeFirestore();
-        const snaps = await listAllSnapshots();
-        const tokens = await listPortalTokensByOwner(ownerUid);
-        const assignments = await listAuthoritativeAssignments(ownerUid);
-        const { submissions, truncated: submissionsTruncated, docsRead: submissionsRead } = await listAllSubmissionsByOwner(ownerUid, 500);
-        const commandsSnap = await db
-          .collection(TEACHER_COMMANDS_COLLECTION)
-          .where('ownerUid', '==', ownerUid)
-          .limit(201)
-          .get();
-        const commandDocs = (commandsSnap.docs || []) as any[];
+        const want = (name: ExportSection) => !section || section === name;
+        // Group filters resolve through related collections: tokens carry
+        // no groupId (resolved via the student's snapshot) and submissions
+        // carry no groupId (resolved via their assignment), so those
+        // collections are read too when a groupId filter is set, even
+        // when the section filter excludes them from the output.
+        const allSnaps = want('snapshots') || groupId ? await listAllSnapshots() : [];
+        const allTokens = want('tokens') ? await listPortalTokensByOwner(ownerUid) : [];
+        const allAssignments =
+          want('assignments') || (section === 'submissions' && !!groupId)
+            ? await listAuthoritativeAssignments(ownerUid)
+            : [];
+        const {
+          submissions: allSubmissions,
+          truncated: submissionsTruncated,
+          docsRead: submissionsRead
+        } = want('submissions')
+          ? await listAllSubmissionsByOwner(ownerUid, 500)
+          : { submissions: [], truncated: false, docsRead: 0 };
+        const commandDocs = want('commands')
+          ? (((await db
+              .collection(TEACHER_COMMANDS_COLLECTION)
+              .where('ownerUid', '==', ownerUid)
+              .limit(201)
+              .get()).docs || []) as any[])
+          : [];
         const commandsTruncated = commandDocs.length > 200;
-        const commands = commandDocs.slice(0, 200).map((d: any) => d.data());
-        const { sets, hasMore: setsTruncated } = await listAuthoritativePublishedSets({ limit: 100 });
+        const allCommands = commandDocs.slice(0, 200).map((d: any) => d.data());
+        const { sets: allSets, hasMore: setsTruncated } = want('sets')
+          ? await listAuthoritativePublishedSets({ limit: 100 })
+          : { sets: [], hasMore: false };
+
+        const snapGroupByStudent = new Map(allSnaps.map((s) => [s.studentId, s.groupId]));
+        const assignmentGroupById = new Map(
+          allAssignments.map((a: any) => [String(a?.id ?? ''), String(a?.groupId ?? '')])
+        );
+        const snaps = want('snapshots')
+          ? allSnaps.filter(
+              (s) => (!studentId || s.studentId === studentId) && (!groupId || s.groupId === groupId)
+            )
+          : [];
+        const tokens = want('tokens')
+          ? allTokens.filter((t: any) => {
+              const covered = [t.studentId, ...(Array.isArray(t.studentIds) ? t.studentIds : [])];
+              return (
+                (!studentId || covered.includes(studentId)) &&
+                (!groupId || covered.some((id: any) => snapGroupByStudent.get(String(id)) === groupId))
+              );
+            })
+          : [];
+        const assignments = want('assignments')
+          ? allAssignments.filter(
+              (a: any) =>
+                (!studentId ||
+                  (Array.isArray(a.assignedStudents) &&
+                    a.assignedStudents.some((s: any) => s?.id === studentId))) &&
+                (!groupId || String(a?.groupId ?? '') === groupId)
+            )
+          : [];
+        const submissions = want('submissions')
+          ? allSubmissions.filter(
+              (s: any) =>
+                (!studentId || String(s?.studentId ?? '') === studentId) &&
+                (!groupId || assignmentGroupById.get(String(s?.assignmentId ?? '')) === groupId)
+            )
+          : [];
+        const commands = want('commands')
+          ? allCommands.filter((c: any) => {
+              const p = c?.payload ?? {};
+              const studentIds = [p.studentId, ...(Array.isArray(p.studentIds) ? p.studentIds : [])];
+              const groupIds = [p.groupId, p.toGroupId];
+              return (
+                (!studentId || studentIds.includes(studentId)) && (!groupId || groupIds.includes(groupId))
+              );
+            })
+          : [];
+        // Sets are shared learning content, not scoped to a student or
+        // group: a student/group filter leaves them unfiltered.
+        const sets = want('sets') ? allSets : [];
+
         const tokenMeta = tokens.map((t) => ({
           studentId: t.studentId,
           ...(t.studentIds ? { studentIds: t.studentIds } : {}),
@@ -1629,35 +1706,70 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           revoked: t.revoked,
           lastSnapshotAt: t.lastSnapshotAt
         }));
+        const outSnaps = mode === 'summary' ? snaps.map(summarizeSnapshot) : snaps;
+        const outData = {
+          snapshots: stripPhoneKeys(outSnaps),
+          tokens: tokenMeta,
+          assignments: stripPhoneKeys(
+            mode === 'summary' ? assignments.map((a: any) => summarizeExportValue(a)) : assignments
+          ),
+          submissions: stripPhoneKeys(
+            mode === 'summary' ? submissions.map((s: any) => summarizeExportValue(s)) : submissions
+          ),
+          commands: stripPhoneKeys(
+            mode === 'summary' ? commands.map((c: any) => summarizeExportValue(c)) : commands
+          ),
+          sets: stripPhoneKeys(sets)
+        };
+        const counts = {
+          snapshots: { count: outSnaps.length, reads: allSnaps.length },
+          tokens: { count: tokenMeta.length, reads: allTokens.length },
+          assignments: { count: assignments.length, reads: allAssignments.length },
+          submissions: { count: submissions.length, reads: submissionsRead },
+          commands: { count: commands.length, reads: commandDocs.length },
+          sets: { count: sets.length, reads: allSets.length }
+        };
+        const scopedMatched =
+          snaps.length + tokens.length + assignments.length + submissions.length + commands.length;
+        const scopeParts = [
+          'Firestore-visible data only. Full Finance transactions/accounts and raw lessons are device-local and are NOT in this export; groups appear only as snapshot groupId/groupName (no groups collection exists). Token values are redacted.',
+          mode === 'summary'
+            ? 'Summary mode (default): teacher note texts and recording links are removed; pass full: true for the complete export.'
+            : 'Full mode: note texts and recording links are included.',
+          section ? `Section filter: only the "${section}" section is included.` : '',
+          studentId || groupId
+            ? 'Sets are shared learning content, not scoped to a student or group, and are included unfiltered.'
+            : '',
+          (studentId || groupId) && scopedMatched === 0
+            ? `No data matched the filter${studentId ? ` for student ${studentId}` : ''}${groupId ? ` in group ${groupId}` : ''}.`
+            : ''
+        ];
+        console.log(
+          `[mcp] export_backup client=${clientId} mode=${mode} filter=${JSON.stringify(filter)} counts=${JSON.stringify({
+            snapshots: outSnaps.length,
+            tokens: tokenMeta.length,
+            assignments: assignments.length,
+            submissions: submissions.length,
+            commands: commands.length,
+            sets: sets.length
+          })} at=${new Date().toISOString()}`
+        );
         return textResult({
           exportedAt: new Date().toISOString(),
-          collections: {
-            snapshots: { count: snaps.length, reads: snaps.length },
-            tokens: { count: tokenMeta.length, reads: tokenMeta.length },
-            assignments: { count: assignments.length, reads: assignments.length },
-            submissions: { count: submissions.length, reads: submissionsRead },
-            commands: { count: commands.length, reads: commandDocs.length },
-            sets: { count: sets.length, reads: sets.length }
-          },
+          mode,
+          filter,
+          collections: counts,
           truncated: { submissions: submissionsTruncated, commands: commandsTruncated, sets: setsTruncated },
-          data: {
-            snapshots: stripPhoneKeys(snaps),
-            tokens: tokenMeta,
-            assignments: stripPhoneKeys(assignments),
-            submissions: stripPhoneKeys(submissions),
-            commands: stripPhoneKeys(commands),
-            sets: stripPhoneKeys(sets)
-          },
+          data: outData,
           reads: {
-            parent_portal_snapshots: snaps.length,
-            parent_portal_tokens: tokenMeta.length,
-            homework_assignments: assignments.length,
+            parent_portal_snapshots: allSnaps.length,
+            parent_portal_tokens: allTokens.length,
+            homework_assignments: allAssignments.length,
             homework_submissions: submissionsRead,
             teacher_commands: commandDocs.length,
-            lernstudio_sets: sets.length
+            lernstudio_sets: allSets.length
           },
-          scope:
-            'Firestore-visible data only. Full Finance transactions/accounts and raw lessons are device-local and are NOT in this export; groups appear only as snapshot groupId/groupName (no groups collection exists). Token values are redacted.'
+          scope: scopeParts.filter(Boolean).join(' ')
         });
       } catch {
         return errorResult('Could not export data right now. Try again later.');

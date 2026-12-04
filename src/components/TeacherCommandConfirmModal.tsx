@@ -187,6 +187,40 @@ function paymentRecordAmount(p: { amountPaid?: number; amount?: number; amountDu
   return Number(p.amountPaid ?? p.amount ?? p.amountDue ?? 0) || 0;
 }
 
+/**
+ * Fix #2 (Abdo 2026-12-04): income linked to a payment record, from the
+ * ctx the modal receives (ctx.app is the whole AppContext value, which
+ * carries financeTransactions) — same pattern as makeSetResolver. Same
+ * link as the executor: relatedPaymentId is the record id, or the legacy
+ * per-lesson id `pay_l_<lessonId>`.
+ */
+function linkedRecordIncome(
+  ctx: ModalCtx,
+  p: { id?: string; lessonId?: string; lessonIds?: string[] },
+): { count: number; total: number } {
+  const app = (ctx as { app?: unknown } | null | undefined)?.app as
+    | { financeTransactions?: unknown }
+    | undefined;
+  const all = Array.isArray(app?.financeTransactions)
+    ? (app.financeTransactions as Array<Record<string, unknown>>)
+    : [];
+  const legacy = new Set(
+    [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]
+      .filter(Boolean)
+      .map((id) => `pay_l_${id}`),
+  );
+  const linked = all.filter((tx) => {
+    if (!tx || typeof tx !== 'object') return false;
+    if (tx.deleted === true || tx.type !== 'income') return false;
+    const rel = tx.relatedPaymentId;
+    return rel === p.id || (typeof rel === 'string' && legacy.has(rel));
+  });
+  return {
+    count: linked.length,
+    total: linked.reduce((sum, tx) => sum + (typeof tx.amount === 'number' ? tx.amount : 0), 0),
+  };
+}
+
 /** 'date (group)' labels for the lessons a payment record covers. */
 function recordLessonLabels(ctx: ModalCtx, p: { lessonId?: string; lessonIds?: string[]; lessonDates?: string[] }): string[] {
   const ids = [...new Set([...(p.lessonIds || []).filter(Boolean), ...(p.lessonId ? [p.lessonId] : [])])];
@@ -423,30 +457,12 @@ export function buildTeacherCommandDetailLines(
       }
       return lines;
     }
-    case 'assign_course_lesson':
-      return [
-        { label: 'الدرس', value: str(p.lessonId) },
-        ...(p.studentId ? [{ label: 'الطالب', value: studentName(ctx, p.studentId) }] : []),
-        ...(p.groupId ? [{ label: 'المجموعة', value: groupName(ctx, p.groupId) }] : []),
-        // DISABLED (item 4): the executor refuses this command outright.
-        { label: 'تنبيه', value: 'هذا الأمر موقوف مؤقتاً — لن يُنفَّذ' },
-      ];
     case 'extend_homework_deadline':
       return [
         { label: 'الواجب', value: str(p.assignmentId) },
         { label: 'ميعاد التسليم الجديد', value: str(p.newDueDate) },
         // DISABLED (item 4): the executor refuses this command outright.
         { label: 'تنبيه', value: 'هذا الأمر موقوف مؤقتاً — لن يُنفَّذ' },
-      ];
-    case 'open_level_for_student':
-      return [
-        { label: 'الطالب', value: studentName(ctx, p.studentId) },
-        { label: 'المستوى', value: str(p.level) },
-        // G4-B — the host contract is a single boolean: opening B1 also
-        // opens B2 in the course UI.
-        ...(p.level === 'B1'
-          ? [{ label: 'تنبيه', value: 'فتح B1 يفتح B2 أيضاً في الكورس' }]
-          : []),
       ];
     case 'regenerate_portal_link': {
       // G3-A/G3-B — the card must show the link kind (solo vs family)
@@ -627,6 +643,21 @@ export function buildTeacherCommandDetailLines(
         } else if (rec.status !== 'paid') {
           lines.push({ label: 'النتيجة', value: 'الحصة تصبح مدفوعة بالكامل' });
         }
+        // Fix #2: the card states that Finance changes with the record.
+        if (p.amount !== oldAmount) {
+          const fin = linkedRecordIncome(ctx, rec);
+          if (fin.count > 0) {
+            lines.push({
+              label: 'المالية',
+              value:
+                p.amount < oldAmount
+                  ? `معاملة الإيراد المرتبطة هتنقص ${oldAmount - p.amount} جنيه مع التعديل`
+                  : `معاملة الإيراد المرتبطة هتزيد ${p.amount - oldAmount} جنيه مع التعديل`,
+            });
+          } else {
+            lines.push({ label: 'المالية', value: 'لا توجد معاملة إيراد مرتبطة بهذا السجل في المالية' });
+          }
+        }
       }
       if (typeof p.paidDate === 'string') {
         lines.push({ label: 'التاريخ الجديد', value: `من ${oldDate} إلى ${p.paidDate}` });
@@ -649,6 +680,16 @@ export function buildTeacherCommandDetailLines(
       const lessons = recordLessonLabels(ctx, rec);
       if (lessons.length > 0) lines.push({ label: 'الحصص المرتبطة', value: lessons.join('، ') });
       lines.push({ label: 'النتيجة', value: 'الحصص المرتبطة تصبح غير مدفوعة' });
+      // Fix #2: the card states that Finance changes with the record.
+      const fin = linkedRecordIncome(ctx, rec);
+      if (fin.count > 0) {
+        lines.push({
+          label: 'المالية',
+          value: `معاملة الإيراد المرتبطة هتنقص ${paymentRecordAmount(rec)} جنيه مع حذف السجل`,
+        });
+      } else {
+        lines.push({ label: 'المالية', value: 'لا توجد معاملة إيراد مرتبطة بهذا السجل في المالية' });
+      }
       if (reportStillShowsPayment(ctx, rec)) {
         lines.push({
           label: 'ملاحظة',
