@@ -14,6 +14,7 @@ import {
   isStudentReportDispatched,
   getAllDispatchedStudentsForDate
 } from '../utils/whatsappQueueUtils.js';
+import { getCairoHour } from '../utils/greetingUtils.js';
 import { Lesson, Student, TeacherProfile, Group } from '../types/index.js';
 
 // Polyfill localStorage in node test environment
@@ -125,7 +126,8 @@ const reminderWithLink = buildQueueMessageForStudent(mockStudentA, mockOnlineLes
 });
 assert.ok(reminderWithLink.includes('🔗 لينك الحصة:'), 'Online reminder should include the meeting link line');
 assert.ok(reminderWithLink.includes('https://zoom.us/j/123456789'), 'Online reminder should include the link URL');
-assert.ok(reminderWithLink.includes('تذكير بموعد حصة الألماني'), 'Should still be a reminder message');
+assert.ok(reminderWithLink.includes('🔔 عند حضرتك حصة ألماني النهاردة الإثنين 30 نوفمبر:'), 'Single reminder must carry the one-line count+day header');
+assert.ok(!reminderWithLink.includes('تذكير بموعد حصة الألماني'), 'Old per-child reminder label must be gone');
 
 // Test 2: Offline reminder has NO link line
 const reminderOffline = buildQueueMessageForStudent(mockStudentB, mockOfflineLesson, mockProfile, {
@@ -134,7 +136,8 @@ const reminderOffline = buildQueueMessageForStudent(mockStudentB, mockOfflineLes
   meetingLink: ''
 });
 assert.ok(!reminderOffline.includes('لينك الحصة'), 'Offline reminder must not include a link line');
-assert.ok(reminderOffline.includes('تذكير بموعد حصة الألماني'), 'Offline reminder should still be a reminder message');
+assert.ok(reminderOffline.includes('🔔 عند حضرتك حصة ألماني النهاردة الإثنين 30 نوفمبر:'), 'Offline reminder keeps the same header');
+assert.ok(reminderOffline.includes('👥 المجموعة: Adam Ramy'), 'Group line is kept when the group is a real named group, not the child');
 
 // Test 3: Reminder template for an online lesson with no link must say so
 // explicitly (F-P2-1) — the link line must never silently disappear, so
@@ -150,21 +153,26 @@ assert.ok(!reminderNoLink.includes('zoom.us'), 'Missing-link line must not prete
 assert.ok(reminderNoLink.includes('أحمد'), 'Reminder should mention the student');
 assert.ok(reminderNoLink.includes('Kinda und Judy'), 'Reminder should mention the group');
 
-// Test 4: Merged sibling message — one greeting, one signature, both children
+// Test 4: Merged sibling message — smarter format (2026-12-04, Abdo's
+// pick): one header line with the count + day, then one compact line per
+// child in TIME order — the entries arrive [18:00, 17:00] and must read
+// [17:00, 18:00]. One greeting, one signature, both children.
 const merged = buildMorningReminderMessage([
   { student: mockStudentA, lesson: mockOnlineLesson, group: mockGroupA, meetingLink: 'https://zoom.us/j/123456789' },
   { student: mockStudentB, lesson: mockOfflineLesson, group: mockGroupB, meetingLink: '' }
 ], mockProfile, { language: 'ar' });
-assert.ok(merged.includes('*أحمد*'), 'Merged message should name the first child');
-assert.ok(merged.includes('*سارة*'), 'Merged message should name the second child');
-assert.ok(merged.includes('6:00 م'), 'Merged message should include the first lesson time');
-assert.ok(merged.includes('5:00 م'), 'Merged message should include the second lesson time');
-assert.ok(merged.includes('Kinda und Judy'), 'Merged message should include the first group');
-assert.ok(merged.includes('Adam Ramy'), 'Merged message should include the second group');
+assert.ok(merged.includes('🔔 عند حضرتك حصتين ألماني النهاردة الإثنين 30 نوفمبر:'), 'Merged message must carry the one-line count+day header');
+assert.ok(merged.includes('🇩🇪 سارة — 5:00 م'), 'Merged message must list the earlier lesson first (time order)');
+assert.ok(merged.includes('🇩🇪 أحمد — 6:00 م'), 'Merged message must list the later lesson second');
+assert.ok(merged.indexOf('سارة') < merged.indexOf('أحمد'), 'Children must read in time order, not entry order');
+assert.ok(merged.includes('👥 المجموعة: Kinda und Judy'), 'Named group is kept under its child');
+assert.ok(merged.includes('👥 المجموعة: Adam Ramy'), 'Named group is kept under its child');
 assert.ok(merged.includes('https://zoom.us/j/123456789'), 'Merged message should include the online lesson link');
 assert.equal(countOccurrences(merged, 'يا فندم'), 1, 'Merged message must have exactly one greeting');
 assert.equal(countOccurrences(merged, 'مع أطيب التمنيات'), 1, 'Merged message must have exactly one signature');
 assert.equal(countOccurrences(merged, 'لينك الحصة'), 1, 'Only the online child block should carry a link line');
+assert.equal(countOccurrences(merged, '📅'), 0, 'The date must appear once (header) — no per-child date line');
+assert.ok(!merged.includes('تذكير بموعد حصة الألماني'), 'Old per-child reminder label must be gone');
 
 // Test 5: Single-entry merged message is byte-identical to the reminder template
 const singleMerged = buildMorningReminderMessage([
@@ -281,6 +289,136 @@ assert.equal(
   isMorningConfirmDone([mockOnlineLesson, mockNoContactLesson], [...allMorningStudents, mockStudentNoContact], sentBothParents),
   true,
   'An unsendable student must not block hiding once the real parents are sent'
+);
+
+// Test 11: Smarter merged message — Abdo's screenshot case (2026-12-04):
+// two siblings, both 1:1 lessons (the group name IS the student name),
+// same Friday, online with links. The group line must drop for both,
+// the date is said once in the header, children read in time order.
+// Byte-exact: this is the approved format Abdo said "نفذها كده" to.
+const mockYomna: Student = {
+  id: 'st_yomna',
+  name: 'Yomna Mourad Hamed',
+  groupId: 'grp_yomna',
+  grade: 'Grade 4',
+  parentName: 'ولي أمر',
+  parentPhone: '01099999999',
+  studentPhone: '',
+  joinedDate: '2026-09-01',
+  documents: []
+};
+const mockAbdelrahman: Student = {
+  id: 'st_abdo',
+  name: 'Abdelrahman Mourad Hamed',
+  groupId: 'grp_abdo',
+  grade: 'Grade 4',
+  parentName: 'ولي أمر',
+  parentPhone: '01099999999',
+  studentPhone: '',
+  joinedDate: '2026-09-01',
+  documents: []
+};
+const mockYomnaGroup = {
+  id: 'grp_yomna',
+  name: 'Yomna Mourad Hamed',
+  grade: 'Grade 4',
+  type: 'online',
+  pricePerLesson: 200
+} as unknown as Group;
+const mockAbdoGroup = {
+  id: 'grp_abdo',
+  name: 'Abdelrahman Mourad Hamed',
+  grade: 'Grade 4',
+  type: 'online',
+  pricePerLesson: 200
+} as unknown as Group;
+const mockYomnaLesson = {
+  id: 'les_yomna',
+  title: 'Yomna',
+  groupId: 'grp_yomna',
+  date: '2026-12-04',
+  time: '13:00',
+  duration: 60,
+  type: 'online',
+  status: 'scheduled',
+  sessionNumber: 1,
+  totalSessionsInPackage: 4
+} as unknown as Lesson;
+const mockAbdoLesson = {
+  id: 'les_abdo',
+  title: 'Abdelrahman',
+  groupId: 'grp_abdo',
+  date: '2026-12-04',
+  time: '16:00',
+  duration: 60,
+  type: 'online',
+  status: 'scheduled',
+  sessionNumber: 1,
+  totalSessionsInPackage: 4
+} as unknown as Lesson;
+
+const siblingsMsg = buildMorningReminderMessage([
+  { student: mockYomna, lesson: mockYomnaLesson, group: mockYomnaGroup, meetingLink: 'https://zoom.us/j/111111111' },
+  { student: mockAbdelrahman, lesson: mockAbdoLesson, group: mockAbdoGroup, meetingLink: 'https://zoom.us/j/222222222' }
+], mockProfile, { language: 'ar' });
+const expectedGreeting = `السلام عليكم ورحمة الله وبركاته، ${getCairoHour() < 12 ? 'صباح الخير يا فندم 👋' : 'مساء الخير يا فندم 👋'}`;
+assert.equal(siblingsMsg, [
+  expectedGreeting,
+  '🔔 عند حضرتك حصتين ألماني النهاردة الجمعة 4 ديسمبر:',
+  '',
+  '🇩🇪 Yomna Mourad Hamed — 1:00 م',
+  '🔗 لينك الحصة: https://zoom.us/j/111111111',
+  '',
+  '🇩🇪 Abdelrahman Mourad Hamed — 4:00 م',
+  '🔗 لينك الحصة: https://zoom.us/j/222222222',
+  '',
+  'مع أطيب التمنيات بالتفوق والتوفيق 🌟',
+  '*أ. أحمد سعيد*'
+].join('\n'), 'Screenshot case must match the approved smart format byte-for-byte');
+assert.equal(countOccurrences(siblingsMsg, 'المجموعة'), 0, 'Both 1:1 group lines must drop (group name == student name)');
+assert.equal(countOccurrences(siblingsMsg, '04/12/2026'), 0, 'The numeric date must not repeat per child');
+
+// Three children → "3 حصص" in the header, still in time order.
+const mockKarim: Student = {
+  id: 'st_karim',
+  name: 'Karim Mourad Hamed',
+  groupId: 'grp_karim',
+  grade: 'Grade 4',
+  parentName: 'ولي أمر',
+  parentPhone: '01099999999',
+  studentPhone: '',
+  joinedDate: '2026-09-01',
+  documents: []
+};
+const mockKarimGroup = {
+  id: 'grp_karim',
+  name: 'Karim Mourad Hamed',
+  grade: 'Grade 4',
+  type: 'online',
+  pricePerLesson: 200
+} as unknown as Group;
+const mockKarimLesson = {
+  id: 'les_karim',
+  title: 'Karim',
+  groupId: 'grp_karim',
+  date: '2026-12-04',
+  time: '18:00',
+  duration: 60,
+  type: 'online',
+  status: 'scheduled',
+  sessionNumber: 1,
+  totalSessionsInPackage: 4
+} as unknown as Lesson;
+const threeMsg = buildMorningReminderMessage([
+  { student: mockAbdelrahman, lesson: mockAbdoLesson, group: mockAbdoGroup, meetingLink: 'https://zoom.us/j/222222222' },
+  { student: mockKarim, lesson: mockKarimLesson, group: mockKarimGroup, meetingLink: 'https://zoom.us/j/333333333' },
+  { student: mockYomna, lesson: mockYomnaLesson, group: mockYomnaGroup, meetingLink: 'https://zoom.us/j/111111111' }
+], mockProfile, { language: 'ar' });
+assert.ok(threeMsg.includes('🔔 عند حضرتك 3 حصص ألماني النهاردة الجمعة 4 ديسمبر:'), 'Three children must read "3 حصص" in the header');
+assert.ok(
+  threeMsg.indexOf('Yomna Mourad Hamed') < threeMsg.indexOf('Abdelrahman Mourad Hamed') &&
+  threeMsg.indexOf('Abdelrahman Mourad Hamed') < threeMsg.indexOf('Karim Mourad Hamed'),
+  'Three children must read in time order despite shuffled entry order'
 );
 
 console.log('✅ All Morning Button Unit Tests Passed Successfully!');

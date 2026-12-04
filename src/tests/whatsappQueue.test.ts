@@ -5,6 +5,7 @@ import {
   MorningReminderEntry,
   getArabicDayFromDate, 
   formatArabicDateDisplay, 
+  formatArabicDayMonth,
   formatArabicTimeDisplay 
 } from '../utils/whatsappQueueUtils.js';
 import { Lesson, Student, TeacherProfile, Group } from '../types/index.js';
@@ -63,6 +64,12 @@ const mockLesson = {
 const formattedDate = formatArabicDateDisplay('2026-11-01');
 assert.equal(formattedDate, '01/11/2026', 'Date should be DD/MM/YYYY');
 
+// Day-month header format ("الجمعة 4 ديسمبر") — the merged reminder's
+// ONE header line; the date is said once there, never per child.
+assert.equal(formatArabicDayMonth('2026-12-04'), 'الجمعة 4 ديسمبر', 'Day-month must read "weekday day month"');
+assert.equal(formatArabicDayMonth('2026-11-01'), 'الأحد 1 نوفمبر', 'Day-month must handle single-digit days');
+assert.equal(formatArabicDayMonth(''), '', 'Empty date must format empty');
+
 const formattedTime = formatArabicTimeDisplay('16:00');
 assert.ok(formattedTime.length > 0, 'Formatted time should not be empty');
 
@@ -86,13 +93,17 @@ assert.ok(streamlinedMsg.includes('محمد خالد'), 'Should contain student 
 assert.ok(streamlinedMsg.includes('اللي اتشرح'), 'Should have explanation header');
 assert.ok(streamlinedMsg.includes('الهومورك الجاي'), 'Should have homework header');
 
-// Test 4: Lesson reminder template
+// Test 4: Lesson reminder template — smart merged format (2026-12-04):
+// one header line with the count + day, one compact line per child.
 const reminderMsg = buildQueueMessageForStudent(mockStudent, mockLesson, mockProfile, {
   templateType: 'reminder',
   group: mockGroup
 });
-assert.ok(reminderMsg.includes('تذكير بموعد حصة الألماني'), 'Should be a reminder message');
+assert.ok(reminderMsg.includes('🔔 عند حضرتك حصة ألماني النهاردة الأحد 1 نوفمبر:'), 'Reminder must carry the one-line count+day header');
 assert.ok(reminderMsg.includes('محمد خالد'), 'Should mention student');
+assert.ok(!reminderMsg.includes('تذكير بموعد حصة الألماني'), 'Old per-child reminder label must be gone');
+assert.ok(!reminderMsg.includes('📅'), 'Reminder must have no per-child date line');
+assert.ok(reminderMsg.includes('📝 برجاء التأكيد على حل الواجب:'), 'Reminder keeps the homework under the child');
 
 // Test 5: Custom template with variables
 const customTemplate = 'مرحبا {اسم_ولي_الأمر}، نود إعلامكم بأن {اسم_الطالب} مستواه ممتاز في {المجموعة}.';

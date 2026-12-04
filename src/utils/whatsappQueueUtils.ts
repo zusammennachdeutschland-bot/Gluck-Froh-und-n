@@ -51,6 +51,26 @@ export function formatArabicDateDisplay(dateStr?: string): string {
   return dateStr;
 }
 
+const ARABIC_MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+
+/**
+ * "الجمعة 4 ديسمبر" — weekday + day-of-month + month name, from a
+ * YYYY-MM-DD date. Same month vocabulary as FinanceDashboard's local
+ * monthNamesAr; kept next to ARABIC_DAYS so the reminder header and
+ * the per-entry date line can never drift apart. Used by the merged
+ * morning reminder's ONE header line (the date is said once there,
+ * never per child).
+ */
+export function formatArabicDayMonth(dateStr?: string, fallbackDay?: string): string {
+  if (!dateStr) return getArabicDayFromDate(undefined, fallbackDay);
+  const parts = dateStr.split('-');
+  if (parts.length !== 3) return getArabicDayFromDate(dateStr, fallbackDay);
+  const dayNum = parseInt(parts[2], 10);
+  const monthName = ARABIC_MONTHS[parseInt(parts[1], 10) - 1] || '';
+  const dayName = getArabicDayFromDate(dateStr, fallbackDay);
+  return [dayName, Number.isFinite(dayNum) ? String(dayNum) : '', monthName].filter(Boolean).join(' ');
+}
+
 export function formatArabicTimeDisplay(timeStr?: string): string {
   if (!timeStr) return '';
   if (timeStr.includes('م') || timeStr.includes('ص')) return timeStr;
@@ -73,10 +93,15 @@ export interface MorningReminderEntry {
 
 /**
  * Builds a lesson-time confirmation ("morning reminder") message.
- * One entry = exactly the queue's "reminder" template (+ the Zoom/Meet link
- * line for online lessons). Multiple entries (siblings sharing one parent
- * contact) merge into ONE message: a single greeting, one block per child
- * (name, date, time, group, link, homework), a single signature.
+ * One entry = exactly the queue's "reminder" template. Multiple entries
+ * (siblings sharing one parent contact) merge into ONE message: a single
+ * greeting, ONE header line with the count + day ("🔔 عند حضرتك حصتين
+ * ألماني النهاردة الجمعة 4 ديسمبر:" — the date is said once here, never
+ * per child), one compact block per child in time order (name + time,
+ * group line only when the group is a real named group, link line,
+ * homework), a single signature, then one portal-link line per child.
+ * (2026-12-04, Abdo's pick: smarter, not just repetition — the old
+ * format repeated the date and a "المجموعة: <name>" line per child.)
  */
 /**
  * Display name for one message entry, in the message language.
@@ -116,17 +141,34 @@ export function buildMorningReminderMessage(
   const teacherSig = hasPrefix ? teacherArName : `أ. ${teacherArName}`;
   const closing = `\nمع أطيب التمنيات بالتفوق والتوفيق 🌟\n*${teacherSig}*`;
 
-  const blocks = entries.map((entry) => {
+  if (entries.length === 0) return [greeting, closing].join('\n');
+
+  // Time order (2026-12-04, smarter merged message): the modal hands
+  // the entries in queue order, which is not guaranteed to be time
+  // order — sort by lesson start so the parent always reads the day
+  // chronologically. Unparseable starts keep their relative order last.
+  const sorted = [...entries].sort((a, b) => {
+    const aMs = getLessonStartMs(a.lesson);
+    const bMs = getLessonStartMs(b.lesson);
+    if (aMs === null && bMs === null) return 0;
+    if (aMs === null) return 1;
+    if (bMs === null) return -1;
+    return aMs - bMs;
+  });
+
+  // ONE header line with the count + day (2026-12-04, Abdo's pick):
+  // the date is said once here, never per child. First entry's date
+  // wins when entries ever disagree (morning mode is one date anyway).
+  const first = sorted[0];
+  const dayMonth = formatArabicDayMonth(first.lesson.date, (first.lesson as any).dayOfWeek);
+  const countWord = sorted.length === 1 ? 'حصة' : sorted.length === 2 ? 'حصتين' : `${sorted.length} حصص`;
+  const header = `🔔 عند حضرتك ${countWord} ألماني النهاردة${dayMonth ? ` ${dayMonth}` : ''}:`;
+
+  const blocks = sorted.map((entry) => {
     const { student, lesson, group, meetingLink } = entry;
-    const dayName = getArabicDayFromDate(lesson.date, (lesson as any).dayOfWeek);
-    const dateFormatted = formatArabicDateDisplay(lesson.date);
     const timeFormatted = formatArabicTimeDisplay(lesson.time);
 
     const studentDisplayName = getMorningStudentDisplayName(student, language);
-
-    const explicitGender = student.gender || lesson.report?.studentPerformance?.[student.id]?.gender;
-    const isFemale = isLikelyFemaleStudent(studentDisplayName, explicitGender);
-    const studentRoleLabel = isFemale ? 'الطالبة' : 'الطالب';
 
     const homeworkInfo = resolveReportHomework(lesson.report, lesson.report, language === 'en' || language === 'de' ? language : 'ar');
     const rawReport = (lesson.report || {}) as any;
@@ -136,27 +178,37 @@ export function buildMorningReminderMessage(
       : '';
     const nextHomework = [baseNextHomework.trim(), onlineHwPart].filter(Boolean).join('\n');
 
-    // F-P2-1 — never silently drop a link line: an online lesson with no
-    // synced link gets an explicit "link not available yet" line instead
-    // of vanishing from the message, so the parent can see the link is
-    // missing (and in morning mode the send gate blocks the send anyway).
+    // F-P2-1 — unchanged: an online lesson with no synced link gets an
+    // explicit "link not available yet" line instead of vanishing from
+    // the message, so the parent can see the link is missing (and in
+    // morning mode the send gate blocks the send anyway).
     const zoomLine = lesson.type === 'online'
       ? (meetingLink?.trim()
-        ? `\n🔗 لينك الحصة:\n${meetingLink.trim()}`
-        : `\n⚠️ لينك الحصة: غير متوفر بعد — سيتم إرساله لاحقاً`)
+        ? `🔗 لينك الحصة: ${meetingLink.trim()}`
+        : `⚠️ لينك الحصة: غير متوفر بعد — سيتم إرساله لاحقاً`)
       : '';
 
+    // The group line is dropped when the group IS the child (1:1 private
+    // lesson — the group name just repeats the student name, as in
+    // Abdo's screenshot: "المجموعة: Yomna Mourad Hamed" under
+    // "Yomna Mourad Hamed"). Kept only for a real named group.
+    // Compared against both the display name (Arabic UI may show the
+    // Arabic name) and the stored name, so a 1:1 lesson drops the line
+    // in every language.
+    const groupName = (group?.name || '').trim();
+    const isOwnGroup = groupName !== '' && (
+      groupName === studentDisplayName.trim() ||
+      groupName === (student.name || '').trim()
+    );
+    const groupLine = !isOwnGroup && groupName ? `👥 المجموعة: ${groupName}` : '';
+
     return [
-      `🔔 تذكير بموعد حصة الألماني لـ ${studentRoleLabel} *${studentDisplayName}* 🇩🇪`,
-      dayName && dateFormatted ? `📅 الموعد: ${dayName} (${dateFormatted})` : dateFormatted ? `📅 التاريخ: ${dateFormatted}` : '',
-      timeFormatted ? `⏰ الساعة: ${timeFormatted}` : '',
-      group?.name ? `👥 المجموعة: ${group.name}` : '',
+      timeFormatted ? `🇩🇪 ${studentDisplayName} — ${timeFormatted}` : `🇩🇪 ${studentDisplayName}`,
+      groupLine,
       zoomLine,
-      nextHomework ? `\n📝 برجاء التأكيد على حل الواجب:\n${nextHomework}` : ''
+      nextHomework ? `📝 برجاء التأكيد على حل الواجب:\n${nextHomework}` : ''
     ].filter(Boolean).join('\n');
   });
-
-  if (blocks.length === 0) return [greeting, closing].join('\n');
 
   // P1-1 — portal link, one line per child (Abdo's pick: "سطر لكل طفل"):
   // every child with a token gets their own "رابط المتابعة لـ <name>: <link>"
@@ -164,14 +216,15 @@ export function buildMorningReminderMessage(
   // the send is never blocked. Appended at the end, so the queue preview
   // shows the line(s) exactly as they will be sent. Skipped entirely for
   // group messages (includePortalLinks: false) — see above.
-  const portalLinkLines = !includePortalLinks ? [] : entries
+  const portalLinkLines = !includePortalLinks ? [] : sorted
     .map((entry) => {
       const link = buildParentPortalLinkForStudent(entry.student.id);
       if (!link) return null;
       return `رابط المتابعة لـ ${getMorningStudentDisplayName(entry.student, language)}: ${link}`;
     })
     .filter((line): line is string => line !== null);
-  return [greeting, blocks.join('\n\n'), closing, portalLinkLines.join('\n')].filter(Boolean).join('\n');
+  const body = [header, blocks.join('\n\n')].join('\n\n');
+  return [greeting, body, closing, portalLinkLines.join('\n')].filter(Boolean).join('\n');
 }
 
 /**
