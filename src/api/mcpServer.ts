@@ -420,7 +420,7 @@ const WRITE_TOOL_DEFS: Array<{
   {
     type: 'create_homework',
     title: 'Create Homework',
-    description: `Queue creating homework for ONE group (or students of one group) from a vocab or mixed learning set only — grammar and verb sets are refused, create those in the app. No due date: homework is created open, without a deadline (set one in the app if needed); passing dueDate is refused. Attempts are unlimited (the app default). The set is shown in the confirmation. ${QUEUE_NOTE}`,
+    description: `Queue creating homework for ONE group (or students of one group) from a vocab or mixed learning set only — grammar and verb sets are refused, create those in the app. No due date: homework is created open, without a deadline (set one in the app if needed); passing dueDate is refused. Attempts are unlimited (the app default). The set is shown in the confirmation. Portal: the homework appears in the parent portal only after the teacher links it to a lesson report in the app (the report's online-homework picker) — the portal snapshot is built from lesson reports, so an unlinked homework is invisible there. ${QUEUE_NOTE}`,
     inputSchema: z
       .object({
         groupId: z.string().min(1).optional().describe('Group id (from get_student).'),
@@ -436,10 +436,15 @@ const WRITE_TOOL_DEFS: Array<{
   {
     type: 'reschedule_lesson',
     title: 'Reschedule Lesson',
-    description: `Queue moving one lesson to a new date (the whole group's schedule is unchanged — use change_group_time for that). ${QUEUE_NOTE}`,
+    description: `Queue moving one lesson to a new date and time (the whole group's schedule is unchanged — use change_group_time for that). The lesson's online Zoom meeting is patched to the new date/time (same meeting, same link); if the Zoom patch fails the command fails and the lesson is not moved. A target time that conflicts with another lesson is refused. ${QUEUE_NOTE}`,
     inputSchema: z.object({
       lessonId: z.string().min(1).describe('Lesson id.'),
-      newDate: dateString('New lesson date (YYYY-MM-DD).')
+      newDate: dateString('New lesson date (YYYY-MM-DD).'),
+      newTime: z
+        .string()
+        .regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, 'Time as HH:MM, e.g. "17:30".')
+        .optional()
+        .describe('New lesson time (HH:MM). Omit to keep the lesson\'s current time.')
     })
   },
   {
@@ -454,19 +459,24 @@ const WRITE_TOOL_DEFS: Array<{
   {
     type: 'add_student',
     title: 'Add Student',
-    description: `Queue adding a new student. All data is shown in the confirmation before anything is saved. ${QUEUE_NOTE}`,
+    description: `Queue adding a new student. All data is shown in the confirmation before anything is saved. A group is required — the app refuses students without one — and the certificate name (English/Latin letters) is required, or German certificates fall back to Arabic. ${QUEUE_NOTE}`,
     inputSchema: z.object({
       name: z.string().min(1).describe('Student full name.'),
       grade: gradeLevelSchema.describe('School grade or CEFR level.'),
-      groupId: z.string().min(1).optional().describe('Group id to place the student in (from get_student).'),
+      groupId: z.string().min(1).describe('Group id to place the student in (from get_student). Required — the app refuses students without a group.'),
+      certificateName: z.string().min(1).describe('Student name in English/Latin letters for certificates. Required — the app blocks saving without it.'),
       parentPhone: z.string().min(1).describe("Parent's phone number (needed for the parent portal link)."),
-      phone: z.string().min(1).optional().describe("Student's own phone number, if any.")
+      phone: z.string().min(1).optional().describe("Student's own phone number, if any."),
+      parentName: z.string().min(1).optional().describe("Parent's name, if known."),
+      gender: z.enum(['male', 'female']).optional().describe("Student's gender, if known."),
+      scheduleRecurrence: z.enum(['weekly', 'biweekly_a', 'biweekly_b']).optional().describe('Lesson recurrence: weekly (default), biweekly_a (Week A), or biweekly_b (Week B).'),
+      notes: z.string().optional().describe('Optional notes about the student.')
     })
   },
   {
     type: 'prepare_parent_reports',
     title: 'Prepare Parent Reports',
-    description: `Queue preparing parent reports into the dispatch queue. This only PREPARES them — sending is always the teacher's own tap. Reports already waiting in the queue are skipped, not duplicated. Each report includes the lesson's online homework link and the previous homework results when available. ${QUEUE_NOTE}`,
+    description: `Queue preparing parent reports into the dispatch queue. This only PREPARES them — sending is always the teacher's own tap. Reports already waiting in the queue are skipped, not duplicated. Each report includes the lesson's online homework link and the previous homework results when available. Completed lessons with no report (no explanation, no homework) are skipped, not queued as empty reports. Students without a parent phone are warned — they can never receive the report. ${QUEUE_NOTE}`,
     inputSchema: z.object({
       groupId: z.string().min(1).optional().describe('Group id (from get_student). Omit for all groups.'),
       date: dateString('Report date (YYYY-MM-DD). Omit for today.').optional()
@@ -475,9 +485,18 @@ const WRITE_TOOL_DEFS: Array<{
   {
     type: 'generate_certificate',
     title: 'Generate Certificate',
-    description: `Queue issuing a certificate PDF for a student who completed a cycle. The certificate record is saved in the app before the PDF is built, and attendance is counted the same way the app counts it (a student missing from a lesson's attendance list is never counted present). This only builds the PDF — sending is the teacher's own tap. ${QUEUE_NOTE}`,
+    description: `Queue issuing a certificate PDF for a student who completed a cycle — refused when the student's current cycle is not complete, and refused for German/English without a Latin name. The certificate record is saved in the app before the PDF is built, and attendance is counted the same way the app counts it (a student missing from a lesson's attendance list is never counted present). This only builds the PDF — sending is the teacher's own tap. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      studentId: z.string().min(1).describe('Student id (from list_students).')
+      studentId: z.string().min(1).describe('Student id (from list_students).'),
+      certificateName: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Latin name printed on a German/English certificate (e.g. "Ali Ahmed"). Falls back to the student\'s stored certificate name. Required when the language is German/English and the student has no stored Latin name.'),
+      language: z
+        .enum(['de', 'en', 'ar'])
+        .optional()
+        .describe('Certificate language (default "de", the app default). "ar" proceeds in Arabic with the student\'s own name and needs no Latin name.')
     })
   },
   {
@@ -501,7 +520,7 @@ const WRITE_TOOL_DEFS: Array<{
   {
     type: 'regenerate_portal_link',
     title: 'Regenerate Portal Link',
-    description: `Queue generating a fresh parent-portal link for a student (e.g. when the old link stopped working). ${QUEUE_NOTE}`,
+    description: `Queue generating a fresh parent-portal link for a student (e.g. when the old link stopped working). The old link stops working as soon as the new one is created, so SEND THE NEW LINK to the parent afterwards — the tool never returns the link itself, open it from the app. A family-shared link (siblings on one link) is refused on-device: regenerate the family link from the portal management page in the app instead. ${QUEUE_NOTE}`,
     inputSchema: z.object({
       studentId: z.string().min(1).describe('Student id (from list_students).')
     })
@@ -515,31 +534,54 @@ const WRITE_TOOL_DEFS: Array<{
     })
   },
   {
-    type: 'block_date',
-    title: 'Block Date',
-    description: `Queue recording a holiday — no lessons on that date. ${QUEUE_NOTE}`,
-    inputSchema: z.object({
-      date: dateString('Date to block (YYYY-MM-DD).'),
-      reason: z.string().optional().describe('Optional reason, e.g. "Eid holiday".')
-    })
-  },
-  {
     type: 'create_learning_set',
     title: 'Create Learning Set',
-    description: `Queue creating a learning set (words + type + series/grade). The app validates the content on-device before creating (max A2, kids-safe, at most 200 words); the confirmation shows the name, type, word count and the first 5 words. Deep content validation happens on-device — this tool only checks the shape and the 1..200 word count. ${QUEUE_NOTE}`,
+    description: `Queue creating a learning set (words + type + series/grade). Level is A1, A2 or a school grade (Grade 1-12, Klasse 5) — B1 or above is refused here, not queued as "pending". Title max 300 chars. Series is a series id (sonnenschein, dabei, beste_freunde, deutsch_profis, schritte, ping_pong, general); display names like "Sonnenschein" are normalized on-device. Edition is the stage inside the series (e.g. grade3 for Sonnenschein, A1.2 for Dabei) or derived from the grade. A grammar set needs grammar content (an explanation and/or at least one exercise) — without it the command is refused, like the app's own set form. The set kind is derived from the content (verbs with conjugation/verbId, nouns with articles, grammar content), not just trusted from type. The app validates the content on-device before creating (max A2, kids-safe, at most 200 words); the confirmation shows the name, type, word count and a coverage summary. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      title: z.string().min(1).describe('Set title.'),
-      type: z.enum(['vocab', 'verbs', 'grammar', 'mixed']).describe('Set type.'),
-      level: gradeLevelSchema.describe('Level of the set.'),
-      series: z.string().min(1).optional().describe('Book series, e.g. "Sonnenschein".'),
+      title: z.string().min(1).max(300).describe('Set title (max 300 characters).'),
+      type: z.enum(['vocab', 'verbs', 'grammar', 'mixed']).describe('Set type (the final kind is derived from the content on-device).'),
+      level: z
+        .enum(['A1', 'A2', 'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6', 'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12', 'Klasse 5'])
+        .describe('Level of the set: A1, A2 or a school grade. B1 or above is refused.'),
+      series: z.string().min(1).optional().describe('Book series id: sonnenschein, dabei, beste_freunde, deutsch_profis, schritte, ping_pong or general (display names like "Sonnenschein" are normalized on-device).'),
+      edition: z.string().min(1).optional().describe('Stage inside the series, e.g. grade3 for Sonnenschein, A1.2 for Dabei. Derived from the grade when omitted and unambiguous.'),
       grade: gradeLevelSchema.optional().describe('School grade the set is for.'),
+      grammar: z
+        .object({
+          explanation: z.string().min(1).optional().describe('Grammar explanation (Arabic or German). Required for grammar sets unless exercises are given.'),
+          exercises: z
+            .array(
+              z.object({
+                question: z.string().min(1).describe('Exercise question.'),
+                correctAnswer: z.string().min(1).describe('Correct answer.'),
+                options: z.array(z.string()).optional().describe('Answer options for multiple-choice.'),
+              }),
+            )
+            .optional()
+            .describe('Grammar exercises.'),
+        })
+        .optional()
+        .describe('Grammar content — required when type is grammar.'),
       words: z
         .array(
           z.object({
             de: z.string().min(1).describe('German word.'),
             ar: z.string().optional().describe('Arabic gloss.'),
-            article: z.string().optional().describe('Article (der/die/das), when the word is a noun.')
-          })
+            article: z.string().optional().describe('Article (der/die/das), when the word is a noun.'),
+            wordType: z.enum(['noun', 'verb']).optional().describe('Explicit word type, when known.'),
+            verbId: z.string().optional().describe('Verb library id, when the word is a known verb.'),
+            conjugation: z
+              .object({
+                ich: z.string().optional(),
+                du: z.string().optional(),
+                er_sie_es: z.string().optional(),
+                wir: z.string().optional(),
+                ihr: z.string().optional(),
+                sie_Sie: z.string().optional(),
+              })
+              .optional()
+              .describe('Conjugation forms, when the word is a verb.'),
+          }),
         )
         .min(1)
         .max(200)
@@ -1122,21 +1164,87 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     {
       title: 'Get Course Progress',
       description:
-        'Progress of a student in the self-study course (lessons done, grades). NOTE: course progress sync (Phase 2 of the course plan) is not live yet — progress is local-only on the device, so this tool reports that it is unavailable rather than inventing progress data.',
+        'Progress of a student in the self-study course: lessons/checks/sets done, XP, level and recent attempts, read from the course_progress summary doc and the course_attempts subcollection (Phase 2 shape). When the student has no synced course progress yet, the tool says so honestly instead of inventing progress. Never returns phone numbers or answer keys.',
       inputSchema: z.object({
         studentId: z.string().min(1).describe('Student id (from list_students).')
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     },
     async ({ studentId }) => {
-      // The course_attempts / course_progress collections do not exist in
-      // this codebase yet (verified: no matches in src/). Never invent data.
       const snap = await loadSnapshotOrError(studentId);
       if (isToolError(snap)) return snap;
+      // Fast path: the per-student summary doc (one doc read).
+      let progress: any = null;
+      try {
+        const db = getAuthoritativeFirestore();
+        const docSnap = await db.collection('course_progress').doc(studentId).get();
+        if (docSnap.exists) progress = docSnap.data() || null;
+      } catch {
+        return errorResult('Could not read course progress right now. Try again later.');
+      }
+      // Absent collection / no doc for this student: the Phase-2 writer
+      // has not recorded anything for them (or progress is still
+      // local-only on the device). Say so honestly — never invent data.
+      if (!progress || typeof progress !== 'object' || String(progress.studentId || '') !== studentId) {
+        return textResult({
+          studentId,
+          student: studentSummary(snap),
+          available: false,
+          note: 'No synced course progress for this student yet — progress is local-only on the device, or course progress sync (Phase 2) has not recorded anything for them. Nothing was invented.'
+        });
+      }
+      // Details: ONE read of the attempts subcollection, newest first.
+      // Only whitelisted fields are returned (no answer keys exist in
+      // this shape, and no contact data is read at all).
+      let recentAttempts: Array<Record<string, unknown>> = [];
+      let attemptsNote: string | undefined;
+      try {
+        const db = getAuthoritativeFirestore();
+        const itemsSnap = await db.collection('course_attempts').doc(studentId).collection('items').get();
+        const rows = ((itemsSnap.docs || []) as any[])
+          .map((d) => d.data())
+          .filter((r) => r && typeof r === 'object');
+        rows.sort((a, b) =>
+          String(b.lastCompletedAt || b.updatedAt || '').localeCompare(
+            String(a.lastCompletedAt || a.updatedAt || '')
+          )
+        );
+        recentAttempts = rows
+          .slice(0, 10)
+          .map((raw) => ({
+            contentId: String(raw.contentId || ''),
+            kind: String(raw.kind || ''),
+            level: String(raw.level || ''),
+            bestScore: Number(raw.bestScore ?? 0) || 0,
+            xpEarned: Number(raw.xpEarned ?? 0) || 0,
+            attempts: Number(raw.attempts ?? 0) || 0,
+            firstCompletedAt: typeof raw.firstCompletedAt === 'string' ? raw.firstCompletedAt : null,
+            lastCompletedAt: typeof raw.lastCompletedAt === 'string' ? raw.lastCompletedAt : null,
+            ...(typeof raw.mistakes === 'number' ? { mistakes: raw.mistakes } : {})
+          }))
+          .filter((a) => a.contentId !== '');
+      } catch {
+        attemptsNote =
+          'Attempt details could not be read right now — the summary below is complete, the per-attempt list is not.';
+      }
+      const perLevel = progress.perLevel && typeof progress.perLevel === 'object' ? progress.perLevel : {};
       return textResult({
         studentId,
-        available: false,
-        note: 'course progress sync is not live yet; progress is local-only on the device'
+        student: studentSummary(snap),
+        available: true,
+        summary: {
+          lessonsDone: Number(progress.lessonsDone ?? 0) || 0,
+          checksDone: Number(progress.checksDone ?? 0) || 0,
+          setsDone: Number(progress.setsDone ?? 0) || 0,
+          xp: Number(progress.xp ?? 0) || 0,
+          level: typeof progress.level === 'string' ? progress.level : null,
+          lastContentId: typeof progress.lastContentId === 'string' ? progress.lastContentId : null,
+          lastActivityAt: typeof progress.lastActivityAt === 'string' ? progress.lastActivityAt : null,
+          updatedAt: typeof progress.updatedAt === 'string' ? progress.updatedAt : null
+        },
+        perLevel,
+        recentAttempts,
+        ...(attemptsNote ? { attemptsNote } : {})
       });
     }
   );

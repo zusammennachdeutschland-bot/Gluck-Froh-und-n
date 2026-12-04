@@ -51,12 +51,24 @@ import type {
   CreateLearningSetWord,
   SetWordInput,
 } from '../shared/teacherCommands';
+import {
+  countKnownCurriculumWords,
+  deriveLearningSetKind,
+  hasLearningSetGrammarContent,
+  isNounLikeLearningSetWord,
+  isVerbLikeLearningSetWord,
+  normalizeLearningSetSeries,
+  resolveLearningSetEdition,
+} from '../shared/teacherCommands';
+import { normalizeGrammarContent } from '../shared/grammarEngine';
+import type { GrammarContent } from '../types/lernstudio';
 import { TEACHER_COMMANDS_COLLECTION, TYPE_LABELS_AR } from '../shared/teacherCommands';
 import type { AttendanceStatus, GradeLevel, Group, GroupScheduleSlot, GroupWeeklySession, Lesson, LessonReport, PaymentRecord, PerformanceLevel, Student, TeacherProfile } from '../types';
 import type { BulkPublishResult } from '../shared/bulkPublish';
 import { getDayNumber, NUM_TO_SHORT_DAY } from '../utils/scheduleUtils';
 import { resolveActiveWeeklySessionForLesson } from '../services/zoomSessionStandardizer';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
+import type { LessonCycleOptions, LessonCycleResolution } from '../utils/lessonUtils';
 import { countStudentAttendanceForCertificate } from '../utils/certificateUtils';
 import type { CertificateRecord } from '../types';
 import type { AdvanceFifoAllocationInput, AdvanceFifoAllocationResult, DuePaymentCycle } from '../utils/paymentUtils';
@@ -64,6 +76,12 @@ import type { HomeworkAssignment, HomeworkContentSource, HomeworkQuestionType, H
 import type { LernstudioItem, LernstudioSet, LernstudioSetKind } from '../types/lernstudio';
 import type { PendingDispatchMessage } from '../utils/whatsappQueueUtils';
 import { openCourseLevelForStudent as openCourseLevelForStudentReal } from '../shared/courseLevelUnlocks';
+import { getFamilyStudentIds, type ParentPortalTokenDoc } from '../shared/parentPortalToken';
+// MCP8 A3: the app's own phone normalizer (contactsStandardizer — the
+// audit pin said phoneUtils, but the function lives here; AddStudentModal
+// imports it from this module) + the username helpers from phoneUtils.
+import { normalizeEgyptianPhone } from '../utils/contactsStandardizer';
+import { cleanWhatsAppUsername, isWhatsAppUsername } from '../utils/phoneUtils';
 
 export interface TeacherCommandServiceOverrides {
   saveLernstudioSet?: (set: LernstudioSet, opts?: { silent?: boolean }) => void;
@@ -215,6 +233,19 @@ export interface TeacherCommandServiceOverrides {
    */
   checkLessonOverlap?: (a: unknown, b: unknown) => boolean;
   /**
+   * MCP8 (generate_certificate G2-C): the app's own cycle-number resolver
+   * (resolveLessonCycleNumber — the same function the one-tap certificate
+   * suggestion gates on: the lesson being saved completes the cycle when
+   * sessionNumber === totalCycleSessions). Tests inject the real function
+   * here; production falls back to the lazy import of
+   * ../utils/lessonUtils.
+   */
+  resolveLessonCycleNumber?: (
+    lesson: Partial<Lesson> | null | undefined,
+    allLessons: Lesson[],
+    options?: LessonCycleOptions,
+  ) => LessonCycleResolution;
+  /**
    * record_payment (R2/R7): the app's own FIFO allocator
    * (allocateAdvancePaymentFifo) — oldest debts first, excess becomes
    * advance credit, partials accumulate regardless of record status.
@@ -233,6 +264,19 @@ export interface TeacherCommandServiceOverrides {
   ) => PendingDispatchMessage;
   downloadCertificatePDF?: (cert: Partial<CertificateRecord>) => Promise<{ success: boolean; path?: string }>;
   regenerateParentPortalToken?: (studentId: string) => Promise<string>;
+  /**
+   * regenerate_portal_link (G3-A, MCP8 portal): read the student's current
+   * portal token doc (one doc read by token) and, when there is no local
+   * token, list the teacher's server token docs. Tests inject fakes;
+   * production falls back to the lazy imports of
+   * ../shared/parentPortalService. getCurrentHomeworkOwnerUid resolves
+   * the owner for the server list (lazy import of
+   * ../shared/firebaseCloudSync); tests inject it.
+   */
+  getParentPortalTokenDoc?: (token: string) => Promise<ParentPortalTokenDoc | null>;
+  listLocalParentPortalTokens?: () => Record<string, string>;
+  listParentPortalTokens?: (ownerUid: string) => Promise<ParentPortalTokenDoc[]>;
+  getCurrentHomeworkOwnerUid?: () => string | null;
   openCourseLevelForStudent?: (studentId: string, level: 'B1' | 'B2') => void;
   /**
    * W5: ask the portal snapshot publisher for a republish pass after
@@ -479,8 +523,19 @@ async function execPromoteStudents(
   let keptKlasse5 = 0;
   let skippedCefr = 0;
   let skippedUnknown = 0;
+  let skippedArchived = 0;
+  // P2: the group's grade must follow its students — collect the next
+  // grade per group (a group is updated only when ALL its promoted
+  // students agree on one next grade; mixed grades are never guessed).
+  const nextGradesByGroup = new Map<string, Set<string>>();
   for (const student of ctx.students) {
     if (student.deleted || except.has(student.id)) continue;
+    // P1: archived students are never promoted — the confirmation card
+    // counts non-archived students only, so the executor must agree.
+    if (student.status === 'archived') {
+      skippedArchived++;
+      continue;
+    }
     const { next, reason } = nextGrade(student.grade);
     if (!next) {
       if (reason === 'grade12') keptGrade12++;
@@ -491,12 +546,47 @@ async function execPromoteStudents(
     }
     ctx.updateStudent(student.id, { grade: next as GradeLevel });
     promoted++;
+    if (student.groupId) {
+      const set = nextGradesByGroup.get(student.groupId) ?? new Set<string>();
+      set.add(next);
+      nextGradesByGroup.set(student.groupId, set);
+    }
+  }
+  // P2: update each affected group's grade through the app's own
+  // updateGroup (the same setter GroupProfileModal saves through) so the
+  // group no longer sits on the old grade. Archived groups are left alone.
+  const updatedGroups: string[] = [];
+  const mixedGroups: string[] = [];
+  for (const [groupId, nextSet] of nextGradesByGroup) {
+    const group = findGroup(ctx, groupId);
+    if (!group || group.status === 'archived') continue;
+    if (nextSet.size !== 1) {
+      mixedGroups.push(group.name);
+      continue;
+    }
+    const next = [...nextSet][0];
+    if (group.grade === next) continue;
+    await ctx.updateGroup(group.id, { grade: next as GradeLevel });
+    updatedGroups.push(group.name);
   }
   const parts = [`تم ترقية ${promoted} طالباً إلى الصف التالي`];
   if (keptGrade12 > 0) parts.push(`بقي ${keptGrade12} في Grade 12 (لا يوجد صف أعلى)`);
   if (keptKlasse5 > 0) parts.push(`بقي ${keptKlasse5} في Klasse 5 (لا يوجد ترقية رقمية)`);
   if (skippedCefr > 0) parts.push(`تم تخطي ${skippedCefr} بمستويات CEFR (ليست صفوفاً مدرسية)`);
   if (skippedUnknown > 0) parts.push(`تم تخطي ${skippedUnknown} بصف غير معروف`);
+  if (skippedArchived > 0) parts.push(`تم تخطي ${skippedArchived} طالب مؤرشف`);
+  if (updatedGroups.length > 0) {
+    parts.push(
+      updatedGroups.length === 1
+        ? `تم تحديث صف مجموعة ${updatedGroups[0]} للصف الجديد`
+        : `تم تحديث صف ${updatedGroups.length} مجموعات للصف الجديد (${updatedGroups.join('، ')})`,
+    );
+  }
+  if (mixedGroups.length > 0) {
+    parts.push(
+      `لم يُحدَّث صف ${mixedGroups.length === 1 ? `مجموعة ${mixedGroups[0]}` : `${mixedGroups.length} مجموعات`} — صفوف الطلبة فيها مختلفة بعد الترقية`,
+    );
+  }
   return { ok: true, message: parts.join('، ') + '.' };
 }
 
@@ -1157,8 +1247,8 @@ async function execCreateHomework(
     return {
       ok: true,
       message: shareUrl
-        ? `تم إنشاء الواجب «${title}» — رابط الواجب: ${shareUrl}`
-        : `تم إنشاء الواجب «${title}» (معرّف ${saved.id}).`,
+        ? `تم إنشاء الواجب «${title}» — رابط الواجب: ${shareUrl} — ملاحظة: الواجب يظهر في البورتال بعد ربطه بتقرير حصة من التطبيق (اختيار الواجب الأونلاين في تقرير الحصة)، لأن سنابشوت البورتال يُبنى من تقارير الحصص.`
+        : `تم إنشاء الواجب «${title}» (معرّف ${saved.id}) — ملاحظة: الواجب يظهر في البورتال بعد ربطه بتقرير حصة من التطبيق (اختيار الواجب الأونلاين في تقرير الحصة)، لأن سنابشوت البورتال يُبنى من تقارير الحصص.`,
     };
   } catch (err) {
     return fail(`تعذر إنشاء الواجب: ${err instanceof Error ? err.message : 'خطأ غير معروف'}`);
@@ -1178,9 +1268,80 @@ async function execRescheduleLesson(
   if (lesson.status === 'completed') return fail('لا يمكن تأجيل حصة مكتملة.');
   if (lesson.status === 'cancelled') return fail('لا يمكن تأجيل حصة ملغاة.');
   if (!isValidDateStr(payload.newDate)) return fail('التاريخ الجديد غير صحيح — استخدم صيغة YYYY-MM-DD.');
-  // Keep the original time-of-day; only the date moves.
-  ctx.updateLesson(lesson.id, { date: payload.newDate });
-  return { ok: true, message: `تم تأجيل الحصة من ${lesson.date} إلى ${payload.newDate} (الوقت ${lesson.time} كما هو).` };
+  // MCP8 (G5 date-only note): the app changes date AND time — newTime is
+  // optional and defaults to the lesson's current time.
+  const newTime = payload.newTime ?? lesson.time;
+  if (!isValidTimeStr(newTime)) return fail('الوقت الجديد غير صحيح — استخدم صيغة HH:MM (مثال: 17:30).');
+  const durationMinutes = lesson.durationMinutes || 60;
+  // MCP8 (G6): the app blocks saving on a conflicting time
+  // (ScheduleView checkTimeConflict/findConflictingLesson) — refuse
+  // honestly instead of double-booking. Same check as execAddLesson:
+  // the app's own overlap rule (other groups/times) PLUS an exact
+  // duplicate of this group at the same date+time, which checkOverlap
+  // deliberately ignores for same-group pairs. Completed/cancelled
+  // lessons never conflict; the lesson itself is excluded.
+  const checkOverlap = await resolveCheckOverlap(ctx);
+  const probe = { id: 'mcp_reschedule_probe', date: payload.newDate, time: newTime, durationMinutes, groupId: lesson.groupId };
+  const conflict = ctx.lessons.find((l) => {
+    if (l.deleted || l.id === lesson.id || l.status === 'cancelled' || l.status === 'completed') return false;
+    if (l.groupId === lesson.groupId && l.date === payload.newDate && l.time === newTime) return true;
+    return checkOverlap(probe, l);
+  });
+  if (conflict) {
+    return fail(`يتعارض مع حصة موجودة: ${conflict.date} الساعة ${conflict.time} (${conflict.groupName || conflict.title || 'حصة'}).`);
+  }
+  // MCP8 (G5): an online lesson's date/time change must also PATCH the
+  // Zoom meeting itself (same meeting id/link), exactly like the app
+  // (ScheduleView handleSaveReschedule -> patchZoomMeetingForLessonReschedule).
+  // The Zoom patch runs FIRST: a real PATCH failure fails the whole
+  // command honestly — the lesson is NOT moved while the meeting still
+  // sits on the old time. A lesson whose time did not change needs no
+  // patch; a lesson with no API-managed meeting ('skipped') moves locally.
+  const dateChanged = payload.newDate !== lesson.date;
+  const timeChanged = newTime !== lesson.time;
+  // Only the fields that actually change are written: an unchanged time
+  // is left untouched (the old 'date moves, time untouched' behaviour);
+  // a supplied newTime is written with the date, like the app.
+  const updates: { date: string; time?: string } = { date: payload.newDate };
+  if (timeChanged) updates.time = newTime;
+  if (dateChanged || timeChanged) {
+    // Same group lookup as the app (ScheduleView handleSaveReschedule):
+    // by id, falling back to a name match.
+    const group =
+      (lesson.groupId ? findGroup(ctx, lesson.groupId) : undefined) ??
+      (lesson.groupName
+        ? ctx.groups.find((g) => g.name && g.name.trim().toLowerCase() === lesson.groupName!.trim().toLowerCase())
+        : undefined);
+    const isOnlineLesson = lesson.type === 'online' || group?.type === 'online';
+    if (isOnlineLesson && !isMeetGroup(group)) {
+      const sessions = getGroupWeeklySessions(ctx);
+      const session = resolveActiveWeeklySessionForLesson({
+        group,
+        lesson,
+        groupWeeklySessions: sessions,
+      });
+      if (session) {
+        const zoomRes = await patchZoomForReschedule(ctx, {
+          session,
+          newDate: payload.newDate,
+          newTime,
+          durationMinutes: lesson.durationMinutes || group?.lessonDurationMinutes || 60,
+          timezone: session.timezone,
+        });
+        if (!zoomRes.ok && !zoomRes.skipped) {
+          return fail(
+            `تعذّر نقل اجتماع Zoom إلى ${payload.newDate} الساعة ${newTime} — الاجتماع ما زال على الميعاد القديم، ولم تُنقَل الحصة. انقل الاجتماع يدويًا من Zoom ثم أعد المحاولة.${zoomRes.error ? ` (${zoomRes.error})` : ''}`,
+          );
+        }
+        if (zoomRes.ok) {
+          ctx.updateLesson(lesson.id, updates);
+          return { ok: true, message: `تم تأجيل الحصة من ${lesson.date} الساعة ${lesson.time} إلى ${payload.newDate} الساعة ${newTime}، وتم نقل اجتماع Zoom بنفس الرابط.` };
+        }
+      }
+    }
+  }
+  ctx.updateLesson(lesson.id, updates);
+  return { ok: true, message: `تم تأجيل الحصة من ${lesson.date} الساعة ${lesson.time} إلى ${payload.newDate} الساعة ${newTime}.` };
 }
 
 async function execCancelLesson(
@@ -1210,37 +1371,76 @@ const ALL_GRADES: GradeLevel[] = [
   'Klasse 5', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2',
 ];
 
+/** Mirror AddStudentModal exactly: a WhatsApp username stays `@user`,
+ * anything else is normalized to +20… — a raw phone is never stored. */
+function normalizeContactForStudent(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  if (isWhatsAppUsername(trimmed)) return `@${cleanWhatsAppUsername(trimmed)}`;
+  return normalizeEgyptianPhone(trimmed);
+}
+
 async function execAddStudent(
   payload: TeacherCommandPayloads['add_student'],
   ctx: TeacherCommandContext,
 ): Promise<TeacherCommandResult> {
   const name = asNonEmptyString(payload.name);
   if (!name) return fail('اسم الطالب مطلوب.');
+  // A1: the app refuses groupless students (AddStudentModal) — so does the command.
+  const groupId = asNonEmptyString(payload.groupId);
+  if (!groupId) return fail('المجموعة مطلوبة لإضافة الطالب — اختر مجموعة أولاً.');
+  const group = findGroup(ctx, groupId);
+  if (!group) return fail('المجموعة غير موجودة.');
+  // A2: the app blocks saving without the certificate (English) name —
+  // without it German certificates fall back to Arabic silently.
+  const certificateName = asNonEmptyString(payload.certificateName);
+  if (!certificateName) return fail('اسم الطالب بالإنجليزية (للشهادات) مطلوب لإضافة الطالب.');
   // Parent phone is required by the app's own rule for adding a student.
-  const parentPhone = asNonEmptyString(payload.parentPhone);
-  if (!parentPhone) return fail('رقم هاتف ولي الأمر مطلوب لإضافة الطالب.');
+  const parentPhoneRaw = asNonEmptyString(payload.parentPhone);
+  if (!parentPhoneRaw) return fail('رقم هاتف ولي الأمر مطلوب لإضافة الطالب.');
   if (!ALL_GRADES.includes(payload.grade)) return fail('الصف الدراسي غير صحيح.');
-  if (payload.groupId) {
-    const group = findGroup(ctx, payload.groupId);
-    if (!group) return fail('المجموعة غير موجودة.');
+  if (payload.gender !== undefined && payload.gender !== 'male' && payload.gender !== 'female') {
+    return fail('النوع غير صحيح — male أو female فقط.');
+  }
+  if (
+    payload.scheduleRecurrence !== undefined &&
+    payload.scheduleRecurrence !== 'weekly' &&
+    payload.scheduleRecurrence !== 'biweekly_a' &&
+    payload.scheduleRecurrence !== 'biweekly_b'
+  ) {
+    return fail('تكرار الحصص غير صحيح — weekly أو biweekly_a أو biweekly_b فقط.');
   }
   const duplicate = ctx.students.find(
     (s) => !s.deleted && (s.name || '').trim().toLowerCase() === name.toLowerCase(),
   );
   if (duplicate) return fail(`يوجد طالب بنفس الاسم بالفعل (${duplicate.name}).`);
+  // A3: normalize exactly like AddStudentModal — a value that normalizes
+  // to nothing is not a phone at all, so refuse it honestly.
+  const parentPhone = normalizeContactForStudent(parentPhoneRaw);
+  if (!parentPhone) return fail('رقم هاتف ولي الأمر غير صحيح.');
+  let studentPhone = '';
+  const rawStudentPhone = asNonEmptyString(payload.phone);
+  if (rawStudentPhone) {
+    studentPhone = normalizeContactForStudent(rawStudentPhone);
+    if (!studentPhone) return fail('رقم هاتف الطالب غير صحيح.');
+  }
   const created = ctx.addStudent({
     name,
+    certificateName,
     grade: payload.grade,
-    groupId: payload.groupId ?? '',
-    // The MCP payload carries no parent name / student phone: the app's
-    // own type requires both fields, so they default to '' (the modal
-    // derives a parent name from the relation, which the command lacks).
-    parentName: '',
+    groupId,
+    // A4: the app tolerates/defaults these — pass them through when given.
+    // parentName has no MCP derivation (the modal derives it from the
+    // relation, which the command lacks), so it defaults to ''.
+    parentName: (payload.parentName || '').trim(),
     parentPhone,
-    studentPhone: payload.phone ?? '',
-    ...(payload.phone ? { phone: payload.phone } : {}),
+    studentPhone,
+    ...(studentPhone ? { phone: studentPhone } : {}),
+    ...(payload.gender ? { gender: payload.gender } : {}),
+    ...(payload.scheduleRecurrence ? { scheduleRecurrence: payload.scheduleRecurrence } : {}),
+    ...(payload.notes ? { notes: payload.notes.trim() } : {}),
   });
-  return { ok: true, message: `تمت إضافة الطالب ${name} (معرّف ${created.id}).` };
+  return { ok: true, message: `تمت إضافة الطالب ${name} إلى مجموعة ${group.name} (معرّف ${created.id}).` };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1323,12 +1523,48 @@ async function execPrepareParentReports(
   const seenStudents = new Set<string>();
   let queued = 0;
   let skippedDuplicates = 0;
+  // G1-C — completed lessons with no report (or an empty one: no
+  // explanation, no homework, no scores, no linked online homework)
+  // would queue an EMPTY parent report. Skip them and say so.
+  // Scheduled lessons are NOT skipped: their report is legitimately not
+  // written yet, and the queued entry is the draft the teacher completes
+  // in the app before sending.
+  let skippedEmpty = 0;
+  // G1-D — students with no parent phone can never receive the report.
+  const noPhoneNames = new Set<string>();
+  const lessonReportHasContent = (lesson: Lesson): boolean => {
+    const r = lesson.report as unknown as Record<string, unknown> | undefined;
+    if (!r || typeof r !== 'object') return false;
+    const textFields = [
+      'arabicTopicsExplained',
+      'homeworkDescription',
+      'arabicHomeworkRequired',
+      'homeworkTitle',
+      'teacherNotes',
+      'onlineHomeworkTitle',
+    ];
+    if (textFields.some((f) => typeof r[f] === 'string' && (r[f] as string).trim())) return true;
+    if (typeof r.onlineHomeworkAssignmentId === 'string' && r.onlineHomeworkAssignmentId.trim()) return true;
+    for (const f of ['studentPerformance', 'studentNotes'] as const) {
+      const v = r[f] as Record<string, unknown> | undefined;
+      if (v && typeof v === 'object' && Object.keys(v).length > 0) return true;
+    }
+    if (typeof r.quizScore === 'number' || typeof r.examScore === 'number' || typeof r.participationScore === 'number') {
+      return true;
+    }
+    return false;
+  };
   for (const lesson of lessons) {
+    if (lesson.status === 'completed' && !lessonReportHasContent(lesson)) {
+      skippedEmpty++;
+      continue;
+    }
     const group = findGroup(ctx, lesson.groupId);
     const students = ctx.students.filter((s) => !s.deleted && s.groupId === lesson.groupId);
     for (const student of students) {
       if (seenStudents.has(student.id)) continue;
       seenStudents.add(student.id);
+      if (!(student.parentPhone || '').trim()) noPhoneNames.add(student.name);
       if (alreadyQueued(student.id, lesson.id)) {
         skippedDuplicates++;
         continue;
@@ -1375,17 +1611,74 @@ async function execPrepareParentReports(
       queued++;
     }
   }
-  if (queued === 0 && skippedDuplicates === 0) return fail(`لا يوجد طلبة في حصص ${dateStr} لتجهيز تقاريرهم.`);
+  const skippedEmptyNote =
+    skippedEmpty > 0
+      ? ` تم تخطي ${skippedEmpty} حصة مكتملة بلا تقرير (لا شرح ولا واجب) — لن تُرسل تقارير فارغة.`
+      : '';
+  const noPhoneNote =
+    noPhoneNames.size > 0
+      ? ` تنبيه: ${noPhoneNames.size} ${noPhoneNames.size === 1 ? 'طالب' : 'طلاب'} بلا رقم ولي أمر (${[...noPhoneNames].join('، ')}) — لن يصلهم التقرير.`
+      : '';
+  if (queued === 0 && skippedDuplicates === 0 && skippedEmpty === 0) return fail(`لا يوجد طلبة في حصص ${dateStr} لتجهيز تقاريرهم.`);
+  if (queued === 0 && skippedDuplicates === 0) {
+    return {
+      ok: true,
+      message: `كل حصص ${dateStr} المكتملة بلا تقرير (${skippedEmpty} ${skippedEmpty === 1 ? 'حصة' : 'حصص'}) — لم يُجهَّز شيء، ولن تُرسل تقارير فارغة.${noPhoneNote}`,
+    };
+  }
   if (queued === 0) {
     return {
       ok: true,
-      message: `كل تقارير ${dateStr} موجودة في طابور الإرسال بالفعل (${skippedDuplicates} تقريراً) — لم يُضف شيء جديد ولم يُرسل شيء.`,
+      message: `كل تقارير ${dateStr} موجودة في طابور الإرسال بالفعل (${skippedDuplicates} تقريراً) — لم يُضف شيء جديد ولم يُرسل شيء.${skippedEmptyNote}${noPhoneNote}`,
     };
   }
   return {
     ok: true,
-    message: `تم تجهيز ${queued} تقريراً لأولياء الأمور في طابور الإرسال لتاريخ ${dateStr} — لم يُرسل شيء.${skippedDuplicates > 0 ? ` تم تخطي ${skippedDuplicates} تقريراً كانت في الطابور بالفعل.` : ''}`,
+    message: `تم تجهيز ${queued} تقريراً لأولياء الأمور في طابور الإرسال لتاريخ ${dateStr} — لم يُرسل شيء.${skippedDuplicates > 0 ? ` تم تخطي ${skippedDuplicates} تقريراً كانت في الطابور بالفعل.` : ''}${skippedEmptyNote}${noPhoneNote}`,
   };
+}
+
+/**
+ * MCP8 (G2-C): is the student's cycle complete? The latest completed
+ * lesson of the student's group, resolved with the app's own
+ * resolveLessonCycleNumber, must be the last session of its cycle
+ * (sessionNumber === totalCycleSessions) — the exact condition the
+ * one-tap certificate suggestion fires on. Returns { ok: true } only
+ * then; every other outcome carries the honest Arabic refusal.
+ */
+async function checkStudentCycleComplete(
+  ctx: TeacherCommandContext,
+  student: Student,
+  group: Group | undefined,
+): Promise<{ ok: boolean; message: string }> {
+  if (!group) {
+    return { ok: false, message: `الطالب ${student.name} ليس في مجموعة — لا توجد دورة مكتملة لمنح شهادة عنها.` };
+  }
+  const allLessons = ctx.getFullLessonsSnapshot?.() ?? ctx.lessons ?? [];
+  const completed = allLessons
+    .filter((l) => !l.deleted && l.status === 'completed' && l.groupId === group.id)
+    .sort((a, b) =>
+      a.date !== b.date
+        ? (a.date < b.date ? 1 : -1)
+        : a.time !== b.time
+          ? (a.time < b.time ? 1 : -1)
+          : 0,
+    );
+  if (completed.length === 0) {
+    return { ok: false, message: `الطالب ${student.name} لم يكمل أي حصة بعد — الشهادة تُمنح عند إكمال دورة.` };
+  }
+  const resolve = await resolveCycleNumber(ctx);
+  const res = resolve(completed[0], allLessons, { group, student, students: ctx.students });
+  if (res.isPerLesson) {
+    return { ok: false, message: `مجموعة ${group.name} بالحصة وليست بدورة — الشهادة تُمنح عند إكمال دورة.` };
+  }
+  if (res.sessionNumber !== res.totalCycleSessions) {
+    return {
+      ok: false,
+      message: `دورة الطالب ${student.name} لم تكتمل بعد — آخر حصة مكتملة هي رقم ${res.sessionNumber} من ${res.totalCycleSessions}. الشهادة تُمنح عند إكمال الدورة.`,
+    };
+  }
+  return { ok: true, message: '' };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1428,14 +1721,20 @@ async function execGenerateCertificate(
       : attendanceRate !== null && attendanceRate >= 90
         ? 'excellent_attendance'
         : 'achievement';
-  // German certificates need a Latin/transliterated name; without one the
-  // app falls back to an Arabic certificate (uses the student's own name).
-  // NOTE (G2-D, item 8): the app's own default language is 'de' and its
-  // modal REQUIRES a Latin name for de/en — this fallback stays as-is
-  // until the payload gains a certificateName field; see the report.
-  const latinName = (student.certificateName || '').trim();
-  const language = latinName ? 'de' : 'ar';
-  const recipientName = latinName || student.name;
+  // MCP8 (G2-D): the app's modal REQUIRES a Latin name for de/en
+  // certificates (CreateCertificateModal validation) and defaults to
+  // 'de'. The old MCP fallback silently switched to Arabic when no
+  // certificateName existed. Now: language defaults to 'de'; a de/en
+  // certificate without any Latin name is refused honestly; 'ar'
+  // proceeds in Arabic with the student's own name.
+  const language = payload.language ?? 'de';
+  const latinName = payload.certificateName?.trim() || student.certificateName?.trim() || '';
+  if (language !== 'ar' && !latinName) {
+    return fail(
+      'الشهادة بالألمانية أو الإنجليزية تحتاج اسماً باللاتينية — أرسل certificateName (مثال: Ali Ahmed) أو اختر اللغة العربية (language: "ar").',
+    );
+  }
+  const recipientName = language === 'ar' ? student.name : latinName;
   const cert: Omit<CertificateRecord, 'id' | 'createdAt'> = {
     studentId: student.id,
     studentName: student.name,
@@ -1461,6 +1760,22 @@ async function execGenerateCertificate(
   // existed in the app's records.
   if (!ctx.addCertificate) {
     return fail('تعذّر حفظ الشهادة — حفظ الشهادات غير متاح في هذا الإصدار من التطبيق.');
+  }
+  // MCP8 (G2-C): the cycle-completion gate — the same check the app's
+  // one-tap certificate suggestion gates on (LessonControlModal: the
+  // suggestion fires only when the lesson being saved completes the
+  // cycle, currentSessionNumber === cycleTotalSessions). For MCP there
+  // is no lesson being saved, so the student's latest completed lesson
+  // in the group must be the last session of its cycle. Per-lesson
+  // groups have no cycle and never qualify.
+  const cycleGate = await checkStudentCycleComplete(ctx, student, group);
+  if (!cycleGate.ok) return fail(cycleGate.message);
+  // MCP8 (G2-D): the app's modal also persists a changed Latin name on
+  // the student (CreateCertificateModal) — do the same for a name the
+  // AI supplied, so the next certificate does not need it again.
+  const suppliedName = (payload.certificateName || '').trim();
+  if (suppliedName && suppliedName !== (student.certificateName || '').trim() && ctx.updateStudent) {
+    ctx.updateStudent(student.id, { certificateName: suppliedName });
   }
   const saved = ctx.addCertificate(cert);
   const overrides = getOverrides(ctx);
@@ -1489,6 +1804,8 @@ async function execMoveStudentToGroup(
 ): Promise<TeacherCommandResult> {
   const student = findStudent(ctx, payload.studentId);
   if (!student) return fail('الطالب غير موجود.');
+  // M2: an archived student must never be moved.
+  if (student.status === 'archived') return fail(`الطالب ${student.name} مؤرشف — لا يمكن نقله لمجموعة أخرى.`);
   const group = findGroup(ctx, payload.toGroupId);
   if (!group) return fail('المجموعة المستهدفة غير موجودة.');
   if (student.groupId === group.id) return fail(`الطالب ${student.name} في مجموعة ${group.name} بالفعل.`);
@@ -1615,12 +1932,161 @@ async function execOpenLevelForStudent(
 /* 14. regenerate_portal_link (NEVER return the token value)           */
 /* ------------------------------------------------------------------ */
 
+/**
+ * G10a — duplicate-run window for regenerate_portal_link: when the
+ * listener re-executes a still-pending command after a failed status
+ * write-back, the first run has already minted a fresh token. A token
+ * minted inside this window is almost certainly that first run, not a
+ * deliberate second regeneration — reuse it instead of minting a second
+ * token and killing the link the parent may already hold. Residual: a
+ * re-run after the window still mints a second token (the token doc
+ * records no command id, so the two runs cannot be told apart later),
+ * and a deliberate regeneration within the window of a freshly minted
+ * token is treated as a duplicate and skipped.
+ */
+const REGENERATE_FRESH_TOKEN_WINDOW_MS = 15 * 60 * 1000;
+
+/** G3-B — every regenerate result must carry this: the new link only
+ * reaches the parent when Abdo sends it (the tool never returns it). */
+const SEND_NEW_PORTAL_LINK_NOTE = 'أرسل الرابط الجديد لولي الأمر — الرابط القديم توقف.';
+
+type PortalTokenFamily =
+  | { token: string; studentIds: string[]; createdAt: string | null; revoked: boolean }
+  | null
+  | 'lookup-failed';
+
+/**
+ * MCP8 portal (G3-A): the student's CURRENT portal token family, from
+ * the local map first (one doc read by token) and, when the map has no
+ * token, from the teacher's server token list. Returns the token's
+ * family (studentIds from the doc), its createdAt and revoked flag — or
+ * null when the student has no token at all. 'lookup-failed' means the
+ * server list could not be read, so the caller must refuse honestly
+ * instead of revoking blindly (regenerate would revoke every active
+ * server token for the student, family token included).
+ */
+async function readPortalTokenFamily(
+  ctx: TeacherCommandContext,
+  studentId: string,
+): Promise<PortalTokenFamily> {
+  const overrides = getOverrides(ctx);
+  // Local token (override or the app's own local map).
+  let localToken: string | null = null;
+  try {
+    const getToken =
+      overrides.getLocalParentPortalToken ??
+      (await import('../shared/parentPortalService')).getLocalParentPortalToken;
+    localToken = getToken(studentId);
+  } catch {
+    localToken = null;
+  }
+  if (localToken) {
+    // (i) Siblings sharing the SAME token in the local map are family
+    // even when the server doc cannot be read (offline): the map is
+    // written per student, so a shared value means a merged token.
+    try {
+      const listMap =
+        overrides.listLocalParentPortalTokens ??
+        (await import('../shared/parentPortalService')).listLocalParentPortalTokens;
+      const map = listMap();
+      const shared = Object.entries(map)
+        .filter(([id, token]) => id !== studentId && token === localToken)
+        .map(([id]) => id);
+      if (shared.length > 0) {
+        return { token: localToken, studentIds: [studentId, ...shared], createdAt: null, revoked: false };
+      }
+    } catch {
+      // Fall through to the doc read below.
+    }
+    // (ii) The token doc is the source of truth (studentIds array).
+    try {
+      const getDoc =
+        overrides.getParentPortalTokenDoc ??
+        (await import('../shared/parentPortalService')).getParentPortalTokenDoc;
+      const doc = await getDoc(localToken);
+      if (doc) {
+        return {
+          token: localToken,
+          studentIds: getFamilyStudentIds(doc),
+          createdAt: typeof doc.createdAt === 'string' ? doc.createdAt : null,
+          revoked: doc.revoked === true,
+        };
+      }
+    } catch {
+      // Doc unreadable (offline): the local map above already said solo.
+    }
+    return { token: localToken, studentIds: [studentId], createdAt: null, revoked: false };
+  }
+  // No local token: the server list is the only source of truth.
+  let ownerUid: string | null = null;
+  try {
+    const getUid =
+      overrides.getCurrentHomeworkOwnerUid ??
+      (await import('../shared/firebaseCloudSync')).getCurrentHomeworkOwnerUid;
+    ownerUid = getUid();
+  } catch {
+    ownerUid = null;
+  }
+  if (!ownerUid) return 'lookup-failed';
+  let docs: ParentPortalTokenDoc[];
+  try {
+    const list =
+      overrides.listParentPortalTokens ??
+      (await import('../shared/parentPortalService')).listParentPortalTokens;
+    docs = await list(ownerUid);
+  } catch {
+    return 'lookup-failed';
+  }
+  const active = (docs || []).filter(
+    (d) => d && d.revoked !== true && getFamilyStudentIds(d).includes(studentId),
+  );
+  if (active.length === 0) return null;
+  const newest = [...active].sort((a, b) =>
+    String(b.createdAt || '').localeCompare(String(a.createdAt || '')),
+  )[0];
+  return {
+    token: newest.token,
+    studentIds: getFamilyStudentIds(newest),
+    createdAt: typeof newest.createdAt === 'string' ? newest.createdAt : null,
+    revoked: false,
+  };
+}
+
 async function execRegeneratePortalLink(
   payload: TeacherCommandPayloads['regenerate_portal_link'],
   ctx: TeacherCommandContext,
 ): Promise<TeacherCommandResult> {
   const student = findStudent(ctx, payload.studentId);
   if (!student) return fail('الطالب غير موجود.');
+  // G3-A — family-shared token: regenerating here would revoke the ONE
+  // token the siblings share and strand them on a dead link. Refuse
+  // honestly; the in-app family flow regenerates it correctly.
+  const family = await readPortalTokenFamily(ctx, student.id);
+  if (family === 'lookup-failed') {
+    return fail(
+      `تعذّر التحقق من نوع رابط البورتال للطالب ${student.name} — تحقق من الاتصال وحاول مرة أخرى. لم يتم تجديد أي رابط.`,
+    );
+  }
+  if (family && family.studentIds.length > 1) {
+    const siblings = family.studentIds
+      .filter((id) => id !== student.id)
+      .map((id) => findStudent(ctx, id)?.name || id);
+    return fail(
+      `رابط البورتال الخاص بالطالب ${student.name} رابط عائلي مشترك مع ${siblings.join('، ')} — تجديده من هنا سيوقف الرابط عن الإخوات. جدّد الرابط العائلي من صفحة إدارة البورتال في التطبيق.`,
+    );
+  }
+  // G10a — the first run of this very command already minted a fresh
+  // token (the status write-back failed, so the command stayed pending):
+  // reuse it instead of minting a second one.
+  if (family && family.createdAt && !family.revoked) {
+    const ageMs = Date.now() - Date.parse(family.createdAt);
+    if (!Number.isNaN(ageMs) && ageMs >= 0 && ageMs < REGENERATE_FRESH_TOKEN_WINDOW_MS) {
+      return {
+        ok: true,
+        message: `الرابط الخاص ببورتال الطالب ${student.name} تم تجديده منذ لحظات — لم يُنشأ رابط جديد. ${SEND_NEW_PORTAL_LINK_NOTE}`,
+      };
+    }
+  }
   const overrides = getOverrides(ctx);
   let regen = overrides.regenerateParentPortalToken;
   if (!regen) {
@@ -1630,7 +2096,7 @@ async function execRegeneratePortalLink(
   // The new token is intentionally discarded — the result must never
   // contain it; the teacher opens the portal link from the app.
   await regen(student.id);
-  return { ok: true, message: `تم تجديد الرابط الخاص ببورتال الطالب ${student.name}.` };
+  return { ok: true, message: `تم تجديد الرابط الخاص ببورتال الطالب ${student.name}. ${SEND_NEW_PORTAL_LINK_NOTE}` };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1725,30 +2191,13 @@ async function execBlockDate(
   payload: TeacherCommandPayloads['block_date'],
   ctx: TeacherCommandContext,
 ): Promise<TeacherCommandResult> {
-  if (!isValidDateStr(payload.date)) {
-    return fail('التاريخ غير صحيح — استخدم صيغة YYYY-MM-DD.');
-  }
-  // Design choice: the app has NO holidays/blocked-dates store, so a
-  // blocked day is implemented by cancelling that date's scheduled
-  // lessons (notes = reason). Completed lessons are never touched.
-  const reason = payload.reason?.trim() || 'يوم إجازة';
-  const todays = ctx.lessons.filter((l) => !l.deleted && l.date === payload.date);
-  let cancelled = 0;
-  let keptCompleted = 0;
-  for (const lesson of todays) {
-    if (lesson.status === 'completed') {
-      keptCompleted++;
-      continue;
-    }
-    if (lesson.status === 'cancelled') continue;
-    ctx.cancelLesson(lesson.id, reason);
-    cancelled++;
-  }
-  if (cancelled === 0 && keptCompleted === 0) {
-    return { ok: true, message: `لا توجد حصص مجدولة في ${payload.date} — اليوم مسجل إجازة ولا شيء لإلغائه.` };
-  }
-  const extra = keptCompleted > 0 ? `، وبقيت ${keptCompleted} حصة مكتملة كما هي` : '';
-  return { ok: true, message: `تم إلغاء ${cancelled} حصة في ${payload.date} (يوم إجازة: ${reason})${extra}.` };
+  // DISABLED (MCP8, audit G8/G9): the tool is removed from the MCP server
+  // list, and any stale queued doc for it must refuse here too. The app
+  // has NO holidays/blocked-dates store, so "record a holiday" was a
+  // mass-cancel that recorded nothing (and could cancel an in-progress
+  // lesson in every group at once) while reporting success. Do not
+  // re-enable until a real holidays store exists.
+  return fail('أمر تسجيل يوم الإجازة موقوف مؤقتاً — البرنامج لا يملك سجل إجازات، وكان الأمر يلغي الحصص دون تسجيل اليوم إجازة فعلاً. لم يُنفَّذ أي شيء.');
 }
 
 /* ------------------------------------------------------------------ */
@@ -1756,10 +2205,22 @@ async function execBlockDate(
 /* ------------------------------------------------------------------ */
 
 /**
- * v1 kids-safety denylist (case-insensitive substring on de + ar).
+ * v1 kids-safety denylist (case-insensitive, TOKEN-based on de + ar).
  * Deliberately small and strict: clearly adult/vulgar terms only.
  * A body-part word that is also a normal curriculum word (e.g. Brust)
  * is NOT on this list. Expand only with the teacher's approval.
+ *
+ * Gap 8: the old code did substring matching on the whole text, which
+ * blocked legitimate words (الجنسية contains جنس) and missed real vulgar
+ * words in inflected/compound forms (ficken contains fick only as a
+ * prefix). Matching is now per-token, with a per-entry mode:
+ * - German entries match as a token PREFIX (German vulgar stems are
+ *   productive: fick- covers ficken, scheiß- covers Scheiße…).
+ * - Arabic entries match WHOLE TOKEN, except إباح (إباحية/إباحي are
+ *   always porn-related, so it is a prefix). جنس stays whole-token:
+ *   الجنسية/جنسية (nationality) must pass, while جنس alone is blocked.
+ * Tokens are lower-cased and stripped of a leading definite article
+ * (القضيب -> قضيب still hits; الجنسية -> جنسية still passes).
  */
 export const LEARNING_SET_DENYLIST: readonly string[] = [
   // German — adult / vulgar
@@ -1768,6 +2229,32 @@ export const LEARNING_SET_DENYLIST: readonly string[] = [
   // Arabic — adult / vulgar
   'جنس', 'إباح', 'شرموط', 'نيك', 'قضيب', 'مهبل', 'طيز',
 ];
+
+const DENYLIST_GERMAN_PREFIX: readonly string[] = [
+  'sex', 'porno', 'penis', 'vagina', 'arsch', 'scheiße', 'scheisse',
+  'fick', 'hure', 'wichs', 'titten',
+];
+const DENYLIST_ARABIC_WHOLE: readonly string[] = ['جنس', 'شرموط', 'نيك', 'قضيب', 'مهبل', 'طيز'];
+const DENYLIST_ARABIC_PREFIX: readonly string[] = ['إباح'];
+
+function denylistTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+    .map((t) => (t.startsWith('ال') && t.length > 2 ? t.slice(2) : t));
+}
+
+/** The denylist entry a word hits, or undefined when the word is clean. */
+export function findLearningSetDenylistHit(de: string, ar: string): string | undefined {
+  const tokens = [...denylistTokens(de), ...denylistTokens(ar)];
+  for (const tok of tokens) {
+    for (const bad of DENYLIST_GERMAN_PREFIX) if (tok.startsWith(bad)) return bad;
+    for (const bad of DENYLIST_ARABIC_PREFIX) if (tok.startsWith(bad)) return bad;
+    for (const bad of DENYLIST_ARABIC_WHOLE) if (tok === bad) return bad;
+  }
+  return undefined;
+}
 
 export type LearningSetValidationResult = { ok: true } | { ok: false; reason: string };
 
@@ -1805,6 +2292,30 @@ export function validateLearningSetInput(
   } else {
     return { ok: false, reason: 'مستوى السيت غير معروف.' };
   }
+  // Gap 2/3 — series must normalize to a real series id, and an edition
+  // must be a stage of that series (or derivable from the grade).
+  let seriesId: string | undefined;
+  if (input.series !== undefined) {
+    const norm = normalizeLearningSetSeries(input.series);
+    if (norm.ok === false) return { ok: false, reason: norm.reason };
+    seriesId = norm.series;
+  }
+  const gradeForEdition = SCHOOL_GRADES.includes(level)
+    ? level
+    : typeof input.grade === 'string'
+      ? input.grade.trim()
+      : undefined;
+  const editionRes = resolveLearningSetEdition(seriesId, input.edition, gradeForEdition);
+  if (editionRes.ok === false) return { ok: false, reason: editionRes.reason };
+  // Gap 4 — a grammar set needs grammar content, exactly like the app's
+  // own set form (explanation / rule / example / exercise).
+  if (input.grammar !== undefined && (typeof input.grammar !== 'object' || input.grammar === null || Array.isArray(input.grammar))) {
+    return { ok: false, reason: 'محتوى القواعد غير صحيح.' };
+  }
+  const hasGrammar = hasLearningSetGrammarContent(input.grammar);
+  if (input.type === 'grammar' && !hasGrammar) {
+    return { ok: false, reason: 'سيت القواعد يحتاج شرحاً أو تمريناً واحداً على الأقل — مثل التطبيق.' };
+  }
   if (!Array.isArray(input.words)) return { ok: false, reason: 'قائمة الكلمات مطلوبة.' };
   if (input.words.length === 0) return { ok: false, reason: 'السيت يحتاج كلمة واحدة على الأقل.' };
   if (input.words.length > 200) {
@@ -1814,8 +2325,7 @@ export function validateLearningSetInput(
     const de = typeof w?.de === 'string' ? w.de.trim() : '';
     if (!de) return { ok: false, reason: 'كل كلمة تحتاج نصاً ألمانياً (de).' };
     const ar = typeof w?.ar === 'string' ? w.ar : '';
-    const haystack = `${de}\n${ar}`.toLowerCase();
-    const hit = LEARNING_SET_DENYLIST.find((bad) => haystack.includes(bad.toLowerCase()));
+    const hit = findLearningSetDenylistHit(de, ar);
     if (hit) return { ok: false, reason: `محتوى غير مناسب للأطفال — تم رفض كلمة تحتوي على «${hit}».` };
   }
   return { ok: true };
@@ -1833,47 +2343,144 @@ async function execCreateLearningSet(
 ): Promise<TeacherCommandResult> {
   const validation = validateLearningSetInput(payload);
   if (validation.ok === false) return fail(validation.reason);
-  const kind = mapSetType(payload.type)!;
+  const overrides = getOverrides(ctx);
+  const saver = overrides.saveLernstudioSet ?? getAppField<(s: LernstudioSet, o?: { silent?: boolean }) => void>(ctx, 'saveLernstudioSet');
+  if (!saver) return fail('تعذر حفظ السيت — مسار حفظ السيتات غير متاح.');
+  // Gap 9 — the collision check needs the live set list; without any set
+  // source the id cannot be verified, so fail instead of risking a silent
+  // overwrite of an existing set.
+  const liveSets = getSetsSource(ctx);
+  if (!liveSets) return fail('تعذر الوصول للسيتات — لا يمكن التحقق من عدم تصادم معرّف السيت.');
+  const hasGrammar = hasLearningSetGrammarContent(payload.grammar);
+  // Gap 7 — the kind is DERIVED from the content (verbs with markers,
+  // nouns with articles, grammar content), not trusted from the payload.
+  const kind = deriveLearningSetKind(payload.type, payload.words, hasGrammar);
   const level = payload.level.trim();
   // LernstudioSet.level is CEFR-only in the type; a school grade lives
   // in `grade`, with level defaulting to A1.
   const cefrLevel = level === 'A1' || level === 'A2' ? level : 'A1';
   const grade = SCHOOL_GRADES.includes(level) ? level : payload.grade?.trim() || undefined;
-  const setId = `set_mcp_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  // Gap 2/3 — normalized series id + validated/derived edition.
+  let seriesId: string | undefined;
+  if (payload.series !== undefined) {
+    const norm = normalizeLearningSetSeries(payload.series);
+    if (norm.ok) seriesId = norm.series;
+  }
+  const editionRes = resolveLearningSetEdition(seriesId, payload.edition, grade);
+  const edition = editionRes.ok ? editionRes.edition : undefined;
+  // Gap 9 — the app's own set-id scheme (LernstudioView / AiModal /
+  // SetEditorModal: `set_${Date.now()}_${random 5}`), with a collision
+  // check against the live sets. A collision regenerates; after 5
+  // colliding attempts the command refuses — never overwrites silently.
+  // (saveLernstudioSet upserts by id, so a colliding id would replace an
+  // existing set.)
+  let setId: string | undefined;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const candidate = `set_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    if (!liveSets.some((s) => s.id === candidate)) {
+      setId = candidate;
+      break;
+    }
+  }
+  if (!setId) return fail('تعذّر إنشاء معرّف جديد غير متصادم للسيت — حاول مرة أخرى.');
   const title = payload.title.trim();
   const items: LernstudioItem[] = (payload.words as CreateLearningSetWord[]).map((w, i) => {
     const { german, article } = parseArticle(w.de);
     const explicit = (w.article || '').trim().toLowerCase();
     const resolvedArticle =
       explicit === 'der' || explicit === 'die' || explicit === 'das' ? explicit : article;
+    // Gap 7 — store the derivation markers so the player/homework can
+    // use them (conjugation stages need verbId/conjugation; nouns keep
+    // their articles for article questions).
+    const verbLike = isVerbLikeLearningSetWord(w);
+    const nounLike = isNounLikeLearningSetWord(w);
+    const conj = w.conjugation && typeof w.conjugation === 'object' ? w.conjugation : undefined;
+    const conjComplete =
+      conj &&
+      ['ich', 'du', 'er_sie_es', 'wir', 'ihr', 'sie_Sie'].every(
+        (f) => typeof (conj as Record<string, unknown>)[f] === 'string' && ((conj as Record<string, unknown>)[f] as string).trim(),
+      )
+        ? {
+            ich: (conj.ich as string).trim(),
+            du: (conj.du as string).trim(),
+            er_sie_es: (conj.er_sie_es as string).trim(),
+            wir: (conj.wir as string).trim(),
+            ihr: (conj.ihr as string).trim(),
+            sie_Sie: (conj.sie_Sie as string).trim(),
+          }
+        : undefined;
+    const verbId = typeof w.verbId === 'string' && w.verbId.trim() ? w.verbId.trim() : undefined;
     return {
       id: `${setId}_it${i + 1}`,
       german,
       arabic: (w.ar || '').trim(),
       ...(resolvedArticle ? { article: resolvedArticle } : {}),
+      ...(verbLike ? { wordType: 'verb' as const } : nounLike ? { wordType: 'noun' as const } : {}),
+      ...(verbId ? { verbId } : {}),
+      ...(conjComplete ? { conjugation: conjComplete } : {}),
     };
   });
+  // Gap 4 — store the grammar content through the app's own normalizer
+  // (same normalizeGrammarContent the set editor uses), so a grammar set
+  // actually carries its explanation/exercises.
+  let grammarContent: GrammarContent | undefined;
+  if (hasGrammar) {
+    const g = payload.grammar as { explanation?: string; exercises?: Array<{ question: string; correctAnswer: string; options?: string[] }> };
+    grammarContent = normalizeGrammarContent(
+      {
+        lessonTitle: title,
+        grammarTopic: title,
+        explanationAr: (g.explanation || '').trim(),
+        rules: [],
+        examples: [],
+        exercises: (g.exercises || []).filter(
+          (ex) => ex && typeof ex.question === 'string' && ex.question.trim() && typeof ex.correctAnswer === 'string' && ex.correctAnswer.trim(),
+        ),
+        origin: 'teacher_created',
+      },
+      title,
+      title,
+      'teacher_created',
+    );
+  }
+  const verbIds = Array.from(new Set(items.map((it) => it.verbId).filter((id): id is string => Boolean(id))));
   const set: LernstudioSet = {
     id: setId,
     title,
     level: cefrLevel,
     topic: title,
     ...(grade ? { grade } : {}),
-    ...(payload.series?.trim() ? { series: payload.series.trim() } : {}),
+    ...(seriesId ? { series: seriesId } : {}),
+    ...(edition ? { edition } : {}),
     difficulty: 'easy',
     setKind: kind,
     contentOrigin: 'teacher_created',
     items,
+    ...(grammarContent ? { grammarContent } : {}),
+    ...(verbIds.length > 0 ? { verbIds } : {}),
+    ...(items.some((it) => it.article) ? { hasArticles: true } : {}),
     createdAt: new Date().toISOString(),
     updatedAt: Date.now(),
   };
-  const overrides = getOverrides(ctx);
-  const saver = overrides.saveLernstudioSet ?? getAppField<(s: LernstudioSet, o?: { silent?: boolean }) => void>(ctx, 'saveLernstudioSet');
-  if (!saver) return fail('تعذر حفظ السيت — مسار حفظ السيتات غير متاح.');
   // saveLernstudioSet persists locally + notifies P2P (lernstudioSets).
   // Sets are NEVER published to Firestore.
   saver(set, { silent: true });
-  return { ok: true, message: `تم إنشاء السيت التعليمي «${title}» (${items.length} كلمة).` };
+  // Gap 5 — per-word level: the app has no per-word CEFR table; its level
+  // data IS the sets (each labelled A1/A2). Words missing from every live
+  // A1/A2 set are unverified, not proven above A2 — warn, never reject.
+  const coverage = countKnownCurriculumWords(payload.words, liveSets);
+  const requestedKind = mapSetType(payload.type)!;
+  const KIND_LABELS_AR: Record<string, string> = { vocab: 'مفردات', verb_group: 'أفعال', grammar: 'قواعد', mixed: 'متنوع' };
+  const derivedNote =
+    kind !== requestedKind ? ` النوع المشتق من المحتوى: ${KIND_LABELS_AR[kind] || kind}.` : '';
+  const coverageNote =
+    coverage.unknownWords.length > 0
+      ? ` تنبيه: ${coverage.unknownWords.length} من ${coverage.total} كلمات غير موجودة في مفردات A1/A2 على الجهاز — راجعها قبل الاعتماد عليها للأطفال.`
+      : '';
+  return {
+    ok: true,
+    message: `تم إنشاء السيت التعليمي «${title}» (${items.length} كلمة).${derivedNote}${coverageNote}`,
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1935,8 +2542,7 @@ export function validateSetWordsInput(words: unknown): LearningSetValidationResu
     const de = typeof w?.german === 'string' ? w.german.trim() : '';
     if (!de) return { ok: false, reason: 'كل كلمة تحتاج نصاً ألمانياً (german).' };
     const ar = typeof w?.arabic === 'string' ? w.arabic : '';
-    const haystack = `${de}\n${ar}`.toLowerCase();
-    const hit = LEARNING_SET_DENYLIST.find((bad) => haystack.includes(bad.toLowerCase()));
+    const hit = findLearningSetDenylistHit(de, ar);
     if (hit) return { ok: false, reason: `محتوى غير مناسب للأطفال — تم رفض كلمة تحتوي على «${hit}».` };
   }
   return { ok: true };
@@ -2147,8 +2753,7 @@ async function execUpdateSetWord(
     newArabic = payload.arabic.trim();
   }
   if (hasGerman || hasArabic) {
-    const haystack = `${newGerman}\n${newArabic}`.toLowerCase();
-    const hit = LEARNING_SET_DENYLIST.find((bad) => haystack.includes(bad.toLowerCase()));
+    const hit = findLearningSetDenylistHit(newGerman, newArabic);
     if (hit) return fail(`محتوى غير مناسب للأطفال — تم رفض كلمة تحتوي على «${hit}».`);
   }
   if (hasArticle) {
@@ -2714,6 +3319,15 @@ async function resolveCheckOverlap(
   const overrides = getOverrides(ctx);
   if (overrides.checkLessonOverlap) return overrides.checkLessonOverlap;
   return (await import('../utils/lessonUtils')).checkOverlap;
+}
+
+/** MCP8 (G2-C): the app's own cycle-number resolver, same seam pattern. */
+async function resolveCycleNumber(
+  ctx: TeacherCommandContext,
+): Promise<NonNullable<TeacherCommandServiceOverrides['resolveLessonCycleNumber']>> {
+  const overrides = getOverrides(ctx);
+  if (overrides.resolveLessonCycleNumber) return overrides.resolveLessonCycleNumber;
+  return (await import('../utils/lessonUtils')).resolveLessonCycleNumber;
 }
 
 async function execAddLesson(

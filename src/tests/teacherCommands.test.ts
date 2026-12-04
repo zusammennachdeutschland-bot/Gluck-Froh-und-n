@@ -56,7 +56,7 @@ const VALID_PAYLOADS: Record<TeacherCommandType, PayloadMap> = {
   create_homework: { setId: 'set1' },
   reschedule_lesson: { lessonId: 'l1', newDate: '2026-12-10' },
   cancel_lesson: { lessonId: 'l1' },
-  add_student: { name: 'أحمد', grade: 'Grade 5', parentPhone: '01000000000' },
+  add_student: { name: 'أحمد', grade: 'Grade 5', groupId: 'g1', certificateName: 'Ahmed Ali', parentPhone: '01000000000' },
   prepare_parent_reports: {},
   generate_certificate: { studentId: 's1' },
   move_student_to_group: { studentId: 's1', toGroupId: 'g2' },
@@ -231,6 +231,47 @@ async function main(): Promise<void> {
       const v = validateTeacherCommand(makeDoc('record_payment', { studentId: 's1', amount: 0 }));
       assert.equal(v.ok, false);
       assert.equal((v as { reason: string }).reason, 'zero_amount_never_paid');
+    });
+
+    await check('add_student: groupId required (MCP8 A1)', () => {
+      const v = validateTeacherCommand(
+        makeDoc('add_student', { name: 'أحمد', grade: 'Grade 5', certificateName: 'Ahmed Ali', parentPhone: '01000000000' }),
+      );
+      assert.equal(v.ok, false);
+      assert.equal((v as { reason: string }).reason, 'missing_field:groupId');
+    });
+
+    await check('add_student: certificateName required (MCP8 A2)', () => {
+      const v = validateTeacherCommand(
+        makeDoc('add_student', { name: 'أحمد', grade: 'Grade 5', groupId: 'g1', parentPhone: '01000000000' }),
+      );
+      assert.equal(v.ok, false);
+      assert.equal((v as { reason: string }).reason, 'missing_field:certificateName');
+    });
+
+    await check('add_student: full payload with optional fields accepted; bad gender/recurrence rejected (MCP8 A4)', () => {
+      assert.deepEqual(
+        validateTeacherCommand(
+          makeDoc('add_student', {
+            ...VALID_PAYLOADS.add_student,
+            parentName: 'أبو أحمد',
+            gender: 'male',
+            scheduleRecurrence: 'biweekly_a',
+            notes: 'ملاحظة',
+          }),
+        ),
+        { ok: true },
+      );
+      const badGender = validateTeacherCommand(
+        makeDoc('add_student', { ...VALID_PAYLOADS.add_student, gender: 'other' }),
+      );
+      assert.equal(badGender.ok, false);
+      assert.equal((badGender as { reason: string }).reason, 'missing_field:gender');
+      const badRecurrence = validateTeacherCommand(
+        makeDoc('add_student', { ...VALID_PAYLOADS.add_student, scheduleRecurrence: 'daily' }),
+      );
+      assert.equal(badRecurrence.ok, false);
+      assert.equal((badRecurrence as { reason: string }).reason, 'missing_field:scheduleRecurrence');
     });
 
     await check('create_learning_set above A2 rejected', () => {

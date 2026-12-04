@@ -176,7 +176,7 @@ const groupEntries = [
 const groupMsg = buildGroupReminderMessage(groupEntries, mockProfile, { language: 'de' });
 assert.equal(countOccurrences(groupMsg, 'تذكير وتأكيد'), 1, 'Group message must have exactly one reminder sentence for the whole group');
 assert.equal(countOccurrences(groupMsg, '🔔 تذكير بموعد حصة الألماني لـ'), 0, 'No per-child reminder blocks may remain');
-assert.ok(groupMsg.includes('بحضراتكم جميعاً 👋'), 'Group greeting must address everyone');
+assert.ok(groupMsg.includes('بحضراتكم جميعاً'), 'Group greeting must address everyone');
 assert.ok(groupMsg.includes('تذكير وتأكيد بموعد حصتنا إن شاء الله الساعة 5:30 م.'), 'Reminder sentence must carry the first entry’s time');
 assert.equal(countOccurrences(groupMsg, 'الساعة'), 1, 'The time must appear exactly once');
 assert.ok(!groupMsg.includes('*Bana*') && !groupMsg.includes('*Lojain*') && !groupMsg.includes('*Fairoz*'), 'Group message must name no child (German UI)');
@@ -200,7 +200,7 @@ assert.ok(oneToOneMsg.includes(TOKEN_A), '1:1 message keeps the first child\'s p
 // still no portal links.
 const groupMsgAr = buildGroupReminderMessage(groupEntries, mockProfile, { language: 'ar' });
 assert.ok(!groupMsgAr.includes('*بانا*'), 'Arabic group message must not name بانا');
-assert.ok(groupMsgAr.includes('بحضراتكم جميعاً 👋'), 'Arabic group greeting must address everyone');
+assert.ok(groupMsgAr.includes('بحضراتكم جميعاً'), 'Arabic group greeting must address everyone');
 assert.equal(countOccurrences(groupMsgAr, 'رابط المتابعة'), 0, 'Arabic group message also never carries portal links');
 
 // --- Job 3: tracking — one morning record PER PARENT contact, covering

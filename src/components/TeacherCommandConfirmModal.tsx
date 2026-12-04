@@ -16,6 +16,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import {
   TYPE_LABELS_AR,
+  countKnownCurriculumWords,
   getCreateLearningSetSummary,
   getSetCommandSummary,
   type SetResolver,
@@ -23,6 +24,7 @@ import {
   type TeacherCommandDoc,
 } from '../shared/teacherCommands';
 import { getDuePaymentReminders } from '../utils/paymentUtils';
+import { listLocalParentPortalTokens } from '../shared/parentPortalService';
 
 export interface TeacherCommandConfirmModalProps {
   command: TeacherCommandDoc | null;
@@ -41,6 +43,12 @@ const SET_TYPE_LABELS_AR: Record<string, string> = {
   verbs: 'أفعال',
   grammar: 'قواعد',
   mixed: 'متنوع',
+};
+
+const SCHEDULE_RECURRENCE_LABELS_AR: Record<string, string> = {
+  weekly: 'أسبوعي',
+  biweekly_a: 'كل أسبوعين (أسبوع أ)',
+  biweekly_b: 'كل أسبوعين (أسبوع ب)',
 };
 
 export interface CommandDetailLine {
@@ -92,9 +100,40 @@ function studentName(ctx: ModalCtx, id: unknown): string {
   return found?.name || (typeof id === 'string' ? id : '—');
 }
 
+/** Live sets from ctx (same source as makeSetResolver) for the coverage line. */
+function ctxLernstudioSets(ctx: ModalCtx): Array<{ level?: string; items?: Array<{ german?: string }> }> {
+  const app = (ctx as { app?: unknown } | null | undefined)?.app as
+    | { lernstudioSets?: unknown }
+    | undefined;
+  return Array.isArray(app?.lernstudioSets)
+    ? (app.lernstudioSets as Array<{ level?: string; items?: Array<{ german?: string }> }>)
+    : [];
+}
+
+/** Students in the command's scope without a parent phone (G1-D warning). */
+function studentsWithoutParentPhone(ctx: ModalCtx, groupId: unknown): string[] {
+  const inScope = (ctx?.students || []).filter(
+    (s) =>
+      !s.deleted &&
+      s.status !== 'archived' &&
+      (typeof groupId !== 'string' || !groupId || s.groupId === groupId),
+  );
+  return inScope.filter((s) => !(s.parentPhone || '').trim()).map((s) => s.name);
+}
+
 function groupName(ctx: ModalCtx, id: unknown): string {
   const found = typeof id === 'string' ? ctx?.groups?.find((g) => g.id === id) : undefined;
   return found?.name || (typeof id === 'string' ? id : '—');
+}
+
+function studentGrade(ctx: ModalCtx, id: unknown): string | undefined {
+  const found = typeof id === 'string' ? ctx?.students?.find((s) => s.id === id) : undefined;
+  return typeof found?.grade === 'string' && found.grade ? found.grade : undefined;
+}
+
+function groupGrade(ctx: ModalCtx, id: unknown): string | undefined {
+  const found = typeof id === 'string' ? ctx?.groups?.find((g) => g.id === id) : undefined;
+  return typeof found?.grade === 'string' && found.grade ? found.grade : undefined;
 }
 
 function lessonLabel(ctx: ModalCtx, id: unknown): string {
@@ -185,6 +224,36 @@ function truncateNote(value: string, max = 60): string {
 }
 
 /**
+ * MCP8 portal (G3-A/G3-B): what kind of portal link this student has,
+ * from the LOCAL token map only (the card is synchronous — the executor
+ * re-checks the server token doc before it acts, so the card is the
+ * heads-up and the executor is the guard). Siblings sharing the same
+ * token value are a merged family link. No map entry on this device
+ * means the kind is unknown here, never "solo" by assumption.
+ */
+function portalLinkKind(
+  ctx: ModalCtx,
+  studentId: unknown,
+): { kind: 'solo' | 'family' | 'unknown'; siblings: string[] } {
+  const unknown: { kind: 'unknown'; siblings: string[] } = { kind: 'unknown', siblings: [] };
+  if (typeof studentId !== 'string') return unknown;
+  let map: Record<string, string> = {};
+  try {
+    map = listLocalParentPortalTokens();
+  } catch {
+    return unknown;
+  }
+  const token = map[studentId];
+  if (!token) return unknown;
+  const siblings = Object.entries(map)
+    .filter(([id, t]) => id !== studentId && t === token)
+    .map(([id]) => studentName(ctx, id));
+  return siblings.length > 0
+    ? { kind: 'family', siblings }
+    : { kind: 'solo', siblings: [] };
+}
+
+/**
  * Exact payload details per command type, as label/value lines for the
  * card. Names are resolved from ctx when available; unknown ids fall back
  * to the raw id so nothing is ever hidden.
@@ -252,12 +321,23 @@ export function buildTeacherCommandDetailLines(
           ? [{ label: 'ميعاد التسليم', value: 'لن يُطبَّق — الواجب يُنشأ بدون ميعاد' }]
           : []),
         ...(p.title ? [{ label: 'العنوان', value: str(p.title) }] : []),
+        // S1 — the portal snapshot is built from lesson reports, so this
+        // homework only shows there after the teacher links it to a
+        // lesson report in the app.
+        { label: 'البورتال', value: 'يظهر بعد ربطه بتقرير حصة من التطبيق' },
       ];
     }
     case 'reschedule_lesson':
       return [
         { label: 'الحصة', value: lessonLabel(ctx, p.lessonId) },
         { label: 'التاريخ الجديد', value: str(p.newDate) },
+        // MCP8 (G5 date-only note): the time moves too — show it when given.
+        ...(typeof p.newTime === 'string' && p.newTime
+          ? [{ label: 'الوقت الجديد', value: str(p.newTime) }]
+          : [{ label: 'الوقت الجديد', value: 'كما هو' }]),
+        // MCP8 (G5/G6): the Zoom meeting is patched with the lesson and a
+        // conflicting target is refused — the card states both.
+        { label: 'ملاحظة', value: 'اجتماع Zoom يُنقَل بنفس الرابط؛ الميعاد المتعارض يُرفَض' },
       ];
     case 'cancel_lesson':
       return [
@@ -267,27 +347,82 @@ export function buildTeacherCommandDetailLines(
     case 'add_student':
       return [
         { label: 'الاسم', value: str(p.name) },
+        { label: 'اسم الشهادة', value: str(p.certificateName) },
         { label: 'الصف', value: str(p.grade) },
         { label: 'هاتف ولي الأمر', value: str(p.parentPhone) },
-        ...(p.groupId ? [{ label: 'المجموعة', value: groupName(ctx, p.groupId) }] : []),
+        { label: 'المجموعة', value: groupName(ctx, p.groupId) },
+        ...(p.parentName ? [{ label: 'اسم ولي الأمر', value: str(p.parentName) }] : []),
+        ...(p.gender
+          ? [{ label: 'النوع', value: p.gender === 'male' ? 'ولد' : p.gender === 'female' ? 'بنت' : str(p.gender) }]
+          : []),
+        ...(p.scheduleRecurrence
+          ? [
+              {
+                label: 'تكرار الحصص',
+                value: SCHEDULE_RECURRENCE_LABELS_AR[str(p.scheduleRecurrence)] || str(p.scheduleRecurrence),
+              },
+            ]
+          : []),
         ...(p.phone ? [{ label: 'هاتف الطالب', value: str(p.phone) }] : []),
+        ...(p.notes ? [{ label: 'ملاحظات', value: truncateNote(str(p.notes)) }] : []),
       ];
-    case 'prepare_parent_reports':
+    case 'prepare_parent_reports': {
+      const noPhone = studentsWithoutParentPhone(ctx, p.groupId);
+      const shown = noPhone.slice(0, 3).join('، ');
       return [
         { label: 'المجموعة', value: p.groupId ? groupName(ctx, p.groupId) : 'كل المجموعات' },
         ...(p.date ? [{ label: 'التاريخ', value: str(p.date) }] : []),
         { label: 'ملاحظة', value: 'تجهيز في الطابور فقط — الإرسال بإيدك' },
+        // G1-C — completed lessons with no report are skipped, never
+        // queued as empty reports.
+        { label: 'تقارير فارغة', value: 'حصص مكتملة بلا تقرير تُتخطَّى ولا تُجهَّز' },
+        // G1-D — students without a parent phone can never receive it.
+        ...(noPhone.length > 0
+          ? [
+              {
+                label: 'تنبيه',
+                value: `بلا رقم ولي أمر (${noPhone.length}): ${shown}${noPhone.length > 3 ? ` و${noPhone.length - 3} آخرون` : ''} — لن يصلهم التقرير`,
+              },
+            ]
+          : []),
       ];
+    }
     case 'generate_certificate':
       return [
         { label: 'الطالب', value: studentName(ctx, p.studentId) },
-        { label: 'ملاحظة', value: 'إنشاء الـ PDF فقط + حفظ الشهادة في سجل الشهادات — الإرسال بإيدك' },
+        // MCP8 (G2-D): language + Latin name shown when given; the
+        // executor refuses de/en without a Latin name.
+        ...(typeof p.certificateName === 'string' && p.certificateName
+          ? [{ label: 'الاسم باللاتينية', value: str(p.certificateName) }]
+          : []),
+        ...(typeof p.language === 'string' && p.language
+          ? [{ label: 'اللغة', value: str(p.language) }]
+          : [{ label: 'اللغة', value: 'de (افتراضي)' }]),
+        { label: 'ملاحظة', value: 'إنشاء الـ PDF فقط + حفظ الشهادة في سجل الشهادات — الإرسال بإيدك؛ تُمنح عند إكمال الدورة فقط' },
       ];
-    case 'move_student_to_group':
-      return [
+    case 'move_student_to_group': {
+      const lines: CommandDetailLine[] = [
         { label: 'الطالب', value: studentName(ctx, p.studentId) },
         { label: 'إلى مجموعة', value: groupName(ctx, p.toGroupId) },
       ];
+      // M1: the move overwrites the student's grade with the new group's
+      // grade (buildMovedStudentRecord) — show it so the teacher approves
+      // knowing the grade change, not just the group change.
+      const newGrade = groupGrade(ctx, p.toGroupId);
+      const oldGrade = studentGrade(ctx, p.studentId);
+      if (newGrade) {
+        lines.push({
+          label: 'الصف بعد النقل',
+          value:
+            oldGrade && oldGrade !== newGrade
+              ? `سيتغيّر من ${oldGrade} إلى ${newGrade} (صف المجموعة الجديدة سيُكتب فوق صف الطالب)`
+              : `${newGrade} (صف المجموعة الجديدة)`,
+        });
+      } else {
+        lines.push({ label: 'تنبيه', value: 'سيتم تغيير صف الطالب إلى صف المجموعة الجديدة' });
+      }
+      return lines;
+    }
     case 'assign_course_lesson':
       return [
         { label: 'الدرس', value: str(p.lessonId) },
@@ -313,8 +448,33 @@ export function buildTeacherCommandDetailLines(
           ? [{ label: 'تنبيه', value: 'فتح B1 يفتح B2 أيضاً في الكورس' }]
           : []),
       ];
-    case 'regenerate_portal_link':
-      return [{ label: 'الطالب', value: studentName(ctx, p.studentId) }];
+    case 'regenerate_portal_link': {
+      // G3-A/G3-B — the card must show the link kind (solo vs family)
+      // and what happens to the old link; the executor refuses family
+      // links outright and the new link only reaches the parent when
+      // Abdo sends it (the tool never returns it).
+      const lines: CommandDetailLine[] = [{ label: 'الطالب', value: studentName(ctx, p.studentId) }];
+      const linkKind = portalLinkKind(ctx, p.studentId);
+      if (linkKind.kind === 'family') {
+        lines.push({ label: 'نوع الرابط', value: `عائلي مشترك مع: ${linkKind.siblings.join('، ')}` });
+        lines.push({
+          label: 'تنبيه',
+          value: 'سيُرفَض هذا الأمر — جدّد الرابط العائلي من صفحة إدارة البورتال في التطبيق',
+        });
+      } else if (linkKind.kind === 'solo') {
+        lines.push({ label: 'نوع الرابط', value: 'منفرد (خاص بهذا الطالب فقط)' });
+      } else {
+        lines.push({
+          label: 'نوع الرابط',
+          value: 'غير معروف على هذا الجهاز — سيتحقق التنفيذ من نوع الرابط قبل التجديد',
+        });
+      }
+      lines.push({
+        label: 'تنبيه',
+        value: 'الرابط القديم سيتوقف فوراً — أرسل الرابط الجديد لولي الأمر',
+      });
+      return lines;
+    }
     case 'send_payment_reminder': {
       const due = oldestDueCycle(ctx, p.studentId);
       return [
@@ -330,16 +490,44 @@ export function buildTeacherCommandDetailLines(
       return [
         { label: 'التاريخ', value: str(p.date) },
         ...(p.reason ? [{ label: 'السبب', value: str(p.reason) }] : []),
+        // DISABLED (MCP8, audit G8/G9): the executor refuses this command outright.
+        { label: 'تنبيه', value: 'هذا الأمر موقوف مؤقتاً — لن يُنفَّذ' },
       ];
     case 'create_learning_set': {
       const summary = getCreateLearningSetSummary(p);
       if (!summary) return [{ label: 'السيت', value: '—' }];
+      // Gap 5 — the card shows the TOTAL count + a coverage summary, not
+      // a misleading 5-word sample of up to 200 words. The known-words
+      // line uses the device's own A1/A2 sets (same helper as the executor).
+      const sets = ctxLernstudioSets(ctx);
+      const coverage =
+        sets.length > 0 && Array.isArray(p.words)
+          ? countKnownCurriculumWords(
+              p.words as Array<{ de?: unknown; ar?: unknown; article?: unknown; wordType?: unknown; verbId?: unknown; conjugation?: unknown }>,
+              sets,
+            )
+          : null;
+      const requestedKind =
+        summary.type === 'verbs' ? 'verb_group' : summary.type === 'vocab' ? 'vocab' : summary.type === 'grammar' ? 'grammar' : 'mixed';
+      const KIND_LABELS_AR: Record<string, string> = { vocab: 'مفردات', verb_group: 'أفعال', grammar: 'قواعد', mixed: 'متنوع' };
+      const noArabic = summary.wordCount - summary.withArabicCount;
       return [
         { label: 'الاسم', value: summary.title },
         { label: 'النوع', value: SET_TYPE_LABELS_AR[summary.type] || summary.type },
+        ...(summary.derivedType !== requestedKind
+          ? [{ label: 'النوع المشتق', value: `${KIND_LABELS_AR[summary.derivedType] || summary.derivedType} (من المحتوى)` }]
+          : []),
         { label: 'المستوى', value: summary.level },
+        ...(summary.series ? [{ label: 'السلسلة', value: summary.series }] : []),
+        ...(summary.edition ? [{ label: 'المرحلة', value: summary.edition }] : []),
         { label: 'عدد الكلمات', value: String(summary.wordCount) },
-        { label: 'أول 5 كلمات', value: summary.firstWords.join('، ') || '—' },
+        {
+          label: 'التغطية',
+          value: `أسماء بمقالات: ${summary.articleCount} • أفعال: ${summary.verbLikeCount} • بدون ترجمة عربية: ${noArabic}`,
+        },
+        ...(coverage
+          ? [{ label: 'مفردات A1/A2', value: `${coverage.known} من ${coverage.total} كلمة معروفة في منهج الجهاز` }]
+          : []),
       ];
     }
     case 'create_set': {

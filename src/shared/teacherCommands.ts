@@ -20,7 +20,8 @@
  * - who_paid_for_lesson is a READ tool, not a command — it has no inbox doc.
  */
 
-import type { AttendanceStatus, CertificateRecord, GradeLevel, Group, Lesson, PaymentRecord, PerformanceLevel, Student } from '../types/index.js';
+import type { AttendanceStatus, CertificateRecord, GradeLevel, Group, Lesson, PaymentRecord, PerformanceLevel, ScheduleRecurrence, Student } from '../types/index.js';
+import type { VerbConjugationForms } from '../types/lernstudio.js';
 
 export const TEACHER_COMMANDS_COLLECTION = 'teacher_commands';
 
@@ -119,8 +120,238 @@ export type TeacherCommandValidation = { ok: boolean; reason?: string };
 
 const CREATE_LEARNING_SET_TYPES = ['vocab', 'verbs', 'grammar', 'mixed'] as const;
 
+/** School grades a learning set may carry (same list as the executor's SCHOOL_GRADES). */
+const LEARNING_SET_SCHOOL_GRADES: readonly string[] = [
+  'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6',
+  'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12',
+  'Klasse 5',
+];
+
+/**
+ * Series ids + stages (source of truth: src/shared/seriesMeta.ts SERIES_META).
+ * Kept as plain data here so the validator/summary stay pure and free of
+ * the seriesMeta import chain.
+ */
+export const LEARNING_SET_SERIES_STAGES: Record<string, readonly string[]> = {
+  sonnenschein: ['grade1', 'grade2', 'grade3', 'grade4', 'grade5', 'grade6'],
+  dabei: ['A1.1', 'A1.2', 'A2.1', 'A2.2'],
+  beste_freunde: ['A1.1', 'A1.2', 'A2.1', 'A2.2'],
+  deutsch_profis: ['A1.1', 'A1.2', 'A2.1', 'A2.2'],
+  schritte: ['grade10'],
+  ping_pong: ['vol1', 'vol2', 'vol3'],
+  general: [],
+};
+
+/** Display-name spellings the AI may send, keyed by their squashed form. */
+const LEARNING_SET_SERIES_ALIASES: Record<string, string> = {
+  sonnenschein: 'sonnenschein',
+  dabei: 'dabei',
+  bestefreunde: 'beste_freunde',
+  deutschprofis: 'deutsch_profis',
+  schritte: 'schritte',
+  pingpong: 'ping_pong',
+  general: 'general',
+};
+
+function squashSeriesName(value: string): string {
+  return value.trim().toLowerCase().replace(/[\s_\-]+/g, '').replace(/!+$/g, '');
+}
+
+/**
+ * Gap 2: normalize a series value to the app's series id. The app's own
+ * set form picks from SERIES_LIST (ids); the AI sends display names
+ * ("Sonnenschein", "Dabei!"). Never trust the raw display name.
+ */
+export function normalizeLearningSetSeries(
+  raw: unknown,
+): { ok: true; series: string } | { ok: false; reason: string } {
+  if (typeof raw !== 'string' || !raw.trim()) return { ok: false, reason: 'سلسلة السيت غير معروفة.' };
+  const id = LEARNING_SET_SERIES_ALIASES[squashSeriesName(raw)];
+  if (!id) {
+    return {
+      ok: false,
+      reason: `سلسلة السيت غير معروفة — السلاسل المتاحة: ${Object.keys(LEARNING_SET_SERIES_STAGES).join('، ')}.`,
+    };
+  }
+  return { ok: true, series: id };
+}
+
+/**
+ * Gap 3: validate an edition against the resolved series' stages, or
+ * derive it from the set's grade when it is unambiguous (Sonnenschein
+ * Grade n -> gradeN, Schritte Grade 10 -> grade10). An edition without
+ * a series is refused — it has no folder to live in.
+ */
+export function resolveLearningSetEdition(
+  series: string | undefined,
+  edition: unknown,
+  grade: string | undefined,
+): { ok: true; edition?: string } | { ok: false; reason: string } {
+  const raw = typeof edition === 'string' ? edition.trim() : '';
+  if (!raw) {
+    // Derive from the grade when the series+grade pin exactly one stage.
+    const m = /^Grade\s+(\d{1,2})$/i.exec((grade || '').trim());
+    if (m && series === 'sonnenschein') {
+      const n = Number(m[1]);
+      if (n >= 1 && n <= 6) return { ok: true, edition: `grade${n}` };
+    }
+    if (m && Number(m[1]) === 10 && series === 'schritte') return { ok: true, edition: 'grade10' };
+    return { ok: true };
+  }
+  if (!series) return { ok: false, reason: 'مرحلة السيت (edition) تحتاج سلسلة — حدد السلسلة أولاً.' };
+  const stages = LEARNING_SET_SERIES_STAGES[series] ?? [];
+  const squashed = raw.toLowerCase().replace(/[\s_]+/g, '');
+  // A bare digit means gradeN for Sonnenschein ("3" -> grade3).
+  const candidate = /^\d{1,2}$/.test(squashed) && series === 'sonnenschein' ? `grade${squashed}` : squashed;
+  const found = stages.find((s) => s.toLowerCase() === candidate);
+  if (!found) {
+    return {
+      ok: false,
+      reason: `مرحلة «${raw}» غير صحيحة لسلسلة ${series} — المراحل المتاحة: ${stages.length > 0 ? stages.join('، ') : 'لا توجد مراحل'}.`,
+    };
+  }
+  return { ok: true, edition: found };
+}
+
+/** Does a create_learning_set grammar block carry real content? */
+export function hasLearningSetGrammarContent(grammar: unknown): boolean {
+  if (!grammar || typeof grammar !== 'object' || Array.isArray(grammar)) return false;
+  const g = grammar as Record<string, unknown>;
+  if (typeof g.explanation === 'string' && g.explanation.trim()) return true;
+  if (Array.isArray(g.exercises)) {
+    return g.exercises.some(
+      (ex) =>
+        !!ex &&
+        typeof ex === 'object' &&
+        typeof (ex as Record<string, unknown>).question === 'string' &&
+        ((ex as Record<string, unknown>).question as string).trim() &&
+        typeof (ex as Record<string, unknown>).correctAnswer === 'string' &&
+        ((ex as Record<string, unknown>).correctAnswer as string).trim(),
+    );
+  }
+  return false;
+}
+
+export type LearningSetWordShape = {
+  de?: unknown;
+  ar?: unknown;
+  article?: unknown;
+  wordType?: unknown;
+  verbId?: unknown;
+  conjugation?: unknown;
+};
+
+function wordHeadword(de: string): string {
+  const bare = de.trim().replace(/^(der|die|das)\s+/i, '').trim();
+  return bare;
+}
+
+/**
+ * Gap 7 helper: is this word a verb? Explicit markers first (the app's
+ * own derivation in LernstudioSetEditorModal: wordType / verbId /
+ * conjugation), then the German infinitive shape (a bare lower-case token
+ * ending in -en/-eln/-ern with no article). A word WITH an article is a
+ * noun, never a verb — "der Garten" ends in -en but is not a verb.
+ */
+export function isVerbLikeLearningSetWord(w: LearningSetWordShape): boolean {
+  if (w.wordType === 'verb') return true;
+  if (typeof w.verbId === 'string' && w.verbId.trim()) return true;
+  const conj = w.conjugation as Record<string, unknown> | undefined;
+  if (conj && typeof conj === 'object' && typeof conj.ich === 'string' && conj.ich.trim()) return true;
+  if (typeof w.article === 'string' && w.article.trim()) return false;
+  if (typeof w.de !== 'string') return false;
+  const head = wordHeadword(w.de);
+  if (!head || /\s/.test(head)) return false;
+  if (head !== head.toLowerCase() && /^[A-ZÄÖÜ]/.test(head)) return false;
+  return /(en|eln|ern)$/.test(head.toLowerCase());
+}
+
+export function isNounLikeLearningSetWord(w: LearningSetWordShape): boolean {
+  if (w.wordType === 'noun') return true;
+  if (typeof w.article === 'string' && w.article.trim()) return true;
+  if (typeof w.de === 'string' && /^(der|die|das)\s+/i.test(w.de.trim())) return true;
+  return false;
+}
+
+export type DerivedLearningSetKind = 'vocab' | 'verb_group' | 'grammar' | 'mixed';
+
+/**
+ * Gap 7: derive the set kind from its content instead of trusting the
+ * payload's `type` — mirroring the app's editor derivation
+ * (LernstudioSetEditorModal handleSave + inferSetKind in grammarEngine):
+ * grammar content present -> grammar (<6 anchor words) / mixed (>=6);
+ * all verb-like -> verb_group; some verb-like -> mixed; a verbs request
+ * with no verb at all but nouns -> vocab (article questions would
+ * otherwise be lost). The declared type stands whenever the content
+ * supports it — so a verbs set with an anchor noun keeps verb_group
+ * (the app's own pinned behaviour for such sets).
+ */
+export function deriveLearningSetKind(
+  requested: 'vocab' | 'verbs' | 'grammar' | 'mixed',
+  words: LearningSetWordShape[],
+  hasGrammarContent: boolean,
+): DerivedLearningSetKind {
+  if (hasGrammarContent) {
+    if (requested === 'grammar' && words.length < 6) return 'grammar';
+    return 'mixed';
+  }
+  const verbCount = words.filter(isVerbLikeLearningSetWord).length;
+  const nounCount = words.filter(isNounLikeLearningSetWord).length;
+  if (requested === 'verbs') {
+    if (verbCount > 0) return 'verb_group';
+    if (nounCount > 0) return 'vocab';
+    return 'verb_group';
+  }
+  if (requested === 'vocab') {
+    if (verbCount > 0 && verbCount === words.length) return 'verb_group';
+    if (verbCount > 0) return 'mixed';
+    return 'vocab';
+  }
+  if (requested === 'mixed') return 'mixed';
+  // requested grammar without grammar content is refused upstream; if it
+  // ever reaches here, fall back to the content shape.
+  if (verbCount > 0 && verbCount === words.length) return 'verb_group';
+  if (verbCount > 0) return 'mixed';
+  return 'vocab';
+}
+
+/**
+ * Gap 5 helper: how many of these words are KNOWN to be at/below A2?
+ * The app keeps no per-word CEFR table — its level data IS the sets
+ * themselves (each set is labelled A1/A2). A headword that appears in any
+ * live A1/A2 set is known-good; anything else is unverified (not proven
+ * above A2, so it warns, never rejects).
+ */
+export function countKnownCurriculumWords(
+  words: LearningSetWordShape[],
+  sets: Array<{ level?: string; items?: Array<{ german?: string }> }>,
+): { known: number; total: number; unknownWords: string[] } {
+  const known = new Set<string>();
+  for (const s of sets || []) {
+    if (s.level !== 'A1' && s.level !== 'A2') continue;
+    for (const it of s.items || []) {
+      if (typeof it?.german !== 'string') continue;
+      const head = wordHeadword(it.german).toLowerCase();
+      if (head) known.add(head);
+    }
+  }
+  const unknownWords: string[] = [];
+  let knownCount = 0;
+  for (const w of words) {
+    const head = typeof w.de === 'string' ? wordHeadword(w.de).toLowerCase() : '';
+    if (head && known.has(head)) knownCount++;
+    else if (head) unknownWords.push(head);
+  }
+  return { known: knownCount, total: words.length, unknownWords };
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+/** MCP8: "HH:MM" 24-hour clock (00:00–23:59), as the app's time inputs emit. */
+export function isValidTimeStr(value: unknown): value is string {
+  return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
 }
 
 export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
@@ -175,16 +406,60 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
     }
     case 'create_homework':
       return needStr('setId') ?? { ok: true };
-    case 'reschedule_lesson':
-      return needStr('lessonId') ?? needStr('newDate') ?? { ok: true };
+    case 'reschedule_lesson': {
+      const bad = needStr('lessonId') ?? needStr('newDate');
+      if (bad) return bad;
+      // MCP8 (G5 date-only note): newTime is optional — when present it
+      // must be a valid HH:MM time; the executor keeps the lesson's
+      // current time when it is absent.
+      if (p.newTime !== undefined && !isValidTimeStr(p.newTime)) {
+        return { ok: false, reason: 'missing_field:newTime' };
+      }
+      return { ok: true };
+    }
     case 'cancel_lesson':
       return needStr('lessonId') ?? { ok: true };
-    case 'add_student':
-      return needStr('name') ?? needStr('grade') ?? needStr('parentPhone') ?? { ok: true };
+    case 'add_student': {
+      // MCP8 A1/A2: groupId + certificateName are required — the app
+      // refuses groupless students and blocks saving without a
+      // certificate name, so the validator must too.
+      const bad =
+        needStr('name') ??
+        needStr('grade') ??
+        needStr('groupId') ??
+        needStr('certificateName') ??
+        needStr('parentPhone');
+      if (bad) return bad;
+      if (p.gender !== undefined && p.gender !== 'male' && p.gender !== 'female') {
+        return missing('gender');
+      }
+      if (
+        p.scheduleRecurrence !== undefined &&
+        p.scheduleRecurrence !== 'weekly' &&
+        p.scheduleRecurrence !== 'biweekly_a' &&
+        p.scheduleRecurrence !== 'biweekly_b'
+      ) {
+        return missing('scheduleRecurrence');
+      }
+      return { ok: true };
+    }
     case 'prepare_parent_reports':
       return { ok: true };
-    case 'generate_certificate':
-      return needStr('studentId') ?? { ok: true };
+    case 'generate_certificate': {
+      const bad = needStr('studentId');
+      if (bad) return bad;
+      // MCP8 (G2-D): language is optional (default 'de'); when present it
+      // must be one of de/en/ar. certificateName is optional; when
+      // present it must be a non-empty Latin name — the executor refuses
+      // de/en certificates without one.
+      if (p.language !== undefined && p.language !== 'de' && p.language !== 'en' && p.language !== 'ar') {
+        return { ok: false, reason: 'missing_field:language' };
+      }
+      if (p.certificateName !== undefined && !isNonEmptyString(p.certificateName)) {
+        return { ok: false, reason: 'missing_field:certificateName' };
+      }
+      return { ok: true };
+    }
     case 'move_student_to_group':
       return needStr('studentId') ?? needStr('toGroupId') ?? { ok: true };
     case 'assign_course_lesson':
@@ -204,12 +479,24 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
     case 'block_date':
       return needStr('date') ?? { ok: true };
     case 'create_learning_set': {
-      const bad =
-        needStr('title') ??
-        (!(CREATE_LEARNING_SET_TYPES as readonly string[]).includes(String(p.type)) ? missing('type') : null) ??
-        // The course/app scope is max A2 for kids — a set above A2 is rejected.
-        (p.level !== 'A1' && p.level !== 'A2' ? missing('level') : null);
-      if (bad) return bad;
+      // Gap 1 (audit §17): school grades are valid levels — the executor
+      // maps them to level A1 + grade (same rule as create_set, push 22).
+      // Only A1/A2 + school grades pass; B1+ is refused with its own
+      // reason (not a silent "pending" that later fails on-device).
+      const titleBad = needStr('title');
+      if (titleBad) return titleBad;
+      if ((p.title as string).trim().length > 300) return { ok: false, reason: 'title_too_long' };
+      if (!(CREATE_LEARNING_SET_TYPES as readonly string[]).includes(String(p.type))) {
+        return missing('type');
+      }
+      const levelStr = typeof p.level === 'string' ? p.level.trim() : '';
+      if (levelStr === 'A1' || levelStr === 'A2' || LEARNING_SET_SCHOOL_GRADES.includes(levelStr)) {
+        // allowed
+      } else if (levelStr === 'B1' || levelStr === 'B2' || levelStr === 'C1' || levelStr === 'C2') {
+        return { ok: false, reason: 'level_above_a2' };
+      } else {
+        return missing('level');
+      }
       if (!Array.isArray(p.words) || p.words.length < 1 || p.words.length > 200) {
         return { ok: false, reason: 'missing_field:words' };
       }
@@ -389,14 +676,23 @@ export interface CreateLearningSetSummary {
   type: string;
   level: string;
   wordCount: number;
-  /** German headwords of the first 5 words (article-prefixed when present). */
+  /** German headwords of the first 5 words (article-prefixed when present). Kept for compat; the card no longer shows it as the content preview. */
   firstWords: string[];
+  /** Gap 5 — coverage counts so the card shows the whole set, not a sample. */
+  articleCount: number;
+  verbLikeCount: number;
+  withArabicCount: number;
+  /** Kind derived from the content (may differ from the requested type). */
+  derivedType: DerivedLearningSetKind;
+  series?: string;
+  edition?: string;
 }
 
 /**
  * Confirmation-card summary for a create_learning_set payload: name, type,
- * level, word count and the FIRST 5 words only. Returns null for a payload
- * that is not a create_learning_set shape at all.
+ * level, word count and coverage counts (nouns with articles, verb-like
+ * words, words with an Arabic gloss) plus the content-derived kind.
+ * Returns null for a payload that is not a create_learning_set shape at all.
  */
 export function getCreateLearningSetSummary(payload: unknown): CreateLearningSetSummary | null {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
@@ -408,12 +704,27 @@ export function getCreateLearningSetSummary(payload: unknown): CreateLearningSet
     const article = typeof w?.article === 'string' ? w.article.trim() : '';
     return article ? `${article} ${de}` : de;
   });
+  const requested =
+    p.type === 'vocab' || p.type === 'verbs' || p.type === 'grammar' || p.type === 'mixed'
+      ? p.type
+      : 'vocab';
+  const articleCount = words.filter((w) => isNounLikeLearningSetWord(w)).length;
+  const verbLikeCount = words.filter((w) => isVerbLikeLearningSetWord(w)).length;
+  const withArabicCount = words.filter((w) => typeof w?.ar === 'string' && w.ar.trim()).length;
+  const series = typeof p.series === 'string' && p.series.trim() ? p.series.trim() : undefined;
+  const edition = typeof p.edition === 'string' && p.edition.trim() ? p.edition.trim() : undefined;
   return {
     title: p.title as string,
     type: typeof p.type === 'string' ? p.type : '',
     level: typeof p.level === 'string' ? p.level : '',
     wordCount: words.length,
     firstWords,
+    articleCount,
+    verbLikeCount,
+    withArabicCount,
+    derivedType: deriveLearningSetKind(requested, words, hasLearningSetGrammarContent(p.grammar)),
+    ...(series ? { series } : {}),
+    ...(edition ? { edition } : {}),
   };
 }
 
@@ -446,6 +757,19 @@ export interface CreateLearningSetWord {
   de: string;
   ar?: string;
   article?: string;
+  /** Explicit verb marker — the app's own derivation reads wordType / verbId / conjugation. */
+  wordType?: 'noun' | 'verb';
+  verbId?: string;
+  conjugation?: Partial<VerbConjugationForms>;
+}
+
+/** Grammar content for a create_learning_set payload (Gap 4). The app's own
+ * grammar-set rule (LernstudioSetEditorModal handleSave) requires at least
+ * one explanation, rule, example or exercise — here: an explanation and/or
+ * at least one exercise with a question + correct answer. */
+export interface CreateLearningSetGrammarInput {
+  explanation?: string;
+  exercises?: Array<{ question: string; correctAnswer: string; options?: string[] }>;
 }
 
 /**
@@ -613,11 +937,30 @@ export interface TeacherCommandPayloads {
   change_group_time: { groupId: string; weekday: number; time: string };
   record_payment: { studentId: string; amount: number; method?: string; notes?: string };
   create_homework: { groupId?: string; studentIds?: string[]; setId: string; dueDate?: string; title?: string };
-  reschedule_lesson: { lessonId: string; newDate: string };
+  reschedule_lesson: { lessonId: string; newDate: string; newTime?: string };
   cancel_lesson: { lessonId: string; notes?: string };
-  add_student: { name: string; grade: GradeLevel; groupId?: string; parentPhone: string; phone?: string };
+  add_student: {
+    name: string;
+    grade: GradeLevel;
+    /** Required (MCP8 A1): the app refuses groupless students. */
+    groupId: string;
+    /** Required (MCP8 A2): the app blocks saving without the certificate (English) name. */
+    certificateName: string;
+    parentPhone: string;
+    phone?: string;
+    parentName?: string;
+    gender?: 'male' | 'female';
+    scheduleRecurrence?: ScheduleRecurrence;
+    notes?: string;
+  };
   prepare_parent_reports: { groupId?: string; date?: string };
-  generate_certificate: { studentId: string };
+  /**
+   * MCP8 (G2-D): certificateName is the Latin name printed on a de/en
+   * certificate (falls back to the student's stored certificateName; a
+   * de/en certificate without any Latin name is refused). language
+   * defaults to 'de' (the app's default); 'ar' proceeds in Arabic.
+   */
+  generate_certificate: { studentId: string; certificateName?: string; language?: 'de' | 'en' | 'ar' };
   move_student_to_group: { studentId: string; toGroupId: string };
   assign_course_lesson: { studentId?: string; groupId?: string; lessonId: string };
   extend_homework_deadline: { assignmentId: string; newDueDate: string };
@@ -630,7 +973,9 @@ export interface TeacherCommandPayloads {
     type: 'vocab' | 'verbs' | 'grammar' | 'mixed';
     level: GradeLevel;
     series?: string;
+    edition?: string;
     grade?: GradeLevel;
+    grammar?: CreateLearningSetGrammarInput;
     words: CreateLearningSetWord[];
   };
   /** Push 19: edit amount and/or date of one existing payment record. */

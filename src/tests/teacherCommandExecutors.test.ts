@@ -7,6 +7,7 @@ import {
 } from '../services/teacherCommandExecutors';
 import type { TeacherCommandServiceOverrides } from '../services/teacherCommandExecutors';
 import type { TeacherCommandContext, TeacherCommandDoc, TeacherCommandStatus, TeacherCommandType } from '../shared/teacherCommands';
+import { validateTeacherCommand, getCreateLearningSetSummary } from '../shared/teacherCommands';
 import type { Group, Lesson, PaymentRecord, Student } from '../types';
 import type { CertificateRecord } from '../types';
 import type { HomeworkAssignment, HomeworkSubmission } from '../shared/homeworkTypes';
@@ -33,6 +34,7 @@ import {
   calculateTotalHomeworkQuestions,
   buildHomeworkShareUrl,
 } from '../shared/homeworkStorageSync';
+import { buildTeacherCommandDetailLines } from '../components/TeacherCommandConfirmModal';
 
 // Teacher command executors — all write commands, happy path + guards.
 // Run with:
@@ -1643,13 +1645,15 @@ await check('cancel_lesson: completed lesson fails with zero calls (G7)', async 
 await check('add_student: creates with parent phone, id in message', async () => {
   const { ctx, spies } = makeCtx();
   const res = await executeTeacherCommand(
-    makeCmd('add_student', { name: 'جديد', grade: 'Grade 3', groupId: 'g1', parentPhone: '01011111111' }),
+    // MCP8 A1/A2: groupId + certificateName are now required fields.
+    makeCmd('add_student', { name: 'جديد', grade: 'Grade 3', groupId: 'g1', certificateName: 'New Kid', parentPhone: '01011111111' }),
     ctx,
   );
   assert.equal(res.ok, true);
   assert.equal(spies.addStudent.length, 1);
   assert.equal(spies.addStudent[0].name, 'جديد');
-  assert.equal(spies.addStudent[0].parentPhone, '01011111111');
+  // MCP8 A3: the phone is stored normalized (+20…), never raw.
+  assert.equal(spies.addStudent[0].parentPhone, '+201011111111');
   // Required Student fields with no MCP payload source default to ''.
   assert.equal(spies.addStudent[0].parentName, '');
   assert.equal(spies.addStudent[0].studentPhone, '');
@@ -1768,10 +1772,10 @@ await check('prepare_parent_reports: no lessons on the date fails', async () => 
 /* ------------------------------------------------- generate_certificate */
 await check('generate_certificate: saves the record FIRST, then builds the PDF from it (G2-A)', async () => {
   const { ctx, spies } = makeCtx({
-    lessons: [
-      makeLesson({ id: 'l2', date: '2026-12-03', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present' } } as never }),
-      makeLesson({ id: 'l2b', date: '2026-12-01', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present' } } as never }),
-    ],
+    // MCP8 (G2-C): the cycle gate requires the latest completed lesson to
+    // be the last session of its cycle, so the fixture is 4 completed
+    // lessons (latest = 4 of 4) with s1 present throughout.
+    lessons: fourCompletedLessons(),
   });
   const res = await executeTeacherCommand(makeCmd('generate_certificate', { studentId: 's1' }), ctx);
   assert.equal(res.ok, true);
@@ -1793,17 +1797,23 @@ await check('generate_certificate: saves the record FIRST, then builds the PDF f
 await check('generate_certificate: student missing from a lesson map is NOT counted present (G2-B)', async () => {
   const { ctx, spies } = makeCtx({
     lessons: [
-      // s1 is missing from this map (joined the group later) — the old
-      // inline formula counted it present via the lesson-wide fallback.
-      makeLesson({ id: 'l2', date: '2026-12-03', groupId: 'g1', status: 'completed', report: { studentAttendance: { s2: 'present' } } as never }),
+      // MCP8 (G2-C): 4 completed lessons so the latest (l2, 2026-12-03)
+      // resolves to 4 of 4 and passes the cycle gate. s1 is missing from
+      // l2's map (joined the group later) — the old inline formula counted
+      // it present via the lesson-wide fallback; the shared counter
+      // excludes that lesson from s1's denominator entirely.
+      makeLesson({ id: 'c1', date: '2026-11-24', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present' } } as never }),
+      makeLesson({ id: 'c2', date: '2026-11-26', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present' } } as never }),
       makeLesson({ id: 'l2b', date: '2026-12-01', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'absent' } } as never }),
+      makeLesson({ id: 'l2', date: '2026-12-03', groupId: 'g1', status: 'completed', report: { studentAttendance: { s2: 'present' } } as never }),
     ],
   });
   const res = await executeTeacherCommand(makeCmd('generate_certificate', { studentId: 's1' }), ctx);
   assert.equal(res.ok, true);
   assert.equal(spies.savedCerts.length, 1);
-  // Only the lesson that names s1 counts: 0 attended of 1 (old code: 50% (1/2)).
-  assert.equal(spies.savedCerts[0].gradeOrScore, '0% (0/1)');
+  // Only the lessons that name s1 count: 2 attended of 3 (the lesson whose
+  // map omits s1 is excluded, not counted present as the old code did).
+  assert.equal(spies.savedCerts[0].gradeOrScore, '67% (2/3)');
   assert.equal(spies.savedCerts[0].certificateType, 'achievement');
 });
 
@@ -1817,7 +1827,7 @@ await check('generate_certificate: no addCertificate seam fails honestly, no PDF
 });
 
 await check('generate_certificate: PDF export fails after save — record kept, honest message', async () => {
-  const { ctx, spies } = makeCtx({ certPdfFails: true });
+  const { ctx, spies } = makeCtx({ certPdfFails: true, lessons: fourCompletedLessons() });
   const res = await executeTeacherCommand(makeCmd('generate_certificate', { studentId: 's1' }), ctx);
   assert.equal(res.ok, false);
   assert.match(res.message || '', /تم حفظ الشهادة في سجل الشهادات/);
@@ -2023,27 +2033,9 @@ await check('send_payment_reminder: identical pending message is skipped, not re
 });
 
 /* ------------------------------------------------------------- block_date */
-await check('block_date: cancels scheduled lessons only, keeps completed', async () => {
-  const { ctx, spies } = makeCtx({
-    lessons: [
-      makeLesson({ id: 'l1', date: '2026-12-25', groupId: 'g1', status: 'scheduled' }),
-      makeLesson({ id: 'l2', date: '2026-12-25', groupId: 'g1', status: 'completed', report: {} as never }),
-      makeLesson({ id: 'l3', date: '2026-12-25', groupId: 'g1', status: 'cancelled' }),
-    ],
-  });
-  const res = await executeTeacherCommand(makeCmd('block_date', { date: '2026-12-25', reason: 'إجازة رسمية' }), ctx);
-  assert.equal(res.ok, true);
-  assert.deepEqual(spies.cancelLesson, [{ lessonId: 'l1', notes: 'إجازة رسمية' }]);
-  assert.match(res.message, /1/);
-  assert.match(res.message, /مكتملة/);
-});
-
-await check('block_date: empty day is ok with zero cancels', async () => {
-  const { ctx, spies } = makeCtx({ lessons: [] });
-  const res = await executeTeacherCommand(makeCmd('block_date', { date: '2026-12-25' }), ctx);
-  assert.equal(res.ok, true);
-  assert.equal(spies.cancelLesson.length, 0);
-});
+/* MCP8 (G8/G9): block_date is DISABLED — there is no holidays store in the
+   app, so the old mass-cancel behaviour was removed (see the MCP8
+   block_date disabled-refusal check at the end of this file). */
 
 /* ---------------------------------------------------- create_learning_set */
 await check('create_learning_set: B1 level rejected', () => {
@@ -2989,6 +2981,1101 @@ await check('edit_group: unknown / archived group refused', async () => {
   assert.equal(arch.ok, false);
   assert.ok(arch.message.includes('مؤرشفة'));
   assert.equal(spies.updateGroup.length, 0);
+});
+
+/* -------------------------------- MCP8 (item 8): promote / move / add_student */
+await check('MCP8 promote: archived students are skipped, never promoted, and counted honestly', async () => {
+  const { ctx, spies } = makeCtx({
+    students: [
+      makeStudent({ id: 's1', name: 'علي', grade: 'Grade 6', groupId: 'g1' }),
+      makeStudent({ id: 'sA', name: 'مؤرشف', grade: 'Grade 6', groupId: 'g1', status: 'archived' }),
+      makeStudent({ id: 's5', name: 'يوسف', grade: 'Grade 11', groupId: 'g2' }),
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('promote_students', {}), ctx);
+  assert.equal(res.ok, true);
+  // The archived student is never touched…
+  assert.ok(!spies.updateStudent.some((c) => c.id === 'sA'), 'archived student must not be promoted');
+  // …and the message says so honestly (promoted 2, skipped 1 archived).
+  assert.match(res.message, /تم ترقية 2/);
+  assert.match(res.message, /1 طالب مؤرشف/);
+});
+
+await check('MCP8 promote: group grade follows its promoted students via updateGroup', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(makeCmd('promote_students', {}), ctx);
+  assert.equal(res.ok, true);
+  // g1 (Grade 6) -> Grade 7, g2 (Grade 11) -> Grade 12, via the app's own updateGroup.
+  assert.deepEqual(
+    spies.updateGroup.map((c) => [c.id, c.updates.grade]).sort(),
+    [['g1', 'Grade 7'], ['g2', 'Grade 12']].sort(),
+  );
+  assert.match(res.message, /تحديث صف/);
+});
+
+await check('MCP8 promote: group grade untouched when already at the next grade or mixed', async () => {
+  // Group already on the next grade: no updateGroup call for it.
+  const already = makeCtx({
+    students: [makeStudent({ id: 's1', name: 'علي', grade: 'Grade 6', groupId: 'g1' })],
+    groups: [makeGroup({ id: 'g1', name: 'Freitag', grade: 'Grade 7' })],
+  });
+  const res1 = await executeTeacherCommand(makeCmd('promote_students', {}), already.ctx);
+  assert.equal(res1.ok, true);
+  assert.equal(already.spies.updateGroup.length, 0);
+  // Mixed-grade group (students promote to different next grades): the
+  // group grade is left alone rather than guessed.
+  const mixed = makeCtx({
+    students: [
+      makeStudent({ id: 's1', name: 'علي', grade: 'Grade 6', groupId: 'g1' }),
+      makeStudent({ id: 's2', name: 'سارة', grade: 'Grade 8', groupId: 'g1' }),
+    ],
+    groups: [makeGroup({ id: 'g1', name: 'Freitag', grade: 'Grade 6' })],
+  });
+  const res2 = await executeTeacherCommand(makeCmd('promote_students', {}), mixed.ctx);
+  assert.equal(res2.ok, true);
+  assert.equal(mixed.spies.updateGroup.length, 0);
+  assert.match(res2.message, /مختلفة/);
+});
+
+await check('MCP8 move: archived student refused, nothing moved', async () => {
+  const { ctx, spies } = makeCtx({
+    students: [makeStudent({ id: 'sA', name: 'مؤرشف', grade: 'Grade 6', groupId: 'g1', status: 'archived' })],
+  });
+  const res = await executeTeacherCommand(
+    makeCmd('move_student_to_group', { studentId: 'sA', toGroupId: 'g2' }),
+    ctx,
+  );
+  assert.equal(res.ok, false);
+  assert.ok(res.message.includes('مؤرشف'));
+  assert.equal(spies.moveStudent.length, 0);
+});
+
+await check('MCP8 move card: shows the grade overwrite (old → new group grade)', async () => {
+  const ctx = {
+    students: [{ id: 's1', name: 'علي', grade: 'Grade 5' }],
+    groups: [{ id: 'g2', name: 'Samstag', grade: 'Grade 11' }],
+  } as unknown as Parameters<typeof buildTeacherCommandDetailLines>[1];
+  const lines = buildTeacherCommandDetailLines(
+    { type: 'move_student_to_group', payload: { studentId: 's1', toGroupId: 'g2' } } as never,
+    ctx,
+  );
+  const text = lines.map((l) => `${l.label}:${l.value}`).join(' | ');
+  assert.ok(text.includes('Grade 5'), 'old grade shown');
+  assert.ok(text.includes('Grade 11'), 'new group grade shown');
+  assert.ok(text.includes('المجموعة الجديدة'), 'overwrite warning shown');
+});
+
+await check('MCP8 add_student: missing groupId refused, nothing stored', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeCmd('add_student', { name: 'جديد', grade: 'Grade 3', certificateName: 'New Kid', parentPhone: '01011111111' }),
+    ctx,
+  );
+  assert.equal(res.ok, false);
+  assert.ok(res.message.includes('المجموعة'));
+  assert.equal(spies.addStudent.length, 0);
+});
+
+await check('MCP8 add_student: unknown groupId refused, nothing stored', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeCmd('add_student', { name: 'جديد', grade: 'Grade 3', groupId: 'ghost', certificateName: 'New Kid', parentPhone: '01011111111' }),
+    ctx,
+  );
+  assert.equal(res.ok, false);
+  assert.equal(spies.addStudent.length, 0);
+});
+
+await check('MCP8 add_student: missing certificateName refused, nothing stored', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeCmd('add_student', { name: 'جديد', grade: 'Grade 3', groupId: 'g1', parentPhone: '01011111111' }),
+    ctx,
+  );
+  assert.equal(res.ok, false);
+  assert.ok(res.message.includes('للشهادات'));
+  assert.equal(spies.addStudent.length, 0);
+});
+
+await check('MCP8 add_student: phones normalized to +20 before storing, username kept as @user', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeCmd('add_student', {
+      name: 'جديد',
+      grade: 'Grade 3',
+      groupId: 'g1',
+      certificateName: 'New Kid',
+      parentPhone: '01011111111',
+      phone: '01122222222',
+    }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(spies.addStudent[0].parentPhone, '+201011111111');
+  assert.equal(spies.addStudent[0].studentPhone, '+201122222222');
+  assert.equal(spies.addStudent[0].phone, '+201122222222');
+  // A WhatsApp username is stored as @user, never mangled into a phone.
+  const res2 = await executeTeacherCommand(
+    makeCmd('add_student', {
+      name: 'جديد2',
+      grade: 'Grade 3',
+      groupId: 'g1',
+      certificateName: 'New Kid 2',
+      parentPhone: '@parentuser',
+    }),
+    ctx,
+  );
+  assert.equal(res2.ok, true);
+  assert.equal(spies.addStudent[1].parentPhone, '@parentuser');
+});
+
+await check('MCP8 add_student: garbage phone refused, nothing stored', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeCmd('add_student', {
+      name: 'جديد',
+      grade: 'Grade 3',
+      groupId: 'g1',
+      certificateName: 'New Kid',
+      // '---' is neither a phone (normalizes to '') nor a username
+      // (no letters, no @) — the app's own rule rejects it too.
+      parentPhone: '---',
+    }),
+    ctx,
+  );
+  assert.equal(res.ok, false);
+  assert.equal(spies.addStudent.length, 0);
+});
+
+await check('MCP8 add_student: parentName, gender, scheduleRecurrence, notes passed through', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeCmd('add_student', {
+      name: 'جديد',
+      grade: 'Grade 3',
+      groupId: 'g1',
+      certificateName: 'New Kid',
+      parentPhone: '01011111111',
+      parentName: 'أبو جديد',
+      gender: 'male',
+      scheduleRecurrence: 'biweekly_a',
+      notes: 'ملاحظة للمعلم',
+    }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(spies.addStudent[0].parentName, 'أبو جديد');
+  assert.equal(spies.addStudent[0].gender, 'male');
+  assert.equal(spies.addStudent[0].scheduleRecurrence, 'biweekly_a');
+  assert.equal(spies.addStudent[0].notes, 'ملاحظة للمعلم');
+  assert.equal(spies.addStudent[0].certificateName, 'New Kid');
+});
+
+await check('MCP8 add_student card: shows certificate name, group, parent name, gender, recurrence, notes', async () => {
+  const ctx = {
+    students: [],
+    groups: [{ id: 'g1', name: 'Freitag' }],
+  } as unknown as Parameters<typeof buildTeacherCommandDetailLines>[1];
+  const lines = buildTeacherCommandDetailLines(
+    {
+      type: 'add_student',
+      payload: {
+        name: 'جديد',
+        grade: 'Grade 3',
+        groupId: 'g1',
+        certificateName: 'New Kid',
+        parentPhone: '01011111111',
+        parentName: 'أبو جديد',
+        gender: 'male',
+        scheduleRecurrence: 'biweekly_a',
+        notes: 'ملاحظة للمعلم',
+      },
+    } as never,
+    ctx,
+  );
+  const text = lines.map((l) => `${l.label}:${l.value}`).join(' | ');
+  assert.ok(text.includes('New Kid'), 'certificate name shown');
+  assert.ok(text.includes('Freitag'), 'group name shown');
+  assert.ok(text.includes('أبو جديد'), 'parent name shown');
+  assert.ok(text.includes('ولد'), 'gender shown');
+  assert.ok(text.includes('أسبوع أ'), 'recurrence shown');
+  assert.ok(text.includes('ملاحظة للمعلم'), 'notes shown');
+});
+
+/* ------------------------------------------------------- MCP8 portal
+ * regenerate_portal_link G3-A (family kill) + G3-B (new link must reach
+ * the parent) + G10a (fresh-token reuse on a duplicate run). These checks
+ * inject the portal-token seams post-hoc: makeCtx returns `services`
+ * (the same object as ctx.app.teacherCommandServices), so the fakes
+ * below replace the defaults for one check only.
+ */
+const MCP8_FAMILY_TOKEN = 'AbCdEfGhJkMn';
+const MCP8_SOLO_TOKEN = 'NpQrStUvWxYz';
+
+/** Portal-token fakes for one MCP8 check: local map + token docs. */
+function mcp8PortalServices(
+  services: TeacherCommandServiceOverrides,
+  opts: {
+    localTokens?: Record<string, string>;
+    docs?: Record<string, Record<string, unknown>>;
+    listThrows?: boolean;
+    ownerUid?: string | null;
+  },
+): void {
+  const localTokens = opts.localTokens ?? {};
+  const docs = opts.docs ?? {};
+  services.getLocalParentPortalToken = (studentId: string) => localTokens[studentId] ?? null;
+  services.listLocalParentPortalTokens = () => ({ ...localTokens });
+  services.getParentPortalTokenDoc = async (token: string) => (docs[token] ?? null) as never;
+  services.listParentPortalTokens = async (_ownerUid: string) => {
+    if (opts.listThrows) throw new Error('offline');
+    return Object.values(docs) as never;
+  };
+  services.getCurrentHomeworkOwnerUid = () =>
+    opts.ownerUid === undefined ? 'teacher_1' : opts.ownerUid;
+}
+
+function mcp8TokenDoc(
+  token: string,
+  studentId: string,
+  studentIds: string[],
+  createdAt: string,
+): Record<string, unknown> {
+  return {
+    token,
+    studentId,
+    studentIds,
+    ownerUid: 'teacher_1',
+    createdAt,
+    revoked: false,
+    lastSnapshotAt: null,
+  };
+}
+
+await check('MCP8 portal: family-shared token refuses regeneration and mints nothing (G3-A)', async () => {
+  const { ctx, spies, services } = makeCtx();
+  mcp8PortalServices(services, {
+    localTokens: { s1: MCP8_FAMILY_TOKEN, s2: MCP8_FAMILY_TOKEN },
+    docs: {
+      [MCP8_FAMILY_TOKEN]: mcp8TokenDoc(MCP8_FAMILY_TOKEN, 's1', ['s1', 's2'], '2026-12-01T09:00:00.000Z'),
+    },
+  });
+  const res = await executeTeacherCommand(makeCmd('regenerate_portal_link', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message, /عائلي/);
+  assert.match(res.message, /سارة/);
+  assert.match(res.message, /إدارة البورتال/);
+  assert.deepEqual(spies.regenToken, []);
+});
+
+await check('MCP8 portal: solo token regenerates and the result tells Abdo to send the new link (G3-B)', async () => {
+  const { ctx, spies, services } = makeCtx();
+  mcp8PortalServices(services, {
+    localTokens: { s1: MCP8_SOLO_TOKEN },
+    docs: {
+      [MCP8_SOLO_TOKEN]: mcp8TokenDoc(MCP8_SOLO_TOKEN, 's1', ['s1'], '2026-12-01T09:00:00.000Z'),
+    },
+  });
+  const res = await executeTeacherCommand(makeCmd('regenerate_portal_link', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.deepEqual(spies.regenToken, ['s1']);
+  assert.match(res.message, /تم تجديد الرابط/);
+  assert.match(res.message, /أرسل الرابط الجديد لولي الأمر/);
+  assert.match(res.message, /الرابط القديم توقف/);
+  assert.doesNotMatch(res.message, /SECRET_TOKEN_VALUE_DO_NOT_USE/);
+});
+
+await check('MCP8 portal: fresh token from a duplicate run is reused, not re-minted (G10a)', async () => {
+  const { ctx, spies, services } = makeCtx();
+  mcp8PortalServices(services, {
+    localTokens: { s1: MCP8_SOLO_TOKEN },
+    docs: {
+      [MCP8_SOLO_TOKEN]: mcp8TokenDoc(MCP8_SOLO_TOKEN, 's1', ['s1'], new Date().toISOString()),
+    },
+  });
+  const res = await executeTeacherCommand(makeCmd('regenerate_portal_link', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.deepEqual(spies.regenToken, []);
+  assert.match(res.message, /منذ لحظات/);
+  assert.match(res.message, /لم يُنشأ رابط جديد/);
+  assert.match(res.message, /أرسل الرابط الجديد لولي الأمر/);
+});
+
+await check('MCP8 portal: no local token falls back to the server list and refuses a family doc (G3-A)', async () => {
+  const { ctx, spies, services } = makeCtx();
+  mcp8PortalServices(services, {
+    localTokens: {},
+    docs: {
+      [MCP8_FAMILY_TOKEN]: mcp8TokenDoc(MCP8_FAMILY_TOKEN, 's1', ['s1', 's2'], '2026-12-01T09:00:00.000Z'),
+    },
+  });
+  const res = await executeTeacherCommand(makeCmd('regenerate_portal_link', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message, /عائلي/);
+  assert.deepEqual(spies.regenToken, []);
+});
+
+await check('MCP8 portal: no local token and an unreachable server list fails honestly, mints nothing', async () => {
+  const { ctx, spies, services } = makeCtx();
+  mcp8PortalServices(services, { localTokens: {}, docs: {}, listThrows: true });
+  const res = await executeTeacherCommand(makeCmd('regenerate_portal_link', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message, /تعذّر التحقق/);
+  assert.deepEqual(spies.regenToken, []);
+});
+
+await check('MCP8 portal: stale solo token regenerates normally', async () => {
+  const { ctx, spies, services } = makeCtx();
+  mcp8PortalServices(services, {
+    localTokens: { s1: MCP8_SOLO_TOKEN },
+    docs: {
+      [MCP8_SOLO_TOKEN]: mcp8TokenDoc(
+        MCP8_SOLO_TOKEN,
+        's1',
+        ['s1'],
+        new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+      ),
+    },
+  });
+  const res = await executeTeacherCommand(makeCmd('regenerate_portal_link', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.deepEqual(spies.regenToken, ['s1']);
+  assert.match(res.message, /أرسل الرابط الجديد لولي الأمر/);
+});
+
+await check('MCP8 portal: confirm card shows link kind and the send-new-link note', async () => {
+  const { buildTeacherCommandDetailLines } = await import('../components/TeacherCommandConfirmModal');
+  const { ctx } = makeCtx();
+  const store: Record<string, string> = {
+    dl_parent_portal_tokens: JSON.stringify({ s1: MCP8_FAMILY_TOKEN, s2: MCP8_FAMILY_TOKEN }),
+  };
+  const prevWindow = (globalThis as unknown as Record<string, unknown>).window;
+  const prevLocalStorage = (globalThis as unknown as Record<string, unknown>).localStorage;
+  (globalThis as unknown as Record<string, unknown>).window = {};
+  (globalThis as unknown as Record<string, unknown>).localStorage = {
+    getItem: (k: string) => store[k] ?? null,
+    setItem: (k: string, v: string) => {
+      store[k] = v;
+    },
+    removeItem: (k: string) => {
+      delete store[k];
+    },
+  };
+  try {
+    const lines = buildTeacherCommandDetailLines(
+      makeCmd('regenerate_portal_link', { studentId: 's1' }),
+      ctx as unknown as Parameters<typeof buildTeacherCommandDetailLines>[1],
+    );
+    const text = lines.map((l) => `${l.label}: ${l.value}`).join(' | ');
+    assert.match(text, /علي/);
+    assert.match(text, /عائلي مشترك مع: سارة/);
+    assert.match(text, /سيُرفَض/);
+    assert.match(text, /أرسل الرابط الجديد لولي الأمر/);
+    assert.match(text, /الرابط القديم سيتوقف/);
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as unknown as Record<string, unknown>).window;
+    else (globalThis as unknown as Record<string, unknown>).window = prevWindow;
+    if (prevLocalStorage === undefined) delete (globalThis as unknown as Record<string, unknown>).localStorage;
+    else (globalThis as unknown as Record<string, unknown>).localStorage = prevLocalStorage;
+  }
+});
+
+/* ------------------------------------------------------------ MCP8 content
+ * create_learning_set Gaps 1-5, 7-10 + create_homework S1/S3 +
+ * prepare_parent_reports G1-C/G1-D (audit 2026-12-03 §§10, 15, 17).
+ * Gap 6 (Arabic translation optional) is OUT OF SCOPE for this batch. */
+await check('MCP8 Gap1: validator accepts school grades, rejects B1+ with level_above_a2, rejects >300-char titles', () => {
+  const base = {
+    title: 'Tiere',
+    type: 'vocab',
+    level: 'A1',
+    words: [{ de: 'Hund', ar: 'كلب' }],
+  };
+  assert.deepEqual(validateTeacherCommand(makeCmd('create_learning_set', { ...base, level: 'Grade 5' })), { ok: true });
+  assert.deepEqual(validateTeacherCommand(makeCmd('create_learning_set', { ...base, level: 'Klasse 5' })), { ok: true });
+  const b1 = validateTeacherCommand(makeCmd('create_learning_set', { ...base, level: 'B1' }));
+  assert.equal(b1.ok, false);
+  assert.equal((b1 as { reason: string }).reason, 'level_above_a2');
+  const long = validateTeacherCommand(makeCmd('create_learning_set', { ...base, title: 'x'.repeat(301) }));
+  assert.equal(long.ok, false);
+});
+
+await check('MCP8 Gap1+Gap2+Gap3: Grade 5 Sonnenschein set saves with level A1, grade, series id + derived edition', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeCmd('create_learning_set', {
+      title: 'Sonnenschein 5',
+      type: 'vocab',
+      level: 'Grade 5',
+      series: 'Sonnenschein',
+      words: [{ de: 'die Katze', ar: 'القطة' }],
+    }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(spies.saveLernstudioSet.length, 1);
+  const set = spies.saveLernstudioSet[0];
+  assert.equal(set.level, 'A1');
+  assert.equal(set.grade, 'Grade 5');
+  assert.equal(set.series, 'sonnenschein');
+  assert.equal(set.edition, 'grade5');
+});
+
+await check('MCP8 Gap2: series display names normalize, unknown series rejected', async () => {
+  const { ctx, spies } = makeCtx();
+  const dabei = await executeTeacherCommand(
+    makeCmd('create_learning_set', {
+      title: 'Dabei Test',
+      type: 'vocab',
+      level: 'A1',
+      series: 'Dabei!',
+      words: [{ de: 'die Katze', ar: 'القطة' }],
+    }),
+    ctx,
+  );
+  assert.equal(dabei.ok, true);
+  assert.equal(spies.saveLernstudioSet[0].series, 'dabei');
+  const unknown = await executeTeacherCommand(
+    makeCmd('create_learning_set', {
+      title: 'X',
+      type: 'vocab',
+      level: 'A1',
+      series: 'UnknownBook',
+      words: [{ de: 'die Katze' }],
+    }),
+    ctx,
+  );
+  assert.equal(unknown.ok, false);
+  assert.ok(unknown.message.includes('سلسلة'));
+  assert.equal(spies.saveLernstudioSet.length, 1);
+});
+
+await check('MCP8 Gap3: explicit edition stored, edition without series rejected, wrong-stage edition rejected', async () => {
+  const { ctx, spies } = makeCtx();
+  const ok = await executeTeacherCommand(
+    makeCmd('create_learning_set', {
+      title: 'Sonnenschein 3',
+      type: 'vocab',
+      level: 'Grade 3',
+      series: 'sonnenschein',
+      edition: 'grade3',
+      words: [{ de: 'die Katze', ar: 'القطة' }],
+    }),
+    ctx,
+  );
+  assert.equal(ok.ok, true);
+  assert.equal(spies.saveLernstudioSet[0].edition, 'grade3');
+  const noSeries = await executeTeacherCommand(
+    makeCmd('create_learning_set', {
+      title: 'X',
+      type: 'vocab',
+      level: 'A1',
+      edition: 'grade3',
+      words: [{ de: 'die Katze' }],
+    }),
+    ctx,
+  );
+  assert.equal(noSeries.ok, false);
+  const wrongStage = await executeTeacherCommand(
+    makeCmd('create_learning_set', {
+      title: 'X',
+      type: 'vocab',
+      level: 'Grade 3',
+      series: 'sonnenschein',
+      edition: 'A1.1',
+      words: [{ de: 'die Katze' }],
+    }),
+    ctx,
+  );
+  assert.equal(wrongStage.ok, false);
+  assert.equal(spies.saveLernstudioSet.length, 1);
+});
+
+await check('MCP8 Gap4: grammar type without grammar content refused; with explanation saved with grammarContent', async () => {
+  const { ctx, spies } = makeCtx();
+  const bare = await executeTeacherCommand(
+    makeCmd('create_learning_set', {
+      title: 'قاعدة',
+      type: 'grammar',
+      level: 'A1',
+      words: [{ de: 'der Artikel', ar: 'أداة التعريف' }],
+    }),
+    ctx,
+  );
+  assert.equal(bare.ok, false);
+  assert.ok(bare.message.includes('شرح'));
+  const withExplanation = await executeTeacherCommand(
+    makeCmd('create_learning_set', {
+      title: 'قاعدة',
+      type: 'grammar',
+      level: 'A1',
+      grammar: { explanation: 'أداة التعريف der/die/das حسب جنس الاسم.' },
+      words: [{ de: 'der Artikel', ar: 'أداة التعريف' }],
+    }),
+    ctx,
+  );
+  assert.equal(withExplanation.ok, true);
+  assert.equal(spies.saveLernstudioSet.length, 1);
+  assert.ok(spies.saveLernstudioSet[0].grammarContent);
+  assert.match(spies.saveLernstudioSet[0].grammarContent!.explanationAr, /أداة التعريف/);
+});
+
+await check('MCP8 Gap5: summary carries total + coverage counts (articles / verbs / Arabic)', () => {
+  const summary = getCreateLearningSetSummary({
+    title: 'Mix',
+    type: 'mixed',
+    level: 'A1',
+    words: [
+      { de: 'der Hund', ar: 'كلب' },
+      { de: 'spielen', ar: 'يلعب' },
+      { de: 'das Haus' },
+    ],
+  });
+  assert.ok(summary);
+  assert.equal(summary.wordCount, 3);
+  assert.equal(summary.articleCount, 2);
+  assert.equal(summary.verbLikeCount, 1);
+  assert.equal(summary.withArabicCount, 2);
+});
+
+await check('MCP8 Gap5: executor warns on words missing from the on-device A1/A2 vocabulary, silent when all known', async () => {
+  const { ctx } = makeCtx();
+  const mixed = await executeTeacherCommand(
+    makeCmd('create_learning_set', {
+      title: 'Mix',
+      type: 'vocab',
+      level: 'A1',
+      words: [
+        { de: 'die Katze', ar: 'القطة' },
+        { de: 'das Känguru', ar: 'الكنغر' },
+      ],
+    }),
+    ctx,
+  );
+  assert.equal(mixed.ok, true);
+  assert.match(mixed.message, /غير موجودة في مفردات/);
+  const known = await executeTeacherCommand(
+    makeCmd('create_learning_set', {
+      title: 'Known',
+      type: 'vocab',
+      level: 'A1',
+      words: [
+        { de: 'die Katze', ar: 'القطة' },
+        { de: 'der Hund', ar: 'الكلب' },
+      ],
+    }),
+    ctx,
+  );
+  assert.equal(known.ok, true);
+  assert.doesNotMatch(known.message, /غير موجودة في مفردات/);
+});
+
+await check('MCP8 Gap7: kind derived from content — nouns-only verbs request becomes vocab, verbs-only vocab request becomes verbs', async () => {
+  const { ctx, spies } = makeCtx();
+  const nounsAsVerbs = await executeTeacherCommand(
+    makeCmd('create_learning_set', {
+      title: 'أسماء',
+      type: 'verbs',
+      level: 'A1',
+      words: [
+        { de: 'die Katze', ar: 'القطة' },
+        { de: 'der Hund', ar: 'الكلب' },
+      ],
+    }),
+    ctx,
+  );
+  assert.equal(nounsAsVerbs.ok, true);
+  assert.equal(spies.saveLernstudioSet[0].setKind, 'vocab');
+  const verbsAsVocab = await executeTeacherCommand(
+    makeCmd('create_learning_set', {
+      title: 'أفعال',
+      type: 'vocab',
+      level: 'A1',
+      words: [
+        { de: 'spielen', ar: 'يلعب' },
+        { de: 'laufen', ar: 'يجري' },
+      ],
+    }),
+    ctx,
+  );
+  assert.equal(verbsAsVocab.ok, true);
+  assert.equal(spies.saveLernstudioSet[1].setKind, 'verb_group');
+  assert.equal(spies.saveLernstudioSet[1].items[0].wordType, 'verb');
+  // Pinned behaviour: a verbs request with at least one verb keeps verb_group
+  // even with an anchor noun (existing 'valid verbs set' check).
+  const mixed = await executeTeacherCommand(
+    makeCmd('create_learning_set', {
+      title: 'أفعال جديدة',
+      type: 'verbs',
+      level: 'Grade 6',
+      series: 'dabei',
+      words: [
+        { de: 'spielen', ar: 'يلعب' },
+        { de: 'die Katze', ar: 'القطة' },
+      ],
+    }),
+    ctx,
+  );
+  assert.equal(mixed.ok, true);
+  assert.equal(spies.saveLernstudioSet[2].setKind, 'verb_group');
+});
+
+await check('MCP8 Gap7: grammar content + words derives grammar (<6 words) / mixed (>=6 words)', async () => {
+  const { ctx, spies } = makeCtx();
+  const small = await executeTeacherCommand(
+    makeCmd('create_learning_set', {
+      title: 'قاعدة صغيرة',
+      type: 'grammar',
+      level: 'A1',
+      grammar: { explanation: 'شرح مختصر.' },
+      words: [{ de: 'der Artikel', ar: 'أداة' }],
+    }),
+    ctx,
+  );
+  assert.equal(small.ok, true);
+  assert.equal(spies.saveLernstudioSet[0].setKind, 'grammar');
+  const big = await executeTeacherCommand(
+    makeCmd('create_learning_set', {
+      title: 'قاعدة كبيرة',
+      type: 'grammar',
+      level: 'A1',
+      grammar: { explanation: 'شرح مختصر.' },
+      words: Array.from({ length: 6 }, (_, i) => ({ de: `die Sache${i}`, ar: 'شيء' })),
+    }),
+    ctx,
+  );
+  assert.equal(big.ok, true);
+  assert.equal(spies.saveLernstudioSet[1].setKind, 'mixed');
+});
+
+await check('MCP8 Gap8: denylist is token-based — الجنسية passes, إباحية/ficken/Sex rejected', () => {
+  assert.equal(
+    validateLearningSetInput({
+      title: 'Test',
+      type: 'vocab',
+      level: 'A1',
+      words: [{ de: 'die Nationalität', ar: 'الجنسية' }],
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validateLearningSetInput({
+      title: 'Test',
+      type: 'vocab',
+      level: 'A1',
+      words: [{ de: 'die Schule', ar: 'إباحية' }],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateLearningSetInput({
+      title: 'Test',
+      type: 'vocab',
+      level: 'A1',
+      words: [{ de: 'ficken', ar: '—' }],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateLearningSetInput({
+      title: 'Test',
+      type: 'vocab',
+      level: 'A1',
+      words: [{ de: 'Sex', ar: 'جنس' }],
+    }).ok,
+    false,
+  );
+});
+
+await check('MCP8 Gap9: id uses the app scheme (set_…) and a collision is regenerated, never overwritten', async () => {
+  const FIXED_NOW = 1780000000000;
+  const origNow = Date.now;
+  const origRandom = Math.random;
+  try {
+    Date.now = () => FIXED_NOW;
+    // First attempt collides with the seeded set; second attempt is free.
+    const seq = [0.1, 0.2];
+    Math.random = () => seq.shift() ?? 0.5;
+    const collidingId = `set_${FIXED_NOW}_${(0.1).toString(36).substring(2, 7)}`;
+    const freeId = `set_${FIXED_NOW}_${(0.2).toString(36).substring(2, 7)}`;
+    const seeded = {
+      id: collidingId,
+      title: 'قديم',
+      level: 'A1',
+      topic: 'X',
+      difficulty: 'easy',
+      items: [],
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: 0,
+    } as LernstudioSet;
+    const { ctx, spies, sets } = makeCtx({ sets: [seeded] });
+    const res = await executeTeacherCommand(
+      makeCmd('create_learning_set', {
+        title: 'جديد',
+        type: 'vocab',
+        level: 'A1',
+        words: [{ de: 'die Katze', ar: 'القطة' }],
+      }),
+      ctx,
+    );
+    assert.equal(res.ok, true);
+    assert.equal(spies.saveLernstudioSet.length, 1);
+    assert.equal(spies.saveLernstudioSet[0].id, freeId);
+    assert.ok(spies.saveLernstudioSet[0].id.startsWith('set_'));
+    assert.ok(!spies.saveLernstudioSet[0].id.startsWith('set_mcp_'));
+    assert.equal(sets.length, 1);
+    assert.equal(sets[0].title, 'قديم');
+  } finally {
+    Date.now = origNow;
+    Math.random = origRandom;
+  }
+});
+
+await check('MCP8 Gap9: unresolvable id collision fails honestly and saves nothing', async () => {
+  const FIXED_NOW = 1780000000000;
+  const origNow = Date.now;
+  const origRandom = Math.random;
+  try {
+    Date.now = () => FIXED_NOW;
+    Math.random = () => 0.1;
+    const collidingId = `set_${FIXED_NOW}_${(0.1).toString(36).substring(2, 7)}`;
+    const seeded = {
+      id: collidingId,
+      title: 'قديم',
+      level: 'A1',
+      topic: 'X',
+      difficulty: 'easy',
+      items: [],
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: 0,
+    } as LernstudioSet;
+    const { ctx, spies } = makeCtx({ sets: [seeded] });
+    const res = await executeTeacherCommand(
+      makeCmd('create_learning_set', {
+        title: 'جديد',
+        type: 'vocab',
+        level: 'A1',
+        words: [{ de: 'die Katze', ar: 'القطة' }],
+      }),
+      ctx,
+    );
+    assert.equal(res.ok, false);
+    assert.match(res.message, /متصادم/);
+    assert.equal(spies.saveLernstudioSet.length, 0);
+  } finally {
+    Date.now = origNow;
+    Math.random = origRandom;
+  }
+});
+
+await check('MCP8 S1: create_homework success message says the portal needs a lesson-report link', async () => {
+  const { ctx } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeCmd('create_homework', { setId: 'set1', groupId: 'g1' }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.match(res.message, /البورتال/);
+  assert.match(res.message, /تقرير حصة/);
+});
+
+await check('MCP8 G1-C: completed lessons with no/empty report are skipped, scheduled lessons still queue', async () => {
+  const { ctx, spies } = makeCtx({
+    lessons: [
+      makeLesson({ id: 'lDone', date: '2026-12-04', groupId: 'g1', status: 'completed' }),
+      makeLesson({
+        id: 'lEmpty',
+        date: '2026-12-04',
+        groupId: 'g1',
+        status: 'completed',
+        report: {} as never,
+      }),
+      makeLesson({ id: 'lSched', date: '2026-12-04', groupId: 'g1', status: 'scheduled' }),
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('prepare_parent_reports', { groupId: 'g1', date: '2026-12-04' }), ctx);
+  assert.equal(res.ok, true);
+  // Only the scheduled lesson's students are queued (4 students, deduped).
+  assert.equal(spies.enqueue.length, 4);
+  assert.match(res.message, /بلا تقرير/);
+  assert.match(res.message, /2/);
+});
+
+await check('MCP8 G1-C: all lessons report-less — nothing queued, honest ok message', async () => {
+  const { ctx, spies } = makeCtx({
+    lessons: [makeLesson({ id: 'lDone', date: '2026-12-04', groupId: 'g1', status: 'completed' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('prepare_parent_reports', { groupId: 'g1', date: '2026-12-04' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.enqueue.length, 0);
+  assert.match(res.message, /بلا تقرير/);
+  assert.match(res.message, /لم يُجهَّز/);
+});
+
+await check('MCP8 G1-D: students without a parent phone are warned by name in the result', async () => {
+  const { ctx, spies } = makeCtx({
+    students: [
+      makeStudent({ id: 's1', name: 'علي', grade: 'Grade 6', groupId: 'g1', parentPhone: '' }),
+      makeStudent({ id: 's2', name: 'سارة', grade: 'Grade 12', groupId: 'g1', parentPhone: '01000000002' }),
+    ],
+    lessons: [makeLesson({ id: 'l1', date: '2026-12-04', groupId: 'g1', status: 'scheduled' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('prepare_parent_reports', { groupId: 'g1', date: '2026-12-04' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.enqueue.length, 2);
+  assert.match(res.message, /بلا رقم ولي أمر/);
+  assert.match(res.message, /علي/);
+});
+
+/* ------------------------------------------- MCP8: reschedule / block_date / certificate */
+function makeZoomSession(partial?: Partial<GroupWeeklySession>): GroupWeeklySession {
+  return {
+    id: 'sess_g1_fri',
+    groupId: 'g1',
+    groupNameSnapshot: 'Freitag',
+    weekday: 5,
+    weekdayName: 'Friday',
+    startTime: '15:00',
+    durationMinutes: 60,
+    timezone: 'Africa/Cairo',
+    recurrence: 'weekly',
+    sessionCode: 'G1-FRI-1500',
+    standardizedTitle: 'Friday - 15:00 - Freitag',
+    zoomMeetingId: '123456789',
+    zoomJoinUrl: 'https://zoom.us/j/123456789',
+    meetingSource: 'zoom_api',
+    syncState: 'synced',
+    calendarEventUid: 'gluck-session-sess_g1_fri@glueck.app',
+    createdAt: 0,
+    updatedAt: 0,
+    ...partial,
+  } as unknown as GroupWeeklySession;
+}
+
+function fourCompletedLessons(): Lesson[] {
+  return [
+    makeLesson({ id: 'c1', date: '2026-11-24', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present', s2: 'present' } } as never }),
+    makeLesson({ id: 'c2', date: '2026-11-26', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present', s2: 'present' } } as never }),
+    makeLesson({ id: 'c3', date: '2026-12-01', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present', s2: 'present' } } as never }),
+    makeLesson({ id: 'c4', date: '2026-12-03', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present', s2: 'present' } } as never }),
+  ];
+}
+
+await check('MCP8 reschedule: newTime moves date AND time (G5 date-only note)', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05', newTime: '17:30' }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(spies.updateLesson.length, 1);
+  assert.deepEqual(spies.updateLesson[0].updates, { date: '2026-12-05', time: '17:30' });
+  assert.match(res.message, /17:30/);
+});
+
+await check('MCP8 reschedule: absent newTime keeps the lesson current time', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.updateLesson.length, 1);
+  // Only the date is written (time untouched); the applied lesson keeps 15:00.
+  assert.deepEqual(spies.updateLesson[0].updates, { date: '2026-12-05' });
+  assert.equal(ctx.lessons.find((l) => l.id === 'l1')?.time, '15:00');
+  assert.equal(ctx.lessons.find((l) => l.id === 'l1')?.date, '2026-12-05');
+});
+
+await check('MCP8 reschedule: bad newTime refused, nothing moves', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05', newTime: '25:00' }),
+    ctx,
+  );
+  assert.equal(res.ok, false);
+  assert.equal(spies.updateLesson.length, 0);
+});
+
+await check('MCP8 reschedule: conflicting target refused, nothing moves (G6)', async () => {
+  const { ctx, spies } = makeCtx({
+    lessons: [
+      makeLesson({ id: 'l1', date: '2026-12-04', groupId: 'g1', status: 'scheduled' }),
+      makeLesson({ id: 'lx', date: '2026-12-05', time: '15:30', groupId: 'g2', groupName: 'Samstag', status: 'scheduled' }),
+    ],
+  });
+  const res = await executeTeacherCommand(
+    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05', newTime: '15:00' }),
+    ctx,
+  );
+  assert.equal(res.ok, false);
+  assert.match(res.message, /يتعارض/);
+  assert.equal(spies.updateLesson.length, 0);
+});
+
+await check('MCP8 reschedule: same-group duplicate slot refused (G6)', async () => {
+  const { ctx, spies } = makeCtx({
+    lessons: [
+      makeLesson({ id: 'l1', date: '2026-12-04', groupId: 'g1', status: 'scheduled' }),
+      makeLesson({ id: 'l9', date: '2026-12-05', time: '15:00', groupId: 'g1', status: 'scheduled' }),
+    ],
+  });
+  const res = await executeTeacherCommand(
+    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05', newTime: '15:00' }),
+    ctx,
+  );
+  assert.equal(res.ok, false);
+  assert.match(res.message, /يتعارض/);
+  assert.equal(spies.updateLesson.length, 0);
+});
+
+await check('MCP8 reschedule: online lesson PATCHes the same Zoom meeting (G5)', async () => {
+  const { ctx, spies, services } = makeCtx();
+  const zoomCalls: Array<Record<string, unknown>> = [];
+  services.getGroupWeeklySessions = () => [makeZoomSession()];
+  services.patchZoomMeetingForReschedule = async (params) => {
+    zoomCalls.push(params as unknown as Record<string, unknown>);
+    return { ok: true, zoomMeetingId: '123456789', joinUrl: 'https://zoom.us/j/123456789' };
+  };
+  const res = await executeTeacherCommand(
+    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05', newTime: '17:00' }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(zoomCalls.length, 1);
+  assert.equal(zoomCalls[0].newDate, '2026-12-05');
+  assert.equal(zoomCalls[0].newTime, '17:00');
+  assert.equal(spies.updateLesson.length, 1);
+  assert.match(res.message, /Zoom/);
+});
+
+await check('MCP8 reschedule: Zoom patch failure fails honestly, lesson does not move (G5)', async () => {
+  const { ctx, spies, services } = makeCtx();
+  services.getGroupWeeklySessions = () => [makeZoomSession()];
+  services.patchZoomMeetingForReschedule = async () => ({
+    ok: false,
+    zoomMeetingId: '123456789',
+    joinUrl: 'https://zoom.us/j/123456789',
+    error: 'Zoom API error',
+  });
+  const res = await executeTeacherCommand(
+    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05', newTime: '17:00' }),
+    ctx,
+  );
+  assert.equal(res.ok, false);
+  assert.match(res.message, /Zoom/);
+  assert.equal(spies.updateLesson.length, 0);
+});
+
+await check('MCP8 reschedule: skipped Zoom patch (not API-managed) still moves locally (G5)', async () => {
+  const { ctx, spies, services } = makeCtx();
+  services.getGroupWeeklySessions = () => [makeZoomSession()];
+  services.patchZoomMeetingForReschedule = async () => ({
+    ok: false,
+    zoomMeetingId: '',
+    joinUrl: '',
+    skipped: 'not_api_managed' as const,
+    error: 'No API-managed Zoom meeting is linked to this lesson.',
+  });
+  const res = await executeTeacherCommand(
+    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05', newTime: '17:00' }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(spies.updateLesson.length, 1);
+});
+
+await check('MCP8 block_date: DISABLED — refuses without cancelling anything (G8/G9)', async () => {
+  const { ctx, spies } = makeCtx({
+    lessons: [makeLesson({ id: 'l1', date: '2026-12-25', groupId: 'g1', status: 'scheduled' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('block_date', { date: '2026-12-25', reason: 'إجازة رسمية' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message, /موقوف/);
+  assert.equal(spies.cancelLesson.length, 0);
+});
+
+await check('MCP8 certificate: mid-cycle student refused, nothing saved (G2-C)', async () => {
+  const { ctx, spies } = makeCtx({
+    lessons: [
+      makeLesson({ id: 'l2', date: '2026-12-03', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present' } } as never }),
+      makeLesson({ id: 'l2b', date: '2026-12-01', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present' } } as never }),
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('generate_certificate', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message, /الدورة/);
+  assert.equal(spies.savedCerts.length, 0);
+  assert.equal(spies.downloadCert.length, 0);
+});
+
+await check('MCP8 certificate: cycle-complete student allowed (G2-C)', async () => {
+  const { ctx, spies } = makeCtx({ lessons: fourCompletedLessons() });
+  const res = await executeTeacherCommand(makeCmd('generate_certificate', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.savedCerts.length, 1);
+  assert.equal(spies.savedCerts[0].certificateType, 'perfect_attendance');
+  assert.equal(spies.downloadCert.length, 1);
+});
+
+await check('MCP8 certificate: per-lesson group refused — no cycle to complete (G2-C)', async () => {
+  const { ctx, spies } = makeCtx({
+    groups: [makeGroup({ id: 'g1', name: 'Freitag', sessionCount: 1 })],
+    lessons: [
+      makeLesson({ id: 'l2', date: '2026-12-03', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present' } } as never }),
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('generate_certificate', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message, /دورة/);
+  assert.equal(spies.savedCerts.length, 0);
+});
+
+await check('MCP8 certificate: student with no completed lessons refused (G2-C)', async () => {
+  const { ctx, spies } = makeCtx({
+    lessons: [makeLesson({ id: 'l1', date: '2026-12-04', groupId: 'g1', status: 'scheduled' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('generate_certificate', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message, /دورة/);
+  assert.equal(spies.savedCerts.length, 0);
+});
+
+await check('MCP8 certificate: de without a Latin name refused (G2-D)', async () => {
+  const { ctx, spies } = makeCtx({ lessons: fourCompletedLessons() });
+  const res = await executeTeacherCommand(makeCmd('generate_certificate', { studentId: 's2' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message, /لاتينية|certificateName/);
+  assert.equal(spies.savedCerts.length, 0);
+});
+
+await check('MCP8 certificate: en without a Latin name refused (G2-D)', async () => {
+  const { ctx, spies } = makeCtx({ lessons: fourCompletedLessons() });
+  const res = await executeTeacherCommand(makeCmd('generate_certificate', { studentId: 's2', language: 'en' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message, /لاتينية|certificateName/);
+  assert.equal(spies.savedCerts.length, 0);
+});
+
+await check('MCP8 certificate: ar proceeds in Arabic without a Latin name (G2-D)', async () => {
+  const { ctx, spies } = makeCtx({ lessons: fourCompletedLessons() });
+  const res = await executeTeacherCommand(makeCmd('generate_certificate', { studentId: 's2', language: 'ar' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.savedCerts.length, 1);
+  assert.equal(spies.savedCerts[0].language, 'ar');
+  assert.equal(spies.savedCerts[0].recipientName, 'سارة');
+});
+
+await check('MCP8 certificate: supplied certificateName is used and saved on the student (G2-D)', async () => {
+  const { ctx, spies } = makeCtx({ lessons: fourCompletedLessons() });
+  const res = await executeTeacherCommand(
+    makeCmd('generate_certificate', { studentId: 's2', certificateName: 'Sara Ali' }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(spies.savedCerts.length, 1);
+  assert.equal(spies.savedCerts[0].language, 'de');
+  assert.equal(spies.savedCerts[0].recipientName, 'Sara Ali');
+  assert.ok(
+    spies.updateStudent.some((u) => u.id === 's2' && (u.updates as { certificateName?: string }).certificateName === 'Sara Ali'),
+  );
 });
 
 console.log(`✅ All Teacher Command Executors Unit Tests Passed Successfully! (${passed} checks)`);

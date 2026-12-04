@@ -310,8 +310,9 @@ const groupMsg = buildGroupReminderMessage(groupEntries, mockProfile, { language
 // Exactly ONE reminder block for the whole group (not one per child).
 assert.equal(countOccurrences(groupMsg, 'تذكير وتأكيد'), 1, 'Group message must have exactly one reminder sentence, not one per child');
 assert.equal(countOccurrences(groupMsg, 'تذكير بموعد حصة الألماني لـ'), 0, 'No per-child reminder blocks may remain');
-// Plural greeting, addressed to everyone in the group.
-assert.ok(groupMsg.includes('بحضراتكم جميعاً 👋'), 'Group greeting must address everyone (بحضراتكم جميعاً)');
+// Plural greeting, addressed to everyone in the group. (No emoji after
+// "جميعاً": the afternoon greeting puts "يا فندم" between them.)
+assert.ok(groupMsg.includes('بحضراتكم جميعاً'), 'Group greeting must address everyone (بحضراتكم جميعاً)');
 // One time line only, in the reference sentence ("حصتنا", time only).
 assert.ok(groupMsg.includes('تذكير وتأكيد بموعد حصتنا إن شاء الله الساعة 10:00 ص.'), 'Reminder sentence must carry the single time');
 assert.equal(countOccurrences(groupMsg, 'الساعة'), 1, 'The time must appear exactly once');

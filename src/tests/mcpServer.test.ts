@@ -52,13 +52,15 @@ const READ_TOOLS = [
 ];
 
 // DISABLED 2026-12-04 (mcp-parity-audit §11/§12, fix-order item 5): these
-// two command types stay in TEACHER_COMMAND_TYPES (the on-device whitelist
+// three command types stay in TEACHER_COMMAND_TYPES (the on-device whitelist
 // is owned elsewhere) but are NOT registered as MCP tools, so list-tools
 // must not offer them and tools/call must reject them as unknown tools.
 // assign_course_lesson returns when portal-course Phase 3 ships the
 // course_lesson player branch; extend_homework_deadline returns when the
-// deadline construction (00:00 on the due date) is fixed.
-const DISABLED_WRITE_TOOLS = ['assign_course_lesson', 'extend_homework_deadline'] as const;
+// deadline construction (00:00 on the due date) is fixed; block_date
+// returns when the app gains a real holidays store (MCP8, audit G8/G9 —
+// until then "record a holiday" was a mass-cancel that recorded nothing).
+const DISABLED_WRITE_TOOLS = ['assign_course_lesson', 'extend_homework_deadline', 'block_date'] as const;
 
 async function runMcpServerTests() {
   console.log('================================================================================');
@@ -453,11 +455,11 @@ async function runMcpServerTests() {
       console.log('✅ [MCP-04] No tokens configured returns 401 for every request');
     }
 
-    // Test 5: initialize handshake + tools/list exposes exactly 46 tools
-    // (17 read + 29 write), read tools readOnly, write tools not.
-    // (31 write types exist in TEACHER_COMMAND_TYPES; the 2 disabled ones
+    // Test 5: initialize handshake + tools/list exposes exactly 45 tools
+    // (17 read + 28 write), read tools readOnly, write tools not.
+    // (31 write types exist in TEACHER_COMMAND_TYPES; the 3 disabled ones
     // in DISABLED_WRITE_TOOLS are not registered as MCP tools.)
-    console.log('Testing [MCP-05] initialize + tools/list exposes 17 read + 29 write tools...');
+    console.log('Testing [MCP-05] initialize + tools/list exposes 17 read + 28 write tools...');
     {
       const init = await postMcp(
         {
@@ -476,7 +478,7 @@ async function runMcpServerTests() {
       assert.equal(list.status, 200);
       const tools = parseSseJson(list.text).result.tools as any[];
       const names = tools.map((t) => t.name).sort();
-      assert.equal(tools.length, 46, `tools/list must expose exactly 46 tools, got ${tools.length}`);
+      assert.equal(tools.length, 45, `tools/list must expose exactly 45 tools, got ${tools.length}`);
       const expected = [
         ...READ_TOOLS,
         ...TEACHER_COMMAND_TYPES.filter((t) => !(DISABLED_WRITE_TOOLS as readonly string[]).includes(t))
@@ -494,13 +496,13 @@ async function runMcpServerTests() {
           assert.equal(tool.annotations?.destructiveHint, false, `${tool.name} only queues, never destructive`);
         }
       }
-      console.log('✅ [MCP-05] initialize + tools/list exposes 17 read + 29 write tools');
+      console.log('✅ [MCP-05] initialize + tools/list exposes 17 read + 28 write tools');
     }
 
-    // Test 5b: the two disabled write tools are rejected as unknown tools
+    // Test 5b: the three disabled write tools are rejected as unknown tools
     // (same SDK behaviour as MCP-13: HTTP 200 + JSON-RPC error, nothing
     // queued) — they must not queue a command doc.
-    console.log('Testing [MCP-05b] Disabled tools assign_course_lesson / extend_homework_deadline are rejected as unknown...');
+    console.log('Testing [MCP-05b] Disabled tools assign_course_lesson / extend_homework_deadline / block_date are rejected as unknown...');
     {
       const before = inMemDb.getTeacherCommandsMap().size;
       for (const name of DISABLED_WRITE_TOOLS) {
@@ -513,7 +515,7 @@ async function runMcpServerTests() {
         assert.ok(rpc.error, `expected a JSON-RPC error for disabled tool ${name}, got: ${text.slice(0, 300)}`);
         assert.equal(inMemDb.getTeacherCommandsMap().size, before, `disabled tool ${name} must not queue anything`);
       }
-      console.log('✅ [MCP-05b] Disabled tools assign_course_lesson / extend_homework_deadline are rejected as unknown');
+      console.log('✅ [MCP-05b] Disabled tools assign_course_lesson / extend_homework_deadline / block_date are rejected as unknown');
     }
 
     // Test 6: list_students — exact allowlist shape, no phones/tokens.
@@ -608,15 +610,126 @@ async function runMcpServerTests() {
       console.log('✅ [MCP-10] search_sets filters by title substring');
     }
 
-    // Test 11: get_course_progress — unavailable, never invented.
-    console.log('Testing [MCP-11] get_course_progress reports unavailable (Phase 2 unbuilt)...');
+    // Test 11: get_course_progress — real reads from course_progress +
+    // course_attempts; honest "not yet available" when nothing is synced,
+    // never invented data. One query per collection per call.
+    console.log('Testing [MCP-11] get_course_progress reads synced progress, never invents it...');
     {
-      const data = toolJson(await callTool('get_course_progress', { studentId: 'stu_1' }));
-      assert.equal(data.available, false);
-      assert.ok(data.note.includes('not live yet'));
-      assert.ok(data.note.includes('local-only'));
+      // (a) No progress doc yet for stu_1: honest unavailable, never invented.
+      const none = toolJson(await callTool('get_course_progress', { studentId: 'stu_1' }));
+      assert.equal(none.available, false);
+      assert.ok(none.note.includes('local-only'));
+      assert.equal('summary' in none, false);
       assertToolError(await callTool('get_course_progress', { studentId: 'stu_9' }), 'list_students');
-      console.log('✅ [MCP-11] get_course_progress reports unavailable (Phase 2 unbuilt)');
+
+      // (b) Seed a progress summary + two attempts. The in-memory Admin
+      // Firestore has no subcollections, so back
+      // course_attempts/{studentId}/items with a local map for this pin
+      // only (restored afterwards).
+      const spyCollection = (inMemDb as any).collection;
+      const attemptItems = new Map<string, any[]>([
+        [
+          'stu_1',
+          [
+            {
+              contentId: 'l351',
+              kind: 'lesson',
+              level: 'A2',
+              bestScore: 90,
+              xpEarned: 50,
+              attempts: 2,
+              firstCompletedAt: '2026-12-02T10:00:00.000Z',
+              lastCompletedAt: '2026-12-03T10:00:00.000Z',
+              mistakes: 1,
+              updatedAt: '2026-12-03T10:00:00.000Z'
+            },
+            {
+              contentId: 'k7',
+              kind: 'check',
+              level: 'A1',
+              bestScore: 100,
+              xpEarned: 20,
+              attempts: 1,
+              firstCompletedAt: '2026-12-01T09:00:00.000Z',
+              lastCompletedAt: '2026-12-01T09:00:00.000Z',
+              updatedAt: '2026-12-01T09:00:00.000Z'
+            }
+          ]
+        ]
+      ]);
+      (inMemDb as any).collection = (name: string) => {
+        const ref: any = spyCollection(name);
+        if (name !== 'course_attempts') return ref;
+        const origDoc = ref.doc.bind(ref);
+        return {
+          ...ref,
+          doc: (id: string) => {
+            const d: any = origDoc(id);
+            return {
+              ...d,
+              collection: (sub: string) => ({
+                get: async () => {
+                  const rows = sub === 'items' ? attemptItems.get(id) ?? [] : [];
+                  return {
+                    docs: rows.map((raw: any) => ({
+                      id: String(raw.contentId ?? ''),
+                      exists: true,
+                      data: () => JSON.parse(JSON.stringify(raw))
+                    })),
+                    empty: rows.length === 0,
+                    size: rows.length
+                  };
+                }
+              })
+            };
+          }
+        };
+      };
+      try {
+        await inMemDb.collection('course_progress').doc('stu_1').set({
+          studentId: 'stu_1',
+          ownerUid: TEACHER_UID,
+          lessonsDone: 3,
+          checksDone: 1,
+          setsDone: 0,
+          xp: 70,
+          level: 'A2',
+          lastContentId: 'l351',
+          lastActivityAt: '2026-12-03T10:00:00.000Z',
+          perLevel: {
+            A1: { lessons: 1, checks: 1, sets: 0 },
+            A2: { lessons: 2, checks: 0, sets: 0 }
+          },
+          updatedAt: '2026-12-03T10:00:00.000Z'
+        });
+        resetQueryCounts();
+        const data = toolJson(await callTool('get_course_progress', { studentId: 'stu_1' }));
+        assert.equal(data.available, true);
+        assert.equal(data.studentId, 'stu_1');
+        assert.equal(data.student.id, 'stu_1');
+        assert.equal(data.student.name, 'Judy Hossam');
+        assert.equal(data.summary.lessonsDone, 3);
+        assert.equal(data.summary.checksDone, 1);
+        assert.equal(data.summary.xp, 70);
+        assert.equal(data.summary.level, 'A2');
+        assert.equal(data.summary.lastContentId, 'l351');
+        assert.equal(data.perLevel.A1.checks, 1);
+        assert.equal(data.perLevel.A2.lessons, 2);
+        assert.equal(data.recentAttempts.length, 2);
+        assert.equal(data.recentAttempts[0].contentId, 'l351');
+        assert.equal(data.recentAttempts[0].bestScore, 90);
+        assert.equal(data.recentAttempts[1].contentId, 'k7');
+        // One query per collection per call (snapshot + summary + items).
+        assert.equal(queryCount('parent_portal_snapshots'), 1);
+        assert.equal(queryCount('course_progress'), 1);
+        assert.equal(queryCount('course_attempts'), 1);
+        // No phone numbers leak (stu_1's raw snapshot carries one).
+        assert.equal(JSON.stringify(data).includes('01001234567'), false);
+      } finally {
+        (inMemDb as any).collection = spyCollection;
+        await inMemDb.collection('course_progress').doc('stu_1').delete();
+      }
+      console.log('✅ [MCP-11] get_course_progress reads synced progress, never invents it');
     }
 
     // Test 12: valid write tool queues ONE pending doc with the right fields.
