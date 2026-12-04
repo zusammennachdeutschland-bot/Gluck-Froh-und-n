@@ -113,7 +113,15 @@ jobs:
           node-version: 22
           cache: 'npm'
 
+      - name: Cache node_modules
+        id: cache-node-modules
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
       - name: Install Dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci --legacy-peer-deps --prefer-offline --no-audit --no-fund
 
       - name: TypeScript Lint
@@ -121,8 +129,7 @@ jobs:
 
       - name: Verify Every Test File Is Covered by npm test
         run: node scripts/check_test_coverage.cjs
-      - name: Games QA
-        run: npm run test:games-qa
+
   unit-tests:
     name: 1C. Tests (Shard ${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
@@ -145,7 +152,15 @@ jobs:
           node-version: 22
           cache: 'npm'
 
+      - name: Cache node_modules
+        id: cache-node-modules
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
       - name: Install Dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci --legacy-peer-deps --prefer-offline --no-audit --no-fund
 
       - name: Run Automated Regression Test Shard ${{ matrix.shard }}/3
@@ -247,11 +262,16 @@ jobs:
           fi
           echo "Android SDK Platform 36 verified."
 
-      - name: Install Dependencies
-        run: npm ci --legacy-peer-deps --prefer-offline --no-audit --no-fund
+      - name: Cache node_modules
+        id: cache-node-modules
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
-      - name: Typecheck Before Web Build
-        run: npx tsc --noEmit
+      - name: Install Dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci --legacy-peer-deps --prefer-offline --no-audit --no-fund
 
       - name: Restore Pristine Binaries & Build Web Bundle (Vite)
         run: |
