@@ -6,6 +6,12 @@
  */
 import type { HomeworkLinkedRecording } from './homeworkTypes.js';
 import type { PaymentStatus } from '../types/index.js';
+import { DEFAULT_PAYMENT_DUE_TIMING } from './paymentDueTiming.js';
+import type { PaymentDueTiming } from './paymentDueTiming.js';
+// Payment timing vocabulary lives in ./paymentDueTiming (single source of
+// truth, shared with the teacher UI and the publisher). Re-exported here
+// so snapshot/DTO shapes keep using the same names.
+export type { PaymentDueTiming } from './paymentDueTiming.js';
 
 /** One homework row as published by the teacher-side snapshot publisher. */
 export interface ParentPortalHomeworkRow {
@@ -74,6 +80,18 @@ export interface ParentPortalPaymentHistoryEntry {
   status?: PaymentStatus;
 }
 
+/**
+ * When a student's payment is due: 'upfront' = at the start of the cycle,
+ * 'on_completion' = when the cycle completes. The vocabulary (type,
+ * DEFAULT_PAYMENT_DUE_TIMING, resolvePaymentDueTiming) lives in
+ * ./paymentDueTiming — the single source of truth shared by the teacher
+ * UI (W1) and the snapshot publisher (W2). The snapshot publisher
+ * resolves it and the server DTO defaults old snapshots to
+ * 'on_completion'. Defined here only as a re-export (see the top of
+ * this file) so the publisher, the DTO builder and W1 share one
+ * definition.
+ */
+
 /** Teacher-published snapshot doc: Firestore parent_portal_snapshots/{studentId}. */
 export interface ParentPortalSnapshotDoc {
   studentId: string;
@@ -101,7 +119,24 @@ export interface ParentPortalSnapshotDoc {
     last: ParentPortalAttendanceEntry[];
   };
   nextLesson: { date: string; time: string; type: string; title: string } | null;
-  payment: { status: string; amountDue: number };
+  payment: {
+    status: string;
+    amountDue: number;
+    /**
+     * Which payment timing applies to this student (W2). Optional: old
+     * snapshots lack it — readers must default to 'on_completion'.
+     */
+    dueTiming?: PaymentDueTiming;
+    /**
+     * Whether money is due NOW (W2): true when a cycle is due, when the
+     * student is per-lesson, or when timing is 'upfront' and the current
+     * cycle has started. Optional: old snapshots lack it — the DTO
+     * derives it from status/amountDue for those. NOTE: this is NOT the
+     * same as status/amountDue — an 'on_completion' student mid-cycle
+     * has status 'pending' and a one-slice amountDue with cycleDue false.
+     */
+    cycleDue?: boolean;
+  };
   feedback: { text: string } | null;
   lastUpdatedAt: string;
   /** Payment-cycle position, null for per-lesson groups (no cycle). */
@@ -175,7 +210,25 @@ export interface ParentPortalDto {
     last: ParentPortalAttendanceEntry[];
   };
   nextLesson: { date: string; time: string; type: string; title: string } | null;
-  payment: { status: string; amountDue: number };
+  payment: {
+    status: string;
+    amountDue: number;
+    /**
+     * Which payment timing applies (W2) — passed through from the
+     * snapshot; old snapshots lack it, so the DTO defaults to
+     * 'on_completion'.
+     */
+    dueTiming?: PaymentDueTiming;
+    /**
+     * Whether money is due NOW (W2) — passed through from the snapshot;
+     * old snapshots lack it, so the DTO derives it from
+     * status/amountDue (due when an amount is owed and the status is
+     * neither 'paid' nor 'exempted'). NOT the same as status/amountDue:
+     * an 'on_completion' student mid-cycle is 'pending' with a one-slice
+     * amountDue and cycleDue false.
+     */
+    cycleDue?: boolean;
+  };
   feedback: { text: string } | null;
   lastUpdatedAt: string;
   cycle?: { current: number; total: number } | null;
@@ -201,7 +254,7 @@ export function emptyParentPortalDto(): ParentPortalDto {
     homework: [],
     attendance: { present: 0, absent: 0, late: 0, last: [] },
     nextLesson: null,
-    payment: { status: 'pending', amountDue: 0 },
+    payment: { status: 'pending', amountDue: 0, dueTiming: DEFAULT_PAYMENT_DUE_TIMING, cycleDue: false },
     feedback: null,
     lastUpdatedAt: new Date().toISOString()
   };

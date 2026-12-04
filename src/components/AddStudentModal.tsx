@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { storage } from '../services/storageService';
 import { PREDEFINED_GRADES, COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
-import { GradeLevel, ScheduleRecurrence } from '../types';
+import { GradeLevel, ScheduleRecurrence, PaymentDueTiming } from '../types';
+import { DEFAULT_PAYMENT_DUE_TIMING } from '../shared/paymentDueTiming';
 import { resolveDefaultGrade } from '../utils/lessonUtils';
 import { X, UserPlus, Info, Phone, AtSign, Sparkles, Repeat, RotateCcw } from 'lucide-react';
 import { isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
@@ -48,6 +49,8 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
     }
     return 'weekly';
   });
+  // When this student's cycle/package fee is due (default: on cycle completion).
+  const [paymentDueTiming, setPaymentDueTiming] = useState<PaymentDueTiming>(DEFAULT_PAYMENT_DUE_TIMING);
 
   const selectedGroup = groups.find(g => g.id === groupId);
 
@@ -80,6 +83,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
     setStudentPhone('');
     setStudentContactType('phone');
     setNotes('');
+    setPaymentDueTiming(DEFAULT_PAYMENT_DUE_TIMING);
     await storage.removeItem('dl_draft_add_student');
   };
 
@@ -92,6 +96,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
         if (draft.certificateName) setCertificateName(draft.certificateName);
         if (draft.groupId) setGroupId(draft.groupId);
         if (draft.scheduleRecurrence) setScheduleRecurrence(draft.scheduleRecurrence);
+        if (draft.paymentDueTiming === 'upfront' || draft.paymentDueTiming === 'on_completion') setPaymentDueTiming(draft.paymentDueTiming);
         if (draft.grade) setGrade(draft.grade);
         if (draft.parentName) setParentName(draft.parentName);
         if (draft.parentRelation === 'father' || draft.parentRelation === 'mother') setParentRelation(draft.parentRelation);
@@ -119,10 +124,10 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
   useEffect(() => {
     if (name || certificateName || parentName || parentPhone || studentPhone || notes) {
       storage.setItem('dl_draft_add_student', {
-        name, certificateName, groupId, scheduleRecurrence, grade, parentName, parentRelation, parentContactType, parentPhone, studentContactType, studentPhone, notes
+        name, certificateName, groupId, scheduleRecurrence, paymentDueTiming, grade, parentName, parentRelation, parentContactType, parentPhone, studentContactType, studentPhone, notes
       });
     }
-  }, [name, certificateName, groupId, scheduleRecurrence, grade, parentName, parentRelation, parentContactType, parentPhone, studentContactType, studentPhone, notes]);
+  }, [name, certificateName, groupId, scheduleRecurrence, paymentDueTiming, grade, parentName, parentRelation, parentContactType, parentPhone, studentContactType, studentPhone, notes]);
 
   const handleParentPhoneChange = (val: string) => {
     setParentPhone(val);
@@ -189,6 +194,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
       gender,
       groupId,
       scheduleRecurrence,
+      paymentDueTiming,
       grade: grade || selectedGroup?.grade || resolveDefaultGrade(groups, profile.defaultGrade),
       parentName: finalParentName,
       parentPhone: finalParentPhone,
@@ -536,6 +542,42 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
               </div>
             </div>
           )}
+
+          {/* Payment Due Timing — when this student's cycle/package fee is due */}
+          <div className="space-y-1.5 p-3 rounded-xl bg-surface-hover/80 border border-surface-border">
+            <label className="text-xs font-bold text-text-main flex items-center justify-between">
+              <span>{_t('الدفع', 'Payment Due', 'Zahlung fällig')}</span>
+              <span className="text-[10px] text-text-muted font-normal">
+                {_t('موعد استحقاق رسوم السايكل', 'Cycle fee due date', 'Fälligkeit der Paketgebühr')}
+              </span>
+            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPaymentDueTiming('upfront')}
+                className={`py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                  paymentDueTiming === 'upfront'
+                    ? 'bg-primary text-white border-primary shadow-xs'
+                    : 'bg-surface text-text-muted hover:text-text-main border-surface-border'
+                }`}
+              >
+                <div>{_t('مقدماً مع بداية السايكل', 'Upfront at cycle start', 'Im Voraus')}</div>
+                <div className="text-[9px] opacity-80 font-normal">{_t('يستحق مع بداية السايكل', 'Due at cycle start', 'Fällig zu Beginn')}</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaymentDueTiming('on_completion')}
+                className={`py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                  paymentDueTiming === 'on_completion'
+                    ? 'bg-primary text-white border-primary shadow-xs'
+                    : 'bg-surface text-text-muted hover:text-text-main border-surface-border'
+                }`}
+              >
+                <div>{_t('مع اكتمال السايكل', 'On cycle completion', 'Nach Abschluss')}</div>
+                <div className="text-[9px] opacity-80 font-normal">{_t('يستحق بعد اكتمال السايكل', 'Due after cycle completes', 'Fällig nach Abschluss')}</div>
+              </button>
+            </div>
+          </div>
 
           {/* Predefined Grade / Course Level */}
           <div className="space-y-1">

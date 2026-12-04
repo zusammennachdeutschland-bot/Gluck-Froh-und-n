@@ -1,0 +1,127 @@
+/**
+ * Parent-portal payment presentation (W3, 2026-12-04) — pure logic behind
+ * the cycle-progress bar + due-timing presentation on ParentPortalPage.
+ *
+ * The page reads two OPTIONAL fields from `dto.payment` (published by W2;
+ * old snapshots carry neither):
+ * - `dueTiming?: 'upfront' | 'on_completion'` — when the cycle fee is due.
+ * - `cycleDue?: boolean` — whether anything is payable right now.
+ * Missing fields default to the old behaviour, so an old snapshot renders
+ * exactly as today: dueTiming defaults to 'on_completion' and cycleDue
+ * defaults to (amountDue > 0 && status not paid/exempted).
+ *
+ * Presentations (group student, dto.cycle != null):
+ * - 'upfront' → amount-due line + "I paid" button shown from cycle start,
+ *   exactly as today, with the cycle bar underneath.
+ * - 'on_completion' + cycle still running + nothing paid yet
+ *   (cycleDue === false) → cycle bar + neutral line "payment at cycle
+ *   end · N lessons left". NO amount line, NO "I paid" button, and the
+ *   status label must NOT say "pending" — the header and the card share
+ *   the one neutral label, so they always agree.
+ * - Partial mid-cycle (status 'partial', or cycleDue === true with a
+ *   remaining amount) → the remaining amount stays shown as today.
+ * - Paid / exempted → unchanged (no amount, no button); the bar still
+ *   shows the cycle position. Per-lesson (cycle == null) → unchanged:
+ *   each lesson is its own cycle, so the neutral state never applies.
+ *
+ * NOTE on paymentHistory: it spans past cycles, so a history entry does
+ * NOT signal a mid-cycle partial payment — only status 'partial' (or an
+ * explicit cycleDue === true) does. The live Abdullah case has history
+ * rows AND nothing due yet, and must still render neutral.
+ */
+
+import type { PaymentDueTiming } from './paymentDueTiming';
+
+export type PortalPaymentLang = 'ar' | 'de' | 'en';
+
+export interface PortalPaymentPresentationInput {
+  status: string;
+  amountDue: number;
+  dueTiming?: PaymentDueTiming;
+  cycleDue?: boolean;
+  cycle?: { current: number; total: number } | null;
+}
+
+export interface PortalPaymentPresentation {
+  dueTiming: PaymentDueTiming;
+  /** Whether anything is payable right now (explicit flag, else old rule). */
+  cycleDue: boolean;
+  /** Cycle progress 0–100, null for per-lesson students (no cycle). */
+  cyclePct: number | null;
+  lessonsRemaining: number;
+  /** On-completion cycle still running, nothing paid yet: show the bar +
+   *  neutral line instead of the amount and the button. */
+  nothingDueYet: boolean;
+  /** Show the amount-due line (same condition gates the "I paid" button). */
+  showAmountDue: boolean;
+  showIPaidButton: boolean;
+  /** Header + card status label must use the neutral "due at cycle end"
+   *  text instead of the "pending" label. One flag drives both, so they
+   *  always agree. */
+  useNeutralLabel: boolean;
+}
+
+export function resolvePortalPaymentPresentation(
+  input: PortalPaymentPresentationInput
+): PortalPaymentPresentation {
+  const amountDue = input.amountDue ?? 0;
+  const isSettled = input.status === 'paid' || input.status === 'exempted';
+  const dueTiming: PaymentDueTiming = input.dueTiming ?? 'on_completion';
+  // Old snapshots carry neither field: fall back to the old behaviour —
+  // anything with an amount that is not settled is due — so they render
+  // exactly as today.
+  const cycleDue = input.cycleDue ?? (amountDue > 0 && !isSettled);
+  const cycle = input.cycle ?? null;
+  const cyclePct =
+    cycle === null
+      ? null
+      : cycle.total > 0
+        ? Math.min(100, Math.max(0, (cycle.current / cycle.total) * 100))
+        : 0;
+  const lessonsRemaining = cycle ? Math.max(0, cycle.total - cycle.current) : 0;
+  // The fee-not-set case (amountDue 0, status pending/due) is NOT neutral:
+  // it keeps its own honest "fee not set yet" state. A cycle that already
+  // ran out (0 lessons left) is never neutral either — the fee is due.
+  // A 'partial' status always keeps the remaining amount visible.
+  const nothingDueYet =
+    cycle !== null &&
+    dueTiming === 'on_completion' &&
+    !cycleDue &&
+    !isSettled &&
+    amountDue > 0 &&
+    input.status !== 'partial' &&
+    lessonsRemaining > 0;
+  const showAmountDue = amountDue > 0 && !isSettled && !nothingDueYet;
+  return {
+    dueTiming,
+    cycleDue,
+    cyclePct,
+    lessonsRemaining,
+    nothingDueYet,
+    showAmountDue,
+    showIPaidButton: showAmountDue,
+    useNeutralLabel: nothingDueYet
+  };
+}
+
+/**
+ * Remaining-lessons fragment for the neutral line, with Arabic
+ * pluralization following the codebase pattern (CANCELLED_LABEL in
+ * ParentPortalPage): 1 → singular, no numeral; 2 → dual; 3+ → numeral +
+ * plural. German/English use the numeral in all forms.
+ * ar: 'باقي حصة' / 'باقي حصتين' / 'باقي 3 حصص'
+ * de: 'noch 1 Stunde' / 'noch 2 Stunden'
+ * en: '1 lesson left' / '2 lessons left'
+ */
+export function formatRemainingLessons(n: number, lang: PortalPaymentLang): string {
+  const remaining = Math.max(0, Math.floor(n));
+  if (lang === 'ar') {
+    if (remaining === 1) return 'باقي حصة';
+    if (remaining === 2) return 'باقي حصتين';
+    return `باقي ${remaining} حصص`;
+  }
+  if (lang === 'de') {
+    return remaining === 1 ? 'noch 1 Stunde' : `noch ${remaining} Stunden`;
+  }
+  return remaining === 1 ? '1 lesson left' : `${remaining} lessons left`;
+}

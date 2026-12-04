@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { Student, GradeLevel, CertificateRecord, ScheduleRecurrence } from '../types';
+import { Student, GradeLevel, CertificateRecord, ScheduleRecurrence, PaymentDueTiming } from '../types';
+import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
 import { COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
 import { buildWhatsAppUrl, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay, resolveStudentWhatsAppContact, cleanPhoneNumberForTel } from '../utils/phoneUtils';
@@ -215,6 +216,9 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const [editStudentPhone, setEditStudentPhone] = useState(currentStudent.studentPhone || '');
   const [editNotes, setEditNotes] = useState(currentStudent.notes || '');
   const [editScheduleRecurrence, setEditScheduleRecurrence] = useState<ScheduleRecurrence>(currentStudent.scheduleRecurrence || 'weekly');
+  // Payment timing for this student's cycle/package fee. Old students have no
+  // value stored — resolvePaymentDueTiming() falls back to 'on_completion'.
+  const [editPaymentDueTiming, setEditPaymentDueTiming] = useState<PaymentDueTiming>(() => resolvePaymentDueTiming(currentStudent));
   const [editStatus, setEditStatus] = useState<'active' | 'archived'>(currentStudent.status || 'active');
   const [saveSuccessToast, setSaveSuccessToast] = useState(false);
 
@@ -235,6 +239,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     setEditStudentPhone(currentStudent.studentPhone || '');
     setEditNotes(currentStudent.notes || '');
     setEditScheduleRecurrence(currentStudent.scheduleRecurrence || 'weekly');
+    setEditPaymentDueTiming(resolvePaymentDueTiming(currentStudent));
     setEditStatus(currentStudent.status || 'active');
     setLatinNameInput(currentStudent.certificateName || '');
   }, [
@@ -250,6 +255,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     currentStudent.studentPhone,
     currentStudent.notes,
     currentStudent.scheduleRecurrence,
+    currentStudent.paymentDueTiming,
     currentStudent.status
   ]);
 
@@ -264,6 +270,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const isGroupDiff = editGroupId !== currentStudent.groupId;
   const isGradeDiff = editGrade !== currentStudent.grade;
   const isScheduleDiff = editScheduleRecurrence !== (currentStudent.scheduleRecurrence || 'weekly');
+  const isPaymentDueTimingDiff = editPaymentDueTiming !== resolvePaymentDueTiming(currentStudent);
   const isParentNameDiff = editParentName.trim() !== (currentStudent.parentName || '').trim();
   const isParentPhoneDiff = editParentPhone.trim() !== (currentStudent.parentPhone || '').trim();
   const isStudentPhoneDiff = editStudentPhone.trim() !== (currentStudent.studentPhone || '').trim();
@@ -277,6 +284,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     isGroupDiff,
     isGradeDiff,
     isScheduleDiff,
+    isPaymentDueTimingDiff,
     isParentNameDiff,
     isParentPhoneDiff,
     isStudentPhoneDiff,
@@ -297,6 +305,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     setEditStudentPhone(currentStudent.studentPhone || '');
     setEditNotes(currentStudent.notes || '');
     setEditScheduleRecurrence(currentStudent.scheduleRecurrence || 'weekly');
+    setEditPaymentDueTiming(resolvePaymentDueTiming(currentStudent));
     setEditStatus(currentStudent.status || 'active');
   };
 
@@ -446,6 +455,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       groupId: editStatus === 'archived' ? '' : editGroupId,
       archivedGroupId: editStatus === 'archived' ? (editGroupId || currentStudent.groupId || currentStudent.archivedGroupId || '') : currentStudent.archivedGroupId,
       scheduleRecurrence: editScheduleRecurrence,
+      paymentDueTiming: editPaymentDueTiming,
       grade: editGrade,
       parentName: editParentName.trim(),
       parentPhone: finalParentPhone,
@@ -1863,6 +1873,54 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                       {_t('يحضر هذا الطالب في أسبوع (ب) فقط بالتناوب. متوافق مع جدول الحصص والمالية.', 'Attends on Week B only. Synced with schedule & finance.', 'Nimmt nur an Woche B teil.')}
                     </p>
                   )}
+                </div>
+
+                {/* Payment Due Timing — when this student's cycle/package fee is due */}
+                <div className={`space-y-1.5 p-3 rounded-xl border transition-all ${
+                  isPaymentDueTimingDiff ? 'bg-amber-500/5 dark:bg-amber-950/20 border-amber-500/40 ring-2 ring-amber-500/30' : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
+                }`}>
+                  <label className="text-xs font-black text-slate-700 dark:text-slate-300 flex items-center justify-between">
+                    <span className="flex items-center gap-1.5">
+                      <DollarSign className="w-3.5 h-3.5 text-primary" />
+                      {_t('الدفع', 'Payment Due', 'Zahlung fällig')}
+                    </span>
+                    {isPaymentDueTimingDiff ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                        <span>✏️ {_t('مُعدَّل', 'Modified', 'Geändert')}</span>
+                        <button type="button" onClick={() => setEditPaymentDueTiming(resolvePaymentDueTiming(currentStudent))} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-slate-500 font-normal">
+                        {_t('موعد استحقاق رسوم السايكل', 'Cycle fee due date', 'Fälligkeit der Paketgebühr')}
+                      </span>
+                    )}
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setEditPaymentDueTiming('upfront')}
+                      className={`py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                        editPaymentDueTiming === 'upfront'
+                          ? 'bg-primary text-white border-primary shadow-xs'
+                          : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      <div>{_t('مقدماً مع بداية السايكل', 'Upfront at cycle start', 'Im Voraus')}</div>
+                      <div className="text-[9px] opacity-80 font-normal">{_t('يستحق مع بداية السايكل', 'Due at cycle start', 'Fällig zu Beginn')}</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditPaymentDueTiming('on_completion')}
+                      className={`py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                        editPaymentDueTiming === 'on_completion'
+                          ? 'bg-primary text-white border-primary shadow-xs'
+                          : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      <div>{_t('مع اكتمال السايكل', 'On cycle completion', 'Nach Abschluss')}</div>
+                      <div className="text-[9px] opacity-80 font-normal">{_t('يستحق بعد اكتمال السايكل', 'Due after cycle completes', 'Fällig nach Abschluss')}</div>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Parent Name & Phone */}

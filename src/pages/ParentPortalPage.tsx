@@ -61,6 +61,10 @@ import { CourseLearnPage } from './CourseLearnPage';
 import { buildShortHomeworkShareUrl } from '../shared/homeworkStorageSync';
 import { filterPortalHomeworkRows } from '../services/parentPortalSnapshotPublisher';
 import { groupPaymentHistoryRows } from '../shared/parentPortalService';
+import {
+  formatRemainingLessons,
+  resolvePortalPaymentPresentation
+} from '../shared/parentPortalPaymentPresentation';
 import type {
   ParentPortalDto,
   ParentPortalHomeworkDtoRow,
@@ -381,6 +385,8 @@ const T: Record<PortalLang, Record<string, string>> = {
     amountDue: 'المبلغ المستحق',
     paymentNoPrice: 'الرسوم لم تُحدَّد بعد',
     paymentNoPriceSub: 'المعلم لسه ما حدّدش رسوم الدورة — هتظهر هنا أول ما تتحدد.',
+    paymentDueOnCompletion: 'الدفع مع اكتمال السايكل',
+    paymentDueAtCycleEnd: 'مع اكتمال السايكل',
     iPaid: 'أنا دفعت',
     paidSent: 'تم إرسال التأكيد',
     paidSentSub: 'المعلم هيشوف التأكيد ويسجّل الدفع',
@@ -462,6 +468,8 @@ const T: Record<PortalLang, Record<string, string>> = {
     amountDue: 'Offener Betrag',
     paymentNoPrice: 'Gebühr noch nicht festgelegt',
     paymentNoPriceSub: 'Der Lehrer hat die Kursgebühr noch nicht festgelegt — sie erscheint hier, sobald sie gesetzt ist.',
+    paymentDueOnCompletion: 'Zahlung bei Zyklusende',
+    paymentDueAtCycleEnd: 'bei Zyklusende',
     iPaid: 'Ich habe bezahlt',
     paidSent: 'Bestätigung gesendet',
     paidSentSub: 'Der Lehrer sieht die Bestätigung und trägt die Zahlung ein',
@@ -543,6 +551,8 @@ const T: Record<PortalLang, Record<string, string>> = {
     amountDue: 'Amount due',
     paymentNoPrice: 'Fee not set yet',
     paymentNoPriceSub: 'The teacher hasn\'t set the cycle fee yet — it will appear here as soon as it is set.',
+    paymentDueOnCompletion: 'Payment at cycle end',
+    paymentDueAtCycleEnd: 'at cycle end',
     iPaid: 'I paid',
     paidSent: 'Confirmation sent',
     paidSentSub: 'The teacher will see the confirmation and record the payment',
@@ -1115,14 +1125,31 @@ export const ParentPortalPage: React.FC = () => {
   const paymentNoPrice =
     paymentAmountDue <= 0 &&
     (dto.payment.status === 'pending' || dto.payment.status === 'due');
+  // W3 (2026-12-04): cycle-progress bar + due-timing presentation. The
+  // DTO carries dueTiming/cycleDue (W2); the helper defaults cover old
+  // snapshots, which keep rendering exactly as today.
+  // paymentLabel/paymentClass below are the ONE status shown in BOTH the
+  // header stats and the payment card, so the two can never disagree.
+  const paymentCycle = dto.cycle ?? null;
+  const paymentPresentation = resolvePortalPaymentPresentation({
+    status: dto.payment.status,
+    amountDue: paymentAmountDue,
+    dueTiming: dto.payment.dueTiming,
+    cycleDue: dto.payment.cycleDue,
+    cycle: paymentCycle
+  });
   const paymentLabel = paymentNoPrice
     ? t.paymentNoPrice
-    : PAYMENT_LABELS[uiLang][dto.payment.status] || dto.payment.status;
+    : paymentPresentation.useNeutralLabel
+      ? t.paymentDueAtCycleEnd
+      : PAYMENT_LABELS[uiLang][dto.payment.status] || dto.payment.status;
   const paymentClass = paymentNoPrice
     ? 'pp-muted'
-    : dto.payment.status === 'paid' || dto.payment.status === 'exempted'
-      ? 'pp-good'
-      : 'pp-warn';
+    : paymentPresentation.useNeutralLabel
+      ? 'pp-muted'
+      : dto.payment.status === 'paid' || dto.payment.status === 'exempted'
+        ? 'pp-good'
+        : 'pp-warn';
   const levelLabel = dto.level ? LEVEL_LABELS[uiLang][dto.level.current] || dto.level.current : null;
   const scoredHw = homework
     .filter((h) => h.scorePercent !== null && h.scorePercent !== undefined)
@@ -1547,20 +1574,53 @@ export const ParentPortalPage: React.FC = () => {
   const paymentSection = (
     <section className="pp-card">
       <h2>{t.payment}</h2>
-      <p className="pp-status" style={{ margin: 0 }}>
-        <span className={paymentClass}>{paymentLabel}</span>
-        {paymentAmountDue > 0 ? (
-          <span className="pp-muted">
-            {' '}
-            · {t.amountDue}: {paymentAmountDue} {t.currency}
-          </span>
-        ) : null}
-      </p>
-      {paymentNoPrice ? (
-        <p className="pp-status" style={{ marginTop: 4 }}>
-          <span className="pp-muted">{t.paymentNoPriceSub}</span>
-        </p>
-      ) : null}
+      {paymentPresentation.nothingDueYet && paymentCycle ? (
+        // On-completion cycle still running, nothing paid yet: the cycle
+        // position IS the status — no "pending" label, no amount line, no
+        // "I paid" button (same pattern as the fee-not-set case: there is
+        // nothing to pay). Bar + neutral line, as in the replica preview.
+        <>
+          <p className="pp-status" style={{ margin: 0 }}>
+            {t.cycle} {paymentCycle.current} {t.cycleOf} {paymentCycle.total}
+          </p>
+          <div className="pp-scorebar">
+            <i style={{ width: `${paymentPresentation.cyclePct}%` }} />
+          </div>
+          <p className="pp-status" style={{ marginTop: 8 }}>
+            <span className="pp-muted">
+              {t.paymentDueOnCompletion} ·{' '}
+              {formatRemainingLessons(paymentPresentation.lessonsRemaining, uiLang)}
+            </span>
+          </p>
+        </>
+      ) : (
+        <>
+          <p className="pp-status" style={{ margin: 0 }}>
+            <span className={paymentClass}>{paymentLabel}</span>
+            {paymentPresentation.showAmountDue ? (
+              <span className="pp-muted">
+                {' '}
+                · {t.amountDue}: {paymentAmountDue} {t.currency}
+              </span>
+            ) : null}
+          </p>
+          {paymentCycle ? (
+            <>
+              <p className="pp-status" style={{ margin: '8px 0 0' }}>
+                {t.cycle} {paymentCycle.current} {t.cycleOf} {paymentCycle.total}
+              </p>
+              <div className="pp-scorebar">
+                <i style={{ width: `${paymentPresentation.cyclePct}%` }} />
+              </div>
+            </>
+          ) : null}
+          {paymentNoPrice ? (
+            <p className="pp-status" style={{ marginTop: 4 }}>
+              <span className="pp-muted">{t.paymentNoPriceSub}</span>
+            </p>
+          ) : null}
+        </>
+      )}
       {dto.paymentHistory && dto.paymentHistory.length > 0 ? (
         <div style={{ marginTop: 8 }}>
           <p className="pp-status" style={{ margin: 0 }}>
@@ -1585,8 +1645,11 @@ export const ParentPortalPage: React.FC = () => {
       ) : null}
       {/* B6 "I paid" — the portal's only write. It files a NOTICE for the
           teacher; it never changes the status or amount shown above. Shown
-          only while something is due. */}
-      {paymentAmountDue > 0 ? (
+          only while a real amount is due (paymentAmountDue > 0 — the
+          0-amount guard, P2-3) and the due state allows it
+          (showIPaidButton follows the due state); the flow itself is
+          unchanged. */}
+      {paymentPresentation.showIPaidButton ? (paymentAmountDue > 0 ? (
         paidState === 'sent' ? (
           <p className="pp-status" style={{ marginTop: 12 }}>
             <span className="pp-good">✓ {t.paidSent}</span>
@@ -1611,7 +1674,7 @@ export const ParentPortalPage: React.FC = () => {
             ) : null}
           </div>
         )
-      ) : null}
+      ) : null) : null}
     </section>
   );
 

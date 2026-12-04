@@ -2044,9 +2044,29 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
           title: String(snapshot.nextLesson.title || '')
         }
       : null;
+    // W2 (payment-due timing flag): pass the publisher's dueTiming /
+    // cycleDue through. Old snapshots lack both fields — default to the
+    // OLD behaviour so they render EXACTLY as today until republished:
+    // timing 'on_completion', and due whenever an amount is actually
+    // owed (amountDue > 0 and status neither 'paid' nor 'exempted').
+    // Each field defaults independently: a snapshot that DOES carry
+    // cycleDue is trusted verbatim (the publisher is the source of
+    // truth); only its absence falls back to the derivation above.
+    const dtoPaymentStatus = String(snapshot.payment?.status || 'pending');
+    const dtoPaymentAmountDue = Number(snapshot.payment?.amountDue) || 0;
+    const dtoPaymentDueTiming =
+      snapshot.payment?.dueTiming === 'upfront' ? 'upfront' : 'on_completion';
+    const dtoPaymentCycleDue =
+      typeof snapshot.payment?.cycleDue === 'boolean'
+        ? snapshot.payment.cycleDue
+        : dtoPaymentAmountDue > 0 &&
+          dtoPaymentStatus !== 'paid' &&
+          dtoPaymentStatus !== 'exempted';
     dto.payment = {
-      status: String(snapshot.payment?.status || 'pending'),
-      amountDue: Number(snapshot.payment?.amountDue) || 0
+      status: dtoPaymentStatus,
+      amountDue: dtoPaymentAmountDue,
+      dueTiming: dtoPaymentDueTiming,
+      cycleDue: dtoPaymentCycleDue
     };
     dto.feedback =
       snapshot.feedback && typeof snapshot.feedback.text === 'string' && snapshot.feedback.text.trim()

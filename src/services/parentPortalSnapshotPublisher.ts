@@ -55,6 +55,7 @@ import { calculateDuePaymentCycles, getStudentCyclePricing, isLessonBeforeStuden
 import { publishParentPortalSnapshot } from '../shared/parentPortalService';
 import { getOpenCourseLevelsForStudent } from '../shared/courseLevelUnlocks';
 import type { Group, GroupWeeklySession, Lesson, PaymentRecord, Student } from '../types';
+import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
 import type {
   ParentPortalAttendanceEntry,
   ParentPortalGradeEntry,
@@ -62,7 +63,8 @@ import type {
   ParentPortalPaymentHistoryEntry,
   ParentPortalRecordingEntry,
   ParentPortalSkillEntry,
-  ParentPortalSnapshotDoc
+  ParentPortalSnapshotDoc,
+  PaymentDueTiming
 } from '../shared/parentPortalTypes';
 
 function toLocalDateStr(d: Date): string {
@@ -425,6 +427,14 @@ export function buildParentPortalSnapshotForStudent(
   );
   let cycleAmount: number | null = null;
   let cyclePricing: ReturnType<typeof getStudentCyclePricing> | null = null;
+  // W2 (payment-due timing flag): facts the cycleDue decision reuses —
+  // set inside the branches below, read after the cycle block.
+  // hasDueCycle: calculateDuePaymentCycles returned a due cycle for this
+  // student (cycle complete / explicitly due / overdue / partial).
+  // currentCycleHasBillable: the PP-F fallback found unpaid completed
+  // lessons in the CURRENT cycle (the cycle has started).
+  let hasDueCycle = false;
+  let currentCycleHasBillable = false;
   try {
     cyclePricing = getStudentCyclePricing(student, group);
     if (cyclePricing.cycleLength > 1 && payments) {
@@ -435,6 +445,7 @@ export function buildParentPortalSnapshotForStudent(
         payments
       ).filter((c) => c.studentId === student.id);
       if (dueCycles.length > 0) {
+        hasDueCycle = true;
         cycleAmount = dueCycles.reduce((sum, c) => sum + (c.amountDue || 0), 0);
         paymentStatus = dueCycles.some((c) => (c.amountPaid || 0) > 0)
           ? 'partial'
@@ -507,6 +518,9 @@ export function buildParentPortalSnapshotForStudent(
       if (billable.length > 0) {
         // Current cycle has lessons taken and not paid for → pending,
         // one lesson's slice from CURRENT pricing (PP-S4 behaviour).
+        // W2: the current cycle has started (billable completed lessons)
+        // — this is the fact the 'upfront' cycleDue rule reuses.
+        currentCycleHasBillable = true;
         paymentStatus = 'pending';
         amountDue = perSession;
       } else if (completed.length > 0) {
@@ -570,6 +584,29 @@ export function buildParentPortalSnapshotForStudent(
   } catch (err) {
     console.warn('Parent portal: cycle resolution failed:', err);
   }
+
+  // --- Payment-due timing flag (W2): which timing applies, and whether
+  // money is due NOW. Emitted inside the payment map (no top-level key —
+  // a new top-level snapshot key would need a Firestore rules change;
+  // fields inside the payment map need none: the rules only check
+  // payment.status / payment.amountDue).
+  // dueTiming resolves the student's paymentDueTiming (W1 field; absent
+  // on old students → 'on_completion' via resolvePaymentDueTiming).
+  // cycleDue decision table (reuses the facts above, never recomputes
+  // Finance's rule):
+  //   due cycle exists (hasDueCycle) .................... due
+  //   per-lesson student (cycle === null) ............... due — each
+  //     lesson is its own cycle
+  //   'upfront' + current cycle started (billable > 0) ... due
+  //   'on_completion' mid-cycle, nothing paid yet ........ NOT due — even
+  //     though paymentStatus is 'pending' and amountDue is one slice
+  //     (the slice is the upcoming amount, not money due now)
+  //   nothing taken yet (no due cycle, no billable lesson) . NOT due
+  // status / amountDue are NOT changed here — Finance and the MCP keep
+  // reading them exactly as today.
+  const dueTiming: PaymentDueTiming = resolvePaymentDueTiming(student);
+  const cycleDue: boolean =
+    hasDueCycle || cycle === null || (dueTiming === 'upfront' && currentCycleHasBillable);
 
   // --- Grades, level, skills, taught: newest reported lessons first.
   // F-P2-8: cancelled lessons are excluded here — cancelLesson keeps the
@@ -802,7 +839,7 @@ export function buildParentPortalSnapshotForStudent(
     openHomework,
     attendance: { present, absent, late, cancelled, last },
     nextLesson,
-    payment: { status: paymentStatus, amountDue: Math.max(0, amountDue) },
+    payment: { status: paymentStatus, amountDue: Math.max(0, amountDue), dueTiming, cycleDue },
     feedback,
     lastUpdatedAt: new Date().toISOString(),
     cycle,

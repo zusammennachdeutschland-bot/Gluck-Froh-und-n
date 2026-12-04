@@ -877,6 +877,12 @@ export interface StudentDocument {
 
 export type PaymentPlanType = 'per_lesson' | '4_lessons' | '8_lessons' | '12_lessons' | 'custom_bundle';
 
+// When the cycle/package fee is due for a student: 'upfront' = at the start
+// of the cycle, 'on_completion' = when the cycle is complete (default).
+// Old students have no value stored and resolve to the default via
+// resolvePaymentDueTiming() — never a migration, never a crash.
+export type PaymentDueTiming = 'upfront' | 'on_completion';
+
 export interface Student extends SyncableRecord {
   name: string;
   nameEn?: string;
@@ -917,6 +923,7 @@ export interface Student extends SyncableRecord {
   packageProgress?: number;
   totalLessonsCount?: number;
   paymentPlan?: PaymentPlanType;
+  paymentDueTiming?: PaymentDueTiming; // 'upfront' = due at cycle start, 'on_completion' = due at cycle end (default when absent)
   scheduleRecurrence?: ScheduleRecurrence; // 'weekly' (default), 'biweekly_a' (Week A / أسبوع أ), 'biweekly_b' (Week B / أسبوع ب)
   pricePerLesson?: number;
   bundleSize?: number;

@@ -50,6 +50,19 @@
  *   comes after the base .pp-bar rule — before that it was dead code
  *   (same specificity, later rule wins) and the bar showed as a light
  *   slab on the dark page.
+ * - PP-T1..T9 (W2, payment-due timing flag, 2026-12-04): the snapshot
+ *   emits dueTiming + cycleDue inside payment — default 'on_completion',
+ *   cycle-complete → due, mid-cycle on_completion → NOT due (even though
+ *   status is 'pending' with a one-slice amountDue), mid-cycle upfront →
+ *   due, per-lesson → due, nothing taken yet → not due (either timing),
+ *   fully-paid cycle → not due, and clampSnapshotToRules keeps the new
+ *   fields. status/amountDue themselves are unchanged in every case.
+ * - PP-TD1..TD8 (W2, DTO via POST /api/parent/resolve): new snapshots
+ *   pass dueTiming/cycleDue through verbatim; old snapshots (no fields)
+ *   default to dueTiming 'on_completion' and cycleDue derived from
+ *   status/amountDue (due iff amountDue > 0 and status neither 'paid'
+ *   nor 'exempted') — so old snapshots render EXACTLY as today. Each
+ *   field defaults independently when only one is present.
  *
  * Run: tsx src/tests/parentPortalSubPages.test.ts
  */
@@ -58,8 +71,18 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   buildParentPortalSnapshotForStudent,
+  clampSnapshotToRules,
   filterPortalHomeworkRows
 } from '../services/parentPortalSnapshotPublisher';
+import expressApp from '../api/expressApp';
+import {
+  getInMemoryAdminFirestore,
+  resetAdminFirestoreForTesting,
+  setAdminFirestoreOverrideForTesting
+} from '../server/firebaseAdmin';
+
+// Set test environment flag for the test runner (same as parentPortalResolve.test.ts)
+(globalThis as any).__TEST_ENV__ = true;
 import {
   extractParentPortalLearnLesson,
   extractParentPortalSubPage,
@@ -257,6 +280,183 @@ check('PP-S4: mid-cycle with nothing billed falls back to the latest lesson slic
   );
   assert.equal(snap.payment.amountDue, 300);
   assert.equal(snap.payment.status, 'pending');
+});
+
+// --- 1b. Payment-due timing flag (W2) --------------------------------------
+// W2 helper: the Student type does not carry paymentDueTiming yet (W1
+// owns it) — the publisher reads it through a narrow cast, so the test
+// sets it the same way.
+const withTiming = (timing: string): Student => {
+  const s = makeStudent();
+  (s as any).paymentDueTiming = timing;
+  return s;
+};
+
+check('PP-T1: default timing is on_completion; cycle-complete → due', () => {
+  const snap = buildParentPortalSnapshotForStudent(
+    student,
+    cycleGroup,
+    fourCycleLessons(),
+    [cycleGroup],
+    [],
+    []
+  );
+  assert.equal(snap.payment.dueTiming, 'on_completion', 'absent timing defaults to on_completion');
+  assert.equal(snap.payment.cycleDue, true, 'a complete cycle is due');
+  assert.equal(snap.payment.amountDue, 1200, 'status/amountDue unchanged');
+  assert.equal(snap.payment.status, 'pending');
+});
+
+check('PP-T2: upfront timing is emitted; cycle-complete → due', () => {
+  const snap = buildParentPortalSnapshotForStudent(
+    withTiming('upfront'),
+    cycleGroup,
+    fourCycleLessons(),
+    [cycleGroup],
+    [],
+    []
+  );
+  assert.equal(snap.payment.dueTiming, 'upfront');
+  assert.equal(snap.payment.cycleDue, true, 'a complete cycle is due under either timing');
+  assert.equal(snap.payment.amountDue, 1200, 'status/amountDue unchanged');
+  assert.equal(snap.payment.status, 'pending');
+});
+
+check('PP-T3: mid-cycle on_completion → NOT due (pending + one slice, but not due now)', () => {
+  const lessons = fourCycleLessons().slice(0, 2);
+  const snap = buildParentPortalSnapshotForStudent(
+    student,
+    cycleGroup,
+    lessons,
+    [cycleGroup],
+    [],
+    []
+  );
+  assert.equal(snap.payment.dueTiming, 'on_completion');
+  assert.equal(snap.payment.cycleDue, false, 'mid-cycle on_completion is not due yet');
+  assert.equal(snap.payment.status, 'pending', 'status still pending');
+  assert.equal(snap.payment.amountDue, 300, 'amountDue still one slice — only cycleDue differs');
+});
+
+check('PP-T4: mid-cycle upfront → due (cycle started, unpaid lessons)', () => {
+  const lessons = fourCycleLessons().slice(0, 2);
+  const snap = buildParentPortalSnapshotForStudent(
+    withTiming('upfront'),
+    cycleGroup,
+    lessons,
+    [cycleGroup],
+    [],
+    []
+  );
+  assert.equal(snap.payment.dueTiming, 'upfront');
+  assert.equal(snap.payment.cycleDue, true, 'upfront + started cycle is due now');
+  assert.equal(snap.payment.status, 'pending', 'status still pending');
+  assert.equal(snap.payment.amountDue, 300, 'amountDue still one slice — only cycleDue differs');
+});
+
+check('PP-T5: per-lesson student → due (each lesson is its own cycle)', () => {
+  const perLessonStudent = makeStudent({ groupId: 'grp_perlesson' });
+  const perLessonGroup = makePerLessonGroup();
+  const lessons = [
+    makeLesson({
+      id: 'l-pl-1',
+      date: '2026-11-28',
+      groupId: 'grp_perlesson',
+      amountDue: 100,
+      report: {} as any
+    })
+  ];
+  const snap = buildParentPortalSnapshotForStudent(
+    perLessonStudent,
+    perLessonGroup,
+    lessons,
+    [perLessonGroup],
+    [],
+    []
+  );
+  assert.equal(snap.cycle, null, 'per-lesson has no cycle');
+  assert.equal(snap.payment.dueTiming, 'on_completion', 'default timing');
+  assert.equal(snap.payment.cycleDue, true, 'per-lesson is due');
+  assert.equal(snap.payment.amountDue, 100, 'status/amountDue unchanged');
+  assert.equal(snap.payment.status, 'pending');
+});
+
+check('PP-T6: nothing taken yet → NOT due (on_completion)', () => {
+  const snap = buildParentPortalSnapshotForStudent(student, cycleGroup, [], [cycleGroup], [], []);
+  assert.notEqual(snap.cycle, null, 'a cycle student with no lessons still has a cycle position');
+  assert.equal(snap.payment.dueTiming, 'on_completion');
+  assert.equal(snap.payment.cycleDue, false, 'no due cycle and no billable lesson → not due');
+  assert.equal(snap.payment.amountDue, 0, 'nothing owed yet');
+});
+
+check('PP-T7: nothing taken yet → NOT due (upfront — cycle not started)', () => {
+  const snap = buildParentPortalSnapshotForStudent(
+    withTiming('upfront'),
+    cycleGroup,
+    [],
+    [cycleGroup],
+    [],
+    []
+  );
+  assert.equal(snap.payment.dueTiming, 'upfront');
+  assert.equal(snap.payment.cycleDue, false, 'upfront needs a started cycle to be due');
+  assert.equal(snap.payment.amountDue, 0, 'nothing owed yet');
+});
+
+check('PP-T8: fully-paid cycle → NOT due', () => {
+  const lessons = fourCycleLessons();
+  lessons.forEach((l: any) => {
+    l.studentPayments = {
+      [STUDENT_ID]: {
+        studentId: STUDENT_ID,
+        studentName: 'Judy Test',
+        paymentStatus: 'paid',
+        amountPaid: 300,
+        amountDue: 300
+      }
+    };
+  });
+  const paidRec = {
+    id: 'pay-full-1',
+    studentId: STUDENT_ID,
+    studentName: 'Judy Test',
+    groupId: 'grp_subpages',
+    groupName: 'Kinda und Judy',
+    lessonIds: lessons.map((l) => l.id),
+    amountDue: 1200,
+    amountPaid: 1200,
+    dueDate: '2026-11-28',
+    status: 'paid'
+  } as PaymentRecord;
+  const snap = buildParentPortalSnapshotForStudent(
+    student,
+    cycleGroup,
+    lessons,
+    [cycleGroup],
+    [],
+    [paidRec]
+  );
+  assert.equal(snap.payment.status, 'paid');
+  assert.equal(snap.payment.amountDue, 0);
+  assert.equal(snap.payment.cycleDue, false, 'a paid cycle is not due');
+});
+
+check('PP-T9: clampSnapshotToRules keeps dueTiming + cycleDue', () => {
+  const snap = buildParentPortalSnapshotForStudent(
+    student,
+    cycleGroup,
+    fourCycleLessons(),
+    [cycleGroup],
+    [],
+    []
+  );
+  const clamped = clampSnapshotToRules(snap);
+  assert.deepEqual(clamped.payment, {
+    status: 'pending',
+    amountDue: 1200,
+    dueTiming: 'on_completion',
+    cycleDue: true
+  });
 });
 
 // --- 2. Page-side placeholder filter ---------------------------------------
@@ -2201,5 +2401,171 @@ check('PP-NOTICE-4: notice button records the payment (same Finance path) then d
     'explainer no longer claims the notice is dismiss-only'
   );
 });
+
+// --- 12. DTO payment-due timing flag (W2) ---------------------------------
+// POST /api/parent/resolve against the in-memory Firestore override (same
+// harness as parentPortalResolve.test.ts): new snapshots pass dueTiming /
+// cycleDue through verbatim; old snapshots default per field, so they
+// render EXACTLY as today until republished.
+const tdDb = getInMemoryAdminFirestore();
+tdDb.clear();
+setAdminFirestoreOverrideForTesting(tdDb as any);
+
+const tdSnapshot = (studentId: string, name: string, payment: any) => ({
+  studentId,
+  ownerUid: 'teacher_1',
+  groupId: 'grp_1',
+  student: { name, groupName: 'Kinda and Judy' },
+  openHomework: [],
+  attendance: { present: 5, absent: 1, late: 0, cancelled: 0, last: [] },
+  nextLesson: null,
+  payment,
+  feedback: null,
+  lastUpdatedAt: '2026-11-28T10:05:00.000Z'
+});
+const tdTokenDoc = (token: string, studentId: string) => ({
+  token,
+  studentId,
+  ownerUid: 'teacher_1',
+  createdAt: '2026-11-28T10:00:00.000Z',
+  revoked: false,
+  lastSnapshotAt: '2026-11-28T10:05:00.000Z'
+});
+
+// Tokens are 12 chars from the portal-token alphabet (no I/O/l/0/1).
+const TD_TOKENS = {
+  newNotDue: 'TDueNewDue34',
+  newDue: 'TDueUpfrnt99',
+  oldOwed: 'TDueLegacy23',
+  oldPaid: 'TDuePaidZero',
+  oldZero: 'TDuePendZero',
+  oldExempted: 'TDueExempt99',
+  timingOnly: 'TDueTimingUp',
+  cycleDueOnly: 'TDueCycDue99'
+} as const;
+tdDb.getPortalTokensMap().set(TD_TOKENS.newNotDue, tdTokenDoc(TD_TOKENS.newNotDue, 'stu_td1'));
+tdDb.getPortalTokensMap().set(TD_TOKENS.newDue, tdTokenDoc(TD_TOKENS.newDue, 'stu_td2'));
+tdDb.getPortalTokensMap().set(TD_TOKENS.oldOwed, tdTokenDoc(TD_TOKENS.oldOwed, 'stu_td3'));
+tdDb.getPortalTokensMap().set(TD_TOKENS.oldPaid, tdTokenDoc(TD_TOKENS.oldPaid, 'stu_td4'));
+tdDb.getPortalTokensMap().set(TD_TOKENS.oldZero, tdTokenDoc(TD_TOKENS.oldZero, 'stu_td5'));
+tdDb.getPortalTokensMap().set(TD_TOKENS.oldExempted, tdTokenDoc(TD_TOKENS.oldExempted, 'stu_td6'));
+tdDb.getPortalTokensMap().set(TD_TOKENS.timingOnly, tdTokenDoc(TD_TOKENS.timingOnly, 'stu_td7'));
+tdDb.getPortalTokensMap().set(TD_TOKENS.cycleDueOnly, tdTokenDoc(TD_TOKENS.cycleDueOnly, 'stu_td8'));
+tdDb
+  .getPortalSnapshotsMap()
+  .set('stu_td1', tdSnapshot('stu_td1', 'New NotDue', { status: 'pending', amountDue: 300, dueTiming: 'on_completion', cycleDue: false }));
+tdDb
+  .getPortalSnapshotsMap()
+  .set('stu_td2', tdSnapshot('stu_td2', 'New Due', { status: 'pending', amountDue: 300, dueTiming: 'upfront', cycleDue: true }));
+tdDb
+  .getPortalSnapshotsMap()
+  .set('stu_td3', tdSnapshot('stu_td3', 'Old Owed', { status: 'pending', amountDue: 300 }));
+tdDb
+  .getPortalSnapshotsMap()
+  .set('stu_td4', tdSnapshot('stu_td4', 'Old Paid', { status: 'paid', amountDue: 0 }));
+tdDb
+  .getPortalSnapshotsMap()
+  .set('stu_td5', tdSnapshot('stu_td5', 'Old Zero', { status: 'pending', amountDue: 0 }));
+tdDb
+  .getPortalSnapshotsMap()
+  .set('stu_td6', tdSnapshot('stu_td6', 'Old Exempted', { status: 'exempted', amountDue: 200 }));
+tdDb
+  .getPortalSnapshotsMap()
+  .set('stu_td7', tdSnapshot('stu_td7', 'Timing Only', { status: 'pending', amountDue: 300, dueTiming: 'upfront' }));
+tdDb
+  .getPortalSnapshotsMap()
+  .set('stu_td8', tdSnapshot('stu_td8', 'CycleDue Only', { status: 'pending', amountDue: 300, cycleDue: true }));
+
+const tdServer = expressApp.listen(0);
+const tdAddress = tdServer.address() as any;
+const tdBaseUrl = `http://127.0.0.1:${tdAddress.port}`;
+const tdResolvePayment = async (token: string): Promise<any> => {
+  const res = await fetch(`${tdBaseUrl}/api/parent/resolve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token })
+  });
+  assert.equal(res.status, 200, `resolve must succeed for ${token}`);
+  const dto: any = await res.json();
+  return dto.payment;
+};
+
+try {
+  await checkAsync('PP-TD1: new snapshot (on_completion, not due) passes through verbatim', async () => {
+    assert.deepEqual(await tdResolvePayment(TD_TOKENS.newNotDue), {
+      status: 'pending',
+      amountDue: 300,
+      dueTiming: 'on_completion',
+      cycleDue: false
+    });
+  });
+
+  await checkAsync('PP-TD2: new snapshot (upfront, due) passes through verbatim', async () => {
+    assert.deepEqual(await tdResolvePayment(TD_TOKENS.newDue), {
+      status: 'pending',
+      amountDue: 300,
+      dueTiming: 'upfront',
+      cycleDue: true
+    });
+  });
+
+  await checkAsync('PP-TD3: old snapshot (pending, 300) defaults to on_completion + due — renders as today', async () => {
+    assert.deepEqual(await tdResolvePayment(TD_TOKENS.oldOwed), {
+      status: 'pending',
+      amountDue: 300,
+      dueTiming: 'on_completion',
+      cycleDue: true
+    });
+  });
+
+  await checkAsync('PP-TD4: old snapshot (paid, 0) defaults to on_completion + not due', async () => {
+    assert.deepEqual(await tdResolvePayment(TD_TOKENS.oldPaid), {
+      status: 'paid',
+      amountDue: 0,
+      dueTiming: 'on_completion',
+      cycleDue: false
+    });
+  });
+
+  await checkAsync('PP-TD5: old snapshot (pending, 0) defaults to on_completion + not due', async () => {
+    assert.deepEqual(await tdResolvePayment(TD_TOKENS.oldZero), {
+      status: 'pending',
+      amountDue: 0,
+      dueTiming: 'on_completion',
+      cycleDue: false
+    });
+  });
+
+  await checkAsync('PP-TD6: old snapshot (exempted) is never due, even with an amount', async () => {
+    assert.deepEqual(await tdResolvePayment(TD_TOKENS.oldExempted), {
+      status: 'exempted',
+      amountDue: 200,
+      dueTiming: 'on_completion',
+      cycleDue: false
+    });
+  });
+
+  await checkAsync('PP-TD7: only dueTiming present — timing passes through, cycleDue falls back to derived', async () => {
+    assert.deepEqual(await tdResolvePayment(TD_TOKENS.timingOnly), {
+      status: 'pending',
+      amountDue: 300,
+      dueTiming: 'upfront',
+      cycleDue: true
+    });
+  });
+
+  await checkAsync('PP-TD8: only cycleDue present — cycleDue passes through, dueTiming defaults', async () => {
+    assert.deepEqual(await tdResolvePayment(TD_TOKENS.cycleDueOnly), {
+      status: 'pending',
+      amountDue: 300,
+      dueTiming: 'on_completion',
+      cycleDue: true
+    });
+  });
+} finally {
+  resetAdminFirestoreForTesting();
+  tdDb.clear();
+  tdServer.close();
+}
 
 console.log(`\n🎉 ALL PARENT PORTAL SUB-PAGE TESTS PASSED (${passed} checks)!`);
