@@ -76,18 +76,49 @@ function runHomeworkSheetTopAnchorAssertions(): void {
   const src = read('src/shared/components/LernstudioHomeworkModal.tsx');
 
   // Main sheet: top-anchored (was viewport-centred inside the trapped
-  // wrapper), rounded bottom corners only on mobile, dock clearance.
+  // wrapper), 32px top gap + all corners rounded on mobile (top-spacing
+  // fix 2026-12-04: the sheet was flush against the top edge, cramped top
+  // bar — overlay pt-8, card max-h 88vh, rounded-2xl), dock clearance.
   assert.ok(
-    src.includes('fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-start justify-center p-0 sm:p-4 font-sans'),
-    'Homework sheet overlay must be top-anchored (items-start, p-0 on mobile)'
+    src.includes('fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-start justify-center pt-8 sm:p-4 font-sans'),
+    'Homework sheet overlay must be top-anchored (items-start, pt-8 top gap on mobile)'
   );
   assert.ok(
-    src.includes('rounded-b-2xl sm:rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[96vh] sm:max-h-[92vh]'),
-    'Homework sheet panel must be top-anchored (rounded-b-2xl, max-h 96vh mobile)'
+    src.includes('rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[88vh] sm:max-h-[92vh]'),
+    'Homework sheet panel must be top-anchored (rounded-2xl, max-h 88vh mobile)'
   );
   assert.ok(
     src.includes('className="p-4 pb-24 sm:p-6 sm:pb-6 overflow-y-auto flex-1 space-y-4"'),
     'Homework sheet scroll body must keep pb-24 dock clearance on mobile'
+  );
+
+  // Top-spacing fix (2026-12-04, user-approved, preview-verified): the
+  // sheet was flush against the top edge on mobile — the cramped top bar.
+  // The overlay now leaves a 32px top gap (pt-8) on mobile, the card is
+  // shorter (88vh) so it never crowds the top, and all four corners are
+  // rounded (a floating card with a top gap needs rounded-2xl, not just
+  // rounded bottom corners). Desktop (sm:p-4 / sm:max-h-[92vh]) unchanged.
+  // Pin the new tokens AND the absence of the old ones, so a revert of
+  // any one of the three class changes fails here.
+  assert.ok(
+    src.includes('justify-center pt-8 sm:p-4 font-sans'),
+    'Homework sheet overlay must leave a pt-8 top gap on mobile'
+  );
+  assert.ok(
+    !src.includes('justify-center p-0 sm:p-4 font-sans'),
+    'Homework sheet overlay must not be flush to the top on mobile (no p-0)'
+  );
+  assert.ok(
+    src.includes('rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[88vh] sm:max-h-[92vh]'),
+    'Homework sheet panel must be rounded-2xl with max-h 88vh on mobile'
+  );
+  assert.ok(
+    !src.includes('rounded-b-2xl'),
+    'Homework sheet panel must not use rounded-b-2xl (all corners rounded now)'
+  );
+  assert.ok(
+    !src.includes('max-h-[96vh]'),
+    'Homework sheet panel must not use max-h 96vh on mobile'
   );
 
   // The two small inner confirms (edit / delete, max-w-md) stay centred —
@@ -130,4 +161,4 @@ runTabSwitchKeyframesAssertions();
 runHomeworkSheetTopAnchorAssertions();
 runGrainActionSheetAssertions();
 
-console.log('✅ tabSwitchCentering: .animate-tab-switch has no forwards fill; homework sheet is top-anchored with dock clearance.');
+console.log('✅ tabSwitchCentering: .animate-tab-switch has no forwards fill; homework sheet is top-anchored with a 32px top gap (pt-8, max-h 88vh, rounded-2xl) and dock clearance.');

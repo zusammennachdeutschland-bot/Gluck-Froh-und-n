@@ -229,10 +229,16 @@ function runHomeworkFollowUpRedesignAssertions(rootDir: string): void {
   assert.equal((modalSrc.match(/, document\.body\);/g) || []).length, 2, 'Follow-up modal must close both portals on document.body');
 
   // Top-anchored sheet (was a bottom sheet: items-end + rounded-t-[28px]).
+  // Modal-top audit 2026-12-04: the sheets were flush against the viewport
+  // top (card top 0px, header 12px at 430x900) — same defect as the homework
+  // creation modal. Same fix: 32px top gap (pt-8) + fully rounded corners;
+  // the sheets stay top-anchored with their drag handles.
   assert.ok(!modalSrc.includes('items-end'), 'Follow-up modal must not anchor to the bottom (items-end)');
   assert.ok(!modalSrc.includes('rounded-t-[28px]'), 'Follow-up modal must not use the bottom-sheet top rounding');
-  assert.equal((modalSrc.match(/flex items-start justify-center p-0 font-sans/g) || []).length, 2, 'Both follow-up views must be top-anchored');
-  assert.equal((modalSrc.match(/rounded-b-3xl/g) || []).length, 2, 'Both follow-up sheets must have rounded bottom corners only');
+  assert.equal((modalSrc.match(/flex items-start justify-center pt-8 font-sans/g) || []).length, 2, 'Both follow-up views must be top-anchored with a 32px top gap (pt-8)');
+  assert.ok(!modalSrc.includes('rounded-b-3xl'), 'Follow-up sheets must be fully rounded now that they float with a top gap (no rounded-b-3xl)');
+  assert.ok(modalSrc.includes('bg-surface w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[88vh]'), 'Follow-up detail sheet must be rounded-2xl, max-h 88vh');
+  assert.ok(modalSrc.includes('bg-surface w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[80vh]'), 'Follow-up list sheet must be rounded-2xl, max-h 80vh (unchanged height — it already fit with the top gap)');
   assert.equal((modalSrc.match(/mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-300/g) || []).length, 2, 'Both follow-up sheets must show the drag handle');
 
   // Compact rows + scroll clearance so rows never flow under the dock.
@@ -258,9 +264,14 @@ function runHomeworkFollowUpRedesignAssertions(rootDir: string): void {
   assert.ok(queueSrc.includes("import { createPortal } from 'react-dom';"), 'Queue modal must import createPortal from react-dom');
   assert.ok(queueSrc.includes('return createPortal('), 'Queue modal must render via createPortal');
   assert.ok(queueSrc.includes(', document.body);'), 'Queue modal must portal to document.body');
-  // Push-7 design untouched by the portal change.
+  // Push-7 design kept (top-anchored sheet + drag handle + all-sent logic);
+  // modal-top audit 2026-12-04 applied the same fix as the homework modal:
+  // 32px top gap (pt-8) + fully rounded corners + max-h 88vh (was flush at
+  // 0px / header 13px at 430x900).
   assert.ok(queueSrc.includes('isAllSent'), 'Queue modal must keep the push-7 all-sent success logic');
-  assert.ok(queueSrc.includes('rounded-b-3xl'), 'Queue modal must keep the push-7 top-anchored sheet');
+  assert.ok(queueSrc.includes('flex items-start justify-center pt-8 overflow-hidden'), 'Queue modal must keep the push-7 top-anchored sheet with a 32px top gap (pt-8)');
+  assert.ok(queueSrc.includes('rounded-2xl shadow-2xl flex flex-col max-h-[88vh]'), 'Queue modal sheet must be fully rounded, max-h 88vh');
+  assert.ok(!queueSrc.includes('rounded-b-3xl'), 'Queue modal must not keep the flush-top bottom-only rounding');
 }
 
 function runVercelVaultSubprocessAssertions(rootDir: string): void {

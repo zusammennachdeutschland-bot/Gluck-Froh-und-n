@@ -206,15 +206,18 @@ assert.ok(dqModalSrc.includes('Alle bearbeitet!'), 'resolved-but-not-all-sent ne
 assert.ok(dqModalSrc.includes('übersprungen'), 'the resolved state must show the skipped count');
 
 // Redesign pins: top-anchored sheet, accent (no fixed green), compact message.
+// Modal-top audit 2026-12-04: the sheet was flush against the viewport top
+// (card top 0px, header 13px at 430x900) — same fix as the homework modal:
+// 32px top gap (pt-8) + fully rounded corners + max-h 88vh.
 assert.ok(
-  dqModalSrc.includes('flex items-start justify-center overflow-hidden'),
-  'sheet must anchor to the top, not float centered'
+  dqModalSrc.includes('flex items-start justify-center pt-8 overflow-hidden'),
+  'sheet must anchor to the top with a 32px top gap, not float centered'
 );
 assert.ok(
   !dqModalSrc.includes('flex items-center justify-center p-2 sm:p-3'),
   'the old centered overlay must be gone'
 );
-assert.ok(dqModalSrc.includes('rounded-b-3xl'), 'sheet has rounded bottom corners only');
+assert.ok(dqModalSrc.includes('rounded-2xl shadow-2xl flex flex-col max-h-[88vh]'), 'sheet is fully rounded, max-h 88vh');
 assert.ok(dqModalSrc.includes('mx-auto mt-2 h-1 w-10'), 'sheet has a drag handle');
 assert.ok(!dqModalSrc.includes('emerald'), 'no hardcoded emerald/green may remain in the queue modal');
 assert.ok(!dqModalSrc.includes('sky-500'), 'the merged-message pill must use the accent, not sky');

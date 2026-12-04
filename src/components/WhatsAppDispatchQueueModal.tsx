@@ -1469,16 +1469,16 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start justify-center overflow-hidden animate-fade-in"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start justify-center pt-8 overflow-hidden animate-fade-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div 
-        className="bg-surface border border-surface-border w-full max-w-4xl rounded-b-3xl shadow-2xl flex flex-col max-h-[96vh] h-auto overflow-hidden animate-scale-up"
+        className="bg-surface border border-surface-border w-full max-w-4xl rounded-2xl shadow-2xl flex flex-col max-h-[88vh] h-auto overflow-hidden animate-scale-up"
         dir={language === 'ar' ? 'rtl' : 'ltr'}
       >
-        {/* Top-anchored sheet: drag handle, rounded bottom corners only */}
+        {/* Top-anchored sheet: drag handle, fully rounded corners (32px top gap) */}
         <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-300 dark:bg-slate-600" aria-hidden="true" />
         {/* COMPACT TOP HEADER (< 85px total height) */}
         <div className="bg-surface px-2.5 py-2 sm:px-4 sm:py-2 border-b border-surface-border shrink-0 space-y-1">

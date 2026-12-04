@@ -84,6 +84,43 @@ import {
   X
 } from 'lucide-react';
 
+/**
+ * Scrollable words preview for a pasted set (Smart AI modal, Step 2).
+ * Rendered from the parsed set only — grammar rules/exercises are NOT
+ * listed here; they stay a count line in the green validation card above.
+ * Items without an arabic value show their german text only.
+ */
+export function AiSetWordsPreviewList({
+  items,
+  isRtl = false
+}: {
+  items: LernstudioItem[];
+  isRtl?: boolean;
+}) {
+  if (!items || items.length === 0) return null;
+  return (
+    <div className="rounded-xl border border-surface-border bg-surface overflow-hidden">
+      <div className="max-h-40 overflow-y-auto divide-y divide-surface-border">
+        {items.map((item, index) => (
+          <div key={item.id || `${item.german}-${index}`} className="px-3 py-2">
+            <div dir="ltr" className="text-xs font-bold text-text-main text-left">
+              {item.german}
+            </div>
+            {item.arabic?.trim() ? (
+              <div dir="rtl" className="text-[11px] text-text-muted text-right">
+                {item.arabic}
+              </div>
+            ) : null}
+          </div>
+        ))}
+      </div>
+      <div className="px-3 py-1.5 text-[10px] text-text-muted text-center border-t border-surface-border">
+        {isRtl ? 'مرّر لعرض كل الكلمات' : 'Scroll to see all'}
+      </div>
+    </div>
+  );
+}
+
 interface Props {
   isOpen: boolean;
   teacherName?: string;
@@ -726,6 +763,10 @@ export const LernstudioAiModal: React.FC<Props> = ({
                         : ''}
                     </div>
                   </div>
+                )}
+
+                {parsedPreview && parsedPreview.items && parsedPreview.items.length > 0 && (
+                  <AiSetWordsPreviewList items={parsedPreview.items} isRtl={isRtl} />
                 )}
 
                 <button

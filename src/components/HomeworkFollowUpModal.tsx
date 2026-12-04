@@ -600,11 +600,11 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
             onClose();
           }
         }}
-        className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-start justify-center p-0 font-sans"
+        className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-start justify-center pt-8 font-sans"
       >
         <div 
           onClick={(e) => e.stopPropagation()}
-          className="bg-surface w-full max-w-lg rounded-b-3xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[92vh]"
+          className="bg-surface w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[88vh]"
         >
           <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-300 dark:bg-slate-600" />
           
@@ -1393,11 +1393,11 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
           onClose();
         }
       }}
-      className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-start justify-center p-0 font-sans"
+      className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-start justify-center pt-8 font-sans"
     >
       <div 
         onClick={(e) => e.stopPropagation()}
-        className="bg-surface w-full max-w-lg rounded-b-3xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[80vh]"
+        className="bg-surface w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[80vh]"
       >
         <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-300 dark:bg-slate-600" />
         
