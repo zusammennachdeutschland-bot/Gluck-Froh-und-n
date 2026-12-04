@@ -8,7 +8,7 @@
  *   the change to the teacher's other device; there is NO second sync path.
  *
  * Rules that must never be broken:
- * - Only the 26 types in TEACHER_COMMAND_TYPES exist. Anything else is
+ * - Only the 31 types in TEACHER_COMMAND_TYPES exist. Anything else is
  *   rejected twice: by the MCP server (tool does not exist) and by the app
  *   listener (type not in the whitelist).
  * - A command is single-use (status leaves 'pending' exactly once) and
@@ -20,7 +20,7 @@
  * - who_paid_for_lesson is a READ tool, not a command — it has no inbox doc.
  */
 
-import type { GradeLevel, Group, Lesson, PaymentRecord, Student } from '../types/index.js';
+import type { AttendanceStatus, CertificateRecord, GradeLevel, Group, Lesson, PaymentRecord, PerformanceLevel, Student } from '../types/index.js';
 
 export const TEACHER_COMMANDS_COLLECTION = 'teacher_commands';
 
@@ -54,6 +54,12 @@ export const TEACHER_COMMAND_TYPES = [
   'add_set_words',
   'update_set_word',
   'delete_set_word',
+  /** Coverage expansion (audit gaps 1/2/3/5/7, 2026-12-04): */
+  'complete_lesson',
+  'publish_portal_snapshot',
+  'add_lesson',
+  'delete_lesson',
+  'edit_group',
 ] as const;
 
 export type TeacherCommandType = (typeof TEACHER_COMMAND_TYPES)[number];
@@ -90,6 +96,11 @@ export const TYPE_LABELS_AR: Record<TeacherCommandType, string> = {
   add_set_words: 'إضافة كلمات لسيت',
   update_set_word: 'تعديل كلمة',
   delete_set_word: 'حذف كلمة',
+  complete_lesson: 'إكمال حصة وحفظ تقريرها',
+  publish_portal_snapshot: 'نشر سنابشوت البورتال',
+  add_lesson: 'إضافة حصة لمرة واحدة',
+  delete_lesson: 'حذف حصة واحدة',
+  edit_group: 'تعديل مجموعة',
 };
 
 /**
@@ -289,6 +300,85 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
       const badTarget = needStr('targetCommandId');
       if (badTarget) return badTarget;
       if (p.targetCommandId === d.id) return { ok: false, reason: 'self_cancel' };
+      return { ok: true };
+    }
+    case 'complete_lesson': {
+      const badId = needStr('lessonId');
+      if (badId) return badId;
+      // Attendance is the point of the command: a non-empty map,
+      // every value present/absent/late. Unlisted lesson students
+      // default to present (the app's own behaviour).
+      if (!p.attendance || typeof p.attendance !== 'object' || Array.isArray(p.attendance)) {
+        return missing('attendance');
+      }
+      const entries = Object.entries(p.attendance as Record<string, unknown>);
+      if (entries.length < 1) return missing('attendance');
+      for (const [, v] of entries) {
+        if (v !== 'present' && v !== 'absent' && v !== 'late') return missing('attendance');
+      }
+      if (p.performance !== undefined) {
+        if (typeof p.performance !== 'object' || p.performance === null || Array.isArray(p.performance)) {
+          return missing('performance');
+        }
+        const levels = ['needs_support', 'developing', 'good', 'very_good', 'excellent'];
+        for (const [, v] of Object.entries(p.performance as Record<string, unknown>)) {
+          if (!v || typeof v !== 'object' || Array.isArray(v)) return missing('performance');
+          const level = (v as Record<string, unknown>).level;
+          if (level !== undefined && !levels.includes(String(level))) return missing('performance.level');
+        }
+      }
+      for (const f of ['taught', 'homework', 'recordingLink'] as const) {
+        if (p[f] !== undefined && typeof p[f] !== 'string') return missing(f);
+      }
+      return { ok: true };
+    }
+    case 'publish_portal_snapshot': {
+      // Exactly one scope: one student, or all students with a link.
+      const hasStudent = isNonEmptyString(p.studentId);
+      const all = p.all === true;
+      if (hasStudent === all) return { ok: false, reason: 'missing_field:studentId_or_all' };
+      return { ok: true };
+    }
+    case 'add_lesson': {
+      const bad = needStr('groupId') ?? needStr('date') ?? needStr('time');
+      if (bad) return bad;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.date))) return missing('date');
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(p.time))) return missing('time');
+      if (p.durationMinutes !== undefined) {
+        if (typeof p.durationMinutes !== 'number' || !Number.isInteger(p.durationMinutes) || p.durationMinutes < 15 || p.durationMinutes > 240) {
+          return missing('durationMinutes');
+        }
+      }
+      if (p.type !== undefined && p.type !== 'online' && p.type !== 'offline') return missing('type');
+      if (p.studentId !== undefined && !isNonEmptyString(p.studentId)) return missing('studentId');
+      if (p.title !== undefined && typeof p.title !== 'string') return missing('title');
+      return { ok: true };
+    }
+    case 'delete_lesson':
+      return needStr('lessonId') ?? { ok: true };
+    case 'edit_group': {
+      const badId = needStr('groupId');
+      if (badId) return badId;
+      const fields = ['name', 'sessionCount', 'monthlyPackagePrice', 'pricePerSession', 'lessonDurationMinutes', 'zoomLink', 'meetLink'] as const;
+      if (!fields.some((f) => p[f] !== undefined)) return { ok: false, reason: 'missing_field:updates' };
+      if (p.name !== undefined && !isNonEmptyString(p.name)) return missing('name');
+      if (p.sessionCount !== undefined) {
+        if (typeof p.sessionCount !== 'number' || !Number.isInteger(p.sessionCount) || p.sessionCount < 1 || p.sessionCount > 52) {
+          return missing('sessionCount');
+        }
+      }
+      for (const f of ['monthlyPackagePrice', 'pricePerSession'] as const) {
+        if (p[f] !== undefined && (typeof p[f] !== 'number' || !Number.isFinite(p[f]) || p[f] < 0)) {
+          return missing(f);
+        }
+      }
+      if (p.lessonDurationMinutes !== undefined) {
+        if (typeof p.lessonDurationMinutes !== 'number' || !Number.isInteger(p.lessonDurationMinutes) || p.lessonDurationMinutes < 15 || p.lessonDurationMinutes > 240) {
+          return missing('lessonDurationMinutes');
+        }
+      }
+      if (p.zoomLink !== undefined && typeof p.zoomLink !== 'string') return missing('zoomLink');
+      if (p.meetLink !== undefined && typeof p.meetLink !== 'string') return missing('meetLink');
       return { ok: true };
     }
   }
@@ -581,6 +671,51 @@ export interface TeacherCommandPayloads {
   };
   /** Push 19: cancel a still-pending command before it is confirmed. */
   cancel_pending_command: { targetCommandId: string };
+  /**
+   * Coverage expansion 1 (audit gap 1): complete a lesson and save its
+   * report through the app's own saveLessonReport. `attendance` is the
+   * point of the command; lesson students not listed default to present
+   * (the app's own behaviour). `performance` is per-student level only —
+   * the richer per-student fields stay in the app.
+   */
+  complete_lesson: {
+    lessonId: string;
+    attendance: Record<string, AttendanceStatus>;
+    taught?: string;
+    homework?: string;
+    recordingLink?: string;
+    performance?: Record<string, { level?: PerformanceLevel }>;
+  };
+  /** Coverage expansion 2 (audit gap 2): republish one student's portal snapshot, or all students with a link. */
+  publish_portal_snapshot: { studentId?: string; all?: boolean };
+  /** Coverage expansion 3 (audit gap 3): add ONE extra lesson (repeatWeeks is always 1). */
+  add_lesson: {
+    groupId: string;
+    date: string;
+    time: string;
+    durationMinutes?: number;
+    type?: 'online' | 'offline';
+    studentId?: string;
+    title?: string;
+  };
+  /** Coverage expansion 4 (audit gap 5): soft-delete ONE lesson (undo in recently-deleted). */
+  delete_lesson: { lessonId: string };
+  /**
+   * Coverage expansion 5 (audit gap 7): edit a group. sessionCount 1
+   * flips the group to per-lesson (the app's own updateGroup rule);
+   * schedule days/recurrence are NOT covered — they stay in the app
+   * (change_group_time covers the time of one weekday).
+   */
+  edit_group: {
+    groupId: string;
+    name?: string;
+    sessionCount?: number;
+    monthlyPackagePrice?: number;
+    pricePerSession?: number;
+    lessonDurationMinutes?: number;
+    zoomLink?: string;
+    meetLink?: string;
+  };
 }
 
 /**
@@ -653,6 +788,16 @@ export interface TeacherCommandContext {
   updateFullPaymentsStorage?: (
     updater: (allPayments: PaymentRecord[]) => PaymentRecord[],
   ) => Promise<PaymentRecord[]>;
+  /**
+   * generate_certificate (G2-A): the app's own certificate saver
+   * (AppContext addCertificate — the same record the modal saves before
+   * exporting the PDF). The executor saves FIRST, then exports the PDF
+   * from the saved record, exactly like CreateCertificateModal. Optional:
+   * executors fail honestly when it is absent.
+   */
+  addCertificate?: (
+    cert: Omit<CertificateRecord, 'id' | 'createdAt'> & { id?: string },
+  ) => CertificateRecord;
   /** Escape hatch: the whole AppContext value (typed as unknown here so this
    *  shared module never imports the context). */
   app: unknown;

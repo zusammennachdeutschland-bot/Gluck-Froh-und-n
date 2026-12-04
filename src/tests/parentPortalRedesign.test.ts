@@ -736,18 +736,85 @@ check('P0: snapshot hash is stable across lastUpdatedAt changes; content change 
   assert.notEqual(hashParentPortalSnapshot(changed), hashParentPortalSnapshot(base), 'a real content change must change the hash');
 });
 
-check('P0: publisher runs only on lesson save / cancel — no timer, no mount publish', () => {
+check('P0: publisher is event-triggered (no timer, no mount publish) — 12 trigger sites', () => {
   const hook = read('src/hooks/useParentPortalSnapshotPublisher.ts');
   assert.ok(!hook.includes('setInterval'), 'hook must not run on a timer');
   assert.ok(hook.includes('PORTAL_REPUBLISH_EVENT'), 'hook must listen for the republish event');
   assert.ok(hook.includes("window.addEventListener(PORTAL_REPUBLISH_EVENT"), 'hook must subscribe to the event');
   const ctx = read('src/context/AppContext.tsx');
-  // Exactly two trigger sites: end of saveLessonReport and end of cancelLesson.
-  assert.equal(ctx.split('requestPortalRepublish()').length - 1, 2, 'exactly two trigger sites (save + cancel)');
+  // Twelve trigger sites (2026-12-04 portal auto-update — was exactly two,
+  // save + cancel, before that): the payments setter (covers every payment
+  // mutation), updateStudent, moveStudent, moveStudentsBulk, updateGroup,
+  // addLesson, updateLesson, deleteLesson, deleteFutureGroupLessons,
+  // deleteAllGroupLessons, saveLessonReport, cancelLesson.
+  assert.equal(ctx.split('requestPortalRepublish()').length - 1, 12, 'exactly twelve trigger sites (see enumeration)');
   // Manual one-shot publishes stay: the teacher-pressed "update now"
   // buttons are not background triggers.
   const modal = read('src/components/StudentProfileModal.tsx');
   assert.ok(modal.includes('handlePortalPublishNow'), 'manual publish-now button kept');
+});
+
+// --- 10b. Portal auto-update (2026-12-04) ---------------------------------
+// Snapshots refresh after EVERY lesson-status or payment-status change —
+// not just on lesson save/cancel. All triggers go through the same
+// debounced + hash-deduped event pass; nothing publishes directly.
+function fnBody(src: string, startMarker: string): string {
+  const start = src.indexOf(startMarker);
+  assert.ok(start >= 0, `missing ${startMarker}`);
+  // Next top-level provider statement (exactly two-space indent) ends the body.
+  const next = src.indexOf('\n  const ', start + startMarker.length);
+  return next >= 0 ? src.slice(start, next) : src.slice(start);
+}
+
+check('P0-AUTO-1: payments setter is the central payment trigger; startup opts out', () => {
+  const ctx = read('src/context/AppContext.tsx');
+  const setter = fnBody(ctx, 'const updateFullPaymentsStorage = useCallback');
+  assert.ok(setter.includes('opts?: { skipPortalRepublish?: boolean }'), 'setter takes the opt-out flag');
+  assert.ok(setter.includes('if (!opts?.skipPortalRepublish)'), 'setter fires the event unless opted out');
+  assert.ok(setter.includes('requestPortalRepublish()'), 'setter dispatches the republish event');
+  // The one-time startup reconciliation is the ONLY load-time caller — it
+  // must opt out, or the hook's first pass (empty hash map) would
+  // republish every tokened student on every app start (P0 2026-11-30).
+  assert.equal(ctx.split('skipPortalRepublish: true').length - 1, 1, 'exactly one opt-out: the startup reconciliation');
+  assert.ok(ctx.includes('Startup reconciliation: opt OUT of the portal republish'), 'opt-out is documented at the call site');
+});
+
+check('P0-AUTO-2: every lesson/student/group mutation function triggers a republish', () => {
+  const ctx = read('src/context/AppContext.tsx');
+  const sites = [
+    'const updateStudent = useCallback',
+    'const moveStudent = useCallback',
+    'const moveStudentsBulk = useCallback',
+    'const updateGroup = useCallback',
+    'const addLesson = useCallback',
+    'const updateLesson = useCallback',
+    'const deleteLesson = useCallback',
+    'const deleteFutureGroupLessons = useCallback',
+    'const deleteAllGroupLessons = useCallback',
+    'const saveLessonReport = useCallback',
+    'const cancelLesson = useCallback'
+  ];
+  for (const marker of sites) {
+    const body = fnBody(ctx, marker);
+    assert.equal(body.split('requestPortalRepublish()').length - 1, 1, `${marker} must trigger exactly once`);
+  }
+  // addLesson fires only when a lesson was actually created.
+  const addLesson = fnBody(ctx, 'const addLesson = useCallback');
+  assert.ok(addLesson.includes('if (createdLessons.length > 0) requestPortalRepublish()'), 'addLesson triggers only on a real creation');
+});
+
+check('P0-AUTO-3: a pass that hits the quota cooldown arms a retry instead of dropping', () => {
+  const hook = read('src/hooks/useParentPortalSnapshotPublisher.ts');
+  const at = hook.indexOf('if (isFirestoreWriteQuotaExhaustedToday()) {');
+  assert.ok(at >= 0, 'hook checks the quota before a pass');
+  // Cooldown is 45s — the retry (60s) lands past it.
+  assert.ok(hook.slice(at, at + 400).includes('scheduleRetry(60 * 1000)'), 'quota early-return arms a 60s retry');
+});
+
+check('P0-AUTO-4: mutation paths trigger through the event only — never publish directly', () => {
+  const ctx = read('src/context/AppContext.tsx');
+  assert.ok(!ctx.includes('publishParentPortalSnapshot('), 'AppContext must never call the publisher directly');
+  assert.ok(!ctx.includes('publishParentPortalSnapshotForStudentNow'), 'no direct per-student publish from mutation paths');
 });
 
 check('P1-1: isAutoGeneratedLessonTitle guard — only empty / auto title may be overwritten', () => {

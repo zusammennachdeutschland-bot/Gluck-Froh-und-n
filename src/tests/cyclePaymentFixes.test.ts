@@ -316,7 +316,8 @@ check('P17 wiring: markCyclePaymentPaid falls back to an overlapping record inst
 
 check('P17 wiring: MCP record_payment refuses a same-day same-amount already-paid record', () => {
   const exec = read('src/services/teacherCommandExecutors.ts');
-  assert.ok(exec.includes('const alreadyRecorded = ctx.payments.find(p =>'), 'same-day guard must exist');
+  assert.ok(exec.includes('const alreadyRecorded = ctx.payments.find('), 'same-day guard must exist');
+  assert.ok(exec.includes("p.status === 'paid'"), 'guard must only match paid records');
   assert.ok(exec.includes('p.paidDate === today'), 'guard must match on the paid date');
   assert.ok(exec.includes('الدفع مسجَّل بالفعل'), 'refusal message must be present');
 });

@@ -8,7 +8,8 @@ import {
 import type { TeacherCommandServiceOverrides } from '../services/teacherCommandExecutors';
 import type { TeacherCommandContext, TeacherCommandDoc, TeacherCommandStatus, TeacherCommandType } from '../shared/teacherCommands';
 import type { Group, Lesson, PaymentRecord, Student } from '../types';
-import type { HomeworkAssignment } from '../shared/homeworkTypes';
+import type { CertificateRecord } from '../types';
+import type { HomeworkAssignment, HomeworkSubmission } from '../shared/homeworkTypes';
 import type { LernstudioSet } from '../types/lernstudio';
 import { enqueuePendingDispatchMessage, getPendingDispatchMessages } from '../utils/whatsappQueueUtils';
 import {
@@ -18,13 +19,22 @@ import {
 import { getGroupScheduleSlots, getDayNumber } from '../utils/scheduleUtils';
 import {
   buildLessonSlotSet,
+  checkOverlap,
   makeLessonSlotKey,
   deduplicateLessonList,
   resequenceScheduledLessonsAfterChange,
 } from '../utils/lessonUtils';
 import type { GroupWeeklySession } from '../types';
+import {
+  allocateAdvancePaymentFifo,
+  type AdvanceFifoAllocationResult,
+} from '../utils/paymentUtils';
+import {
+  calculateTotalHomeworkQuestions,
+  buildHomeworkShareUrl,
+} from '../shared/homeworkStorageSync';
 
-// Teacher command executors — all 17 commands, happy path + guards.
+// Teacher command executors — all write commands, happy path + guards.
 // Run with:
 //   NODE_OPTIONS=--max-old-space-size=2048 ./node_modules/.bin/tsx src/tests/teacherCommandExecutors.test.ts
 //
@@ -125,6 +135,26 @@ interface Spies {
   cancelCommands: string[];
   /** requestPortalRepublish calls. */
   republish: number[];
+  /** recordAdvancePayment delegation calls (record_payment FIFO path). */
+  recordAdvance: Array<Record<string, unknown>>;
+  /** Allocations computed by the recordAdvancePayment fake (real allocator). */
+  recordAdvanceAllocation: AdvanceFifoAllocationResult[];
+  /** Certificates saved via the addCertificate fake (generate_certificate). */
+  savedCerts: CertificateRecord[];
+  /** Course levels opened per student (open_level_for_student read-back). */
+  openLevels: Record<string, Array<'B1' | 'B2'>>;
+  /** Options passed to buildQueueMessageForStudent (prepare_parent_reports G1-B). */
+  queueMessageOptions: Array<Record<string, unknown>>;
+  /** (cycle, profile) passed to buildPaymentReminderMessage (reminder S1). */
+  reminderMessages: Array<{ cycle: unknown; profile: unknown }>;
+  /** Reports saved via the saveLessonReport fake (complete_lesson). */
+  savedReports: Array<{ lessonId: string; report: Record<string, unknown> }>;
+  /** Lessons created via the addLesson fake (add_lesson). */
+  addedLessons: Lesson[];
+  /** Lesson ids passed to the deleteLesson fake (delete_lesson). */
+  deletedLessons: string[];
+  /** Students passed to the snapshot-publish fake (publish_portal_snapshot). */
+  publishedSnapshots: Array<{ studentId: string; ownerUid: string }>;
 }
 
 interface CtxBundle {
@@ -136,6 +166,7 @@ interface CtxBundle {
   /** Current full payments list as the updateFullPaymentsStorage fake sees it. */
   paymentsStore: () => PaymentRecord[];
   cycles: Array<{
+    id: string;
     studentId: string;
     studentName: string;
     groupId: string;
@@ -144,6 +175,7 @@ interface CtxBundle {
     amountDue: number;
     lessonDates: string[];
     lessonIds: string[];
+    status: 'due' | 'not_yet';
   }>;
 }
 
@@ -159,6 +191,28 @@ function makeCtx(opts?: {
   cancelTargets?: Record<string, { status: TeacherCommandStatus }>;
   /** Build the ctx WITHOUT the updateFullPaymentsStorage seam. */
   noPaymentsSeam?: boolean;
+  /** Build the ctx WITHOUT the recordAdvancePayment seam (app field). */
+  noRecordAdvanceSeam?: boolean;
+  /** Build the ctx WITHOUT the addCertificate seam. */
+  noCertificateSeam?: boolean;
+  /** Make the downloadCertificatePDF fake report failure. */
+  certPdfFails?: boolean;
+  /** Make getLocalParentPortalToken return null (open_level G4-C). */
+  noPortalToken?: boolean;
+  /** Make the open-level read-back return [] (write did not land). */
+  openLevelReadBackFails?: boolean;
+  /** Local homework submissions (prepare_parent_reports G1-B). */
+  submissions?: HomeworkSubmission[];
+  /** Pending outbox entries for dedup (prepare/reminder). */
+  pendingOutbox?: Array<{ kind: string; studentId: string; lessonId?: string; dateStr: string; message: string; status: string }>;
+  /** Cycle ids already sent today (reminder S2). */
+  sentReminderCycleIds?: string[];
+  /** Build the ctx WITHOUT the saveLessonReport seam (complete_lesson). */
+  noSaveReportSeam?: boolean;
+  /** Make the snapshot-publish fake report failure. */
+  publishFails?: boolean;
+  /** Student ids whose local portal token is missing (publish all: skipped). */
+  tokenlessStudentIds?: string[];
 }): CtxBundle {
   const spies: Spies = {
     updateStudent: [],
@@ -183,6 +237,16 @@ function makeCtx(opts?: {
     paymentsWrites: [],
     cancelCommands: [],
     republish: [],
+    recordAdvance: [],
+    recordAdvanceAllocation: [],
+    savedCerts: [],
+    openLevels: {},
+    queueMessageOptions: [],
+    reminderMessages: [],
+    savedReports: [],
+    addedLessons: [],
+    deletedLessons: [],
+    publishedSnapshots: [],
   };
   const students: Student[] =
     opts?.students ??
@@ -237,8 +301,11 @@ function makeCtx(opts?: {
   ];
   const cycles: CtxBundle['cycles'] =
     opts?.cycles ?? [
-      { studentId: 's1', studentName: 'علي', groupId: 'g1', groupName: 'Freitag', cycleLength: 4, amountDue: 1600, lessonDates: ['2026-12-04'], lessonIds: ['l1'] },
+      { id: 'cyc_1', studentId: 's1', studentName: 'علي', groupId: 'g1', groupName: 'Freitag', cycleLength: 4, amountDue: 1600, lessonDates: ['2026-12-04'], lessonIds: ['l1'], status: 'due' },
     ];
+  const submissions: HomeworkSubmission[] = opts?.submissions ?? [];
+  const pendingOutbox = opts?.pendingOutbox ?? [];
+  const sentReminderCycleIds = new Set(opts?.sentReminderCycleIds ?? []);
   let hwCounter = 0;
   const services: TeacherCommandServiceOverrides = {
     saveLernstudioSet: (set) => {
@@ -259,15 +326,34 @@ function makeCtx(opts?: {
       return true;
     },
     getLocalAssignments: () => assignments,
-    buildQueueMessageForStudent: (student, lesson) => `تقرير ${student.name} بتاريخ ${lesson.date}`,
-    buildPaymentReminderMessage: (cycle) => `تذكير بالدفع: ${cycle.studentName} — ${cycle.amountDue} جنيه`,
+    getLocalSubmissions: () => submissions,
+    buildQueueMessageForStudent: (student, lesson, _profile, options) => {
+      spies.queueMessageOptions.push({ studentId: student.id, lessonId: lesson.id, ...(options as Record<string, unknown>) });
+      return `تقرير ${student.name} بتاريخ ${lesson.date}`;
+    },
+    buildPaymentReminderMessage: (cycle, profile) => {
+      spies.reminderMessages.push({ cycle, profile });
+      return `تذكير بالدفع: ${cycle.studentName} — ${cycle.amountDue} جنيه`;
+    },
+    getPendingDispatchMessages: () => pendingOutbox,
+    isPaymentReminderSent: (cycleId) => ({ isSent: sentReminderCycleIds.has(cycleId) }),
     getDuePaymentReminders: () => cycles,
+    // record_payment: the REAL FIFO allocator, so the executor's preview and
+    // the delegation fake compute exactly what the app computes.
+    allocateAdvancePaymentFifo: (input, payments, students, groups, lessons) =>
+      allocateAdvancePaymentFifo(input, payments, students, groups, lessons),
+    // create_homework: the REAL question-count calculator + share-link
+    // builder, so the executor's counts/links match the app exactly.
+    calculateTotalHomeworkQuestions: (wordsCount, questionTypes, questionTypeCounts, verbCount, grammarCount) =>
+      calculateTotalHomeworkQuestions(wordsCount, questionTypes, questionTypeCounts, verbCount, grammarCount),
+    buildHomeworkShareUrl: (hw) => buildHomeworkShareUrl(hw),
     enqueuePendingDispatchMessage: (entry) => {
       spies.enqueue.push(entry as unknown as Record<string, unknown>);
       return { ...entry, id: `pd_test_${spies.enqueue.length}`, createdAt: new Date().toISOString(), status: 'pending' };
     },
     downloadCertificatePDF: async (cert) => {
       spies.downloadCert.push(cert as unknown as Record<string, unknown>);
+      if (opts?.certPdfFails) return { success: false };
       return { success: true, path: '/certs/test.pdf' };
     },
     regenerateParentPortalToken: async (studentId) => {
@@ -276,11 +362,38 @@ function makeCtx(opts?: {
     },
     openCourseLevelForStudent: (studentId, level) => {
       spies.openLevel.push({ studentId, level });
+      const current = spies.openLevels[studentId] ?? [];
+      if (!current.includes(level as 'B1' | 'B2')) spies.openLevels[studentId] = [...current, level as 'B1' | 'B2'];
     },
+    getOpenCourseLevelsForStudent: (studentId) =>
+      opts?.openLevelReadBackFails ? [] : (spies.openLevels[studentId] ?? []),
+    getLocalParentPortalToken: (studentId) =>
+      (opts?.tokenlessStudentIds ?? []).includes(studentId) || opts?.noPortalToken ? null : 'tok_test_123456',
     findCourseLessonTitle: async () => 'Hallo! قابل آنا وبن',
     requestPortalRepublish: () => {
       spies.republish.push(1);
     },
+    // Coverage expansion 2: the snapshot-publish fake records the call
+    // and reports success unless publishFails is set; the bulk fake
+    // loops without pacing (the real runner sleeps ~300ms between
+    // students — the fake must not).
+    publishParentPortalSnapshotForStudentNow: async (student, _group, _lessons, _groups, _sessions, ownerUid) => {
+      spies.publishedSnapshots.push({ studentId: student.id, ownerUid });
+      return !opts?.publishFails;
+    },
+    runBulkPublish: async (items, publishOne) => {
+      let done = 0;
+      let failed = 0;
+      for (const item of items) {
+        const ok = await publishOne(item, () => {});
+        if (ok) done++;
+        else failed++;
+      }
+      return { done, failed, stoppedEarly: false, firstError: null };
+    },
+    // Coverage expansion 3: the REAL overlap check, so add_lesson
+    // conflicts behave exactly like the app.
+    checkLessonOverlap: (a, b) => checkOverlap(a, b),
     // Push 19: cancel fake mirrors the production Firestore read-then-write:
     // the target's live status is read from cancelTargets; only a
     // still-pending target is marked rejected.
@@ -333,7 +446,20 @@ function makeCtx(opts?: {
       const g = groups.find((x) => x.id === id);
       if (g) Object.assign(g, updates);
     },
-    addLesson: () => [],
+    addLesson: (data: Omit<Lesson, 'id' | 'sessionNumber' | 'totalSessionsInPackage'> & { id?: string }) => {
+      // Coverage expansion 3: the fake mirrors the app's addLesson —
+      // it materializes the lesson (id + session number) and appends it
+      // to the live list, so a second identical add conflicts.
+      const created = {
+        ...data,
+        id: data.id ?? `l_new_${spies.addedLessons.length + 1}`,
+        sessionNumber: 1,
+        totalSessionsInPackage: 4,
+      } as Lesson;
+      spies.addedLessons.push(created);
+      lessons.push(created);
+      return [created];
+    },
     updateLesson: (id: string, updates: Partial<Lesson>) => {
       spies.updateLesson.push({ id, updates });
       // Push 16: the executor verifies against ctx.lessons, so the spy
@@ -343,6 +469,13 @@ function makeCtx(opts?: {
     },
     cancelLesson: (lessonId: string, notes?: string) => {
       spies.cancelLesson.push({ lessonId, notes });
+    },
+    deleteLesson: (id: string) => {
+      // Coverage expansion 4: soft-delete mirror — marks the lesson
+      // deleted so findLesson (which excludes deleted) no longer sees it.
+      spies.deletedLessons.push(id);
+      const l = lessons.find((x) => x.id === id);
+      if (l) (l as Lesson).deleted = true;
     },
     deleteFutureGroupLessons: (groupId: string, fromDate: string) => {
       spies.deleteFuture.push({ groupId, fromDate });
@@ -361,13 +494,93 @@ function makeCtx(opts?: {
       return { ok: true };
     },
     updateFullPaymentsStorage,
+    ...(opts?.noCertificateSeam
+      ? {}
+      : {
+          addCertificate: (cert: Omit<CertificateRecord, 'id' | 'createdAt'>) => {
+            const rec = { ...cert, id: `cert_test_${spies.savedCerts.length + 1}`, createdAt: Date.now() } as CertificateRecord;
+            spies.savedCerts.push(rec);
+            return rec;
+          },
+        }),
     app: {
       teacherCommandServices: services,
       saveLernstudioSet: services.saveLernstudioSet,
       lernstudioSets: sets,
       profile: { displayNameAr: 'أ. عبد الرحمن' },
+      // Coverage expansion 1: the saveLessonReport fake records the
+      // report and applies the app's visible effect (completed + report).
+      ...(opts?.noSaveReportSeam
+        ? {}
+        : {
+            saveLessonReport: (lessonId: string, report: Record<string, unknown>) => {
+              spies.savedReports.push({ lessonId, report });
+              const l = lessons.find((x) => x.id === lessonId);
+              if (l) {
+                l.status = 'completed';
+                l.report = report as never;
+              }
+            },
+          }),
     },
   } as unknown as TeacherCommandContext;
+  if (!opts?.noRecordAdvanceSeam) {
+    // record_payment delegation fake — mirrors AppContext.recordAdvancePayment:
+    // runs the REAL FIFO allocator, persists via the stateful
+    // updateFullPaymentsStorage fake, and marks fully-settled lessons paid
+    // (studentPayments entry + all-group-students-paid rule, same shape as
+    // production). The treasury transaction has no observable seam here.
+    (ctx.app as Record<string, unknown>).recordAdvancePayment = (data: {
+      studentId: string;
+      studentName: string;
+      groupId: string;
+      groupName: string;
+      numberOfLessons: number;
+      amount: number;
+      accountId?: string;
+      notes?: string;
+    }) => {
+      spies.recordAdvance.push({ ...data });
+      const allocation = allocateAdvancePaymentFifo(
+        { ...data, todayStr: todayLocalDateStr() },
+        fullPayments.map((p) => ({ ...p })),
+        students,
+        groups,
+        lessons,
+      );
+      spies.recordAdvanceAllocation.push(allocation);
+      void updateFullPaymentsStorage(() => allocation.updatedPayments);
+      for (const lessonId of allocation.fullySettledLessonIds) {
+        const lesson = lessons.find((l) => l.id === lessonId);
+        if (!lesson) continue;
+        const existingSp = (lesson.studentPayments as Record<string, { amountDue?: number } | undefined> | undefined)?.[data.studentId];
+        const updatedStudentPayments = {
+          ...(lesson.studentPayments || {}),
+          [data.studentId]: {
+            studentId: data.studentId,
+            studentName: data.studentName,
+            paymentStatus: 'paid' as const,
+            amountPaid: existingSp?.amountDue || lesson.amountDue || 0,
+            amountDue: existingSp?.amountDue || lesson.amountDue || 0,
+          },
+        };
+        const groupSts = students.filter(
+          (s) => s.groupId === lesson.groupId && !s.deleted && (s as Student).status !== 'archived',
+        );
+        const allPaid =
+          !lesson.groupId ||
+          (groupSts.length > 0 &&
+            groupSts.every(
+              (gst) =>
+                (updatedStudentPayments as Record<string, { paymentStatus?: string }>)[gst.id]?.paymentStatus === 'paid',
+            ));
+        ctx.updateLesson(lesson.id, {
+          paymentStatus: lesson.groupId ? (allPaid ? 'paid' : 'partial') : 'paid',
+          studentPayments: updatedStudentPayments,
+        } as Partial<Lesson>);
+      }
+    };
+  }
   return { ctx, spies, services, sets, assignments, cycles, paymentsStore: () => fullPayments };
 }
 
@@ -1013,6 +1226,57 @@ await check('change_group_time: G3 — UNCHANGED weekday (Saturday) lessons surv
 });
 
 /* ----------------------------------------------------- record_payment */
+
+// Four completed lessons = one full 4-lesson cycle for s1. The REAL
+// calculateDuePaymentCycles (used by the recordAdvancePayment fake) only
+// emits a due cycle for a COMPLETE cycle — a single completed lesson
+// emits nothing — so delegation tests need real cycle fixtures, not just
+// the getDuePaymentReminders fake.
+function makeCycleLessons(): Lesson[] {
+  const dates = ['2026-11-06', '2026-11-13', '2026-11-20', '2026-11-27'];
+  return dates.map((date, i) =>
+    makeLesson({
+      id: `c${i + 1}`,
+      date,
+      groupId: 'g1',
+      status: 'completed',
+      sessionNumber: i + 1,
+      totalSessionsInPackage: 4,
+      report: { studentAttendance: { s1: 'present' } } as never,
+    }),
+  );
+}
+function makeTwoCycleLessons(): Lesson[] {
+  const dates = ['2026-10-02', '2026-10-09', '2026-10-16', '2026-10-23', '2026-10-30', '2026-11-06', '2026-11-13', '2026-11-20'];
+  return dates.map((date, i) =>
+    makeLesson({
+      id: `c${i + 1}`,
+      date,
+      groupId: 'g1',
+      status: 'completed',
+      sessionNumber: i + 1,
+      totalSessionsInPackage: 4,
+      report: { studentAttendance: { s1: 'present' } } as never,
+    }),
+  );
+}
+function cycleFake(lessonIds: string[], amountDue = 1600, id = 'cyc_1') {
+  return [
+    {
+      id,
+      studentId: 's1',
+      studentName: 'علي',
+      groupId: 'g1',
+      groupName: 'Freitag',
+      cycleLength: 4,
+      amountDue,
+      lessonDates: ['2026-11-06', '2026-11-13', '2026-11-20', '2026-11-27'],
+      lessonIds,
+      status: 'due' as const,
+    },
+  ];
+}
+
 await check('record_payment: amount 0 fails and calls NO payment function', async () => {
   const { ctx, spies } = makeCtx();
   const res = await executeTeacherCommand(makeCmd('record_payment', { studentId: 's1', amount: 0 }), ctx);
@@ -1021,6 +1285,8 @@ await check('record_payment: amount 0 fails and calls NO payment function', asyn
   assert.equal(spies.markCycle.length, 0);
   assert.equal(spies.addPaymentRecord.length, 0);
   assert.equal(spies.recordPayment.length, 0);
+  assert.equal(spies.recordAdvance.length, 0);
+  assert.equal(spies.paymentsWrites.length, 0);
 });
 
 await check('record_payment: NaN amount fails and calls NO payment function', async () => {
@@ -1029,30 +1295,61 @@ await check('record_payment: NaN amount fails and calls NO payment function', as
   assert.equal(res.ok, false);
   assert.equal(spies.markCycle.length, 0);
   assert.equal(spies.addPaymentRecord.length, 0);
+  assert.equal(spies.recordAdvance.length, 0);
 });
 
-await check('record_payment: open cycle record settles via markCyclePaymentPaid', async () => {
-  const { ctx, spies } = makeCtx();
+await check('record_payment: open cycle record settles FIFO via recordAdvancePayment (R2/R3)', async () => {
+  const { ctx, spies, paymentsStore } = makeCtx({
+    lessons: makeCycleLessons(),
+    payments: [makePayment({ id: 'p1', studentId: 's1', amountDue: 1600, status: 'pending', lessonIds: ['c1', 'c2', 'c3', 'c4'], lessonDates: ['2026-11-06'] })],
+    cycles: cycleFake(['c1', 'c2', 'c3', 'c4']),
+  });
   const res = await executeTeacherCommand(makeCmd('record_payment', { studentId: 's1', amount: 1600, method: 'cash' }), ctx);
   assert.equal(res.ok, true);
-  assert.equal(spies.markCycle.length, 1);
-  assert.equal(spies.markCycle[0].amountPaid, 1600);
-  assert.equal(spies.markCycle[0].amountDue, 1600);
-  assert.equal(spies.markCycle[0].existingPaymentRecordId, 'p1');
+  assert.equal(spies.recordAdvance.length, 1);
+  assert.equal(spies.recordAdvance[0].amount, 1600);
+  assert.equal(spies.recordAdvance[0].numberOfLessons, 0);
+  assert.equal(spies.recordAdvanceAllocation[0].allocatedToDebtAmount, 1600);
+  assert.equal(spies.recordAdvanceAllocation[0].excessAdvanceAmount, 0);
+  const stored = paymentsStore();
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].status, 'paid');
+  assert.equal(stored[0].amountPaid, 1600);
+  assert.equal(stored[0].remainingBalance, 0);
+  assert.equal(spies.markCycle.length, 0);
   assert.equal(spies.addPaymentRecord.length, 0);
   assert.equal(spies.recordPayment.length, 0);
-  assert.match(res.message, /1600/);
+  assert.match(res.message, /سدّد 1600/);
 });
 
-await check('record_payment: no open record creates a standalone paid record', async () => {
-  const { ctx, spies } = makeCtx({ payments: [] });
+await check('record_payment: no open record but a due cycle exists — FIFO materializes it, no orphan record (R1)', async () => {
+  const { ctx, spies, paymentsStore } = makeCtx({
+    lessons: makeCycleLessons(),
+    payments: [],
+    cycles: cycleFake(['c1', 'c2', 'c3', 'c4']),
+  });
   const res = await executeTeacherCommand(makeCmd('record_payment', { studentId: 's1', amount: 400 }), ctx);
   assert.equal(res.ok, true);
-  assert.equal(spies.addPaymentRecord.length, 1);
-  assert.equal(spies.addPaymentRecord[0].status, 'paid');
-  assert.equal(spies.addPaymentRecord[0].amountPaid, 400);
-  assert.equal(spies.addPaymentRecord[0].amountDue, 400);
-  assert.equal(spies.markCycle.length, 0);
+  assert.equal(spies.recordAdvance.length, 1);
+  const stored = paymentsStore();
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].status, 'partial');
+  assert.equal(stored[0].amountPaid, 400);
+  assert.equal(stored[0].amountDue, 1600);
+  assert.deepEqual(stored[0].lessonIds, ['c1', 'c2', 'c3', 'c4']);
+  // No orphan: no paid record with no lessons and an invented amountDue.
+  assert.equal(stored.filter((p) => (p.lessonIds?.length ?? 0) === 0 && p.status === 'paid').length, 0);
+  assert.equal(spies.addPaymentRecord.length, 0);
+});
+
+await check('record_payment: no due cycle and no open debt refuses — nothing recorded (R1)', async () => {
+  const { ctx, spies } = makeCtx({ payments: [], cycles: [] });
+  const res = await executeTeacherCommand(makeCmd('record_payment', { studentId: 's1', amount: 400 }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message || '', /لا يوجد مبلغ مستحق/);
+  assert.equal(spies.recordAdvance.length, 0);
+  assert.equal(spies.paymentsWrites.length, 0);
+  assert.equal(spies.addPaymentRecord.length, 0);
 });
 
 await check('record_payment: already-paid same amount TODAY refuses — no second record (push 17)', async () => {
@@ -1066,26 +1363,123 @@ await check('record_payment: already-paid same amount TODAY refuses — no secon
   assert.equal(spies.addPaymentRecord.length, 0);
   assert.equal(spies.markCycle.length, 0);
   assert.equal(spies.recordPayment.length, 0);
+  assert.equal(spies.recordAdvance.length, 0);
 });
 
-await check('record_payment: same amount paid on ANOTHER day still creates a record (guard is same-day only)', async () => {
-  const { ctx, spies } = makeCtx({
-    payments: [makePayment({ id: 'p_paid', studentId: 's1', amountDue: 400, amountPaid: 400, status: 'paid', paidDate: '2026-11-30', lessonIds: ['l1'], lessonDates: ['2026-11-30'] })]
+await check('record_payment: same amount paid on ANOTHER day still settles the due cycle', async () => {
+  const { ctx, spies, paymentsStore } = makeCtx({
+    lessons: makeCycleLessons(),
+    payments: [
+      makePayment({ id: 'p_paid', studentId: 's1', amountDue: 400, amountPaid: 400, status: 'paid', paidDate: '2026-11-30', lessonIds: ['l1'], lessonDates: ['2026-11-30'] }),
+      makePayment({ id: 'p1', studentId: 's1', amountDue: 1600, status: 'pending', lessonIds: ['c1', 'c2', 'c3', 'c4'], lessonDates: ['2026-11-06'] }),
+    ],
+    cycles: cycleFake(['c1', 'c2', 'c3', 'c4']),
   });
   const res = await executeTeacherCommand(makeCmd('record_payment', { studentId: 's1', amount: 400 }), ctx);
   assert.equal(res.ok, true);
-  assert.equal(spies.addPaymentRecord.length, 1);
+  assert.equal(spies.recordAdvance.length, 1);
+  assert.equal(spies.recordAdvanceAllocation[0].allocatedToDebtAmount, 400);
+  const stored = paymentsStore().find((p) => p.id === 'p1')!;
+  assert.equal(stored.status, 'partial');
+  assert.equal(stored.amountPaid, 400);
+  assert.equal(spies.addPaymentRecord.length, 0);
 });
 
-await check('record_payment: different amount paid today still creates a record (guard is same-amount only)', async () => {
+await check('record_payment: different amount paid today still settles (guard is same-amount only)', async () => {
   const today = todayLocalDateStr();
-  const { ctx, spies } = makeCtx({
-    payments: [makePayment({ id: 'p_paid', studentId: 's1', amountDue: 400, amountPaid: 400, status: 'paid', paidDate: today, lessonIds: ['l1'], lessonDates: ['2026-12-04'] })]
+  const { ctx, spies, paymentsStore } = makeCtx({
+    lessons: makeCycleLessons(),
+    payments: [
+      makePayment({ id: 'p_paid', studentId: 's1', amountDue: 400, amountPaid: 400, status: 'paid', paidDate: today, lessonIds: ['l1'], lessonDates: ['2026-12-04'] }),
+      makePayment({ id: 'p1', studentId: 's1', amountDue: 1600, status: 'pending', lessonIds: ['c1', 'c2', 'c3', 'c4'], lessonDates: ['2026-11-06'] }),
+    ],
+    cycles: cycleFake(['c1', 'c2', 'c3', 'c4']),
   });
   const res = await executeTeacherCommand(makeCmd('record_payment', { studentId: 's1', amount: 500 }), ctx);
   assert.equal(res.ok, true);
-  assert.equal(spies.addPaymentRecord.length, 1);
-  assert.equal(spies.addPaymentRecord[0].amountPaid, 500);
+  assert.equal(spies.recordAdvance.length, 1);
+  const stored = paymentsStore().find((p) => p.id === 'p1')!;
+  assert.equal(stored.status, 'partial');
+  assert.equal(stored.amountPaid, 500);
+  assert.equal(spies.addPaymentRecord.length, 0);
+});
+
+await check('record_payment: overpayment settles oldest first, excess becomes advance credit (R2)', async () => {
+  const { ctx, spies, paymentsStore } = makeCtx({
+    lessons: makeTwoCycleLessons(),
+    payments: [
+      makePayment({ id: 'p_old', studentId: 's1', amountDue: 1600, status: 'pending', dueDate: '2026-10-02', lessonIds: ['c1', 'c2', 'c3', 'c4'], lessonDates: ['2026-10-02'] }),
+      makePayment({ id: 'p_new', studentId: 's1', amountDue: 1600, status: 'pending', dueDate: '2026-11-06', lessonIds: ['c5', 'c6', 'c7', 'c8'], lessonDates: ['2026-11-06'] }),
+    ],
+    cycles: [
+      ...cycleFake(['c1', 'c2', 'c3', 'c4']),
+      {
+        id: 'cyc_2',
+        studentId: 's1',
+        studentName: 'علي',
+        groupId: 'g1',
+        groupName: 'Freitag',
+        cycleLength: 4,
+        amountDue: 1600,
+        lessonDates: ['2026-10-30', '2026-11-06', '2026-11-13', '2026-11-20'],
+        lessonIds: ['c5', 'c6', 'c7', 'c8'],
+        status: 'due' as const,
+      },
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('record_payment', { studentId: 's1', amount: 3600 }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.recordAdvance.length, 1);
+  assert.equal(spies.recordAdvanceAllocation[0].allocatedToDebtAmount, 3200);
+  assert.equal(spies.recordAdvanceAllocation[0].excessAdvanceAmount, 400);
+  assert.equal(spies.recordAdvanceAllocation[0].excessAdvanceLessons, 1);
+  const stored = paymentsStore();
+  assert.equal(stored.find((p) => p.id === 'p_old')?.status, 'paid');
+  assert.equal(stored.find((p) => p.id === 'p_new')?.status, 'paid');
+  const advance = stored.find((p) => p.paymentType === 'advance_payment');
+  assert.ok(advance);
+  assert.equal(advance!.amountPaid, 400);
+  assert.equal(advance!.bundleSize, 1);
+  assert.match(res.message, /رصيد مقدّم/);
+  assert.match(res.message, /400/);
+});
+
+await check('record_payment: partial on a pending record is preserved, never zeroed (R7)', async () => {
+  const { ctx, spies, paymentsStore } = makeCtx({
+    lessons: makeCycleLessons(),
+    payments: [makePayment({ id: 'p1', studentId: 's1', amountDue: 1600, amountPaid: 500, status: 'pending', lessonIds: ['c1', 'c2', 'c3', 'c4'], lessonDates: ['2026-11-06'] })],
+    cycles: cycleFake(['c1', 'c2', 'c3', 'c4']),
+  });
+  const res = await executeTeacherCommand(makeCmd('record_payment', { studentId: 's1', amount: 1100 }), ctx);
+  assert.equal(res.ok, true);
+  const stored = paymentsStore().find((p) => p.id === 'p1')!;
+  assert.equal(stored.amountPaid, 1600);
+  assert.equal(stored.status, 'paid');
+  assert.equal(stored.remainingBalance, 0);
+  assert.equal(spies.recordAdvance.length, 1);
+});
+
+await check('record_payment: archived student refuses', async () => {
+  const { ctx, spies } = makeCtx({
+    students: [makeStudent({ id: 's1', name: 'علي', grade: 'Grade 6', groupId: 'g1', status: 'archived' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('record_payment', { studentId: 's1', amount: 100 }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message || '', /مؤرشف/);
+  assert.equal(spies.recordAdvance.length, 0);
+});
+
+await check('record_payment: recordAdvancePayment seam absent fails honestly', async () => {
+  const { ctx, spies } = makeCtx({
+    noRecordAdvanceSeam: true,
+    lessons: makeCycleLessons(),
+    payments: [makePayment({ id: 'p1', studentId: 's1', amountDue: 1600, status: 'pending', lessonIds: ['c1', 'c2', 'c3', 'c4'], lessonDates: ['2026-11-06'] })],
+    cycles: cycleFake(['c1', 'c2', 'c3', 'c4']),
+  });
+  const res = await executeTeacherCommand(makeCmd('record_payment', { studentId: 's1', amount: 1600 }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message || '', /غير متاح/);
+  assert.equal(spies.paymentsWrites.length, 0);
 });
 
 await check('record_payment: unknown student fails', async () => {
@@ -1094,13 +1488,14 @@ await check('record_payment: unknown student fails', async () => {
   assert.equal(res.ok, false);
   assert.equal(spies.markCycle.length, 0);
   assert.equal(spies.addPaymentRecord.length, 0);
+  assert.equal(spies.recordAdvance.length, 0);
 });
 
 /* ----------------------------------------------------- create_homework */
-await check('create_homework: group assignment via the app save path', async () => {
+await check('create_homework: group assignment via the app save path (G4/G5/G8)', async () => {
   const { ctx, spies } = makeCtx();
   const res = await executeTeacherCommand(
-    makeCmd('create_homework', { groupId: 'g1', setId: 'set1', dueDate: '2026-12-10', title: 'واجب الكلمات' }),
+    makeCmd('create_homework', { groupId: 'g1', setId: 'set1', title: 'واجب الكلمات' }),
     ctx,
   );
   assert.equal(res.ok, true);
@@ -1108,10 +1503,83 @@ await check('create_homework: group assignment via the app save path', async () 
   const hw = spies.saveAssignment[0];
   assert.equal(hw.setId, 'set1');
   assert.equal(hw.groupId, 'g1');
-  assert.equal(hw.dueDate, '2026-12-10');
   assert.equal(hw.assignedStudents?.length, 4);
   assert.equal(hw.contentSource, 'vocab');
-  assert.match(res.message, /hw_test_1/);
+  // G4: 2 words × 7 default question types = 14, not the item count (2).
+  assert.equal(hw.questionCount, 14);
+  assert.equal(hw.targetQuestionCount, 14);
+  // G5: the app default is unlimited attempts (0), not 3.
+  assert.equal(hw.maxAttempts, 0);
+  // G1: no dueDate, no deadline — the homework stays open.
+  assert.equal(hw.dueDate, undefined);
+  assert.equal(hw.deadline, undefined);
+  // G8: the share link comes back in the message.
+  assert.match(res.message, /Herr-Abdul-rahman\/ABC1234/);
+});
+
+await check('create_homework: dueDate is refused — MCP homework has no deadline (G1/G7)', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeCmd('create_homework', { groupId: 'g1', setId: 'set1', dueDate: '2026-12-10', title: 'واجب الكلمات' }),
+    ctx,
+  );
+  assert.equal(res.ok, false);
+  assert.match(res.message || '', /بدون ميعاد تسليم/);
+  assert.equal(spies.saveAssignment.length, 0);
+});
+
+await check('create_homework: grammar set refused (G2)', async () => {
+  const { ctx, spies } = makeCtx({
+    sets: [{ id: 'setG', title: 'قواعد', level: 'A1', setKind: 'grammar', items: [{ id: 'w1', german: 'der', arabic: 'ال' }] } as never],
+  });
+  const res = await executeTeacherCommand(makeCmd('create_homework', { groupId: 'g1', setId: 'setG' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message || '', /قواعد/);
+  assert.equal(spies.saveAssignment.length, 0);
+});
+
+await check('create_homework: verb set refused (G3)', async () => {
+  const { ctx, spies } = makeCtx({
+    sets: [{ id: 'setV', title: 'أفعال', level: 'A1', setKind: 'verb_group', items: [{ id: 'w1', german: 'sein', arabic: 'يكون' }] } as never],
+  });
+  const res = await executeTeacherCommand(makeCmd('create_homework', { groupId: 'g1', setId: 'setV' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message || '', /أفعال/);
+  assert.equal(spies.saveAssignment.length, 0);
+});
+
+await check('create_homework: empty set refused — no 0-question homework', async () => {
+  const { ctx, spies } = makeCtx({
+    sets: [{ id: 'setE', title: 'فارغ', level: 'A1', setKind: 'vocab', items: [] } as never],
+  });
+  const res = await executeTeacherCommand(makeCmd('create_homework', { groupId: 'g1', setId: 'setE' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message || '', /فارغ/);
+  assert.equal(spies.saveAssignment.length, 0);
+});
+
+await check('create_homework: studentIds from different groups refused (G6)', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(makeCmd('create_homework', { studentIds: ['s1', 's5'], setId: 'set1' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message || '', /مجموعات مختلفة/);
+  assert.equal(spies.saveAssignment.length, 0);
+});
+
+await check('create_homework: archived student excluded from a group audience (G6)', async () => {
+  const { ctx, spies } = makeCtx({
+    students: [
+      makeStudent({ id: 's1', name: 'علي', grade: 'Grade 6', groupId: 'g1', status: 'archived' }),
+      makeStudent({ id: 's2', name: 'سارة', grade: 'Grade 12', groupId: 'g1' }),
+      makeStudent({ id: 's3', name: 'عمر', grade: 'A1', groupId: 'g1' }),
+      makeStudent({ id: 's4', name: 'ليلى', grade: 'Klasse 5', groupId: 'g1' }),
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('create_homework', { groupId: 'g1', setId: 'set1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.saveAssignment.length, 1);
+  assert.equal(spies.saveAssignment[0].assignedStudents?.length, 3);
+  assert.equal(spies.saveAssignment[0].assignedStudents?.some((s: { id: string }) => s.id === 's1'), false);
 });
 
 await check('create_homework: unknown set fails with zero saves', async () => {
@@ -1164,6 +1632,13 @@ await check('cancel_lesson: already-cancelled fails with zero calls', async () =
   assert.equal(spies.cancelLesson.length, 0);
 });
 
+await check('cancel_lesson: completed lesson fails with zero calls (G7)', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(makeCmd('cancel_lesson', { lessonId: 'l2' }), ctx);
+  assert.equal(res.ok, false);
+  assert.equal(spies.cancelLesson.length, 0);
+});
+
 /* ---------------------------------------------------------- add_student */
 await check('add_student: creates with parent phone, id in message', async () => {
   const { ctx, spies } = makeCtx();
@@ -1212,6 +1687,77 @@ await check('prepare_parent_reports: queues one report per student, sends nothin
   assert.match(res.message, /لم يُرسل/);
 });
 
+await check('prepare_parent_reports: already-queued reports are skipped, not re-queued (G1-A)', async () => {
+  const { ctx, spies } = makeCtx({
+    lessons: [
+      makeLesson({ id: 'l1', date: '2026-12-04', groupId: 'g1', status: 'scheduled' }),
+      makeLesson({ id: 'l4', date: '2026-12-04', groupId: 'g1', status: 'scheduled', time: '17:00' }),
+    ],
+    pendingOutbox: [
+      { kind: 'parent_report', studentId: 's1', lessonId: 'l1', dateStr: '2026-12-04', message: 'تقرير علي', status: 'pending' },
+      { kind: 'parent_report', studentId: 's2', lessonId: 'l1', dateStr: '2026-12-04', message: 'تقرير سارة', status: 'pending' },
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('prepare_parent_reports', { groupId: 'g1', date: '2026-12-04' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.enqueue.length, 2);
+  assert.deepEqual(spies.enqueue.map((e) => e.studentId).sort(), ['s3', 's4']);
+  assert.match(res.message, /تم تخطي 2 تقريراً/);
+});
+
+await check('prepare_parent_reports: all reports already queued — nothing new, honest message (G1-A)', async () => {
+  const { ctx, spies } = makeCtx({
+    lessons: [makeLesson({ id: 'l1', date: '2026-12-04', groupId: 'g1', status: 'scheduled' })],
+    pendingOutbox: [
+      { kind: 'parent_report', studentId: 's1', lessonId: 'l1', dateStr: '2026-12-04', message: 'تقرير علي', status: 'pending' },
+      { kind: 'parent_report', studentId: 's2', lessonId: 'l1', dateStr: '2026-12-04', message: 'تقرير سارة', status: 'pending' },
+      { kind: 'parent_report', studentId: 's3', lessonId: 'l1', dateStr: '2026-12-04', message: 'تقرير عمر', status: 'pending' },
+      { kind: 'parent_report', studentId: 's4', lessonId: 'l1', dateStr: '2026-12-04', message: 'تقرير ليلى', status: 'pending' },
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('prepare_parent_reports', { groupId: 'g1', date: '2026-12-04' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.enqueue.length, 0);
+  assert.match(res.message, /موجودة في طابور الإرسال بالفعل/);
+});
+
+await check('prepare_parent_reports: report carries the online homework link + previous results (G1-B)', async () => {
+  const { ctx, spies } = makeCtx({
+    lessons: [
+      makeLesson({
+        id: 'l1',
+        date: '2026-12-04',
+        groupId: 'g1',
+        status: 'completed',
+        report: { studentAttendance: { s1: 'present' }, onlineHomeworkAssignmentId: 'hw_cur', onlineHomeworkTitle: 'واجب الحروف' } as never,
+      }),
+      makeLesson({
+        id: 'l0',
+        date: '2026-11-27',
+        groupId: 'g1',
+        status: 'completed',
+        report: { studentAttendance: { s1: 'present' }, onlineHomeworkAssignmentId: 'hw_prev', onlineHomeworkTitle: 'واجب الأرقام' } as never,
+      }),
+    ],
+    assignments: [
+      { id: 'hw_cur', title: 'واجب الحروف', shortId: 'ABC1234', shareToken: 'tok_cur', groupId: 'g1', setSnapshot: {}, allowedGameModes: [], questionCount: 14, maxAttempts: 0, allowReplay: true, isActive: true, createdAt: '', createdBy: 'Teacher' } as HomeworkAssignment,
+      { id: 'hw_prev', title: 'واجب الأرقام', shortId: 'DEF5678', shareToken: 'tok_prev', groupId: 'g1', setSnapshot: {}, allowedGameModes: [], questionCount: 14, maxAttempts: 0, allowReplay: true, isActive: true, createdAt: '', createdBy: 'Teacher' } as HomeworkAssignment,
+    ],
+    submissions: [
+      { id: 'sub1', assignmentId: 'hw_prev', studentId: 's1', studentName: 'علي', status: 'completed', correctAnswersCount: 8, totalQuestions: 10, updatedAt: '2026-11-27T18:00:00.000Z' } as HomeworkSubmission,
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('prepare_parent_reports', { groupId: 'g1', date: '2026-12-04' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.enqueue.length, 4);
+  const s1Options = spies.queueMessageOptions.find((o) => o.studentId === 's1');
+  assert.ok(s1Options);
+  assert.equal(s1Options.onlineHomeworkTitle, 'واجب الحروف');
+  assert.match(String(s1Options.onlineHomeworkShareUrl || ''), /ABC1234/);
+  assert.ok(Array.isArray(s1Options.previousOnlineResultLines));
+  assert.ok((s1Options.previousOnlineResultLines as string[]).length > 0);
+});
+
 await check('prepare_parent_reports: no lessons on the date fails', async () => {
   const { ctx, spies } = makeCtx();
   const res = await executeTeacherCommand(makeCmd('prepare_parent_reports', { date: '2026-12-25' }), ctx);
@@ -1220,7 +1766,7 @@ await check('prepare_parent_reports: no lessons on the date fails', async () => 
 });
 
 /* ------------------------------------------------- generate_certificate */
-await check('generate_certificate: builds PDF only, perfect attendance picked', async () => {
+await check('generate_certificate: saves the record FIRST, then builds the PDF from it (G2-A)', async () => {
   const { ctx, spies } = makeCtx({
     lessons: [
       makeLesson({ id: 'l2', date: '2026-12-03', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present' } } as never }),
@@ -1229,14 +1775,55 @@ await check('generate_certificate: builds PDF only, perfect attendance picked', 
   });
   const res = await executeTeacherCommand(makeCmd('generate_certificate', { studentId: 's1' }), ctx);
   assert.equal(res.ok, true);
+  assert.equal(spies.savedCerts.length, 1);
   assert.equal(spies.downloadCert.length, 1);
-  const cert = spies.downloadCert[0];
-  assert.equal(cert.studentId, 's1');
-  assert.equal(cert.certificateType, 'perfect_attendance');
-  assert.equal(cert.language, 'de');
-  assert.equal(cert.recipientName, 'Ali Ahmed');
-  assert.equal(cert.courseOrLevelTitle, 'Deutschkurs A1.2');
+  const saved = spies.savedCerts[0];
+  assert.equal(saved.studentId, 's1');
+  assert.equal(saved.certificateType, 'perfect_attendance');
+  assert.equal(saved.language, 'de');
+  assert.equal(saved.recipientName, 'Ali Ahmed');
+  assert.equal(saved.courseOrLevelTitle, 'Deutschkurs A1.2');
+  assert.ok(saved.id);
+  // The PDF is exported from the SAVED record, not from an unsaved draft.
+  assert.equal(spies.downloadCert[0].id, saved.id);
+  assert.match(res.message, /حُفظت في سجل الشهادات/);
   assert.match(res.message, /لم تُرسل/);
+});
+
+await check('generate_certificate: student missing from a lesson map is NOT counted present (G2-B)', async () => {
+  const { ctx, spies } = makeCtx({
+    lessons: [
+      // s1 is missing from this map (joined the group later) — the old
+      // inline formula counted it present via the lesson-wide fallback.
+      makeLesson({ id: 'l2', date: '2026-12-03', groupId: 'g1', status: 'completed', report: { studentAttendance: { s2: 'present' } } as never }),
+      makeLesson({ id: 'l2b', date: '2026-12-01', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'absent' } } as never }),
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('generate_certificate', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.savedCerts.length, 1);
+  // Only the lesson that names s1 counts: 0 attended of 1 (old code: 50% (1/2)).
+  assert.equal(spies.savedCerts[0].gradeOrScore, '0% (0/1)');
+  assert.equal(spies.savedCerts[0].certificateType, 'achievement');
+});
+
+await check('generate_certificate: no addCertificate seam fails honestly, no PDF built', async () => {
+  const { ctx, spies } = makeCtx({ noCertificateSeam: true });
+  const res = await executeTeacherCommand(makeCmd('generate_certificate', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message || '', /غير متاح/);
+  assert.equal(spies.downloadCert.length, 0);
+  assert.equal(spies.savedCerts.length, 0);
+});
+
+await check('generate_certificate: PDF export fails after save — record kept, honest message', async () => {
+  const { ctx, spies } = makeCtx({ certPdfFails: true });
+  const res = await executeTeacherCommand(makeCmd('generate_certificate', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message || '', /تم حفظ الشهادة في سجل الشهادات/);
+  assert.match(res.message || '', /تعذّر إنشاء ملف PDF/);
+  assert.equal(spies.savedCerts.length, 1);
+  assert.equal(spies.downloadCert.length, 1);
 });
 
 await check('generate_certificate: unknown student fails', async () => {
@@ -1244,6 +1831,7 @@ await check('generate_certificate: unknown student fails', async () => {
   const res = await executeTeacherCommand(makeCmd('generate_certificate', { studentId: 'ghost' }), ctx);
   assert.equal(res.ok, false);
   assert.equal(spies.downloadCert.length, 0);
+  assert.equal(spies.savedCerts.length, 0);
 });
 
 /* ------------------------------------------------- move_student_to_group */
@@ -1265,56 +1853,81 @@ await check('move_student_to_group: unknown ids fail', async () => {
 });
 
 /* -------------------------------------------------- assign_course_lesson */
-await check('assign_course_lesson: creates a course_lesson assignment', async () => {
+// DISABLED (item 4): the tool is removed from the MCP server list, and the
+// executor refuses even a stale queued doc — the course player has no
+// course_lesson branch yet (portal-course Phase 3).
+await check('assign_course_lesson: DISABLED — refuses, nothing saved', async () => {
   const { ctx, spies } = makeCtx();
   const res = await executeTeacherCommand(makeCmd('assign_course_lesson', { groupId: 'g1', lessonId: 'l351' }), ctx);
-  assert.equal(res.ok, true);
-  assert.equal(spies.saveAssignment.length, 1);
-  const hw = spies.saveAssignment[0];
-  assert.equal(hw.contentSource, 'course_lesson');
-  assert.equal(hw.courseLessonId, 'l351');
-  assert.match(hw.title, /Hallo/);
-  assert.match(res.message, /hw_test_1/);
-});
-
-await check('assign_course_lesson: bad lesson id fails', async () => {
-  const { ctx, spies } = makeCtx();
-  const res = await executeTeacherCommand(makeCmd('assign_course_lesson', { groupId: 'g1', lessonId: 'xyz' }), ctx);
   assert.equal(res.ok, false);
+  assert.match(res.message || '', /موقوف مؤقتاً/);
   assert.equal(spies.saveAssignment.length, 0);
 });
 
-await check('assign_course_lesson: no student or group fails', async () => {
+await check('assign_course_lesson: DISABLED — refuses a bad lesson id too (no validation leak)', async () => {
   const { ctx, spies } = makeCtx();
-  const res = await executeTeacherCommand(makeCmd('assign_course_lesson', { lessonId: 'l351' }), ctx);
+  const res = await executeTeacherCommand(makeCmd('assign_course_lesson', { groupId: 'g1', lessonId: 'xyz' }), ctx);
   assert.equal(res.ok, false);
+  assert.match(res.message || '', /موقوف مؤقتاً/);
   assert.equal(spies.saveAssignment.length, 0);
 });
 
 /* -------------------------------------------- extend_homework_deadline */
-await check('extend_homework_deadline: updates due date via the save path', async () => {
+// DISABLED (item 4): the tool is removed from the MCP server list, and the
+// executor refuses even a stale queued doc — deadline = 00:00 closes the
+// homework on its due day while reporting success.
+await check('extend_homework_deadline: DISABLED — refuses, nothing saved', async () => {
   const { ctx, spies } = makeCtx();
   const res = await executeTeacherCommand(makeCmd('extend_homework_deadline', { assignmentId: 'hw1', newDueDate: '2026-12-20' }), ctx);
-  assert.equal(res.ok, true);
-  assert.equal(spies.saveLocal.length, 1);
-  assert.equal(spies.saveLocal[0].dueDate, '2026-12-20');
-  assert.match(res.message, /2026-12-20/);
+  assert.equal(res.ok, false);
+  assert.match(res.message || '', /موقوف مؤقتاً/);
+  assert.equal(spies.saveLocal.length, 0);
 });
 
-await check('extend_homework_deadline: unknown assignment fails', async () => {
+await check('extend_homework_deadline: DISABLED — refuses an unknown assignment too', async () => {
   const { ctx, spies } = makeCtx();
   const res = await executeTeacherCommand(makeCmd('extend_homework_deadline', { assignmentId: 'ghost', newDueDate: '2026-12-20' }), ctx);
   assert.equal(res.ok, false);
+  assert.match(res.message || '', /موقوف مؤقتاً/);
   assert.equal(spies.saveLocal.length, 0);
 });
 
 /* ------------------------------------------------ open_level_for_student */
-await check('open_level_for_student: opens B1 for the student', async () => {
+await check('open_level_for_student: opens B1 — message warns B1 also opens B2 (G4-B) and names the next update (G4-A)', async () => {
   const { ctx, spies } = makeCtx();
   const res = await executeTeacherCommand(makeCmd('open_level_for_student', { studentId: 's1', level: 'B1' }), ctx);
   assert.equal(res.ok, true);
   assert.deepEqual(spies.openLevel, [{ studentId: 's1', level: 'B1' }]);
   assert.match(res.message, /B1/);
+  assert.match(res.message, /يفتح B2 أيضاً/);
+  assert.match(res.message, /مع تحديث البيانات التالي/);
+  assert.doesNotMatch(res.message, /تم فتح مستوى B1 في الكورس/);
+});
+
+await check('open_level_for_student: opening B2 carries no B2 warning', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(makeCmd('open_level_for_student', { studentId: 's1', level: 'B2' }), ctx);
+  assert.equal(res.ok, true);
+  assert.deepEqual(spies.openLevel, [{ studentId: 's1', level: 'B2' }]);
+  assert.doesNotMatch(res.message, /يفتح B2 أيضاً/);
+  assert.match(res.message, /مع تحديث البيانات التالي/);
+});
+
+await check('open_level_for_student: read-back failure fails honestly — nothing claimed (G4)', async () => {
+  const { ctx, spies } = makeCtx({ openLevelReadBackFails: true });
+  const res = await executeTeacherCommand(makeCmd('open_level_for_student', { studentId: 's1', level: 'B1' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message || '', /تعذّر حفظ فتح مستوى/);
+  // The opener ran (the write was attempted) but success is not claimed.
+  assert.equal(spies.openLevel.length, 1);
+});
+
+await check('open_level_for_student: no portal token warns instead of refusing (G4-C)', async () => {
+  const { ctx, spies } = makeCtx({ noPortalToken: true });
+  const res = await executeTeacherCommand(makeCmd('open_level_for_student', { studentId: 's1', level: 'B1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.openLevel.length, 1);
+  assert.match(res.message, /ليس له رابط بورتال/);
 });
 
 await check('open_level_for_student: other levels fail', async () => {
@@ -1352,6 +1965,60 @@ await check('send_payment_reminder: no amount due fails with zero enqueues', asy
   const { ctx, spies } = makeCtx();
   const res = await executeTeacherCommand(makeCmd('send_payment_reminder', { studentId: 's3' }), ctx);
   assert.equal(res.ok, false);
+  assert.equal(spies.enqueue.length, 0);
+});
+
+await check('send_payment_reminder: full cycle + profile reach the message builder (S1)', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(makeCmd('send_payment_reminder', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.reminderMessages.length, 1);
+  const { cycle, profile } = spies.reminderMessages[0] as { cycle: Record<string, unknown>; profile: Record<string, unknown> };
+  assert.equal(cycle.id, 'cyc_1');
+  assert.equal(cycle.amountDue, 1600);
+  assert.deepEqual(cycle.lessonIds, ['l1']);
+  assert.equal(cycle.status, 'due');
+  assert.equal(profile.displayNameAr, 'أ. عبد الرحمن');
+});
+
+await check('send_payment_reminder: ALL due cycles queue, not just the first (S2)', async () => {
+  const { ctx, spies } = makeCtx({
+    cycles: [
+      { id: 'cyc_1', studentId: 's1', studentName: 'علي', groupId: 'g1', groupName: 'Freitag', cycleLength: 4, amountDue: 1600, lessonDates: ['2026-11-06'], lessonIds: ['c1'], status: 'due' },
+      { id: 'cyc_2', studentId: 's1', studentName: 'علي', groupId: 'g1', groupName: 'Freitag', cycleLength: 4, amountDue: 800, lessonDates: ['2026-10-02'], lessonIds: ['c5'], status: 'due' },
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('send_payment_reminder', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.enqueue.length, 2);
+  assert.equal(spies.reminderMessages.length, 2);
+  assert.match(res.message, /1600 جنيه \+ 800 جنيه/);
+});
+
+await check('send_payment_reminder: cycle already sent today is skipped, the other queues (S2)', async () => {
+  const { ctx, spies } = makeCtx({
+    cycles: [
+      { id: 'cyc_1', studentId: 's1', studentName: 'علي', groupId: 'g1', groupName: 'Freitag', cycleLength: 4, amountDue: 1600, lessonDates: ['2026-11-06'], lessonIds: ['c1'], status: 'due' },
+      { id: 'cyc_2', studentId: 's1', studentName: 'علي', groupId: 'g1', groupName: 'Freitag', cycleLength: 4, amountDue: 800, lessonDates: ['2026-10-02'], lessonIds: ['c5'], status: 'due' },
+    ],
+    sentReminderCycleIds: ['cyc_1'],
+  });
+  const res = await executeTeacherCommand(makeCmd('send_payment_reminder', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.enqueue.length, 1);
+  assert.match(String(spies.enqueue[0].message), /800/);
+  assert.match(res.message, /تم تخطي 1 تذكيراً مكرراً/);
+});
+
+await check('send_payment_reminder: identical pending message is skipped, not re-queued (S2)', async () => {
+  const { ctx, spies } = makeCtx({
+    pendingOutbox: [
+      { kind: 'payment_reminder', studentId: 's1', dateStr: todayLocalDateStr(), message: 'تذكير بالدفع: علي — 1600 جنيه', status: 'pending' },
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('send_payment_reminder', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message || '', /موجود بالفعل اليوم/);
   assert.equal(spies.enqueue.length, 0);
 });
 
@@ -2093,6 +2760,235 @@ await check('delete_set_word: missing set / missing word rejected, nothing saved
   assert.equal(missingWord.ok, false);
   assert.ok(missingWord.message.includes('الكلمة غير موجودة'));
   assert.equal(spies.saveLernstudioSet.length, 0);
+});
+
+/* ------------------------------------------------------------------ */
+/* Coverage expansion (audit gaps 1/2/3/5/7, 2026-12-04)              */
+/* ------------------------------------------------------------------ */
+
+await check('complete_lesson: saves the report via the app save, absent named, payment untouched', async () => {
+  const { ctx, spies } = makeCtx();
+  const lessons = ctx.lessons;
+  const res = await executeTeacherCommand(
+    makeCmd('complete_lesson', {
+      lessonId: 'l1',
+      attendance: { s1: 'absent' },
+      taught: 'الأكل والشرب',
+      homework: 'راجع الكلمات',
+      recordingLink: 'https://grain.example/r1',
+      performance: { s2: { level: 'excellent' } },
+    }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.match(res.message, /تم إكمال حصة 2026-12-04 الساعة 15:00/);
+  assert.match(res.message, /الغائب: علي/);
+  assert.equal(spies.savedReports.length, 1);
+  const report = spies.savedReports[0].report;
+  assert.deepEqual(report.studentAttendance, { s1: 'absent', s2: 'present', s3: 'present', s4: 'present' });
+  assert.equal(report.attendanceStatus, 'present');
+  assert.equal(report.arabicTopicsExplained, 'الأكل والشرب');
+  assert.equal(report.homeworkDescription, 'راجع الكلمات');
+  assert.equal(report.recordingLink, 'https://grain.example/r1');
+  assert.equal((report.studentPerformance as Record<string, { level: string }>).s2.level, 'excellent');
+  assert.equal('studentPayments' in report, false);
+  assert.equal('paymentStatus' in report, false);
+  assert.equal(lessons.find((l) => l.id === 'l1')?.status, 'completed');
+});
+
+await check('complete_lesson: unknown student / cancelled lesson refused, nothing saved', async () => {
+  const { ctx, spies } = makeCtx();
+  const unknown = await executeTeacherCommand(
+    makeCmd('complete_lesson', { lessonId: 'l1', attendance: { sX: 'absent' } }),
+    ctx,
+  );
+  assert.equal(unknown.ok, false);
+  assert.ok(unknown.message.includes('ليس من طلبة هذه الحصة'));
+  const cancelled = await executeTeacherCommand(
+    makeCmd('complete_lesson', { lessonId: 'l3', attendance: { s1: 'present' } }),
+    ctx,
+  );
+  assert.equal(cancelled.ok, false);
+  assert.ok(cancelled.message.includes('ملغاة'));
+  assert.equal(spies.savedReports.length, 0);
+});
+
+await check('complete_lesson: re-saving a completed lesson updates the report', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeCmd('complete_lesson', { lessonId: 'l2', attendance: { s1: 'present' } }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.match(res.message, /تحديث تقرير/);
+  assert.equal(spies.savedReports.length, 1);
+});
+
+await check('complete_lesson: missing save seam fails honestly', async () => {
+  const { ctx, spies } = makeCtx({ noSaveReportSeam: true });
+  const res = await executeTeacherCommand(
+    makeCmd('complete_lesson', { lessonId: 'l1', attendance: { s1: 'present' } }),
+    ctx,
+  );
+  assert.equal(res.ok, false);
+  assert.ok(res.message.includes('غير متاحة'));
+  assert.equal(spies.savedReports.length, 0);
+});
+
+await check('publish_portal_snapshot: one student publishes with the command ownerUid', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(makeCmd('publish_portal_snapshot', { studentId: 's1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.deepEqual(spies.publishedSnapshots, [{ studentId: 's1', ownerUid: 'teacher1' }]);
+  assert.match(res.message, /تم تحديث بيانات بوابة علي/);
+});
+
+await check('publish_portal_snapshot: publish failure is honest, unknown student refused', async () => {
+  const { ctx, spies } = makeCtx({ publishFails: true });
+  const failed = await executeTeacherCommand(makeCmd('publish_portal_snapshot', { studentId: 's1' }), ctx);
+  assert.equal(failed.ok, false);
+  assert.ok(failed.message.includes('تعذّر'));
+  assert.equal(spies.publishedSnapshots.length, 1);
+  const unknown = await executeTeacherCommand(makeCmd('publish_portal_snapshot', { studentId: 'ghost' }), ctx);
+  assert.equal(unknown.ok, false);
+  assert.ok(unknown.message.includes('غير موجود'));
+});
+
+await check('publish_portal_snapshot: all publishes every linked student, skips the token-less', async () => {
+  const { ctx, spies } = makeCtx({ tokenlessStudentIds: ['s5'] });
+  const res = await executeTeacherCommand(makeCmd('publish_portal_snapshot', { all: true }), ctx);
+  assert.equal(res.ok, true);
+  assert.match(res.message, /تم تحديث 4 بوابة/);
+  assert.match(res.message, /بلا لينك تم تخطيهم/);
+  assert.equal(spies.publishedSnapshots.length, 4);
+  assert.equal(spies.publishedSnapshots.some((p) => p.studentId === 's5'), false);
+});
+
+await check('add_lesson: one-off lesson mirrors the app modal (price from the group, never invented)', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeCmd('add_lesson', { groupId: 'g1', date: '2026-12-05', time: '17:00' }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.match(res.message, /تمت إضافة حصة Freitag يوم 2026-12-05 الساعة 17:00/);
+  assert.equal(spies.addedLessons.length, 1);
+  const created = spies.addedLessons[0];
+  assert.equal(created.groupId, 'g1');
+  assert.equal(created.date, '2026-12-05');
+  assert.equal(created.time, '17:00');
+  assert.equal(created.durationMinutes, 60);
+  assert.equal(created.type, 'online');
+  assert.equal(created.status, 'scheduled');
+  assert.equal(created.amountDue, 400);
+  assert.equal(created.paymentStatus, 'pending');
+});
+
+await check('add_lesson: duplicate slot and cross-group overlap refused', async () => {
+  const { ctx, spies } = makeCtx();
+  const first = await executeTeacherCommand(
+    makeCmd('add_lesson', { groupId: 'g1', date: '2026-12-05', time: '17:00' }),
+    ctx,
+  );
+  assert.equal(first.ok, true);
+  const dup = await executeTeacherCommand(
+    makeCmd('add_lesson', { groupId: 'g1', date: '2026-12-05', time: '17:00' }),
+    ctx,
+  );
+  assert.equal(dup.ok, false);
+  assert.ok(dup.message.includes('يتعارض'));
+  // l1 is g1 2026-12-04 15:00–16:00; a g2 lesson at 15:30 overlaps it.
+  const overlap = await executeTeacherCommand(
+    makeCmd('add_lesson', { groupId: 'g2', date: '2026-12-04', time: '15:30' }),
+    ctx,
+  );
+  assert.equal(overlap.ok, false);
+  assert.ok(overlap.message.includes('يتعارض'));
+  assert.equal(spies.addedLessons.length, 1);
+});
+
+await check('add_lesson: past date / unknown group / student from another group refused', async () => {
+  const { ctx, spies } = makeCtx();
+  const past = await executeTeacherCommand(
+    makeCmd('add_lesson', { groupId: 'g1', date: '2026-12-03', time: '17:00' }),
+    ctx,
+  );
+  assert.equal(past.ok, false);
+  assert.ok(past.message.includes('ماضٍ'));
+  const noGroup = await executeTeacherCommand(
+    makeCmd('add_lesson', { groupId: 'gX', date: '2026-12-05', time: '17:00' }),
+    ctx,
+  );
+  assert.equal(noGroup.ok, false);
+  assert.ok(noGroup.message.includes('غير موجودة'));
+  const wrongStudent = await executeTeacherCommand(
+    makeCmd('add_lesson', { groupId: 'g1', date: '2026-12-05', time: '17:00', studentId: 's5' }),
+    ctx,
+  );
+  assert.equal(wrongStudent.ok, false);
+  assert.ok(wrongStudent.message.includes('ليس في مجموعة'));
+  assert.equal(spies.addedLessons.length, 0);
+});
+
+await check('delete_lesson: soft-deletes one scheduled lesson, message names undo + Zoom', async () => {
+  const { ctx, spies } = makeCtx();
+  const lessons = ctx.lessons;
+  const res = await executeTeacherCommand(makeCmd('delete_lesson', { lessonId: 'l1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.deepEqual(spies.deletedLessons, ['l1']);
+  assert.match(res.message, /المحذوفة مؤخراً/);
+  assert.match(res.message, /زوم/);
+  assert.equal(lessons.find((l) => l.id === 'l1')?.deleted, true);
+});
+
+await check('delete_lesson: paid / cancelled / unknown lessons refused', async () => {
+  const paidLesson = makeLesson({ id: 'lPaid', date: '2026-12-04', groupId: 'g1', status: 'completed', amountPaid: 400 });
+  const { ctx, spies } = makeCtx({ lessons: [paidLesson, makeLesson({ id: 'l3', date: '2026-12-02', groupId: 'g1', status: 'cancelled' })] });
+  const paid = await executeTeacherCommand(makeCmd('delete_lesson', { lessonId: 'lPaid' }), ctx);
+  assert.equal(paid.ok, false);
+  assert.ok(paid.message.includes('مدفوعة'));
+  const cancelled = await executeTeacherCommand(makeCmd('delete_lesson', { lessonId: 'l3' }), ctx);
+  assert.equal(cancelled.ok, false);
+  assert.ok(cancelled.message.includes('ملغاة بالفعل'));
+  const unknown = await executeTeacherCommand(makeCmd('delete_lesson', { lessonId: 'ghost' }), ctx);
+  assert.equal(unknown.ok, false);
+  assert.ok(unknown.message.includes('غير موجودة'));
+  assert.equal(spies.deletedLessons.length, 0);
+});
+
+await check('edit_group: sessionCount 4→8 (Taleen case) shows old → new', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(makeCmd('edit_group', { groupId: 'g1', sessionCount: 8 }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.updateGroup.length, 1);
+  assert.equal(spies.updateGroup[0].updates.sessionCount, 8);
+  assert.match(res.message, /عدد الحصص في الدورة: 4 ← 8/);
+});
+
+await check('edit_group: sessionCount 1 warns about the per-lesson flip; price shows old → new', async () => {
+  const { ctx, spies } = makeCtx();
+  const flip = await executeTeacherCommand(makeCmd('edit_group', { groupId: 'g1', sessionCount: 1 }), ctx);
+  assert.equal(flip.ok, true);
+  assert.match(flip.message, /بالحصة \(per-lesson\)/);
+  const price = await executeTeacherCommand(
+    makeCmd('edit_group', { groupId: 'g1', monthlyPackagePrice: 2000 }),
+    ctx,
+  );
+  assert.equal(price.ok, true);
+  assert.match(price.message, /سعر الباقة: 1600 جنيه ← 2000 جنيه/);
+  assert.equal(spies.updateGroup.length, 2);
+});
+
+await check('edit_group: unknown / archived group refused', async () => {
+  const archived = makeGroup({ id: 'gArch', name: 'قديمة', status: 'archived' });
+  const { ctx, spies } = makeCtx({ groups: [archived] });
+  const unknown = await executeTeacherCommand(makeCmd('edit_group', { groupId: 'gX', sessionCount: 8 }), ctx);
+  assert.equal(unknown.ok, false);
+  assert.ok(unknown.message.includes('غير موجودة'));
+  const arch = await executeTeacherCommand(makeCmd('edit_group', { groupId: 'gArch', sessionCount: 8 }), ctx);
+  assert.equal(arch.ok, false);
+  assert.ok(arch.message.includes('مؤرشفة'));
+  assert.equal(spies.updateGroup.length, 0);
 });
 
 console.log(`✅ All Teacher Command Executors Unit Tests Passed Successfully! (${passed} checks)`);

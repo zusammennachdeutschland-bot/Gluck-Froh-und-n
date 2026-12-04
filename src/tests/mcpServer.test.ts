@@ -51,6 +51,15 @@ const READ_TOOLS = [
   'list_portal_links'
 ];
 
+// DISABLED 2026-12-04 (mcp-parity-audit §11/§12, fix-order item 5): these
+// two command types stay in TEACHER_COMMAND_TYPES (the on-device whitelist
+// is owned elsewhere) but are NOT registered as MCP tools, so list-tools
+// must not offer them and tools/call must reject them as unknown tools.
+// assign_course_lesson returns when portal-course Phase 3 ships the
+// course_lesson player branch; extend_homework_deadline returns when the
+// deadline construction (00:00 on the due date) is fixed.
+const DISABLED_WRITE_TOOLS = ['assign_course_lesson', 'extend_homework_deadline'] as const;
+
 async function runMcpServerTests() {
   console.log('================================================================================');
   console.log('MCP SERVER TEST SUITE: POST /api/mcp');
@@ -444,9 +453,11 @@ async function runMcpServerTests() {
       console.log('✅ [MCP-04] No tokens configured returns 401 for every request');
     }
 
-    // Test 5: initialize handshake + tools/list exposes exactly 43 tools
-    // (17 read + 26 write), read tools readOnly, write tools not.
-    console.log('Testing [MCP-05] initialize + tools/list exposes 17 read + 26 write tools...');
+    // Test 5: initialize handshake + tools/list exposes exactly 46 tools
+    // (17 read + 29 write), read tools readOnly, write tools not.
+    // (31 write types exist in TEACHER_COMMAND_TYPES; the 2 disabled ones
+    // in DISABLED_WRITE_TOOLS are not registered as MCP tools.)
+    console.log('Testing [MCP-05] initialize + tools/list exposes 17 read + 29 write tools...');
     {
       const init = await postMcp(
         {
@@ -465,8 +476,15 @@ async function runMcpServerTests() {
       assert.equal(list.status, 200);
       const tools = parseSseJson(list.text).result.tools as any[];
       const names = tools.map((t) => t.name).sort();
-      const expected = [...READ_TOOLS, ...TEACHER_COMMAND_TYPES].sort();
+      assert.equal(tools.length, 46, `tools/list must expose exactly 46 tools, got ${tools.length}`);
+      const expected = [
+        ...READ_TOOLS,
+        ...TEACHER_COMMAND_TYPES.filter((t) => !(DISABLED_WRITE_TOOLS as readonly string[]).includes(t))
+      ].sort();
       assert.deepEqual(names, expected);
+      for (const disabled of DISABLED_WRITE_TOOLS) {
+        assert.equal(names.includes(disabled), false, `${disabled} is disabled and must not be listed`);
+      }
       for (const tool of tools) {
         if (READ_TOOLS.includes(tool.name)) {
           assert.equal(tool.annotations?.readOnlyHint, true, `${tool.name} must be readOnlyHint`);
@@ -476,7 +494,26 @@ async function runMcpServerTests() {
           assert.equal(tool.annotations?.destructiveHint, false, `${tool.name} only queues, never destructive`);
         }
       }
-      console.log('✅ [MCP-05] initialize + tools/list exposes 17 read + 26 write tools');
+      console.log('✅ [MCP-05] initialize + tools/list exposes 17 read + 29 write tools');
+    }
+
+    // Test 5b: the two disabled write tools are rejected as unknown tools
+    // (same SDK behaviour as MCP-13: HTTP 200 + JSON-RPC error, nothing
+    // queued) — they must not queue a command doc.
+    console.log('Testing [MCP-05b] Disabled tools assign_course_lesson / extend_homework_deadline are rejected as unknown...');
+    {
+      const before = inMemDb.getTeacherCommandsMap().size;
+      for (const name of DISABLED_WRITE_TOOLS) {
+        const { status, text } = await postMcp(
+          { jsonrpc: '2.0', id: ++rpcId, method: 'tools/call', params: { name, arguments: { lessonId: 'l351', groupId: 'grp_1' } } },
+          TOKEN_MUSE
+        );
+        assert.equal(status, 200);
+        const rpc = parseSseJson(text);
+        assert.ok(rpc.error, `expected a JSON-RPC error for disabled tool ${name}, got: ${text.slice(0, 300)}`);
+        assert.equal(inMemDb.getTeacherCommandsMap().size, before, `disabled tool ${name} must not queue anything`);
+      }
+      console.log('✅ [MCP-05b] Disabled tools assign_course_lesson / extend_homework_deadline are rejected as unknown');
     }
 
     // Test 6: list_students — exact allowlist shape, no phones/tokens.

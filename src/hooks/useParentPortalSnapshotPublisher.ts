@@ -87,7 +87,15 @@ export function useParentPortalSnapshotPublisher(): void {
       try {
         const uid = auth?.currentUser?.uid || '';
         if (!uid) return;
-        if (isFirestoreWriteQuotaExhaustedToday()) return;
+        // Portal auto-update (2026-12-04): a change that lands inside the
+        // 45s quota cooldown must not sit unpublished until the next user
+        // action — arm one retry past the cooldown (60s > 45s) instead of
+        // dropping the pass silently. The retry re-checks the quota, so a
+        // still-exhausted quota simply waits for the next trigger.
+        if (isFirestoreWriteQuotaExhaustedToday()) {
+          scheduleRetry(60 * 1000);
+          return;
+        }
         const {
           students: s,
           groups: g,

@@ -405,7 +405,7 @@ const WRITE_TOOL_DEFS: Array<{
   {
     type: 'record_payment',
     title: 'Record Payment',
-    description: `Queue recording that a student paid. The amount and student are shown in the on-device confirmation — this is money, so confirmation is mandatory. A 0 amount is rejected: a 0-amount lesson can never be marked paid. ${QUEUE_NOTE}`,
+    description: `Queue recording that a student paid. The payment settles the student's oldest due amounts first (FIFO); any excess becomes prepaid lesson credit. Refused when nothing is due, when the student is archived, or when the same amount was already recorded today. The amount and student are shown in the on-device confirmation — this is money, so confirmation is mandatory. A 0 amount is rejected: a 0-amount lesson can never be marked paid. ${QUEUE_NOTE}`,
     inputSchema: z.object({
       studentId: z.string().min(1).describe('Student id (from list_students).'),
       amount: z
@@ -420,13 +420,13 @@ const WRITE_TOOL_DEFS: Array<{
   {
     type: 'create_homework',
     title: 'Create Homework',
-    description: `Queue creating homework for a group or for specific students. The set and due date are shown in the confirmation. ${QUEUE_NOTE}`,
+    description: `Queue creating homework for ONE group (or students of one group) from a vocab or mixed learning set only — grammar and verb sets are refused, create those in the app. No due date: homework is created open, without a deadline (set one in the app if needed); passing dueDate is refused. Attempts are unlimited (the app default). The set is shown in the confirmation. ${QUEUE_NOTE}`,
     inputSchema: z
       .object({
         groupId: z.string().min(1).optional().describe('Group id (from get_student).'),
-        studentIds: z.array(z.string().min(1)).optional().describe('Student ids (from list_students).'),
-        setId: z.string().min(1).describe('Learning set id (from search_sets).'),
-        dueDate: dateString('Due date (YYYY-MM-DD).').optional(),
+        studentIds: z.array(z.string().min(1)).optional().describe('Student ids (from list_students) — all must be in ONE group.'),
+        setId: z.string().min(1).describe('Learning set id (from search_sets) — vocab or mixed only.'),
+        dueDate: dateString('Not applied — homework is created without a deadline; passing dueDate is refused.').optional(),
         title: z.string().min(1).optional().describe('Homework title.')
       })
       .refine((v) => Boolean(v.groupId || (v.studentIds && v.studentIds.length > 0)), {
@@ -445,7 +445,7 @@ const WRITE_TOOL_DEFS: Array<{
   {
     type: 'cancel_lesson',
     title: 'Cancel Lesson',
-    description: `Queue cancelling one lesson. The lesson and group are shown in the confirmation. ${QUEUE_NOTE}`,
+    description: `Queue cancelling one lesson. The lesson and group are shown in the confirmation. A completed lesson cannot be cancelled — its report, attendance and payment are kept. ${QUEUE_NOTE}`,
     inputSchema: z.object({
       lessonId: z.string().min(1).describe('Lesson id.'),
       notes: z.string().optional().describe('Optional reason shown in the confirmation.')
@@ -466,7 +466,7 @@ const WRITE_TOOL_DEFS: Array<{
   {
     type: 'prepare_parent_reports',
     title: 'Prepare Parent Reports',
-    description: `Queue preparing parent reports into the dispatch queue. This only PREPARES them — sending is always the teacher's own tap. ${QUEUE_NOTE}`,
+    description: `Queue preparing parent reports into the dispatch queue. This only PREPARES them — sending is always the teacher's own tap. Reports already waiting in the queue are skipped, not duplicated. Each report includes the lesson's online homework link and the previous homework results when available. ${QUEUE_NOTE}`,
     inputSchema: z.object({
       groupId: z.string().min(1).optional().describe('Group id (from get_student). Omit for all groups.'),
       date: dateString('Report date (YYYY-MM-DD). Omit for today.').optional()
@@ -475,7 +475,7 @@ const WRITE_TOOL_DEFS: Array<{
   {
     type: 'generate_certificate',
     title: 'Generate Certificate',
-    description: `Queue issuing a certificate PDF for a student who completed a cycle. This only builds the PDF — sending is the teacher's own tap. ${QUEUE_NOTE}`,
+    description: `Queue issuing a certificate PDF for a student who completed a cycle. The certificate record is saved in the app before the PDF is built, and attendance is counted the same way the app counts it (a student missing from a lesson's attendance list is never counted present). This only builds the PDF — sending is the teacher's own tap. ${QUEUE_NOTE}`,
     inputSchema: z.object({
       studentId: z.string().min(1).describe('Student id (from list_students).')
     })
@@ -490,32 +490,9 @@ const WRITE_TOOL_DEFS: Array<{
     })
   },
   {
-    type: 'assign_course_lesson',
-    title: 'Assign Course Lesson',
-    description: `Queue assigning a lesson from the self-study course as homework. ${QUEUE_NOTE}`,
-    inputSchema: z
-      .object({
-        studentId: z.string().min(1).optional().describe('Student id (from list_students).'),
-        groupId: z.string().min(1).optional().describe('Group id (from get_student).'),
-        lessonId: z.string().min(1).describe('Course lesson id.')
-      })
-      .refine((v) => Boolean(v.studentId || v.groupId), {
-        message: 'Give studentId or groupId — the lesson needs someone to go to.'
-      })
-  },
-  {
-    type: 'extend_homework_deadline',
-    title: 'Extend Homework Deadline',
-    description: `Queue extending a homework assignment's due date. ${QUEUE_NOTE}`,
-    inputSchema: z.object({
-      assignmentId: z.string().min(1).describe('Homework assignment id.'),
-      newDueDate: dateString('New due date (YYYY-MM-DD).')
-    })
-  },
-  {
     type: 'open_level_for_student',
     title: 'Open Level for Student',
-    description: `Queue opening a higher course level (B1/B2, normally closed until the teacher opens it) for one student. ${QUEUE_NOTE}`,
+    description: `Queue opening a higher course level (B1/B2, normally closed until the teacher opens it) for one student. Opening B1 also opens B2 in the course — the course sees one open flag for both. The unlock is saved on the teacher's device and reaches the parent portal with the next data update. ${QUEUE_NOTE}`,
     inputSchema: z.object({
       studentId: z.string().min(1).describe('Student id (from list_students).'),
       level: z.enum(['B1', 'B2']).describe('Level to open for this student.')
@@ -532,7 +509,7 @@ const WRITE_TOOL_DEFS: Array<{
   {
     type: 'send_payment_reminder',
     title: 'Send Payment Reminder',
-    description: `Queue preparing a payment reminder in the dispatch queue. This only PREPARES it — sending is always the teacher's own tap. ${QUEUE_NOTE}`,
+    description: `Queue preparing a payment reminder in the dispatch queue. This only PREPARES it — sending is always the teacher's own tap. It covers ALL due cycles for the student, not just the first. A reminder already sent today, or already waiting in the queue, is skipped, not duplicated. ${QUEUE_NOTE}`,
     inputSchema: z.object({
       studentId: z.string().min(1).describe('Student id (from list_students).')
     })
@@ -720,6 +697,96 @@ const WRITE_TOOL_DEFS: Array<{
     inputSchema: z.object({
       targetCommandId: z.string().min(1).describe('Id of the pending command to cancel (from get_pending_commands). Never its own id.')
     })
+  },
+  {
+    type: 'complete_lesson',
+    title: 'Complete Lesson',
+    description: `Queue completing a lesson and saving its report (attendance + per-student level + what was taught + homework + recording link). Runs through the app's own save — it completes the lesson, strips absent students' grades, and publishes the portal snapshot. Students not listed in attendance default to present. This NEVER touches payment — record payment separately. A cancelled lesson cannot be completed. ${QUEUE_NOTE}`,
+    inputSchema: z.object({
+      lessonId: z.string().min(1).describe('Lesson id (from get_next_lessons).'),
+      attendance: z
+        .record(z.string(), z.enum(['present', 'absent', 'late']))
+        .refine((v) => Object.keys(v).length >= 1, { message: 'Give attendance for at least one student.' })
+        .describe('Attendance per student id: present, absent or late. Unlisted students of the lesson default to present.'),
+      taught: z.string().optional().describe('What was taught (shown in the report and the portal).'),
+      homework: z.string().optional().describe('Homework assigned in this lesson.'),
+      recordingLink: z.string().optional().describe('Recording link for the lesson (e.g. Grain/Zoom).'),
+      performance: z
+        .record(z.string(), z.object({ level: z.enum(['needs_support', 'developing', 'good', 'very_good', 'excellent']).optional() }))
+        .optional()
+        .describe('Per-student level (needs_support, developing, good, very_good, excellent). Richer per-student fields stay in the app.')
+    })
+  },
+  {
+    type: 'publish_portal_snapshot',
+    title: 'Publish Portal Snapshot',
+    description: `Queue republishing portal data — one student, or all students who already have a portal link (students without a link are skipped, not failed). Same as the teacher tapping "Alle Daten aktualisieren" in the portal management page. ${QUEUE_NOTE}`,
+    inputSchema: z
+      .object({
+        studentId: z.string().min(1).optional().describe('Student id (from list_students).'),
+        all: z.boolean().optional().describe('true to republish every student with a portal link.')
+      })
+      .refine((v) => Boolean(v.studentId) !== (v.all === true), {
+        message: 'Give exactly one of studentId or all:true.'
+      })
+  },
+  {
+    type: 'add_lesson',
+    title: 'Add Lesson',
+    description: `Queue adding ONE extra lesson (no repetition). The price is computed from the group's real price, never invented; a time that overlaps another lesson or duplicates this group at the same date+time is refused. ${QUEUE_NOTE}`,
+    inputSchema: z.object({
+      groupId: z.string().min(1).describe('Group id (from get_student).'),
+      date: dateString('Lesson date (YYYY-MM-DD). Today or later.'),
+      time: z
+        .string()
+        .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Time must be HH:MM (24h).')
+        .describe('Start time HH:MM (24h).'),
+      durationMinutes: z.number().int().min(15).max(240).optional().describe('Duration in minutes (15–240). Defaults to the group duration, else 60.'),
+      type: z.enum(['online', 'offline']).optional().describe('online or offline. Defaults to the group type.'),
+      studentId: z.string().min(1).optional().describe('Student id, for a 1:1 lesson. Must belong to the group.'),
+      title: z.string().optional().describe('Lesson title. Defaults to the student or group name.')
+    })
+  },
+  {
+    type: 'delete_lesson',
+    title: 'Delete Lesson',
+    description: `Queue soft-deleting ONE lesson (undo in recently-deleted on the device). A lesson whose payment is recorded is refused — delete it in the app instead. A deleted lesson's Zoom meeting is NOT deleted; the result says so. ${QUEUE_NOTE}`,
+    inputSchema: z.object({
+      lessonId: z.string().min(1).describe('Lesson id (from get_next_lessons).')
+    })
+  },
+  {
+    type: 'edit_group',
+    title: 'Edit Group',
+    description: `Queue editing a group (name, lessons per cycle, prices, lesson duration, Zoom/Meet link). sessionCount 1 flips the group to per-lesson billing — the card warns about that. Schedule days/recurrence are not covered; use change_group_time for the time of one weekday. Every changed field is shown old → new in the on-device confirmation. ${QUEUE_NOTE}`,
+    inputSchema: z
+      .object({
+        groupId: z.string().min(1).describe('Group id (from get_student).'),
+        name: z.string().min(1).optional().describe('New group name.'),
+        sessionCount: z
+          .number()
+          .int()
+          .min(1)
+          .max(52)
+          .optional()
+          .describe('New lessons per cycle (1–52). 1 means per-lesson billing; e.g. 8 for an 8-lesson package.'),
+        monthlyPackagePrice: z.number().finite().min(0).optional().describe('New package price in EGP (>= 0).'),
+        pricePerSession: z.number().finite().min(0).optional().describe('New price per lesson in EGP (>= 0).'),
+        lessonDurationMinutes: z.number().int().min(15).max(240).optional().describe('New lesson duration in minutes (15–240).'),
+        zoomLink: z.string().optional().describe('New Zoom link for the group.'),
+        meetLink: z.string().optional().describe('New Google Meet link for the group.')
+      })
+      .refine(
+        (v) =>
+          v.name !== undefined ||
+          v.sessionCount !== undefined ||
+          v.monthlyPackagePrice !== undefined ||
+          v.pricePerSession !== undefined ||
+          v.lessonDurationMinutes !== undefined ||
+          v.zoomLink !== undefined ||
+          v.meetLink !== undefined,
+        { message: 'Give at least one field to change.' }
+      )
   }
 ];
 

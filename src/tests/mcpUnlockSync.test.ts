@@ -318,11 +318,16 @@ async function runUnlockSyncTests(): Promise<void> {
 
   await check('US-E1: executor opens the level AND requests a snapshot republish', async () => {
     const republishCalls: string[] = [];
-    const opened: Array<{ studentId: string; level: string }> = [];
+    const opened: Array<{ studentId: string; level: 'B1' | 'B2' }> = [];
     const ctx = makeExecCtx({
       openCourseLevelForStudent: (studentId, level) => {
         opened.push({ studentId, level });
       },
+      // G4 read-back: the fake writer above records into `opened`, so the
+      // read-back must read from the same place (the real store is never
+      // written by this fake).
+      getOpenCourseLevelsForStudent: (studentId) =>
+        opened.filter((o) => o.studentId === studentId).map((o) => o.level),
       requestPortalRepublish: () => {
         republishCalls.push('republish');
       }
@@ -338,8 +343,13 @@ async function runUnlockSyncTests(): Promise<void> {
   });
 
   await check('US-E2: a failing republish never fails the command (unlock kept, noted)', async () => {
+    const openedLevels: Array<'B1' | 'B2'> = [];
     const ctx = makeExecCtx({
-      openCourseLevelForStudent: () => {},
+      openCourseLevelForStudent: (_studentId, level) => {
+        openedLevels.push(level);
+      },
+      // G4 read-back from the same fake store as the writer above.
+      getOpenCourseLevelsForStudent: () => openedLevels,
       requestPortalRepublish: () => {
         throw new Error('publish offline');
       }

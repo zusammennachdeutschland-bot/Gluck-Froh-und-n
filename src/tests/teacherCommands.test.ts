@@ -91,6 +91,11 @@ const VALID_PAYLOADS: Record<TeacherCommandType, PayloadMap> = {
   delete_payment_record: { recordId: 'p1' },
   update_student: { studentId: 's1', name: 'أحمد' },
   cancel_pending_command: { targetCommandId: 'cmd-other' },
+  complete_lesson: { lessonId: 'l1', attendance: { s1: 'present', s2: 'absent' } },
+  publish_portal_snapshot: { studentId: 's1' },
+  add_lesson: { groupId: 'g1', date: '2026-12-05', time: '17:00' },
+  delete_lesson: { lessonId: 'l1' },
+  edit_group: { groupId: 'g1', sessionCount: 8 },
 };
 
 function makeDoc(
@@ -172,14 +177,14 @@ async function main(): Promise<void> {
     // ------------------------------------------------------------ validator
     console.log('\n[validator]');
 
-    await check('all 26 whitelisted types have an Arabic label', () => {
+    await check('all 31 whitelisted types have an Arabic label', () => {
       for (const type of TEACHER_COMMAND_TYPES) {
         assert.ok(TYPE_LABELS_AR[type], `missing label for ${type}`);
         assert.ok(TYPE_LABELS_AR[type].trim().length > 0);
       }
     });
 
-    await check('valid command accepted for every one of the 26 types', () => {
+    await check('valid command accepted for every one of the 31 types', () => {
       for (const type of TEACHER_COMMAND_TYPES) {
         const v = validateTeacherCommand(makeDoc(type, VALID_PAYLOADS[type]));
         assert.deepEqual(v, { ok: true }, `type ${type} should validate: ${JSON.stringify(v)}`);

@@ -22,6 +22,7 @@ import {
   type TeacherCommandContext,
   type TeacherCommandDoc,
 } from '../shared/teacherCommands';
+import { getDuePaymentReminders } from '../utils/paymentUtils';
 
 export interface TeacherCommandConfirmModalProps {
   command: TeacherCommandDoc | null;
@@ -123,6 +124,26 @@ function findPaymentRecord(ctx: ModalCtx, id: unknown) {
   return ctx?.payments?.find((p) => p.id === id && !p.deleted);
 }
 
+/**
+ * Oldest due cycle for a student (record_payment R6 / reminder S4): the
+ * app's own priced due-cycle computation, oldest first. The card shows
+ * what the command will actually settle against — or that nothing is
+ * due and the command will refuse.
+ */
+function oldestDueCycle(ctx: ModalCtx, studentId: unknown) {
+  if (typeof studentId !== 'string' || !ctx?.students || !ctx?.groups || !ctx?.lessons || !ctx?.payments) {
+    return undefined;
+  }
+  try {
+    const due = getDuePaymentReminders(ctx.students, ctx.groups, ctx.lessons, ctx.payments).filter(
+      (c) => c.studentId === studentId,
+    );
+    return due[0];
+  } catch {
+    return undefined;
+  }
+}
+
 function paymentRecordAmount(p: { amountPaid?: number; amount?: number; amountDue?: number }): number {
   return Number(p.amountPaid ?? p.amount ?? p.amountDue ?? 0) || 0;
 }
@@ -199,23 +220,40 @@ export function buildTeacherCommandDetailLines(
         },
         { label: 'الوقت الجديد', value: str(p.time) },
       ];
-    case 'record_payment':
+    case 'record_payment': {
+      const due = oldestDueCycle(ctx, p.studentId);
       return [
         { label: 'الطالب', value: studentName(ctx, p.studentId) },
         { label: 'المبلغ', value: `${str(p.amount)} جنيه` },
         ...(p.method ? [{ label: 'طريقة الدفع', value: str(p.method) }] : []),
         ...(p.notes ? [{ label: 'ملاحظات', value: str(p.notes) }] : []),
+        // R6 — what the payment settles against (FIFO, oldest first).
+        ...(due
+          ? [
+              {
+                label: 'أقدم دورة مستحقة',
+                value: `${due.amountDue} جنيه (${due.cycleLength} حصص) — يُسدَّد من الأقدم أولاً`,
+              },
+            ]
+          : [{ label: 'المستحق', value: 'لا يوجد مبلغ مستحق — سيرفض الأمر' }]),
       ];
-    case 'create_homework':
+    }
+    case 'create_homework': {
+      const set = typeof p.setId === 'string' ? makeSetResolver(ctx)(p.setId) : undefined;
       return [
-        { label: 'السيت', value: str(p.setId) },
+        { label: 'السيت', value: set?.title || str(p.setId) },
         ...(p.groupId ? [{ label: 'المجموعة', value: groupName(ctx, p.groupId) }] : []),
         ...(Array.isArray(p.studentIds)
           ? [{ label: 'الطلبة', value: (p.studentIds as unknown[]).map((id) => studentName(ctx, id)).join('، ') }]
           : []),
-        ...(p.dueDate ? [{ label: 'ميعاد التسليم', value: str(p.dueDate) }] : []),
+        // The executor creates MCP homework WITHOUT a deadline; a dueDate
+        // in the payload is refused, never applied.
+        ...(p.dueDate
+          ? [{ label: 'ميعاد التسليم', value: 'لن يُطبَّق — الواجب يُنشأ بدون ميعاد' }]
+          : []),
         ...(p.title ? [{ label: 'العنوان', value: str(p.title) }] : []),
       ];
+    }
     case 'reschedule_lesson':
       return [
         { label: 'الحصة', value: lessonLabel(ctx, p.lessonId) },
@@ -243,7 +281,7 @@ export function buildTeacherCommandDetailLines(
     case 'generate_certificate':
       return [
         { label: 'الطالب', value: studentName(ctx, p.studentId) },
-        { label: 'ملاحظة', value: 'إنشاء الـ PDF فقط — الإرسال بإيدك' },
+        { label: 'ملاحظة', value: 'إنشاء الـ PDF فقط + حفظ الشهادة في سجل الشهادات — الإرسال بإيدك' },
       ];
     case 'move_student_to_group':
       return [
@@ -255,24 +293,39 @@ export function buildTeacherCommandDetailLines(
         { label: 'الدرس', value: str(p.lessonId) },
         ...(p.studentId ? [{ label: 'الطالب', value: studentName(ctx, p.studentId) }] : []),
         ...(p.groupId ? [{ label: 'المجموعة', value: groupName(ctx, p.groupId) }] : []),
+        // DISABLED (item 4): the executor refuses this command outright.
+        { label: 'تنبيه', value: 'هذا الأمر موقوف مؤقتاً — لن يُنفَّذ' },
       ];
     case 'extend_homework_deadline':
       return [
         { label: 'الواجب', value: str(p.assignmentId) },
         { label: 'ميعاد التسليم الجديد', value: str(p.newDueDate) },
+        // DISABLED (item 4): the executor refuses this command outright.
+        { label: 'تنبيه', value: 'هذا الأمر موقوف مؤقتاً — لن يُنفَّذ' },
       ];
     case 'open_level_for_student':
       return [
         { label: 'الطالب', value: studentName(ctx, p.studentId) },
         { label: 'المستوى', value: str(p.level) },
+        // G4-B — the host contract is a single boolean: opening B1 also
+        // opens B2 in the course UI.
+        ...(p.level === 'B1'
+          ? [{ label: 'تنبيه', value: 'فتح B1 يفتح B2 أيضاً في الكورس' }]
+          : []),
       ];
     case 'regenerate_portal_link':
       return [{ label: 'الطالب', value: studentName(ctx, p.studentId) }];
-    case 'send_payment_reminder':
+    case 'send_payment_reminder': {
+      const due = oldestDueCycle(ctx, p.studentId);
       return [
         { label: 'الطالب', value: studentName(ctx, p.studentId) },
+        // S4 — the amount the reminder is about (oldest due cycle).
+        ...(due
+          ? [{ label: 'المبلغ المستحق', value: `${due.amountDue} جنيه` }]
+          : [{ label: 'المستحق', value: 'لا يوجد مبلغ مستحق — سيرفض الأمر' }]),
         { label: 'ملاحظة', value: 'تجهيز في الطابور فقط — الإرسال بإيدك' },
       ];
+    }
     case 'block_date':
       return [
         { label: 'التاريخ', value: str(p.date) },
@@ -462,6 +515,103 @@ export function buildTeacherCommandDetailLines(
       // No summary embedded at queue time: fall back to the raw id so
       // nothing is ever hidden (the executor still re-reads live status).
       if (lines.length === 0) lines.push({ label: 'الأمر المستهدف', value: str(p.targetCommandId) });
+      return lines;
+    }
+    case 'complete_lesson': {
+      const lines: CommandDetailLine[] = [{ label: 'الحصة', value: lessonLabel(ctx, p.lessonId) }];
+      const lesson = typeof p.lessonId === 'string' ? ctx?.lessons?.find((l) => l.id === p.lessonId) : undefined;
+      const roster = lesson
+        ? (ctx?.students || []).filter(
+            (s) => !s.deleted && s.status !== 'archived' && (s.groupId === lesson.groupId || s.id === lesson.studentId),
+          )
+        : [];
+      const attendance = (p.attendance || {}) as Record<string, string>;
+      const absent = roster.filter((s) => attendance[s.id] === 'absent');
+      const late = roster.filter((s) => attendance[s.id] === 'late');
+      const present = roster.length - absent.length - late.length;
+      lines.push({ label: 'الحضور', value: `${present} حاضر${absent.length > 0 ? ` • الغائب: ${absent.map((s) => s.name).join('، ')}` : ''}${late.length > 0 ? ` • المتأخر: ${late.map((s) => s.name).join('، ')}` : ''}` });
+      if (typeof p.taught === 'string' && p.taught.trim()) lines.push({ label: 'ما تم شرحه', value: truncateNote(p.taught) });
+      if (typeof p.homework === 'string' && p.homework.trim()) lines.push({ label: 'الواجب', value: truncateNote(p.homework) });
+      if (typeof p.recordingLink === 'string' && p.recordingLink.trim()) lines.push({ label: 'لينك التسجيل', value: truncateNote(p.recordingLink) });
+      lines.push({ label: 'ملاحظة', value: 'الدفع لا يتأثر — سجّل الدفع بأمر منفصل إن دُفع' });
+      return lines;
+    }
+    case 'publish_portal_snapshot':
+      return [
+        {
+          label: 'النطاق',
+          value: p.all === true ? 'كل الطلبة اللي ليهم لينك بورتال' : studentName(ctx, p.studentId),
+        },
+        { label: 'ملاحظة', value: 'تحديث بيانات البورتال من بيانات الجهاز الآن' },
+      ];
+    case 'add_lesson': {
+      const lines: CommandDetailLine[] = [
+        { label: 'المجموعة', value: groupName(ctx, p.groupId) },
+        { label: 'التاريخ', value: str(p.date) },
+        { label: 'الوقت', value: str(p.time) },
+        { label: 'النوع', value: p.type === 'offline' ? 'حضوري' : 'أونلاين' },
+      ];
+      if (typeof p.durationMinutes === 'number') lines.push({ label: 'المدة', value: `${p.durationMinutes} دقيقة` });
+      if (typeof p.studentId === 'string') lines.push({ label: 'الطالب', value: studentName(ctx, p.studentId) });
+      if (typeof p.title === 'string' && p.title.trim()) lines.push({ label: 'العنوان', value: str(p.title) });
+      return lines;
+    }
+    case 'delete_lesson': {
+      const lesson = typeof p.lessonId === 'string' ? ctx?.lessons?.find((l) => l.id === p.lessonId) : undefined;
+      const lines: CommandDetailLine[] = [{ label: 'الحصة', value: lessonLabel(ctx, p.lessonId) }];
+      const hadReport = Boolean(lesson?.report && (lesson.report.attendanceStatus || lesson.report.teacherNotes || lesson.report.homeworkTitle));
+      const paidAmount = typeof lesson?.amountPaid === 'number' ? lesson.amountPaid : 0;
+      const hasPaidRecord = paidAmount > 0 || (lesson?.report?.studentPayments
+        ? Object.values(lesson.report.studentPayments).some((e) => (e as { status?: unknown; amount?: unknown })?.status === 'paid' && Number((e as { amount?: unknown }).amount || 0) > 0)
+        : false);
+      if (hasPaidRecord) {
+        lines.push({ label: 'تنبيه', value: 'حصة مدفوعة — سيرفض الأمر، احذفها من التطبيق إن لزم الأمر' });
+      }
+      if (hadReport) {
+        lines.push({ label: 'التقرير', value: 'تقريرها وحضورها يتحذفوا معها — يمكن التراجع من "المحذوفة مؤخراً"' });
+      }
+      lines.push({ label: 'ملاحظة', value: 'حذف ناعم — يمكن التراجع عنه • اجتماع زوم لن يُحذف' });
+      return lines;
+    }
+    case 'edit_group': {
+      const group = typeof p.groupId === 'string' ? ctx?.groups?.find((g) => g.id === p.groupId) : undefined;
+      const lines: CommandDetailLine[] = [{ label: 'المجموعة', value: group?.name || groupName(ctx, p.groupId) }];
+      const oldNew = (label: string, oldV: string, newV: string, note?: string) =>
+        lines.push({ label, value: `من ${oldV} إلى ${newV}${note ? ` — ${note}` : ''}` });
+      if (typeof p.name === 'string') oldNew('الاسم', group?.name ?? '—', p.name);
+      if (typeof p.sessionCount === 'number') {
+        const oldCount = group?.sessionCount ?? 4;
+        oldNew(
+          'عدد حصص الدورة',
+          String(oldCount),
+          String(p.sessionCount),
+          p.sessionCount === 1 && oldCount > 1
+            ? 'المجموعة تصبح بالحصة بدل الباقة'
+            : p.sessionCount > 1 && oldCount <= 1
+              ? 'المجموعة تصبح باقة بدل الدفع بالحصة'
+              : undefined,
+        );
+      }
+      if (typeof p.monthlyPackagePrice === 'number') {
+        oldNew(
+          'سعر الباقة',
+          group?.monthlyPackagePrice != null ? `${group.monthlyPackagePrice} جنيه` : 'غير محدد',
+          `${p.monthlyPackagePrice} جنيه`,
+          'يسري على الدورات القادمة والبورتال والتذكيرات',
+        );
+      }
+      if (typeof p.pricePerSession === 'number') {
+        oldNew(
+          'سعر الحصة',
+          group?.pricePerSession != null ? `${group.pricePerSession} جنيه` : 'غير محدد',
+          `${p.pricePerSession} جنيه`,
+        );
+      }
+      if (typeof p.lessonDurationMinutes === 'number') {
+        oldNew('مدة الحصة', group?.lessonDurationMinutes != null ? `${group.lessonDurationMinutes} دقيقة` : '60 دقيقة', `${p.lessonDurationMinutes} دقيقة`);
+      }
+      if (typeof p.zoomLink === 'string') lines.push({ label: 'لينك زوم', value: p.zoomLink.trim() ? 'يتم تحديثه' : 'يتم مسحه' });
+      if (typeof p.meetLink === 'string') lines.push({ label: 'لينك Meet', value: p.meetLink.trim() ? 'يتم تحديثه' : 'يتم مسحه' });
       return lines;
     }
     default:

@@ -1551,7 +1551,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     });
   }, [lessons, students]);
 
-  const updateFullPaymentsStorage = useCallback(async (updater: (allPayments: PaymentRecord[]) => PaymentRecord[]): Promise<PaymentRecord[]> => {
+  const updateFullPaymentsStorage = useCallback(async (updater: (allPayments: PaymentRecord[]) => PaymentRecord[], opts?: { skipPortalRepublish?: boolean }): Promise<PaymentRecord[]> => {
     return new Promise<PaymentRecord[]>((resolve, reject) => {
       paymentSyncQueue = paymentSyncQueue.then(async () => {
         try {
@@ -1579,6 +1579,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           await storage.setItem('dl_payments', deduped);
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('gluck-local-data-mutated'));
+          }
+          // Portal auto-update (2026-12-04): EVERY payment-status change
+          // republishes the affected snapshots. This setter is the single
+          // central trigger for all of them — recordPayment,
+          // markCyclePaymentPaid / NotYet, advance / exempt / toggles,
+          // updateLessonPaymentStatus, the MCP update/delete payment
+          // record executors (via ctx), group-delete / purge cleanups.
+          // The publisher hook debounces ~5s and hash-dedupes, so one user
+          // action = at most one write per changed student; a pass that
+          // finds nothing changed writes nothing. Best-effort only: the
+          // payment write above already succeeded.
+          if (!opts?.skipPortalRepublish) {
+            try {
+              requestPortalRepublish();
+            } catch {
+              // Publishing must never break the payment flow.
+            }
           }
           resolve(deduped);
         } catch (e) {
@@ -1763,7 +1780,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         return p;
       });
       return paymentsChanged ? updatedP : allP;
-    });
+      // Startup reconciliation: opt OUT of the portal republish — this
+      // effect runs on every app start, and the publisher hook's first
+      // pass (empty hash map) would republish every tokened student.
+      // Snapshots still publish on the next real change (or manual update).
+    }, { skipPortalRepublish: true });
   }, []);
 
   const [notifications, setNotifications] = useState<NotificationItem[]>(() => {
@@ -4045,6 +4066,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setTimeout(() => {
       refreshCalendarAndDashboard();
     }, 50);
+
+    // Portal auto-update (2026-12-04): a group edit (price / schedule /
+    // sessionCount / cycle anchor) changes the snapshot's payment block
+    // and next-lesson slot for every student in the group.
+    requestPortalRepublish();
     return lessonStoragePromise;
   }, [
     groups,
@@ -4326,6 +4352,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       autoSyncEngine.notifyMutation('lessons', id);
       autoSyncEngine.notifyMutation('payments', id);
     }
+
+    // Portal auto-update (2026-12-04): student data (grade / price /
+    // payment timing / group / name) feeds the snapshot's payment, level
+    // and cycle blocks. Covers promote_students too (it calls
+    // updateStudent per student — the hook's ~5s debounce collapses the
+    // batch into one pass, hash-dedupe writes only changed students).
+    requestPortalRepublish();
   }, [students, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
 
   const deleteStudent = useCallback((id: string) => {
@@ -4450,6 +4483,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return next;
     });
     autoSyncEngine.notifyMutation('students', studentId);
+
+    // Portal auto-update (2026-12-04): a move changes the student's
+    // group, cycle and pricing — the snapshot must follow.
+    requestPortalRepublish();
   }, [groups, wrapMutation]);
 
   const moveStudentsBulk = useCallback((studentIds: string[], newGroupId: string) => {
@@ -4470,6 +4507,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     studentIds.forEach(id => {
       autoSyncEngine.notifyMutation('students', id);
     });
+
+    // Portal auto-update (2026-12-04): same as moveStudent, for the bulk move.
+    requestPortalRepublish();
   }, [groups, wrapMutation]);
 
   const archiveStudent = useCallback((id: string) => {
@@ -5668,6 +5708,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           : 'Saved the lesson ✓ — find it in the Schedule'
       ));
     }
+    // Portal auto-update (2026-12-04): a new lesson changes the
+    // next-lesson slot (and the cycle numbering) for its student(s).
+    if (createdLessons.length > 0) requestPortalRepublish();
     return createdLessons;
   }, [
     _t,
@@ -5794,6 +5837,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       setSelectedLesson(prev => prev ? { ...prev, ...updates } : null);
     }
     autoSyncEngine.notifyMutation('lessons', id);
+    // Portal auto-update (2026-12-04): a lesson edit (time / status /
+    // group / student) changes the next-lesson slot and attendance. Also
+    // covers late-arriving Grain recordings — the background Grain fetch
+    // applies matches through updateLesson.
+    requestPortalRepublish();
     return storagePromise;
   }, [groups, lessons, selectedLesson, students, updateFullLessonsStorage, wrapMutation]);
 
@@ -5943,6 +5991,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }
     refreshCalendarAndDashboard();
     autoSyncEngine.notifyMutation('lessons', id);
+    // Portal auto-update (2026-12-04): deleting a lesson changes the
+    // next-lesson slot and the attendance counts.
+    requestPortalRepublish();
     return storagePromise;
   }, [
     groups,
@@ -5971,6 +6022,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       closeLessonControl();
     }
     autoSyncEngine.notifyMutation('lessons', groupId);
+    // Portal auto-update (2026-12-04): deleting a group's future lessons
+    // changes the next-lesson slot for every student in the group.
+    requestPortalRepublish();
     return storagePromise;
   }, [selectedLesson, updateFullLessonsStorage, wrapDeletion]);
 
@@ -5992,6 +6046,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       closeLessonControl();
     }
     autoSyncEngine.notifyMutation('lessons', groupId);
+    // Portal auto-update (2026-12-04): deleting all of a group's lessons
+    // changes the next-lesson slot and attendance for its students.
+    requestPortalRepublish();
   }, [selectedLesson, updateFullLessonsStorage, wrapDeletion]);
 
   // In-flight guard for background Grain fetches (one at a time).
