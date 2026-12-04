@@ -1937,13 +1937,17 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
   };
 
   // X-P1-9: opening WhatsApp is NOT a send. Nothing is recorded as
-  // dispatched until the teacher confirms the message was actually sent
-  // (same pendingSendConfirm pattern as WhatsAppDispatchQueueModal).
-  const [pendingSendConfirm, setPendingSendConfirm] = useState<{
-    target: 'parent' | 'group' | 'student';
-    studentName: string;
-    timeStr: string;
-  } | null>(null);
+  // dispatched until the teacher confirms the message was actually sent.
+  // One pending confirmation PER send target ('parent' | 'group' |
+  // 'student'): a group confirmation must never block an individual send
+  // (or vice versa) — the teacher sends to the group, switches back to
+  // single mode, and "An Eltern senden" works right away while the group
+  // card stays up until it is answered. Each card records only its own
+  // send, so no marking is ever lost or invented.
+  type PendingSendConfirmTarget = 'parent' | 'group' | 'student';
+  const [pendingSendConfirms, setPendingSendConfirms] = useState<
+    Partial<Record<PendingSendConfirmTarget, { studentName: string; timeStr: string }>>
+  >({});
 
   // Certificate PDF with the report (2026-12-01): share the student's
   // P2-2 (review 2026-12-02): shareCertificate returns false on a real
@@ -1969,7 +1973,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     }
     if (!activeStudent?.id) return;
     const reportAlreadySent =
-      !!pendingSendConfirm ||
+      Object.keys(pendingSendConfirms).length > 0 ||
       isStudentReportDispatched(activeStudent.id, {
         lessonId: lesson.id,
         dateStr: lesson.date,
@@ -2039,8 +2043,20 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
   const isReportSendingRef = useRef(false);
   const [isSendingReport, setIsSendingReport] = useState(false);
 
+  // The send target is resolved the same way the inner send handler
+  // does: 'group' for the group send (or the bulk tab without an explicit
+  // parent target), 'student' for the direct student version, 'parent'
+  // otherwise. The double-send guard blocks ONLY a re-send of the SAME
+  // target — a pending group confirmation never blocks an individual
+  // parent send (and vice versa).
+  const resolveSendTarget = (target?: 'parent' | 'group' | 'student'): PendingSendConfirmTarget => {
+    if (target === 'student') return 'student';
+    if (target === 'parent') return 'parent';
+    return activeTab === 'bulk' || target === 'group' ? 'group' : 'parent';
+  };
+
   const handleWhatsAppSend = async (target?: 'parent' | 'group' | 'student') => {
-    if (isReportSendingRef.current || pendingSendConfirm) return;
+    if (isReportSendingRef.current || pendingSendConfirms[resolveSendTarget(target)]) return;
     isReportSendingRef.current = true;
     setIsSendingReport(true);
     try {
@@ -2117,11 +2133,13 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
         studentTextToSend
       );
       window.open(url, '_blank');
-      setPendingSendConfirm({
-        target: 'student',
-        studentName: activeStudent?.name || '',
-        timeStr: nowTime
-      });
+      setPendingSendConfirms((prev) => ({
+        ...prev,
+        student: {
+          studentName: activeStudent?.name || '',
+          timeStr: nowTime
+        }
+      }));
       return;
     }
 
@@ -2181,11 +2199,13 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
         const url = buildWhatsAppUrl('', groupText);
         window.open(url, '_blank');
       }
-      setPendingSendConfirm({
-        target: 'group',
-        studentName: lesson.groupName || lesson.title || '',
-        timeStr: nowTime
-      });
+      setPendingSendConfirms((prev) => ({
+        ...prev,
+        group: {
+          studentName: lesson.groupName || lesson.title || '',
+          timeStr: nowTime
+        }
+      }));
       try {
         /* confetti removed */
       } catch (e) {}
@@ -2240,11 +2260,13 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     );
     const fallbackUrl = buildWhatsAppUrl(parentPhone, parentTextToSend);
     window.open(fallbackUrl, '_blank');
-    setPendingSendConfirm({
-      target: 'parent',
-      studentName: activeStudent?.name || '',
-      timeStr: nowTime
-    });
+    setPendingSendConfirms((prev) => ({
+      ...prev,
+      parent: {
+        studentName: activeStudent?.name || '',
+        timeStr: nowTime
+      }
+    }));
     try {
       /* confetti removed */
     } catch (e) {}
@@ -2253,10 +2275,15 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
   // X-P1-9 confirm handler — the ONLY place a report send from this modal
   // is recorded as dispatched (recordStudentReportDispatched + the lesson's
   // whatsAppDispatchedStudents map). Runs only after the teacher confirms
-  // they actually sent the WhatsApp message.
-  const handleConfirmSent = () => {
-    if (!pendingSendConfirm) return;
-    const { target, timeStr } = pendingSendConfirm;
+  // they actually sent the WhatsApp message. Takes the target because
+  // each pending card confirms ONLY its own send — confirming the group
+  // card marks every group member sent; confirming a parent card marks
+  // only that student. Clears only that target's entry, so a still-open
+  // group confirmation is never lost when an individual send is confirmed.
+  const handleConfirmSent = (target: PendingSendConfirmTarget) => {
+    const pending = pendingSendConfirms[target];
+    if (!pending) return;
+    const { timeStr } = pending;
     if (target === 'student') {
       if (activeStudent) {
         recordStudentReportDispatched(lesson.id, activeStudent.id, lesson.date, 'student', 'session_modal', timeStr);
@@ -2291,7 +2318,11 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
         }
       }
     }
-    setPendingSendConfirm(null);
+    setPendingSendConfirms((prev) => {
+      const next = { ...prev };
+      delete next[target];
+      return next;
+    });
   };
 
   // Back to the lesson report form (LessonControlModal, still mounted
@@ -2496,8 +2527,21 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
 
           {/* Student chips (group lessons): the chips ARE the selection —
               no "choose a student" label and no count badge (redesign
-              removal #2). Shown in both modes. */}
-          {groupStudents.length > 0 && (
+              removal #2). Individual mode only — in group (bulk) mode the
+              send goes to the WHOLE group, so there is nothing to pick:
+              show the group name + member count as a non-interactive
+              summary instead. */}
+          {groupStudents.length > 0 && activeTab === 'bulk' ? (
+            <div className="flex items-center gap-2 rounded-xl border border-surface-border bg-surface px-3 py-2">
+              <Users className="w-4 h-4 shrink-0 text-primary" />
+              <span className="text-xs font-extrabold text-text-main truncate">
+                {associatedGroup?.name || lesson.groupName || lesson.title || ''}
+              </span>
+              <span className="text-xs font-bold text-text-muted shrink-0">
+                • {groupStudents.length} {_t('طلاب', 'students', 'Schüler')}
+              </span>
+            </div>
+          ) : groupStudents.length > 0 ? (
             <div className="flex flex-wrap gap-1.5 max-h-24 sm:max-h-28 overflow-y-auto p-1">
               {groupStudents.map(st => {
                 const isSelected = selectedStudentId === st.id;
@@ -2533,7 +2577,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                 );
               })}
             </div>
-          )}
+          ) : null}
 
           {/* Student card: one row — avatar + name/grade, attendance icons,
               phone (redesign removal #3). Shown in both modes for the
@@ -3224,34 +3268,45 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
         </div>
 
         {/* X-P1-9: confirm the actual send — nothing is recorded as "sent"
-            until the teacher taps "Yes, sent". */}
-        {pendingSendConfirm && (
-          <div className="mx-2.5 sm:mx-3 mb-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl p-2.5 space-y-2 shrink-0">
+            until the teacher taps "Yes, sent". One card per pending send,
+            in send order — each card confirms ONLY its own send and never
+            blocks a different one, so a group card left open does not gate
+            the next individual "An Eltern senden". Dismissing a card
+            ("Nein, noch nicht") clears only that card; nothing is
+            recorded for it. */}
+        {Object.entries(pendingSendConfirms).map(([target, pending]) => (
+          <div key={target} className="mx-2.5 sm:mx-3 mb-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl p-2.5 space-y-2 shrink-0">
             <p className="text-xs font-bold text-amber-800 dark:text-amber-200">
               {_t(
-                `هل أرسلت الرسالة لـ ${pendingSendConfirm.studentName} على واتساب فعلاً؟`,
-                `Did you actually send the message to ${pendingSendConfirm.studentName} on WhatsApp?`,
-                `Hast du die Nachricht an ${pendingSendConfirm.studentName} wirklich über WhatsApp gesendet?`
+                `هل أرسلت الرسالة لـ ${pending.studentName} على واتساب فعلاً؟`,
+                `Did you actually send the message to ${pending.studentName} on WhatsApp?`,
+                `Hast du die Nachricht an ${pending.studentName} wirklich über WhatsApp gesendet?`
               )}
             </p>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={handleConfirmSent}
+                onClick={() => handleConfirmSent(target as PendingSendConfirmTarget)}
                 className="flex-1 py-1.5 px-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer"
               >
                 {_t('✅ نعم، تم الإرسال', '✅ Yes, sent', '✅ Ja, gesendet')}
               </button>
               <button
                 type="button"
-                onClick={() => setPendingSendConfirm(null)}
+                onClick={() =>
+                  setPendingSendConfirms((prev) => {
+                    const next = { ...prev };
+                    delete next[target as PendingSendConfirmTarget];
+                    return next;
+                  })
+                }
                 className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
               >
                 {_t('❌ لا، لم أرسل بعد', '❌ No, not yet', '❌ Nein, noch nicht')}
               </button>
             </div>
           </div>
-        )}
+        ))}
 
         {/* Footer: one row — back + send (wide) + student + queue icons
             (redesign removal #12). In bulk mode the big button sends to the
