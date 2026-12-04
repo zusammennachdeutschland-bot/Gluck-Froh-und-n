@@ -1163,6 +1163,45 @@ export async function getParentPortalToken(token: string): Promise<{
   return { status: 'resolved', token: cleanToken, doc };
 }
 
+/**
+ * Push 19 (MCP): list every parent-portal token doc owned by one teacher.
+ * ONE query (`parent_portal_tokens` where ownerUid). The token STRING is
+ * never returned — only the metadata the MCP list_portal_links /
+ * export_backup tools may show (studentId(s), createdAt, revoked,
+ * lastSnapshotAt). Callers must never reconstruct a link from this.
+ */
+export async function listPortalTokensByOwner(ownerUid: string): Promise<
+  Array<{
+    studentId: string;
+    studentIds?: string[];
+    ownerUid: string;
+    createdAt: string;
+    revoked: boolean;
+    lastSnapshotAt: string | null;
+  }>
+> {
+  if (!ownerUid || typeof ownerUid !== 'string') return [];
+  const db = getAuthoritativeFirestore();
+  const snap = await db.collection('parent_portal_tokens').where('ownerUid', '==', ownerUid.trim()).get();
+  return ((snap.docs || []) as any[])
+    .map((d: any) => d.data() || {})
+    .filter((raw: any) => typeof raw.studentId === 'string' && raw.studentId.trim())
+    .map((raw: any) => ({
+      studentId: String(raw.studentId),
+      ...(Array.isArray(raw.studentIds) && raw.studentIds.length > 0
+        ? {
+            studentIds: raw.studentIds
+              .filter((id: any) => typeof id === 'string' && id.trim())
+              .map((id: string) => String(id))
+          }
+        : {}),
+      ownerUid: String(raw.ownerUid || ''),
+      createdAt: String(raw.createdAt || ''),
+      revoked: raw.revoked === true,
+      lastSnapshotAt: typeof raw.lastSnapshotAt === 'string' ? raw.lastSnapshotAt : null
+    }));
+}
+
 /** Read the teacher-published snapshot for one student (null when none). */
 export async function getParentPortalSnapshot(
   studentId: string
@@ -2065,6 +2104,38 @@ export async function listAuthoritativeSubmissions(
   }
   const snap = await q.get();
   return snap.docs.map((d: any) => decodeSubmissionDocument(d.data())).filter(Boolean);
+}
+
+/**
+ * Push 19 (MCP get_homework_status / export_backup): list ALL homework
+ * submissions for one owner with ONE query, capped at 500 docs.
+ * `truncated: true` means the cap cut the list — the caller must say so in
+ * its scope note instead of silently reporting a partial total.
+ * `docsRead` is the number of docs the query actually returned (cap + 1
+ * probe doc when truncated), so the caller can report honest read counts.
+ */
+export async function listAllSubmissionsByOwner(
+  ownerUid: string,
+  cap = 500
+): Promise<{ submissions: any[]; truncated: boolean; docsRead: number }> {
+  if (!ownerUid || typeof ownerUid !== 'string') {
+    return { submissions: [], truncated: false, docsRead: 0 };
+  }
+  const db = getAuthoritativeFirestore();
+  const safeCap = Math.max(1, Math.min(500, Number(cap) || 500));
+  const snap = await db
+    .collection('homework_submissions')
+    .where('ownerUid', '==', ownerUid.trim())
+    .limit(safeCap + 1)
+    .get();
+  const docs = snap.docs || [];
+  const truncated = docs.length > safeCap;
+  const pageDocs = truncated ? docs.slice(0, safeCap) : docs;
+  return {
+    submissions: pageDocs.map((d: any) => decodeSubmissionDocument(d.data())).filter(Boolean),
+    truncated,
+    docsRead: docs.length
+  };
 }
 
 function normalizeResponsesForComparison(responses: any): any[] {

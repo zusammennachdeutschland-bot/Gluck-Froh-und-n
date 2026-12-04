@@ -714,6 +714,11 @@ export function buildParentPortalSnapshotForStudent(
           amount: Number(p.amountPaid ?? p.amount ?? 0) || 0,
           id: p.id,
           lessonIds,
+          // Push 19: emit the record's real status so the MCP
+          // get_payments_overview tool can return it (entry.status ??
+          // 'paid'). Only record-derived entries carry status; report
+          // entries below never do.
+          status: p.status,
           ...(p.createdAt ? { createdAt: p.createdAt } : {})
         });
       }

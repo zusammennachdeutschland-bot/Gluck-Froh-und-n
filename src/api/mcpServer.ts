@@ -44,7 +44,10 @@ import {
 import {
   getAuthoritativeFirestore,
   getParentPortalSnapshot,
-  listAuthoritativePublishedSets
+  listAllSubmissionsByOwner,
+  listAuthoritativeAssignments,
+  listAuthoritativePublishedSets,
+  listPortalTokensByOwner
 } from '../server/firebaseAdmin.js';
 import type { ParentPortalSnapshotDoc } from '../shared/parentPortalTypes.js';
 import type { GradeLevel } from '../types/index.js';
@@ -181,6 +184,42 @@ function errorResult(message: string): ToolTextResult {
 const UNKNOWN_STUDENT_ERROR = 'Unknown studentId — call list_students first to get valid student ids.';
 const UNKNOWN_GROUP_ERROR = 'Unknown groupId — call list_students first to see the students and their groups.';
 
+/** Owner-scoped reads fail closed without MCP_TEACHER_UID, exactly like
+ * queueTeacherCommand / get_pending_commands. Returns the trimmed uid, or
+ * an error result when it is not configured. */
+function getOwnerUidOrError(): string | ToolTextResult {
+  const ownerUid = process.env.MCP_TEACHER_UID;
+  if (typeof ownerUid !== 'string' || ownerUid.trim().length === 0) {
+    return errorResult(
+      'MCP_TEACHER_UID is not configured on the server, so this data cannot be listed. Ask the teacher to set it and try again.'
+    );
+  }
+  return ownerUid.trim();
+}
+
+function isErrorResult(value: string | ToolTextResult): value is ToolTextResult {
+  return typeof value !== 'string';
+}
+
+/** Strict YYYY-MM-DD: regex + real calendar date (rejects 2026-02-30). */
+function isValidDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !DATE_RE.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+/** Strict YYYY-MM (01-12). */
+function isValidMonth(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+}
+
+function previousMonth(month: string): string {
+  const year = Number(month.slice(0, 4));
+  const mon = Number(month.slice(5, 7));
+  const prev = mon === 1 ? { y: year - 1, m: 12 } : { y: year, m: mon - 1 };
+  return `${prev.y}-${String(prev.m).padStart(2, '0')}`;
+}
+
 // ============================================================================
 // Read data access (Admin SDK helpers + snapshot collection)
 // ============================================================================
@@ -261,7 +300,7 @@ function isToolError(value: ParentPortalSnapshotDoc | ToolTextResult): value is 
 }
 
 // ============================================================================
-// Write path: one queue handler shared by all 17 command tools
+// Write path: one queue handler shared by all 21 command tools
 // ============================================================================
 
 async function queueTeacherCommand(
@@ -307,7 +346,11 @@ async function queueTeacherCommand(
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const dateString = (description: string) =>
-  z.string().regex(DATE_RE, 'Use YYYY-MM-DD.').describe(description);
+  z
+    .string()
+    .regex(DATE_RE, 'Use YYYY-MM-DD.')
+    .refine(isValidDate, 'Use a real YYYY-MM-DD date.')
+    .describe(description);
 
 // GradeLevel values copied from src/types/index.ts (keep in sync).
 const GRADE_LEVELS: GradeLevel[] = [
@@ -524,6 +567,79 @@ const WRITE_TOOL_DEFS: Array<{
         .max(200)
         .describe('Words in the set: at least 1, at most 200.')
     })
+  },
+  {
+    type: 'update_payment_record',
+    title: 'Update Payment Record',
+    description: `Queue editing the amount and/or paid date of one existing payment record (a 0 amount makes the record unpaid — a 0-amount lesson can never be paid). The record, student, old and new values are shown in the on-device confirmation. ${QUEUE_NOTE}`,
+    inputSchema: z
+      .object({
+        recordId: z.string().min(1).describe('Payment record id (from get_payments_overview records[].recordId).'),
+        amount: z
+          .number()
+          .finite()
+          .min(0)
+          .optional()
+          .describe('New amount paid, in EGP (>= 0; 0 makes the record unpaid).'),
+        paidDate: dateString('New paid date (YYYY-MM-DD).').optional()
+      })
+      .refine((v) => v.amount !== undefined || v.paidDate !== undefined, {
+        message: 'Give amount or paidDate (or both) — something has to change.'
+      })
+  },
+  {
+    type: 'delete_payment_record',
+    title: 'Delete Payment Record',
+    description: `Queue soft-deleting one payment record (its lessons become unpaid in Finance). The record, student, amount and affected lessons are shown in the on-device confirmation. ${QUEUE_NOTE}`,
+    inputSchema: z.object({
+      recordId: z.string().min(1).describe('Payment record id (from get_payments_overview records[].recordId).')
+    })
+  },
+  {
+    type: 'update_student',
+    title: 'Update Student',
+    description: `Queue editing a student's data (name, parent phone, package price, payment plan, bundle size, notes). packagePrice is the student's package price (customBundlePrice). Each changed field is shown old → new in the on-device confirmation. ${QUEUE_NOTE}`,
+    inputSchema: z
+      .object({
+        studentId: z.string().min(1).describe('Student id (from list_students).'),
+        name: z.string().min(1).optional().describe('New student full name.'),
+        parentPhone: z.string().min(1).optional().describe("New parent's phone number."),
+        packagePrice: z
+          .number()
+          .finite()
+          .min(0)
+          .optional()
+          .describe('New package price in EGP (>= 0). Applies to future cycles, the portal and reminders.'),
+        paymentPlan: z
+          .enum(['per_lesson', '4_lessons', '8_lessons', '12_lessons', 'custom_bundle'])
+          .optional()
+          .describe('New payment plan.'),
+        bundleSize: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe('New lessons per package (>= 1).'),
+        notes: z.string().optional().describe('New notes.')
+      })
+      .refine(
+        (v) =>
+          v.name !== undefined ||
+          v.parentPhone !== undefined ||
+          v.packagePrice !== undefined ||
+          v.paymentPlan !== undefined ||
+          v.bundleSize !== undefined ||
+          v.notes !== undefined,
+        { message: 'Give at least one field to change.' }
+      )
+  },
+  {
+    type: 'cancel_pending_command',
+    title: 'Cancel Pending Command',
+    description: `Queue cancelling a still-pending command before the teacher confirms it (e.g. a payment queued by mistake). The server embeds a best-effort summary of the target (type, student name, creation time) into the queued payload so the confirmation card can show what is being cancelled; the executor still re-reads the target's live status and fails honestly if it is no longer pending. ${QUEUE_NOTE}`,
+    inputSchema: z.object({
+      targetCommandId: z.string().min(1).describe('Id of the pending command to cancel (from get_pending_commands). Never its own id.')
+    })
   }
 ];
 
@@ -535,7 +651,7 @@ const WRITE_TOOL_DEFS: Array<{
 export function createMcpServer(clientId: McpClientId): McpServer {
   const server = new McpServer({ name: 'gluck-teacher-mcp', version: '1.0.0' });
 
-  // ---- Read tools (9) ------------------------------------------------------
+  // ---- Read tools (15) ------------------------------------------------------
 
   /**
    * Strip every key containing 'phone' (case-insensitive) at any depth.
@@ -771,17 +887,41 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     {
       title: 'Get Payments Overview',
       description:
-        'Who has paid and who has not, for every student: current-cycle payment status, amount due, last payment date, and the record-level payment history (record id, lesson ids, amount, paid date, creation time) — so duplicate payment records can be told apart. Reads the teacher-published parent-portal snapshots only, never phone numbers. NOTE: full record ids appear only for snapshots published after this push; older snapshots return null ids and empty lessonIds until they are republished.',
-      inputSchema: z.object({}),
+        'Who has paid and who has not, for every student: current-cycle payment status, amount due, last payment date, and the record-level payment history (recordId, status, lesson ids, amount, paid date, creation time) — so duplicate payment records can be told apart. Optional filters: studentId (one student), from/to (YYYY-MM-DD, inclusive, on paidDate). Records are the last 5 payment-history entries per student from published snapshots; record ids appear only for snapshots published after push 17 — republication (lesson save/cancel or "Alle Daten aktualisieren") backfills them. Report-derived entries (payment known only from a lesson report) have recordId null. Reads the teacher-published parent-portal snapshots only, never phone numbers.',
+      inputSchema: z.object({
+        studentId: z.string().min(1).optional().describe('Student id (from list_students). Omit for all students.'),
+        from: dateString('Only records paid on or after this date (YYYY-MM-DD). Optional.').optional(),
+        to: dateString('Only records paid on or before this date (YYYY-MM-DD). Optional.').optional()
+      }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     },
-    async () => {
+    async ({ studentId, from, to }) => {
+      if (from !== undefined && !isValidDate(from)) {
+        return errorResult('Invalid "from" date — use a real YYYY-MM-DD date.');
+      }
+      if (to !== undefined && !isValidDate(to)) {
+        return errorResult('Invalid "to" date — use a real YYYY-MM-DD date.');
+      }
       try {
         const snaps = await listAllSnapshots();
-        const students = snaps
+        let filtered = snaps;
+        if (studentId) {
+          filtered = snaps.filter((s) => s.studentId === studentId);
+          if (filtered.length === 0) return errorResult(UNKNOWN_STUDENT_ERROR);
+        }
+        let totalRecords = 0;
+        const students = filtered
           .map((snap) => {
             const status = String(snap.payment?.status ?? 'pending');
             const history = Array.isArray(snap.paymentHistory) ? snap.paymentHistory : [];
+            // from/to filter on paidDate (entry.date), inclusive.
+            const inRange = history.filter((entry) => {
+              const date = String(entry.date || '');
+              if (from && date < from) return false;
+              if (to && date > to) return false;
+              return true;
+            });
+            totalRecords += inRange.length;
             return {
               studentId: snap.studentId,
               name: snap.student?.name ?? '',
@@ -789,21 +929,432 @@ export function createMcpServer(clientId: McpClientId): McpServer {
               paid: status === 'paid',
               amount: Number(snap.payment?.amountDue ?? 0),
               lastPaymentDate: snap.lastPayment?.date ?? null,
-              // Full record ids appear only for snapshots published after
-              // this push; older snapshots return null ids / empty lessonIds.
-              records: history.map((entry) => ({
+              cycle: snap.cycle ?? null,
+              // Record ids appear only for snapshots published after push
+              // 17; older snapshots return null ids / empty lessonIds until
+              // republished. Report-derived entries (payment known only
+              // from a lesson report) have recordId null — that is how you
+              // tell them apart. status is the entry's real status when
+              // present, 'paid' otherwise (entries are paid-only by
+              // construction: the publisher emits only paid records and
+              // paid report details).
+              records: inRange.map((entry) => ({
+                recordId: entry.id ?? null,
                 id: entry.id ?? null,
-                lessonIds: Array.isArray(entry.lessonIds) ? entry.lessonIds : [],
+                studentId: snap.studentId,
+                studentName: snap.student?.name ?? '',
                 amount: Number(entry.amount ?? 0),
+                status: entry.status ?? 'paid',
                 paidDate: entry.date,
-                createdAt: entry.createdAt ?? null
+                createdAt: entry.createdAt ?? null,
+                lessonIds: Array.isArray(entry.lessonIds) ? entry.lessonIds : []
               }))
             };
           })
           .sort((a, b) => a.name.localeCompare(b.name));
-        return textResult({ students, count: students.length });
+        return textResult({
+          students,
+          count: students.length,
+          totalRecords,
+          reads: { parent_portal_snapshots: snaps.length },
+          scope:
+            'Records are the last 5 payment-history entries per student from published snapshots; older records are not visible. Record ids appear only for snapshots published after push 17; republication (lesson save/cancel or "Alle Daten aktualisieren") backfills them. Report-derived entries (payment known only from a lesson report) have recordId null.'
+        });
       } catch {
         return errorResult('Could not read payment data right now. Try again later.');
+      }
+    }
+  );
+
+  server.registerTool(
+    'get_finance_summary',
+    {
+      title: 'Get Finance Summary',
+      description:
+        'Monthly revenue from the last-5-per-student payment history in published snapshots, plus the previous month for comparison. Expenses are device-local Finance data the server cannot see, so expenses is null and net equals revenue. Optional month (YYYY-MM, default = current UTC month).',
+      inputSchema: z.object({
+        month: z
+          .string()
+          .regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM.')
+          .optional()
+          .describe('Month to summarise (YYYY-MM). Omit for the current month.')
+      }),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    },
+    async ({ month }) => {
+      const targetMonth = month ?? new Date().toISOString().slice(0, 7);
+      if (!isValidMonth(targetMonth)) {
+        return errorResult('Invalid "month" — use a real YYYY-MM month (01-12).');
+      }
+      const prevMonth = previousMonth(targetMonth);
+      try {
+        const snaps = await listAllSnapshots();
+        let revenue = 0;
+        let prevRevenue = 0;
+        for (const snap of snaps) {
+          const history = Array.isArray(snap.paymentHistory) ? snap.paymentHistory : [];
+          for (const entry of history) {
+            const date = String(entry.date || '');
+            const amount = Number(entry.amount ?? 0) || 0;
+            if (date.startsWith(targetMonth)) revenue += amount;
+            else if (date.startsWith(prevMonth)) prevRevenue += amount;
+          }
+        }
+        return textResult({
+          month: targetMonth,
+          revenue,
+          expenses: null,
+          net: revenue,
+          previousMonth: { month: prevMonth, revenue: prevRevenue },
+          revenueChange: revenue - prevRevenue,
+          reads: { parent_portal_snapshots: snaps.length },
+          scope:
+            'Revenue is computed from the last-5-per-student payment history in published snapshots; older payments that rolled off the 5-cap are not counted. Expenses are device-local Finance data the server cannot see — net equals revenue here.'
+        });
+      } catch {
+        return errorResult('Could not read finance data right now. Try again later.');
+      }
+    }
+  );
+
+  server.registerTool(
+    'get_homework_status',
+    {
+      title: 'Get Homework Status',
+      description:
+        'Homework assignments with per-student submission status: who submitted (completed submission), who is still pending, submitted/pending counts. Optional filters: assignmentId (one assignment) or groupId (one group). Students are listed only when the assignment carries an assigned-students snapshot (group mode); open-mode assignments list no roster and their submissions are counted as unmatched. Reads homework_assignments (1 query) + homework_submissions (1 query, cap 500).',
+      inputSchema: z.object({
+        assignmentId: z.string().min(1).optional().describe('Homework assignment id. Omit for all assignments.'),
+        groupId: z.string().min(1).optional().describe('Group id (from get_student). Omit for all groups.')
+      }),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    },
+    async ({ assignmentId, groupId }) => {
+      const ownerUid = getOwnerUidOrError();
+      if (isErrorResult(ownerUid)) return ownerUid;
+      try {
+        const assignments = await listAuthoritativeAssignments(ownerUid);
+        const { submissions, truncated, docsRead } = await listAllSubmissionsByOwner(ownerUid, 500);
+        let filtered = assignments;
+        if (assignmentId) filtered = filtered.filter((a: any) => String(a.id) === assignmentId);
+        if (groupId) filtered = filtered.filter((a: any) => String(a.groupId || '') === groupId);
+        const filteredIds = new Set(filtered.map((a: any) => String(a.id)));
+        // Newest completed submission per (assignmentId, studentId).
+        const completedByKey = new Map<string, any>();
+        for (const sub of submissions) {
+          if (sub.status !== 'completed' || !sub.assignmentId || !sub.studentId) continue;
+          const key = `${sub.assignmentId}::${sub.studentId}`;
+          const prev = completedByKey.get(key);
+          if (!prev || String(sub.completedAt || '') > String(prev.completedAt || '')) {
+            completedByKey.set(key, sub);
+          }
+        }
+        let unmatchedSubmissions = 0;
+        for (const sub of submissions) {
+          const assignmentKnown = filteredIds.has(String(sub.assignmentId || ''));
+          if (!assignmentKnown || !sub.studentId) {
+            unmatchedSubmissions += 1;
+            continue;
+          }
+          const assignment = filtered.find((a: any) => String(a.id) === String(sub.assignmentId));
+          const roster: any[] = Array.isArray(assignment?.assignedStudents) ? assignment.assignedStudents : [];
+          if (roster.length > 0 && !roster.some((r: any) => String(r.id) === String(sub.studentId))) {
+            unmatchedSubmissions += 1;
+          }
+        }
+        const out = filtered.map((a: any) => {
+          const roster: any[] = Array.isArray(a.assignedStudents) ? a.assignedStudents : [];
+          const assigned = roster.map((r: any) => {
+            const studentId = String(r.id);
+            const done = completedByKey.get(`${String(a.id)}::${studentId}`);
+            return {
+              studentId,
+              studentName: String(r.name ?? ''),
+              submitted: Boolean(done),
+              submittedDate: done ? String(done.completedAt || '') || null : null,
+              score: done ? (typeof done.scorePercentage === 'number' ? done.scorePercentage : null) : null
+            };
+          });
+          const submittedCount = assigned.filter((s: any) => s.submitted).length;
+          return {
+            assignmentId: String(a.id),
+            title: String(a.title || ''),
+            groupId: a.groupId ? String(a.groupId) : null,
+            groupName: a.groupName ? String(a.groupName) : null,
+            dueDate: a.dueDate
+              ? String(a.dueDate).slice(0, 10)
+              : a.deadline
+                ? String(a.deadline).slice(0, 10)
+                : null,
+            assigned,
+            submittedCount,
+            pendingCount: assigned.length - submittedCount
+          };
+        });
+        return textResult({
+          assignments: out,
+          unmatchedSubmissions,
+          truncated,
+          reads: { homework_assignments: assignments.length, homework_submissions: docsRead },
+          scope:
+            'Assignments and submissions as stored in Firestore; a student counts as submitted only with a completed submission. Students are listed only when the assignment carries an assigned-students snapshot (group mode). unmatchedSubmissions counts submissions that could not be attributed to a listed student (open-mode submissions without a studentId, submissions for assignments outside the filter, or students no longer on the assignment roster).' +
+            (truncated ? ' The submissions list was capped at 500 — counts may be partial.' : '')
+        });
+      } catch {
+        return errorResult('Could not read homework data right now. Try again later.');
+      }
+    }
+  );
+
+  server.registerTool(
+    'get_debts',
+    {
+      title: 'Get Debts',
+      description:
+        'Students who still owe money in the current cycle (payment status not paid and amountDue > 0), most-owed first, with the total owed. Reads the teacher-published parent-portal snapshots only.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    },
+    async () => {
+      try {
+        const snaps = await listAllSnapshots();
+        const debts = snaps
+          .filter((snap) => String(snap.payment?.status ?? 'pending') !== 'paid' && Number(snap.payment?.amountDue ?? 0) > 0)
+          .map((snap) => ({
+            studentId: snap.studentId,
+            name: snap.student?.name ?? '',
+            group: snap.student?.groupName ?? '',
+            amountDue: Number(snap.payment?.amountDue ?? 0),
+            lastPaymentDate: snap.lastPayment?.date ?? null,
+            cycle: snap.cycle ?? null
+          }))
+          .sort((a, b) => b.amountDue - a.amountDue || a.name.localeCompare(b.name));
+        return textResult({
+          debts,
+          totalOwed: debts.reduce((sum, d) => sum + d.amountDue, 0),
+          count: debts.length,
+          reads: { parent_portal_snapshots: snaps.length },
+          scope:
+            'Current cycle only — snapshots carry the current cycle, not history; a student with no due cycle is not listed.'
+        });
+      } catch {
+        return errorResult('Could not read debt data right now. Try again later.');
+      }
+    }
+  );
+
+  server.registerTool(
+    'get_attendance_summary',
+    {
+      title: 'Get Attendance Summary',
+      description:
+        'Attendance totals per student (present / absent / late, total, rate) and per-group aggregates. Rates are cumulative totals from the latest published snapshot — they cannot be period-filtered. Optional from/to (YYYY-MM-DD) filter only the recent-lessons list (attendance.last) returned per student. Rate counts late as attended: (present+late)/total.',
+      inputSchema: z.object({
+        from: dateString('Only recent lessons on or after this date (YYYY-MM-DD). Optional.').optional(),
+        to: dateString('Only recent lessons on or before this date (YYYY-MM-DD). Optional.').optional()
+      }),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    },
+    async ({ from, to }) => {
+      if (from !== undefined && !isValidDate(from)) {
+        return errorResult('Invalid "from" date — use a real YYYY-MM-DD date.');
+      }
+      if (to !== undefined && !isValidDate(to)) {
+        return errorResult('Invalid "to" date — use a real YYYY-MM-DD date.');
+      }
+      try {
+        const snaps = await listAllSnapshots();
+        const rateOf = (present: number, late: number, total: number): number | null =>
+          total === 0 ? null : Math.round(((present + late) / total) * 10000) / 10000;
+        const students = snaps
+          .map((snap) => {
+            const att = snap.attendance ?? { present: 0, absent: 0, late: 0, last: [] };
+            const present = Number(att.present ?? 0) || 0;
+            const absent = Number(att.absent ?? 0) || 0;
+            const late = Number(att.late ?? 0) || 0;
+            const total = present + absent + late;
+            const recent = (Array.isArray(att.last) ? att.last : []).filter((e: any) => {
+              const date = String(e?.date || '');
+              if (from && date < from) return false;
+              if (to && date > to) return false;
+              return true;
+            });
+            return {
+              studentId: snap.studentId,
+              name: snap.student?.name ?? '',
+              group: snap.student?.groupName ?? '',
+              present,
+              absent,
+              late,
+              total,
+              rate: rateOf(present, late, total),
+              recent
+            };
+          })
+          .sort((a, b) => a.name.localeCompare(b.name));
+        const byGroup = new Map<string, { groupId: string; groupName: string; students: number; present: number; late: number; total: number }>();
+        for (const snap of snaps) {
+          const att = snap.attendance ?? { present: 0, absent: 0, late: 0 };
+          const present = Number(att.present ?? 0) || 0;
+          const absent = Number(att.absent ?? 0) || 0;
+          const late = Number(att.late ?? 0) || 0;
+          const entry = byGroup.get(snap.groupId) ?? {
+            groupId: snap.groupId,
+            groupName: snap.student?.groupName ?? '',
+            students: 0,
+            present: 0,
+            late: 0,
+            total: 0
+          };
+          entry.students += 1;
+          entry.present += present;
+          entry.late += late;
+          entry.total += present + absent + late;
+          byGroup.set(snap.groupId, entry);
+        }
+        const groups = [...byGroup.values()]
+          .map((g) => ({ groupId: g.groupId, groupName: g.groupName, students: g.students, rate: rateOf(g.present, g.late, g.total) }))
+          .sort((a, b) => a.groupName.localeCompare(b.groupName));
+        return textResult({
+          students,
+          groups,
+          reads: { parent_portal_snapshots: snaps.length },
+          scope:
+            'Rates are cumulative totals from the latest published snapshot; from/to filters only the recent-lessons list, the totals cannot be period-filtered. Rate counts late as attended: (present+late)/total.'
+        });
+      } catch {
+        return errorResult('Could not read attendance data right now. Try again later.');
+      }
+    }
+  );
+
+  server.registerTool(
+    'export_backup',
+    {
+      title: 'Export Backup',
+      description:
+        'Export the Firestore-visible data (snapshots, portal-link metadata, homework assignments + submissions, teacher commands, published sets) as one JSON backup. Token VALUES are redacted (metadata only) and phone numbers are stripped. Full Finance transactions/accounts and raw lessons are device-local and are NOT in this export.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    },
+    async () => {
+      const ownerUid = getOwnerUidOrError();
+      if (isErrorResult(ownerUid)) return ownerUid;
+      try {
+        const db = getAuthoritativeFirestore();
+        const snaps = await listAllSnapshots();
+        const tokens = await listPortalTokensByOwner(ownerUid);
+        const assignments = await listAuthoritativeAssignments(ownerUid);
+        const { submissions, truncated: submissionsTruncated, docsRead: submissionsRead } = await listAllSubmissionsByOwner(ownerUid, 500);
+        const commandsSnap = await db
+          .collection(TEACHER_COMMANDS_COLLECTION)
+          .where('ownerUid', '==', ownerUid)
+          .limit(201)
+          .get();
+        const commandDocs = (commandsSnap.docs || []) as any[];
+        const commandsTruncated = commandDocs.length > 200;
+        const commands = commandDocs.slice(0, 200).map((d: any) => d.data());
+        const { sets, hasMore: setsTruncated } = await listAuthoritativePublishedSets({ limit: 100 });
+        const tokenMeta = tokens.map((t) => ({
+          studentId: t.studentId,
+          ...(t.studentIds ? { studentIds: t.studentIds } : {}),
+          createdAt: t.createdAt,
+          revoked: t.revoked,
+          lastSnapshotAt: t.lastSnapshotAt
+        }));
+        return textResult({
+          exportedAt: new Date().toISOString(),
+          collections: {
+            snapshots: { count: snaps.length, reads: snaps.length },
+            tokens: { count: tokenMeta.length, reads: tokenMeta.length },
+            assignments: { count: assignments.length, reads: assignments.length },
+            submissions: { count: submissions.length, reads: submissionsRead },
+            commands: { count: commands.length, reads: commandDocs.length },
+            sets: { count: sets.length, reads: sets.length }
+          },
+          truncated: { submissions: submissionsTruncated, commands: commandsTruncated, sets: setsTruncated },
+          data: {
+            snapshots: stripPhoneKeys(snaps),
+            tokens: tokenMeta,
+            assignments: stripPhoneKeys(assignments),
+            submissions: stripPhoneKeys(submissions),
+            commands: stripPhoneKeys(commands),
+            sets: stripPhoneKeys(sets)
+          },
+          reads: {
+            parent_portal_snapshots: snaps.length,
+            parent_portal_tokens: tokenMeta.length,
+            homework_assignments: assignments.length,
+            homework_submissions: submissionsRead,
+            teacher_commands: commandDocs.length,
+            lernstudio_sets: sets.length
+          },
+          scope:
+            'Firestore-visible data only. Full Finance transactions/accounts and raw lessons are device-local and are NOT in this export; groups appear only as snapshot groupId/groupName (no groups collection exists). Token values are redacted.'
+        });
+      } catch {
+        return errorResult('Could not export data right now. Try again later.');
+      }
+    }
+  );
+
+  server.registerTool(
+    'list_portal_links',
+    {
+      title: 'List Portal Links',
+      description:
+        'Metadata of every parent-portal link (one row per student covered by a link — a family link appears once per child): student, creation time, revoked flag, last snapshot time, whether a snapshot exists. Link metadata only — the token/link itself is never returned.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    },
+    async () => {
+      const ownerUid = getOwnerUidOrError();
+      if (isErrorResult(ownerUid)) return ownerUid;
+      try {
+        const tokens = await listPortalTokensByOwner(ownerUid);
+        // Lazy snapshot read, like get_pending_commands: only when at
+        // least one token exists, and only to resolve student names.
+        let byStudentId: Map<string, ParentPortalSnapshotDoc> | null = null;
+        let snapshotsRead = 0;
+        if (tokens.length > 0) {
+          const snaps = await listAllSnapshots();
+          snapshotsRead = snaps.length;
+          byStudentId = new Map(snaps.map((s) => [s.studentId, s]));
+        }
+        const links: Array<{
+          studentId: string;
+          studentName: string | null;
+          createdAt: string;
+          revoked: boolean;
+          lastSnapshotAt: string | null;
+          hasSnapshot: boolean;
+        }> = [];
+        for (const token of tokens) {
+          const covered = [token.studentId, ...(token.studentIds ?? [])].filter(
+            (id, idx, arr) => id && arr.indexOf(id) === idx
+          );
+          for (const studentId of covered) {
+            const snap = byStudentId?.get(studentId);
+            links.push({
+              studentId,
+              studentName: snap ? (snap.student?.name ?? '') : null,
+              createdAt: token.createdAt,
+              revoked: token.revoked,
+              lastSnapshotAt: token.lastSnapshotAt,
+              hasSnapshot: Boolean(snap)
+            });
+          }
+        }
+        links.sort((a, b) => (a.studentName ?? a.studentId).localeCompare(b.studentName ?? b.studentId));
+        return textResult({
+          links,
+          count: links.length,
+          activeCount: links.filter((l) => l.revoked !== true).length,
+          reads: { parent_portal_tokens: tokens.length, parent_portal_snapshots: snapshotsRead },
+          scope: 'Link metadata only — the token/link itself is never returned.'
+        });
+      } catch {
+        return errorResult('Could not list portal links right now. Try again later.');
       }
     }
   );
@@ -881,9 +1432,64 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     }
   );
 
-  // ---- Write tools (17): one per TEACHER_COMMAND_TYPES entry --------------
+  // ---- Write tools (21): one per TEACHER_COMMAND_TYPES entry --------------
   // Each tool only queues a command doc; execution needs the teacher's
   // on-device tap. Input schemas mirror TeacherCommandPayloads.
+
+  /**
+   * cancel_pending_command queues like the others, but first embeds a
+   * best-effort targetSummary {type, studentName, createdAt} into the
+   * queued payload so the confirmation card can show WHAT is being
+   * cancelled. The target is read with the same pending + owner +
+   * unexpired filter as get_pending_commands; if it is not found/pending
+   * at queue time, the command is still queued with targetSummary null
+   * and the executor fails honestly. The executor NEVER trusts
+   * targetSummary for the decision — it re-reads the live status.
+   */
+  async function queueCancelPendingCommand(
+    args: Record<string, unknown>
+  ): Promise<ToolTextResult> {
+    const ownerUid = process.env.MCP_TEACHER_UID;
+    if (typeof ownerUid !== 'string' || ownerUid.trim().length === 0) {
+      return queueTeacherCommand(clientId, 'cancel_pending_command', args);
+    }
+    const targetCommandId = String(args.targetCommandId ?? '');
+    let targetSummary: { type: string; studentName: string | null; createdAt: string } | null = null;
+    try {
+      const db = getAuthoritativeFirestore();
+      const targetSnap = await db.collection(TEACHER_COMMANDS_COLLECTION).doc(targetCommandId).get();
+      if (targetSnap.exists) {
+        const doc: any = targetSnap.data() || {};
+        const expiresMs = Date.parse(String(doc.expiresAt ?? ''));
+        const isLivePending =
+          doc.status === 'pending' &&
+          doc.ownerUid === ownerUid.trim() &&
+          Number.isFinite(expiresMs) &&
+          expiresMs > Date.now();
+        if (isLivePending) {
+          const payload =
+            doc.payload && typeof doc.payload === 'object' ? (doc.payload as Record<string, unknown>) : {};
+          let studentName: string | null = null;
+          if (typeof payload.studentName === 'string' && payload.studentName) {
+            studentName = payload.studentName;
+          } else if (typeof payload.studentId === 'string' && payload.studentId) {
+            const snaps = await listAllSnapshots();
+            const found = snaps.find((s) => s.studentId === payload.studentId);
+            studentName = found ? (found.student?.name ?? null) : null;
+          }
+          targetSummary = {
+            type: String(doc.type ?? ''),
+            studentName,
+            createdAt: String(doc.createdAt ?? '')
+          };
+        }
+      }
+    } catch {
+      // Best-effort only: a failed lookup must not block queueing.
+      targetSummary = null;
+    }
+    return queueTeacherCommand(clientId, 'cancel_pending_command', { ...args, targetSummary });
+  }
 
   for (const def of WRITE_TOOL_DEFS) {
     server.registerTool(
@@ -894,7 +1500,10 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         inputSchema: def.inputSchema,
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
       },
-      async (args) => queueTeacherCommand(clientId, def.type, args as Record<string, unknown>)
+      async (args) =>
+        def.type === 'cancel_pending_command'
+          ? queueCancelPendingCommand(args as Record<string, unknown>)
+          : queueTeacherCommand(clientId, def.type, args as Record<string, unknown>)
     );
   }
 

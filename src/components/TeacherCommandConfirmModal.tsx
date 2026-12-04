@@ -26,7 +26,7 @@ export interface TeacherCommandConfirmModalProps {
   onApprove: () => void;
   onReject: () => void;
   /** Optional ctx data for resolving ids to names (students/groups/lessons). */
-  ctx?: Pick<TeacherCommandContext, 'students' | 'groups' | 'lessons'> | null;
+  ctx?: Pick<TeacherCommandContext, 'students' | 'groups' | 'lessons' | 'payments'> | null;
   /** Total pending commands (shown only when > 1). */
   queueCount?: number;
 }
@@ -45,23 +45,83 @@ export interface CommandDetailLine {
   value: string;
 }
 
-function studentName(ctx: Pick<TeacherCommandContext, 'students' | 'groups' | 'lessons'> | null | undefined, id: unknown): string {
+type ModalCtx = Pick<TeacherCommandContext, 'students' | 'groups' | 'lessons' | 'payments'> | null | undefined;
+
+function studentName(ctx: ModalCtx, id: unknown): string {
   const found = typeof id === 'string' ? ctx?.students?.find((s) => s.id === id) : undefined;
   return found?.name || (typeof id === 'string' ? id : '—');
 }
 
-function groupName(ctx: Pick<TeacherCommandContext, 'students' | 'groups' | 'lessons'> | null | undefined, id: unknown): string {
+function groupName(ctx: ModalCtx, id: unknown): string {
   const found = typeof id === 'string' ? ctx?.groups?.find((g) => g.id === id) : undefined;
   return found?.name || (typeof id === 'string' ? id : '—');
 }
 
-function lessonLabel(ctx: Pick<TeacherCommandContext, 'students' | 'groups' | 'lessons'> | null | undefined, id: unknown): string {
+function lessonLabel(ctx: ModalCtx, id: unknown): string {
   const found = typeof id === 'string' ? ctx?.lessons?.find((l) => l.id === id) : undefined;
   if (!found) return typeof id === 'string' ? id : '—';
   const bits = [found.title || found.groupName || 'حصة'];
   if (found.date) bits.push(found.date);
   if (found.time) bits.push(found.time);
   return bits.join(' • ');
+}
+
+const PAYMENT_PLAN_LABELS_AR: Record<string, string> = {
+  per_lesson: 'بالحصة',
+  '4_lessons': 'باقة 4 حصص',
+  '8_lessons': 'باقة 8 حصص',
+  '12_lessons': 'باقة 12 حصة',
+  custom_bundle: 'باقة مخصصة',
+};
+
+function paymentPlanLabel(plan: unknown): string {
+  if (typeof plan !== 'string' || !plan) return 'غير محدد';
+  return PAYMENT_PLAN_LABELS_AR[plan] || plan;
+}
+
+function findPaymentRecord(ctx: ModalCtx, id: unknown) {
+  if (typeof id !== 'string') return undefined;
+  return ctx?.payments?.find((p) => p.id === id && !p.deleted);
+}
+
+function paymentRecordAmount(p: { amountPaid?: number; amount?: number; amountDue?: number }): number {
+  return Number(p.amountPaid ?? p.amount ?? p.amountDue ?? 0) || 0;
+}
+
+/** 'date (group)' labels for the lessons a payment record covers. */
+function recordLessonLabels(ctx: ModalCtx, p: { lessonId?: string; lessonIds?: string[]; lessonDates?: string[] }): string[] {
+  const ids = [...new Set([...(p.lessonIds || []).filter(Boolean), ...(p.lessonId ? [p.lessonId] : [])])];
+  const labels = ids.map((id) => {
+    const lesson = ctx?.lessons?.find((l) => l.id === id);
+    if (!lesson) return null;
+    return `${lesson.date}${lesson.groupName ? ` (${lesson.groupName})` : ''}`;
+  }).filter((x): x is string => Boolean(x));
+  if (labels.length > 0) return labels;
+  return (p.lessonDates || []).filter(Boolean);
+}
+
+/**
+ * Same caveat as the delete executor: a lesson REPORT that still says
+ * 'paid' makes the payment re-appear in the portal snapshot (as a
+ * report-derived entry) at the next publish, until the report is re-saved.
+ */
+function reportStillShowsPayment(
+  ctx: ModalCtx,
+  p: { studentId: string; lessonId?: string; lessonIds?: string[] },
+): boolean {
+  const ids = [...new Set([...(p.lessonIds || []).filter(Boolean), ...(p.lessonId ? [p.lessonId] : [])])];
+  return ids.some((id) => {
+    const lesson = ctx?.lessons?.find((l) => l.id === id);
+    const detail = (lesson?.report as { studentPayments?: Record<string, { status?: unknown }> } | undefined)
+      ?.studentPayments?.[p.studentId];
+    return detail?.status === 'paid';
+  });
+}
+
+function truncateNote(value: string, max = 60): string {
+  const t = (value || '').trim();
+  if (!t) return '—';
+  return t.length > max ? `${t.slice(0, max)}…` : t;
 }
 
 /**
@@ -71,7 +131,7 @@ function lessonLabel(ctx: Pick<TeacherCommandContext, 'students' | 'groups' | 'l
  */
 export function buildTeacherCommandDetailLines(
   command: TeacherCommandDoc,
-  ctx?: Pick<TeacherCommandContext, 'students' | 'groups' | 'lessons'> | null,
+  ctx?: ModalCtx,
 ): CommandDetailLine[] {
   const p = (command.payload || {}) as Record<string, unknown>;
   const str = (v: unknown): string => (typeof v === 'string' ? v : v == null ? '—' : String(v));
@@ -188,6 +248,110 @@ export function buildTeacherCommandDetailLines(
         { label: 'عدد الكلمات', value: String(summary.wordCount) },
         { label: 'أول 5 كلمات', value: summary.firstWords.join('، ') || '—' },
       ];
+    }
+    case 'update_payment_record': {
+      const rec = findPaymentRecord(ctx, p.recordId);
+      if (!rec) {
+        return [
+          { label: 'سجل الدفع', value: str(p.recordId) },
+          { label: 'ملاحظة', value: 'السجل غير موجود في بيانات الجهاز' },
+        ];
+      }
+      const oldAmount = paymentRecordAmount(rec);
+      const oldDate = rec.paidDate ?? rec.dueDate ?? '—';
+      const lines: CommandDetailLine[] = [
+        { label: 'الطالب', value: rec.studentName || studentName(ctx, rec.studentId) },
+        { label: 'السجل الحالي', value: `${oldAmount} جنيه • ${oldDate}` },
+      ];
+      if (typeof p.amount === 'number') {
+        lines.push({ label: 'المبلغ الجديد', value: `من ${oldAmount} إلى ${p.amount} جنيه` });
+        if (p.amount === 0) {
+          lines.push({ label: 'النتيجة', value: 'الحصة تصبح غير مدفوعة بالكامل' });
+        } else if (p.amount < (rec.amountDue ?? 0)) {
+          lines.push({
+            label: 'النتيجة',
+            value: `الحصة تصبح مدفوعة جزئيًا — المتبقي ${Math.max(0, (rec.amountDue ?? 0) - p.amount)} جنيه`,
+          });
+        } else if (rec.status !== 'paid') {
+          lines.push({ label: 'النتيجة', value: 'الحصة تصبح مدفوعة بالكامل' });
+        }
+      }
+      if (typeof p.paidDate === 'string') {
+        lines.push({ label: 'التاريخ الجديد', value: `من ${oldDate} إلى ${p.paidDate}` });
+      }
+      return lines;
+    }
+    case 'delete_payment_record': {
+      const rec = findPaymentRecord(ctx, p.recordId);
+      if (!rec) {
+        return [
+          { label: 'سجل الدفع', value: str(p.recordId) },
+          { label: 'ملاحظة', value: 'السجل غير موجود في بيانات الجهاز' },
+        ];
+      }
+      const lines: CommandDetailLine[] = [
+        { label: 'الطالب', value: rec.studentName || studentName(ctx, rec.studentId) },
+        { label: 'المبلغ', value: `${paymentRecordAmount(rec)} جنيه` },
+        { label: 'التاريخ', value: rec.paidDate ?? rec.dueDate ?? '—' },
+      ];
+      const lessons = recordLessonLabels(ctx, rec);
+      if (lessons.length > 0) lines.push({ label: 'الحصص المرتبطة', value: lessons.join('، ') });
+      lines.push({ label: 'النتيجة', value: 'الحصص المرتبطة تصبح غير مدفوعة' });
+      if (reportStillShowsPayment(ctx, rec)) {
+        lines.push({
+          label: 'ملاحظة',
+          value: 'تقرير الحصة ما زال يقول إن الدفع تم — قد يظهر الدفع في البورتال حتى إعادة حفظ التقرير',
+        });
+      }
+      return lines;
+    }
+    case 'update_student': {
+      const student = typeof p.studentId === 'string' ? ctx?.students?.find((s) => s.id === p.studentId) : undefined;
+      const lines: CommandDetailLine[] = [
+        { label: 'الطالب', value: student?.name || studentName(ctx, p.studentId) },
+      ];
+      const oldNew = (label: string, oldV: string, newV: string, note?: string) =>
+        lines.push({ label, value: `من ${oldV} إلى ${newV}${note ? ` — ${note}` : ''}` });
+      if (typeof p.name === 'string') oldNew('الاسم', student?.name ?? '—', p.name);
+      if (typeof p.parentPhone === 'string') oldNew('هاتف ولي الأمر', student?.parentPhone ?? '—', p.parentPhone);
+      if (typeof p.packagePrice === 'number') {
+        oldNew(
+          'سعر الباقة',
+          student?.customBundlePrice != null ? `${student.customBundlePrice} جنيه` : 'غير محدد',
+          `${p.packagePrice} جنيه`,
+          'يسري على الدورات القادمة والبورتال والتذكيرات',
+        );
+      }
+      if (typeof p.paymentPlan === 'string') {
+        oldNew('خطة الدفع', paymentPlanLabel(student?.paymentPlan), paymentPlanLabel(p.paymentPlan));
+      }
+      if (typeof p.bundleSize === 'number') {
+        oldNew('عدد حصص الباقة', student?.bundleSize != null ? String(student.bundleSize) : 'غير محدد', String(p.bundleSize));
+      }
+      if (typeof p.notes === 'string') {
+        oldNew('ملاحظات', truncateNote(student?.notes ?? ''), truncateNote(p.notes));
+      }
+      return lines;
+    }
+    case 'cancel_pending_command': {
+      const summary = (p.targetSummary || {}) as Record<string, unknown>;
+      const lines: CommandDetailLine[] = [];
+      if (typeof summary.type === 'string' && summary.type) {
+        lines.push({
+          label: 'الأمر المستهدف',
+          value: TYPE_LABELS_AR[summary.type as keyof typeof TYPE_LABELS_AR] || summary.type,
+        });
+      }
+      if (typeof summary.studentName === 'string' && summary.studentName) {
+        lines.push({ label: 'الطالب', value: summary.studentName });
+      }
+      if (typeof summary.createdAt === 'string' && summary.createdAt) {
+        lines.push({ label: 'أُنشئ في', value: summary.createdAt });
+      }
+      // No summary embedded at queue time: fall back to the raw id so
+      // nothing is ever hidden (the executor still re-reads live status).
+      if (lines.length === 0) lines.push({ label: 'الأمر المستهدف', value: str(p.targetCommandId) });
+      return lines;
     }
     default:
       return [{ label: 'الأمر', value: command.type }];

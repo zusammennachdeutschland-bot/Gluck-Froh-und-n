@@ -5,7 +5,7 @@ import {
   todayLocalDateStr,
 } from '../services/teacherCommandExecutors';
 import type { TeacherCommandServiceOverrides } from '../services/teacherCommandExecutors';
-import type { TeacherCommandContext, TeacherCommandDoc, TeacherCommandType } from '../shared/teacherCommands';
+import type { TeacherCommandContext, TeacherCommandDoc, TeacherCommandStatus, TeacherCommandType } from '../shared/teacherCommands';
 import type { Group, Lesson, PaymentRecord, Student } from '../types';
 import type { HomeworkAssignment } from '../shared/homeworkTypes';
 import type { LernstudioSet } from '../types/lernstudio';
@@ -118,6 +118,12 @@ interface Spies {
   saveLocal: HomeworkAssignment[];
   openLevel: Array<{ studentId: string; level: string }>;
   createdStudentId: string;
+  /** Full-payments seam writes (record ids after each call). */
+  paymentsWrites: string[][];
+  /** cancelTeacherCommand fake calls (target ids). */
+  cancelCommands: string[];
+  /** requestPortalRepublish calls. */
+  republish: number[];
 }
 
 interface CtxBundle {
@@ -126,6 +132,8 @@ interface CtxBundle {
   services: TeacherCommandServiceOverrides;
   sets: LernstudioSet[];
   assignments: HomeworkAssignment[];
+  /** Current full payments list as the updateFullPaymentsStorage fake sees it. */
+  paymentsStore: () => PaymentRecord[];
   cycles: Array<{
     studentId: string;
     studentName: string;
@@ -146,6 +154,10 @@ function makeCtx(opts?: {
   sets?: LernstudioSet[];
   assignments?: HomeworkAssignment[];
   cycles?: CtxBundle['cycles'];
+  /** Live statuses for the cancelTeacherCommand fake (id -> status). */
+  cancelTargets?: Record<string, { status: TeacherCommandStatus }>;
+  /** Build the ctx WITHOUT the updateFullPaymentsStorage seam. */
+  noPaymentsSeam?: boolean;
 }): CtxBundle {
   const spies: Spies = {
     updateStudent: [],
@@ -167,6 +179,9 @@ function makeCtx(opts?: {
     saveLocal: [],
     openLevel: [],
     createdStudentId: 's_new_1',
+    paymentsWrites: [],
+    cancelCommands: [],
+    republish: [],
   };
   const students: Student[] =
     opts?.students ??
@@ -262,7 +277,40 @@ function makeCtx(opts?: {
       spies.openLevel.push({ studentId, level });
     },
     findCourseLessonTitle: async () => 'Hallo! قابل آنا وبن',
+    requestPortalRepublish: () => {
+      spies.republish.push(1);
+    },
+    // Push 19: cancel fake mirrors the production Firestore read-then-write:
+    // the target's live status is read from cancelTargets; only a
+    // still-pending target is marked rejected.
+    cancelTeacherCommand: async (targetCommandId: string) => {
+      spies.cancelCommands.push(targetCommandId);
+      const target = (opts?.cancelTargets ?? {})[targetCommandId];
+      if (!target) return { ok: false, message: 'الأمر غير موجود.' };
+      if (target.status !== 'pending') {
+        const message =
+          target.status === 'applied'
+            ? 'الأمر المستهدف تم تنفيذه بالفعل.'
+            : target.status === 'rejected'
+              ? 'الأمر المستهدف مرفوض بالفعل.'
+              : 'الأمر المستهدف منتهي الصلاحية.';
+        return { ok: false, status: target.status, message };
+      }
+      target.status = 'rejected';
+      return { ok: true, status: 'rejected' as TeacherCommandStatus };
+    },
   };
+  // Push 19: stateful fake for ctx.updateFullPaymentsStorage — applies the
+  // updater to a local copy of the full payments list and returns it, so
+  // the executors' writes (and the dedup-drop check) are observable.
+  let fullPayments: PaymentRecord[] = payments.map((p) => ({ ...p }));
+  const updateFullPaymentsStorage = opts?.noPaymentsSeam
+    ? undefined
+    : async (updater: (all: PaymentRecord[]) => PaymentRecord[]): Promise<PaymentRecord[]> => {
+        fullPayments = updater(fullPayments.map((p) => ({ ...p })));
+        spies.paymentsWrites.push(fullPayments.map((p) => p.id));
+        return fullPayments.map((p) => ({ ...p }));
+      };
   const ctx = {
     students,
     groups,
@@ -311,6 +359,7 @@ function makeCtx(opts?: {
       spies.markCycle.push(data);
       return { ok: true };
     },
+    updateFullPaymentsStorage,
     app: {
       teacherCommandServices: services,
       saveLernstudioSet: services.saveLernstudioSet,
@@ -318,7 +367,7 @@ function makeCtx(opts?: {
       profile: { displayNameAr: 'أ. عبد الرحمن' },
     },
   } as unknown as TeacherCommandContext;
-  return { ctx, spies, services, sets, assignments, cycles };
+  return { ctx, spies, services, sets, assignments, cycles, paymentsStore: () => fullPayments };
 }
 
 function makeCmd(type: TeacherCommandType, payload: Record<string, unknown>): TeacherCommandDoc {
@@ -1448,6 +1497,275 @@ await check('pending dispatch outbox (real): enqueue returns a pending record', 
   assert.equal(record.message, 'تقرير تجريبي');
   assert.ok(record.id.startsWith('pd_'));
   assert.equal(getPendingDispatchMessages().length, before + 1);
+});
+
+/* ------------------------------------------- push 19: payment records */
+function makePaidRecord(partial: Partial<PaymentRecord> & { id: string }): PaymentRecord {
+  return makePayment({
+    studentId: 's1',
+    amountDue: 1600,
+    amountPaid: 1600,
+    status: 'paid',
+    paidDate: '2026-11-30',
+    lessonIds: ['l1'],
+    lessonDates: ['2026-12-04'],
+    ...partial,
+  });
+}
+
+await check('update_payment_record: lowering a paid record → partial, remaining recomputed', async () => {
+  const { ctx, paymentsStore } = makeCtx({ payments: [makePaidRecord({ id: 'p1' })] });
+  const res = await executeTeacherCommand(
+    makeCmd('update_payment_record', { recordId: 'p1', amount: 1200 }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.ok(res.message.includes('علي'), 'message names the student');
+  assert.ok(res.message.includes('1600'), 'message shows the old amount');
+  assert.ok(res.message.includes('1200'), 'message shows the new amount');
+  assert.ok(res.message.includes('جزئي'), 'message states the partial consequence');
+  const saved = paymentsStore().find((p) => p.id === 'p1')!;
+  assert.equal(saved.amountPaid, 1200);
+  assert.equal(saved.status, 'partial');
+  assert.equal(saved.remainingBalance, 400);
+  assert.equal(saved.paidDate, '2026-11-30');
+});
+
+await check('update_payment_record: amount 0 → pending + paidDate cleared (never paid on 0)', async () => {
+  const { ctx, paymentsStore } = makeCtx({ payments: [makePaidRecord({ id: 'p1' })] });
+  const res = await executeTeacherCommand(
+    makeCmd('update_payment_record', { recordId: 'p1', amount: 0 }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.ok(res.message.includes('غير مدفوع'), 'message states the record is unpaid now');
+  const saved = paymentsStore().find((p) => p.id === 'p1')!;
+  assert.equal(saved.amountPaid, 0);
+  assert.equal(saved.status, 'pending');
+  assert.equal(saved.paidDate, undefined);
+  assert.equal(saved.remainingBalance, 1600);
+});
+
+await check('update_payment_record: pending record raised to the full due → paid with today as date', async () => {
+  const { ctx, paymentsStore } = makeCtx({
+    payments: [makePayment({ id: 'p1', studentId: 's1', amountDue: 1600, amountPaid: 0, status: 'pending' })],
+  });
+  const res = await executeTeacherCommand(
+    makeCmd('update_payment_record', { recordId: 'p1', amount: 1600 }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  const saved = paymentsStore().find((p) => p.id === 'p1')!;
+  assert.equal(saved.status, 'paid');
+  assert.equal(saved.paidDate, todayLocalDateStr());
+  assert.equal(saved.remainingBalance, 0);
+});
+
+await check('update_payment_record: date-only edit keeps amount and status', async () => {
+  const { ctx, paymentsStore } = makeCtx({ payments: [makePaidRecord({ id: 'p1' })] });
+  const res = await executeTeacherCommand(
+    makeCmd('update_payment_record', { recordId: 'p1', paidDate: '2026-12-01' }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  const saved = paymentsStore().find((p) => p.id === 'p1')!;
+  assert.equal(saved.paidDate, '2026-12-01');
+  assert.equal(saved.amountPaid, 1600);
+  assert.equal(saved.status, 'paid');
+});
+
+await check('update_payment_record: invalid paidDate fails', async () => {
+  const { ctx, spies } = makeCtx({ payments: [makePaidRecord({ id: 'p1' })] });
+  const res = await executeTeacherCommand(
+    makeCmd('update_payment_record', { recordId: 'p1', paidDate: '2026-13-40' }),
+    ctx,
+  );
+  assert.equal(res.ok, false);
+  assert.equal(spies.paymentsWrites.length, 0);
+});
+
+await check('update_payment_record: missing record fails', async () => {
+  const { ctx, spies } = makeCtx({ payments: [makePaidRecord({ id: 'p1' })] });
+  const res = await executeTeacherCommand(
+    makeCmd('update_payment_record', { recordId: 'p-missing', amount: 100 }),
+    ctx,
+  );
+  assert.equal(res.ok, false);
+  assert.ok(res.message.includes('غير موجود'));
+  assert.equal(spies.paymentsWrites.length, 0);
+});
+
+await check('update_payment_record: missing seam fails honestly', async () => {
+  const { ctx } = makeCtx({ payments: [makePaidRecord({ id: 'p1' })], noPaymentsSeam: true });
+  const res = await executeTeacherCommand(
+    makeCmd('update_payment_record', { recordId: 'p1', amount: 1200 }),
+    ctx,
+  );
+  assert.equal(res.ok, false);
+  assert.ok(res.message.includes('مسار التعديل غير متاح'));
+});
+
+await check('delete_payment_record: soft-deletes, names lessons + unpaid consequence', async () => {
+  const { ctx, paymentsStore } = makeCtx({ payments: [makePaidRecord({ id: 'p1' })] });
+  const res = await executeTeacherCommand(makeCmd('delete_payment_record', { recordId: 'p1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.ok(res.message.includes('علي'), 'message names the student');
+  assert.ok(res.message.includes('1600'), 'message names the amount');
+  assert.ok(res.message.includes('2026-11-30'), 'message names the date');
+  assert.ok(res.message.includes('2026-12-04'), 'message names the affected lesson date');
+  assert.ok(res.message.includes('غير مدفوعة'), 'message states the lessons are unpaid now');
+  assert.ok(!res.message.includes('حتى إعادة حفظ التقرير'), 'no report caveat when the report does not say paid');
+  const saved = paymentsStore().find((p) => p.id === 'p1')!;
+  assert.equal(saved.deleted, true);
+});
+
+await check('delete_payment_record: report still says paid → portal caveat in the message', async () => {
+  const lessons = [
+    makeLesson({
+      id: 'l2',
+      date: '2026-12-03',
+      groupId: 'g1',
+      status: 'completed',
+      report: { studentPayments: { s1: { status: 'paid', amount: 400 } } } as never,
+    }),
+  ];
+  const { ctx } = makeCtx({
+    lessons,
+    payments: [makePaidRecord({ id: 'p1', lessonIds: ['l2'], lessonDates: ['2026-12-03'] })],
+  });
+  const res = await executeTeacherCommand(makeCmd('delete_payment_record', { recordId: 'p1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.ok(res.message.includes('حتى إعادة حفظ التقرير'), 'message warns the portal may still show the payment');
+});
+
+await check('delete_payment_record: missing and already-deleted records fail', async () => {
+  const { ctx } = makeCtx({
+    payments: [makePaidRecord({ id: 'p1' }), makePaidRecord({ id: 'p2', deleted: true })],
+  });
+  const missing = await executeTeacherCommand(makeCmd('delete_payment_record', { recordId: 'p-nope' }), ctx);
+  assert.equal(missing.ok, false);
+  const gone = await executeTeacherCommand(makeCmd('delete_payment_record', { recordId: 'p2' }), ctx);
+  assert.equal(gone.ok, false);
+  assert.ok(gone.message.includes('محذوف'));
+});
+
+await check('delete_payment_record: missing seam fails honestly', async () => {
+  const { ctx, paymentsStore } = makeCtx({ payments: [makePaidRecord({ id: 'p1' })], noPaymentsSeam: true });
+  const res = await executeTeacherCommand(makeCmd('delete_payment_record', { recordId: 'p1' }), ctx);
+  assert.equal(res.ok, false);
+  assert.ok(res.message.includes('مسار التعديل غير متاح'));
+  assert.equal(paymentsStore().find((p) => p.id === 'p1')!.deleted, undefined);
+});
+
+/* -------------------------------------------------- push 19: update_student */
+await check('update_student: old → new per field, price maps to customBundlePrice, republish requested', async () => {
+  const { ctx, spies } = makeCtx({
+    students: [
+      makeStudent({ id: 's1', name: 'علي', parentPhone: '01000000001', customBundlePrice: 1600, paymentPlan: '4_lessons', bundleSize: 4 }),
+    ],
+  });
+  const res = await executeTeacherCommand(
+    makeCmd('update_student', { studentId: 's1', name: 'علي أحمد', packagePrice: 1800, bundleSize: 8 }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.ok(res.message.includes('علي'), 'message names the student');
+  assert.ok(res.message.includes('علي أحمد'), 'message shows the new name');
+  assert.ok(res.message.includes('1600'), 'message shows the old price');
+  assert.ok(res.message.includes('1800'), 'message shows the new price');
+  assert.ok(res.message.includes('الدورات القادمة'), 'price change notes where it applies');
+  assert.deepEqual(spies.updateStudent, [
+    { id: 's1', updates: { name: 'علي أحمد', customBundlePrice: 1800, bundleSize: 8 } },
+  ]);
+  assert.equal(spies.republish.length, 1);
+});
+
+await check('update_student: paymentPlan + notes edit, missing student fails', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeCmd('update_student', { studentId: 's1', paymentPlan: '8_lessons', notes: 'يدفع نقدًا' }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.ok(res.message.includes('باقة 8 حصص'), 'message shows the new plan in Arabic');
+  assert.deepEqual(spies.updateStudent, [
+    { id: 's1', updates: { paymentPlan: '8_lessons', notes: 'يدفع نقدًا' } },
+  ]);
+  const missing = await executeTeacherCommand(
+    makeCmd('update_student', { studentId: 's-nope', name: 'غائب' }),
+    ctx,
+  );
+  assert.equal(missing.ok, false);
+  assert.ok(missing.message.includes('غير موجود'));
+});
+
+/* --------------------------------------- push 19: cancel_pending_command */
+await check('cancel_pending_command: pending target → rejected, message names type + student', async () => {
+  const cancelTargets = { cmd_target_1: { status: 'pending' as TeacherCommandStatus } };
+  const { ctx, spies } = makeCtx({ cancelTargets });
+  const res = await executeTeacherCommand(
+    makeCmd('cancel_pending_command', {
+      targetCommandId: 'cmd_target_1',
+      targetSummary: { type: 'record_payment', studentName: 'علي', createdAt: '2026-12-03T05:00:00.000Z' },
+    }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.ok(res.message.includes('تسجيل دفع'), 'message names the target type in Arabic');
+  assert.ok(res.message.includes('علي'), 'message names the target student');
+  assert.deepEqual(spies.cancelCommands, ['cmd_target_1']);
+  assert.equal(cancelTargets.cmd_target_1.status, 'rejected');
+});
+
+await check('cancel_pending_command: non-pending targets fail honestly naming the actual status', async () => {
+  const cancelTargets: Record<string, { status: TeacherCommandStatus }> = {
+    t_applied: { status: 'applied' },
+    t_rejected: { status: 'rejected' },
+    t_failed: { status: 'failed' },
+  };
+  const { ctx } = makeCtx({ cancelTargets });
+  const applied = await executeTeacherCommand(
+    makeCmd('cancel_pending_command', { targetCommandId: 't_applied' }),
+    ctx,
+  );
+  assert.equal(applied.ok, false);
+  assert.ok(applied.message.includes('تم تنفيذه بالفعل'));
+  const rejected = await executeTeacherCommand(
+    makeCmd('cancel_pending_command', { targetCommandId: 't_rejected' }),
+    ctx,
+  );
+  assert.equal(rejected.ok, false);
+  assert.ok(rejected.message.includes('مرفوض بالفعل'));
+  const failed = await executeTeacherCommand(
+    makeCmd('cancel_pending_command', { targetCommandId: 't_failed' }),
+    ctx,
+  );
+  assert.equal(failed.ok, false);
+  assert.ok(failed.message.includes('منتهي الصلاحية'));
+  const missing = await executeTeacherCommand(
+    makeCmd('cancel_pending_command', { targetCommandId: 't_missing' }),
+    ctx,
+  );
+  assert.equal(missing.ok, false);
+  assert.ok(missing.message.includes('غير موجود'));
+});
+
+await check('cancel_pending_command: self-cancel rejected + no-summary message falls back to the raw id', async () => {
+  const cancelTargets = { cmd_target_1: { status: 'pending' as TeacherCommandStatus } };
+  const { ctx, spies } = makeCtx({ cancelTargets });
+  const self = await executeTeacherCommand(
+    makeCmd('cancel_pending_command', { targetCommandId: 'cmd_cancel_pending_command' }),
+    ctx,
+  );
+  assert.equal(self.ok, false);
+  assert.ok(self.message.includes('نفسه'));
+  assert.equal(spies.cancelCommands.length, 0);
+  const noSummary = await executeTeacherCommand(
+    makeCmd('cancel_pending_command', { targetCommandId: 'cmd_target_1' }),
+    ctx,
+  );
+  assert.equal(noSummary.ok, true);
+  assert.ok(noSummary.message.includes('cmd_target_1'), 'message falls back to the raw target id');
 });
 
 console.log(`✅ All Teacher Command Executors Unit Tests Passed Successfully! (${passed} checks)`);

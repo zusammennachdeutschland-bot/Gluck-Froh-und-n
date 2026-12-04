@@ -18,6 +18,15 @@
  * - create_learning_set NEVER publishes to Firestore — sets live in the
  *   app + P2P only (saveLernstudioSet).
  * - NEVER delete a student/group/lesson/set. NEVER send WhatsApp/email.
+ * - Push 19: update/delete payment record reuse ctx.updateFullPaymentsStorage
+ *   (fail honestly when the seam is absent); a 0 amount can NEVER be paid
+ *   (it flips the record to pending and clears paidDate); below due on a
+ *   paid record -> partial. delete soft-deletes (deleted: true); the
+ *   record's lessons become unpaid, but a lesson REPORT that still says
+ *   'paid' can make the payment re-appear in the portal snapshot until
+ *   the report is re-saved (never rewrite report history).
+ * - Push 19: cancel_pending_command re-reads the target's LIVE status
+ *   first and never cancels its own id.
  *
  * Service seams: executors prefer the named ctx fields, then
  * `ctx.app` (the whole AppContext value: saveLernstudioSet,
@@ -32,8 +41,11 @@ import type {
   TeacherCommandResult,
   TeacherCommandPayloads,
   TeacherCommandContext,
+  TeacherCommandStatus,
+  TeacherCommandType,
   CreateLearningSetWord,
 } from '../shared/teacherCommands';
+import { TEACHER_COMMANDS_COLLECTION, TYPE_LABELS_AR } from '../shared/teacherCommands';
 import type { GradeLevel, Group, GroupScheduleSlot, GroupWeeklySession, Lesson, PaymentRecord, Student, TeacherProfile } from '../types';
 import { getDayNumber, NUM_TO_SHORT_DAY } from '../utils/scheduleUtils';
 import { resolveActiveWeeklySessionForLesson } from '../services/zoomSessionStandardizer';
@@ -97,6 +109,19 @@ export interface TeacherCommandServiceOverrides {
    */
   requestPortalRepublish?: () => void;
   findCourseLessonTitle?: (lessonId: string) => Promise<string | null>;
+  /**
+   * Push 19: cancel a still-pending command (cancel_pending_command).
+   * Returns the target's LIVE status as read just before the write:
+   * ok:true means it was still pending and is now rejected; ok:false
+   * carries the live status ('applied' | 'rejected' | 'failed') or a
+   * message when the target does not exist. Tests inject a fake here;
+   * production falls back to the Firestore read-then-write below.
+   */
+  cancelTeacherCommand?: (targetCommandId: string) => Promise<{
+    ok: boolean;
+    status?: TeacherCommandStatus;
+    message?: string;
+  }>;
   /** Push 16 (group-time change): the group's weekly Zoom/Calendar sessions. */
   getGroupWeeklySessions?: () => GroupWeeklySession[];
   /** Push 16: persist an updated session list (local record + storage). */
@@ -1539,6 +1564,336 @@ async function execCreateLearningSet(
 }
 
 /* ------------------------------------------------------------------ */
+/* 18. update_payment_record / 19. delete_payment_record (push 19)     */
+/* ------------------------------------------------------------------ */
+
+/** The app's own full-payments writer (named ctx field, else app field). */
+function getUpdateFullPaymentsStorage(
+  ctx: TeacherCommandContext,
+): TeacherCommandContext['updateFullPaymentsStorage'] {
+  return (
+    ctx.updateFullPaymentsStorage ??
+    getAppField<TeacherCommandContext['updateFullPaymentsStorage']>(ctx, 'updateFullPaymentsStorage')
+  );
+}
+
+/** All lesson ids a payment record covers (lessonIds + legacy lessonId). */
+function paymentRecordLessonIds(p: PaymentRecord): string[] {
+  return [...new Set([...(p.lessonIds || []).filter(Boolean), ...(p.lessonId ? [p.lessonId] : [])])];
+}
+
+/** What the record actually paid (amountPaid, legacy `amount`, else due). */
+function paymentRecordAmount(p: PaymentRecord): number {
+  return Number(p.amountPaid ?? p.amount ?? p.amountDue ?? 0) || 0;
+}
+
+/**
+ * Does a lesson's REPORT still say this student paid? The portal
+ * snapshot publisher rebuilds paymentHistory from Finance records AND
+ * from lesson reports: a lesson whose report says 'paid' and which no
+ * Finance record covers re-appears as a report-derived entry at the
+ * next publish (parentPortalSnapshotPublisher.ts ~689-735). So deleting
+ * the Finance record does NOT erase the payment from the portal until
+ * the report itself is re-saved — the delete message must say so.
+ */
+function lessonReportSaysPaid(lesson: Lesson | undefined, studentId: string): boolean {
+  if (!lesson) return false;
+  const detail = (lesson.report as { studentPayments?: Record<string, { status?: unknown }> } | undefined)
+    ?.studentPayments?.[studentId];
+  return detail?.status === 'paid';
+}
+
+async function execUpdatePaymentRecord(
+  payload: TeacherCommandPayloads['update_payment_record'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const record = ctx.payments.find((p) => p.id === payload.recordId && !p.deleted);
+  if (!record) return fail('سجل الدفع غير موجود.');
+  if (payload.paidDate !== undefined && !isValidDateStr(payload.paidDate)) {
+    return fail('تاريخ الدفع غير صحيح — استخدم صيغة YYYY-MM-DD.');
+  }
+  const seam = getUpdateFullPaymentsStorage(ctx);
+  if (!seam) return fail('تعذر تعديل سجل الدفع — مسار التعديل غير متاح.');
+  const oldAmount = paymentRecordAmount(record);
+  const oldDate = record.paidDate ?? record.dueDate ?? '—';
+  const amountDue = Number(record.amountDue ?? 0) || 0;
+  const newAmount = payload.amount !== undefined ? payload.amount : oldAmount;
+  const newRemaining = Math.max(0, amountDue - newAmount);
+  // Standing rule: a 0 amount can NEVER be paid — it flips the record to
+  // pending AND clears the payment date. Below due on a paid record ->
+  // partial; at/above due -> paid (date = today when it had none).
+  let newStatus: PaymentRecord['status'] = record.status;
+  let newPaidDate: string | undefined = payload.paidDate ?? record.paidDate;
+  if (newAmount === 0) {
+    newStatus = 'pending';
+    newPaidDate = undefined;
+  } else if (newAmount < amountDue) {
+    newStatus = 'partial';
+  } else {
+    newStatus = 'paid';
+    if (!newPaidDate) newPaidDate = todayLocalDateStr();
+  }
+  const next: PaymentRecord = {
+    ...record,
+    amountPaid: newAmount,
+    remainingBalance: newRemaining,
+    status: newStatus,
+  };
+  // Keep the legacy `amount` alias in sync when the record carries it.
+  if (typeof record.amount === 'number') next.amount = newAmount;
+  if (newPaidDate) next.paidDate = newPaidDate;
+  else delete next.paidDate;
+  let saved: PaymentRecord[];
+  try {
+    saved = await seam((all) => all.map((p) => (p.id === record.id ? next : p)));
+  } catch {
+    return fail('تعذر تعديل سجل الدفع — لم يتم حفظ التعديل.');
+  }
+  // The storage dedup may drop a record it considers covered by another
+  // paid record — if our edited record did not survive, say so honestly
+  // instead of reporting success.
+  if (!saved.some((p) => p.id === record.id && !p.deleted)) {
+    return fail('تعذر تعديل سجل الدفع — لم يتم حفظ التعديل.');
+  }
+  const studentName = record.studentName || findStudent(ctx, record.studentId)?.name || 'الطالب';
+  const bits = [`تم تعديل سجل دفع الطالب ${studentName}`];
+  if (payload.amount !== undefined) bits.push(`المبلغ من ${oldAmount} إلى ${newAmount} جنيه`);
+  if (payload.paidDate !== undefined) bits.push(`التاريخ من ${oldDate} إلى ${payload.paidDate}`);
+  let consequence: string;
+  if (newAmount === 0) {
+    consequence = 'السجل أصبح غير مدفوع وأُلغي تاريخ الدفع.';
+  } else if (newStatus === 'partial') {
+    consequence = `الحصة أصبحت مدفوعة جزئيًا — المتبقي ${newRemaining} جنيه.`;
+  } else if (newStatus === 'paid' && record.status !== 'paid') {
+    consequence = 'السجل أصبح مدفوعًا بالكامل.';
+  } else {
+    consequence = 'تم حفظ التعديل.';
+  }
+  return { ok: true, message: `${bits.join('، ')} — ${consequence}` };
+}
+
+async function execDeletePaymentRecord(
+  payload: TeacherCommandPayloads['delete_payment_record'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const record = ctx.payments.find((p) => p.id === payload.recordId && !p.deleted);
+  if (!record) return fail('سجل الدفع غير موجود أو محذوف بالفعل.');
+  const seam = getUpdateFullPaymentsStorage(ctx);
+  if (!seam) return fail('تعذر حذف سجل الدفع — مسار التعديل غير متاح.');
+  const lessonIds = paymentRecordLessonIds(record);
+  const lessons = lessonIds.map((id) => findLesson(ctx, id)).filter((l): l is Lesson => Boolean(l));
+  const reportStillPaid = lessons.some((l) => lessonReportSaysPaid(l, record.studentId));
+  const amount = paymentRecordAmount(record);
+  const date = record.paidDate ?? record.dueDate ?? '—';
+  const studentName = record.studentName || findStudent(ctx, record.studentId)?.name || 'الطالب';
+  let saved: PaymentRecord[];
+  try {
+    saved = await seam((all) => all.map((p) => (p.id === record.id ? { ...p, deleted: true } : p)));
+  } catch {
+    return fail('تعذر حذف سجل الدفع — لم يتم حفظ الحذف.');
+  }
+  if (saved.some((p) => p.id === record.id && !p.deleted)) {
+    return fail('تعذر حذف سجل الدفع — لم يتم حفظ الحذف.');
+  }
+  const parts = [`تم حذف سجل دفع الطالب ${studentName} (${amount} جنيه، بتاريخ ${date}).`];
+  if (lessons.length > 0) {
+    const labels = lessons.map((l) => `${l.date}${l.groupName ? ` (${l.groupName})` : ''}`);
+    parts.push(`الحصص المرتبطة (${labels.join('، ')}) أصبحت غير مدفوعة الآن.`);
+  } else if (lessonIds.length > 0) {
+    parts.push('الحصص المرتبطة أصبحت غير مدفوعة الآن.');
+  } else {
+    parts.push('لم يكن السجل مرتبطًا بحصص محددة.');
+  }
+  // VERIFIED in code (publisher ~689-735): the portal snapshot rebuilds
+  // a report-derived payment entry for any lesson whose report says
+  // 'paid' once no Finance record covers it — so the payment can still
+  // show in the parent portal until the lesson report is re-saved. The
+  // report history itself is never rewritten.
+  if (reportStillPaid) {
+    parts.push(
+      'ملاحظة: تقرير الحصة ما زال يقول إن الدفع تم، فقد يظهر الدفع في بورتال ولي الأمر حتى إعادة حفظ التقرير.',
+    );
+  }
+  return { ok: true, message: parts.join(' ') };
+}
+
+/* ------------------------------------------------------------------ */
+/* 20. update_student (push 19)                                        */
+/* ------------------------------------------------------------------ */
+
+const PAYMENT_PLAN_LABELS_AR: Record<string, string> = {
+  per_lesson: 'بالحصة',
+  '4_lessons': 'باقة 4 حصص',
+  '8_lessons': 'باقة 8 حصص',
+  '12_lessons': 'باقة 12 حصة',
+  custom_bundle: 'باقة مخصصة',
+};
+
+function paymentPlanLabel(plan: string | undefined): string {
+  if (!plan) return 'غير محدد';
+  return PAYMENT_PLAN_LABELS_AR[plan] || plan;
+}
+
+function truncateNote(value: string, max = 60): string {
+  const t = (value || '').trim();
+  if (!t) return '—';
+  return t.length > max ? `${t.slice(0, max)}…` : t;
+}
+
+async function execUpdateStudent(
+  payload: TeacherCommandPayloads['update_student'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const student = findStudent(ctx, payload.studentId);
+  if (!student) return fail('الطالب غير موجود.');
+  const updates: Partial<Student> = {};
+  const changes: string[] = [];
+  if (payload.name !== undefined) {
+    const name = payload.name.trim();
+    if (!name) return fail('اسم الطالب لا يمكن أن يكون فارغًا.');
+    updates.name = name;
+    changes.push(`الاسم من ${student.name} إلى ${name}`);
+  }
+  if (payload.parentPhone !== undefined) {
+    const phone = payload.parentPhone.trim();
+    if (!phone) return fail('هاتف ولي الأمر لا يمكن أن يكون فارغًا.');
+    updates.parentPhone = phone;
+    changes.push(`هاتف ولي الأمر من ${student.parentPhone} إلى ${phone}`);
+  }
+  if (payload.packagePrice !== undefined) {
+    // packagePrice maps to the student's customBundlePrice (package price).
+    updates.customBundlePrice = payload.packagePrice;
+    changes.push(
+      `سعر الباقة من ${student.customBundlePrice != null ? `${student.customBundlePrice} جنيه` : 'غير محدد'} إلى ${payload.packagePrice} جنيه (يسري على الدورات القادمة والبورتال والتذكيرات)`,
+    );
+  }
+  if (payload.paymentPlan !== undefined) {
+    updates.paymentPlan = payload.paymentPlan;
+    changes.push(`خطة الدفع من ${paymentPlanLabel(student.paymentPlan)} إلى ${paymentPlanLabel(payload.paymentPlan)}`);
+  }
+  if (payload.bundleSize !== undefined) {
+    updates.bundleSize = payload.bundleSize;
+    changes.push(
+      `عدد حصص الباقة من ${student.bundleSize != null ? String(student.bundleSize) : 'غير محدد'} إلى ${payload.bundleSize}`,
+    );
+  }
+  if (payload.notes !== undefined) {
+    updates.notes = payload.notes;
+    changes.push(`الملاحظات من «${truncateNote(student.notes ?? '')}» إلى «${truncateNote(payload.notes)}»`);
+  }
+  if (Object.keys(updates).length === 0) return fail('لا توجد حقول لتعديلها.');
+  ctx.updateStudent(student.id, updates);
+  // Best-effort portal republish (same pattern as open_level_for_student):
+  // a price/plan change propagates to cycles/portal/reminders on the next
+  // computation + republish. A republish failure must NEVER fail the
+  // command — the student edit itself already succeeded.
+  let republishNote = '';
+  try {
+    const overrides = getOverrides(ctx);
+    const republish =
+      overrides.requestPortalRepublish ??
+      (await import('../shared/portalPublishEvents')).requestPortalRepublish;
+    republish();
+  } catch (err) {
+    console.warn(
+      'update_student: portal republish request failed (edit kept, will publish on next save):',
+      err,
+    );
+    republishNote = ' (تعذّر تحديث بوابة ولي الأمر تلقائيًا — سيصل التعديل مع تحديث البيانات التالي.)';
+  }
+  return { ok: true, message: `تم تعديل بيانات الطالب ${student.name}: ${changes.join('، ')}.${republishNote}` };
+}
+
+/* ------------------------------------------------------------------ */
+/* 21. cancel_pending_command (push 19)                                */
+/* ------------------------------------------------------------------ */
+
+/** Best-effort summary the server embeds at queue time (never trusted for the decision). */
+interface CancelTargetSummary {
+  type?: string;
+  studentName?: string;
+  createdAt?: string;
+}
+
+function cancelTargetStatusMessage(status: TeacherCommandStatus): string {
+  switch (status) {
+    case 'applied':
+      return 'الأمر المستهدف تم تنفيذه بالفعل.';
+    case 'rejected':
+      return 'الأمر المستهدف مرفوض بالفعل.';
+    case 'failed':
+      return 'الأمر المستهدف منتهي الصلاحية.';
+    default:
+      return 'الأمر المستهدف لم يعد معلقًا.';
+  }
+}
+
+/**
+ * Production fallback: Firestore read-then-write via the client SDK.
+ * The doc is re-read first (status must still be 'pending' AND ownerUid
+ * must match the signed-in user); only then is it marked rejected.
+ * Firestore rules allow ONLY pending → applied / rejected / failed with
+ * everything else unchanged — so the write is ONLY {status, result}.
+ */
+async function cancelTeacherCommandViaFirestore(
+  targetCommandId: string,
+): Promise<{ ok: boolean; status?: TeacherCommandStatus; message?: string }> {
+  try {
+    const firestore = await import('firebase/firestore');
+    const cloudSync = await import('../shared/firebaseCloudSync');
+    const ref = firestore.doc(cloudSync.db, TEACHER_COMMANDS_COLLECTION, targetCommandId);
+    const snap = await firestore.getDoc(ref);
+    if (!snap.exists()) return { ok: false, message: 'الأمر غير موجود.' };
+    const data = snap.data() as { status?: TeacherCommandStatus; ownerUid?: string };
+    if (data.status !== 'pending') {
+      return { ok: false, status: data.status, message: cancelTargetStatusMessage(data.status ?? 'failed') };
+    }
+    const uid = cloudSync.auth?.currentUser?.uid;
+    if (!uid || data.ownerUid !== uid) return { ok: false, message: 'الأمر لا يخص هذا المعلم.' };
+    await firestore.updateDoc(ref, {
+      status: 'rejected',
+      result: { ok: false, message: 'cancelled by teacher via MCP' },
+    });
+    return { ok: true, status: 'rejected' };
+  } catch (err) {
+    return { ok: false, message: `تعذر إلغاء الأمر: ${err instanceof Error ? err.message : 'خطأ غير معروف'}` };
+  }
+}
+
+async function execCancelPendingCommand(
+  payload: TeacherCommandPayloads['cancel_pending_command'],
+  ctx: TeacherCommandContext,
+  cmd: TeacherCommandDoc,
+): Promise<TeacherCommandResult> {
+  const targetId = payload.targetCommandId;
+  if (!targetId) return fail('معرّف الأمر المستهدف مطلوب.');
+  // Defensive re-check (validation already rejects it): never cancel its own id.
+  if (targetId === cmd.id) return fail('لا يمكن للأمر إلغاء نفسه.');
+  const overrides = getOverrides(ctx);
+  const cancel = overrides.cancelTeacherCommand ?? cancelTeacherCommandViaFirestore;
+  let res: { ok: boolean; status?: TeacherCommandStatus; message?: string };
+  try {
+    res = await cancel(targetId);
+  } catch (err) {
+    return fail(`تعذر إلغاء الأمر: ${err instanceof Error ? err.message : 'خطأ غير معروف'}`);
+  }
+  // The decision comes ONLY from the live re-read above — targetSummary
+  // (if the server embedded one) is used for the message text only.
+  if (!res.ok) {
+    return fail(res.message || (res.status ? cancelTargetStatusMessage(res.status) : 'تعذر إلغاء الأمر.'));
+  }
+  const summary = (payload as { targetSummary?: CancelTargetSummary }).targetSummary;
+  const typeLabel =
+    summary?.type && typeof summary.type === 'string'
+      ? TYPE_LABELS_AR[summary.type as TeacherCommandType] || summary.type
+      : null;
+  const who = summary?.studentName ? ` للطالب ${summary.studentName}` : '';
+  const when = summary?.createdAt ? ` (أُنشئ في ${summary.createdAt})` : '';
+  const what = typeLabel ? `الأمر «${typeLabel}»${who}` : `الأمر ${targetId}`;
+  return { ok: true, message: `تم إلغاء ${what}${when} قبل تنفيذه.` };
+}
+
+/* ------------------------------------------------------------------ */
 /* Dispatcher                                                          */
 /* ------------------------------------------------------------------ */
 
@@ -1582,6 +1937,14 @@ export async function executeTeacherCommand(
         return await execBlockDate(cmd.payload as unknown as TeacherCommandPayloads['block_date'], ctx);
       case 'create_learning_set':
         return await execCreateLearningSet(cmd.payload as unknown as TeacherCommandPayloads['create_learning_set'], ctx);
+      case 'update_payment_record':
+        return await execUpdatePaymentRecord(cmd.payload as unknown as TeacherCommandPayloads['update_payment_record'], ctx);
+      case 'delete_payment_record':
+        return await execDeletePaymentRecord(cmd.payload as unknown as TeacherCommandPayloads['delete_payment_record'], ctx);
+      case 'update_student':
+        return await execUpdateStudent(cmd.payload as unknown as TeacherCommandPayloads['update_student'], ctx);
+      case 'cancel_pending_command':
+        return await execCancelPendingCommand(cmd.payload as unknown as TeacherCommandPayloads['cancel_pending_command'], ctx, cmd);
       default:
         return { ok: false, message: 'unknown command type' };
     }

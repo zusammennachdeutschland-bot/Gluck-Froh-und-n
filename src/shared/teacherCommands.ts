@@ -8,7 +8,7 @@
  *   the change to the teacher's other device; there is NO second sync path.
  *
  * Rules that must never be broken:
- * - Only the 17 types in TEACHER_COMMAND_TYPES exist. Anything else is
+ * - Only the 21 types in TEACHER_COMMAND_TYPES exist. Anything else is
  *   rejected twice: by the MCP server (tool does not exist) and by the app
  *   listener (type not in the whitelist).
  * - A command is single-use (status leaves 'pending' exactly once) and
@@ -45,6 +45,10 @@ export const TEACHER_COMMAND_TYPES = [
   'send_payment_reminder',
   'block_date',
   'create_learning_set',
+  'update_payment_record',
+  'delete_payment_record',
+  'update_student',
+  'cancel_pending_command',
 ] as const;
 
 export type TeacherCommandType = (typeof TEACHER_COMMAND_TYPES)[number];
@@ -72,6 +76,10 @@ export const TYPE_LABELS_AR: Record<TeacherCommandType, string> = {
   send_payment_reminder: 'تجهيز تذكير بالدفع',
   block_date: 'تسجيل يوم إجازة',
   create_learning_set: 'إضافة سيت تعليمي',
+  update_payment_record: 'تعديل سجل دفع',
+  delete_payment_record: 'حذف سجل دفع',
+  update_student: 'تعديل بيانات طالب',
+  cancel_pending_command: 'إلغاء أمر معلق',
 };
 
 /**
@@ -191,6 +199,52 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
       }
       return { ok: true };
     }
+    case 'update_payment_record': {
+      const badId = needStr('recordId');
+      if (badId) return badId;
+      const hasAmount = p.amount !== undefined;
+      const hasDate = p.paidDate !== undefined;
+      if (!hasAmount && !hasDate) return { ok: false, reason: 'missing_field:amount_or_paidDate' };
+      if (hasAmount && (typeof p.amount !== 'number' || !Number.isFinite(p.amount) || p.amount < 0)) {
+        return { ok: false, reason: 'missing_field:amount' };
+      }
+      if (hasDate && (typeof p.paidDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(p.paidDate))) {
+        return { ok: false, reason: 'missing_field:paidDate' };
+      }
+      return { ok: true };
+    }
+    case 'delete_payment_record':
+      return needStr('recordId') ?? { ok: true };
+    case 'update_student': {
+      const badId = needStr('studentId');
+      if (badId) return badId;
+      const fields = ['name', 'parentPhone', 'packagePrice', 'paymentPlan', 'bundleSize', 'notes'];
+      if (!fields.some((f) => p[f] !== undefined)) {
+        return { ok: false, reason: 'missing_field:updates' };
+      }
+      if (p.name !== undefined && !isNonEmptyString(p.name)) return missing('name');
+      if (p.parentPhone !== undefined && !isNonEmptyString(p.parentPhone)) return missing('parentPhone');
+      if (p.packagePrice !== undefined && (typeof p.packagePrice !== 'number' || !Number.isFinite(p.packagePrice) || p.packagePrice < 0)) {
+        return missing('packagePrice');
+      }
+      if (
+        p.paymentPlan !== undefined &&
+        !['per_lesson', '4_lessons', '8_lessons', '12_lessons', 'custom_bundle'].includes(String(p.paymentPlan))
+      ) {
+        return missing('paymentPlan');
+      }
+      if (p.bundleSize !== undefined && (typeof p.bundleSize !== 'number' || !Number.isInteger(p.bundleSize) || p.bundleSize < 1)) {
+        return missing('bundleSize');
+      }
+      if (p.notes !== undefined && typeof p.notes !== 'string') return missing('notes');
+      return { ok: true };
+    }
+    case 'cancel_pending_command': {
+      const badTarget = needStr('targetCommandId');
+      if (badTarget) return badTarget;
+      if (p.targetCommandId === d.id) return { ok: false, reason: 'self_cancel' };
+      return { ok: true };
+    }
   }
 }
 
@@ -283,6 +337,26 @@ export interface TeacherCommandPayloads {
     grade?: GradeLevel;
     words: CreateLearningSetWord[];
   };
+  /** Push 19: edit amount and/or date of one existing payment record. */
+  update_payment_record: { recordId: string; amount?: number; paidDate?: string };
+  /** Push 19: soft-delete one payment record (its lessons become unpaid). */
+  delete_payment_record: { recordId: string };
+  /**
+   * Push 19: edit student data. packagePrice maps to the student's
+   * customBundlePrice (package price); paymentPlan is one of the app's
+   * PaymentPlanType values; bundleSize is lessons per package.
+   */
+  update_student: {
+    studentId: string;
+    name?: string;
+    parentPhone?: string;
+    packagePrice?: number;
+    paymentPlan?: 'per_lesson' | '4_lessons' | '8_lessons' | '12_lessons' | 'custom_bundle';
+    bundleSize?: number;
+    notes?: string;
+  };
+  /** Push 19: cancel a still-pending command before it is confirmed. */
+  cancel_pending_command: { targetCommandId: string };
 }
 
 /**
@@ -346,6 +420,15 @@ export interface TeacherCommandContext {
     notes?: string;
     accountId?: string;
   }) => Promise<{ ok: boolean; error?: unknown }>;
+  /**
+   * Push 19: the app's own full-payments storage writer (AppContext
+   * updateFullPaymentsStorage — dedupe + persist + P2P notify). The
+   * payment-record executors (update/delete) reuse it instead of raw
+   * array edits. Optional: executors fail honestly when it is absent.
+   */
+  updateFullPaymentsStorage?: (
+    updater: (allPayments: PaymentRecord[]) => PaymentRecord[],
+  ) => Promise<PaymentRecord[]>;
   /** Escape hatch: the whole AppContext value (typed as unknown here so this
    *  shared module never imports the context). */
   app: unknown;

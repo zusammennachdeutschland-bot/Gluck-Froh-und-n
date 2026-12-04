@@ -40,7 +40,13 @@ const READ_TOOLS = [
   'search_sets',
   'get_course_progress',
   'get_payments_overview',
-  'get_pending_commands'
+  'get_pending_commands',
+  'get_finance_summary',
+  'get_homework_status',
+  'get_debts',
+  'get_attendance_summary',
+  'export_backup',
+  'list_portal_links'
 ];
 
 async function runMcpServerTests() {
@@ -65,6 +71,20 @@ async function runMcpServerTests() {
   const inMemDb = getInMemoryAdminFirestore();
   inMemDb.clear();
   setAdminFirestoreOverrideForTesting(inMemDb as any);
+
+  // Query-count spy (push 19): every Firestore query starts with a
+  // db.collection(name) call on the override instance, so counting those
+  // calls proves each read tool does ONE query per collection. Doc reads
+  // (collection().doc().get()) count too — they are named in the tests
+  // that use them.
+  const collectionQueryCounts = new Map<string, number>();
+  const origCollection = inMemDb.collection.bind(inMemDb);
+  (inMemDb as any).collection = (name: string) => {
+    collectionQueryCounts.set(name, (collectionQueryCounts.get(name) || 0) + 1);
+    return origCollection(name);
+  };
+  const resetQueryCounts = () => collectionQueryCounts.clear();
+  const queryCount = (name: string) => collectionQueryCounts.get(name) || 0;
 
   let rpcId = 0;
   const postMcp = async (body: any, token?: string, method = 'POST') => {
@@ -139,6 +159,20 @@ async function runMcpServerTests() {
     inMemDb.getPortalSnapshotsMap().set(
       'stu_1',
       snapshot('stu_1', { name: 'Judy Hossam', groupName: 'Kinda and Judy', grade: 'Grade 3', parentPhone: '01001234567' }, {
+        // Attendance with a dated recent-lessons list (for
+        // get_attendance_summary from/to filtering): present 5, absent 1,
+        // late 1 → total 7, rate (5+1)/7 = 0.8571.
+        attendance: {
+          present: 5,
+          absent: 1,
+          late: 1,
+          cancelled: 0,
+          last: [
+            { date: '2026-12-01', status: 'present' },
+            { date: '2026-11-24', status: 'absent' },
+            { date: '2026-11-17', status: 'late' }
+          ]
+        },
         paymentHistory: [
           {
             date: '2026-11-01',
@@ -184,6 +218,114 @@ async function runMcpServerTests() {
     seedSet('set_mcp_1', 'Deutsch Verben A1', '2026-12-01T10:00:00.000Z');
     seedSet('set_mcp_2', 'Obst und Gemüse', '2026-12-02T10:00:00.000Z');
     seedSet('set_mcp_3', 'Zahlen und Farben', '2026-12-03T10:00:00.000Z');
+
+    // --- Seed: homework assignments + submissions (push 19) -------------
+    inMemDb.getAssignmentsMap().set('hw_1', {
+      id: 'hw_1',
+      ownerUid: TEACHER_UID,
+      title: 'Wörter lernen',
+      groupId: 'grp_1',
+      groupName: 'Kinda and Judy',
+      dueDate: '2026-12-05',
+      assignedStudents: [
+        { id: 'stu_1', name: 'Judy Hossam', groupId: 'grp_1' },
+        { id: 'stu_2', name: 'Adam Ramy', groupId: 'grp_1' }
+      ],
+      createdAt: '2026-12-01T10:00:00.000Z',
+      isActive: true
+    });
+    // Open-mode assignment: no assignedStudents roster, no due date.
+    inMemDb.getAssignmentsMap().set('hw_2', {
+      id: 'hw_2',
+      ownerUid: TEACHER_UID,
+      title: 'Offene Übung',
+      groupId: 'grp_2',
+      groupName: 'Freitag um 3 Uhr',
+      createdAt: '2026-12-02T10:00:00.000Z',
+      isActive: true
+    });
+    inMemDb.getSubmissionsMap().set('sub_1', {
+      id: 'sub_1',
+      assignmentId: 'hw_1',
+      ownerUid: TEACHER_UID,
+      studentId: 'stu_1',
+      studentName: 'Judy Hossam',
+      status: 'completed',
+      completedAt: '2026-12-04T10:00:00.000Z',
+      scorePercentage: 80
+    });
+    // In-progress only — stu_2 stays pending.
+    inMemDb.getSubmissionsMap().set('sub_2', {
+      id: 'sub_2',
+      assignmentId: 'hw_1',
+      ownerUid: TEACHER_UID,
+      studentId: 'stu_2',
+      studentName: 'Adam Ramy',
+      status: 'in_progress',
+      completedAt: '',
+      scorePercentage: 0
+    });
+    // Open-mode submission (no studentId) — unmatched by definition.
+    inMemDb.getSubmissionsMap().set('sub_open', {
+      id: 'sub_open',
+      assignmentId: 'hw_1',
+      ownerUid: TEACHER_UID,
+      studentName: 'Open Kid',
+      status: 'completed',
+      completedAt: '2026-12-04T11:00:00.000Z',
+      scorePercentage: 90
+    });
+    // Another teacher's submission for the same assignment — must be
+    // filtered out by the ownerUid query.
+    inMemDb.getSubmissionsMap().set('sub_other_owner', {
+      id: 'sub_other_owner',
+      assignmentId: 'hw_1',
+      ownerUid: 'teacher_2',
+      studentId: 'stu_1',
+      studentName: 'Judy Hossam',
+      status: 'completed',
+      completedAt: '2026-12-04T12:00:00.000Z',
+      scorePercentage: 100
+    });
+
+    // --- Seed: portal tokens (push 19) -----------------------------------
+    // Token strings are deliberately recognisable: no read output may
+    // ever contain them.
+    inMemDb.getPortalTokensMap().set('tok_active_aaa', {
+      token: 'tok_active_aaa',
+      studentId: 'stu_1',
+      ownerUid: TEACHER_UID,
+      createdAt: '2026-11-28T10:00:00.000Z',
+      revoked: false,
+      lastSnapshotAt: '2026-12-03T10:00:00.000Z'
+    });
+    inMemDb.getPortalTokensMap().set('tok_revoked_bbb', {
+      token: 'tok_revoked_bbb',
+      studentId: 'stu_2',
+      ownerUid: TEACHER_UID,
+      createdAt: '2026-11-28T10:00:00.000Z',
+      revoked: true,
+      lastSnapshotAt: null
+    });
+    // No snapshot exists for stu_9 — tests hasSnapshot false + null name.
+    inMemDb.getPortalTokensMap().set('tok_ghost_ccc', {
+      token: 'tok_ghost_ccc',
+      studentId: 'stu_9',
+      ownerUid: TEACHER_UID,
+      createdAt: '2026-11-29T10:00:00.000Z',
+      revoked: false,
+      lastSnapshotAt: null
+    });
+    // Family token: one link covering two children (one row per child).
+    inMemDb.getPortalTokensMap().set('tok_family_ddd', {
+      token: 'tok_family_ddd',
+      studentId: 'stu_3',
+      studentIds: ['stu_3', 'stu_1'],
+      ownerUid: TEACHER_UID,
+      createdAt: '2026-11-30T10:00:00.000Z',
+      revoked: false,
+      lastSnapshotAt: '2026-12-03T11:00:00.000Z'
+    });
 
     // Test 1: GET -> 405 (POST only).
     console.log('Testing [MCP-01] GET /api/mcp returns 405...');
@@ -237,9 +379,9 @@ async function runMcpServerTests() {
       console.log('✅ [MCP-04] No tokens configured returns 401 for every request');
     }
 
-    // Test 5: initialize handshake + tools/list exposes exactly 26 tools
-    // (9 read + 17 write), read tools readOnly, write tools not.
-    console.log('Testing [MCP-05] initialize + tools/list exposes 9 read + 17 write tools...');
+    // Test 5: initialize handshake + tools/list exposes exactly 36 tools
+    // (15 read + 21 write), read tools readOnly, write tools not.
+    console.log('Testing [MCP-05] initialize + tools/list exposes 15 read + 21 write tools...');
     {
       const init = await postMcp(
         {
@@ -269,7 +411,7 @@ async function runMcpServerTests() {
           assert.equal(tool.annotations?.destructiveHint, false, `${tool.name} only queues, never destructive`);
         }
       }
-      console.log('✅ [MCP-05] initialize + tools/list exposes 9 read + 17 write tools');
+      console.log('✅ [MCP-05] initialize + tools/list exposes 15 read + 21 write tools');
     }
 
     // Test 6: list_students — exact allowlist shape, no phones/tokens.
@@ -487,11 +629,17 @@ async function runMcpServerTests() {
       console.log('✅ [MCP-17] Rate limit burst returns 429 with Retry-After');
     }
 
-    // Test 18: get_payments_overview — enriched + old-style records, no phones.
-    console.log('Testing [MCP-18] get_payments_overview returns record-level detail...');
+    // Test 18: get_payments_overview (push 19 rework) — enriched +
+    // old-style records, recordId + id alias + status, cycle block,
+    // totalRecords, reads + scope, no phones.
+    console.log('Testing [MCP-18] get_payments_overview rework: recordId/status/cycle/totalReads...');
     {
       const data = toolJson(await callTool('get_payments_overview', {}));
       assert.equal(data.count, 3);
+      assert.equal(data.totalRecords, 3);
+      assert.deepEqual(data.reads, { parent_portal_snapshots: 3 });
+      assert.ok(data.scope.includes('last 5 payment-history entries'));
+      assert.ok(data.scope.includes('recordId null'));
       const byId = new Map(data.students.map((s: any) => [s.studentId, s]));
       // stu_1: ENRICHED snapshot — the record keeps its real id/lessonIds/createdAt.
       assert.deepEqual(byId.get('stu_1'), {
@@ -501,17 +649,23 @@ async function runMcpServerTests() {
         paid: false,
         amount: 500,
         lastPaymentDate: '2026-11-01',
+        cycle: null,
         records: [
           {
+            recordId: 'pay_rec_1',
             id: 'pay_rec_1',
-            lessonIds: ['les_1', 'les_2'],
+            studentId: 'stu_1',
+            studentName: 'Judy Hossam',
             amount: 500,
+            status: 'paid',
             paidDate: '2026-11-01',
-            createdAt: '2026-11-01T09:00:00.000Z'
+            createdAt: '2026-11-01T09:00:00.000Z',
+            lessonIds: ['les_1', 'les_2']
           }
         ]
       });
-      // stu_2: OLD-STYLE snapshot ({date, amount} only) — id null, lessonIds [].
+      // stu_2: OLD-STYLE snapshot ({date, amount} only) — recordId null,
+      // lessonIds [], createdAt null, status defaults to 'paid'.
       assert.deepEqual(byId.get('stu_2'), {
         studentId: 'stu_2',
         name: 'Adam Ramy',
@@ -519,10 +673,25 @@ async function runMcpServerTests() {
         paid: true,
         amount: 0,
         lastPaymentDate: '2026-11-01',
-        records: [{ id: null, lessonIds: [], amount: 500, paidDate: '2026-11-01', createdAt: null }]
+        cycle: null,
+        records: [
+          {
+            recordId: null,
+            id: null,
+            studentId: 'stu_2',
+            studentName: 'Adam Ramy',
+            amount: 500,
+            status: 'paid',
+            paidDate: '2026-11-01',
+            createdAt: null,
+            lessonIds: []
+          }
+        ]
       });
       // stu_3: old-style too.
+      assert.equal((byId.get('stu_3') as any).records[0].recordId, null);
       assert.equal((byId.get('stu_3') as any).records[0].id, null);
+      assert.equal((byId.get('stu_3') as any).records[0].status, 'paid');
       assert.deepEqual((byId.get('stu_3') as any).records[0].lessonIds, []);
       // No phone number anywhere in the output (stu_1's raw snapshot
       // carries parentPhone 01001234567 on purpose).
@@ -530,7 +699,37 @@ async function runMcpServerTests() {
       for (const forbidden of ['01001234567', 'parentPhone', 'phone']) {
         assert.equal(raw.includes(forbidden), false, `get_payments_overview must not contain ${forbidden}`);
       }
-      console.log('✅ [MCP-18] get_payments_overview returns record-level detail');
+      console.log('✅ [MCP-18] get_payments_overview rework: recordId/status/cycle/totalReads');
+    }
+
+    // Test 18b: get_payments_overview filters — studentId, from/to,
+    // unknown student, invalid dates.
+    console.log('Testing [MCP-18b] get_payments_overview filters (studentId/from/to)...');
+    {
+      const one = toolJson(await callTool('get_payments_overview', { studentId: 'stu_1' }));
+      assert.equal(one.count, 1);
+      assert.equal(one.totalRecords, 1);
+      assert.equal(one.students[0].studentId, 'stu_1');
+
+      const inRange = toolJson(await callTool('get_payments_overview', { from: '2026-11-01', to: '2026-11-01' }));
+      assert.equal(inRange.count, 3);
+      assert.equal(inRange.totalRecords, 3);
+
+      const none = toolJson(await callTool('get_payments_overview', { from: '2026-12-01' }));
+      assert.equal(none.count, 3);
+      assert.equal(none.totalRecords, 0);
+      assert.deepEqual(none.students[0].records, []);
+
+      const combo = toolJson(
+        await callTool('get_payments_overview', { studentId: 'stu_2', from: '2026-11-01', to: '2026-11-30' })
+      );
+      assert.equal(combo.count, 1);
+      assert.equal(combo.totalRecords, 1);
+
+      assertToolError(await callTool('get_payments_overview', { studentId: 'stu_9' }), 'list_students');
+      assertToolError(await callTool('get_payments_overview', { from: '2026-02-30' }), 'real YYYY-MM-DD');
+      assertToolError(await callTool('get_payments_overview', { to: '2026-13-01' }), 'real YYYY-MM-DD');
+      console.log('✅ [MCP-18b] get_payments_overview filters (studentId/from/to)');
     }
 
     // Test 19: get_pending_commands — only live pending, phones stripped, read-only.
@@ -690,6 +889,478 @@ async function runMcpServerTests() {
         'get_pending_commands / get_payments_overview must not write snapshots'
       );
       console.log('✅ [MCP-19] get_pending_commands returns only live pending, phones stripped');
+    }
+
+    // Test 20: get_finance_summary — month revenue, previous month,
+    // expenses null, net = revenue, scope note, single snapshot read.
+    console.log('Testing [MCP-20] get_finance_summary monthly revenue + scope...');
+    {
+      resetQueryCounts();
+      const nov = toolJson(await callTool('get_finance_summary', { month: '2026-11' }));
+      assert.equal(nov.month, '2026-11');
+      assert.equal(nov.revenue, 1500);
+      assert.equal(nov.expenses, null);
+      assert.equal(nov.net, 1500);
+      assert.deepEqual(nov.previousMonth, { month: '2026-10', revenue: 0 });
+      assert.equal(nov.revenueChange, 1500);
+      assert.deepEqual(nov.reads, { parent_portal_snapshots: 3 });
+      assert.ok(nov.scope.includes('last-5-per-student'));
+      assert.ok(nov.scope.includes('Expenses are'));
+      assert.equal(queryCount('parent_portal_snapshots'), 1);
+
+      const dec = toolJson(await callTool('get_finance_summary', { month: '2026-12' }));
+      assert.equal(dec.revenue, 0);
+      assert.deepEqual(dec.previousMonth, { month: '2026-11', revenue: 1500 });
+      assert.equal(dec.revenueChange, -1500);
+
+      assertToolError(await callTool('get_finance_summary', { month: '2026-13' }), 'Invalid "month"');
+      assertToolError(await callTool('get_finance_summary', { month: '2026-1' }));
+      console.log('✅ [MCP-20] get_finance_summary monthly revenue + scope');
+    }
+
+    // Test 21: get_homework_status — roster join, submitted/pending,
+    // unmatched open-mode submissions, filters, fail-closed, 1+1 reads.
+    console.log('Testing [MCP-21] get_homework_status roster join + unmatched + fail-closed...');
+    {
+      // Fail closed first: MCP_TEACHER_UID unset -> error, nothing listed.
+      delete process.env.MCP_TEACHER_UID;
+      try {
+        assertToolError(await callTool('get_homework_status', {}), 'MCP_TEACHER_UID');
+      } finally {
+        process.env.MCP_TEACHER_UID = TEACHER_UID;
+      }
+
+      resetQueryCounts();
+      const all = toolJson(await callTool('get_homework_status', {}));
+      assert.equal(all.assignments.length, 2);
+      assert.equal(all.unmatchedSubmissions, 1);
+      assert.equal(all.truncated, false);
+      assert.deepEqual(all.reads, { homework_assignments: 2, homework_submissions: 3 });
+      assert.ok(all.scope.includes('completed submission'));
+      assert.equal(queryCount('homework_assignments'), 1);
+      assert.equal(queryCount('homework_submissions'), 1);
+
+      const hw1 = all.assignments.find((a: any) => a.assignmentId === 'hw_1');
+      assert.equal(hw1.title, 'Wörter lernen');
+      assert.equal(hw1.groupId, 'grp_1');
+      assert.equal(hw1.groupName, 'Kinda and Judy');
+      assert.equal(hw1.dueDate, '2026-12-05');
+      assert.equal(hw1.submittedCount, 1);
+      assert.equal(hw1.pendingCount, 1);
+      assert.deepEqual(hw1.assigned, [
+        {
+          studentId: 'stu_1',
+          studentName: 'Judy Hossam',
+          submitted: true,
+          submittedDate: '2026-12-04T10:00:00.000Z',
+          score: 80
+        },
+        { studentId: 'stu_2', studentName: 'Adam Ramy', submitted: false, submittedDate: null, score: null }
+      ]);
+
+      // Open-mode assignment: no roster, counts 0/0, dueDate null.
+      const hw2 = all.assignments.find((a: any) => a.assignmentId === 'hw_2');
+      assert.deepEqual(hw2.assigned, []);
+      assert.equal(hw2.submittedCount, 0);
+      assert.equal(hw2.pendingCount, 0);
+      assert.equal(hw2.dueDate, null);
+
+      // assignmentId filter: 1 assignment; the open-mode submission is
+      // still unmatched, the in-progress one is matched to the roster.
+      const one = toolJson(await callTool('get_homework_status', { assignmentId: 'hw_1' }));
+      assert.equal(one.assignments.length, 1);
+      assert.equal(one.unmatchedSubmissions, 1);
+
+      // groupId filter: hw_2 only; all hw_1 submissions are unmatched
+      // against this filtered view.
+      const grp = toolJson(await callTool('get_homework_status', { groupId: 'grp_2' }));
+      assert.equal(grp.assignments.length, 1);
+      assert.equal(grp.assignments[0].assignmentId, 'hw_2');
+      assert.equal(grp.unmatchedSubmissions, 3);
+      console.log('✅ [MCP-21] get_homework_status roster join + unmatched + fail-closed');
+    }
+
+    // Test 22: get_debts — only unpaid with amountDue > 0, desc, totals.
+    console.log('Testing [MCP-22] get_debts current-cycle debts only...');
+    {
+      resetQueryCounts();
+      const data = toolJson(await callTool('get_debts', {}));
+      assert.equal(data.count, 2);
+      assert.equal(data.totalOwed, 1000);
+      assert.deepEqual(data.reads, { parent_portal_snapshots: 3 });
+      assert.ok(data.scope.includes('Current cycle only'));
+      // stu_2 is paid with amountDue 0 — never listed.
+      assert.deepEqual(
+        data.debts.map((d: any) => d.studentId),
+        ['stu_1', 'stu_3']
+      );
+      assert.deepEqual(data.debts[0], {
+        studentId: 'stu_1',
+        name: 'Judy Hossam',
+        group: 'Kinda and Judy',
+        amountDue: 500,
+        lastPaymentDate: '2026-11-01',
+        cycle: null
+      });
+      assert.equal(queryCount('parent_portal_snapshots'), 1);
+      console.log('✅ [MCP-22] get_debts current-cycle debts only');
+    }
+
+    // Test 23: get_attendance_summary — totals/rates, group aggregates,
+    // from/to filters only the recent list, invalid dates error.
+    console.log('Testing [MCP-23] get_attendance_summary totals + group rates + recent filter...');
+    {
+      resetQueryCounts();
+      const data = toolJson(await callTool('get_attendance_summary', {}));
+      assert.deepEqual(data.reads, { parent_portal_snapshots: 3 });
+      assert.ok(data.scope.includes('(present+late)/total'));
+      const byId = new Map(data.students.map((s: any) => [s.studentId, s]));
+      // stu_1: present 5, absent 1, late 1 → total 7, rate 6/7 = 0.8571.
+      assert.equal((byId.get('stu_1') as any).total, 7);
+      assert.equal((byId.get('stu_1') as any).rate, 0.8571);
+      assert.equal((byId.get('stu_1') as any).recent.length, 3);
+      // stu_2/stu_3: present 5, absent 1, late 0 → total 6, rate 5/6.
+      assert.equal((byId.get('stu_2') as any).total, 6);
+      assert.equal((byId.get('stu_2') as any).rate, 0.8333);
+      assert.deepEqual((byId.get('stu_2') as any).recent, []);
+      // Groups sorted by groupName: grp_2 = 5/6 = 0.8333 over 1 student;
+      // grp_1 = (6+5)/(7+6) = 11/13 = 0.8462 over 2 students.
+      assert.deepEqual(data.groups, [
+        { groupId: 'grp_2', groupName: 'Freitag um 3 Uhr', students: 1, rate: 0.8333 },
+        { groupId: 'grp_1', groupName: 'Kinda and Judy', students: 2, rate: 0.8462 }
+      ]);
+      assert.equal(queryCount('parent_portal_snapshots'), 1);
+
+      // from/to filter the recent list only — totals stay cumulative.
+      const filtered = toolJson(await callTool('get_attendance_summary', { from: '2026-11-20' }));
+      const stu1 = filtered.students.find((s: any) => s.studentId === 'stu_1');
+      assert.equal(stu1.total, 7);
+      assert.equal(stu1.rate, 0.8571);
+      assert.deepEqual(
+        stu1.recent.map((r: any) => r.date),
+        ['2026-12-01', '2026-11-24']
+      );
+      const toOnly = toolJson(await callTool('get_attendance_summary', { to: '2026-11-20' }));
+      assert.deepEqual(
+        toOnly.students.find((s: any) => s.studentId === 'stu_1').recent.map((r: any) => r.date),
+        ['2026-11-17']
+      );
+
+      assertToolError(await callTool('get_attendance_summary', { from: '2026-02-30' }), 'real YYYY-MM-DD');
+      console.log('✅ [MCP-23] get_attendance_summary totals + group rates + recent filter');
+    }
+
+    // Test 24: export_backup — all six collections, tokens redacted,
+    // phones stripped, truncated flags, fail-closed, one query each.
+    console.log('Testing [MCP-24] export_backup collections + redaction + fail-closed...');
+    {
+      delete process.env.MCP_TEACHER_UID;
+      try {
+        assertToolError(await callTool('export_backup', {}), 'MCP_TEACHER_UID');
+      } finally {
+        process.env.MCP_TEACHER_UID = TEACHER_UID;
+      }
+
+      resetQueryCounts();
+      const data = toolJson(await callTool('export_backup', {}));
+      assert.ok(typeof data.exportedAt === 'string' && data.exportedAt.length > 0);
+      assert.deepEqual(data.collections, {
+        snapshots: { count: 3, reads: 3 },
+        tokens: { count: 4, reads: 4 },
+        assignments: { count: 2, reads: 2 },
+        submissions: { count: 3, reads: 3 },
+        commands: { count: 7, reads: 7 },
+        sets: { count: 3, reads: 3 }
+      });
+      assert.deepEqual(data.truncated, { submissions: false, commands: false, sets: false });
+      assert.deepEqual(data.reads, {
+        parent_portal_snapshots: 3,
+        parent_portal_tokens: 4,
+        homework_assignments: 2,
+        homework_submissions: 3,
+        teacher_commands: 7,
+        lernstudio_sets: 3
+      });
+      assert.ok(data.scope.includes('device-local'));
+      assert.ok(data.scope.includes('Token values are redacted'));
+      // One query per collection.
+      for (const name of [
+        'parent_portal_snapshots',
+        'parent_portal_tokens',
+        'homework_assignments',
+        'homework_submissions',
+        'teacher_commands',
+        'lernstudio_sets'
+      ]) {
+        assert.equal(queryCount(name), 1, `export_backup must query ${name} exactly once`);
+      }
+      // Tokens: metadata only — no token string, no token key at all.
+      assert.equal(data.data.tokens.length, 4);
+      for (const t of data.data.tokens) {
+        assert.equal('token' in t, false, 'exported token rows must not carry the token value');
+      }
+      // No phone number and no token string anywhere in the whole export.
+      const raw = JSON.stringify(data);
+      for (const forbidden of [
+        '01001234567',
+        '01009998888',
+        '01005554444',
+        '01001112222',
+        'parentPhone',
+        'tok_active_aaa',
+        'tok_revoked_bbb',
+        'tok_ghost_ccc',
+        'tok_family_ddd'
+      ]) {
+        assert.equal(raw.includes(forbidden), false, `export_backup must not contain ${forbidden}`);
+      }
+      console.log('✅ [MCP-24] export_backup collections + redaction + fail-closed');
+    }
+
+    // Test 25: list_portal_links — metadata only, family token = one row
+    // per child, revoked/ghost handling, fail-closed, lazy snapshot read.
+    console.log('Testing [MCP-25] list_portal_links metadata only + family rows...');
+    {
+      delete process.env.MCP_TEACHER_UID;
+      try {
+        assertToolError(await callTool('list_portal_links', {}), 'MCP_TEACHER_UID');
+      } finally {
+        process.env.MCP_TEACHER_UID = TEACHER_UID;
+      }
+
+      resetQueryCounts();
+      const data = toolJson(await callTool('list_portal_links', {}));
+      assert.equal(data.count, 5);
+      assert.equal(data.activeCount, 4);
+      assert.deepEqual(data.reads, { parent_portal_tokens: 4, parent_portal_snapshots: 3 });
+      assert.ok(data.scope.includes('never returned'));
+      assert.equal(queryCount('parent_portal_tokens'), 1);
+      assert.equal(queryCount('parent_portal_snapshots'), 1);
+      const byId = new Map<string, any[]>();
+      for (const link of data.links) {
+        const rows = byId.get(link.studentId) ?? [];
+        rows.push(link);
+        byId.set(link.studentId, rows);
+      }
+      // stu_1: two rows (own active token + family token), both active.
+      assert.equal(byId.get('stu_1')!.length, 2);
+      assert.ok(byId.get('stu_1')!.every((l: any) => l.studentName === 'Judy Hossam' && l.revoked === false && l.hasSnapshot === true));
+      // stu_2: one revoked row.
+      assert.deepEqual(byId.get('stu_2'), [
+        {
+          studentId: 'stu_2',
+          studentName: 'Adam Ramy',
+          createdAt: '2026-11-28T10:00:00.000Z',
+          revoked: true,
+          lastSnapshotAt: null,
+          hasSnapshot: true
+        }
+      ]);
+      // stu_3: family token row.
+      assert.equal(byId.get('stu_3')![0].studentName, 'Omar Adel');
+      assert.equal(byId.get('stu_3')![0].hasSnapshot, true);
+      // stu_9: no snapshot — null name, hasSnapshot false, still listed.
+      assert.deepEqual(byId.get('stu_9'), [
+        {
+          studentId: 'stu_9',
+          studentName: null,
+          createdAt: '2026-11-29T10:00:00.000Z',
+          revoked: false,
+          lastSnapshotAt: null,
+          hasSnapshot: false
+        }
+      ]);
+      // No token VALUE anywhere (the word "token" legitimately appears
+      // in the scope note: "the token/link itself is never returned").
+      const raw = JSON.stringify(data);
+      for (const forbidden of ['tok_active_aaa', 'tok_revoked_bbb', 'tok_ghost_ccc', 'tok_family_ddd']) {
+        assert.equal(raw.includes(forbidden), false, `list_portal_links must not contain ${forbidden}`);
+      }
+      console.log('✅ [MCP-25] list_portal_links metadata only + family rows');
+    }
+
+    // Test 26: the 4 new write tools queue pending docs with exact
+    // payloads; schema refines reject empty/invalid payloads (nothing
+    // queued).
+    console.log('Testing [MCP-26] New write tools queue + schema refines...');
+    {
+      const commandsMap = inMemDb.getTeacherCommandsMap();
+      const queueOne = async (name: string, args: any) => {
+        const before = commandsMap.size;
+        const data = toolJson(await callTool(name, args));
+        assert.equal(data.status, 'pending');
+        assert.equal(commandsMap.size, before + 1);
+        const doc = commandsMap.get(data.commandId);
+        assert.equal(doc.type, name);
+        assert.equal(doc.status, 'pending');
+        assert.equal(doc.ownerUid, TEACHER_UID);
+        assert.equal(doc.createdBy, 'muse');
+        return doc;
+      };
+
+      // update_payment_record: recordId required; amount or paidDate required.
+      assertToolError(await callTool('update_payment_record', {}));
+      assertToolError(await callTool('update_payment_record', { recordId: 'pay_1' }));
+      assertToolError(await callTool('update_payment_record', { recordId: 'pay_1', amount: -5 }));
+      assertToolError(await callTool('update_payment_record', { recordId: 'pay_1', paidDate: '2026-13-01' }));
+      assert.deepEqual((await queueOne('update_payment_record', { recordId: 'pay_1', amount: 100 })).payload, {
+        recordId: 'pay_1',
+        amount: 100
+      });
+      assert.deepEqual(
+        (await queueOne('update_payment_record', { recordId: 'pay_1', paidDate: '2026-11-02' })).payload,
+        { recordId: 'pay_1', paidDate: '2026-11-02' }
+      );
+
+      // delete_payment_record: recordId required.
+      assertToolError(await callTool('delete_payment_record', {}));
+      assert.deepEqual((await queueOne('delete_payment_record', { recordId: 'pay_1' })).payload, {
+        recordId: 'pay_1'
+      });
+
+      // update_student: studentId required; at least one field; enum + ranges.
+      assertToolError(await callTool('update_student', { studentId: 'stu_1' }));
+      assertToolError(await callTool('update_student', { studentId: 'stu_1', paymentPlan: 'bogus' }));
+      assertToolError(await callTool('update_student', { studentId: 'stu_1', bundleSize: 0 }));
+      assertToolError(await callTool('update_student', { studentId: 'stu_1', packagePrice: -1 }));
+      assert.deepEqual((await queueOne('update_student', { studentId: 'stu_1', packagePrice: 600 })).payload, {
+        studentId: 'stu_1',
+        packagePrice: 600
+      });
+      assert.deepEqual(
+        (await queueOne('update_student', { studentId: 'stu_1', bundleSize: 8, notes: 'x' })).payload,
+        { studentId: 'stu_1', bundleSize: 8, notes: 'x' }
+      );
+      console.log('✅ [MCP-26] New write tools queue + schema refines');
+    }
+
+    // Test 27: cancel_pending_command embeds a best-effort targetSummary
+    // (live pending target only); missing/expired/applied targets queue
+    // with targetSummary null.
+    console.log('Testing [MCP-27] cancel_pending_command targetSummary embedding...');
+    {
+      const commandsMap = inMemDb.getTeacherCommandsMap();
+      const seedTarget = (id: string, doc: any) => commandsMap.set(id, doc);
+      seedTarget('cmd_target', {
+        id: 'cmd_target',
+        type: 'record_payment',
+        payload: { studentId: 'stu_1', amount: 500 },
+        status: 'pending',
+        createdAt: '2026-12-03T10:00:00.000Z',
+        expiresAt: '2027-12-03T10:00:00.000Z',
+        createdBy: 'muse',
+        ownerUid: TEACHER_UID
+      });
+      seedTarget('cmd_target_expired', {
+        id: 'cmd_target_expired',
+        type: 'record_payment',
+        payload: { studentId: 'stu_2', amount: 400 },
+        status: 'pending',
+        createdAt: '2026-12-01T10:00:00.000Z',
+        expiresAt: '2020-01-01T00:00:00.000Z',
+        createdBy: 'muse',
+        ownerUid: TEACHER_UID
+      });
+      seedTarget('cmd_target_applied', {
+        id: 'cmd_target_applied',
+        type: 'cancel_lesson',
+        payload: { lessonId: 'les_9' },
+        status: 'applied',
+        createdAt: '2026-12-03T09:00:00.000Z',
+        expiresAt: '2027-12-03T09:00:00.000Z',
+        createdBy: 'muse',
+        ownerUid: TEACHER_UID
+      });
+      seedTarget('cmd_target_name_only', {
+        id: 'cmd_target_name_only',
+        type: 'send_payment_reminder',
+        payload: { studentName: 'Ghost Kid' },
+        status: 'pending',
+        createdAt: '2026-12-03T12:00:00.000Z',
+        expiresAt: '2027-12-03T12:00:00.000Z',
+        createdBy: 'muse',
+        ownerUid: TEACHER_UID
+      });
+      const cancelOne = async (targetCommandId: string) => {
+        const data = toolJson(await callTool('cancel_pending_command', { targetCommandId }));
+        assert.equal(data.status, 'pending');
+        const doc = commandsMap.get(data.commandId);
+        assert.equal(doc.type, 'cancel_pending_command');
+        assert.equal(doc.payload.targetCommandId, targetCommandId);
+        return doc.payload.targetSummary;
+      };
+
+      // Live pending target with a studentId → resolved student name.
+      assert.deepEqual(await cancelOne('cmd_target'), {
+        type: 'record_payment',
+        studentName: 'Judy Hossam',
+        createdAt: '2026-12-03T10:00:00.000Z'
+      });
+      // Live pending target with a bare studentName → carried through.
+      assert.deepEqual(await cancelOne('cmd_target_name_only'), {
+        type: 'send_payment_reminder',
+        studentName: 'Ghost Kid',
+        createdAt: '2026-12-03T12:00:00.000Z'
+      });
+      // Expired / applied / missing targets → queued anyway, summary null.
+      assert.equal(await cancelOne('cmd_target_expired'), null);
+      assert.equal(await cancelOne('cmd_target_applied'), null);
+      assert.equal(await cancelOne('cmd_does_not_exist'), null);
+
+      // Missing targetCommandId is rejected by the schema (nothing queued).
+      const before = commandsMap.size;
+      assertToolError(await callTool('cancel_pending_command', {}));
+      assert.equal(commandsMap.size, before);
+      console.log('✅ [MCP-27] cancel_pending_command targetSummary embedding');
+    }
+
+    // Test 28: read-only proof + single-read proof for ALL new read
+    // tools: no map grows, and each tool issues exactly one query per
+    // collection it reads.
+    console.log('Testing [MCP-28] New read tools are read-only + one query per collection...');
+    {
+      const sizesBefore = {
+        snapshots: inMemDb.getPortalSnapshotsMap().size,
+        assignments: inMemDb.getAssignmentsMap().size,
+        submissions: inMemDb.getSubmissionsMap().size,
+        tokens: inMemDb.getPortalTokensMap().size,
+        sets: inMemDb.getSetsMap().size,
+        commands: inMemDb.getTeacherCommandsMap().size
+      };
+      const expectOneQuery = async (tool: string, args: any, expected: Record<string, number>) => {
+        resetQueryCounts();
+        toolJson(await callTool(tool, args));
+        for (const [collection, count] of Object.entries(expected)) {
+          assert.equal(queryCount(collection), count, `${tool} must query ${collection} exactly ${count}x`);
+        }
+      };
+      await expectOneQuery('get_payments_overview', {}, { parent_portal_snapshots: 1 });
+      await expectOneQuery('get_finance_summary', { month: '2026-11' }, { parent_portal_snapshots: 1 });
+      await expectOneQuery('get_homework_status', {}, { homework_assignments: 1, homework_submissions: 1 });
+      await expectOneQuery('get_debts', {}, { parent_portal_snapshots: 1 });
+      await expectOneQuery('get_attendance_summary', {}, { parent_portal_snapshots: 1 });
+      await expectOneQuery('list_portal_links', {}, { parent_portal_tokens: 1, parent_portal_snapshots: 1 });
+      await expectOneQuery('export_backup', {}, {
+        parent_portal_snapshots: 1,
+        parent_portal_tokens: 1,
+        homework_assignments: 1,
+        homework_submissions: 1,
+        teacher_commands: 1,
+        lernstudio_sets: 1
+      });
+      assert.deepEqual(
+        {
+          snapshots: inMemDb.getPortalSnapshotsMap().size,
+          assignments: inMemDb.getAssignmentsMap().size,
+          submissions: inMemDb.getSubmissionsMap().size,
+          tokens: inMemDb.getPortalTokensMap().size,
+          sets: inMemDb.getSetsMap().size,
+          commands: inMemDb.getTeacherCommandsMap().size
+        },
+        sizesBefore,
+        'new read tools must not write anything'
+      );
+      console.log('✅ [MCP-28] New read tools are read-only + one query per collection');
     }
 
     console.log('\n🎉 ALL MCP SERVER TESTS PASSED!');

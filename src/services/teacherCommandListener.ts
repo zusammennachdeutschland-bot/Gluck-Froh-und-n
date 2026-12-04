@@ -12,7 +12,9 @@
  * - Single-use: a doc id is executed at most once per app run (executedIds
  *   set) AND only while its status is 'pending'; the status write-back is
  *   what moves it out of the 'pending' query, so a second device never
- *   sees it as pending again.
+ *   sees it as pending again. Push 19 (G10): approve() additionally
+ *   re-reads the doc right before executing and skips it when it is gone
+ *   or no longer pending (a second device may have applied it meanwhile).
  * - Expired / invalid docs are marked 'failed' on receipt and never shown
  *   or executed. Validation is the pure validateTeacherCommand() in the
  *   shared contract (unit-tested, no Firestore needed).
@@ -27,7 +29,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { collection, doc, onSnapshot, orderBy, query, updateDoc, where } from 'firebase/firestore';
+import { collection, doc, getDoc, onSnapshot, orderBy, query, updateDoc, where } from 'firebase/firestore';
 import { auth, db } from '../shared/firebaseCloudSync';
 import {
   TEACHER_COMMANDS_COLLECTION,
@@ -50,6 +52,12 @@ export interface TeacherCommandStore {
     status: 'applied' | 'rejected' | 'failed',
     result: TeacherCommandResult,
   ): Promise<void>;
+  /**
+   * Push 19 (G10): re-read one command doc by id, or null when it does
+   * not exist. Optional so old test fakes keep working — when absent,
+   * approve() keeps its previous behaviour (execute without re-reading).
+   */
+  getCommand?: (id: string) => Promise<TeacherCommandDoc | null>;
 }
 
 /** Real store: pending docs owned by this teacher, oldest first. */
@@ -75,6 +83,11 @@ export function createFirestoreTeacherCommandStore(uid: string): TeacherCommandS
     },
     async updateStatus(id, status, result) {
       await updateDoc(doc(db, TEACHER_COMMANDS_COLLECTION, id), { status, result });
+    },
+    async getCommand(id) {
+      const snap = await getDoc(doc(db, TEACHER_COMMANDS_COLLECTION, id));
+      if (!snap.exists()) return null;
+      return { id: snap.id, ...(snap.data() as Omit<TeacherCommandDoc, 'id'>) };
     },
   };
 }
@@ -195,6 +208,35 @@ export class TeacherCommandInbox {
     const cmd = this.queue[0];
     if (!cmd || this.busy) return;
     if (this.executedIds.has(cmd.id)) return;
+    // G10 (push 19): re-read the doc BEFORE executing. A second device
+    // may already have applied/rejected it while the card was on screen,
+    // and the in-memory executedIds set cannot see that — the status
+    // write-back is what moves a doc out of the 'pending' query, so a
+    // doc applied elsewhere still arrives here as pending. If the doc is
+    // gone or no longer pending, drop it from the queue WITHOUT executing
+    // and without marking it executed. A re-read failure (offline) also
+    // skips execution: the doc stays pending in Firestore and the next
+    // snapshot re-delivers it, where it is re-validated.
+    // Residual: if the status write-back itself fails while OFFLINE, the
+    // doc stays pending and a later run re-validates it — the re-read
+    // closes the landed-write case; the offline case is mitigated by the
+    // executors' own idempotency guards (record_payment same-day guard, etc.).
+    if (this.opts.store.getCommand) {
+      let live: TeacherCommandDoc | null;
+      try {
+        live = await this.opts.store.getCommand(cmd.id);
+      } catch (err) {
+        console.warn('[teacherCommands] could not re-read command before approve, skipping execution:', cmd.id, err);
+        this.queue = this.queue.filter((d) => d.id !== cmd.id);
+        this.emit();
+        return;
+      }
+      if (!live || live.status !== 'pending') {
+        this.queue = this.queue.filter((d) => d.id !== cmd.id);
+        this.emit();
+        return;
+      }
+    }
     this.busy = true;
     this.executedIds.add(cmd.id);
     try {

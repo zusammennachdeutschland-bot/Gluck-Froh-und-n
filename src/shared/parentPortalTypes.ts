@@ -5,6 +5,7 @@
  * shapes ever leaves the server.
  */
 import type { HomeworkLinkedRecording } from './homeworkTypes.js';
+import type { PaymentStatus } from '../types/index.js';
 
 /** One homework row as published by the teacher-side snapshot publisher. */
 export interface ParentPortalHomeworkRow {
@@ -64,6 +65,13 @@ export interface ParentPortalPaymentHistoryEntry {
   id?: string;
   lessonIds?: string[];
   createdAt?: string;
+  /**
+   * Real Finance status of a RECORD-derived entry ('paid' by
+   * construction — the publisher only emits paid records). Report-derived
+   * entries omit it; readers must default to 'paid' (see
+   * get_payments_overview). Push 19.
+   */
+  status?: PaymentStatus;
 }
 
 /** Teacher-published snapshot doc: Firestore parent_portal_snapshots/{studentId}. */

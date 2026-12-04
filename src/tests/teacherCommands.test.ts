@@ -10,6 +10,7 @@ import {
   type TeacherCommandType,
 } from '../shared/teacherCommands';
 import { TeacherCommandInbox, type TeacherCommandStore } from '../services/teacherCommandListener';
+import { buildTeacherCommandDetailLines } from '../components/TeacherCommandConfirmModal';
 
 // Teacher command inbox — validator + listener state machine.
 // Run with:
@@ -77,6 +78,10 @@ const VALID_PAYLOADS: Record<TeacherCommandType, PayloadMap> = {
       { de: 'Maus', ar: 'فأر', article: 'die' },
     ],
   },
+  update_payment_record: { recordId: 'p1', amount: 1200 },
+  delete_payment_record: { recordId: 'p1' },
+  update_student: { studentId: 's1', name: 'أحمد' },
+  cancel_pending_command: { targetCommandId: 'cmd-other' },
 };
 
 function makeDoc(
@@ -103,6 +108,8 @@ class FakeStore implements TeacherCommandStore {
   onDocs: ((docs: TeacherCommandDoc[]) => void) | null = null;
   writes: { id: string; status: 'applied' | 'rejected' | 'failed'; result: TeacherCommandResult }[] = [];
   subscribeCalls = 0;
+  /** Live docs by id — what getCommand() re-reads (push 19 G10). */
+  private live = new Map<string, TeacherCommandDoc>();
 
   subscribe(onDocs: (docs: TeacherCommandDoc[]) => void): () => void {
     this.onDocs = onDocs;
@@ -120,7 +127,22 @@ class FakeStore implements TeacherCommandStore {
     this.writes.push({ id, status, result });
   }
 
+  async getCommand(id: string): Promise<TeacherCommandDoc | null> {
+    return this.live.get(id) ?? null;
+  }
+
+  /** Change what the next getCommand() re-read returns for a doc. */
+  setLiveDoc(doc: TeacherCommandDoc): void {
+    this.live.set(doc.id, doc);
+  }
+
+  /** Make the next getCommand() re-read report the doc as missing. */
+  removeLiveDoc(id: string): void {
+    this.live.delete(id);
+  }
+
   emit(docs: TeacherCommandDoc[]): void {
+    for (const d of docs) this.live.set(d.id, d);
     assert.ok(this.onDocs, 'store not subscribed');
     this.onDocs(docs);
   }
@@ -141,14 +163,14 @@ async function main(): Promise<void> {
     // ------------------------------------------------------------ validator
     console.log('\n[validator]');
 
-    await check('all 17 whitelisted types have an Arabic label', () => {
+    await check('all 21 whitelisted types have an Arabic label', () => {
       for (const type of TEACHER_COMMAND_TYPES) {
         assert.ok(TYPE_LABELS_AR[type], `missing label for ${type}`);
         assert.ok(TYPE_LABELS_AR[type].trim().length > 0);
       }
     });
 
-    await check('valid command accepted for every one of the 17 types', () => {
+    await check('valid command accepted for every one of the 21 types', () => {
       for (const type of TEACHER_COMMAND_TYPES) {
         const v = validateTeacherCommand(makeDoc(type, VALID_PAYLOADS[type]));
         assert.deepEqual(v, { ok: true }, `type ${type} should validate: ${JSON.stringify(v)}`);
@@ -220,6 +242,40 @@ async function main(): Promise<void> {
       const v = validateTeacherCommand(makeDoc('cancel_lesson', VALID_PAYLOADS.cancel_lesson, { ownerUid: '' }));
       assert.equal(v.ok, false);
       assert.equal((v as { reason: string }).reason, 'missing_owner');
+    });
+
+    // ------------------------------------------------- push 19 validation
+    await check('update_payment_record: neither amount nor paidDate rejected', () => {
+      const v = validateTeacherCommand(makeDoc('update_payment_record', { recordId: 'p1' }));
+      assert.equal(v.ok, false);
+      assert.equal((v as { reason: string }).reason, 'missing_field:amount_or_paidDate');
+    });
+
+    await check('update_payment_record: negative amount rejected', () => {
+      const v = validateTeacherCommand(makeDoc('update_payment_record', { recordId: 'p1', amount: -5 }));
+      assert.equal(v.ok, false);
+    });
+
+    await check('update_student: no fields to change rejected', () => {
+      const v = validateTeacherCommand(makeDoc('update_student', { studentId: 's1' }));
+      assert.equal(v.ok, false);
+      assert.equal((v as { reason: string }).reason, 'missing_field:updates');
+    });
+
+    await check('update_student: unknown paymentPlan rejected', () => {
+      const v = validateTeacherCommand(
+        makeDoc('update_student', { studentId: 's1', paymentPlan: 'yearly' }),
+      );
+      assert.equal(v.ok, false);
+    });
+
+    await check('cancel_pending_command: self-cancel rejected', () => {
+      const doc = makeDoc('cancel_pending_command', { targetCommandId: 'cmd-other' });
+      const v = validateTeacherCommand(
+        makeDoc('cancel_pending_command', { targetCommandId: doc.id }, { id: doc.id }),
+      );
+      assert.equal(v.ok, false);
+      assert.equal((v as { reason: string }).reason, 'self_cancel');
     });
 
     await check('create_learning_set summary: first 5 words, word count, shape', () => {
@@ -400,6 +456,169 @@ async function main(): Promise<void> {
       assert.equal(exec.calls.length, 0);
       assert.equal(store.writes.length, 0);
       inbox.stop();
+    });
+
+    // ------------------------------------------------- push 19: G10 re-read
+    await check('G10: already-applied doc is skipped without executing', async () => {
+      const store = new FakeStore();
+      const exec = fakeExecutor();
+      const inbox = new TeacherCommandInbox(fakeCtx, { store, executor: exec.fn });
+      inbox.start();
+      const doc = makeDoc('cancel_lesson', VALID_PAYLOADS.cancel_lesson);
+      store.emit([doc]);
+      await flush();
+      assert.equal(inbox.pending?.id, doc.id);
+      // Another device applied it while the card was on screen.
+      store.setLiveDoc({ ...doc, status: 'applied' });
+      await inbox.approve();
+      assert.equal(exec.calls.length, 0);
+      assert.equal(store.writes.length, 0);
+      assert.equal(inbox.pending, null);
+      inbox.stop();
+    });
+
+    await check('G10: missing doc is skipped without executing', async () => {
+      const store = new FakeStore();
+      const exec = fakeExecutor();
+      const inbox = new TeacherCommandInbox(fakeCtx, { store, executor: exec.fn });
+      inbox.start();
+      const doc = makeDoc('cancel_lesson', VALID_PAYLOADS.cancel_lesson);
+      store.emit([doc]);
+      await flush();
+      assert.equal(inbox.pending?.id, doc.id);
+      store.removeLiveDoc(doc.id);
+      await inbox.approve();
+      assert.equal(exec.calls.length, 0);
+      assert.equal(store.writes.length, 0);
+      assert.equal(inbox.pending, null);
+      inbox.stop();
+    });
+
+    await check('G10: pending doc executes after the re-read confirms it', async () => {
+      const store = new FakeStore();
+      const exec = fakeExecutor();
+      const inbox = new TeacherCommandInbox(fakeCtx, { store, executor: exec.fn });
+      inbox.start();
+      const doc = makeDoc('cancel_lesson', VALID_PAYLOADS.cancel_lesson);
+      store.emit([doc]);
+      await flush();
+      await inbox.approve();
+      assert.equal(exec.calls.length, 1);
+      assert.equal(store.writes.length, 1);
+      assert.equal(store.writes[0].status, 'applied');
+      assert.equal(inbox.pending, null);
+      inbox.stop();
+    });
+
+    await check('G10: store without getCommand keeps the old behaviour (executes)', async () => {
+      const writes: { id: string; status: string; result: TeacherCommandResult }[] = [];
+      let onDocs: ((docs: TeacherCommandDoc[]) => void) | null = null;
+      const legacyStore: TeacherCommandStore = {
+        subscribe(fn) {
+          onDocs = fn;
+          return () => {
+            onDocs = null;
+          };
+        },
+        async updateStatus(id, status, result) {
+          writes.push({ id, status, result });
+        },
+      };
+      const exec = fakeExecutor();
+      const inbox = new TeacherCommandInbox(fakeCtx, { store: legacyStore, executor: exec.fn });
+      inbox.start();
+      assert.ok(onDocs, 'legacy store not subscribed');
+      (onDocs as (docs: TeacherCommandDoc[]) => void)([
+        makeDoc('cancel_lesson', VALID_PAYLOADS.cancel_lesson),
+      ]);
+      await flush();
+      await inbox.approve();
+      assert.equal(exec.calls.length, 1);
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].status, 'applied');
+      inbox.stop();
+    });
+
+    // ------------------------------------------------- push 19: modal cards
+    console.log('\n[modal detail lines]');
+    const modalCtx = {
+      students: [
+        { id: 's1', name: 'علي', parentPhone: '01000000001', customBundlePrice: 1600, paymentPlan: '4_lessons', bundleSize: 4 },
+      ],
+      groups: [{ id: 'g1', name: 'Freitag' }],
+      lessons: [{ id: 'l1', date: '2026-12-04', time: '15:00', groupName: 'Freitag', title: 'حصة' }],
+      payments: [
+        {
+          id: 'p1',
+          studentId: 's1',
+          studentName: 'علي',
+          groupId: 'g1',
+          groupName: 'Freitag',
+          amountDue: 1600,
+          amountPaid: 1600,
+          status: 'paid',
+          paidDate: '2026-11-30',
+          dueDate: '2026-11-30',
+          lessonIds: ['l1'],
+        },
+      ],
+    } as unknown as Parameters<typeof buildTeacherCommandDetailLines>[1];
+
+    await check('modal: update_payment_record shows facts, old → new + consequence', () => {
+      const lines = buildTeacherCommandDetailLines(
+        makeDoc('update_payment_record', { recordId: 'p1', amount: 1200 }),
+        modalCtx,
+      );
+      const text = lines.map((l) => `${l.label}:${l.value}`).join(' | ');
+      assert.ok(text.includes('علي'), 'student name, not just the id');
+      assert.ok(text.includes('1600'), 'old amount shown');
+      assert.ok(text.includes('1200'), 'new amount shown');
+      assert.ok(text.includes('جزئي'), 'partial consequence shown');
+      assert.ok(!text.includes('p1'), 'no raw record id on the card');
+    });
+
+    await check('modal: delete_payment_record shows student, amount, lesson date + unpaid consequence', () => {
+      const lines = buildTeacherCommandDetailLines(
+        makeDoc('delete_payment_record', { recordId: 'p1' }),
+        modalCtx,
+      );
+      const text = lines.map((l) => `${l.label}:${l.value}`).join(' | ');
+      assert.ok(text.includes('علي'));
+      assert.ok(text.includes('1600'));
+      assert.ok(text.includes('2026-12-04'), 'affected lesson date shown');
+      assert.ok(text.includes('غير مدفوعة'));
+    });
+
+    await check('modal: update_student shows one old → new line per field', () => {
+      const lines = buildTeacherCommandDetailLines(
+        makeDoc('update_student', { studentId: 's1', name: 'علي أحمد', packagePrice: 1800 }),
+        modalCtx,
+      );
+      const text = lines.map((l) => `${l.label}:${l.value}`).join(' | ');
+      assert.ok(text.includes('علي أحمد'), 'new name shown');
+      assert.ok(text.includes('1600'), 'old price shown');
+      assert.ok(text.includes('1800'), 'new price shown');
+      assert.ok(text.includes('الدورات القادمة'), 'price line notes where it applies');
+    });
+
+    await check('modal: cancel_pending_command shows target facts, raw id only as fallback', () => {
+      const withSummary = buildTeacherCommandDetailLines(
+        makeDoc('cancel_pending_command', {
+          targetCommandId: 'cmd_target_1',
+          targetSummary: { type: 'record_payment', studentName: 'علي', createdAt: '2026-12-03T05:00:00.000Z' },
+        }),
+        modalCtx,
+      );
+      const withText = withSummary.map((l) => `${l.label}:${l.value}`).join(' | ');
+      assert.ok(withText.includes('تسجيل دفع'), 'target type label shown');
+      assert.ok(withText.includes('علي'), 'target student shown');
+      assert.ok(!withText.includes('cmd_target_1'), 'raw id hidden when the summary exists');
+      const fallback = buildTeacherCommandDetailLines(
+        makeDoc('cancel_pending_command', { targetCommandId: 'cmd_target_1' }),
+        modalCtx,
+      );
+      const fallbackText = fallback.map((l) => `${l.label}:${l.value}`).join(' | ');
+      assert.ok(fallbackText.includes('cmd_target_1'), 'raw id shown when no summary was embedded');
     });
   } finally {
     unfreezeTime();

@@ -148,6 +148,7 @@ function MainApp() {
     recordPayment: appContextValue.recordPayment,
     addPaymentRecord: appContextValue.addPaymentRecord,
     markCyclePaymentPaid: appContextValue.markCyclePaymentPaid,
+    updateFullPaymentsStorage: appContextValue.updateFullPaymentsStorage,
     app: appContextValue,
   }), [appContextValue]);
   const {
