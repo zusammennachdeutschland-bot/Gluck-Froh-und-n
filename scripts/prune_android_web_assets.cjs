@@ -54,19 +54,20 @@ const PRUNABLE_DIRS = ['icons'];
 // so exact names cannot be listed — match by basename prefix instead.
 // The prefixes are derived from the course source files themselves, so a
 // future course image is pruned automatically:
-//   - src/course/img/*  (scene-*, t-morning, t-evening, t-col-*, t-food-*)
+//   - src/course/img/*  (scene-*, t-morning, t-evening, t-day, t-col-*, t-food-*)
 //   - src/course/emo/*  (all emoji pngs, e.g. 1f50a, 23f1, 270f)
 //   - src/course/logo.png
-// `t-day.jpg` is intentionally KEPT (teacher dashboard image) — it is the
-// only course source image excluded here. If a course image ever becomes
-// used by teacher-app code, src/tests/courseCsp.test.ts fails loudly
-// (dead-reference guard) — add it to the keep set instead of silently
-// shipping it.
+// `t-day.jpg` is pruned too (2026-12-04): verified course-only — the only
+// reference is the course's own `src/course/App.tsx:10` import. The
+// earlier "teacher dashboard image" claim was a false positive (a
+// "last-day" comment in dashboardStatsUtils.ts). If a course image ever
+// becomes used by teacher-app code, src/tests/courseCsp.test.ts fails
+// loudly (dead-reference guard) — add it to a keep set instead of
+// silently shipping it.
 const COURSE_IMAGE_SOURCE_DIRS = [
   path.join(__dirname, '../src/course/img'),
   path.join(__dirname, '../src/course/emo'),
 ];
-const COURSE_IMAGE_KEEP_FILES = new Set(['t-day.jpg']);
 const COURSE_IMAGE_EXTRA_FILES = [path.join(__dirname, '../src/course/logo.png')];
 
 function getCourseImageBasenamePrefixes() {
@@ -74,7 +75,6 @@ function getCourseImageBasenamePrefixes() {
   for (const dir of COURSE_IMAGE_SOURCE_DIRS) {
     if (!fs.existsSync(dir)) continue;
     for (const entry of fs.readdirSync(dir)) {
-      if (COURSE_IMAGE_KEEP_FILES.has(entry)) continue;
       const ext = path.extname(entry);
       if (!ext) continue;
       prefixes.add(`${path.basename(entry, ext)}-`);

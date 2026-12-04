@@ -32,9 +32,12 @@
  * names matched by basename prefix) and the dead game image
  * magic_chest_closed.webp (unreferenced; source deleted). The prune
  * script derives the image prefixes from the course source dirs
- * (src/course/img/, src/course/emo/, src/course/logo.png) with
- * t-day.jpg kept (teacher dashboard image); a guard below fails if
- * any teacher-app code ever references a dead course image.
+ * (src/course/img/, src/course/emo/, src/course/logo.png); t-day.jpg
+ * was kept until 2026-12-04, when it was verified course-only (only
+ * reference: src/course/App.tsx:10 — the "teacher dashboard image"
+ * claim was a "last-day" comment false positive) and pruned too. A
+ * guard below fails if any teacher-app code ever references a dead
+ * course image.
  *
  * Structural test (node:assert, tsx). No jsdom.
  *
@@ -128,7 +131,8 @@ function testCourseAssetsExcludedFromApk(): void {
   // APK size (Option A + B, 2026-12-04): the course-only images are
   // hashed vite assets, so the aapt layer matches them by basename
   // wildcard (same fnmatch-style `*` as the existing !*.scc / !*~).
-  // t-day is intentionally NOT listed (teacher dashboard image).
+  // t-day-*.jpg joined the list 2026-12-04 (verified course-only;
+  // see the header comment).
   const courseImagePatterns = [
     '!scene-meet-*.jpg',
     '!scene-family-*.png',
@@ -141,6 +145,7 @@ function testCourseAssetsExcludedFromApk(): void {
     '!1f*.png',
     '!23f1-*.png',
     '!270f-*.png',
+    '!t-day-*.jpg',
     '!magic_chest_closed.webp',
   ];
   for (const entry of courseImagePatterns) {
@@ -149,10 +154,6 @@ function testCourseAssetsExcludedFromApk(): void {
       `ignoreAssetsPattern must exclude ${entry} (course-only / dead image, portal-web-only or unreferenced)`
     );
   }
-  assert.ok(
-    !pattern.includes('!t-day'),
-    'ignoreAssetsPattern must NOT exclude t-day (teacher dashboard image stays in the APK)'
-  );
 
   // Stable chunk filenames: the aapt pattern above can only match the chunk
   // by exact name, so vite must emit it as assets/course-app.js (no hash)
@@ -205,13 +206,9 @@ function testCourseImagesExcludedFromApk(): void {
     Array.isArray(COURSE_IMAGE_BASENAME_PREFIXES) && COURSE_IMAGE_BASENAME_PREFIXES.length > 0,
     'prune script must export the derived COURSE_IMAGE_BASENAME_PREFIXES'
   );
-  // t-day.jpg is kept (teacher dashboard image) — its prefix must never
-  // be derived.
-  assert.ok(
-    !COURSE_IMAGE_BASENAME_PREFIXES.some((p: string) => p.startsWith('t-day')),
-    'prune prefixes must not include t-day (teacher dashboard image stays in the APK)'
-  );
-  for (const prefix of ['scene-meet-', 't-morning-', 't-col-blau-', 't-food-apfel-', 'logo-', '1f648-', '23f1-', '270f-']) {
+  // t-day.jpg is pruned too (2026-12-04, verified course-only) — its
+  // prefix must be derived like the other course images.
+  for (const prefix of ['scene-meet-', 't-morning-', 't-day-', 't-col-blau-', 't-food-apfel-', 'logo-', '1f648-', '23f1-', '270f-']) {
     assert.ok(
       COURSE_IMAGE_BASENAME_PREFIXES.includes(prefix),
       `prune prefixes must include ${prefix} (derived from the course source images)`
@@ -235,10 +232,10 @@ function testCourseImagesExcludedFromApk(): void {
       'assets/1f468-200d-1f469-200d-1f467-BCD7890.png',
       'assets/23f1-EFG1234.png',
       'assets/270f-HIJ5678.png',
+      'assets/t-day-KLM9012.jpg',
       'assets/games/magic_chest_closed.webp',
     ];
     const kept = [
-      'assets/t-day-KLM9012.jpg',
       'assets/main-NOP3456.js',
       'assets/teacher-crest-logo.webp',
       'assets/games/magic_chest_open.webp',
@@ -265,7 +262,7 @@ function testCourseImagesExcludedFromApk(): void {
   // image — if it ever does, the image is live and must be un-pruned.
   const deadStems = [
     'scene-meet', 'scene-family', 'scene-food',
-    't-morning', 't-evening', 't-col-', 't-food-',
+    't-morning', 't-evening', 't-day.jpg', 'dayImg', 't-col-', 't-food-',
     'course/emo', 'course/img', './logo.png',
     'magic_chest_closed',
     '1f648', '1f468-200d-1f469-200d-1f467', '1f30d', '1f441', '1f44b',
@@ -298,7 +295,7 @@ function testCourseImagesExcludedFromApk(): void {
     !existsSync(join(repoRoot, 'public', 'assets', 'games', 'magic_chest_closed.webp')),
     'public/assets/games/magic_chest_closed.webp must not exist (dead game art, source deleted)'
   );
-  console.log('✓ [course-IMG] prune removes the hashed course images + dead chest from a fixture, keeps t-day + live files, and no teacher code references a dead course image');
+  console.log('✓ [course-IMG] prune removes the hashed course images + dead chest from a fixture, keeps live files, and no teacher code references a dead course image');
 }
 
 function testNoTeacherImportOfCourse(): void {
