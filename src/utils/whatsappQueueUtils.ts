@@ -175,22 +175,70 @@ export function buildMorningReminderMessage(
 }
 
 /**
- * One combined lesson-time message for a whole WhatsApp group (all
- * children of one lesson group, one block per child — same merged format
- * as the siblings message). Portal links are NEVER included: the group
- * chat is visible to other parents, so each child's personal portal
- * link is 1:1 only. Lesson (Zoom/Meet) links ARE included — they belong
- * to the lesson, not to one child.
+ * ONE single lesson-time reminder for a whole WhatsApp group (all
+ * children of one lesson group, one message — NOT one block per child).
+ * Exact format of Abdo's own reference message (his 8:53 message to the
+ * "Freitag um 9" group, 2026-12-04), which is LessonReminderModal's
+ * group message shape:
+ *   group greeting (getTimeBasedGreeting, egyptian, isGroup — "بحضراتكم
+ *   جميعاً") →
+ *   "تذكير وتأكيد بموعد حصتنا إن شاء الله الساعة <time>." (time only —
+ *   no date line, no group or student names: the message is sent inside
+ *   the group chat) →
+ *   shared homework "📝 واجب الحصة السابقة المطلوب تجهيزه:" →
+ *   "🔗 لينك الحصة:" for online lessons (or the F-P2-1 warning line
+ *   when online with no link synced yet; nothing for offline lessons).
+ * Homework is the PREVIOUS lesson's homework, never the next one:
+ * the caller resolves it with LessonReminderModal's
+ * findReminderPreviousHomework (searches the group's earlier lessons,
+ * time-guarded) and passes it as options.previousHomework; the builder
+ * itself only falls back to what this lesson's own report already notes
+ * (previousHomeworkDescription / arabicPreviousHomework). Omitted when
+ * there is no previous homework.
+ * Portal links are NEVER included: the group chat is visible to other
+ * parents, so each child's personal portal link is 1:1 only. No
+ * closing/signature — the reference message ends at the link.
+ * All entries share one lesson slot; if they ever disagree on
+ * date/time, the first entry's slot wins.
  */
 export function buildGroupReminderMessage(
   entries: MorningReminderEntry[],
   profile: TeacherProfile,
-  options?: { language?: 'ar' | 'en' | 'de' }
+  options?: { language?: 'ar' | 'en' | 'de'; previousHomework?: string }
 ): string {
-  return buildMorningReminderMessage(entries, profile, {
-    language: options?.language,
-    includePortalLinks: false
-  });
+  if (entries.length === 0) return '';
+  const greeting = getTimeBasedGreeting('ar', { style: 'egyptian', isGroup: true });
+
+  const first = entries[0];
+  const lesson = first.lesson;
+  const timeFormatted = formatArabicTimeDisplay(lesson.time);
+  const timeSentence = timeFormatted
+    ? `تذكير وتأكيد بموعد حصتنا إن شاء الله الساعة ${timeFormatted}.`
+    : 'تذكير وتأكيد بموعد حصتنا إن شاء الله.';
+
+  const rawReport = (lesson.report || {}) as any;
+  const homeworkText = (
+    options?.previousHomework ||
+    rawReport?.previousHomeworkDescription ||
+    rawReport?.arabicPreviousHomework ||
+    ''
+  ).trim();
+  const homeworkSection = homeworkText
+    ? `📝 واجب الحصة السابقة المطلوب تجهيزه:\n${homeworkText}`
+    : '';
+
+  // F-P2-1 — same rule as the individual card: an online lesson with no
+  // synced link gets an explicit "link not available yet" line instead
+  // of vanishing from the message.
+  const meetingLink = (first.meetingLink || '').trim();
+  const zoomSection = lesson.type === 'online'
+    ? (meetingLink
+      ? `🔗 لينك الحصة:\n${meetingLink}`
+      : '⚠️ لينك الحصة: غير متوفر بعد — سيتم إرساله لاحقاً')
+    : '';
+
+  void profile;
+  return [greeting, timeSentence, homeworkSection, zoomSection].filter(Boolean).join('\n\n');
 }
 
 /**

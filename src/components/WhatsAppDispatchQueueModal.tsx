@@ -43,6 +43,7 @@ import {
   PendingDispatchKind
 } from '../utils/whatsappQueueUtils';
 import { getDuePaymentReminders, DuePaymentCycle } from '../utils/paymentUtils';
+import { findReminderPreviousHomework } from './LessonReminderModal';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
 import { 
   buildWhatsAppUrl, 
@@ -677,8 +678,17 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
   const groupSendMessageText = useMemo(() => {
     if (groupSendEntries.length === 0) return '';
-    return buildGroupReminderMessage(groupSendEntries, profile, { language });
-  }, [groupSendEntries, profile, language]);
+    // Previous homework for the group message (Abdo's reference): the
+    // finder searches the group's earlier lessons, time-guarded — the
+    // entries alone only carry today's lesson, which has no report yet.
+    const previousHomework = findReminderPreviousHomework(
+      lessons,
+      groupSendEntries[0].lesson,
+      activeLessonGroup?.id,
+      undefined
+    );
+    return buildGroupReminderMessage(groupSendEntries, profile, { language, previousHomework });
+  }, [groupSendEntries, profile, language, lessons, activeLessonGroup]);
 
   // Label for the send button / confirm banner: in morning mode with a
   // merged sibling group, the message goes to the shared parent, not one child.

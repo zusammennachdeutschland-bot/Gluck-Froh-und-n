@@ -162,8 +162,11 @@ assert.equal(getMorningStudentDisplayName(mockFairoz, 'de'), 'Fairoz', 'certific
 assert.equal(getMorningStudentDisplayName(mockNoLatin, 'de'), 'عمر', 'Without a Latin name the display name falls back to the stored name (same as the message)');
 assert.equal(getMorningStudentDisplayName(mockLojain, 'de'), 'Lojain', 'displayNameEn is used when there is no certificateName');
 
-// --- Job 3: the group message lists every child, keeps lesson links,
-// and NEVER carries portal links — even for children who HAVE tokens.
+// --- Job 3 (REWORKED 2026-12-04, Abdo's reference: his own 8:53 message
+// to the "Freitag um 9" group): the group message is ONE single reminder
+// for the whole group — NOT one block per child. The old per-child format
+// is gone on purpose: the group chat is visible to every parent, so no
+// child is ever named. First entry's lesson slot/link wins.
 const groupEntries = [
   { student: mockBana, lesson: mockLessonOnlineA, group: mockGroup, meetingLink: 'https://zoom.us/j/111111111' },
   { student: mockLojain, lesson: mockLessonOnlineB, group: mockGroup, meetingLink: 'https://zoom.us/j/222222222' },
@@ -171,16 +174,21 @@ const groupEntries = [
 ];
 
 const groupMsg = buildGroupReminderMessage(groupEntries, mockProfile, { language: 'de' });
-assert.equal(countOccurrences(groupMsg, '🔔 تذكير بموعد حصة الألماني لـ'), 3, 'Group message must have one block per child (3 children)');
-assert.equal(countOccurrences(groupMsg, '⏰ الساعة:'), 3, 'Group message must list every child\'s lesson time');
-assert.ok(groupMsg.includes('*Bana*'), 'Group message must name Bana (display name)');
-assert.ok(groupMsg.includes('*Lojain*'), 'Group message must name Lojain (display name)');
-assert.ok(groupMsg.includes('*Fairoz*'), 'Group message must name Fairoz (display name)');
-assert.ok(groupMsg.includes('https://zoom.us/j/111111111'), 'Group message keeps the first child\'s lesson link');
-assert.ok(groupMsg.includes('https://zoom.us/j/222222222'), 'Group message keeps the second child\'s lesson link');
-assert.equal(countOccurrences(groupMsg, 'لينك الحصة'), 2, 'Only the two online children get a link line (offline child: none)');
+assert.equal(countOccurrences(groupMsg, 'تذكير وتأكيد'), 1, 'Group message must have exactly one reminder sentence for the whole group');
+assert.equal(countOccurrences(groupMsg, '🔔 تذكير بموعد حصة الألماني لـ'), 0, 'No per-child reminder blocks may remain');
+assert.ok(groupMsg.includes('بحضراتكم جميعاً 👋'), 'Group greeting must address everyone');
+assert.ok(groupMsg.includes('تذكير وتأكيد بموعد حصتنا إن شاء الله الساعة 5:30 م.'), 'Reminder sentence must carry the first entry’s time');
+assert.equal(countOccurrences(groupMsg, 'الساعة'), 1, 'The time must appear exactly once');
+assert.ok(!groupMsg.includes('*Bana*') && !groupMsg.includes('*Lojain*') && !groupMsg.includes('*Fairoz*'), 'Group message must name no child (German UI)');
+assert.ok(!groupMsg.includes('بانا') && !groupMsg.includes('لوجين') && !groupMsg.includes('فيروز'), 'Group message must name no child (Arabic names either)');
+assert.ok(!groupMsg.includes('📅'), 'Group message must have no date line');
+assert.ok(groupMsg.includes('https://zoom.us/j/111111111'), 'Group message keeps the first entry’s lesson link');
+assert.ok(!groupMsg.includes('https://zoom.us/j/222222222'), 'Later entries’ links are not listed (first entry wins)');
+assert.equal(countOccurrences(groupMsg, '🔗 لينك الحصة:'), 1, 'Exactly one link line (first entry’s online lesson)');
 assert.equal(countOccurrences(groupMsg, 'رابط المتابعة'), 0, 'Group message must NEVER contain a portal-link line');
-assert.ok(!groupMsg.includes(TOKEN_A) && !groupMsg.includes(TOKEN_B) && !groupMsg.includes(TOKEN_C), 'Group message must not leak any child\'s portal token');
+assert.ok(!groupMsg.includes(TOKEN_A) && !groupMsg.includes(TOKEN_B) && !groupMsg.includes(TOKEN_C), 'Group message must not leak any child’s portal token');
+// No homework in these lessons’ reports → no homework section.
+assert.ok(!groupMsg.includes('📝'), 'Group message without report homework must omit the homework section');
 
 // Control: the same entries as a 1:1 message DO carry the portal lines
 // (the option defaults to true — existing behaviour preserved).
@@ -188,9 +196,11 @@ const oneToOneMsg = buildMorningReminderMessage(groupEntries, mockProfile, { lan
 assert.equal(countOccurrences(oneToOneMsg, 'رابط المتابعة'), 3, '1:1 message keeps one portal-link line per child (default includePortalLinks: true)');
 assert.ok(oneToOneMsg.includes(TOKEN_A), '1:1 message keeps the first child\'s portal link');
 
-// Group message in Arabic UI uses the Arabic display names.
+// Group message in Arabic UI: same single reminder, no child names,
+// still no portal links.
 const groupMsgAr = buildGroupReminderMessage(groupEntries, mockProfile, { language: 'ar' });
-assert.ok(groupMsgAr.includes('*بانا*'), 'Arabic group message names بانا');
+assert.ok(!groupMsgAr.includes('*بانا*'), 'Arabic group message must not name بانا');
+assert.ok(groupMsgAr.includes('بحضراتكم جميعاً 👋'), 'Arabic group greeting must address everyone');
 assert.equal(countOccurrences(groupMsgAr, 'رابط المتابعة'), 0, 'Arabic group message also never carries portal links');
 
 // --- Job 3: tracking — one morning record PER PARENT contact, covering

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { 
   buildQueueMessageForStudent, 
+  buildGroupReminderMessage,
+  MorningReminderEntry,
   getArabicDayFromDate, 
   formatArabicDateDisplay, 
   formatArabicTimeDisplay 
@@ -224,5 +226,154 @@ assert.ok(!dqModalSrc.includes('sky-500'), 'the merged-message pill must use the
 assert.ok(dqModalSrc.includes('max-h-[80px]'), 'message preview capped at ~3 lines');
 assert.ok(!dqModalSrc.includes('max-h-40'), 'the old 160px message box must be gone');
 assert.ok(dqModalSrc.includes('bg-primary'), 'the accent must drive the progress/success states');
+
+// Group message wiring: the modal resolves the previous homework with
+// LessonReminderModal's finder (searches the group's earlier lessons —
+// today's lesson has no report yet) and passes it to the builder.
+assert.ok(
+  dqModalSrc.includes('findReminderPreviousHomework'),
+  'modal must resolve the previous homework for the group message'
+);
+assert.ok(
+  dqModalSrc.includes('{ language, previousHomework }'),
+  'modal must pass previousHomework to buildGroupReminderMessage'
+);
+
+// Group reminder (2026-12-04, Abdo's reference: his own 8:53 message to the
+// "Freitag um 9" WhatsApp group) — ONE single reminder for the whole
+// group, NOT one block per child. The old builder delegated to
+// buildMorningReminderMessage with all entries, so it listed every kid;
+// the group message must follow the reference exactly:
+// greeting "بحضراتكم جميعاً" (plural) → "تذكير وتأكيد بموعد حصتنا إن شاء
+// الله الساعة <time>." (time only — no date line, no group/student names)
+// → shared homework "📝 واجب الحصة السابقة المطلوب تجهيزه:" → Zoom link
+// "🔗 لينك الحصة:" (or the F-P2-1 warning when online with no link yet).
+// No portal links (group privacy), no closing/signature — the reference
+// message ends at the link.
+const countOccurrences = (text: string, needle: string): number =>
+  (text.match(new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []).length;
+
+const groupLessonOnline = {
+  id: 'les_jungen5c',
+  title: 'Jungen 5C',
+  groupId: 'grp_jungen5c',
+  date: '2026-12-04',
+  time: '10:00',
+  duration: 60,
+  type: 'online',
+  status: 'scheduled',
+  sessionNumber: 3,
+  totalSessionsInPackage: 4,
+  report: {
+    previousHomeworkDescription: 'نحفظ الأرقام و الضمائر و الكلمات بتاعت المدرسة'
+  }
+} as unknown as Lesson;
+
+const groupJungen5C = {
+  id: 'grp_jungen5c',
+  name: 'Jungen 5C',
+  grade: 'Grade 5',
+  type: 'online',
+  pricePerLesson: 200
+} as unknown as Group;
+
+const groupStudentNames = ['تيم وائل', 'أنس خالد', 'عمر أحمد', 'يوسف علي', 'كريم سامي', 'مازن حسن'];
+const groupEntries: MorningReminderEntry[] = groupStudentNames.map((name, i) => ({
+  student: {
+    id: `st_g${i + 1}`,
+    name,
+    groupId: 'grp_jungen5c',
+    grade: 'Grade 5',
+    parentName: `ولي أمر ${i + 1}`,
+    parentPhone: `0100000000${i + 1}`,
+    joinedDate: '2026-09-01',
+    documents: []
+  } as unknown as Student,
+  lesson: groupLessonOnline,
+  group: groupJungen5C,
+  meetingLink: 'https://us05web.zoom.us/j/111222333'
+}));
+
+const groupMsg = buildGroupReminderMessage(groupEntries, mockProfile, { language: 'ar' });
+
+// Exactly ONE reminder block for the whole group (not one per child).
+assert.equal(countOccurrences(groupMsg, 'تذكير وتأكيد'), 1, 'Group message must have exactly one reminder sentence, not one per child');
+assert.equal(countOccurrences(groupMsg, 'تذكير بموعد حصة الألماني لـ'), 0, 'No per-child reminder blocks may remain');
+// Plural greeting, addressed to everyone in the group.
+assert.ok(groupMsg.includes('بحضراتكم جميعاً 👋'), 'Group greeting must address everyone (بحضراتكم جميعاً)');
+// One time line only, in the reference sentence ("حصتنا", time only).
+assert.ok(groupMsg.includes('تذكير وتأكيد بموعد حصتنا إن شاء الله الساعة 10:00 ص.'), 'Reminder sentence must carry the single time');
+assert.equal(countOccurrences(groupMsg, 'الساعة'), 1, 'The time must appear exactly once');
+// No date line, no group name, no student names anywhere.
+assert.ok(!groupMsg.includes('📅'), 'Group message must have no date line (reference: time only)');
+assert.ok(!groupMsg.includes('04/12/2026'), 'Group message must not repeat the date');
+assert.ok(!groupMsg.includes('Jungen 5C'), 'Group message must not name the group (it is sent inside the group chat)');
+for (const name of groupStudentNames) {
+  assert.ok(!groupMsg.includes(name), `Group message must not name any student (${name})`);
+}
+// Shared homework from the (shared) lesson report, under the reference label.
+assert.ok(groupMsg.includes('📝 واجب الحصة السابقة المطلوب تجهيزه:'), 'Group message must carry the shared homework under the reference label');
+assert.ok(groupMsg.includes('نحفظ الأرقام و الضمائر و الكلمات بتاعت المدرسة'), 'Group message must include the homework text');
+// One Zoom link line (online lesson with a synced link).
+assert.equal(countOccurrences(groupMsg, '🔗 لينك الحصة:'), 1, 'Online group message must have exactly one link line');
+assert.ok(groupMsg.includes('https://us05web.zoom.us/j/111222333'), 'Group message must include the lesson link');
+assert.equal(countOccurrences(groupMsg, 'https://'), 1, 'The link must appear exactly once');
+// No portal links (group privacy) and no closing — the reference ends at the link.
+assert.ok(!groupMsg.includes('رابط المتابعة'), 'Group message must never carry portal links');
+assert.ok(!groupMsg.includes('مع أطيب التمنيات'), 'Group message must have no closing/signature (reference ends at the link)');
+
+// Online lesson with NO synced link yet → the F-P2-1 warning line instead.
+const groupNoLinkMsg = buildGroupReminderMessage(
+  groupEntries.map(e => ({ ...e, meetingLink: '' })),
+  mockProfile,
+  { language: 'ar' }
+);
+assert.ok(groupNoLinkMsg.includes('⚠️ لينك الحصة: غير متوفر بعد'), 'Online group without a link must show the missing-link warning');
+assert.ok(!groupNoLinkMsg.includes('https://'), 'No link must appear when none is synced');
+
+// Offline lesson → no link line and no warning at all.
+const groupOfflineLesson = { ...groupLessonOnline, type: 'offline' } as unknown as Lesson;
+const groupOfflineMsg = buildGroupReminderMessage(
+  groupEntries.map(e => ({ ...e, lesson: groupOfflineLesson, meetingLink: '' })),
+  mockProfile,
+  { language: 'ar' }
+);
+assert.ok(!groupOfflineMsg.includes('🔗 لينك الحصة:'), 'Offline group message must have no link line');
+assert.ok(!groupOfflineMsg.includes('⚠️ لينك الحصة'), 'Offline group message must have no missing-link warning');
+
+// No homework in the report → the whole homework section is omitted.
+const groupNoHwLesson = {
+  ...groupLessonOnline,
+  report: {}
+} as unknown as Lesson;
+const groupNoHwMsg = buildGroupReminderMessage(
+  groupEntries.map(e => ({ ...e, lesson: groupNoHwLesson })),
+  mockProfile,
+  { language: 'ar' }
+);
+assert.ok(!groupNoHwMsg.includes('📝'), 'Group message without report homework must omit the homework section');
+
+// Previous homework passed in via options (how the modal supplies it:
+// the finder searches the group's earlier lessons, time-guarded) is
+// used even when this lesson's own report notes nothing.
+const groupOptHwMsg = buildGroupReminderMessage(
+  groupEntries.map(e => ({ ...e, lesson: groupNoHwLesson })),
+  mockProfile,
+  { language: 'ar', previousHomework: 'مراجعة الكلمات من الحصة السابقة' }
+);
+assert.ok(groupOptHwMsg.includes('📝 واجب الحصة السابقة المطلوب تجهيزه:'), 'options.previousHomework must produce the homework section');
+assert.ok(groupOptHwMsg.includes('مراجعة الكلمات من الحصة السابقة'), 'options.previousHomework text must appear in the message');
+
+// Entries disagreeing on date/time → the first entry's slot wins.
+const groupMixedEntries: MorningReminderEntry[] = [
+  groupEntries[0],
+  { ...groupEntries[1], lesson: { ...groupLessonOnline, time: '11:00' } as unknown as Lesson }
+];
+const groupMixedMsg = buildGroupReminderMessage(groupMixedEntries, mockProfile, { language: 'ar' });
+assert.ok(groupMixedMsg.includes('الساعة 10:00 ص.'), 'Disagreeing entries must use the first entry’s time');
+assert.ok(!groupMixedMsg.includes('11:00'), 'Disagreeing entries must not leak the second time');
+
+// Empty entries → empty message (the modal guards this anyway).
+assert.equal(buildGroupReminderMessage([], mockProfile, { language: 'ar' }), '', 'Empty entries must produce an empty group message');
 
 console.log('✅ All WhatsApp Queue Unit Tests Passed Successfully!');
