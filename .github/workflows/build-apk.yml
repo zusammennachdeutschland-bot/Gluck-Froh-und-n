@@ -129,6 +129,8 @@ jobs:
 
       - name: Verify Every Test File Is Covered by npm test
         run: node scripts/check_test_coverage.cjs
+      - name: Games QA
+        run: npm run test:games-qa      
 
   unit-tests:
     name: 1C. Tests (Shard ${{ matrix.shard }}/3)
