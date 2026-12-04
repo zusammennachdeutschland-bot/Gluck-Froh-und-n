@@ -71,7 +71,6 @@ const REQUIRED_GAME_FILES = [
   'follow_clues_stage.webp',
   'game_stage.webp',
   'island_crossing_stage.webp',
-  'magic_chest_closed.webp',
   'magic_chest_open.webp',
   'memory_stage.webp',
   'nano_bear_celebrating.webp',

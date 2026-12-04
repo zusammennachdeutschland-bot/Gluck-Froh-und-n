@@ -26,12 +26,24 @@
  * also listed in scripts/prune_android_web_assets.cjs as a second,
  * deterministic layer.
  *
+ * APK-size work (2026-12-04, Option A + B): the same two layers also
+ * exclude the course-only images (32 files in apk-502 + the 2 emoji
+ * 23f1/270f — all referenced only from src/course/*, hashed vite
+ * names matched by basename prefix) and the dead game image
+ * magic_chest_closed.webp (unreferenced; source deleted). The prune
+ * script derives the image prefixes from the course source dirs
+ * (src/course/img/, src/course/emo/, src/course/logo.png) with
+ * t-day.jpg kept (teacher dashboard image); a guard below fails if
+ * any teacher-app code ever references a dead course image.
+ *
  * Structural test (node:assert, tsx). No jsdom.
  *
  * Run: tsx src/tests/courseCsp.test.ts
  */
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -113,6 +125,35 @@ function testCourseAssetsExcludedFromApk(): void {
     'ignoreAssetsPattern must exclude !course-app.css (course chunk CSS is portal-web-only)'
   );
 
+  // APK size (Option A + B, 2026-12-04): the course-only images are
+  // hashed vite assets, so the aapt layer matches them by basename
+  // wildcard (same fnmatch-style `*` as the existing !*.scc / !*~).
+  // t-day is intentionally NOT listed (teacher dashboard image).
+  const courseImagePatterns = [
+    '!scene-meet-*.jpg',
+    '!scene-family-*.png',
+    '!scene-food-*.png',
+    '!t-morning-*.jpg',
+    '!t-evening-*.jpg',
+    '!t-col-*.jpg',
+    '!t-food-*.png',
+    '!logo-*.png',
+    '!1f*.png',
+    '!23f1-*.png',
+    '!270f-*.png',
+    '!magic_chest_closed.webp',
+  ];
+  for (const entry of courseImagePatterns) {
+    assert.ok(
+      pattern.includes(entry),
+      `ignoreAssetsPattern must exclude ${entry} (course-only / dead image, portal-web-only or unreferenced)`
+    );
+  }
+  assert.ok(
+    !pattern.includes('!t-day'),
+    'ignoreAssetsPattern must NOT exclude t-day (teacher dashboard image stays in the APK)'
+  );
+
   // Stable chunk filenames: the aapt pattern above can only match the chunk
   // by exact name, so vite must emit it as assets/course-app.js (no hash)
   // and its CSS as assets/course-app.css.
@@ -148,7 +189,116 @@ function testCourseAssetsExcludedFromApk(): void {
     pruneScript.includes("path.join('assets', 'course-app.css')"),
     'scripts/prune_android_web_assets.cjs must list assets/course-app.css as prunable'
   );
+  assert.ok(
+    pruneScript.includes("path.join('assets', 'games', 'magic_chest_closed.webp')"),
+    'scripts/prune_android_web_assets.cjs must list assets/games/magic_chest_closed.webp as prunable (dead game art — keeps it out even if the generator recreates it)'
+  );
   console.log('✓ [course-APK] ignoreAssetsPattern excludes verb-img + voices.json + course-app.js/css from the teacher APK; vite emits the stable course-app.js/css names; prune script lists them too');
+}
+
+function testCourseImagesExcludedFromApk(): void {
+  console.log('--- [course-IMG] course-only images pruned from the teacher APK ---');
+  const require = createRequire(import.meta.url);
+  const pruneModule = require(join(repoRoot, 'scripts', 'prune_android_web_assets.cjs'));
+  const { pruneAndroidWebAssets, COURSE_IMAGE_BASENAME_PREFIXES } = pruneModule;
+  assert.ok(
+    Array.isArray(COURSE_IMAGE_BASENAME_PREFIXES) && COURSE_IMAGE_BASENAME_PREFIXES.length > 0,
+    'prune script must export the derived COURSE_IMAGE_BASENAME_PREFIXES'
+  );
+  // t-day.jpg is kept (teacher dashboard image) — its prefix must never
+  // be derived.
+  assert.ok(
+    !COURSE_IMAGE_BASENAME_PREFIXES.some((p: string) => p.startsWith('t-day')),
+    'prune prefixes must not include t-day (teacher dashboard image stays in the APK)'
+  );
+  for (const prefix of ['scene-meet-', 't-morning-', 't-col-blau-', 't-food-apfel-', 'logo-', '1f648-', '23f1-', '270f-']) {
+    assert.ok(
+      COURSE_IMAGE_BASENAME_PREFIXES.includes(prefix),
+      `prune prefixes must include ${prefix} (derived from the course source images)`
+    );
+  }
+
+  // Behavioural proof: run the real prune against a fixture mimicking
+  // the synced Android assets (hashed vite names, synthetic hashes).
+  const fixture = mkdtempSync(join(tmpdir(), 'prune-course-'));
+  try {
+    const removed = [
+      'assets/scene-meet-ABC1234.jpg',
+      'assets/scene-family-DEF5678.png',
+      'assets/scene-food--GHI9012.png',
+      'assets/t-morning-JKL3456.jpg',
+      'assets/t-evening-MNO7890.jpg',
+      'assets/t-col-blau-PQR1234.jpg',
+      'assets/t-food-apfel-STU5678.png',
+      'assets/logo-VWX9012.png',
+      'assets/1f648-YZA3456.png',
+      'assets/1f468-200d-1f469-200d-1f467-BCD7890.png',
+      'assets/23f1-EFG1234.png',
+      'assets/270f-HIJ5678.png',
+      'assets/games/magic_chest_closed.webp',
+    ];
+    const kept = [
+      'assets/t-day-KLM9012.jpg',
+      'assets/main-NOP3456.js',
+      'assets/teacher-crest-logo.webp',
+      'assets/games/magic_chest_open.webp',
+    ];
+    for (const rel of [...removed, ...kept]) {
+      const full = join(fixture, rel);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, 'x');
+    }
+    const result = pruneAndroidWebAssets(fixture);
+    assert.ok(result.removedCount >= removed.length, `prune must remove at least the ${removed.length} fixture course/dead files (got ${result.removedCount})`);
+    for (const rel of removed) {
+      assert.ok(!existsSync(join(fixture, rel)), `prune must remove ${rel} from the Android assets`);
+    }
+    for (const rel of kept) {
+      assert.ok(existsSync(join(fixture, rel)), `prune must keep ${rel} in the Android assets`);
+    }
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+
+  // Dead-reference guard: no teacher-app code (anything under src/
+  // outside src/course/ and src/tests/) may reference a dead course
+  // image — if it ever does, the image is live and must be un-pruned.
+  const deadStems = [
+    'scene-meet', 'scene-family', 'scene-food',
+    't-morning', 't-evening', 't-col-', 't-food-',
+    'course/emo', 'course/img', './logo.png',
+    'magic_chest_closed',
+    '1f648', '1f468-200d-1f469-200d-1f467', '1f30d', '1f441', '1f44b',
+    '1f4a1', '1f4c5', '1f522', '1f467', '1f51f', '1f466', '1f3a8',
+    '1f3e0', '1f50a', '23f1', '270f',
+  ];
+  const srcRoot = join(repoRoot, 'src');
+  const hits: string[] = [];
+  const walkSrc = (dir: string): void => {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) {
+        if (entry === 'tests' || entry === 'course') continue;
+        walkSrc(full);
+      } else if (/\.(ts|tsx)$/.test(entry)) {
+        const text = readFileSync(full, 'utf8');
+        for (const stem of deadStems) {
+          if (text.includes(stem)) hits.push(`${full} mentions ${stem}`);
+        }
+      }
+    }
+  };
+  walkSrc(srcRoot);
+  assert.deepEqual(hits, [], `no teacher-app code may reference a dead course image (got: ${hits.join('; ')})`);
+
+  // The dead game image source is gone (deleted); the generator script
+  // can recreate it on demand, and the prune entry keeps it out of the
+  // APK if it ever comes back.
+  assert.ok(
+    !existsSync(join(repoRoot, 'public', 'assets', 'games', 'magic_chest_closed.webp')),
+    'public/assets/games/magic_chest_closed.webp must not exist (dead game art, source deleted)'
+  );
+  console.log('✓ [course-IMG] prune removes the hashed course images + dead chest from a fixture, keeps t-day + live files, and no teacher code references a dead course image');
 }
 
 function testNoTeacherImportOfCourse(): void {
@@ -183,6 +333,7 @@ function runCourseCspTests(): void {
   console.log('================================================================================');
   testCourseCsp();
   testCourseAssetsExcludedFromApk();
+  testCourseImagesExcludedFromApk();
   testNoTeacherImportOfCourse();
   console.log('================================================================================');
   console.log('🎉 ALL COURSE-CSP TESTS PASSED!');
