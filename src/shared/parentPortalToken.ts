@@ -67,15 +67,14 @@ export function buildParentPortalLink(domain: string, token: string): string {
 }
 
 /** Portal sub-pages under one token: #/parent/<token>[/<page>]. */
-export type ParentPortalSubPage = 'home' | 'recordings' | 'homework' | 'grades' | 'attendance' | 'learn';
+export type ParentPortalSubPage = 'home' | 'recordings' | 'homework' | 'grades' | 'attendance';
 
 const PORTAL_SUB_PAGES: ParentPortalSubPage[] = [
   'home',
   'recordings',
   'homework',
   'grades',
-  'attendance',
-  'learn'
+  'attendance'
 ];
 
 /**
@@ -84,7 +83,7 @@ const PORTAL_SUB_PAGES: ParentPortalSubPage[] = [
  * An invalid token is never a sub-page — it falls back to home (the page
  * itself then shows "link not found").
  * A `?...` query after the segment is ignored for routing
- * (#/parent/<token>/learn?lesson=l351 is the 'learn' page).
+ * (#/parent/<token>/grades?foo=1 is the 'grades' page).
  */
 export function extractParentPortalSubPage(
   pathname: string,
@@ -113,7 +112,7 @@ export function extractParentPortalTokenFromLocation(
 ): string | null {
   const hashPath = String(hash || '').replace(/^#/, '');
   // A `?...` query may follow the token or the sub-page segment
-  // (#/parent/<token>/learn?lesson=l351) — strip it before matching.
+  // (#/parent/<token>/grades?foo=1) — strip it before matching.
   const hashNoQuery = hashPath.split('?')[0];
   // An optional sub-page segment may follow the token (#/parent/<token>/grades).
   const hashMatch = hashNoQuery.match(/^\/parent\/([A-Za-z0-9]+)(?:\/[A-Za-z0-9_-]+)?\/?$/);
@@ -125,32 +124,6 @@ export function extractParentPortalTokenFromLocation(
   const pathNoQuery = String(pathname || '').split('?')[0];
   const pathMatch = pathNoQuery.match(/^\/parent\/([A-Za-z0-9]+)(?:\/[A-Za-z0-9_-]+)?\/?$/);
   if (pathMatch && isValidParentPortalTokenFormat(pathMatch[1])) return pathMatch[1];
-  return null;
-}
-
-/**
- * Deep-link lesson id for the Learn page, from the hash query
- * (#/parent/<token>/learn?lesson=l351). Phase 1 accepts lesson ids only
- * (/^l\d+$/) — other course content ids (k/s/g) are out of scope for the
- * link. Anything else (missing, malformed, non-lesson id) returns null.
- */
-const COURSE_LEARN_LESSON_ID_RE = /^l\d+$/;
-
-export function extractParentPortalLearnLesson(
-  pathname: string,
-  hash: string
-): string | null {
-  const queryOf = (value: string): string | null => {
-    const at = String(value || '').indexOf('?');
-    return at >= 0 ? String(value).slice(at + 1) : null;
-  };
-  // The hash query wins; a pathname query is the fallback.
-  for (const source of [hash, pathname]) {
-    const query = queryOf(source);
-    if (!query) continue;
-    const lesson = new URLSearchParams(query).get('lesson');
-    if (lesson && COURSE_LEARN_LESSON_ID_RE.test(lesson)) return lesson;
-  }
   return null;
 }
 

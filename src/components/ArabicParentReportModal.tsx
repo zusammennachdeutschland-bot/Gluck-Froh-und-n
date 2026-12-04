@@ -1938,16 +1938,27 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
 
   // X-P1-9: opening WhatsApp is NOT a send. Nothing is recorded as
   // dispatched until the teacher confirms the message was actually sent.
-  // One pending confirmation PER send target ('parent' | 'group' |
-  // 'student'): a group confirmation must never block an individual send
-  // (or vice versa) — the teacher sends to the group, switches back to
-  // single mode, and "An Eltern senden" works right away while the group
-  // card stays up until it is answered. Each card records only its own
-  // send, so no marking is ever lost or invented.
+  // One pending confirmation PER SEND (2026-12-04, Abdo: the old
+  // per-target keys — 'parent' | 'group' | 'student' — shared ONE slot
+  // for every parent send, so a pending confirmation for Tim's parent
+  // silently blocked the next parent send to Youssef until it was
+  // answered). Keys are 'group' for the group send and
+  // `parent:<studentId>` / `student:<studentId>` for individual sends,
+  // so any number of confirmations can wait at once. Confirmations NEVER
+  // gate a send — the guard below only blocks a double-tap while a send
+  // is in flight. Each card carries its own studentId, so confirming it
+  // marks exactly that student even after the teacher switched to
+  // another one. Nothing is ever auto-marked as sent.
   type PendingSendConfirmTarget = 'parent' | 'group' | 'student';
-  const [pendingSendConfirms, setPendingSendConfirms] = useState<
-    Partial<Record<PendingSendConfirmTarget, { studentName: string; timeStr: string }>>
-  >({});
+  type PendingSendConfirm = {
+    target: PendingSendConfirmTarget;
+    studentId?: string;
+    studentName: string;
+    timeStr: string;
+  };
+  const pendingConfirmKey = (target: PendingSendConfirmTarget, studentId?: string): string =>
+    target === 'group' ? 'group' : `${target}:${studentId || 'single'}`;
+  const [pendingSendConfirms, setPendingSendConfirms] = useState<Record<string, PendingSendConfirm>>({});
 
   // Certificate PDF with the report (2026-12-01): share the student's
   // P2-2 (review 2026-12-02): shareCertificate returns false on a real
@@ -2034,29 +2045,19 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     );
   };
 
-  // Double-send guard (same F-P2-2 pattern as the dispatch queue): a
-  // second tap while a send is in flight — or while a send still waits for
-  // its "yes, sent" confirmation (X-P1-9) — is ignored. Without it, a fast
-  // double-click opened two wa.me tabs and saved two phone files. The
-  // guard releases as soon as the send finishes; the confirmation banner
-  // keeps blocking re-sends until the teacher confirms or dismisses it.
+  // Double-send guard: a second tap while a send is in flight is ignored.
+  // Without it, a fast double-click opened two wa.me tabs and saved two
+  // phone files. The guard releases as soon as the send finishes.
+  // Pending "did you send it?" confirmations NEVER gate a send
+  // (2026-12-04, Abdo): the teacher can send to the next parent while
+  // an earlier confirmation is still unanswered — each confirmation
+  // stays up as its own inline reminder until it is answered or
+  // dismissed, and nothing is ever recorded as sent without that tap.
   const isReportSendingRef = useRef(false);
   const [isSendingReport, setIsSendingReport] = useState(false);
 
-  // The send target is resolved the same way the inner send handler
-  // does: 'group' for the group send (or the bulk tab without an explicit
-  // parent target), 'student' for the direct student version, 'parent'
-  // otherwise. The double-send guard blocks ONLY a re-send of the SAME
-  // target — a pending group confirmation never blocks an individual
-  // parent send (and vice versa).
-  const resolveSendTarget = (target?: 'parent' | 'group' | 'student'): PendingSendConfirmTarget => {
-    if (target === 'student') return 'student';
-    if (target === 'parent') return 'parent';
-    return activeTab === 'bulk' || target === 'group' ? 'group' : 'parent';
-  };
-
   const handleWhatsAppSend = async (target?: 'parent' | 'group' | 'student') => {
-    if (isReportSendingRef.current || pendingSendConfirms[resolveSendTarget(target)]) return;
+    if (isReportSendingRef.current) return;
     isReportSendingRef.current = true;
     setIsSendingReport(true);
     try {
@@ -2135,7 +2136,9 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       window.open(url, '_blank');
       setPendingSendConfirms((prev) => ({
         ...prev,
-        student: {
+        [pendingConfirmKey('student', activeStudent?.id)]: {
+          target: 'student',
+          studentId: activeStudent?.id,
           studentName: activeStudent?.name || '',
           timeStr: nowTime
         }
@@ -2202,6 +2205,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       setPendingSendConfirms((prev) => ({
         ...prev,
         group: {
+          target: 'group',
           studentName: lesson.groupName || lesson.title || '',
           timeStr: nowTime
         }
@@ -2262,7 +2266,9 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     window.open(fallbackUrl, '_blank');
     setPendingSendConfirms((prev) => ({
       ...prev,
-      parent: {
+      [pendingConfirmKey('parent', activeStudent?.id)]: {
+        target: 'parent',
+        studentId: activeStudent?.id,
         studentName: activeStudent?.name || '',
         timeStr: nowTime
       }
@@ -2275,23 +2281,29 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
   // X-P1-9 confirm handler — the ONLY place a report send from this modal
   // is recorded as dispatched (recordStudentReportDispatched + the lesson's
   // whatsAppDispatchedStudents map). Runs only after the teacher confirms
-  // they actually sent the WhatsApp message. Takes the target because
-  // each pending card confirms ONLY its own send — confirming the group
-  // card marks every group member sent; confirming a parent card marks
-  // only that student. Clears only that target's entry, so a still-open
-  // group confirmation is never lost when an individual send is confirmed.
-  const handleConfirmSent = (target: PendingSendConfirmTarget) => {
-    const pending = pendingSendConfirms[target];
+  // they actually sent the WhatsApp message. Takes the pending card's key
+  // because each pending card confirms ONLY its own send — confirming the
+  // group card marks every group member sent; confirming a parent card
+  // marks only the student stored on that card (never the currently
+  // selected one). Clears only that card's entry, so a still-open
+  // confirmation is never lost when another send is confirmed.
+  const handleConfirmSent = (key: string) => {
+    const pending = pendingSendConfirms[key];
     if (!pending) return;
-    const { timeStr } = pending;
+    const { target, timeStr } = pending;
+    // The student is taken from the pending card itself, NOT from the
+    // currently selected student: the teacher may have switched to the
+    // next student before answering an earlier card, and confirming it
+    // must still mark the student it was sent to.
+    const studentIdToMark = pending.studentId || activeStudent?.id;
     if (target === 'student') {
-      if (activeStudent) {
-        recordStudentReportDispatched(lesson.id, activeStudent.id, lesson.date, 'student', 'session_modal', timeStr);
+      if (studentIdToMark) {
+        recordStudentReportDispatched(lesson.id, studentIdToMark, lesson.date, 'student', 'session_modal', timeStr);
         if (lesson.id && updateLesson) {
           updateLesson(lesson.id, {
             whatsAppDispatchedStudents: {
               ...(lesson.whatsAppDispatchedStudents || {}),
-              [activeStudent.id]: timeStr
+              [studentIdToMark]: timeStr
             }
           });
         }
@@ -2306,13 +2318,13 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
         updateLesson(lesson.id, { whatsAppDispatchedStudents: updatedDispatched });
       }
     } else if (target === 'parent') {
-      if (activeStudent) {
-        recordStudentReportDispatched(lesson.id, activeStudent.id, lesson.date, 'parent', 'session_modal', timeStr);
+      if (studentIdToMark) {
+        recordStudentReportDispatched(lesson.id, studentIdToMark, lesson.date, 'parent', 'session_modal', timeStr);
         if (lesson.id && updateLesson) {
           updateLesson(lesson.id, {
             whatsAppDispatchedStudents: {
               ...(lesson.whatsAppDispatchedStudents || {}),
-              [activeStudent.id]: timeStr
+              [studentIdToMark]: timeStr
             }
           });
         }
@@ -2320,7 +2332,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     }
     setPendingSendConfirms((prev) => {
       const next = { ...prev };
-      delete next[target];
+      delete next[key];
       return next;
     });
   };
@@ -2580,9 +2592,10 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
           ) : null}
 
           {/* Student card: one row — avatar + name/grade, attendance icons,
-              phone (redesign removal #3). Shown in both modes for the
-              selected student. */}
-          {activeStudent && (
+              phone (redesign removal #3). Individual mode ONLY (2026-12-04,
+              Abdo: in group mode it showed Tim's card under the group
+              summary) — group mode shows just the group summary above. */}
+          {activeTab === 'individual' && activeStudent && (
             <div className="bg-surface p-2.5 sm:p-3 rounded-xl border border-surface-border space-y-2">
               <div className="flex items-center gap-2.5">
                 <div className="w-10 h-10 flex-none rounded-full bg-primary text-white font-black text-sm flex items-center justify-center">
@@ -3270,12 +3283,12 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
         {/* X-P1-9: confirm the actual send — nothing is recorded as "sent"
             until the teacher taps "Yes, sent". One card per pending send,
             in send order — each card confirms ONLY its own send and never
-            blocks a different one, so a group card left open does not gate
-            the next individual "An Eltern senden". Dismissing a card
+            blocks any other send (2026-12-04, Abdo: the next send must
+            stay possible while a card is still open). Dismissing a card
             ("Nein, noch nicht") clears only that card; nothing is
             recorded for it. */}
-        {Object.entries(pendingSendConfirms).map(([target, pending]) => (
-          <div key={target} className="mx-2.5 sm:mx-3 mb-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl p-2.5 space-y-2 shrink-0">
+        {Object.entries(pendingSendConfirms).map(([key, pending]) => (
+          <div key={key} className="mx-2.5 sm:mx-3 mb-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl p-2.5 space-y-2 shrink-0">
             <p className="text-xs font-bold text-amber-800 dark:text-amber-200">
               {_t(
                 `هل أرسلت الرسالة لـ ${pending.studentName} على واتساب فعلاً؟`,
@@ -3286,7 +3299,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => handleConfirmSent(target as PendingSendConfirmTarget)}
+                onClick={() => handleConfirmSent(key)}
                 className="flex-1 py-1.5 px-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer"
               >
                 {_t('✅ نعم، تم الإرسال', '✅ Yes, sent', '✅ Ja, gesendet')}
@@ -3296,7 +3309,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                 onClick={() =>
                   setPendingSendConfirms((prev) => {
                     const next = { ...prev };
-                    delete next[target as PendingSendConfirmTarget];
+                    delete next[key];
                     return next;
                   })
                 }

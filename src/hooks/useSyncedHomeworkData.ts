@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { HomeworkAssignment, HomeworkSubmission } from '../shared/homeworkTypes';
 import {
   getCurrentHomeworkOwnerUid,
+  getHomeworkLastRefreshTimestamp,
   getLocalAssignments,
   getLocalSubmissions,
   subscribeTeacherAuth,
@@ -15,6 +16,22 @@ export interface SyncedHomeworkDataState {
   isAuthenticated: boolean;
   currentOwnerUid: string | null;
   refresh: () => Promise<void>;
+}
+
+/**
+ * How old the cached homework data may be before a mount pulls fresh data
+ * from the cloud — the same 60s rule the homework modal uses (Q18).
+ */
+export const HOMEWORK_CACHE_STALE_AFTER_MS = 60_000;
+
+/**
+ * Pure staleness rule for the cached homework data: stale when the last
+ * successful cloud sync (the 'assignments' timestamp, stamped only on a
+ * sync that fetched assignments AND submissions) is older than
+ * HOMEWORK_CACHE_STALE_AFTER_MS. `lastRefreshMs = 0` (never synced) is stale.
+ */
+export function isHomeworkCacheStale(lastRefreshMs: number, nowMs: number = Date.now()): boolean {
+  return nowMs - lastRefreshMs > HOMEWORK_CACHE_STALE_AFTER_MS;
 }
 
 /**
@@ -50,6 +67,22 @@ export function useSyncedHomeworkData(): SyncedHomeworkDataState {
       setLoading(false);
     }
   }, [reloadLocalSnapshot]);
+
+  // Parent-report path (Q18 follow-up): render instantly from the local cache,
+  // then pull once from the cloud when the cached homework data is stale — the
+  // same 60s rule the homework modal uses. The parent report modal and the
+  // dispatch queue only ever read LOCAL submissions, so without this a
+  // submission that landed after the teacher's last sync never reaches a
+  // parent report ("لم يحل الواجب بعد" for a homework the student solved).
+  // One read when this hook mounts (i.e. when a report is built); no
+  // listener, no polling. Concurrent mounts collapse into one cloud sync via
+  // the in-flight dedup inside syncAndFetchTeacherAssignments, and a
+  // successful pull advances the timestamp, so later mounts skip the pull.
+  useEffect(() => {
+    if (isHomeworkCacheStale(getHomeworkLastRefreshTimestamp('assignments'))) {
+      void refresh();
+    }
+  }, [refresh]);
 
   useEffect(() => {
     const unsubAuth = subscribeTeacherAuth((user) => {

@@ -85,7 +85,6 @@ import {
 // Set test environment flag for the test runner (same as parentPortalResolve.test.ts)
 (globalThis as any).__TEST_ENV__ = true;
 import {
-  extractParentPortalLearnLesson,
   extractParentPortalSubPage,
   extractParentPortalTokenFromLocation,
   findSiblingGroups,
@@ -581,18 +580,8 @@ check('PP-S6: sub-page hashes extract the token + page (home by default)', () =>
   assert.equal(extractParentPortalSubPage('', '#/parent/bad/grades'), 'home');
 });
 
-// --- 3b. Learn sub-page routing (Phase 1: Herr Abdul-rahman course) ------
-check('PP-S8: learn page + query-tolerant routing (#/parent/<token>/learn?lesson=l351)', () => {
-  // The deep link parses token + 'learn' despite the ?lesson= query.
-  assert.equal(
-    extractParentPortalTokenFromLocation('', `#/parent/${TOKEN}/learn?lesson=l351`),
-    TOKEN
-  );
-  assert.equal(
-    extractParentPortalSubPage('', `#/parent/${TOKEN}/learn?lesson=l351`),
-    'learn'
-  );
-  assert.equal(extractParentPortalSubPage('', `#/parent/${TOKEN}/learn`), 'learn');
+// --- 3b. Query-tolerant sub-page routing --------------------------------
+check('PP-S8: query-tolerant routing (#/parent/<token>/grades?foo=1)', () => {
   // A query after any other segment is tolerated too.
   assert.equal(
     extractParentPortalSubPage('', `#/parent/${TOKEN}/grades?foo=1`),
@@ -604,41 +593,12 @@ check('PP-S8: learn page + query-tolerant routing (#/parent/<token>/learn?lesson
   );
   // Unknown segment still falls back to home, even with a query.
   assert.equal(
-    extractParentPortalSubPage('', `#/parent/${TOKEN}/nope?lesson=l351`),
+    extractParentPortalSubPage('', `#/parent/${TOKEN}/nope?foo=1`),
     'home'
   );
   assert.equal(
-    extractParentPortalTokenFromLocation('', `#/parent/${TOKEN}/nope?lesson=l351`),
+    extractParentPortalTokenFromLocation('', `#/parent/${TOKEN}/nope?foo=1`),
     TOKEN
-  );
-  // The lesson id itself is extracted by the dedicated helper.
-  assert.equal(
-    extractParentPortalLearnLesson('', `#/parent/${TOKEN}/learn?lesson=l351`),
-    'l351'
-  );
-  assert.equal(
-    extractParentPortalLearnLesson('', `#/parent/${TOKEN}/learn`),
-    null
-  );
-  // The Learn tab is wired in the page: dock button + section render.
-  // (PAGE_SRC is declared later in this file — read the source here.)
-  const pageSrc = readFileSync(
-    fileURLToPath(new URL('../pages/ParentPortalPage.tsx', import.meta.url)),
-    'utf8'
-  );
-  assert.ok(pageSrc.includes("goToTab('learn')"), 'dock routes to learn');
-  assert.ok(
-    pageSrc.includes("aria-current={activeTab === 'learn' ? 'page' : undefined}"),
-    'learn tab marks aria-current'
-  );
-  assert.ok(
-    pageSrc.includes("activeTab === 'learn'"),
-    'learn section renders on the learn tab'
-  );
-  assert.ok(pageSrc.includes('<CourseLearnPage'), 'page renders the Learn wrapper');
-  assert.ok(
-    pageSrc.includes("extractParentPortalLearnLesson("),
-    'page reads the deep-linked lesson from the hash'
   );
 });
 
@@ -883,8 +843,8 @@ check('PP-U7: bottom bar is fixed to the viewport bottom with a clear active sta
   // Entrance is opacity-only: a transform on the wrapping ancestor would
   // re-parent the fixed bar mid-animation and make it jump on load.
   assert.ok(!PAGE_SRC.includes('transform:translateY(6px)'), 'no rise transform on the entrance');
-  // All six tabs still exist, in order, with the same routing.
-  for (const tab of ['home', 'recordings', 'homework', 'grades', 'attendance', 'learn']) {
+  // All five tabs still exist, in order, with the same routing.
+  for (const tab of ['home', 'recordings', 'homework', 'grades', 'attendance']) {
     assert.ok(PAGE_SRC.includes(`goToTab('${tab}')`), `tab ${tab} still routes`);
     assert.ok(PAGE_SRC.includes(`aria-current={activeTab === '${tab}' ? 'page' : undefined}`), `tab ${tab} marks aria-current`);
   }

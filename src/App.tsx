@@ -7,7 +7,6 @@ import { TodaysProgressTimeline } from './components/TodaysProgressTimeline';
 import { DailyStats } from './components/DailyStats';
 import { PaymentAlertsCard } from './components/PaymentAlertsCard';
 import { HomeworkFollowUpWidget } from './components/HomeworkFollowUpWidget';
-import { MorningConfirmButton } from './components/MorningConfirmButton';
 import { TomorrowsLessonsWidget } from './components/TomorrowsLessonsWidget';
 import { AvailableTodayWidget } from './components/AvailableTodayWidget';
 
@@ -149,6 +148,7 @@ function MainApp() {
     addPaymentRecord: appContextValue.addPaymentRecord,
     markCyclePaymentPaid: appContextValue.markCyclePaymentPaid,
     updateFullPaymentsStorage: appContextValue.updateFullPaymentsStorage,
+    addCertificate: appContextValue.addCertificate,
     app: appContextValue,
   }), [appContextValue]);
   const {
@@ -812,8 +812,8 @@ function MainApp() {
                   {/* New-version alert banner (local, teacher-only) */}
                   <AppUpdateBanner />
 
-                  {/* Morning Button: confirm today's lesson times with parents */}
-                  <MorningConfirmButton />
+                  {/* Morning confirm icon lives in the timeline header
+                      (TodaysProgressTimeline), not as a bar here. */}
 
                   {/* Today's Progress Timeline */}
                   <TodaysProgressTimeline />

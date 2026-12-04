@@ -211,14 +211,17 @@ check('preview shows the portal-link status before sending', () => {
 
 // --- Part 5: double-send guards (structural) -----------------------------
 const queueSrc = read('src/components/WhatsAppDispatchQueueModal.tsx');
-check('report send has a double-tap guard (ref + pending-confirm check)', () => {
+check('report send has a double-tap guard (ref only — pending confirms never gate the next send)', () => {
   assert.ok(reportSrc.includes('isReportSendingRef'), 'Report modal must have the sending ref');
   assert.ok(reportSrc.includes('handleWhatsAppSendInner'), 'Inner send handler must exist behind the guard wrapper');
   const wrapperAt = reportSrc.indexOf('const handleWhatsAppSend = async');
   const innerAt = reportSrc.indexOf('const handleWhatsAppSendInner = async', wrapperAt);
   const wrapperBody = reportSrc.slice(wrapperAt, innerAt);
   assert.ok(wrapperBody.includes('isReportSendingRef.current'), 'Wrapper must check the ref');
-  assert.ok(wrapperBody.includes('pendingSendConfirm'), 'Wrapper must also block while a send waits for confirmation');
+  // 2026-12-04 (Abdo): a pending "did you send it?" card must NEVER block
+  // the next send — the old per-target guard shared one 'parent' slot for
+  // every student, so Tim's pending card silently blocked Youssef's send.
+  assert.ok(!wrapperBody.includes('pendingSendConfirm'), 'Wrapper must NOT consult pending confirmations at all');
   assert.ok(wrapperBody.includes('await handleWhatsAppSendInner(target)'), 'Wrapper must delegate to the inner handler');
   assert.ok(wrapperBody.includes('finally'), 'Wrapper must release the guard in finally');
 });
@@ -228,10 +231,10 @@ check('all three report send buttons disable while sending', () => {
 });
 check('X-P1-9 confirmation flow survives the guard', () => {
   assert.ok(reportSrc.includes('const handleConfirmSent'), 'Confirm-sent handler must still exist');
-  // Per-target confirmations (2026-12-04): confirming/dismissing clears
-  // ONLY that target's entry — a group confirmation is never lost when an
+  // Per-send confirmations (2026-12-04): confirming/dismissing clears
+  // ONLY that card's entry — a group confirmation is never lost when an
   // individual send is confirmed, and vice versa.
-  assert.ok(reportSrc.includes('delete next[target]'), 'Confirm/dismiss must clear only its own target entry (releasing that target guard)');
+  assert.ok(reportSrc.includes('delete next[key]'), 'Confirm/dismiss must clear only its own card entry');
   // The guard wrapper must not record anything as sent itself.
   const wrapperAt = reportSrc.indexOf('const handleWhatsAppSend = async');
   const innerAt = reportSrc.indexOf('const handleWhatsAppSendInner = async', wrapperAt);
@@ -343,7 +346,12 @@ check('group send uses the bulk text, never the individual text', () => {
 // --- Part 6: group mode sends to the WHOLE group, confirmations are
 // scoped per send (2026-12-04, Abdo's screenshot: group mode still showed
 // selectable student chips, and after a group send the yellow "did you
-// really send it?" card blocked every individual send until answered) ---
+// really send it?" card blocked every individual send until answered).
+// Follow-up 14:04–14:05: group mode still showed Tim's individual card
+// under the group summary (RS-4), and a pending parent confirmation
+// blocked the NEXT parent send — one shared 'parent' slot for every
+// student (RS-2/RS-3 rewritten: confirmations never gate a send, one
+// card per send keyed per student) ---
 check('RS-1: group mode shows NO selectable student chips, only a group summary', () => {
   const chipsAt = reportModesSrc.indexOf('Student chips (group lessons)');
   const cardAt = reportModesSrc.indexOf('Student card: one row', chipsAt);
@@ -360,34 +368,56 @@ check('RS-1: group mode shows NO selectable student chips, only a group summary'
   const singleBranch = section.slice(singleAt);
   assert.ok(singleBranch.includes('setSelectedStudentId(st.id)'), 'Individual mode keeps the selectable student chips');
 });
-check('RS-2: the send guard is scoped per target — a pending group confirmation never blocks an individual send', () => {
+check('RS-2: sends are never gated by pending confirmations — one pending card per send, keyed per student', () => {
   const wrapperAt = reportSrc.indexOf('const handleWhatsAppSend = async');
   const innerAt = reportSrc.indexOf('const handleWhatsAppSendInner = async', wrapperAt);
   const wrapperBody = reportSrc.slice(wrapperAt, innerAt);
-  assert.ok(wrapperBody.includes('pendingSendConfirms[resolveSendTarget(target)]'), 'Guard must check the pending confirmation of the resolved target only');
-  assert.ok(!wrapperBody.includes('Object.keys(pendingSendConfirms).length'), 'Guard must NOT block on any pending confirmation of another target');
-  assert.ok(reportSrc.includes('const resolveSendTarget'), 'Target resolver must exist');
+  assert.ok(!wrapperBody.includes('pendingSendConfirm'), 'Guard must not consult pending confirmations — a pending card for Tim must not block the next send to Youssef');
+  assert.ok(!reportSrc.includes('const resolveSendTarget'), 'Per-target resolver is gone with the per-target guard');
+  // Per-send keys: the group send keeps the 'group' key; individual sends
+  // key by student so several parent confirmations can wait at once.
+  assert.ok(reportSrc.includes('const pendingConfirmKey'), 'Per-send key builder must exist');
+  assert.ok(reportSrc.includes("pendingConfirmKey('parent'"), 'Parent send keys its confirmation per student');
+  assert.ok(reportSrc.includes("pendingConfirmKey('student'"), 'Student send keys its confirmation per student');
   const sendStart = reportSrc.indexOf('const handleWhatsAppSendInner = async');
   const sendSrc = reportSrc.slice(sendStart);
-  assert.ok(sendSrc.includes('group: {'), 'Group send records a group-target confirmation');
-  assert.ok(sendSrc.includes('parent: {'), 'Parent send records a parent-target confirmation');
-  assert.ok(sendSrc.includes('student: {'), 'Student send records a student-target confirmation');
+  assert.ok(sendSrc.includes('group: {'), 'Group send records a group confirmation');
+  assert.ok(sendSrc.includes("target: 'parent'"), 'Parent send records its own target on the card');
+  assert.ok(sendSrc.includes("target: 'student'"), 'Student send records its own target on the card');
+  assert.ok(sendSrc.includes('studentId: activeStudent?.id'), 'Individual sends store the student id on the card');
 });
 check('RS-3: one confirmation card per pending send; confirming one never loses the other', () => {
-  assert.ok(reportSrc.includes('Object.entries(pendingSendConfirms).map'), 'Cards render one per pending send target');
-  const confirmAt = reportSrc.indexOf('const handleConfirmSent = (target: PendingSendConfirmTarget)');
-  assert.ok(confirmAt > 0, 'Confirm handler must take the target');
+  assert.ok(reportSrc.includes('Object.entries(pendingSendConfirms).map'), 'Cards render one per pending send');
+  const confirmAt = reportSrc.indexOf('const handleConfirmSent = (key: string)');
+  assert.ok(confirmAt > 0, 'Confirm handler must take the pending card key');
   const confirmEnd = reportSrc.indexOf('const handleBackToReport', confirmAt);
   assert.ok(confirmEnd > confirmAt, 'Confirm handler must end before the back handler');
   const confirmBody = reportSrc.slice(confirmAt, confirmEnd);
-  assert.ok(confirmBody.includes('delete next[target]'), 'Confirm clears only its own target entry');
+  assert.ok(confirmBody.includes('delete next[key]'), 'Confirm clears only its own card entry');
+  // Confirm marks the student STORED on the card — never the currently
+  // selected one (the teacher may have switched to the next student
+  // before answering an earlier card).
+  assert.ok(confirmBody.includes('pending.studentId'), 'Confirm reads the student id from the pending card');
+  assert.ok(confirmBody.includes('studentIdToMark'), 'Confirm marks the stored student id');
   // Group confirm still marks EVERY member sent (honest tracking preserved).
   assert.ok(confirmBody.includes('groupStudents.forEach'), 'Group confirm marks all group members as sent');
   assert.ok(confirmBody.includes("recordStudentReportDispatched(lesson.id, st.id, lesson.date, 'group'"), 'Group confirm records each member with the group channel');
   // Dismiss also clears only its own entry.
   const cardAt = reportSrc.indexOf('Object.entries(pendingSendConfirms).map');
   const cardBody = reportSrc.slice(cardAt, cardAt + 2500);
-  assert.ok(cardBody.includes('delete next[target as PendingSendConfirmTarget]'), 'Dismiss clears only its own card');
+  assert.ok(cardBody.includes('delete next[key]'), 'Dismiss clears only its own card');
+});
+check('RS-4: group mode shows NO individual student card, only the group summary', () => {
+  const cardAt = reportModesSrc.indexOf('Student card: one row');
+  const hwAt = reportModesSrc.indexOf('Previous Homework Section', cardAt);
+  assert.ok(cardAt > 0 && hwAt > cardAt, 'Student card section must exist before the previous-homework section');
+  const cardSection = reportModesSrc.slice(cardAt, hwAt);
+  assert.ok(cardSection.includes("activeTab === 'individual' && activeStudent && ("), 'Student card renders in individual mode only');
+  assert.ok(!cardSection.includes('{activeStudent && ('), 'No unconditional student card in any mode');
+  // The card carries the per-student attendance toggle + phone row, so
+  // gating it removes both from group mode at once.
+  assert.ok(cardSection.includes('handleStudentAttendanceChange'), 'Card still carries the attendance toggle (individual mode)');
+  assert.ok(cardSection.includes('resolvedContact'), 'Card still carries the phone row (individual mode)');
 });
 
 console.log('--- All Certificate-PDF-in-Report Tests passed ---');

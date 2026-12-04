@@ -13,6 +13,10 @@ import {
 import { buildOnlineAwareHomeworkFollowUps } from '../utils/homeworkFollowUpUtils';
 import { buildQueueMessageForStudent } from '../utils/whatsappQueueUtils';
 import { resolveSavedReportHomework } from '../components/LessonControlModal';
+import {
+  HOMEWORK_CACHE_STALE_AFTER_MS,
+  isHomeworkCacheStale
+} from '../hooks/useSyncedHomeworkData';
 
 console.log('Running Lesson-Homework & Reports Integration Tests...');
 
@@ -692,6 +696,72 @@ function makeSubmission(overrides: Partial<HomeworkSubmission> = {}): HomeworkSu
   });
   assert.equal(online.homeworkText, '');
   assert.equal(online.homeworkStatus, 'assigned');
+}
+
+// 9. Parent-report homework status (Q18 follow-up): a solved submission must
+// read solved, and the mount-time freshness rule must pull only when stale.
+// Reported 2026-12-04: a parent report said "لم يحل الواجب بعد" for an online
+// homework the student had entered and solved.
+{
+  // (a) The staleness rule — the same 60s rule the homework modal uses (Q18).
+  const now = Date.now();
+  assert.equal(
+    HOMEWORK_CACHE_STALE_AFTER_MS,
+    60_000,
+    'Stale threshold is 60s, mirroring the homework modal (Q18)'
+  );
+  assert.equal(isHomeworkCacheStale(0, now), true, 'Never refreshed → stale → pull on mount');
+  assert.equal(isHomeworkCacheStale(now - 61_000, now), true, '61s since last sync → stale → pull');
+  assert.equal(
+    isHomeworkCacheStale(now - 60_000, now),
+    false,
+    'Exactly 60s → not stale (strictly greater)'
+  );
+  assert.equal(isHomeworkCacheStale(now - 30_000, now), false, '30s since last sync → fresh → no pull');
+  assert.equal(isHomeworkCacheStale(now + 5_000, now), false, 'Future timestamp → not stale');
+
+  // (b) The reported symptom, pinned at the resolver: a completed submission
+  // (exactly what the student player writes) must render solved, and only an
+  // absent submission renders "لم يحل الواجب بعد".
+  const hw = makeAssignment({ title: 'Jungen 5C — Die Hobbys' });
+  const student = makeStudent('st_1', 'أحمد علي', 'grp_a1');
+  const prevLesson = makeLesson({
+    groupId: 'grp_a1',
+    report: { onlineHomeworkAssignmentId: 'hw_alpha_1', studentAttendance: { st_1: 'present' } }
+  });
+  const solved = resolveStudentPersonalOnlineHomeworkResult(
+    hw,
+    [
+      makeSubmission({
+        studentId: 'st_1',
+        studentName: 'أحمد علي',
+        scorePercentage: 80,
+        correctAnswersCount: 8,
+        totalQuestions: 10
+      })
+    ],
+    student,
+    prevLesson,
+    { currentOwnerUid: 'uid_teacher_1' }
+  );
+  assert.ok(solved);
+  assert.equal(solved!.status, 'completed');
+  assert.equal(solved!.isSolved, true);
+  const solvedLines = formatStudentPersonalPreviousHwLines(solved!, 'ar').join('\n');
+  assert.ok(solvedLines.includes('تم الحل ✅'), 'Solved submission must render تم الحل');
+  assert.ok(!solvedLines.includes('لم يحل الواجب بعد'), 'Solved submission must never render لم يحل');
+
+  const unsolved = resolveStudentPersonalOnlineHomeworkResult(hw, [], student, prevLesson, {
+    currentOwnerUid: 'uid_teacher_1'
+  });
+  assert.ok(unsolved);
+  assert.equal(unsolved!.status, 'not_started');
+  assert.equal(unsolved!.isSolved, false);
+  const unsolvedLines = formatStudentPersonalPreviousHwLines(unsolved!, 'ar').join('\n');
+  assert.ok(
+    unsolvedLines.includes('لم يحل الواجب بعد ❌'),
+    'No submission still renders لم يحل الواجب بعد'
+  );
 }
 
 console.log('✅ All Lesson-Homework & Reports Integration Tests PASSED!');

@@ -12,6 +12,7 @@ import { BATCH_10_SETS } from './batch10_culture_tech_stories_expansion.js';
 import { BATCH_11_SETS } from './batch11_dabei_a1_2.js';
 import { BATCH_12_SETS } from './batch12_sonnenschein.js';
 import { BUILTIN_GRAMMAR_SETS } from '../builtinGrammarSets.js';
+import { COURSE_PRACTICE_SETS } from './coursePracticeSets.js';
 
 export interface RawCurriculumSet {
   id: string;
@@ -177,7 +178,9 @@ const MAPPED_VOCAB_SETS: LernstudioSet[] = RAW_ALL_SETS.map((raw: any, setIndex)
 
 export const COMPLETE_CURRICULUM_SETS: LernstudioSet[] = [
   ...MAPPED_VOCAB_SETS,
-  ...BUILTIN_GRAMMAR_SETS
+  ...BUILTIN_GRAMMAR_SETS,
+  // Herr Abdul-rahman course practice sets + grammar cards (A1/A2 only).
+  ...COURSE_PRACTICE_SETS
 ];
 
 // Category and Grade metadata for rich filtering & curriculum navigation

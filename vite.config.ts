@@ -142,27 +142,11 @@ export default defineConfig(() => {
           main: path.resolve(__dirname, 'index.html')
         },
         output: {
-          // Phase 1 (portal course): the course chunk MUST keep a stable
-          // filename — the Android aapt ignoreAssetsPattern excludes it from
-          // the teacher APK by exact name, and a hashed name cannot be
-          // matched. The web build is unaffected (the chunk still ships in
-          // dist/ for the portal); only the APK packaging skips it.
-          // The course CSS rides the same rule so no course asset ships
-          // in the APK at all (its [name] is the chunk name, 'course-app').
           chunkFileNames: (chunkInfo) =>
-            chunkInfo.name === 'course-app'
-              ? 'assets/course-app.js'
-              : 'assets/[name]-[hash].js',
+            'assets/[name]-[hash].js',
           assetFileNames: (assetInfo) =>
-            assetInfo.name === 'course-app.css'
-              ? 'assets/course-app.css'
-              : 'assets/[name]-[hash].[ext]',
+            'assets/[name]-[hash].[ext]',
           manualChunks(id) {
-            // Phase 1 (portal course): all course modules go into one lazy
-            // chunk named 'course-app' (see chunkFileNames above).
-            if (id.replace(/\\/g, '/').includes('/src/course/')) {
-              return 'course-app';
-            }
             if (id.includes('node_modules')) {
               if (id.includes('lucide-react')) {
                 return 'vendor-icons';

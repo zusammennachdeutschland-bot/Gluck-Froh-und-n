@@ -7830,10 +7830,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const targetSt = students.find(s => s.id === studentId);
     if (!targetSt) return;
 
-    const existingPayment = payments.find(p => p.studentId === studentId && p.status !== 'paid') || payments.find(p => p.studentId === studentId);
+    // FIX (Abdo 2026-12-04, bug #1): the quick "اتدفع" button must NEVER
+    // touch a paid record. The old fallback `|| payments.find(...)` picked
+    // ANY record when no unpaid one existed — i.e. a paid one — and the
+    // toggle then flipped it to unpaid, zeroed amountPaid and voided the
+    // Finance income. One tap on a paid student cancelled their payment.
+    // Paid-ness uses the toggle's own definition (status 'paid', or the
+    // amount fully paid), so the button can never hand it a paid record.
+    const isRecordPaid = (p: PaymentRecord) =>
+      p.status === 'paid' || (p.amountPaid >= p.amountDue && p.amountDue > 0);
+    const existingPayment = payments.find(p => p.studentId === studentId && !isRecordPaid(p));
 
     if (existingPayment) {
       toggleQuickPaymentStatus(existingPayment.id);
+    } else if (payments.some(p => p.studentId === studentId)) {
+      // Every record this student has is already paid — change nothing.
+      triggerToast('الطالب دافع خلاص');
     } else {
       // Create payment record and mark as paid
       // No-fee rule (Abdo 2026-12-01): never invent 200 EGP. A student with
@@ -7884,6 +7896,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     payments,
     students,
     toggleQuickPaymentStatus,
+    triggerToast,
     updateFullPaymentsStorage,
     wrapMutation
   ]);

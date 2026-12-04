@@ -10,7 +10,8 @@
  * because the hash dedupe never matched (lastUpdatedAt was inside the
  * hashed object — fixed in hashParentPortalSnapshot).
  *
- * - Publishes ONLY for students that have a portal token (local map).
+ * - Publishes ONLY for students that have a portal token (local map,
+ *   with a docs-first fallback below when the map entry is missing).
  * - Per-student content-hash dedupe: unchanged students are skipped.
  * - Trigger: the `glueck-portal-republish` event, dispatched by AppContext
  *   at the end of saveLessonReport and cancelLesson (see
@@ -46,8 +47,15 @@ import {
 import {
   getLocalParentPortalToken,
   hashParentPortalSnapshot,
-  publishParentPortalSnapshot
+  listParentPortalTokens,
+  publishParentPortalSnapshot,
+  setLocalParentPortalToken
 } from '../shared/parentPortalService';
+import {
+  getFamilyStudentIds,
+  isValidParentPortalTokenFormat,
+  type ParentPortalTokenDoc
+} from '../shared/parentPortalToken';
 import { PORTAL_REPUBLISH_EVENT } from '../shared/portalPublishEvents';
 import { buildParentPortalSnapshotForStudent } from '../services/parentPortalSnapshotPublisher';
 
@@ -96,6 +104,24 @@ export function useParentPortalSnapshotPublisher(): void {
           scheduleRetry(60 * 1000);
           return;
         }
+        // Docs-first token fallback (2026-12-04 — grades after save): the
+        // local token map is a cache and has gone missing on-device before
+        // (2026-12-03: 70 live links, empty map) — a student without a map
+        // entry would otherwise never auto-publish, so the parent keeps
+        // old grades after every save. One-shot query (NOT a listener),
+        // loaded lazily once per pass and only when at least one student
+        // lacks a local token; a found token is used for this publish AND
+        // written back into the local map, so the next pass needs no query.
+        let serverTokens: ParentPortalTokenDoc[] | null = null;
+        const loadServerTokens = async (): Promise<ParentPortalTokenDoc[]> => {
+          if (serverTokens) return serverTokens;
+          try {
+            serverTokens = await listParentPortalTokens(uid);
+          } catch {
+            serverTokens = [];
+          }
+          return serverTokens;
+        };
         const {
           students: s,
           groups: g,
@@ -122,7 +148,18 @@ export function useParentPortalSnapshotPublisher(): void {
         for (const student of s || []) {
           if (cancelled) return;
           if (!student?.id || student.status === 'archived') continue;
-          if (!getLocalParentPortalToken(student.id)) continue; // no portal link yet
+          let token = getLocalParentPortalToken(student.id);
+          if (!token) {
+            const docs = await loadServerTokens();
+            const doc = docs.find(
+              (d) => !d.revoked && getFamilyStudentIds(d).includes(student.id)
+            );
+            if (doc && isValidParentPortalTokenFormat(doc.token)) {
+              token = doc.token;
+              setLocalParentPortalToken(student.id, token);
+            }
+          }
+          if (!token) continue; // genuinely no portal link yet
           const retryAt = retryAfterRef.current.get(student.id) || 0;
           if (Date.now() < retryAt) {
             // Still inside the cooldown: skip the publish, but ARM a
@@ -142,7 +179,7 @@ export function useParentPortalSnapshotPublisher(): void {
           snapshot.ownerUid = uid;
           const hash = hashParentPortalSnapshot(snapshot);
           if (publishedHashesRef.current.get(student.id) === hash) continue; // unchanged
-          const ok = await publishParentPortalSnapshot(snapshot);
+          const ok = await publishParentPortalSnapshot(snapshot, undefined, token);
           if (cancelled) return;
           if (ok) {
             publishedHashesRef.current.set(student.id, hash);

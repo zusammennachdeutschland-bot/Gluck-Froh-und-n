@@ -322,4 +322,38 @@ check('P17 wiring: MCP record_payment refuses a same-day same-amount already-pai
   assert.ok(exec.includes('الدفع مسجَّل بالفعل'), 'refusal message must be present');
 });
 
+// ---------------------------------------------------------------- Q1 (bug #1)
+// Quick "اتدفع" button must never touch a paid record (Abdo 2026-12-04):
+// the old fallback `|| payments.find(...)` picked a PAID record when no
+// unpaid one existed and the toggle flipped it to unpaid, zeroed amountPaid
+// and voided the income. One tap on a paid student cancelled their payment.
+check('Q1-1: toggleStudentPaymentStatus has no fallback to ANY record', () => {
+  const fn = extractFunction(read('src/context/AppContext.tsx'), 'const toggleStudentPaymentStatus');
+  assert.ok(!fn.includes('|| payments.find(p => p.studentId === studentId)'), 'the any-record fallback must be gone');
+  assert.ok(fn.includes('!isRecordPaid(p)'), 'selection must skip paid records (same definition the toggle uses)');
+  assert.ok(fn.includes("p.status === 'paid'"), 'paid means status paid');
+  assert.ok(fn.includes('p.amountPaid >= p.amountDue && p.amountDue > 0'), 'paid also means amount fully paid');
+});
+
+check('Q1-2: tapping a paid student changes nothing and toasts "الطالب دافع خلاص"', () => {
+  const fn = extractFunction(read('src/context/AppContext.tsx'), 'const toggleStudentPaymentStatus');
+  assert.ok(fn.includes("triggerToast('الطالب دافع خلاص')"), 'already-paid tap must show the message via the global toast');
+  const toastAt = fn.indexOf("triggerToast('الطالب دافع خلاص')");
+  const elseAt = fn.indexOf('} else {', toastAt);
+  assert.ok(elseAt > toastAt, 'the toast must sit in its own branch before the create branch');
+  const branch = fn.slice(toastAt, elseAt);
+  for (const write of ['updateFullPaymentsStorage(', 'setStudents(', 'toggleQuickPaymentStatus(', 'addFinanceTransaction(', 'deleteFinanceTransaction(']) {
+    assert.ok(!branch.includes(write), `already-paid branch must not call ${write}`);
+  }
+});
+
+check('Q1-3: normal case unchanged — unpaid record is still toggled, no-record student still gets a quick booking', () => {
+  const appCtx = read('src/context/AppContext.tsx');
+  const fn = extractFunction(appCtx, 'const toggleStudentPaymentStatus');
+  assert.ok(fn.includes('toggleQuickPaymentStatus(existingPayment.id)'), 'unpaid record must still go through the toggle');
+  assert.ok(fn.includes('Schnell-Buchung (1-Klick Status)'), 'no-record student must still get a quick booking');
+  const after = appCtx.slice(appCtx.indexOf('const toggleStudentPaymentStatus'));
+  assert.ok(after.includes('toggleQuickPaymentStatus,\n    triggerToast,\n    updateFullPaymentsStorage,'), 'triggerToast must be in the callback deps');
+});
+
 console.log('✅ All Cycle Payment Fixes Unit Tests Passed Successfully!');

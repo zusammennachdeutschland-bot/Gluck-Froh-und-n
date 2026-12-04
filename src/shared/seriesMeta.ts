@@ -14,6 +14,7 @@ export type SeriesId =
   | 'deutsch_profis'
   | 'schritte'
   | 'ping_pong'
+  | 'herr_abdul_rahman'
   | 'general';
 
 export const SERIES_IDS: SeriesId[] = [
@@ -23,6 +24,7 @@ export const SERIES_IDS: SeriesId[] = [
   'deutsch_profis',
   'schritte',
   'ping_pong',
+  'herr_abdul_rahman',
   'general'
 ];
 
@@ -128,6 +130,24 @@ export const SERIES_META: Record<SeriesId, SeriesMeta> = {
       { id: 'vol1', labelAr: 'الجزء 1', labelDe: 'Band 1' },
       { id: 'vol2', labelAr: 'الجزء 2', labelDe: 'Band 2' },
       { id: 'vol3', labelAr: 'الجزء 3', labelDe: 'Band 3' }
+    ]
+  },
+  // Course practice sets (Herr Abdul-rahman course, added 2026-12-04 — the SETS
+  // half of Abdo's 2026-12-02 request; the portal half is the Learn tab).
+  // NOT a book series: a folder for the course's own practice sets + grammar
+  // cards (A1/A2 only, kids-safe). Stages are the CEFR levels themselves, so
+  // the sets' edition ('A1'/'A2') is kept by sanitizeSeriesEdition.
+  herr_abdul_rahman: {
+    id: 'herr_abdul_rahman',
+    nameAr: 'Herr Abdul-rahman',
+    nameDe: 'Herr Abdul-rahman',
+    color: '#1e3a8a',
+    publisher: 'Herr Abdul-rahman',
+    ageGroup: 'أطفال ومراهقون',
+    maxLevel: 'A2',
+    stages: [
+      { id: 'A1', labelAr: 'A1', labelDe: 'A1' },
+      { id: 'A2', labelAr: 'A2', labelDe: 'A2' }
     ]
   },
   general: {

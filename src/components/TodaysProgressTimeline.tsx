@@ -14,6 +14,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { GroupProfileModal } from './GroupProfileModal';
 import { SelectParentCallModal } from './SelectParentCallModal';
 import { LessonReminderModal } from './LessonReminderModal';
+import { MorningConfirmButton } from './MorningConfirmButton';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
 
 const getLessonEndTime = (timeStr: string, durationMinutes: number = 60): string => {
@@ -801,12 +802,18 @@ export const TodaysProgressTimeline: React.FC = () => {
               </span>
             </div>
 
-            {progressPercent === 100 && totalCount > 0 && (
-              <span className="text-[10px] sm:text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1 shrink-0 whitespace-nowrap animate-in fade-in duration-300">
-                <span className="font-bold">✓</span>
-                <span>{_t('اكتمل اليوم', 'Day Completed', 'Tag abgeschlossen')}</span>
-              </span>
-            )}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {progressPercent === 100 && totalCount > 0 && (
+                <span className="text-[10px] sm:text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1 shrink-0 whitespace-nowrap animate-in fade-in duration-300">
+                  <span className="font-bold">✓</span>
+                  <span>{_t('اكتمل اليوم', 'Day Completed', 'Tag abgeschlossen')}</span>
+                </span>
+              )}
+              {/* Morning confirm icon (Abdo 2026-12-04): small 44px send icon
+                  with the remaining-count badge. It hides itself once every
+                  sendable parent is confirmed — same rule as the old bar. */}
+              <MorningConfirmButton />
+            </div>
           </div>
 
           {/* Progress Bar Visualizer */}

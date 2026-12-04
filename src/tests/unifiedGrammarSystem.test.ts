@@ -5,6 +5,7 @@ import expressApp, {
 } from '../api/expressApp';
 import { getInMemoryAdminFirestore, saveAuthoritativeAssignment } from '../server/firebaseAdmin';
 import { BUILTIN_GRAMMAR_SETS } from '../data/builtinGrammarSets';
+import { COURSE_PRACTICE_SETS } from '../data/curriculum/coursePracticeSets';
 import { COMPLETE_CURRICULUM_SETS } from '../data/curriculum';
 import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets';
 import {
@@ -63,6 +64,7 @@ import {
   validateAndSanitizeBackupPayload
 } from '../utils/backupEngine';
 import { sanitizeInitialData } from '../services/dataSanitizer';
+import { LEARNING_SET_DENYLIST } from '../services/teacherCommandExecutors';
 import type { LernstudioGameMode, LernstudioSet } from '../types/lernstudio';
 
 (globalThis as any).__TEST_ENV__ = true;
@@ -1029,6 +1031,119 @@ async function runAll() {
       assert.equal(imported2.skippedDuplicates, 1);
 
       await deletePageImageRecord(peerBTargetId);
+    });
+
+    // 14. Herr Abdul-rahman course practice sets in the teacher app's SETS
+    // (2026-12-04, Abdo "أعمل ال 3" item 3 — the SETS half of his 2026-12-02
+    // request; the portal half is the Learn tab). A1/A2 only, kids-safe,
+    // deduped against the existing sets, no audio URLs (listen sets play via
+    // the teach page's TTS speak button), and every set is playable in the
+    // teach page + homework player + games question pool.
+    await runCase('14. Course practice sets (Herr Abdul-rahman) are seeded, A1/A2-only, deduped, kids-safe and playable', () => {
+      const psets = COURSE_PRACTICE_SETS.filter((s) => s.id.startsWith('course_pset_'));
+      const gcards = COURSE_PRACTICE_SETS.filter((s) => s.id.startsWith('course_gcard_'));
+      assert.equal(COURSE_PRACTICE_SETS.length, 41, 'Expected 41 course sets');
+      assert.equal(psets.length, 22, 'Expected 22 practice sets');
+      assert.equal(gcards.length, 19, 'Expected 19 grammar-card sets (1 deduped)');
+      assert.equal(
+        COMPLETE_CURRICULUM_SETS.length,
+        378,
+        '337 existing sets + 41 course sets'
+      );
+
+      const normTitle = (s: string) =>
+        s.toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/g, ' ').trim();
+      const existingTitles = new Map<string, string>();
+      for (const s of COMPLETE_CURRICULUM_SETS) {
+        if (s.id.startsWith('course_')) continue;
+        existingTitles.set(normTitle(s.title), s.id);
+        for (const tr of [s.titleTranslations?.ar, s.titleTranslations?.de, s.titleTranslations?.en]) {
+          if (tr) existingTitles.set(normTitle(tr), s.id);
+        }
+      }
+      const seenIds = new Set<string>();
+      const seenTitles = new Set<string>();
+      let practiceExercises = 0;
+      let grammarExercises = 0;
+      let poolTotal = 0;
+      const perKind: Record<string, number> = { Listening: 0, Reading: 0, Writing: 0, Speaking: 0 };
+      for (const set of COURSE_PRACTICE_SETS) {
+        // Identity + A2 cap.
+        assert.ok(!seenIds.has(set.id), `Duplicate course set id ${set.id}`);
+        seenIds.add(set.id);
+        assert.ok(COMPLETE_CURRICULUM_SETS.some((c) => c.id === set.id), `Missing ${set.id} in COMPLETE_CURRICULUM_SETS`);
+        assert.equal(set.series, 'herr_abdul_rahman', `${set.id}: course folder`);
+        assert.ok(set.level === 'A1' || set.level === 'A2', `${set.id}: A1/A2 only, got ${set.level}`);
+        assert.equal(set.contentOrigin, 'builtin', `${set.id}: builtin origin`);
+        assert.deepEqual(set.items, [], `${set.id}: exercise-only set, no vocab items`);
+        assert.ok(!seenTitles.has(normTitle(set.title)), `Duplicate course title ${set.title}`);
+        seenTitles.add(normTitle(set.title));
+        for (const tr of [set.title, set.titleTranslations?.ar, set.titleTranslations?.de, set.titleTranslations?.en]) {
+          if (!tr) continue;
+          assert.ok(!existingTitles.has(normTitle(tr)), `${set.id}: title ${JSON.stringify(tr)} collides with an existing set`);
+        }
+
+        if (set.id.startsWith('course_pset_')) {
+          assert.equal(inferSetKind(set), 'mixed', `${set.id}: practice sets are mixed`);
+          const num = Number(set.id.replace('course_pset_s', ''));
+          assert.ok(num >= 301 && num <= 322, `${set.id}: A1/A2 practice set ids are s301–s322 (B1/B2 s323+ excluded)`);
+          assert.equal(set.edition, set.level, `${set.id}: edition is its level`);
+          const kind = set.topicTranslations?.en || '';
+          assert.ok(kind in perKind, `${set.id}: known practice kind, got ${kind}`);
+          perKind[kind] += set.customExercises?.length ?? 0;
+          practiceExercises += set.customExercises?.length ?? 0;
+          assert.ok(set.grammarContent, `${set.id}: practice sets carry the text in grammarContent`);
+          assert.ok(
+            (set.grammarContent!.explanationAr || '').trim().length > 0,
+            `${set.id}: explanation carries the listening/reading text`
+          );
+        } else {
+          assert.equal(inferSetKind(set), 'grammar', `${set.id}: grammar cards are grammar sets`);
+          assert.equal(set.setKind, 'grammar', `${set.id}: setKind grammar`);
+          assert.ok(set.grammarContent, `${set.id}: grammar card carries grammarContent`);
+          assert.equal(set.grammarContent!.rules.length, 1, `${set.id}: exactly one rule`);
+          assert.ok(set.grammarContent!.examples.length >= 1, `${set.id}: at least one example`);
+          assert.equal(set.grammarContent!.exercises.length, 1, `${set.id}: exactly one quiz exercise`);
+          grammarExercises += set.grammarContent!.exercises.length;
+        }
+
+        // Playability: teach page grammar mode + homework player + games pool.
+        const normalized = normalizeLernstudioSet(set);
+        assert.equal(hasGrammarContent(normalized), true, `${set.id}: has grammar content after normalize`);
+        const lessonEx = getGrammarLessonExercises(normalized);
+        const expected = (set.customExercises?.length ?? 0) + (set.grammarContent?.exercises?.length ?? 0);
+        assert.equal(lessonEx.length, expected, `${set.id}: teach/homework exercise count`);
+        const pool = buildDynamicQuestionPool(normalized, 'ar');
+        assert.ok(pool.length > 0, `${set.id}: non-empty games question pool`);
+        poolTotal += pool.length;
+      }
+      assert.deepEqual(
+        perKind,
+        { Listening: 28, Reading: 19, Writing: 20, Speaking: 21 },
+        'practice exercises per kind (listen 8 sets / read 6 / write 4 / speak 4)'
+      );
+      assert.equal(practiceExercises, 88, '88 practice exercises total');
+      assert.equal(grammarExercises, 19, '19 grammar-card exercises total');
+      assert.equal(poolTotal, 107, '107 questions in the games pool total');
+
+      // Dedup skip: the A1 Trennbare-Verben card was NOT imported because the
+      // builtin set curric_b08_220_separable_verbs already covers it.
+      assert.ok(
+        !COURSE_PRACTICE_SETS.some((s) => s.id === 'course_gcard_a1_trenn'),
+        'trenn card skipped by dedup'
+      );
+      assert.ok(
+        COMPLETE_CURRICULUM_SETS.some((s) => s.id === 'curric_b08_220_separable_verbs'),
+        'separable verbs stay covered by the existing builtin set'
+      );
+
+      // Content rules: kids-safe denylist + no audio URLs anywhere in the seed.
+      const haystack = JSON.stringify(COURSE_PRACTICE_SETS).toLowerCase();
+      const denylistHits = LEARNING_SET_DENYLIST.filter((bad) => haystack.includes(bad.toLowerCase()));
+      assert.deepEqual(denylistHits, ['جنس'], 'only denylist term present is جنس (grammatical gender)');
+      const withoutKnown = haystack.split('كل اسم له جنس').join('');
+      assert.ok(!withoutKnown.includes('جنس'), 'جنس occurs only inside the known grammatical-gender sentence');
+      assert.ok(!/dme-course\.pages\.dev|\.mp3/i.test(JSON.stringify(COURSE_PRACTICE_SETS)), 'no audio URLs in the seed');
     });
 
     console.log(`\n🎉 UNIFIED GRAMMAR TEST SUMMARY: ${passedCount} passed, ${failedCount} failed, 0 skipped.`);

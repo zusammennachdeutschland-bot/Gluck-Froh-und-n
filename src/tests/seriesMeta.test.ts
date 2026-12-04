@@ -29,7 +29,7 @@ const makeSet = (partial: Record<string, unknown>): Partial<LernstudioSet> =>
 
 // --- Registry completeness ---
 
-assert.equal(SERIES_IDS.length, 7, 'registry holds 7 series ids');
+assert.equal(SERIES_IDS.length, 8, 'registry holds 8 series ids');
 assert.equal(new Set(SERIES_IDS).size, SERIES_IDS.length, 'series ids are unique');
 assert.ok(SERIES_IDS.includes('general'), 'general fallback series is registered');
 assert.deepEqual(
@@ -78,6 +78,54 @@ assert.deepEqual(
   'Schritte has only the grade-10 stage'
 );
 assert.equal(SERIES_META.ping_pong.maxLevel, 'A1', 'Ping Pong caps at A1');
+
+// --- Herr Abdul-rahman course folder (2026-12-04, SETS half of the course) ---
+// The course's practice sets + grammar cards live in their own folder, not
+// inside any book series — the course is a distinct curriculum. Stages are
+// the CEFR levels themselves (A1/A2), so a set's edition is its level.
+
+assert.ok(SERIES_IDS.includes('herr_abdul_rahman'), 'course folder is registered');
+assert.equal(
+  SERIES_IDS.indexOf('herr_abdul_rahman'),
+  SERIES_IDS.length - 2,
+  'course folder sits after the book series, before the general fallback'
+);
+assert.deepEqual(
+  SERIES_META.herr_abdul_rahman.stages.map((s) => s.id),
+  ['A1', 'A2'],
+  'course folder has one stage per CEFR level up to the A2 cap'
+);
+assert.equal(SERIES_META.herr_abdul_rahman.maxLevel, 'A2', 'course folder caps at A2');
+assert.equal(
+  SERIES_META.herr_abdul_rahman.publisher,
+  'Herr Abdul-rahman',
+  'course folder publisher is Herr Abdul-rahman'
+);
+assert.equal(
+  getSetSeriesKey(makeSet({ id: 'course_pset_s301', series: 'herr_abdul_rahman', contentOrigin: 'builtin' })),
+  'herr_abdul_rahman',
+  'a course set routes to the course folder'
+);
+assert.deepEqual(
+  sanitizeSeriesEdition('herr_abdul_rahman', 'A1'),
+  { series: 'herr_abdul_rahman', edition: 'A1' },
+  'A1 edition is a course stage, so it is kept'
+);
+assert.deepEqual(
+  sanitizeSeriesEdition('herr_abdul_rahman', 'A2'),
+  { series: 'herr_abdul_rahman', edition: 'A2' },
+  'A2 edition is a course stage, so it is kept'
+);
+assert.deepEqual(
+  sanitizeSeriesEdition('herr_abdul_rahman', 'B1'),
+  { series: 'herr_abdul_rahman' },
+  'a B1 edition is above the cap, so it is dropped'
+);
+assert.deepEqual(
+  sanitizeSeriesEdition('herr_abdul_rahman', 'A1.1'),
+  { series: 'herr_abdul_rahman' },
+  'a book-stage edition is not a course stage, so it is dropped'
+);
 assert.deepEqual(
   SERIES_META.ping_pong.stages.map((s) => s.id),
   ['vol1', 'vol2', 'vol3'],

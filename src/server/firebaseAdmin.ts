@@ -214,51 +214,68 @@ export class InMemoryAdminFirestore {
   }
 
   collection(name: string) {
-    const store = this.resolveStore(name);
+    return this.buildCollection(this.resolveStore(name), name);
+  }
+
+  /**
+   * Subcollection support for the in-memory mock — no subcollection
+   * exists: the real Admin SDK supports subcollections on any doc
+   * natively, but the mock throws, so a test that needs one fails
+   * loudly instead of silently reading nothing.
+   */
+  private buildCollection(store: Map<string, any>, name: string) {
     const parent = this;
     const baseChain = this.createQueryChain(store);
 
     return {
-      doc: (id: string) => ({
-        id,
-        get: async () => {
-          parent.collectionReadCounts.set(name, (parent.collectionReadCounts.get(name) || 0) + 1);
-          parent.docReadCounts.set(`${name}/${id}`, (parent.docReadCounts.get(`${name}/${id}`) || 0) + 1);
-          const data = store.get(id);
-          return {
-            exists: !!data,
-            id,
-            data: () => (data ? JSON.parse(JSON.stringify(data)) : undefined)
-          };
-        },
-        set: async (data: any, options?: { merge?: boolean }) => {
-          if (parent.shouldFailWrites) {
-            throw new Error(parent.failureErrorMessage);
+      doc: (id: string) => {
+        const ref: any = {
+          id,
+          get: async () => {
+            parent.collectionReadCounts.set(name, (parent.collectionReadCounts.get(name) || 0) + 1);
+            parent.docReadCounts.set(`${name}/${id}`, (parent.docReadCounts.get(`${name}/${id}`) || 0) + 1);
+            const data = store.get(id);
+            return {
+              exists: !!data,
+              id,
+              data: () => (data ? JSON.parse(JSON.stringify(data)) : undefined)
+            };
+          },
+          set: async (data: any, options?: { merge?: boolean }) => {
+            if (parent.shouldFailWrites) {
+              throw new Error(parent.failureErrorMessage);
+            }
+            const existing = store.get(id) || {};
+            const merged = options?.merge ? { ...existing, ...data } : { ...data };
+            store.set(id, JSON.parse(JSON.stringify(merged)));
+            if (name === 'homework_assignments') {
+              invalidateServerAssignmentCache(id);
+            } else if (
+              name === 'homework_short_links' &&
+              merged &&
+              (merged.deleted === true || merged.isActive === false) &&
+              merged.assignmentId
+            ) {
+              invalidateServerAssignmentCache(String(merged.assignmentId));
+            }
+          },
+          delete: async () => {
+            if (parent.shouldFailWrites) {
+              throw new Error(parent.failureErrorMessage);
+            }
+            store.delete(id);
+            if (name === 'homework_assignments') {
+              invalidateServerAssignmentCache(id);
+            }
           }
-          const existing = store.get(id) || {};
-          const merged = options?.merge ? { ...existing, ...data } : { ...data };
-          store.set(id, JSON.parse(JSON.stringify(merged)));
-          if (name === 'homework_assignments') {
-            invalidateServerAssignmentCache(id);
-          } else if (
-            name === 'homework_short_links' &&
-            merged &&
-            (merged.deleted === true || merged.isActive === false) &&
-            merged.assignmentId
-          ) {
-            invalidateServerAssignmentCache(String(merged.assignmentId));
-          }
-        },
-        delete: async () => {
-          if (parent.shouldFailWrites) {
-            throw new Error(parent.failureErrorMessage);
-          }
-          store.delete(id);
-          if (name === 'homework_assignments') {
-            invalidateServerAssignmentCache(id);
-          }
-        }
-      }),
+        };
+        ref.collection = (subName: string) => {
+          throw new Error(
+            `InMemoryAdminFirestore: subcollection ${name}/${id}/${subName} is not supported in tests`
+          );
+        };
+        return ref;
+      },
       where: baseChain.where,
       orderBy: baseChain.orderBy,
       limit: baseChain.limit,
@@ -1215,6 +1232,7 @@ export async function getParentPortalSnapshot(
   if (String(raw.studentId || '') !== cleanId) return null;
   return raw as ParentPortalSnapshotDoc;
 }
+
 
 /**
  * Submissions of ONE student, newest first.

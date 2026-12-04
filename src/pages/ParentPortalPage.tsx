@@ -52,12 +52,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
 import { fetchHomeworkApi, getVercelPublicDomain } from '../shared/firebaseCloudSync';
 import {
-  extractParentPortalLearnLesson,
   extractParentPortalSubPage,
   extractParentPortalTokenFromLocation,
   type ParentPortalSubPage
 } from '../shared/parentPortalToken';
-import { CourseLearnPage } from './CourseLearnPage';
 import { buildShortHomeworkShareUrl } from '../shared/homeworkStorageSync';
 import { filterPortalHomeworkRows } from '../services/parentPortalSnapshotPublisher';
 import { groupPaymentHistoryRows } from '../shared/parentPortalService';
@@ -412,7 +410,6 @@ const T: Record<PortalLang, Record<string, string>> = {
     navHw: 'الواجب',
     navGr: 'الدرجات',
     navAtt: 'الحضور',
-    navLearn: 'تعلّم',
     cycle: 'الحصة',
     cycleOf: 'من',
   },
@@ -495,7 +492,6 @@ const T: Record<PortalLang, Record<string, string>> = {
     navHw: 'Hausaufgaben',
     navGr: 'Noten',
     navAtt: 'Anwesenheit',
-    navLearn: 'Lernen',
     cycle: 'Stunde',
     cycleOf: 'von',
   },
@@ -578,7 +574,6 @@ const T: Record<PortalLang, Record<string, string>> = {
     navHw: 'Homework',
     navGr: 'Grades',
     navAtt: 'Attendance',
-    navLearn: 'Learn',
     cycle: 'Lesson',
     cycleOf: 'of',
   }
@@ -1752,18 +1747,6 @@ export const ParentPortalPage: React.FC = () => {
       {activeTab === 'homework' ? homeworkSection : null}
       {activeTab === 'attendance' ? attendanceSection : null}
       {activeTab === 'recordings' ? recordingsSection : null}
-      {activeTab === 'learn' && token ? (
-        <CourseLearnPage
-          token={token}
-          studentId={currentStudentIdRef.current}
-          lang={uiLang}
-          accentHex={currentAccentHex}
-          initialLesson={extractParentPortalLearnLesson(
-            window.location.pathname,
-            window.location.hash
-          )}
-        />
-      ) : null}
 
       <p className="pp-updated">
         {t.updated}: {dto.lastUpdatedAt ? formatDateTime(dto.lastUpdatedAt, uiLang) : '—'}{' '}
@@ -1805,9 +1788,6 @@ export const ParentPortalPage: React.FC = () => {
         </button>
         <button type="button" className={activeTab === 'attendance' ? 'on' : ''} aria-current={activeTab === 'attendance' ? 'page' : undefined} onClick={() => goToTab('attendance')}>
           {t.navAtt}
-        </button>
-        <button type="button" className={activeTab === 'learn' ? 'on' : ''} aria-current={activeTab === 'learn' ? 'page' : undefined} onClick={() => goToTab('learn')}>
-          {t.navLearn}
         </button>
       </nav>
     </>

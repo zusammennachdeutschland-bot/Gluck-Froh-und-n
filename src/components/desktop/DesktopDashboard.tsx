@@ -3,7 +3,6 @@ import { InspirationCardWidget } from '../InspirationCardWidget';
 import { TodaysProgressTimeline } from '../TodaysProgressTimeline';
 import { SmartDailySummaryWidget } from '../SmartDailySummaryWidget';
 import { HomeworkFollowUpWidget } from '../HomeworkFollowUpWidget';
-import { MorningConfirmButton } from '../MorningConfirmButton';
 import { AppUpdateBanner } from '../AppUpdateBanner';
 import { TomorrowsLessonsWidget } from '../TomorrowsLessonsWidget';
 import { AvailableTodayWidget } from '../AvailableTodayWidget';
@@ -26,8 +25,8 @@ export const DesktopDashboard: React.FC = () => {
         {/* New-version alert banner (local, teacher-only) */}
         <AppUpdateBanner />
 
-        {/* Morning Button: confirm today's lesson times with parents */}
-        <MorningConfirmButton />
+        {/* Morning confirm icon lives in the timeline header
+            (TodaysProgressTimeline), not as a bar here. */}
 
         {/* Today's Progress Timeline */}
         <TodaysProgressTimeline />

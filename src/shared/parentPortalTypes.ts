@@ -103,7 +103,7 @@ export interface ParentPortalSnapshotDoc {
     groupName: string;
     /**
      * Student.grade (GradeLevel) as published by the teacher-side snapshot
-     * publisher (Phase 1, course identity). Optional: old snapshots lack
+     * publisher. Optional: old snapshots lack
      * it — all readers must treat it as possibly undefined. A CEFR value
      * (A1..C2) means the student has no school grade.
      */

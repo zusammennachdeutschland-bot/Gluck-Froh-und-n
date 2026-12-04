@@ -30,13 +30,6 @@ const PRUNABLE_FILES = [
   'pwa-192x192.png',
   'pwa-maskable-512x512.png',
   path.join('assets', 'brand', 'teacher-crest-logo.png'),
-  // Phase 1 (portal course): the course lazy chunk is portal-only (the
-  // "تعلّم" route is hidden from the teacher app) — keep it out of the APK.
-  // Mirrors the ':!course-app.js:!course-app.css' entries in
-  // android/app/build.gradle's aaptOptions.ignoreAssetsPattern; the web
-  // build in dist/ is untouched.
-  path.join('assets', 'course-app.js'),
-  path.join('assets', 'course-app.css'),
   // Dead game art: magic_chest_closed.webp is unreferenced anywhere in
   // src/ (only magic_chest_open is used, in LernstudioClassroomBoard.tsx)
   // and has 0 mentions in asset_provenance.json. The source file was
@@ -48,46 +41,6 @@ const PRUNABLE_FILES = [
 ];
 
 const PRUNABLE_DIRS = ['icons'];
-
-// Course-only images (portal course; the course never runs in the APK):
-// vite emits imported images as hashed files (assets/[name]-[hash].[ext]),
-// so exact names cannot be listed — match by basename prefix instead.
-// The prefixes are derived from the course source files themselves, so a
-// future course image is pruned automatically:
-//   - src/course/img/*  (scene-*, t-morning, t-evening, t-day, t-col-*, t-food-*)
-//   - src/course/emo/*  (all emoji pngs, e.g. 1f50a, 23f1, 270f)
-//   - src/course/logo.png
-// `t-day.jpg` is pruned too (2026-12-04): verified course-only — the only
-// reference is the course's own `src/course/App.tsx:10` import. The
-// earlier "teacher dashboard image" claim was a false positive (a
-// "last-day" comment in dashboardStatsUtils.ts). If a course image ever
-// becomes used by teacher-app code, src/tests/courseCsp.test.ts fails
-// loudly (dead-reference guard) — add it to a keep set instead of
-// silently shipping it.
-const COURSE_IMAGE_SOURCE_DIRS = [
-  path.join(__dirname, '../src/course/img'),
-  path.join(__dirname, '../src/course/emo'),
-];
-const COURSE_IMAGE_EXTRA_FILES = [path.join(__dirname, '../src/course/logo.png')];
-
-function getCourseImageBasenamePrefixes() {
-  const prefixes = new Set();
-  for (const dir of COURSE_IMAGE_SOURCE_DIRS) {
-    if (!fs.existsSync(dir)) continue;
-    for (const entry of fs.readdirSync(dir)) {
-      const ext = path.extname(entry);
-      if (!ext) continue;
-      prefixes.add(`${path.basename(entry, ext)}-`);
-    }
-  }
-  for (const file of COURSE_IMAGE_EXTRA_FILES) {
-    const base = path.basename(file);
-    prefixes.add(`${path.basename(base, path.extname(base))}-`);
-  }
-  return [...prefixes].sort();
-}
-
-const COURSE_IMAGE_BASENAME_PREFIXES = getCourseImageBasenamePrefixes();
 
 function getPathBytes(targetPath) {
   if (!fs.existsSync(targetPath)) return 0;
@@ -128,23 +81,6 @@ function pruneAndroidWebAssets(baseDir = ANDROID_PUBLIC_DIR) {
     }
   }
 
-  // Hashed course-only images: delete emitted files directly under
-  // assets/ whose basename starts with a course source-image prefix
-  // (see COURSE_IMAGE_BASENAME_PREFIXES above). Flat scan only — the
-  // emitted images land flat in assets/; nested dirs are untouched.
-  const assetsDir = path.join(baseDir, 'assets');
-  if (fs.existsSync(assetsDir) && fs.statSync(assetsDir).isDirectory()) {
-    for (const entry of fs.readdirSync(assetsDir)) {
-      const full = path.join(assetsDir, entry);
-      if (!fs.statSync(full).isFile()) continue;
-      if (COURSE_IMAGE_BASENAME_PREFIXES.some((prefix) => entry.startsWith(prefix))) {
-        savedBytes += fs.statSync(full).size;
-        fs.unlinkSync(full);
-        removedCount += 1;
-      }
-    }
-  }
-
   return { removedCount, savedBytes };
 }
 
@@ -160,6 +96,4 @@ module.exports = {
   pruneAndroidWebAssets,
   PRUNABLE_FILES,
   PRUNABLE_DIRS,
-  COURSE_IMAGE_BASENAME_PREFIXES,
-  getCourseImageBasenamePrefixes,
 };

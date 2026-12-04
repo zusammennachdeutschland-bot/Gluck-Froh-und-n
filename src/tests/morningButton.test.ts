@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   buildQueueMessageForStudent,
   buildMorningReminderMessage,
@@ -420,5 +423,35 @@ assert.ok(
   threeMsg.indexOf('Abdelrahman Mourad Hamed') < threeMsg.indexOf('Karim Mourad Hamed'),
   'Three children must read in time order despite shuffled entry order'
 );
+
+// Test 12: Morning button is a small icon in the timeline header (Abdo
+// 2026-12-04): the old full-width 52px bar is gone; a 44px icon-only Send
+// button with a remaining-count badge lives in the "HEUTIGE LEKTIONEN"
+// card header, top-right. Behaviour unchanged — it still opens the queue
+// in morningMode and still hides once every sendable parent is confirmed
+// (hide rule pinned by Test 10 above). Source-text pins (this suite runs
+// in node without a React renderer).
+const testRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const readSrc = (rel: string): string => readFileSync(join(testRoot, rel), 'utf8');
+const morningBtnSrc = readSrc('src/components/MorningConfirmButton.tsx');
+const timelineSrc = readSrc('src/components/TodaysProgressTimeline.tsx');
+const appSrc = readSrc('src/App.tsx');
+const desktopSrc = readSrc('src/components/desktop/DesktopDashboard.tsx');
+assert.ok(morningBtnSrc.includes('w-11 h-11'), 'Morning button must be a 44px icon button');
+assert.ok(!morningBtnSrc.includes('h-[52px]'), 'Old full-width 52px bar must be gone');
+assert.ok(!morningBtnSrc.includes('w-full'), 'Morning button must not be full-width anymore');
+assert.ok(morningBtnSrc.includes("import { Send } from 'lucide-react'"), 'Morning button must use the Send (paper-plane) icon');
+assert.ok(!morningBtnSrc.includes('Sunrise'), 'Old Sunrise icon must be gone');
+assert.ok(morningBtnSrc.includes('aria-label={label}'), 'Icon-only button must carry an aria-label');
+assert.ok(morningBtnSrc.includes('{remaining}'), 'Button must show the remaining count in its badge');
+assert.ok(morningBtnSrc.includes('if (done) return null'), 'Button must still hide itself once everything is confirmed');
+assert.ok(timelineSrc.includes("import { MorningConfirmButton } from './MorningConfirmButton'"), 'Timeline must import the morning button');
+assert.ok(timelineSrc.includes('<MorningConfirmButton />'), 'Timeline header must render the morning button');
+assert.ok(
+  timelineSrc.indexOf('<MorningConfirmButton />') > timelineSrc.indexOf('{/* Timeline Header */}'),
+  'Morning button must sit inside the timeline header, not above the card'
+);
+assert.ok(!appSrc.includes('<MorningConfirmButton />'), 'Mobile Home must not render the old standalone bar');
+assert.ok(!desktopSrc.includes('<MorningConfirmButton />'), 'Desktop dashboard must not render the old standalone bar');
 
 console.log('✅ All Morning Button Unit Tests Passed Successfully!');

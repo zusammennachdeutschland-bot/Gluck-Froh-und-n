@@ -1563,99 +1563,6 @@ app.post('/api/parent/resolve', async (req, res) => {
   }
 });
 
-// ============================================================================
-// PARENT PORTAL — COURSE IDENTITY — POST /api/parent/course-identity
-// ============================================================================
-// Phase 1 (portal course integration): the portal "تعلّم" page calls this
-// with the same token to learn WHO the child is before loading the course
-// (the course itself reads identity from window.__ER4_COURSE, never from
-// this endpoint directly). Mirrors POST /api/parent/resolve: token arrives
-// in the JSON body (never path/query); invalid / unknown / revoked token,
-// a studentId not on the token, or a missing snapshot all return the SAME
-// uniform 404 (no oracle). No caching: the reads are at most 2 Firestore
-// gets, and freshness matters when the parent switches children on a
-// family token. The response is an allowlist of exactly five fields —
-// NO token, NO phone numbers, NO finance, NO meeting links, NO other
-// student data. Sits under /api/parent so the 60/min/IP rate limiter
-// (app.use('/api/parent')) covers it. Firestore errors → the same generic
-// 500 'unavailable' message resolve uses, never internals.
-app.post('/api/parent/course-identity', async (req, res) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-
-  const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
-  if (!token) {
-    return res.status(404).json(PARENT_PORTAL_NOT_FOUND);
-  }
-  // Optional second step: the parent picked one child of a family token.
-  const requestedStudentId =
-    typeof req.body?.studentId === 'string' ? req.body.studentId.trim() : '';
-  let resolved: Awaited<ReturnType<typeof getParentPortalToken>>;
-  try {
-    resolved = await getParentPortalToken(token);
-  } catch (err) {
-    console.error('Parent portal course-identity token lookup failed:', err);
-    return res.status(500).json({ error: 'تعذر تحميل البوابة الآن — حاول مرة أخرى.', status: 'unavailable' });
-  }
-  if (resolved.status !== 'resolved' || !resolved.doc) {
-    return res.status(404).json(PARENT_PORTAL_NOT_FOUND);
-  }
-  // A studentId NOT on this token returns the same uniform 404 as an
-  // unknown token — the caller must never learn which ids a token covers.
-  const familyIds = getFamilyStudentIds(resolved.doc);
-  if (requestedStudentId && !familyIds.includes(requestedStudentId)) {
-    return res.status(404).json(PARENT_PORTAL_NOT_FOUND);
-  }
-  const targetStudentId = requestedStudentId || familyIds[0];
-  let snapshot: Awaited<ReturnType<typeof getParentPortalSnapshot>>;
-  try {
-    snapshot = await getParentPortalSnapshot(targetStudentId);
-  } catch (err) {
-    console.error('Parent portal course-identity snapshot lookup failed:', err);
-    return res.status(500).json({ error: 'تعذر تحميل البوابة الآن — حاول مرة أخرى.', status: 'unavailable' });
-  }
-  // Unlike resolve (which returns an EMPTY DTO when no snapshot exists
-  // yet), identity without a snapshot is useless — there is no name or
-  // grade to identify the child with — so a missing snapshot is the same
-  // uniform 404 as an unknown token.
-  if (!snapshot) {
-    return res.status(404).json(PARENT_PORTAL_NOT_FOUND);
-  }
-  // Grade / level rule (Phase 1): grade comes from snapshot.student.grade
-  // (published by the teacher-side snapshot publisher from Student.grade;
-  // old snapshots lack it — treat as possibly undefined). A CEFR grade
-  // (A1..C2) means the student has NO school grade: it becomes the course
-  // level and grade is null. A school grade ('Grade N', 'Klasse 5', ...)
-  // is returned as-is and level falls back to the snapshot's recorded
-  // level. Neither → level null (the child self-selects a level on first
-  // visit, per the Phase 0 walk decision).
-  const CEFR_LEVELS = new Set(['A1', 'A2', 'B1', 'B2', 'C1', 'C2']);
-  const rawGrade =
-    typeof snapshot.student?.grade === 'string' ? snapshot.student.grade.trim() : '';
-  const snapshotLevel =
-    typeof snapshot.level?.current === 'string' ? snapshot.level.current.trim() : '';
-  const isCefrGrade = rawGrade !== '' && CEFR_LEVELS.has(rawGrade);
-  const grade: string | null = isCefrGrade ? null : rawGrade || null;
-  const level: string | null = isCefrGrade ? rawGrade : snapshotLevel || null;
-  // B1/B2 unlocks (W5): the teacher-side publisher copies the student's
-  // unlocks from the teacher's local store into the snapshot, so the
-  // parent's browser learns them here — the parent never shares the
-  // teacher's localStorage. Snapshots published before the field existed
-  // lack it → [] (locked). Only 'B1'/'B2' values survive: the stored
-  // shape is never trusted blindly.
-  const openCourseLevels: ('B1' | 'B2')[] = Array.isArray(snapshot.openCourseLevels)
-    ? snapshot.openCourseLevels.filter((l): l is 'B1' | 'B2' => l === 'B1' || l === 'B2')
-    : [];
-  return res.json({
-    studentId: targetStudentId,
-    studentName: String(snapshot.student?.name || ''),
-    grade,
-    level,
-    openCourseLevels
-  });
-});
-
 // PARENT PORTAL — B6 "I paid" (POST /api/parent/confirm-payment +
 // teacher list/handle endpoints below)
 // ============================================================================
@@ -2294,6 +2201,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
   }
 
   dto.homework = [...rowsByAssignmentId.values(), ...openRows];
+
   return dto;
 }
 

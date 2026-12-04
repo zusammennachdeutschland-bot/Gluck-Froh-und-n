@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Sunrise } from 'lucide-react';
+import { Send } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
 import { getLocalDateStr } from '../utils/timeUtils';
@@ -22,12 +22,14 @@ import {
  * primary button in the program, blue by default, follows the teacher's
  * chosen accent and dark mode.
  *
- * Size (approved home-top redesign, 2026-12-01): SLIM — exactly 52px
- * tall, one line only (whitespace-nowrap + truncate), same colour and
- * same text as before. The old tall (~88px) button wrapped to two lines
- * and dominated the top of Home; the slim bar keeps the same behaviour
- * (opens the dispatch queue in morning mode, hides when all confirmed).
- *
+ * Size (Abdo 2026-12-04): ICON-ONLY — a single 44px button (his legibility
+ * rule) that lives in the "HEUTIGE LEKTIONEN" card header, top-right
+ * (TodaysProgressTimeline renders it there; App.tsx / DesktopDashboard no
+ * longer render the old full-width bar). Paper-plane (Send) icon, app accent
+ * background, with a small red count badge showing how many confirmations
+ * remain. Icons-only per his design rule — no text label on the button
+ * (aria-label + title carry the meaning for screen readers / hover).
+ * The old slim full-width bar (52px, 2026-12-01) is gone.
  * Visibility: the button hides itself for the rest of the day once there
  * is nothing left to confirm — every sendable parent has a morning
  * confirmation recorded, or no confirmable lesson is left today
@@ -85,21 +87,27 @@ export const MorningConfirmButton: React.FC = () => {
 
   if (done) return null;
 
+  // Icon-only: the label lives in aria-label + title (screen readers /
+  // hover) — no visible text on the button, per the icons-only rule.
+  const label = _t(
+    `تأكيد مواعيد اليوم • ${remaining} متبقية`,
+    `Confirm Today's Lessons • ${remaining} remaining`,
+    `Heutige Termine bestätigen • ${remaining} übrig`
+  );
+
   return (
     <>
       <button
         type="button"
         onClick={() => setIsOpen(true)}
         style={{ backgroundColor: 'var(--primary)' }}
-        className="w-full hover:brightness-110 text-white rounded-xl h-[52px] px-3 shadow-md font-sans flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.98] whitespace-nowrap overflow-hidden"
+        className="relative w-11 h-11 shrink-0 rounded-xl text-white shadow-md hover:brightness-110 flex items-center justify-center cursor-pointer transition-all active:scale-95"
+        title={label}
+        aria-label={label}
       >
-        <Sunrise className="w-5 h-5 shrink-0" />
-        <span className="text-sm font-black truncate min-w-0">
-          {_t(
-            `🌅 تأكيد مواعيد اليوم • ${remaining} متبقية`,
-            `🌅 Confirm Today's Lessons • ${remaining} remaining`,
-            `🌅 Heutige Termine bestätigen • ${remaining} übrig`
-          )}
+        <Send className="w-5 h-5 shrink-0" />
+        <span className="absolute -top-1.5 -end-1.5 min-w-5 h-5 px-1 rounded-full bg-red-500 text-white text-[11px] leading-none font-black flex items-center justify-center shadow">
+          {remaining}
         </span>
       </button>
 
