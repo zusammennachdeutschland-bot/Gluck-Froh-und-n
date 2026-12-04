@@ -72,7 +72,8 @@ import { fileURLToPath } from 'node:url';
 import {
   buildParentPortalSnapshotForStudent,
   clampSnapshotToRules,
-  filterPortalHomeworkRows
+  filterPortalHomeworkRows,
+  stripFeedbackGreeting
 } from '../services/parentPortalSnapshotPublisher';
 import expressApp from '../api/expressApp';
 import {
@@ -2567,5 +2568,78 @@ try {
   tdDb.clear();
   tdServer.close();
 }
+
+// --- Feedback greeting strip (Abdo 2026-12-04: "شيل السلام و التحية من
+// راي المعلم في البورتال") -----------------------------------------------
+// The generated Arabic feedback always opens with a greeting
+// ("السلام عليكم…" + ": ") — the portal note must start at the sentence.
+// The WhatsApp report message keeps its greeting (it reads
+// generatedFeedback directly, never through the publisher).
+check('PP-FB-GREET-1: male opener stripped, sentence kept', () => {
+  assert.equal(
+    stripFeedbackGreeting(
+      'السلام عليكم ورحمة الله وبركاته، حابب أطمن حضرتك على أداء البطل في حصة النهارده: كان ممتازاً في النطق والمشاركة.'
+    ),
+    'كان ممتازاً في النطق والمشاركة.'
+  );
+});
+
+check('PP-FB-GREET-2: female opener with parenthetical greeting stripped', () => {
+  assert.equal(
+    stripFeedbackGreeting(
+      'السلام عليكم يا فندم (صباح الخير)، بخصوص حصة النهارده ومستوى الشاطرة: شاركت بشكل رائع.'
+    ),
+    'شاركت بشكل رائع.'
+  );
+});
+
+check('PP-FB-GREET-3: text without a greeting is unchanged (de + ar)', () => {
+  assert.equal(
+    stripFeedbackGreeting('Er war heute sehr aktiv und hat gut mitgemacht.'),
+    'Er war heute sehr aktiv und hat gut mitgemacht.'
+  );
+  assert.equal(
+    stripFeedbackGreeting('كان ممتازاً في النطق والمشاركة.'),
+    'كان ممتازاً في النطق والمشاركة.'
+  );
+});
+
+check('PP-FB-GREET-4: opener-only or colon-less text keeps the original', () => {
+  const openerOnly = 'السلام عليكم ورحمة الله وبركاته: ';
+  assert.equal(stripFeedbackGreeting(openerOnly), openerOnly);
+  const noColon = 'السلام عليكم ورحمة الله وبركاته';
+  assert.equal(stripFeedbackGreeting(noColon), noColon);
+});
+
+check('PP-FB-GREET-5: snapshot feedback text has no greeting (closer kept)', () => {
+  const lessons = [
+    makeLesson({
+      id: 'l-fb-greet',
+      date: '2026-12-03',
+      report: {
+        studentPerformance: {
+          [STUDENT_ID]: {
+            generatedFeedback: {
+              parent:
+                'السلام عليكم ورحمة الله وبركاته، حابب أطمن حضرتك على أداء البطل في حصة النهارده: كان ممتازاً في النطق والمشاركة.\nبالتوفيق دائماً.'
+            }
+          }
+        }
+      } as any
+    })
+  ];
+  const snap = buildParentPortalSnapshotForStudent(
+    student,
+    cycleGroup,
+    lessons,
+    [cycleGroup],
+    [],
+    []
+  );
+  assert.equal(
+    snap.feedback?.text,
+    'كان ممتازاً في النطق والمشاركة.\nبالتوفيق دائماً.'
+  );
+});
 
 console.log(`\n🎉 ALL PARENT PORTAL SUB-PAGE TESTS PASSED (${passed} checks)!`);

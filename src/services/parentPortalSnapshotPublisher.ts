@@ -230,6 +230,28 @@ export function clampSnapshotToRules(snapshot: ParentPortalSnapshotDoc): ParentP
   };
 }
 
+/**
+ * Strip the leading greeting from a generated teacher-feedback text for
+ * the parent portal ("آخر ملاحظة من المعلم"). The Arabic generator always
+ * opens with "السلام عليكم…" and ends the opener with ": " (see
+ * feedbackGenerator.ts getArabicOpenersMale/Female, 7+7) — the portal
+ * note should start at the sentence, not at the greeting. German/English
+ * feedback has no opener, so it passes through unchanged. The WhatsApp
+ * report message keeps its greeting: it reads generatedFeedback directly
+ * and never goes through here. Never returns empty: if stripping would
+ * leave nothing (opener-only text, or no ": " to cut at), the original
+ * text is returned unchanged.
+ */
+export function stripFeedbackGreeting(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('السلام')) return text;
+  const idx = trimmed.indexOf(': ');
+  if (idx === -1) return text;
+  const rest = trimmed.slice(idx + 2).trim();
+  if (!rest) return text;
+  return rest;
+}
+
 export function buildParentPortalSnapshotForStudent(
   student: Student,
   group: Group | undefined,
@@ -563,7 +585,11 @@ export function buildParentPortalSnapshotForStudent(
     const text =
       typeof fb === 'string' ? fb : typeof fb?.parent === 'string' ? fb.parent : '';
     if (text.trim()) {
-      feedback = { text: text.trim() };
+      // Abdo 2026-12-04: no greeting in the portal note — the generated
+      // Arabic feedback opens with "السلام عليكم…: " and the portal shows
+      // the note bare. The WhatsApp report reads generatedFeedback
+      // directly, so its greeting is untouched.
+      feedback = { text: stripFeedbackGreeting(text.trim()) };
       break;
     }
   }
