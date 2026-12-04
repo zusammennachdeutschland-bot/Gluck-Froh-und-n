@@ -44,6 +44,7 @@ import type {
   TeacherCommandStatus,
   TeacherCommandType,
   CreateLearningSetWord,
+  SetWordInput,
 } from '../shared/teacherCommands';
 import { TEACHER_COMMANDS_COLLECTION, TYPE_LABELS_AR } from '../shared/teacherCommands';
 import type { GradeLevel, Group, GroupScheduleSlot, GroupWeeklySession, Lesson, PaymentRecord, Student, TeacherProfile } from '../types';
@@ -1564,6 +1565,336 @@ async function execCreateLearningSet(
 }
 
 /* ------------------------------------------------------------------ */
+/* 17b. Sets CRUD via MCP: create_set / update_set / add_set_words /  */
+/*      update_set_word / delete_set_word (W4)                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * W4 note on payload shapes: the sibling worker owns the 5 new payload
+ * shapes in src/shared/teacherCommands.ts, but they are NOT in this
+ * base clone (push-20: only the 21 types exist there). The interfaces
+ * below therefore use the brief's field names verbatim; if the sibling's
+ * shapes differ at merge, the brief's field names win and the coordinator
+ * must re-point these executors. The dispatch cases below cast the new
+ * type strings for the same reason — the whitelist lives in the shared
+ * contract, not here.
+ *
+ * Set-source wiring (verified, no listener/App.tsx change needed):
+ * App.tsx builds teacherCommandContext with `app: appContextValue`, and
+ * the AppContext value carries BOTH `lernstudioSets` (the live array)
+ * and `saveLernstudioSet` — so the existing getLernstudioSets(ctx)
+ * helper (overrides.getLernstudioSets ?? app.lernstudioSets) already
+ * reads sets in production. getSetsSource() below is the same lookup
+ * but returns null (instead of []) when NO source exists at all, so the
+ * executors can fail honestly instead of reporting a live set missing.
+ * saveLernstudioSet upserts by id (AppContext ~1311: find by id, else
+ * append) and persists locally + P2P notify; sets are NEVER Firestore.
+ */
+
+type SetGradeResolution =
+  | { ok: true; level: 'A1' | 'A2'; grade?: string }
+  | { ok: false; reason: string };
+
+/** Same grade/level rule as validateLearningSetInput, shared by create/update. */
+function resolveSetGradeLevel(raw: unknown): SetGradeResolution {
+  const grade = typeof raw === 'string' ? raw.trim() : '';
+  if (!grade) return { ok: false, reason: 'مستوى/جريد السيت غير معروف.' };
+  if (grade === 'A1' || grade === 'A2') return { ok: true, level: grade };
+  if (grade === 'B1' || grade === 'B2' || grade === 'C1' || grade === 'C2') {
+    return { ok: false, reason: 'مستوى B1 أو أعلى مرفوض — البرنامج للأطفال حتى A2 كحد أقصى.' };
+  }
+  if (SCHOOL_GRADES.includes(grade)) return { ok: true, level: 'A1', grade };
+  return { ok: false, reason: 'مستوى/جريد السيت غير معروف.' };
+}
+
+/**
+ * Pure validator for add_set_words input. Intentionally standalone:
+ * validateLearningSetInput must NOT be modified, so the small denylist
+ * loop is duplicated here (same messages, but over `german`/`arabic`
+ * instead of `de`/`ar`).
+ */
+export function validateSetWordsInput(words: unknown): LearningSetValidationResult {
+  if (!Array.isArray(words)) return { ok: false, reason: 'قائمة الكلمات مطلوبة.' };
+  if (words.length === 0) return { ok: false, reason: 'لا توجد كلمات للإضافة.' };
+  if (words.length > 200) {
+    return { ok: false, reason: 'عدد الكلمات كبير جداً — الحد الأقصى 200 كلمة للأمر الواحد.' };
+  }
+  for (const w of words as Array<Partial<SetWordInput>>) {
+    const de = typeof w?.german === 'string' ? w.german.trim() : '';
+    if (!de) return { ok: false, reason: 'كل كلمة تحتاج نصاً ألمانياً (german).' };
+    const ar = typeof w?.arabic === 'string' ? w.arabic : '';
+    const haystack = `${de}\n${ar}`.toLowerCase();
+    const hit = LEARNING_SET_DENYLIST.find((bad) => haystack.includes(bad.toLowerCase()));
+    if (hit) return { ok: false, reason: `محتوى غير مناسب للأطفال — تم رفض كلمة تحتوي على «${hit}».` };
+  }
+  return { ok: true };
+}
+
+/** Set saver, same fallback chain as execCreateLearningSet. */
+function getSetSaver(
+  ctx: TeacherCommandContext,
+): ((set: LernstudioSet, opts?: { silent?: boolean }) => void) | undefined {
+  const overrides = getOverrides(ctx);
+  return (
+    overrides.saveLernstudioSet ??
+    getAppField<(s: LernstudioSet, o?: { silent?: boolean }) => void>(ctx, 'saveLernstudioSet')
+  );
+}
+
+/**
+ * Live set list, or null when NO set source is wired at all (neither the
+ * overrides getter nor the app's lernstudioSets array). An empty-but-live
+ * list returns [] — only a missing source returns null.
+ */
+function getSetsSource(ctx: TeacherCommandContext): LernstudioSet[] | null {
+  const overrides = getOverrides(ctx);
+  if (overrides.getLernstudioSets) return overrides.getLernstudioSets();
+  const sets = getAppField<LernstudioSet[]>(ctx, 'lernstudioSets');
+  return Array.isArray(sets) ? sets : null;
+}
+
+/** Live sets only — deleted/archived sets are treated as missing (never upserted). */
+function findLiveSet(sets: LernstudioSet[], id: string): LernstudioSet | undefined {
+  if (!id) return undefined;
+  return sets.find((s) => s.id === id && !s.deleted && !s.isArchived);
+}
+
+/**
+ * Next `_itN` number: past the highest existing numeric `_itN` suffix
+ * AND past items.length, so an id is never reused after a deletion.
+ */
+function nextItemNumber(set: LernstudioSet): number {
+  let max = set.items.length;
+  for (const it of set.items) {
+    const m = /_it(\d+)$/.exec(it.id);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return max + 1;
+}
+
+/** One SetWordInput -> LernstudioItem (article parse + explicit-article-wins, like create_learning_set). */
+function setWordToItem(w: SetWordInput, id: string): LernstudioItem {
+  const { german, article } = parseArticle(w.german);
+  const explicit = (w.article || '').trim().toLowerCase();
+  const resolvedArticle =
+    explicit === 'der' || explicit === 'die' || explicit === 'das' ? explicit : article;
+  const sentence = (w.sentence || '').trim();
+  const emoji = (w.emoji || '').trim();
+  return {
+    id,
+    german,
+    arabic: (w.arabic || '').trim(),
+    ...(resolvedArticle ? { article: resolvedArticle } : {}),
+    ...(sentence ? { exampleSentenceGerman: sentence } : {}),
+    ...(emoji ? { emoji } : {}),
+  };
+}
+
+function asTrimmed(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const t = value.trim();
+  return t ? t : null;
+}
+
+async function execCreateSet(
+  payload: TeacherCommandPayloads['create_set'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const title = asTrimmed(payload.name);
+  if (!title) return fail('اسم السيت مطلوب.');
+  if (title.length > 300) return fail('اسم السيت طويل جداً (الحد الأقصى 300 حرف).');
+  const topic = asTrimmed(payload.lesson);
+  if (!topic) return fail('موضوع/درس السيت مطلوب.');
+  const resolved = resolveSetGradeLevel(payload.grade);
+  if (resolved.ok === false) return fail(resolved.reason);
+  const saver = getSetSaver(ctx);
+  if (!saver) return fail('تعذر حفظ السيت — مسار حفظ السيتات غير متاح.');
+  const setId = `set_mcp_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const set: LernstudioSet = {
+    id: setId,
+    title,
+    level: resolved.level,
+    topic,
+    ...(resolved.grade ? { grade: resolved.grade } : {}),
+    difficulty: 'easy',
+    setKind: 'vocab',
+    contentOrigin: 'teacher_created',
+    items: [],
+    createdAt: new Date().toISOString(),
+    updatedAt: Date.now(),
+  };
+  saver(set, { silent: true });
+  return { ok: true, message: `تم إنشاء السيت «${title}» (id: ${setId}).` };
+}
+
+async function execUpdateSet(
+  payload: TeacherCommandPayloads['update_set'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const sets = getSetsSource(ctx);
+  if (!sets) return fail('تعذر الوصول للسيتات — مسار قراءة السيتات غير متاح.');
+  const set = findLiveSet(sets, typeof payload.setId === 'string' ? payload.setId : '');
+  if (!set) return fail('السيت غير موجود.');
+  const next: LernstudioSet = { ...set, items: [...set.items] };
+  let changed = false;
+  if (payload.name !== undefined) {
+    const title = asTrimmed(payload.name);
+    if (!title) return fail('اسم السيت مطلوب.');
+    if (title.length > 300) return fail('اسم السيت طويل جداً (الحد الأقصى 300 حرف).');
+    if (title !== set.title) {
+      next.title = title;
+      changed = true;
+    }
+  }
+  if (payload.grade !== undefined) {
+    const resolved = resolveSetGradeLevel(payload.grade);
+    if (resolved.ok === false) return fail(resolved.reason);
+    if (resolved.level !== set.level) {
+      next.level = resolved.level;
+      changed = true;
+    }
+    if ((resolved.grade ?? undefined) !== set.grade) {
+      if (resolved.grade) next.grade = resolved.grade;
+      else delete next.grade;
+      changed = true;
+    }
+  }
+  if (payload.lesson !== undefined) {
+    const topic = asTrimmed(payload.lesson);
+    if (!topic) return fail('موضوع/درس السيت مطلوب.');
+    if (topic !== set.topic) {
+      next.topic = topic;
+      changed = true;
+    }
+  }
+  if (!changed) {
+    return {
+      ok: true,
+      message: `السيت «${set.title}» كما هو بالفعل (${set.items.length} كلمة) — لا يوجد تغيير.`,
+    };
+  }
+  const saver = getSetSaver(ctx);
+  if (!saver) return fail('تعذر حفظ السيت — مسار حفظ السيتات غير متاح.');
+  next.updatedAt = Date.now();
+  saver(next, { silent: true });
+  return { ok: true, message: `تم تعديل السيت «${next.title}» (${next.items.length} كلمة).` };
+}
+
+async function execAddSetWords(
+  payload: TeacherCommandPayloads['add_set_words'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const sets = getSetsSource(ctx);
+  if (!sets) return fail('تعذر الوصول للسيتات — مسار قراءة السيتات غير متاح.');
+  const set = findLiveSet(sets, typeof payload.setId === 'string' ? payload.setId : '');
+  if (!set) return fail('السيت غير موجود.');
+  const validation = validateSetWordsInput(payload.words);
+  if (validation.ok === false) return fail(validation.reason);
+  const saver = getSetSaver(ctx);
+  if (!saver) return fail('تعذر حفظ السيت — مسار حفظ السيتات غير متاح.');
+  let n = nextItemNumber(set);
+  const newItems = (payload.words as SetWordInput[]).map((w) => setWordToItem(w, `${set.id}_it${n++}`));
+  saver({ ...set, items: [...set.items, ...newItems], updatedAt: Date.now() }, { silent: true });
+  return {
+    ok: true,
+    message: `تمت إضافة ${newItems.length} كلمة إلى السيت «${set.title}» — أول كلمة: ${newItems[0].german}.`,
+  };
+}
+
+async function execUpdateSetWord(
+  payload: TeacherCommandPayloads['update_set_word'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const sets = getSetsSource(ctx);
+  if (!sets) return fail('تعذر الوصول للسيتات — مسار قراءة السيتات غير متاح.');
+  const set = findLiveSet(sets, typeof payload.setId === 'string' ? payload.setId : '');
+  if (!set) return fail('السيت غير موجود.');
+  const idx = set.items.findIndex((it) => it.id === payload.wordId);
+  if (idx === -1) return fail('الكلمة غير موجودة.');
+  const item = set.items[idx];
+  const hasGerman = payload.german !== undefined;
+  const hasArabic = payload.arabic !== undefined;
+  const hasArticle = payload.article !== undefined;
+  const hasSentence = payload.sentence !== undefined;
+  const hasEmoji = payload.emoji !== undefined;
+  if (!hasGerman && !hasArabic && !hasArticle && !hasSentence && !hasEmoji) {
+    return { ok: true, message: `الكلمة «${item.german}» كما هي — لا يوجد تغيير.` };
+  }
+  let newGerman = item.german;
+  let newArticle = item.article;
+  if (hasGerman) {
+    const raw = asTrimmed(payload.german);
+    if (!raw) return fail('النص الألماني للكلمة مطلوب.');
+    const parsed = parseArticle(raw);
+    newGerman = parsed.german;
+    newArticle = parsed.article;
+  }
+  let newArabic = item.arabic;
+  if (hasArabic) {
+    if (typeof payload.arabic !== 'string') return fail('الترجمة العربية للكلمة يجب أن تكون نصاً.');
+    newArabic = payload.arabic.trim();
+  }
+  if (hasGerman || hasArabic) {
+    const haystack = `${newGerman}\n${newArabic}`.toLowerCase();
+    const hit = LEARNING_SET_DENYLIST.find((bad) => haystack.includes(bad.toLowerCase()));
+    if (hit) return fail(`محتوى غير مناسب للأطفال — تم رفض كلمة تحتوي على «${hit}».`);
+  }
+  if (hasArticle) {
+    const explicit = typeof payload.article === 'string' ? payload.article.trim().toLowerCase() : '';
+    if (explicit === 'der' || explicit === 'die' || explicit === 'das') newArticle = explicit;
+    // An invalid explicit article is ignored (same as create_learning_set).
+  }
+  const nextItem: LernstudioItem = { ...item, german: newGerman, arabic: newArabic };
+  if (newArticle) nextItem.article = newArticle;
+  else delete nextItem.article;
+  if (hasSentence) {
+    const s = typeof payload.sentence === 'string' ? payload.sentence.trim() : '';
+    if (s) nextItem.exampleSentenceGerman = s;
+    else delete nextItem.exampleSentenceGerman;
+  }
+  if (hasEmoji) {
+    const e = typeof payload.emoji === 'string' ? payload.emoji.trim() : '';
+    if (e) nextItem.emoji = e;
+    else delete nextItem.emoji;
+  }
+  const changed =
+    nextItem.german !== item.german ||
+    nextItem.arabic !== item.arabic ||
+    nextItem.article !== item.article ||
+    nextItem.exampleSentenceGerman !== item.exampleSentenceGerman ||
+    nextItem.emoji !== item.emoji;
+  if (!changed) {
+    return { ok: true, message: `الكلمة «${item.german}» كما هي — لا يوجد تغيير.` };
+  }
+  const saver = getSetSaver(ctx);
+  if (!saver) return fail('تعذر حفظ السيت — مسار حفظ السيتات غير متاح.');
+  const items = [...set.items];
+  items[idx] = nextItem;
+  saver({ ...set, items, updatedAt: Date.now() }, { silent: true });
+  return { ok: true, message: `تم تعديل الكلمة «${nextItem.german}» في السيت «${set.title}».` };
+}
+
+async function execDeleteSetWord(
+  payload: TeacherCommandPayloads['delete_set_word'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const sets = getSetsSource(ctx);
+  if (!sets) return fail('تعذر الوصول للسيتات — مسار قراءة السيتات غير متاح.');
+  const set = findLiveSet(sets, typeof payload.setId === 'string' ? payload.setId : '');
+  if (!set) return fail('السيت غير موجود.');
+  const item = set.items.find((it) => it.id === payload.wordId);
+  if (!item) return fail('الكلمة غير موجودة.');
+  const saver = getSetSaver(ctx);
+  if (!saver) return fail('تعذر حفظ السيت — مسار حفظ السيتات غير متاح.');
+  const items = set.items.filter((it) => it.id !== payload.wordId);
+  saver({ ...set, items, updatedAt: Date.now() }, { silent: true });
+  return {
+    ok: true,
+    message: `تم حذف الكلمة «${item.german}» من السيت «${set.title}» (بقي ${items.length} كلمة).`,
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* 18. update_payment_record / 19. delete_payment_record (push 19)     */
 /* ------------------------------------------------------------------ */
 
@@ -1937,6 +2268,16 @@ export async function executeTeacherCommand(
         return await execBlockDate(cmd.payload as unknown as TeacherCommandPayloads['block_date'], ctx);
       case 'create_learning_set':
         return await execCreateLearningSet(cmd.payload as unknown as TeacherCommandPayloads['create_learning_set'], ctx);
+      case 'create_set':
+        return await execCreateSet(cmd.payload as unknown as TeacherCommandPayloads['create_set'], ctx);
+      case 'update_set':
+        return await execUpdateSet(cmd.payload as unknown as TeacherCommandPayloads['update_set'], ctx);
+      case 'add_set_words':
+        return await execAddSetWords(cmd.payload as unknown as TeacherCommandPayloads['add_set_words'], ctx);
+      case 'update_set_word':
+        return await execUpdateSetWord(cmd.payload as unknown as TeacherCommandPayloads['update_set_word'], ctx);
+      case 'delete_set_word':
+        return await execDeleteSetWord(cmd.payload as unknown as TeacherCommandPayloads['delete_set_word'], ctx);
       case 'update_payment_record':
         return await execUpdatePaymentRecord(cmd.payload as unknown as TeacherCommandPayloads['update_payment_record'], ctx);
       case 'delete_payment_record':

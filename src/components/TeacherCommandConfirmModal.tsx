@@ -17,6 +17,8 @@ import { createPortal } from 'react-dom';
 import {
   TYPE_LABELS_AR,
   getCreateLearningSetSummary,
+  getSetCommandSummary,
+  type SetResolver,
   type TeacherCommandContext,
   type TeacherCommandDoc,
 } from '../shared/teacherCommands';
@@ -25,8 +27,8 @@ export interface TeacherCommandConfirmModalProps {
   command: TeacherCommandDoc | null;
   onApprove: () => void;
   onReject: () => void;
-  /** Optional ctx data for resolving ids to names (students/groups/lessons). */
-  ctx?: Pick<TeacherCommandContext, 'students' | 'groups' | 'lessons' | 'payments'> | null;
+  /** Optional ctx data for resolving ids to names (students/groups/lessons, sets via ctx.app). */
+  ctx?: Pick<TeacherCommandContext, 'students' | 'groups' | 'lessons' | 'payments' | 'app'> | null;
   /** Total pending commands (shown only when > 1). */
   queueCount?: number;
 }
@@ -45,7 +47,44 @@ export interface CommandDetailLine {
   value: string;
 }
 
-type ModalCtx = Pick<TeacherCommandContext, 'students' | 'groups' | 'lessons' | 'payments'> | null | undefined;
+type ModalCtx = Pick<TeacherCommandContext, 'students' | 'groups' | 'lessons' | 'payments' | 'app'> | null | undefined;
+
+/**
+ * Set lookup for the set-command cards, from the ctx the modal already
+ * receives: TeacherCommandContext.app is the whole AppContext value, which
+ * carries lernstudioSets (App.tsx passes the full teacherCommandContext,
+ * incl. app, as ctx). No new data flow. When the set is not on the device
+ * the resolver returns undefined and the card falls back to the raw setId,
+ * like the other id fallbacks in this file.
+ */
+function makeSetResolver(ctx: ModalCtx): SetResolver {
+  const app = (ctx as { app?: unknown } | null | undefined)?.app as
+    | { lernstudioSets?: unknown }
+    | undefined;
+  const sets = Array.isArray(app?.lernstudioSets) ? app.lernstudioSets : [];
+  return (setId: string) => {
+    const found = sets.find(
+      (s): s is { id: string; title: string; items?: unknown } =>
+        !!s && typeof s === 'object' && (s as { id?: unknown }).id === setId,
+    );
+    if (!found || typeof found.title !== 'string') return undefined;
+    const items = Array.isArray(found.items) ? found.items : [];
+    const words = items
+      .filter(
+        (w): w is { id: string; german: string; article?: string } =>
+          !!w &&
+          typeof w === 'object' &&
+          typeof (w as { id?: unknown }).id === 'string' &&
+          typeof (w as { german?: unknown }).german === 'string',
+      )
+      .map((w) => ({
+        id: w.id,
+        german: w.german,
+        ...(typeof w.article === 'string' ? { article: w.article } : {}),
+      }));
+    return { title: found.title, wordCount: words.length, words };
+  };
+}
 
 function studentName(ctx: ModalCtx, id: unknown): string {
   const found = typeof id === 'string' ? ctx?.students?.find((s) => s.id === id) : undefined;
@@ -135,6 +174,7 @@ export function buildTeacherCommandDetailLines(
 ): CommandDetailLine[] {
   const p = (command.payload || {}) as Record<string, unknown>;
   const str = (v: unknown): string => (typeof v === 'string' ? v : v == null ? '—' : String(v));
+  const resolveSet = makeSetResolver(ctx);
   switch (command.type) {
     case 'promote_students': {
       const exceptIds = Array.isArray(p.exceptStudentIds) ? (p.exceptStudentIds as unknown[]) : [];
@@ -248,6 +288,77 @@ export function buildTeacherCommandDetailLines(
         { label: 'عدد الكلمات', value: String(summary.wordCount) },
         { label: 'أول 5 كلمات', value: summary.firstWords.join('، ') || '—' },
       ];
+    }
+    case 'create_set': {
+      const summary = getSetCommandSummary('create_set', p);
+      if (!summary) return [{ label: 'السيت', value: '—' }];
+      return [
+        { label: 'الاسم', value: summary.setName },
+        { label: 'الصف', value: str(p.grade) },
+        { label: 'الدرس', value: str(p.lesson) },
+        { label: 'عدد الكلمات', value: String(summary.wordCount ?? 0) },
+        { label: 'أول كلمة', value: summary.firstWord ?? '—' },
+      ];
+    }
+    case 'update_set': {
+      const summary = getSetCommandSummary('update_set', p, resolveSet);
+      if (!summary) return [{ label: 'السيت', value: str(p.setId) }];
+      const lines: CommandDetailLine[] = [{ label: 'السيت', value: summary.setName }];
+      if (!summary.resolved) {
+        lines.push({ label: 'ملاحظة', value: 'السيت غير موجود في بيانات الجهاز' });
+      } else {
+        lines.push({ label: 'عدد الكلمات', value: String(summary.wordCount ?? 0) });
+        lines.push({ label: 'أول كلمة', value: summary.firstWord ?? '—' });
+      }
+      if (summary.updates?.name) lines.push({ label: 'الاسم الجديد', value: summary.updates.name });
+      if (summary.updates?.grade) lines.push({ label: 'الصف الجديد', value: summary.updates.grade });
+      if (summary.updates?.lesson) lines.push({ label: 'الدرس الجديد', value: summary.updates.lesson });
+      return lines;
+    }
+    case 'add_set_words': {
+      const summary = getSetCommandSummary('add_set_words', p, resolveSet);
+      if (!summary) return [{ label: 'السيت', value: str(p.setId) }];
+      const lines: CommandDetailLine[] = [{ label: 'السيت', value: summary.setName }];
+      lines.push({ label: 'كلمات مضافة', value: String(summary.addedCount ?? 0) });
+      if (summary.resolved && summary.wordCount != null) {
+        lines.push({ label: 'العدد بعد الإضافة', value: String(summary.wordCount) });
+      } else {
+        lines.push({ label: 'ملاحظة', value: 'السيت غير موجود في بيانات الجهاز' });
+      }
+      lines.push({ label: 'أول كلمة مضافة', value: summary.firstWord ?? '—' });
+      return lines;
+    }
+    case 'update_set_word': {
+      const summary = getSetCommandSummary('update_set_word', p, resolveSet);
+      if (!summary) return [{ label: 'السيت', value: str(p.setId) }];
+      const lines: CommandDetailLine[] = [{ label: 'السيت', value: summary.setName }];
+      if (!summary.resolved) {
+        lines.push({ label: 'ملاحظة', value: 'السيت غير موجود في بيانات الجهاز' });
+      } else {
+        lines.push({ label: 'عدد الكلمات', value: String(summary.wordCount ?? 0) });
+        lines.push({ label: 'أول كلمة', value: summary.firstWord ?? '—' });
+      }
+      lines.push({
+        label: typeof p.german === 'string' ? 'الكلمة الجديدة' : 'الكلمة',
+        value: summary.word ?? str(p.wordId),
+      });
+      if (typeof p.arabic === 'string') lines.push({ label: 'الترجمة الجديدة', value: p.arabic });
+      if (typeof p.sentence === 'string') lines.push({ label: 'الجملة الجديدة', value: p.sentence });
+      if (typeof p.emoji === 'string') lines.push({ label: 'الإيموجي الجديد', value: p.emoji });
+      return lines;
+    }
+    case 'delete_set_word': {
+      const summary = getSetCommandSummary('delete_set_word', p, resolveSet);
+      if (!summary) return [{ label: 'السيت', value: str(p.setId) }];
+      const lines: CommandDetailLine[] = [{ label: 'السيت', value: summary.setName }];
+      if (!summary.resolved) {
+        lines.push({ label: 'ملاحظة', value: 'السيت غير موجود في بيانات الجهاز' });
+      } else {
+        lines.push({ label: 'عدد الكلمات', value: String(summary.wordCount ?? 0) });
+        lines.push({ label: 'أول كلمة', value: summary.firstWord ?? '—' });
+      }
+      lines.push({ label: 'الكلمة المحذوفة', value: summary.word ?? str(p.wordId) });
+      return lines;
     }
     case 'update_payment_record': {
       const rec = findPaymentRecord(ctx, p.recordId);

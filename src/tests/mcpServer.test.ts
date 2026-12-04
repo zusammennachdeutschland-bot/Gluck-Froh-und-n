@@ -38,6 +38,8 @@ const READ_TOOLS = [
   'list_recordings',
   'get_next_lessons',
   'search_sets',
+  'get_sets',
+  'get_set_words',
   'get_course_progress',
   'get_payments_overview',
   'get_pending_commands',
@@ -206,18 +208,81 @@ async function runMcpServerTests() {
     );
 
     // --- Seed: published sets ----------------------------------------------
-    const seedSet = (id: string, title: string, updatedAtIso: string) =>
+    // Payload carries grade / topic / items / createdAt so get_sets and
+    // get_set_words can filter and return words. set_mcp_4 is the teacher's
+    // own UNPUBLISHED set (visible to get_sets / get_set_words via
+    // requesterUid, invisible to search_sets and export_backup, which pass
+    // no requesterUid). set_mcp_5 is ANOTHER teacher's unpublished set
+    // (invisible to every read tool).
+    const seedSet = (
+      id: string,
+      title: string,
+      updatedAtIso: string,
+      extra: {
+        grade?: string;
+        topic?: string;
+        items?: any[];
+        createdAt?: string;
+        published?: boolean;
+        createdByUid?: string;
+      } = {}
+    ) =>
       inMemDb.getSetsMap().set(id, {
         id,
         title,
-        published: true,
-        createdByUid: TEACHER_UID,
+        published: extra.published !== false,
+        createdByUid: extra.createdByUid ?? TEACHER_UID,
         updatedAtIso,
-        payloadJson: JSON.stringify({ id, title })
+        payloadJson: JSON.stringify({
+          id,
+          title,
+          ...(extra.grade ? { grade: extra.grade } : {}),
+          ...(extra.topic ? { topic: extra.topic } : {}),
+          ...(extra.items ? { items: extra.items } : {}),
+          ...(extra.createdAt ? { createdAt: extra.createdAt } : {}),
+          published: extra.published !== false
+        })
       });
-    seedSet('set_mcp_1', 'Deutsch Verben A1', '2026-12-01T10:00:00.000Z');
-    seedSet('set_mcp_2', 'Obst und Gemüse', '2026-12-02T10:00:00.000Z');
-    seedSet('set_mcp_3', 'Zahlen und Farben', '2026-12-03T10:00:00.000Z');
+    seedSet('set_mcp_1', 'Deutsch Verben A1', '2026-12-01T10:00:00.000Z', {
+      grade: 'Grade 4',
+      topic: 'Verben',
+      createdAt: '2026-11-30T10:00:00.000Z',
+      items: [
+        { german: 'laufen', arabic: 'يجري', exampleSentenceGerman: 'Ich laufe schnell.', emoji: '🏃' },
+        { german: 'das Buch', arabic: 'الكتاب', article: 'das', example: 'Das Buch ist neu.', emoji: '📖' },
+        { german: 'Haus', arabic: 'بيت', article: 'das' }
+      ]
+    });
+    seedSet('set_mcp_2', 'Obst und Gemüse', '2026-12-02T10:00:00.000Z', {
+      grade: 'Grade 5',
+      topic: 'Obst und Gemüse',
+      createdAt: '2026-12-01T10:00:00.000Z',
+      items: [
+        { german: 'der Apfel', arabic: 'تفاحة', article: 'der', exampleSentenceGerman: 'Der Apfel ist rot.', emoji: '🍎' },
+        { german: 'die Banane', arabic: 'موزة', article: 'die', exampleSentenceGerman: 'Die Banane ist gelb.' }
+      ]
+    });
+    seedSet('set_mcp_3', 'Zahlen und Farben', '2026-12-03T10:00:00.000Z', {
+      grade: 'Grade 4',
+      topic: 'Zahlen',
+      createdAt: '2026-12-02T10:00:00.000Z',
+      items: [{ german: 'eins', arabic: 'واحد', exampleSentenceGerman: 'Eins, zwei, drei.' }]
+    });
+    seedSet('set_mcp_4', 'Familie A1', '2026-12-04T10:00:00.000Z', {
+      grade: 'Grade 5',
+      topic: 'Familie',
+      createdAt: '2026-12-03T10:00:00.000Z',
+      published: false,
+      items: [{ german: 'die Mutter', arabic: 'الأم', article: 'die', exampleSentenceGerman: 'Die Mutter kocht.' }]
+    });
+    seedSet('set_mcp_5', 'Geheim A1', '2026-12-04T11:00:00.000Z', {
+      grade: 'Grade 6',
+      topic: 'Geheim',
+      createdAt: '2026-12-03T10:00:00.000Z',
+      published: false,
+      createdByUid: 'teacher_2',
+      items: [{ german: 'geheim', arabic: 'سري', exampleSentenceGerman: 'Das ist geheim.' }]
+    });
 
     // --- Seed: homework assignments + submissions (push 19) -------------
     inMemDb.getAssignmentsMap().set('hw_1', {
@@ -379,9 +444,9 @@ async function runMcpServerTests() {
       console.log('✅ [MCP-04] No tokens configured returns 401 for every request');
     }
 
-    // Test 5: initialize handshake + tools/list exposes exactly 36 tools
-    // (15 read + 21 write), read tools readOnly, write tools not.
-    console.log('Testing [MCP-05] initialize + tools/list exposes 15 read + 21 write tools...');
+    // Test 5: initialize handshake + tools/list exposes exactly 43 tools
+    // (17 read + 26 write), read tools readOnly, write tools not.
+    console.log('Testing [MCP-05] initialize + tools/list exposes 17 read + 26 write tools...');
     {
       const init = await postMcp(
         {
@@ -411,7 +476,7 @@ async function runMcpServerTests() {
           assert.equal(tool.annotations?.destructiveHint, false, `${tool.name} only queues, never destructive`);
         }
       }
-      console.log('✅ [MCP-05] initialize + tools/list exposes 15 read + 21 write tools');
+      console.log('✅ [MCP-05] initialize + tools/list exposes 17 read + 26 write tools');
     }
 
     // Test 6: list_students — exact allowlist shape, no phones/tokens.
@@ -1362,6 +1427,204 @@ async function runMcpServerTests() {
       );
       console.log('✅ [MCP-28] New read tools are read-only + one query per collection');
     }
+
+    // Test 29: get_sets + get_set_words — filters, words opt-in, scope, one query.
+    console.log('Testing [MCP-29] get_sets / get_set_words...');
+    {
+      // Fresh rate-limit budget: the suite's default is 60 requests/minute
+      // and tests 18-28 have nearly spent it by now.
+      __resetMcpRateLimitForTesting();
+      // No filter: 3 published + the teacher's own unpublished set, newest
+      // first. The other teacher's unpublished set stays invisible.
+      const all = toolJson(await callTool('get_sets', {}));
+      assert.equal(all.count, 4);
+      assert.equal(all.searchedNewest, 100);
+      assert.equal(all.hasMoreSetsBeyondSearch, false);
+      assert.deepEqual(
+        all.sets.map((s: any) => s.id),
+        ['set_mcp_4', 'set_mcp_3', 'set_mcp_2', 'set_mcp_1']
+      );
+      assert.equal(all.sets[0].name, 'Familie A1');
+      assert.equal(all.sets[0].grade, 'Grade 5');
+      assert.equal(all.sets[0].lesson, 'Familie');
+      assert.equal(all.sets[0].wordCount, 1);
+      assert.equal(all.sets[0].createdAt, '2026-12-03T10:00:00.000Z');
+      assert.equal('words' in all.sets[0], false, 'get_sets must not return words by default');
+      assert.equal(
+        all.sets.some((s: any) => s.id === 'set_mcp_5'),
+        false,
+        'another teacher\'s unpublished set must stay invisible'
+      );
+
+      const grade4 = toolJson(await callTool('get_sets', { grade: 'Grade 4' }));
+      assert.deepEqual(
+        grade4.sets.map((s: any) => s.id),
+        ['set_mcp_3', 'set_mcp_1']
+      );
+
+      const lesson = toolJson(await callTool('get_sets', { lesson: 'VERBEN' }));
+      assert.equal(lesson.count, 1);
+      assert.equal(lesson.sets[0].id, 'set_mcp_1');
+
+      const limited = toolJson(await callTool('get_sets', { limit: 2 }));
+      assert.equal(limited.count, 2);
+      assert.deepEqual(
+        limited.sets.map((s: any) => s.id),
+        ['set_mcp_4', 'set_mcp_3']
+      );
+
+      // includeWords=true: words only on the returned sets (limit 1 => the
+      // teacher's own unpublished set).
+      const withWords = toolJson(await callTool('get_sets', { includeWords: true, limit: 1 }));
+      assert.equal(withWords.sets[0].id, 'set_mcp_4');
+      assert.deepEqual(withWords.sets[0].words, [
+        { german: 'die Mutter', arabic: 'الأم', article: 'die', sentence: 'Die Mutter kocht.', emoji: null, order: 1 }
+      ]);
+
+      // get_set_words happy path: fields incl. 1-based order, sentence
+      // fallback (exampleSentenceGerman, then legacy `example`, then ''),
+      // article/emoji null when the item has none.
+      const words = toolJson(await callTool('get_set_words', { setId: 'set_mcp_1' }));
+      assert.equal(words.setId, 'set_mcp_1');
+      assert.equal(words.name, 'Deutsch Verben A1');
+      assert.equal(words.wordCount, 3);
+      assert.deepEqual(words.words, [
+        { german: 'laufen', arabic: 'يجري', article: null, sentence: 'Ich laufe schnell.', emoji: '🏃', order: 1 },
+        { german: 'das Buch', arabic: 'الكتاب', article: 'das', sentence: 'Das Buch ist neu.', emoji: '📖', order: 2 },
+        { german: 'Haus', arabic: 'بيت', article: 'das', sentence: '', emoji: null, order: 3 }
+      ]);
+
+      // Own unpublished set is readable by id too.
+      const ownUnpub = toolJson(await callTool('get_set_words', { setId: 'set_mcp_4' }));
+      assert.equal(ownUnpub.wordCount, 1);
+      assert.equal(ownUnpub.words[0].german, 'die Mutter');
+
+      // Missing id, and another teacher's unpublished set, both read as
+      // "not found".
+      assertToolError(await callTool('get_set_words', { setId: 'set_nope' }), 'check the id from get_sets');
+      assertToolError(await callTool('get_set_words', { setId: 'set_mcp_5' }), 'check the id from get_sets');
+
+      // One Firestore query per call.
+      resetQueryCounts();
+      toolJson(await callTool('get_sets', {}));
+      assert.equal(queryCount('lernstudio_sets'), 1, 'get_sets must query lernstudio_sets exactly once');
+      resetQueryCounts();
+      toolJson(await callTool('get_set_words', { setId: 'set_mcp_2' }));
+      assert.equal(queryCount('lernstudio_sets'), 1, 'get_set_words must query lernstudio_sets exactly once');
+      console.log('✅ [MCP-29] get_sets / get_set_words');
+    }
+    // Test 30: the 5 new set write tools queue pending docs with exact
+    // payloads; schema refines reject empty updates and >200 words
+    // (nothing queued).
+    console.log('Testing [MCP-30] New set write tools queue + schema refines...');
+    {
+      // Fresh rate-limit bucket: the suite is past the 60/min cap by now
+      // (same helper Test 17 uses); the tools under test queue via
+      // Firestore, the limiter is not what is being tested here.
+      __resetMcpRateLimitForTesting();
+      const commandsMap = inMemDb.getTeacherCommandsMap();
+      const queueOne = async (name: string, args: any) => {
+        const before = commandsMap.size;
+        const data = toolJson(await callTool(name, args));
+        assert.equal(data.status, 'pending');
+        assert.equal(typeof data.commandId, 'string');
+        assert.equal(commandsMap.size, before + 1);
+        const doc = commandsMap.get(data.commandId);
+        assert.equal(doc.type, name);
+        assert.equal(doc.status, 'pending');
+        assert.equal(doc.ownerUid, TEACHER_UID);
+        assert.equal(doc.createdBy, 'muse');
+        return doc;
+      };
+      const assertQueuesNothing = async (name: string, args: any) => {
+        const before = commandsMap.size;
+        assertToolError(await callTool(name, args));
+        assert.equal(commandsMap.size, before, `${name} rejected call must not queue anything`);
+      };
+
+      // create_set: name + grade + lesson required.
+      await assertQueuesNothing('create_set', {});
+      await assertQueuesNothing('create_set', { name: 'Familie', grade: 'Grade 5' });
+      await assertQueuesNothing('create_set', { name: 'Familie', lesson: 'Lektion 5' });
+      assert.deepEqual(
+        (await queueOne('create_set', { name: 'Familie', grade: 'Grade 5', lesson: 'Lektion 5' })).payload,
+        { name: 'Familie', grade: 'Grade 5', lesson: 'Lektion 5' }
+      );
+
+      // update_set: setId required; at least one of name/grade/lesson.
+      await assertQueuesNothing('update_set', {});
+      await assertQueuesNothing('update_set', { setId: 'set_1' });
+      assert.deepEqual((await queueOne('update_set', { setId: 'set_1', name: 'Familie neu' })).payload, {
+        setId: 'set_1',
+        name: 'Familie neu'
+      });
+      assert.deepEqual(
+        (await queueOne('update_set', { setId: 'set_1', grade: 'Grade 6', lesson: 'Lektion 6' })).payload,
+        { setId: 'set_1', grade: 'Grade 6', lesson: 'Lektion 6' }
+      );
+
+      // add_set_words: setId + 1..200 words required.
+      const words = (n: number) =>
+        Array.from({ length: n }, (_, i) => ({ german: `Wort${i + 1}`, arabic: `كلمة${i + 1}` }));
+      await assertQueuesNothing('add_set_words', {});
+      await assertQueuesNothing('add_set_words', { setId: 'set_1', words: [] });
+      await assertQueuesNothing('add_set_words', { setId: 'set_1', words: words(201) });
+      await assertQueuesNothing('add_set_words', { setId: 'set_1', words: [{ german: '' }] });
+      assert.deepEqual(
+        (
+          await queueOne('add_set_words', {
+            setId: 'set_1',
+            words: [{ german: 'Haus', article: 'das', arabic: 'بيت', sentence: 'Das Haus ist groß.' }]
+          })
+        ).payload,
+        {
+          setId: 'set_1',
+          words: [{ german: 'Haus', article: 'das', arabic: 'بيت', sentence: 'Das Haus ist groß.' }]
+        }
+      );
+      assert.equal(
+        (await queueOne('add_set_words', { setId: 'set_1', words: words(200) })).payload.words.length,
+        200
+      );
+
+      // update_set_word: setId + wordId required; at least one word field.
+      await assertQueuesNothing('update_set_word', {});
+      await assertQueuesNothing('update_set_word', { setId: 'set_1', wordId: 'w_1' });
+      assert.deepEqual(
+        (await queueOne('update_set_word', { setId: 'set_1', wordId: 'w_1', german: 'Häuser' })).payload,
+        { setId: 'set_1', wordId: 'w_1', german: 'Häuser' }
+      );
+      assert.deepEqual(
+        (
+          await queueOne('update_set_word', {
+            setId: 'set_1',
+            wordId: 'w_1',
+            arabic: 'منزل',
+            article: 'das',
+            sentence: 'Das Haus ist neu.',
+            emoji: '🏠'
+          })
+        ).payload,
+        {
+          setId: 'set_1',
+          wordId: 'w_1',
+          arabic: 'منزل',
+          article: 'das',
+          sentence: 'Das Haus ist neu.',
+          emoji: '🏠'
+        }
+      );
+
+      // delete_set_word: setId + wordId required.
+      await assertQueuesNothing('delete_set_word', {});
+      await assertQueuesNothing('delete_set_word', { setId: 'set_1' });
+      assert.deepEqual((await queueOne('delete_set_word', { setId: 'set_1', wordId: 'w_1' })).payload, {
+        setId: 'set_1',
+        wordId: 'w_1'
+      });
+      console.log('✅ [MCP-30] New set write tools queue + schema refines');
+    }
+
 
     console.log('\n🎉 ALL MCP SERVER TESTS PASSED!');
   } finally {

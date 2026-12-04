@@ -8,7 +8,7 @@
  *   the change to the teacher's other device; there is NO second sync path.
  *
  * Rules that must never be broken:
- * - Only the 21 types in TEACHER_COMMAND_TYPES exist. Anything else is
+ * - Only the 26 types in TEACHER_COMMAND_TYPES exist. Anything else is
  *   rejected twice: by the MCP server (tool does not exist) and by the app
  *   listener (type not in the whitelist).
  * - A command is single-use (status leaves 'pending' exactly once) and
@@ -49,6 +49,11 @@ export const TEACHER_COMMAND_TYPES = [
   'delete_payment_record',
   'update_student',
   'cancel_pending_command',
+  'create_set',
+  'update_set',
+  'add_set_words',
+  'update_set_word',
+  'delete_set_word',
 ] as const;
 
 export type TeacherCommandType = (typeof TEACHER_COMMAND_TYPES)[number];
@@ -80,6 +85,11 @@ export const TYPE_LABELS_AR: Record<TeacherCommandType, string> = {
   delete_payment_record: 'حذف سجل دفع',
   update_student: 'تعديل بيانات طالب',
   cancel_pending_command: 'إلغاء أمر معلق',
+  create_set: 'إنشاء سيت جديد',
+  update_set: 'تعديل سيت',
+  add_set_words: 'إضافة كلمات لسيت',
+  update_set_word: 'تعديل كلمة',
+  delete_set_word: 'حذف كلمة',
 };
 
 /**
@@ -199,6 +209,42 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
       }
       return { ok: true };
     }
+    case 'create_set':
+      // grade is a non-empty string here; the executor validates grade values.
+      return needStr('name') ?? needStr('grade') ?? needStr('lesson') ?? { ok: true };
+    case 'update_set': {
+      const badId = needStr('setId');
+      if (badId) return badId;
+      const fields = ['name', 'grade', 'lesson'] as const;
+      if (!fields.some((f) => p[f] !== undefined)) return { ok: false, reason: 'missing_field:updates' };
+      for (const f of fields) {
+        if (p[f] !== undefined && !isNonEmptyString(p[f])) return missing(f);
+      }
+      return { ok: true };
+    }
+    case 'add_set_words': {
+      const badId = needStr('setId');
+      if (badId) return badId;
+      if (!Array.isArray(p.words) || p.words.length < 1 || p.words.length > 200) {
+        return { ok: false, reason: 'missing_field:words' };
+      }
+      for (const w of p.words as unknown[]) {
+        if (!w || typeof w !== 'object' || !isNonEmptyString((w as Record<string, unknown>).german)) {
+          return { ok: false, reason: 'missing_field:words.german' };
+        }
+      }
+      return { ok: true };
+    }
+    case 'update_set_word': {
+      const bad = needStr('setId') ?? needStr('wordId');
+      if (bad) return bad;
+      const fields = ['german', 'arabic', 'article', 'sentence', 'emoji'] as const;
+      if (!fields.some((f) => p[f] !== undefined)) return { ok: false, reason: 'missing_field:updates' };
+      if (p.german !== undefined && !isNonEmptyString(p.german)) return missing('german');
+      return { ok: true };
+    }
+    case 'delete_set_word':
+      return needStr('setId') ?? needStr('wordId') ?? { ok: true };
     case 'update_payment_record': {
       const badId = needStr('recordId');
       if (badId) return badId;
@@ -312,6 +358,166 @@ export interface CreateLearningSetWord {
   article?: string;
 }
 
+/**
+ * One word carried by an add_set_words payload. Field names mirror the
+ * server worker's zod schema exactly (german, not de).
+ */
+export interface SetWordInput {
+  german: string;
+  arabic?: string;
+  article?: string;
+  sentence?: string;
+  emoji?: string;
+}
+
+/** One word of a set resolved from the device, for the set summary. */
+export interface ResolvedSetWord {
+  id: string;
+  german: string;
+  article?: string;
+}
+
+/** A set resolved from the device's own sets, for the set summary. */
+export interface ResolvedSet {
+  title: string;
+  wordCount: number;
+  /** Words of the set, in order — the summary takes the first word and the word a word-level command touches from here. */
+  words?: ResolvedSetWord[];
+}
+
+/** Look a set up on this device by id. Returns undefined when the set is not on the device. */
+export type SetResolver = (setId: string) => ResolvedSet | undefined;
+
+export interface SetCommandSummary {
+  /** Set title (resolved), the new name (create_set), or the raw setId when the set is not on this device. */
+  setName: string;
+  /** Word count to show: 0 for create_set; the resulting size for add_set_words; the current size otherwise; null when the set could not be resolved. */
+  wordCount: number | null;
+  /** First word to show (article-prefixed when known): first word of the set — or, for add_set_words, the first added word. */
+  firstWord?: string;
+  /** True when the set was found on this device (always true for create_set, whose name comes from the payload). */
+  resolved: boolean;
+  /** add_set_words only: how many words the command adds. */
+  addedCount?: number;
+  /** update_set only: the new values present in the payload. */
+  updates?: { name?: string; grade?: string; lesson?: string };
+  /** update_set_word / delete_set_word: the word the command touches (article-prefixed when known). */
+  word?: string;
+}
+
+/** 'der Hund' from german 'Hund' + article 'der'. The german text itself sometimes already carries the article ('die Katze') — never double it. */
+function articlePrefixedWord(german: string, article?: string): string {
+  const de = german.trim();
+  const art = typeof article === 'string' ? article.trim() : '';
+  if (!art || de.toLowerCase().startsWith(`${art.toLowerCase()} `)) return de;
+  return `${art} ${de}`;
+}
+
+function firstWordOfSet(set: ResolvedSet | undefined): string | undefined {
+  const first = set?.words?.[0];
+  if (!first || !isNonEmptyString(first.german)) return undefined;
+  return articlePrefixedWord(first.german, first.article);
+}
+
+function storedWord(set: ResolvedSet | undefined, wordId: string): string | undefined {
+  const found = set?.words?.find((w) => w.id === wordId);
+  if (!found || !isNonEmptyString(found.german)) return undefined;
+  return articlePrefixedWord(found.german, found.article);
+}
+
+/**
+ * Confirmation-card summary for the 5 set commands — ONE function (not one
+ * per type), because the modal builds a single set resolver from the ctx it
+ * already receives and calls this once per card. Every write shows the set
+ * name, the word count and the first word:
+ * - create_set → the new name, 0 words, no first word yet (no setId to resolve).
+ * - update_set → resolved set name, current word count, first word of the set.
+ * - add_set_words → resolved set name, words being added (addedCount), the
+ *   resulting count when the set resolves, first added word.
+ * - update_set_word → resolved set name, current word count, first word of
+ *   the set, plus the word being changed (the new german when the payload
+ *   carries one, else the stored word it touches).
+ * - delete_set_word → resolved set name, current word count, first word of
+ *   the set, plus the word being deleted (from the device's set).
+ * A set that is not on this device degrades honestly: the name falls back
+ * to the raw setId, wordCount is null and resolved is false — the count is
+ * never guessed. Returns null for a payload that is not the right shape
+ * (like getCreateLearningSetSummary does) or a type outside the 5.
+ */
+export function getSetCommandSummary(
+  type: TeacherCommandType,
+  payload: unknown,
+  resolveSet?: SetResolver,
+): SetCommandSummary | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const p = payload as Record<string, unknown>;
+  switch (type) {
+    case 'create_set': {
+      if (!isNonEmptyString(p.name)) return null;
+      return { setName: p.name, wordCount: 0, resolved: true };
+    }
+    case 'update_set': {
+      if (!isNonEmptyString(p.setId)) return null;
+      const set = resolveSet?.(p.setId);
+      const updates: { name?: string; grade?: string; lesson?: string } = {};
+      if (typeof p.name === 'string') updates.name = p.name;
+      if (typeof p.grade === 'string') updates.grade = p.grade;
+      if (typeof p.lesson === 'string') updates.lesson = p.lesson;
+      return {
+        setName: set?.title ?? p.setId,
+        wordCount: set ? set.wordCount : null,
+        firstWord: firstWordOfSet(set),
+        resolved: Boolean(set),
+        ...(Object.keys(updates).length > 0 ? { updates } : {}),
+      };
+    }
+    case 'add_set_words': {
+      if (!isNonEmptyString(p.setId)) return null;
+      if (!Array.isArray(p.words) || p.words.length < 1) return null;
+      const first = p.words[0] as Record<string, unknown> | null;
+      if (!first || typeof first !== 'object' || !isNonEmptyString(first.german)) return null;
+      const set = resolveSet?.(p.setId);
+      return {
+        setName: set?.title ?? p.setId,
+        // Resulting size when the set is on the device; unknown otherwise (never guess).
+        wordCount: set ? set.wordCount + p.words.length : null,
+        firstWord: articlePrefixedWord(first.german, typeof first.article === 'string' ? first.article : undefined),
+        resolved: Boolean(set),
+        addedCount: p.words.length,
+      };
+    }
+    case 'update_set_word': {
+      if (!isNonEmptyString(p.setId) || !isNonEmptyString(p.wordId)) return null;
+      const set = resolveSet?.(p.setId);
+      // The new german (payload) when the command carries one, else the stored word it touches.
+      const word = isNonEmptyString(p.german)
+        ? articlePrefixedWord(p.german, typeof p.article === 'string' ? p.article : undefined)
+        : storedWord(set, p.wordId);
+      return {
+        setName: set?.title ?? p.setId,
+        wordCount: set ? set.wordCount : null,
+        firstWord: firstWordOfSet(set),
+        resolved: Boolean(set),
+        ...(word ? { word } : {}),
+      };
+    }
+    case 'delete_set_word': {
+      if (!isNonEmptyString(p.setId) || !isNonEmptyString(p.wordId)) return null;
+      const set = resolveSet?.(p.setId);
+      const word = storedWord(set, p.wordId);
+      return {
+        setName: set?.title ?? p.setId,
+        wordCount: set ? set.wordCount : null,
+        firstWord: firstWordOfSet(set),
+        resolved: Boolean(set),
+        ...(word ? { word } : {}),
+      };
+    }
+    default:
+      return null;
+  }
+}
+
 export interface TeacherCommandPayloads {
   promote_students: { exceptStudentIds?: string[] };
   change_group_time: { groupId: string; weekday: number; time: string };
@@ -339,6 +545,24 @@ export interface TeacherCommandPayloads {
   };
   /** Push 19: edit amount and/or date of one existing payment record. */
   update_payment_record: { recordId: string; amount?: number; paidDate?: string };
+  /** Sets: create a new empty set (words are added with add_set_words). */
+  create_set: { name: string; grade: GradeLevel; lesson: string };
+  /** Sets: rename / re-grade / re-lesson one existing set. */
+  update_set: { setId: string; name?: string; grade?: GradeLevel; lesson?: string };
+  /** Sets: append words to one existing set. */
+  add_set_words: { setId: string; words: SetWordInput[] };
+  /** Sets: change one word of one existing set. */
+  update_set_word: {
+    setId: string;
+    wordId: string;
+    german?: string;
+    arabic?: string;
+    article?: string;
+    sentence?: string;
+    emoji?: string;
+  };
+  /** Sets: remove one word from one existing set. */
+  delete_set_word: { setId: string; wordId: string };
   /** Push 19: soft-delete one payment record (its lessons become unpaid). */
   delete_payment_record: { recordId: string };
   /**

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   executeTeacherCommand,
   validateLearningSetInput,
+  validateSetWordsInput,
   todayLocalDateStr,
 } from '../services/teacherCommandExecutors';
 import type { TeacherCommandServiceOverrides } from '../services/teacherCommandExecutors';
@@ -1766,6 +1767,332 @@ await check('cancel_pending_command: self-cancel rejected + no-summary message f
   );
   assert.equal(noSummary.ok, true);
   assert.ok(noSummary.message.includes('cmd_target_1'), 'message falls back to the raw target id');
+});
+
+/* ------------------------------------------- W4: MCP sets CRUD tools */
+function makeSetsCmd(type: string, payload: Record<string, unknown>): TeacherCommandDoc {
+  return makeCmd(type as TeacherCommandType, payload);
+}
+
+/** ctx with NO set source at all (no overrides, no app set fields). */
+function makeNoSourceCtx(bundle: CtxBundle): TeacherCommandContext {
+  return { ...bundle.ctx, app: {} } as unknown as TeacherCommandContext;
+}
+
+await check('validateSetWordsInput: valid / >200 / denylist (de+ar) / empty german / non-array', () => {
+  assert.equal(validateSetWordsInput([{ german: 'die Katze', arabic: 'القطة' }]).ok, true);
+  assert.equal(validateSetWordsInput([]).ok, false);
+  assert.equal(validateSetWordsInput('x').ok, false);
+  const tooMany = validateSetWordsInput(Array.from({ length: 201 }, (_, i) => ({ german: `Wort${i}` })));
+  assert.equal(tooMany.ok, false);
+  assert.equal(validateSetWordsInput([{ german: 'Sex' }]).ok, false);
+  assert.equal(validateSetWordsInput([{ german: 'die Schule', arabic: 'إباحية' }]).ok, false);
+  assert.equal(validateSetWordsInput([{ german: '   ' }]).ok, false);
+  assert.equal(validateSetWordsInput([{ arabic: 'قطة' }]).ok, false);
+});
+
+await check('create_set: school grade maps to grade + A1, message carries the new id', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeSetsCmd('create_set', { name: 'حيوانات', lesson: 'Tiere', grade: 'Grade 3' }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(spies.saveLernstudioSet.length, 1);
+  const set = spies.saveLernstudioSet[0];
+  assert.equal(set.title, 'حيوانات');
+  assert.equal(set.topic, 'Tiere');
+  assert.equal(set.grade, 'Grade 3');
+  assert.equal(set.level, 'A1');
+  assert.equal(set.setKind, 'vocab');
+  assert.equal(set.difficulty, 'easy');
+  assert.equal(set.contentOrigin, 'teacher_created');
+  assert.deepEqual(set.items, []);
+  assert.ok(set.id.startsWith('set_mcp_'));
+  assert.match(res.message, new RegExp(`\\(id: ${set.id}\\)`));
+});
+
+await check('create_set: CEFR A2 maps to level only, no grade field', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeSetsCmd('create_set', { name: 'ألوان', lesson: 'Farben', grade: 'A2' }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  const set = spies.saveLernstudioSet[0];
+  assert.equal(set.level, 'A2');
+  assert.equal(set.grade, undefined);
+});
+
+await check('create_set: B1 rejected, unknown grade rejected, missing name rejected — nothing saved', async () => {
+  const { ctx, spies } = makeCtx();
+  const b1 = await executeTeacherCommand(makeSetsCmd('create_set', { name: 'X', lesson: 'Y', grade: 'B1' }), ctx);
+  assert.equal(b1.ok, false);
+  assert.ok(b1.message.includes('B1'));
+  const unknown = await executeTeacherCommand(
+    makeSetsCmd('create_set', { name: 'X', lesson: 'Y', grade: 'Grade 99' }),
+    ctx,
+  );
+  assert.equal(unknown.ok, false);
+  assert.ok(unknown.message.includes('غير معروف'));
+  const noName = await executeTeacherCommand(makeSetsCmd('create_set', { name: '  ', lesson: 'Y', grade: 'A1' }), ctx);
+  assert.equal(noName.ok, false);
+  assert.equal(spies.saveLernstudioSet.length, 0);
+});
+
+await check('create_set: no saver available fails honestly', async () => {
+  const bundle = makeCtx();
+  const res = await executeTeacherCommand(
+    makeSetsCmd('create_set', { name: 'X', lesson: 'Y', grade: 'A1' }),
+    makeNoSourceCtx(bundle),
+  );
+  assert.equal(res.ok, false);
+  assert.ok(res.message.includes('تعذر حفظ السيت'));
+});
+
+await check('update_set: rename + grade to A2 clears grade, message has title + word count', async () => {
+  const { ctx, spies, sets } = makeCtx();
+  sets[0].grade = 'Grade 6';
+  const res = await executeTeacherCommand(
+    makeSetsCmd('update_set', { setId: 'set1', name: 'حيوانات أليفة', grade: 'A2' }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(spies.saveLernstudioSet.length, 1);
+  const saved = spies.saveLernstudioSet[0];
+  assert.equal(saved.title, 'حيوانات أليفة');
+  assert.equal(saved.level, 'A2');
+  assert.equal(saved.grade, undefined);
+  assert.equal(saved.topic, 'Tiere');
+  assert.equal(saved.items.length, 2);
+  assert.ok(saved.updatedAt >= sets[0].updatedAt);
+  assert.match(res.message, /تم تعديل السيت «حيوانات أليفة» \(2 كلمة\)/);
+});
+
+await check('update_set: no-change succeeds honestly without saving', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeSetsCmd('update_set', { setId: 'set1', name: 'Katzen', lesson: 'Tiere', grade: 'A1' }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.ok(res.message.includes('كما هو'));
+  assert.equal(spies.saveLernstudioSet.length, 0);
+});
+
+await check('update_set: missing / deleted / archived set fails, B1 grade rejected', async () => {
+  const { ctx, spies } = makeCtx({
+    sets: [
+      {
+        id: 'setLive',
+        title: 'حي',
+        level: 'A1',
+        topic: 'X',
+        difficulty: 'easy',
+        items: [],
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: 0,
+      } as LernstudioSet,
+      {
+        id: 'setDel',
+        title: 'محذوف',
+        level: 'A1',
+        topic: 'X',
+        difficulty: 'easy',
+        items: [],
+        deleted: true,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: 0,
+      } as LernstudioSet,
+      {
+        id: 'setArch',
+        title: 'مؤرشف',
+        level: 'A1',
+        topic: 'X',
+        difficulty: 'easy',
+        items: [],
+        isArchived: true,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: 0,
+      } as LernstudioSet,
+    ],
+  });
+  const missing = await executeTeacherCommand(makeSetsCmd('update_set', { setId: 'nope', name: 'X' }), ctx);
+  assert.equal(missing.ok, false);
+  assert.ok(missing.message.includes('السيت غير موجود'));
+  const deleted = await executeTeacherCommand(makeSetsCmd('update_set', { setId: 'setDel', name: 'X' }), ctx);
+  assert.equal(deleted.ok, false);
+  assert.ok(deleted.message.includes('السيت غير موجود'));
+  const archived = await executeTeacherCommand(makeSetsCmd('update_set', { setId: 'setArch', name: 'X' }), ctx);
+  assert.equal(archived.ok, false);
+  assert.ok(archived.message.includes('السيت غير موجود'));
+  const b1 = await executeTeacherCommand(makeSetsCmd('update_set', { setId: 'setLive', grade: 'B1' }), ctx);
+  assert.equal(b1.ok, false);
+  assert.ok(b1.message.includes('B1'));
+  assert.equal(spies.saveLernstudioSet.length, 0);
+});
+
+await check('update_set: no set source fails honestly', async () => {
+  const bundle = makeCtx();
+  const res = await executeTeacherCommand(
+    makeSetsCmd('update_set', { setId: 'set1', name: 'X' }),
+    makeNoSourceCtx(bundle),
+  );
+  assert.equal(res.ok, false);
+  assert.ok(res.message.includes('تعذر الوصول للسيتات'));
+});
+
+await check('add_set_words: ids continue past items.length, article parse + explicit article win, message has first word', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeSetsCmd('add_set_words', {
+      setId: 'set1',
+      words: [
+        { german: 'der Vogel', arabic: 'الطائر', sentence: 'Der Vogel singt.', emoji: '🐦' },
+        { german: 'Apfel', arabic: 'تفاحة', article: 'der' },
+      ],
+    }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(spies.saveLernstudioSet.length, 1);
+  const saved = spies.saveLernstudioSet[0];
+  assert.equal(saved.items.length, 4);
+  assert.equal(saved.items[2].id, 'set1_it3');
+  assert.equal(saved.items[2].german, 'Vogel');
+  assert.equal(saved.items[2].article, 'der');
+  assert.equal(saved.items[2].exampleSentenceGerman, 'Der Vogel singt.');
+  assert.equal(saved.items[2].emoji, '🐦');
+  assert.equal(saved.items[3].id, 'set1_it4');
+  assert.equal(saved.items[3].german, 'Apfel');
+  assert.equal(saved.items[3].article, 'der');
+  assert.match(res.message, /تمت إضافة 2 كلمة إلى السيت «Katzen» — أول كلمة: Vogel\./);
+});
+
+await check('add_set_words: ids continue past the highest _itN suffix (never reused after a delete)', async () => {
+  const { ctx, spies } = makeCtx({
+    sets: [
+      {
+        id: 'set9',
+        title: 'فواكه',
+        level: 'A1',
+        topic: 'Obst',
+        difficulty: 'easy',
+        items: [
+          { id: 'set9_it1', german: 'Apfel', arabic: 'تفاحة' },
+          { id: 'set9_it3', german: 'Banane', arabic: 'موزة' },
+        ],
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: 0,
+      } as LernstudioSet,
+    ],
+  });
+  const res = await executeTeacherCommand(
+    makeSetsCmd('add_set_words', { setId: 'set9', words: [{ german: 'Birne', arabic: 'كمثرى' }] }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  const saved = spies.saveLernstudioSet[0];
+  assert.equal(saved.items[2].id, 'set9_it4');
+});
+
+await check('add_set_words: missing set / denylist / >200 / empty german rejected, nothing saved', async () => {
+  const { ctx, spies } = makeCtx();
+  const missing = await executeTeacherCommand(
+    makeSetsCmd('add_set_words', { setId: 'nope', words: [{ german: 'Apfel' }] }),
+    ctx,
+  );
+  assert.equal(missing.ok, false);
+  assert.ok(missing.message.includes('السيت غير موجود'));
+  const denied = await executeTeacherCommand(
+    makeSetsCmd('add_set_words', { setId: 'set1', words: [{ german: 'Sex', arabic: 'جنس' }] }),
+    ctx,
+  );
+  assert.equal(denied.ok, false);
+  assert.ok(denied.message.includes('غير مناسب'));
+  const tooMany = await executeTeacherCommand(
+    makeSetsCmd('add_set_words', {
+      setId: 'set1',
+      words: Array.from({ length: 201 }, (_, i) => ({ german: `Wort${i}` })),
+    }),
+    ctx,
+  );
+  assert.equal(tooMany.ok, false);
+  assert.ok(tooMany.message.includes('200'));
+  const empty = await executeTeacherCommand(
+    makeSetsCmd('add_set_words', { setId: 'set1', words: [{ german: '   ' }] }),
+    ctx,
+  );
+  assert.equal(empty.ok, false);
+  assert.equal(spies.saveLernstudioSet.length, 0);
+});
+
+await check('update_set_word: partial fields only, german re-parses its article', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(
+    makeSetsCmd('update_set_word', { setId: 'set1', wordId: 'w1', sentence: 'Die Katze schläft.', emoji: '🐱' }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  let saved = spies.saveLernstudioSet[0];
+  assert.equal(saved.items[0].german, 'die Katze');
+  assert.equal(saved.items[0].arabic, 'القطة');
+  assert.equal(saved.items[0].exampleSentenceGerman, 'Die Katze schläft.');
+  assert.equal(saved.items[0].emoji, '🐱');
+  assert.match(res.message, /تم تعديل الكلمة «die Katze» في السيت «Katzen»\./);
+  const res2 = await executeTeacherCommand(
+    makeSetsCmd('update_set_word', { setId: 'set1', wordId: 'w2', german: 'die Maus' }),
+    ctx,
+  );
+  assert.equal(res2.ok, true);
+  saved = spies.saveLernstudioSet[1];
+  assert.equal(saved.items[1].german, 'Maus');
+  assert.equal(saved.items[1].article, 'die');
+});
+
+await check('update_set_word: missing set / missing word / denylist rejected, nothing saved', async () => {
+  const { ctx, spies } = makeCtx();
+  const missingSet = await executeTeacherCommand(
+    makeSetsCmd('update_set_word', { setId: 'nope', wordId: 'w1', german: 'Apfel' }),
+    ctx,
+  );
+  assert.equal(missingSet.ok, false);
+  assert.ok(missingSet.message.includes('السيت غير موجود'));
+  const missingWord = await executeTeacherCommand(
+    makeSetsCmd('update_set_word', { setId: 'set1', wordId: 'wX', german: 'Apfel' }),
+    ctx,
+  );
+  assert.equal(missingWord.ok, false);
+  assert.ok(missingWord.message.includes('الكلمة غير موجودة'));
+  const denied = await executeTeacherCommand(
+    makeSetsCmd('update_set_word', { setId: 'set1', wordId: 'w1', german: 'Sex' }),
+    ctx,
+  );
+  assert.equal(denied.ok, false);
+  assert.ok(denied.message.includes('غير مناسب'));
+  assert.equal(spies.saveLernstudioSet.length, 0);
+});
+
+await check('delete_set_word: shrinks the list, message has remaining count', async () => {
+  const { ctx, spies } = makeCtx();
+  const res = await executeTeacherCommand(makeSetsCmd('delete_set_word', { setId: 'set1', wordId: 'w1' }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.saveLernstudioSet.length, 1);
+  const saved = spies.saveLernstudioSet[0];
+  assert.equal(saved.items.length, 1);
+  assert.equal(saved.items[0].id, 'w2');
+  assert.match(res.message, /تم حذف الكلمة «die Katze» من السيت «Katzen» \(بقي 1 كلمة\)\./);
+});
+
+await check('delete_set_word: missing set / missing word rejected, nothing saved', async () => {
+  const { ctx, spies } = makeCtx();
+  const missingSet = await executeTeacherCommand(makeSetsCmd('delete_set_word', { setId: 'nope', wordId: 'w1' }), ctx);
+  assert.equal(missingSet.ok, false);
+  assert.ok(missingSet.message.includes('السيت غير موجود'));
+  const missingWord = await executeTeacherCommand(makeSetsCmd('delete_set_word', { setId: 'set1', wordId: 'wX' }), ctx);
+  assert.equal(missingWord.ok, false);
+  assert.ok(missingWord.message.includes('الكلمة غير موجودة'));
+  assert.equal(spies.saveLernstudioSet.length, 0);
 });
 
 console.log(`✅ All Teacher Command Executors Unit Tests Passed Successfully! (${passed} checks)`);

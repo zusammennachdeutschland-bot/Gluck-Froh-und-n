@@ -43,6 +43,7 @@ import {
 } from '../shared/teacherCommands.js';
 import {
   getAuthoritativeFirestore,
+  getAuthoritativePublishedSet,
   getParentPortalSnapshot,
   listAllSubmissionsByOwner,
   listAuthoritativeAssignments,
@@ -300,7 +301,7 @@ function isToolError(value: ParentPortalSnapshotDoc | ToolTextResult): value is 
 }
 
 // ============================================================================
-// Write path: one queue handler shared by all 21 command tools
+// Write path: one queue handler shared by all 26 command tools
 // ============================================================================
 
 async function queueTeacherCommand(
@@ -569,6 +570,85 @@ const WRITE_TOOL_DEFS: Array<{
     })
   },
   {
+    type: 'create_set',
+    title: 'Create Set',
+    description: `Queue creating a new learning set (title = name, topic = lesson, grade as given; level defaults to A1 for school grades; set type defaults to vocab). The new set id is returned in the command result message after confirmation. The confirmation shows the name, grade and lesson. ${QUEUE_NOTE}`,
+    inputSchema: z.object({
+      name: z.string().min(1).describe('Name (title) of the new set.'),
+      grade: gradeLevelSchema.describe('School grade or CEFR level the set is for.'),
+      lesson: z.string().min(1).describe('Lesson topic of the set, e.g. "Lektion 5 — Familie".')
+    })
+  },
+  {
+    type: 'update_set',
+    title: 'Update Set',
+    description: `Queue editing an existing learning set (name, grade and/or lesson). Fails on-device if the set does not exist — it never creates a replacement. The confirmation shows the set id and the new values. ${QUEUE_NOTE}`,
+    inputSchema: z
+      .object({
+        setId: z.string().min(1).describe('Set id (from search_sets).'),
+        name: z.string().min(1).optional().describe('New name (title) of the set.'),
+        grade: gradeLevelSchema.optional().describe('New school grade or CEFR level of the set.'),
+        lesson: z.string().min(1).optional().describe('New lesson topic of the set.')
+      })
+      .refine((v) => v.name !== undefined || v.grade !== undefined || v.lesson !== undefined, {
+        message: 'Give name, grade or lesson — something has to change.'
+      })
+  },
+  {
+    type: 'add_set_words',
+    title: 'Add Set Words',
+    description: `Queue appending words to an existing learning set. Each word is validated on-device (kids-safe, max A2); the command fails if the set does not exist. The confirmation shows the set name, the number of words being added and the first word. Deep content validation happens on-device — this tool only checks the shape and the 1..200 word count. ${QUEUE_NOTE}`,
+    inputSchema: z.object({
+      setId: z.string().min(1).describe('Set id (from search_sets).'),
+      words: z
+        .array(
+          z.object({
+            german: z.string().min(1).describe('German word.'),
+            arabic: z.string().optional().describe('Arabic gloss.'),
+            article: z.string().optional().describe('Article (der/die/das), when the word is a noun.'),
+            sentence: z.string().optional().describe('Example sentence using the word.'),
+            emoji: z.string().optional().describe('Emoji shown with the word.')
+          })
+        )
+        .min(1)
+        .max(200)
+        .describe('Words to append: at least 1, at most 200.')
+    })
+  },
+  {
+    type: 'update_set_word',
+    title: 'Update Set Word',
+    description: `Queue editing one word in an existing learning set. Fails on-device if the set or the word does not exist. The confirmation shows the word being changed. ${QUEUE_NOTE}`,
+    inputSchema: z
+      .object({
+        setId: z.string().min(1).describe('Set id (from search_sets).'),
+        wordId: z.string().min(1).describe('Id of the word to edit.'),
+        german: z.string().min(1).optional().describe('New German word.'),
+        arabic: z.string().optional().describe('New Arabic gloss.'),
+        article: z.string().optional().describe('New article (der/die/das), when the word is a noun.'),
+        sentence: z.string().optional().describe('New example sentence using the word.'),
+        emoji: z.string().optional().describe('New emoji shown with the word.')
+      })
+      .refine(
+        (v) =>
+          v.german !== undefined ||
+          v.arabic !== undefined ||
+          v.article !== undefined ||
+          v.sentence !== undefined ||
+          v.emoji !== undefined,
+        { message: 'Give german, arabic, article, sentence or emoji — something has to change.' }
+      )
+  },
+  {
+    type: 'delete_set_word',
+    title: 'Delete Set Word',
+    description: `Queue deleting one word from a learning set. Fails on-device if the set or the word does not exist. The confirmation shows the word being deleted. ${QUEUE_NOTE}`,
+    inputSchema: z.object({
+      setId: z.string().min(1).describe('Set id (from search_sets).'),
+      wordId: z.string().min(1).describe('Id of the word to delete.')
+    })
+  },
+  {
     type: 'update_payment_record',
     title: 'Update Payment Record',
     description: `Queue editing the amount and/or paid date of one existing payment record (a 0 amount makes the record unpaid — a 0-amount lesson can never be paid). The record, student, old and new values are shown in the on-device confirmation. ${QUEUE_NOTE}`,
@@ -651,7 +731,7 @@ const WRITE_TOOL_DEFS: Array<{
 export function createMcpServer(clientId: McpClientId): McpServer {
   const server = new McpServer({ name: 'gluck-teacher-mcp', version: '1.0.0' });
 
-  // ---- Read tools (15) ------------------------------------------------------
+  // ---- Read tools (17) ------------------------------------------------------
 
   /**
    * Strip every key containing 'phone' (case-insensitive) at any depth.
@@ -670,6 +750,31 @@ export function createMcpServer(clientId: McpClientId): McpServer {
       return out;
     }
     return value;
+  }
+
+  /**
+   * Word shape shared by get_sets (includeWords) and get_set_words:
+   * german / arabic / article (der/die/das, null when the item has none) /
+   * sentence (exampleSentenceGerman, else legacy `example`, else '') /
+   * emoji (null when the item has none) / order (1-based index in items).
+   */
+  function setWordList(set: any): Array<{
+    german: string;
+    arabic: string;
+    article: string | null;
+    sentence: string;
+    emoji: string | null;
+    order: number;
+  }> {
+    const items = Array.isArray(set?.items) ? set.items : [];
+    return items.map((item: any, idx: number) => ({
+      german: String(item?.german ?? ''),
+      arabic: String(item?.arabic ?? ''),
+      article: item?.article ? String(item.article) : null,
+      sentence: String(item?.exampleSentenceGerman ?? item?.example ?? ''),
+      emoji: item?.emoji ? String(item.emoji) : null,
+      order: idx + 1
+    }));
   }
 
   server.registerTool(
@@ -854,6 +959,93 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         });
       } catch {
         return errorResult('Could not search sets right now. Try again later.');
+      }
+    }
+  );
+
+  server.registerTool(
+    'get_sets',
+    {
+      title: 'Get Learning Sets',
+      description:
+        'List the teacher\'s learning sets, newest first, with optional grade / lesson filters. Returns id, name, grade, lesson, wordCount and createdAt per set; words only when includeWords is true. Reads Firestore-synced sets only (lernstudio_sets): the teacher\'s own sets — published and unpublished — plus other teachers\' published sets. A set that exists only on the phone and was never synced is invisible here.',
+      inputSchema: z.object({
+        grade: gradeLevelSchema.optional().describe('School grade or CEFR level to filter by (exact match).'),
+        lesson: z.string().min(1).max(200).optional().describe('Topic substring to match (case-insensitive).'),
+        includeWords: z.boolean().default(false).describe('Include the set words (default false).'),
+        limit: z.number().int().min(1).max(50).default(20).describe('Maximum number of sets to return (default 20, max 50).')
+      }),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    },
+    async ({ grade, lesson, includeWords, limit }) => {
+      const ownerUid = getOwnerUidOrError();
+      if (isErrorResult(ownerUid)) return ownerUid;
+      try {
+        // listAuthoritativePublishedSets caps at 100 and pages newest-first;
+        // filter the newest 100 in code and say so when there are more.
+        // requesterUid = owner: the teacher also sees his own unpublished
+        // sets, not only published ones.
+        const { sets, hasMore } = await listAuthoritativePublishedSets({ limit: 100, requesterUid: ownerUid });
+        const needle = lesson ? lesson.toLowerCase() : null;
+        const matched = sets
+          .filter(
+            (s: any) =>
+              (!grade || String(s.grade || '') === grade) &&
+              (!needle || String(s.topic || '').toLowerCase().includes(needle))
+          )
+          .slice(0, limit)
+          .map((s: any) => ({
+            id: String(s.id || ''),
+            name: String(s.title || ''),
+            grade: s.grade ? String(s.grade) : null,
+            lesson: s.topic ? String(s.topic) : null,
+            wordCount: Array.isArray(s.items) ? s.items.length : 0,
+            createdAt: String(s.createdAt || s.updatedAtIso || ''),
+            ...(includeWords ? { words: setWordList(s) } : {})
+          }));
+        return textResult({
+          count: matched.length,
+          searchedNewest: 100,
+          hasMoreSetsBeyondSearch: hasMore,
+          sets: matched
+        });
+      } catch {
+        return errorResult('Could not list sets right now. Try again later.');
+      }
+    }
+  );
+
+  server.registerTool(
+    'get_set_words',
+    {
+      title: 'Get Set Words',
+      description:
+        'Words of one learning set (id from get_sets): german, arabic, article, sentence, emoji and 1-based order per word. Reads Firestore-synced sets only (lernstudio_sets): the teacher\'s own sets — published and unpublished — plus other teachers\' published sets. A set that exists only on the phone and was never synced is invisible here.',
+      inputSchema: z.object({
+        setId: z.string().min(1).describe('Learning set id (from get_sets).')
+      }),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    },
+    async ({ setId }) => {
+      const ownerUid = getOwnerUidOrError();
+      if (isErrorResult(ownerUid)) return ownerUid;
+      try {
+        // Single doc read, same owner rule as the /api/homework/sets route:
+        // an unpublished set belongs to its creator only.
+        const set = await getAuthoritativePublishedSet(setId, { includeUnpublished: true });
+        if (!set) return errorResult('Set not found — check the id from get_sets.');
+        if (set.published === false && String(set.createdByUid || '').trim() !== ownerUid) {
+          return errorResult('Set not found — check the id from get_sets.');
+        }
+        const words = setWordList(set);
+        return textResult({
+          setId: String(set.id || setId),
+          name: String(set.title || ''),
+          wordCount: words.length,
+          words
+        });
+      } catch {
+        return errorResult('Could not read set words right now. Try again later.');
       }
     }
   );

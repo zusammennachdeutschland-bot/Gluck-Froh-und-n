@@ -3,6 +3,7 @@ import {
   TEACHER_COMMAND_TYPES,
   TYPE_LABELS_AR,
   getCreateLearningSetSummary,
+  getSetCommandSummary,
   validateTeacherCommand,
   type TeacherCommandContext,
   type TeacherCommandDoc,
@@ -78,6 +79,14 @@ const VALID_PAYLOADS: Record<TeacherCommandType, PayloadMap> = {
       { de: 'Maus', ar: 'فأر', article: 'die' },
     ],
   },
+  create_set: { name: 'Tiere', grade: 'Grade 5', lesson: 'Lektion 1' },
+  update_set: { setId: 'set1', name: 'Tiere neu' },
+  add_set_words: {
+    setId: 'set1',
+    words: [{ german: 'Hund', arabic: 'كلب', article: 'der' }],
+  },
+  update_set_word: { setId: 'set1', wordId: 'w1', german: 'Katze', article: 'die' },
+  delete_set_word: { setId: 'set1', wordId: 'w1' },
   update_payment_record: { recordId: 'p1', amount: 1200 },
   delete_payment_record: { recordId: 'p1' },
   update_student: { studentId: 's1', name: 'أحمد' },
@@ -163,14 +172,14 @@ async function main(): Promise<void> {
     // ------------------------------------------------------------ validator
     console.log('\n[validator]');
 
-    await check('all 21 whitelisted types have an Arabic label', () => {
+    await check('all 26 whitelisted types have an Arabic label', () => {
       for (const type of TEACHER_COMMAND_TYPES) {
         assert.ok(TYPE_LABELS_AR[type], `missing label for ${type}`);
         assert.ok(TYPE_LABELS_AR[type].trim().length > 0);
       }
     });
 
-    await check('valid command accepted for every one of the 21 types', () => {
+    await check('valid command accepted for every one of the 26 types', () => {
       for (const type of TEACHER_COMMAND_TYPES) {
         const v = validateTeacherCommand(makeDoc(type, VALID_PAYLOADS[type]));
         assert.deepEqual(v, { ok: true }, `type ${type} should validate: ${JSON.stringify(v)}`);
@@ -286,6 +295,183 @@ async function main(): Promise<void> {
       assert.equal(summary.level, 'A1');
       assert.equal(summary.wordCount, 6);
       assert.deepEqual(summary.firstWords, ['der Hund', 'die Katze', 'der Vogel', 'der Fisch', 'das Pferd']);
+    });
+
+    // ------------------------------------------------- sets commands (W3)
+    await check('create_set: valid accepted; missing name/grade/lesson rejected', () => {
+      assert.deepEqual(validateTeacherCommand(makeDoc('create_set', VALID_PAYLOADS.create_set)), { ok: true });
+      for (const field of ['name', 'grade', 'lesson'] as const) {
+        const bad = { ...VALID_PAYLOADS.create_set };
+        delete (bad as Record<string, unknown>)[field];
+        const v = validateTeacherCommand(makeDoc('create_set', bad));
+        assert.equal(v.ok, false);
+        assert.equal((v as { reason: string }).reason, `missing_field:${field}`, `field ${field}`);
+      }
+    });
+
+    await check('update_set: one field accepted; no fields rejected; empty name rejected', () => {
+      assert.deepEqual(validateTeacherCommand(makeDoc('update_set', { setId: 'set1', grade: 'Grade 6' })), {
+        ok: true,
+      });
+      const v = validateTeacherCommand(makeDoc('update_set', { setId: 'set1' }));
+      assert.equal(v.ok, false);
+      assert.equal((v as { reason: string }).reason, 'missing_field:updates');
+      const v2 = validateTeacherCommand(makeDoc('update_set', { setId: 'set1', name: '  ' }));
+      assert.equal(v2.ok, false);
+      assert.equal((v2 as { reason: string }).reason, 'missing_field:name');
+    });
+
+    await check('add_set_words: 0/201 words rejected; word without german rejected', () => {
+      assert.deepEqual(validateTeacherCommand(makeDoc('add_set_words', VALID_PAYLOADS.add_set_words)), {
+        ok: true,
+      });
+      const zero = validateTeacherCommand(makeDoc('add_set_words', { setId: 'set1', words: [] }));
+      assert.equal(zero.ok, false);
+      assert.equal((zero as { reason: string }).reason, 'missing_field:words');
+      const many = Array.from({ length: 201 }, (_, i) => ({ german: `Wort${i}` }));
+      assert.equal(validateTeacherCommand(makeDoc('add_set_words', { setId: 'set1', words: many })).ok, false);
+      const noGerman = validateTeacherCommand(
+        makeDoc('add_set_words', { setId: 'set1', words: [{ arabic: 'كلب' }] }),
+      );
+      assert.equal(noGerman.ok, false);
+      assert.equal((noGerman as { reason: string }).reason, 'missing_field:words.german');
+      const missingSet = validateTeacherCommand(makeDoc('add_set_words', { words: [{ german: 'Hund' }] }));
+      assert.equal(missingSet.ok, false);
+      assert.equal((missingSet as { reason: string }).reason, 'missing_field:setId');
+    });
+
+    await check('update_set_word: valid accepted; no fields rejected; empty german rejected', () => {
+      assert.deepEqual(
+        validateTeacherCommand(makeDoc('update_set_word', VALID_PAYLOADS.update_set_word)),
+        { ok: true },
+      );
+      const v = validateTeacherCommand(makeDoc('update_set_word', { setId: 'set1', wordId: 'w1' }));
+      assert.equal(v.ok, false);
+      assert.equal((v as { reason: string }).reason, 'missing_field:updates');
+      const v2 = validateTeacherCommand(
+        makeDoc('update_set_word', { setId: 'set1', wordId: 'w1', german: ' ' }),
+      );
+      assert.equal(v2.ok, false);
+      assert.equal((v2 as { reason: string }).reason, 'missing_field:german');
+      // An arabic-only change is a valid update.
+      assert.deepEqual(
+        validateTeacherCommand(makeDoc('update_set_word', { setId: 'set1', wordId: 'w1', arabic: 'قطة' })),
+        { ok: true },
+      );
+    });
+
+    await check('delete_set_word: valid accepted; missing wordId rejected', () => {
+      assert.deepEqual(
+        validateTeacherCommand(makeDoc('delete_set_word', VALID_PAYLOADS.delete_set_word)),
+        { ok: true },
+      );
+      const v = validateTeacherCommand(makeDoc('delete_set_word', { setId: 'set1' }));
+      assert.equal(v.ok, false);
+      assert.equal((v as { reason: string }).reason, 'missing_field:wordId');
+    });
+
+    // One device set for the summary resolver: title + 2 words.
+    const resolveSet = (setId: string) => {
+      if (setId !== 'set1') return undefined;
+      return {
+        title: 'Tiere',
+        wordCount: 2,
+        words: [
+          { id: 'w1', german: 'Hund', article: 'der' },
+          { id: 'w2', german: 'Katze', article: 'die' },
+        ],
+      };
+    };
+
+    await check('set summary: create_set shows name, 0 words, no first word', () => {
+      const s = getSetCommandSummary('create_set', VALID_PAYLOADS.create_set);
+      assert.ok(s);
+      assert.equal(s.setName, 'Tiere');
+      assert.equal(s.wordCount, 0);
+      assert.equal(s.firstWord, undefined);
+      assert.equal(s.resolved, true);
+    });
+
+    await check('set summary: update_set resolves name, count, first word', () => {
+      const s = getSetCommandSummary('update_set', { setId: 'set1', name: 'Tiere neu' }, resolveSet);
+      assert.ok(s);
+      assert.equal(s.setName, 'Tiere');
+      assert.equal(s.wordCount, 2);
+      assert.equal(s.firstWord, 'der Hund');
+      assert.equal(s.resolved, true);
+      assert.deepEqual(s.updates, { name: 'Tiere neu' });
+    });
+
+    await check('set summary: add_set_words shows added count, first added word, resulting count', () => {
+      const s = getSetCommandSummary(
+        'add_set_words',
+        { setId: 'set1', words: [{ german: 'Vogel', article: 'der' }, { german: 'Fisch' }] },
+        resolveSet,
+      );
+      assert.ok(s);
+      assert.equal(s.setName, 'Tiere');
+      assert.equal(s.addedCount, 2);
+      assert.equal(s.wordCount, 4);
+      assert.equal(s.firstWord, 'der Vogel');
+    });
+
+    await check('set summary: update_set_word shows the new word article-prefixed', () => {
+      const s = getSetCommandSummary(
+        'update_set_word',
+        { setId: 'set1', wordId: 'w1', german: 'Katze', article: 'die' },
+        resolveSet,
+      );
+      assert.ok(s);
+      assert.equal(s.word, 'die Katze');
+      assert.equal(s.setName, 'Tiere');
+      assert.equal(s.wordCount, 2);
+      assert.equal(s.firstWord, 'der Hund');
+    });
+
+    await check('set summary: update_set_word without german falls back to the stored word', () => {
+      const s = getSetCommandSummary(
+        'update_set_word',
+        { setId: 'set1', wordId: 'w2', arabic: 'قطة' },
+        resolveSet,
+      );
+      assert.ok(s);
+      assert.equal(s.word, 'die Katze');
+    });
+
+    await check('set summary: delete_set_word shows the word being deleted', () => {
+      const s = getSetCommandSummary('delete_set_word', { setId: 'set1', wordId: 'w1' }, resolveSet);
+      assert.ok(s);
+      assert.equal(s.word, 'der Hund');
+      assert.equal(s.setName, 'Tiere');
+      assert.equal(s.wordCount, 2);
+      assert.equal(s.firstWord, 'der Hund');
+    });
+
+    await check('set summary: unresolved set falls back to the raw setId', () => {
+      const s = getSetCommandSummary('update_set', { setId: 'set-missing', name: 'X' }, resolveSet);
+      assert.ok(s);
+      assert.equal(s.setName, 'set-missing');
+      assert.equal(s.wordCount, null);
+      assert.equal(s.firstWord, undefined);
+      assert.equal(s.resolved, false);
+      const del = getSetCommandSummary('delete_set_word', { setId: 'set-missing', wordId: 'w1' }, resolveSet);
+      assert.ok(del);
+      assert.equal(del.setName, 'set-missing');
+      assert.equal(del.word, undefined);
+      assert.equal(del.resolved, false);
+    });
+
+    await check('set summary: null for wrong shapes', () => {
+      assert.equal(getSetCommandSummary('create_set', null), null);
+      assert.equal(getSetCommandSummary('create_set', []), null);
+      assert.equal(getSetCommandSummary('create_set', {}), null);
+      assert.equal(getSetCommandSummary('create_set', { name: '  ', grade: 'Grade 5', lesson: 'L1' }), null);
+      assert.equal(getSetCommandSummary('update_set', { name: 'X' }), null);
+      assert.equal(getSetCommandSummary('add_set_words', { setId: 'set1', words: [] }), null);
+      assert.equal(getSetCommandSummary('add_set_words', { setId: 'set1', words: [{ arabic: 'كلب' }] }), null);
+      assert.equal(getSetCommandSummary('update_set_word', { setId: 'set1' }), null);
+      assert.equal(getSetCommandSummary('delete_set_word', { setId: 'set1' }), null);
+      assert.equal(getSetCommandSummary('cancel_lesson' as any, { lessonId: 'l1' }), null);
     });
 
     // ------------------------------------------------- listener state machine
@@ -564,6 +750,29 @@ async function main(): Promise<void> {
       ],
     } as unknown as Parameters<typeof buildTeacherCommandDetailLines>[1];
 
+    // Same ctx plus the device's own sets (via ctx.app.lernstudioSets —
+    // the modal reads the sets the AppContext already carries).
+    const setsModalCtx = {
+      ...modalCtx,
+      app: {
+        lernstudioSets: [
+          {
+            id: 'set1',
+            title: 'Tiere',
+            level: 'A1',
+            topic: 'Tiere',
+            difficulty: 'easy',
+            items: [
+              { id: 'w1', german: 'Hund', arabic: 'كلب', article: 'der' },
+              { id: 'w2', german: 'Katze', arabic: 'قطة', article: 'die' },
+            ],
+            createdAt: '2026-12-01',
+            updatedAt: 0,
+          },
+        ],
+      },
+    } as unknown as Parameters<typeof buildTeacherCommandDetailLines>[1];
+
     await check('modal: update_payment_record shows facts, old → new + consequence', () => {
       const lines = buildTeacherCommandDetailLines(
         makeDoc('update_payment_record', { recordId: 'p1', amount: 1200 }),
@@ -619,6 +828,78 @@ async function main(): Promise<void> {
       );
       const fallbackText = fallback.map((l) => `${l.label}:${l.value}`).join(' | ');
       assert.ok(fallbackText.includes('cmd_target_1'), 'raw id shown when no summary was embedded');
+    });
+
+    await check('modal: create_set shows name, grade, lesson, 0 words', () => {
+      const lines = buildTeacherCommandDetailLines(
+        makeDoc('create_set', VALID_PAYLOADS.create_set),
+        modalCtx,
+      );
+      const text = lines.map((l) => `${l.label}:${l.value}`).join(' | ');
+      assert.ok(text.includes('Tiere'), 'set name shown');
+      assert.ok(text.includes('Grade 5'), 'grade shown');
+      assert.ok(text.includes('Lektion 1'), 'lesson shown');
+      assert.ok(text.includes('0'), '0 words shown');
+    });
+
+    await check('modal: update_set shows resolved set name, count, first word, new name', () => {
+      const lines = buildTeacherCommandDetailLines(
+        makeDoc('update_set', { setId: 'set1', name: 'Tiere neu' }),
+        setsModalCtx,
+      );
+      const text = lines.map((l) => `${l.label}:${l.value}`).join(' | ');
+      assert.ok(text.includes('Tiere'), 'resolved set name shown');
+      assert.ok(text.includes('2'), 'current word count shown');
+      assert.ok(text.includes('der Hund'), 'first word shown');
+      assert.ok(text.includes('Tiere neu'), 'new name shown');
+    });
+
+    await check('modal: update_set with an unknown set falls back to the setId', () => {
+      const lines = buildTeacherCommandDetailLines(
+        makeDoc('update_set', { setId: 'set-gone', name: 'X' }),
+        setsModalCtx,
+      );
+      const text = lines.map((l) => `${l.label}:${l.value}`).join(' | ');
+      assert.ok(text.includes('set-gone'), 'raw setId shown when the set is not on the device');
+      assert.ok(text.includes('غير موجود'), 'missing-set note shown');
+    });
+
+    await check('modal: add_set_words shows set name, added + resulting count, first added word', () => {
+      const lines = buildTeacherCommandDetailLines(
+        makeDoc('add_set_words', {
+          setId: 'set1',
+          words: [
+            { german: 'Vogel', article: 'der' },
+            { german: 'Fisch', article: 'der' },
+          ],
+        }),
+        setsModalCtx,
+      );
+      const text = lines.map((l) => `${l.label}:${l.value}`).join(' | ');
+      assert.ok(text.includes('Tiere'), 'resolved set name shown');
+      assert.ok(text.includes('der Vogel'), 'first added word shown');
+      assert.ok(text.includes('4'), 'resulting count 2 + 2 shown');
+    });
+
+    await check('modal: update_set_word shows the changed word article-prefixed', () => {
+      const lines = buildTeacherCommandDetailLines(
+        makeDoc('update_set_word', { setId: 'set1', wordId: 'w1', german: 'Katze', article: 'die' }),
+        setsModalCtx,
+      );
+      const text = lines.map((l) => `${l.label}:${l.value}`).join(' | ');
+      assert.ok(text.includes('Tiere'), 'resolved set name shown');
+      assert.ok(text.includes('die Katze'), 'new word article-prefixed shown');
+      assert.ok(text.includes('der Hund'), 'first word of the set shown');
+    });
+
+    await check('modal: delete_set_word shows the word being deleted', () => {
+      const lines = buildTeacherCommandDetailLines(
+        makeDoc('delete_set_word', { setId: 'set1', wordId: 'w2' }),
+        setsModalCtx,
+      );
+      const text = lines.map((l) => `${l.label}:${l.value}`).join(' | ');
+      assert.ok(text.includes('Tiere'), 'resolved set name shown');
+      assert.ok(text.includes('die Katze'), 'deleted word shown');
     });
   } finally {
     unfreezeTime();
