@@ -1,13 +1,22 @@
 /**
- * Grain → YouTube recording mirror (standalone runner script).
+ * Grain → YouTube recording mirror + provider DISPATCHER (standalone runner script).
  *
  * Runs on a GitHub Actions runner (Node 20+, ESM). It is NOT part of the app
  * bundle: do NOT add its deps (`googleapis`, `firebase-admin`) to the app's
  * package.json — the workflow installs them with `npm install --no-save`.
  *
- * Flow: list new Grain recordings → download the mp4 → upload to YouTube as
- * Unlisted (Made for Kids) → wait until processed → add to the group's
- * playlist → write `recording_mirrors/{grainRecordingId}` in Firestore.
+ * Flow: list new Grain recordings → download the mp4 → upload to the
+ * provider selected in Firestore `mirror_settings/provider` ('youtube' |
+ * 'dailymotion' | 'both'; default 'dailymotion' when DM env is present,
+ * else 'youtube') → wait until processed → add to the group's playlist →
+ * write `recording_mirrors/{grainRecordingId}` in Firestore (nested doc
+ * v2: providers.youtube / providers.dailymotion, plus the legacy flat
+ * YouTube fields for existing readers).
+ *
+ * YouTube flow: upload as Unlisted (Made for Kids). Dailymotion flow
+ * (scripts/dailymotionMirror.mjs): upload as private + Made for Kids;
+ * the private k-id is the Unlisted equivalent. Shared Grain/Firestore
+ * helpers live in scripts/grainMirrorCommon.mjs.
  *
  * PRIVACY: logs NEVER contain YouTube video ids/playlist ids/URLs or any
  * secret. Only Grain recording ids, titles, sizes and statuses are logged.
@@ -83,11 +92,19 @@
  *
  * Env vars (names only — never log values):
  *   GRAIN_API_TOKEN, YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN,
+ *   DM_CLIENT_ID, DM_CLIENT_SECRET, DM_PLAYER_ID (optional for uploads;
+ *   required only for the portal embed URL),
  *   FIREBASE_SERVICE_ACCOUNT (full JSON string),
  *   FIREBASE_DATABASE_ID (optional; default = the non-default DB id below),
  *   YT_DAILY_UPLOAD_BUDGET (optional; default 10 uploads/day),
  *   YT_PLAYLIST_MODE (optional; default "group"; only "group" supported),
- *   YT_PROCESS_TIMEOUT_MINUTES (optional; default 30).
+ *   YT_PROCESS_TIMEOUT_MINUTES (optional; default 30),
+ *   DM_DAILY_VIDEO_BUDGET (optional; default 15 videos/Cairo day),
+ *   DM_DAILY_SECONDS_BUDGET (optional; default 36000 = 10h/Cairo day),
+ *   DM_PROCESS_TIMEOUT_MINUTES (optional; default 30).
+ * Provider selection: Firestore mirror_settings/provider ('youtube' |
+ * 'dailymotion' | 'both'); missing doc → 'dailymotion' when DM env is
+ * present, else 'youtube'.
  */
 
 import fs from 'node:fs';
@@ -97,34 +114,105 @@ import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 
+// Shared Grain/Firestore helpers (moved here 2026-12-05 when the
+// Dailymotion provider was added — re-exported below so existing test
+// imports from this path keep working).
+import {
+  GRAIN_API_ORIGIN,
+  DEFAULT_FIREBASE_DATABASE_ID,
+  OWNER_UID,
+  MIRRORS_COLLECTION,
+  DAILY_STATE_COLLECTION,
+  DAILY_STATE_DOC,
+  PART_1_MIN_SECONDS,
+  PART_SUFFIX,
+  LIST_WINDOW_HOURS,
+  DOWNLOAD_TIMEOUT_MS,
+  sanitizeLogText,
+  cairoDateString,
+  ptDateString,
+  normalizeRecording,
+  sortOldestFirst,
+  findSiblings,
+  detectPart,
+  parseGroupNameFromTitle,
+  buildPlaylistTitle,
+  buildVideoTitle,
+  buildVideoDescription,
+  loadFirebaseAdmin,
+  listGrainRecordings,
+  fetchGrainRecordingDetails,
+  downloadRecording,
+  initFirestore,
+  getMirror,
+  writeMirror,
+  deleteMirror,
+  readDailyUploadState,
+  incrementDailyUploadCount
+} from './grainMirrorCommon.mjs';
+
+// Dailymotion provider (plain fetch; no heavy deps at import time).
+import {
+  resolveMirrorProvider,
+  readMirrorSettings,
+  writeMirrorSettingsPlayerId,
+  runDailymotionFlow,
+  parseDmDailyBudgets,
+  parseDmProcessTimeoutMs,
+  DM_DAILY_VIDEO_BUDGET,
+  DM_DAILY_SECONDS_BUDGET,
+  DM_PROCESS_TIMEOUT_MS
+} from './dailymotionMirror.mjs';
+
+export {
+  GRAIN_API_ORIGIN,
+  DEFAULT_FIREBASE_DATABASE_ID,
+  OWNER_UID,
+  MIRRORS_COLLECTION,
+  DAILY_STATE_COLLECTION,
+  DAILY_STATE_DOC,
+  PART_1_MIN_SECONDS,
+  PART_SUFFIX,
+  LIST_WINDOW_HOURS,
+  DOWNLOAD_TIMEOUT_MS,
+  sanitizeLogText,
+  cairoDateString,
+  ptDateString,
+  normalizeRecording,
+  sortOldestFirst,
+  findSiblings,
+  detectPart,
+  parseGroupNameFromTitle,
+  buildPlaylistTitle,
+  buildVideoTitle,
+  buildVideoDescription,
+  loadFirebaseAdmin,
+  listGrainRecordings,
+  fetchGrainRecordingDetails,
+  downloadRecording,
+  initFirestore,
+  getMirror,
+  writeMirror,
+  deleteMirror,
+  readDailyUploadState,
+  incrementDailyUploadCount,
+  resolveMirrorProvider
+};
+
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
-export const GRAIN_API_ORIGIN = 'https://api.grain.com';
-export const GRAIN_API_VERSION = '2026-10-01';
-export const DEFAULT_FIREBASE_DATABASE_ID =
-  'ai-studio-remixgluckgerman-fc71e704-09a9-492f-82ad-623b4e7b445e';
-export const OWNER_UID = 'oGDnAuh9HMYRklNcfTmlGpkyT3r1';
-export const MIRRORS_COLLECTION = 'recording_mirrors';
-export const DAILY_STATE_COLLECTION = 'mirror_state';
-export const DAILY_STATE_DOC = 'daily_uploads';
 export const YOUTUBE_CATEGORY_EDUCATION = '27';
-/** Fallback part threshold: a lone recording >= 30 min is part 1, else part 2. */
-export const PART_1_MIN_SECONDS = 1800;
 export const DEFAULT_DAILY_UPLOAD_BUDGET = 10;
-export const LIST_WINDOW_HOURS = 48;
 export const PROCESS_POLL_INTERVAL_MS = 60_000;
 export const DEFAULT_PROCESS_TIMEOUT_MS = 30 * 60_000;
-export const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 /** A just-created playlist can take seconds to reach the playlistItems endpoints — retry 404 playlistNotFound, 3 attempts ~15s apart. */
 export const PLAYLIST_PROPAGATION_ATTEMPTS = 3;
 export const PLAYLIST_PROPAGATION_RETRY_MS = 15_000;
 /** Broader scope required for playlist writes (videos.insert alone needs only youtube.upload). */
 export const YOUTUBE_OAUTH_SCOPE = 'https://www.googleapis.com/auth/youtube';
 export const YOUTUBE_UPLOAD_ONLY_SCOPE = 'https://www.googleapis.com/auth/youtube.upload';
-
-const PART_SUFFIX = { 1: ' — الجزء الأول', 2: ' — الجزء الثاني' };
 
 // ---------------------------------------------------------------------------
 // Logging (never log YouTube ids/URLs or secrets — see sanitizeLogText)
@@ -134,159 +222,27 @@ function log(...args) {
   console.log('[mirror]', ...args);
 }
 
-/** Strip anything that looks like a YouTube URL/video id from logged text. */
-export function sanitizeLogText(text) {
-  return String(text ?? '')
-    .replace(/https?:\/\/[^\s]*youtube\.com\/watch\?v=[\w-]+/gi, '[youtube-url]')
-    .replace(/https?:\/\/youtu\.be\/[\w-]+/gi, '[youtube-url]')
-    .replace(/([?&]v=)[\w-]{11}/g, '$1[video-id]');
-}
-
 // ---------------------------------------------------------------------------
-// Pure helpers — dates
-// ---------------------------------------------------------------------------
-
-/** YYYY-MM-DD in Africa/Cairo for an ISO datetime (lessons run on Cairo time). */
-export function cairoDateString(isoDatetime) {
-  const d = new Date(isoDatetime);
-  if (Number.isNaN(d.getTime())) return '';
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Africa/Cairo',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  }).format(d);
-}
-
-/** YYYY-MM-DD in America/Los_Angeles (YouTube quota resets midnight PT). */
-export function ptDateString(date = new Date()) {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Los_Angeles',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  }).format(date);
-}
-
-// ---------------------------------------------------------------------------
-// Pure helpers — Grain recordings
+// Pure helpers — YouTube mirror docs (nested doc v2)
+// buildVideoTitle / buildVideoDescription live in grainMirrorCommon.mjs.
 // ---------------------------------------------------------------------------
 
 /**
- * Normalize one raw Grain recording. Duration precedence mirrors the app
- * (src/services/grainService.ts): duration_ms → duration_seconds →
- * duration → 0. A missing duration is NEVER invented (0, per X-P2-3).
- */
-export function normalizeRecording(raw) {
-  const r = raw && typeof raw === 'object' ? raw : {};
-  const durationSeconds =
-    typeof r.duration_ms === 'number'
-      ? Math.round(r.duration_ms / 1000)
-      : typeof r.duration_seconds === 'number'
-        ? r.duration_seconds
-        : typeof r.duration === 'number'
-          ? r.duration
-          : 0;
-  return {
-    id: String(r.id ?? '').trim(),
-    title: String(r.title ?? '').trim(),
-    startDatetime: String(r.start_datetime ?? r.startDatetime ?? r.created_at ?? '').trim(),
-    endDatetime: String(r.end_datetime ?? r.endDatetime ?? '').trim(),
-    durationSeconds,
-    mediaType: String(r.media_type ?? r.mediaType ?? '').trim().toLowerCase(),
-    shareUrl: String(r.share_url ?? r.public_url ?? r.url ?? '').trim()
-  };
-}
-
-function startMs(rec) {
-  const t = Date.parse(rec.startDatetime || '');
-  return Number.isNaN(t) ? 0 : t;
-}
-
-/** Oldest recording first — the earliest lessons upload first on a capped day. */
-export function sortOldestFirst(recordings) {
-  return [...recordings].sort((a, b) => startMs(a) - startMs(b));
-}
-
-/** Siblings: same Cairo calendar day + same (case-insensitive) title. */
-export function findSiblings(recording, all) {
-  const day = cairoDateString(recording.startDatetime);
-  const title = recording.title.trim().toLowerCase();
-  return (all || []).filter(
-    (r) =>
-      r.id !== recording.id &&
-      cairoDateString(r.startDatetime) === day &&
-      r.title.trim().toLowerCase() === title
-  );
-}
-
-/**
- * Part detection (see header PART RULE).
- * Siblings present: earlier start = part 1, later = part 2.
- * No siblings: duration >= 30 min = part 1, < 30 min = part 2.
- * NOTE: a lone short recording is labelled part 2 by the specified fallback
- * even though it could in theory be a lesson that ended early — the
- * sibling rule is authoritative whenever both parts exist.
- */
-export function detectPart(recording, siblings = []) {
-  const group = [recording, ...siblings].filter(Boolean);
-  if (group.length >= 2) {
-    const sorted = sortOldestFirst(group);
-    return sorted[0].id === recording.id ? 1 : 2;
-  }
-  return (recording.durationSeconds || 0) >= PART_1_MIN_SECONDS ? 1 : 2;
-}
-
-/**
- * Group name from the standardized Grain title "{Weekday} - {HH:mm} -
- * {GroupName}": everything after the second " - ". Returns '' when the
- * title does not follow the pattern (playlist step is then skipped, never
- * guessed).
- */
-export function parseGroupNameFromTitle(title) {
-  const parts = String(title ?? '').split(' - ');
-  if (parts.length < 3) return '';
-  return parts.slice(2).join(' - ').trim();
-}
-
-/** The playlist title IS the group name, exactly as in the Grain title. */
-export function buildPlaylistTitle(groupName) {
-  return String(groupName ?? '').trim();
-}
-
-// ---------------------------------------------------------------------------
-// Pure helpers — YouTube titles / descriptions / mirror docs
-// ---------------------------------------------------------------------------
-
-/** Video title = Grain title + Cairo date + part suffix, capped at 100 chars. */
-export function buildVideoTitle(recording, part) {
-  const date = cairoDateString(recording.startDatetime);
-  const suffix = PART_SUFFIX[part] || PART_SUFFIX[1];
-  const baseTitle = recording.title || 'Grain recording';
-  const base = date ? `${baseTitle} — ${date}` : baseTitle;
-  const maxBase = 100 - [...suffix].length;
-  const truncated = [...base].slice(0, Math.max(0, maxBase)).join('');
-  return truncated + suffix;
-}
-
-/** Description = video title + date ONLY. Never any student name beyond what
- *  the Grain title itself already contains. */
-export function buildVideoDescription(videoTitle, dateStr) {
-  return dateStr ? `${videoTitle}\n${dateStr}` : videoTitle;
-}
-
-/**
- * Mirror doc for recording_mirrors/{grainRecordingId}.
+ * Mirror doc for recording_mirrors/{grainRecordingId} (nested doc v2).
+ * The provider entry lives under providers.youtube; the flat
+ * youtubeVideoId / youtubeUrl / playlistTitle / status fields are kept
+ * for existing readers (portal, parent reports) that still read them.
  * `timestamps` may carry Firestore server-timestamp sentinels at runtime
  * (default: ISO strings, so the shape stays unit-testable).
  */
 export function buildMirrorDoc({ ownerUid, recording, youtubeVideoId, part, playlistTitle, status = 'complete', timestamps = undefined }) {
   const now = new Date().toISOString();
+  const url = `https://www.youtube.com/watch?v=${youtubeVideoId}`;
   return {
     ownerUid,
     grainRecordingId: recording.id,
     youtubeVideoId,
-    youtubeUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+    youtubeUrl: url,
     title: buildVideoTitle(recording, part),
     part,
     playlistTitle: playlistTitle || '',
@@ -294,24 +250,47 @@ export function buildMirrorDoc({ ownerUid, recording, youtubeVideoId, part, play
     durationSeconds: recording.durationSeconds || 0,
     mediaType: recording.mediaType || 'video',
     status,
+    providers: {
+      youtube: {
+        videoId: youtubeVideoId,
+        url,
+        playlistTitle: playlistTitle || '',
+        status,
+        createdAt: timestamps?.createdAt ?? now,
+        updatedAt: timestamps?.updatedAt ?? now
+      }
+    },
     createdAt: timestamps?.createdAt ?? now,
     updatedAt: timestamps?.updatedAt ?? now
   };
 }
 
-/** Partial update that promotes an 'uploaded' mirror to 'complete'. */
+/** Partial update that promotes an 'uploaded' mirror to 'complete' (nested + legacy flat). */
 export function buildMirrorCompletionUpdate({ playlistTitle, updatedAt }) {
   return {
     status: 'complete',
     playlistTitle: playlistTitle || '',
+    providers: {
+      youtube: {
+        status: 'complete',
+        playlistTitle: playlistTitle || ''
+      }
+    },
     updatedAt: updatedAt ?? new Date().toISOString()
   };
 }
 
-/** A mirror counts as done only when status is 'complete' with a video id. */
+/**
+ * A mirror counts as done only when status is 'complete' with a video id —
+ * in the nested providers.youtube shape OR the legacy flat shape (docs
+ * written before the nested shape existed).
+ */
 export function isCompleteMirror(doc) {
+  if (!doc) return false;
+  const nested = doc.providers?.youtube;
+  if (nested?.status === 'complete' && typeof nested.videoId === 'string' && nested.videoId.length > 0) return true;
+  if (nested?.status === 'complete' && typeof nested.url === 'string' && nested.url.length > 0) return true;
   return (
-    !!doc &&
     doc.status === 'complete' &&
     typeof doc.youtubeVideoId === 'string' &&
     doc.youtubeVideoId.length > 0
@@ -467,8 +446,10 @@ export function parseArgs(argv) {
 export function printUsage() {
   console.log(`Usage: node scripts/grain-youtube-mirror.mjs [options]
 
-Mirror new Grain recordings to YouTube (Unlisted) and record the mapping
-in Firestore recording_mirrors/{grainRecordingId}.
+Mirror new Grain recordings to YouTube (Unlisted) and/or Dailymotion
+(private) and record the mapping in Firestore
+recording_mirrors/{grainRecordingId}. The provider comes from
+Firestore mirror_settings/provider ('youtube' | 'dailymotion' | 'both').
 
 Options:
   --recording-id <id>   Mirror a single Grain recording (first live test:
@@ -479,21 +460,28 @@ Options:
 
 Env vars:
   GRAIN_API_TOKEN, YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN,
+  DM_CLIENT_ID, DM_CLIENT_SECRET, DM_PLAYER_ID (optional for uploads),
   FIREBASE_SERVICE_ACCOUNT (full JSON string),
   FIREBASE_DATABASE_ID (optional, default ${DEFAULT_FIREBASE_DATABASE_ID}),
   YT_DAILY_UPLOAD_BUDGET (optional, default ${DEFAULT_DAILY_UPLOAD_BUDGET} uploads/day),
   YT_PLAYLIST_MODE (optional, default "group"; only "group" is supported),
-  YT_PROCESS_TIMEOUT_MINUTES (optional, default 30).
+  YT_PROCESS_TIMEOUT_MINUTES (optional, default 30),
+  DM_DAILY_VIDEO_BUDGET (optional, default ${DM_DAILY_VIDEO_BUDGET} videos/Cairo day),
+  DM_DAILY_SECONDS_BUDGET (optional, default ${DM_DAILY_SECONDS_BUDGET}s/Cairo day),
+  DM_PROCESS_TIMEOUT_MINUTES (optional, default 30).
 
 Notes:
+  - Provider: Firestore mirror_settings/provider ('youtube' |
+    'dailymotion' | 'both'); missing doc defaults to 'dailymotion' when
+    DM env is present, else 'youtube'.
   - Uploads run oldest-first. On the YouTube daily upload cap
     (uploadLimitExceeded, HTTP 400) or API quota (quotaExceeded, HTTP 403)
     the run stops and exits 0; unmirrored recordings are picked up by
     later runs (Grain keeps them 30 days).
-  - Playlist: one YouTube playlist per group, named exactly like the group
+  - Playlist: one playlist per group, named exactly like the group
     in the Grain title. Requires the broad "youtube" OAuth scope, not just
     "youtube.upload" (see YOUTUBE_OAUTH_SCOPE in the script).
-  - Logs never contain YouTube video/playlist ids or URLs.`);
+  - Logs never contain YouTube/Dailymotion video/playlist ids or URLs.`);
 }
 
 export function parseDailyBudget(raw) {
@@ -525,150 +513,7 @@ export async function loadGoogleApis() {
   return mod.google;
 }
 
-/** Dynamic import so the script loads without deps until a real run needs them. */
-export async function loadFirebaseAdmin() {
-  const adminMod = await import('firebase-admin');
-  const firestoreMod = await import('firebase-admin/firestore');
-  // NOTE: firebase-admin v13 removed `admin.apps` — use the modular
-  // getApps()/getApp() (also present since v11), never `admin.apps`.
-  return {
-    admin: adminMod.default,
-    getApps: adminMod.getApps,
-    getApp: adminMod.getApp,
-    initializeApp: adminMod.initializeApp,
-    cert: adminMod.cert,
-    getFirestore: firestoreMod.getFirestore,
-    FieldValue: firestoreMod.FieldValue
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Runtime — Grain API (patterns from src/server/grainServerProxy.ts)
-// ---------------------------------------------------------------------------
-
-function grainHeaders(token, extra = {}) {
-  return {
-    Authorization: `Bearer ${token}`,
-    'Public-Api-Version': GRAIN_API_VERSION,
-    Accept: 'application/json',
-    ...extra
-  };
-}
-
-async function grainFetchJson(url, { token, method = 'POST', body }) {
-  const res = await fetch(url, {
-    method,
-    headers: grainHeaders(token, method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
-    body: body === undefined ? undefined : JSON.stringify(body)
-  });
-  if (res.status === 401) {
-    throw new Error('Grain API token rejected (HTTP 401) — check GRAIN_API_TOKEN');
-  }
-  if (!res.ok) {
-    throw new Error(`Grain API request failed: HTTP ${res.status} (${method} ${new URL(url).pathname})`);
-  }
-  return res.json();
-}
-
-/**
- * List recordings from the last ~48h, oldest first, cursor-paginated.
- * Response shape (as the app reads it): data.recordings (fallback data.data),
- * next page in data.cursor (fallback data.next_cursor).
- */
-export async function listGrainRecordings(token, { afterDatetime }) {
-  const all = [];
-  let cursor = '';
-  for (let page = 0; page < 50; page++) {
-    const body = { filter: { after_datetime: afterDatetime } };
-    if (cursor) body.cursor = cursor;
-    const data = await grainFetchJson(`${GRAIN_API_ORIGIN}/_/public-api/v2/recordings`, {
-      token,
-      method: 'POST',
-      body
-    });
-    const items = Array.isArray(data.recordings)
-      ? data.recordings
-      : Array.isArray(data.data)
-        ? data.data
-        : [];
-    for (const raw of items) {
-      const rec = normalizeRecording(raw);
-      if (rec.id) all.push(rec);
-    }
-    const next =
-      typeof data.cursor === 'string' && data.cursor.trim()
-        ? data.cursor.trim()
-        : typeof data.next_cursor === 'string' && data.next_cursor.trim()
-          ? data.next_cursor.trim()
-          : '';
-    if (!next) break;
-    cursor = next;
-  }
-  return sortOldestFirst(all);
-}
-
-/**
- * Details for one recording (single-recording mode).
- * Grain has no working single-recording endpoint for this token (POST and GET
- * /recordings/{id} both 404, live runs #1/#3, 2026-12-05), so resolve the id
- * through the list endpoint, which is proven to work: 48h window first,
- * then 30 days (Grain free-plan history). Logs the counts so a miss is
- * diagnosable from the run log.
- */
-export async function fetchGrainRecordingDetails(token, recordingId) {
-  for (const windowHours of [LIST_WINDOW_HOURS, 30 * 24]) {
-    const after = new Date(Date.now() - windowHours * 3600_000).toISOString();
-    const all = await listGrainRecordings(token, { afterDatetime: after });
-    log(`Single-recording lookup: listed ${all.length} recording(s) from the last ${windowHours}h`);
-    const found = all.find((r) => r.id === recordingId);
-    if (found) return found;
-  }
-  throw new Error(`Grain recording not found: ${recordingId}`);
-}
-
-/**
- * Download via GET /_/public-api/v2/recordings/:id/download.
- * The endpoint redirects to a signed file URL (like curl -L), so redirects
- * are followed MANUALLY and the Authorization header is NEVER forwarded to
- * the redirect target (same rule as the app's proxy).
- */
-export async function downloadRecording(token, recordingId, destPath) {
-  let url = `${GRAIN_API_ORIGIN}/_/public-api/v2/recordings/${encodeURIComponent(recordingId)}/download`;
-  let headers = grainHeaders(token);
-  for (let hop = 0; hop <= 5; hop++) {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
-    let res;
-    try {
-      res = await fetch(url, {
-        method: 'GET',
-        headers,
-        redirect: 'manual',
-        signal: controller.signal
-      });
-    } finally {
-      clearTimeout(timeoutId);
-    }
-    if ([301, 302, 303, 307, 308].includes(res.status)) {
-      const location = res.headers.get('location');
-      if (!location) throw new Error(`Grain download redirect without Location (recording ${recordingId})`);
-      url = new URL(location, url).toString();
-      headers = {}; // never forward Authorization to the signed-URL host
-      continue;
-    }
-    if (res.status === 401) {
-      throw new Error('Grain API token rejected (HTTP 401) — check GRAIN_API_TOKEN');
-    }
-    if (res.status !== 200 && res.status !== 206) {
-      throw new Error(`Grain download failed: HTTP ${res.status} (recording ${recordingId})`);
-    }
-    if (!res.body) throw new Error(`Grain download returned an empty body (recording ${recordingId})`);
-    const fileStream = fs.createWriteStream(destPath);
-    await pipeline(Readable.fromWeb(res.body), fileStream);
-    return fs.statSync(destPath).size;
-  }
-  throw new Error(`Grain download: too many redirects (recording ${recordingId})`);
-}
+// loadFirebaseAdmin lives in grainMirrorCommon.mjs (re-exported above).
 
 // ---------------------------------------------------------------------------
 // Runtime — YouTube (googleapis; OAuth2 refresh-token flow)
@@ -844,65 +689,6 @@ export async function ensureVideoInPlaylist(youtube, groupName, videoId, cache =
 }
 
 // ---------------------------------------------------------------------------
-// Runtime — Firestore (firebase-admin; non-default DB id like the app)
-// ---------------------------------------------------------------------------
-
-export async function initFirestore() {
-  const { getApps, getApp, initializeApp, cert, getFirestore, FieldValue } = await loadFirebaseAdmin();
-  let serviceAccount;
-  try {
-    serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT || '');
-  } catch {
-    throw new Error('FIREBASE_SERVICE_ACCOUNT is not valid JSON');
-  }
-  if (!getApps().length) {
-    initializeApp({ credential: cert(serviceAccount) });
-  }
-  const dbId = process.env.FIREBASE_DATABASE_ID?.trim() || DEFAULT_FIREBASE_DATABASE_ID;
-  log(`Using Firestore database id: ${dbId}`);
-  const db = getFirestore(getApp(), dbId);
-  return { db, FieldValue };
-}
-
-export async function getMirror(db, grainId) {
-  const snap = await db.collection(MIRRORS_COLLECTION).doc(grainId).get();
-  return snap.exists ? snap.data() : null;
-}
-
-export async function writeMirror(db, grainId, doc) {
-  await db.collection(MIRRORS_COLLECTION).doc(grainId).set(doc, { merge: true });
-}
-
-export async function deleteMirror(db, grainId) {
-  await db.collection(MIRRORS_COLLECTION).doc(grainId).delete();
-}
-
-/** Today's upload count from mirror_state/daily_uploads (PT calendar day). */
-export async function readDailyUploadState(db) {
-  const snap = await db.collection(DAILY_STATE_COLLECTION).doc(DAILY_STATE_DOC).get();
-  if (!snap.exists) return { ptDate: '', uploadedCount: 0 };
-  const d = snap.data() || {};
-  return {
-    ptDate: typeof d.ptDate === 'string' ? d.ptDate : '',
-    uploadedCount: typeof d.uploadedCount === 'number' ? d.uploadedCount : 0
-  };
-}
-
-/** Count one successful videos.insert toward today (PT day). Transaction-safe across runs. */
-export async function incrementDailyUploadCount(db, FieldValue, todayPt) {
-  const ref = db.collection(DAILY_STATE_COLLECTION).doc(DAILY_STATE_DOC);
-  await db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    const data = snap.exists ? snap.data() : {};
-    const count =
-      data?.ptDate === todayPt && typeof data?.uploadedCount === 'number'
-        ? data.uploadedCount + 1
-        : 1;
-    tx.set(ref, { ptDate: todayPt, uploadedCount: count, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-  });
-}
-
-// ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 
@@ -913,76 +699,13 @@ function requireEnv(names) {
   }
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  if (args.help) {
-    printUsage();
-    return 0;
-  }
-
-  // Playlist mode is finalized to "group" — anything else fails loudly here.
-  const playlistMode = resolvePlaylistMode(process.env.YT_PLAYLIST_MODE);
-  log(`Playlist mode: ${playlistMode} (one playlist per group)`);
-  const budget = parseDailyBudget(process.env.YT_DAILY_UPLOAD_BUDGET);
-  const processTimeoutMs = parseProcessTimeoutMs(process.env.YT_PROCESS_TIMEOUT_MINUTES);
-  const dbId = process.env.FIREBASE_DATABASE_ID?.trim() || DEFAULT_FIREBASE_DATABASE_ID;
-  log(`Using Firestore database id: ${dbId}`);
-  log(`Daily upload budget: ${budget} video(s)/day (YT_DAILY_UPLOAD_BUDGET)`);
-
-  const token = process.env.GRAIN_API_TOKEN || '';
-  const dryRun = args.dryRun;
-
-  if (!token) {
-    if (!dryRun) throw new Error('Missing required env var(s): GRAIN_API_TOKEN');
-    log('Dry run without GRAIN_API_TOKEN: cannot list Grain; printing the plan skeleton only.');
-    log(`Plan: would list Grain recordings from the last ${LIST_WINDOW_HOURS}h, oldest first, ` +
-      `keep video only, skip complete mirrors, upload up to ${budget}/day, playlist per group.`);
-    return 0;
-  }
-  if (!dryRun) {
-    requireEnv(['YT_CLIENT_ID', 'YT_CLIENT_SECRET', 'YT_REFRESH_TOKEN', 'FIREBASE_SERVICE_ACCOUNT']);
-  }
-
-  // ---- Fetch recordings -------------------------------------------------
-  let recordings;
-  if (args.recordingId) {
-    log(`Single-recording mode: ${args.recordingId}`);
-    const rec = await fetchGrainRecordingDetails(token, args.recordingId);
-    recordings = [rec];
-  } else {
-    const after = new Date(Date.now() - LIST_WINDOW_HOURS * 3600_000).toISOString();
-    recordings = await listGrainRecordings(token, { afterDatetime: after });
-    log(`Listed ${recordings.length} Grain recording(s) from the last ${LIST_WINDOW_HOURS}h`);
-  }
-
-  // ---- Filter + order + parts -------------------------------------------
-  const nonVideo = recordings.filter((r) => r.mediaType !== '' && r.mediaType !== 'video');
-  for (const r of nonVideo) {
-    log(`Skipping non-video recording ${r.id} (media_type=${r.mediaType || 'unknown'})`);
-  }
-  const eligible = sortOldestFirst(
-    recordings.filter((r) => r.mediaType === '' || r.mediaType === 'video')
-  );
-  const withParts = eligible.map((rec) => ({
-    ...rec,
-    part: detectPart(rec, findSiblings(rec, eligible)),
-    groupName: parseGroupNameFromTitle(rec.title)
-  }));
-  log(`Queue: ${withParts.length} recording(s) waiting (oldest first), ` +
-    `${nonVideo.length} non-video skipped`);
-
-  if (dryRun) {
-    for (const rec of withParts) {
-      log(`PLAN ${rec.id} | "${rec.title}" | part ${rec.part} | ` +
-        `${rec.durationSeconds}s | playlist: "${rec.groupName || '(none — title has no group)'}"`);
-    }
-    log(`Dry run: no writes to YouTube or Firestore. ` +
-      `${withParts.length} recording(s) would be processed (budget ${budget}/day).`);
-    return 0;
-  }
-
-  // ---- Live run: Firestore + YouTube ------------------------------------
-  const { db, FieldValue } = await initFirestore();
+/**
+ * The YouTube flow, extracted unchanged from the old main() (2026-12-05):
+ * resume-or-upload each recording, playlist it, mark the mirror complete.
+ * Returns {done, skippedMirrored, deferred, failed, uploadedThisRun,
+ * stoppedByCap}.
+ */
+async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, processTimeoutMs }) {
   const youtube = await createYouTubeClient();
   const playlistCache = new Map();
 
@@ -1026,6 +749,20 @@ async function main() {
         const state = await checkVideoProcessingOnce(youtube, mirror.youtubeVideoId);
         if (state === 'processed') {
           videoId = mirror.youtubeVideoId;
+          log(`Resuming ${rec.id} ("${rec.title}" part ${rec.part}) — already uploaded and processed`);
+        } else if (state === 'processing') {
+          log(`Deferring ${rec.id} ("${rec.title}" part ${rec.part}) — still processing on YouTube`);
+          deferred++;
+          continue;
+        } else {
+          log(`Stale mirror for ${rec.id} (YouTube video ${state}) — removing mirror and re-uploading`);
+          await deleteMirror(db, rec.id);
+        }
+      } else if (mirror?.providers?.youtube?.status === 'uploaded' && typeof mirror.providers.youtube.videoId === 'string' && mirror.providers.youtube.videoId) {
+        // Resume (nested doc v2 shape): same rule as the legacy flat shape.
+        const state = await checkVideoProcessingOnce(youtube, mirror.providers.youtube.videoId);
+        if (state === 'processed') {
+          videoId = mirror.providers.youtube.videoId;
           log(`Resuming ${rec.id} ("${rec.title}" part ${rec.part}) — already uploaded and processed`);
         } else if (state === 'processing') {
           log(`Deferring ${rec.id} ("${rec.title}" part ${rec.part}) — still processing on YouTube`);
@@ -1132,10 +869,158 @@ async function main() {
   }
 
   const waiting = withParts.length - done - skippedMirrored;
-  log(`Summary: ${done} uploaded, ${skippedMirrored} already mirrored, ` +
+  log(`YouTube summary: ${done} uploaded, ${skippedMirrored} already mirrored, ` +
     `${deferred} deferred, ${failed} failed. Queue depth: ${waiting} recording(s) still waiting. ` +
     `Daily uploads used: ${usedToday + uploadedThisRun}/${budget}.`);
-  if (failed > 0) return 1;
+  return { done, skippedMirrored, deferred, failed, uploadedThisRun, stoppedByCap };
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.help) {
+    printUsage();
+    return 0;
+  }
+
+  // Playlist mode is finalized to "group" — anything else fails loudly here.
+  const playlistMode = resolvePlaylistMode(process.env.YT_PLAYLIST_MODE);
+  log(`Playlist mode: ${playlistMode} (one playlist per group)`);
+  const budget = parseDailyBudget(process.env.YT_DAILY_UPLOAD_BUDGET);
+  const processTimeoutMs = parseProcessTimeoutMs(process.env.YT_PROCESS_TIMEOUT_MINUTES);
+  const dmBudgets = parseDmDailyBudgets(process.env.DM_DAILY_VIDEO_BUDGET, process.env.DM_DAILY_SECONDS_BUDGET);
+  const dmProcessTimeoutMs = parseDmProcessTimeoutMs(process.env.DM_PROCESS_TIMEOUT_MINUTES);
+  const dbId = process.env.FIREBASE_DATABASE_ID?.trim() || DEFAULT_FIREBASE_DATABASE_ID;
+  log(`Using Firestore database id: ${dbId}`);
+  log(`Daily upload budget: ${budget} video(s)/day (YT_DAILY_UPLOAD_BUDGET)`);
+  log(`Dailymotion daily budget: ${dmBudgets.count} video(s) / ${dmBudgets.seconds}s per Cairo day`);
+
+  const token = process.env.GRAIN_API_TOKEN || '';
+  const dryRun = args.dryRun;
+
+  if (!token) {
+    if (!dryRun) throw new Error('Missing required env var(s): GRAIN_API_TOKEN');
+    log('Dry run without GRAIN_API_TOKEN: cannot list Grain; printing the plan skeleton only.');
+    log(`Plan: would list Grain recordings from the last ${LIST_WINDOW_HOURS}h, oldest first, ` +
+      `keep video only, skip complete mirrors, upload up to ${budget}/day to YouTube ` +
+      `and up to ${dmBudgets.count} video(s) / ${dmBudgets.seconds}s per Cairo day to Dailymotion, playlist per group.`);
+    return 0;
+  }
+  if (!dryRun) {
+    requireEnv(['FIREBASE_SERVICE_ACCOUNT']);
+  }
+
+  // ---- Fetch recordings -------------------------------------------------
+  let recordings;
+  if (args.recordingId) {
+    log(`Single-recording mode: ${args.recordingId}`);
+    const rec = await fetchGrainRecordingDetails(token, args.recordingId);
+    recordings = [rec];
+  } else {
+    const after = new Date(Date.now() - LIST_WINDOW_HOURS * 3600_000).toISOString();
+    recordings = await listGrainRecordings(token, { afterDatetime: after });
+    log(`Listed ${recordings.length} Grain recording(s) from the last ${LIST_WINDOW_HOURS}h`);
+  }
+
+  // ---- Filter + order + parts -------------------------------------------
+  const nonVideo = recordings.filter((r) => r.mediaType !== '' && r.mediaType !== 'video');
+  for (const r of nonVideo) {
+    log(`Skipping non-video recording ${r.id} (media_type=${r.mediaType || 'unknown'})`);
+  }
+  const eligible = sortOldestFirst(
+    recordings.filter((r) => r.mediaType === '' || r.mediaType === 'video')
+  );
+  const withParts = eligible.map((rec) => ({
+    ...rec,
+    part: detectPart(rec, findSiblings(rec, eligible)),
+    groupName: parseGroupNameFromTitle(rec.title)
+  }));
+  log(`Queue: ${withParts.length} recording(s) waiting (oldest first), ` +
+    `${nonVideo.length} non-video skipped`);
+
+  if (dryRun) {
+    for (const rec of withParts) {
+      log(`PLAN ${rec.id} | "${rec.title}" | part ${rec.part} | ` +
+        `${rec.durationSeconds}s | playlist: "${rec.groupName || '(none — title has no group)'}"`);
+    }
+    log(`Dry run: no writes to YouTube, Dailymotion or Firestore. ` +
+      `${withParts.length} recording(s) would be processed. ` +
+      `YouTube plan: up to ${budget}/day. ` +
+      `Dailymotion plan: up to ${dmBudgets.count} video(s) / ${dmBudgets.seconds}s per Cairo day. ` +
+      `The live provider comes from mirror_settings/provider at run time.`);
+    return 0;
+  }
+
+  // ---- Live run: Firestore + provider dispatch --------------------------
+  const { db, FieldValue } = await initFirestore();
+
+  // The provider is read fresh every run; a read failure is fatal — the
+  // run cannot check mirrors without Firestore anyway.
+  let settingsDoc;
+  try {
+    settingsDoc = await readMirrorSettings(db);
+  } catch (err) {
+    throw new Error(`Could not read mirror_settings/provider: ${sanitizeLogText(err.message)}`);
+  }
+  const dmEnvPresent = !!(process.env.DM_CLIENT_ID && process.env.DM_CLIENT_SECRET);
+  const provider = resolveMirrorProvider(settingsDoc, { dmEnvPresent });
+  log(`Mirror provider: ${provider} (mirror_settings/provider${settingsDoc ? '' : ' — doc missing, using default'})`);
+
+  // Keep the portal embed working: record the Dailymotion player id in the
+  // settings doc whenever the env var is present (merge; warn, don't fail).
+  if (process.env.DM_PLAYER_ID) {
+    try {
+      await writeMirrorSettingsPlayerId(db, process.env.DM_PLAYER_ID);
+    } catch (err) {
+      log(`WARNING: could not write dailymotionPlayerId to mirror_settings (${sanitizeLogText(err.message)})`);
+    }
+  }
+
+  const ytCredsPresent = !!(process.env.YT_CLIENT_ID && process.env.YT_CLIENT_SECRET && process.env.YT_REFRESH_TOKEN);
+  const dmCredsPresent = dmEnvPresent;
+
+  const totals = { done: 0, skippedMirrored: 0, deferred: 0, failed: 0 };
+  const mergeTotals = (s) => {
+    totals.done += s.done;
+    totals.skippedMirrored += s.skippedMirrored;
+    totals.deferred += s.deferred;
+    totals.failed += s.failed;
+  };
+
+  if (provider === 'youtube' || provider === 'both') {
+    if (!ytCredsPresent) {
+      if (provider === 'youtube') {
+        throw new Error('Missing required env var(s): YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN');
+      }
+      log('WARNING: YouTube creds missing (YT_CLIENT_ID / YT_CLIENT_SECRET / YT_REFRESH_TOKEN) — skipping the YouTube side');
+    } else {
+      mergeTotals(await runYoutubeFlow({ db, FieldValue, token, withParts, budget, processTimeoutMs }));
+    }
+  }
+  if (provider === 'dailymotion' || provider === 'both') {
+    if (!dmCredsPresent) {
+      if (provider === 'dailymotion') {
+        throw new Error('Missing required env var(s): DM_CLIENT_ID, DM_CLIENT_SECRET');
+      }
+      log('WARNING: Dailymotion creds missing (DM_CLIENT_ID / DM_CLIENT_SECRET) — skipping the Dailymotion side');
+    } else {
+      mergeTotals(await runDailymotionFlow({
+        db,
+        FieldValue,
+        grainToken: token,
+        recordings: withParts,
+        countBudget: dmBudgets.count,
+        secondsBudget: dmBudgets.seconds,
+        processTimeoutMs: dmProcessTimeoutMs
+      }));
+    }
+  }
+  if (provider === 'both' && !ytCredsPresent && !dmCredsPresent) {
+    throw new Error('Missing required env var(s): neither YouTube nor Dailymotion creds are present (need YT_CLIENT_ID/YT_CLIENT_SECRET/YT_REFRESH_TOKEN or DM_CLIENT_ID/DM_CLIENT_SECRET)');
+  }
+
+  log(`Summary (provider ${provider}): ${totals.done} uploaded, ${totals.skippedMirrored} already mirrored, ` +
+    `${totals.deferred} deferred, ${totals.failed} failed.`);
+  if (totals.failed > 0) return 1;
   return 0;
 }
 

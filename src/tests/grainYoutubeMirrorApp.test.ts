@@ -25,12 +25,22 @@ import { fileURLToPath } from 'node:url';
 import { buildParentPortalSnapshotForStudent } from '../services/parentPortalSnapshotPublisher';
 import { buildMultiLessonParentReportData } from '../services/grainService';
 import {
+  buildDailymotionEmbedUrl,
   collectLessonGrainRecordingIds,
+  getCompleteProviderUrls,
   getLessonSnapshotRecordingGrainId,
+  getProviderMirror,
+  getRecordingDailymotionStatus,
+  getRecordingProviderStatus,
   getRecordingYoutubeStatus,
+  hasAnyCompleteMirror,
   hasAnyRecordingMirror,
+  isCompleteProviderMirror,
   isCompleteRecordingMirror,
+  isDailymotionVideoUrl,
   loadRecordingMirrors,
+  parseRecordingMirrorDoc,
+  resolveMirrorPrimaryProvider,
   resolveRecordingUrlWithMirror,
   type RecordingMirror
 } from '../shared/recordingMirrors';
@@ -546,8 +556,15 @@ check('report modal resolves mirrors and the library view renders YouTube status
   );
 
   const viewSrc = read('src/components/GrainRecordingsLibraryView.tsx');
-  assert.ok(viewSrc.includes('YoutubeStatusChips'), 'library must render per-segment YouTube chips');
+  assert.ok(
+    viewSrc.includes('MirrorStatusChips') || viewSrc.includes('YoutubeStatusChips'),
+    'library must render per-segment mirror chips (MirrorStatusChips in the DM tree, YoutubeStatusChips before it)'
+  );
   assert.ok(viewSrc.includes('getRecordingYoutubeStatus'), 'library must derive status from mirrors');
+  assert.ok(
+    viewSrc.includes('getRecordingDailymotionStatus'),
+    'library must derive Dailymotion status from mirrors'
+  );
   assert.ok(viewSrc.includes('loadRecordingMirrors(ids)'), 'library must load mirrors one-shot');
   assert.ok(viewSrc.includes('<Youtube className='), 'library must use the Youtube icon');
 
@@ -569,6 +586,487 @@ check('report modal resolves mirrors and the library view renders YouTube status
     'one-shot publish must use the mirror-loading wrapper'
   );
   assert.ok(!publisherSrc.includes('onSnapshot('), 'publisher must not add a listener');
+});
+
+
+// --- 10. Dailymotion mirror (v2 providers shape, 2026-12-05) ----------------
+// A provider mirror is complete ONLY when status === 'complete' AND its
+// url is a real watch URL for that provider. The resolver returns the
+// PRIMARY provider's URL (per mirror_settings, default 'dailymotion'),
+// else the OTHER provider's URL, else the Grain URL.
+const DM_P1 = 'https://www.dailymotion.com/video/kAbC123x';
+const DM_P2 = 'https://www.dailymotion.com/video/kDeF456y';
+const DM_PLAYER_ID = 'x9ab12c';
+const DM_EMBED_P1 = `https://geo.dailymotion.com/player/${DM_PLAYER_ID}.html?video=kAbC123x`;
+
+const v2BothDoc = {
+  ownerUid: 'u1',
+  grainRecordingId: 'rec_p1',
+  title: 'Kinda und Judy — 2026-12-04',
+  startDatetime: '2026-12-04T09:00:00',
+  durationSeconds: 2400,
+  mediaType: 'video',
+  part: 1,
+  providers: {
+    youtube: {
+      videoId: 'AAAAAAAAAAA',
+      url: YT_P1,
+      playlistTitle: 'Kinda und Judy',
+      status: 'complete'
+    },
+    dailymotion: {
+      videoId: 'kAbC123x',
+      url: DM_P1,
+      privateId: 'kAbC123x',
+      playlistTitle: 'Kinda und Judy',
+      status: 'complete'
+    }
+  },
+  status: 'complete'
+};
+
+const v2DmOnlyDoc = {
+  ownerUid: 'u1',
+  grainRecordingId: 'rec_p1',
+  part: 1,
+  providers: {
+    dailymotion: { videoId: 'kAbC123x', url: DM_P1, privateId: 'kAbC123x', status: 'complete' }
+  }
+};
+
+check('parse accepts the nested v2 shape (both providers)', () => {
+  const parsed = parseRecordingMirrorDoc('rec_p1', v2BothDoc);
+  assert.ok(parsed, 'v2 doc with complete providers must parse');
+  assert.equal(parsed.providers?.youtube?.url, YT_P1);
+  assert.equal(parsed.providers?.dailymotion?.url, DM_P1);
+  assert.equal(parsed.providers?.dailymotion?.privateId, 'kAbC123x');
+  assert.equal(parsed.providers?.youtube?.playlistTitle, 'Kinda und Judy');
+  assert.equal(parsed.youtubeUrl, YT_P1, 'flat YouTube fields are populated from providers.youtube');
+  assert.equal(parsed.youtubeVideoId, 'AAAAAAAAAAA');
+  assert.equal(parsed.part, 1);
+  assert.equal(parsed.status, 'complete');
+  assert.equal(isCompleteRecordingMirror(parsed), true, 'legacy YT check still true for a v2 YT mirror');
+  assert.equal(hasAnyCompleteMirror(parsed), true);
+  assert.deepEqual(getCompleteProviderUrls(parsed), { youtube: YT_P1, dailymotion: DM_P1 });
+});
+
+check('parse accepts a DM-only v2 doc (no flat YouTube fields)', () => {
+  const parsed = parseRecordingMirrorDoc('rec_p1', v2DmOnlyDoc);
+  assert.ok(parsed, 'DM-only v2 doc must parse');
+  assert.equal(parsed.providers?.dailymotion?.url, DM_P1);
+  assert.equal(parsed.providers?.youtube, undefined);
+  assert.equal(parsed.youtubeUrl, undefined, 'no flat YouTube URL on a DM-only doc');
+  assert.equal(
+    isCompleteRecordingMirror(parsed),
+    false,
+    'legacy YT check stays false — a DM mirror is not a YouTube mirror'
+  );
+  assert.equal(hasAnyCompleteMirror(parsed), true);
+  assert.deepEqual(getCompleteProviderUrls(parsed), { dailymotion: DM_P1 });
+  assert.deepEqual(getRecordingYoutubeStatus('rec_p1', new Map([['rec_p1', parsed]])), {
+    status: 'pending',
+    youtubeUrl: null
+  });
+  assert.deepEqual(getRecordingDailymotionStatus('rec_p1', new Map([['rec_p1', parsed]])), {
+    status: 'uploaded',
+    dailymotionUrl: DM_P1
+  });
+});
+
+check('parse accepts the legacy flat shape and derives providers.youtube', () => {
+  const parsed = parseRecordingMirrorDoc('rec_p1', {
+    grainRecordingId: 'rec_p1',
+    youtubeVideoId: 'AAAAAAAAAAA',
+    youtubeUrl: YT_P1,
+    title: 'Kinda und Judy',
+    status: 'complete'
+  });
+  assert.ok(parsed, 'legacy flat doc must parse');
+  assert.equal(parsed.youtubeUrl, YT_P1, 'flat fields are kept on the returned object');
+  assert.equal(parsed.providers?.youtube?.url, YT_P1);
+  assert.equal(parsed.providers?.youtube?.status, 'complete');
+  assert.equal(parsed.providers?.dailymotion, undefined);
+  assert.equal(isCompleteRecordingMirror(parsed), true);
+});
+
+check('parse returns null when no provider is complete', () => {
+  assert.equal(
+    parseRecordingMirrorDoc('rec_p1', {
+      providers: {
+        youtube: { url: YT_P1, status: 'uploaded' },
+        dailymotion: { url: DM_P1, privateId: 'kAbC123x', status: 'processing' }
+      }
+    }),
+    null,
+    "'uploaded' / 'processing' providers are not mirrors yet"
+  );
+  assert.equal(
+    parseRecordingMirrorDoc('rec_p1', {
+      providers: { youtube: { url: YT_P1, status: 'uploaded' } }
+    }),
+    null
+  );
+  assert.equal(parseRecordingMirrorDoc('rec_p1', { youtubeUrl: YT_P1, status: 'uploaded' }), null);
+  assert.equal(parseRecordingMirrorDoc('rec_p1', null), null);
+  // A v2 doc with YouTube 'uploaded' but Dailymotion 'complete' parses —
+  // only the complete provider is kept.
+  const mixed = parseRecordingMirrorDoc('rec_p1', {
+    providers: {
+      youtube: { url: YT_P1, status: 'uploaded' },
+      dailymotion: { url: DM_P1, privateId: 'kAbC123x', status: 'complete' }
+    }
+  });
+  assert.ok(mixed);
+  assert.equal(mixed.providers?.youtube, undefined);
+  assert.equal(mixed.providers?.dailymotion?.url, DM_P1);
+  assert.equal(mixed.youtubeUrl, undefined);
+});
+
+check('per-provider completeness needs a real watch URL for that provider', () => {
+  assert.equal(isCompleteProviderMirror({ url: DM_P1, status: 'complete' }, 'dailymotion'), true);
+  assert.equal(isCompleteProviderMirror({ url: YT_P1, status: 'complete' }, 'youtube'), true);
+  assert.equal(
+    isCompleteProviderMirror({ url: YT_P1, status: 'complete' }, 'dailymotion'),
+    false,
+    'a YouTube URL is not a Dailymotion mirror'
+  );
+  assert.equal(
+    isCompleteProviderMirror({ url: DM_P1, status: 'complete' }, 'youtube'),
+    false,
+    'a Dailymotion URL is not a YouTube mirror'
+  );
+  assert.equal(isCompleteProviderMirror({ url: DM_P1, status: 'uploaded' }, 'dailymotion'), false);
+  assert.equal(isCompleteProviderMirror({ url: '', status: 'complete' }, 'dailymotion'), false);
+  assert.equal(isCompleteProviderMirror(null, 'dailymotion'), false);
+  assert.equal(isDailymotionVideoUrl(DM_P1), true);
+  assert.equal(isDailymotionVideoUrl('https://www.dailymotion.com/video/AbC123x'), false, 'no k-prefix');
+  assert.equal(isDailymotionVideoUrl(YT_P1), false);
+  assert.equal(isDailymotionVideoUrl('not a url'), false);
+});
+
+check('getProviderMirror reads nested v2 and legacy flat shapes (complete only)', () => {
+  const v2 = parseRecordingMirrorDoc('rec_p1', v2BothDoc)!;
+  assert.equal(getProviderMirror(v2, 'youtube')?.url, YT_P1);
+  assert.equal(getProviderMirror(v2, 'dailymotion')?.url, DM_P1);
+  assert.equal(getProviderMirror(null, 'youtube'), null);
+  assert.equal(getProviderMirror(undefined, 'dailymotion'), null);
+  assert.equal(
+    getProviderMirror(completeMirror('rec_p1', YT_P1), 'youtube')?.url,
+    YT_P1,
+    'legacy flat mirror still resolves as a YouTube provider mirror'
+  );
+  assert.equal(getProviderMirror(completeMirror('rec_p1', YT_P1), 'dailymotion'), null);
+  assert.equal(
+    getProviderMirror({ grainRecordingId: 'rec_p1', youtubeUrl: YT_P1, status: 'uploaded' }, 'youtube'),
+    null,
+    "'uploaded' flat mirror is not complete"
+  );
+  assert.equal(hasAnyCompleteMirror(null), false);
+  assert.deepEqual(getCompleteProviderUrls(null), {});
+});
+
+check('resolver: primary complete -> primary; else other; else Grain', () => {
+  const both = new Map<string, RecordingMirror>([
+    ['rec_p1', parseRecordingMirrorDoc('rec_p1', v2BothDoc)!]
+  ]);
+  const args = {
+    currentUrl: GRAIN_P1,
+    grainRecordingUrl: GRAIN_P1,
+    grainRecordingId: 'rec_p1',
+    mirrors: both
+  };
+  assert.equal(
+    resolveRecordingUrlWithMirror(args),
+    DM_P1,
+    'no primaryProvider given -> default primary is Dailymotion'
+  );
+  assert.equal(resolveRecordingUrlWithMirror({ ...args, primaryProvider: 'dailymotion' }), DM_P1);
+  assert.equal(resolveRecordingUrlWithMirror({ ...args, primaryProvider: 'youtube' }), YT_P1);
+
+  const dmOnly = new Map<string, RecordingMirror>([
+    ['rec_p1', parseRecordingMirrorDoc('rec_p1', v2DmOnlyDoc)!]
+  ]);
+  assert.equal(
+    resolveRecordingUrlWithMirror({ ...args, mirrors: dmOnly, primaryProvider: 'youtube' }),
+    DM_P1,
+    'primary YouTube missing -> fall back to the complete Dailymotion mirror'
+  );
+  assert.equal(
+    resolveRecordingUrlWithMirror({ ...args, mirrors: mirrorsP1, primaryProvider: 'dailymotion' }),
+    YT_P1,
+    'primary Dailymotion missing -> fall back to the complete YouTube mirror'
+  );
+  const uploadedOnly = new Map<string, RecordingMirror>([
+    [
+      'rec_p1',
+      {
+        grainRecordingId: 'rec_p1',
+        providers: {
+          youtube: { url: YT_P1, status: 'uploaded' },
+          dailymotion: { url: DM_P1, privateId: 'kAbC123x', status: 'uploaded' }
+        }
+      }
+    ]
+  ]);
+  assert.equal(
+    resolveRecordingUrlWithMirror({ ...args, mirrors: uploadedOnly }),
+    GRAIN_P1,
+    'no complete provider -> Grain fallback'
+  );
+});
+
+check('resolver keeps a teacher-pasted YouTube link and a foreign Grain URL (both providers)', () => {
+  const both = new Map<string, RecordingMirror>([
+    ['rec_p1', parseRecordingMirrorDoc('rec_p1', v2BothDoc)!]
+  ]);
+  const pasted = 'https://www.youtube.com/watch?v=CCCCCCCCCCC';
+  assert.equal(
+    resolveRecordingUrlWithMirror({
+      currentUrl: pasted,
+      grainRecordingUrl: GRAIN_P1,
+      grainRecordingId: 'rec_p1',
+      mirrors: both,
+      primaryProvider: 'dailymotion'
+    }),
+    pasted
+  );
+  const otherGrain = 'https://grain.com/share/rec_other_xyz';
+  assert.equal(
+    resolveRecordingUrlWithMirror({
+      currentUrl: otherGrain,
+      grainRecordingUrl: GRAIN_P1,
+      grainRecordingId: 'rec_p1',
+      mirrors: both,
+      primaryProvider: 'dailymotion'
+    }),
+    otherGrain
+  );
+});
+
+check('primary provider mapping: youtube stays, dailymotion/both/missing -> dailymotion', () => {
+  assert.equal(resolveMirrorPrimaryProvider('youtube'), 'youtube');
+  assert.equal(resolveMirrorPrimaryProvider('dailymotion'), 'dailymotion');
+  assert.equal(resolveMirrorPrimaryProvider('both'), 'dailymotion');
+  assert.equal(resolveMirrorPrimaryProvider(undefined), 'dailymotion');
+  assert.equal(resolveMirrorPrimaryProvider(null), 'dailymotion');
+  assert.equal(resolveMirrorPrimaryProvider('vimeo'), 'dailymotion');
+});
+
+check('Dailymotion embed URL builder: valid + missing/invalid inputs', () => {
+  assert.equal(buildDailymotionEmbedUrl(DM_PLAYER_ID, 'kAbC123x'), DM_EMBED_P1);
+  assert.equal(buildDailymotionEmbedUrl('', 'kAbC123x'), '', 'missing player id');
+  assert.equal(buildDailymotionEmbedUrl(null, 'kAbC123x'), '');
+  assert.equal(buildDailymotionEmbedUrl(DM_PLAYER_ID, ''), '', 'missing private id');
+  assert.equal(buildDailymotionEmbedUrl(DM_PLAYER_ID, null), '');
+  assert.equal(buildDailymotionEmbedUrl(DM_PLAYER_ID, 'AbC123x'), '', 'private id must start with k');
+  assert.equal(buildDailymotionEmbedUrl(DM_PLAYER_ID, 'k'), '', 'bare k is not an id');
+  assert.equal(buildDailymotionEmbedUrl('x9 ab12c', 'kAbC123x'), '', 'player id with a space is invalid');
+  assert.equal(buildDailymotionEmbedUrl('x9/ab12c', 'kAbC123x'), '', 'player id with a slash is invalid');
+  assert.equal(buildDailymotionEmbedUrl('  x9ab12c  ', '  kAbC123x  '), DM_EMBED_P1, 'inputs are trimmed');
+});
+
+check('per-provider status: generic + Dailymotion shape', () => {
+  const v2 = parseRecordingMirrorDoc('rec_p1', v2BothDoc)!;
+  assert.deepEqual(getRecordingProviderStatus(v2, 'youtube'), { status: 'uploaded', url: YT_P1 });
+  assert.deepEqual(getRecordingProviderStatus(v2, 'dailymotion'), { status: 'uploaded', url: DM_P1 });
+  assert.deepEqual(getRecordingProviderStatus(null, 'youtube'), { status: 'pending', url: null });
+  assert.deepEqual(getRecordingProviderStatus(undefined, 'dailymotion'), {
+    status: 'pending',
+    url: null
+  });
+  const dmOnly = parseRecordingMirrorDoc('rec_p1', v2DmOnlyDoc)!;
+  assert.deepEqual(getRecordingDailymotionStatus('rec_p1', new Map([['rec_p1', dmOnly]])), {
+    status: 'uploaded',
+    dailymotionUrl: DM_P1
+  });
+  assert.deepEqual(getRecordingDailymotionStatus('rec_p2', new Map([['rec_p1', dmOnly]])), {
+    status: 'pending',
+    dailymotionUrl: null
+  });
+  assert.deepEqual(getRecordingDailymotionStatus('', null), { status: 'pending', dailymotionUrl: null });
+  assert.deepEqual(getRecordingDailymotionStatus('rec_p1', null), {
+    status: 'pending',
+    dailymotionUrl: null
+  });
+});
+
+await check('loadRecordingMirrors + hasAnyRecordingMirror accept a DM-only v2 doc', async () => {
+  const found = await loadRecordingMirrors(['rec_p1'], async () => v2DmOnlyDoc);
+  assert.equal(found.size, 1, 'a complete DM mirror is a mirror');
+  assert.equal(found.get('rec_p1')?.providers?.dailymotion?.url, DM_P1);
+  assert.equal(await hasAnyRecordingMirror(['rec_p1'], async () => v2DmOnlyDoc), true);
+  assert.equal(
+    await hasAnyRecordingMirror(['rec_p1'], async () => ({
+      providers: { dailymotion: { url: DM_P1, privateId: 'kAbC123x', status: 'uploaded' } }
+    })),
+    false,
+    "'uploaded' DM mirror is not complete"
+  );
+});
+
+// --- 10b. Snapshot publisher entries carry per-provider URLs ---------------
+check('snapshot entry carries both provider URLs + embed URL + grainUrl (primary DM)', () => {
+  const student = makeStudent();
+  const group = makeGroup();
+  const lesson = makeLesson({
+    id: 'l-dm-1',
+    date: '2026-12-04',
+    report: { recordingLink: GRAIN_P1 } as any,
+    grainMeta: {
+      recordingId: 'rec_p1',
+      recordingUrl: GRAIN_P1,
+      recordingTitle: 'Freitag - 09:00 - Kinda und Judy',
+      startTimestamp: '2026-12-04T09:00:00',
+      durationMinutes: 40,
+      matchingStatus: 'confirmed'
+    } as any
+  });
+  const mirrorsV2 = new Map<string, RecordingMirror>([
+    ['rec_p1', parseRecordingMirrorDoc('rec_p1', v2BothDoc)!]
+  ]);
+  const snap = buildParentPortalSnapshotForStudent(
+    student,
+    group,
+    [lesson],
+    [group],
+    [],
+    undefined,
+    mirrorsV2,
+    'dailymotion',
+    DM_PLAYER_ID
+  );
+  assert.equal(snap.recordings?.length, 1);
+  const entry = snap.recordings?.[0];
+  assert.equal(entry?.url, DM_P1, 'primary provider (Dailymotion) wins the single url');
+  assert.equal(entry?.youtubeUrl, YT_P1);
+  assert.equal(entry?.dailymotionUrl, DM_P1);
+  assert.equal(entry?.dailymotionEmbedUrl, DM_EMBED_P1);
+  assert.equal(entry?.grainUrl, GRAIN_P1);
+
+  const snapYt = buildParentPortalSnapshotForStudent(
+    student,
+    group,
+    [lesson],
+    [group],
+    [],
+    undefined,
+    mirrorsV2,
+    'youtube',
+    DM_PLAYER_ID
+  );
+  assert.equal(snapYt.recordings?.[0]?.url, YT_P1, 'primary YouTube wins when picked');
+  assert.equal(snapYt.recordings?.[0]?.dailymotionEmbedUrl, DM_EMBED_P1, 'embed URL is provider-independent');
+});
+
+check('snapshot entry without a player id has no embed URL; without mirrors only Grain', () => {
+  const student = makeStudent();
+  const group = makeGroup();
+  const lesson = makeLesson({
+    id: 'l-dm-2',
+    date: '2026-12-04',
+    report: { recordingLink: GRAIN_P1 } as any,
+    grainMeta: {
+      recordingId: 'rec_p1',
+      recordingUrl: GRAIN_P1,
+      matchingStatus: 'confirmed'
+    } as any
+  });
+  const mirrorsV2 = new Map<string, RecordingMirror>([
+    ['rec_p1', parseRecordingMirrorDoc('rec_p1', v2BothDoc)!]
+  ]);
+  const noPlayer = buildParentPortalSnapshotForStudent(
+    student,
+    group,
+    [lesson],
+    [group],
+    [],
+    undefined,
+    mirrorsV2,
+    'dailymotion'
+  );
+  assert.equal(noPlayer.recordings?.[0]?.url, DM_P1);
+  assert.equal(noPlayer.recordings?.[0]?.dailymotionUrl, DM_P1);
+  assert.equal(noPlayer.recordings?.[0]?.dailymotionEmbedUrl, undefined, 'no player id -> no embed URL');
+  assert.equal(noPlayer.recordings?.[0]?.grainUrl, GRAIN_P1);
+
+  const noMirrors = buildParentPortalSnapshotForStudent(student, group, [lesson], [group], []);
+  assert.equal(noMirrors.recordings?.[0]?.url, GRAIN_P1);
+  assert.equal(noMirrors.recordings?.[0]?.grainUrl, GRAIN_P1);
+  assert.equal(noMirrors.recordings?.[0]?.youtubeUrl, undefined);
+  assert.equal(noMirrors.recordings?.[0]?.dailymotionUrl, undefined);
+  assert.equal(noMirrors.recordings?.[0]?.dailymotionEmbedUrl, undefined);
+});
+
+check('snapshot derives the DM private id from the watch URL when privateId is missing', () => {
+  const student = makeStudent();
+  const group = makeGroup();
+  const lesson = makeLesson({
+    id: 'l-dm-3',
+    date: '2026-12-04',
+    report: { recordingLink: GRAIN_P1 } as any,
+    grainMeta: { recordingId: 'rec_p1', recordingUrl: GRAIN_P1, matchingStatus: 'confirmed' } as any
+  });
+  const noPrivateId = parseRecordingMirrorDoc('rec_p1', {
+    providers: { dailymotion: { url: DM_P1, status: 'complete' } }
+  })!;
+  assert.equal(noPrivateId.providers?.dailymotion?.privateId, undefined);
+  const snap = buildParentPortalSnapshotForStudent(
+    student,
+    group,
+    [lesson],
+    [group],
+    [],
+    undefined,
+    new Map([['rec_p1', noPrivateId]]),
+    'dailymotion',
+    DM_PLAYER_ID
+  );
+  assert.equal(snap.recordings?.[0]?.dailymotionEmbedUrl, DM_EMBED_P1);
+});
+
+// --- 10c. firestore.rules: mirror_settings -----------------------------------
+check('firestore.rules has owner-only get + guarded create/update for mirror_settings', () => {
+  const rules = read('firestore.rules');
+  const start = rules.indexOf('match /mirror_settings/{docId}');
+  assert.ok(start >= 0, 'mirror_settings rule block must exist');
+  const end = rules.indexOf('match /', start + 1);
+  const block = rules.slice(start, end >= 0 ? end : undefined);
+  assert.ok(block.includes('allow get'), 'owner-only get must be allowed');
+  assert.ok(block.includes('existing().ownerUid == request.auth.uid'), 'get/update must be owner-only');
+  assert.ok(block.includes('allow create'), 'owner create must be allowed');
+  assert.ok(block.includes('allow update'), 'owner update must be allowed');
+  assert.ok(
+    block.includes("incoming().provider in ['youtube', 'dailymotion', 'both']"),
+    'provider must be restricted to the allowed set'
+  );
+  assert.ok(
+    block.includes('incoming().ownerUid == request.auth.uid'),
+    'create must require an ownerUid match'
+  );
+  assert.ok(!block.includes('allow delete'), 'no delete');
+  assert.ok(!block.includes('allow list'), 'no list — single doc, read by id');
+  const mirrorsComment = rules.slice(
+    rules.indexOf('// Grain -> YouTube / Dailymotion recording mirrors'),
+    rules.indexOf('match /recording_mirrors/{grainId}')
+  );
+  assert.ok(mirrorsComment.includes('providers:'), 'recording_mirrors comment must mention the providers shape');
+});
+
+// --- 10d. Wiring pins (source text) -------------------------------------------
+check('modal + publisher load the mirror provider from mirror_settings', () => {
+  const modalSrc = read('src/components/ArabicParentReportModal.tsx');
+  assert.ok(modalSrc.includes('loadMirrorProvider'), 'modal must load the mirror provider once on mount');
+  assert.ok(modalSrc.includes('mirrorPrimaryProvider'), 'modal must thread the primary provider');
+  assert.ok(
+    modalSrc.includes('primaryProvider: mirrorPrimaryProvider'),
+    'modal must pass primaryProvider to the resolver'
+  );
+
+  const publisherSrc = read('src/services/parentPortalSnapshotPublisher.ts');
+  assert.ok(publisherSrc.includes('loadMirrorProvider'), 'publisher wrapper must load the provider');
+  assert.ok(publisherSrc.includes('getCompleteProviderUrls'), 'publisher must read per-provider URLs');
+  assert.ok(publisherSrc.includes('buildDailymotionEmbedUrl'), 'publisher must build the DM embed URL');
+  assert.ok(publisherSrc.includes('primaryProvider: mirrorPrimaryProvider'), 'publisher must pass primaryProvider');
 });
 
 console.log(`✅ All Grain -> YouTube Mirror Unit Tests Passed Successfully! (${passed} checks)`);

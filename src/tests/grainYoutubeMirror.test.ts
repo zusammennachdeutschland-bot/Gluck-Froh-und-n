@@ -3,9 +3,10 @@
  * (scripts/grain-youtube-mirror.mjs). No secrets, no network, no deps.
  *
  * Covers: part detection (incl. the proven Judy part-1 case), title /
- * description building, mirror-doc shape, group-name parsing, playlist
- * mode resolution, consent URL scope, cap/quota error detection, daily
- * budget math, and CLI arg parsing.
+ * description building, mirror-doc shape (nested doc v2 + legacy flat
+ * fields), group-name parsing, playlist mode resolution, consent URL
+ * scope, cap/quota error detection, daily budget math, CLI arg parsing,
+ * provider resolution, and the grainMirrorCommon re-exports.
  *
  * Run: npx tsx src/tests/grainYoutubeMirror.test.ts
  * (NOT registered in package.json — registration is the coordinator's call.)
@@ -24,6 +25,7 @@ import {
   buildMirrorCompletionUpdate,
   isCompleteMirror,
   resolvePlaylistMode,
+  resolveMirrorProvider,
   buildConsentUrl,
   YOUTUBE_OAUTH_SCOPE,
   isUploadLimitError,
@@ -38,6 +40,12 @@ import {
   parseDailyBudget,
   sanitizeLogText
 } from '../../scripts/grain-youtube-mirror.mjs';
+import {
+  normalizeRecording as normalizeRecordingFromCommon,
+  buildVideoTitle as buildVideoTitleFromCommon,
+  sanitizeLogText as sanitizeLogTextFromCommon,
+  PART_1_MIN_SECONDS
+} from '../../scripts/grainMirrorCommon.mjs';
 
 // Judy Mahmoud, Friday 22:00 — the proven recording: 40:02 = 2,400,274 ms,
 // 59.5 MB mp4, Grain id 5bc3cccf-6673-436d-b4a4-e97ddc657e49.
@@ -143,6 +151,16 @@ async function runGrainYoutubeMirrorTests(): Promise<void> {
   assert.equal(doc.mediaType, 'video');
   assert.equal(doc.status, 'complete');
   assert.ok(doc.createdAt && doc.updatedAt, 'timestamps present');
+  // Nested doc v2: the provider entry mirrors the legacy flat fields.
+  assert.deepEqual(doc.providers.youtube, {
+    videoId: 'VIDEOTEST123',
+    url: 'https://www.youtube.com/watch?v=VIDEOTEST123',
+    playlistTitle: 'Judy Mahmoud',
+    status: 'complete',
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt
+  });
+  assert.equal(doc.providers.youtube.url, doc.youtubeUrl, 'nested url matches the legacy flat url');
   const uploaded = buildMirrorDoc({
     ownerUid: 'oGDnAuh9HMYRklNcfTmlGpkyT3r1',
     recording: judy,
@@ -156,8 +174,25 @@ async function runGrainYoutubeMirrorTests(): Promise<void> {
   assert.equal(isCompleteMirror(uploaded), false, "'uploaded' is not complete — portal must not use it yet");
   assert.equal(isCompleteMirror({ status: 'complete' }), false, 'complete without a video id is not complete');
   assert.equal(isCompleteMirror(null), false);
+  // Nested-only docs (no legacy flat fields) count the same way.
+  const nestedOnly = {
+    providers: { youtube: { videoId: 'VIDEOTEST123', url: 'https://www.youtube.com/watch?v=VIDEOTEST123', status: 'complete' } }
+  };
+  assert.equal(isCompleteMirror(nestedOnly), true, 'nested complete + videoId is complete without flat fields');
+  assert.equal(isCompleteMirror({ providers: { youtube: { videoId: 'VIDEOTEST123', status: 'uploaded' } } }), false);
+  assert.equal(isCompleteMirror({ providers: { youtube: { url: 'https://www.youtube.com/watch?v=VIDEOTEST123', status: 'complete' } } }), true,
+    'nested complete + url (no videoId) is complete — the url is the watch link');
+  assert.equal(isCompleteMirror({ providers: { youtube: { status: 'complete' } } }), false,
+    'nested complete with neither videoId nor url is not complete');
+  assert.equal(isCompleteMirror({ providers: { dailymotion: { videoId: 'x123', url: 'https://www.dailymotion.com/video/k1234567', status: 'complete' } } }), false,
+    'a complete Dailymotion entry does not make the YOUTUBE mirror complete');
   const completion = buildMirrorCompletionUpdate({ playlistTitle: 'Judy Mahmoud', updatedAt: '2026-12-05T00:00:00.000Z' });
-  assert.deepEqual(completion, { status: 'complete', playlistTitle: 'Judy Mahmoud', updatedAt: '2026-12-05T00:00:00.000Z' });
+  assert.deepEqual(completion, {
+    status: 'complete',
+    playlistTitle: 'Judy Mahmoud',
+    providers: { youtube: { status: 'complete', playlistTitle: 'Judy Mahmoud' } },
+    updatedAt: '2026-12-05T00:00:00.000Z'
+  });
 
   // --- Playlist mode: finalized to "group" ---
   assert.equal(resolvePlaylistMode(undefined), 'group');
@@ -282,6 +317,33 @@ async function runGrainYoutubeMirrorTests(): Promise<void> {
   );
   assert.equal(sanitizeLogText('short https://youtu.be/AbC12345678 link'), 'short [youtube-url] link');
   assert.equal(sanitizeLogText('plain message, no links'), 'plain message, no links');
+  // Dailymotion URLs / k-ids are stripped too (shared sanitizer, common module).
+  assert.equal(
+    sanitizeLogText('see https://www.dailymotion.com/video/k7abc123 now'),
+    'see [dailymotion-url] now'
+  );
+  assert.equal(
+    sanitizeLogText('embed https://geo.dailymotion.com/player/x9abc.html?video=k7abc123 here'),
+    'embed [dailymotion-url] here'
+  );
+  assert.equal(sanitizeLogText('plain kinder words stay'), 'plain kinder words stay',
+    'ordinary words starting with k must NOT be stripped');
+
+  // --- Provider resolution (mirror_settings/provider) ---
+  assert.equal(resolveMirrorProvider(null, { dmEnvPresent: true }), 'dailymotion', 'missing doc + DM env → dailymotion');
+  assert.equal(resolveMirrorProvider(null, { dmEnvPresent: false }), 'youtube', 'missing doc + no DM env → youtube');
+  assert.equal(resolveMirrorProvider({}, { dmEnvPresent: true }), 'dailymotion');
+  assert.equal(resolveMirrorProvider({ provider: 'youtube' }), 'youtube');
+  assert.equal(resolveMirrorProvider({ provider: 'dailymotion' }), 'dailymotion');
+  assert.equal(resolveMirrorProvider({ provider: 'both' }), 'both');
+  assert.equal(resolveMirrorProvider({ provider: ' YouTube ' }), 'youtube', 'stored value is trimmed + lowercased');
+  assert.throws(() => resolveMirrorProvider({ provider: 'vimeo' }), /Unknown mirror provider/);
+
+  // --- grainMirrorCommon re-exports: same functions, not copies ---
+  assert.equal(normalizeRecordingFromCommon, normalizeRecording, 'YT script re-exports the common normalizeRecording');
+  assert.equal(buildVideoTitleFromCommon, buildVideoTitle, 'YT script re-exports the common buildVideoTitle');
+  assert.equal(sanitizeLogTextFromCommon, sanitizeLogText, 'YT script re-exports the common sanitizeLogText');
+  assert.equal(PART_1_MIN_SECONDS, 1800, 'part threshold lives in the common module');
 
   console.log('=== All Grain → YouTube Mirror Tests Passed Successfully! ===');
 }

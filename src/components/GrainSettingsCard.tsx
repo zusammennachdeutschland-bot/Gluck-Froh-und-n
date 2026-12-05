@@ -13,6 +13,12 @@ import {
 import { useApp } from '../context/AppContext';
 import { GrainCapabilityState } from '../types';
 import {
+  DEFAULT_MIRROR_PROVIDER,
+  MirrorProvider,
+  loadMirrorProvider,
+  saveMirrorProvider
+} from '../shared/mirrorSettings';
+import {
   GrainIntegrationMetaState,
   disconnectGrainAccount,
   loadGrainIntegrationMeta,
@@ -32,6 +38,7 @@ export const GrainSettingsCard: React.FC = () => {
   const [isSyncing, setIsSyncing] = useState(false);
   const [isDisconnecting, setIsDisconnecting] = useState(false);
   const [syncSummaryMsg, setSyncSummaryMsg] = useState<string | null>(null);
+  const [mirrorProvider, setMirrorProvider] = useState<MirrorProvider>(DEFAULT_MIRROR_PROVIDER);
 
   const isRtl = language === 'ar';
 
@@ -39,6 +46,17 @@ export const GrainSettingsCard: React.FC = () => {
     let mounted = true;
     refreshGrainRuntimeStatus().then((updated) => {
       if (mounted) setMeta(updated);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Recording-mirror provider: one-shot load, default selected while loading.
+  useEffect(() => {
+    let mounted = true;
+    loadMirrorProvider().then((settings) => {
+      if (mounted) setMirrorProvider(settings.provider);
     });
     return () => {
       mounted = false;
@@ -128,6 +146,23 @@ export const GrainSettingsCard: React.FC = () => {
       }
     } finally {
       setIsSyncing(false);
+    }
+  };
+
+  const handleMirrorProviderChange = async (next: MirrorProvider) => {
+    if (next === mirrorProvider) return;
+    const prev = mirrorProvider;
+    setMirrorProvider(next);
+    try {
+      await saveMirrorProvider(next);
+      triggerToast(
+        _t('تم حفظ مزود مرآة التسجيلات', 'Recording mirror provider saved', 'Aufnahme-Spiegel-Anbieter gespeichert')
+      );
+    } catch {
+      setMirrorProvider(prev);
+      triggerToast(
+        _t('تعذر حفظ مزود مرآة التسجيلات', 'Could not save recording mirror provider', 'Aufnahme-Spiegel-Anbieter konnte nicht gespeichert werden')
+      );
     }
   };
 
@@ -393,6 +428,66 @@ export const GrainSettingsCard: React.FC = () => {
           )}
         </div>
       </form>
+
+      {/* Recording Mirror Provider */}
+      <div className="space-y-2 pt-2.5 border-t border-surface-border">
+        <div className="text-xs font-bold text-text-main">
+          {_t('مرآة التسجيلات (Recording Mirror):', 'Recording mirror:', 'Aufnahme-Spiegel:')}
+        </div>
+        <div role="radiogroup" aria-label={_t('مرآة التسجيلات', 'Recording mirror', 'Aufnahme-Spiegel')} className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {(
+            [
+              {
+                value: 'youtube' as MirrorProvider,
+                label: _t('يوتيوب', 'YouTube', 'YouTube'),
+                note: _t(
+                  'الفيديوهات الطويلة تحتاج تحقق برقم الهاتف',
+                  'Long videos need phone verification',
+                  'Lange Videos brauchen Telefon-Verifizierung'
+                )
+              },
+              {
+                value: 'dailymotion' as MirrorProvider,
+                label: _t('ديليموشن', 'Dailymotion', 'Dailymotion'),
+                note: _t(
+                  'يعمل الآن بدون تحقق، مع إعلانات قبل الفيديو',
+                  'Works now without verification, with ads before the video',
+                  'Funktioniert jetzt ohne Verifizierung, mit Werbung vor dem Video'
+                )
+              }
+            ] as const
+          ).map((option) => {
+            const selected = mirrorProvider === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => handleMirrorProviderChange(option.value)}
+                className={`min-h-[40px] px-3 py-2 rounded-xl border text-start transition-colors cursor-pointer ${
+                  selected
+                    ? 'bg-primary-soft border-primary-border text-text-main'
+                    : 'bg-surface-hover/50 border-surface-border text-text-main hover:bg-surface-hover'
+                }`}
+              >
+                <span className="flex items-center gap-2 text-xs font-bold">
+                  <span
+                    aria-hidden="true"
+                    className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                      selected ? 'border-primary' : 'border-surface-border'
+                    }`}
+                  >
+                    {selected && <span className="w-2 h-2 rounded-full bg-primary" />}
+                  </span>
+                  {option.label}
+                </span>
+                <span className="block text-[11px] text-text-muted mt-1 leading-snug">{option.note}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       {/* Hairline-Divided Metadata Strip: Scope, Last Sync, Runtime */}
       <div className="grid grid-cols-1 sm:grid-cols-3 rounded-xl bg-surface-hover/50 border border-surface-border divide-y sm:divide-y-0 sm:divide-x divide-surface-border overflow-hidden text-xs">

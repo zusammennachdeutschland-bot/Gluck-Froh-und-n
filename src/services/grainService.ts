@@ -6601,6 +6601,11 @@ export function buildMultiLessonParentReportData(options: {
   // swapped for its complete mirror's YouTube URL (same resolver as the
   // snapshot publisher and the single-lesson report).
   recordingMirrors?: ReadonlyMap<string, RecordingMirror>;
+  // Dailymotion mirror (2026-12-05): which provider's URL the resolved
+  // links carry ('youtube' | 'dailymotion'; default 'dailymotion' —
+  // same default as resolveRecordingUrlWithMirror). 'both' is resolved
+  // to 'dailymotion' by the caller via resolveMirrorPrimaryProvider.
+  primaryProvider?: 'youtube' | 'dailymotion';
 }): {
   entries: MultiLessonParentReportEntry[];
   nonPublicWarnings: Array<{ lessonId: string; lessonDate: string; lessonTitle: string; classification: GrainShareAccessClassification }>;
@@ -6718,7 +6723,8 @@ export function buildMultiLessonParentReportData(options: {
         currentUrl: verifiedUrl1,
         grainRecordingUrl: lesson.grainMeta?.recordingUrl,
         grainRecordingId: lesson.grainMeta?.recordingId,
-        mirrors: options.recordingMirrors
+        mirrors: options.recordingMirrors,
+        primaryProvider: options.primaryProvider
       });
     }
     if (verifiedUrl2) {
@@ -6726,7 +6732,8 @@ export function buildMultiLessonParentReportData(options: {
         currentUrl: verifiedUrl2,
         grainRecordingUrl: lesson.grainMeta?.recordingUrlPart2,
         grainRecordingId: lesson.grainMeta?.recordingIdPart2,
-        mirrors: options.recordingMirrors
+        mirrors: options.recordingMirrors,
+        primaryProvider: options.primaryProvider
       });
     }
 

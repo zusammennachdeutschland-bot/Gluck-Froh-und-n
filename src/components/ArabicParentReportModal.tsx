@@ -41,9 +41,11 @@ import {
 import { mergeGrainSummaryIntoExplanation } from '../utils/grainSummaryInsert';
 import {
   loadRecordingMirrors,
+  resolveMirrorPrimaryProvider,
   resolveRecordingUrlWithMirror,
   type RecordingMirror
 } from '../shared/recordingMirrors';
+import { loadMirrorProvider } from '../shared/mirrorSettings';
 import { createPendingPersistQueue, getMissingGradesGapsForReport, stableStringify, type ReportGradesGap } from '../utils/gradesNudge';
 import { CreateCertificateModal, buildOneTapCertificatePrefill } from './certificates/CreateCertificateModal';
 import type { OneTapCertificatePrefill } from './certificates/CreateCertificateModal';
@@ -575,26 +577,49 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   const [recordingLink2, setRecordingLink2] = useState<string>(
     lesson.report?.recordingLink2 || lesson.recordingLink2 || ''
   );
-  // Grain -> YouTube mirrors (2026-12-05): complete mirrors for this
-  // lesson (and the selected multi-lesson lessons), loaded one-shot
-  // below. The SENT report text uses the resolved links; the stored
-  // lesson/report links and the inputs above always keep the Grain URL.
+  // Grain -> YouTube / Dailymotion mirrors (2026-12-05): complete
+  // mirrors for this lesson (and the selected multi-lesson lessons),
+  // loaded one-shot below. The SENT report text uses the resolved
+  // links; the stored lesson/report links and the inputs above always
+  // keep the Grain URL.
   const [recordingMirrors, setRecordingMirrors] = useState<Map<string, RecordingMirror>>(
     () => new Map()
   );
-  // Resolved links for the report text: the YouTube URL when this slot's
-  // Grain recording has a complete mirror, the Grain URL otherwise.
-  // (evaluateParentRecordingSlot already allows external YouTube links,
-  // so a resolved link passes the same parent-safety gate as before.)
+  // Mirror provider (Dailymotion mirror, 2026-12-05): which provider's
+  // URL the resolved links carry — loaded once on mount from
+  // mirror_settings (default 'dailymotion'; 'both' maps to Dailymotion
+  // for the single link — see resolveMirrorPrimaryProvider). A failed
+  // load keeps the default; the report never breaks on settings.
+  const [mirrorPrimaryProvider, setMirrorPrimaryProvider] = useState<'youtube' | 'dailymotion'>(
+    'dailymotion'
+  );
+  useEffect(() => {
+    let cancelled = false;
+    void loadMirrorProvider()
+      .then((settings) => {
+        if (!cancelled) setMirrorPrimaryProvider(resolveMirrorPrimaryProvider(settings.provider));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  // Resolved links for the report text: the primary provider's URL when
+  // this slot's Grain recording has a complete mirror on it, the other
+  // provider's URL when only that one is complete, the Grain URL
+  // otherwise. (evaluateParentRecordingSlot already allows external
+  // YouTube links, so a resolved link passes the same parent-safety
+  // gate as before.)
   const resolvedRecordingLink = useMemo(
     () =>
       resolveRecordingUrlWithMirror({
         currentUrl: recordingLink,
         grainRecordingUrl: lesson.grainMeta?.recordingUrl,
         grainRecordingId: lesson.grainMeta?.recordingId,
-        mirrors: recordingMirrors
+        mirrors: recordingMirrors,
+        primaryProvider: mirrorPrimaryProvider
       }),
-    [recordingLink, lesson.grainMeta, recordingMirrors]
+    [recordingLink, lesson.grainMeta, recordingMirrors, mirrorPrimaryProvider]
   );
   const resolvedRecordingLink2 = useMemo(
     () =>
@@ -602,9 +627,10 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
         currentUrl: recordingLink2,
         grainRecordingUrl: lesson.grainMeta?.recordingUrlPart2,
         grainRecordingId: lesson.grainMeta?.recordingIdPart2,
-        mirrors: recordingMirrors
+        mirrors: recordingMirrors,
+        primaryProvider: mirrorPrimaryProvider
       }),
-    [recordingLink2, lesson.grainMeta, recordingMirrors]
+    [recordingLink2, lesson.grainMeta, recordingMirrors, mirrorPrimaryProvider]
   );
   const [showRecordingLink2, setShowRecordingLink2] = useState<boolean>(
     Boolean(lesson.report?.recordingLink2 || lesson.recordingLink2)
@@ -727,16 +753,19 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     if (selectedMultiLessonIds.length <= 1) return null;
     const picked = candidateStudentOrGroupLessons.filter((l) => selectedMultiLessonIds.includes(l.id));
     if (picked.length <= 1) return null;
+    // Dailymotion mirror (2026-12-05): the multi-lesson links use the
+    // same Settings provider as the single-lesson links above.
     return buildMultiLessonParentReportData({
       lessons: picked,
       targetStudent: activeTab === 'individual' ? activeStudent : null,
       allGroupStudents,
       language: reportLanguage === 'de' ? 'de' : reportLanguage === 'en' ? 'en' : 'ar',
-      recordingMirrors
+      recordingMirrors,
+      primaryProvider: mirrorPrimaryProvider
     });
-  }, [selectedMultiLessonIds, candidateStudentOrGroupLessons, activeTab, activeStudent, allGroupStudents, reportLanguage, recordingMirrors]);
+  }, [selectedMultiLessonIds, candidateStudentOrGroupLessons, activeTab, activeStudent, allGroupStudents, reportLanguage, recordingMirrors, mirrorPrimaryProvider]);
 
-  // Load the YouTube mirrors for this lesson + the selected multi-lesson
+  // Load the YouTube / Dailymotion mirrors for this lesson + the selected multi-lesson
   // lessons (one-shot, <=20 reads). Re-runs when the lesson's Grain ids
   // or the selection change; a failed lookup leaves the Grain links.
   useEffect(() => {

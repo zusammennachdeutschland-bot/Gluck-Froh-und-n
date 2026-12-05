@@ -40,12 +40,18 @@
  *   "Paid · 160" for a cycle with 3 lessons taken and 0 paid.
  * - Grades / level / skills / taught / recordings all come from the same
  *   local lesson reports the publisher already loads — zero extra reads,
- *   EXCEPT the Grain -> YouTube mirror swap (2026-12-05): one-shot
- *   getDoc reads of `recording_mirrors` (<=5 per one-shot publish, or
- *   one shared prefetch of <=60 per auto pass — see the hook) so a
- *   recording that already has a YouTube mirror reaches parents as the
- *   permanent YouTube link instead of the 30-day Grain link. A failed
- *   or missing mirror read never breaks a publish: the Grain URL stays.
+ *   EXCEPT the Grain -> YouTube / Dailymotion mirror swap (2026-12-05):
+ *   one-shot getDoc reads of `recording_mirrors` (<=5 per one-shot
+ *   publish, or one shared prefetch of <=60 per auto pass — see the
+ *   hook) plus one getDoc of `mirror_settings/provider`, so a recording
+ *   that already has a mirror reaches parents as the permanent provider
+ *   link instead of the 30-day Grain link. Each recording entry carries
+ *   the per-provider URLs (youtubeUrl / dailymotionUrl, the Grain URL
+ *   as grainUrl, and the Dailymotion embed URL when the runner has
+ *   stored a player id); `url` is the primary provider's link per
+ *   Settings (default Dailymotion), falling back to the other provider,
+ *   then Grain. A failed or missing mirror/settings read never breaks
+ *   a publish: the Grain URL stays.
  *   `taught` comes from resolveTaughtTodayTopic only — report.teacherNotes
  *   (teacher-private) never enters the snapshot.
  * - Recordings are PAST lesson video links only (recordingLink /
@@ -62,12 +68,18 @@ import { publishParentPortalSnapshot } from '../shared/parentPortalService';
 import type { Group, GroupWeeklySession, Lesson, PaymentRecord, Student } from '../types';
 import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
 import {
+  buildDailymotionEmbedUrl,
   collectLessonGrainRecordingIds,
+  getCompleteProviderUrls,
   getLessonSnapshotRecordingGrainId,
+  getProviderMirror,
+  isGrainHostUrl,
   loadRecordingMirrors,
+  resolveMirrorPrimaryProvider,
   resolveRecordingUrlWithMirror,
   type RecordingMirror
 } from '../shared/recordingMirrors';
+import { loadMirrorProvider } from '../shared/mirrorSettings';
 import type {
   ParentPortalAttendanceEntry,
   ParentPortalGradeEntry,
@@ -271,12 +283,20 @@ export function buildParentPortalSnapshotForStudent(
   groups: Group[],
   groupWeeklySessions: GroupWeeklySession[],
   payments?: PaymentRecord[],
-  // Grain -> YouTube mirrors (2026-12-05): when the caller already holds
-  // them (the auto-publish hook prefetches one shared map per pass; the
-  // one-shot wrapper below loads <=5), a recording with a complete mirror
-  // is published with its YouTube URL. Omit it and every recording keeps
-  // its Grain URL — the builder never reads Firestore itself.
-  recordingMirrors?: ReadonlyMap<string, RecordingMirror>
+  // Grain -> YouTube / Dailymotion mirrors (2026-12-05): when the caller
+  // already holds them (the auto-publish hook prefetches one shared map
+  // per pass; the one-shot wrapper below loads <=5), a recording with a
+  // complete mirror is published with its provider URL. Omit it and
+  // every recording keeps its Grain URL — the builder never reads
+  // Firestore itself.
+  recordingMirrors?: ReadonlyMap<string, RecordingMirror>,
+  // Mirror provider (Dailymotion mirror, 2026-12-05): which provider's
+  // URL `url` carries (primary per mirror_settings; 'both' maps to
+  // Dailymotion — see resolveMirrorPrimaryProvider). Default
+  // 'dailymotion'. `dailymotionPlayerId` is the runner-stored player id
+  // for the portal embed URL; omit it and no embed URL is published.
+  mirrorPrimaryProvider?: 'youtube' | 'dailymotion',
+  dailymotionPlayerId?: string
 ): ParentPortalSnapshotDoc {
   const now = new Date();
   const todayStr = toLocalDateStr(now);
@@ -859,21 +879,45 @@ export function buildParentPortalSnapshotForStudent(
       l.report?.recordingLink || l.report?.recordingLink2 || (l as any).recordingLink || ''
     ).trim();
     if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) continue;
-    // Grain -> YouTube mirror (2026-12-05): a complete mirror swaps the
-    // 30-day Grain link for the permanent YouTube link; without one the
-    // Grain URL stays (fallback). The swap only applies to the slot's own
-    // matched Grain recording — see resolveRecordingUrlWithMirror.
+    // Grain -> YouTube / Dailymotion mirror (2026-12-05): a complete
+    // mirror swaps the 30-day Grain link for the permanent provider
+    // link; without one the Grain URL stays (fallback). The swap only
+    // applies to the slot's own matched Grain recording — see
+    // resolveRecordingUrlWithMirror. Each entry also carries the
+    // per-provider URLs (youtubeUrl / dailymotionUrl), the raw Grain URL
+    // (grainUrl), and the Dailymotion embed URL when the runner has
+    // stored a player id — the portal shows a Server button per
+    // provider and hides the Grain button once any mirror is complete.
     const grainRef = getLessonSnapshotRecordingGrainId(l);
+    const mirror = grainRef ? recordingMirrors?.get(grainRef.grainRecordingId) : undefined;
+    const providerUrls = mirror ? getCompleteProviderUrls(mirror) : {};
+    const dmMirror = mirror ? getProviderMirror(mirror, 'dailymotion') : null;
+    // The embed needs the k-private id: prefer the stored privateId,
+    // else take it from the Dailymotion watch URL (/video/<k-id>).
+    const dmPrivateId =
+      dmMirror?.privateId ||
+      (providerUrls.dailymotion
+        ? providerUrls.dailymotion.split('/video/')[1]?.split(/[?#/]/)[0] || ''
+        : '');
+    const dailymotionEmbedUrl =
+      dmMirror && dailymotionPlayerId
+        ? buildDailymotionEmbedUrl(dailymotionPlayerId, dmPrivateId)
+        : '';
     const url = resolveRecordingUrlWithMirror({
       currentUrl: rawUrl,
       grainRecordingUrl: grainRef?.grainRecordingUrl,
       grainRecordingId: grainRef?.grainRecordingId,
-      mirrors: recordingMirrors
+      mirrors: recordingMirrors,
+      primaryProvider: mirrorPrimaryProvider
     });
     recordings.push({
       date: l.date,
       title: String(l.title || group?.name || 'Lektion'),
-      url
+      url,
+      grainUrl: isGrainHostUrl(rawUrl) ? rawUrl : grainRef?.grainRecordingUrl || '',
+      ...(providerUrls.youtube ? { youtubeUrl: providerUrls.youtube } : {}),
+      ...(providerUrls.dailymotion ? { dailymotionUrl: providerUrls.dailymotion } : {}),
+      ...(dailymotionEmbedUrl ? { dailymotionEmbedUrl } : {})
     });
     if (recordings.length >= 5) break;
   }
@@ -942,9 +986,12 @@ function collectStudentSnapshotMirrorIds(student: Student, lessons: Lesson[]): s
 
 /**
  * Async sibling of buildParentPortalSnapshotForStudent: loads this
- * student's mirrors (<=5 one-shot getDoc reads) and builds the snapshot
- * with them. A failed lookup degrades to "no mirrors" — the snapshot
- * still builds with Grain URLs, never throws.
+ * student's mirrors (<=5 one-shot getDoc reads) and the mirror provider
+ * settings (one extra getDoc of `mirror_settings/provider`) and builds
+ * the snapshot with them. A failed lookup degrades to "no mirrors" and
+ * a failed settings read degrades to the default provider
+ * ('dailymotion') — the snapshot still builds with Grain URLs, never
+ * throws.
  */
 export async function buildParentPortalSnapshotForStudentWithMirrors(
   student: Student,
@@ -960,6 +1007,23 @@ export async function buildParentPortalSnapshotForStudentWithMirrors(
   } catch {
     mirrors = new Map<string, RecordingMirror>();
   }
+  // Mirror provider (Dailymotion mirror, 2026-12-05): read once here,
+  // alongside the mirrors load. loadMirrorProvider never throws (a
+  // missing doc / denied read / Firestore error all mean the default),
+  // but the try/catch stays so a settings failure can never break a
+  // publish. 'both' maps to Dailymotion for the single `url` — see
+  // resolveMirrorPrimaryProvider; the portal shows both servers
+  // separately from the per-provider URL fields.
+  let primaryProvider: 'youtube' | 'dailymotion' = 'dailymotion';
+  let dailymotionPlayerId: string | undefined;
+  try {
+    const settings = await loadMirrorProvider();
+    primaryProvider = resolveMirrorPrimaryProvider(settings.provider);
+    dailymotionPlayerId = settings.dailymotionPlayerId || undefined;
+  } catch {
+    primaryProvider = 'dailymotion';
+    dailymotionPlayerId = undefined;
+  }
   return buildParentPortalSnapshotForStudent(
     student,
     group,
@@ -967,7 +1031,9 @@ export async function buildParentPortalSnapshotForStudentWithMirrors(
     groups,
     groupWeeklySessions,
     payments,
-    mirrors
+    mirrors,
+    primaryProvider,
+    dailymotionPlayerId
   );
 }
 

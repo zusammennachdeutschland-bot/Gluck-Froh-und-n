@@ -1,26 +1,42 @@
 /**
- * Grain -> YouTube recording mirrors (2026-12-05).
+ * Grain -> YouTube / Dailymotion recording mirrors (2026-12-05).
  *
  * The scheduled GitHub Actions job downloads each new Grain recording,
- * uploads it to Abdo's YouTube channel as Unlisted, and writes one
- * document per recording into Firestore `recording_mirrors/{grainId}`:
+ * uploads it to Abdo's YouTube channel as Unlisted and/or to Dailymotion
+ * as a private video, and writes one document per recording into
+ * Firestore `recording_mirrors/{grainId}` (v2 shape):
+ *   { ownerUid, grainRecordingId, title, startDatetime, durationSeconds,
+ *     mediaType, part, providers: { youtube?: { videoId, url,
+ *     playlistTitle, status, createdAt, updatedAt }, dailymotion?:
+ *     { videoId, url, privateId, playlistTitle, status, createdAt,
+ *     updatedAt } }, createdAt, updatedAt }
+ * Pre-v2 docs carry the flat YouTube shape instead:
  *   { ownerUid, grainRecordingId, youtubeVideoId, youtubeUrl, title,
- *     startDatetime, durationSeconds, mediaType, status, createdAt, updatedAt }
+ *     startDatetime, durationSeconds, mediaType, status, createdAt,
+ *     updatedAt }
  * The script writes through the Firebase Admin SDK; the client NEVER
  * writes this collection (see firestore.rules — owner-only get-by-id,
  * no client writes).
  *
+ * A provider mirror is complete ONLY when its status === 'complete' AND
+ * its url is non-empty (a real watch URL for that provider). The script
+ * writes 'uploaded' right after the insert and upgrades to 'complete'
+ * only after processing AND playlisting succeed, so 'uploaded' /
+ * 'processing' / 'failed' / missing all mean "no mirror yet" for that
+ * provider. Dailymotion URL = https://www.dailymotion.com/video/<k-id>
+ * (the k-prefixed private id); YouTube URL =
+ * https://www.youtube.com/watch?v=<id>.
+ *
  * This module is the single place that knows how to read a mirror and
- * how to swap a Grain URL for its YouTube URL. Every reader — the
+ * how to swap a Grain URL for a mirror URL. Every reader — the
  * portal snapshot publisher, the parent report, the recordings library
  * page, and the republish trigger — goes through here so the swap rule
  * stays identical everywhere:
- *   - mirror present with status === 'complete' -> use the YouTube URL.
- *     The script writes 'uploaded' right after the insert and upgrades
- *     to 'complete' only after processing AND playlisting succeed, so
- *     'uploaded' / 'processing' / 'failed' / missing all mean "no mirror
- *     yet" — an 'uploaded' video may not be watchable yet and may not
- *     be in its playlist, so it must never replace the Grain link;
+ *   - a provider mirror with status === 'complete' and a real URL is
+ *     usable for that provider;
+ *   - resolveRecordingUrlWithMirror returns the PRIMARY provider's URL
+ *     (per mirror_settings, default 'dailymotion') when complete, else
+ *     the OTHER provider's URL when complete, else the current URL;
  *   - otherwise -> keep the Grain URL (fallback, never a broken link);
  *   - a URL the teacher already pasted as YouTube is never overwritten;
  *   - a Grain URL that is NOT this slot's stored Grain recording is
@@ -35,15 +51,41 @@
  * pulls the Firebase SDK into a pure-logic consumer.
  */
 
+/** One provider's mirror inside a v2 `recording_mirrors` doc. */
+export interface ProviderMirror {
+  videoId?: string;
+  url: string;
+  /** Dailymotion only: the k-prefixed private id (also the id in url). */
+  privateId?: string;
+  playlistTitle?: string;
+  status?: string;
+}
+
 export interface RecordingMirror {
   grainRecordingId: string;
   youtubeVideoId?: string;
-  youtubeUrl: string;
+  /** Legacy flat YouTube URL (pre-v2 docs) — also populated from
+   * providers.youtube when a v2 doc carries it. Absent on DM-only v2
+   * docs; use getProviderMirror / getCompleteProviderUrls instead of
+   * reading this field directly. */
+  youtubeUrl?: string;
   title?: string;
   startDatetime?: string;
   durationSeconds?: number;
   mediaType?: string;
+  /** Legacy flat status (pre-v2 docs) — 'complete' when the flat / v2
+   * YouTube mirror is complete. Absent on DM-only v2 docs. */
   status?: string;
+  /** 1 | 2 — which part of the lesson this recording is (v2 docs). */
+  part?: 1 | 2;
+  ownerUid?: string;
+  /** Per-provider mirrors (v2 docs). A provider entry is present only
+   * when that provider has a COMPLETE mirror — parseRecordingMirrorDoc
+   * drops incomplete providers, so every entry here is usable. */
+  providers?: {
+    youtube?: ProviderMirror;
+    dailymotion?: ProviderMirror;
+  };
 }
 
 /** A mirror is usable only when the script finished it: status ===
@@ -66,20 +108,191 @@ export function parseRecordingMirrorDoc(
   grainRecordingId: string,
   data: unknown
 ): RecordingMirror | null {
-  if (!isCompleteRecordingMirror(data)) return null;
-  const d = data as unknown as Record<string, unknown>;
+  if (!data || typeof data !== 'object') return null;
+  const d = data as Record<string, unknown>;
+
+  // Nested v2 providers (Dailymotion mirror, 2026-12-05): only a
+  // provider with status === 'complete' AND a real watch URL counts.
+  const rawProviders =
+    d.providers && typeof d.providers === 'object'
+      ? (d.providers as Record<string, unknown>)
+      : null;
+  const v2Youtube =
+    rawProviders && isCompleteProviderMirror(rawProviders.youtube, 'youtube')
+      ? (rawProviders.youtube as unknown as Record<string, unknown>)
+      : null;
+  const v2Dailymotion =
+    rawProviders && isCompleteProviderMirror(rawProviders.dailymotion, 'dailymotion')
+      ? (rawProviders.dailymotion as unknown as Record<string, unknown>)
+      : null;
+
+  // Legacy flat YouTube shape (pre-v2 docs): a complete flat mirror
+  // becomes providers.youtube, and the flat fields are kept on the
+  // returned object exactly as before.
+  const flatComplete = isCompleteRecordingMirror(data);
+
+  const providers: { youtube?: ProviderMirror; dailymotion?: ProviderMirror } = {};
+  let youtubeUrl: string | undefined;
+  let youtubeVideoId: string | undefined;
+  let flatStatus: string | undefined;
+  if (v2Youtube) {
+    providers.youtube = toProviderMirror(v2Youtube);
+    youtubeUrl = providers.youtube.url;
+    youtubeVideoId = providers.youtube.videoId;
+    flatStatus = 'complete';
+  } else if (flatComplete) {
+    youtubeUrl = (d.youtubeUrl as string).trim();
+    youtubeVideoId =
+      typeof d.youtubeVideoId === 'string' && d.youtubeVideoId.trim()
+        ? d.youtubeVideoId.trim()
+        : undefined;
+    flatStatus = 'complete';
+    providers.youtube = {
+      ...(youtubeVideoId ? { videoId: youtubeVideoId } : {}),
+      url: youtubeUrl,
+      ...(typeof d.playlistTitle === 'string' && d.playlistTitle.trim()
+        ? { playlistTitle: d.playlistTitle.trim() }
+        : {}),
+      status: 'complete'
+    };
+  }
+  if (v2Dailymotion) {
+    providers.dailymotion = toProviderMirror(v2Dailymotion);
+  }
+  // No provider complete -> no mirror (an 'uploaded' video may not be
+  // watchable yet and may not be in its playlist, so it must never
+  // replace the Grain link — same rule as the legacy shape).
+  if (!providers.youtube && !providers.dailymotion) return null;
+
   return {
     grainRecordingId,
-    ...(typeof d.youtubeVideoId === 'string' && d.youtubeVideoId.trim()
-      ? { youtubeVideoId: d.youtubeVideoId.trim() }
-      : {}),
-    youtubeUrl: (d.youtubeUrl as string).trim(),
+    ...(youtubeVideoId ? { youtubeVideoId } : {}),
+    ...(youtubeUrl ? { youtubeUrl } : {}),
     ...(typeof d.title === 'string' && d.title.trim() ? { title: d.title.trim() } : {}),
     ...(typeof d.startDatetime === 'string' ? { startDatetime: d.startDatetime } : {}),
     ...(typeof d.durationSeconds === 'number' ? { durationSeconds: d.durationSeconds } : {}),
     ...(typeof d.mediaType === 'string' ? { mediaType: d.mediaType } : {}),
-    ...(typeof d.status === 'string' ? { status: d.status } : {})
+    ...(typeof d.part === 'number' && (d.part === 1 || d.part === 2)
+      ? { part: d.part as 1 | 2 }
+      : {}),
+    ...(typeof d.ownerUid === 'string' && d.ownerUid.trim()
+      ? { ownerUid: d.ownerUid.trim() }
+      : {}),
+    ...(flatStatus ? { status: flatStatus } : {}),
+    providers
   };
+}
+
+/** True for https://www.dailymotion.com/video/<k-private-id> URLs. */
+export function isDailymotionVideoUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const u = new URL(rawUrl.trim());
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const host = u.hostname.toLowerCase();
+    if (host !== 'dailymotion.com' && !host.endsWith('.dailymotion.com')) return false;
+    return /^\/video\/k[A-Za-z0-9_-]+\/?$/.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Per-provider completeness (v2 shape): status === 'complete' AND a
+ * non-empty real watch URL for that provider. 'uploaded' / 'processing'
+ * / 'failed' / missing all mean "no mirror yet" for that provider.
+ */
+export function isCompleteProviderMirror(
+  data: unknown,
+  provider: 'youtube' | 'dailymotion'
+): data is ProviderMirror {
+  if (!data || typeof data !== 'object') return false;
+  const d = data as Record<string, unknown>;
+  if (typeof d.status !== 'string' || d.status.trim() !== 'complete') return false;
+  const url = typeof d.url === 'string' ? d.url.trim() : '';
+  if (!url || !/^https:\/\//i.test(url)) return false;
+  return provider === 'youtube' ? isYouTubeWatchUrl(url) : isDailymotionVideoUrl(url);
+}
+
+/** Normalises one (already completeness-checked) provider entry. */
+function toProviderMirror(raw: Record<string, unknown>): ProviderMirror {
+  const url = (raw.url as string).trim();
+  return {
+    ...(typeof raw.videoId === 'string' && raw.videoId.trim()
+      ? { videoId: raw.videoId.trim() }
+      : {}),
+    url,
+    ...(typeof raw.privateId === 'string' && raw.privateId.trim()
+      ? { privateId: raw.privateId.trim() }
+      : {}),
+    ...(typeof raw.playlistTitle === 'string' && raw.playlistTitle.trim()
+      ? { playlistTitle: raw.playlistTitle.trim() }
+      : {}),
+    ...(typeof raw.status === 'string' && raw.status.trim()
+      ? { status: raw.status.trim() }
+      : {})
+  };
+}
+
+/**
+ * The complete mirror for one provider, or null. Prefers the nested v2
+ * entry; for YouTube it also accepts the legacy flat shape (status ===
+ * 'complete' + a real YouTube URL on the mirror itself), so hand-built
+ * legacy mirrors keep working.
+ */
+export function getProviderMirror(
+  mirror: RecordingMirror | null | undefined,
+  provider: 'youtube' | 'dailymotion'
+): ProviderMirror | null {
+  if (!mirror || typeof mirror !== 'object') return null;
+  const nested = mirror.providers?.[provider];
+  if (nested && isCompleteProviderMirror(nested, provider)) return nested;
+  if (provider === 'youtube' && isCompleteRecordingMirror(mirror)) {
+    return {
+      ...(mirror.youtubeVideoId ? { videoId: mirror.youtubeVideoId } : {}),
+      url: mirror.youtubeUrl as string,
+      ...(typeof mirror.status === 'string' ? { status: mirror.status } : {})
+    };
+  }
+  return null;
+}
+
+/** Complete mirror URLs per provider (only complete providers appear). */
+export function getCompleteProviderUrls(
+  mirror: RecordingMirror | null | undefined
+): { youtube?: string; dailymotion?: string } {
+  const out: { youtube?: string; dailymotion?: string } = {};
+  const yt = getProviderMirror(mirror, 'youtube');
+  if (yt) out.youtube = yt.url;
+  const dm = getProviderMirror(mirror, 'dailymotion');
+  if (dm) out.dailymotion = dm.url;
+  return out;
+}
+
+/** True when ANY provider has a complete mirror for this recording. */
+export function hasAnyCompleteMirror(mirror: RecordingMirror | null | undefined): boolean {
+  return (
+    getProviderMirror(mirror, 'youtube') !== null ||
+    getProviderMirror(mirror, 'dailymotion') !== null
+  );
+}
+
+/**
+ * Dailymotion geo-player embed URL for the portal (iframe):
+ * https://geo.dailymotion.com/player/{playerId}.html?video={privateId}.
+ * Returns '' when either part is missing/invalid — the portal then
+ * falls back to the plain video link. privateId must be the k-prefixed
+ * private id (the id in the Dailymotion watch URL).
+ */
+export function buildDailymotionEmbedUrl(
+  playerId: string | null | undefined,
+  privateId: string | null | undefined
+): string {
+  const player = typeof playerId === 'string' ? playerId.trim() : '';
+  const priv = typeof privateId === 'string' ? privateId.trim() : '';
+  if (!player || !/^[A-Za-z0-9_-]+$/.test(player)) return '';
+  if (!priv || !/^k[A-Za-z0-9]+$/.test(priv)) return '';
+  return `https://geo.dailymotion.com/player/${player}.html?video=${priv}`;
 }
 
 /** True for https youtube.com / youtu.be watch URLs (any subdomain). */
@@ -192,22 +405,40 @@ export function getLessonSnapshotRecordingGrainId(
 }
 
 /**
- * Pure swap: YouTube URL when a complete mirror exists for this slot's
- * Grain recording, otherwise the current URL unchanged (Grain fallback).
- * Never throws, never returns an empty string for a non-empty input.
+ * Maps a mirror_settings provider to the single-URL primary provider
+ * for resolveRecordingUrlWithMirror: 'youtube' stays YouTube;
+ * 'dailymotion' and 'both' use Dailymotion (the default-first provider
+ * — with 'both' the portal shows both servers separately anyway, and
+ * the single `url` follows the default). Unknown / missing values also
+ * fall back to 'dailymotion'.
+ */
+export function resolveMirrorPrimaryProvider(
+  provider: string | null | undefined
+): 'youtube' | 'dailymotion' {
+  return provider === 'youtube' ? 'youtube' : 'dailymotion';
+}
+
+/**
+ * Pure swap: the PRIMARY provider's URL when that provider has a
+ * complete mirror for this slot's Grain recording, else the OTHER
+ * provider's URL when complete, else the current URL unchanged (Grain
+ * fallback). Never throws, never returns an empty string for a
+ * non-empty input. Default primary is 'dailymotion' (mirror_settings
+ * default — see DEFAULT_MIRROR_PROVIDER in mirrorSettings.ts).
  */
 export function resolveRecordingUrlWithMirror(args: {
   currentUrl: string;
   grainRecordingUrl?: string | null;
   grainRecordingId?: string | null;
   mirrors?: ReadonlyMap<string, RecordingMirror> | null;
+  primaryProvider?: 'youtube' | 'dailymotion';
 }): string {
   const current = String(args.currentUrl || '').trim();
   if (!current) return '';
   const grainId = String(args.grainRecordingId || '').trim();
   if (!grainId || !args.mirrors) return current;
   const mirror = args.mirrors.get(grainId);
-  if (!mirror || !isCompleteRecordingMirror(mirror)) return current;
+  if (!mirror) return current;
   // The teacher already pasted a YouTube link: keep exactly that video.
   if (isYouTubeWatchUrl(current)) return current;
   const storedGrainUrl = String(args.grainRecordingUrl || '').trim();
@@ -219,7 +450,16 @@ export function resolveRecordingUrlWithMirror(args: {
   } else if (!isGrainHostUrl(current)) {
     return current;
   }
-  return mirror.youtubeUrl;
+  const primary: 'youtube' | 'dailymotion' =
+    args.primaryProvider === 'youtube' ? 'youtube' : 'dailymotion';
+  const primaryMirror = getProviderMirror(mirror, primary);
+  if (primaryMirror) return primaryMirror.url;
+  const otherMirror = getProviderMirror(
+    mirror,
+    primary === 'youtube' ? 'dailymotion' : 'youtube'
+  );
+  if (otherMirror) return otherMirror.url;
+  return current;
 }
 
 /** Grain ids for a list of lessons (one per lesson, deduped, capped). */
@@ -254,9 +494,11 @@ async function readMirrorDocFromFirestore(grainRecordingId: string): Promise<unk
 
 /**
  * One-shot mirror lookup for a list of Grain recording ids. Returns only
- * complete mirrors. Never throws and never returns a partial mirror:
- * a missing doc, a denied read, a failed upload, or a Firestore error
- * all mean "no mirror" — the caller falls back to the Grain URL.
+ * mirrors with at least one complete provider (YouTube and/or
+ * Dailymotion — see parseRecordingMirrorDoc). Never throws and never
+ * returns a partial mirror: a missing doc, a denied read, a failed
+ * upload, or a Firestore error all mean "no mirror" — the caller falls
+ * back to the Grain URL.
  */
 export async function loadRecordingMirrors(
   grainRecordingIds: readonly string[],
@@ -304,6 +546,21 @@ export async function loadRecordingMirrorsForLessons(
   );
 }
 
+/**
+ * Per-provider status for the recordings library page, from one parsed
+ * mirror (null = no mirror). 'uploaded' means that provider has a
+ * complete mirror (processing done AND playlisted); anything else is
+ * 'pending' — the recording is not watchable on that provider yet.
+ */
+export function getRecordingProviderStatus(
+  mirror: RecordingMirror | null | undefined,
+  provider: 'youtube' | 'dailymotion'
+): { status: 'uploaded'; url: string } | { status: 'pending'; url: null } {
+  const pm = getProviderMirror(mirror, provider);
+  if (pm) return { status: 'uploaded', url: pm.url };
+  return { status: 'pending', url: null };
+}
+
 /** Per-recording YouTube status for the recordings library page. */
 export function getRecordingYoutubeStatus(
   grainRecordingId: string | null | undefined,
@@ -311,13 +568,25 @@ export function getRecordingYoutubeStatus(
 ): { status: 'uploaded'; youtubeUrl: string } | { status: 'pending'; youtubeUrl: null } {
   const id = String(grainRecordingId || '').trim();
   const mirror = id && mirrors ? mirrors.get(id) : undefined;
-  if (mirror && isCompleteRecordingMirror(mirror)) {
-    return { status: 'uploaded', youtubeUrl: mirror.youtubeUrl };
-  }
+  const s = getRecordingProviderStatus(mirror ?? null, 'youtube');
+  if (s.status === 'uploaded') return { status: 'uploaded', youtubeUrl: s.url };
   return { status: 'pending', youtubeUrl: null };
 }
 
-/** True when at least one of the ids already has a complete mirror. */
+/** Per-recording Dailymotion status for the recordings library page. */
+export function getRecordingDailymotionStatus(
+  grainRecordingId: string | null | undefined,
+  mirrors: ReadonlyMap<string, RecordingMirror> | null | undefined
+): { status: 'uploaded'; dailymotionUrl: string } | { status: 'pending'; dailymotionUrl: null } {
+  const id = String(grainRecordingId || '').trim();
+  const mirror = id && mirrors ? mirrors.get(id) : undefined;
+  const s = getRecordingProviderStatus(mirror ?? null, 'dailymotion');
+  if (s.status === 'uploaded') return { status: 'uploaded', dailymotionUrl: s.url };
+  return { status: 'pending', dailymotionUrl: null };
+}
+
+/** True when at least one of the ids already has a complete mirror on
+ * ANY provider (YouTube or Dailymotion). */
 export async function hasAnyRecordingMirror(
   grainRecordingIds: readonly string[],
   readDoc?: MirrorDocReader

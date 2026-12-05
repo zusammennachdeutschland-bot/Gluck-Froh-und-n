@@ -1,0 +1,411 @@
+/**
+ * Shared Grain-mirror helpers (Grain → YouTube / Dailymotion).
+ *
+ * Split out of scripts/grain-youtube-mirror.mjs when the Dailymotion
+ * provider was added (2026-12-05) so both provider scripts share ONE copy
+ * of the Grain list/download logic, the title/part rules, the Firestore
+ * mirror helpers and the log sanitizer — instead of drifting apart.
+ *
+ * This module is IMPORT-TIME dependency-free: firebase-admin is only
+ * loaded dynamically inside loadFirebaseAdmin()/initFirestore(), so unit
+ * tests and --help work without any runtime deps installed.
+ *
+ * Imported by:
+ *   - scripts/grain-youtube-mirror.mjs (re-exports everything, so existing
+ *     test imports from that path keep working)
+ *   - scripts/dailymotionMirror.mjs
+ *
+ * PRIVACY: logs NEVER contain YouTube/Dailymotion video ids/playlist ids/
+ * URLs or any secret. Only Grain recording ids, titles, sizes and statuses
+ * are logged. (GitHub Actions logs for a public repo are public.)
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { Readable } from 'node:stream';
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+export const GRAIN_API_ORIGIN = 'https://api.grain.com';
+export const GRAIN_API_VERSION = '2026-10-01';
+export const DEFAULT_FIREBASE_DATABASE_ID =
+  'ai-studio-remixgluckgerman-fc71e704-09a9-492f-82ad-623b4e7b445e';
+export const OWNER_UID = 'oGDnAuh9HMYRklNcfTmlGpkyT3r1';
+export const MIRRORS_COLLECTION = 'recording_mirrors';
+export const MIRROR_SETTINGS_COLLECTION = 'mirror_settings';
+export const MIRROR_SETTINGS_DOC = 'provider';
+export const DAILY_STATE_COLLECTION = 'mirror_state';
+export const DAILY_STATE_DOC = 'daily_uploads';
+/** Fallback part threshold: a lone recording >= 30 min is part 1, else part 2. */
+export const PART_1_MIN_SECONDS = 1800;
+export const LIST_WINDOW_HOURS = 48;
+export const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+
+export const PART_SUFFIX = { 1: ' — الجزء الأول', 2: ' — الجزء الثاني' };
+
+// ---------------------------------------------------------------------------
+// Logging (never log provider ids/URLs or secrets — see sanitizeLogText)
+// ---------------------------------------------------------------------------
+
+/**
+ * Strip anything that looks like a YouTube or Dailymotion URL/video id
+ * from logged text.
+ * Dailymotion: strips dailymotion.com/video/<id> URLs, geo player embed
+ * URLs (?video=<k-id>), and bare k-ids (a `k` followed by 5+ alphanumerics
+ * containing at least one digit — the digit requirement keeps ordinary
+ * words such as "kinder" intact).
+ */
+export function sanitizeLogText(text) {
+  return String(text ?? '')
+    .replace(/https?:\/\/[^\s]*youtube\.com\/watch\?v=[\w-]+/gi, '[youtube-url]')
+    .replace(/https?:\/\/youtu\.be\/[\w-]+/gi, '[youtube-url]')
+    .replace(/([?&]v=)[\w-]{11}/g, '$1[video-id]')
+    .replace(/https?:\/\/[^\s]*dailymotion\.com\/video\/[\w-]+/gi, '[dailymotion-url]')
+    .replace(/https?:\/\/[^\s]*dailymotion\.com\/player\/[^\s]*/gi, '[dailymotion-url]')
+    .replace(/([?&]video=)k[0-9a-z]+/gi, '$1[k-id]')
+    .replace(/\bk(?=[0-9a-z]*\d)[0-9a-z]{5,}\b/gi, '[dm-video-id]');
+}
+
+// ---------------------------------------------------------------------------
+// Pure helpers — dates
+// ---------------------------------------------------------------------------
+
+/** YYYY-MM-DD in Africa/Cairo for an ISO datetime (lessons run on Cairo time). */
+export function cairoDateString(isoDatetime) {
+  const d = new Date(isoDatetime);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(d);
+}
+
+/** YYYY-MM-DD in America/Los_Angeles (YouTube quota resets midnight PT). */
+export function ptDateString(date = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(date);
+}
+
+// ---------------------------------------------------------------------------
+// Pure helpers — Grain recordings
+// ---------------------------------------------------------------------------
+
+/**
+ * Normalize one raw Grain recording. Duration precedence mirrors the app
+ * (src/services/grainService.ts): duration_ms → duration_seconds →
+ * duration → 0. A missing duration is NEVER invented (0, per X-P2-3).
+ */
+export function normalizeRecording(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const durationSeconds =
+    typeof r.duration_ms === 'number'
+      ? Math.round(r.duration_ms / 1000)
+      : typeof r.duration_seconds === 'number'
+        ? r.duration_seconds
+        : typeof r.duration === 'number'
+          ? r.duration
+          : 0;
+  return {
+    id: String(r.id ?? '').trim(),
+    title: String(r.title ?? '').trim(),
+    startDatetime: String(r.start_datetime ?? r.startDatetime ?? r.created_at ?? '').trim(),
+    endDatetime: String(r.end_datetime ?? r.endDatetime ?? '').trim(),
+    durationSeconds,
+    mediaType: String(r.media_type ?? r.mediaType ?? '').trim().toLowerCase(),
+    shareUrl: String(r.share_url ?? r.public_url ?? r.url ?? '').trim()
+  };
+}
+
+function startMs(rec) {
+  const t = Date.parse(rec.startDatetime || '');
+  return Number.isNaN(t) ? 0 : t;
+}
+
+/** Oldest recording first — the earliest lessons upload first on a capped day. */
+export function sortOldestFirst(recordings) {
+  return [...recordings].sort((a, b) => startMs(a) - startMs(b));
+}
+
+/** Siblings: same Cairo calendar day + same (case-insensitive) title. */
+export function findSiblings(recording, all) {
+  const day = cairoDateString(recording.startDatetime);
+  const title = recording.title.trim().toLowerCase();
+  return (all || []).filter(
+    (r) =>
+      r.id !== recording.id &&
+      cairoDateString(r.startDatetime) === day &&
+      r.title.trim().toLowerCase() === title
+  );
+}
+
+/**
+ * Part detection (see grain-youtube-mirror.mjs header PART RULE).
+ * Siblings present: earlier start = part 1, later = part 2.
+ * No siblings: duration >= 30 min = part 1, < 30 min = part 2.
+ * NOTE: a lone short recording is labelled part 2 by the specified fallback
+ * even though it could in theory be a lesson that ended early — the
+ * sibling rule is authoritative whenever both parts exist.
+ */
+export function detectPart(recording, siblings = []) {
+  const group = [recording, ...siblings].filter(Boolean);
+  if (group.length >= 2) {
+    const sorted = sortOldestFirst(group);
+    return sorted[0].id === recording.id ? 1 : 2;
+  }
+  return (recording.durationSeconds || 0) >= PART_1_MIN_SECONDS ? 1 : 2;
+}
+
+/**
+ * Group name from the standardized Grain title "{Weekday} - {HH:mm} -
+ * {GroupName}": everything after the second " - ". Returns '' when the
+ * title does not follow the pattern (playlist step is then skipped, never
+ * guessed).
+ */
+export function parseGroupNameFromTitle(title) {
+  const parts = String(title ?? '').split(' - ');
+  if (parts.length < 3) return '';
+  return parts.slice(2).join(' - ').trim();
+}
+
+/** The playlist title IS the group name, exactly as in the Grain title. */
+export function buildPlaylistTitle(groupName) {
+  return String(groupName ?? '').trim();
+}
+
+// ---------------------------------------------------------------------------
+// Pure helpers — video titles / descriptions (shared by both providers)
+// ---------------------------------------------------------------------------
+
+/** Video title = Grain title + Cairo date + part suffix, capped at 100 chars. */
+export function buildVideoTitle(recording, part) {
+  const date = cairoDateString(recording.startDatetime);
+  const suffix = PART_SUFFIX[part] || PART_SUFFIX[1];
+  const baseTitle = recording.title || 'Grain recording';
+  const base = date ? `${baseTitle} — ${date}` : baseTitle;
+  const maxBase = 100 - [...suffix].length;
+  const truncated = [...base].slice(0, Math.max(0, maxBase)).join('');
+  return truncated + suffix;
+}
+
+/** Description = video title + date ONLY. Never any student name beyond what
+ *  the Grain title itself already contains. */
+export function buildVideoDescription(videoTitle, dateStr) {
+  return dateStr ? `${videoTitle}\n${dateStr}` : videoTitle;
+}
+
+// ---------------------------------------------------------------------------
+// Runtime — lazy dep loader (pure functions above need NO deps)
+// ---------------------------------------------------------------------------
+
+/** Dynamic import so the script loads without deps until a real run needs them. */
+export async function loadFirebaseAdmin() {
+  const adminMod = await import('firebase-admin');
+  const firestoreMod = await import('firebase-admin/firestore');
+  // NOTE: firebase-admin v13 removed `admin.apps` — use the modular
+  // getApps()/getApp() (also present since v11), never `admin.apps`.
+  return {
+    admin: adminMod.default,
+    getApps: adminMod.getApps,
+    getApp: adminMod.getApp,
+    initializeApp: adminMod.initializeApp,
+    cert: adminMod.cert,
+    getFirestore: firestoreMod.getFirestore,
+    FieldValue: firestoreMod.FieldValue
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Runtime — Grain API (patterns from src/server/grainServerProxy.ts)
+// ---------------------------------------------------------------------------
+
+function grainHeaders(token, extra = {}) {
+  return {
+    Authorization: `Bearer ${token}`,
+    'Public-Api-Version': GRAIN_API_VERSION,
+    Accept: 'application/json',
+    ...extra
+  };
+}
+
+async function grainFetchJson(url, { token, method = 'POST', body }) {
+  const res = await fetch(url, {
+    method,
+    headers: grainHeaders(token, method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  if (res.status === 401) {
+    throw new Error('Grain API token rejected (HTTP 401) — check GRAIN_API_TOKEN');
+  }
+  if (!res.ok) {
+    throw new Error(`Grain API request failed: HTTP ${res.status} (${method} ${new URL(url).pathname})`);
+  }
+  return res.json();
+}
+
+/**
+ * List recordings from the last ~48h, oldest first, cursor-paginated.
+ * Response shape (as the app reads it): data.recordings (fallback data.data),
+ * next page in data.cursor (fallback data.next_cursor).
+ */
+export async function listGrainRecordings(token, { afterDatetime }) {
+  const all = [];
+  let cursor = '';
+  for (let page = 0; page < 50; page++) {
+    const body = { filter: { after_datetime: afterDatetime } };
+    if (cursor) body.cursor = cursor;
+    const data = await grainFetchJson(`${GRAIN_API_ORIGIN}/_/public-api/v2/recordings`, {
+      token,
+      method: 'POST',
+      body
+    });
+    const items = Array.isArray(data.recordings)
+      ? data.recordings
+      : Array.isArray(data.data)
+        ? data.data
+        : [];
+    for (const raw of items) {
+      const rec = normalizeRecording(raw);
+      if (rec.id) all.push(rec);
+    }
+    const next =
+      typeof data.cursor === 'string' && data.cursor.trim()
+        ? data.cursor.trim()
+        : typeof data.next_cursor === 'string' && data.next_cursor.trim()
+          ? data.next_cursor.trim()
+          : '';
+    if (!next) break;
+    cursor = next;
+  }
+  return sortOldestFirst(all);
+}
+
+/**
+ * Details for one recording (single-recording mode).
+ * Grain has no working single-recording endpoint for this token (POST and GET
+ * /recordings/{id} both 404, live runs #1/#3, 2026-12-05), so resolve the id
+ * through the list endpoint, which is proven to work: 48h window first,
+ * then 30 days (Grain free-plan history). Logs the counts so a miss is
+ * diagnosable from the run log.
+ */
+export async function fetchGrainRecordingDetails(token, recordingId) {
+  for (const windowHours of [LIST_WINDOW_HOURS, 30 * 24]) {
+    const after = new Date(Date.now() - windowHours * 3600_000).toISOString();
+    const all = await listGrainRecordings(token, { afterDatetime: after });
+    console.log(`[mirror] Single-recording lookup: listed ${all.length} recording(s) from the last ${windowHours}h`);
+    const found = all.find((r) => r.id === recordingId);
+    if (found) return found;
+  }
+  throw new Error(`Grain recording not found: ${recordingId}`);
+}
+
+/**
+ * Download via GET /_/public-api/v2/recordings/:id/download.
+ * The endpoint redirects to a signed file URL (like curl -L), so redirects
+ * are followed MANUALLY and the Authorization header is NEVER forwarded to
+ * the redirect target (same rule as the app's proxy).
+ */
+export async function downloadRecording(token, recordingId, destPath) {
+  let url = `${GRAIN_API_ORIGIN}/_/public-api/v2/recordings/${encodeURIComponent(recordingId)}/download`;
+  let headers = grainHeaders(token);
+  for (let hop = 0; hop <= 5; hop++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'GET',
+        headers,
+        redirect: 'manual',
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+    if ([301, 302, 303, 307, 308].includes(res.status)) {
+      const location = res.headers.get('location');
+      if (!location) throw new Error(`Grain download redirect without Location (recording ${recordingId})`);
+      url = new URL(location, url).toString();
+      headers = {}; // never forward Authorization to the signed-URL host
+      continue;
+    }
+    if (res.status === 401) {
+      throw new Error('Grain API token rejected (HTTP 401) — check GRAIN_API_TOKEN');
+    }
+    if (res.status !== 200 && res.status !== 206) {
+      throw new Error(`Grain download failed: HTTP ${res.status} (recording ${recordingId})`);
+    }
+    if (!res.body) throw new Error(`Grain download returned an empty body (recording ${recordingId})`);
+    const fileStream = fs.createWriteStream(destPath);
+    await pipeline(Readable.fromWeb(res.body), fileStream);
+    return fs.statSync(destPath).size;
+  }
+  throw new Error(`Grain download: too many redirects (recording ${recordingId})`);
+}
+
+// ---------------------------------------------------------------------------
+// Runtime — Firestore (firebase-admin; non-default DB id like the app)
+// ---------------------------------------------------------------------------
+
+export async function initFirestore() {
+  const { getApps, getApp, initializeApp, cert, getFirestore, FieldValue } = await loadFirebaseAdmin();
+  let serviceAccount;
+  try {
+    serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT || '');
+  } catch {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT is not valid JSON');
+  }
+  if (!getApps().length) {
+    initializeApp({ credential: cert(serviceAccount) });
+  }
+  const dbId = process.env.FIREBASE_DATABASE_ID?.trim() || DEFAULT_FIREBASE_DATABASE_ID;
+  console.log(`[mirror] Using Firestore database id: ${dbId}`);
+  const db = getFirestore(getApp(), dbId);
+  return { db, FieldValue };
+}
+
+export async function getMirror(db, grainId) {
+  const snap = await db.collection(MIRRORS_COLLECTION).doc(grainId).get();
+  return snap.exists ? snap.data() : null;
+}
+
+export async function writeMirror(db, grainId, doc) {
+  await db.collection(MIRRORS_COLLECTION).doc(grainId).set(doc, { merge: true });
+}
+
+export async function deleteMirror(db, grainId) {
+  await db.collection(MIRRORS_COLLECTION).doc(grainId).delete();
+}
+
+/** Today's upload count from mirror_state/daily_uploads (PT calendar day). */
+export async function readDailyUploadState(db) {
+  const snap = await db.collection(DAILY_STATE_COLLECTION).doc(DAILY_STATE_DOC).get();
+  if (!snap.exists) return { ptDate: '', uploadedCount: 0 };
+  const d = snap.data() || {};
+  return {
+    ptDate: typeof d.ptDate === 'string' ? d.ptDate : '',
+    uploadedCount: typeof d.uploadedCount === 'number' ? d.uploadedCount : 0
+  };
+}
+
+/** Count one successful videos.insert toward today (PT day). Transaction-safe across runs. */
+export async function incrementDailyUploadCount(db, FieldValue, todayPt) {
+  const ref = db.collection(DAILY_STATE_COLLECTION).doc(DAILY_STATE_DOC);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const data = snap.exists ? snap.data() : {};
+    const count =
+      data?.ptDate === todayPt && typeof data?.uploadedCount === 'number'
+        ? data.uploadedCount + 1
+        : 1;
+    tx.set(ref, { ptDate: todayPt, uploadedCount: count, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  });
+}

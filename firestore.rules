@@ -375,12 +375,18 @@ service cloud.firestore {
         && incoming().ownerUid == existing().ownerUid;
     }
 
-    // Grain -> YouTube recording mirrors (2026-12-05) — the map the
-    // scheduled mirror job writes (one doc per Grain recording id):
+    // Grain -> YouTube / Dailymotion recording mirrors (2026-12-05) —
+    // the map the scheduled mirror job writes (one doc per Grain
+    // recording id):
     // recording_mirrors/{grainId} =
-    //   { ownerUid, grainRecordingId, youtubeVideoId, youtubeUrl, title,
-    //     startDatetime, durationSeconds, mediaType, status,
-    //     createdAt, updatedAt }.
+    //   { ownerUid, grainRecordingId, title, startDatetime,
+    //     durationSeconds, mediaType, part, providers: { youtube?:
+    //     { videoId, url, playlistTitle, status, createdAt, updatedAt },
+    //     dailymotion?: { videoId, url, privateId, playlistTitle,
+    //     status, createdAt, updatedAt } }, createdAt, updatedAt }.
+    // Pre-v2 docs carry the flat YouTube shape instead (youtubeVideoId /
+    // youtubeUrl / status at the top level). A provider mirror counts
+    // only when its status is 'complete' AND its url is set.
     // Same pattern as teacher_commands above: the doc is written ONLY by
     // the mirror script through the Firebase Admin SDK (which bypasses
     // rules), so NO client write is allowed here at all. Client reads
@@ -395,6 +401,32 @@ service cloud.firestore {
     match /recording_mirrors/{grainId} {
       allow get: if isSignedIn()
         && existing().ownerUid == request.auth.uid;
+    }
+
+    // Mirror provider settings (2026-12-05) — mirror_settings/provider =
+    //   { provider: 'youtube' | 'dailymotion' | 'both', ownerUid,
+    //     dailymotionPlayerId?, updatedAt }.
+    // The teacher picks the active mirror provider in Settings (the app
+    // writes ONLY provider + ownerUid + updatedAt, with merge — the
+    // runner owns dailymotionPlayerId and the app never writes it); the
+    // mirror runner reads the doc each run. Owner-only get-by-id, and
+    // owner-only create/update with an ownerUid match and provider in
+    // the allowed set. No delete (the doc is never removed — flipping
+    // back is an update) and no list (single doc, read by id).
+    match /mirror_settings/{docId} {
+      allow get: if isSignedIn()
+        && existing().ownerUid == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(docId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().provider in ['youtube', 'dailymotion', 'both'];
+
+      allow update: if isSignedIn()
+        && isValidId(docId)
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().provider in ['youtube', 'dailymotion', 'both'];
     }
 
     // Student Submissions (Strictly readable/deletable only by owning teacher.

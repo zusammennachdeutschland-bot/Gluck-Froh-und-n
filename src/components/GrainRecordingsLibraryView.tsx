@@ -16,6 +16,7 @@ import {
   Settings,
   Download,
   Play,
+  Video,
   Youtube
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -55,6 +56,7 @@ import {
 } from '../services/grainRecordingStatus';
 import { requestPortalRepublish } from '../shared/portalPublishEvents';
 import {
+  getRecordingDailymotionStatus,
   getRecordingYoutubeStatus,
   hasAnyRecordingMirror,
   loadRecordingMirrors,
@@ -207,13 +209,16 @@ function buildCompactPipelineSummary(entry: GrainLibraryEntry, tr: Translator): 
 }
 
 /**
- * YouTube mirror status per recording segment (2026-12-05). One compact
- * chip per segment — uploaded is a badge-styled link to the YouTube URL
- * (status text follows the card's existing status-text pattern; the
- * badge itself is the link, no extra labelled button), pending is a
- * muted badge. Theme colours only, no extra explanation.
+ * Mirror status per recording segment (2026-12-05 YouTube, 2026-12-05
+ * Dailymotion). Two compact chips per segment — one per provider.
+ * Uploaded is a badge-styled link to the provider URL (status text follows
+ * the card's existing status-text pattern; the badge itself is the link, no
+ * extra labelled button), pending is a muted badge. Theme colours only, no
+ * extra explanation. The YouTube chip is unchanged from the original
+ * one-provider version; the Dailymotion chip mirrors it in the same style
+ * (no Dailymotion brand icon exists in lucide — generic Video icon).
  */
-function YoutubeStatusChips({
+function MirrorStatusChips({
   segments,
   mirrors,
   tr
@@ -227,45 +232,81 @@ function YoutubeStatusChips({
   return (
     <span className="inline-flex flex-wrap items-center gap-1">
       {segments.map((seg) => {
-        const status = getRecordingYoutubeStatus(seg.recordingId, mirrors);
+        const ytStatus = getRecordingYoutubeStatus(seg.recordingId, mirrors);
+        const dmStatus = getRecordingDailymotionStatus(seg.recordingId, mirrors);
         const partLabel = multi
           ? `${seg.slot === 'part2' ? '2' : '1'} · `
           : '';
-        if (status.status === 'uploaded') {
-          return (
-            <a
-              key={seg.recordingId}
-              href={status.youtubeUrl}
-              target="_blank"
-              rel="noreferrer"
-              aria-label={tr(
-                `مشاهدة الجزء ${seg.slot === 'part2' ? 'الثاني' : 'الأول'} على يوتيوب`,
-                `Watch Part ${seg.slot === 'part2' ? '2' : '1'} on YouTube`,
-                `Teil ${seg.slot === 'part2' ? '2' : '1'} auf YouTube ansehen`
-              )}
-              title={tr('مرفوع على يوتيوب — اضغط للمشاهدة', 'Uploaded to YouTube — tap to watch', 'Auf YouTube hochgeladen — tippen zum Ansehen')}
-              className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap"
-            >
-              <Youtube className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {partLabel}
-                YouTube
-              </span>
-            </a>
-          );
-        }
+        const partWord = seg.slot === 'part2' ? '2' : '1';
         return (
-          <span
-            key={seg.recordingId}
-            title={tr('لم يُرفع على يوتيوب بعد — التسجيل متاح على Grain فقط', 'Not uploaded to YouTube yet — Grain only', 'Noch nicht auf YouTube — nur Grain')}
-            className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
-          >
-            <Clock className="w-3.5 h-3.5 shrink-0" />
-            <span>
-              {partLabel}
-              {tr('بانتظار يوتيوب', 'YouTube pending', 'YouTube ausstehend')}
-            </span>
-          </span>
+          <React.Fragment key={seg.recordingId}>
+            {ytStatus.status === 'uploaded' ? (
+              <a
+                key={`${seg.recordingId}-yt`}
+                href={ytStatus.youtubeUrl}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={tr(
+                  `مشاهدة الجزء ${seg.slot === 'part2' ? 'الثاني' : 'الأول'} على يوتيوب`,
+                  `Watch Part ${seg.slot === 'part2' ? '2' : '1'} on YouTube`,
+                  `Teil ${seg.slot === 'part2' ? '2' : '1'} auf YouTube ansehen`
+                )}
+                title={tr('مرفوع على يوتيوب — اضغط للمشاهدة', 'Uploaded to YouTube — tap to watch', 'Auf YouTube hochgeladen — tippen zum Ansehen')}
+                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap"
+              >
+                <Youtube className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {partLabel}
+                  YouTube
+                </span>
+              </a>
+            ) : (
+              <span
+                key={`${seg.recordingId}-yt`}
+                title={tr('لم يُرفع على يوتيوب بعد — التسجيل متاح على Grain فقط', 'Not uploaded to YouTube yet — Grain only', 'Noch nicht auf YouTube — nur Grain')}
+                className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {partLabel}
+                  {tr('بانتظار يوتيوب', 'YouTube pending', 'YouTube ausstehend')}
+                </span>
+              </span>
+            )}
+            {dmStatus.status === 'uploaded' && dmStatus.dailymotionUrl ? (
+              <a
+                key={`${seg.recordingId}-dm`}
+                href={dmStatus.dailymotionUrl}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={tr(
+                  `مشاهدة الجزء ${seg.slot === 'part2' ? 'الثاني' : 'الأول'} على ديليموشن`,
+                  `Watch Part ${partWord} on Dailymotion`,
+                  `Teil ${partWord} auf Dailymotion ansehen`
+                )}
+                title={tr('مرفوع على ديليموشن — اضغط للمشاهدة', 'Uploaded to Dailymotion — tap to watch', 'Auf Dailymotion hochgeladen — tippen zum Ansehen')}
+                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap"
+              >
+                <Video className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {partLabel}
+                  Dailymotion
+                </span>
+              </a>
+            ) : (
+              <span
+                key={`${seg.recordingId}-dm`}
+                title={tr('لم يُرفع على ديليموشن بعد — التسجيل متاح على Grain فقط', 'Not uploaded to Dailymotion yet — Grain only', 'Noch nicht auf Dailymotion — nur Grain')}
+                className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {partLabel}
+                  {tr('بانتظار ديليموشن', 'Dailymotion pending', 'Dailymotion ausstehend')}
+                </span>
+              </span>
+            )}
+          </React.Fragment>
         );
       })}
     </span>
@@ -354,7 +395,7 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
 
         {/* YouTube mirror status per segment (2026-12-05) */}
         <div className="flex flex-wrap items-center gap-1">
-          <YoutubeStatusChips segments={entry.segments} mirrors={youtubeMirrors} tr={tr} />
+          <MirrorStatusChips segments={entry.segments} mirrors={youtubeMirrors} tr={tr} />
         </div>
 
         {/* Unrecognized: review reason (group name already sits under the video) */}
@@ -445,7 +486,7 @@ const DesktopRecordingRow = React.memo<RecordingRowProps>(
           {/* YouTube mirror status per segment (2026-12-05) — outside the
               details button above: a link must never nest inside a button. */}
           <div className="mt-1.5 flex flex-wrap items-center gap-1">
-            <YoutubeStatusChips segments={entry.segments} mirrors={youtubeMirrors} tr={tr} />
+            <MirrorStatusChips segments={entry.segments} mirrors={youtubeMirrors} tr={tr} />
           </div>
         </td>
 

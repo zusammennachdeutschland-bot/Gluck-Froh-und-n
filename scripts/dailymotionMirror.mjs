@@ -1,0 +1,948 @@
+/**
+ * Grain → Dailymotion recording mirror (provider module).
+ *
+ * Runs on a GitHub Actions runner (Node 20+, ESM) via the dispatcher in
+ * scripts/grain-youtube-mirror.mjs. It is NOT part of the app bundle: do
+ * NOT add its deps (`firebase-admin`) to the app's package.json — the
+ * workflow installs them with `npm install --no-save`. Dailymotion itself
+ * needs NO extra dep: plain fetch only.
+ *
+ * Flow (same Grain list/download steps as YouTube, shared via
+ * scripts/grainMirrorCommon.mjs): download the mp4 → resumable upload
+ * session → upload file → create video as private + Made for Kids →
+ * wait until processed → add to the group's playlist → write
+ * `recording_mirrors/{grainRecordingId}` in Firestore under
+ * providers.dailymotion (nested doc v2; see grain-youtube-mirror.mjs).
+ *
+ * PRIVACY: logs NEVER contain Dailymotion/YouTube video ids/playlist ids/
+ * URLs or any secret. Only Grain recording ids, titles, sizes and statuses
+ * are logged. (GitHub Actions logs for a public repo are public.)
+ *
+ * DAILYMOTION API — VERIFIED 2026-12-05 from official docs
+ * (developers.dailymotion.com), NOT yet verified live:
+ *   - Auth: POST https://oauth2.dailymotion.com/v2/token,
+ *     grant_type=client_credentials, client_id=DM_CLIENT_ID (Private API
+ *     key), client_secret=DM_CLIENT_SECRET, scope =
+ *     'video.manage playlist.manage profile.read player.manage'.
+ *     Response {access_token (JWT), expires_in: 1800}. Token cached ~25
+ *     min; re-fetched on 401.
+ *   - Upload: POST /v2/files/upload_sessions → {upload_url, progress_url}
+ *     (resumable); POST the file as multipart/form-data field 'file' to
+ *     upload_url → returns file metadata incl. `url`; POST
+ *     /v2/profiles/{profile_id}/videos {title (1–255), visibility:
+ *     'private', is_for_kids: true, source: {file_url}} → 201
+ *     {video_id, video_url}. profile_id from GET /v2/me.
+ *   - Private video: video_url = https://www.dailymotion.com/video/k<id> —
+ *     the k-prefixed PRIVATE id is the Unlisted equivalent; the docs say
+ *     "Use this ID directly in your embed." video_id is the x-id.
+ *   - Embed: https://geo.dailymotion.com/player/{PLAYER_ID}.html?video=
+ *     {k-private-id}. A Player ID is REQUIRED (default player unsupported
+ *     since Oct 2024; no Player ID → HTTP 403, player does not render).
+ *
+ * UNVERIFIED-LIVE ASSUMPTIONS (confirm on the first live test; the code
+ * is written defensively for both shapes where the docs are silent):
+ *   1. PROCESSING STATUS FIELD: GET /v2/videos/{id} is treated as
+ *      processed when `published === true` OR `status === 'published'`,
+ *      and failed when `status` is one of 'failed' / 'rejected' /
+ *      'error'. The exact field name/shape is NOT confirmed from the docs
+ *      (the upload doc mentions webhooks for stage events instead).
+ *      Anything else (including a missing/unknown shape) = 'processing',
+ *      so an unknown shape defers instead of failing or lying.
+ *   2. PLAYLIST CREATE BODY: POST /v2/profiles/{profile_id}/playlists is
+ *      sent as {name: groupName, private: true} — the LEGACY-API shape
+ *      (the v2 body fields are not documented in the public reference).
+ *   3. PLAYLIST ADD-VIDEO BODY: POST /v2/playlists/{playlist_id}/videos
+ *      is sent as {video_id} — likewise unverified in v2.
+ *   4. EMBED FLAG: `embedding: {enable_embed: true}` is included in the
+ *      create-video body. If the API rejects/ignores it, the video is
+ *      still created (the field is additive); a PATCH fallback was NOT
+ *      added because the create body is the documented place for video
+ *      object fields and an unknown-field rejection would surface in the
+ *      first live test log.
+ *   5. PLAYLIST LIST/RESOLVE: GET /v2/profiles/{profile_id}/playlists
+ *      with ?fields=id,name&limit=100, single page (a channel with >100
+ *      playlists would need pagination — not expected here).
+ *   6. PLAYLIST MEMBERSHIP CHECK: GET /v2/playlists/{id}/videos
+ *      ?fields=id&page=N&limit=100, paged up to 10 pages.
+ *
+ * DAILY CAPS (official, updated 2026-12-01): 15 videos AND 10 hours total
+ * per 24h (Cairo day). Budget is tracked in Firestore
+ * `mirror_state/daily_uploads_dm` {cairoDate, uploadedCount,
+ * uploadedSeconds, updatedAt} and counts successful video creates (a
+ * video created counts even if processing later fails).
+ *
+ * Env vars (names only — never log values):
+ *   DM_CLIENT_ID, DM_CLIENT_SECRET, DM_PLAYER_ID (optional for uploads;
+ *   required only to bake the portal embed URL),
+ *   DM_DAILY_VIDEO_BUDGET (optional; default 15),
+ *   DM_DAILY_SECONDS_BUDGET (optional; default 36000 = 10h),
+ *   DM_PROCESS_TIMEOUT_MINUTES (optional; default 30),
+ *   GRAIN_API_TOKEN, FIREBASE_SERVICE_ACCOUNT, FIREBASE_DATABASE_ID.
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  OWNER_UID,
+  MIRRORS_COLLECTION,
+  DAILY_STATE_COLLECTION,
+  LIST_WINDOW_HOURS,
+  PART_SUFFIX,
+  sanitizeLogText,
+  cairoDateString,
+  buildVideoTitle,
+  buildVideoDescription,
+  downloadRecording,
+  getMirror,
+  writeMirror,
+  initFirestore
+} from './grainMirrorCommon.mjs';
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+export const DM_API_ORIGIN = 'https://api.dailymotion.com';
+export const DM_OAUTH_URL = 'https://oauth2.dailymotion.com/v2/token';
+export const DM_SCOPE = 'video.manage playlist.manage profile.read player.manage';
+export const DM_DAILY_VIDEO_BUDGET = 15;
+export const DM_DAILY_SECONDS_BUDGET = 36000; // 10 hours
+export const DM_PROCESS_TIMEOUT_MS = 30 * 60_000;
+export const DM_POLL_INTERVAL_MS = 60_000;
+export const DM_TOKEN_CACHE_MS = 25 * 60_000; // expires_in is 1800s; cache 25 min
+export const DM_DAILY_STATE_DOC = 'daily_uploads_dm';
+export const DM_PLAYLIST_PROPAGATION_ATTEMPTS = 3;
+export const DM_PLAYLIST_PROPAGATION_RETRY_MS = 15_000;
+export const DM_FAILED_PROCESSING_STATUSES = ['failed', 'rejected', 'error'];
+
+function log(...args) {
+  console.log('[mirror-dm]', ...args);
+}
+
+// ---------------------------------------------------------------------------
+// Pure helpers — provider resolution + budgets + mirror docs
+// ---------------------------------------------------------------------------
+
+/**
+ * Mirror-provider resolution (Firestore mirror_settings/provider).
+ * `settingsDoc` is the doc data or null when the doc does not exist.
+ * Missing doc → 'dailymotion' when DM env is present, else 'youtube'.
+ * Unknown stored value → throw (a typo in Settings must fail loudly,
+ * never silently mirror to the wrong provider).
+ */
+export function resolveMirrorProvider(settingsDoc, { dmEnvPresent = false } = {}) {
+  const raw = settingsDoc && typeof settingsDoc.provider === 'string'
+    ? settingsDoc.provider.trim().toLowerCase()
+    : '';
+  if (!raw) return dmEnvPresent ? 'dailymotion' : 'youtube';
+  if (raw === 'youtube' || raw === 'dailymotion' || raw === 'both') return raw;
+  throw new Error(
+    `Unknown mirror provider in mirror_settings/provider: "${settingsDoc.provider}" (expected "youtube", "dailymotion" or "both")`
+  );
+}
+
+/** Remaining budget for today under BOTH caps (never negative). */
+export function dmBudgetRemaining({ usedCount, usedSeconds, countBudget = DM_DAILY_VIDEO_BUDGET, secondsBudget = DM_DAILY_SECONDS_BUDGET }) {
+  return {
+    remainingCount: Math.max(0, countBudget - usedCount),
+    remainingSeconds: Math.max(0, secondsBudget - usedSeconds)
+  };
+}
+
+/** True when one more recording of `durationSeconds` still fits BOTH caps. */
+export function dmBudgetFits({ usedCount, usedSeconds, durationSeconds, countBudget = DM_DAILY_VIDEO_BUDGET, secondsBudget = DM_DAILY_SECONDS_BUDGET }) {
+  const { remainingCount, remainingSeconds } = dmBudgetRemaining({ usedCount, usedSeconds, countBudget, secondsBudget });
+  return remainingCount >= 1 && remainingSeconds >= (durationSeconds || 0);
+}
+
+export function parseDmDailyBudgets(rawCount, rawSeconds) {
+  let count = DM_DAILY_VIDEO_BUDGET;
+  let seconds = DM_DAILY_SECONDS_BUDGET;
+  if (rawCount !== undefined && rawCount !== '') {
+    const n = Number.parseInt(String(rawCount), 10);
+    if (!Number.isFinite(n) || n < 1) {
+      throw new Error(`Invalid DM_DAILY_VIDEO_BUDGET: "${rawCount}" (expected a positive integer)`);
+    }
+    count = n;
+  }
+  if (rawSeconds !== undefined && rawSeconds !== '') {
+    const n = Number.parseInt(String(rawSeconds), 10);
+    if (!Number.isFinite(n) || n < 1) {
+      throw new Error(`Invalid DM_DAILY_SECONDS_BUDGET: "${rawSeconds}" (expected a positive integer)`);
+    }
+    seconds = n;
+  }
+  return { count, seconds };
+}
+
+export function parseDmProcessTimeoutMs(raw) {
+  if (raw === undefined || raw === '') return DM_PROCESS_TIMEOUT_MS;
+  const n = Number.parseFloat(String(raw));
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(`Invalid DM_PROCESS_TIMEOUT_MINUTES: "${raw}" (expected a positive number)`);
+  }
+  return Math.round(n * 60_000);
+}
+
+/**
+ * Parse the k-prefixed PRIVATE id out of a Dailymotion video URL
+ * (https://www.dailymotion.com/video/k<id>). Returns '' when the URL
+ * does not carry one — the private id is what the portal embed uses.
+ */
+export function parseDmPrivateId(videoUrl) {
+  const m = String(videoUrl ?? '').match(/\/video\/(k[0-9a-z]+)/i);
+  return m ? m[1] : '';
+}
+
+/**
+ * Parse a create-video response: videoId is the x-id from `video_id`,
+ * videoUrl the watch URL, privateId the k-id parsed from that URL.
+ * When video_url is missing the private id is '' (the mirror is still
+ * written; the portal cannot embed until the URL is known).
+ */
+export function parseDmVideoResponse(body) {
+  const b = body && typeof body === 'object' ? body : {};
+  const videoId = typeof b.video_id === 'string' ? b.video_id : '';
+  const videoUrl = typeof b.video_url === 'string' ? b.video_url : '';
+  return { videoId, videoUrl, privateId: parseDmPrivateId(videoUrl) };
+}
+
+/** Portal embed URL. Empty string when the player id or private id is missing. */
+export function buildDmEmbedUrl(playerId, privateId) {
+  if (!playerId || !privateId) return '';
+  return `https://geo.dailymotion.com/player/${playerId}.html?video=${privateId}`;
+}
+
+/** Public watch URL for a private video (k-id form). */
+export function buildDmVideoUrl(privateId) {
+  return privateId ? `https://www.dailymotion.com/video/${privateId}` : '';
+}
+
+/**
+ * Mirror-doc fragment for recording_mirrors/{grainRecordingId} (nested
+ * doc v2). Written with set(..., {merge: true}), so the YouTube provider
+ * entry (if any) is untouched. `timestamps` may carry Firestore
+ * server-timestamp sentinels at runtime (default: ISO strings, so the
+ * shape stays unit-testable).
+ */
+export function buildDmMirrorDoc({ ownerUid, recording, dmVideo, part, playlistTitle, status = 'complete', timestamps = undefined }) {
+  const now = new Date().toISOString();
+  const url = dmVideo.videoUrl || buildDmVideoUrl(dmVideo.privateId);
+  return {
+    ownerUid,
+    grainRecordingId: recording.id,
+    title: buildVideoTitle(recording, part),
+    part,
+    startDatetime: recording.startDatetime || '',
+    durationSeconds: recording.durationSeconds || 0,
+    mediaType: recording.mediaType || 'video',
+    providers: {
+      dailymotion: {
+        videoId: dmVideo.videoId || '',
+        url,
+        privateId: dmVideo.privateId || '',
+        playlistTitle: playlistTitle || '',
+        status,
+        createdAt: timestamps?.createdAt ?? now,
+        updatedAt: timestamps?.updatedAt ?? now
+      }
+    },
+    createdAt: timestamps?.createdAt ?? now,
+    updatedAt: timestamps?.updatedAt ?? now
+  };
+}
+
+/** Partial update that promotes an 'uploaded' DM mirror to 'complete'. */
+export function buildDmMirrorCompletionUpdate({ playlistTitle, updatedAt }) {
+  return {
+    providers: {
+      dailymotion: {
+        status: 'complete',
+        playlistTitle: playlistTitle || ''
+      }
+    },
+    updatedAt: updatedAt ?? new Date().toISOString()
+  };
+}
+
+/**
+ * A Dailymotion mirror is complete ONLY when status === 'complete' AND
+ * the url is non-empty. 'uploaded' means the video exists but is not
+ * confirmed processed + playlisted yet — the portal must not use it.
+ */
+export function isCompleteDmMirror(doc) {
+  const p = doc?.providers?.dailymotion;
+  return (
+    !!p &&
+    p.status === 'complete' &&
+    typeof p.url === 'string' &&
+    p.url.length > 0
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Pure helpers — DM error detection + diagnostics
+// ---------------------------------------------------------------------------
+
+function dmErrorStatus(err) {
+  const s = err?.status ?? err?.code ?? err?.response?.status;
+  return typeof s === 'string' ? Number.parseInt(s, 10) : s;
+}
+
+function collectDmErrorText(err) {
+  if (!err) return '';
+  const bits = [];
+  if (typeof err.message === 'string') bits.push(err.message);
+  if (typeof err.dmMessage === 'string') bits.push(err.dmMessage);
+  const nested = err?.response?.data?.error;
+  if (typeof nested === 'string') bits.push(nested);
+  else if (nested && typeof nested.message === 'string') bits.push(nested.message);
+  return bits.join(' | ');
+}
+
+/** HTTP 429 — Dailymotion rate limit. The run stops the loop and defers (exit 0). */
+export function isDmRateLimitError(err) {
+  return dmErrorStatus(err) === 429 || /rate.?limit|too many requests/i.test(collectDmErrorText(err));
+}
+
+/** HTTP 401 — token rejected/expired. The client re-fetches once per call. */
+export function isDmAuthError(err) {
+  return dmErrorStatus(err) === 401;
+}
+
+/** HTTP 404 on a just-created playlist that has not propagated yet — retry only this shape. */
+export function isDmNotFoundError(err) {
+  return dmErrorStatus(err) === 404;
+}
+
+/**
+ * One-line diagnostic for a failed Dailymotion call: HTTP status + the
+ * API error text. Logged only — never includes tokens, ids or URLs
+ * (sanitizeLogText is applied by the caller at the log site; this helper
+ * never builds a URL into the message).
+ */
+export function describeDmError(err) {
+  const status = dmErrorStatus(err);
+  const bits = [];
+  if (status !== undefined && status !== null) bits.push(`status=${status}`);
+  const text = collectDmErrorText(err);
+  if (text) bits.push(`text=${sanitizeLogText(text)}`);
+  return bits.join(' ') || 'no detail';
+}
+
+// ---------------------------------------------------------------------------
+// Runtime — Dailymotion auth (client_credentials)
+// ---------------------------------------------------------------------------
+
+/**
+ * Fetch a fresh client_credentials token. `cache` ({token, expiresAtMs})
+ * is honoured when the cached token is still valid; pass a fresh object
+ * per run. `fetchImpl` is injectable for tests (defaults to global fetch).
+ * Returns the access-token string.
+ *
+ * @param {{ clientId: string, clientSecret: string, fetchImpl?: any, cache?: any }} [options]
+ */
+export async function getDmToken({ clientId, clientSecret, fetchImpl = globalThis.fetch, cache = null } = {}) {
+  if (cache?.token && cache.expiresAtMs && cache.expiresAtMs > Date.now() + 60_000) {
+    return cache.token;
+  }
+  const res = await fetchImpl(DM_OAUTH_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: clientId,
+      client_secret: clientSecret,
+      scope: DM_SCOPE
+    }).toString()
+  });
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const data = await res.json();
+      if (data?.error) detail = `: ${typeof data.error === 'string' ? data.error : data.error_description || JSON.stringify(data.error)}`;
+    } catch { /* non-JSON error body */ }
+    const err = new Error(`Dailymotion token request failed: HTTP ${res.status}${detail}`);
+    err.status = res.status;
+    throw err;
+  }
+  const data = await res.json();
+  const token = data?.access_token;
+  if (!token || typeof token !== 'string') {
+    throw new Error('Dailymotion token request returned no access_token');
+  }
+  if (cache) {
+    const expiresIn = typeof data.expires_in === 'number' ? data.expires_in : 1800;
+    cache.token = token;
+    cache.expiresAtMs = Date.now() + Math.min(expiresIn, DM_TOKEN_CACHE_MS / 1000) * 1000;
+  }
+  return token;
+}
+
+/**
+ * A DM API client: {fetchImpl, getToken(forceRefresh?), refreshToken()}.
+ * getToken caches the token ~25 min; a forced refresh re-fetches it.
+ * Tests may pass a plain {fetchImpl, getToken} object instead — dmFetch
+ * only needs those two members.
+ *
+ * @param {{ clientId: string, clientSecret: string, fetchImpl?: any }} [options]
+ */
+export function createDmClient({ clientId, clientSecret, fetchImpl = globalThis.fetch } = {}) {
+  const cache = { token: '', expiresAtMs: 0 };
+  const client = {
+    fetchImpl,
+    async getToken(forceRefresh = false) {
+      if (forceRefresh) {
+        cache.token = '';
+        cache.expiresAtMs = 0;
+      }
+      return getDmToken({ clientId, clientSecret, fetchImpl, cache });
+    },
+    async refreshToken() {
+      return client.getToken(true);
+    }
+  };
+  return client;
+}
+
+function dmErrorFromResponse(res, bodyText) {
+  let dmMessage = '';
+  try {
+    const data = JSON.parse(bodyText || '');
+    const e = data?.error;
+    if (typeof e === 'string') dmMessage = e;
+    else if (e && typeof e.message === 'string') dmMessage = e.message;
+    else if (typeof data?.message === 'string') dmMessage = data.message;
+  } catch { /* non-JSON error body */ }
+  const err = new Error(
+    `Dailymotion API request failed: HTTP ${res.status}${dmMessage ? ` — ${dmMessage}` : ''}`
+  );
+  err.status = res.status;
+  if (dmMessage) err.dmMessage = dmMessage;
+  return err;
+}
+
+/**
+ * Authenticated DM API call. On 401 the token is refreshed once and the
+ * call retried — a token expiring mid-run must not kill the whole run.
+ * Throws an Error with `.status` (and `.dmMessage` when the API gave one).
+ */
+export async function dmFetch(client, url, options = {}) {
+  const doFetch = async (token) =>
+    client.fetchImpl(url, {
+      ...options,
+      headers: { ...(options.headers || {}), Authorization: `Bearer ${token}` }
+    });
+  let res = await doFetch(await client.getToken());
+  if (res.status === 401) {
+    res = await doFetch(await client.getToken(true));
+  }
+  if (!res.ok) {
+    const bodyText = await res.text().catch(() => '');
+    throw dmErrorFromResponse(res, bodyText);
+  }
+  return res;
+}
+
+// ---------------------------------------------------------------------------
+// Runtime — Dailymotion upload
+// ---------------------------------------------------------------------------
+
+/** POST /v2/files/upload_sessions → {uploadUrl, progressUrl}. */
+export async function createUploadSession(client) {
+  const res = await dmFetch(client, `${DM_API_ORIGIN}/v2/files/upload_sessions`, { method: 'POST' });
+  const data = await res.json();
+  const uploadUrl = data?.upload_url;
+  const progressUrl = data?.progress_url;
+  if (!uploadUrl || typeof uploadUrl !== 'string') {
+    throw new Error('Dailymotion upload session returned no upload_url');
+  }
+  return { uploadUrl, progressUrl: typeof progressUrl === 'string' ? progressUrl : '' };
+}
+
+/**
+ * POST the mp4 as multipart/form-data field 'file' to the session's
+ * upload_url (the session URL is signed — no Authorization header).
+ * Returns the file metadata incl. `url` (the file_url for create-video).
+ */
+export async function uploadFileToSession(client, uploadUrl, filePath) {
+  const buf = fs.readFileSync(filePath);
+  const form = new FormData();
+  form.append('file', new Blob([buf], { type: 'video/mp4' }), path.basename(filePath));
+  const res = await client.fetchImpl(uploadUrl, { method: 'POST', body: form });
+  if (!res.ok) {
+    const bodyText = await res.text().catch(() => '');
+    throw dmErrorFromResponse(res, bodyText);
+  }
+  const data = await res.json();
+  const fileUrl = data?.url;
+  if (!fileUrl || typeof fileUrl !== 'string') {
+    throw new Error('Dailymotion file upload returned no url');
+  }
+  return { fileUrl, raw: data };
+}
+
+/** GET /v2/me → the profile id videos/playlists are created under. */
+export async function getDmProfileId(client) {
+  const res = await dmFetch(client, `${DM_API_ORIGIN}/v2/me?fields=id`, { method: 'GET' });
+  const data = await res.json();
+  const id = data?.id;
+  if (!id || typeof id !== 'string') throw new Error('Dailymotion /v2/me returned no profile id');
+  return id;
+}
+
+/**
+ * Create the video as private + Made for Kids. The create body carries
+ * `embedding: {enable_embed: true}` (see header assumption 4).
+ * Returns the parsed {videoId (x-id), videoUrl, privateId (k-id)}.
+ */
+export async function createDmVideo(client, profileId, { title, description, fileUrl }) {
+  const res = await dmFetch(client, `${DM_API_ORIGIN}/v2/profiles/${encodeURIComponent(profileId)}/videos`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title,
+      description,
+      visibility: 'private',
+      is_for_kids: true,
+      source: { file_url: fileUrl },
+      embedding: { enable_embed: true }
+    })
+  });
+  if (res.status !== 201 && res.status !== 200) {
+    const bodyText = await res.text().catch(() => '');
+    throw dmErrorFromResponse(res, bodyText);
+  }
+  const data = await res.json();
+  const parsed = parseDmVideoResponse(data);
+  if (!parsed.videoId) throw new Error('Dailymotion video creation returned no video_id');
+  return parsed;
+}
+
+// ---------------------------------------------------------------------------
+// Runtime — Dailymotion processing poll
+// ---------------------------------------------------------------------------
+
+/**
+ * Single GET /v2/videos/{id} check: 'processed' | 'processing' |
+ * 'failed' | 'missing'. DEFENSIVE (see header assumption 1): processed
+ * when published === true OR status === 'published'; failed when status
+ * is 'failed'/'rejected'/'error'; anything else — including an unknown
+ * response shape — is 'processing' (defer, never lie).
+ */
+export async function checkDmProcessingOnce(client, videoId) {
+  let res;
+  try {
+    res = await dmFetch(client, `${DM_API_ORIGIN}/v2/videos/${encodeURIComponent(videoId)}?fields=id,published,status`, {
+      method: 'GET'
+    });
+  } catch (err) {
+    // A deleted/unknown video answers 404 — 'missing', not a throw.
+    if (isDmNotFoundError(err)) return 'missing';
+    throw err;
+  }
+  const data = await res.json();
+  if (!data || typeof data !== 'object') return 'processing';
+  if (data.published === true || data.status === 'published') return 'processed';
+  if (typeof data.status === 'string' && DM_FAILED_PROCESSING_STATUSES.includes(data.status.toLowerCase())) return 'failed';
+  return 'processing';
+}
+
+/**
+ * Poll until processed. Returns false on timeout (mirror stays
+ * 'uploaded'; the next run resumes instead of re-uploading).
+ */
+export async function waitForDmProcessed(client, videoId, { intervalMs = DM_POLL_INTERVAL_MS, timeoutMs = DM_PROCESS_TIMEOUT_MS } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const state = await checkDmProcessingOnce(client, videoId);
+    if (state === 'processed') return true;
+    if (state === 'failed') throw new Error('Dailymotion processing failed for the uploaded video');
+    if (state === 'missing') throw new Error('Dailymotion video not found while waiting for processing');
+    if (Date.now() >= deadline) return false;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Runtime — Dailymotion playlists (one playlist per group; same rule as YT)
+// ---------------------------------------------------------------------------
+
+/** Find a playlist by exact name on the profile. Returns id or null. Never log the id. */
+export async function resolveDmPlaylistId(client, profileId, title, cache = new Map()) {
+  if (cache.has(title)) return cache.get(title);
+  const res = await dmFetch(client, `${DM_API_ORIGIN}/v2/profiles/${encodeURIComponent(profileId)}/playlists?fields=id,name&limit=100`, {
+    method: 'GET'
+  });
+  const data = await res.json();
+  const items = Array.isArray(data?.list) ? data.list : Array.isArray(data) ? data : [];
+  const hit = items.find((p) => p?.name === title);
+  if (hit?.id) {
+    cache.set(title, hit.id);
+    return hit.id;
+  }
+  return null;
+}
+
+/** Create the group's playlist (private). Returns the id. Never log it. */
+export async function createDmPlaylist(client, profileId, title, cache = new Map()) {
+  // Body shape is the legacy-API shape (see header assumption 2).
+  const res = await dmFetch(client, `${DM_API_ORIGIN}/v2/profiles/${encodeURIComponent(profileId)}/playlists`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: title, private: true })
+  });
+  const data = await res.json();
+  const id = data?.id || data?.playlist_id;
+  if (!id || typeof id !== 'string') throw new Error('Dailymotion playlist creation returned no id');
+  cache.set(title, id);
+  return id;
+}
+
+/** True when the video is already in the playlist (idempotency check). */
+export async function isDmVideoInPlaylist(client, playlistId, videoId) {
+  for (let page = 1; page <= 10; page++) {
+    const res = await dmFetch(client, `${DM_API_ORIGIN}/v2/playlists/${encodeURIComponent(playlistId)}/videos?fields=id&page=${page}&limit=100`, {
+      method: 'GET'
+    });
+    const data = await res.json();
+    const items = Array.isArray(data?.list) ? data.list : Array.isArray(data) ? data : [];
+    if (items.some((v) => v?.id === videoId)) return true;
+    const hasMore = data?.has_more === true || (Array.isArray(data?.list) && data.list.length === 100);
+    if (!hasMore) return false;
+  }
+  return false;
+}
+
+export async function addDmVideoToPlaylist(client, playlistId, videoId) {
+  // Body shape unverified in v2 (see header assumption 3).
+  await dmFetch(client, `${DM_API_ORIGIN}/v2/playlists/${encodeURIComponent(playlistId)}/videos`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ video_id: videoId })
+  });
+}
+
+/**
+ * Ensure a processed video sits in its group's playlist. Creates the
+ * playlist when missing; skips when the video is already there.
+ * Returns { added, alreadyPresent, skipped } — never any ids.
+ */
+export async function ensureDmVideoInPlaylist(client, profileId, groupName, videoId, cache = new Map()) {
+  if (!groupName) {
+    log('No group name parsed from Grain title — skipping playlist step');
+    return { added: false, alreadyPresent: false, skipped: true };
+  }
+  let playlistId = await resolveDmPlaylistId(client, profileId, groupName, cache);
+  let justCreated = false;
+  if (!playlistId) {
+    playlistId = await createDmPlaylist(client, profileId, groupName, cache);
+    log(`Created playlist for group "${groupName}"`);
+    justCreated = true;
+  }
+  // A just-created playlist can take a few seconds to become visible —
+  // retry 404s only, ~15s apart (same idea as the YouTube flow).
+  const attempts = justCreated ? DM_PLAYLIST_PROPAGATION_ATTEMPTS : 1;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      if (await isDmVideoInPlaylist(client, playlistId, videoId)) {
+        return { added: false, alreadyPresent: true, skipped: false };
+      }
+      await addDmVideoToPlaylist(client, playlistId, videoId);
+      return { added: true, alreadyPresent: false, skipped: false };
+    } catch (err) {
+      if (justCreated && isDmNotFoundError(err) && attempt < attempts) {
+        log(
+          `Playlist for group "${groupName}" not visible yet — retrying in ${DM_PLAYLIST_PROPAGATION_RETRY_MS / 1000}s (attempt ${attempt}/${attempts})`
+        );
+        await new Promise((r) => setTimeout(r, DM_PLAYLIST_PROPAGATION_RETRY_MS));
+        continue;
+      }
+      throw err;
+    }
+  }
+  // Unreachable: the loop always returns or throws.
+  throw new Error('ensureDmVideoInPlaylist: retry loop ended without a result');
+}
+
+// ---------------------------------------------------------------------------
+// Runtime — Firestore: mirror settings + DM daily budget
+// ---------------------------------------------------------------------------
+
+/** Read mirror_settings/provider (null when the doc does not exist). */
+export async function readMirrorSettings(db) {
+  const snap = await db.collection(MIRROR_SETTINGS_COLLECTION).doc(MIRROR_SETTINGS_DOC).get();
+  return snap.exists ? snap.data() : null;
+}
+
+/** Write dailymotionPlayerId into mirror_settings/provider (merge). */
+export async function writeMirrorSettingsPlayerId(db, playerId) {
+  await db
+    .collection(MIRROR_SETTINGS_COLLECTION)
+    .doc(MIRROR_SETTINGS_DOC)
+    .set({ dailymotionPlayerId: playerId, updatedAt: new Date().toISOString() }, { merge: true });
+}
+
+/** Today's DM budget state from mirror_state/daily_uploads_dm (Cairo day). */
+export async function readDmDailyUploadState(db) {
+  const snap = await db.collection(DAILY_STATE_COLLECTION).doc(DM_DAILY_STATE_DOC).get();
+  if (!snap.exists) return { cairoDate: '', uploadedCount: 0, uploadedSeconds: 0 };
+  const d = snap.data() || {};
+  return {
+    cairoDate: typeof d.cairoDate === 'string' ? d.cairoDate : '',
+    uploadedCount: typeof d.uploadedCount === 'number' ? d.uploadedCount : 0,
+    uploadedSeconds: typeof d.uploadedSeconds === 'number' ? d.uploadedSeconds : 0
+  };
+}
+
+/**
+ * Count one successful video create toward today (Cairo day), adding its
+ * duration to uploadedSeconds. Transaction-safe across runs. A video
+ * created counts even if processing later fails.
+ */
+export async function incrementDmDailyUploadCount(db, FieldValue, todayCairo, durationSeconds) {
+  const ref = db.collection(DAILY_STATE_COLLECTION).doc(DM_DAILY_STATE_DOC);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const data = snap.exists ? snap.data() : {};
+    const sameDay = data?.cairoDate === todayCairo;
+    tx.set(
+      ref,
+      {
+        cairoDate: todayCairo,
+        uploadedCount: sameDay && typeof data?.uploadedCount === 'number' ? data.uploadedCount + 1 : 1,
+        uploadedSeconds:
+          sameDay && typeof data?.uploadedSeconds === 'number'
+            ? data.uploadedSeconds + (durationSeconds || 0)
+            : (durationSeconds || 0),
+        updatedAt: FieldValue.serverTimestamp()
+      },
+      { merge: true }
+    );
+  });
+}
+
+/** Delete ONLY the dailymotion provider entry (resume path: stale/failed video). */
+export async function deleteDmProviderEntry(db, FieldValue, grainId) {
+  await db
+    .collection(MIRRORS_COLLECTION)
+    .doc(grainId)
+    .update({ 'providers.dailymotion': FieldValue.delete() });
+}
+
+// ---------------------------------------------------------------------------
+// Runtime — the Dailymotion flow (called by the dispatcher)
+// ---------------------------------------------------------------------------
+
+function requireDmEnv(names) {
+  const missing = names.filter((n) => !process.env[n]);
+  if (missing.length) {
+    throw new Error(`Missing required env var(s): ${missing.join(', ')}`);
+  }
+}
+
+/**
+ * Mirror `recordings` (already filtered, oldest-first, with .part and
+ * .groupName attached by the dispatcher) to Dailymotion.
+ * Returns {done, skippedMirrored, deferred, failed, uploadedThisRun,
+ * uploadedSecondsThisRun, stoppedByCap}.
+ * DM_PLAYER_ID missing → warn only (uploads still work; the embed URL
+ * just can't be baked until the player id exists).
+ */
+export async function runDailymotionFlow({
+  db,
+  FieldValue,
+  grainToken,
+  recordings,
+  countBudget = DM_DAILY_VIDEO_BUDGET,
+  secondsBudget = DM_DAILY_SECONDS_BUDGET,
+  processTimeoutMs = DM_PROCESS_TIMEOUT_MS
+}) {
+  requireDmEnv(['DM_CLIENT_ID', 'DM_CLIENT_SECRET']);
+  if (!process.env.DM_PLAYER_ID) {
+    log('WARNING: DM_PLAYER_ID is not set — uploads still work, but the portal embed URL cannot be baked until the player id exists');
+  }
+  const client = createDmClient({
+    clientId: process.env.DM_CLIENT_ID,
+    clientSecret: process.env.DM_CLIENT_SECRET
+  });
+  const playlistCache = new Map();
+  let profileId = null;
+  const getProfileId = async () => {
+    if (!profileId) profileId = await getDmProfileId(client);
+    return profileId;
+  };
+
+  // Daily budget state (Cairo day). On a Firestore hiccup, fall back to
+  // per-run counting only — rate-limit detection on 429 is the backstop,
+  // so a failed state read must not kill the whole run.
+  const todayCairo = cairoDateString(new Date().toISOString());
+  let usedCount = 0;
+  let usedSeconds = 0;
+  let dailyStateOk = false;
+  try {
+    const state = await readDmDailyUploadState(db);
+    if (state.cairoDate === todayCairo) {
+      usedCount = state.uploadedCount;
+      usedSeconds = state.uploadedSeconds;
+    }
+    dailyStateOk = true;
+  } catch (err) {
+    log(`WARNING: could not read DM daily upload state (${sanitizeLogText(err.message)}) — falling back to per-run budget`);
+  }
+  let uploadedThisRun = 0;
+  let uploadedSecondsThisRun = 0;
+  const remaining = () =>
+    dmBudgetRemaining({
+      usedCount: usedCount + uploadedThisRun,
+      usedSeconds: usedSeconds + uploadedSecondsThisRun,
+      countBudget,
+      secondsBudget
+    });
+
+  let done = 0;
+  let skippedMirrored = 0;
+  let deferred = 0;
+  let failed = 0;
+  let stoppedByCap = false;
+
+  for (let idx = 0; idx < recordings.length; idx++) {
+    const rec = recordings[idx];
+    const remainingInQueue = recordings.length - idx;
+    let tmpPath = null;
+    try {
+      const mirror = await getMirror(db, rec.id);
+      if (isCompleteDmMirror(mirror)) {
+        log(`Skipping ${rec.id} ("${rec.title}" part ${rec.part}) — Dailymotion mirror already complete`);
+        skippedMirrored++;
+        continue;
+      }
+
+      let dmVideo = null;
+      const existing = mirror?.providers?.dailymotion;
+      if (existing?.status === 'uploaded' && typeof existing.videoId === 'string' && existing.videoId) {
+        // Resume: video exists, no re-upload (protects the daily cap).
+        const state = await checkDmProcessingOnce(client, existing.videoId);
+        if (state === 'processed') {
+          dmVideo = {
+            videoId: existing.videoId,
+            videoUrl: existing.url || '',
+            privateId: existing.privateId || parseDmPrivateId(existing.url || '')
+          };
+          log(`Resuming ${rec.id} ("${rec.title}" part ${rec.part}) — already uploaded and processed`);
+        } else if (state === 'processing') {
+          log(`Deferring ${rec.id} ("${rec.title}" part ${rec.part}) — still processing on Dailymotion`);
+          deferred++;
+          continue;
+        } else {
+          log(`Stale DM mirror for ${rec.id} (Dailymotion video ${state}) — removing the dailymotion entry and re-uploading`);
+          await deleteDmProviderEntry(db, FieldValue, rec.id);
+        }
+      }
+
+      if (!dmVideo) {
+        // Fresh upload: budget check first (oldest-first, multi-day drain).
+        if (!dmBudgetFits({
+          usedCount: usedCount + uploadedThisRun,
+          usedSeconds: usedSeconds + uploadedSecondsThisRun,
+          durationSeconds: rec.durationSeconds,
+          countBudget,
+          secondsBudget
+        })) {
+          const rem = remaining();
+          log(`Dailymotion daily budget reached (${rem.remainingCount} video(s) / ${rem.remainingSeconds}s left${dailyStateOk ? '' : ', per-run fallback'}) — ` +
+            `${remainingInQueue} recording(s) deferred to the next run`);
+          deferred += remainingInQueue;
+          break;
+        }
+        tmpPath = path.join(os.tmpdir(), `grain-mirror-dm-${rec.id}.mp4`);
+        const bytes = await downloadRecording(grainToken, rec.id, tmpPath);
+        log(`Downloaded ${rec.id} ("${rec.title}" part ${rec.part}): ${(bytes / 1_000_000).toFixed(1)} MB`);
+        const videoTitle = buildVideoTitle(rec, rec.part);
+        const videoDesc = buildVideoDescription(videoTitle, cairoDateString(rec.startDatetime));
+        const pid = await getProfileId();
+        const session = await createUploadSession(client);
+        const { fileUrl } = await uploadFileToSession(client, session.uploadUrl, tmpPath);
+        dmVideo = await createDmVideo(client, pid, {
+          title: videoTitle,
+          description: videoDesc,
+          fileUrl
+        });
+        uploadedThisRun++;
+        uploadedSecondsThisRun += rec.durationSeconds || 0;
+        // Count the successful create toward today immediately, even if
+        // processing later times out — the video exists and counts toward
+        // the daily cap either way.
+        try {
+          await incrementDmDailyUploadCount(db, FieldValue, todayCairo, rec.durationSeconds || 0);
+        } catch (err) {
+          log(`WARNING: could not update DM daily upload state (${sanitizeLogText(err.message)})`);
+        }
+        // Mirror as 'uploaded' BEFORE waiting for processing (same rule as YT).
+        await writeMirror(
+          db,
+          rec.id,
+          buildDmMirrorDoc({
+            ownerUid: OWNER_UID,
+            recording: rec,
+            dmVideo,
+            part: rec.part,
+            playlistTitle: rec.groupName,
+            status: 'uploaded',
+            timestamps: {
+              createdAt: FieldValue.serverTimestamp(),
+              updatedAt: FieldValue.serverTimestamp()
+            }
+          })
+        );
+        const processed = await waitForDmProcessed(client, dmVideo.videoId, { timeoutMs: processTimeoutMs });
+        if (!processed) {
+          log(`Deferring ${rec.id} ("${rec.title}" part ${rec.part}) — Dailymotion processing not finished within timeout; mirror stays 'uploaded'`);
+          deferred++;
+          continue;
+        }
+        log(`Uploaded ${rec.id} ("${rec.title}" part ${rec.part}) — processed`);
+      }
+
+      // Video is processed: playlist it, then mark the mirror complete.
+      const pl = await ensureDmVideoInPlaylist(client, await getProfileId(), rec.groupName, dmVideo.videoId, playlistCache);
+      if (pl.added) log(`Added ${rec.id} ("${rec.title}" part ${rec.part}) to playlist "${rec.groupName}"`);
+      else if (pl.alreadyPresent) log(`${rec.id} already in playlist "${rec.groupName}" — skipped duplicate`);
+      await writeMirror(
+        db,
+        rec.id,
+        buildDmMirrorCompletionUpdate({
+          playlistTitle: rec.groupName,
+          updatedAt: FieldValue.serverTimestamp()
+        })
+      );
+      done++;
+    } catch (err) {
+      if (isDmRateLimitError(err)) {
+        log(`Dailymotion rate limit reached (429) — ${remainingInQueue} recording(s) deferred to the next run`);
+        deferred += remainingInQueue;
+        stoppedByCap = true;
+        break;
+      }
+      log(`Failed ${rec.id} ("${rec.title}" part ${rec.part}): ${sanitizeLogText(err.message)}`);
+      log(`Dailymotion error detail: ${sanitizeLogText(describeDmError(err))}`);
+      failed++;
+    } finally {
+      if (tmpPath) {
+        try {
+          fs.rmSync(tmpPath, { force: true });
+        } catch {
+          // Temp cleanup is best-effort; the runner disk is ephemeral.
+        }
+      }
+    }
+    if (stoppedByCap) break;
+  }
+
+  log(`Dailymotion summary: ${done} uploaded, ${skippedMirrored} already mirrored, ` +
+    `${deferred} deferred, ${failed} failed. ` +
+    `Daily uploads used: ${usedCount + uploadedThisRun}/${countBudget} videos, ` +
+    `${usedSeconds + uploadedSecondsThisRun}/${secondsBudget}s.`);
+  return { done, skippedMirrored, deferred, failed, uploadedThisRun, uploadedSecondsThisRun, stoppedByCap };
+}

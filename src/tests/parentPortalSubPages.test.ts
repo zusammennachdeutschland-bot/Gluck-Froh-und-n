@@ -120,6 +120,7 @@ import {
   PORTAL_ACCENTS,
   loadSavedPortalAccent,
   resolvePortalAccentVars,
+  resolveRecordingServerButtons,
   savePortalAccent
 } from '../pages/ParentPortalPage';
 import type { Group, Lesson, PaymentRecord, Student } from '../types';
@@ -2622,6 +2623,165 @@ check('PP-FB-GREET-5: snapshot feedback text has no greeting (closer kept)', () 
     snap.feedback?.text,
     'كان ممتازاً في النطق والمشاركة.\nبالتوفيق دائماً.'
   );
+});
+
+// --- 5. Dailymotion mirror: per-recording server buttons (2026-12-05) -----
+// resolveRecordingServerButtons drives renderRecRow: Server 1 (YouTube),
+// Server 2 (Dailymotion, in-portal iframe), Grain — the Grain button
+// disappears once ANY mirror is complete, and old snapshots (url only)
+// keep the single Watch link exactly as before.
+const DM_EMBED =
+  'https://geo.dailymotion.com/player/x9test.html?video=k8testid';
+const DM_URL = 'https://www.dailymotion.com/video/k8testid';
+const YT_URL = 'https://www.youtube.com/watch?v=test1234567';
+const GRAIN_URL = 'https://grain.com/rec/test';
+
+check('PP-DM-1: YouTube only → Server 1 only, Grain hidden', () => {
+  const b = resolveRecordingServerButtons({
+    date: '2026-12-05',
+    title: 'Lektion',
+    url: GRAIN_URL,
+    grainUrl: GRAIN_URL,
+    youtubeUrl: YT_URL
+  } as any);
+  assert.equal(b.showYoutube, true);
+  assert.equal(b.youtubeUrl, YT_URL);
+  assert.equal(b.showDailymotion, false);
+  assert.equal(b.showGrain, false, 'Grain hides once any mirror is complete');
+  assert.equal(b.showWatch, false);
+});
+
+check('PP-DM-2: Dailymotion only → Server 2 only, Grain hidden, embed kept', () => {
+  const b = resolveRecordingServerButtons({
+    date: '2026-12-05',
+    title: 'Lektion',
+    url: GRAIN_URL,
+    grainUrl: GRAIN_URL,
+    dailymotionUrl: DM_URL,
+    dailymotionEmbedUrl: DM_EMBED
+  } as any);
+  assert.equal(b.showDailymotion, true);
+  assert.equal(b.dailymotionUrl, DM_URL);
+  assert.equal(
+    b.dailymotionEmbedUrl,
+    DM_EMBED,
+    'iframe src must equal the baked embed URL (Player ID required)'
+  );
+  assert.equal(b.showYoutube, false);
+  assert.equal(b.showGrain, false, 'Grain hides once any mirror is complete');
+  assert.equal(b.showWatch, false);
+});
+
+check('PP-DM-3: both mirrors → Server 1 + Server 2, no Grain', () => {
+  const b = resolveRecordingServerButtons({
+    date: '2026-12-05',
+    title: 'Lektion',
+    url: GRAIN_URL,
+    grainUrl: GRAIN_URL,
+    youtubeUrl: YT_URL,
+    dailymotionUrl: DM_URL,
+    dailymotionEmbedUrl: DM_EMBED
+  } as any);
+  assert.equal(b.showYoutube, true);
+  assert.equal(b.showDailymotion, true);
+  assert.equal(b.showGrain, false);
+  assert.equal(b.showWatch, false);
+});
+
+check('PP-DM-4: no mirror + Grain URL → Grain button to grainUrl', () => {
+  const b = resolveRecordingServerButtons({
+    date: '2026-12-05',
+    title: 'Lektion',
+    url: GRAIN_URL,
+    grainUrl: GRAIN_URL
+  } as any);
+  assert.equal(b.showGrain, true);
+  assert.equal(b.grainUrl, GRAIN_URL);
+  assert.equal(b.showYoutube, false);
+  assert.equal(b.showDailymotion, false);
+  assert.equal(b.showWatch, false);
+});
+
+check('PP-DM-5: old entry (url only) → single Watch link, nothing else', () => {
+  const b = resolveRecordingServerButtons({
+    date: '2026-12-05',
+    title: 'Lektion',
+    url: GRAIN_URL
+  });
+  assert.equal(b.showWatch, true);
+  assert.equal(b.showYoutube, false);
+  assert.equal(b.showDailymotion, false);
+  assert.equal(b.showGrain, false);
+  assert.equal(b.grainUrl, GRAIN_URL, 'grainUrl falls back to url');
+});
+
+check('PP-DM-6: DM without embed URL → no embed, fallback link keeps DM URL', () => {
+  const b = resolveRecordingServerButtons({
+    date: '2026-12-05',
+    title: 'Lektion',
+    url: GRAIN_URL,
+    grainUrl: GRAIN_URL,
+    dailymotionUrl: DM_URL
+  } as any);
+  assert.equal(b.showDailymotion, true);
+  assert.equal(b.dailymotionEmbedUrl, null, 'no Player ID → no iframe, external link instead');
+  assert.equal(b.dailymotionUrl, DM_URL);
+  assert.equal(b.showGrain, false);
+});
+
+check('PP-DM-7: renderRecRow wires the servers (source pins)', () => {
+  const page = readFileSync(
+    fileURLToPath(new URL('../pages/ParentPortalPage.tsx', import.meta.url)),
+    'utf8'
+  );
+  // i18n keys in all three languages.
+  assert.ok(page.includes("server1: 'سيرفر 1 (يوتيوب)'"), 'ar Server 1');
+  assert.ok(page.includes("server2: 'سيرفر 2 (ديليموشن)'"), 'ar Server 2');
+  assert.ok(page.includes("serverGrain: 'سيرفر Grain'"), 'ar Grain');
+  assert.ok(page.includes("server1: 'Server 1 (YouTube)'"), 'de/en Server 1');
+  assert.ok(page.includes("server2: 'Server 2 (Dailymotion)'"), 'de/en Server 2');
+  assert.ok(page.includes("serverGrain: 'Grain-Server'"), 'de Grain');
+  assert.ok(page.includes("serverGrain: 'Grain server'"), 'en Grain');
+  // Row uses the resolver (single source of truth for the buttons).
+  assert.ok(page.includes('resolveRecordingServerButtons(rec)'), 'renderRecRow uses the resolver');
+  // YouTube is an external link; Grain links grainUrl (|| url via resolver).
+  assert.ok(page.includes('href={servers.youtubeUrl}'), 'Server 1 links the YouTube URL');
+  assert.ok(page.includes('href={servers.grainUrl}'), 'Grain button links grainUrl');
+  // Dailymotion plays INSIDE the portal: iframe src is the baked embed
+  // URL, never dailymotion.com; responsive 16:9, fullscreen allowed.
+  assert.ok(page.includes('src={servers.dailymotionEmbedUrl}'), 'DM iframe src is the baked embed URL');
+  assert.ok(page.includes('allowFullScreen'), 'DM iframe allows fullscreen');
+  assert.ok(page.includes('allow="autoplay; fullscreen; picture-in-picture"'), 'DM iframe allow list');
+  assert.ok(page.includes('.pp-rec-player { position:relative; aspect-ratio:16 / 9;'), 'DM player is responsive 16:9');
+  // No embed URL → external link to the DM URL (never a constructed embed).
+  assert.ok(page.includes('href={servers.dailymotionUrl ?? rec.url}'), 'DM fallback links dailymotionUrl');
+  assert.ok(!page.includes('geo.dailymotion.com/player'), 'page never constructs an embed URL (it comes baked from the snapshot)');
+  // DM player toggles per card; the home preview reuses the same row, so
+  // the buttons behave identically there.
+  assert.ok(page.includes('expandedDmIdx'), 'DM iframe toggle state exists');
+  assert.ok(
+    page.includes('dto.recordings.slice(0, 2).map((rec, idx) => renderRecRow(rec, idx))'),
+    'home recordings preview reuses renderRecRow'
+  );
+  // The old single Watch link survives only for the no-mirror old-entry path.
+  assert.ok(page.includes('servers.showWatch'), 'Watch link gated on the old-entry path');
+});
+
+check('PP-DM-8: library shows YouTube + Dailymotion chips per segment (source pins)', () => {
+  const lib = readFileSync(
+    fileURLToPath(new URL('../components/GrainRecordingsLibraryView.tsx', import.meta.url)),
+    'utf8'
+  );
+  assert.ok(!lib.includes('YoutubeStatusChips'), 'old one-provider name is gone');
+  assert.ok(lib.includes('function MirrorStatusChips'), 'renamed to MirrorStatusChips');
+  assert.ok(lib.includes('getRecordingDailymotionStatus'), 'DM status helper is used');
+  assert.ok(lib.includes('getRecordingYoutubeStatus'), 'YouTube status helper still used');
+  assert.ok(lib.includes("tr('بانتظار ديليموشن', 'Dailymotion pending', 'Dailymotion ausstehend')"), 'DM pending label trilingual');
+  assert.ok(lib.includes('href={dmStatus.dailymotionUrl}'), 'uploaded DM chip links the DM URL');
+  assert.ok(lib.includes('<Video className="w-3.5 h-3.5 shrink-0" />'), 'DM chip uses a generic Video icon (no brand icon invented)');
+  assert.ok(!lib.includes('DailymotionIcon'), 'no invented Dailymotion brand icon');
+  const callSites = lib.match(/<MirrorStatusChips /g) || [];
+  assert.equal(callSites.length, 2, 'both YoutubeStatusChips call sites renamed');
 });
 
 console.log(`\n🎉 ALL PARENT PORTAL SUB-PAGE TESTS PASSED (${passed} checks)!`);

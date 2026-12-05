@@ -398,6 +398,9 @@ const T: Record<PortalLang, Record<string, string>> = {
     lesson: 'حصة',
     recordings: 'التسجيلات',
     watch: 'شاهد التسجيل',
+    server1: 'سيرفر 1 (يوتيوب)',
+    server2: 'سيرفر 2 (ديليموشن)',
+    serverGrain: 'سيرفر Grain',
     noRecordings: 'لا توجد تسجيلات بعد',
     nextLessons: 'الحصص الجاية',
     noNext: 'لا توجد حصة قادمة مجدولة',
@@ -481,6 +484,9 @@ const T: Record<PortalLang, Record<string, string>> = {
     lesson: 'Stunde',
     recordings: 'Aufzeichnungen',
     watch: 'Ansehen',
+    server1: 'Server 1 (YouTube)',
+    server2: 'Server 2 (Dailymotion)',
+    serverGrain: 'Grain-Server',
     noRecordings: 'Keine Aufzeichnungen',
     nextLessons: 'Nächste Stunden',
     noNext: 'Keine Stunde geplant',
@@ -564,6 +570,9 @@ const T: Record<PortalLang, Record<string, string>> = {
     lesson: 'Lesson',
     recordings: 'Recordings',
     watch: 'Watch',
+    server1: 'Server 1 (YouTube)',
+    server2: 'Server 2 (Dailymotion)',
+    serverGrain: 'Grain server',
     noRecordings: 'No recordings yet',
     nextLessons: 'Next Lessons',
     noNext: 'No lesson scheduled',
@@ -674,12 +683,83 @@ function firstNameOf(name: string): string {
   return (name || '').trim().split(/\s+/)[0] || name || '';
 }
 
+/**
+ * Mirror fields on a recording entry (Grain→Dailymotion plan 2026-12-05).
+ * The app agent owns ParentPortalRecordingEntry in shared/parentPortalTypes;
+ * this alias keeps the reader compiling until those fields land on the
+ * shared type — at merge it is the same shape as the contract.
+ */
+type RecordingEntryWithMirrors = ParentPortalRecordingEntry & {
+  grainUrl?: string;
+  youtubeUrl?: string;
+  dailymotionUrl?: string;
+  dailymotionEmbedUrl?: string;
+};
+
+/** Which server buttons a recording row shows (DM plan 2026-12-05). */
+export interface RecordingServerButtons {
+  /** Old snapshots (url only): the single Watch link, exactly as before. */
+  showWatch: boolean;
+  showYoutube: boolean;
+  showDailymotion: boolean;
+  /** Only when NO mirror is complete AND a Grain URL is known. */
+  showGrain: boolean;
+  youtubeUrl: string | null;
+  dailymotionUrl: string | null;
+  /** Baked Dailymotion player embed URL (Player ID required) —
+   *  null when missing: the row falls back to an external DM link. */
+  dailymotionEmbedUrl: string | null;
+  /** grainUrl when known, else the entry url. */
+  grainUrl: string;
+}
+
+/**
+ * Pure server-button decision for one portal recording row. The Grain
+ * button disappears once ANY mirror (YouTube or Dailymotion) is complete;
+ * an entry with only `url` (old snapshots) renders the single Watch link.
+ * Never throws; blank strings count as absent.
+ */
+export function resolveRecordingServerButtons(
+  rec: ParentPortalRecordingEntry
+): RecordingServerButtons {
+  const r = rec as RecordingEntryWithMirrors;
+  const youtubeUrl =
+    typeof r.youtubeUrl === 'string' ? r.youtubeUrl.trim() : '';
+  const dailymotionUrl =
+    typeof r.dailymotionUrl === 'string' ? r.dailymotionUrl.trim() : '';
+  const dailymotionEmbedUrl =
+    typeof r.dailymotionEmbedUrl === 'string'
+      ? r.dailymotionEmbedUrl.trim()
+      : '';
+  const grainUrl =
+    typeof r.grainUrl === 'string' && r.grainUrl.trim()
+      ? r.grainUrl.trim()
+      : rec.url;
+  const hasMirror = Boolean(youtubeUrl || dailymotionUrl);
+  const hasGrainUrl =
+    typeof r.grainUrl === 'string' && Boolean(r.grainUrl.trim());
+  return {
+    showWatch: !hasMirror && !hasGrainUrl,
+    showYoutube: Boolean(youtubeUrl),
+    showDailymotion: Boolean(dailymotionUrl),
+    showGrain: !hasMirror && hasGrainUrl,
+    youtubeUrl: youtubeUrl || null,
+    dailymotionUrl: dailymotionUrl || null,
+    dailymotionEmbedUrl: dailymotionEmbedUrl || null,
+    grainUrl
+  };
+}
+
 export const ParentPortalPage: React.FC = () => {
   const [state, setState] = useState<PortalState>({ kind: 'loading' });
   const [lang, setLang] = useState<PortalLang | null>(() => loadSavedLang());
   const [accent, setAccent] = useState<string>(() => loadSavedPortalAccent());
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [showAllHw, setShowAllHw] = useState(false);
+  // Dailymotion in-portal player: index of the recording card whose DM
+  // iframe is open (home preview and recordings tab never render together,
+  // so one index covers both — they share renderRecRow).
+  const [expandedDmIdx, setExpandedDmIdx] = useState<number | null>(null);
   // Sub-page from the hash (#/parent/<token>[/<page>]); the DTO is fetched
   // once per token and shared across sub-pages — tab navigation never
   // refetches, it only switches the page.
@@ -969,7 +1049,9 @@ export const ParentPortalPage: React.FC = () => {
         .pp-rec-thumb { position:relative; aspect-ratio:16 / 9; background:radial-gradient(120% 130% at 50% 0%, #1c2436 0%, #0d1117 55%, #07090c 100%); display:flex; align-items:center; justify-content:center; }
         .pp-rec-body { padding:14px 16px 0; }
         .pp-rec-title { font-size:15px; font-weight:700; line-height:1.5; margin:0; }
-        .pp-rec-card .pp-btn { margin-top:12px; border-radius:999px; padding:9px 18px; }
+        .pp-rec-card .pp-btn { margin-top:12px; border-radius:999px; padding:9px 18px; margin-inline-end:8px; }
+        .pp-rec-player { position:relative; aspect-ratio:16 / 9; margin-top:12px; border-radius:12px; overflow:hidden; background:#000; }
+        .pp-rec-player iframe { position:absolute; inset:0; width:100%; height:100%; border:0; }
         .pp-rec-list { margin-bottom:12px; }
         .pp-rec-list h2 { font-size:13px; font-weight:800; color:var(--pp-text); margin:0 0 10px; }
         .pp-center { text-align:center; padding:64px 16px; }
@@ -1310,7 +1392,10 @@ export const ParentPortalPage: React.FC = () => {
     );
   };
 
-  const renderRecRow = (rec: ParentPortalRecordingEntry, idx: number) => (
+  const renderRecRow = (rec: ParentPortalRecordingEntry, idx: number) => {
+    const servers = resolveRecordingServerButtons(rec);
+    const dmOpen = expandedDmIdx === idx;
+    return (
     <div className="pp-rec-card" key={`rec-${idx}`}>
       <div className="pp-rec-thumb">
         <TeacherCrestLogo size="lg" />
@@ -1319,17 +1404,74 @@ export const ParentPortalPage: React.FC = () => {
         <p className="pp-rec-title">
           {rec.title} · {formatDate(rec.date, uiLang)}
         </p>
-        <a
-          className="pp-btn"
-          href={rec.url}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          ▶&nbsp;{t.watch}
-        </a>
+        {servers.showWatch ? (
+          <a
+            className="pp-btn"
+            href={rec.url}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            ▶&nbsp;{t.watch}
+          </a>
+        ) : (
+          <>
+            {servers.showYoutube && servers.youtubeUrl ? (
+              <a
+                className="pp-btn"
+                href={servers.youtubeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {t.server1}
+              </a>
+            ) : null}
+            {servers.showDailymotion ? (
+              servers.dailymotionEmbedUrl ? (
+                <button
+                  type="button"
+                  className="pp-btn"
+                  aria-expanded={dmOpen}
+                  onClick={() => setExpandedDmIdx(dmOpen ? null : idx)}
+                >
+                  {t.server2}
+                </button>
+              ) : (
+                <a
+                  className="pp-btn"
+                  href={servers.dailymotionUrl ?? rec.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {t.server2}
+                </a>
+              )
+            ) : null}
+            {servers.showGrain ? (
+              <a
+                className="pp-btn"
+                href={servers.grainUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {t.serverGrain}
+              </a>
+            ) : null}
+            {dmOpen && servers.dailymotionEmbedUrl ? (
+              <div className="pp-rec-player">
+                <iframe
+                  src={servers.dailymotionEmbedUrl}
+                  title={`${rec.title} · ${t.server2}`}
+                  allow="autoplay; fullscreen; picture-in-picture"
+                  allowFullScreen
+                />
+              </div>
+            ) : null}
+          </>
+        )}
       </div>
     </div>
-  );
+    );
+  };
 
   // --- Sections: each bottom-bar tab is its own page under the token ---
   const childCard = (

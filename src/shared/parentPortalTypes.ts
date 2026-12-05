@@ -51,7 +51,24 @@ export interface ParentPortalSkillEntry {
 export interface ParentPortalRecordingEntry {
   date: string;
   title: string;
+  /** Primary link: the primary provider's mirror URL (per
+   * mirror_settings, default Dailymotion) when complete, else the other
+   * provider's mirror URL when complete, else the Grain URL. */
   url: string;
+  /**
+   * Per-provider links (Dailymotion mirror, 2026-12-05). Optional:
+   * snapshots published before this field exists carry {date, title,
+   * url} only, and every reader must treat them as possibly undefined
+   * — an old snapshot renders exactly as before, from `url` alone.
+   * grainUrl is the raw Grain URL ('') when no Grain URL is known;
+   * youtubeUrl / dailymotionUrl are set only when that provider has a
+   * complete mirror; dailymotionEmbedUrl is the geo-player embed URL
+   * (needs the teacher's Dailymotion player id) when a DM mirror exists.
+   */
+  grainUrl?: string;
+  youtubeUrl?: string;
+  dailymotionUrl?: string;
+  dailymotionEmbedUrl?: string;
 }
 
 /**
