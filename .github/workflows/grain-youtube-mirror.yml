@@ -1,0 +1,94 @@
+# grain-youtube-mirror — Grain recordings -> YouTube (Unlisted) mirror
+#
+# WHAT IT DOES
+#   Every 15 minutes this job runs scripts/grain-youtube-mirror.mjs, which:
+#     1. Lists new Grain recordings (lessons are 60 min; Zoom free cuts each
+#        meeting at 40 min, so each lesson has TWO recordings: part 1 ~40 min
+#        and part 2 ~20 min).
+#     2. Downloads each not-yet-mirrored recording, uploads it to the
+#        "Herr Abdul-rahman Ghareeb" YouTube channel as Unlisted
+#        (selfDeclaredMadeForKids=true), then writes the Grain -> YouTube
+#        mapping to Firestore collection `recording_mirrors` so the parent
+#        portal and parent reports can show the YouTube link instead of the
+#        Grain link (Grain free keeps recordings only 30 days).
+#   The script is state-driven (skips recordings that already have a mirror),
+#   so a missed or delayed run is picked up by the next one.
+#
+# SECRETS REQUIRED (GitHub repo Settings -> Secrets and variables -> Actions)
+#   GRAIN_API_TOKEN          - Grain API token (Personal/Workspace Access Token)
+#   YT_CLIENT_ID             - Google OAuth client ID (Desktop app)
+#   YT_CLIENT_SECRET         - Google OAuth client secret
+#   YT_REFRESH_TOKEN         - OAuth refresh token (youtube.upload scope, one-time consent)
+#   FIREBASE_SERVICE_ACCOUNT - Firebase service-account private key (full JSON)
+#   FIREBASE_DATABASE_ID     - Firestore database id (non-default database used by the app)
+#
+# LOG SAFETY
+#   This repo is public and Actions logs are public. The script must NEVER
+#   print YouTube video IDs or URLs (an Unlisted video ID IS the watch link),
+#   and must never print any secret. Only counts / Grain recording IDs /
+#   statuses go to the log.
+#
+# NOTE
+#   This file is added via AI Studio / the browser, NOT via the GitHub
+#   connector — the Muse GitHub App has no `workflows` permission.
+
+name: grain-youtube-mirror
+
+on:
+  schedule:
+    # Every 15 minutes (UTC). 15-min polling catches part 1 of a lesson at
+    # ~start+45 min (40-min Zoom cut + 5-min allowance) and part 2 after the
+    # lesson ends, with no hardcoded lesson timetable in the cron.
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+    inputs:
+      recording-id:
+        description: 'Mirror a single Grain recording (optional; leave empty to mirror all new recordings)'
+        required: false
+        type: string
+      dry-run:
+        description: 'Dry run — list what would be mirrored without downloading or uploading'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: grain-youtube-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install mirror runtime dependencies
+        # Runtime deps ONLY — do NOT add googleapis / firebase-admin to the
+        # app's package.json; the app never uses them.
+        run: npm install --no-save googleapis firebase-admin
+
+      - name: Mirror new Grain recordings to YouTube
+        env:
+          GRAIN_API_TOKEN: ${{ secrets.GRAIN_API_TOKEN }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          FIREBASE_DATABASE_ID: ${{ secrets.FIREBASE_DATABASE_ID }}
+        run: |
+          ARGS=""
+          if [ -n "${{ inputs.recording-id }}" ]; then
+            ARGS="$ARGS --recording-id '${{ inputs.recording-id }}'"
+          fi
+          if [ "${{ inputs.dry-run }}" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+          # shellcheck disable=SC2086
+          node scripts/grain-youtube-mirror.mjs $ARGS
