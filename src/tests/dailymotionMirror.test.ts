@@ -57,6 +57,7 @@ import {
   readDmDailyUploadState,
   incrementDmDailyUploadCount,
   deleteDmProviderEntry,
+  getDmProfileId,
   dmFetch
 } from '../../scripts/dailymotionMirror.mjs';
 import { sanitizeLogText } from '../../scripts/grainMirrorCommon.mjs';
@@ -136,6 +137,30 @@ async function runDailymotionMirrorTests(): Promise<void> {
       () => getDmToken({ clientId: 'K', clientSecret: 'S', fetchImpl: denied.fetchImpl }),
       /HTTP 400/
     );
+  }
+
+  // --- getDmProfileId: DM_PROFILE_ID wins, /v2/me is only the fallback ---
+  // Live 2026-12-05: /v2/me → 403 MISSING_PERMISSIONS (needs `account:read`,
+  // which a Private API key cannot get), so the env var is required in practice.
+  {
+    const prev = process.env.DM_PROFILE_ID;
+    try {
+      const throwingFetch = async () => { throw new Error('fetch must not run when DM_PROFILE_ID is set'); };
+      const client = { fetchImpl: throwingFetch, getToken: async () => 'TOK' };
+      process.env.DM_PROFILE_ID = 'x6t3bze';
+      assert.equal(await getDmProfileId(client), 'x6t3bze', 'env var wins, no fetch');
+      process.env.DM_PROFILE_ID = '  x6t3bze  ';
+      assert.equal(await getDmProfileId(client), 'x6t3bze', 'env var is trimmed');
+      delete process.env.DM_PROFILE_ID;
+      const { fetchImpl, calls } = mockFetch([
+        { test: (url) => url.includes('/v2/me'), respond: () => jsonRes(200, { id: 'xprofile1' }) }
+      ]);
+      assert.equal(await getDmProfileId({ fetchImpl, getToken: async () => 'TOK' }), 'xprofile1', 'falls back to /v2/me');
+      assert.equal(calls.length, 1, 'fallback fetches /v2/me once');
+    } finally {
+      if (prev === undefined) delete process.env.DM_PROFILE_ID;
+      else process.env.DM_PROFILE_ID = prev;
+    }
   }
 
   // --- createDmClient: one token fetch serves many calls ---

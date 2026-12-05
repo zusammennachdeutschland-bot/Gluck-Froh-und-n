@@ -31,7 +31,10 @@
  *     upload_url → returns file metadata incl. `url`; POST
  *     /v2/profiles/{profile_id}/videos {title (1–255), visibility:
  *     'private', is_for_kids: true, source: {file_url}} → 201
- *     {video_id, video_url}. profile_id from GET /v2/me.
+ *     {video_id, video_url}. profile_id is DM_PROFILE_ID when set (the
+ *     channel id) — GET /v2/me needs the `account:read` permission, which
+ *     a Private API key cannot get (verified live 2026-12-05: /v2/me →
+ *     403 MISSING_PERMISSIONS), so /v2/me is only the fallback.
  *   - Private video: video_url = https://www.dailymotion.com/video/k<id> —
  *     the k-prefixed PRIVATE id is the Unlisted equivalent; the docs say
  *     "Use this ID directly in your embed." video_id is the x-id.
@@ -73,7 +76,9 @@
  *
  * Env vars (names only — never log values):
  *   DM_CLIENT_ID, DM_CLIENT_SECRET, DM_PLAYER_ID (optional for uploads;
- *   required only to bake the portal embed URL),
+ *   required only to bake the portal embed URL), DM_PROFILE_ID (the
+ *   channel id, e.g. x6t3bze — REQUIRED in practice: GET /v2/me needs
+ *   `account:read`, which a Private API key cannot get),
  *   DM_DAILY_VIDEO_BUDGET (optional; default 15),
  *   DM_DAILY_SECONDS_BUDGET (optional; default 36000 = 10h),
  *   DM_PROCESS_TIMEOUT_MINUTES (optional; default 30),
@@ -483,8 +488,16 @@ export async function uploadFileToSession(client, uploadUrl, filePath) {
   return { fileUrl, raw: data };
 }
 
-/** GET /v2/me → the profile id videos/playlists are created under. */
+/**
+ * Profile id videos/playlists are created under.
+ * DM_PROFILE_ID (the channel id) wins when set — GET /v2/me needs the
+ * `account:read` permission, which a Private API key cannot get (verified
+ * live 2026-12-05: /v2/me → 403 MISSING_PERMISSIONS). Falls back to
+ * /v2/me when the env var is absent.
+ */
 export async function getDmProfileId(client) {
+  const envId = process.env.DM_PROFILE_ID;
+  if (envId && typeof envId === 'string' && envId.trim()) return envId.trim();
   const res = await dmFetch(client, `${DM_API_ORIGIN}/v2/me?fields=id`, { method: 'GET' });
   const data = await res.json();
   const id = data?.id;
