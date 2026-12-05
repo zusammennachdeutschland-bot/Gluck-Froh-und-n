@@ -48,6 +48,10 @@ import { normalizeLernstudioSet } from '../shared/grammarEngine';
 import { auth } from '../shared/firebaseCloudSync';
 import { isAndroidNativePlatform } from '../shared/googleCredentialAuthPlugin';
 import {
+  resolveRecordingUrlWithMirror,
+  type RecordingMirror
+} from '../shared/recordingMirrors';
+import {
   __getGrainNativeTestAdapter,
   GrainBridgeOperation,
   GrainBridgeOperationResult,
@@ -6593,6 +6597,10 @@ export function buildMultiLessonParentReportData(options: {
   allGroupStudents?: Student[];
   discoveredRecordings?: GrainDiscoveredRecording[];
   language?: 'ar' | 'en' | 'de';
+  // Grain -> YouTube mirrors (2026-12-05): a verified Grain link is
+  // swapped for its complete mirror's YouTube URL (same resolver as the
+  // snapshot publisher and the single-lesson report).
+  recordingMirrors?: ReadonlyMap<string, RecordingMirror>;
 }): {
   entries: MultiLessonParentReportEntry[];
   nonPublicWarnings: Array<{ lessonId: string; lessonDate: string; lessonTitle: string; classification: GrainShareAccessClassification }>;
@@ -6699,6 +6707,27 @@ export function buildMultiLessonParentReportData(options: {
       } else if (!/\/_\/public-api\/|\/transcript(\/|$)|\.(mp4|webm)(\?|$)/i.test(rawLink2)) {
         verifiedUrl2 = rawLink2;
       }
+    }
+
+    // Grain -> YouTube mirror (2026-12-05): swap a verified Grain link
+    // for its complete mirror's YouTube URL. The inclusion decision
+    // above is unchanged — a non-public Grain link stays excluded even
+    // when a mirror exists; the swap only changes the URL that is sent.
+    if (verifiedUrl1) {
+      verifiedUrl1 = resolveRecordingUrlWithMirror({
+        currentUrl: verifiedUrl1,
+        grainRecordingUrl: lesson.grainMeta?.recordingUrl,
+        grainRecordingId: lesson.grainMeta?.recordingId,
+        mirrors: options.recordingMirrors
+      });
+    }
+    if (verifiedUrl2) {
+      verifiedUrl2 = resolveRecordingUrlWithMirror({
+        currentUrl: verifiedUrl2,
+        grainRecordingUrl: lesson.grainMeta?.recordingUrlPart2,
+        grainRecordingId: lesson.grainMeta?.recordingIdPart2,
+        mirrors: options.recordingMirrors
+      });
     }
 
     entries.push({

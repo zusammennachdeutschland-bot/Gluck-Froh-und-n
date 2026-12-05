@@ -15,7 +15,8 @@ import {
   RotateCcw,
   Settings,
   Download,
-  Play
+  Play,
+  Youtube
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
@@ -49,8 +50,16 @@ import {
   GrainLibraryEntry,
   GrainLibraryFilterKey,
   GrainLifecycleStatus,
-  GrainPrimaryActionKind
+  GrainPrimaryActionKind,
+  GrainRecordingSegmentItem
 } from '../services/grainRecordingStatus';
+import { requestPortalRepublish } from '../shared/portalPublishEvents';
+import {
+  getRecordingYoutubeStatus,
+  hasAnyRecordingMirror,
+  loadRecordingMirrors,
+  type RecordingMirror
+} from '../shared/recordingMirrors';
 import {
   GrainAdvancedFiltersSheet,
   GrainDeleteConfirmDialog,
@@ -197,18 +206,85 @@ function buildCompactPipelineSummary(entry: GrainLibraryEntry, tr: Translator): 
   return parts.join(' · ');
 }
 
+/**
+ * YouTube mirror status per recording segment (2026-12-05). One compact
+ * chip per segment — uploaded is a badge-styled link to the YouTube URL
+ * (status text follows the card's existing status-text pattern; the
+ * badge itself is the link, no extra labelled button), pending is a
+ * muted badge. Theme colours only, no extra explanation.
+ */
+function YoutubeStatusChips({
+  segments,
+  mirrors,
+  tr
+}: {
+  segments: GrainRecordingSegmentItem[];
+  mirrors: ReadonlyMap<string, RecordingMirror>;
+  tr: Translator;
+}) {
+  if (!segments || segments.length === 0) return null;
+  const multi = segments.length > 1;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {segments.map((seg) => {
+        const status = getRecordingYoutubeStatus(seg.recordingId, mirrors);
+        const partLabel = multi
+          ? `${seg.slot === 'part2' ? '2' : '1'} · `
+          : '';
+        if (status.status === 'uploaded') {
+          return (
+            <a
+              key={seg.recordingId}
+              href={status.youtubeUrl}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={tr(
+                `مشاهدة الجزء ${seg.slot === 'part2' ? 'الثاني' : 'الأول'} على يوتيوب`,
+                `Watch Part ${seg.slot === 'part2' ? '2' : '1'} on YouTube`,
+                `Teil ${seg.slot === 'part2' ? '2' : '1'} auf YouTube ansehen`
+              )}
+              title={tr('مرفوع على يوتيوب — اضغط للمشاهدة', 'Uploaded to YouTube — tap to watch', 'Auf YouTube hochgeladen — tippen zum Ansehen')}
+              className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap"
+            >
+              <Youtube className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {partLabel}
+                YouTube
+              </span>
+            </a>
+          );
+        }
+        return (
+          <span
+            key={seg.recordingId}
+            title={tr('لم يُرفع على يوتيوب بعد — التسجيل متاح على Grain فقط', 'Not uploaded to YouTube yet — Grain only', 'Noch nicht auf YouTube — nur Grain')}
+            className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+          >
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {partLabel}
+              {tr('بانتظار يوتيوب', 'YouTube pending', 'YouTube ausstehend')}
+            </span>
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
 interface RecordingRowProps {
   entry: GrainLibraryEntry;
   language: string;
   tr: Translator;
   isRetrying: boolean;
+  youtubeMirrors: ReadonlyMap<string, RecordingMirror>;
   onPrimaryAction: (entry: GrainLibraryEntry) => void;
   onOpenOverflow: (entry: GrainLibraryEntry) => void;
   onOpenDetails: (entry: GrainLibraryEntry) => void;
 }
 
 const MobileRecordingItem = React.memo<RecordingRowProps>(
-  ({ entry, language, tr, isRetrying, onPrimaryAction, onOpenOverflow, onOpenDetails }) => {
+  ({ entry, language, tr, isRetrying, youtubeMirrors, onPrimaryAction, onOpenOverflow, onOpenDetails }) => {
     const statusMeta = getStatusMeta(entry.lifecycleStatus, tr);
     const StatusIcon = statusMeta.Icon;
     const primaryLabel = getPrimaryActionLabel(entry.primaryAction, tr);
@@ -276,6 +352,11 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
           )}
         </div>
 
+        {/* YouTube mirror status per segment (2026-12-05) */}
+        <div className="flex flex-wrap items-center gap-1">
+          <YoutubeStatusChips segments={entry.segments} mirrors={youtubeMirrors} tr={tr} />
+        </div>
+
         {/* Unrecognized: review reason (group name already sits under the video) */}
         {entry.recognition.status !== 'recognized' && (
           <p className="text-xs text-amber-700 dark:text-amber-300 leading-relaxed">
@@ -326,7 +407,7 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
 MobileRecordingItem.displayName = 'MobileRecordingItem';
 
 const DesktopRecordingRow = React.memo<RecordingRowProps>(
-  ({ entry, language, tr, isRetrying, onPrimaryAction, onOpenOverflow, onOpenDetails }) => {
+  ({ entry, language, tr, isRetrying, youtubeMirrors, onPrimaryAction, onOpenOverflow, onOpenDetails }) => {
     const statusMeta = getStatusMeta(entry.lifecycleStatus, tr);
     const StatusIcon = statusMeta.Icon;
     const primaryLabel = getPrimaryActionLabel(entry.primaryAction, tr);
@@ -361,6 +442,11 @@ const DesktopRecordingRow = React.memo<RecordingRowProps>(
               </div>
             )}
           </button>
+          {/* YouTube mirror status per segment (2026-12-05) — outside the
+              details button above: a link must never nest inside a button. */}
+          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+            <YoutubeStatusChips segments={entry.segments} mirrors={youtubeMirrors} tr={tr} />
+          </div>
         </td>
 
         {/* Date */}
@@ -476,6 +562,14 @@ export const GrainRecordingsLibraryView: React.FC = () => {
   // Per-recording processing & failure state
   const [processingRecordingIds, setProcessingRecordingIds] = useState<Set<string>>(() => new Set());
   const [failedRecordingErrors, setFailedRecordingErrors] = useState<Record<string, string>>({});
+
+  // Grain -> YouTube mirrors (2026-12-05): complete mirrors for the
+  // visible page only, loaded one-shot (<=20 reads) when the visible
+  // list changes. No listener, no polling — a mirror that lands later
+  // shows after the next sync / page change / reopen.
+  const [youtubeMirrors, setYoutubeMirrors] = useState<Map<string, RecordingMirror>>(
+    () => new Map()
+  );
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -596,6 +690,33 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     [filteredEntries, safePage]
   );
 
+  // Load YouTube mirrors for the visible page only (one-shot, <=20
+  // reads: 10 cards x at most 2 segments). Merges into the map so a
+  // page change never drops mirrors loaded for another page.
+  useEffect(() => {
+    const ids: string[] = [];
+    for (const entry of visibleEntries) {
+      for (const seg of entry.segments) {
+        if (seg.recordingId) ids.push(seg.recordingId);
+      }
+    }
+    if (ids.length === 0) return;
+    let cancelled = false;
+    void loadRecordingMirrors(ids)
+      .then((found) => {
+        if (cancelled || found.size === 0) return;
+        setYoutubeMirrors((prev) => {
+          const next = new Map(prev);
+          for (const [id, mirror] of found) next.set(id, mirror);
+          return next;
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [visibleEntries]);
+
   const entryById = useMemo(() => {
     const map = new Map<string, GrainLibraryEntry>();
     for (const e of libraryEntries) map.set(e.id, e);
@@ -649,6 +770,26 @@ export const GrainRecordingsLibraryView: React.FC = () => {
           });
         } else {
           refreshLocalLibrary();
+          // Grain -> YouTube mirror republish (2026-12-05): same rule
+          // as the background fetch in AppContext — when a sync matched
+          // recordings that already have a complete mirror, ask for a
+          // republish pass so the published snapshots pick up the
+          // YouTube links (the hook's hash dedupe skips unchanged ones).
+          void (async () => {
+            try {
+              const matchedIds = result.autoMatchedLessonIds || [];
+              if (matchedIds.length === 0) return;
+              const ids: string[] = [];
+              for (const rec of result.recordings || []) {
+                const linkedId = rec.confirmedLessonId || rec.suggestedLessonId;
+                if (linkedId && matchedIds.includes(linkedId) && rec.id) ids.push(rec.id);
+              }
+              if (ids.length === 0) return;
+              if (await hasAnyRecordingMirror(ids)) requestPortalRepublish();
+            } catch {
+              // Best-effort only.
+            }
+          })();
           const autoCount = result.autoMatchedLessonIds?.length || 0;
           setFeedbackNotice({
             kind: 'success',
@@ -1330,6 +1471,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                   language={language}
                   tr={tr}
                   isRetrying={processingRecordingIds.has(entry.id)}
+                  youtubeMirrors={youtubeMirrors}
                   onPrimaryAction={handlePrimaryAction}
                   onOpenOverflow={handleOpenOverflow}
                   onOpenDetails={openDetailsForEntry}
@@ -1358,6 +1500,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                       language={language}
                       tr={tr}
                       isRetrying={processingRecordingIds.has(entry.id)}
+                      youtubeMirrors={youtubeMirrors}
                       onPrimaryAction={handlePrimaryAction}
                       onOpenOverflow={handleOpenOverflow}
                       onOpenDetails={openDetailsForEntry}

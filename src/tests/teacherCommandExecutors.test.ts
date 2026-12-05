@@ -984,8 +984,43 @@ await check('promote: empty except list promotes Grade 11 too', async () => {
 });
 
 /* ------------------------------------------------- change_group_time */
+/* Dates relative to today: execChangeGroupTime only moves lessons with
+ * date >= today, so a fixed 2026-12-04 Friday fixture goes stale the
+ * day after it is written (first broke 2026-12-05). */
+function fmtLocalDate(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function addDays(dateStr: string, days: number): string {
+  const d = new Date(`${dateStr}T00:00:00`);
+  d.setDate(d.getDate() + days);
+  return fmtLocalDate(d);
+}
+function nextFriday(): string {
+  const d = new Date();
+  d.setDate(d.getDate() + ((5 - d.getDay() + 7) % 7));
+  return fmtLocalDate(d);
+}
+function tomorrow(): string {
+  return addDays(fmtLocalDate(new Date()), 1);
+}
 await check('change_group_time: updates slot, moves lessons in place, regenerates 8 weeks, never blanket-deletes', async () => {
-  const { ctx, spies } = makeCtx();
+  // Friday fixture is the NEXT Friday on/after today (see note above the
+  // change_group_time section): the old fixed 2026-12-04 date went stale
+  // on 2026-12-05 and the executor skips past lessons.
+  const friday = nextFriday();
+  const { ctx, spies } = makeCtx({
+    lessons: [
+      makeLesson({ id: 'l1', date: friday, groupId: 'g1', status: 'scheduled' }),
+      makeLesson({
+        id: 'l2',
+        date: addDays(friday, -1),
+        groupId: 'g1',
+        status: 'completed',
+        report: { studentAttendance: { s1: 'present' } } as never,
+      }),
+      makeLesson({ id: 'l3', date: addDays(friday, -2), groupId: 'g1', status: 'cancelled' }),
+    ],
+  });
   const res = await executeTeacherCommand(makeCmd('change_group_time', { groupId: 'g1', weekday: 5, time: '17:00' }), ctx);
   assert.equal(res.ok, true);
   assert.equal(spies.updateGroup.length, 1);
@@ -1075,6 +1110,10 @@ await check('change_group_time: German-short group (Fr) is REPLACED, not appende
 });
 
 await check('change_group_time: moves Friday lessons in place — no 08:00 left, numbers 3/4 + 4/4 intact', async () => {
+  // Future Fridays relative to today (see note above the section): the
+  // old fixed 2026-12-04 / 2026-12-11 dates went stale on 2026-12-05.
+  const fri1 = nextFriday();
+  const fri2 = addDays(fri1, 7);
   const group = makeGroup({
     id: 'g1',
     name: 'Abdullah Ahmed',
@@ -1091,8 +1130,8 @@ await check('change_group_time: moves Friday lessons in place — no 08:00 left,
     lessons: [
       makeLesson({ id: 'l_p1', date: '2026-11-20', time: '08:00', status: 'completed', sessionNumber: 1 }),
       makeLesson({ id: 'l_p2', date: '2026-11-27', time: '08:00', status: 'completed', sessionNumber: 2 }),
-      makePaidLesson({ id: 'l_f1', date: '2026-12-04', time: '08:00', status: 'scheduled', sessionNumber: 3 }),
-      makePaidLesson({ id: 'l_f2', date: '2026-12-11', time: '08:00', status: 'scheduled', sessionNumber: 4 }),
+      makePaidLesson({ id: 'l_f1', date: fri1, time: '08:00', status: 'scheduled', sessionNumber: 3 }),
+      makePaidLesson({ id: 'l_f2', date: fri2, time: '08:00', status: 'scheduled', sessionNumber: 4 }),
     ],
     sessions: [makeSession({ id: 'sess1' })],
   });
@@ -1100,10 +1139,10 @@ await check('change_group_time: moves Friday lessons in place — no 08:00 left,
   assert.equal(res.ok, true);
   const live = h.storeLessons().filter((l) => !l.deleted && l.status !== 'cancelled');
   // No old-time lesson survives on any future date.
-  assert.equal(live.filter((l) => l.groupId === 'g1' && l.date >= '2026-12-03' && l.time === '08:00').length, 0);
+  assert.equal(live.filter((l) => l.groupId === 'g1' && l.date >= addDays(fri1, -1) && l.time === '08:00').length, 0);
   // Same records, moved in place — ids, payment stamps and numbers kept.
-  const dec4 = live.find((l) => l.date === '2026-12-04');
-  const dec11 = live.find((l) => l.date === '2026-12-11');
+  const dec4 = live.find((l) => l.date === fri1);
+  const dec11 = live.find((l) => l.date === fri2);
   assert.equal(dec4?.id, 'l_f1');
   assert.equal(dec4?.time, '07:30');
   assert.equal(dec4?.sessionNumber, 3);
@@ -1113,13 +1152,13 @@ await check('change_group_time: moves Friday lessons in place — no 08:00 left,
   assert.equal(dec11?.time, '07:30');
   assert.equal(dec11?.sessionNumber, 4);
   // Exactly one lesson per Friday (no duplicates).
-  assert.equal(live.filter((l) => l.date === '2026-12-04').length, 1);
-  assert.equal(live.filter((l) => l.date === '2026-12-11').length, 1);
+  assert.equal(live.filter((l) => l.date === fri1).length, 1);
+  assert.equal(live.filter((l) => l.date === fri2).length, 1);
   // The group holds exactly one Friday slot now.
   assert.deepEqual(h.storeGroups()[0].schedules, [{ day: 'Fr', time: '07:30' }]);
   // Zoom: the recurring Friday meeting is patched once, same meeting.
   assert.equal(h.spies.patchZoom.length, 1);
-  assert.equal(h.spies.patchZoom[0].newDate, '2026-12-04');
+  assert.equal(h.spies.patchZoom[0].newDate, fri1);
   assert.equal(h.spies.patchZoom[0].newTime, '07:30');
   assert.equal(h.spies.patchZoom[0].session.zoomMeetingId, '123456789');
   // Local session record moved too (new time + title), so Calendar sees it.
@@ -1134,6 +1173,9 @@ await check('change_group_time: moves Friday lessons in place — no 08:00 left,
 });
 
 await check('change_group_time: repair — already-broken group converges, originals kept, fresh dupes deleted', async () => {
+  // Future Fridays relative to today (see note above the section).
+  const fri1 = nextFriday();
+  const fri2 = addDays(fri1, 7);
   const group = makeGroup({
     id: 'g1',
     name: 'Abdullah Ahmed',
@@ -1150,10 +1192,10 @@ await check('change_group_time: repair — already-broken group converges, origi
     lessons: [
       makeLesson({ id: 'l_p1', date: '2026-11-20', time: '08:00', status: 'completed', sessionNumber: 1 }),
       makeLesson({ id: 'l_p2', date: '2026-11-27', time: '08:00', status: 'completed', sessionNumber: 2 }),
-      makeLesson({ id: 'l_n1', date: '2026-12-04', time: '07:30', status: 'scheduled', sessionNumber: 3, amountPaid: 0 }),
-      makePaidLesson({ id: 'l_o1', date: '2026-12-04', time: '08:00', status: 'scheduled', sessionNumber: 4 }),
-      makeLesson({ id: 'l_n2', date: '2026-12-11', time: '07:30', status: 'scheduled', sessionNumber: 1, amountPaid: 0 }),
-      makePaidLesson({ id: 'l_o2', date: '2026-12-11', time: '08:00', status: 'scheduled', sessionNumber: 2 }),
+      makeLesson({ id: 'l_n1', date: fri1, time: '07:30', status: 'scheduled', sessionNumber: 3, amountPaid: 0 }),
+      makePaidLesson({ id: 'l_o1', date: fri1, time: '08:00', status: 'scheduled', sessionNumber: 4 }),
+      makeLesson({ id: 'l_n2', date: fri2, time: '07:30', status: 'scheduled', sessionNumber: 1, amountPaid: 0 }),
+      makePaidLesson({ id: 'l_o2', date: fri2, time: '08:00', status: 'scheduled', sessionNumber: 2 }),
     ],
     sessions: [makeSession({ id: 'sess1' })],
   });
@@ -1163,11 +1205,11 @@ await check('change_group_time: repair — already-broken group converges, origi
   assert.deepEqual(h.storeGroups()[0].schedules, [{ day: 'Fr', time: '07:30' }]);
   assert.deepEqual(h.storeGroups()[0].scheduleDays, ['Fr']);
   const live = h.storeLessons().filter((l) => !l.deleted && l.status !== 'cancelled');
-  assert.equal(live.filter((l) => l.groupId === 'g1' && l.date >= '2026-12-03' && l.time === '08:00').length, 0);
-  assert.equal(live.filter((l) => l.date === '2026-12-04').length, 1);
-  assert.equal(live.filter((l) => l.date === '2026-12-11').length, 1);
-  const dec4 = live.find((l) => l.date === '2026-12-04');
-  const dec11 = live.find((l) => l.date === '2026-12-11');
+  assert.equal(live.filter((l) => l.groupId === 'g1' && l.date >= addDays(fri1, -1) && l.time === '08:00').length, 0);
+  assert.equal(live.filter((l) => l.date === fri1).length, 1);
+  assert.equal(live.filter((l) => l.date === fri2).length, 1);
+  const dec4 = live.find((l) => l.date === fri1);
+  const dec11 = live.find((l) => l.date === fri2);
   // The ORIGINAL records survive (payment stamps intact), the fresh regen dupes are gone.
   assert.equal(dec4?.id, 'l_o1');
   assert.equal(dec4?.time, '07:30');
@@ -1184,6 +1226,8 @@ await check('change_group_time: repair — already-broken group converges, origi
 });
 
 await check('change_group_time: a deleted old lesson is NOT regenerated (slot is gone)', async () => {
+  // Future Friday relative to today (see note above the section).
+  const fri1 = nextFriday();
   const group = makeGroup({
     id: 'g1',
     name: 'Abdullah Ahmed',
@@ -1199,7 +1243,7 @@ await check('change_group_time: a deleted old lesson is NOT regenerated (slot is
     group,
     lessons: [
       makeLesson({ id: 'l_p1', date: '2026-11-20', time: '08:00', status: 'completed', sessionNumber: 1 }),
-      makePaidLesson({ id: 'l_f1', date: '2026-12-04', time: '08:00', status: 'scheduled', sessionNumber: 3 }),
+      makePaidLesson({ id: 'l_f1', date: fri1, time: '08:00', status: 'scheduled', sessionNumber: 3 }),
     ],
     sessions: [makeSession({ id: 'sess1' })],
   });
@@ -1209,12 +1253,18 @@ await check('change_group_time: a deleted old lesson is NOT regenerated (slot is
   await h.ctx.generateGroupScheduleLessons('g1', ['Fr'], '07:30', 2);
   await h.ctx.generateGroupScheduleLessons('g1', ['Fr'], '07:30', 2);
   const live = h.storeLessons().filter((l) => !l.deleted && l.status !== 'cancelled');
-  assert.equal(live.filter((l) => l.groupId === 'g1' && l.time === '08:00' && l.date >= '2026-12-03').length, 0);
-  assert.equal(live.filter((l) => l.date === '2026-12-04').length, 1);
-  assert.equal(live.find((l) => l.date === '2026-12-04')?.time, '07:30');
+  assert.equal(live.filter((l) => l.groupId === 'g1' && l.time === '08:00' && l.date >= addDays(fri1, -1)).length, 0);
+  assert.equal(live.filter((l) => l.date === fri1).length, 1);
+  assert.equal(live.find((l) => l.date === fri1)?.time, '07:30');
 });
 
 await check('change_group_time: G3 — UNCHANGED weekday (Saturday) lessons survive untouched, no blanket delete', async () => {
+  // Future Fridays/Saturdays relative to today (see note above the
+  // section): the old fixed 2026-12-04/05/11/12 dates went stale.
+  const fri1 = nextFriday();
+  const fri2 = addDays(fri1, 7);
+  const sat1 = addDays(fri1, 1);
+  const sat2 = addDays(fri1, 8);
   const group = makeGroup({
     id: 'g1',
     name: 'Abdullah Ahmed',
@@ -1230,13 +1280,13 @@ await check('change_group_time: G3 — UNCHANGED weekday (Saturday) lessons surv
     lessons: [
       makeLesson({ id: 'l_p1', date: '2026-11-20', time: '08:00', status: 'completed', sessionNumber: 1 }),
       makeLesson({ id: 'l_p2', date: '2026-11-27', time: '08:00', status: 'completed', sessionNumber: 2 }),
-      makePaidLesson({ id: 'l_f1', date: '2026-12-04', time: '08:00', status: 'scheduled', sessionNumber: 3 }),
+      makePaidLesson({ id: 'l_f1', date: fri1, time: '08:00', status: 'scheduled', sessionNumber: 3 }),
       // Realistic auto-generated ids: in production Saturday lessons ARE
       // l_auto_<group>_<date>_<time> — exactly the ids the blanket
       // delete+regen collides with (tombstone id == regenerated id).
-      makeLesson({ id: 'l_auto_g1_2026-12-05_1000', date: '2026-12-05', time: '10:00', status: 'scheduled', sessionNumber: 4, amountPaid: 0 }),
-      makePaidLesson({ id: 'l_f2', date: '2026-12-11', time: '08:00', status: 'scheduled', sessionNumber: 1 }),
-      makeLesson({ id: 'l_auto_g1_2026-12-12_1000', date: '2026-12-12', time: '10:00', status: 'scheduled', sessionNumber: 2, amountPaid: 0 }),
+      makeLesson({ id: `l_auto_g1_${sat1}_1000`, date: sat1, time: '10:00', status: 'scheduled', sessionNumber: 4, amountPaid: 0 }),
+      makePaidLesson({ id: 'l_f2', date: fri2, time: '08:00', status: 'scheduled', sessionNumber: 1 }),
+      makeLesson({ id: `l_auto_g1_${sat2}_1000`, date: sat2, time: '10:00', status: 'scheduled', sessionNumber: 2, amountPaid: 0 }),
     ],
     sessions: [makeSession({ id: 'sess1' })],
   });
@@ -1248,21 +1298,21 @@ await check('change_group_time: G3 — UNCHANGED weekday (Saturday) lessons surv
   assert.deepEqual(h.spies.deleteFuture, []);
   const live = h.storeLessons().filter((l) => !l.deleted && l.status !== 'cancelled');
   // Saturday lessons: same records, same times, still there.
-  const sat5 = live.find((l) => l.date === '2026-12-05');
-  const sat12 = live.find((l) => l.date === '2026-12-12');
-  assert.equal(sat5?.id, 'l_auto_g1_2026-12-05_1000');
+  const sat5 = live.find((l) => l.date === sat1);
+  const sat12 = live.find((l) => l.date === sat2);
+  assert.equal(sat5?.id, `l_auto_g1_${sat1}_1000`);
   assert.equal(sat5?.time, '10:00');
-  assert.equal(sat12?.id, 'l_auto_g1_2026-12-12_1000');
+  assert.equal(sat12?.id, `l_auto_g1_${sat2}_1000`);
   assert.equal(sat12?.time, '10:00');
-  assert.equal(live.filter((l) => l.date === '2026-12-05').length, 1);
-  assert.equal(live.filter((l) => l.date === '2026-12-12').length, 1);
+  assert.equal(live.filter((l) => l.date === sat1).length, 1);
+  assert.equal(live.filter((l) => l.date === sat2).length, 1);
   // Friday lessons moved in place to the new time.
-  assert.equal(live.find((l) => l.date === '2026-12-04')?.id, 'l_f1');
-  assert.equal(live.find((l) => l.date === '2026-12-04')?.time, '07:30');
-  assert.equal(live.find((l) => l.date === '2026-12-11')?.id, 'l_f2');
-  assert.equal(live.find((l) => l.date === '2026-12-11')?.time, '07:30');
+  assert.equal(live.find((l) => l.date === fri1)?.id, 'l_f1');
+  assert.equal(live.find((l) => l.date === fri1)?.time, '07:30');
+  assert.equal(live.find((l) => l.date === fri2)?.id, 'l_f2');
+  assert.equal(live.find((l) => l.date === fri2)?.time, '07:30');
   // No old-time lesson survives anywhere.
-  assert.equal(live.filter((l) => l.groupId === 'g1' && l.date >= '2026-12-03' && l.time === '08:00').length, 0);
+  assert.equal(live.filter((l) => l.groupId === 'g1' && l.date >= addDays(fri1, -1) && l.time === '08:00').length, 0);
   // Both weekdays still in the group.
   assert.deepEqual(h.storeGroups()[0].schedules, [
     { day: 'Fr', time: '07:30' },
@@ -3014,17 +3064,19 @@ await check('publish_portal_snapshot: all publishes every linked student, skips 
 });
 
 await check('add_lesson: one-off lesson mirrors the app modal (price from the group, never invented)', async () => {
+  // Tomorrow, so the date stays valid no matter when the suite runs.
+  const d = tomorrow();
   const { ctx, spies } = makeCtx();
   const res = await executeTeacherCommand(
-    makeCmd('add_lesson', { groupId: 'g1', date: '2026-12-05', time: '17:00' }),
+    makeCmd('add_lesson', { groupId: 'g1', date: d, time: '17:00' }),
     ctx,
   );
   assert.equal(res.ok, true);
-  assert.match(res.message, /تمت إضافة حصة Freitag يوم 2026-12-05 الساعة 17:00/);
+  assert.match(res.message, new RegExp(`تمت إضافة حصة Freitag يوم ${d} الساعة 17:00`));
   assert.equal(spies.addedLessons.length, 1);
   const created = spies.addedLessons[0];
   assert.equal(created.groupId, 'g1');
-  assert.equal(created.date, '2026-12-05');
+  assert.equal(created.date, d);
   assert.equal(created.time, '17:00');
   assert.equal(created.durationMinutes, 60);
   assert.equal(created.type, 'online');
@@ -3034,21 +3086,31 @@ await check('add_lesson: one-off lesson mirrors the app modal (price from the gr
 });
 
 await check('add_lesson: duplicate slot and cross-group overlap refused', async () => {
-  const { ctx, spies } = makeCtx();
+  // Tomorrow, so the dates stay valid; l1 sits tomorrow 15:00–16:00 so
+  // the g2 15:30 lesson overlaps it (the old fixed 2026-12-04 date went
+  // stale on 2026-12-05 and the executor refused it as past instead).
+  const d = tomorrow();
+  const { ctx, spies } = makeCtx({
+    lessons: [
+      makeLesson({ id: 'l1', date: d, groupId: 'g1', status: 'scheduled' }),
+      makeLesson({ id: 'l2', date: addDays(d, -1), groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present' } } as never }),
+      makeLesson({ id: 'l3', date: addDays(d, -2), groupId: 'g1', status: 'cancelled' }),
+    ],
+  });
   const first = await executeTeacherCommand(
-    makeCmd('add_lesson', { groupId: 'g1', date: '2026-12-05', time: '17:00' }),
+    makeCmd('add_lesson', { groupId: 'g1', date: d, time: '17:00' }),
     ctx,
   );
   assert.equal(first.ok, true);
   const dup = await executeTeacherCommand(
-    makeCmd('add_lesson', { groupId: 'g1', date: '2026-12-05', time: '17:00' }),
+    makeCmd('add_lesson', { groupId: 'g1', date: d, time: '17:00' }),
     ctx,
   );
   assert.equal(dup.ok, false);
   assert.ok(dup.message.includes('يتعارض'));
-  // l1 is g1 2026-12-04 15:00–16:00; a g2 lesson at 15:30 overlaps it.
+  // l1 is g1 tomorrow 15:00–16:00; a g2 lesson at 15:30 overlaps it.
   const overlap = await executeTeacherCommand(
-    makeCmd('add_lesson', { groupId: 'g2', date: '2026-12-04', time: '15:30' }),
+    makeCmd('add_lesson', { groupId: 'g2', date: d, time: '15:30' }),
     ctx,
   );
   assert.equal(overlap.ok, false);
@@ -3057,21 +3119,24 @@ await check('add_lesson: duplicate slot and cross-group overlap refused', async 
 });
 
 await check('add_lesson: past date / unknown group / student from another group refused', async () => {
+  // Past = two days ago, valid = tomorrow — both stay true over time.
+  const d = tomorrow();
+  const pastDate = addDays(fmtLocalDate(new Date()), -2);
   const { ctx, spies } = makeCtx();
   const past = await executeTeacherCommand(
-    makeCmd('add_lesson', { groupId: 'g1', date: '2026-12-03', time: '17:00' }),
+    makeCmd('add_lesson', { groupId: 'g1', date: pastDate, time: '17:00' }),
     ctx,
   );
   assert.equal(past.ok, false);
   assert.ok(past.message.includes('ماضٍ'));
   const noGroup = await executeTeacherCommand(
-    makeCmd('add_lesson', { groupId: 'gX', date: '2026-12-05', time: '17:00' }),
+    makeCmd('add_lesson', { groupId: 'gX', date: d, time: '17:00' }),
     ctx,
   );
   assert.equal(noGroup.ok, false);
   assert.ok(noGroup.message.includes('غير موجودة'));
   const wrongStudent = await executeTeacherCommand(
-    makeCmd('add_lesson', { groupId: 'g1', date: '2026-12-05', time: '17:00', studentId: 's5' }),
+    makeCmd('add_lesson', { groupId: 'g1', date: d, time: '17:00', studentId: 's5' }),
     ctx,
   );
   assert.equal(wrongStudent.ok, false);
@@ -4019,32 +4084,35 @@ function fourCompletedLessons(): Lesson[] {
 }
 
 await check('MCP8 reschedule: newTime moves date AND time (G5 date-only note)', async () => {
+  const d = tomorrow();
   const { ctx, spies } = makeCtx();
   const res = await executeTeacherCommand(
-    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05', newTime: '17:30' }),
+    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: d, newTime: '17:30' }),
     ctx,
   );
   assert.equal(res.ok, true);
   assert.equal(spies.updateLesson.length, 1);
-  assert.deepEqual(spies.updateLesson[0].updates, { date: '2026-12-05', time: '17:30' });
+  assert.deepEqual(spies.updateLesson[0].updates, { date: d, time: '17:30' });
   assert.match(res.message, /17:30/);
 });
 
 await check('MCP8 reschedule: absent newTime keeps the lesson current time', async () => {
+  const d = tomorrow();
   const { ctx, spies } = makeCtx();
-  const res = await executeTeacherCommand(makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05' }), ctx);
+  const res = await executeTeacherCommand(makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: d }), ctx);
   assert.equal(res.ok, true);
   assert.equal(spies.updateLesson.length, 1);
   // Only the date is written (time untouched); the applied lesson keeps 15:00.
-  assert.deepEqual(spies.updateLesson[0].updates, { date: '2026-12-05' });
+  assert.deepEqual(spies.updateLesson[0].updates, { date: d });
   assert.equal(ctx.lessons.find((l) => l.id === 'l1')?.time, '15:00');
-  assert.equal(ctx.lessons.find((l) => l.id === 'l1')?.date, '2026-12-05');
+  assert.equal(ctx.lessons.find((l) => l.id === 'l1')?.date, d);
 });
 
 await check('MCP8 reschedule: bad newTime refused, nothing moves', async () => {
+  const d = tomorrow();
   const { ctx, spies } = makeCtx();
   const res = await executeTeacherCommand(
-    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05', newTime: '25:00' }),
+    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: d, newTime: '25:00' }),
     ctx,
   );
   assert.equal(res.ok, false);
@@ -4052,14 +4120,15 @@ await check('MCP8 reschedule: bad newTime refused, nothing moves', async () => {
 });
 
 await check('MCP8 reschedule: conflicting target refused, nothing moves (G6)', async () => {
+  const d = tomorrow();
   const { ctx, spies } = makeCtx({
     lessons: [
       makeLesson({ id: 'l1', date: '2026-12-04', groupId: 'g1', status: 'scheduled' }),
-      makeLesson({ id: 'lx', date: '2026-12-05', time: '15:30', groupId: 'g2', groupName: 'Samstag', status: 'scheduled' }),
+      makeLesson({ id: 'lx', date: d, time: '15:30', groupId: 'g2', groupName: 'Samstag', status: 'scheduled' }),
     ],
   });
   const res = await executeTeacherCommand(
-    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05', newTime: '15:00' }),
+    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: d, newTime: '15:00' }),
     ctx,
   );
   assert.equal(res.ok, false);
@@ -4068,14 +4137,15 @@ await check('MCP8 reschedule: conflicting target refused, nothing moves (G6)', a
 });
 
 await check('MCP8 reschedule: same-group duplicate slot refused (G6)', async () => {
+  const d = tomorrow();
   const { ctx, spies } = makeCtx({
     lessons: [
       makeLesson({ id: 'l1', date: '2026-12-04', groupId: 'g1', status: 'scheduled' }),
-      makeLesson({ id: 'l9', date: '2026-12-05', time: '15:00', groupId: 'g1', status: 'scheduled' }),
+      makeLesson({ id: 'l9', date: d, time: '15:00', groupId: 'g1', status: 'scheduled' }),
     ],
   });
   const res = await executeTeacherCommand(
-    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05', newTime: '15:00' }),
+    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: d, newTime: '15:00' }),
     ctx,
   );
   assert.equal(res.ok, false);
@@ -4084,6 +4154,7 @@ await check('MCP8 reschedule: same-group duplicate slot refused (G6)', async () 
 });
 
 await check('MCP8 reschedule: online lesson PATCHes the same Zoom meeting (G5)', async () => {
+  const d = tomorrow();
   const { ctx, spies, services } = makeCtx();
   const zoomCalls: Array<Record<string, unknown>> = [];
   services.getGroupWeeklySessions = () => [makeZoomSession()];
@@ -4092,18 +4163,19 @@ await check('MCP8 reschedule: online lesson PATCHes the same Zoom meeting (G5)',
     return { ok: true, zoomMeetingId: '123456789', joinUrl: 'https://zoom.us/j/123456789' };
   };
   const res = await executeTeacherCommand(
-    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05', newTime: '17:00' }),
+    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: d, newTime: '17:00' }),
     ctx,
   );
   assert.equal(res.ok, true);
   assert.equal(zoomCalls.length, 1);
-  assert.equal(zoomCalls[0].newDate, '2026-12-05');
+  assert.equal(zoomCalls[0].newDate, d);
   assert.equal(zoomCalls[0].newTime, '17:00');
   assert.equal(spies.updateLesson.length, 1);
   assert.match(res.message, /Zoom/);
 });
 
 await check('MCP8 reschedule: Zoom patch failure fails honestly, lesson does not move (G5)', async () => {
+  const d = tomorrow();
   const { ctx, spies, services } = makeCtx();
   services.getGroupWeeklySessions = () => [makeZoomSession()];
   services.patchZoomMeetingForReschedule = async () => ({
@@ -4113,7 +4185,7 @@ await check('MCP8 reschedule: Zoom patch failure fails honestly, lesson does not
     error: 'Zoom API error',
   });
   const res = await executeTeacherCommand(
-    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05', newTime: '17:00' }),
+    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: d, newTime: '17:00' }),
     ctx,
   );
   assert.equal(res.ok, false);
@@ -4122,6 +4194,7 @@ await check('MCP8 reschedule: Zoom patch failure fails honestly, lesson does not
 });
 
 await check('MCP8 reschedule: skipped Zoom patch (not API-managed) still moves locally (G5)', async () => {
+  const d = tomorrow();
   const { ctx, spies, services } = makeCtx();
   services.getGroupWeeklySessions = () => [makeZoomSession()];
   services.patchZoomMeetingForReschedule = async () => ({
@@ -4132,7 +4205,7 @@ await check('MCP8 reschedule: skipped Zoom patch (not API-managed) still moves l
     error: 'No API-managed Zoom meeting is linked to this lesson.',
   });
   const res = await executeTeacherCommand(
-    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05', newTime: '17:00' }),
+    makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: d, newTime: '17:00' }),
     ctx,
   );
   assert.equal(res.ok, true);

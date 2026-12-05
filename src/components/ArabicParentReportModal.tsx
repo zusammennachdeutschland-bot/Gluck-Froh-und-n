@@ -39,6 +39,11 @@ import {
   buildMultiLessonParentReportData
 } from '../services/grainService';
 import { mergeGrainSummaryIntoExplanation } from '../utils/grainSummaryInsert';
+import {
+  loadRecordingMirrors,
+  resolveRecordingUrlWithMirror,
+  type RecordingMirror
+} from '../shared/recordingMirrors';
 import { createPendingPersistQueue, getMissingGradesGapsForReport, stableStringify, type ReportGradesGap } from '../utils/gradesNudge';
 import { CreateCertificateModal, buildOneTapCertificatePrefill } from './certificates/CreateCertificateModal';
 import type { OneTapCertificatePrefill } from './certificates/CreateCertificateModal';
@@ -570,6 +575,37 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   const [recordingLink2, setRecordingLink2] = useState<string>(
     lesson.report?.recordingLink2 || lesson.recordingLink2 || ''
   );
+  // Grain -> YouTube mirrors (2026-12-05): complete mirrors for this
+  // lesson (and the selected multi-lesson lessons), loaded one-shot
+  // below. The SENT report text uses the resolved links; the stored
+  // lesson/report links and the inputs above always keep the Grain URL.
+  const [recordingMirrors, setRecordingMirrors] = useState<Map<string, RecordingMirror>>(
+    () => new Map()
+  );
+  // Resolved links for the report text: the YouTube URL when this slot's
+  // Grain recording has a complete mirror, the Grain URL otherwise.
+  // (evaluateParentRecordingSlot already allows external YouTube links,
+  // so a resolved link passes the same parent-safety gate as before.)
+  const resolvedRecordingLink = useMemo(
+    () =>
+      resolveRecordingUrlWithMirror({
+        currentUrl: recordingLink,
+        grainRecordingUrl: lesson.grainMeta?.recordingUrl,
+        grainRecordingId: lesson.grainMeta?.recordingId,
+        mirrors: recordingMirrors
+      }),
+    [recordingLink, lesson.grainMeta, recordingMirrors]
+  );
+  const resolvedRecordingLink2 = useMemo(
+    () =>
+      resolveRecordingUrlWithMirror({
+        currentUrl: recordingLink2,
+        grainRecordingUrl: lesson.grainMeta?.recordingUrlPart2,
+        grainRecordingId: lesson.grainMeta?.recordingIdPart2,
+        mirrors: recordingMirrors
+      }),
+    [recordingLink2, lesson.grainMeta, recordingMirrors]
+  );
   const [showRecordingLink2, setShowRecordingLink2] = useState<boolean>(
     Boolean(lesson.report?.recordingLink2 || lesson.recordingLink2)
   );
@@ -695,9 +731,40 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       lessons: picked,
       targetStudent: activeTab === 'individual' ? activeStudent : null,
       allGroupStudents,
-      language: reportLanguage === 'de' ? 'de' : reportLanguage === 'en' ? 'en' : 'ar'
+      language: reportLanguage === 'de' ? 'de' : reportLanguage === 'en' ? 'en' : 'ar',
+      recordingMirrors
     });
-  }, [selectedMultiLessonIds, candidateStudentOrGroupLessons, activeTab, activeStudent, allGroupStudents, reportLanguage]);
+  }, [selectedMultiLessonIds, candidateStudentOrGroupLessons, activeTab, activeStudent, allGroupStudents, reportLanguage, recordingMirrors]);
+
+  // Load the YouTube mirrors for this lesson + the selected multi-lesson
+  // lessons (one-shot, <=20 reads). Re-runs when the lesson's Grain ids
+  // or the selection change; a failed lookup leaves the Grain links.
+  useEffect(() => {
+    const ids: string[] = [];
+    const pushLessonIds = (les: Lesson) => {
+      const g1 = String(les.grainMeta?.recordingId || '').trim();
+      const g2 = String(les.grainMeta?.recordingIdPart2 || '').trim();
+      if (g1) ids.push(g1);
+      if (g2) ids.push(g2);
+    };
+    pushLessonIds(lesson);
+    if (selectedMultiLessonIds.length > 1) {
+      for (const l of candidateStudentOrGroupLessons || []) {
+        if (selectedMultiLessonIds.includes(l.id)) pushLessonIds(l);
+      }
+    }
+    const unique = Array.from(new Set(ids)).slice(0, 20);
+    if (unique.length === 0) return;
+    let cancelled = false;
+    void loadRecordingMirrors(unique)
+      .then((found) => {
+        if (!cancelled && found.size > 0) setRecordingMirrors(found);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [lesson.id, lesson.grainMeta, selectedMultiLessonIds, candidateStudentOrGroupLessons]);
 
   const [showAbsentNamesInGroupReport, setShowAbsentNamesInGroupReport] = useState<boolean>(() => {
     try {
@@ -1197,7 +1264,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     const timeLine = timeFormatted ? `⏰ الساعة: ${timeFormatted}` : '';
     const cycleLine = hasCycle ? `🔢 رقم الحصة: الحصة (${currentSessionNumber} من ${totalCycleSessions})` : '';
 
-    const recordingSection = formatRecordingsArabic(recordingLink, recordingLink2);
+    const recordingSection = formatRecordingsArabic(resolvedRecordingLink, resolvedRecordingLink2);
 
     const teacherArName = getTeacherArabicName(profile, 'المعلم');
     const hasPrefix = /^(أ\.|أ\/|أستاذ|الأستاذ|د\.|د\/|دكتور|م\.|م\/|مهندس)/.test(teacherArName);
@@ -1223,7 +1290,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       if (taughtToday) text += `\n📖 ${isLessonToday ? "Today's Topic" : 'Lesson Topic'}:\n${taughtToday}`;
       if (nextHomework) text += `\n\n📝 Homework for all students:\n${nextHomework}`;
       if (previousHomework.trim()) text += `\n\n📋 Previous Homework:\n• ${previousHomework.trim()}`;
-      text += formatRecordingsByLang(recordingLink, recordingLink2, 'en');
+      text += formatRecordingsByLang(resolvedRecordingLink, resolvedRecordingLink2, 'en');
       if (absentsOrLates.length > 0) {
         text += `\n----------------------------------\n⚠️ Attendance Notes:\n`;
         if (showAbsentNamesInGroupReport) {
@@ -1255,7 +1322,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       if (taughtToday) text += `\n📖 ${isLessonToday ? 'Heute durchgenommen' : 'Im Unterricht durchgenommen'}:\n${taughtToday}`;
       if (nextHomework) text += `\n\n📝 Hausaufgabe:\n${nextHomework}`;
       if (previousHomework.trim()) text += `\n\n📋 Vorherige Hausaufgabe:\n• ${previousHomework.trim()}`;
-      text += formatRecordingsByLang(recordingLink, recordingLink2, 'de');
+      text += formatRecordingsByLang(resolvedRecordingLink, resolvedRecordingLink2, 'de');
       if (absentsOrLates.length > 0) {
         text += `\n----------------------------------\n⚠️ Anwesenheitshinweise:\n`;
         if (showAbsentNamesInGroupReport) {
@@ -1372,6 +1439,15 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
       if (dateFormatted) parts.push(`📅 Date: ${dateFormatted}`);
       if (taughtToday) parts.push(`📖 Covered in Class:\n${taughtToday}`);
       if (nextHomework) parts.push(`📝 Next Homework:\n${nextHomework}`);
+      // Clean style had no recording line — the parent report must carry
+      // the recording (YouTube when mirrored, Grain otherwise), under the
+      // same parent-safety gate as the full report.
+      const recordingSection = formatRecordingsByLang(
+        resolvedRecordingLink,
+        resolvedRecordingLink2,
+        'en'
+      ).trim();
+      if (recordingSection) parts.push(recordingSection);
       return parts.join('\n\n');
     }
 
@@ -1380,6 +1456,12 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
       if (dateFormatted) parts.push(`📅 Datum: ${dateFormatted}`);
       if (taughtToday) parts.push(`📖 Im Unterricht behandelt:\n${taughtToday}`);
       if (nextHomework) parts.push(`📝 Hausaufgabe:\n${nextHomework}`);
+      const recordingSection = formatRecordingsByLang(
+        resolvedRecordingLink,
+        resolvedRecordingLink2,
+        'de'
+      ).trim();
+      if (recordingSection) parts.push(recordingSection);
       return parts.join('\n\n');
     }
 
@@ -1396,6 +1478,12 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
     if (dayDateLine) parts.push(dayDateLine);
     if (taughtToday) parts.push(`📖 اللي اتشرح:\n${taughtToday}`);
     if (nextHomework) parts.push(`📝 الهومورك الجاي:\n${nextHomework}`);
+    const recordingSection = formatRecordingsByLang(
+      resolvedRecordingLink,
+      resolvedRecordingLink2,
+      'ar'
+    ).trim();
+    if (recordingSection) parts.push(recordingSection);
 
     return parts.join('\n\n');
   };
@@ -1584,7 +1672,7 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
     const teacherSig = hasPrefix ? teacherArName : `أ. ${teacherArName}`;
 
     const notesSection = cleanStudentNote ? `\n\n📌 ملاحظات المعلم:\n• ${cleanStudentNote}` : '';
-    const recordingSection = formatRecordingsArabic(recordingLink, recordingLink2);
+    const recordingSection = formatRecordingsArabic(resolvedRecordingLink, resolvedRecordingLink2);
     const alertSection = attendanceAlert ? `\n\n${attendanceAlert}` : '';
 
     const isMorning = getCairoHour() < 12;
@@ -1621,7 +1709,7 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
       }
       if (taughtToday) body += `\n\n📖 ${isLessonToday ? "Today's Topic" : 'Lesson Topic'}:\n${taughtToday}`;
       if (nextHomework) body += `\n\n📝 Homework:\n${nextHomework}`;
-      body += formatRecordingsByLang(recordingLink, recordingLink2, 'en');
+      body += formatRecordingsByLang(resolvedRecordingLink, resolvedRecordingLink2, 'en');
       if (cleanStudentNote) body += `\n\n📌 Teacher Notes:\n${cleanStudentNote}`;
       if (perfFeedback) body += `\n\n🌟 Performance Feedback:\n${perfFeedback}`;
       body += `\n\nThank you,\n${profile.displayName || teacherSig} - German Language Teacher 🇩🇪`;
@@ -1661,7 +1749,7 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
       }
       if (taughtToday) body += `\n\n📖 ${isLessonToday ? 'Heute durchgenommen' : 'Im Unterricht durchgenommen'}:\n${taughtToday}`;
       if (nextHomework) body += `\n\n📝 Hausaufgabe:\n${nextHomework}`;
-      body += formatRecordingsByLang(recordingLink, recordingLink2, 'de');
+      body += formatRecordingsByLang(resolvedRecordingLink, resolvedRecordingLink2, 'de');
       if (cleanStudentNote) body += `\n\n📌 Anmerkung der Lehrkraft:\n${cleanStudentNote}`;
       if (perfFeedback) body += `\n\n🌟 Unterrichtsbeteiligung:\n${perfFeedback}`;
       body += `\n\nVielen Dank,\n${profile.displayName || teacherSig} - Deutschlehrer 🇩🇪`;
@@ -1925,7 +2013,8 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     prevStudentOnlineResult,
     teacherVerifiedPublicSlot1,
     teacherVerifiedPublicSlot2,
-    multiLessonReportResult
+    multiLessonReportResult,
+    recordingMirrors
   ]);
 
   const handleCopyText = () => {

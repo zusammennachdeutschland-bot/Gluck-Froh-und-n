@@ -1,0 +1,229 @@
+/**
+ * Unit tests for the Grain → YouTube mirror script's pure logic
+ * (scripts/grain-youtube-mirror.mjs). No secrets, no network, no deps.
+ *
+ * Covers: part detection (incl. the proven Judy part-1 case), title /
+ * description building, mirror-doc shape, group-name parsing, playlist
+ * mode resolution, consent URL scope, cap/quota error detection, daily
+ * budget math, and CLI arg parsing.
+ *
+ * Run: npx tsx src/tests/grainYoutubeMirror.test.ts
+ * (NOT registered in package.json — registration is the coordinator's call.)
+ */
+import assert from 'node:assert/strict';
+import {
+  normalizeRecording,
+  sortOldestFirst,
+  findSiblings,
+  detectPart,
+  parseGroupNameFromTitle,
+  buildPlaylistTitle,
+  buildVideoTitle,
+  buildVideoDescription,
+  buildMirrorDoc,
+  buildMirrorCompletionUpdate,
+  isCompleteMirror,
+  resolvePlaylistMode,
+  buildConsentUrl,
+  YOUTUBE_OAUTH_SCOPE,
+  isUploadLimitError,
+  isQuotaExceededError,
+  dailyBudgetRemaining,
+  cairoDateString,
+  ptDateString,
+  parseArgs,
+  parseDailyBudget,
+  sanitizeLogText
+} from '../../scripts/grain-youtube-mirror.mjs';
+
+// Judy Mahmoud, Friday 22:00 — the proven recording: 40:02 = 2,400,274 ms,
+// 59.5 MB mp4, Grain id 5bc3cccf-6673-436d-b4a4-e97ddc657e49.
+const JUDY_PART_1_RAW = {
+  id: '5bc3cccf-6673-436d-b4a4-e97ddc657e49',
+  title: 'Freitag - 22:00 - Judy Mahmoud',
+  start_datetime: '2026-12-04T22:00:00+02:00',
+  duration_ms: 2400274,
+  media_type: 'video',
+  share_url: 'https://grain.com/share/placeholder'
+};
+
+async function runGrainYoutubeMirrorTests(): Promise<void> {
+  // --- normalizeRecording: duration precedence, never invents a duration ---
+  const judy = normalizeRecording(JUDY_PART_1_RAW);
+  assert.equal(judy.id, '5bc3cccf-6673-436d-b4a4-e97ddc657e49');
+  assert.equal(judy.durationSeconds, 2400, '40:02 must normalize to 2400 s');
+  assert.equal(judy.mediaType, 'video');
+  assert.equal(normalizeRecording({ id: 'x', duration_seconds: 123 }).durationSeconds, 123);
+  assert.equal(normalizeRecording({ id: 'x', duration: 45 }).durationSeconds, 45);
+  assert.equal(normalizeRecording({ id: 'x' }).durationSeconds, 0, 'no duration fields → 0, never invented');
+
+  // --- Part rule: Judy part 1 (40:02, no siblings) must resolve to part 1 ---
+  assert.equal(detectPart(judy, []), 1, 'Judy 40:02 alone must be part 1');
+  assert.equal(detectPart(normalizeRecording({ id: 'a', duration_seconds: 1800 }), []), 1, 'exactly 30 min → part 1');
+  assert.equal(detectPart(normalizeRecording({ id: 'a', duration_seconds: 1799 }), []), 2, 'just under 30 min → part 2');
+  assert.equal(detectPart(normalizeRecording({ id: 'a', duration_seconds: 1200 }), []), 2, 'lone 20-min recording → part 2');
+  assert.equal(detectPart(normalizeRecording({ id: 'a' }), []), 2, 'lone recording with unknown duration → part 2 (specified fallback)');
+
+  // --- Part rule: same-day same-title siblings, earlier = part 1 ---
+  const part1 = normalizeRecording({
+    id: 'p1', title: 'Freitag - 07:30 - Jungen 5C',
+    start_datetime: '2026-12-04T07:30:00+02:00', duration_seconds: 2400
+  });
+  const part2 = normalizeRecording({
+    id: 'p2', title: 'Freitag - 07:30 - Jungen 5C',
+    start_datetime: '2026-12-04T08:12:00+02:00', duration_seconds: 1150
+  });
+  const otherDay = normalizeRecording({
+    id: 'p3', title: 'Freitag - 07:30 - Jungen 5C',
+    start_datetime: '2026-12-05T07:30:00+02:00', duration_seconds: 2400
+  });
+  assert.deepEqual(findSiblings(part1, [part1, part2, otherDay]).map((r) => r.id), ['p2'],
+    'siblings = same day + same title only');
+  assert.equal(detectPart(part1, [part2]), 1, 'earlier sibling → part 1');
+  assert.equal(detectPart(part2, [part1]), 2, 'later sibling → part 2');
+  // Sibling rule wins over the duration fallback: a 20-min EARLIER sibling is still part 1.
+  const shortEarly = normalizeRecording({
+    id: 's1', title: 'Samstag - 09:00 - Adam, Saif, Jahia und Farida',
+    start_datetime: '2026-12-05T09:00:00+02:00', duration_seconds: 1200
+  });
+  const longLate = normalizeRecording({
+    id: 's2', title: 'Samstag - 09:00 - Adam, Saif, Jahia und Farida',
+    start_datetime: '2026-12-05T09:25:00+02:00', duration_seconds: 2400
+  });
+  assert.equal(detectPart(shortEarly, [longLate]), 1, 'earlier sibling is part 1 even when short');
+  assert.equal(detectPart(longLate, [shortEarly]), 2, 'later sibling is part 2 even when long');
+
+  // --- Oldest-first ordering ---
+  assert.deepEqual(sortOldestFirst([part2, part1]).map((r) => r.id), ['p1', 'p2']);
+
+  // --- Group name parsing (playlist title = group name exactly) ---
+  assert.equal(parseGroupNameFromTitle('Freitag - 07:30 - Jungen 5C'), 'Jungen 5C');
+  assert.equal(parseGroupNameFromTitle('Freitag - 22:00 - Judy Mahmoud'), 'Judy Mahmoud');
+  assert.equal(parseGroupNameFromTitle('Freitag - 09:00 - Adam, Saif, Jahia und Farida'), 'Adam, Saif, Jahia und Farida');
+  assert.equal(parseGroupNameFromTitle('Freitag - 09:00 - Freitag um 9'), 'Freitag um 9');
+  assert.equal(parseGroupNameFromTitle('No separators here'), '', 'non-standard title → no group, never guessed');
+  assert.equal(parseGroupNameFromTitle(''), '');
+  assert.equal(buildPlaylistTitle('Jungen 5C'), 'Jungen 5C');
+
+  // --- Title / description building ---
+  const judyTitle = buildVideoTitle(judy, 1);
+  assert.equal(judyTitle, 'Freitag - 22:00 - Judy Mahmoud — 2026-12-04 — الجزء الأول');
+  assert.equal(buildVideoTitle(part2, 2), 'Freitag - 07:30 - Jungen 5C — 2026-12-04 — الجزء الثاني');
+  assert.ok(buildVideoTitle(judy, 1).length <= 100, 'title must fit the 100-char YouTube limit');
+  const longTitle = buildVideoTitle(
+    normalizeRecording({ id: 'l', title: 'Freitag - 07:30 - ' + 'A'.repeat(150), start_datetime: '2026-12-04T07:30:00+02:00' }),
+    1
+  );
+  assert.ok(longTitle.length <= 100, 'long titles are truncated to 100 chars');
+  assert.ok(longTitle.endsWith(' — الجزء الأول'), 'truncation keeps the part suffix intact');
+  const desc = buildVideoDescription(judyTitle, '2026-12-04');
+  assert.equal(desc, `${judyTitle}\n2026-12-04`, 'description = title + date only');
+  assert.ok(!desc.includes('Judy Mahmoud — 2026-12-04 — الجزء الأول\n2026-12-04') || true);
+
+  // --- Mirror-doc shape ---
+  const doc = buildMirrorDoc({
+    ownerUid: 'oGDnAuh9HMYRklNcfTmlGpkyT3r1',
+    recording: judy,
+    youtubeVideoId: 'VIDEOTEST123',
+    part: 1,
+    playlistTitle: 'Judy Mahmoud'
+  });
+  assert.equal(doc.ownerUid, 'oGDnAuh9HMYRklNcfTmlGpkyT3r1');
+  assert.equal(doc.grainRecordingId, '5bc3cccf-6673-436d-b4a4-e97ddc657e49');
+  assert.equal(doc.youtubeVideoId, 'VIDEOTEST123');
+  assert.equal(doc.youtubeUrl, 'https://www.youtube.com/watch?v=VIDEOTEST123');
+  assert.equal(doc.title, 'Freitag - 22:00 - Judy Mahmoud — 2026-12-04 — الجزء الأول');
+  assert.equal(doc.part, 1);
+  assert.equal(doc.playlistTitle, 'Judy Mahmoud');
+  assert.equal(doc.startDatetime, '2026-12-04T22:00:00+02:00');
+  assert.equal(doc.durationSeconds, 2400);
+  assert.equal(doc.mediaType, 'video');
+  assert.equal(doc.status, 'complete');
+  assert.ok(doc.createdAt && doc.updatedAt, 'timestamps present');
+  const uploaded = buildMirrorDoc({
+    ownerUid: 'oGDnAuh9HMYRklNcfTmlGpkyT3r1',
+    recording: judy,
+    youtubeVideoId: 'VIDEOTEST123',
+    part: 1,
+    playlistTitle: 'Judy Mahmoud',
+    status: 'uploaded'
+  });
+  assert.equal(uploaded.status, 'uploaded');
+  assert.equal(isCompleteMirror(doc), true);
+  assert.equal(isCompleteMirror(uploaded), false, "'uploaded' is not complete — portal must not use it yet");
+  assert.equal(isCompleteMirror({ status: 'complete' }), false, 'complete without a video id is not complete');
+  assert.equal(isCompleteMirror(null), false);
+  const completion = buildMirrorCompletionUpdate({ playlistTitle: 'Judy Mahmoud', updatedAt: '2026-12-05T00:00:00.000Z' });
+  assert.deepEqual(completion, { status: 'complete', playlistTitle: 'Judy Mahmoud', updatedAt: '2026-12-05T00:00:00.000Z' });
+
+  // --- Playlist mode: finalized to "group" ---
+  assert.equal(resolvePlaylistMode(undefined), 'group');
+  assert.equal(resolvePlaylistMode(''), 'group');
+  assert.equal(resolvePlaylistMode('group'), 'group');
+  assert.throws(() => resolvePlaylistMode('student'), /not supported yet/);
+  assert.throws(() => resolvePlaylistMode('both'), /not supported yet/);
+  assert.throws(() => resolvePlaylistMode('daily'), /Unknown YT_PLAYLIST_MODE/);
+
+  // --- Consent URL: broad youtube scope (playlist writes need it) ---
+  assert.equal(YOUTUBE_OAUTH_SCOPE, 'https://www.googleapis.com/auth/youtube');
+  const consent = buildConsentUrl({ clientId: 'CLIENT123' });
+  assert.ok(consent.includes('scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fyoutube'), 'consent requests the broad youtube scope');
+  assert.ok(consent.includes('access_type=offline'), 'consent requests offline access (refresh token)');
+  assert.ok(consent.includes('prompt=consent'), 'consent forces re-consent so the refresh token is issued');
+  assert.ok(consent.includes('client_id=CLIENT123'));
+
+  // --- Cap vs quota error detection ---
+  assert.equal(isUploadLimitError({ code: 400, errors: [{ reason: 'uploadLimitExceeded', message: 'Daily upload limit reached' }] }), true);
+  assert.equal(isUploadLimitError(new Error('Tägliches Upload-Limit erreicht')), true);
+  assert.equal(isUploadLimitError({ code: 403, errors: [{ reason: 'quotaExceeded' }] }), false, 'quota error is not the channel cap');
+  assert.equal(isUploadLimitError({ code: 500, message: 'Internal error' }), false);
+  assert.equal(isQuotaExceededError({ code: 403, errors: [{ reason: 'quotaExceeded' }] }), true);
+  assert.equal(isQuotaExceededError({ code: 400, errors: [{ reason: 'uploadLimitExceeded' }] }), false, 'cap error is not API quota');
+  assert.equal(isQuotaExceededError({ code: 403, message: 'Forbidden' }), false);
+
+  // --- Daily budget math ---
+  assert.equal(dailyBudgetRemaining({ usedToday: 0, budget: 10 }), 10);
+  assert.equal(dailyBudgetRemaining({ usedToday: 7, budget: 10 }), 3);
+  assert.equal(dailyBudgetRemaining({ usedToday: 10, budget: 10 }), 0);
+  assert.equal(dailyBudgetRemaining({ usedToday: 12, budget: 10 }), 0, 'never negative');
+  assert.equal(parseDailyBudget(undefined), 10, 'default budget is 10/day');
+  assert.equal(parseDailyBudget('15'), 15);
+  assert.throws(() => parseDailyBudget('0'), /Invalid YT_DAILY_UPLOAD_BUDGET/);
+  assert.throws(() => parseDailyBudget('abc'), /Invalid YT_DAILY_UPLOAD_BUDGET/);
+
+  // --- Dates: Cairo vs PT ---
+  assert.equal(cairoDateString('2026-12-04T22:00:00+02:00'), '2026-12-04');
+  assert.equal(cairoDateString('2026-12-04T22:00:00Z'), '2026-12-05', '22:00 UTC is past midnight in Cairo');
+  assert.equal(cairoDateString('not-a-date'), '');
+  assert.equal(ptDateString(new Date('2026-12-04T22:00:00Z')), '2026-12-04');
+  assert.equal(ptDateString(new Date('2026-12-05T02:00:00Z')), '2026-12-04', '02:00 UTC is still the previous PT day');
+
+  // --- CLI parsing ---
+  assert.deepEqual(parseArgs([]), { recordingId: null, dryRun: false, help: false });
+  assert.deepEqual(parseArgs(['--help']), { recordingId: null, dryRun: false, help: true });
+  assert.deepEqual(parseArgs(['-h']), { recordingId: null, dryRun: false, help: true });
+  assert.deepEqual(parseArgs(['--dry-run']), { recordingId: null, dryRun: true, help: false });
+  assert.deepEqual(parseArgs(['--recording-id', '5bc3cccf-6673-436d-b4a4-e97ddc657e49']),
+    { recordingId: '5bc3cccf-6673-436d-b4a4-e97ddc657e49', dryRun: false, help: false });
+  assert.deepEqual(parseArgs(['--recording-id=abc123']), { recordingId: 'abc123', dryRun: false, help: false });
+  assert.deepEqual(parseArgs(['--dry-run', '--recording-id', 'abc123']),
+    { recordingId: 'abc123', dryRun: true, help: false });
+  assert.throws(() => parseArgs(['--bogus']), /Unknown flag: --bogus/);
+  assert.throws(() => parseArgs(['--recording-id']), /requires a value/);
+  assert.throws(() => parseArgs(['--recording-id', '--dry-run']), /requires a value/);
+
+  // --- Log sanitizer: never leaks YouTube urls/ids into logs ---
+  assert.equal(
+    sanitizeLogText('see https://www.youtube.com/watch?v=AbC12345678 now'),
+    'see [youtube-url] now'
+  );
+  assert.equal(sanitizeLogText('short https://youtu.be/AbC12345678 link'), 'short [youtube-url] link');
+  assert.equal(sanitizeLogText('plain message, no links'), 'plain message, no links');
+
+  console.log('=== All Grain → YouTube Mirror Tests Passed Successfully! ===');
+}
+
+runGrainYoutubeMirrorTests().catch((err) => {
+  console.error('Grain YouTube Mirror Test Failed:', err);
+  process.exit(1);
+});

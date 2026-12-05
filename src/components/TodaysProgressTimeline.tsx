@@ -809,7 +809,7 @@ export const TodaysProgressTimeline: React.FC = () => {
                   <span>{_t('اكتمل اليوم', 'Day Completed', 'Tag abgeschlossen')}</span>
                 </span>
               )}
-              {/* Morning confirm icon (Abdo 2026-12-04): small 44px send icon
+              {/* Morning confirm icon (Abdo 2026-12-05): small 36px send icon
                   with the remaining-count badge. It hides itself once every
                   sendable parent is confirmed — same rule as the old bar. */}
               <MorningConfirmButton />

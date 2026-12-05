@@ -736,18 +736,20 @@ check('P0: snapshot hash is stable across lastUpdatedAt changes; content change 
   assert.notEqual(hashParentPortalSnapshot(changed), hashParentPortalSnapshot(base), 'a real content change must change the hash');
 });
 
-check('P0: publisher is event-triggered (no timer, no mount publish) — 12 trigger sites', () => {
+check('P0: publisher is event-triggered (no timer, no mount publish) — 13 trigger sites', () => {
   const hook = read('src/hooks/useParentPortalSnapshotPublisher.ts');
   assert.ok(!hook.includes('setInterval'), 'hook must not run on a timer');
   assert.ok(hook.includes('PORTAL_REPUBLISH_EVENT'), 'hook must listen for the republish event');
   assert.ok(hook.includes("window.addEventListener(PORTAL_REPUBLISH_EVENT"), 'hook must subscribe to the event');
   const ctx = read('src/context/AppContext.tsx');
-  // Twelve trigger sites (2026-12-04 portal auto-update — was exactly two,
+  // Thirteen trigger sites (2026-12-04 portal auto-update — was exactly two,
   // save + cancel, before that): the payments setter (covers every payment
   // mutation), updateStudent, moveStudent, moveStudentsBulk, updateGroup,
   // addLesson, updateLesson, deleteLesson, deleteFutureGroupLessons,
-  // deleteAllGroupLessons, saveLessonReport, cancelLesson.
-  assert.equal(ctx.split('requestPortalRepublish()').length - 1, 12, 'exactly twelve trigger sites (see enumeration)');
+  // deleteAllGroupLessons, saveLessonReport, cancelLesson, plus the
+  // Grain-sync mirror check (2026-12-05: a matched recording that gained a
+  // YouTube mirror requests a republish so the snapshot swaps Grain → YouTube).
+  assert.equal(ctx.split('requestPortalRepublish()').length - 1, 13, 'exactly thirteen trigger sites (see enumeration)');
   // Manual one-shot publishes stay: the teacher-pressed "update now"
   // buttons are not background triggers.
   const modal = read('src/components/StudentProfileModal.tsx');

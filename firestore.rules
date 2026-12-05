@@ -375,6 +375,28 @@ service cloud.firestore {
         && incoming().ownerUid == existing().ownerUid;
     }
 
+    // Grain -> YouTube recording mirrors (2026-12-05) — the map the
+    // scheduled mirror job writes (one doc per Grain recording id):
+    // recording_mirrors/{grainId} =
+    //   { ownerUid, grainRecordingId, youtubeVideoId, youtubeUrl, title,
+    //     startDatetime, durationSeconds, mediaType, status,
+    //     createdAt, updatedAt }.
+    // Same pattern as teacher_commands above: the doc is written ONLY by
+    // the mirror script through the Firebase Admin SDK (which bypasses
+    // rules), so NO client write is allowed here at all. Client reads
+    // are owner-only get-by-id — the app reads one doc per Grain
+    // recording id when building a portal snapshot, a parent report, or
+    // the recordings library page. No list: the app never enumerates
+    // mirrors, and a list would expose another teacher's mapping.
+    // (No isValidId on get — same as teacher_commands: a Grain
+    // recording id must never fail the read on charset grounds; the
+    // ownerUid check is the security boundary. A get on a missing doc
+    // is denied by the owner check and reads as "no mirror".)
+    match /recording_mirrors/{grainId} {
+      allow get: if isSignedIn()
+        && existing().ownerUid == request.auth.uid;
+    }
+
     // Student Submissions (Strictly readable/deletable only by owning teacher.
     // Direct client create is DENIED entirely: submissions are written ONLY by the
     // server (Admin SDK) through POST /api/homework/submit, which re-grades every

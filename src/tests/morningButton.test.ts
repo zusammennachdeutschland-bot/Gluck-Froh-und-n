@@ -425,7 +425,9 @@ assert.ok(
 );
 
 // Test 12: Morning button is a small icon in the timeline header (Abdo
-// 2026-12-04): the old full-width 52px bar is gone; a 44px icon-only Send
+// 2026-12-04, shrunk 44px -> 36px on 2026-12-05 from his screenshot: the
+// 44px button looked way too big next to the compact header row): the old
+// full-width 52px bar is gone; a 36px icon-only Send
 // button with a remaining-count badge lives in the "HEUTIGE LEKTIONEN"
 // card header, top-right. Behaviour unchanged — it still opens the queue
 // in morningMode and still hides once every sendable parent is confirmed
@@ -437,7 +439,7 @@ const morningBtnSrc = readSrc('src/components/MorningConfirmButton.tsx');
 const timelineSrc = readSrc('src/components/TodaysProgressTimeline.tsx');
 const appSrc = readSrc('src/App.tsx');
 const desktopSrc = readSrc('src/components/desktop/DesktopDashboard.tsx');
-assert.ok(morningBtnSrc.includes('w-11 h-11'), 'Morning button must be a 44px icon button');
+assert.ok(morningBtnSrc.includes('w-9 h-9'), 'Morning button must be a 36px icon button');
 assert.ok(!morningBtnSrc.includes('h-[52px]'), 'Old full-width 52px bar must be gone');
 assert.ok(!morningBtnSrc.includes('w-full'), 'Morning button must not be full-width anymore');
 assert.ok(morningBtnSrc.includes("import { Send } from 'lucide-react'"), 'Morning button must use the Send (paper-plane) icon');

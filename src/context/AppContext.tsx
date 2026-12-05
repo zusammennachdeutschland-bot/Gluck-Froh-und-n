@@ -58,6 +58,10 @@ import { applyRestoreSyncSafeguards } from '../services/sync/backupSafetyService
 import { getActiveCloudUser, subscribeTeacherAuth } from '../shared/firebaseCloudSync';
 import { requestPortalRepublish } from '../shared/portalPublishEvents';
 import {
+  collectLessonGrainRecordingIds,
+  hasAnyRecordingMirror
+} from '../shared/recordingMirrors';
+import {
   isAssignmentDeletedLocally,
   markAssignmentDeletedLocally,
   markShortIdRevokedLocally,
@@ -6089,6 +6093,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       students,
       onUpdateLesson: updateLesson
     })
+      .then(async (result) => {
+        // Grain -> YouTube mirror republish (2026-12-05): this fetch may
+        // have linked a recording whose mirror landed after the last
+        // snapshot publish (the mirror job runs on its own schedule, and
+        // a mirror can also appear between the save and this fetch).
+        // When any newly matched lesson/recording already has a
+        // *complete* mirror, ask for a republish pass — the publisher
+        // hook's content-hash dedupe makes it a no-op write when the
+        // snapshot did not actually change. Best-effort only: a failed
+        // check leaves the next save/cancel to republish. No new
+        // listeners, no polling — one one-shot lookup per fetch.
+        try {
+          if (!result.success) return;
+          const matchedIds = result.autoMatchedLessonIds || [];
+          if (matchedIds.length === 0) return;
+          const ids = new Set<string>();
+          for (const rec of result.recordings || []) {
+            const linkedId = rec.confirmedLessonId || rec.suggestedLessonId;
+            if (linkedId && matchedIds.includes(linkedId) && rec.id) ids.add(rec.id);
+          }
+          const freshLessons =
+            fullLessonsRef.current && fullLessonsRef.current.length > 0
+              ? fullLessonsRef.current
+              : currentLessons;
+          for (const id of collectLessonGrainRecordingIds(
+            freshLessons.filter((les) => matchedIds.includes(les.id)),
+            matchedIds.length
+          )) {
+            ids.add(id);
+          }
+          if (ids.size === 0) return;
+          if (await hasAnyRecordingMirror(Array.from(ids))) requestPortalRepublish();
+        } catch {
+          // Best-effort only; the next save/cancel still republishes.
+        }
+      })
       .catch(() => undefined)
       .finally(() => {
         grainFetchInFlightRef.current = false;

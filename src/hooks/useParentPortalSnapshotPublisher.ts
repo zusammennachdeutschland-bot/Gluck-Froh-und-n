@@ -58,6 +58,10 @@ import {
 } from '../shared/parentPortalToken';
 import { PORTAL_REPUBLISH_EVENT } from '../shared/portalPublishEvents';
 import { buildParentPortalSnapshotForStudent } from '../services/parentPortalSnapshotPublisher';
+import {
+  loadRecordingMirrorsForLessons,
+  type RecordingMirror
+} from '../shared/recordingMirrors';
 
 export function useParentPortalSnapshotPublisher(): void {
   const { students, groups, lessons, groupWeeklySessions, payments, getFullLessonsSnapshot } = useApp();
@@ -136,6 +140,19 @@ export function useParentPortalSnapshotPublisher(): void {
         // RAM. getFullLessonsSnapshot() reads fullLessonsRef (dl_lessons mirror).
         const fullLessons = getFull ? getFull() : (l || []);
         const groupsById = new Map((g || []).map((gr) => [gr.id, gr]));
+        // Grain -> YouTube mirrors (2026-12-05): one shared one-shot
+        // prefetch per pass (<=60 reads, newest lessons first) so every
+        // student's snapshot in this pass can swap a Grain link for its
+        // permanent YouTube link. A failed prefetch degrades to "no
+        // mirrors" — snapshots still publish with Grain URLs, and the
+        // content-hash dedupe below skips students whose snapshot did
+        // not change, so a pass with no new mirrors writes nothing.
+        let recordingMirrors = new Map<string, RecordingMirror>();
+        try {
+          recordingMirrors = await loadRecordingMirrorsForLessons(fullLessons || [], 60);
+        } catch {
+          recordingMirrors = new Map<string, RecordingMirror>();
+        }
         let anyFailed = false;
         // Earliest per-student cooldown expiry seen in this pass — a
         // cooldown-skipped student arms the retry at their own expiry,
@@ -174,7 +191,8 @@ export function useParentPortalSnapshotPublisher(): void {
             fullLessons,
             g || [],
             ws || [],
-            p || []
+            p || [],
+            recordingMirrors
           );
           snapshot.ownerUid = uid;
           const hash = hashParentPortalSnapshot(snapshot);

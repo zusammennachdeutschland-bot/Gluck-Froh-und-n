@@ -39,7 +39,13 @@
  *   detail.amountDue) leaked into the current cycle's display as
  *   "Paid · 160" for a cycle with 3 lessons taken and 0 paid.
  * - Grades / level / skills / taught / recordings all come from the same
- *   local lesson reports the publisher already loads — zero extra reads.
+ *   local lesson reports the publisher already loads — zero extra reads,
+ *   EXCEPT the Grain -> YouTube mirror swap (2026-12-05): one-shot
+ *   getDoc reads of `recording_mirrors` (<=5 per one-shot publish, or
+ *   one shared prefetch of <=60 per auto pass — see the hook) so a
+ *   recording that already has a YouTube mirror reaches parents as the
+ *   permanent YouTube link instead of the 30-day Grain link. A failed
+ *   or missing mirror read never breaks a publish: the Grain URL stays.
  *   `taught` comes from resolveTaughtTodayTopic only — report.teacherNotes
  *   (teacher-private) never enters the snapshot.
  * - Recordings are PAST lesson video links only (recordingLink /
@@ -55,6 +61,13 @@ import { calculateDuePaymentCycles, getStudentCyclePricing, isLessonBeforeStuden
 import { publishParentPortalSnapshot } from '../shared/parentPortalService';
 import type { Group, GroupWeeklySession, Lesson, PaymentRecord, Student } from '../types';
 import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
+import {
+  collectLessonGrainRecordingIds,
+  getLessonSnapshotRecordingGrainId,
+  loadRecordingMirrors,
+  resolveRecordingUrlWithMirror,
+  type RecordingMirror
+} from '../shared/recordingMirrors';
 import type {
   ParentPortalAttendanceEntry,
   ParentPortalGradeEntry,
@@ -257,7 +270,13 @@ export function buildParentPortalSnapshotForStudent(
   lessons: Lesson[],
   groups: Group[],
   groupWeeklySessions: GroupWeeklySession[],
-  payments?: PaymentRecord[]
+  payments?: PaymentRecord[],
+  // Grain -> YouTube mirrors (2026-12-05): when the caller already holds
+  // them (the auto-publish hook prefetches one shared map per pass; the
+  // one-shot wrapper below loads <=5), a recording with a complete mirror
+  // is published with its YouTube URL. Omit it and every recording keeps
+  // its Grain URL — the builder never reads Firestore itself.
+  recordingMirrors?: ReadonlyMap<string, RecordingMirror>
 ): ParentPortalSnapshotDoc {
   const now = new Date();
   const todayStr = toLocalDateStr(now);
@@ -836,10 +855,21 @@ export function buildParentPortalSnapshotForStudent(
     // reaches them either.
     if (l.status === 'cancelled') continue;
     if (isLessonBeforeStudentJoinedGroup(l, student)) continue;
-    const url = String(
+    const rawUrl = String(
       l.report?.recordingLink || l.report?.recordingLink2 || (l as any).recordingLink || ''
     ).trim();
-    if (!url || !/^https?:\/\//i.test(url)) continue;
+    if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) continue;
+    // Grain -> YouTube mirror (2026-12-05): a complete mirror swaps the
+    // 30-day Grain link for the permanent YouTube link; without one the
+    // Grain URL stays (fallback). The swap only applies to the slot's own
+    // matched Grain recording — see resolveRecordingUrlWithMirror.
+    const grainRef = getLessonSnapshotRecordingGrainId(l);
+    const url = resolveRecordingUrlWithMirror({
+      currentUrl: rawUrl,
+      grainRecordingUrl: grainRef?.grainRecordingUrl,
+      grainRecordingId: grainRef?.grainRecordingId,
+      mirrors: recordingMirrors
+    });
     recordings.push({
       date: l.date,
       title: String(l.title || group?.name || 'Lektion'),
@@ -883,6 +913,65 @@ export function buildParentPortalSnapshotForStudent(
 }
 
 /**
+ * Grain ids the snapshot for this student could actually swap (<=5
+ * one-shot reads): the first 5 lessons, newest-first, that pass the
+ * same filters as the recordings loop above (not cancelled, not before
+ * the student joined, carrying a recording URL). One id per lesson —
+ * the slot the loop itself would pick.
+ */
+function collectStudentSnapshotMirrorIds(student: Student, lessons: Lesson[]): string[] {
+  const studentLessons = (lessons || []).filter(
+    (l) => !l.deleted && isLessonForStudent(l, student)
+  );
+  const byDateDesc = [...studentLessons].sort((a, b) =>
+    lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0
+  );
+  const candidates: Lesson[] = [];
+  for (const l of byDateDesc) {
+    if (l.status === 'cancelled') continue;
+    if (isLessonBeforeStudentJoinedGroup(l, student)) continue;
+    const url = String(
+      l.report?.recordingLink || l.report?.recordingLink2 || (l as any).recordingLink || ''
+    ).trim();
+    if (!url || !/^https?:\/\//i.test(url)) continue;
+    candidates.push(l);
+    if (candidates.length >= 5) break;
+  }
+  return collectLessonGrainRecordingIds(candidates, 5);
+}
+
+/**
+ * Async sibling of buildParentPortalSnapshotForStudent: loads this
+ * student's mirrors (<=5 one-shot getDoc reads) and builds the snapshot
+ * with them. A failed lookup degrades to "no mirrors" — the snapshot
+ * still builds with Grain URLs, never throws.
+ */
+export async function buildParentPortalSnapshotForStudentWithMirrors(
+  student: Student,
+  group: Group | undefined,
+  lessons: Lesson[],
+  groups: Group[],
+  groupWeeklySessions: GroupWeeklySession[],
+  payments?: PaymentRecord[]
+): Promise<ParentPortalSnapshotDoc> {
+  let mirrors = new Map<string, RecordingMirror>();
+  try {
+    mirrors = await loadRecordingMirrors(collectStudentSnapshotMirrorIds(student, lessons || []));
+  } catch {
+    mirrors = new Map<string, RecordingMirror>();
+  }
+  return buildParentPortalSnapshotForStudent(
+    student,
+    group,
+    lessons,
+    groups,
+    groupWeeklySessions,
+    payments,
+    mirrors
+  );
+}
+
+/**
  * Force-publish one student's snapshot right now (used by "حدّث البيانات
  * الآن" buttons). Returns false when skipped (no token / quota cooldown /
  * offline) — the caller shows that to the teacher.
@@ -900,7 +989,7 @@ export async function publishParentPortalSnapshotForStudentNow(
   onError?: (err: unknown) => void,
   tokenOverride?: string | null
 ): Promise<boolean> {
-  const snapshot = buildParentPortalSnapshotForStudent(
+  const snapshot = await buildParentPortalSnapshotForStudentWithMirrors(
     student,
     group,
     lessons,

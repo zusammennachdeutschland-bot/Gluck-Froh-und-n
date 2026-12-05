@@ -22,14 +22,17 @@ import {
  * primary button in the program, blue by default, follows the teacher's
  * chosen accent and dark mode.
  *
- * Size (Abdo 2026-12-04): ICON-ONLY — a single 44px button (his legibility
- * rule) that lives in the "HEUTIGE LEKTIONEN" card header, top-right
+ * Size (Abdo 2026-12-05, screenshot: the 44px button looked way too big
+ * next to the compact header row): ICON-ONLY — a single 36px button that
+ * lives in the "HEUTIGE LEKTIONEN" card header, top-right
  * (TodaysProgressTimeline renders it there; App.tsx / DesktopDashboard no
  * longer render the old full-width bar). Paper-plane (Send) icon, app accent
  * background, with a small red count badge showing how many confirmations
  * remain. Icons-only per his design rule — no text label on the button
  * (aria-label + title carry the meaning for screen readers / hover).
- * The old slim full-width bar (52px, 2026-12-01) is gone.
+ * The old slim full-width bar (52px, 2026-12-01) is gone; the 44px size
+ * (2026-12-04) was shrunk to 36px on 2026-12-05 at his request. 36px is
+ * below his usual 44px touch-target rule — his call, he asked for smaller.
  * Visibility: the button hides itself for the rest of the day once there
  * is nothing left to confirm — every sendable parent has a morning
  * confirmation recorded, or no confirmable lesson is left today
@@ -101,12 +104,12 @@ export const MorningConfirmButton: React.FC = () => {
         type="button"
         onClick={() => setIsOpen(true)}
         style={{ backgroundColor: 'var(--primary)' }}
-        className="relative w-11 h-11 shrink-0 rounded-xl text-white shadow-md hover:brightness-110 flex items-center justify-center cursor-pointer transition-all active:scale-95"
+        className="relative w-9 h-9 shrink-0 rounded-xl text-white shadow-md hover:brightness-110 flex items-center justify-center cursor-pointer transition-all active:scale-95"
         title={label}
         aria-label={label}
       >
-        <Send className="w-5 h-5 shrink-0" />
-        <span className="absolute -top-1.5 -end-1.5 min-w-5 h-5 px-1 rounded-full bg-red-500 text-white text-[11px] leading-none font-black flex items-center justify-center shadow">
+        <Send className="w-4 h-4 shrink-0" />
+        <span className="absolute -top-1 -end-1 min-w-4 h-4 px-0.5 rounded-full bg-red-500 text-white text-[10px] leading-none font-black flex items-center justify-center shadow">
           {remaining}
         </span>
       </button>
