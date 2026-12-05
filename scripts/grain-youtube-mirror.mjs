@@ -571,16 +571,30 @@ export async function listGrainRecordings(token, { afterDatetime }) {
   return sortOldestFirst(all);
 }
 
-/** Details for one recording (single-recording mode). */
+/**
+ * Details for one recording (single-recording mode).
+ * Grain's single-recording endpoint is GET /recordings/{id} — POST with an
+ * empty body 404s (live run #1, 2026-12-05: the same id lists fine).
+ * On a 404, fall back to the list endpoint (proven working) and filter by id.
+ */
 export async function fetchGrainRecordingDetails(token, recordingId) {
-  const data = await grainFetchJson(
-    `${GRAIN_API_ORIGIN}/_/public-api/v2/recordings/${encodeURIComponent(recordingId)}`,
-    { token, method: 'POST', body: {} }
-  );
-  const raw = data && typeof data === 'object' && data.recording ? data.recording : data;
-  const rec = normalizeRecording(raw);
-  if (!rec.id) throw new Error(`Grain recording not found: ${recordingId}`);
-  return rec;
+  try {
+    const data = await grainFetchJson(
+      `${GRAIN_API_ORIGIN}/_/public-api/v2/recordings/${encodeURIComponent(recordingId)}`,
+      { token, method: 'GET' }
+    );
+    const raw = data && typeof data === 'object' && data.recording ? data.recording : data;
+    const rec = normalizeRecording(raw);
+    if (rec.id) return rec;
+  } catch (err) {
+    if (!/HTTP 404/.test(err.message || '')) throw err;
+    log(`Single-recording GET 404 for ${recordingId} — falling back to list + filter`);
+  }
+  const after = new Date(Date.now() - 30 * 24 * 3600_000).toISOString();
+  const all = await listGrainRecordings(token, { afterDatetime: after });
+  const found = all.find((r) => r.id === recordingId);
+  if (!found) throw new Error(`Grain recording not found: ${recordingId}`);
+  return found;
 }
 
 /**
