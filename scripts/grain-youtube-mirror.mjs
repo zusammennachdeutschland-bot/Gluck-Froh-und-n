@@ -377,6 +377,26 @@ function errorStatus(err) {
 }
 
 /**
+ * One-line diagnostic for a failed YouTube call (auth errors especially):
+ * HTTP status + the OAuth/API error code. Logged only — never includes
+ * tokens, ids or URLs. Examples: "status=400 oauth=invalid_grant",
+ * "status=401 reason=unauthorized".
+ */
+export function describeYouTubeError(err) {
+  const status = errorStatus(err);
+  const data = err?.response?.data;
+  const oauth = typeof data?.error === 'string' ? data.error : data?.error?.error;
+  const apiReason = data?.error?.errors?.[0]?.reason;
+  const bits = [];
+  if (status !== undefined && status !== null) bits.push(`status=${status}`);
+  if (typeof oauth === 'string' && oauth) bits.push(`oauth=${oauth}`);
+  if (typeof apiReason === 'string' && apiReason) bits.push(`reason=${apiReason}`);
+  const text = collectErrorText(err);
+  if (text) bits.push(`text=${text}`);
+  return bits.join(' ') || 'no detail';
+}
+
+/**
  * Channel-level daily upload cap: HTTP 400, reason uploadLimitExceeded
  * (Studio shows "Daily upload limit reached. You can upload more videos
  * in 24 hours" / "Tägliches Upload-Limit erreicht").
@@ -1064,6 +1084,7 @@ async function main() {
         break;
       }
       log(`Failed ${rec.id} ("${rec.title}" part ${rec.part}): ${sanitizeLogText(err.message)}`);
+      log(`YouTube error detail: ${sanitizeLogText(describeYouTubeError(err))}`);
       failed++;
     } finally {
       if (tmpPath) {
