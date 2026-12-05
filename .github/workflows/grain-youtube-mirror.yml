@@ -72,7 +72,7 @@ jobs:
       - name: Install mirror runtime dependencies
         # Runtime deps ONLY — do NOT add googleapis / firebase-admin to the
         # app's package.json; the app never uses them.
-        run: npm install --no-save googleapis firebase-admin
+        run: npm install --no-save googleapis firebase-admin @google-cloud/firestore
 
       - name: Mirror new Grain recordings to YouTube
         env:
