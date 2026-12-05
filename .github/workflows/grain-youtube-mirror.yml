@@ -80,6 +80,10 @@ jobs:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+                    DM_CLIENT_ID: ${{ secrets.DM_CLIENT_ID }}
+                              DM_CLIENT_SECRET: ${{ secrets.DM_CLIENT_SECRET }}
+                                        DM_PLAYER_ID: ${{ secrets.DM_PLAYER_ID }}
+                                                  DM_PROFILE_ID: x6t3bze
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           FIREBASE_DATABASE_ID: ${{ secrets.FIREBASE_DATABASE_ID }}
         run: |
