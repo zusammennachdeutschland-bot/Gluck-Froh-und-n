@@ -58,6 +58,7 @@ import {
   incrementDmDailyUploadCount,
   deleteDmProviderEntry,
   getDmProfileId,
+  checkDmApiAccess,
   readMirrorSettings,
   writeMirrorSettingsPlayerId,
   dmFetch
@@ -119,7 +120,7 @@ async function runDailymotionMirrorTests(): Promise<void> {
     assert.equal(body.get('client_id'), 'KEY123');
     assert.equal(body.get('client_secret'), 'SECRET123');
     assert.equal(body.get('scope'), DM_SCOPE);
-    assert.equal(DM_SCOPE, 'video.manage playlist.manage profile.read player.manage');
+    assert.equal(DM_SCOPE, 'video.manage video.upload playlist.manage profile.read player.manage');
     // Cached: a second call must not hit the network again.
     assert.equal(await getDmToken({ clientId: 'KEY123', clientSecret: 'SECRET123', fetchImpl, cache }), 'DM-TOKEN-TEST');
     assert.equal(calls.length, 1, 'cached token is reused');
@@ -210,6 +211,31 @@ async function runDailymotionMirrorTests(): Promise<void> {
     assert.equal(await client.getToken(), 'DM-TOKEN-TEST');
     assert.equal(await client.getToken(), 'DM-TOKEN-TEST');
     assert.equal(calls.filter((c) => c.url === DM_OAUTH_URL).length, 1, 'client caches the token across calls');
+  }
+
+  // --- checkDmApiAccess preflight (run #15 diagnosis) ---
+  // Run #15 failed on POST /v2/files/upload_sessions with a plain-text
+  // 403; this GET separates a host-level block from an endpoint denial.
+  {
+    const { fetchImpl, calls } = mockFetch([
+      tokenRoute(),
+      { test: (url) => url.includes('/v2/profiles/x6t3bze'), respond: () => jsonRes(200, { id: 'x6t3bze' }) }
+    ]);
+    const client = createDmClient({ clientId: 'KEY123', clientSecret: 'SECRET123', fetchImpl });
+    await checkDmApiAccess(client, 'x6t3bze');
+    const apiCall = calls.find((c) => String(c.url).includes('/v2/profiles/'));
+    assert.equal(apiCall.opts.headers['User-Agent'], 'Glueck-Recording-Mirror/1.0', 'dmFetch sends a descriptive User-Agent');
+    assert.ok(String(apiCall.opts.headers.Authorization).startsWith('Bearer '), 'preflight sends the token');
+    const denied = mockFetch([
+      tokenRoute(),
+      { test: (url) => url.includes('/v2/profiles/x6t3bze'), respond: () => jsonRes(403, 'Access to the resource was denied by an upstream service.') }
+    ]);
+    const deniedClient = createDmClient({ clientId: 'KEY123', clientSecret: 'SECRET123', fetchImpl: denied.fetchImpl });
+    await assert.rejects(
+      () => checkDmApiAccess(deniedClient, 'x6t3bze'),
+      /Dailymotion API preflight failed: Dailymotion API request failed: HTTP 403/,
+      'a denied preflight fails loudly with a preflight label'
+    );
   }
 
   // --- dmFetch: 401 refreshes the token once and retries ---

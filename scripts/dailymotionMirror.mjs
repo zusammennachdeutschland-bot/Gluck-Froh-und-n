@@ -112,7 +112,7 @@ import {
 
 export const DM_API_ORIGIN = 'https://api.dailymotion.com';
 export const DM_OAUTH_URL = 'https://oauth2.dailymotion.com/v2/token';
-export const DM_SCOPE = 'video.manage playlist.manage profile.read player.manage';
+export const DM_SCOPE = 'video.manage video.upload playlist.manage profile.read player.manage';
 export const DM_DAILY_VIDEO_BUDGET = 15;
 export const DM_DAILY_SECONDS_BUDGET = 36000; // 10 hours
 export const DM_PROCESS_TIMEOUT_MS = 30 * 60_000;
@@ -439,7 +439,7 @@ export async function dmFetch(client, url, options = {}) {
   const doFetch = async (token) =>
     client.fetchImpl(url, {
       ...options,
-      headers: { ...(options.headers || {}), Authorization: `Bearer ${token}` }
+      headers: { ...(options.headers || {}), 'User-Agent': 'Glueck-Recording-Mirror/1.0', Authorization: `Bearer ${token}` }
     });
   let res = await doFetch(await client.getToken());
   if (res.status === 401) {
@@ -455,6 +455,24 @@ export async function dmFetch(client, url, options = {}) {
 // ---------------------------------------------------------------------------
 // Runtime — Dailymotion upload
 // ---------------------------------------------------------------------------
+
+/**
+ * Preflight: cheap GET on the profile before the first write call.
+ * Run #15 (2026-12-05) failed on POST /v2/files/upload_sessions with a
+ * plain-text 403 ("Access to the resource was denied by an upstream
+ * service") — a host-level block looks identical to an endpoint/scope
+ * denial in that log line. This call separates the two: if the GET also
+ * fails, the runner cannot reach the DM API at all; if it succeeds, only
+ * the upload endpoint is denied.
+ */
+export async function checkDmApiAccess(client, profileId) {
+  try {
+    await dmFetch(client, `${DM_API_ORIGIN}/v2/profiles/${encodeURIComponent(profileId)}?fields=id`, { method: 'GET' });
+  } catch (err) {
+    throw new Error(`Dailymotion API preflight failed: ${sanitizeLogText(err.message)}`);
+  }
+  log(`Dailymotion API reachable (profile ${profileId})`);
+}
 
 /** POST /v2/files/upload_sessions → {uploadUrl, progressUrl}. */
 export async function createUploadSession(client) {
@@ -877,6 +895,7 @@ export async function runDailymotionFlow({
         const videoTitle = buildVideoTitle(rec, rec.part);
         const videoDesc = buildVideoDescription(videoTitle, cairoDateString(rec.startDatetime));
         const pid = await getProfileId();
+        await checkDmApiAccess(client, pid);
         const session = await createUploadSession(client);
         const { fileUrl } = await uploadFileToSession(client, session.uploadUrl, tmpPath);
         dmVideo = await createDmVideo(client, pid, {
