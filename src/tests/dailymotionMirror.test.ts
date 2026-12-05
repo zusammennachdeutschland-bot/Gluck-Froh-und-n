@@ -58,6 +58,8 @@ import {
   incrementDmDailyUploadCount,
   deleteDmProviderEntry,
   getDmProfileId,
+  readMirrorSettings,
+  writeMirrorSettingsPlayerId,
   dmFetch
 } from '../../scripts/dailymotionMirror.mjs';
 import { sanitizeLogText } from '../../scripts/grainMirrorCommon.mjs';
@@ -161,6 +163,41 @@ async function runDailymotionMirrorTests(): Promise<void> {
       if (prev === undefined) delete process.env.DM_PROFILE_ID;
       else process.env.DM_PROFILE_ID = prev;
     }
+  }
+
+  // --- readMirrorSettings / writeMirrorSettingsPlayerId (fake db) ---
+  // Regression 2026-12-05: live run #14 failed with
+  // "MIRROR_SETTINGS_COLLECTION is not defined" — both constants were used
+  // by readMirrorSettings/writeMirrorSettingsPlayerId but never imported.
+  // These tests fail without the import.
+  {
+    const calls: any[] = [];
+    const fakeDb: any = {
+      collection: (name) => ({
+        doc: (id) => ({
+          get: async () => {
+            calls.push(['get', name, id]);
+            return { exists: true, data: () => ({ provider: 'dailymotion' }) };
+          },
+          set: async (doc, opts) => {
+            calls.push(['set', name, id, doc, opts]);
+            return undefined;
+          }
+        })
+      })
+    };
+    assert.deepEqual(await readMirrorSettings(fakeDb), { provider: 'dailymotion' });
+    assert.deepEqual(calls[0], ['get', 'mirror_settings', 'provider']);
+    await writeMirrorSettingsPlayerId(fakeDb, 'x1p0cu');
+    assert.equal(calls[1][0], 'set');
+    assert.equal(calls[1][1], 'mirror_settings');
+    assert.equal(calls[1][2], 'provider');
+    assert.equal(calls[1][3].dailymotionPlayerId, 'x1p0cu');
+    assert.deepEqual(calls[1][4], { merge: true });
+    const missing = await readMirrorSettings({
+      collection: () => ({ doc: () => ({ get: async () => ({ exists: false, data: () => null }) }) })
+    });
+    assert.equal(missing, null, 'missing doc returns null');
   }
 
   // --- createDmClient: one token fetch serves many calls ---
