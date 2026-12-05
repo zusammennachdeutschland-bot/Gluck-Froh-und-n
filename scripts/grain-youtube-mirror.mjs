@@ -416,11 +416,14 @@ export function parseArgs(argv) {
     } else if (a === '--recording-id') {
       const v = argv[++i];
       if (!v || v.startsWith('--')) throw new Error('--recording-id requires a value');
-      out.recordingId = v;
+      // The workflow builds ARGS with the id in single quotes and expands it
+      // unquoted, so bash passes the quotes through literally ('<id>').
+      // Strip surrounding quotes/whitespace — a Grain id never contains them.
+      out.recordingId = v.replace(/^['"]+|['"]+$/g, '').trim();
     } else if (a.startsWith('--recording-id=')) {
       const v = a.slice('--recording-id='.length);
       if (!v) throw new Error('--recording-id requires a value');
-      out.recordingId = v;
+      out.recordingId = v.replace(/^['"]+|['"]+$/g, '').trim();
     } else {
       throw new Error(`Unknown flag: ${a}`);
     }
