@@ -28,6 +28,9 @@ import {
   YOUTUBE_OAUTH_SCOPE,
   isUploadLimitError,
   isQuotaExceededError,
+  isPlaylistNotFoundError,
+  ensureVideoInPlaylist,
+  PLAYLIST_PROPAGATION_ATTEMPTS,
   dailyBudgetRemaining,
   cairoDateString,
   ptDateString,
@@ -180,6 +183,66 @@ async function runGrainYoutubeMirrorTests(): Promise<void> {
   assert.equal(isQuotaExceededError({ code: 403, errors: [{ reason: 'quotaExceeded' }] }), true);
   assert.equal(isQuotaExceededError({ code: 400, errors: [{ reason: 'uploadLimitExceeded' }] }), false, 'cap error is not API quota');
   assert.equal(isQuotaExceededError({ code: 403, message: 'Forbidden' }), false);
+
+  // --- Playlist propagation: 404 playlistNotFound only, never other errors ---
+  const notFoundErr = {
+    code: 404,
+    errors: [{ reason: 'playlistNotFound', message: 'The playlist identified with the request\'s playlistId parameter cannot be found.' }]
+  };
+  assert.equal(isPlaylistNotFoundError(notFoundErr), true);
+  assert.equal(isPlaylistNotFoundError({ code: 404, errors: [{ reason: 'notFound' }] }), false, 'other 404 reasons do not retry');
+  assert.equal(isPlaylistNotFoundError({ code: 403, errors: [{ reason: 'quotaExceeded' }] }), false);
+  assert.equal(isPlaylistNotFoundError(new Error('boom')), false);
+  assert.equal(PLAYLIST_PROPAGATION_ATTEMPTS, 3, 'three attempts: create + two retries');
+
+  // --- ensureVideoInPlaylist: retries a just-created playlist's 404, then adds ---
+  const makeFakeYoutube = (listBehavior: Array<unknown>) => {
+    let listCalls = 0;
+    return {
+      calls: { list: () => listCalls },
+      playlists: {
+        list: async () => ({ data: { items: [] } }),
+        insert: async () => ({ data: { id: 'PL-TEST' } })
+      },
+      playlistItems: {
+        list: async () => {
+          listCalls++;
+          const next = listBehavior[listCalls - 1];
+          if (next instanceof Error) throw next;
+          return { data: { items: [] } };
+        },
+        insert: async () => ({})
+      }
+    };
+  };
+  // Proven by test #10: create succeeds, the very next playlistItems call 404s.
+  const raceYoutube = makeFakeYoutube([Object.assign(new Error('playlist not found'), notFoundErr)]);
+  const raceResult = await ensureVideoInPlaylist(raceYoutube as never, 'Nour und Linda', 'VID-TEST');
+  assert.deepEqual(raceResult, { added: true, alreadyPresent: false, skipped: false });
+  assert.equal(raceYoutube.calls.list(), 2, 'the 404 must be retried once, then succeed');
+  // A non-404 error must throw immediately, with no retry wait.
+  const forbiddenYoutube = makeFakeYoutube([Object.assign(new Error('forbidden'), { code: 403 })]);
+  await assert.rejects(
+    () => ensureVideoInPlaylist(forbiddenYoutube as never, 'Nour und Linda', 'VID-TEST'),
+    /forbidden/
+  );
+  assert.equal(forbiddenYoutube.calls.list(), 1, 'non-404 errors are never retried');
+  // When the playlist already exists, a 404 is not a propagation race — throw at once.
+  const existingYoutube = {
+    calls: { list: () => 1 },
+    playlists: {
+      list: async () => ({ data: { items: [{ id: 'PL-EXISTING', snippet: { title: 'Nour und Linda' } }] } }),
+      insert: async () => { throw new Error('must not create'); }
+    },
+    playlistItems: {
+      list: async () => { throw Object.assign(new Error('playlist not found'), notFoundErr); },
+      insert: async () => ({})
+    }
+  };
+  await assert.rejects(
+    () => ensureVideoInPlaylist(existingYoutube as never, 'Nour und Linda', 'VID-TEST'),
+    /playlist not found/
+  );
 
   // --- Daily budget math ---
   assert.equal(dailyBudgetRemaining({ usedToday: 0, budget: 10 }), 10);

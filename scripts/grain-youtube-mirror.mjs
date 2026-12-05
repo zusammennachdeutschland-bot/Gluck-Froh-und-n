@@ -117,6 +117,9 @@ export const LIST_WINDOW_HOURS = 48;
 export const PROCESS_POLL_INTERVAL_MS = 60_000;
 export const DEFAULT_PROCESS_TIMEOUT_MS = 30 * 60_000;
 export const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+/** A just-created playlist can take seconds to reach the playlistItems endpoints — retry 404 playlistNotFound, 3 attempts ~15s apart. */
+export const PLAYLIST_PROPAGATION_ATTEMPTS = 3;
+export const PLAYLIST_PROPAGATION_RETRY_MS = 15_000;
 /** Broader scope required for playlist writes (videos.insert alone needs only youtube.upload). */
 export const YOUTUBE_OAUTH_SCOPE = 'https://www.googleapis.com/auth/youtube';
 export const YOUTUBE_UPLOAD_ONLY_SCOPE = 'https://www.googleapis.com/auth/youtube.upload';
@@ -414,6 +417,16 @@ export function isUploadLimitError(err) {
 /** API project quota: HTTP 403, reason quotaExceeded (separate from the channel cap). */
 export function isQuotaExceededError(err) {
   return errorStatus(err) === 403 && /quotaexceeded/i.test(collectErrorText(err));
+}
+
+/**
+ * A playlist created seconds ago is not yet visible to the playlistItems
+ * endpoints — YouTube answers 404 playlistNotFound until it propagates
+ * (proven by test #10: "Created playlist" then 404 on the very next call).
+ * Retry only this shape, never other errors.
+ */
+export function isPlaylistNotFoundError(err) {
+  return errorStatus(err) === 404 && /playlistnotfound/i.test(collectErrorText(err));
 }
 
 /** Remaining uploads for today under the daily budget (never negative). */
@@ -799,15 +812,35 @@ export async function ensureVideoInPlaylist(youtube, groupName, videoId, cache =
     return { added: false, alreadyPresent: false, skipped: true };
   }
   let playlistId = await resolvePlaylistId(youtube, groupName, cache);
+  let justCreated = false;
   if (!playlistId) {
     playlistId = await createPlaylist(youtube, groupName, cache);
     log(`Created playlist for group "${groupName}"`);
+    justCreated = true;
   }
-  if (await isVideoInPlaylist(youtube, playlistId, videoId)) {
-    return { added: false, alreadyPresent: true, skipped: false };
+  // A just-created playlist can take a few seconds to become visible to
+  // playlistItems — retry 404 playlistNotFound only, ~15s apart.
+  const attempts = justCreated ? PLAYLIST_PROPAGATION_ATTEMPTS : 1;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      if (await isVideoInPlaylist(youtube, playlistId, videoId)) {
+        return { added: false, alreadyPresent: true, skipped: false };
+      }
+      await addVideoToPlaylist(youtube, playlistId, videoId);
+      return { added: true, alreadyPresent: false, skipped: false };
+    } catch (err) {
+      if (justCreated && isPlaylistNotFoundError(err) && attempt < attempts) {
+        log(
+          `Playlist for group "${groupName}" not visible yet — retrying in ${PLAYLIST_PROPAGATION_RETRY_MS / 1000}s (attempt ${attempt}/${attempts})`
+        );
+        await new Promise((r) => setTimeout(r, PLAYLIST_PROPAGATION_RETRY_MS));
+        continue;
+      }
+      throw err;
+    }
   }
-  await addVideoToPlaylist(youtube, playlistId, videoId);
-  return { added: true, alreadyPresent: false, skipped: false };
+  // Unreachable: the loop always returns or throws.
+  throw new Error('ensureVideoInPlaylist: retry loop ended without a result');
 }
 
 // ---------------------------------------------------------------------------
