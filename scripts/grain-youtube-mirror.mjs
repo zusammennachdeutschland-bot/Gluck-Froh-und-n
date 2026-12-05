@@ -573,28 +573,21 @@ export async function listGrainRecordings(token, { afterDatetime }) {
 
 /**
  * Details for one recording (single-recording mode).
- * Grain's single-recording endpoint is GET /recordings/{id} — POST with an
- * empty body 404s (live run #1, 2026-12-05: the same id lists fine).
- * On a 404, fall back to the list endpoint (proven working) and filter by id.
+ * Grain has no working single-recording endpoint for this token (POST and GET
+ * /recordings/{id} both 404, live runs #1/#3, 2026-12-05), so resolve the id
+ * through the list endpoint, which is proven to work: 48h window first,
+ * then 30 days (Grain free-plan history). Logs the counts so a miss is
+ * diagnosable from the run log.
  */
 export async function fetchGrainRecordingDetails(token, recordingId) {
-  try {
-    const data = await grainFetchJson(
-      `${GRAIN_API_ORIGIN}/_/public-api/v2/recordings/${encodeURIComponent(recordingId)}`,
-      { token, method: 'GET' }
-    );
-    const raw = data && typeof data === 'object' && data.recording ? data.recording : data;
-    const rec = normalizeRecording(raw);
-    if (rec.id) return rec;
-  } catch (err) {
-    if (!/HTTP 404/.test(err.message || '')) throw err;
-    log(`Single-recording GET 404 for ${recordingId} — falling back to list + filter`);
+  for (const windowHours of [LIST_WINDOW_HOURS, 30 * 24]) {
+    const after = new Date(Date.now() - windowHours * 3600_000).toISOString();
+    const all = await listGrainRecordings(token, { afterDatetime: after });
+    log(`Single-recording lookup: listed ${all.length} recording(s) from the last ${windowHours}h`);
+    const found = all.find((r) => r.id === recordingId);
+    if (found) return found;
   }
-  const after = new Date(Date.now() - 30 * 24 * 3600_000).toISOString();
-  const all = await listGrainRecordings(token, { afterDatetime: after });
-  const found = all.find((r) => r.id === recordingId);
-  if (!found) throw new Error(`Grain recording not found: ${recordingId}`);
-  return found;
+  throw new Error(`Grain recording not found: ${recordingId}`);
 }
 
 /**
