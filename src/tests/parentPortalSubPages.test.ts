@@ -50,6 +50,11 @@
  *   comes after the base .pp-bar rule — before that it was dead code
  *   (same specificity, later rule wins) and the bar showed as a light
  *   slab on the dark page.
+ * - PP-COURSE (2026-12-05): the dock carries a sixth item — the standalone
+ *   course, opened in the browser as this student's own local guest
+ *   profile (?guest= + name), so the guest's lessons save locally per
+ *   student. It is NOT a sub-page route, and the raw portal token never
+ *   enters the course URL (the fallback key is a hash of the token).
  * - PP-T1..T9 (W2, payment-due timing flag, 2026-12-04): the snapshot
  *   emits dueTiming + cycleDue inside payment — default 'on_completion',
  *   cycle-complete → due, mid-cycle on_completion → NOT due (even though
@@ -848,6 +853,23 @@ check('PP-U7: bottom bar is fixed to the viewport bottom with a clear active sta
     assert.ok(PAGE_SRC.includes(`goToTab('${tab}')`), `tab ${tab} still routes`);
     assert.ok(PAGE_SRC.includes(`aria-current={activeTab === '${tab}' ? 'page' : undefined}`), `tab ${tab} marks aria-current`);
   }
+});
+
+check('PP-COURSE: dock carries the course — opens in the browser as the guest\'s own local profile', () => {
+  // Labels in all three languages.
+  assert.ok(PAGE_SRC.includes("navCourse: 'الكورس'"), 'course dock label in Arabic');
+  assert.ok(PAGE_SRC.includes("navCourse: 'Kurs'"), 'course dock label in German');
+  assert.ok(PAGE_SRC.includes("navCourse: 'Course'"), 'course dock label in English');
+  // The dock button opens the course; it is NOT a sub-page route.
+  assert.ok(PAGE_SRC.includes('onClick={openCourse}'), 'dock has a course button');
+  assert.ok(!PAGE_SRC.includes("goToTab('course')"), 'course is not a sub-page route');
+  // The link carries the per-student guest key + name, so the course saves
+  // the guest's lessons locally, per student, with no login and no picker.
+  assert.ok(PAGE_SRC.includes("q.set('guest', key)"), 'course link carries the guest key');
+  assert.ok(PAGE_SRC.includes("q.set('name', nm)"), 'course link carries the student name');
+  assert.ok(PAGE_SRC.includes('courseGuestKey(currentStudentIdRef.current, token)'), 'key comes from the guest-key helper');
+  // The raw portal token never enters the course URL: the fallback is a hash.
+  assert.ok(PAGE_SRC.includes('return `t${(h2 >>> 0).toString(16)}${(h1 >>> 0).toString(16)}`'), 'token fallback is a hash, not the token');
 });
 
 // ---------------------------------------------------------------------------

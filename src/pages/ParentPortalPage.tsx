@@ -267,6 +267,30 @@ export function savePortalAccent(key: string): void {
 }
 const TEACHER_WHATSAPP_URL = 'https://wa.me/201156435802';
 
+/** Standalone Herr Abdul-rahman course portal — opened in the browser, never embedded. */
+const COURSE_PORTAL_URL = 'https://herr-abdul-rahman.vercel.app';
+
+/**
+ * Stable per-student guest key for the course site (?guest=). The real
+ * studentId when known (family pick), else a non-reversible hash of the
+ * portal token — NEVER the token itself, or the course link would leak
+ * portal access (anyone reading it could open #/parent/<token>).
+ */
+const courseGuestKey = (studentId: string | null, tok: string | null): string => {
+  if (studentId) return studentId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+  if (!tok) return '';
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < tok.length; i++) {
+    const ch = tok.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `t${(h2 >>> 0).toString(16)}${(h1 >>> 0).toString(16)}`;
+};
+
 const LEVEL_LABELS: Record<PortalLang, Record<string, string>> = {
   ar: {
     excellent: 'ممتاز',
@@ -410,6 +434,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     navHw: 'الواجب',
     navGr: 'الدرجات',
     navAtt: 'الحضور',
+    navCourse: 'الكورس',
     cycle: 'الحصة',
     cycleOf: 'من',
   },
@@ -492,6 +517,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     navHw: 'Hausaufgaben',
     navGr: 'Noten',
     navAtt: 'Anwesenheit',
+    navCourse: 'Kurs',
     cycle: 'Stunde',
     cycleOf: 'von',
   },
@@ -574,6 +600,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     navHw: 'Homework',
     navGr: 'Grades',
     navAtt: 'Attendance',
+    navCourse: 'Course',
     cycle: 'Lesson',
     cycleOf: 'of',
   }
@@ -886,6 +913,19 @@ export const ParentPortalPage: React.FC = () => {
     const next = tab === 'home' ? `#/parent/${tok}` : `#/parent/${tok}/${tab}`;
     if (window.location.hash === next) return;
     window.location.hash = next;
+  };
+
+  // Open the standalone course in the browser as this student's own local
+  // guest profile (?guest= + name): the course saves the guest's lessons
+  // locally on this device, per student, with no login and no picker.
+  const openCourse = () => {
+    const key = courseGuestKey(currentStudentIdRef.current, token);
+    const q = new URLSearchParams();
+    if (key) q.set('guest', key);
+    const nm = state.kind === 'ready' ? state.dto.student?.name?.trim() : '';
+    if (nm) q.set('name', nm);
+    const url = q.toString() ? `${COURSE_PORTAL_URL}?${q.toString()}` : COURSE_PORTAL_URL;
+    window.open(url, '_blank');
   };
 
   const shell = (children: React.ReactNode) => (
@@ -1788,6 +1828,9 @@ export const ParentPortalPage: React.FC = () => {
         </button>
         <button type="button" className={activeTab === 'attendance' ? 'on' : ''} aria-current={activeTab === 'attendance' ? 'page' : undefined} onClick={() => goToTab('attendance')}>
           {t.navAtt}
+        </button>
+        <button type="button" onClick={openCourse}>
+          {t.navCourse}
         </button>
       </nav>
     </>
