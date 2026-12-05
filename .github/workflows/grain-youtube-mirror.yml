@@ -85,7 +85,7 @@ jobs:
         run: |
           ARGS=""
           if [ -n "${{ inputs.recording-id }}" ]; then
-            ARGS="$ARGS --recording-id '${{ inputs.recording-id }}'"
+            ARGS="$ARGS --recording-id ${{ inputs.recording-id }}"
           fi
           if [ "${{ inputs.dry-run }}" = "true" ]; then
             ARGS="$ARGS --dry-run"
