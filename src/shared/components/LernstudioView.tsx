@@ -61,6 +61,9 @@ import {
 } from '../seriesMeta';
 import { BACK_STEP_EVENT } from '../backNavigation';
 
+/** Standalone Herr Abdul-rahman course portal — opened in the browser, never embedded (in-app course removed 2026-12-04). */
+const COURSE_PORTAL_URL = 'https://herr-abdul-rahman.vercel.app';
+
 const BUILTIN_SET_IDS = new Set(DEFAULT_LERNSTUDIO_SETS.map((s) => s.id));
 
 export function isBuiltinLernstudioSet(set: Partial<LernstudioSet> | null | undefined): boolean {
@@ -1677,6 +1680,17 @@ export const LernstudioView: React.FC<Props> = ({
               aria-label={t.createSet}
             >
               <Plus className="w-4 h-4 shrink-0 text-white" />
+            </button>
+
+            {/* 1b. Open the standalone Herr Abdul-rahman course in the browser */}
+            <button
+              type="button"
+              onClick={() => window.open(COURSE_PORTAL_URL, '_blank')}
+              className="p-2.5 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+              title={language === 'ar' ? 'افتح كورس Herr Abdul-rahman في المتصفح' : language === 'de' ? 'Herr-Abdul-rahman-Kurs im Browser öffnen' : 'Open the Herr Abdul-rahman course in the browser'}
+              aria-label={language === 'ar' ? 'افتح كورس Herr Abdul-rahman في المتصفح' : 'Open the Herr Abdul-rahman course in the browser'}
+            >
+              <BookOpen className="w-4 h-4 shrink-0 text-primary" />
             </button>
 
             {/* 2. Random Student Picker */}

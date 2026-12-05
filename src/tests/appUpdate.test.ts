@@ -28,6 +28,9 @@
  *   a % bar + Cancel button in the card; isDownloadCancelledError lets the
  *   card tell a user cancel apart from a real failure. The native download
  *   itself cannot run under tsx — it is verified on a real device only.
+ * - AU-09: structural pin — Lernstudio renders an "open course in the browser"
+ *   icon button in the hub action row (standalone portal URL, window.open
+ *   _blank). The button lives in the games/learning hub, NOT in Settings.
  * - AU-09 (update alert, 2026-12-01): once-per-version notify/dismiss
  *   state + the 5-minute check throttle (pure helpers, fake storage), and
  *   structural pins — the App.tsx watcher reuses checkForAppUpdate on
@@ -249,6 +252,32 @@ async function runAppUpdateTests() {
   const settingsSrc = readFileSync(join(repoRoot, 'src', 'components', 'SettingsView.tsx'), 'utf8');
   assert.ok(settingsSrc.includes("import AppUpdateCard from './AppUpdateCard'"), 'Settings imports AppUpdateCard');
   assert.ok(settingsSrc.includes('<AppUpdateCard />'), 'Settings renders AppUpdateCard in the About section');
+  // AU-09: the standalone Herr Abdul-rahman course opens in the browser from
+  // the Lernstudio hub action row (games/learning — in-app course removed
+  // 2026-12-04; the parent portal stays as-is; NOT in Settings).
+  const lernstudioSrc = readFileSync(join(repoRoot, 'src', 'shared', 'components', 'LernstudioView.tsx'), 'utf8');
+  assert.ok(
+    lernstudioSrc.includes("const COURSE_PORTAL_URL = 'https://herr-abdul-rahman.vercel.app'"),
+    'Lernstudio defines the standalone course portal URL'
+  );
+  assert.ok(
+    lernstudioSrc.includes("window.open(COURSE_PORTAL_URL, '_blank')"),
+    'Lernstudio opens the course portal in the browser'
+  );
+  assert.ok(
+    lernstudioSrc.includes('افتح كورس Herr Abdul-rahman في المتصفح'),
+    'Lernstudio labels the course button in Arabic'
+  );
+  const hubRowAt = lernstudioSrc.indexOf('Action Buttons in ONE Single Row');
+  const courseButtonAt = lernstudioSrc.indexOf('COURSE_PORTAL_URL, ');
+  assert.ok(
+    hubRowAt !== -1 && courseButtonAt > hubRowAt,
+    'course button lives in the Lernstudio hub action row'
+  );
+  assert.ok(
+    !settingsSrc.includes('COURSE_PORTAL_URL'),
+    'course button is NOT in Settings'
+  );
   const cardSrc = readFileSync(join(repoRoot, 'src', 'components', 'AppUpdateCard.tsx'), 'utf8');
   assert.ok(cardSrc.includes('تأكيد التثبيت'), 'card tells the user Android will ask for install confirmation');
   assert.ok(cardSrc.includes('checkForAppUpdate'), 'card uses the release check');
