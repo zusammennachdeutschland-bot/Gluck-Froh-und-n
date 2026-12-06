@@ -1,0 +1,111 @@
+# telegram-mirror — Grain recordings -> per-group private Telegram channels (Server 3)
+#
+# WHAT IT DOES
+#   Once every HOUR (not every 15 min — the teacher wants to minimize
+#   GitHub Actions usage) this job runs scripts/telegram-mirror.py, which:
+#     1. Lists new Grain recordings (the source of truth for WHAT to upload).
+#     2. Confirms each recording is a finished session (CALENDAR/ZOOM-AWARE
+#        trigger: Zoom meeting id on the recording, or its weekday+time
+#        matching a published schedule slot, or a brand-new group whose
+#        Grain title is authoritative). Unconfirmed recordings are HELD,
+#        never uploaded to a wrong channel.
+#     3. Resolves (or auto-creates) the group's private Telegram channel
+#        ("🎓 Deutsch · <group name>"), turns Restrict Saving Content ON,
+#        and creates one per-family invite link (usage_limit=2).
+#     4. Downloads the mp4 via the existing Node download step
+#        (scripts/telegram-download.mjs -> grainMirrorCommon) and uploads
+#        it with Telethon (MTProto user session — NOT a bot; the Bot API
+#        caps video uploads at 50 MB and lessons are 60-100 MB).
+#     5. Writes the message link to Firestore recording_mirrors/{grainId}
+#        (providers.telegram) so the parent portal shows a "Watch on
+#        Telegram" button, and the channel mapping to telegram_channels/.
+#   Fully self-sustained: NO AI touches the videos — the automation alone
+#   creates channels, uploads and invites. The teacher's only jobs are the
+#   one-time phone setup (below) and opening Telegram monthly.
+#
+# SECRETS REQUIRED (GitHub repo Settings -> Secrets and variables -> Actions)
+#   TELEGRAM_API_ID          - api_id from https://my.telegram.org/apps
+#   TELEGRAM_API_HASH        - api_hash from https://my.telegram.org/apps
+#   TELEGRAM_SESSION_STRING  - Telethon StringSession: the teacher runs the
+#                              one-time login on his OWN computer and pastes
+#                              the string himself. Never send it in chat.
+#   GRAIN_API_TOKEN          - Grain API token (same as the YouTube mirror)
+#   FIREBASE_SERVICE_ACCOUNT - Firebase service-account private key (full JSON)
+#   FIREBASE_DATABASE_ID     - Firestore database id (non-default database)
+#
+# LOG SAFETY
+#   This repo is public and Actions logs are public. The script must NEVER
+#   print t.me links, invite links, channel ids or any secret. Only Grain
+#   recording ids, group names, counts and statuses go to the log.
+#
+# NOTE
+#   This file is added via the browser, NOT via the GitHub connector —
+#   the Muse GitHub App has no `workflows` permission.
+
+name: telegram-mirror
+
+on:
+  schedule:
+    # Once every hour (UTC). ~40 lessons/week means ~1 upload per run on
+    # average; the run limit (10) absorbs Friday+Saturday catch-up.
+    # Calendar/Zoom-aware: the run itself knows from the published
+    # schedule whether a session happened — no fixed timetable in cron.
+    - cron: '0 * * * *'
+  workflow_dispatch:
+    inputs:
+      recording-id:
+        description: 'Mirror a single Grain recording (optional; leave empty to mirror all new recordings)'
+        required: false
+        type: string
+      dry-run:
+        description: 'Dry run — list what would happen without uploading or writing'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: telegram-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Telegram runtime dependencies
+        # Telethon pinned (GitHub archived 2026-02-21, moved to Codeberg;
+        # PyPI 1.45.0, 2026-09-10) + Firestore client. Runtime deps ONLY —
+        # do NOT add them to the app's package.json; the app never uses them.
+        run: pip install "telethon==1.45.0" "google-cloud-firestore"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Mirror new Grain recordings to Telegram
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TELEGRAM_SESSION_STRING: ${{ secrets.TELEGRAM_SESSION_STRING }}
+          GRAIN_API_TOKEN: ${{ secrets.GRAIN_API_TOKEN }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          FIREBASE_DATABASE_ID: ${{ secrets.FIREBASE_DATABASE_ID }}
+        run: |
+          ARGS=""
+          if [ -n "${{ inputs.recording-id }}" ]; then
+            ARGS="$ARGS --recording-id ${{ inputs.recording-id }}"
+          fi
+          if [ "${{ inputs.dry-run }}" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+          # shellcheck disable=SC2086
+          python3 scripts/telegram-mirror.py $ARGS
