@@ -84,6 +84,9 @@ class FakeGateway:
         self.channels = {}          # channel_id -> {"title":, "protected": bool}
         self.invites = {}           # (channel_id, label) -> link
         self.messages = {}          # channel_id -> [message_id]
+        self.photos = {}            # channel_id -> photo path
+        self.sent_texts = {}        # channel_id -> [text]
+        self.folders = {}           # folder title -> {"id":, "peers": [channel_id]}
         self.removed = []           # (channel_id, user_id)
         self.revoked = []           # (channel_id, link)
         self.renamed = []           # (channel_id, title)
@@ -91,6 +94,9 @@ class FakeGateway:
         self.next_channel = -1001000000001
         self.next_msg = 1
         self.fail_upload_with = None
+        self.fail_photo_with = None
+        self.fail_send_with = None
+        self.fail_folder_with = None
 
     async def create_channel(self, title, about):
         cid = self.next_channel
@@ -133,6 +139,34 @@ class FakeGateway:
         self.renamed.append((channel_id, title))
         self.channels[channel_id]["title"] = title
 
+    async def set_channel_photo(self, channel_id, photo_path):
+        if self.fail_photo_with is not None:
+            raise self.fail_photo_with
+        self.photos[channel_id] = photo_path
+        self.channels[channel_id]["photo"] = photo_path
+
+    async def send_message(self, channel_id, text):
+        if self.fail_send_with is not None:
+            raise self.fail_send_with
+        mid = self.next_msg
+        self.next_msg += 1
+        self.sent_texts.setdefault(channel_id, []).append(text)
+        return mid
+
+    async def has_message_with_text(self, channel_id, text, limit=20):
+        return text in self.sent_texts.get(channel_id, [])[-limit:]
+
+    async def add_channel_to_folder(self, channel_id, folder_title):
+        if self.fail_folder_with is not None:
+            raise self.fail_folder_with
+        folder = self.folders.get(folder_title)
+        if folder is None:
+            folder = {"id": len(self.folders) + 1, "peers": []}
+            self.folders[folder_title] = folder
+        if channel_id not in folder["peers"]:
+            folder["peers"].append(channel_id)
+        return True
+
     async def list_importers(self, channel_id):
         return list(self.importers.get(channel_id, []))
 
@@ -170,6 +204,36 @@ def nour_snapshots():
             "nextLessons": [{"date": "2026-12-04", "time": "15:00", "type": "group", "title": "Lektion"}],
         },
     ]
+
+
+def nour_snapshots_with_report():
+    """nour_snapshots() plus a saved lesson report for Friday 2026-12-04:
+    taught (what was explained), openHomework (written text, dated the
+    lesson day) and the recordings anchor. Payment/grades/feedback fields
+    are present on purpose — the summary must NEVER carry them."""
+    snaps = nour_snapshots()
+    snaps[0]["taught"] = "الأفعال المنفصلة والأفعال غير المنفصلة"
+    snaps[0]["openHomework"] = [{
+        "assignmentId": None, "title": "Lektion",
+        "writtenText": "اكتب جمل بالأفعال المنفصلة",
+        "date": "2026-12-04", "deadline": None, "shortId": None, "done": False,
+    }]
+    snaps[0]["recordings"] = [{
+        "date": "2026-12-04", "title": "Nour und Linda Lektion",
+        "url": "https://grain.com/share/recording/g1/x",
+    }]
+    snaps[0]["payment"] = {"status": "pending", "amountDue": 800}
+    snaps[0]["dictationGrades"] = [{"date": "2026-12-04", "grade": 9}]
+    snaps[0]["feedback"] = {"text": "ممتاز 10/10"}
+    return snaps
+
+
+def make_logo_repo(tmp_path):
+    """A fake repo root containing the teacher's logo at the real path."""
+    logo = Path(tmp_path) / "public" / "assets" / "brand" / "teacher-crest-logo.png"
+    logo.parent.mkdir(parents=True, exist_ok=True)
+    logo.write_bytes(b"\x89PNG fake-logo-bytes")
+    return Path(tmp_path)
 
 
 def stub_download(monkeypatch_target):
@@ -417,9 +481,10 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         tm.download_recording = self.orig_download
 
-    def _runner(self, store, gateway, grain, dry_run=False, mirror_since=None):
+    def _runner(self, store, gateway, grain, dry_run=False, mirror_since=None,
+                repo_root=None):
         return tm.TelegramMirrorRunner(
-            store, gateway, grain, Path("/tmp"), self.tmp,
+            store, gateway, grain, repo_root or Path("/tmp"), self.tmp,
             dry_run=dry_run, limit=10, mirror_since=mirror_since,
         )
 
@@ -625,6 +690,562 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
         after = datetime.fromisoformat(grain.last_after.replace("Z", "+00:00"))
         now = datetime.now(timezone.utc)
         self.assertLess(abs((now - after).total_seconds() - 48 * 3600), 120)
+
+
+# ---------------------------------------------------------------------------
+# FEATURE 1 — channel photo = the teacher's logo
+# ---------------------------------------------------------------------------
+
+class TestChannelPhoto(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.orig_download = stub_download(tm)
+        self.tmp = Path("/tmp/telegram-mirror-test")
+        self.tmp.mkdir(parents=True, exist_ok=True)
+        self.logo_root = make_logo_repo("/tmp/telegram-mirror-test-logo")
+
+    def tearDown(self):
+        tm.download_recording = self.orig_download
+
+    def _runner(self, store, gateway, grain, dry_run=False, repo_root=None):
+        return tm.TelegramMirrorRunner(
+            store, gateway, grain, repo_root or Path("/tmp"), self.tmp,
+            dry_run=dry_run, limit=10,
+        )
+
+    def _nour_rec(self):
+        return make_recording("g1", "Friday - 15:00 - Nour und Linda",
+                              "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400,
+                              zoom_id="999")
+
+    async def test_photo_set_on_create(self):
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([self._nour_rec()]),
+                                    repo_root=self.logo_root).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(counts["photos_set"], 1)
+        cid = next(iter(gateway.channels))
+        self.assertEqual(gateway.photos[cid],
+                         str(self.logo_root / "public/assets/brand/teacher-crest-logo.png"))
+        self.assertTrue(store.channels["g_nl"]["photoSet"])
+
+    async def test_photo_set_once_not_on_every_run(self):
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        runner = self._runner(store, gateway, FakeGrain([self._nour_rec()]),
+                              repo_root=self.logo_root)
+        await runner.run()
+        counts2 = await self._runner(store, gateway, FakeGrain([]),
+                                     repo_root=self.logo_root).run()
+        self.assertEqual(len(gateway.photos), 1)
+        self.assertEqual(counts2["photos_set"], 0)
+
+    async def test_photo_failure_does_not_fail_upload(self):
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        gateway.fail_photo_with = RuntimeError("upload_file exploded")
+        counts = await self._runner(store, gateway, FakeGrain([self._nour_rec()]),
+                                    repo_root=self.logo_root).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(counts["failed"], 0)
+        self.assertNotIn("photoSet", store.channels["g_nl"])
+        # Next run retries the photo (flag still absent).
+        gateway.fail_photo_with = None
+        counts2 = await self._runner(store, gateway, FakeGrain([]),
+                                     repo_root=self.logo_root).run()
+        self.assertEqual(counts2["photos_set"], 1)
+        self.assertTrue(store.channels["g_nl"]["photoSet"])
+
+    async def test_photo_missing_file_skips_gracefully(self):
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([self._nour_rec()]),
+                                    repo_root=Path("/tmp")).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(gateway.photos, {})
+        self.assertEqual(counts["photos_set"], 0)
+
+    async def test_photo_backfills_existing_channel_via_sync(self):
+        # Channel created by the pre-photo code (no photoSet flag): the
+        # maintenance pass sets the logo even with no new recording.
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        gateway.fail_photo_with = RuntimeError("first run: no photo")
+        await self._runner(store, gateway, FakeGrain([self._nour_rec()]),
+                           repo_root=self.logo_root).run()
+        cid = next(iter(gateway.channels))
+        self.assertNotIn(cid, gateway.photos)
+        gateway.fail_photo_with = None
+        await self._runner(store, gateway, FakeGrain([]),
+                           repo_root=self.logo_root).run()
+        self.assertIn(cid, gateway.photos)
+        self.assertTrue(store.channels["g_nl"]["photoSet"])
+
+    async def test_dry_run_sets_no_photo(self):
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        await self._runner(store, gateway, FakeGrain([self._nour_rec()]),
+                           dry_run=True, repo_root=self.logo_root).run()
+        self.assertEqual(gateway.photos, {})
+        self.assertEqual(store.channels, {})
+
+
+# ---------------------------------------------------------------------------
+# FEATURE 2 — auto lesson summary after each video upload
+# ---------------------------------------------------------------------------
+
+class TestLessonSummary(unittest.TestCase):
+    def test_message_content_only_explained_plus_homework(self):
+        snap = nour_snapshots_with_report()[0]
+        found = tm.find_lesson_summary(snap, "2026-12-04")
+        self.assertIsNotNone(found)
+        taught, homework = found
+        msg = tm.build_summary_message("Nour und Linda", "2026-12-04", taught, homework)
+        self.assertIn("الأفعال المنفصلة", msg)
+        self.assertIn("اكتب جمل بالأفعال المنفصلة", msg)
+        # Payment / grades / evaluation must never leak in.
+        self.assertNotIn("800", msg)
+        self.assertNotIn("pending", msg)
+        self.assertNotIn("ممتاز", msg)
+        self.assertNotIn("10/10", msg)
+        self.assertNotIn("dictation", msg)
+
+    def test_find_summary_skips_missing_taught(self):
+        snap = nour_snapshots_with_report()[0]
+        snap["taught"] = ""
+        self.assertIsNone(tm.find_lesson_summary(snap, "2026-12-04"))
+
+    def test_find_summary_homework_must_match_recording_date(self):
+        snap = nour_snapshots_with_report()[0]
+        snap["openHomework"][0]["date"] = "2026-12-03"  # another lesson's homework
+        self.assertIsNone(tm.find_lesson_summary(snap, "2026-12-04"))
+
+    def test_find_summary_taught_anchor_must_match_date(self):
+        # taught is the NEWEST reported lesson's topic: when the newest
+        # lesson with a recording link is a different date, it may belong
+        # to that newer lesson — skip rather than post a wrong summary.
+        snap = nour_snapshots_with_report()[0]
+        snap["recordings"][0]["date"] = "2026-12-05"
+        self.assertIsNone(tm.find_lesson_summary(snap, "2026-12-04"))
+        snap["recordings"] = []
+        self.assertIsNone(tm.find_lesson_summary(snap, "2026-12-04"))
+
+
+class TestLessonSummaryRunner(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.orig_download = stub_download(tm)
+        self.tmp = Path("/tmp/telegram-mirror-test")
+        self.tmp.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        tm.download_recording = self.orig_download
+
+    def _runner(self, store, gateway, grain, dry_run=False):
+        return tm.TelegramMirrorRunner(
+            store, gateway, grain, Path("/tmp"), self.tmp,
+            dry_run=dry_run, limit=10,
+        )
+
+    def _two_parts(self):
+        p1 = make_recording("g1", "Friday - 15:00 - Nour und Linda",
+                            "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400,
+                            zoom_id="999")
+        p2 = make_recording("g2", "Friday - 15:00 - Nour und Linda",
+                            "2026-12-04T13:40:00Z", "2026-12-04T14:00:00Z", 1200,
+                            zoom_id="999")
+        return p1, p2
+
+    async def test_summary_posted_once_for_two_part_lesson(self):
+        p1, p2 = self._two_parts()
+        store = FakeStore(nour_snapshots_with_report())
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([p1, p2])).run()
+        self.assertEqual(counts["uploaded"], 2)
+        self.assertEqual(counts["summaries_posted"], 1)
+        cid = next(iter(gateway.channels))
+        self.assertEqual(len(gateway.sent_texts[cid]), 1)
+        msg = gateway.sent_texts[cid][0]
+        self.assertIn("الأفعال المنفصلة", msg)
+        self.assertIn("اكتب جمل بالأفعال المنفصلة", msg)
+        self.assertTrue(store.mirrors["g1"]["providers"]["telegram"]["summaryPosted"])
+        self.assertTrue(store.mirrors["g2"]["providers"]["telegram"]["summaryPosted"])
+
+    async def test_summary_skipped_when_report_missing(self):
+        p1, _ = self._two_parts()
+        store = FakeStore(nour_snapshots())  # no taught / homework
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([p1])).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(counts["summaries_posted"], 0)
+        self.assertEqual(gateway.sent_texts, {})
+        self.assertNotIn("summaryPosted", store.mirrors["g1"]["providers"]["telegram"])
+
+    async def test_summary_exactly_once_and_crash_recovery(self):
+        p1, _ = self._two_parts()
+        store = FakeStore(nour_snapshots_with_report())
+        gateway = FakeGateway()
+        runner = self._runner(store, gateway, FakeGrain([p1]))
+        await runner.run()
+        cid = next(iter(gateway.channels))
+        self.assertEqual(len(gateway.sent_texts[cid]), 1)
+        # Second run: flag set — no duplicate.
+        await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(len(gateway.sent_texts[cid]), 1)
+        # Simulate a crash between send and flag write: flag lost, text kept.
+        del store.mirrors["g1"]["providers"]["telegram"]["summaryPosted"]
+        await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(len(gateway.sent_texts[cid]), 1)  # still one message
+        self.assertTrue(store.mirrors["g1"]["providers"]["telegram"]["summaryPosted"])
+
+    async def test_summary_retry_pass_backfills_old_upload(self):
+        # Video uploaded by the pre-summary code: complete mirror, no flag.
+        store = FakeStore(nour_snapshots_with_report())
+        store.mirrors["old1"] = {
+            "title": "Friday - 15:00 - Nour und Linda",
+            "startDatetime": "2026-12-04T13:00:00Z",
+            "durationSeconds": 2400,
+            "providers": {"telegram": {
+                "status": "complete", "channelId": -1001000000001, "messageId": 7,
+                "url": "https://t.me/c/1000000001/7",
+            }},
+            "updatedAt": "2026-12-05T10:00:00Z",
+        }
+        gateway = FakeGateway()
+        gateway.channels[-1001000000001] = {"title": "🎓 Deutsch · Nour und Linda", "protected": True}
+        counts = await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(counts["summaries_posted"], 1)
+        self.assertEqual(len(gateway.sent_texts[-1001000000001]), 1)
+        self.assertTrue(store.mirrors["old1"]["providers"]["telegram"]["summaryPosted"])
+
+    async def test_summary_send_failure_retries_next_run(self):
+        p1, _ = self._two_parts()
+        store = FakeStore(nour_snapshots_with_report())
+        gateway = FakeGateway()
+        gateway.fail_send_with = RuntimeError("send failed")
+        counts = await self._runner(store, gateway, FakeGrain([p1])).run()
+        self.assertEqual(counts["uploaded"], 1)  # upload unaffected
+        self.assertEqual(counts["summaries_posted"], 0)
+        self.assertNotIn("summaryPosted", store.mirrors["g1"]["providers"]["telegram"])
+        gateway.fail_send_with = None
+        counts2 = await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(counts2["summaries_posted"], 1)
+        self.assertTrue(store.mirrors["g1"]["providers"]["telegram"]["summaryPosted"])
+
+    async def test_dry_run_posts_no_summary(self):
+        p1, _ = self._two_parts()
+        store = FakeStore(nour_snapshots_with_report())
+        gateway = FakeGateway()
+        await self._runner(store, gateway, FakeGrain([p1]), dry_run=True).run()
+        self.assertEqual(gateway.sent_texts, {})
+        self.assertEqual(store.mirrors, {})
+
+
+# ---------------------------------------------------------------------------
+# FEATURE 3 — part-2 sibling confirmation
+# ---------------------------------------------------------------------------
+
+class TestPart2Sibling(unittest.TestCase):
+    def test_parse_part_marker_and_base_title(self):
+        self.assertEqual(tm.parse_part_marker(
+            "Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644"), 1)
+        self.assertEqual(tm.parse_part_marker(
+            "Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u062b\u0627\u0646\u064a"), 2)
+        self.assertIsNone(tm.parse_part_marker("Saturday - 21:00 - Adam Ramy und Mohamed Osama"))
+        self.assertIsNone(tm.parse_part_marker("Random test meeting"))
+        self.assertEqual(tm.base_title(
+            "Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u062b\u0627\u0646\u064a"),
+            "Friday - 15:00 - Nour und Linda")
+
+    def test_detect_part_prefers_title_marker_over_duration(self):
+        # A 40-min part 2 (longer than the 30-min fallback) is still part 2.
+        p2 = make_recording("x", "Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u062b\u0627\u0646\u064a",
+                            "2026-12-04T13:45:00Z", "2026-12-04T14:25:00Z", 2400)
+        self.assertEqual(tm.detect_part(p2, []), 2)
+        # A short part 1 is still part 1.
+        p1 = make_recording("y", "Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644",
+                            "2026-12-04T13:00:00Z", "2026-12-04T13:12:00Z", 720)
+        self.assertEqual(tm.detect_part(p1, []), 1)
+
+    def test_find_part_siblings_pairs_parts_despite_suffix(self):
+        p1 = make_recording("a", "Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644",
+                            "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400)
+        p2 = make_recording("b", "Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u062b\u0627\u0646\u064a",
+                            "2026-12-04T13:45:00Z", "2026-12-04T14:05:00Z", 1200)
+        self.assertEqual([r.id for r in tm.find_part_siblings(p2, [p1, p2])], ["a"])
+        # Full-title find_siblings does NOT pair them (titles differ) —
+        # that is why part siblings need the base-title match.
+        self.assertEqual(tm.find_siblings(p2, [p1, p2]), [])
+
+
+class TestPart2SiblingRunner(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.orig_download = stub_download(tm)
+        self.tmp = Path("/tmp/telegram-mirror-test")
+        self.tmp.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        tm.download_recording = self.orig_download
+
+    def _runner(self, store, gateway, grain, dry_run=False):
+        return tm.TelegramMirrorRunner(
+            store, gateway, grain, Path("/tmp"), self.tmp,
+            dry_run=dry_run, limit=10,
+        )
+
+    def _nour_parts(self):
+        p1 = make_recording("p1", "Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644",
+                            "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400)
+        p2 = make_recording("p2", "Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u062b\u0627\u0646\u064a",
+                            "2026-12-04T13:45:00Z", "2026-12-04T14:05:00Z", 1200)
+        return p1, p2
+
+    async def test_part2_at_slot_plus_45_confirms_via_sibling(self):
+        # Dry-run #5 case: part 2 starts 45 min after the 15:00 slot —
+        # the ±15 min tolerance can never confirm it, but its part-1
+        # sibling confirms via the published slot.
+        p1, p2 = self._nour_parts()
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([p1, p2])).run()
+        self.assertEqual(counts["uploaded"], 2)
+        self.assertEqual(counts["held"], 0)
+        self.assertEqual(store.mirrors["p2"]["providers"]["telegram"]["part"], 2)
+        self.assertEqual(store.mirrors["p1"]["providers"]["telegram"]["part"], 1)
+
+    async def test_part2_confirms_in_dry_run_via_sibling_decision(self):
+        # Dry run: nothing is uploaded, so the sibling is not complete —
+        # the sibling must confirm by the trigger decision itself.
+        p1, p2 = self._nour_parts()
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([p1, p2]), dry_run=True).run()
+        self.assertEqual(counts["confirmed"], 2)
+        self.assertEqual(counts["held"], 0)
+
+    async def test_part2_without_confirmed_sibling_stays_held(self):
+        _, p2 = self._nour_parts()
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([p2])).run()
+        self.assertEqual(counts["held"], 1)
+        self.assertEqual(counts["uploaded"], 0)
+        self.assertEqual(store.mirrors["p2"]["providers"]["telegram"]["status"], "held")
+
+    async def test_part2_held_when_sibling_held(self):
+        # Part 1 starts 60 min AFTER its slot (no Zoom id) — held itself,
+        # so it cannot vouch for part 2 (which starts 45 min after it).
+        p1 = make_recording("h1", "Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644",
+                            "2026-12-04T14:00:00Z", "2026-12-04T14:40:00Z", 2400)
+        p2 = make_recording("h2", "Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u062b\u0627\u0646\u064a",
+                            "2026-12-04T14:45:00Z", "2026-12-04T15:05:00Z", 1200)
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([p1, p2])).run()
+        self.assertEqual(counts["held"], 2)
+        self.assertEqual(counts["uploaded"], 0)
+
+    async def test_part2_does_not_confirm_via_other_group_part1(self):
+        # Group A's part 1 confirms — group B's part 2 (same time, other
+        # group with its own published 10:00 slot) must stay held.
+        p1_a, _ = self._nour_parts()
+        p2_b = make_recording("b2", "Friday - 15:00 - Other Group \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u062b\u0627\u0646\u064a",
+                              "2026-12-04T13:45:00Z", "2026-12-04T14:05:00Z", 1200)
+        snaps = nour_snapshots()
+        snaps.append({
+            "studentId": "s_other", "groupId": "g_other",
+            "student": {"name": "Omar Test", "groupName": "Other Group"},
+            "nextLessons": [{"date": "2026-12-04", "time": "10:00", "type": "group", "title": "Lektion"}],
+        })
+        store = FakeStore(snaps)
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([p1_a, p2_b])).run()
+        self.assertEqual(counts["uploaded"], 1)  # only group A's part 1
+        self.assertEqual(counts["held"], 1)      # group B's part 2
+        self.assertEqual(store.mirrors["b2"]["providers"]["telegram"]["status"], "held")
+
+    async def test_part2_does_not_confirm_via_other_date_part1(self):
+        # Same group, part 1 from a different date — not this lesson.
+        p1_old = make_recording("o1", "Friday - 15:00 - Nour und Linda \u2013 2026-11-27 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644",
+                                "2026-11-27T13:00:00Z", "2026-11-27T13:40:00Z", 2400)
+        _, p2 = self._nour_parts()
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([p1_old, p2])).run()
+        self.assertEqual(counts["held"], 1)
+        self.assertEqual(counts["uploaded"], 1)  # only the old part 1
+
+    async def test_part2_confirms_via_already_mirrored_sibling(self):
+        # Adam Ramy case: part 1 was uploaded by an earlier run (complete
+        # mirror) and is NOT in the Grain list anymore — the fallback scan
+        # of recent mirror docs finds it.
+        _, p2 = self._nour_parts()
+        store = FakeStore(nour_snapshots())
+        store.mirrors["p1"] = {
+            "title": "Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644",
+            "startDatetime": "2026-12-04T13:00:00Z",
+            "durationSeconds": 2400,
+            "providers": {"telegram": {
+                "status": "complete", "channelId": -1001000000001, "messageId": 3,
+                "url": "https://t.me/c/1000000001/3",
+            }},
+            "updatedAt": "2026-12-05T10:00:00Z",
+        }
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([p2])).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(counts["held"], 0)
+        self.assertEqual(store.mirrors["p2"]["providers"]["telegram"]["part"], 2)
+
+
+# ---------------------------------------------------------------------------
+# FEATURE 4 — weekday folders (Arabic titles, teacher's Telegram only)
+# ---------------------------------------------------------------------------
+
+class TestWeekdayFolders(unittest.TestCase):
+    def test_weekday_folder_titles(self):
+        self.assertEqual(tm.weekday_folder_title("Friday"), "الجمعة")
+        self.assertEqual(tm.weekday_folder_title("Saturday"), "السبت")
+        self.assertEqual(tm.weekday_folder_title("Sunday"), "الأحد")
+        self.assertEqual(tm.weekday_folder_title("Monday"), "الاثنين")
+        self.assertEqual(tm.weekday_folder_title("Tuesday"), "الثلاثاء")
+        self.assertEqual(tm.weekday_folder_title("Wednesday"), "الأربعاء")
+        self.assertEqual(tm.weekday_folder_title("Thursday"), "الخميس")
+        self.assertIsNone(tm.weekday_folder_title("Funday"))
+        self.assertIsNone(tm.weekday_folder_title(""))
+
+
+class TestWeekdayFoldersRunner(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.orig_download = stub_download(tm)
+        self.tmp = Path("/tmp/telegram-mirror-test")
+        self.tmp.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        tm.download_recording = self.orig_download
+
+    def _runner(self, store, gateway, grain, dry_run=False):
+        return tm.TelegramMirrorRunner(
+            store, gateway, grain, Path("/tmp"), self.tmp,
+            dry_run=dry_run, limit=10,
+        )
+
+    def _friday_rec(self):
+        return make_recording("g1", "Friday - 15:00 - Nour und Linda",
+                              "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400,
+                              zoom_id="999")
+
+    async def test_folder_created_on_channel_create(self):
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([self._friday_rec()])).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(counts["folders_set"], 1)
+        cid = next(iter(gateway.channels))
+        self.assertEqual(gateway.folders["الجمعة"]["peers"], [cid])
+        self.assertEqual(store.channels["g_nl"]["folderSet"], "Friday")
+
+    async def test_folder_existing_adds_peer_and_other_folders_untouched(self):
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        # Pre-existing folders on the teacher's account: Friday already
+        # holds another channel, and a "Family" folder exists.
+        gateway.folders["الجمعة"] = {"id": 3, "peers": [-1001000000099]}
+        gateway.folders["Family"] = {"id": 1, "peers": [-1001000000055]}
+        counts = await self._runner(store, gateway, FakeGrain([self._friday_rec()])).run()
+        self.assertEqual(counts["folders_set"], 1)
+        cid = next(iter(gateway.channels))
+        self.assertEqual(gateway.folders["الجمعة"]["id"], 3)  # same folder, not recreated
+        self.assertEqual(gateway.folders["الجمعة"]["peers"], [-1001000000099, cid])
+        self.assertEqual(gateway.folders["Family"], {"id": 1, "peers": [-1001000000055]})
+
+    async def test_folder_never_moves_channel_to_another_weekday(self):
+        # Run 1: Friday lesson files the channel under Friday.
+        snaps = nour_snapshots()
+        snaps[0]["nextLessons"].append(
+            {"date": "2026-12-05", "time": "15:00", "type": "group", "title": "Lektion"})
+        snaps[1]["nextLessons"].append(
+            {"date": "2026-12-05", "time": "15:00", "type": "group", "title": "Lektion"})
+        store = FakeStore(snaps)
+        gateway = FakeGateway()
+        await self._runner(store, gateway, FakeGrain([self._friday_rec()])).run()
+        cid = next(iter(gateway.channels))
+        self.assertEqual(store.channels["g_nl"]["folderSet"], "Friday")
+        # Run 2: a Saturday lesson of the SAME group confirms — the channel
+        # must stay in Friday, never move to Saturday.
+        sat = make_recording("g2", "Saturday - 15:00 - Nour und Linda",
+                             "2026-12-05T13:00:00Z", "2026-12-05T13:40:00Z", 2400,
+                             zoom_id="998")
+        counts2 = await self._runner(store, gateway, FakeGrain([sat])).run()
+        self.assertEqual(counts2["uploaded"], 1)
+        self.assertEqual(counts2["folders_set"], 0)
+        self.assertEqual(store.channels["g_nl"]["folderSet"], "Friday")
+        self.assertNotIn(cid, gateway.folders.get("السبت", {}).get("peers", []))
+
+    async def test_folder_backfills_existing_channel_from_mirror_weekday(self):
+        # Channel created by the pre-folder code (no folderSet): the sync
+        # pass files it by the weekday of its earliest complete mirror.
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        gateway.fail_folder_with = RuntimeError("folders not implemented yet")
+        await self._runner(store, gateway, FakeGrain([self._friday_rec()])).run()
+        cid = next(iter(gateway.channels))
+        self.assertNotIn("folderSet", store.channels["g_nl"])
+        gateway.fail_folder_with = None
+        counts = await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(counts["folders_set"], 1)
+        self.assertEqual(gateway.folders["الجمعة"]["peers"], [cid])
+        self.assertEqual(store.channels["g_nl"]["folderSet"], "Friday")
+
+    async def test_folder_backfill_falls_back_to_single_weekday_slot(self):
+        # No mirror docs at all (channel adopted from elsewhere): a group
+        # whose slots all fall on one weekday files under that weekday.
+        cid = -1001000000001
+        gateway = FakeGateway()
+        gateway.channels[cid] = {"title": "🎓 Deutsch · Nour und Linda", "protected": True}
+        store = FakeStore(nour_snapshots())
+        store.channels["g_nl"] = {
+            "ownerUid": "oGDnAuh9HMYRklNcfTmlGpkyT3r1", "groupId": "g_nl",
+            "groupName": "Nour und Linda", "channelId": cid, "families": {},
+        }
+        counts = await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(counts["folders_set"], 1)
+        self.assertEqual(gateway.folders["الجمعة"]["peers"], [cid])
+
+    async def test_folder_failure_does_not_fail_upload(self):
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        gateway.fail_folder_with = RuntimeError("dialog filters down")
+        counts = await self._runner(store, gateway, FakeGrain([self._friday_rec()])).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(counts["failed"], 0)
+        self.assertNotIn("folderSet", store.channels["g_nl"])
+        # Next run retries the folder.
+        gateway.fail_folder_with = None
+        counts2 = await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(counts2["folders_set"], 1)
+
+    async def test_saturday_recording_files_saturday_folder(self):
+        snaps = [{
+            "studentId": "s_adam", "groupId": "g_ar",
+            "student": {"name": "Adam Ramy", "groupName": "Adam Ramy und Mohamed Osama"},
+            "nextLessons": [{"date": "2026-12-05", "time": "21:00", "type": "group", "title": "Lektion"}],
+        }]
+        rec = make_recording("da89", "Saturday - 21:00 - Adam Ramy und Mohamed Osama",
+                             "2026-12-05T19:00:00Z", "2026-12-05T20:00:00Z", 3600)
+        store = FakeStore(snaps)
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([rec])).run()
+        self.assertEqual(counts["uploaded"], 1)
+        cid = next(iter(gateway.channels))
+        self.assertEqual(gateway.folders["السبت"]["peers"], [cid])
+        self.assertEqual(store.channels["g_ar"]["folderSet"], "Saturday")
+
+    async def test_dry_run_creates_no_folder(self):
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        await self._runner(store, gateway, FakeGrain([self._friday_rec()]), dry_run=True).run()
+        self.assertEqual(gateway.folders, {})
+        self.assertEqual(store.channels, {})
 
 
 if __name__ == "__main__":

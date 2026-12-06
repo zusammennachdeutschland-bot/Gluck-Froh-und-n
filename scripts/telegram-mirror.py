@@ -100,6 +100,24 @@ MAX_UPLOADS_PER_RUN = 10        # hourly runs: ~40 lessons/week, 10 covers Fri+S
 PART_1_MIN_SECONDS = 1800       # lone recording >= 30 min is part 1, else part 2
 CAPTION_MAX_CHARS = 1024
 CHANNEL_TITLE_PREFIX = "🎓 Deutsch · "
+CHANNEL_PHOTO_REL_PATH = "public/assets/brand/teacher-crest-logo.png"
+CHANNEL_PHOTO_FALLBACK_REL_PATH = "public/assets/brand/teacher-crest-logo.webp"
+# One Telegram chat folder per weekday (Arabic titles — the teacher's own
+# navigation). Dialog filters are per-account: they show ONLY on the
+# teacher's Telegram; parents never see them. A chat belongs in ONE
+# custom folder: a group with lessons on two weekdays keeps the weekday
+# of the recording that created its channel, and is never moved later.
+WEEKDAY_FOLDERS = {
+    "Friday": "الجمعة",
+    "Saturday": "السبت",
+    "Sunday": "الأحد",
+    "Monday": "الاثنين",
+    "Tuesday": "الثلاثاء",
+    "Wednesday": "الأربعاء",
+    "Thursday": "الخميس",
+}
+SUMMARY_MESSAGE_MAX_CHARS = 3500  # Telegram text cap is 4096; stay under it
+SUMMARY_RETRY_LIMIT = 20          # pending summaries posted per run, oldest first
 CHANNEL_ABOUT = (
     "Private Aufzeichnungen dieser Gruppe · Private lesson recordings for "
     "this group only. Bitte den Einladungslink nicht weitergeben. | "
@@ -207,6 +225,47 @@ def parse_mirror_since(value: str) -> datetime | None:
     return dt
 
 
+def parse_part_marker(title: str) -> int | None:
+    """1 / 2 when the Grain title carries the part suffix
+    " – {date} – الجزء الأول/الثاني" (en-dash separators — the suffix
+    Grain itself appends; cf. grainMirrorCommon PART_SUFFIX, which is
+    the em-dash suffix the YouTube mirror appends to ITS video titles).
+    None when the title carries no part marker (a lone recording has no
+    suffix at all, e.g. the Adam Ramy pilot title)."""
+    parts = str(title or "").split(" – ")
+    if len(parts) < 2:
+        return None
+    tail = parts[-1].strip()
+    if tail in ("الجزء الأول", "الجزء 1", "الجزء ١"):
+        return 1
+    if tail in ("الجزء الثاني", "الجزء 2", "الجزء ٢"):
+        return 2
+    return None
+
+
+def base_title(title: str) -> str:
+    """Grain title without the " – {date} – {part}" suffix: the lesson
+    identity shared by part 1 and part 2 of one lesson (their full titles
+    differ only in the part word)."""
+    return str(title or "").split(" – ")[0].strip()
+
+
+def find_part_siblings(recording: Recording, all_recordings: list[Recording]) -> list[Recording]:
+    """Same Cairo day + same base title (suffix stripped), excluding self.
+    Unlike find_siblings (full-title match), this pairs part 1 and part 2
+    of one lesson, whose titles differ in the part word only."""
+    day = cairo_date_string(recording.start_datetime)
+    base = base_title(recording.title).lower()
+    if not day or not base:
+        return []
+    return [
+        r for r in (all_recordings or [])
+        if r.id != recording.id
+        and cairo_date_string(r.start_datetime) == day
+        and base_title(r.title).lower() == base
+    ]
+
+
 def parse_group_name_from_title(title: str) -> str:
     """Group name from the standardized Grain title "{Weekday} - {HH:mm} -
     {GroupName}": everything after the second " - ". Grain appends a
@@ -257,6 +316,139 @@ def build_caption(recording: "Recording", part: int) -> str:
 
 def is_telegram_message_link(url: str) -> bool:
     return bool(re.match(r"^https://t\.me/c/\d+/\d+$", str(url or "").strip()))
+
+
+def resolve_channel_photo_path(repo_root: Path) -> Path | None:
+    """The teacher's logo for the channel photo, resolved relative to the
+    repo root (the Actions checkout). PNG first; the .webp fallback if the
+    PNG is ever missing. None when neither exists — the runner then skips
+    the photo instead of failing (a missing logo must never block an
+    upload)."""
+    for rel in (CHANNEL_PHOTO_REL_PATH, CHANNEL_PHOTO_FALLBACK_REL_PATH):
+        candidate = Path(repo_root) / rel
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def weekday_folder_title(weekday_en: str) -> str | None:
+    """Arabic folder title for an English weekday name (as returned by
+    cairo_weekday_time), or None for an unknown weekday."""
+    return WEEKDAY_FOLDERS.get(str(weekday_en or "").strip())
+
+
+def build_report_view(snapshots: list[dict]) -> dict[str, dict]:
+    """First snapshot per group (keyed by NORMALIZED group name) — the
+    runner's source for lesson summaries. All students in one group share
+    the same lesson report, so any of their snapshots carries the same
+    taught/homework text (only the per-student `done` flag differs, which
+    the summary never uses)."""
+    view: dict[str, dict] = {}
+    for snap in snapshots:
+        if not isinstance(snap, dict):
+            continue
+        group_name = str(snap.get("groupName") or "").strip()
+        if not group_name:
+            student = snap.get("student") or {}
+            group_name = str(student.get("groupName") or "").strip()
+        if not group_name:
+            continue
+        key = normalize_name(group_name)
+        if key not in view:
+            view[key] = snap
+    return view
+
+
+def find_lesson_summary(snapshot: dict | None, recording_date: str) -> tuple[str, str] | None:
+    """(what-was-explained, homework) for the lesson on `recording_date`
+    (YYYY-MM-DD, Cairo), from one published parent-portal snapshot — or
+    None when the report is not there yet / incomplete. Never invents
+    text: BOTH fields must be present and non-empty, and the homework row
+    must match the recording's date exactly.
+
+    Source fields (see parentPortalSnapshotPublisher.ts):
+      - explained = snapshot `taught` — resolveTaughtTodayTopic, i.e.
+        report.arabicTopicsExplained else lesson.topic; NEVER teacherNotes
+        (teacher-private notes are leak-guarded out of snapshots).
+      - homework = `openHomework` row whose `date` is the recording date,
+        `writtenText` = report.arabicHomeworkRequired ||
+        report.homeworkDescription (placeholders are already skipped by
+        the publisher).
+    `taught` is the NEWEST reported lesson's topic and carries no date of
+    its own, so it is only trusted when the snapshot's newest lesson with
+    a recording link is this recording's lesson (recordings[0].date ==
+    recording date). Otherwise it may belong to a newer lesson whose
+    report was saved first — and the summary stays unposted until a later
+    run can prove the match (the retry pass re-checks every run)."""
+    if not isinstance(snapshot, dict) or not recording_date:
+        return None
+    taught = str(snapshot.get("taught") or "").strip()
+    if not taught:
+        return None
+    homework = ""
+    for row in snapshot.get("openHomework") or []:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("date") or "") != recording_date:
+            continue
+        text = str(row.get("writtenText") or "").strip()
+        if text:
+            homework = text
+            break
+    if not homework:
+        return None
+    recordings = snapshot.get("recordings") or []
+    if not recordings or not isinstance(recordings[0], dict):
+        return None
+    if str(recordings[0].get("date") or "") != recording_date:
+        return None
+    return (taught, homework)
+
+
+def build_summary_message(group_name: str, recording_date: str,
+                          taught: str, homework: str) -> str:
+    """ONE short Arabic message, posted under the video. ONLY what was
+    explained + the homework — the builder never receives attendance,
+    evaluation, grades or payment data, so none of it can leak in."""
+    lines = [
+        f"📚 ملخص حصة {group_name} — {recording_date}",
+        f"ما تم شرحه: {taught}",
+        f"📝 الواجب: {homework}",
+    ]
+    return "\n".join(lines)[:SUMMARY_MESSAGE_MAX_CHARS]
+
+
+def _same_peer(a, b) -> bool:
+    """Same Telegram peer (channel): compare channel ids when available,
+    else plain equality (the fake gateway uses bare ints as peers)."""
+    a_id = getattr(a, "channel_id", None)
+    b_id = getattr(b, "channel_id", None)
+    if a_id is not None and b_id is not None:
+        return int(a_id) == int(b_id)
+    return a == b
+
+
+def _copy_dialog_filter(f, include_peers):
+    """Copy a DialogFilter with a new include_peers list, preserving every
+    other field (muted/read/archived exclusions, emoticon, colour, ...)."""
+    from telethon.tl.types import DialogFilter
+
+    return DialogFilter(
+        id=f.id, title=f.title,
+        pinned_peers=getattr(f, "pinned_peers", None),
+        include_peers=include_peers,
+        exclude_peers=getattr(f, "exclude_peers", None),
+        contacts=getattr(f, "contacts", None),
+        non_contacts=getattr(f, "non_contacts", None),
+        groups=getattr(f, "groups", None),
+        broadcasts=getattr(f, "broadcasts", None),
+        bots=getattr(f, "bots", None),
+        exclude_muted=getattr(f, "exclude_muted", None),
+        exclude_read=getattr(f, "exclude_read", None),
+        exclude_archived=getattr(f, "exclude_archived", None),
+        emoticon=getattr(f, "emoticon", None),
+        color=getattr(f, "color", None),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -317,9 +509,16 @@ def normalize_recording(raw: dict) -> Recording:
 
 
 def detect_part(recording: Recording, siblings: list[Recording]) -> int:
-    """Part detection — identical rule to grainMirrorCommon.detectPart.
-    Siblings present: earlier start = part 1, later = part 2.
-    No siblings: duration >= 30 min = part 1, < 30 min = part 2."""
+    """Part detection — identical rule to grainMirrorCommon.detectPart,
+    plus the Grain title's own part marker, which is authoritative when
+    present (the marker survives even when a part 2 runs longer than
+    30 min, which would fool the duration fallback).
+    Marker present: it decides. Siblings present: earlier start = part 1,
+    later = part 2. No siblings: duration >= 30 min = part 1, < 30 min
+    = part 2."""
+    marker = parse_part_marker(recording.title)
+    if marker in (1, 2):
+        return marker
     group = [r for r in [recording, *siblings] if r]
     if len(group) >= 2:
         def start_ms(r: Recording) -> float:
@@ -762,6 +961,75 @@ class TelegramGateway:
 
         await self._client(EditTitleRequest(channel_id, title))
 
+    async def set_channel_photo(self, channel_id: int, photo_path: str) -> None:
+        """Set the channel photo to the teacher's logo. The file is
+        uploaded first, then set as the channel photo."""
+        from telethon.tl.functions.channels import EditPhotoRequest
+        from telethon.tl.types import InputChatUploadedPhoto
+
+        uploaded = await self._client.upload_file(photo_path)
+        await self._client(
+            EditPhotoRequest(channel=channel_id, photo=InputChatUploadedPhoto(file=uploaded))
+        )
+
+    async def send_message(self, channel_id: int, text: str) -> int:
+        """Post a text message to the channel. Returns the message id."""
+        msg = await self._client.send_message(channel_id, text)
+        return int(msg.id)
+
+    async def has_message_with_text(self, channel_id: int, text: str, limit: int = 20) -> bool:
+        """True when the channel's recent messages already contain this
+        exact text — the crash-recovery check for the lesson summary: a
+        previous run may have sent the message but died before writing
+        the summaryPosted flag. Exact match is safe because the summary
+        text is deterministic from (group, date, explained, homework)."""
+        messages = await self._client.get_messages(channel_id, limit=limit)
+        for m in messages or []:
+            body = getattr(m, "text", None)
+            if body is None:
+                body = getattr(m, "message", "") or ""
+            if body == text:
+                return True
+        return False
+
+    async def add_channel_to_folder(self, channel_id: int, folder_title: str) -> bool:
+        """Add the channel to the teacher's folder (folder_title),
+        creating the folder if it does not exist. Dialog filters are
+        per-account (the teacher's Telegram only). ONLY the filter whose
+        title matches is ever updated, and only by adding this peer — the
+        teacher's other folders are never deleted, renamed or rewritten.
+        Returns True when the folder now contains the channel."""
+        from telethon.tl.functions.messages import (
+            GetDialogFiltersRequest,
+            UpdateDialogFilterRequest,
+        )
+        from telethon.tl.types import DialogFilter
+
+        result = await self._client(GetDialogFiltersRequest())
+        filters = getattr(result, "filters", result) or []
+        target = None
+        max_id = 0
+        for f in filters:
+            fid = getattr(f, "id", None)
+            if isinstance(fid, int):
+                max_id = max(max_id, fid)
+            if isinstance(f, DialogFilter) and getattr(f, "title", None) == folder_title:
+                target = f
+        peer = await self._client.get_input_entity(channel_id)
+        if target is not None:
+            peers = list(target.include_peers or [])
+            if any(_same_peer(p, peer) for p in peers):
+                return True  # already in the folder
+            peers.append(peer)
+            await self._client(UpdateDialogFilterRequest(
+                id=target.id, filter=_copy_dialog_filter(target, peers)
+            ))
+            return True
+        new_id = max_id + 1
+        new_filter = DialogFilter(id=new_id, title=folder_title, include_peers=[peer])
+        await self._client(UpdateDialogFilterRequest(id=new_id, filter=new_filter))
+        return True
+
     async def list_importers(self, channel_id: int) -> list[dict]:
         """Who joined via which invite link (best effort — used to remove
         a leaving student's parents). Returns [{user_id, invite_link}]."""
@@ -858,20 +1126,24 @@ class TelegramMirrorRunner:
         self.dry_run = dry_run
         self.limit = limit
         self.mirror_since = mirror_since  # pilot floor (None = no floor)
+        self._recent_mirrors_cache: list[dict] | None = None
         self.counts = {
             "listed": 0, "confirmed": 0, "uploaded": 0, "skipped": 0,
             "held": 0, "failed": 0, "channels_created": 0, "invites_created": 0,
+            "photos_set": 0, "summaries_posted": 0, "folders_set": 0,
         }
 
     async def run(self, recording_id: str | None = None) -> dict:
         # Counts are per-run (a runner object may run twice in tests; a
         # GitHub run creates one runner and runs once).
         self.counts = {key: 0 for key in self.counts}
+        self._recent_mirrors_cache = None
         if not self.store.telegram_enabled():
             log("Telegram mirror paused by mirror_settings/provider.telegramEnabled=false — nothing to do")
             return self.counts
         snapshots = self.store.list_snapshots()
         schedule_view = build_schedule_view(snapshots)
+        report_view = build_report_view(snapshots)
         log(f"Schedule view: {len(schedule_view)} group(s) from {len(snapshots)} snapshot(s)")
         now = datetime.now(timezone.utc)
         floor = self.mirror_since
@@ -945,7 +1217,7 @@ class TelegramMirrorRunner:
                 log(f"Run upload limit reached ({self.limit}) — remaining deferred to the next hourly run")
                 break
             try:
-                await self._process_one(rec, schedule_view, now, candidates)
+                await self._process_one(rec, schedule_view, now, candidates, report_view)
             except FloodWait as e:
                 log(f"FloodWait ({e.seconds}s) — stopping uploads for this run; next hourly run retries")
                 self.counts["failed"] += 1
@@ -974,6 +1246,13 @@ class TelegramMirrorRunner:
                 log("FloodWait during channel sync — stopping; next run retries")
             except Exception as e:
                 log(f"Channel sync failed (uploads already done): {sanitize_log_text(str(e))[:200]}")
+            # Summary retry/backfill pass: videos whose report was saved
+            # after the upload (or uploaded by the pre-summary code) get
+            # their one summary once the report exists.
+            try:
+                await self._post_pending_summaries(report_view)
+            except Exception as e:
+                log(f"Summary retry failed (uploads already done): {sanitize_log_text(str(e))[:200]}")
         return self.counts
 
     def _adopt_channel_key(self, key: str, group_name: str) -> str:
@@ -1012,6 +1291,16 @@ class TelegramMirrorRunner:
             if not doc or not doc.get("channelId"):
                 continue
             channel_id = int(doc["channelId"])
+            # Backfill: channels created by the pre-photo code get the
+            # teacher's logo once (flagged in the doc; never overwritten).
+            await self._ensure_channel_photo(group_key, channel_id, doc, entry.group_name)
+            # Backfill: channels created by the pre-folder code get filed
+            # in their weekday folder once (never moved later).
+            weekday_en = self._weekday_for_existing_channel(channel_id, entry)
+            if weekday_en:
+                await self._ensure_channel_folder(
+                    group_key, channel_id, doc, entry.group_name, weekday_en
+                )
             changed = False
             if str(doc.get("groupName") or "") != entry.group_name:
                 await self.gateway.rename_channel(channel_id, build_channel_title(entry.group_name))
@@ -1050,8 +1339,262 @@ class TelegramMirrorRunner:
                 doc["updatedAt"] = self.store.server_timestamp()
                 self.store.write_channel(group_key, doc)
 
+    async def _ensure_channel_photo(self, group_key: str, channel_id: int,
+                                    channel_doc: dict | None, group_name: str) -> bool:
+        """Set the channel photo to the teacher's logo, ONCE per channel.
+        The telegram_channels doc carries a photoSet flag: when it is set
+        the photo is never touched again, so a photo the teacher set
+        manually by hand is never overwritten. A missing logo file or a
+        failed set is logged and ignored — the photo must NEVER fail an
+        upload (or a sync pass). Returns True when the photo was set."""
+        if self.dry_run:
+            return False
+        if (channel_doc or {}).get("photoSet"):
+            return False
+        photo_path = resolve_channel_photo_path(self.repo_root)
+        if photo_path is None:
+            log("Channel photo file not found in the repo checkout — skipping photo")
+            return False
+        try:
+            await self.gateway.set_channel_photo(channel_id, str(photo_path))
+        except Exception as e:
+            log(f"Channel photo failed for \"{group_name}\" — upload continues: "
+                f"{sanitize_log_text(str(e))[:200]}")
+            return False
+        self.store.write_channel(group_key, {
+            "photoSet": True,
+            "updatedAt": self.store.server_timestamp(),
+        })
+        self.counts["photos_set"] += 1
+        log(f"Set channel photo for \"{group_name}\"")
+        return True
+
+    async def _ensure_channel_folder(self, group_key: str, channel_id: int,
+                                     channel_doc: dict | None, group_name: str,
+                                     weekday_en: str | None) -> bool:
+        """File the channel in the teacher's weekday folder (Arabic title),
+        ONCE per channel. The telegram_channels doc records folderSet =
+        the English weekday the channel was filed under; a channel is
+        never moved to another folder later (a group with lessons on two
+        weekdays keeps the weekday of the recording that created it).
+        Folder failures never fail an upload (or a sync pass). Returns
+        True when the channel was filed."""
+        if self.dry_run:
+            return False
+        title = weekday_folder_title(weekday_en) if weekday_en else None
+        if not title:
+            return False
+        if (channel_doc or {}).get("folderSet"):
+            return False  # already filed — never move it
+        try:
+            await self.gateway.add_channel_to_folder(channel_id, title)
+        except Exception as e:
+            log(f"Channel folder failed for \"{group_name}\" — upload continues: "
+                f"{sanitize_log_text(str(e))[:200]}")
+            return False
+        self.store.write_channel(group_key, {
+            "folderSet": weekday_en,
+            "updatedAt": self.store.server_timestamp(),
+        })
+        self.counts["folders_set"] += 1
+        log(f"Added channel for \"{group_name}\" to folder \"{title}\"")
+        return True
+
+    def _weekday_for_existing_channel(self, channel_id: int, entry: GroupSchedule) -> str | None:
+        """Weekday for backfilling a channel created by the pre-folder
+        code: the weekday of its EARLIEST complete Telegram mirror (the
+        recording that created the channel). Falls back to the group's
+        schedule when every slot falls on the same weekday; when the group
+        meets on several weekdays and no mirror exists yet, None — the
+        next upload files it by its own recording's weekday."""
+        best: tuple[str, str] | None = None
+        for doc in self._recent_mirror_docs():
+            tg = (doc.get("providers") or {}).get("telegram") or {}
+            try:
+                if int(tg.get("channelId") or 0) != int(channel_id):
+                    continue
+            except (TypeError, ValueError):
+                continue
+            if tg.get("status") != "complete":
+                continue
+            start = str(doc.get("startDatetime") or "")
+            weekday, _ = cairo_weekday_time(start)
+            if not weekday:
+                continue
+            if best is None or start < best[0]:
+                best = (start, weekday)
+        if best is not None:
+            return best[1]
+        weekdays = {w for (w, _t) in (entry.slots or set())}
+        if len(weekdays) == 1:
+            return next(iter(weekdays))
+        return None
+
+    async def _post_lesson_summary(self, rec: Recording, channel_id: int,
+                                   report_view: dict | None) -> bool:
+        """Post the ONE short Arabic lesson summary (what was explained +
+        homework, from the lesson report the teacher already saved) under
+        the video that was just uploaded. Returns True when the summary is
+        posted (or already was). Never raises — a summary failure must
+        never fail the upload that already succeeded.
+
+        Exactly-once, per recording: the mirror doc carries summaryPosted.
+        The flag is written only AFTER a successful send, so a failed send
+        leaves it unset and the next run retries. A crash between a
+        successful send and the flag write is caught by the content check:
+        has_message_with_text finds the already-posted text and only marks
+        the flag, so the message is never posted twice."""
+        if self.dry_run:
+            return False
+        try:
+            mirror = self.store.get_mirror(rec.id) or {}
+            providers = dict(mirror.get("providers") or {})
+            tg = dict(providers.get("telegram") or {})
+            if tg.get("summaryPosted"):
+                return True
+            snapshot = (report_view or {}).get(normalize_name(rec.group_name))
+            date = cairo_date_string(rec.start_datetime)
+            found = find_lesson_summary(snapshot, date) if snapshot else None
+            if not found:
+                log(f"No lesson summary yet for {rec.id} "
+                    "(report not saved or incomplete) — will retry next run")
+                return False
+            taught, homework = found
+            text = build_summary_message(rec.group_name, date, taught, homework)
+            sent = False
+            try:
+                if await self.gateway.has_message_with_text(channel_id, text):
+                    # A previous run sent it but crashed before flagging it.
+                    log(f"Lesson summary already in channel for {rec.id} — marking posted")
+                else:
+                    await self.gateway.send_message(channel_id, text)
+                    sent = True
+                    log(f"Posted lesson summary for {rec.id}")
+            except Exception as e:
+                log(f"Lesson summary failed for {rec.id} (will retry next run): "
+                    f"{sanitize_log_text(str(e))[:200]}")
+                return False
+            tg["summaryPosted"] = True
+            providers["telegram"] = tg
+            self.store.write_mirror(rec.id, {"providers": providers})
+            if sent:
+                self.counts["summaries_posted"] += 1
+            return True
+        except Exception as e:
+            log(f"Lesson summary failed for {rec.id}: {sanitize_log_text(str(e))[:200]}")
+            return False
+
+    async def _post_pending_summaries(self, report_view: dict | None) -> None:
+        """Retry/backfill pass: mirrors whose video is complete but whose
+        summary was never posted — the report was saved after the upload,
+        or the video was uploaded by the pre-summary code (e.g. the
+        rollout's first runs). Posts at most SUMMARY_RETRY_LIMIT per run,
+        oldest first (list_recent_mirrors is newest-first, so iterate in
+        reverse). Skipped in dry-run."""
+        if self.dry_run:
+            return
+        posted = 0
+        docs = self.store.list_recent_mirrors(limit=200)
+        for doc in reversed(docs):
+            if posted >= SUMMARY_RETRY_LIMIT:
+                break
+            gid = str(doc.get("_id") or doc.get("grainRecordingId") or "")
+            if not gid:
+                continue
+            providers = doc.get("providers") or {}
+            tg = providers.get("telegram") or {}
+            if tg.get("status") != "complete" or not is_telegram_message_link(
+                str(tg.get("url") or "")
+            ):
+                continue
+            if tg.get("summaryPosted"):
+                continue
+            channel_id = tg.get("channelId")
+            if not channel_id:
+                continue
+            title = str(doc.get("title") or "")
+            rec = Recording(
+                id=gid, title=title,
+                group_name=parse_group_name_from_title(title),
+                start_datetime=str(doc.get("startDatetime") or ""),
+                duration_seconds=int(doc.get("durationSeconds") or 0),
+            )
+            if await self._post_lesson_summary(rec, int(channel_id), report_view):
+                posted += 1
+        if posted:
+            log(f"Posted {posted} pending lesson summar{'y' if posted == 1 else 'ies'}")
+
+    def _recent_mirror_docs(self) -> list[dict]:
+        """Recent mirror docs, fetched once per run and cached (the seed
+        and the sibling check both need them; one Firestore query)."""
+        if self._recent_mirrors_cache is None:
+            try:
+                self._recent_mirrors_cache = self.store.list_recent_mirrors(limit=200)
+            except Exception:
+                self._recent_mirrors_cache = []
+        return self._recent_mirrors_cache
+
+    def _sibling_part1_confirmed(self, rec: Recording, schedule_view,
+                                 now: datetime, all_recordings: list[Recording]
+                                 ) -> tuple[bool, str]:
+        """Part-2 sibling confirmation (dry-run #5 finding, 2026-12-06):
+        Zoom free cuts each lesson at 40 min, so part 2 starts ~40+ min
+        after the lesson slot — the ±15 min slot tolerance can never
+        confirm it, and parents would only ever get part 1. A part 2
+        confirms when its part-1 sibling — SAME group, SAME Cairo date,
+        SAME base title, part marker 1 — either confirms by the normal
+        trigger in this run, or already has a complete Telegram mirror
+        from an earlier run. The link is group + date + the part marker
+        from the title, NEVER time proximity alone: a part-2 start at
+        slot+45 sits within 15 min of the NEXT lesson's slot, so widening
+        the tolerance would mis-assign it to the next lesson. A part 2
+        with no confirmed part-1 sibling stays held. Returns
+        (confirmed, evidence) — the evidence names the sibling recording
+        id and how it confirmed, for the log line."""
+        if parse_part_marker(rec.title) != 2:
+            return (False, "")
+        day = cairo_date_string(rec.start_datetime)
+        base = base_title(rec.title).lower()
+        if not day or not base:
+            return (False, "")
+        # (a) Sibling in this run's queue: mirror already complete, or it
+        # confirms by the normal trigger (zoom-id / slot / title).
+        for sib in find_part_siblings(rec, all_recordings):
+            if parse_part_marker(sib.title) != 1:
+                continue
+            mirror = self.store.get_mirror(sib.id) or {}
+            tg = (mirror.get("providers") or {}).get("telegram") or {}
+            if tg.get("status") == "complete" and is_telegram_message_link(
+                str(tg.get("url") or "")
+            ):
+                return (True, f"part-1 sibling {sib.id} already mirrored")
+            decision, reason = confirm_session(sib, schedule_view, now)
+            if decision == "confirmed":
+                return (True, f"part-1 sibling {sib.id} confirmed ({reason})")
+        # (b) Sibling older than the 48h Grain window: not in the queue
+        # (complete mirrors are skipped from the seed), so look for its
+        # complete mirror doc directly — same base title + same date +
+        # part marker 1.
+        for doc in self._recent_mirror_docs():
+            title = str(doc.get("title") or "")
+            if parse_part_marker(title) != 1:
+                continue
+            if base_title(title).lower() != base:
+                continue
+            start = str(doc.get("startDatetime") or "")
+            if cairo_date_string(start) != day:
+                continue
+            providers = doc.get("providers") or {}
+            tg = providers.get("telegram") or {}
+            if tg.get("status") == "complete" and is_telegram_message_link(
+                str(tg.get("url") or "")
+            ):
+                gid = str(doc.get("_id") or doc.get("grainRecordingId") or "")
+                return (True, f"part-1 sibling {gid} already mirrored")
+        return (False, "")
+
     async def _process_one(self, rec: Recording, schedule_view, now: datetime,
-                           all_recordings: list[Recording]) -> None:
+                           all_recordings: list[Recording], report_view: dict | None = None) -> None:
         # --- idempotency: never re-upload a complete mirror ----------------
         mirror = self.store.get_mirror(rec.id) or {}
         providers = dict(mirror.get("providers") or {})
@@ -1094,6 +1637,17 @@ class TelegramMirrorRunner:
             log(f"Skip {rec.id} — session not ended yet ({reason})")
             self.counts["skipped"] += 1
             return
+        if decision == "held" and reason == "schedule-unconfirmed":
+            # Part 2 of a lesson starts ~40+ min after the slot (Zoom
+            # 40-min cut) — no tolerance window can confirm it without
+            # mis-assigning it to the next lesson. Its part-1 sibling is
+            # the proof instead (group + date + part marker, never time
+            # proximity alone). A part 2 with no confirmed sibling stays held.
+            sibling_ok, sibling_evidence = self._sibling_part1_confirmed(
+                rec, schedule_view, now, all_recordings
+            )
+            if sibling_ok:
+                decision, reason = "confirmed", f"sibling-part-1 ({sibling_evidence})"
         if decision == "held":
             detail = hold_detail(rec, schedule_view, reason)
             log(f"Hold {rec.id} — session unconfirmed ({reason})"
@@ -1141,6 +1695,18 @@ class TelegramMirrorRunner:
             self.counts["channels_created"] += 1
             log(f"Created private channel for \"{rec.group_name}\"")
             channel_doc = self.store.get_channel(key) or {}
+
+        # Channel photo = the teacher's logo, once per channel (also
+        # backfills channels the pre-photo code created; never overwrites
+        # a photo the teacher set manually — see _ensure_channel_photo).
+        await self._ensure_channel_photo(key, channel_id, channel_doc or {}, rec.group_name)
+        # Weekday folder: the channel is filed under the weekday of the
+        # recording that created it (Arabic folder title, teacher's
+        # Telegram only). Never moved later — see _ensure_channel_folder.
+        weekday_en, _ = cairo_weekday_time(rec.start_datetime)
+        await self._ensure_channel_folder(
+            key, channel_id, channel_doc or {}, rec.group_name, weekday_en
+        )
 
         # --- per-family invite links (usage_limit=2) ------------------------
         families = dict((channel_doc or {}).get("families") or {})
@@ -1223,6 +1789,11 @@ class TelegramMirrorRunner:
                 dest.unlink(missing_ok=True)
             except OSError:
                 pass
+
+        # Lesson summary: one short Arabic message under the video (what
+        # was explained + homework, from the saved report). Best effort —
+        # it never fails the upload, and the retry pass picks it up later.
+        await self._post_lesson_summary(rec, channel_id, report_view)
 
 
 # ---------------------------------------------------------------------------
