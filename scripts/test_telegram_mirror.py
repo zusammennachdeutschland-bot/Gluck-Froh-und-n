@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Unit tests for scripts/telegram-mirror.py.
 
-Stdlib only — no Telethon, no google-cloud-firestore, no network. The
-runner is tested through fakes: FakeStore (in-memory Firestore),
+Stdlib only, except the real-DialogFilter regression class at the end,
+which constructs the REAL Telethon DialogFilter (skipped when telethon
+is not installed — the GitHub workflow installs telethon==1.45.0, and
+the scratch venv used to run this suite locally has it too). The runner
+is tested through fakes: FakeStore (in-memory Firestore),
 FakeGateway (in-memory TelegramGateway), FakeGrain (canned recordings),
 and a stubbed download_recording (no node, no Grain).
 
@@ -21,6 +24,19 @@ SPEC = importlib.util.spec_from_file_location("telegram_mirror", HERE / "telegra
 tm = importlib.util.module_from_spec(SPEC)
 sys.modules["telegram_mirror"] = tm  # dataclasses resolve types via sys.modules
 SPEC.loader.exec_module(tm)
+
+try:
+    # Real Telethon classes, for the DialogFilter regression tests only.
+    # The rest of the suite stays stdlib-only and runs without telethon.
+    from telethon.tl.types import (
+        DialogFilter as RealDialogFilter,
+        InputPeerChannel as RealInputPeerChannel,
+        TextWithEntities as RealTextWithEntities,
+    )
+    REAL_TELETHON = True
+except ImportError:  # pragma: no cover - telethon installed by the workflow
+    RealDialogFilter = RealInputPeerChannel = RealTextWithEntities = None
+    REAL_TELETHON = False
 
 
 # ---------------------------------------------------------------------------
@@ -179,6 +195,38 @@ class FakeGrain:
     def list_recordings(self, after_datetime):
         self.last_after = after_datetime
         return list(self.recordings)
+
+
+class _DialogFiltersResult:
+    """Stands in for Telethon's DialogFilters result (has .filters)."""
+
+    def __init__(self, filters):
+        self.filters = list(filters)
+
+
+class FakeTelethonClient:
+    """Stands in for a real Telethon client, for the real-gateway
+    DialogFilter regression tests: answers GetDialogFiltersRequest with
+    canned REAL DialogFilter objects, records UpdateDialogFilterRequest,
+    resolves entities to REAL InputPeerChannel objects."""
+
+    def __init__(self, filters=None):
+        self.filters = list(filters or [])
+        self.updates = []  # UpdateDialogFilterRequest objects received
+        self.peer = None
+
+    async def __call__(self, request):
+        name = type(request).__name__
+        if name == "GetDialogFiltersRequest":
+            return _DialogFiltersResult(self.filters)
+        if name == "UpdateDialogFilterRequest":
+            self.updates.append(request)
+            return None
+        raise AssertionError(f"unexpected Telethon request: {name}")
+
+    async def get_input_entity(self, channel_id):
+        self.peer = RealInputPeerChannel(channel_id=channel_id, access_hash=0)
+        return self.peer
 
 
 def make_recording(rid, title, start, end, duration, zoom_id=""):
@@ -1246,6 +1294,143 @@ class TestWeekdayFoldersRunner(unittest.IsolatedAsyncioTestCase):
         await self._runner(store, gateway, FakeGrain([self._friday_rec()]), dry_run=True).run()
         self.assertEqual(gateway.folders, {})
         self.assertEqual(store.channels, {})
+
+
+# FEATURE 4 — real DialogFilter regression (live run #6, 2026-12-06 23:12)
+# ---------------------------------------------------------------------------
+# Every folder operation failed with "DialogFilter.__init__() missing 2
+# required positional arguments: 'pinned_peers' and 'exclude_peers'" —
+# folders_set 0, uploads unaffected. The mocked FakeGateway never
+# validated the real Telethon constructor signature, so the bug shipped.
+# These tests drive the REAL TelegramGateway.add_channel_to_folder with
+# the REAL telethon.tl.types.DialogFilter class and prove the exact
+# request it would send serializes. Skipped when telethon is absent.
+
+@unittest.skipUnless(REAL_TELETHON, "telethon not installed")
+class TestRealDialogFilterConstruction(unittest.IsolatedAsyncioTestCase):
+    def _gateway(self, filters):
+        client = FakeTelethonClient(filters)
+        return tm.TelegramGateway(client), client
+
+    def _real_folder(self, fid, title, peers=None, **kw):
+        return RealDialogFilter(
+            id=fid,
+            title=RealTextWithEntities(text=title, entities=[]),
+            pinned_peers=[],
+            include_peers=list(peers or []),
+            exclude_peers=[],
+            **kw,
+        )
+
+    async def test_new_folder_constructs_real_serializable_filter(self):
+        # No folders on the account: the create path is the exact live
+        # failure — the old code raised TypeError here, before any send.
+        gateway, client = self._gateway([])
+        self.assertTrue(await gateway.add_channel_to_folder(-1001000000001, "الجمعة"))
+        self.assertEqual(len(client.updates), 1)
+        req = client.updates[0]
+        self.assertEqual(req.id, 1)  # max_id 0 + 1
+        f = req.filter
+        self.assertIsInstance(f, RealDialogFilter)
+        self.assertEqual(f.title.text, "الجمعة")
+        self.assertIsInstance(f.title, RealTextWithEntities)
+        self.assertEqual(f.pinned_peers, [])
+        self.assertEqual(f.exclude_peers, [])
+        self.assertEqual(len(f.include_peers), 1)
+        self.assertEqual(f.include_peers[0].channel_id, -1001000000001)
+        # The exact request the client would send must serialize: a
+        # bare-str title has no _bytes() and fails at send time.
+        self.assertIsInstance(req._bytes(), bytes)
+
+    async def test_existing_folder_found_by_text_with_entities_title(self):
+        # The server returns titles as TextWithEntities — a direct ==
+        # against a str is always False, so without the .text extraction
+        # the folder would never be found and would be recreated.
+        existing = self._real_folder(
+            3, "الجمعة",
+            peers=[RealInputPeerChannel(channel_id=-1001000000099, access_hash=0)],
+        )
+        gateway, client = self._gateway([existing])
+        self.assertTrue(await gateway.add_channel_to_folder(-1001000000001, "الجمعة"))
+        self.assertEqual(len(client.updates), 1)
+        req = client.updates[0]
+        self.assertEqual(req.id, 3)  # same folder, not recreated
+        self.assertEqual(len(req.filter.include_peers), 2)
+        self.assertEqual(
+            {p.channel_id for p in req.filter.include_peers},
+            {-1001000000099, -1001000000001},
+        )
+        self.assertIsInstance(req._bytes(), bytes)
+
+    async def test_channel_already_in_folder_sends_no_update(self):
+        existing = self._real_folder(
+            3, "الجمعة",
+            peers=[RealInputPeerChannel(channel_id=-1001000000001, access_hash=0)],
+        )
+        gateway, client = self._gateway([existing])
+        self.assertTrue(await gateway.add_channel_to_folder(-1001000000001, "الجمعة"))
+        self.assertEqual(client.updates, [])
+
+    async def test_other_folders_never_touched(self):
+        friday = self._real_folder(3, "الجمعة")
+        family = self._real_folder(
+            1, "Family",
+            peers=[RealInputPeerChannel(channel_id=-1001000000055, access_hash=0)],
+        )
+        gateway, client = self._gateway([friday, family])
+        await gateway.add_channel_to_folder(-1001000000001, "الجمعة")
+        self.assertEqual(len(client.updates), 1)
+        self.assertEqual(client.updates[0].id, 3)
+
+    def test_old_construction_raises_type_error(self):
+        # Documents the live run #6 failure verbatim: the pre-fix call
+        # omitted the required pinned/exclude_peers arguments.
+        with self.assertRaises(TypeError):
+            RealDialogFilter(id=1, title="الجمعة", include_peers=[])
+
+    def test_plain_str_title_fails_to_serialize(self):
+        # Documents the second latent bug: even with the peer lists
+        # supplied, a bare-str title has no _bytes() and fails at send.
+        f = RealDialogFilter(
+            id=1, title="الجمعة", pinned_peers=[],
+            include_peers=[], exclude_peers=[],
+        )
+        with self.assertRaises(AttributeError):
+            f._bytes()
+
+    def test_filter_title_text_extracts_text_with_entities(self):
+        self.assertEqual(
+            tm._filter_title_text(RealTextWithEntities(text="الجمعة", entities=[])),
+            "الجمعة",
+        )
+        self.assertEqual(tm._filter_title_text("الجمعة"), "الجمعة")
+        self.assertEqual(tm._filter_title_text(None), "")
+
+    def test_copy_dialog_filter_preserves_real_filter(self):
+        original = self._real_folder(
+            3, "الجمعة",
+            peers=[],
+            exclude_muted=True, emoticon="📚",
+        )
+        original.pinned_peers = [
+            RealInputPeerChannel(channel_id=-1001000000099, access_hash=0)
+        ]
+        original.exclude_peers = [
+            RealInputPeerChannel(channel_id=-1001000000055, access_hash=0)
+        ]
+        copied = tm._copy_dialog_filter(
+            original,
+            [RealInputPeerChannel(channel_id=-1001000000001, access_hash=0)],
+        )
+        self.assertIsInstance(copied, RealDialogFilter)
+        self.assertEqual(copied.id, 3)
+        self.assertEqual(copied.title.text, "الجمعة")
+        self.assertEqual(len(copied.include_peers), 1)
+        self.assertEqual(len(copied.pinned_peers), 1)
+        self.assertEqual(len(copied.exclude_peers), 1)
+        self.assertTrue(copied.exclude_muted)
+        self.assertEqual(copied.emoticon, "📚")
+        self.assertIsInstance(copied._bytes(), bytes)
 
 
 if __name__ == "__main__":

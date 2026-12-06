@@ -428,6 +428,17 @@ def _same_peer(a, b) -> bool:
     return a == b
 
 
+def _filter_title_text(title) -> str:
+    """Plain text of a DialogFilter title. The server returns a
+    TextWithEntities object, never a bare str — comparing it directly
+    with == against a str is always False, so without this the folder
+    would never be found and would be recreated on every run."""
+    text = getattr(title, "text", None)
+    if isinstance(text, str):
+        return text
+    return title if isinstance(title, str) else ""
+
+
 def _copy_dialog_filter(f, include_peers):
     """Copy a DialogFilter with a new include_peers list, preserving every
     other field (muted/read/archived exclusions, emoticon, colour, ...)."""
@@ -446,6 +457,7 @@ def _copy_dialog_filter(f, include_peers):
         exclude_muted=getattr(f, "exclude_muted", None),
         exclude_read=getattr(f, "exclude_read", None),
         exclude_archived=getattr(f, "exclude_archived", None),
+        title_noanimate=getattr(f, "title_noanimate", None),
         emoticon=getattr(f, "emoticon", None),
         color=getattr(f, "color", None),
     )
@@ -1003,7 +1015,7 @@ class TelegramGateway:
             GetDialogFiltersRequest,
             UpdateDialogFilterRequest,
         )
-        from telethon.tl.types import DialogFilter
+        from telethon.tl.types import DialogFilter, TextWithEntities
 
         result = await self._client(GetDialogFiltersRequest())
         filters = getattr(result, "filters", result) or []
@@ -1013,7 +1025,9 @@ class TelegramGateway:
             fid = getattr(f, "id", None)
             if isinstance(fid, int):
                 max_id = max(max_id, fid)
-            if isinstance(f, DialogFilter) and getattr(f, "title", None) == folder_title:
+            if isinstance(f, DialogFilter) and _filter_title_text(
+                getattr(f, "title", None)
+            ) == folder_title:
                 target = f
         peer = await self._client.get_input_entity(channel_id)
         if target is not None:
@@ -1026,7 +1040,17 @@ class TelegramGateway:
             ))
             return True
         new_id = max_id + 1
-        new_filter = DialogFilter(id=new_id, title=folder_title, include_peers=[peer])
+        # Telethon 1.45.0 DialogFilter requires pinned_peers and
+        # exclude_peers (no defaults) and a TextWithEntities title — a
+        # bare str has no _bytes() and fails at send time. Omitting the
+        # two peer lists raised TypeError in live run #6 (folders_set 0).
+        new_filter = DialogFilter(
+            id=new_id,
+            title=TextWithEntities(text=folder_title, entities=[]),
+            pinned_peers=[],
+            include_peers=[peer],
+            exclude_peers=[],
+        )
         await self._client(UpdateDialogFilterRequest(id=new_id, filter=new_filter))
         return True
 
