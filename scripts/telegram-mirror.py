@@ -1,0 +1,1197 @@
+#!/usr/bin/env python3
+"""
+Telegram mirror (Server 3) — Grain recordings -> per-group private Telegram channels.
+
+WHAT IT DOES (hourly GitHub Actions job, fully self-sustained, NO AI in the
+video pipeline — the automation alone creates channels, uploads and invites):
+  1. Lists new Grain recordings (the source of truth for WHAT to upload).
+  2. Confirms each recording is a finished session (CALENDAR/ZOOM-AWARE
+     trigger — see confirm_session()): a recording only uploads when the
+     session actually happened per the teacher's schedule/Zoom evidence.
+  3. Resolves (or auto-creates) the group's private Telegram channel,
+     turns Restrict Saving Content ON, and creates one per-family invite
+     link (usage_limit=2).
+  4. Downloads the mp4 via the existing Node download step
+     (scripts/telegram-download.mjs -> grainMirrorCommon.downloadRecording)
+     and uploads it with Telethon (MTProto user session — NOT a bot; the
+     Bot API caps video uploads at 50 MB and lessons are 60-100 MB).
+  5. Writes the message link to Firestore recording_mirrors/{grainId}
+     (providers.telegram) so the parent portal can show a "Watch on
+     Telegram" button, and the channel mapping to telegram_channels/.
+
+DESIGN (from the integration study
+~/workspace/research_notes/telegram-integration-study-20261206-1731/report.md):
+  - One private channel per group: "🎓 Deutsch · <group name verbatim>".
+  - Runner logs in AS the teacher's Telegram account (Telethon StringSession).
+  - No secrets in code or logs. Logs never contain t.me links, invite
+    links, channel ids or secrets (public repo — Actions logs are public).
+  - Free only, forever. No Premium. Flood waits are honoured, never forced.
+
+THIN WRAPPER: every Telegram call goes through TelegramGateway (one method
+per Telethon call). To swap Telethon for another MTProto library later,
+replace TelegramGateway only — the runner never touches Telethon directly.
+Similarly every Firestore access goes through MirrorStore, and every Grain
+access through GrainClient, so each side can be swapped independently.
+
+SECRETS REQUIRED (GitHub repo Settings -> Secrets and variables -> Actions)
+  TELEGRAM_API_ID          - api_id from https://my.telegram.org/apps
+  TELEGRAM_API_HASH        - api_hash from https://my.telegram.org/apps
+  TELEGRAM_SESSION_STRING  - Telethon StringSession (one-time login on the
+                             teacher's own computer; the teacher pastes it
+                             himself — never send it in chat/email)
+  GRAIN_API_TOKEN          - Grain API token (same as the YouTube mirror)
+  FIREBASE_SERVICE_ACCOUNT - Firebase service-account private key (full JSON)
+  FIREBASE_DATABASE_ID     - Firestore database id (non-default database)
+
+OPTIONAL SETTING (Firestore mirror_settings/provider):
+  telegramEnabled (bool, default true) — set false to pause Telegram only.
+
+EXIT CODES: 0 ok (including "nothing to do" and "paused by setting"),
+1 usage/config error, 2 blocked by FloodWait (recorded in Firestore;
+next run retries).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+GRAIN_API_ORIGIN = "https://api.grain.com"
+GRAIN_API_VERSION = "2026-10-01"
+DEFAULT_FIREBASE_DATABASE_ID = (
+    "ai-studio-remixgluckgerman-fc71e704-09a9-492f-82ad-623b4e7b445e"
+)
+OWNER_UID = "oGDnAuh9HMYRklNcfTmlGpkyT3r1"
+MIRRORS_COLLECTION = "recording_mirrors"
+MIRROR_SETTINGS_COLLECTION = "mirror_settings"
+MIRROR_SETTINGS_DOC = "provider"
+TELEGRAM_CHANNELS_COLLECTION = "telegram_channels"
+SNAPSHOTS_COLLECTION = "parent_portal_snapshots"
+CAIRO_TZ = ZoneInfo("Africa/Cairo")
+
+LIST_WINDOW_HOURS = 48          # Grain list window (same as the YT mirror)
+SEED_WINDOW_DAYS = 7            # mirror docs this old without Telegram are re-queued
+SESSION_GRACE_MINUTES = 5       # a finished session must be >= 5 min old
+UPLOADING_STALE_MINUTES = 30    # 'uploading' older than this is retried
+MAX_UPLOADS_PER_RUN = 10        # hourly runs: ~40 lessons/week, 10 covers Fri+Sat catch-up
+PART_1_MIN_SECONDS = 1800       # lone recording >= 30 min is part 1, else part 2
+CAPTION_MAX_CHARS = 1024
+CHANNEL_TITLE_PREFIX = "🎓 Deutsch · "
+CHANNEL_ABOUT = (
+    "Private Aufzeichnungen dieser Gruppe · Private lesson recordings for "
+    "this group only. Bitte den Einladungslink nicht weitergeben. | "
+    "Do not share the invite link."
+)
+
+TELETHON_VERSION_PIN = "telethon==1.45.0"  # GitHub archived 2026-02-21, moved to Codeberg
+
+
+def log(msg: str) -> None:
+    print(f"[telegram-mirror] {sanitize_log_text(msg)}", flush=True)
+
+
+# ---------------------------------------------------------------------------
+# Pure helpers — logging safety, dates, titles
+# ---------------------------------------------------------------------------
+
+def sanitize_log_text(text) -> str:
+    """Strip anything that looks like a Telegram link/id or a secret.
+
+    Invite links and t.me/c message links are access tokens — they must
+    never appear in a public Actions log. Channel ids are stripped too.
+    """
+    out = str(text or "")
+    out = re.sub(r"https?://t\.me/[^\s\"']+", "[telegram-link]", out)
+    out = re.sub(r"t\.me/[^\s\"']+", "[telegram-link]", out)
+    out = re.sub(r"-\d{10,}", "[channel-id]", out)
+    return out
+
+
+def cairo_date_string(iso_datetime: str) -> str:
+    """YYYY-MM-DD in Africa/Cairo for an ISO datetime (lessons run on Cairo time)."""
+    try:
+        d = datetime.fromisoformat(str(iso_datetime).replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return d.astimezone(CAIRO_TZ).strftime("%Y-%m-%d")
+
+
+def cairo_weekday_time(iso_datetime: str) -> tuple[str, str]:
+    """(English weekday name, HH:mm) in Africa/Cairo for an ISO datetime."""
+    try:
+        d = datetime.fromisoformat(str(iso_datetime).replace("Z", "+00:00"))
+    except ValueError:
+        return ("", "")
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    d = d.astimezone(CAIRO_TZ)
+    return (d.strftime("%A"), d.strftime("%H:%M"))
+
+
+def parse_group_name_from_title(title: str) -> str:
+    """Group name from the standardized Grain title "{Weekday} - {HH:mm} -
+    {GroupName}": everything after the second " - ". '' when the title does
+    not follow the pattern (the channel is then never guessed)."""
+    parts = str(title or "").split(" - ")
+    if len(parts) < 3:
+        return ""
+    return " - ".join(parts[2:]).strip()
+
+
+def normalize_name(name: str) -> str:
+    return re.sub(r"\s+", " ", str(name or "").strip().lower())
+
+
+def slugify_group_key(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", normalize_name(name)).strip("-")
+    return slug[:64] or "unnamed-group"
+
+
+def build_channel_title(group_name: str) -> str:
+    return CHANNEL_TITLE_PREFIX + str(group_name or "").strip()
+
+
+def build_caption(recording: "Recording", part: int) -> str:
+    """Video caption (<=1024 chars). Date/time/part/duration only — never
+    surnames, phones, addresses, schools, DOB or payment info."""
+    date = cairo_date_string(recording.start_datetime)
+    weekday, hhmm = cairo_weekday_time(recording.start_datetime)
+    lines = [f"📹 Deutsch · {recording.group_name}"]
+    if date and hhmm:
+        lines.append(f"🗓 {date} · {hhmm}")
+    elif date:
+        lines.append(f"🗓 {date}")
+    if part in (1, 2):
+        lines.append(f"Teil {part} von 2")
+    minutes = round((recording.duration_seconds or 0) / 60)
+    if minutes > 0:
+        lines.append(f"⏱ {minutes} Min")
+    caption = "\n".join(lines)
+    return caption[:CAPTION_MAX_CHARS]
+
+
+def is_telegram_message_link(url: str) -> bool:
+    return bool(re.match(r"^https://t\.me/c/\d+/\d+$", str(url or "").strip()))
+
+
+# ---------------------------------------------------------------------------
+# Data shapes
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Recording:
+    id: str = ""
+    title: str = ""
+    group_name: str = ""
+    start_datetime: str = ""
+    end_datetime: str = ""
+    duration_seconds: int = 0
+    media_type: str = ""
+    share_url: str = ""
+    zoom_meeting_id: str = ""
+    zoom_meeting_url: str = ""
+
+
+def normalize_recording(raw: dict) -> Recording:
+    """Same precedence as grainMirrorCommon.normalizeRecording
+    (duration_ms -> duration_seconds -> duration -> 0; a missing duration
+    is NEVER invented), plus the Zoom evidence fields the trigger needs."""
+    raw = raw if isinstance(raw, dict) else {}
+    if isinstance(raw.get("duration_ms"), (int, float)):
+        duration = round(raw["duration_ms"] / 1000)
+    elif isinstance(raw.get("duration_seconds"), (int, float)):
+        duration = int(raw["duration_seconds"])
+    elif isinstance(raw.get("duration"), (int, float)):
+        duration = int(raw["duration"])
+    else:
+        duration = 0
+    title = str(raw.get("title") or "").strip()
+    return Recording(
+        id=str(raw.get("id") or "").strip(),
+        title=title,
+        group_name=parse_group_name_from_title(title),
+        start_datetime=str(
+            raw.get("start_datetime") or raw.get("startDatetime")
+            or raw.get("created_at") or ""
+        ).strip(),
+        end_datetime=str(
+            raw.get("end_datetime") or raw.get("endDatetime") or ""
+        ).strip(),
+        duration_seconds=duration,
+        media_type=str(raw.get("media_type") or raw.get("mediaType") or "").strip().lower(),
+        share_url=str(
+            raw.get("share_url") or raw.get("public_url") or raw.get("url") or ""
+        ).strip(),
+        zoom_meeting_id=str(
+            raw.get("zoomMeetingId") or raw.get("zoom_meeting_id") or ""
+        ).strip(),
+        zoom_meeting_url=str(
+            raw.get("zoomMeetingUrl") or raw.get("zoom_meeting_url") or ""
+        ).strip(),
+    )
+
+
+def detect_part(recording: Recording, siblings: list[Recording]) -> int:
+    """Part detection — identical rule to grainMirrorCommon.detectPart.
+    Siblings present: earlier start = part 1, later = part 2.
+    No siblings: duration >= 30 min = part 1, < 30 min = part 2."""
+    group = [r for r in [recording, *siblings] if r]
+    if len(group) >= 2:
+        def start_ms(r: Recording) -> float:
+            try:
+                return datetime.fromisoformat(
+                    r.start_datetime.replace("Z", "+00:00")
+                ).timestamp()
+            except ValueError:
+                return 0.0
+        ordered = sorted(group, key=start_ms)
+        return 1 if ordered[0].id == recording.id else 2
+    return 1 if (recording.duration_seconds or 0) >= PART_1_MIN_SECONDS else 2
+
+
+def find_siblings(recording: Recording, all_recordings: list[Recording]) -> list[Recording]:
+    """Same Cairo day + same (case-insensitive) title, excluding self."""
+    day = cairo_date_string(recording.start_datetime)
+    title = recording.title.strip().lower()
+    return [
+        r for r in (all_recordings or [])
+        if r.id != recording.id
+        and cairo_date_string(r.start_datetime) == day
+        and r.title.strip().lower() == title
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Schedule view (calendar/Zoom-aware trigger) — built from the published
+# parent-portal snapshots, the only schedule the runner can read.
+#
+# A snapshot carries groupId + student id + nextLesson/nextLessons
+# (date/time/type/title). The runner builds, per group:
+#   slots   = {(weekday, HH:mm)} the group actually meets at
+#   students = [studentId, ...] whose parents belong in the channel
+#
+# The Grain recording list stays the source of truth for WHAT to upload;
+# this view is the TRIGGER: it proves a session happened on the schedule.
+# ---------------------------------------------------------------------------
+
+@dataclass
+class GroupSchedule:
+    group_id: str = ""
+    group_name: str = ""
+    student_ids: list[str] = field(default_factory=list)
+    student_names: dict[str, str] = field(default_factory=dict)
+    slots: set = field(default_factory=set)  # {(weekday_en, "HH:MM")}
+
+
+def build_schedule_view(snapshots: list[dict]) -> dict[str, GroupSchedule]:
+    """Keyed by NORMALIZED group name. A group with no snapshot at all is
+    simply absent — confirm_session() treats that as title-authoritative
+    (a brand-new group meets before its first snapshot is published)."""
+    view: dict[str, GroupSchedule] = {}
+    for snap in snapshots:
+        if not isinstance(snap, dict):
+            continue
+        group_name = str(snap.get("groupName") or "").strip()
+        if not group_name:
+            # Snapshots carry the group name nested under student.groupName.
+            student = snap.get("student") or {}
+            group_name = str(student.get("groupName") or "").strip()
+        if not group_name:
+            continue
+        key = normalize_name(group_name)
+        entry = view.setdefault(
+            key,
+            GroupSchedule(
+                group_id=str(snap.get("groupId") or "").strip(),
+                group_name=group_name,
+            ),
+        )
+        student_id = str(snap.get("studentId") or "").strip()
+        if student_id and student_id not in entry.student_ids:
+            entry.student_ids.append(student_id)
+            student = snap.get("student") or {}
+            entry.student_names[student_id] = str(student.get("name") or "").strip()
+        lessons = []
+        if isinstance(snap.get("nextLessons"), list):
+            lessons.extend(snap["nextLessons"])
+        if isinstance(snap.get("nextLesson"), dict):
+            lessons.append(snap["nextLesson"])
+        for lesson in lessons:
+            if not isinstance(lesson, dict):
+                continue
+            date = str(lesson.get("date") or "").strip()
+            hhmm = str(lesson.get("time") or "").strip()
+            if not date or not hhmm:
+                continue
+            try:
+                weekday = datetime.strptime(date, "%Y-%m-%d").strftime("%A")
+            except ValueError:
+                continue
+            entry.slots.add((weekday, hhmm))
+    return view
+
+
+def session_ended(recording: Recording, now: datetime) -> bool:
+    """True when the session is over AND past the grace period, so Grain
+    has finalized the file. A recording with no end yet is a live meeting
+    (or a stalled upload) — never mirrored mid-session."""
+    grace = timedelta(minutes=SESSION_GRACE_MINUTES)
+    if recording.end_datetime:
+        try:
+            end = datetime.fromisoformat(recording.end_datetime.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+        return now - end >= grace
+    if recording.duration_seconds > 0 and recording.start_datetime:
+        try:
+            start = datetime.fromisoformat(recording.start_datetime.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        return now - (start + timedelta(seconds=recording.duration_seconds)) >= grace
+    return False
+
+
+def confirm_session(
+    recording: Recording, schedule_view: dict[str, GroupSchedule], now: datetime
+) -> tuple[str, str]:
+    """CALENDAR/ZOOM-AWARE trigger. Returns (decision, reason).
+    Decisions: 'confirmed' (upload), 'not-ready' (skip quietly this run),
+    'held' (do not upload; write a held state so the hold is visible).
+
+    A Grain recording existing at all IS evidence a meeting ran — the
+    schedule/Zoom check below is the guard that places the video in the
+    RIGHT group channel and keeps stray/test meetings out of channels:
+      - Zoom evidence (Grain attaches the Zoom meeting id/url) -> confirmed.
+      - Title slot (weekday + time) matches a published slot -> confirmed.
+      - Group has NO snapshot yet (brand-new group) -> confirmed, the
+        Grain title is authoritative until the first snapshot lands.
+      - Group HAS snapshots but neither Zoom nor slot matches -> held.
+        Typical causes: the group was renamed (snapshots still carry the
+        old name), or a one-off extra lesson. The next run re-checks after
+        the next snapshot publish; nothing is uploaded to a wrong channel.
+    """
+    if not session_ended(recording, now):
+        return ("not-ready", "session-not-ended")
+    if not recording.group_name:
+        return ("held", "no-group-in-title")
+    if recording.zoom_meeting_id or recording.zoom_meeting_url:
+        return ("confirmed", "zoom-id")
+    entry = schedule_view.get(normalize_name(recording.group_name))
+    if entry is None:
+        return ("confirmed", "new-group-title-authoritative")
+    weekday, hhmm = cairo_weekday_time(recording.start_datetime)
+    if weekday and hhmm and (weekday, hhmm) in entry.slots:
+        return ("confirmed", "schedule-slot")
+    return ("held", "schedule-unconfirmed")
+
+
+# ---------------------------------------------------------------------------
+# Grain client (list only — download reuses the existing Node step)
+# ---------------------------------------------------------------------------
+
+class GrainClient:
+    """Minimal Grain list client with the same semantics as
+    grainMirrorCommon.listGrainRecordings: POST /recordings with
+    filter.after_datetime, cursor pagination, oldest first."""
+
+    def __init__(self, token: str):
+        self.token = token
+
+    def list_recordings(self, after_datetime: str) -> list[Recording]:
+        import urllib.request
+
+        out: list[Recording] = []
+        cursor = ""
+        for _page in range(50):
+            body: dict = {"filter": {"after_datetime": after_datetime}}
+            if cursor:
+                body["cursor"] = cursor
+            req = urllib.request.Request(
+                f"{GRAIN_API_ORIGIN}/_/public-api/v2/recordings",
+                data=json.dumps(body).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {self.token}",
+                    "Public-Api-Version": GRAIN_API_VERSION,
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=60) as res:
+                data = json.loads(res.read().decode("utf-8"))
+            items = data.get("recordings") or data.get("data") or []
+            for raw in items if isinstance(items, list) else []:
+                rec = normalize_recording(raw)
+                if rec.id:
+                    out.append(rec)
+            nxt = (data.get("cursor") or data.get("next_cursor") or "").strip()
+            if not nxt:
+                break
+            cursor = nxt
+        out.sort(key=lambda r: r.start_datetime or "")
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Firestore store (google-cloud-firestore, lazy import — unit tests inject
+# a fake store and never need the SDK)
+# ---------------------------------------------------------------------------
+
+class MirrorStore:
+    """All Firestore access for the runner. Admin SDK bypasses rules;
+    firestore.rules still gates the teacher's app (owner-only get)."""
+
+    def __init__(self, service_account_json: str, database_id: str):
+        from google.cloud import firestore  # noqa: F401  (lazy: tests don't need it)
+
+        self._firestore = firestore
+        import google.oauth2.service_account as service_account
+
+        info = json.loads(service_account_json)
+        creds = service_account.Credentials.from_service_account_info(info)
+        self.db = firestore.Client(credentials=creds, database=database_id)
+        self._ts = firestore.SERVER_TIMESTAMP
+
+    # -- mirrors ------------------------------------------------------------
+    def get_mirror(self, grain_id: str) -> dict | None:
+        snap = self.db.collection(MIRRORS_COLLECTION).document(grain_id).get()
+        return snap.to_dict() if snap.exists else None
+
+    def write_mirror(self, grain_id: str, doc: dict) -> None:
+        self.db.collection(MIRRORS_COLLECTION).document(grain_id).set(doc, merge=True)
+
+    def list_recent_mirrors(self, limit: int = 200) -> list[dict]:
+        """Newest mirror docs first (for the 7-day seed: recordings that
+        aged out of the 48h Grain list window before their Telegram turn)."""
+        docs = (
+            self.db.collection(MIRRORS_COLLECTION)
+            .order_by("updatedAt", direction=self._firestore.Query.DESCENDING)
+            .limit(limit)
+            .stream()
+        )
+        out = []
+        for d in docs:
+            data = d.to_dict() or {}
+            data["_id"] = d.id
+            out.append(data)
+        return out
+
+    # -- settings -----------------------------------------------------------
+    def telegram_enabled(self) -> bool:
+        snap = (
+            self.db.collection(MIRROR_SETTINGS_COLLECTION)
+            .document(MIRROR_SETTINGS_DOC)
+            .get()
+        )
+        if not snap.exists:
+            return True
+        data = snap.to_dict() or {}
+        return data.get("telegramEnabled", True) is not False
+
+    # -- snapshots (schedule view) ------------------------------------------
+    def list_snapshots(self) -> list[dict]:
+        out = []
+        for d in self.db.collection(SNAPSHOTS_COLLECTION).stream():
+            data = d.to_dict() or {}
+            data.setdefault("studentId", d.id)
+            out.append(data)
+        return out
+
+    # -- telegram channels ----------------------------------------------------
+    def get_channel(self, group_key: str) -> dict | None:
+        snap = (
+            self.db.collection(TELEGRAM_CHANNELS_COLLECTION)
+            .document(group_key)
+            .get()
+        )
+        return snap.to_dict() if snap.exists else None
+
+    def write_channel(self, group_key: str, doc: dict) -> None:
+        self.db.collection(TELEGRAM_CHANNELS_COLLECTION).document(group_key).set(
+            doc, merge=True
+        )
+
+    def delete_channel(self, group_key: str) -> None:
+        self.db.collection(TELEGRAM_CHANNELS_COLLECTION).document(group_key).delete()
+
+    def server_timestamp(self):
+        return self._ts
+
+
+def telegram_provider_doc(
+    status: str,
+    channel_id=None,
+    message_id=None,
+    message_link=None,
+    part=None,
+    reason=None,
+    blocked_until=None,
+    updated_at=None,
+) -> dict:
+    """providers.telegram entry inside recording_mirrors/{grainId}.
+    Complete ONLY when status == 'complete' AND url is a real t.me/c link
+    (same rule as the other providers)."""
+    doc: dict = {"status": status}
+    if channel_id is not None:
+        doc["channelId"] = channel_id
+    if message_id is not None:
+        doc["messageId"] = message_id
+    if message_link:
+        doc["messageLink"] = message_link
+        doc["url"] = message_link
+    if part in (1, 2):
+        doc["part"] = part
+    if reason:
+        doc["reason"] = reason
+    if blocked_until:
+        doc["blockedUntil"] = blocked_until
+    if updated_at is not None:
+        doc["updatedAt"] = updated_at
+    return doc
+
+
+# ---------------------------------------------------------------------------
+# Telegram gateway — THIN WRAPPER, the only place that knows Telethon.
+# One method per Telethon call; the runner never touches Telethon directly.
+# To swap libraries later, replace this class only.
+# ---------------------------------------------------------------------------
+
+class FloodWait(Exception):
+    """Flood wait with a mandatory wait in seconds. Telethon raises its own
+    FloodWaitError with the same .seconds attribute — the runner accepts
+    either (duck-typed) so tests can simulate it without Telethon."""
+
+    def __init__(self, seconds: int):
+        super().__init__(f"Flood wait: {seconds}s")
+        self.seconds = seconds
+
+
+class TelegramGateway:
+    """Wraps a logged-in Telethon client (built by build_telegram_client).
+    All Telethon imports are lazy, inside the methods, so importing this
+    module never needs Telethon installed (unit tests, --help)."""
+
+    def __init__(self, client):
+        self._client = client
+
+    async def create_channel(self, title: str, about: str) -> dict:
+        from telethon.tl.functions.channels import CreateChannelRequest
+
+        result = await self._client(
+            CreateChannelRequest(title=title, about=about, broadcast=True, megagroup=False)
+        )
+        channel = result.chats[0]
+        return {"id": int(channel.id), "title": str(channel.title or "")}
+
+    async def enable_content_protection(self, channel_id: int) -> None:
+        from telethon.tl.functions.messages import ToggleNoForwardsRequest
+
+        await self._client(
+            ToggleNoForwardsRequest(peer=channel_id, enabled=True)
+        )
+
+    async def create_invite_link(self, channel_id: int, label: str) -> str:
+        from telethon.tl.functions.messages import ExportChatInviteRequest
+
+        invite = await self._client(
+            ExportChatInviteRequest(
+                peer=channel_id, title=label, usage_limit=2
+            )
+        )
+        return str(invite.link)
+
+    async def revoke_invite_link(self, channel_id: int, link: str) -> None:
+        from telethon.tl.functions.messages import EditExportedChatInviteRequest
+
+        await self._client(
+            EditExportedChatInviteRequest(
+                peer=channel_id, link=link, revoked=True
+            )
+        )
+
+    async def upload_video(
+        self, channel_id: int, file_path: str, caption: str, progress=None
+    ) -> int:
+        """Returns the message id in the channel. supports_streaming so
+        parents can play before the whole file downloads; NEVER
+        force_document (that would send the mp4 as a generic file)."""
+        msg = await self._client.send_file(
+            channel_id,
+            file_path,
+            caption=caption,
+            supports_streaming=True,
+            progress_callback=progress,
+        )
+        return int(msg.id)
+
+    async def export_message_link(self, channel_id: int, message_id: int) -> str:
+        from telethon.tl.functions.channels import ExportMessageLinkRequest
+
+        result = await self._client(
+            ExportMessageLinkRequest(channel=channel_id, id=message_id)
+        )
+        return str(result.link)
+
+    async def remove_member(self, channel_id: int, user) -> None:
+        """Remove = ban in a channel (rejoin blocked until unbanned)."""
+        from telethon.tl.functions.channels import EditBannedRequest
+        from telethon.tl.types import ChatBannedRights
+
+        await self._client(
+            EditBannedRequest(
+                channel_id,
+                user,
+                ChatBannedRights(until_date=None, view_messages=True),
+            )
+        )
+
+    async def unban_member(self, channel_id: int, user) -> None:
+        from telethon.tl.functions.channels import EditBannedRequest
+        from telethon.tl.types import ChatBannedRights
+
+        await self._client(
+            EditBannedRequest(channel_id, user, ChatBannedRights(until_date=None))
+        )
+
+    async def rename_channel(self, channel_id: int, title: str) -> None:
+        from telethon.tl.functions.channels import EditTitleRequest
+
+        await self._client(EditTitleRequest(channel_id, title))
+
+    async def list_importers(self, channel_id: int) -> list[dict]:
+        """Who joined via which invite link (best effort — used to remove
+        a leaving student's parents). Returns [{user_id, invite_link}]."""
+        from telethon.tl.functions.messages import GetChatInviteImportersRequest
+
+        try:
+            result = await self._client(
+                GetChatInviteImportersRequest(
+                    peer=channel_id, offset_date=None, offset_user=0, limit=100
+                )
+            )
+        except Exception:
+            return []
+        out = []
+        for imp in getattr(result, "importers", []) or []:
+            link = getattr(getattr(imp, "invite_link", None), "link", "") or ""
+            out.append({"user_id": int(getattr(imp, "user_id", 0) or 0), "invite_link": str(link)})
+        return out
+
+
+def build_telegram_client(api_id: int, api_hash: str, session_string: str):
+    """Log in as the teacher's user account via the stored session string.
+    No password/code is needed at run time — the one-time login already
+    happened on the teacher's own computer (see the module docstring)."""
+    from telethon import TelegramClient
+    from telethon.sessions import StringSession
+
+    client = TelegramClient(StringSession(session_string), api_id, api_hash)
+    client.flood_sleep_threshold = 60  # Telethon auto-sleeps waits < 60s
+    return client
+
+
+# ---------------------------------------------------------------------------
+# Download — reuses the existing Node download step (grainMirrorCommon).
+# ---------------------------------------------------------------------------
+
+def download_recording(grain_id: str, dest_path: str, repo_root: Path) -> int:
+    """Download one Grain recording via scripts/telegram-download.mjs.
+    The driver reuses downloadRecording() — including the rule that the
+    Authorization header is NEVER forwarded to the signed-URL host.
+    Returns the file size in bytes. Raises on failure."""
+    driver = repo_root / "scripts" / "telegram-download.mjs"
+    proc = subprocess.run(
+        ["node", str(driver), "--grain-id", grain_id, "--out", dest_path],
+        capture_output=True,
+        text=True,
+        timeout=15 * 60,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"download failed for {grain_id}: "
+            f"{sanitize_log_text((proc.stderr or proc.stdout or '').strip()[-300:])}"
+        )
+    try:
+        info = json.loads((proc.stdout or "").strip().splitlines()[-1])
+        return int(info["bytes"])
+    except (ValueError, KeyError, IndexError):
+        return Path(dest_path).stat().st_size
+
+
+# ---------------------------------------------------------------------------
+# Runner
+# ---------------------------------------------------------------------------
+
+def group_key_for(recording: Recording, schedule_view: dict[str, GroupSchedule]) -> str:
+    """Stable telegram_channels doc id: the app groupId when the group is
+    known from a published snapshot, else 'name:<slug>' (title-authoritative
+    for a brand-new group). A later snapshot publish upgrades the doc:
+    the runner copies the name-keyed doc to the groupId key once, then
+    keeps using the groupId key."""
+    entry = schedule_view.get(normalize_name(recording.group_name))
+    if entry is not None and entry.group_id:
+        return entry.group_id
+    return "name:" + slugify_group_key(recording.group_name)
+
+
+def name_key_for(group_name: str) -> str:
+    return "name:" + slugify_group_key(group_name)
+
+
+def first_name(student_name: str) -> str:
+    return (str(student_name or "").strip().split() or [""])[0]
+
+
+class TelegramMirrorRunner:
+    def __init__(self, store, gateway, grain_client, repo_root: Path,
+                 temp_dir: Path, dry_run: bool = False, limit: int = MAX_UPLOADS_PER_RUN):
+        self.store = store
+        self.gateway = gateway
+        self.grain = grain_client
+        self.repo_root = repo_root
+        self.temp_dir = temp_dir
+        self.dry_run = dry_run
+        self.limit = limit
+        self.counts = {
+            "listed": 0, "confirmed": 0, "uploaded": 0, "skipped": 0,
+            "held": 0, "failed": 0, "channels_created": 0, "invites_created": 0,
+        }
+
+    async def run(self, recording_id: str | None = None) -> dict:
+        # Counts are per-run (a runner object may run twice in tests; a
+        # GitHub run creates one runner and runs once).
+        self.counts = {key: 0 for key in self.counts}
+        if not self.store.telegram_enabled():
+            log("Telegram mirror paused by mirror_settings/provider.telegramEnabled=false — nothing to do")
+            return self.counts
+        snapshots = self.store.list_snapshots()
+        schedule_view = build_schedule_view(snapshots)
+        log(f"Schedule view: {len(schedule_view)} group(s) from {len(snapshots)} snapshot(s)")
+        now = datetime.now(timezone.utc)
+
+        candidates: list[Recording] = []
+        if recording_id:
+            mirror = self.store.get_mirror(recording_id)
+            if mirror and mirror.get("title"):
+                candidates = [Recording(
+                    id=recording_id,
+                    title=str(mirror.get("title") or ""),
+                    group_name=parse_group_name_from_title(str(mirror.get("title") or "")),
+                    start_datetime=str(mirror.get("startDatetime") or ""),
+                    duration_seconds=int(mirror.get("durationSeconds") or 0),
+                )]
+            else:
+                # Single-recording mode resolves through the Grain list.
+                after = (now - timedelta(hours=30 * 24)).isoformat()
+                found = [r for r in self.grain.list_recordings(after) if r.id == recording_id]
+                candidates = found
+        else:
+            after = (now - timedelta(hours=LIST_WINDOW_HOURS)).isoformat()
+            listed = self.grain.list_recordings(after)
+            candidates = list(listed)
+            # Seed: mirror docs (last 7 days) that still lack Telegram —
+            # covers recordings that aged out of the 48h list window.
+            seen = {r.id for r in candidates}
+            cutoff = now - timedelta(days=SEED_WINDOW_DAYS)
+            for doc in self.store.list_recent_mirrors(limit=200):
+                gid = str(doc.get("_id") or doc.get("grainRecordingId") or "")
+                if not gid or gid in seen:
+                    continue
+                providers = doc.get("providers") or {}
+                tg = providers.get("telegram") or {}
+                if tg.get("status") == "complete" and is_telegram_message_link(
+                    str(tg.get("url") or "")
+                ):
+                    continue
+                start = str(doc.get("startDatetime") or "")
+                try:
+                    start_dt = datetime.fromisoformat(start.replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+                if start_dt.tzinfo is None:
+                    start_dt = start_dt.replace(tzinfo=timezone.utc)
+                if start_dt < cutoff:
+                    continue
+                title = str(doc.get("title") or "")
+                candidates.append(Recording(
+                    id=gid, title=title,
+                    group_name=parse_group_name_from_title(title),
+                    start_datetime=start,
+                    duration_seconds=int(doc.get("durationSeconds") or 0),
+                ))
+                seen.add(gid)
+        candidates.sort(key=lambda r: r.start_datetime or "")
+        self.counts["listed"] = len(candidates)
+        log(f"Queue: {len(candidates)} recording(s) to consider")
+
+        for rec in candidates:
+            if self.counts["uploaded"] >= self.limit:
+                log(f"Run upload limit reached ({self.limit}) — remaining deferred to the next hourly run")
+                break
+            try:
+                await self._process_one(rec, schedule_view, now, candidates)
+            except FloodWait as e:
+                log(f"FloodWait ({e.seconds}s) — stopping uploads for this run; next hourly run retries")
+                self.counts["failed"] += 1
+                break
+            except Exception as e:  # per-recording failure must not kill the run
+                log(f"FAILED {rec.id}: {sanitize_log_text(str(e))[:200]}")
+                self.counts["failed"] += 1
+                if not self.dry_run:
+                    try:
+                        mirror = self.store.get_mirror(rec.id) or {}
+                        providers = dict(mirror.get("providers") or {})
+                        providers["telegram"] = telegram_provider_doc(
+                            "failed", reason=sanitize_log_text(str(e))[:200],
+                            updated_at=self.store.server_timestamp(),
+                        )
+                        self.store.write_mirror(rec.id, {"providers": providers})
+                    except Exception:
+                        pass
+        # Maintenance pass (no new recording needed): new-student invites,
+        # group renames, and leaving-student removal for groups that
+        # already have a channel. Skipped in dry-run.
+        if not self.dry_run:
+            try:
+                await self._sync_channels(schedule_view)
+            except FloodWait:
+                log("FloodWait during channel sync — stopping; next run retries")
+            except Exception as e:
+                log(f"Channel sync failed (uploads already done): {sanitize_log_text(str(e))[:200]}")
+        return self.counts
+
+    def _adopt_channel_key(self, key: str, group_name: str) -> str:
+        """Upgrade a title-authoritative ('name:<slug>') channel doc to the
+        app groupId key once snapshots exist. Without this, the first run
+        after the first snapshot publish would create a SECOND channel for
+        the same group. Returns the key to use (the groupId key, or the
+        name key when the group is still unknown)."""
+        if key.startswith("name:"):
+            return key
+        if self.store.get_channel(key):
+            return key
+        name_key = name_key_for(group_name)
+        old = self.store.get_channel(name_key)
+        if not old or not old.get("channelId"):
+            return key
+        adopted = dict(old)
+        adopted["groupName"] = group_name
+        adopted["updatedAt"] = self.store.server_timestamp()
+        self.store.write_channel(key, adopted)
+        self.store.delete_channel(name_key)
+        log(f"Adopted channel doc {name_key} -> {key}")
+        return key
+
+    async def _sync_channels(self, schedule_view: dict[str, GroupSchedule]) -> None:
+        """Lifecycle without a new recording: for every group in the
+        schedule view that already has a channel — rename the channel when
+        the group was renamed, create invite links for new students, and
+        revoke links + remove members for students who left. The channel
+        itself is created lazily on the group's first confirmed recording
+        (the runner cannot see a group before its first snapshot/recording)."""
+        for key, entry in schedule_view.items():
+            group_key = entry.group_id or ("name:" + slugify_group_key(entry.group_name))
+            group_key = self._adopt_channel_key(group_key, entry.group_name)
+            doc = self.store.get_channel(group_key)
+            if not doc or not doc.get("channelId"):
+                continue
+            channel_id = int(doc["channelId"])
+            changed = False
+            if str(doc.get("groupName") or "") != entry.group_name:
+                await self.gateway.rename_channel(channel_id, build_channel_title(entry.group_name))
+                doc["groupName"] = entry.group_name
+                changed = True
+                log(f"Renamed channel for group \"{entry.group_name}\"")
+            families = dict(doc.get("families") or {})
+            for student_id in entry.student_ids:
+                if (families.get(student_id) or {}).get("inviteLink"):
+                    continue
+                label = f"Family: {first_name(entry.student_names.get(student_id, '')) or student_id}"
+                link = await self.gateway.create_invite_link(channel_id, label)
+                families[student_id] = {"inviteLink": link}
+                changed = True
+                self.counts["invites_created"] += 1
+                log(f"Created invite link for one family in \"{entry.group_name}\"")
+            for student_id in [s for s in families if s not in entry.student_ids]:
+                fam = families.pop(student_id)
+                link = str((fam or {}).get("inviteLink") or "")
+                if link:
+                    try:
+                        await self.gateway.revoke_invite_link(channel_id, link)
+                    except Exception:
+                        pass
+                try:
+                    importers = await self.gateway.list_importers(channel_id)
+                    for imp in importers:
+                        if imp.get("invite_link") == link and imp.get("user_id"):
+                            await self.gateway.remove_member(channel_id, imp["user_id"])
+                except Exception:
+                    pass  # link revoked above; member removal is best effort
+                changed = True
+                log(f"Removed one family from \"{entry.group_name}\" (link revoked)")
+            if changed:
+                doc["families"] = families
+                doc["updatedAt"] = self.store.server_timestamp()
+                self.store.write_channel(group_key, doc)
+
+    async def _process_one(self, rec: Recording, schedule_view, now: datetime,
+                           all_recordings: list[Recording]) -> None:
+        # --- idempotency: never re-upload a complete mirror ----------------
+        mirror = self.store.get_mirror(rec.id) or {}
+        providers = dict(mirror.get("providers") or {})
+        tg = providers.get("telegram") or {}
+        if tg.get("status") == "complete" and is_telegram_message_link(str(tg.get("url") or "")):
+            log(f"Skip {rec.id} — Telegram mirror already complete")
+            self.counts["skipped"] += 1
+            return
+        if tg.get("status") == "blocked" and tg.get("blockedUntil"):
+            try:
+                until = datetime.fromisoformat(str(tg["blockedUntil"]).replace("Z", "+00:00"))
+                if until.tzinfo is None:
+                    until = until.replace(tzinfo=timezone.utc)
+                if until > now:
+                    log(f"Skip {rec.id} — Telegram blocked until {tg['blockedUntil']}")
+                    self.counts["skipped"] += 1
+                    return
+            except ValueError:
+                pass
+        if tg.get("status") == "uploading" and tg.get("updatedAt"):
+            # A crash between upload and Firestore write leaves 'uploading'.
+            # < 30 min old: probably still uploading — skip this run.
+            # Older: retry (a duplicate post in the channel is possible but
+            # harmless; a silently lost video is worse).
+            updated = tg.get("updatedAt")
+            try:
+                updated_dt = updated.to_datetime(timezone.utc) if hasattr(updated, "to_datetime") else datetime.fromisoformat(str(updated).replace("Z", "+00:00"))
+                if updated_dt.tzinfo is None:
+                    updated_dt = updated_dt.replace(tzinfo=timezone.utc)
+                if now - updated_dt < timedelta(minutes=UPLOADING_STALE_MINUTES):
+                    log(f"Skip {rec.id} — upload in progress (started < {UPLOADING_STALE_MINUTES} min ago)")
+                    self.counts["skipped"] += 1
+                    return
+            except (ValueError, TypeError):
+                pass
+
+        # --- calendar/Zoom-aware trigger ------------------------------------
+        decision, reason = confirm_session(rec, schedule_view, now)
+        if decision == "not-ready":
+            log(f"Skip {rec.id} — session not ended yet ({reason})")
+            self.counts["skipped"] += 1
+            return
+        if decision == "held":
+            log(f"Hold {rec.id} — session unconfirmed ({reason}); no channel, no upload")
+            self.counts["held"] += 1
+            if not self.dry_run:
+                providers["telegram"] = telegram_provider_doc(
+                    "held", reason=reason,
+                    updated_at=self.store.server_timestamp(),
+                )
+                self.store.write_mirror(rec.id, {"providers": providers})
+            return
+        self.counts["confirmed"] += 1
+        log(f"Confirmed {rec.id} (\"{rec.title}\") — {reason}")
+
+        part = detect_part(rec, find_siblings(rec, all_recordings))
+        caption = build_caption(rec, part)
+
+        if self.dry_run:
+            log(f"DRY RUN: would upload {rec.id} part {part} to channel of \"{rec.group_name}\"")
+            return
+
+        # --- channel resolve / auto-create ----------------------------------
+        key = group_key_for(rec, schedule_view)
+        key = self._adopt_channel_key(key, rec.group_name)
+        channel_doc = self.store.get_channel(key)
+        entry = schedule_view.get(normalize_name(rec.group_name))
+        if channel_doc and channel_doc.get("channelId"):
+            channel_id = int(channel_doc["channelId"])
+        else:
+            title = build_channel_title(rec.group_name)
+            created = await self.gateway.create_channel(title, CHANNEL_ABOUT)
+            channel_id = int(created["id"])
+            await self.gateway.enable_content_protection(channel_id)
+            self.store.write_channel(key, {
+                "ownerUid": OWNER_UID,
+                "groupId": (entry.group_id if entry else ""),
+                "groupName": rec.group_name,
+                "channelId": channel_id,
+                "families": {},
+                "createdAt": self.store.server_timestamp(),
+                "updatedAt": self.store.server_timestamp(),
+            })
+            self.counts["channels_created"] += 1
+            log(f"Created private channel for \"{rec.group_name}\"")
+            channel_doc = self.store.get_channel(key) or {}
+
+        # --- per-family invite links (usage_limit=2) ------------------------
+        families = dict((channel_doc or {}).get("families") or {})
+        for student_id in (entry.student_ids if entry else []):
+            fam = families.get(student_id) or {}
+            if fam.get("inviteLink"):
+                continue
+            label = f"Family: {first_name(entry.student_names.get(student_id, '')) or student_id}"
+            link = await self.gateway.create_invite_link(channel_id, label)
+            # NOTE: the link itself is never logged (it is an access token).
+            families[student_id] = {"inviteLink": link}
+            self.counts["invites_created"] += 1
+            self.store.write_channel(key, {
+                "families": families,
+                "updatedAt": self.store.server_timestamp(),
+            })
+            log(f"Created invite link for one family in \"{rec.group_name}\"")
+
+        # --- download + upload (one at a time) -------------------------------
+        self.temp_dir.mkdir(parents=True, exist_ok=True)
+        dest = self.temp_dir / f"{rec.id}.mp4"
+        providers["telegram"] = telegram_provider_doc(
+            "uploading", channel_id=channel_id, part=part,
+            updated_at=self.store.server_timestamp(),
+        )
+        self.store.write_mirror(rec.id, {"providers": providers})
+        try:
+            size = download_recording(rec.id, str(dest), self.repo_root)
+            log(f"Downloaded {rec.id} ({size} bytes)")
+            last_pct = [0]
+
+            def progress(sent, total):
+                pct = int(sent * 100 / total) if total else 0
+                if pct - last_pct[0] >= 25:
+                    last_pct[0] = pct
+                    log(f"Upload {rec.id}: {pct}%")
+
+            try:
+                message_id = await self.gateway.upload_video(
+                    channel_id, str(dest), caption, progress=progress
+                )
+            except Exception as e:
+                seconds = getattr(e, "seconds", None)
+                if isinstance(seconds, (int, float)) and seconds:
+                    # Record the block so the next runs skip until it lifts.
+                    blocked_until = (
+                        datetime.now(timezone.utc) + timedelta(seconds=int(seconds))
+                    ).isoformat()
+                    providers["telegram"] = telegram_provider_doc(
+                        "blocked", channel_id=channel_id, part=part,
+                        reason="flood-wait", blocked_until=blocked_until,
+                        updated_at=self.store.server_timestamp(),
+                    )
+                    self.store.write_mirror(rec.id, {"providers": providers})
+                    raise FloodWait(int(seconds)) from e
+                raise
+            link = await self.gateway.export_message_link(channel_id, message_id)
+            if not is_telegram_message_link(link):
+                raise RuntimeError("Telegram returned an unexpected message link format")
+            providers["telegram"] = telegram_provider_doc(
+                "complete", channel_id=channel_id, message_id=message_id,
+                message_link=link, part=part,
+                updated_at=self.store.server_timestamp(),
+            )
+            self.store.write_mirror(rec.id, {
+                "ownerUid": OWNER_UID,
+                "grainRecordingId": rec.id,
+                "title": rec.title,
+                "startDatetime": rec.start_datetime,
+                "durationSeconds": rec.duration_seconds,
+                "mediaType": rec.media_type,
+                "part": part,
+                "providers": providers,
+                "updatedAt": self.store.server_timestamp(),
+            })
+            self.counts["uploaded"] += 1
+            log(f"Uploaded {rec.id} part {part} to Telegram")
+        finally:
+            try:
+                dest.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description="Telegram mirror (Server 3): Grain -> private Telegram channels")
+    p.add_argument("--recording-id", default="", help="Mirror a single Grain recording id")
+    p.add_argument("--dry-run", action="store_true", help="List what would happen; no Telegram/Firestore writes, no downloads")
+    p.add_argument("--limit", type=int, default=MAX_UPLOADS_PER_RUN, help="Max uploads this run (default 10)")
+    p.add_argument("--temp-dir", default="", help="Download dir (default: $RUNNER_TEMP or ./tmp-telegram)")
+    p.add_argument("--repo-root", default="", help="Repo root (default: parent of scripts/)")
+    return p.parse_args(argv)
+
+
+async def amain(argv=None) -> int:
+    args = parse_args(argv)
+    repo_root = Path(args.repo_root) if args.repo_root else Path(__file__).resolve().parent.parent
+    temp_dir = Path(args.temp_dir) if args.temp_dir else Path(
+        os.environ.get("RUNNER_TEMP") or (repo_root / "tmp-telegram")
+    )
+
+    def need(name: str) -> str:
+        value = os.environ.get(name, "").strip()
+        if not value:
+            print(f"Missing required environment variable: {name}", file=sys.stderr)
+            raise SystemExit(1)
+        return value
+
+    api_id_raw = need("TELEGRAM_API_ID")
+    api_hash = need("TELEGRAM_API_HASH")
+    session_string = need("TELEGRAM_SESSION_STRING")
+    grain_token = need("GRAIN_API_TOKEN")
+    service_account = need("FIREBASE_SERVICE_ACCOUNT")
+    try:
+        api_id = int(api_id_raw)
+    except ValueError:
+        print("TELEGRAM_API_ID must be a number", file=sys.stderr)
+        return 1
+    database_id = os.environ.get("FIREBASE_DATABASE_ID", "").strip() or DEFAULT_FIREBASE_DATABASE_ID
+
+    store = MirrorStore(service_account, database_id)
+    grain_client = GrainClient(grain_token)
+    client = build_telegram_client(api_id, api_hash, session_string)
+    try:
+        await client.connect()
+        gateway = TelegramGateway(client)
+        runner = TelegramMirrorRunner(
+            store, gateway, grain_client, repo_root, temp_dir,
+            dry_run=args.dry_run, limit=args.limit,
+        )
+        try:
+            counts = await runner.run(args.recording_id or None)
+        except FloodWait as e:
+            log(f"Run stopped by FloodWait ({e.seconds}s)")
+            return 2
+        log(f"Done: {counts}")
+        return 0
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+
+
+def main(argv=None) -> int:
+    return asyncio.run(amain(argv))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

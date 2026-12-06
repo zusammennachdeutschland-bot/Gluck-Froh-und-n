@@ -400,6 +400,8 @@ const T: Record<PortalLang, Record<string, string>> = {
     watch: 'شاهد التسجيل',
     server1: 'سيرفر 1 (يوتيوب)',
     server2: 'سيرفر 2 (ديليموشن)',
+    server3: 'سيرفر 3 (تيليجرام)',
+    joinTelegram: 'انضم لقناة المجموعة (تيليجرام)',
     serverGrain: 'سيرفر Grain',
     noRecordings: 'لا توجد تسجيلات بعد',
     nextLessons: 'الحصص الجاية',
@@ -486,6 +488,8 @@ const T: Record<PortalLang, Record<string, string>> = {
     watch: 'Ansehen',
     server1: 'Server 1 (YouTube)',
     server2: 'Server 2 (Dailymotion)',
+    server3: 'Server 3 (Telegram)',
+    joinTelegram: 'Gruppenkanal beitreten (Telegram)',
     serverGrain: 'Grain-Server',
     noRecordings: 'Keine Aufzeichnungen',
     nextLessons: 'Nächste Stunden',
@@ -572,6 +576,8 @@ const T: Record<PortalLang, Record<string, string>> = {
     watch: 'Watch',
     server1: 'Server 1 (YouTube)',
     server2: 'Server 2 (Dailymotion)',
+    server3: 'Server 3 (Telegram)',
+    joinTelegram: 'Join the group channel (Telegram)',
     serverGrain: 'Grain server',
     noRecordings: 'No recordings yet',
     nextLessons: 'Next Lessons',
@@ -694,6 +700,7 @@ type RecordingEntryWithMirrors = ParentPortalRecordingEntry & {
   youtubeUrl?: string;
   dailymotionUrl?: string;
   dailymotionEmbedUrl?: string;
+  telegramUrl?: string;
 };
 
 /** Which server buttons a recording row shows (DM plan 2026-12-05). */
@@ -702,10 +709,13 @@ export interface RecordingServerButtons {
   showWatch: boolean;
   showYoutube: boolean;
   showDailymotion: boolean;
+  /** Telegram mirror (Server 3) — t.me/c message link when complete. */
+  showTelegram: boolean;
   /** Only when NO mirror is complete AND a Grain URL is known. */
   showGrain: boolean;
   youtubeUrl: string | null;
   dailymotionUrl: string | null;
+  telegramUrl: string | null;
   /** Baked Dailymotion player embed URL (Player ID required) —
    *  null when missing: the row falls back to an external DM link. */
   dailymotionEmbedUrl: string | null;
@@ -715,7 +725,7 @@ export interface RecordingServerButtons {
 
 /**
  * Pure server-button decision for one portal recording row. The Grain
- * button disappears once ANY mirror (YouTube or Dailymotion) is complete;
+ * button disappears once ANY mirror (YouTube, Dailymotion or Telegram) is complete;
  * an entry with only `url` (old snapshots) renders the single Watch link.
  * Never throws; blank strings count as absent.
  */
@@ -727,6 +737,8 @@ export function resolveRecordingServerButtons(
     typeof r.youtubeUrl === 'string' ? r.youtubeUrl.trim() : '';
   const dailymotionUrl =
     typeof r.dailymotionUrl === 'string' ? r.dailymotionUrl.trim() : '';
+  const telegramUrl =
+    typeof r.telegramUrl === 'string' ? r.telegramUrl.trim() : '';
   const dailymotionEmbedUrl =
     typeof r.dailymotionEmbedUrl === 'string'
       ? r.dailymotionEmbedUrl.trim()
@@ -735,16 +747,18 @@ export function resolveRecordingServerButtons(
     typeof r.grainUrl === 'string' && r.grainUrl.trim()
       ? r.grainUrl.trim()
       : rec.url;
-  const hasMirror = Boolean(youtubeUrl || dailymotionUrl);
+  const hasMirror = Boolean(youtubeUrl || dailymotionUrl || telegramUrl);
   const hasGrainUrl =
     typeof r.grainUrl === 'string' && Boolean(r.grainUrl.trim());
   return {
     showWatch: !hasMirror && !hasGrainUrl,
     showYoutube: Boolean(youtubeUrl),
     showDailymotion: Boolean(dailymotionUrl),
+    showTelegram: Boolean(telegramUrl),
     showGrain: !hasMirror && hasGrainUrl,
     youtubeUrl: youtubeUrl || null,
     dailymotionUrl: dailymotionUrl || null,
+    telegramUrl: telegramUrl || null,
     dailymotionEmbedUrl: dailymotionEmbedUrl || null,
     grainUrl
   };
@@ -1446,6 +1460,16 @@ export const ParentPortalPage: React.FC = () => {
                 </a>
               )
             ) : null}
+            {servers.showTelegram && servers.telegramUrl ? (
+              <a
+                className="pp-btn"
+                href={servers.telegramUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {t.server3}
+              </a>
+            ) : null}
             {servers.showGrain ? (
               <a
                 className="pp-btn"
@@ -1707,6 +1731,17 @@ export const ParentPortalPage: React.FC = () => {
   const recordingsSection = (
     <section className="pp-rec-list">
       <h2>{t.recordings}</h2>
+      {dto.telegramInviteLink ? (
+        <a
+          className="pp-btn"
+          href={dto.telegramInviteLink}
+          target="_blank"
+          rel="noopener noreferrer"
+          style={{ marginBottom: 8 }}
+        >
+          {t.joinTelegram}
+        </a>
+      ) : null}
       {!dto.recordings || dto.recordings.length === 0 ? (
         <p className="pp-text" style={{ marginTop: 0 }}>
           {t.noRecordings}

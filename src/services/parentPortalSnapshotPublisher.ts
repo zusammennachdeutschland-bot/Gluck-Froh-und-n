@@ -884,7 +884,7 @@ export function buildParentPortalSnapshotForStudent(
     // link; without one the Grain URL stays (fallback). The swap only
     // applies to the slot's own matched Grain recording — see
     // resolveRecordingUrlWithMirror. Each entry also carries the
-    // per-provider URLs (youtubeUrl / dailymotionUrl), the raw Grain URL
+    // per-provider URLs (youtubeUrl / dailymotionUrl / telegramUrl), the raw Grain URL
     // (grainUrl), and the Dailymotion embed URL when the runner has
     // stored a player id — the portal shows a Server button per
     // provider and hides the Grain button once any mirror is complete.
@@ -917,6 +917,7 @@ export function buildParentPortalSnapshotForStudent(
       grainUrl: isGrainHostUrl(rawUrl) ? rawUrl : grainRef?.grainRecordingUrl || '',
       ...(providerUrls.youtube ? { youtubeUrl: providerUrls.youtube } : {}),
       ...(providerUrls.dailymotion ? { dailymotionUrl: providerUrls.dailymotion } : {}),
+      ...(providerUrls.telegram ? { telegramUrl: providerUrls.telegram } : {}),
       ...(dailymotionEmbedUrl ? { dailymotionEmbedUrl } : {})
     });
     if (recordings.length >= 5) break;

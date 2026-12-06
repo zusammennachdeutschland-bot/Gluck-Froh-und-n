@@ -2067,7 +2067,8 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       .map((r: any) => ({
         date: String(r?.date || ''),
         title: String(r?.title || ''),
-        url: String(r?.url || '')
+        url: String(r?.url || ''),
+        telegramUrl: String(r?.telegramUrl || '')
       }))
       .filter((r: any) => r.date && r.title && /^https?:\/\//i.test(r.url));
   }
@@ -2096,6 +2097,32 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
 
   // Live group assignments (45s-cached): enrich linked rows, add unlinked ones.
   const groupId = String(snapshot?.groupId || '');
+  // Telegram (Server 3, 2026-12-06): the family's invite link for the
+  // group's private channel. Read server-side from
+  // telegram_channels/{groupId} (fallback: 'name:<slug>'); the DTO is
+  // already per-token/per-child, so serving families[studentId] here
+  // keeps the existing per-child visibility rule. Never logged.
+  // NOTE: this builder receives the token's student id as its `studentId`
+  // parameter (snapAny is scoped inside the snapshot block above), so
+  // the lookup uses that parameter, not the snapshot doc.
+  dto.telegramInviteLink = null;
+  try {
+    const tgStudentId = String(studentId || '');
+    const tgGroupName = String(dto.student?.groupName || '');
+    const tgSlug = tgGroupName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+    const tgKeys = groupId ? [groupId, `name:${tgSlug}`] : [`name:${tgSlug}`];
+    for (const tgKey of tgKeys) {
+      if (!tgKey || tgKey === 'name:') continue;
+      const tgSnap = await getAuthoritativeFirestore().collection('telegram_channels').doc(tgKey).get();
+      if (!tgSnap.exists) continue;
+      const tgData: any = tgSnap.data() || {};
+      const tgLink = String(tgData?.families?.[tgStudentId]?.inviteLink || '');
+      if (tgLink) { dto.telegramInviteLink = tgLink; break; }
+    }
+  } catch (err) {
+    console.warn('Parent portal telegram invite lookup failed:', err);
+    dto.telegramInviteLink = null;
+  }
   if (groupId) {
     let groupAssignments: any[] = [];
     try {

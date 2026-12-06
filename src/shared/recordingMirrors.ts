@@ -9,7 +9,8 @@
  *     mediaType, part, providers: { youtube?: { videoId, url,
  *     playlistTitle, status, createdAt, updatedAt }, dailymotion?:
  *     { videoId, url, privateId, playlistTitle, status, createdAt,
- *     updatedAt } }, createdAt, updatedAt }
+ *     updatedAt }, telegram?: { channelId, messageId, url, status,
+ *     createdAt, updatedAt } }, createdAt, updatedAt }
  * Pre-v2 docs carry the flat YouTube shape instead:
  *   { ownerUid, grainRecordingId, youtubeVideoId, youtubeUrl, title,
  *     startDatetime, durationSeconds, mediaType, status, createdAt,
@@ -55,6 +56,10 @@
 export interface ProviderMirror {
   videoId?: string;
   url: string;
+  /** Telegram only: the message id inside the channel. */
+  messageId?: number;
+  /** Telegram only: the numeric channel id (negative, -100...). */
+  channelId?: number;
   /** Dailymotion only: the k-prefixed private id (also the id in url). */
   privateId?: string;
   playlistTitle?: string;
@@ -85,6 +90,7 @@ export interface RecordingMirror {
   providers?: {
     youtube?: ProviderMirror;
     dailymotion?: ProviderMirror;
+    telegram?: ProviderMirror;
   };
 }
 
@@ -125,13 +131,17 @@ export function parseRecordingMirrorDoc(
     rawProviders && isCompleteProviderMirror(rawProviders.dailymotion, 'dailymotion')
       ? (rawProviders.dailymotion as unknown as Record<string, unknown>)
       : null;
+  const v2Telegram =
+    rawProviders && isCompleteProviderMirror(rawProviders.telegram, 'telegram')
+      ? (rawProviders.telegram as unknown as Record<string, unknown>)
+      : null;
 
   // Legacy flat YouTube shape (pre-v2 docs): a complete flat mirror
   // becomes providers.youtube, and the flat fields are kept on the
   // returned object exactly as before.
   const flatComplete = isCompleteRecordingMirror(data);
 
-  const providers: { youtube?: ProviderMirror; dailymotion?: ProviderMirror } = {};
+  const providers: { youtube?: ProviderMirror; dailymotion?: ProviderMirror; telegram?: ProviderMirror } = {};
   let youtubeUrl: string | undefined;
   let youtubeVideoId: string | undefined;
   let flatStatus: string | undefined;
@@ -159,10 +169,13 @@ export function parseRecordingMirrorDoc(
   if (v2Dailymotion) {
     providers.dailymotion = toProviderMirror(v2Dailymotion);
   }
+  if (v2Telegram) {
+    providers.telegram = toProviderMirror(v2Telegram);
+  }
   // No provider complete -> no mirror (an 'uploaded' video may not be
   // watchable yet and may not be in its playlist, so it must never
   // replace the Grain link — same rule as the legacy shape).
-  if (!providers.youtube && !providers.dailymotion) return null;
+  if (!providers.youtube && !providers.dailymotion && !providers.telegram) return null;
 
   return {
     grainRecordingId,
@@ -197,6 +210,12 @@ export function isDailymotionVideoUrl(rawUrl?: string | null): boolean {
   }
 }
 
+/** True for https://t.me/c/<channel-id>/<message-id> links (private channels). */
+export function isTelegramMessageLink(rawUrl?: string | null): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  return /^https:\/\/t\.me\/c\/\d+\/\d+$/.test(rawUrl.trim());
+}
+
 /**
  * Per-provider completeness (v2 shape): status === 'complete' AND a
  * non-empty real watch URL for that provider. 'uploaded' / 'processing'
@@ -204,14 +223,16 @@ export function isDailymotionVideoUrl(rawUrl?: string | null): boolean {
  */
 export function isCompleteProviderMirror(
   data: unknown,
-  provider: 'youtube' | 'dailymotion'
+  provider: 'youtube' | 'dailymotion' | 'telegram'
 ): data is ProviderMirror {
   if (!data || typeof data !== 'object') return false;
   const d = data as Record<string, unknown>;
   if (typeof d.status !== 'string' || d.status.trim() !== 'complete') return false;
   const url = typeof d.url === 'string' ? d.url.trim() : '';
   if (!url || !/^https:\/\//i.test(url)) return false;
-  return provider === 'youtube' ? isYouTubeWatchUrl(url) : isDailymotionVideoUrl(url);
+  if (provider === 'youtube') return isYouTubeWatchUrl(url);
+  if (provider === 'telegram') return isTelegramMessageLink(url);
+  return isDailymotionVideoUrl(url);
 }
 
 /** Normalises one (already completeness-checked) provider entry. */
@@ -221,6 +242,8 @@ function toProviderMirror(raw: Record<string, unknown>): ProviderMirror {
     ...(typeof raw.videoId === 'string' && raw.videoId.trim()
       ? { videoId: raw.videoId.trim() }
       : {}),
+    ...(typeof raw.messageId === 'number' ? { messageId: raw.messageId } : {}),
+    ...(typeof raw.channelId === 'number' ? { channelId: raw.channelId } : {}),
     url,
     ...(typeof raw.privateId === 'string' && raw.privateId.trim()
       ? { privateId: raw.privateId.trim() }
@@ -242,7 +265,7 @@ function toProviderMirror(raw: Record<string, unknown>): ProviderMirror {
  */
 export function getProviderMirror(
   mirror: RecordingMirror | null | undefined,
-  provider: 'youtube' | 'dailymotion'
+  provider: 'youtube' | 'dailymotion' | 'telegram'
 ): ProviderMirror | null {
   if (!mirror || typeof mirror !== 'object') return null;
   const nested = mirror.providers?.[provider];
@@ -260,12 +283,14 @@ export function getProviderMirror(
 /** Complete mirror URLs per provider (only complete providers appear). */
 export function getCompleteProviderUrls(
   mirror: RecordingMirror | null | undefined
-): { youtube?: string; dailymotion?: string } {
-  const out: { youtube?: string; dailymotion?: string } = {};
+): { youtube?: string; dailymotion?: string; telegram?: string } {
+  const out: { youtube?: string; dailymotion?: string; telegram?: string } = {};
   const yt = getProviderMirror(mirror, 'youtube');
   if (yt) out.youtube = yt.url;
   const dm = getProviderMirror(mirror, 'dailymotion');
   if (dm) out.dailymotion = dm.url;
+  const tg = getProviderMirror(mirror, 'telegram');
+  if (tg) out.telegram = tg.url;
   return out;
 }
 
@@ -273,7 +298,8 @@ export function getCompleteProviderUrls(
 export function hasAnyCompleteMirror(mirror: RecordingMirror | null | undefined): boolean {
   return (
     getProviderMirror(mirror, 'youtube') !== null ||
-    getProviderMirror(mirror, 'dailymotion') !== null
+    getProviderMirror(mirror, 'dailymotion') !== null ||
+    getProviderMirror(mirror, 'telegram') !== null
   );
 }
 

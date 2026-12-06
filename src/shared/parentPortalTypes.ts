@@ -69,6 +69,9 @@ export interface ParentPortalRecordingEntry {
   youtubeUrl?: string;
   dailymotionUrl?: string;
   dailymotionEmbedUrl?: string;
+  /** Telegram mirror (Server 3) — t.me/c message link, set only when a
+   *  complete Telegram mirror exists. Old snapshots lack it. */
+  telegramUrl?: string;
 }
 
 /**
@@ -263,6 +266,10 @@ export interface ParentPortalDto {
   paymentHistory?: ParentPortalPaymentHistoryEntry[];
   homeworkCompletion?: { done: number; total: number } | null;
   recordings?: ParentPortalRecordingEntry[];
+  /** Telegram (Server 3) — the family's invite link for the group's
+   *  private channel, served server-side only. Null until the runner
+   *  creates it. */
+  telegramInviteLink?: string | null;
 }
 
 export function emptyParentPortalDto(): ParentPortalDto {

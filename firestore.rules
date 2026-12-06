@@ -383,7 +383,9 @@ service cloud.firestore {
     //     durationSeconds, mediaType, part, providers: { youtube?:
     //     { videoId, url, playlistTitle, status, createdAt, updatedAt },
     //     dailymotion?: { videoId, url, privateId, playlistTitle,
-    //     status, createdAt, updatedAt } }, createdAt, updatedAt }.
+    //     status, createdAt, updatedAt }, telegram?: { channelId,
+    //     messageId, url, status, createdAt, updatedAt } },
+    //     createdAt, updatedAt }.
     // Pre-v2 docs carry the flat YouTube shape instead (youtubeVideoId /
     // youtubeUrl / status at the top level). A provider mirror counts
     // only when its status is 'complete' AND its url is set.
@@ -399,6 +401,17 @@ service cloud.firestore {
     // ownerUid check is the security boundary. A get on a missing doc
     // is denied by the owner check and reads as "no mirror".)
     match /recording_mirrors/{grainId} {
+      allow get: if isSignedIn()
+        && existing().ownerUid == request.auth.uid;
+    }
+
+    // Telegram (Server 3, 2026-12-06): per-group channel records —
+    // invite links are read server-side only (expressApp.ts via the
+    // Admin SDK, which bypasses rules); clients (teacher app / portal)
+    // never read this collection, and the runner writes through the
+    // Admin SDK too, so no client write is allowed here at all.
+    // Owner-only get-by-id, same pattern as recording_mirrors above.
+    match /telegram_channels/{groupKey} {
       allow get: if isSignedIn()
         && existing().ownerUid == request.auth.uid;
     }
