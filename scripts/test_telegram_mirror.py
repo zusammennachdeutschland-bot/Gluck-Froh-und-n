@@ -13,7 +13,7 @@ import asyncio
 import importlib.util
 import sys
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -140,8 +140,10 @@ class FakeGateway:
 class FakeGrain:
     def __init__(self, recordings):
         self.recordings = recordings
+        self.last_after = None
 
     def list_recordings(self, after_datetime):
+        self.last_after = after_datetime
         return list(self.recordings)
 
 
@@ -194,10 +196,84 @@ class TestPureHelpers(unittest.TestCase):
         self.assertEqual(tm.parse_group_name_from_title("No pattern here"), "")
         self.assertEqual(tm.parse_group_name_from_title("Friday - 15:00"), "")
 
+    def test_parse_group_name_strips_date_part_suffix(self):
+        # Dry-run #1 regression (2026-12-06): Grain titles carry a
+        # " – {date} – {part}" suffix (en-dash separators). The suffix must
+        # never become part of the group name, or lessons of one group
+        # resolve to different channels (one per lesson date).
+        p1 = "Thursday - 17:30 - Bana Arwa Lojain Fairoz und Iayan \u2013 2026-12-03 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644"
+        p2 = "Thursday - 17:30 - Bana Arwa Lojain Fairoz und Iayan \u2013 2026-12-03 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u062b\u0627\u0646\u064a"
+        # (c) the exact dry-run title -> clean group name.
+        self.assertEqual(tm.parse_group_name_from_title(p1), "Bana Arwa Lojain Fairoz und Iayan")
+        # (a) full title with date+part suffix -> clean group name.
+        self.assertEqual(
+            tm.parse_group_name_from_title("Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644"),
+            "Nour und Linda")
+        # (b) both parts of one lesson -> identical group name and key.
+        g1 = tm.parse_group_name_from_title(p1)
+        g2 = tm.parse_group_name_from_title(p2)
+        self.assertEqual(g1, g2)
+        self.assertEqual(tm.slugify_group_key(g1), tm.slugify_group_key(g2))
+        r1 = tm.Recording(id="p1", title=p1, group_name=g1)
+        r2 = tm.Recording(id="p2", title=p2, group_name=g2)
+        self.assertEqual(tm.group_key_for(r1, {}), tm.group_key_for(r2, {}))
+        # (d) title without the suffix still parses.
+        self.assertEqual(
+            tm.parse_group_name_from_title("Thursday - 17:30 - Bana Arwa Lojain Fairoz und Iayan"),
+            "Bana Arwa Lojain Fairoz und Iayan")
+        # (e) title without the pattern still returns "".
+        self.assertEqual(tm.parse_group_name_from_title("No pattern here"), "")
+        self.assertEqual(tm.parse_group_name_from_title("Thursday \u2013 2026-12-03"), "")
+
     def test_cairo_weekday_time(self):
         # 2026-12-04 is a Friday; 05:30 UTC == 07:30 Cairo (EET, UTC+2).
         self.assertEqual(tm.cairo_weekday_time("2026-12-04T05:30:00Z"), ("Friday", "07:30"))
         self.assertEqual(tm.cairo_date_string("2026-12-04T05:30:00Z"), "2026-12-04")
+
+    def test_slot_matches_tolerance(self):
+        slots = {("Friday", "15:00")}
+        # Exact and within ±15 min match; 16 min off does not.
+        self.assertTrue(tm.slot_matches("Friday", "15:00", slots))
+        self.assertTrue(tm.slot_matches("Friday", "14:45", slots))
+        self.assertTrue(tm.slot_matches("Friday", "15:15", slots))
+        self.assertFalse(tm.slot_matches("Friday", "14:44", slots))
+        self.assertFalse(tm.slot_matches("Friday", "15:16", slots))
+        # A different weekday never matches, even at the same time.
+        self.assertFalse(tm.slot_matches("Saturday", "15:00", slots))
+        self.assertFalse(tm.slot_matches("", "", slots))
+        self.assertFalse(tm.slot_matches("Friday", "", slots))
+        self.assertFalse(tm.slot_matches("Friday", "15:00", set()))
+
+    def test_parse_mirror_since(self):
+        self.assertIsNone(tm.parse_mirror_since(""))
+        self.assertIsNone(tm.parse_mirror_since("   "))
+        floor = tm.parse_mirror_since("2026-12-04T00:00:00+02:00")
+        self.assertEqual(floor, datetime(2026, 12, 3, 22, 0, tzinfo=timezone.utc))
+        self.assertEqual(tm.parse_mirror_since("2026-12-04T00:00:00Z"),
+                         datetime(2026, 12, 4, 0, 0, tzinfo=timezone.utc))
+        # Naive values are read as Cairo time.
+        naive = tm.parse_mirror_since("2026-12-04T00:00:00")
+        self.assertEqual(naive.utcoffset(), timedelta(hours=2))
+        with self.assertRaises(ValueError):
+            tm.parse_mirror_since("not-a-date")
+        with self.assertRaises(ValueError):
+            tm.parse_mirror_since("2026-13-40T99:99:99Z")
+
+    def test_hold_detail(self):
+        # Adam Ramy dry-run #1 case: recorded a few minutes off the slot.
+        view = tm.build_schedule_view([
+            {"groupId": "g_ar", "groupName": "Adam Ramy und Mohamed Osama",
+             "studentId": "s_adam", "student": {"name": "Adam Ramy"},
+             "nextLessons": [{"date": "2026-12-12", "time": "21:00"}]},
+        ])
+        rec = make_recording("da89a7db", "Saturday - 21:00 - Adam Ramy und Mohamed Osama",
+                             "2026-12-05T19:02:00Z", "2026-12-05T20:00:00Z", 3600)
+        detail = tm.hold_detail(rec, view, "schedule-unconfirmed")
+        self.assertIn("Saturday 21:02", detail)
+        self.assertIn("('Saturday', '21:00')", detail)
+        rec2 = make_recording("x", "Random test meeting",
+                              "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400)
+        self.assertIn("carries no group", tm.hold_detail(rec2, view, "no-group-in-title"))
 
     def test_detect_part(self):
         early = make_recording("a", "Friday - 15:00 - G", "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400)
@@ -270,6 +346,37 @@ class TestTrigger(unittest.TestCase):
         decision, reason = tm.confirm_session(rec, self.view, self.now)
         self.assertEqual((decision, reason), ("confirmed", "schedule-slot"))
 
+    def test_confirmed_by_schedule_slot_within_tolerance(self):
+        # Dry-run #1 regression (2026-12-06): Adam Ramy, Sat 21:00, was
+        # HELD although the slot was published — the recording's actual
+        # start is rarely exactly on the minute. 3 min off must confirm.
+        # (13:00Z == 15:00 Cairo, the published Nour und Linda slot.)
+        early = make_recording("x", "Friday - 15:00 - Nour und Linda",
+                               "2026-12-04T12:57:00Z", "2026-12-04T13:40:00Z", 2400)
+        self.assertEqual(tm.confirm_session(early, self.view, self.now),
+                         ("confirmed", "schedule-slot"))
+        late = make_recording("x", "Friday - 15:00 - Nour und Linda",
+                              "2026-12-04T13:03:00Z", "2026-12-04T13:40:00Z", 2400)
+        self.assertEqual(tm.confirm_session(late, self.view, self.now),
+                         ("confirmed", "schedule-slot"))
+
+    def test_held_schedule_30_minutes_off(self):
+        # 30 min off the slot is a different lesson (or a stray meeting),
+        # not start jitter — stays held.
+        rec = make_recording("x", "Friday - 15:00 - Nour und Linda",
+                             "2026-12-04T13:30:00Z", "2026-12-04T14:10:00Z", 2400)
+        decision, reason = tm.confirm_session(rec, self.view, self.now)
+        self.assertEqual((decision, reason), ("held", "schedule-unconfirmed"))
+
+    def test_held_schedule_different_weekday(self):
+        # Same time, different weekday — never matches (guards a
+        # minutes-only implementation of the tolerance). 2026-11-28 is a
+        # Saturday; the session ended well before `now` (Dec 5, 12:00 UTC).
+        rec = make_recording("x", "Saturday - 15:00 - Nour und Linda",
+                             "2026-11-28T13:00:00Z", "2026-11-28T13:40:00Z", 2400)
+        decision, reason = tm.confirm_session(rec, self.view, self.now)
+        self.assertEqual((decision, reason), ("held", "schedule-unconfirmed"))
+
     def test_confirmed_new_group_title_authoritative(self):
         rec = make_recording("x", "Friday - 15:00 - Brand New Group",
                              "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400)
@@ -310,10 +417,10 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         tm.download_recording = self.orig_download
 
-    def _runner(self, store, gateway, grain, dry_run=False):
+    def _runner(self, store, gateway, grain, dry_run=False, mirror_since=None):
         return tm.TelegramMirrorRunner(
             store, gateway, grain, Path("/tmp"), self.tmp,
-            dry_run=dry_run, limit=10,
+            dry_run=dry_run, limit=10, mirror_since=mirror_since,
         )
 
     async def test_full_flow_two_parts_then_idempotent(self):
@@ -465,6 +572,59 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
         counts = await self._runner(store, gateway, FakeGrain([])).run()
         self.assertEqual(counts["uploaded"], 1)
         self.assertEqual(store.mirrors["old1"]["providers"]["telegram"]["status"], "complete")
+
+    def _thursday_store_with_dec3_seed(self):
+        """A Dec-3 mirror doc (Thursday 17:30 lesson) that would upload
+        without a floor: Thursday 17:30 is a published slot."""
+        store = FakeStore([{
+            "studentId": "s_thu", "groupId": "g_thu",
+            "student": {"name": "Test Student", "groupName": "Thursday Group"},
+            "nextLessons": [{"date": "2026-12-03", "time": "17:30", "type": "group", "title": "Lektion"}],
+        }])
+        store.mirrors["dec3"] = {
+            "title": "Thursday - 17:30 - Thursday Group",
+            "startDatetime": "2026-12-03T15:30:00Z",  # 17:30 Cairo
+            "durationSeconds": 2400,
+            "providers": {"youtube": {"status": "complete", "url": "https://www.youtube.com/watch?v=xxxxxxxxxxx"}},
+            "updatedAt": "2026-12-04T10:00:00Z",
+        }
+        return store
+
+    async def test_floor_excludes_dec3_seed_doc(self):
+        # Pilot floor 2026-12-04: the Dec-3 seed doc never enters the queue.
+        store = self._thursday_store_with_dec3_seed()
+        gateway = FakeGateway()
+        floor = tm.parse_mirror_since("2026-12-04T00:00:00+02:00")
+        counts = await self._runner(store, gateway, FakeGrain([]), mirror_since=floor).run()
+        self.assertEqual(counts["listed"], 0)
+        self.assertEqual(counts["uploaded"], 0)
+        self.assertNotIn("telegram", store.mirrors["dec3"]["providers"])
+
+    async def test_no_floor_includes_dec3_seed_doc(self):
+        # Same doc, no floor set: the seed queues it and it uploads.
+        store = self._thursday_store_with_dec3_seed()
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(store.mirrors["dec3"]["providers"]["telegram"]["status"], "complete")
+
+    async def test_floor_bounds_grain_list_after(self):
+        # after = max(now - 48h, floor): a floor later than now-48h wins.
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        grain = FakeGrain([])
+        floor = datetime(2027, 1, 1, tzinfo=timezone.utc)
+        await self._runner(store, gateway, grain, mirror_since=floor).run()
+        self.assertEqual(grain.last_after, "2027-01-01T00:00:00+00:00")
+
+    async def test_no_floor_grain_list_after_is_48h(self):
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        grain = FakeGrain([])
+        await self._runner(store, gateway, grain).run()
+        after = datetime.fromisoformat(grain.last_after.replace("Z", "+00:00"))
+        now = datetime.now(timezone.utc)
+        self.assertLess(abs((now - after).total_seconds() - 48 * 3600), 120)
 
 
 if __name__ == "__main__":

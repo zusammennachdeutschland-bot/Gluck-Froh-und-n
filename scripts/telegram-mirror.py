@@ -46,6 +46,14 @@ SECRETS REQUIRED (GitHub repo Settings -> Secrets and variables -> Actions)
 OPTIONAL SETTING (Firestore mirror_settings/provider):
   telegramEnabled (bool, default true) — set false to pause Telegram only.
 
+OPTIONAL SETTING (env TELEGRAM_MIRROR_SINCE, ISO datetime):
+  pilot floor — recordings starting before this instant are out of scope,
+  in BOTH the Grain list window and the mirror-doc seed. Unset = no floor
+  (current behaviour). Pilot value: 2026-12-04T00:00:00+02:00 — start
+  from Friday Dec 4 only; Dec-3 recordings never re-enter through the
+  7-day seed. A value that is not a valid ISO datetime fails the run
+  loudly (exit 1) instead of silently scoping nothing.
+
 EXIT CODES: 0 ok (including "nothing to do" and "paused by setting"),
 1 usage/config error, 2 blocked by FloodWait (recorded in Firestore;
 next run retries).
@@ -85,6 +93,8 @@ CAIRO_TZ = ZoneInfo("Africa/Cairo")
 LIST_WINDOW_HOURS = 48          # Grain list window (same as the YT mirror)
 SEED_WINDOW_DAYS = 7            # mirror docs this old without Telegram are re-queued
 SESSION_GRACE_MINUTES = 5       # a finished session must be >= 5 min old
+SLOT_TOLERANCE_MINUTES = 15     # a recording may start this far off its published slot
+MIRROR_SINCE_ENV = "TELEGRAM_MIRROR_SINCE"  # optional ISO pilot floor (see docstring)
 UPLOADING_STALE_MINUTES = 30    # 'uploading' older than this is retried
 MAX_UPLOADS_PER_RUN = 10        # hourly runs: ~40 lessons/week, 10 covers Fri+Sat catch-up
 PART_1_MIN_SECONDS = 1800       # lone recording >= 30 min is part 1, else part 2
@@ -143,14 +153,74 @@ def cairo_weekday_time(iso_datetime: str) -> tuple[str, str]:
     return (d.strftime("%A"), d.strftime("%H:%M"))
 
 
+def _minutes_since_midnight(hhmm: str) -> int | None:
+    """'HH:MM' -> minutes since midnight, or None when unparsable."""
+    try:
+        hours, minutes = str(hhmm or "").split(":")
+        return int(hours) * 60 + int(minutes)
+    except (ValueError, AttributeError):
+        return None
+
+
+def slot_matches(weekday: str, hhmm: str, slots: set) -> bool:
+    """Same-weekday published slot within SLOT_TOLERANCE_MINUTES of the
+    recording's actual start. Grain's start_datetime is when the recording
+    really began — a minute or two off the published slot is normal (the
+    host starts the meeting/recording slightly early or late), so an
+    exact-minute match holds real lessons (dry-run #1, 2026-12-06: Adam
+    Ramy, Sat 21:00, held as schedule-unconfirmed although the slot
+    (Saturday, 21:00) was published). ±15 min can never cross into the
+    next slot: back-to-back lessons are >= 45 min apart (15 < 45/2)."""
+    if not weekday or not hhmm:
+        return False
+    start_min = _minutes_since_midnight(hhmm)
+    if start_min is None:
+        return False
+    for slot_weekday, slot_hhmm in slots:
+        if slot_weekday != weekday:
+            continue
+        slot_min = _minutes_since_midnight(slot_hhmm)
+        if slot_min is None:
+            continue
+        if abs(start_min - slot_min) <= SLOT_TOLERANCE_MINUTES:
+            return True
+    return False
+
+
+def parse_mirror_since(value: str) -> datetime | None:
+    """Pilot floor from TELEGRAM_MIRROR_SINCE (ISO datetime, e.g.
+    2026-12-04T00:00:00+02:00). ''/unset -> None (no floor, current
+    behaviour). A naive value is read as Cairo time (lessons run on
+    Cairo time). Raises ValueError on garbage so a typo'd floor fails
+    loudly instead of silently scoping nothing (or everything)."""
+    value = str(value or "").strip()
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError(
+            f"{MIRROR_SINCE_ENV} is not a valid ISO datetime: {value!r}"
+        ) from None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=CAIRO_TZ)
+    return dt
+
+
 def parse_group_name_from_title(title: str) -> str:
     """Group name from the standardized Grain title "{Weekday} - {HH:mm} -
-    {GroupName}": everything after the second " - ". '' when the title does
-    not follow the pattern (the channel is then never guessed)."""
+    {GroupName}": everything after the second " - ". Grain appends a
+    " – {date} – {part}" suffix (en-dash separators) to the title; the
+    suffix is stripped so part 1 and part 2 of one lesson — and every
+    lesson of the group — resolve to the same group name (one private
+    channel per group). A group name itself never contains the en-dash
+    separator. '' when the title does not follow the pattern (the channel
+    is then never guessed)."""
     parts = str(title or "").split(" - ")
     if len(parts) < 3:
         return ""
-    return " - ".join(parts[2:]).strip()
+    group = " - ".join(parts[2:]).strip()
+    return group.split(" – ")[0].strip()
 
 
 def normalize_name(name: str) -> str:
@@ -381,7 +451,8 @@ def confirm_session(
     schedule/Zoom check below is the guard that places the video in the
     RIGHT group channel and keeps stray/test meetings out of channels:
       - Zoom evidence (Grain attaches the Zoom meeting id/url) -> confirmed.
-      - Title slot (weekday + time) matches a published slot -> confirmed.
+      - Title slot (weekday + time) matches a published slot within
+        SLOT_TOLERANCE_MINUTES -> confirmed (see slot_matches()).
       - Group has NO snapshot yet (brand-new group) -> confirmed, the
         Grain title is authoritative until the first snapshot lands.
       - Group HAS snapshots but neither Zoom nor slot matches -> held.
@@ -399,9 +470,23 @@ def confirm_session(
     if entry is None:
         return ("confirmed", "new-group-title-authoritative")
     weekday, hhmm = cairo_weekday_time(recording.start_datetime)
-    if weekday and hhmm and (weekday, hhmm) in entry.slots:
+    if slot_matches(weekday, hhmm, entry.slots):
         return ("confirmed", "schedule-slot")
     return ("held", "schedule-unconfirmed")
+
+
+def hold_detail(recording: Recording, schedule_view: dict[str, GroupSchedule], reason: str) -> str:
+    """One-line evidence for a hold, so the next dry-run shows WHY instead
+    of a bare reason. Contains only a weekday/time and slot list — never
+    links, ids or secrets (log() sanitizes anyway)."""
+    if reason == "schedule-unconfirmed":
+        entry = schedule_view.get(normalize_name(recording.group_name))
+        weekday, hhmm = cairo_weekday_time(recording.start_datetime)
+        slots = sorted(entry.slots) if entry else []
+        return f"recorded {weekday or '?'} {hhmm or '?'} vs slots {slots}"
+    if reason == "no-group-in-title":
+        return f"title {recording.title!r} carries no group"
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -763,7 +848,8 @@ def first_name(student_name: str) -> str:
 
 class TelegramMirrorRunner:
     def __init__(self, store, gateway, grain_client, repo_root: Path,
-                 temp_dir: Path, dry_run: bool = False, limit: int = MAX_UPLOADS_PER_RUN):
+                 temp_dir: Path, dry_run: bool = False, limit: int = MAX_UPLOADS_PER_RUN,
+                 mirror_since: datetime | None = None):
         self.store = store
         self.gateway = gateway
         self.grain = grain_client
@@ -771,6 +857,7 @@ class TelegramMirrorRunner:
         self.temp_dir = temp_dir
         self.dry_run = dry_run
         self.limit = limit
+        self.mirror_since = mirror_since  # pilot floor (None = no floor)
         self.counts = {
             "listed": 0, "confirmed": 0, "uploaded": 0, "skipped": 0,
             "held": 0, "failed": 0, "channels_created": 0, "invites_created": 0,
@@ -787,6 +874,9 @@ class TelegramMirrorRunner:
         schedule_view = build_schedule_view(snapshots)
         log(f"Schedule view: {len(schedule_view)} group(s) from {len(snapshots)} snapshot(s)")
         now = datetime.now(timezone.utc)
+        floor = self.mirror_since
+        if floor is not None:
+            log(f"Mirror floor: {floor.isoformat()} — recordings starting before this are out of scope")
 
         candidates: list[Recording] = []
         if recording_id:
@@ -805,13 +895,20 @@ class TelegramMirrorRunner:
                 found = [r for r in self.grain.list_recordings(after) if r.id == recording_id]
                 candidates = found
         else:
-            after = (now - timedelta(hours=LIST_WINDOW_HOURS)).isoformat()
+            after_dt = now - timedelta(hours=LIST_WINDOW_HOURS)
+            if floor is not None and floor > after_dt:
+                after_dt = floor
+            after = after_dt.isoformat()
             listed = self.grain.list_recordings(after)
             candidates = list(listed)
             # Seed: mirror docs (last 7 days) that still lack Telegram —
             # covers recordings that aged out of the 48h list window.
+            # The floor bounds the seed too, so Dec-3 recordings never
+            # re-enter through it (start_dt < max(cutoff, floor)).
             seen = {r.id for r in candidates}
             cutoff = now - timedelta(days=SEED_WINDOW_DAYS)
+            if floor is not None and floor > cutoff:
+                cutoff = floor
             for doc in self.store.list_recent_mirrors(limit=200):
                 gid = str(doc.get("_id") or doc.get("grainRecordingId") or "")
                 if not gid or gid in seen:
@@ -998,7 +1095,10 @@ class TelegramMirrorRunner:
             self.counts["skipped"] += 1
             return
         if decision == "held":
-            log(f"Hold {rec.id} — session unconfirmed ({reason}); no channel, no upload")
+            detail = hold_detail(rec, schedule_view, reason)
+            log(f"Hold {rec.id} — session unconfirmed ({reason})"
+                + (f"; {detail}" if detail else "")
+                + "; no channel, no upload")
             self.counts["held"] += 1
             if not self.dry_run:
                 providers["telegram"] = telegram_provider_doc(
@@ -1164,6 +1264,11 @@ async def amain(argv=None) -> int:
         print("TELEGRAM_API_ID must be a number", file=sys.stderr)
         return 1
     database_id = os.environ.get("FIREBASE_DATABASE_ID", "").strip() or DEFAULT_FIREBASE_DATABASE_ID
+    try:
+        mirror_since = parse_mirror_since(os.environ.get(MIRROR_SINCE_ENV, ""))
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 1
 
     store = MirrorStore(service_account, database_id)
     grain_client = GrainClient(grain_token)
@@ -1173,7 +1278,7 @@ async def amain(argv=None) -> int:
         gateway = TelegramGateway(client)
         runner = TelegramMirrorRunner(
             store, gateway, grain_client, repo_root, temp_dir,
-            dry_run=args.dry_run, limit=args.limit,
+            dry_run=args.dry_run, limit=args.limit, mirror_since=mirror_since,
         )
         try:
             counts = await runner.run(args.recording_id or None)
