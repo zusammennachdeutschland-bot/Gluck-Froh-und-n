@@ -376,6 +376,14 @@ export async function getDmToken({ clientId, clientSecret, fetchImpl = globalThi
   }
   const data = await res.json();
   const token = data?.access_token;
+  // Diagnostic (run #15/#16): the token endpoint echoes the GRANTED scopes
+  // in `scope` — log them so a silently dropped scope is visible in the
+  // run log. Scope names only; never log the token itself.
+  if (typeof data?.scope === 'string' && data.scope) {
+    console.log(`[mirror-dm] Dailymotion token granted scopes: ${data.scope}`);
+  } else {
+    console.log('[mirror-dm] Dailymotion token response carried no scope field');
+  }
   if (!token || typeof token !== 'string') {
     throw new Error('Dailymotion token request returned no access_token');
   }
