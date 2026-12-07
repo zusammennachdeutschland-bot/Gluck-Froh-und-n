@@ -43,6 +43,7 @@ const READ_TOOLS = [
   'get_payments_overview',
   'get_pending_commands',
   'get_finance_summary',
+  'get_finance_accounts',
   'get_homework_status',
   'get_debts',
   'get_attendance_summary',
@@ -459,11 +460,11 @@ async function runMcpServerTests() {
       console.log('✅ [MCP-04] No tokens configured returns 401 for every request');
     }
 
-    // Test 5: initialize handshake + tools/list exposes exactly 43 tools
-    // (16 read + 27 write), read tools readOnly, write tools not.
+    // Test 5: initialize handshake + tools/list exposes exactly 44 tools
+    // (17 read + 27 write), read tools readOnly, write tools not.
     // (29 write types exist in TEACHER_COMMAND_TYPES; the 2 disabled ones
     // in DISABLED_WRITE_TOOLS are not registered as MCP tools.)
-    console.log('Testing [MCP-05] initialize + tools/list exposes 16 read + 27 write tools...');
+    console.log('Testing [MCP-05] initialize + tools/list exposes 17 read + 27 write tools...');
     {
       const init = await postMcp(
         {
@@ -482,7 +483,7 @@ async function runMcpServerTests() {
       assert.equal(list.status, 200);
       const tools = parseSseJson(list.text).result.tools as any[];
       const names = tools.map((t) => t.name).sort();
-      assert.equal(tools.length, 43, `tools/list must expose exactly 43 tools, got ${tools.length}`);
+      assert.equal(tools.length, 44, `tools/list must expose exactly 44 tools, got ${tools.length}`);
       const expected = [
         ...READ_TOOLS,
         ...TEACHER_COMMAND_TYPES.filter((t) => !(DISABLED_WRITE_TOOLS as readonly string[]).includes(t))
@@ -500,7 +501,7 @@ async function runMcpServerTests() {
           assert.equal(tool.annotations?.destructiveHint, false, `${tool.name} only queues, never destructive`);
         }
       }
-      console.log('✅ [MCP-05] initialize + tools/list exposes 16 read + 27 write tools');
+      console.log('✅ [MCP-05] initialize + tools/list exposes 17 read + 27 write tools');
     }
 
     // Test 5b: the two disabled write tools are rejected as unknown tools
@@ -1636,7 +1637,8 @@ async function runMcpServerTests() {
         submissions: inMemDb.getSubmissionsMap().size,
         tokens: inMemDb.getPortalTokensMap().size,
         sets: inMemDb.getSetsMap().size,
-        commands: inMemDb.getTeacherCommandsMap().size
+        commands: inMemDb.getTeacherCommandsMap().size,
+        financeSnapshots: inMemDb.getFinanceSnapshotsMap().size
       };
       const expectOneQuery = async (tool: string, args: any, expected: Record<string, number>) => {
         resetQueryCounts();
@@ -1647,6 +1649,7 @@ async function runMcpServerTests() {
       };
       await expectOneQuery('get_payments_overview', {}, { parent_portal_snapshots: 1 });
       await expectOneQuery('get_finance_summary', { month: '2026-11' }, { parent_portal_snapshots: 1 });
+      await expectOneQuery('get_finance_accounts', {}, { finance_snapshots: 1 });
       await expectOneQuery('get_homework_status', {}, { homework_assignments: 1, homework_submissions: 1 });
       await expectOneQuery('get_debts', {}, { parent_portal_snapshots: 1 });
       await expectOneQuery('get_attendance_summary', {}, { parent_portal_snapshots: 1 });
@@ -1666,7 +1669,8 @@ async function runMcpServerTests() {
           submissions: inMemDb.getSubmissionsMap().size,
           tokens: inMemDb.getPortalTokensMap().size,
           sets: inMemDb.getSetsMap().size,
-          commands: inMemDb.getTeacherCommandsMap().size
+          commands: inMemDb.getTeacherCommandsMap().size,
+          financeSnapshots: inMemDb.getFinanceSnapshotsMap().size
         },
         sizesBefore,
         'new read tools must not write anything'

@@ -44,6 +44,7 @@ export class InMemoryAdminFirestore {
   private portalTokens = new Map<string, any>();
   private portalSnapshots = new Map<string, any>();
   private teacherCommands = new Map<string, any>();
+  private financeSnapshots = new Map<string, any>();
   private docReadCounts = new Map<string, number>();
   private collectionReadCounts = new Map<string, number>();
   private shouldFailWrites = false;
@@ -57,6 +58,7 @@ export class InMemoryAdminFirestore {
     this.portalTokens.clear();
     this.portalSnapshots.clear();
     this.teacherCommands.clear();
+    this.financeSnapshots.clear();
     this.docReadCounts.clear();
     this.collectionReadCounts.clear();
     this.shouldFailWrites = false;
@@ -109,6 +111,11 @@ export class InMemoryAdminFirestore {
     return this.teacherCommands;
   }
 
+  /** Teacher-published Finance snapshot docs (collection `finance_snapshots`). */
+  public getFinanceSnapshotsMap(): Map<string, any> {
+    return this.financeSnapshots;
+  }
+
   private resolveStore(name: string): Map<string, any> {
     if (name === 'homework_assignments') return this.assignments;
     if (name === 'homework_short_links') return this.shortLinks;
@@ -116,6 +123,7 @@ export class InMemoryAdminFirestore {
     if (name === 'parent_portal_tokens') return this.portalTokens;
     if (name === 'parent_portal_snapshots') return this.portalSnapshots;
     if (name === 'teacher_commands') return this.teacherCommands;
+    if (name === 'finance_snapshots') return this.financeSnapshots;
     return this.submissions;
   }
 

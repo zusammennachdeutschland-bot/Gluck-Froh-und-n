@@ -51,6 +51,8 @@ import {
   listPortalTokensByOwner
 } from '../server/firebaseAdmin.js';
 import type { ParentPortalSnapshotDoc } from '../shared/parentPortalTypes.js';
+import { FINANCE_SNAPSHOTS_COLLECTION } from '../shared/financeSnapshotTypes.js';
+import type { FinanceSnapshot } from '../shared/financeSnapshotTypes.js';
 import type { GradeLevel } from '../types/index.js';
 
 // ============================================================================
@@ -230,6 +232,11 @@ function previousMonth(month: string): string {
 // ============================================================================
 // Read data access (Admin SDK helpers + snapshot collection)
 // ============================================================================
+
+// Finance snapshot shape lives in src/shared/financeSnapshotTypes.ts
+// (pure types + collection name, no imports) so the app publisher and
+// this server share the one definition without pulling the browser
+// Firestore client into the serverless bundle.
 
 async function listAllSnapshots(): Promise<ParentPortalSnapshotDoc[]> {
   const db = getAuthoritativeFirestore();
@@ -887,7 +894,7 @@ function summarizeSnapshot(snap: any): any {
 export function createMcpServer(clientId: McpClientId): McpServer {
   const server = new McpServer({ name: 'gluck-teacher-mcp', version: '1.0.0' });
 
-  // ---- Read tools (16) ------------------------------------------------------
+  // ---- Read tools (17) ------------------------------------------------------
 
   /**
    * N41: redact Egyptian phone numbers inside free-text string values, so
@@ -1388,6 +1395,71 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         });
       } catch {
         return errorResult('Could not read finance data right now. Try again later.');
+      }
+    }
+  );
+
+  server.registerTool(
+    'get_finance_accounts',
+    {
+      title: 'Get Finance Accounts',
+      description:
+        'Per-account Finance balances from the teacher app\'s published snapshot (finance_snapshots/{ownerUid}): opening balance, transaction sum/count, computed balance (opening + transactions) and the balance the app displays, each with a mismatch flag (displayedBalance != computedBalance) for the suspected legacy doubled balances (N15). Returns snapshotMissing:true when the app has not published a snapshot yet — never invents data. Read-only, one doc read.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    },
+    async () => {
+      const ownerUid = getOwnerUidOrError();
+      if (isErrorResult(ownerUid)) return ownerUid;
+      try {
+        const db = getAuthoritativeFirestore();
+        const snap = await db.collection(FINANCE_SNAPSHOTS_COLLECTION).doc(ownerUid).get();
+        if (!snap.exists) {
+          return textResult({
+            snapshotMissing: true,
+            accounts: [],
+            mismatchedAccounts: [],
+            reads: { finance_snapshots: 1 },
+            scope:
+              'No finance snapshot has been published by the teacher app yet (finance_snapshots/{ownerUid} is missing) — ask the teacher to open the app so it publishes one, then try again. Nothing here is estimated.'
+          });
+        }
+        const data: FinanceSnapshot = (snap.data() || {}) as FinanceSnapshot;
+        const rawAccounts: any[] = Array.isArray(data.accounts) ? data.accounts : [];
+        const accounts = rawAccounts.map((a: any) => {
+          const openingBalance = Number(a?.openingBalance ?? 0) || 0;
+          const transactionSum = Number(a?.transactionSum ?? 0) || 0;
+          // computedBalance is the snapshot's own figure; fall back to
+          // opening + transactions when the publisher did not stamp it.
+          const computedBalance =
+            typeof a?.computedBalance === 'number' && Number.isFinite(a.computedBalance)
+              ? a.computedBalance
+              : openingBalance + transactionSum;
+          const displayedBalance = Number(a?.displayedBalance ?? 0) || 0;
+          return {
+            id: String(a?.id ?? ''),
+            name: String(a?.name ?? ''),
+            openingBalance,
+            transactionSum,
+            transactionCount: typeof a?.transactionCount === 'number' ? a.transactionCount : 0,
+            computedBalance,
+            displayedBalance,
+            // N15: a legacy doubled balance shows up as displayed != computed.
+            mismatch: displayedBalance !== computedBalance
+          };
+        });
+        const mismatchedAccounts = accounts.filter((a) => a.mismatch).map((a) => a.id);
+        return textResult({
+          snapshotMissing: false,
+          accounts,
+          mismatchedAccounts,
+          updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : null,
+          reads: { finance_snapshots: 1 },
+          scope:
+            'Balances are the teacher app\'s published Finance snapshot (one doc per teacher), not live Finance records — the app republishes it from the device. mismatch=true means the balance the app displays differs from opening + transactions for that account (suspected legacy doubled balance, N15).'
+        });
+      } catch {
+        return errorResult('Could not read finance accounts right now. Try again later.');
       }
     }
   );

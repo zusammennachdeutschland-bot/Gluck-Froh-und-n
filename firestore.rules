@@ -451,6 +451,37 @@ service cloud.firestore {
         && incoming().provider in ['youtube', 'dailymotion', 'both'];
     }
 
+    // Finance snapshot (MCP finance read, 2026-12-07) — finance_snapshots/{ownerUid} =
+    //   { ownerUid, accounts: [{ id, name, openingBalance, transactionSum,
+    //     transactionCount, computedBalance, displayedBalance }], updatedAt }.
+    // The teacher app publishes it (best-effort, debounced) whenever Finance
+    // data changes and once on start; the MCP reads it via the Admin SDK
+    // (which bypasses rules) to answer Finance questions without asking
+    // Abdo to check on-device. Owner-only get-by-id, and owner-only
+    // create/update with an ownerUid match and pinned keys. No delete, no
+    // list (one doc per teacher, read by id).
+    match /finance_snapshots/{ownerUid} {
+      allow get: if isSignedIn()
+        && existing().ownerUid == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(ownerUid)
+        && incoming().keys().hasOnly(['ownerUid', 'accounts', 'updatedAt'])
+        && incoming().ownerUid == request.auth.uid
+        && incoming().ownerUid == ownerUid
+        && incoming().accounts is list
+        && incoming().updatedAt is string;
+
+      allow update: if isSignedIn()
+        && isValidId(ownerUid)
+        && incoming().keys().hasOnly(['ownerUid', 'accounts', 'updatedAt'])
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().ownerUid == ownerUid
+        && incoming().accounts is list
+        && incoming().updatedAt is string;
+    }
+
     // Student Submissions (Strictly readable/deletable only by owning teacher.
     // Direct client create is DENIED entirely: submissions are written ONLY by the
     // server (Admin SDK) through POST /api/homework/submit, which re-grades every

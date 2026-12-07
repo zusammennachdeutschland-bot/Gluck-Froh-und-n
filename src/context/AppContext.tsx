@@ -15,6 +15,7 @@ import {
   P2pHostStartResult, PresenceRoomState
 } from '../types';
 import { recalculateAllAccountBalances, computeAccountBalance, shouldSettlePendingCycleRecord, splitPaymentAcrossLessons, resolveFinanceAccountId } from '../services/financeService';
+import { buildFinanceSnapshot, scheduleFinanceSnapshotPublish } from '../services/financeSnapshotService';
 import { 
   clearActiveLessonNotification, getPendingScheduledNotifications, 
   cancelScheduledNotification, cancelAllScheduledNotifications, rebuildAllNotificationSchedules,
@@ -2078,6 +2079,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (!isInitializedRef.current) return;
     storage.setItem('dl_finance_notifications', financeNotifications);
   }, [financeNotifications]);
+
+  // Finance snapshot for the MCP (N15, 2026-12-07): publish a minimal
+  // per-account snapshot to Firestore whenever Finance data changes, and
+  // once on app start (this effect re-runs when bootSettled flips true),
+  // so the MCP can read Finance balances without asking Abdo to check
+  // on-device. One effect covers every mutation path: all finance
+  // add/update/delete handlers go through setFinanceAccounts /
+  // setFinanceTransactions, and every one of them refreshes
+  // account.currentBalance synchronously via
+  // recalculateAllAccountBalances — so the displayed balance read here
+  // is already the fresh value the Finance views render. Debounced (2s)
+  // + content-deduped inside the scheduler; best-effort, never throws,
+  // never blocks the UI. Read path only — no payment/finance logic
+  // is changed by this effect.
+  useEffect(() => {
+    if (!bootSettled) return;
+    const ownerUid = getCurrentHomeworkOwnerUid();
+    if (!ownerUid) return;
+    scheduleFinanceSnapshotPublish(
+      buildFinanceSnapshot(
+        ownerUid,
+        financeAccounts,
+        financeTransactions,
+        (acc) => acc.currentBalance
+      )
+    );
+  }, [financeAccounts, financeTransactions, bootSettled]);
 
   // Standardized Weekly Zoom Sessions, Zoom Meeting Records, History & Grain Match Records (V2.0)
   const [groupWeeklySessions, setGroupWeeklySessions] = useState<GroupWeeklySession[]>(() => {
