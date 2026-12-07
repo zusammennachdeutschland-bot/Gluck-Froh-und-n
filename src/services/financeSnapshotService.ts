@@ -178,30 +178,103 @@ export interface FinanceSnapshotScheduler {
 }
 
 /**
+ * Bounded retry delays after a failed publish (5s / 15s / 45s — total
+ * wait ~65s, well under 2 min). The first attempt is NOT a retry, so
+ * this list gives 1 initial attempt + 3 retries = 4 attempts max.
+ * Exported so tests (and the AppContext trigger) can reason about the
+ * schedule; pass a shorter list to the factory to speed tests up.
+ */
+export const FINANCE_SNAPSHOT_RETRY_DELAYS_MS: readonly number[] = [5000, 15000, 45000];
+
+/**
  * Debounced scheduler for change-triggered publishes. A snapshot whose
  * content is identical to the last published one is never scheduled (the
  * AppContext effect re-runs on state identity changes that carry no real
  * finance change, e.g. a balance recalc that changed nothing). `publish`
  * defaults to publishFinanceSnapshot; tests pass a stub.
+ *
+ * Retry behaviour (the 2026-12-07 fix — a failed first attempt used to
+ * be marked published and the content skipped forever):
+ * - `lastPublishedKey` is set ONLY after `publish` returns true, so a
+ *   failed publish (quota cooldown, network timeout, rules not yet
+ *   propagated) never looks published.
+ * - On failure the scheduler retries with bounded backoff
+ *   (`retryDelaysMs`, default 5s / 15s / 45s, max 3 retries) and then
+ *   stops silently until the next `schedule()` call — never an infinite
+ *   loop.
+ * - A newer snapshot supersedes a pending retry: scheduling cancels the
+ *   pending retry and the debounced publish (or the retry itself, if it
+ *   fires first) always publishes the latest snapshot, never stale
+ *   content.
+ * - Best-effort throughout: retries are fire-and-forget, never throw,
+ *   never block the UI.
  */
 export function createFinanceSnapshotScheduler(
   publish: (snapshot: FinanceSnapshot) => Promise<boolean> = publishFinanceSnapshot,
-  delayMs: number = FINANCE_SNAPSHOT_DEBOUNCE_MS
+  delayMs: number = FINANCE_SNAPSHOT_DEBOUNCE_MS,
+  retryDelaysMs: readonly number[] = FINANCE_SNAPSHOT_RETRY_DELAYS_MS
 ): FinanceSnapshotScheduler {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let latest: FinanceSnapshot | null = null;
   let lastPublishedKey: string | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retrySnapshot: FinanceSnapshot | null = null;
 
-  const publishNow = async (snapshot: FinanceSnapshot): Promise<boolean> => {
-    lastPublishedKey = snapshotContentKey(snapshot);
-    return publish(snapshot);
+  const clearRetry = (): void => {
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = null;
+    retrySnapshot = null;
   };
+
+  /**
+   * One publish attempt. Marks the content published ONLY on success.
+   * On failure schedules the next bounded retry (if any remain and no
+   * newer snapshot is already pending — the pending debounced publish
+   * supersedes the retry and starts its own chain if it fails).
+   */
+  const attemptPublish = async (snapshot: FinanceSnapshot, attempt: number): Promise<boolean> => {
+    const key = snapshotContentKey(snapshot);
+    if (key === lastPublishedKey) return true;
+    let ok = false;
+    try {
+      ok = await publish(snapshot);
+    } catch {
+      ok = false;
+    }
+    if (ok) {
+      lastPublishedKey = key;
+      // A success makes any retry for older content moot.
+      clearRetry();
+      return true;
+    }
+    if (attempt < retryDelaysMs.length && latest === null) {
+      retrySnapshot = snapshot;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        // Publish the newest content, not the stale snapshot that
+        // failed: a newer schedule() supersedes the pending retry.
+        const toPublish = latest ?? retrySnapshot;
+        latest = null;
+        retrySnapshot = null;
+        if (toPublish) void attemptPublish(toPublish, attempt + 1);
+      }, retryDelaysMs[attempt]);
+    } else {
+      retrySnapshot = null;
+    }
+    return false;
+  };
+
+  const publishNow = (snapshot: FinanceSnapshot): Promise<boolean> => attemptPublish(snapshot, 0);
 
   return {
     schedule(snapshot: FinanceSnapshot): void {
       if (!snapshot?.ownerUid) return;
       if (snapshotContentKey(snapshot) === lastPublishedKey) return;
       latest = snapshot;
+      // A new schedule supersedes any pending retry of older content:
+      // the debounced publish below carries the latest snapshot, and a
+      // failure there starts a fresh retry chain.
+      clearRetry();
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;
@@ -214,12 +287,15 @@ export function createFinanceSnapshotScheduler(
       if (timer) clearTimeout(timer);
       timer = null;
       latest = null;
+      clearRetry();
     },
     async flush(): Promise<boolean> {
       if (timer) clearTimeout(timer);
       timer = null;
-      const pending = latest;
+      // A retry-pending snapshot is pending too: flush publishes it now.
+      const pending = latest ?? retrySnapshot;
       latest = null;
+      clearRetry();
       if (!pending) return false;
       return publishNow(pending);
     }

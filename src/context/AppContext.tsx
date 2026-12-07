@@ -15,7 +15,8 @@ import {
   P2pHostStartResult, PresenceRoomState
 } from '../types';
 import { recalculateAllAccountBalances, computeAccountBalance, shouldSettlePendingCycleRecord, splitPaymentAcrossLessons, resolveFinanceAccountId } from '../services/financeService';
-import { buildFinanceSnapshot, scheduleFinanceSnapshotPublish } from '../services/financeSnapshotService';
+import { scheduleFinanceSnapshotPublish } from '../services/financeSnapshotService';
+import { maybeScheduleFinanceSnapshot } from '../services/financeSnapshotAuthTrigger';
 import { 
   clearActiveLessonNotification, getPendingScheduledNotifications, 
   cancelScheduledNotification, cancelAllScheduledNotifications, rebuildAllNotificationSchedules,
@@ -807,6 +808,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // boot effects that legitimately need to run once after settling.
   const isInitializedRef = React.useRef(false);
   const [bootSettled, setBootSettled] = useState(false);
+  // Finance snapshot auth trigger (N15 fix, 2026-12-07): Firebase Auth
+  // restores the session AFTER boot settles, so reading
+  // getCurrentHomeworkOwnerUid() once inside the snapshot effect below
+  // sees null and the effect never re-runs. Keep the owner uid in
+  // state — updated by the existing subscribeTeacherAuth subscription
+  // in initSync below — so the snapshot effect (which depends on this
+  // state) re-runs on the null -> uid transition and schedules the
+  // publish. Initialised from the current value so an already-restored
+  // session publishes without waiting for an auth event.
+  const [homeworkOwnerUid, setHomeworkOwnerUid] = useState<string | null>(() =>
+    getCurrentHomeworkOwnerUid()
+  );
   const [syncState, setSyncState] = useState<SyncStateMetadata | null>(null);
   const syncStateRef = React.useRef<SyncStateMetadata | null>(null);
   useEffect(() => {
@@ -874,6 +887,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         syncRoomForUser(getActiveCloudUser());
         const unsubAuth = subscribeTeacherAuth((u) => {
           syncRoomForUser(u);
+          // Finance snapshot trigger (N15 fix): mirror the auth uid
+          // into state; the snapshot effect below depends on it, so
+          // the publish is scheduled once the session restores — and
+          // skipped on sign-out (uid -> null).
+          setHomeworkOwnerUid(u?.uid ?? null);
         });
         cleanupFns.push(unsubAuth);
 
@@ -2093,19 +2111,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // + content-deduped inside the scheduler; best-effort, never throws,
   // never blocks the UI. Read path only — no payment/finance logic
   // is changed by this effect.
+  // Auth trigger (N15 fix, 2026-12-07): the effect depends on
+  // homeworkOwnerUid (state, fed by subscribeTeacherAuth), NOT on a
+  // one-shot getCurrentHomeworkOwnerUid() read — Firebase Auth restores
+  // after boot settles, and the old read saw null and never re-ran, so
+  // no snapshot was ever published. The null -> uid transition re-runs
+  // this effect and schedules the publish; sign-out (uid -> null)
+  // skips it.
   useEffect(() => {
-    if (!bootSettled) return;
-    const ownerUid = getCurrentHomeworkOwnerUid();
-    if (!ownerUid) return;
-    scheduleFinanceSnapshotPublish(
-      buildFinanceSnapshot(
-        ownerUid,
-        financeAccounts,
-        financeTransactions,
-        (acc) => acc.currentBalance
-      )
+    maybeScheduleFinanceSnapshot(
+      bootSettled,
+      homeworkOwnerUid,
+      financeAccounts,
+      financeTransactions,
+      scheduleFinanceSnapshotPublish
     );
-  }, [financeAccounts, financeTransactions, bootSettled]);
+  }, [financeAccounts, financeTransactions, bootSettled, homeworkOwnerUid]);
 
   // Standardized Weekly Zoom Sessions, Zoom Meeting Records, History & Grain Match Records (V2.0)
   const [groupWeeklySessions, setGroupWeeklySessions] = useState<GroupWeeklySession[]>(() => {
