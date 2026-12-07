@@ -30,7 +30,7 @@ import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek } from '../utils/scheduleUtils';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import { getPrunedLessonIds, addPrunedLessonIds, PRUNED_LESSON_IDS_CHANGED_EVENT, executeLessonCleanup, analyzeLessonCleanup, formatLocalDateStr, LAST_CLEANUP_DATE_KEY, PRUNED_LESSONS_BACKUP_KEY, recordLastAutoCleanupSummary, repairFutureAutoLessonTombstones, repairFutureAutoLessonTombstonesFromStorage } from '../services/lessonCleanupService';
-import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicatePaymentsList, checkOverlap, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, buildGroupCycleAnchorFields, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport } from '../utils/lessonUtils';
+import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicateLessonsById, detectLostLessonSave, deduplicatePaymentsList, checkOverlap, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, buildGroupCycleAnchorFields, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport } from '../utils/lessonUtils';
 import { filterActiveLessonsList, mergeLessonListsMonotonically, normalizeStudentPaymentsForLesson } from '../services/lessonPersistenceEngine';
 import { translations, TranslationKey } from '../i18n/translations';
 import { syncTodayLessonsToWidget } from '../services/widgetService';
@@ -1790,16 +1790,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           : ((await storage.getItem<Lesson[]>('dl_lessons')) || lessons);
         const rawUpdated = updater(full || []);
         
-        // Deduplicate by lesson.id strictly (keeping the latest occurrence)
-        const seen = new Set<string>();
-        const dedupedById: Lesson[] = [];
-        for (let i = rawUpdated.length - 1; i >= 0; i--) {
-          const item = rawUpdated[i];
-          if (item && item.id && !seen.has(item.id)) {
-            seen.add(item.id);
-            dedupedById.unshift(item);
-          }
-        }
+        // L-D2 (2026-12-08, lesson flip-back): same-id repeats keep the
+        // AUTHORITATIVE copy (pickAuthoritativeLesson: completed > report >
+        // paid), not the last occurrence — a stale scheduled copy appended
+        // after a save must not wipe the save.
+        const dedupedById = deduplicateLessonsById(rawUpdated);
         
         // Comprehensive lesson deduplication
         const { deduplicated: deduped } = deduplicateLessonList(dedupedById, students);
@@ -3231,16 +3226,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         const prunedIds = getPrunedLessonIds();
         const merged = mergeLessonListsMonotonically(full, currentLessons, prunedIds, 'react_sync');
 
-        // Strict deduplication by lesson ID + safe same-slot dedup
-        const seen = new Set<string>();
-        const dedupedById: Lesson[] = [];
-        for (let i = merged.length - 1; i >= 0; i--) {
-          const item = merged[i];
-          if (item && item.id && !seen.has(item.id)) {
-            seen.add(item.id);
-            dedupedById.unshift(item);
-          }
-        }
+        // L-D2 (2026-12-08, lesson flip-back): same-id repeats keep the
+        // AUTHORITATIVE copy, not the last occurrence — this merge runs
+        // right after EVERY lessons state change, so a keep-last dedup
+        // here is the ~1 s flip-after-render writer.
+        const dedupedById = deduplicateLessonsById(merged);
         const { deduplicated: deduped } = deduplicateLessonList(dedupedById, students);
 
         fullLessonsRef.current = deduped;
@@ -6963,6 +6953,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     syncEventQueue.enqueue('lesson_updated', { lessonId, status: 'completed', timestamp: Date.now() });
     const lessonUpdatePromise = updateFullLessonsStorage(reportUpdater);
+
+    // L-D3 (2026-12-08, lesson flip-back): post-write confirmation INSIDE
+    // the same queue. A save that lands and is then dropped by a later
+    // dedup/merge (e.g. a stale scheduled copy with the same id) must not
+    // silently vanish: if the lesson is not completed or its report is
+    // gone right after the write resolves, re-apply the SAME updater
+    // exactly once through the same queue and warn with what changed.
+    // The payment chain below waits on the VERIFIED promise, so it always
+    // sees the healed list; Grain fetch + portal republish are untouched
+    // (they run independently below).
+    const verifiedLessonUpdatePromise = lessonUpdatePromise.then((written) => {
+      const lostFields = detectLostLessonSave(fullLessonsRef.current || [], lessonId);
+      if (lostFields.length === 0) return written;
+      console.warn('[lesson-save-guard] saved lesson lost after write, re-applying once', {
+        lessonId,
+        changedFields: lostFields
+      });
+      return updateFullLessonsStorage(reportUpdater);
+    });
+
     autoSyncEngine.notifyMutation('lessons', lessonId);
 
     // Auto-sync payment records directly into Payments Center (Zahlungszentrum) based on attended lesson cycles
@@ -7308,8 +7318,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // M27 (2026-12-06): the payment write is chained after the lesson
     // write with one retry + a toast — the old fire-and-forget dropped
     // the payment update whenever storage failed, leaving a saved report
-    // with no payment record.
-    lessonUpdatePromise.then(
+    // with no payment record. L-D3: chained after the VERIFIED lesson
+    // write, so payments are computed from the healed list.
+    verifiedLessonUpdatePromise.then(
       () => {
         updateFullPaymentsStorage(paymentUpdater)
           .catch(() => updateFullPaymentsStorage(paymentUpdater))
@@ -11474,15 +11485,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                 getPrunedLessonIds(),
                 'cloud_sync'
               );
-              const seen = new Set<string>();
-              const dedupedById: Lesson[] = [];
-              for (let i = merged.length - 1; i >= 0; i--) {
-                const item = merged[i];
-                if (item && item.id && !seen.has(item.id)) {
-                  seen.add(item.id);
-                  dedupedById.unshift(item);
-                }
-              }
+              // L-D2 (2026-12-08, lesson flip-back): same-id repeats keep
+              // the AUTHORITATIVE copy, not the last occurrence.
+              const dedupedById = deduplicateLessonsById(merged);
               const { deduplicated: deduped } = deduplicateLessonList(dedupedById, students);
               fullLessonsRef.current = deduped;
               await storage.setItem('dl_lessons', deduped);

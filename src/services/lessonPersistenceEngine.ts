@@ -9,6 +9,7 @@ import {
 } from '../types';
 import {
   deduplicateLessonList,
+  deduplicateLessonsById,
   normalizeTime,
   pickAuthoritativeLesson,
   resequenceScheduledLessonsAfterChange,
@@ -403,18 +404,11 @@ export function createLessonPersistenceController(deps: LessonPersistenceControl
   let fullLessons: Lesson[] = [];
   let queue: Promise<any> = Promise.resolve();
 
-  const dedupeStrictById = (list: Lesson[]): Lesson[] => {
-    const seen = new Set<string>();
-    const deduped: Lesson[] = [];
-    for (let i = list.length - 1; i >= 0; i--) {
-      const item = list[i];
-      if (item && item.id && !seen.has(item.id)) {
-        seen.add(item.id);
-        deduped.unshift(item);
-      }
-    }
-    return deduped;
-  };
+  // L-D2 (2026-12-08, lesson flip-back): same-id repeats keep the
+  // AUTHORITATIVE copy (pickAuthoritativeLesson), not the last occurrence —
+  // the same shared helper AppContext's updateFullLessonsStorage uses, so
+  // the testable controller and the production path cannot drift apart.
+  const dedupeStrictById = (list: Lesson[]): Lesson[] => deduplicateLessonsById(list);
 
   const enqueue = <T>(work: () => Promise<T>): Promise<T> => {
     const run = queue.then(work, work);

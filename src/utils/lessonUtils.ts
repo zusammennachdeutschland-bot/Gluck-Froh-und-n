@@ -1014,6 +1014,49 @@ export const pickAuthoritativeLesson = (l1: any, l2: any): { survivor: any; dupl
   return { survivor, duplicate };
 };
 
+/**
+ * L-D2 (2026-12-08, lesson flip-back): authoritative by-id dedup.
+ * Same-id repeats keep the AUTHORITATIVE copy (pickAuthoritativeLesson:
+ * completed > cancelled > report > paid), NOT the last occurrence — a stale
+ * scheduled copy appended after a save must not wipe the save. First-seen
+ * order is preserved; items without an id are dropped, exactly like the old
+ * keep-last loops this replaces (AppContext updateFullLessonsStorage,
+ * [lessons]-effect merge, saveMergedData; lessonPersistenceEngine
+ * dedupeStrictById).
+ */
+export const deduplicateLessonsById = <T extends { id?: string }>(lessons: T[]): T[] => {
+  if (!Array.isArray(lessons) || lessons.length === 0) return [];
+  const byId = new Map<string, T>();
+  const order: string[] = [];
+  for (const item of lessons) {
+    if (!item || !item.id) continue;
+    if (byId.has(item.id)) {
+      const { survivor } = pickAuthoritativeLesson(byId.get(item.id), item);
+      byId.set(item.id, survivor);
+      continue;
+    }
+    byId.set(item.id, item);
+    order.push(item.id);
+  }
+  return order.map((id) => byId.get(id) as T);
+};
+
+/**
+ * L-D3 (2026-12-08, lesson flip-back): post-write confirmation for a
+ * saveLessonReport. Returns the list of fields that show the save did NOT
+ * stick (empty = the save is intact): the lesson is missing entirely, its
+ * status is not 'completed', or its report is gone. Pure so the save guard
+ * in AppContext (and tests) can share the exact check.
+ */
+export const detectLostLessonSave = (fullLessons: any[], lessonId: string): string[] => {
+  const saved = (Array.isArray(fullLessons) ? fullLessons : []).find((l) => l && l.id === lessonId);
+  if (!saved) return ['lesson-missing'];
+  const lost: string[] = [];
+  if (saved.status !== 'completed') lost.push(`status:${saved.status || 'missing'}`);
+  if (!saved.report) lost.push('report-missing');
+  return lost;
+};
+
 export const deduplicateLessonList = (
   lessons: any[],
   students?: any[]
@@ -1026,15 +1069,31 @@ export const deduplicateLessonList = (
   const idMap = new Map<string, string>();
   const activeList: any[] = [];
   const deletedList: any[] = [];
-  const seenExactIds = new Set<string>();
+  // L-D1 (2026-12-08, lesson flip-back): same-id repeats must NOT poison
+  // removedIds. The old code added the id to removedIds on the repeat and
+  // the second pass then skipped the ORIGINAL too
+  // (`if (removedIds.has(candidate.id)) continue`), so a duplicated id
+  // made the lesson VANISH entirely — and the projector re-created it
+  // fresh/scheduled/empty ("comes back with no data"). Same-id repeats
+  // now merge into ONE authoritative copy (pickAuthoritativeLesson:
+  // completed wins, then report, then paid) and stay in the list.
+  const byId = new Map<string, any>();
+  const idOrder: string[] = [];
+  let sameIdCollapsed = false;
 
   for (const l of lessons) {
     if (!l || !l.id) continue;
-    if (seenExactIds.has(l.id)) {
-      removedIds.add(l.id);
+    if (byId.has(l.id)) {
+      const { survivor } = pickAuthoritativeLesson(byId.get(l.id), l);
+      byId.set(l.id, survivor);
+      sameIdCollapsed = true;
       continue;
     }
-    seenExactIds.add(l.id);
+    byId.set(l.id, l);
+    idOrder.push(l.id);
+  }
+  for (const id of idOrder) {
+    const l = byId.get(id);
     if (l.deleted) {
       deletedList.push(l);
     } else {
@@ -1088,7 +1147,10 @@ export const deduplicateLessonList = (
     }
   }
 
-  const hasChanges = removedIds.size > 0;
+  // L-D1: a same-id collapse shrinks the list even though no id lands in
+  // removedIds anymore (the survivor keeps its id) — it is still a change
+  // the startup healing effect must persist (AppContext :1654).
+  const hasChanges = removedIds.size > 0 || sameIdCollapsed;
   const deduplicated = [...survivors, ...deletedList.filter(d => !removedIds.has(d.id))];
 
   return { deduplicated, removedIds, idMap, hasChanges };
