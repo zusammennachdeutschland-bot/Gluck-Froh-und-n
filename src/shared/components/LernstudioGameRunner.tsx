@@ -338,13 +338,18 @@ export const LernstudioGameRunner: React.FC<Props> = ({
       setIsCompleted(true);
     } else {
       setIsCompleted(true);
-      playSfx('fanfare_victory');
-      playVoice('gewonnen');
-      triggerConfetti();
+      // L17 (2026-12-06): the victory fanfare is for a real pass only —
+      // a failed run (< 60% accuracy) shows the completion screen without
+      // the fanfare, the "gewonnen" voice, or confetti.
+      const attempts = Math.max(1, attemptCountRef.current);
+      const accuracy = Math.min(100, Math.round((correctCountRef.current / attempts) * 100));
+      if (accuracy >= 60) {
+        playSfx('fanfare_victory');
+        playVoice('gewonnen');
+        triggerConfetti();
+      }
       if (!completedReportedRef.current && onGameComplete) {
         completedReportedRef.current = true;
-        const attempts = Math.max(1, attemptCountRef.current);
-        const accuracy = Math.min(100, Math.round((correctCountRef.current / attempts) * 100));
         // A10: sentence-builder questions are worth 15, the rest 10.
         const pointsPerQuestion = selectedGameType === 'sentence_builder' ? 15 : 10;
         onGameComplete({

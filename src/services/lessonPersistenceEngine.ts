@@ -149,7 +149,69 @@ export function mergeLessonRecordMonotonically(
     return pickAuthoritativeLesson(incoming, existing).survivor as Lesson;
   }
 
-  return incoming;
+  // M4: incoming is newer, but it may lack data attached locally that the
+  // other device never had (report, recording links, studentPayments,
+  // grainMeta). Returning it wholesale drops those silently — e.g. a Grain
+  // link attached locally vanishes when the other device merely touches
+  // the lesson and bumps updatedAt. Keep incoming as the base, but fill in
+  // the valuable local-only fields it lacks. Paid state is sticky, like
+  // pickAuthoritativeLesson: a newer remote record that simply lacks
+  // payment data must never revert a locally recorded payment.
+  const existingPaid =
+    existing.paymentStatus === 'paid' || existing.report?.paymentStatus === 'paid';
+  const incomingPaid =
+    incoming.paymentStatus === 'paid' || incoming.report?.paymentStatus === 'paid';
+  return {
+    ...incoming,
+    report: incoming.report || existing.report,
+    recordingLink: incoming.recordingLink || existing.recordingLink,
+    recordingLink2: incoming.recordingLink2 || existing.recordingLink2,
+    zoomMeetingLink: incoming.zoomMeetingLink || existing.zoomMeetingLink,
+    studentPayments: mergeLessonStudentPaymentsPreservingPaid(existing.studentPayments, incoming.studentPayments),
+    grainMeta: incoming.grainMeta || existing.grainMeta,
+    ...(existingPaid && !incomingPaid
+      ? {
+          paymentStatus: existing.paymentStatus,
+          amountPaid: Math.max(existing.amountPaid || 0, incoming.amountPaid || 0)
+        }
+      : {})
+  };
+}
+
+/**
+ * Merges per-student payment maps so a paid student stays paid no matter
+ * which side recorded it (mirrors pickAuthoritativeLesson's rule): paid
+ * wins per student, amountPaid takes the max, other fields prefer the
+ * incoming (newer) record and fall back to the existing one.
+ */
+function mergeLessonStudentPaymentsPreservingPaid(
+  existingPayments: Lesson['studentPayments'],
+  incomingPayments: Lesson['studentPayments']
+): Lesson['studentPayments'] {
+  const existing = existingPayments || {};
+  const incoming = incomingPayments || {};
+  const allIds = new Set([...Object.keys(existing), ...Object.keys(incoming)]);
+  if (allIds.size === 0) return incomingPayments;
+  const merged: Record<string, any> = {};
+  for (const stId of allIds) {
+    const spExisting = (existing as Record<string, any>)[stId];
+    const spIncoming = (incoming as Record<string, any>)[stId];
+    if (spExisting && spIncoming) {
+      const isPaid =
+        spExisting.paymentStatus === 'paid' || spExisting.status === 'paid' ||
+        spIncoming.paymentStatus === 'paid' || spIncoming.status === 'paid';
+      merged[stId] = {
+        ...spExisting,
+        ...spIncoming,
+        paymentStatus: isPaid ? 'paid' : (spIncoming.paymentStatus || spExisting.paymentStatus || 'pending'),
+        status: isPaid ? 'paid' : (spIncoming.status || spExisting.status || 'pending'),
+        amountPaid: Math.max(spExisting.amountPaid || spExisting.amount || 0, spIncoming.amountPaid || spIncoming.amount || 0)
+      };
+    } else {
+      merged[stId] = spIncoming || spExisting;
+    }
+  }
+  return merged;
 }
 
 /**

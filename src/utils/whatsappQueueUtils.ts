@@ -216,7 +216,10 @@ export function buildMorningReminderMessage(
   // the send is never blocked. Appended at the end, so the queue preview
   // shows the line(s) exactly as they will be sent. Skipped entirely for
   // group messages (includePortalLinks: false) — see above.
+  // R1-9: one portal line per CHILD — a student with two lessons today
+  // has two entries, but their portal link must appear exactly once.
   const portalLinkLines = !includePortalLinks ? [] : sorted
+    .filter((entry, idx) => sorted.findIndex((e) => e.student.id === entry.student.id) === idx)
     .map((entry) => {
       const link = buildParentPortalLinkForStudent(entry.student.id);
       if (!link) return null;
@@ -1345,11 +1348,14 @@ function collectMorningParentKeys(
         (s) => !s.deleted && s.status !== 'archived' && s.groupId === ls.groupId
       );
     } else if (ls.studentId) {
-      const st = (students || []).find((s) => s.id === ls.studentId);
+      // Review #26 (2026-12-06): an archived student does not exist right
+      // now — a 1:1 lesson must not count them as a parent to confirm.
+      // (The group branch above already filters archived students.)
+      const st = (students || []).find((s) => s.id === ls.studentId && !s.deleted && s.status !== 'archived');
       if (st) lessonStudents = [st];
     } else if (ls.studentName) {
       const st = (students || []).find(
-        (s) => typeof s.name === 'string' && s.name.trim().toLowerCase() === ls.studentName!.trim().toLowerCase()
+        (s) => !s.deleted && s.status !== 'archived' && typeof s.name === 'string' && s.name.trim().toLowerCase() === ls.studentName!.trim().toLowerCase()
       );
       if (st) lessonStudents = [st];
     }

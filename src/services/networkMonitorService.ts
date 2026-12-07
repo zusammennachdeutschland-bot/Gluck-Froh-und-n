@@ -1,8 +1,8 @@
 /**
  * Network Diagnostics & Real-Time RTT (Ping) Monitor Service
  * Optimized for React, Vite, PWA, Electron (Linux/Mac/Windows), Capacitor & Android WebView.
- * Provides high-frequency (~1s) accurate round-trip time latency diagnostics
- * without causing full-app re-renders, IndexedDB churn, or memory leaks.
+ * Provides periodic (~15s, ~60s on cellular) accurate round-trip time latency
+ * diagnostics without causing full-app re-renders, IndexedDB churn, or memory leaks.
  */
 
 export type ConnectionQuality = 'excellent' | 'good' | 'fair' | 'poor' | 'offline' | 'unavailable';
@@ -25,6 +25,25 @@ export interface NetworkMetrics {
 }
 
 type MetricsListener = (metrics: NetworkMetrics) => void;
+
+// L16 (2026-12-06): probing every second burned mobile data during
+// lessons. Probe every 15s normally, every 60s on cellular / save-data.
+export const NETWORK_PING_INTERVAL_MS = 15_000;
+export const NETWORK_PING_INTERVAL_CELLULAR_MS = 60_000;
+
+/**
+ * L16: pick the probe cadence from the NetworkInformation API. Cellular
+ * connections and save-data mode get the slow cadence; anything else
+ * (Wi-Fi, ethernet, unknown) gets the normal one.
+ */
+export function resolvePingIntervalMs(
+  connection?: { type?: string; saveData?: boolean } | null
+): number {
+  if (!connection) return NETWORK_PING_INTERVAL_MS;
+  if (connection.saveData) return NETWORK_PING_INTERVAL_CELLULAR_MS;
+  if (String(connection.type || '').toLowerCase() === 'cellular') return NETWORK_PING_INTERVAL_CELLULAR_MS;
+  return NETWORK_PING_INTERVAL_MS;
+}
 
 // High-speed, high-availability Anycast endpoints designed specifically for network latency checks
 // Mode: 'no-cors' allows opaque responses across any protocol (http, https, file:// in Linux Electron, capacitor://)
@@ -302,8 +321,16 @@ class NetworkMonitorService {
     this.notify();
   }
 
+  /** L16: current probe cadence from the live connection (see resolvePingIntervalMs). */
+  private getProbeIntervalMs(): number {
+    if (typeof navigator === 'undefined') return NETWORK_PING_INTERVAL_MS;
+    const conn = (navigator as any).connection || (navigator as any).mozConnection || (navigator as any).webkitConnection;
+    return resolvePingIntervalMs(conn || null);
+  }
+
   /**
-   * Run a single measurement cycle and self-schedule next probe with ~1s delay.
+   * Run a single measurement cycle and self-schedule the next probe
+   * (15s normally, 60s on cellular / save-data — L16).
    * This eliminates the race condition where rigid setInterval aborts in-flight pings on slower networks.
    */
   private async runPingCycle() {
@@ -313,7 +340,7 @@ class NetworkMonitorService {
 
     this.timerId = setTimeout(() => {
       this.runPingCycle();
-    }, 1000);
+    }, this.getProbeIntervalMs());
   }
 
   /**

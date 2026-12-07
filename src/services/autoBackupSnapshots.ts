@@ -1,0 +1,133 @@
+import { storage } from './storageService';
+
+/**
+ * On-device automatic-backup snapshot storage (H1, review 2026-12-06).
+ *
+ * The history key used to hold ALL snapshots in ONE JSON string — one
+ * corrupt write lost all 10, and nothing could ever read a snapshot back.
+ * Snapshots now live under one IndexedDB key EACH
+ * (dl_auto_backup_snapshot_<date>); the history key is only a small
+ * metadata index (date/timestamp/size) so a corrupt index costs the list,
+ * never the snapshots themselves.
+ *
+ * Kept in this module (instead of the hook) so the Backup Center and the
+ * tests can use it without importing AppContext through the hook.
+ */
+
+export const AUTO_BACKUP_HISTORY_INDEX_KEY = 'dl_auto_backup_history_snapshots';
+export const AUTO_BACKUP_SNAPSHOT_KEY_PREFIX = 'dl_auto_backup_snapshot_';
+export const AUTO_BACKUP_MAX_TOTAL_BYTES = 20 * 1024 * 1024; // 20 MB
+
+export function autoBackupSnapshotKey(date: string): string {
+  return `${AUTO_BACKUP_SNAPSHOT_KEY_PREFIX}${date}`;
+}
+
+export type AutoBackupSnapshotMeta = { date: string; timestamp: string; byteSize: number };
+
+function utf8ByteSize(data: string): number {
+  try {
+    return new TextEncoder().encode(data || '').length;
+  } catch {
+    return (data || '').length;
+  }
+}
+
+/** Newest first. Same count+size pruning as the hook's pruneAutoBackupSnapshots, but over the lightweight metadata index. */
+export function pruneAutoBackupSnapshotMetas(
+  metas: AutoBackupSnapshotMeta[],
+  maxCount: number,
+  maxTotalBytes: number = AUTO_BACKUP_MAX_TOTAL_BYTES
+): AutoBackupSnapshotMeta[] {
+  const kept = metas.slice(0, Math.max(1, maxCount));
+  let total = kept.reduce((sum, m) => sum + (m.byteSize || 0), 0);
+  while (kept.length > 1 && total > maxTotalBytes) {
+    const dropped = kept.pop();
+    total -= dropped ? dropped.byteSize || 0 : 0;
+  }
+  return kept;
+}
+
+/**
+ * Reads the snapshot metadata index (newest first). Migrates the legacy
+ * format on sight: if any entry still carries its full `data` payload in
+ * the single history blob, each snapshot is split out into its own
+ * per-date key first, then the index is rewritten metadata-only — so the
+ * migration itself is what rescues the old snapshots.
+ */
+export async function readAutoBackupSnapshotIndex(): Promise<AutoBackupSnapshotMeta[]> {
+  const raw = await storage.getItem(AUTO_BACKUP_HISTORY_INDEX_KEY);
+  if (!raw) return [];
+  let parsed: unknown = null;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  } else if (Array.isArray(raw)) {
+    parsed = raw;
+  }
+  if (!Array.isArray(parsed)) return [];
+
+  const hasLegacyPayload = parsed.some(
+    (entry: any) => entry && typeof entry.data === 'string'
+  );
+  if (hasLegacyPayload) {
+    const metas: AutoBackupSnapshotMeta[] = [];
+    for (const entry of parsed as any[]) {
+      if (!entry || typeof entry.date !== 'string') continue;
+      metas.push({
+        date: entry.date,
+        timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '',
+        byteSize: typeof entry.data === 'string' ? utf8ByteSize(entry.data) : 0
+      });
+      if (typeof entry.data === 'string') {
+        try {
+          await storage.setItem(autoBackupSnapshotKey(entry.date), entry.data);
+        } catch {
+          // One snapshot failing to split out must not block the rest.
+        }
+      }
+    }
+    try {
+      await storage.setItem(AUTO_BACKUP_HISTORY_INDEX_KEY, JSON.stringify(metas));
+    } catch {
+      // The per-date keys are already written; the index rewrite retries
+      // on the next read (legacy entries are detected again).
+    }
+    return metas;
+  }
+
+  return (parsed as any[])
+    .filter((entry) => entry && typeof entry.date === 'string')
+    .map((entry) => ({
+      date: entry.date,
+      timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '',
+      byteSize: typeof entry.byteSize === 'number' ? entry.byteSize : 0
+    }));
+}
+
+/** The stored backup JSON for one snapshot date (the performBackup() payload), or null. */
+export async function readAutoBackupSnapshotData(date: string): Promise<string | null> {
+  const val = await storage.getItem(autoBackupSnapshotKey(date));
+  if (typeof val === 'string') return val;
+  if (val !== null && val !== undefined) return JSON.stringify(val);
+  return null;
+}
+
+/** Metadata list for the Backup Center UI (newest first). */
+export async function listAutoBackupSnapshots(): Promise<AutoBackupSnapshotMeta[]> {
+  return readAutoBackupSnapshotIndex();
+}
+
+/** Deletes one snapshot's data key and drops it from the index. */
+export async function deleteAutoBackupSnapshot(date: string): Promise<void> {
+  try {
+    await storage.removeItem(autoBackupSnapshotKey(date));
+  } catch {}
+  const metas = await readAutoBackupSnapshotIndex();
+  const kept = metas.filter((m) => m.date !== date);
+  try {
+    await storage.setItem(AUTO_BACKUP_HISTORY_INDEX_KEY, JSON.stringify(kept));
+  } catch {}
+}

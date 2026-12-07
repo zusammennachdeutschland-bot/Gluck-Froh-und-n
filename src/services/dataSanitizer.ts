@@ -338,36 +338,379 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   return sanitized;
 }
 
-export async function clearAllLocalDataAndReset(): Promise<void> {
-  try {
-    // 1. Take a fallback snapshot in localStorage before clearing
-    try {
-      const keys = ['dl_groups', 'dl_students', 'dl_lessons', 'dl_payments', 'dl_profile'];
-      const snapshot: Record<string, any> = {};
-      for (const k of keys) {
-        snapshot[k] = await storage.getItem(k);
-      }
-      window.localStorage.setItem('dl_emergency_backup_' + Date.now(), JSON.stringify(snapshot));
-    } catch (backupErr) {
-      console.error('Failed to write emergency backup snapshot before reset:', backupErr);
-    }
+export async function clearAllLocalDataAndReset(): Promise<{
+  backupSaved: boolean;
+  backupTimestamp: string | null;
+}> {
+  // 1. Take a fallback snapshot BEFORE clearing. H5 (review 2026-12-06):
+  // the old code wrote all 5 collections into ONE localStorage value
+  // (dl_emergency_backup_<ts>) — a full dataset exceeds the ~5 MB quota,
+  // setItem threw, the catch only logged, and the wipe proceeded with no
+  // backup at all. It also read the legacy blobs back AFTER storage.clear()
+  // had already wiped localStorage, so even a successful backup was
+  // destroyed by the wipe it was meant to survive. saveEmergencyBackup()
+  // below writes one IndexedDB key per collection and reports honestly
+  // whether anything was actually saved.
+  const backup = await saveEmergencyBackup();
 
+  // 1b. Capture every emergency backup (new per-key entries + legacy
+  // localStorage blobs) BEFORE the wipe, so the wipe can preserve them.
+  const preservedEmergency = await captureEmergencyBackups();
+
+  try {
     // 2. Clear IndexedDB
     await storage.clear();
 
-    // 3. Clear localStorage except for emergency backups
+    // 3. Clear localStorage except for emergency backups (restored from
+    // the pre-wipe capture — localStorage is already empty by now because
+    // storage.clear() clears it too).
     if (typeof window !== 'undefined' && window.localStorage) {
-      const backupKeys = Object.keys(window.localStorage).filter(k => k.startsWith('dl_emergency_backup_'));
-      const backups: Record<string, string> = {};
-      backupKeys.forEach(k => { backups[k] = window.localStorage.getItem(k) || ''; });
       window.localStorage.clear();
-      Object.entries(backups).forEach(([k, v]) => window.localStorage.setItem(k, v));
+      for (const [k, v] of Object.entries(preservedEmergency.legacyBlobs)) {
+        try {
+          window.localStorage.setItem(k, v);
+        } catch {}
+      }
     }
 
-    // 4. Reload clean
+    // 3b. Restore the preserved per-key emergency backups into IndexedDB.
+    await restoreEmergencyBackups(preservedEmergency);
+
+    // 4. Reload clean — only after the preserved backups are durably
+    // written (flush the debounced writes first, or the reload could land
+    // before they reach disk).
+    await storage.flushPendingWrites();
     window.location.reload();
   } catch (err) {
     console.error('Failed to reset local data:', err);
+    try {
+      await storage.flushPendingWrites();
+    } catch {}
     window.location.reload();
   }
+  return { backupSaved: backup.saved, backupTimestamp: backup.timestamp };
+}
+
+// ---------------------------------------------------------------------------
+// Emergency backups (H5, review 2026-12-06)
+//
+// The old emergency backup was a single localStorage value holding 5
+// collections: over quota for a real dataset, unwritten on failure, and
+// unread by anything anywhere. Emergency backups are now one IndexedDB
+// key per collection (dl_emergency_backup_<ts>_<key>), tracked by a small
+// index (dl_emergency_backup_index) so the Backup Center can list and
+// restore them. A failed write for one collection never blocks the others.
+// ---------------------------------------------------------------------------
+
+/** Collections snapshotted by an emergency backup. */
+export const EMERGENCY_BACKUP_KEYS = [
+  'dl_groups',
+  'dl_students',
+  'dl_lessons',
+  'dl_payments',
+  'dl_profile',
+  'dl_recently_deleted',
+  'dl_lernstudio_sets'
+] as const;
+
+export const EMERGENCY_BACKUP_INDEX_KEY = 'dl_emergency_backup_index';
+export const EMERGENCY_BACKUP_KEY_PREFIX = 'dl_emergency_backup_';
+
+export interface EmergencyBackupInfo {
+  /** Timestamp (Date.now() ms) identifying this backup. */
+  timestamp: string;
+  /** ISO creation time. */
+  createdAt: string;
+  /** Live storage keys that were snapshotted. */
+  keys: string[];
+  /** Legacy single-blob localStorage backup (pre-H5 format). */
+  legacy?: boolean;
+}
+
+export function emergencyBackupStorageKey(timestamp: string, liveKey: string): string {
+  return `${EMERGENCY_BACKUP_KEY_PREFIX}${timestamp}_${liveKey}`;
+}
+
+function isLegacyEmergencyBackupKey(key: string): boolean {
+  // Legacy blobs are exactly `dl_emergency_backup_<digits>` (no second
+  // underscore segment); the new per-key entries have `_<liveKey>` after it.
+  return /^dl_emergency_backup_\d+$/.test(key);
+}
+
+function parseEmergencyBackupTimestamp(key: string): string | null {
+  const match = key.match(/^dl_emergency_backup_(\d+)(?:_|$)/);
+  return match ? match[1] : null;
+}
+
+/**
+ * Snapshots the core collections into IndexedDB, one key per collection.
+ * Returns which keys were actually saved — callers MUST use this (not a
+ * blanket promise) when telling the user a backup exists.
+ */
+export async function saveEmergencyBackup(): Promise<{
+  saved: boolean;
+  timestamp: string | null;
+  savedKeys: string[];
+  failedKeys: string[];
+}> {
+  const timestamp = String(Date.now());
+  const savedKeys: string[] = [];
+  const failedKeys: string[] = [];
+  for (const liveKey of EMERGENCY_BACKUP_KEYS) {
+    try {
+      const value = await storage.getItem(liveKey);
+      if (value === null || value === undefined) {
+        // Nothing stored for this collection — nothing to snapshot.
+        continue;
+      }
+      await storage.setItem(emergencyBackupStorageKey(timestamp, liveKey), value);
+      savedKeys.push(liveKey);
+    } catch (err) {
+      console.error(`Failed to write emergency backup for key ${liveKey}:`, err);
+      failedKeys.push(liveKey);
+    }
+  }
+  const saved = savedKeys.length > 0;
+  if (saved) {
+    try {
+      const index = await listEmergencyBackups();
+      index.unshift({
+        timestamp,
+        createdAt: new Date(Number(timestamp)).toISOString(),
+        keys: savedKeys
+      });
+      await storage.setItem(EMERGENCY_BACKUP_INDEX_KEY, index.slice(0, 5));
+    } catch (err) {
+      console.warn('Failed to record emergency backup in index:', err);
+    }
+  }
+  return { saved, timestamp: saved ? timestamp : null, savedKeys, failedKeys };
+}
+
+/** Emergency backups on this device, newest first (index + legacy blobs). */
+export async function listEmergencyBackups(): Promise<EmergencyBackupInfo[]> {
+  const out: EmergencyBackupInfo[] = [];
+  try {
+    const index = await storage.getItem<EmergencyBackupInfo[]>(EMERGENCY_BACKUP_INDEX_KEY);
+    if (Array.isArray(index)) {
+      for (const entry of index) {
+        if (entry && typeof entry.timestamp === 'string') out.push(entry);
+      }
+    }
+  } catch {}
+  // Legacy single-blob backups written by the old code (and by the repair
+  // path before H5) — still restorable via their JSON payload.
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const key = window.localStorage.key(i);
+        if (!key || !isLegacyEmergencyBackupKey(key)) continue;
+        const ts = parseEmergencyBackupTimestamp(key);
+        if (!ts || out.some((e) => e.timestamp === ts)) continue;
+        let keys: string[] = [];
+        try {
+          const parsed = JSON.parse(window.localStorage.getItem(key) || '{}');
+          keys = Object.keys(parsed || {});
+        } catch {}
+        out.push({
+          timestamp: ts,
+          createdAt: new Date(Number(ts)).toISOString(),
+          keys,
+          legacy: true
+        });
+      }
+    }
+  } catch {}
+  out.sort((a, b) => Number(b.timestamp) - Number(a.timestamp));
+  return out;
+}
+
+/**
+ * Restores one emergency backup: writes each snapshotted collection back
+ * to its live key and flushes the debounced writes, so the caller can
+ * safely reload right after. Returns which keys came back and which were
+ * missing (a backup whose keys are all missing restores nothing).
+ */
+export async function restoreEmergencyBackup(timestamp: string): Promise<{
+  restored: boolean;
+  restoredKeys: string[];
+  missingKeys: string[];
+}> {
+  const restoredKeys: string[] = [];
+  const missingKeys: string[] = [];
+
+  // Legacy single-blob format: one JSON object keyed by live key.
+  let legacyPayload: Record<string, any> | null = null;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(`${EMERGENCY_BACKUP_KEY_PREFIX}${timestamp}`);
+      if (raw) legacyPayload = JSON.parse(raw);
+    }
+  } catch {}
+
+  const candidateKeys =
+    legacyPayload && typeof legacyPayload === 'object'
+      ? Object.keys(legacyPayload)
+      : [...EMERGENCY_BACKUP_KEYS];
+
+  for (const liveKey of candidateKeys) {
+    try {
+      let value: unknown = null;
+      let found = false;
+      if (legacyPayload && Object.prototype.hasOwnProperty.call(legacyPayload, liveKey)) {
+        value = legacyPayload[liveKey];
+        found = value !== null && value !== undefined;
+      } else {
+        value = await storage.getItem(emergencyBackupStorageKey(timestamp, liveKey));
+        found = value !== null && value !== undefined;
+      }
+      if (!found) {
+        missingKeys.push(liveKey);
+        continue;
+      }
+      await storage.setItem(liveKey, value);
+      restoredKeys.push(liveKey);
+    } catch (err) {
+      console.error(`Failed to restore emergency backup key ${liveKey}:`, err);
+      missingKeys.push(liveKey);
+    }
+  }
+
+  // Flush before returning: the caller reloads right after, and a reload
+  // inside the 250 ms debounce window would otherwise lose the restore.
+  try {
+    await storage.flushPendingWrites();
+  } catch {}
+
+  return { restored: restoredKeys.length > 0, restoredKeys, missingKeys };
+}
+
+export interface CapturedEmergencyBackups {
+  index: EmergencyBackupInfo[];
+  /** Per-key IndexedDB values, keyed by their emergency storage key. */
+  entries: Record<string, unknown>;
+  /** Legacy localStorage blobs, keyed by their localStorage key. */
+  legacyBlobs: Record<string, string>;
+}
+
+/** Reads every emergency backup into memory (call BEFORE a wipe). */
+export async function captureEmergencyBackups(): Promise<CapturedEmergencyBackups> {
+  const index = await listEmergencyBackups();
+  const entries: Record<string, unknown> = {};
+  for (const info of index) {
+    if (info.legacy) continue;
+    for (const liveKey of info.keys) {
+      const storageKey = emergencyBackupStorageKey(info.timestamp, liveKey);
+      try {
+        const value = await storage.getItem(storageKey);
+        if (value !== null && value !== undefined) entries[storageKey] = value;
+      } catch {}
+    }
+  }
+  const legacyBlobs: Record<string, string> = {};
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const key = window.localStorage.key(i);
+        if (!key || !isLegacyEmergencyBackupKey(key)) continue;
+        legacyBlobs[key] = window.localStorage.getItem(key) || '';
+      }
+    }
+  } catch {}
+  return { index, entries, legacyBlobs };
+}
+
+/** Writes a captured set of emergency backups back after a wipe. */
+export async function restoreEmergencyBackups(
+  captured: CapturedEmergencyBackups
+): Promise<void> {
+  if (captured.index.length > 0) {
+    try {
+      await storage.setItem(EMERGENCY_BACKUP_INDEX_KEY, captured.index);
+    } catch {}
+  }
+  for (const [storageKey, value] of Object.entries(captured.entries)) {
+    try {
+      await storage.setItem(storageKey, value);
+    } catch {}
+  }
+  // Legacy single-blob backups live in localStorage — put them back too.
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      for (const [key, value] of Object.entries(captured.legacyBlobs)) {
+        try {
+          window.localStorage.setItem(key, value);
+        } catch {}
+      }
+    }
+  } catch {}
+}
+
+// ---------------------------------------------------------------------------
+// Danger-zone wipe preservation (H2, review 2026-12-06)
+//
+// clearAllData used to destroy the on-device backups too, so a mistaken
+// tap had no recovery at all. These helpers capture every on-device backup
+// before the wipe and restore it afterwards: the latest local backup, the
+// auto-backup snapshots (+ their metadata index), the restore point, and
+// the emergency backups above.
+// ---------------------------------------------------------------------------
+
+/** Live storage keys whose values must survive a danger-zone wipe. */
+export const WIPE_PRESERVED_STORAGE_KEYS = [
+  'dl_local_backup_data',
+  'dl_auto_backup_history_snapshots',
+  'dl_restore_point_snapshot'
+] as const;
+
+// Key literals duplicated from hooks/useAutomatedDailyBackup.ts
+// (AUTO_BACKUP_HISTORY_INDEX_KEY / AUTO_BACKUP_SNAPSHOT_KEY_PREFIX) —
+// importing that module here would create a cycle through AppContext.
+const WIPE_AUTO_BACKUP_INDEX_KEY = 'dl_auto_backup_history_snapshots';
+const WIPE_AUTO_BACKUP_SNAPSHOT_KEY_PREFIX = 'dl_auto_backup_snapshot_';
+
+export interface CapturedWipePreservedBackups {
+  storageValues: Record<string, unknown>;
+  emergency: CapturedEmergencyBackups;
+}
+
+/** Reads every on-device backup into memory (call BEFORE a wipe). */
+export async function captureWipePreservedBackups(): Promise<CapturedWipePreservedBackups> {
+  const storageValues: Record<string, unknown> = {};
+  for (const key of WIPE_PRESERVED_STORAGE_KEYS) {
+    try {
+      const value = await storage.getItem(key);
+      if (value !== null && value !== undefined) storageValues[key] = value;
+    } catch {}
+  }
+  // Per-date auto-backup snapshots, enumerated via the metadata index.
+  try {
+    const rawIndex = storageValues[WIPE_AUTO_BACKUP_INDEX_KEY];
+    const metas =
+      typeof rawIndex === 'string' ? JSON.parse(rawIndex) : rawIndex;
+    if (Array.isArray(metas)) {
+      for (const meta of metas) {
+        if (!meta || typeof meta.date !== 'string') continue;
+        const snapKey = `${WIPE_AUTO_BACKUP_SNAPSHOT_KEY_PREFIX}${meta.date}`;
+        try {
+          const value = await storage.getItem(snapKey);
+          if (value !== null && value !== undefined) storageValues[snapKey] = value;
+        } catch {}
+      }
+    }
+  } catch {}
+  const emergency = await captureEmergencyBackups();
+  return { storageValues, emergency };
+}
+
+/** Writes a captured set of on-device backups back after a wipe. */
+export async function restoreWipePreservedBackups(
+  captured: CapturedWipePreservedBackups
+): Promise<void> {
+  for (const [key, value] of Object.entries(captured.storageValues)) {
+    try {
+      await storage.setItem(key, value);
+    } catch {}
+  }
+  await restoreEmergencyBackups(captured.emergency);
 }

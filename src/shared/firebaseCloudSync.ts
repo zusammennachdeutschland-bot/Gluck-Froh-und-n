@@ -295,7 +295,10 @@ async function checkFirestoreRestReachable(): Promise<'ok' | 'config_error' | 'n
       if (res.status === 200 || res.status === 404) {
         return 'ok';
       }
-      if (res.status === 400 || res.status === 403) {
+      // L24 (2026-12-06): /test is signed-in-only now, so an
+      // unauthenticated REST read legitimately 403s — that is no
+      // longer evidence of a config problem, just inconclusive.
+      if (res.status === 400) {
         return 'config_error';
       }
       return 'network_error';
@@ -909,6 +912,16 @@ export async function signOutTeacherFirebaseAndWipeDeviceData(): Promise<void> {
     }
   } catch (err) {
     console.warn('Device wipe: sessionStorage clear notice:', err);
+  }
+  // M16: Capacitor Preferences is a separate store (Android
+  // SharedPreferences) — localStorage.clear() does not touch it, so the
+  // home-screen widgets' copies of children's names and parent phone
+  // numbers would survive the wipe. Remove every widget key.
+  try {
+    const { clearAllWidgetData } = await import('../services/widgetService');
+    await clearAllWidgetData();
+  } catch (err) {
+    console.warn('Device wipe: widget Preferences clear notice:', err);
   }
   // 2. IndexedDB (Firebase Auth persistence + any app databases)
   try {

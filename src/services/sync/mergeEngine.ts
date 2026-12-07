@@ -1,4 +1,5 @@
 import { SyncableRecord, SyncConflictRecord, SyncEntityDiff, TeacherSettingsRecord, DeletedItem, RecentlyDeletedData, PurgedRecordTombstone, Student, Group, Lesson, SchoolNote, NotificationItem } from '../../types';
+import { HybridLogicalClock, globalHlc } from './hlcClock';
 
 export interface MergeResult<T extends SyncableRecord> {
   merged: T[];
@@ -122,9 +123,17 @@ export function mergePurgedTombstones(
   for (const t of [...localArr, ...incomingArr]) {
     if (!t || !t.id || typeof t.id !== 'string' || !t.id.trim()) continue;
     const id = t.id.trim();
-    const validType: PurgedRecordTombstone['type'] = validTombstoneTypes.has(t.type as PurgedRecordTombstone['type'])
-      ? (t.type as PurgedRecordTombstone['type'])
-      : 'student';
+    // L6: an unknown tombstone type must NEVER be silently re-typed as
+    // 'student' — a mis-typed group tombstone re-typed as 'student' would
+    // cascade against the wrong entity kind (and the group itself would
+    // never cascade its students/lessons). Keep the raw type: the record
+    // itself is still purged by id (purgedMap matches on id regardless of
+    // type); only the cascade stays silent for unknown types, which is the
+    // fail-closed direction. The warning surfaces the mis-typing.
+    const validType = t.type as PurgedRecordTombstone['type'];
+    if (!validTombstoneTypes.has(t.type as PurgedRecordTombstone['type'])) {
+      console.warn(`[sync] Ignoring unknown purge-tombstone type "${String(t.type)}" for record ${id} (kept as-is, no cascade).`);
+    }
     const rawTime = Math.max(parseTimestampMs(t.updatedAt), parseTimestampMs(t.purgedAt), 1);
     const normalized: PurgedRecordTombstone = {
       id,
@@ -143,7 +152,12 @@ export function mergePurgedTombstones(
       const maxRev = Math.max(existing.originRevision || 1, normalized.originRevision || 1);
       map.set(id, {
         id,
-        type: normalized.type || existing.type,
+        // L6: when two tombstones for one id disagree on type, prefer a
+        // known type over an unknown one (the unknown one is kept only
+        // when neither side has a known type).
+        type: validTombstoneTypes.has(normalized.type as PurgedRecordTombstone['type'])
+          ? normalized.type
+          : (validTombstoneTypes.has(existing.type as PurgedRecordTombstone['type']) ? existing.type : normalized.type),
         purgedAt: rawTime >= existingTime ? normalized.purgedAt : existing.purgedAt,
         updatedAt: maxTime,
         originRevision: maxRev
@@ -161,13 +175,19 @@ export function mergeRecentlyDeleted(
   localRec: RecentlyDeletedData | undefined | null,
   incomingRec: RecentlyDeletedData | undefined | null
 ): RecentlyDeletedData {
-  const local = localRec || { students: [], groups: [], lessons: [], purgedRecords: [] };
-  const incoming = incomingRec || { students: [], groups: [], lessons: [], purgedRecords: [] };
+  const local = localRec || { students: [], groups: [], lessons: [], sets: [], purgedRecords: [] };
+  const incoming = incomingRec || { students: [], groups: [], lessons: [], sets: [], purgedRecords: [] };
 
   const mergedPurged = mergePurgedTombstones(local.purgedRecords, incoming.purgedRecords);
   const mergedStudents = mergeDeletedItems(local.students, incoming.students);
   const mergedGroups = mergeDeletedItems(local.groups, incoming.groups);
   const mergedLessons = mergeDeletedItems(local.lessons, incoming.lessons);
+  // M42 (2026-12-06): trashed learning sets merge like the other trash types.
+  const mergedSets = mergeDeletedItems(local.sets, incoming.sets);
+  // H12 (2026-12-06): payment records wiped by a group cascade ride in
+  // the trash too — merge them like lessons (older trash objects without
+  // the bucket merge as empty).
+  const mergedPayments = mergeDeletedItems(local.payments || [], incoming.payments || []);
 
   const purgedIds = new Set<string>();
   const purgedGroupIds = new Set<string>();
@@ -206,6 +226,21 @@ export function mergeRecentlyDeleted(
     }
   }
 
+  // H12 (2026-12-06): cascade for trashed payments — a trashed payment
+  // belonging to a purged group, a purged student, or a purged payment
+  // tombstone is also purged. (A 'payment' tombstone itself drops the
+  // trashed payment whose id matches; the group/student cascades cover
+  // the cascade-delete case where the group is purged.)
+  for (const entry of mergedPayments) {
+    if (entry && entry.item && entry.item.id) {
+      const grpId = (entry.item.groupId || '').trim();
+      const stId = (entry.item.studentId || '').trim();
+      if ((grpId && purgedGroupIds.has(grpId)) || (stId && purgedStudentIds.has(stId))) {
+        purgedIds.add(entry.item.id.trim());
+      }
+    }
+  }
+
   const filterSoftDeleted = <T extends { id: string }>(items: DeletedItem<T>[]): DeletedItem<T>[] => {
     return items.filter(entry => {
       if (!entry || !entry.item || !entry.item.id) return false;
@@ -219,6 +254,8 @@ export function mergeRecentlyDeleted(
     students: filterSoftDeleted(mergedStudents),
     groups: filterSoftDeleted(mergedGroups),
     lessons: filterSoftDeleted(mergedLessons),
+    sets: filterSoftDeleted(mergedSets),
+    payments: filterSoftDeleted(mergedPayments),
     purgedRecords: mergedPurged
   };
 }
@@ -707,6 +744,18 @@ export function mergeEntities<T extends SyncableRecord>(
   for (const incomingItem of incomingArray) {
     if (!incomingItem || !incomingItem.id) continue;
     const id = incomingItem.id.trim();
+    // M5: advance the local Hybrid Logical Clock past any incoming stamp
+    // BEFORE resolving this record — a later local edit must order after
+    // the fastest stamp this device has seen, even when this device's
+    // wall clock runs slow. (Seeing a stamp is causal knowledge, whether
+    // or not the record itself is ultimately accepted.)
+    if ((incomingItem as any).hlc) {
+      try {
+        globalHlc.update((incomingItem as any).hlc);
+      } catch {
+        // A malformed stamp must never break a merge.
+      }
+    }
     const localItem = entityMap.get(id);
 
     // 1. Authoritative Purge Tombstone & Cascade Suppression Check (Clock-Independent, Terminal)
@@ -761,6 +810,17 @@ export function mergeEntities<T extends SyncableRecord>(
       const incomingRev = incomingItem.originRevision || 0;
       const localRev = localItem.originRevision || 0;
 
+      // M5: when either side carries an HLC stamp, order by the Hybrid
+      // Logical Clock (pt, c, nodeId), not wall-clock updatedAt — a device
+      // whose clock runs ahead must not win every conflict, and a
+      // slow-clock device's later edit (stamped after seeing the fast
+      // stamp) orders after it. Legacy records without stamps keep the
+      // exact wall-clock behaviour below.
+      const eitherHasHlc = Boolean((incomingItem as any).hlc || (localItem as any).hlc);
+      const hlcOrder = eitherHasHlc ? HybridLogicalClock.compare(incomingItem, localItem) : 0;
+      const incomingNewer = eitherHasHlc ? hlcOrder > 0 : incomingTime > localTime;
+      const timesTied = eitherHasHlc ? hlcOrder === 0 : incomingTime === localTime;
+
       // Check if this is a specialized TeacherSettingsRecord
       if (incomingItem.id === 'singleton_teacher_settings') {
         const mergedSettings = mergeTeacherSettings(
@@ -793,9 +853,9 @@ export function mergeEntities<T extends SyncableRecord>(
       const incomingVer = (incomingItem as any).version || 0;
       const localVer = (localItem as any).version || 0;
 
-      if (incomingTime > localTime) {
+      if (incomingNewer) {
         shouldAcceptIncoming = true;
-      } else if (incomingTime === localTime) {
+      } else if (timesTied) {
         // Android is the authoritative tie-breaker when timestamps are equal
         const incomingIsAndroid = isAndroidOriginRecord(incomingItem);
         const localIsAndroid = isAndroidOriginRecord(localItem);
@@ -1296,6 +1356,26 @@ export function isAndroidOriginRecord(item: any): boolean {
 }
 
 /**
+ * L8: merges two nav-order lists so neither side's custom order is lost.
+ * The winner's order stands; ids only the loser has are appended (so a
+ * tab added on one device is not dropped by the other's order).
+ */
+function mergeNavOrder(baseOrder: string[] | undefined, fallbackOrder: string[] | undefined): string[] | undefined {
+  if (!Array.isArray(baseOrder) && !Array.isArray(fallbackOrder)) return undefined;
+  const base = Array.isArray(baseOrder) ? baseOrder : [];
+  const fallback = Array.isArray(fallbackOrder) ? fallbackOrder : [];
+  const seen = new Set<string>(base);
+  const merged = [...base];
+  for (const id of fallback) {
+    if (typeof id === 'string' && id && !seen.has(id)) {
+      seen.add(id);
+      merged.push(id);
+    }
+  }
+  return merged;
+}
+
+/**
  * Merges teacher settings with field-level fallbacks so partial remote edits do not wipe local fields.
  */
 export function mergeTeacherSettings(
@@ -1307,9 +1387,15 @@ export function mergeTeacherSettings(
 
   const incomingIsAndroid = isAndroidOriginRecord(incoming);
   const localIsAndroid = isAndroidOriginRecord(local);
-  const isIncomingNewer =
-    incomingTime > localTime ||
-    (incomingTime === localTime && (incomingIsAndroid || !localIsAndroid));
+  // M5: same HLC ordering as entity conflicts — a fast clock must not win
+  // the settings merge either. Legacy settings without stamps keep the
+  // wall-clock behaviour.
+  const eitherHasHlc = Boolean((incoming as any)?.hlc || (local as any)?.hlc);
+  const hlcOrder = eitherHasHlc ? HybridLogicalClock.compare(incoming as any, local as any) : 0;
+  const isIncomingNewer = eitherHasHlc
+    ? hlcOrder > 0 || (hlcOrder === 0 && (incomingIsAndroid || !localIsAndroid))
+    : incomingTime > localTime ||
+      (incomingTime === localTime && (incomingIsAndroid || !localIsAndroid));
   const baseRecord = isIncomingNewer ? incoming : local;
   const fallbackRecord = isIncomingNewer ? local : incoming;
 
@@ -1415,16 +1501,16 @@ export function mergeTeacherSettings(
     theme: baseRecord?.theme ?? fallbackRecord?.theme,
     accentColor: baseRecord?.accentColor ?? fallbackRecord?.accentColor,
     reportLanguage: baseRecord?.reportLanguage ?? fallbackRecord?.reportLanguage,
-    mobileBottomNavOrder: Array.isArray(baseRecord?.mobileBottomNavOrder)
-      ? baseRecord.mobileBottomNavOrder
-      : fallbackRecord?.mobileBottomNavOrder,
-    sidebarNavOrder: Array.isArray(baseRecord?.sidebarNavOrder)
-      ? baseRecord.sidebarNavOrder
-      : fallbackRecord?.sidebarNavOrder,
+    mobileBottomNavOrder: mergeNavOrder(baseRecord?.mobileBottomNavOrder, fallbackRecord?.mobileBottomNavOrder),
+    sidebarNavOrder: mergeNavOrder(baseRecord?.sidebarNavOrder, fallbackRecord?.sidebarNavOrder),
     activeLessonSessionState: mergedActiveLessonSessionState,
     recentlyDeleted: mergeRecentlyDeleted(local?.recentlyDeleted, incoming?.recentlyDeleted),
     dismissedDashboardLessons: mergeDismissedDashboardLessons(local?.dismissedDashboardLessons, incoming?.dismissedDashboardLessons, true),
-    updatedAt: Math.max(localTime, incomingTime, Date.now()),
+    // L8: never re-stamp updatedAt to now on every merge — that made the
+    // settings record look changed on every cycle, so it re-synced
+    // forever. Keep the newest real timestamp; stamp now only when
+    // neither side carries one at all (one-time, then stable).
+    updatedAt: Math.max(localTime, incomingTime) > 0 ? Math.max(localTime, incomingTime) : Date.now(),
     updatedByDeviceId: isIncomingNewer ? incoming?.updatedByDeviceId : local?.updatedByDeviceId,
     originDeviceId: isIncomingNewer ? incoming?.originDeviceId : local?.originDeviceId,
     originPlatform: isIncomingNewer ? incoming?.originPlatform : local?.originPlatform,

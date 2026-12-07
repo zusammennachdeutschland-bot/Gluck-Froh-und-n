@@ -242,7 +242,26 @@ export class TeacherCommandInbox {
     try {
       const executor = this.opts.executor ?? (await loadExecutor());
       const result = await executor(cmd, this.ctx);
-      await this.opts.store.updateStatus(cmd.id, result.ok ? 'applied' : 'failed', result);
+      // M2: re-read BEFORE writing back. A second device may have applied
+      // this same command while we were executing it; its 'applied'
+      // write-back is the one that counts, and ours must not clobber it
+      // with a duplicate result. (The double execution itself is made
+      // harmless by the executors' idempotency guards.) If the doc is no
+      // longer pending, skip the write-back entirely. A re-read failure
+      // (offline) falls through to the write-back attempt — a failed
+      // write keeps the doc pending and a later re-run is still guarded.
+      let stillPending = true;
+      if (this.opts.store.getCommand) {
+        try {
+          const live = await this.opts.store.getCommand(cmd.id);
+          stillPending = !!live && live.status === 'pending';
+        } catch {
+          stillPending = true;
+        }
+      }
+      if (stillPending) {
+        await this.opts.store.updateStatus(cmd.id, result.ok ? 'applied' : 'failed', result);
+      }
     } catch (err) {
       // Executor threw or the executor module failed to load: failed, never applied.
       const message = err instanceof Error ? err.message : 'execution failed';

@@ -258,6 +258,10 @@ export interface LernstudioSet {
   assignedGroupId?: string;
   createdByTeacherName?: string;
   createdByUid?: string;
+  /** M2: id of the teacher command (MCP) that created this set, when it
+   * was created by one. A re-run of the same command reuses this set
+   * instead of creating a duplicate. */
+  createdByCommandId?: string;
   setKind?: LernstudioSetKind;
   verbIds?: string[];
   verbEntriesSnapshot?: VerbEntry[];

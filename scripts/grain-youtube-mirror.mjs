@@ -26,7 +26,10 @@
  * a lesson has TWO Grain recordings. Each part becomes its OWN Unlisted
  * video — parts are NEVER merged into one video. Part detection:
  *   1. Same-day, same-title siblings: earlier start = part 1, later = part 2.
- *   2. Fallback (no siblings): duration >= 30 min = part 1, < 30 min = part 2.
+ *   2. Fallback (no siblings): the app's rule — a recording starting
+ *      >25 min after the scheduled time in its title is part 2, else
+ *      part 1 (see detectPart in grainMirrorCommon.mjs). A lone short
+ *      recording is part 1: it is the only recording of its lesson.
  * Proven case: Judy Mahmoud part 1 = 40:02 (2,402 s) → part 1 under both
  * rules (see src/tests/grainYoutubeMirror.test.ts).
  *
@@ -147,6 +150,7 @@ import {
   getMirror,
   writeMirror,
   deleteMirror,
+  deleteYoutubeProviderEntry,
   readDailyUploadState,
   incrementDailyUploadCount
 } from './grainMirrorCommon.mjs';
@@ -194,6 +198,7 @@ export {
   getMirror,
   writeMirror,
   deleteMirror,
+  deleteYoutubeProviderEntry,
   readDailyUploadState,
   incrementDailyUploadCount,
   resolveMirrorProvider
@@ -362,7 +367,9 @@ function errorStatus(err) {
  * One-line diagnostic for a failed YouTube call (auth errors especially):
  * HTTP status + the OAuth/API error code. Logged only — never includes
  * tokens, ids or URLs. Examples: "status=400 oauth=invalid_grant",
- * "status=401 reason=unauthorized".
+ * "status=401 reason=unauthorized". The assembled text is sanitized
+ * here as well as at the log call site: collectErrorText appends raw
+ * API error text, which can carry a bare video/playlist id.
  */
 export function describeYouTubeError(err) {
   const status = errorStatus(err);
@@ -375,7 +382,7 @@ export function describeYouTubeError(err) {
   if (typeof apiReason === 'string' && apiReason) bits.push(`reason=${apiReason}`);
   const text = collectErrorText(err);
   if (text) bits.push(`text=${text}`);
-  return bits.join(' ') || 'no detail';
+  return sanitizeLogText(bits.join(' ') || 'no detail');
 }
 
 /**
@@ -755,8 +762,11 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
           deferred++;
           continue;
         } else {
-          log(`Stale mirror for ${rec.id} (YouTube video ${state}) — removing mirror and re-uploading`);
-          await deleteMirror(db, rec.id);
+          // H18 (2026-12-06): remove ONLY the stale YouTube entry — a
+          // whole-doc delete would also destroy a complete Dailymotion
+          // entry on the same mirror doc.
+          log(`Stale mirror for ${rec.id} (YouTube video ${state}) — removing YouTube entry and re-uploading`);
+          await deleteYoutubeProviderEntry(db, FieldValue, rec.id);
         }
       } else if (mirror?.providers?.youtube?.status === 'uploaded' && typeof mirror.providers.youtube.videoId === 'string' && mirror.providers.youtube.videoId) {
         // Resume (nested doc v2 shape): same rule as the legacy flat shape.
@@ -769,8 +779,11 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
           deferred++;
           continue;
         } else {
-          log(`Stale mirror for ${rec.id} (YouTube video ${state}) — removing mirror and re-uploading`);
-          await deleteMirror(db, rec.id);
+          // H18 (2026-12-06): remove ONLY the stale YouTube entry — a
+          // whole-doc delete would also destroy a complete Dailymotion
+          // entry on the same mirror doc.
+          log(`Stale mirror for ${rec.id} (YouTube video ${state}) — removing YouTube entry and re-uploading`);
+          await deleteYoutubeProviderEntry(db, FieldValue, rec.id);
         }
       }
 

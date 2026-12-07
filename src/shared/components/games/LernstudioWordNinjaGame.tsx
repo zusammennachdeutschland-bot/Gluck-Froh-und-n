@@ -113,6 +113,10 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
   const completedRef = useRef(false);
   const correctRef = useRef(0);
   const wrongRef = useRef(0);
+  // L18 (2026-12-06): mirror of the score state — the bomb game-over branch
+  // runs inside a setLives updater and must report the score as of THIS
+  // slice, not the render closure's (possibly one slice stale) `score`.
+  const scoreRef = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -286,7 +290,9 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
         const next = prev - 1;
         if (next <= 0) {
           setIsGameOver(true);
-          reportResultOnce(score, false);
+          // L18: scoreRef is current as of this slice; the `score` state
+          // in this closure can lag one slice behind.
+          reportResultOnce(scoreRef.current, false);
         }
         return Math.max(0, next);
       });
@@ -309,6 +315,7 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
       triggerScorePopup(`+${pointsAdded} 🥷`, fruit.x, Math.max(12, fruit.y - 8), 'positive');
       const nextScore = score + pointsAdded;
       setScore(nextScore);
+      scoreRef.current = nextScore;
 
       // Check if finished whole set
       if (currentTargetIndex + 1 >= items.length) {
@@ -345,6 +352,7 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
     completedRef.current = false;
     correctRef.current = 0;
     wrongRef.current = 0;
+    scoreRef.current = 0;
     setSessionNonce((n) => n + 1);
     setCurrentTargetIndex(0);
     setScore(0);

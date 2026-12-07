@@ -353,7 +353,16 @@ export function sanitizeZoomRecordForStorage<T>(item: T): T {
     if (forbidden.has(k)) continue;
     if (typeof v === 'string') {
       clone[k] = redactZoomSecrets(v);
-    } else if (v && typeof v === 'object' && !Array.isArray(v)) {
+    } else if (Array.isArray(v)) {
+      // L14: arrays used to pass through verbatim, so a secret-bearing
+      // object (or a raw secret string) nested inside an array was never
+      // stripped or redacted. Recurse element-wise.
+      clone[k] = v.map((el) => {
+        if (typeof el === 'string') return redactZoomSecrets(el);
+        if (el && typeof el === 'object') return sanitizeZoomRecordForStorage(el);
+        return el;
+      });
+    } else if (v && typeof v === 'object') {
       clone[k] = sanitizeZoomRecordForStorage(v);
     } else {
       clone[k] = v;

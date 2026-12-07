@@ -44,6 +44,9 @@ const LOCALFORAGE_ONLY_HEAVY_KEYS = new Set([
 export const isHeavyStorageKey = (key: string): boolean => {
   if (!key || typeof key !== 'string') return false;
   if (LOCALFORAGE_ONLY_HEAVY_KEYS.has(key)) return true;
+  // H1 (2026-12-06): per-snapshot auto-backup keys hold a full dataset
+  // each — they must never be mirrored into the ~5 MB localStorage.
+  if (key.startsWith('dl_auto_backup_snapshot_')) return true;
   if (key.startsWith('gluck_cloud_pending_remote_queue_v2_')) return true;
   return false;
 };
@@ -174,19 +177,16 @@ interface PendingWrite {
 
 const pendingWrites: Record<string, PendingWrite> = {};
 
-const cancelPendingWrite = (key: string): void => {
-  const pending = pendingWrites[key];
-  if (writeDebounceTimers[key]) {
-    clearTimeout(writeDebounceTimers[key]);
-    delete writeDebounceTimers[key];
-  }
-  if (!pending) return;
-  delete pendingWrites[key];
-  // Superseded (e.g. by removeItem/clear): resolve rather than reject so
-  // fire-and-forget callers awaiting the old write do not see a spurious
-  // failure; a real write error still rejects via performWrite below.
-  for (const { resolve } of pending.resolvers) resolve();
-};
+// M12 (review 2026-12-06): the old cancelPendingWrite() resolved a
+// superseded setItem promise WITHOUT writing anything — a setItem followed
+// within the 250 ms debounce by removeItem()/clear() resolved as "saved"
+// while the value never reached disk (getItem masked it by returning the
+// pending in-memory value, so the loss only showed up after relaunch).
+// There is no safe "cancel" for a write a caller already awaits: removeItem
+// and clear() now FLUSH the pending write first (it reaches disk, then the
+// removal happens), so the setItem promise only resolves when the value
+// really was persisted. A newer setItem for the same key still coalesces
+// (the pending value is simply overwritten before the timer fires).
 
 async function performWrite(key: string, value: unknown): Promise<void> {
   let savedInForage = false;
@@ -538,7 +538,16 @@ export const storage = {
     if (storageFailureHookForTests) {
       storageFailureHookForTests('remove', key);
     }
-    cancelPendingWrite(key);
+    // M12: flush a pending debounced write for this key BEFORE removing it
+    // — the setItem caller only resolves once its value really reached
+    // disk, and only then is the removal applied. A failed flush already
+    // rejected the setItem caller; the removal still proceeds (the value
+    // is not durable anyway).
+    try {
+      await flushPendingWrite(key);
+    } catch {
+      // Removal proceeds regardless (see above).
+    }
 
     let removedFromPrimary = false;
     let primaryError: unknown = null;
@@ -578,8 +587,13 @@ export const storage = {
   },
 
   async clear(): Promise<void> {
-    for (const k of Object.keys(pendingWrites)) {
-      cancelPendingWrite(k);
+    // M12: flush every pending write before clearing — otherwise a setItem
+    // racing clear() resolved as "saved" without ever reaching disk.
+    await flushAllPendingWrites();
+    // Test simulation: the simulated primary DB must clear too, like the
+    // real localforage.clear() below does for the real DB.
+    if (simulatePrimaryDbForTests) {
+      simulatedPrimaryDbStore.clear();
     }
     // Clear memory store
     for (const key in memoryStore) {

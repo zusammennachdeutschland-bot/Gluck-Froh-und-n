@@ -192,16 +192,16 @@ export const HOMEWORK_AUTO_CLOSE_AFTER_DUE_DAYS = 14;
 export const HOMEWORK_AUTO_CLOSE_AFTER_DUE_MS = HOMEWORK_AUTO_CLOSE_AFTER_DUE_DAYS * 24 * 60 * 60 * 1000;
 
 /**
- * Parses the due date (`deadline` or `dueDate`) of a homework assignment and returns true
- * if the assignment is strictly more than 14 days past its due date (P23).
+ * The instant an assignment auto-closes (due-date end + 14 days), or null
+ * when there is no parseable due date. Shared by the auto-close check and
+ * by the manual-reopen exemption (M34) so both agree on the same instant.
  */
-export function isHomeworkAutoClosedAfterDueDate(
-  hw: Partial<HomeworkAssignment> | null | undefined,
-  nowMs: number = Date.now()
-): boolean {
-  if (!hw) return false;
+export function getHomeworkAutoCloseAtMs(
+  hw: Partial<HomeworkAssignment> | null | undefined
+): number | null {
+  if (!hw) return null;
   const rawDue = String((hw as any).dueDate || hw.deadline || '').trim();
-  if (!rawDue) return false;
+  if (!rawDue) return null;
 
   let dueMs = NaN;
   const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(rawDue);
@@ -214,8 +214,21 @@ export function isHomeworkAutoClosedAfterDueDate(
     dueMs = Date.parse(rawDue);
   }
 
-  if (!Number.isFinite(dueMs)) return false;
-  return nowMs > dueMs + HOMEWORK_AUTO_CLOSE_AFTER_DUE_MS;
+  if (!Number.isFinite(dueMs)) return null;
+  return dueMs + HOMEWORK_AUTO_CLOSE_AFTER_DUE_MS;
+}
+
+/**
+ * Parses the due date (`deadline` or `dueDate`) of a homework assignment and returns true
+ * if the assignment is strictly more than 14 days past its due date (P23).
+ */
+export function isHomeworkAutoClosedAfterDueDate(
+  hw: Partial<HomeworkAssignment> | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  const autoCloseAtMs = getHomeworkAutoCloseAtMs(hw);
+  if (autoCloseAtMs === null) return false;
+  return nowMs > autoCloseAtMs;
 }
 
 export const isHomeworkAutoClosedByDeadline = isHomeworkAutoClosedAfterDueDate;
@@ -466,9 +479,19 @@ export function normalizeHomeworkAssignment(hw: HomeworkAssignment): HomeworkAss
       ? stripHeavyGrammarMediaForSync(hw.setSnapshot)
       : hw.setSnapshot;
 
-  const autoClosed = isHomeworkAutoClosedAfterDueDate(hw);
+  const autoCloseAtMs = getHomeworkAutoCloseAtMs(hw);
+  const autoClosed = autoCloseAtMs !== null && Date.now() > autoCloseAtMs;
+  // M34 (2026-12-06): a manual reopen AFTER the auto-close moment keeps the
+  // assignment open — the same rule the server applies
+  // (isServerAssignmentOpen in expressApp / firebaseAdmin). Without this,
+  // reopening an auto-closed assignment re-closed on the next read, because
+  // this normalizer re-derived closed from the (unchanged) due date.
+  const manuallyReopenedAfterAutoClose =
+    autoCloseAtMs !== null &&
+    typeof (hw as any).manualReopenedAt === 'number' &&
+    (hw as any).manualReopenedAt >= autoCloseAtMs;
   const autoCloseOverrides =
-    autoClosed && !(hw as any).deleted && hw.status !== 'deleted'
+    autoClosed && !manuallyReopenedAfterAutoClose && !(hw as any).deleted && hw.status !== 'deleted'
       ? { isActive: false, status: 'closed' as const }
       : {};
 
@@ -1934,6 +1957,15 @@ export async function setHomeworkAssignmentActiveStatus(
     status: isActive ? 'active' : 'closed',
     updatedAt: Date.now()
   } as HomeworkAssignment;
+
+  // M34 (2026-12-06): stamping manualReopenedAt is what makes a reopen
+  // stick — the server (isServerAssignmentOpen) and normalizeHomeworkAssignment
+  // above both exempt an assignment reopened after its auto-close moment.
+  // Nothing ever set this field before, so every reopen re-closed on the
+  // next read. The due date itself is left untouched.
+  if (isActive) {
+    updated.manualReopenedAt = Date.now();
+  }
 
   return await saveAssignmentWithConfirmation(updated);
 }

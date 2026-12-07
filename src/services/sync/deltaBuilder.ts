@@ -36,6 +36,14 @@ export function buildOutboundDelta(
   options?: {
     forceFull?: boolean;
     peerLastSynced?: number;
+    peerLastHeartbeat?: number;
+    /**
+     * M1: record ids the peer deferred in a previous exchange. They are
+     * always included, even when the per-origin watermark already passed
+     * their revision (a higher-revision sibling from the same origin would
+     * otherwise shadow them forever).
+     */
+    forceIncludeIds?: Set<string>;
   }
 ): SyncDeltaPayload {
   const records: SyncDeltaPayload['records'] = {};
@@ -49,6 +57,9 @@ export function buildOutboundDelta(
     const filteredItems = items.filter((record) => {
       if (!record || !record.id) return false;
       if (isUnmodifiedBuiltinCurriculumSet(key, record)) return false;
+      // M1: a record the peer explicitly deferred must be re-sent even
+      // when the per-origin watermark already passed its revision.
+      if (options?.forceIncludeIds?.has(record.id)) return true;
       if (isForceFull) return true;
 
       const originId = record.originDeviceId || localDevice.id || 'unknown';
@@ -82,6 +93,22 @@ export function buildOutboundDelta(
     ? teacherSettings!.recentlyDeleted!.purgedRecords!
     : [];
 
+  // M1: never claim authoritative tombstones without evidence. An empty
+  // purge list on first contact proves nothing — this device may simply
+  // never have learned of deletions made elsewhere — and a receiver that
+  // trusts the claim inserts unknown active records that may already be
+  // deleted (resurrection). Authority is claimed only when this device
+  // actually carries tombstones, or after at least one completed exchange
+  // with this peer (whose tombstones have flowed to us by then — the
+  // heartbeat proves we heard from them; the watermark/last-sync prove we
+  // exchanged records). The receiver defers unknown records for at most
+  // one cycle: the background sync re-sends them once the exchange exists.
+  const hasPriorExchangeWithPeer =
+    peerLastSynced > 0 ||
+    (options?.peerLastHeartbeat || 0) > 0 ||
+    Object.keys(watermarkTable[targetPeerId] || {}).length > 0;
+  const hasAuthoritativeTombstones = purgedRecords.length > 0 || hasPriorExchangeWithPeer;
+
   return {
     header: createProtocolHeader(),
     senderDeviceId: localDevice.id,
@@ -89,7 +116,7 @@ export function buildOutboundDelta(
     peerWatermarks: JSON.parse(JSON.stringify(watermarkTable || {})), // Pass a safe copy
     records,
     purgedRecords,
-    hasAuthoritativeTombstones: true,
+    hasAuthoritativeTombstones,
     metadata: {
       totalEntitiesCount: totalCount
     }

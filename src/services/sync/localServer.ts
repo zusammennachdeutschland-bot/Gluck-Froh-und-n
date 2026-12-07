@@ -28,43 +28,78 @@ let activeDataSource: SyncDataSource | null = null;
 let lastKnownHostStatus: P2pHostStartResult | null = null;
 const hostStatusListeners = new Set<(status: P2pHostStartResult) => void>();
 
-// PIN brute-force lockout: 5 wrong pairing PINs from the same remote device
-// lock that device out of /api/sync/pair for 5 minutes. The 6-digit PIN has
-// only 900k values, so without a lockout an attacker on the local network
-// could guess it. Keyed by the remote deviceId the caller claims (or
-// 'unknown' when none is sent); a successful pairing clears the entry.
+// PIN brute-force lockout: 5 wrong pairing PINs lock ALL pairing attempts
+// for 5 minutes. The lockout is deliberately GLOBAL, not keyed by the
+// caller-claimed `deviceId`: that value comes from the /api/sync/pair
+// payload, so an attacker could rotate it per guess and the lockout would
+// never trip. Pairing is a rare, teacher-initiated action (and the PIN
+// rotates after every successful pairing), so a global 5-minute lockout
+// after 5 wrong guesses only ever inconveniences an attacker — a teacher
+// who mistypes 5 times waits 5 minutes or taps "New Code", which clears
+// the lockout because the guessed PIN is dead anyway. The lockout is
+// persisted (dl_pin_lockout) so an app restart does not clear it either.
 const PIN_LOCKOUT_MAX_ATTEMPTS = 5;
 const PIN_LOCKOUT_MS = 5 * 60 * 1000;
-const pinLockoutByDevice = new Map<string, { failures: number; lockedUntilMs: number }>();
+const PIN_LOCKOUT_STORAGE_KEY = 'dl_pin_lockout';
+let pinLockoutState: { failures: number; lockedUntilMs: number } = { failures: 0, lockedUntilMs: 0 };
+let pinLockoutLoadedFromStorage = false;
 
-function isPinLockedOut(deviceKey: string): boolean {
-  const entry = pinLockoutByDevice.get(deviceKey);
-  if (!entry) return false;
-  if (entry.lockedUntilMs > 0 && Date.now() < entry.lockedUntilMs) return true;
-  if (entry.lockedUntilMs > 0 && Date.now() >= entry.lockedUntilMs) {
-    pinLockoutByDevice.delete(deviceKey);
+async function loadPinLockoutState(): Promise<void> {
+  if (pinLockoutLoadedFromStorage) return;
+  pinLockoutLoadedFromStorage = true;
+  try {
+    const stored = await storage.getItem<{ failures: number; lockedUntilMs: number }>(PIN_LOCKOUT_STORAGE_KEY);
+    if (stored && typeof stored.lockedUntilMs === 'number' && stored.lockedUntilMs > Date.now()) {
+      pinLockoutState = { failures: stored.failures || 0, lockedUntilMs: stored.lockedUntilMs };
+    }
+  } catch {
+    // In-memory state stands; a storage failure must never unlock pairing.
+  }
+}
+
+async function persistPinLockoutState(): Promise<void> {
+  try {
+    if (pinLockoutState.lockedUntilMs > 0) {
+      await storage.setItem(PIN_LOCKOUT_STORAGE_KEY, pinLockoutState);
+    } else {
+      await storage.removeItem(PIN_LOCKOUT_STORAGE_KEY);
+    }
+  } catch {
+    // Best-effort: the in-memory lockout still applies for this run.
+  }
+}
+
+async function isPinLockedOut(): Promise<boolean> {
+  await loadPinLockoutState();
+  if (pinLockoutState.lockedUntilMs > 0 && Date.now() < pinLockoutState.lockedUntilMs) return true;
+  if (pinLockoutState.lockedUntilMs > 0 && Date.now() >= pinLockoutState.lockedUntilMs) {
+    pinLockoutState = { failures: 0, lockedUntilMs: 0 };
+    await persistPinLockoutState();
     return false;
   }
   return false;
 }
 
-function recordPinFailure(deviceKey: string): boolean {
-  const entry = pinLockoutByDevice.get(deviceKey) || { failures: 0, lockedUntilMs: 0 };
-  entry.failures += 1;
-  if (entry.failures >= PIN_LOCKOUT_MAX_ATTEMPTS) {
-    entry.lockedUntilMs = Date.now() + PIN_LOCKOUT_MS;
+async function recordPinFailure(): Promise<boolean> {
+  await loadPinLockoutState();
+  pinLockoutState.failures += 1;
+  if (pinLockoutState.failures >= PIN_LOCKOUT_MAX_ATTEMPTS) {
+    pinLockoutState.lockedUntilMs = Date.now() + PIN_LOCKOUT_MS;
+    await persistPinLockoutState();
   }
-  pinLockoutByDevice.set(deviceKey, entry);
-  return entry.lockedUntilMs > 0 && Date.now() < entry.lockedUntilMs;
+  return pinLockoutState.lockedUntilMs > 0 && Date.now() < pinLockoutState.lockedUntilMs;
 }
 
-function clearPinLockout(deviceKey: string): void {
-  pinLockoutByDevice.delete(deviceKey);
+function clearPinLockout(): void {
+  pinLockoutState = { failures: 0, lockedUntilMs: 0 };
+  void persistPinLockoutState();
 }
 
 /** Test hook: clears all PIN lockout state. */
 export function __resetPinLockoutForTests(): void {
-  pinLockoutByDevice.clear();
+  pinLockoutState = { failures: 0, lockedUntilMs: 0 };
+  pinLockoutLoadedFromStorage = true;
+  void persistPinLockoutState();
 }
 
 function generateSixDigitPin(): string {
@@ -243,11 +278,12 @@ function attachRouteHandlers(localDeviceName: string, localDeviceId: string) {
       }
 
       const submittedPin = String(data?.pairingPin || data?.pin || '').trim();
-      const pinLockoutKey = String(data?.deviceId || '').trim() || 'unknown';
-      if (isPinLockedOut(pinLockoutKey)) {
+      // Global lockout (see header comment): the caller-claimed deviceId
+      // is attacker-controlled, so it must never be the lockout key.
+      if (await isPinLockedOut()) {
         throw createP2pError(
           'PIN_LOCKED',
-          'Too many wrong pairing codes from this device. Try again in 5 minutes.'
+          'Too many wrong pairing codes. Try again in 5 minutes.'
         );
       }
       const pinCheck = peerNetwork.validatePairingPin(submittedPin);
@@ -264,15 +300,15 @@ function attachRouteHandlers(localDeviceName: string, localDeviceId: string) {
         }
         // Only wrong-PIN failures count toward the lockout (expired PINs do
         // not — they are not guesses).
-        if (pinCheck.errorCode === 'PIN_INVALID' && recordPinFailure(pinLockoutKey)) {
+        if (pinCheck.errorCode === 'PIN_INVALID' && (await recordPinFailure())) {
           throw createP2pError(
             'PIN_LOCKED',
-            'Too many wrong pairing codes from this device. Try again in 5 minutes.'
+            'Too many wrong pairing codes. Try again in 5 minutes.'
           );
         }
         throw createP2pError(pinCheck.errorCode, pinCheck.message);
       }
-      clearPinLockout(pinLockoutKey);
+      clearPinLockout();
 
       const remoteDeviceId = String(data?.deviceId || '').trim();
       const remoteDeviceName = String(data?.deviceName || 'Companion Device').trim();
@@ -481,6 +517,9 @@ export async function regeneratePairingPin(
   const nextExpiresAt = Date.now() + Math.max(1000, ttlMs);
 
   await persistPairingPin(nextPin, nextExpiresAt, ds);
+  // A fresh PIN makes every previous guess useless, so a lockout tripped
+  // by guessing the old PIN must not block pairing with the new one.
+  clearPinLockout();
   peerNetwork.disablePairingPin();
   const enableRes = await peerNetwork.enablePairingPin(nextPin, Math.max(1000, ttlMs));
 

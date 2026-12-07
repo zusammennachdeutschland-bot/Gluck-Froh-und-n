@@ -39,7 +39,9 @@ export const MIRROR_SETTINGS_COLLECTION = 'mirror_settings';
 export const MIRROR_SETTINGS_DOC = 'provider';
 export const DAILY_STATE_COLLECTION = 'mirror_state';
 export const DAILY_STATE_DOC = 'daily_uploads';
-/** Fallback part threshold: a lone recording >= 30 min is part 1, else part 2. */
+/** Retained for compatibility (re-exported by the provider scripts and
+ * pinned by tests); part detection no longer uses a duration threshold —
+ * see detectPart. */
 export const PART_1_MIN_SECONDS = 1800;
 export const LIST_WINDOW_HOURS = 48;
 export const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
@@ -57,6 +59,13 @@ export const PART_SUFFIX = { 1: ' — الجزء الأول', 2: ' — الجز�
  * URLs (?video=<k-id>), and bare k-ids (a `k` followed by 5+ alphanumerics
  * containing at least one digit — the digit requirement keeps ordinary
  * words such as "kinder" intact).
+ * YouTube: also strips bare playlist ids (PL… / UU… prefixes are
+ * YouTube-only) and bare 11-char video ids. A bare video id is only
+ * stripped when it looks like an id, not a word: 11 chars containing at
+ * least one digit AND at least one uppercase letter, `_` or `-` — plain
+ * 11-letter words such as "Dailymotion" survive, and the `[youtube-url]`
+ * / `[playlist-id]` markers this function itself writes contain no digit
+ * so a second pass never mangles them.
  */
 export function sanitizeLogText(text) {
   return String(text ?? '')
@@ -66,7 +75,11 @@ export function sanitizeLogText(text) {
     .replace(/https?:\/\/[^\s]*dailymotion\.com\/video\/[\w-]+/gi, '[dailymotion-url]')
     .replace(/https?:\/\/[^\s]*dailymotion\.com\/player\/[^\s]*/gi, '[dailymotion-url]')
     .replace(/([?&]video=)k[0-9a-z]+/gi, '$1[k-id]')
-    .replace(/\bk(?=[0-9a-z]*\d)[0-9a-z]{5,}\b/gi, '[dm-video-id]');
+    .replace(/\bk(?=[0-9a-z]*\d)[0-9a-z]{5,}\b/gi, '[dm-video-id]')
+    .replace(/\b(?:PL|UU)[A-Za-z0-9_-]{10,}\b/g, '[playlist-id]')
+    .replace(/\b[A-Za-z0-9_-]{11}\b/g, (tok) =>
+      /\d/.test(tok) && /[A-Z_-]/.test(tok) ? '[video-id]' : tok
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -150,18 +163,56 @@ export function findSiblings(recording, all) {
 /**
  * Part detection (see grain-youtube-mirror.mjs header PART RULE).
  * Siblings present: earlier start = part 1, later = part 2.
- * No siblings: duration >= 30 min = part 1, < 30 min = part 2.
- * NOTE: a lone short recording is labelled part 2 by the specified fallback
- * even though it could in theory be a lesson that ended early — the
- * sibling rule is authoritative whenever both parts exist.
+ * No siblings: the SAME rule the app matcher uses (grainService.ts):
+ * a recording starting more than PART_2_START_OFFSET_MINUTES after
+ * its lesson's scheduled start is part 2, otherwise part 1. The
+ * scheduled start comes from the Grain title
+ * ("{Weekday} - {HH:mm} - {Group}"); a lone recording whose title
+ * carries no usable time is part 1 — it is the only recording of its
+ * lesson. The old duration fallback (>= 30 min = part 1, else part 2)
+ * disagreed with the app: a lone short lesson that ended early is
+ * part 1 in the app (recordingLink) but was titled "part 2" here, so
+ * the portal and the mirror named the same video differently.
  */
+export const PART_2_START_OFFSET_MINUTES = 25;
+
+/** Cairo wall-clock minutes-of-day for an ISO datetime (-1 when unparseable). */
+export function cairoMinutesOfDay(isoDatetime) {
+  const d = new Date(isoDatetime);
+  if (Number.isNaN(d.getTime())) return -1;
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Cairo',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(d);
+  const h = Number(parts.find((p) => p.type === 'hour')?.value);
+  const m = Number(parts.find((p) => p.type === 'minute')?.value);
+  return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : -1;
+}
+
+/**
+ * Part for a lone recording (no same-day, same-title siblings):
+ * 2 when it started >25 min after the scheduled time parsed from its
+ * title, else 1.
+ */
+export function loneRecordingPart(recording) {
+  const title = String(recording?.title || '');
+  const m = title.match(/ - (\d{1,2}):(\d{2}) - /);
+  if (!m) return 1;
+  const scheduled = Number(m[1]) * 60 + Number(m[2]);
+  const actual = cairoMinutesOfDay(recording?.startDatetime || '');
+  if (actual < 0 || !Number.isFinite(scheduled)) return 1;
+  return actual - scheduled > PART_2_START_OFFSET_MINUTES ? 2 : 1;
+}
+
 export function detectPart(recording, siblings = []) {
   const group = [recording, ...siblings].filter(Boolean);
   if (group.length >= 2) {
     const sorted = sortOldestFirst(group);
     return sorted[0].id === recording.id ? 1 : 2;
   }
-  return (recording.durationSeconds || 0) >= PART_1_MIN_SECONDS ? 1 : 2;
+  return loneRecordingPart(recording);
 }
 
 /**
@@ -383,6 +434,32 @@ export async function writeMirror(db, grainId, doc) {
 
 export async function deleteMirror(db, grainId) {
   await db.collection(MIRRORS_COLLECTION).doc(grainId).delete();
+}
+
+/**
+ * Surgical YouTube-only removal (H18, 2026-12-06): deletes ONLY the
+ * YouTube provider entry — nested providers.youtube plus the legacy
+ * flat youtubeVideoId / youtubeUrl / status fields — when a YouTube
+ * video in status 'uploaded' turns out missing/failed. A complete
+ * Dailymotion (or Telegram) entry on the same doc MUST survive: the
+ * old whole-doc deleteMirror() destroyed it, so the next run
+ * re-uploaded a duplicate to Dailymotion (burning DM budget) and the
+ * portal lost its working Server 2 link until the re-mirror finished.
+ * Mirrors deleteDmProviderEntry in dailymotionMirror.mjs. The top-level
+ * `status` is the YouTube legacy-flat status only (DM completeness is
+ * read from providers.dailymotion.status), so deleting it cannot
+ * disturb another provider.
+ */
+export async function deleteYoutubeProviderEntry(db, FieldValue, grainId) {
+  await db
+    .collection(MIRRORS_COLLECTION)
+    .doc(grainId)
+    .update({
+      'providers.youtube': FieldValue.delete(),
+      youtubeVideoId: FieldValue.delete(),
+      youtubeUrl: FieldValue.delete(),
+      status: FieldValue.delete()
+    });
 }
 
 /** Today's upload count from mirror_state/daily_uploads (PT calendar day). */

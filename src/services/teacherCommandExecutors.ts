@@ -1508,7 +1508,10 @@ async function execPrepareParentReports(
         e.dateStr === dateStr &&
         e.status === 'pending',
     );
-  const seenStudents = new Set<string>();
+  // M3 (2026-12-06): NO seenStudents gate — a student with two lessons
+  // on the same day gets a report for EACH lesson. The per-(student,
+  // lesson) alreadyQueued dedup above is the only dedup, so re-running
+  // the command still never re-queues the same report.
   let queued = 0;
   let skippedDuplicates = 0;
   // G1-C — completed lessons with no report (or an empty one: no
@@ -1550,8 +1553,6 @@ async function execPrepareParentReports(
     const group = findGroup(ctx, lesson.groupId);
     const students = ctx.students.filter((s) => !s.deleted && s.groupId === lesson.groupId);
     for (const student of students) {
-      if (seenStudents.has(student.id)) continue;
-      seenStudents.add(student.id);
       if (!(student.parentPhone || '').trim()) noPhoneNames.add(student.name);
       if (alreadyQueued(student.id, lesson.id)) {
         skippedDuplicates++;
@@ -2228,6 +2229,7 @@ function parseArticle(de: string): { german: string; article?: 'der' | 'die' | '
 async function execCreateLearningSet(
   payload: TeacherCommandPayloads['create_learning_set'],
   ctx: TeacherCommandContext,
+  commandId?: string,
 ): Promise<TeacherCommandResult> {
   const validation = validateLearningSetInput(payload);
   if (validation.ok === false) return fail(validation.reason);
@@ -2262,12 +2264,25 @@ async function execCreateLearningSet(
   // colliding attempts the command refuses — never overwrites silently.
   // (saveLernstudioSet upserts by id, so a colliding id would replace an
   // existing set.)
+  // M2 (double-approve idempotency): when the command id is known, a
+  // re-run of the SAME command reuses the set it already created — found
+  // via the createdByCommandId stamp — instead of creating a duplicate
+  // with identical content. The id itself stays the app's own scheme
+  // above (never a derived `set_mcp_…` id: Gap 9 forbids that scheme, and
+  // a derived id would overwrite whatever happens to hold it). Without a
+  // command id the lookup is skipped.
   let setId: string | undefined;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const candidate = `set_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    if (!liveSets.some((s) => s.id === candidate)) {
-      setId = candidate;
-      break;
+  if (commandId) {
+    const prior = liveSets.find((s) => (s as LernstudioSet).createdByCommandId === commandId);
+    if (prior) setId = prior.id;
+  }
+  if (!setId) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const candidate = `set_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      if (!liveSets.some((s) => s.id === candidate)) {
+        setId = candidate;
+        break;
+      }
     }
   }
   if (!setId) return fail('تعذّر إنشاء معرّف جديد غير متصادم للسيت — حاول مرة أخرى.');
@@ -2347,6 +2362,9 @@ async function execCreateLearningSet(
     ...(grammarContent ? { grammarContent } : {}),
     ...(verbIds.length > 0 ? { verbIds } : {}),
     ...(items.some((it) => it.article) ? { hasArticles: true } : {}),
+    // M2: stamp the command id so a re-run of the same command finds
+    // this set and reuses its id instead of creating a duplicate.
+    ...(commandId ? { createdByCommandId: commandId } : {}),
     createdAt: new Date().toISOString(),
     updatedAt: Date.now(),
   };
@@ -2505,6 +2523,7 @@ function asTrimmed(value: unknown): string | null {
 async function execCreateSet(
   payload: TeacherCommandPayloads['create_set'],
   ctx: TeacherCommandContext,
+  commandId?: string,
 ): Promise<TeacherCommandResult> {
   const title = asTrimmed(payload.name);
   if (!title) return fail('اسم السيت مطلوب.');
@@ -2515,7 +2534,20 @@ async function execCreateSet(
   if (resolved.ok === false) return fail(resolved.reason);
   const saver = getSetSaver(ctx);
   if (!saver) return fail('تعذر حفظ السيت — مسار حفظ السيتات غير متاح.');
-  const setId = `set_mcp_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  // M2 (double-approve idempotency): when the command id is known, a
+  // re-run of the SAME command reuses the set it already created — found
+  // via the createdByCommandId stamp — instead of creating a duplicate.
+  // The id stays a fresh random one (same scheme as before); only the
+  // re-run reuses an existing id, and only the set this command created.
+  const liveSetsForReuse = getSetsSource(ctx);
+  let setId: string | undefined;
+  if (commandId && liveSetsForReuse) {
+    const prior = liveSetsForReuse.find((s) => (s as LernstudioSet).createdByCommandId === commandId);
+    if (prior) setId = prior.id;
+  }
+  if (!setId) {
+    setId = `set_mcp_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  }
   const set: LernstudioSet = {
     id: setId,
     title,
@@ -2526,6 +2558,9 @@ async function execCreateSet(
     setKind: 'vocab',
     contentOrigin: 'teacher_created',
     items: [],
+    // M2: stamp the command id so a re-run of the same command finds
+    // this set and reuses its id instead of creating a duplicate.
+    ...(commandId ? { createdByCommandId: commandId } : {}),
     createdAt: new Date().toISOString(),
     updatedAt: Date.now(),
   };
@@ -3329,6 +3364,22 @@ async function execPublishPortalSnapshot(
 ): Promise<TeacherCommandResult> {
   const ownerUid = typeof cmd.ownerUid === 'string' ? cmd.ownerUid.trim() : '';
   if (!ownerUid) return fail('تعذّر النشر — لا يوجد معرّف معلّم في الأمر.');
+  // R1-19: the failure messages below promise an automatic retry — make
+  // it true via the publisher hook (debounced pass + its own 60s retry).
+  // Same overrides pattern as resolveSnapshotPublisher (tests inject a
+  // spy; production lazy-imports the real dispatcher, a no-op without
+  // window). Best-effort: a republish failure never fails this command.
+  const requestRepublishBestEffort = async (): Promise<void> => {
+    try {
+      const overrides = getOverrides(ctx);
+      const republish =
+        overrides.requestPortalRepublish ??
+        (await import('../shared/portalPublishEvents')).requestPortalRepublish;
+      republish();
+    } catch {
+      // Best-effort only.
+    }
+  };
   const publishOne = await resolveSnapshotPublisher(ctx);
   const getToken = (studentId: string): string | null => {
     const overrides = getOverrides(ctx);
@@ -3362,9 +3413,12 @@ async function execPublishPortalSnapshot(
     if (!student) return fail('الطالب غير موجود.');
     if (student.status === 'archived') return fail('لا يمكن نشر سنابشوت طالب مؤرشف.');
     const ok = await publishStudent(student);
-    return ok
-      ? { ok: true, message: `تم تحديث بيانات بوابة ${student.name} — السنابشوت منشور الآن.` }
-      : { ok: false, message: `تعذّر تحديث بيانات بوابة ${student.name} — تحقّق من الإنترنت أو الكوتا، وسيُعاد تلقائياً.` };
+    if (!ok) {
+      // R1-19: the message promises an automatic retry — request the pass.
+      await requestRepublishBestEffort();
+      return { ok: false, message: `تعذّر تحديث بيانات بوابة ${student.name} — تحقّق من الإنترنت أو الكوتا، وسيُعاد تلقائياً.` };
+    }
+    return { ok: true, message: `تم تحديث بيانات بوابة ${student.name} — السنابشوت منشور الآن.` };
   }
   // all === true: every ACTIVE student with a local portal token (a
   // student with no link yet is skipped, not counted as failed — the
@@ -3374,6 +3428,9 @@ async function execPublishPortalSnapshot(
   if (attemptable.length === 0) return fail('لا يوجد طالب له لينك بورتال — أنشئ اللينكات أولاً.');
   const bulkPublish = await resolveBulkPublish(ctx);
   const result = await bulkPublish(attemptable, async (s) => publishStudent(s), {});
+  // R1-19: the tail promises the rest will retry later — request the pass
+  // (also heals plain per-student failures the same way).
+  if (result.failed > 0 || result.stoppedEarly) await requestRepublishBestEffort();
   const tail = result.stoppedEarly ? ' — توقّف النشر مبكراً بعد أخطاء متتالية، والباقي سيُعاد لاحقاً' : '';
   const skipNote = skipped > 0 ? ` (${skipped} طالب بلا لينك تم تخطيهم)` : '';
   const errNote = result.firstError ? ` — أول خطأ: ${result.firstError}` : '';
@@ -3575,9 +3632,9 @@ export async function executeTeacherCommand(
       case 'block_date':
         return await execBlockDate(cmd.payload as unknown as TeacherCommandPayloads['block_date'], ctx);
       case 'create_learning_set':
-        return await execCreateLearningSet(cmd.payload as unknown as TeacherCommandPayloads['create_learning_set'], ctx);
+        return await execCreateLearningSet(cmd.payload as unknown as TeacherCommandPayloads['create_learning_set'], ctx, cmd.id);
       case 'create_set':
-        return await execCreateSet(cmd.payload as unknown as TeacherCommandPayloads['create_set'], ctx);
+        return await execCreateSet(cmd.payload as unknown as TeacherCommandPayloads['create_set'], ctx, cmd.id);
       case 'update_set':
         return await execUpdateSet(cmd.payload as unknown as TeacherCommandPayloads['update_set'], ctx);
       case 'add_set_words':

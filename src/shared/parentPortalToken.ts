@@ -153,6 +153,34 @@ export function getFamilyStudentIds(doc: ParentPortalTokenDoc): string[] {
   return [doc.studentId];
 }
 
+/**
+ * Review #26 (2026-12-06): what archiving ONE student does to a token doc.
+ * An archived student is treated as not currently existing, so their portal
+ * access must go — but a FAMILY token covers siblings too, and revoking it
+ * would kill their links as well. Pure (no Firestore) so the rule is
+ * unit-testable:
+ * - the doc does not cover this student → 'none' (nothing to do);
+ * - the doc covers ONLY this student → 'revoke' the whole token;
+ * - the doc covers this student PLUS siblings → 'remove-from-family':
+ *   drop the id from studentIds (remainingIds keeps the doc's order, so
+ *   the first remaining id becomes the primary studentId).
+ */
+export function planArchivedStudentTokenCleanup(
+  doc: ParentPortalTokenDoc,
+  studentId: string
+): { action: 'revoke' | 'remove-from-family' | 'none'; remainingIds: string[] } {
+  const cleanId = String(studentId || '').trim();
+  const familyIds = getFamilyStudentIds(doc);
+  if (!cleanId || !familyIds.includes(cleanId)) {
+    return { action: 'none', remainingIds: familyIds };
+  }
+  const remainingIds = familyIds.filter((id) => id !== cleanId);
+  if (remainingIds.length === 0) {
+    return { action: 'revoke', remainingIds: [] };
+  }
+  return { action: 'remove-from-family', remainingIds };
+}
+
 export function isParentPortalTokenDoc(value: unknown): value is ParentPortalTokenDoc {
   if (!value || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;

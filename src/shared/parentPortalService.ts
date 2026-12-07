@@ -38,6 +38,7 @@ import {
   getFamilyStudentIds,
   isValidParentPortalTokenFormat,
   pickReusableParentPortalToken,
+  planArchivedStudentTokenCleanup,
   verifyFamilyMergeTokens,
   type ParentPortalTokenDoc
 } from './parentPortalToken';
@@ -343,6 +344,84 @@ export async function revokeParentPortalToken(studentId: string): Promise<boolea
 }
 
 /**
+ * Review #26 (2026-12-06): archiving a student revokes their portal access.
+ * An archived student is treated as NOT currently existing, so the parent
+ * link must stop working (the server then answers the uniform 404 for the
+ * token — revoked solo tokens 404, and a student removed from a family
+ * token's studentIds 404s on the studentId-vs-token check). The frozen
+ * snapshot is deleted too, so no stale data stays served. Historical
+ * Finance / lesson data is NOT touched — this only removes live access.
+ *
+ * Solo token → the doc is revoked. Family token → only this student is
+ * removed from studentIds (and studentId re-points to the first remaining
+ * sibling), so the siblings keep their link. Returns true ONLY when every
+ * server write landed; on ANY failure the local token is KEPT (same
+ * honesty rule as revokeParentPortalToken) so the publisher sweep retries
+ * instead of the app claiming a link is dead while it is still live.
+ * Never throws: callers fire-and-forget this from the archive actions.
+ */
+export async function revokePortalAccessForArchivedStudent(
+  studentId: string,
+  ownerUid?: string
+): Promise<boolean> {
+  const cleanId = String(studentId || '').trim();
+  if (!cleanId) return false;
+  try {
+    // The server list is the source of truth for solo-vs-family: without
+    // the token doc we cannot tell a family token from a solo one, and
+    // revoking a family token would kill the siblings' links. No uid, or
+    // an unreadable server list, aborts — the publisher sweep retries on
+    // the next pass instead of guessing.
+    const uid = String(ownerUid || '').trim() || auth?.currentUser?.uid || '';
+    if (!uid) return false;
+    let serverDocs: ParentPortalTokenDoc[];
+    try {
+      const docs = await listParentPortalTokens(uid);
+      serverDocs = (docs || []).filter(
+        (d) => d && !d.revoked && getFamilyStudentIds(d).includes(cleanId)
+      );
+    } catch {
+      return false;
+    }
+    if (serverDocs.length === 0) {
+      // No live server doc covers this student: the link is already dead
+      // (revoked, or the doc is gone) — just drop the stale local entry
+      // and the frozen snapshot. No server write to attempt.
+      removeLocalParentPortalToken(cleanId);
+      await deleteParentPortalSnapshot(cleanId);
+      return true;
+    }
+    let allOk = true;
+    for (const tokenDoc of serverDocs) {
+      const plan = planArchivedStudentTokenCleanup(tokenDoc, cleanId);
+      try {
+        if (plan.action === 'revoke') {
+          await executeSafeFirestoreWrite(() =>
+            updateDoc(doc(db, 'parent_portal_tokens', tokenDoc.token), { revoked: true })
+          );
+        } else if (plan.action === 'remove-from-family') {
+          await executeSafeFirestoreWrite(() =>
+            updateDoc(doc(db, 'parent_portal_tokens', tokenDoc.token), {
+              studentIds: plan.remainingIds,
+              studentId: plan.remainingIds[0]
+            })
+          );
+        }
+      } catch (err) {
+        console.warn('Parent portal: could not revoke archived student portal access:', err);
+        allOk = false;
+      }
+    }
+    if (!allOk) return false;
+    removeLocalParentPortalToken(cleanId);
+    await deleteParentPortalSnapshot(cleanId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Merge two (or more) students under ONE family token (sibling confirmation).
  * - The kept token doc gains studentIds: [all ids]. This write needs the
  *   UPDATED firestore.rules (studentIds added to the token validator) —
@@ -546,6 +625,10 @@ export interface NoticePaymentInput {
   lessonIds: string[];
   notes: string;
   accountId?: string;
+  // R1-5 (2026-12-06): the open record this notice settles, when one
+  // exists — without it markCyclePaymentPaid mints a second paid record
+  // while the original debt stays open.
+  existingPaymentRecordId?: string;
 }
 
 export type NoticePaymentBuildResult =
@@ -559,7 +642,22 @@ export function buildNoticePaymentInput(
     | { id?: string; name?: string; defaultFinanceAccountId?: string }
     | undefined
     | null,
-  financeAccounts: Array<{ id: string; deleted?: boolean }> = []
+  financeAccounts: Array<{ id: string; deleted?: boolean }> = [],
+  payments: Array<{
+    id: string;
+    studentId?: string;
+    status?: string;
+    amountDue?: number;
+    amountPaid?: number;
+    discountAmount?: number;
+    lessonIds?: string[];
+    lessonId?: string;
+    lessonDates?: string[];
+    paymentType?: string;
+    deleted?: boolean;
+    dueDate?: string;
+    createdAt?: string;
+  }> = []
 ): NoticePaymentBuildResult {
   // P2-3 / BUG-09: a 0-amount must never be recorded as paid — a missing
   // price is "no price", not "0 due". Fall back to manual recording.
@@ -573,6 +671,40 @@ export function buildNoticePaymentInput(
     groupDefault && financeAccounts.some((a) => a.id === groupDefault && !a.deleted)
       ? groupDefault
       : undefined;
+  // R1-5 (2026-12-06): settle the student's ACTUAL open record for this
+  // payment — never mint a second paid record beside it. The old input
+  // carried no lessonIds and no existingPaymentRecordId, so
+  // markCyclePaymentPaid created a brand-new paid record while the original
+  // due record stayed open: the money was recorded but the debt remained,
+  // and the same amount could be paid twice. Match order: an open record
+  // whose remaining balance equals the noticed amount, then an open record
+  // whose amountDue equals it, then the oldest open record. With no open
+  // record the new-record path (below) is correct — there is no debt to
+  // settle, e.g. the due cycle was never materialised as a record.
+  const openCandidates = (payments || []).filter(
+    (p) =>
+      p &&
+      !p.deleted &&
+      p.studentId === student.id &&
+      p.status !== 'paid' &&
+      p.status !== 'exempted' &&
+      p.paymentType !== 'exemption' &&
+      p.paymentType !== 'advance_payment'
+  );
+  const remainingOf = (p: (typeof openCandidates)[number]): number =>
+    Math.max(0, Math.round(((Number(p.amountDue) || 0) - (Number(p.amountPaid) || 0) - (Number(p.discountAmount) || 0)) * 100) / 100);
+  const byDate = (p: (typeof openCandidates)[number]): string =>
+    p.dueDate || p.createdAt || '9999-99-99';
+  const openRecord =
+    openCandidates.find((p) => remainingOf(p) === notice.amountDue) ||
+    openCandidates.find((p) => (Number(p.amountDue) || 0) === notice.amountDue) ||
+    openCandidates.slice().sort((a, b) => byDate(a).localeCompare(byDate(b)))[0];
+  const openLessonIds = openRecord
+    ? [
+        ...(openRecord.lessonIds || []),
+        ...(openRecord.lessonId ? [openRecord.lessonId] : []),
+      ].filter((id) => id && !id.startsWith('virtual_'))
+    : [];
   return {
     ok: true,
     input: {
@@ -580,13 +712,14 @@ export function buildNoticePaymentInput(
       studentName: notice.studentName || student.name || '',
       groupId: group?.id || student.groupId || '',
       groupName: group?.name || '',
-      amountDue: notice.amountDue,
+      amountDue: openRecord ? (Number(openRecord.amountDue) || notice.amountDue) : notice.amountDue,
       amountPaid: notice.amountDue,
-      lessonDates: [],
-      lessonIds: [],
+      lessonDates: openRecord ? (openRecord.lessonDates || []) : [],
+      lessonIds: openLessonIds,
       notes: 'تأكيد دفع من البوابة (ولي الأمر ضغط "أنا دفعت")',
-      ...(accountId ? { accountId } : {})
-    }
+      ...(accountId ? { accountId } : {}),
+      ...(openRecord ? { existingPaymentRecordId: openRecord.id } : {}),
+    },
   };
 }
 

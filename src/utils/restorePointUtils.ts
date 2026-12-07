@@ -1,0 +1,149 @@
+import { storage } from '../services/storageService';
+import {
+  Student, Group, Lesson, PaymentRecord, CertificateRecord, NotificationItem,
+  FinanceAccount, FinanceCategory, FinanceTransaction, FinanceRecurring, FinanceInstallment,
+  SchoolNote, RecentlyDeletedData, TeacherProfile, NotificationSettings,
+  InspirationSettings, InspirationMessage, TodoItem, HodGermanStudent,
+  Complaint, StudentActionPlan, VisitRecord
+} from '../types';
+import { LernstudioSet } from '../types/lernstudio';
+
+// ---------------------------------------------------------------------------
+// Restore-point / rollback helpers (H3, H6, M9, M10 — review 2026-12-06).
+// Kept here (not in SmartBackupCenter.tsx) so the regression tests can
+// import them without loading the component tree.
+// ---------------------------------------------------------------------------
+
+/**
+ * H3: the restore point's authoritative copy lives in IndexedDB
+ * (storage). The old code read the localStorage copy FIRST — but that
+ * write routinely throws quota for a full dataset, so undo could silently
+ * restore an OLDER dataset with a "rollback successful" message. Read
+ * IndexedDB first; localStorage is only a fallback for restore points
+ * written before this fix.
+ */
+export async function loadRestorePointSnapshot(): Promise<RestorePointSnapshot | null> {
+  try {
+    const fromStorage = await storage.getItem<RestorePointSnapshot>('dl_restore_point_snapshot');
+    if (fromStorage && typeof fromStorage === 'object') return fromStorage;
+  } catch {}
+  try {
+    const raw = localStorage.getItem('dl_restore_point_snapshot');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as RestorePointSnapshot) : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface RestorePointSnapshotInput {
+  students: Student[];
+  groups: Group[];
+  lessons: Lesson[];
+  payments: PaymentRecord[];
+  notifications: NotificationItem[];
+  certificates: CertificateRecord[];
+  profile: TeacherProfile | null;
+  notificationSettings: NotificationSettings;
+  inspirationSettings: InspirationSettings;
+  inspirationMessages: InspirationMessage[];
+  todos: TodoItem[];
+  hodStudents: HodGermanStudent[];
+  hodComplaints: Complaint[];
+  hodActionPlans: StudentActionPlan[];
+  hodVisits: VisitRecord[];
+  schoolNotes: SchoolNote[];
+  lernstudioSets: LernstudioSet[];
+  financeAccounts: FinanceAccount[];
+  financeCategories: FinanceCategory[];
+  financeTransactions: FinanceTransaction[];
+  financeRecurring: FinanceRecurring[];
+  financeInstallments: FinanceInstallment[];
+  recentlyDeleted: RecentlyDeletedData;
+}
+
+export interface RestorePointSnapshot extends RestorePointSnapshotInput {
+  timestamp: string;
+}
+
+/**
+ * M9: the simple-restore path built its restore point WITHOUT
+ * `recentlyDeleted`, so undoing a simple restore lost the delete
+ * tombstones and deleted records could resurrect via P2P. Both restore
+ * paths now build the point with this one builder, which always includes
+ * the tombstones.
+ */
+export function buildRestorePointSnapshot(input: RestorePointSnapshotInput): RestorePointSnapshot {
+  return {
+    timestamp: new Date().toISOString(),
+    students: input.students,
+    groups: input.groups,
+    lessons: input.lessons,
+    payments: input.payments,
+    notifications: input.notifications,
+    certificates: input.certificates,
+    profile: input.profile,
+    notificationSettings: input.notificationSettings,
+    inspirationSettings: input.inspirationSettings,
+    inspirationMessages: input.inspirationMessages,
+    todos: input.todos,
+    hodStudents: input.hodStudents,
+    hodComplaints: input.hodComplaints,
+    hodActionPlans: input.hodActionPlans,
+    hodVisits: input.hodVisits,
+    schoolNotes: input.schoolNotes,
+    lernstudioSets: input.lernstudioSets,
+    financeAccounts: input.financeAccounts,
+    financeCategories: input.financeCategories,
+    financeTransactions: input.financeTransactions,
+    financeRecurring: input.financeRecurring,
+    financeInstallments: input.financeInstallments,
+    recentlyDeleted: input.recentlyDeleted
+  };
+}
+
+/**
+ * H6: "Simple 1-tap Complete Restore" used to MERGE lessons/payments
+ * (records present now but absent in the backup were kept) while logging
+ * `mode: 'replace'` — restoring an older backup could never undo a bad
+ * deletion or a bad edit. A simple restore is a REPLACE for
+ * lessons/payments: the backup's collection is the whole collection.
+ * (Purged tombstones are still swept out afterwards via
+ * sweepPurgedIdsFromReplace, so a permanently deleted record never comes
+ * back.)
+ */
+export function replaceRestoreCollection<T extends { id: string }>(incoming: T[] | undefined): T[] {
+  return incoming ? [...incoming] : [];
+}
+
+export interface RollbackFailureTracker {
+  /** Sections whose rollback write failed (empty = full rollback). */
+  failedSections: string[];
+  /** Runs one rollback write; records the section instead of throwing. */
+  attempt: (section: string, fn: () => Promise<unknown>) => Promise<void>;
+}
+
+/**
+ * M10: rollbacks used to swallow every failed write (`.catch(() => {})`)
+ * and then report "restore failed" while the data was a mix of restored +
+ * half-rolled-back. The tracker records each failed section so the user is
+ * told exactly which sections are mixed.
+ */
+export function createRollbackFailureTracker(): RollbackFailureTracker {
+  const failedSections: string[] = [];
+  return {
+    failedSections,
+    async attempt(section: string, fn: () => Promise<unknown>): Promise<void> {
+      try {
+        await fn();
+      } catch {
+        failedSections.push(section);
+      }
+    }
+  };
+}
+
+export function formatPartialRollbackMessage(failedSections: string[]): string {
+  return `Restore failed AND rollback was incomplete — these sections could not be restored and may now hold mixed data: ${failedSections.join(', ')}. Restore the backup again or use Undo.`;
+}

@@ -61,6 +61,13 @@ export interface DownloadedFileRecord {
   subFolder: string;
   fullStoragePath: string; // e.g. Documents/Gluck_Lernstudio/Certificates/Zertifikat_Ahmed.pdf
   nativeUri?: string;
+  /**
+   * M17: the Capacitor directory the file was ACTUALLY written to. The
+   * save path falls back Documents → ExternalStorage → Data → Cache, so
+   * the delete path must know which one won — the old code always tried
+   * Documents and left the file on disk whenever a fallback had applied.
+   */
+  storageDirectory?: Directory;
   actionType: DownloadedFileActionType;
   format: DownloadedFileFormat;
   createdAt: string; // ISO string
@@ -256,6 +263,9 @@ export async function saveToPhoneSubfolderAndRegister(
   const relativeFilePath = `${folderInfo.folderPath}/${safeFileName}`;
   let finalDisplayPath = `${folderInfo.displayPath}/${safeFileName}`;
   let savedNativeUri: string | undefined;
+  // M17: remember which directory the file actually landed in (the
+  // primary write can fall back to Cache below).
+  let savedDirectory: Directory | undefined;
   let estimatedBytes = 0;
 
   if (input.base64OrDataUrl) {
@@ -273,6 +283,7 @@ export async function saveToPhoneSubfolderAndRegister(
           recursive: true
         });
         savedNativeUri = writeRes.uri;
+        savedDirectory = folderInfo.directory;
       } catch (err) {
         console.warn('Primary subfolder write failed, falling back to Cache subfolder:', err);
         try {
@@ -283,6 +294,7 @@ export async function saveToPhoneSubfolderAndRegister(
             recursive: true
           });
           savedNativeUri = cacheRes.uri;
+          savedDirectory = Directory.Cache;
           finalDisplayPath = `Cache/${relativeFilePath}`;
         } catch (cacheErr) {
           console.warn('Cache subfolder write failed:', cacheErr);
@@ -302,6 +314,7 @@ export async function saveToPhoneSubfolderAndRegister(
           recursive: true
         });
         savedNativeUri = writeRes.uri;
+        savedDirectory = folderInfo.directory;
       } catch (err) {
         try {
           const cacheRes = await Filesystem.writeFile({
@@ -312,6 +325,7 @@ export async function saveToPhoneSubfolderAndRegister(
             recursive: true
           });
           savedNativeUri = cacheRes.uri;
+          savedDirectory = Directory.Cache;
           finalDisplayPath = `Cache/${relativeFilePath}`;
         } catch {}
       }
@@ -345,6 +359,7 @@ export async function saveToPhoneSubfolderAndRegister(
     subFolder,
     fullStoragePath: finalDisplayPath,
     nativeUri: savedNativeUri,
+    storageDirectory: savedDirectory,
     actionType: input.actionType,
     format: input.format,
     createdAt: isoStr,
@@ -414,36 +429,98 @@ export async function shareFileNative(
   }
 }
 
+export interface DeleteDownloadedFileResult {
+  recordRemoved: boolean;
+  /** True when the on-disk file was actually deleted (or no native file existed, e.g. on web). */
+  fileRemoved: boolean;
+}
+
 /**
- * Deletes a single file record from the registry (and attempts to remove from native storage if present).
+ * M17: deletes the on-disk file for a record. The save path falls back
+ * Documents → ExternalStorage → Data → Cache, so the recorded directory is
+ * tried first, then every other directory the file could have landed in
+ * (for records saved before the directory was recorded), then the stored
+ * native URI as a last resort. Returns false when no attempt succeeded —
+ * the caller must tell the user the file may still be on the device.
  */
-export async function deleteDownloadedFileRecord(id: string): Promise<void> {
+export async function deleteRegisteredFileFromDisk(record: DownloadedFileRecord): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return true;
+  const relPath = `${APP_ROOT_FOLDER}/${record.subFolder}/${record.fileName}`;
+  const orderedDirs = [
+    record.storageDirectory,
+    Directory.Documents,
+    Directory.ExternalStorage,
+    Directory.Data,
+    Directory.Cache
+  ].filter((d, i, arr) => d !== undefined && arr.indexOf(d) === i) as Directory[];
+  const attempts: Array<{ path: string; directory?: Directory }> = orderedDirs.map((directory) => ({
+    path: relPath,
+    directory
+  }));
+  if (record.nativeUri) attempts.push({ path: record.nativeUri });
+  for (const attempt of attempts) {
+    try {
+      await Filesystem.deleteFile(attempt);
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+/**
+ * Deletes a single file record from the registry AND its on-disk file.
+ * The old code only tried Directory.Documents, so whenever the save had
+ * fallen back to another directory the registry entry vanished while the
+ * file — named with the child's name — stayed in phone storage.
+ */
+export async function deleteDownloadedFileRecord(id: string): Promise<DeleteDownloadedFileResult> {
   const current = getDownloadedFilesRegistry();
   const target = current.find(r => r.id === id);
   const updated = current.filter(r => r.id !== id);
   saveDownloadedFilesRegistry(updated);
 
-  if (target && Capacitor.isNativePlatform()) {
-    try {
-      const relPath = `${APP_ROOT_FOLDER}/${target.subFolder}/${target.fileName}`;
-      await Filesystem.deleteFile({
-        path: relPath,
-        directory: Directory.Documents
-      });
-    } catch {}
+  if (!target) {
+    return { recordRemoved: false, fileRemoved: false };
   }
+  const fileRemoved = await deleteRegisteredFileFromDisk(target);
+  return { recordRemoved: true, fileRemoved };
+}
+
+export interface ClearDownloadedFilesResult {
+  removedRecords: number;
+  filesRemoved: number;
+  filesLeftBehind: number;
 }
 
 /**
- * Clears all records or records matching a specific category.
+ * Clears all records or records matching a specific category. The registry
+ * is cleared immediately (so the UI updates at once); the on-disk files
+ * are deleted best-effort in the background and the result reports how
+ * many files could not be removed. M17: the old version cleared the
+ * registry only and never touched any file.
  */
-export function clearDownloadedFilesRegistry(category?: DownloadedFileCategory): void {
+export function clearDownloadedFilesRegistry(category?: DownloadedFileCategory): Promise<ClearDownloadedFilesResult> {
+  const current = getDownloadedFilesRegistry();
+  const toClear = category ? current.filter(r => r.category === category) : current;
   if (!category) {
     saveDownloadedFilesRegistry([]);
-    return;
+  } else {
+    saveDownloadedFilesRegistry(current.filter(r => r.category !== category));
   }
-  const current = getDownloadedFilesRegistry();
-  saveDownloadedFilesRegistry(current.filter(r => r.category !== category));
+  return (async () => {
+    let filesRemoved = 0;
+    for (const rec of toClear) {
+      // Best-effort: one stubborn file must not block clearing the rest.
+      try {
+        if (await deleteRegisteredFileFromDisk(rec)) filesRemoved++;
+      } catch {}
+    }
+    return {
+      removedRecords: toClear.length,
+      filesRemoved,
+      filesLeftBehind: toClear.length - filesRemoved
+    };
+  })();
 }
 
 /**

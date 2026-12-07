@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Lesson, Group, GroupWeeklySession } from '../types';
+import { Lesson, Group, GroupWeeklySession, Student } from '../types';
 import { formatLocalDate, normalizeDateToISO, parseLocalDate } from './timeUtils';
 import { getGroupScheduleSlots, getDayNumber, getProjectedLessonsForRange, isDateMatchingGroupRecurrence } from './scheduleUtils';
 import { normalizeTime, pickAuthoritativeLesson } from './lessonUtils';
@@ -35,6 +35,13 @@ export interface GetLessonsForDateOptions {
   includeCancelled?: boolean;
   dismissedLessonIds?: string[];
   defaultZoomLink?: string;
+  /**
+   * Review #26 (2026-12-06): when the caller passes the students, an
+   * unstarted 1:1 lesson of a deleted/archived student is dropped (an
+   * archived student does not exist right now). Without it the behaviour
+   * is unchanged — the lesson lists that know the students pass them.
+   */
+  students?: Student[];
 }
 
 export function isLessonCompatibleWithGroupSchedule(
@@ -166,6 +173,29 @@ export function getLessonsForDate(
           return false;
         }
       }
+    }
+
+    // Review #26 (2026-12-06): same rule for an unstarted 1:1 lesson —
+    // a deleted/archived student does not exist right now, so their
+    // scheduled lesson is a phantom, not a lesson to show on Today /
+    // Tomorrow. A lesson with a report or a payment is history and stays
+    // visible, exactly like the group rule above. An unknown student id
+    // (not in the passed list) never hides a lesson.
+    if (
+      options?.students &&
+      l.studentId &&
+      (!l.groupId || l.groupId === 'quick_group') &&
+      l.status === 'scheduled' &&
+      (!l.report ||
+        (!l.report.attendanceStatus &&
+          !l.report.teacherNotes &&
+          !l.report.homeworkTitle &&
+          l.report.quizScore === undefined)) &&
+      (!l.studentPayments || Object.keys(l.studentPayments).length === 0) &&
+      (!l.amountPaid || l.amountPaid === 0)
+    ) {
+      const st = options.students.find((s) => s.id === l.studentId);
+      if (st && (st.deleted || st.status === 'archived')) return false;
     }
 
     return true;

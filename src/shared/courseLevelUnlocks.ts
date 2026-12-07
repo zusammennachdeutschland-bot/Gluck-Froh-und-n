@@ -1,13 +1,12 @@
 /**
  * Per-student course level unlocks (MCP `open_level_for_student`).
  *
- * The course gate (`src/course/hostGate.ts`) is a GLOBAL host flag
- * (`b1b2Open`, hardcoded false in CourseLearnPage) — there is NO
- * per-student unlock store in the app yet. This module is that store:
- * a small localStorage-backed map of studentId -> opened levels
+ * A small localStorage-backed map of studentId -> opened levels
  * ('B1' | 'B2'). A1/A2 are always open and are never stored here.
- * Wiring CourseLearnPage to read this store is follow-up work; the
- * executor records the teacher's decision here so it is not lost.
+ * The executor records the teacher's decision here so it is not lost;
+ * the snapshot publisher copies it into the snapshot for the MCP
+ * read-back check. (The in-app course that used to consume these unlocks
+ * was removed 2026-12-04 — the course now opens in the browser.)
  *
  * Safe to import under node/tsx: localStorage is only touched inside
  * the functions (guarded), with an in-memory fallback when unavailable.

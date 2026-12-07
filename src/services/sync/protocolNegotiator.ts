@@ -119,7 +119,15 @@ export function adaptOutboundPayloadForPeer(
     peerWatermarks: payload.peerWatermarks,
     records: { ...payload.records },
     purgedRecords: authoritativePurged,
-    hasAuthoritativeTombstones: payload.hasAuthoritativeTombstones ?? true,
+    // M1: never default an absent flag to authoritative — a peer that does
+    // not claim tombstone authority (legacy peers send no flag) must not
+    // be trusted as if it did. The receiver defers unknown records until
+    // the sender's tombstones are known.
+    hasAuthoritativeTombstones: payload.hasAuthoritativeTombstones ?? false,
+    // H15/M1: delivery acks and deferral lists travel with the payload —
+    // adapt must not strip them.
+    ...(payload.appliedEventIds ? { appliedEventIds: payload.appliedEventIds } : {}),
+    ...(payload.deferredRecordIds ? { deferredRecordIds: payload.deferredRecordIds } : {}),
     ...(payload.syncEvents ? { syncEvents: payload.syncEvents } : {}),
     metadata: {
       totalEntitiesCount: Object.values(payload.records).reduce((acc, curr) => acc + (curr ? curr.length : 0), 0)

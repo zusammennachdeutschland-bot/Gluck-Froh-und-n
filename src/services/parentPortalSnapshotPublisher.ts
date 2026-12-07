@@ -63,7 +63,7 @@ import {
   getUpcomingGroupSchedule
 } from '../utils/scheduleUtils';
 import { resolveLessonCycleNumber, resolveTaughtTodayTopic, isLessonTopicLeakedFromTeacherNotes } from '../utils/lessonUtils';
-import { calculateDuePaymentCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
+import { calculateDuePaymentCycles, expandPaidLessonIdsToCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
 import { publishParentPortalSnapshot } from '../shared/parentPortalService';
 import type { Group, GroupWeeklySession, Lesson, PaymentRecord, Student } from '../types';
 import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
@@ -441,7 +441,12 @@ export function buildParentPortalSnapshotForStudent(
         nextLesson = {
           date: nextDateForWeekday(slot.day, slot.time, now),
           time: slot.time,
-          type: String((group as any).lessonType || (group as any).type || 'group'),
+          // R1-25 (2026-12-06): never emit the pseudo-type 'group' here —
+          // the portal used to render nextLesson.type raw, so a parent saw
+          // the literal English word "group" on the next-lesson card. The
+          // type must be a real LessonType ('online' | 'offline'); when the
+          // group record has neither, '' renders no suffix at all.
+          type: String((group as any).lessonType || (group as any).type || ''),
           title: String(group.name || '')
         };
       }
@@ -546,8 +551,19 @@ export function buildParentPortalSnapshotForStudent(
           if (p.lessonId) paidIds.add(p.lessonId);
         }
       }
+      // R1-4: a paid bundle record settles its WHOLE cycle — a mid-cycle
+      // lesson carrying a fabricated 'pending' entry still counts as paid
+      // when its cycle is settled, so the portal never shows 'pending'
+      // for a settled cycle.
+      const settledPaidIds = expandPaidLessonIdsToCycles({
+        student,
+        group,
+        lessons: lessons || [],
+        payments: payments || [],
+        paidLessonIds: paidIds
+      });
       const isPaidForStudent = (l: Lesson): boolean => {
-        if (paidIds.has(l.id)) return true;
+        if (settledPaidIds.has(l.id)) return true;
         const sp: any = l.studentPayments?.[student.id];
         if (
           sp?.paymentStatus === 'paid' || sp?.status === 'paid' ||
@@ -914,13 +930,21 @@ export function buildParentPortalSnapshotForStudent(
       date: l.date,
       title: String(l.title || group?.name || 'Lektion'),
       url,
+      // R1-13 (2026-12-06): the Grain id lets the server DTO resolve
+      // the CURRENT mirror state live at portal-request time, so a
+      // mirror completed by the runner reaches parents without waiting
+      // for the next teacher save/cancel publish.
+      ...(grainRef ? { grainRecordingId: grainRef.grainRecordingId } : {}),
       grainUrl: isGrainHostUrl(rawUrl) ? rawUrl : grainRef?.grainRecordingUrl || '',
       ...(providerUrls.youtube ? { youtubeUrl: providerUrls.youtube } : {}),
       ...(providerUrls.dailymotion ? { dailymotionUrl: providerUrls.dailymotion } : {}),
       ...(providerUrls.telegram ? { telegramUrl: providerUrls.telegram } : {}),
       ...(dailymotionEmbedUrl ? { dailymotionEmbedUrl } : {})
     });
-    if (recordings.length >= 5) break;
+    // R1-28 (2026-12-06): the portal used to cap recordings at 5 with
+    // no way to see the rest — the snapshot carries 20 now (the DTO
+    // and the portal page cap at 20 too, with a show-all toggle).
+    if (recordings.length >= 20) break;
   }
 
   return clampSnapshotToRules({
@@ -958,8 +982,8 @@ export function buildParentPortalSnapshotForStudent(
 }
 
 /**
- * Grain ids the snapshot for this student could actually swap (<=5
- * one-shot reads): the first 5 lessons, newest-first, that pass the
+ * Grain ids the snapshot for this student could actually swap (<=20
+ * one-shot reads): the first 20 lessons, newest-first, that pass the
  * same filters as the recordings loop above (not cancelled, not before
  * the student joined, carrying a recording URL). One id per lesson —
  * the slot the loop itself would pick.
@@ -980,14 +1004,14 @@ function collectStudentSnapshotMirrorIds(student: Student, lessons: Lesson[]): s
     ).trim();
     if (!url || !/^https?:\/\//i.test(url)) continue;
     candidates.push(l);
-    if (candidates.length >= 5) break;
+    if (candidates.length >= 20) break;
   }
-  return collectLessonGrainRecordingIds(candidates, 5);
+  return collectLessonGrainRecordingIds(candidates, 20);
 }
 
 /**
  * Async sibling of buildParentPortalSnapshotForStudent: loads this
- * student's mirrors (<=5 one-shot getDoc reads) and the mirror provider
+ * student's mirrors (<=20 one-shot getDoc reads) and the mirror provider
  * settings (one extra getDoc of `mirror_settings/provider`) and builds
  * the snapshot with them. A failed lookup degrades to "no mirrors" and
  * a failed settings read degrades to the default provider

@@ -12,6 +12,43 @@ export interface WidgetManagerPlugin {
 
 const WidgetManager = registerPlugin<WidgetManagerPlugin>('WidgetManager');
 
+/**
+ * M16: every SharedPreferences key the widget sync writes. Children's
+ * names and raw parent phone numbers live here in plain XML — the native
+ * widgets read them directly, so they cannot be encrypted away — which
+ * makes CLEARING them on wipe/sign-out the fix: clearAllData and the
+ * device wipe must remove every one of these keys, or the PII survives
+ * the danger-zone wipe and sign-out.
+ */
+export const WIDGET_PREFERENCE_KEYS = [
+  'widget_today_lessons',
+  'widget_active_session',
+  'widget_payments_due',
+  'widget_todos',
+  'widget_revenue',
+  'widget_mini_dashboard',
+  'widget_upcoming_lessons',
+  'widget_contact_reminders',
+  'widget_all_schedule_lessons',
+  'widget_finance_details'
+] as const;
+
+/**
+ * Removes every widget SharedPreferences key (M16). Best-effort per key:
+ * one failing remove must not leave the rest behind.
+ */
+export const clearAllWidgetData = async (): Promise<void> => {
+  await Promise.all(
+    WIDGET_PREFERENCE_KEYS.map(async (key) => {
+      try {
+        await Preferences.remove({ key });
+      } catch (e) {
+        console.warn(`Clear widget key ${key} failed`, e);
+      }
+    })
+  );
+};
+
 const formatTime12h = (timeStr: string) => {
   if (!timeStr) return '';
   const parts = timeStr.split(':');

@@ -341,6 +341,89 @@ export function removeGrainRecordingFromLocalLibrary(recordingId: string): Grain
   return updated.filter((r) => !r.removedFromLibrary);
 }
 
+/**
+ * Unlink patch for one Grain recording (M7, 2026-12-06): deleting a
+ * recording from the Grain library used to leave the lesson's
+ * recordingLink / grainMeta in place, so the portal kept showing a
+ * recording the teacher thought he removed. Returns a Partial<Lesson>
+ * clearing ONLY the slot (part 1 or part 2) whose Grain id — or, when
+ * the lesson carries no id, whose URL — matches; the other slot is
+ * untouched. Returns null when the lesson does not reference the
+ * recording. Same patch shape the auto-matcher uses (lesson-level AND
+ * report-level links + grainMeta, one object for both).
+ */
+export function buildGrainRecordingUnlinkPatch(
+  lesson: Lesson,
+  recordingId: string,
+  recordingUrl?: string | null
+): Partial<Lesson> | null {
+  const cleanId = String(recordingId || '').trim();
+  const cleanUrl = String(recordingUrl || '').trim();
+  if (!cleanId && !cleanUrl) return null;
+  const meta = lesson.grainMeta;
+  const url1 = (lesson.recordingLink || lesson.report?.recordingLink || '').trim();
+  const url2 = (lesson.recordingLink2 || lesson.report?.recordingLink2 || '').trim();
+  const isPart1 =
+    (cleanId !== '' && meta?.recordingId === cleanId) ||
+    (cleanUrl !== '' && (meta?.recordingUrl === cleanUrl || (url1 !== '' && url1 === cleanUrl)));
+  const isPart2 =
+    (cleanId !== '' && meta?.recordingIdPart2 === cleanId) ||
+    (cleanUrl !== '' && (meta?.recordingUrlPart2 === cleanUrl || (url2 !== '' && url2 === cleanUrl)));
+  if (!isPart1 && !isPart2) return null;
+  const slot: 'recordingLink' | 'recordingLink2' = isPart1 ? 'recordingLink' : 'recordingLink2';
+  const clearedMeta: GrainLessonMetadata = {
+    ...(meta || {
+      source: 'grain',
+      matchingStatus: 'confirmed' as const,
+      confirmedLessonId: lesson.id,
+      lastSyncedAt: new Date().toISOString(),
+      recordingId: '',
+      recordingTitle: '',
+      startTimestamp: '',
+      durationMinutes: 0,
+      recordingUrl: ''
+    }),
+    ...(slot === 'recordingLink'
+      ? {
+          recordingId: '',
+          recordingTitle: '',
+          startTimestamp: '',
+          endTimestamp: '',
+          durationMinutes: 0,
+          recordingUrl: '',
+          workflowStatuses: (meta?.workflowStatuses || []).filter((s) => s !== 'part1_detected')
+        }
+      : {
+          recordingIdPart2: '',
+          recordingTitlePart2: '',
+          startTimestampPart2: '',
+          endTimestampPart2: '',
+          durationMinutesPart2: 0,
+          recordingUrlPart2: '',
+          workflowStatuses: (meta?.workflowStatuses || []).filter((s) => s !== 'part2_detected')
+        }),
+    lastSyncedAt: new Date().toISOString()
+  };
+  // Never write `undefined` into a patch (Firestore rejects undefined
+  // values): drop the slot's classification key instead of nulling it.
+  if (slot === 'recordingLink') delete clearedMeta.shareAccessClassification;
+  else delete clearedMeta.shareAccessClassificationPart2;
+  const patch: Partial<Lesson> = {
+    ...(slot === 'recordingLink' ? { recordingLink: '' } : { recordingLink2: '' }),
+    grainMeta: clearedMeta,
+    ...(lesson.report
+      ? {
+          report: {
+            ...lesson.report,
+            ...(slot === 'recordingLink' ? { recordingLink: '' } : { recordingLink2: '' }),
+            grainMeta: clearedMeta
+          }
+        }
+      : {})
+  };
+  return patch;
+}
+
 export function restoreRemovedGrainLibraryEntries(): GrainDiscoveredRecording[] {
   inMemoryRemovedLibraryIdsFallback.clear();
   if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
@@ -387,7 +470,23 @@ export function loadDiscoveredGrainRecordings(options?: { includeRemoved?: boole
 }
 
 export function saveDiscoveredGrainRecordings(recordings: GrainDiscoveredRecording[]): void {
-  const trimmed = recordings.slice(0, 200).map((r) => ({
+  // L4 (2026-12-06): the 200 cap used to drop the OLDEST entries — which
+  // included recordings never linked to a lesson. The 12h-overlap
+  // incremental sync never re-fetches anything older than its cutoff, so
+  // a dropped unlinked recording vanished from the library for good.
+  // Unlinked recordings are the review queue: they always survive the
+  // trim (appended after the newest 200, input order preserved); the cap
+  // applies to linked ones only.
+  const isUnlinked = (r: GrainDiscoveredRecording): boolean =>
+    !r.confirmedLessonId &&
+    r.matchStatus !== 'automatically_matched' &&
+    r.matchStatus !== 'already_linked';
+  const first200 = recordings.slice(0, 200);
+  const keptIds = new Set(first200.map((r) => r.id));
+  const extraUnlinked = recordings
+    .slice(200)
+    .filter((r) => isUnlinked(r) && !keptIds.has(r.id));
+  const trimmed = [...first200, ...extraUnlinked].map((r) => ({
     ...r,
     aiSummaryExcerpt: r.aiSummaryExcerpt ? r.aiSummaryExcerpt.slice(0, 450) : undefined
   }));
@@ -2740,6 +2839,33 @@ function normalizeNameForComparison(name?: string | null): string {
 }
 
 /**
+ * Token-boundary name match (L3, 2026-12-06): the old substring check
+ * (`pn.includes(sn)`) matched "Ali" inside "Salim", inflating match
+ * scores toward the 78/80 auto-match thresholds. Both sides are
+ * normalizeNameForComparison outputs (lowercase, single spaces); a
+ * match needs the shorter side's tokens to appear as a contiguous
+ * token run in the longer side — "Mohamed" matches "Mohamed Osama",
+ * "Ali" never matches "Salim".
+ */
+export function nameTokensMatch(a: string, b: string): boolean {
+  const ta = String(a || '').split(/\s+/).filter(Boolean);
+  const tb = String(b || '').split(/\s+/).filter(Boolean);
+  if (ta.length === 0 || tb.length === 0) return false;
+  const [short, long] = ta.length <= tb.length ? [ta, tb] : [tb, ta];
+  for (let i = 0; i + short.length <= long.length; i += 1) {
+    let ok = true;
+    for (let j = 0; j < short.length; j += 1) {
+      if (long[i + j] !== short[j]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
+/**
  * Evaluates a single Grain recording against all candidate Glück lessons.
  * - Uses confirmed recurring group rules (`GrainGroupLearningRecord` keyed by stable `group.id`),
  *   weekday, start time, student-group relationships, duration, title, and participants.
@@ -2878,6 +3004,30 @@ export function findCancelledLessonForRecording(
           topicMinutes === lessonTime.minutesOfDay &&
           parsedTopic.weekdayIndex === lessonTime.weekday
       );
+    }
+
+    // L13 (2026-12-06): with one shared Meet/Zoom link for the whole
+    // group, a shared-identifier match cannot tell two same-day lessons
+    // apart — a recording of an ACTIVE lesson starting nearer its own
+    // slot (cancelled 17:30, active 18:00, recording 17:55) matched the
+    // cancelled lesson's Meet code and was hidden. When an active lesson
+    // of the SAME group on the SAME date starts strictly closer to the
+    // recording than this cancelled one, this is not the cancelled
+    // lesson's recording — keep looking. The exact-topic match pins
+    // group + time + weekday, so it is exempt: only shared-identifier
+    // matches are disambiguated this way.
+    if (!topicMatched) {
+      const activeCloser = (lessons || []).some((l) => {
+        if (!l || l.deleted || l.status === 'cancelled') return false;
+        if (l.groupId !== lesson.groupId) return false;
+        const lt = parseLessonDateTimeMinutes(l.date, l.time);
+        if (!lt.valid || lt.dateYmd !== recTime.dateYmd) return false;
+        return (
+          Math.abs(recTime.minutesOfDay - lt.minutesOfDay) <
+          Math.abs(recTime.minutesOfDay - lessonTime.minutesOfDay)
+        );
+      });
+      if (activeCloser) continue;
     }
 
     if (zoomMatched || meetMatched || uidMatched || topicMatched) return lesson;
@@ -3246,9 +3396,9 @@ export function evaluateRecordingMatchAgainstLessons(
         .map(normalizeNameForComparison)
         .filter((n) => n.length >= 3);
       const matchedInParticipants = stNames.some((sn) =>
-        normParticipants.some((pn) => pn.includes(sn) || sn.includes(pn))
+        normParticipants.some((pn) => nameTokensMatch(sn, pn))
       );
-      const matchedInTitle = stNames.some((sn) => normRecTitle.includes(sn));
+      const matchedInTitle = stNames.some((sn) => nameTokensMatch(sn, normRecTitle));
       if (matchedInParticipants || matchedInTitle) {
         matchedStudentIds.push(st.id);
       }
@@ -3353,9 +3503,9 @@ export function evaluateRecordingMatchAgainstLessons(
 
     const secondaryTitleMatched = Boolean(
       standardizedTopicMatched ||
-        (normGroupName && normGroupName.length >= 3 && normRecTitle.includes(normGroupName)) ||
-        (normLessonTitle && normLessonTitle.length >= 3 && normRecTitle.includes(normLessonTitle)) ||
-        (normStudentName && normStudentName.length >= 3 && normRecTitle.includes(normStudentName))
+        (normGroupName && normGroupName.length >= 3 && nameTokensMatch(normGroupName, normRecTitle)) ||
+        (normLessonTitle && normLessonTitle.length >= 3 && nameTokensMatch(normLessonTitle, normRecTitle)) ||
+        (normStudentName && normStudentName.length >= 3 && nameTokensMatch(normStudentName, normRecTitle))
     );
 
     if (standardizedTopicMatched) {
@@ -3628,9 +3778,23 @@ export function evaluateRecordingMatchAgainstLessons(
   }
 
   // Requirement 2: Never assign based on time alone if multiple lessons or groups could match!
+  // L1 (2026-12-06): the guard ignored a second candidate scoring 44
+  // even when it was backed by a programmatic identifier (Zoom meeting
+  // ID / Meet code / standardized topic / calendar UID) — the top
+  // candidate then auto-assigned over a genuine conflict. An
+  // identifier-backed second candidate counts as ambiguous from 30
+  // points up (an identifier match alone is worth 18-34, so a real one
+  // never scores below that floor); the <=14 gap rule still applies.
+  const secondIsIdentifierBacked =
+    candidates.length >= 2 &&
+    (candidates[1].matchTier === 'zoom_meeting_id' ||
+      candidates[1].matchTier === 'meet_code' ||
+      candidates[1].matchTier === 'standardized_topic' ||
+      candidates[1].matchTier === 'calendar_uid');
   if (
     candidates.length >= 2 &&
-    candidates[1].confidenceScore >= 45 &&
+    (candidates[1].confidenceScore >= 45 ||
+      (secondIsIdentifierBacked && candidates[1].confidenceScore >= 30)) &&
     Math.abs(candidates[0].confidenceScore - candidates[1].confidenceScore) <= 14
   ) {
     return {

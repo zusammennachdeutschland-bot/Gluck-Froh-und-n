@@ -201,9 +201,11 @@ service cloud.firestore {
 
     // --- COLLECTION RULES ---
 
-    // Connection test doc (Safe public read)
+    // Connection test doc — signed-in reads only. The doc holds no
+    // sensitive data today, but a public read is a footgun for any
+    // future write to /test; the connection check runs signed-in.
     match /test/{docId} {
-      allow get: if isValidId(docId);
+      allow get: if isSignedIn() && isValidId(docId);
     }
 
     // Shared Lernstudio library: every authenticated teacher account reads published or legacy sets; unpublished drafts are strictly owner-only.
@@ -424,19 +426,26 @@ service cloud.firestore {
     // runner owns dailymotionPlayerId and the app never writes it); the
     // mirror runner reads the doc each run. Owner-only get-by-id, and
     // owner-only create/update with an ownerUid match and provider in
-    // the allowed set. No delete (the doc is never removed — flipping
-    // back is an update) and no list (single doc, read by id).
+    // the allowed set. The field set is pinned: only provider,
+    // ownerUid and updatedAt may be written from a client — the
+    // runner-owned `dailymotionPlayerId` can never be overwritten or
+    // deleted by a client write (bug or compromised session), which
+    // would break the portal embed for every recording. No delete (the
+    // doc is never removed — flipping back is an update) and no list
+    // (single doc, read by id).
     match /mirror_settings/{docId} {
       allow get: if isSignedIn()
         && existing().ownerUid == request.auth.uid;
 
       allow create: if isSignedIn()
         && isValidId(docId)
+        && incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt'])
         && incoming().ownerUid == request.auth.uid
         && incoming().provider in ['youtube', 'dailymotion', 'both'];
 
       allow update: if isSignedIn()
         && isValidId(docId)
+        && incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt'])
         && existing().ownerUid == request.auth.uid
         && incoming().ownerUid == existing().ownerUid
         && incoming().provider in ['youtube', 'dailymotion', 'both'];

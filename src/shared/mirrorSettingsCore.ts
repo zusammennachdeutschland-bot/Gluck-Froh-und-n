@@ -1,0 +1,117 @@
+/**
+ * BROWSER-FREE CORE of mirrorSettings (split 2026-12-06).
+ *
+ * Pure provider-settings parsing / payload building only — NO Firebase,
+ * NO dynamic imports. The Vercel serverless entry (src/api/expressApp.ts)
+ * imports THIS module so the NodeNext compile stays clean and the Lambda
+ * bundle stays browser-free (see
+ * src/tests/vercelServerlessApiSmoke.test.ts).
+ *
+ * The client wrapper src/shared/mirrorSettings.ts re-exports everything
+ * here and adds loadMirrorProvider / saveMirrorProvider with the browser
+ * Firestore reader/writer. All client callers keep importing from there
+ * with unchanged signatures.
+ */
+
+/**
+ * Recording-mirror provider settings (Grain → YouTube / Dailymotion).
+ *
+ * Firestore: collection `mirror_settings`, document id `provider`:
+ *   { provider: 'youtube' | 'dailymotion' | 'both',
+ *     ownerUid, dailymotionPlayerId?, updatedAt }
+ *
+ * Ownership rules (contract with the runner + portal):
+ * - The RUNNER writes `dailymotionPlayerId`; the app NEVER writes it.
+ * - The Settings picker writes ONLY `provider` (+ `ownerUid` + `updatedAt`)
+ *   with merge, so it can never clobber the runner-owned player id.
+ * - Missing / invalid doc → default provider `dailymotion`.
+ *
+ * No Firebase import in this core at all — the Firestore read/write
+ * live in the client wrapper (mirrorSettings.ts), so importing this
+ * module never pulls the Firebase SDK into a pure-logic consumer
+ * (including the Vercel serverless entry).
+ */
+
+export type MirrorProvider = 'youtube' | 'dailymotion' | 'both';
+
+export const MIRROR_SETTINGS_COLLECTION = 'mirror_settings';
+export const MIRROR_SETTINGS_DOC = 'provider';
+
+export const DEFAULT_MIRROR_PROVIDER: MirrorProvider = 'dailymotion';
+
+export interface MirrorSettings {
+  provider: MirrorProvider;
+  dailymotionPlayerId?: string;
+  ownerUid?: string;
+  updatedAt?: unknown;
+}
+
+/** One-shot doc reader (injected in tests so they never touch Firestore). */
+export type MirrorSettingsReader = () => Promise<unknown | null>;
+
+/** Payload the Settings picker writes (merge). `updatedAt` is the Firestore server-timestamp sentinel in production. */
+export interface MirrorProviderSavePayload {
+  provider: MirrorProvider;
+  ownerUid?: string;
+  updatedAt: unknown;
+}
+
+/** Test seam: replaces the Firestore setDoc write. Receives the exact payload that would be written. */
+export type MirrorSettingsWriter = (payload: MirrorProviderSavePayload) => Promise<void>;
+
+/** Optional overrides for saveMirrorProvider — all test seams; the app calls it with one argument. */
+export interface SaveMirrorProviderOverrides {
+  /** Replaces the Firestore setDoc write. */
+  writeDoc?: MirrorSettingsWriter;
+  /** Replaces getCurrentHomeworkOwnerUid(). `null` = signed out (key omitted). */
+  ownerUid?: string | null;
+  /** Replaces serverTimestamp(). */
+  updatedAt?: unknown;
+}
+
+function isMirrorProvider(value: unknown): value is MirrorProvider {
+  return value === 'youtube' || value === 'dailymotion' || value === 'both';
+}
+
+/**
+ * Pure, defensive parse: non-object, missing provider, or an unknown
+ * provider string all fall back to { provider: DEFAULT_MIRROR_PROVIDER }.
+ * Never throws.
+ */
+export function parseMirrorSettings(data: unknown): MirrorSettings {
+  const fallback: MirrorSettings = { provider: DEFAULT_MIRROR_PROVIDER };
+  if (!data || typeof data !== 'object') return fallback;
+  const record = data as Record<string, unknown>;
+  const provider = isMirrorProvider(record.provider) ? record.provider : DEFAULT_MIRROR_PROVIDER;
+  const out: MirrorSettings = { provider };
+  if (typeof record.dailymotionPlayerId === 'string' && record.dailymotionPlayerId.trim()) {
+    out.dailymotionPlayerId = record.dailymotionPlayerId.trim();
+  }
+  if (typeof record.ownerUid === 'string' && record.ownerUid.trim()) {
+    out.ownerUid = record.ownerUid.trim();
+  }
+  if (record.updatedAt !== undefined) {
+    out.updatedAt = record.updatedAt;
+  }
+  return out;
+}
+
+/**
+ * Pure payload builder for the Settings picker write: ONLY provider
+ * (+ ownerUid when signed in + updatedAt), so the merge can never
+ * clobber the runner-owned `dailymotionPlayerId`. `ownerUid` is omitted
+ * entirely when null (Firestore rejects `undefined` values).
+ */
+export function buildMirrorProviderSavePayload(
+  provider: MirrorProvider,
+  ownerUid: string | null,
+  updatedAt: unknown
+): MirrorProviderSavePayload {
+  const cleanUid = typeof ownerUid === 'string' ? ownerUid.trim() : '';
+  return {
+    provider,
+    ...(cleanUid ? { ownerUid: cleanUid } : {}),
+    updatedAt
+  };
+}
+

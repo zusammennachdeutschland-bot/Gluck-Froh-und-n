@@ -44,7 +44,10 @@ export class HybridLogicalClock {
       this.state.pt = Math.max(this.state.pt, saved.pt);
     }
     if (saved && typeof saved.c === 'number') {
-      this.state.c = Math.max(0, saved.c);
+      // M5: restoring saved state must never rewind the counter — a
+      // stale snapshot would let a later local edit reuse a counter value
+      // an earlier edit already spent, breaking the causal order.
+      this.state.c = Math.max(this.state.c, Math.max(0, saved.c));
     }
     if (saved && typeof saved.nodeId === 'string' && saved.nodeId.trim()) {
       this.state.nodeId = saved.nodeId.trim();
@@ -81,8 +84,19 @@ export class HybridLogicalClock {
     const ptOld = this.state.pt;
     const cOld = this.state.c;
 
+    // M5: maxDriftMs is the skew tolerance. A remote stamp further ahead
+    // than that is NOT clamped — HLC correctness requires adopting it, or
+    // a fast clock keeps winning conflicts (the M5 bug). It is surfaced
+    // instead: a device that far ahead has a wrong clock and should be
+    // fixed, not silently papered over.
     const remotePt = remote.pt;
     const remoteC = remote.c;
+    if (remotePt > wallTime + this.maxDriftMs) {
+      console.warn(
+        `[hlc] Remote timestamp ${remotePt - wallTime}ms ahead of local wall clock ` +
+        `(tolerance ${this.maxDriftMs}ms) — adopting it for causal order; check that device's clock.`
+      );
+    }
 
     const maxPt = Math.max(ptOld, remotePt, wallTime);
 
@@ -108,8 +122,8 @@ export class HybridLogicalClock {
    *  0 if a == b
    */
   static compare(
-    a: { pt?: number; c?: number; nodeId?: string; updatedAt?: any },
-    b: { pt?: number; c?: number; nodeId?: string; updatedAt?: any }
+    a: { pt?: number; c?: number; nodeId?: string; updatedAt?: any; hlc?: { pt?: number; c?: number; nodeId?: string } },
+    b: { pt?: number; c?: number; nodeId?: string; updatedAt?: any; hlc?: { pt?: number; c?: number; nodeId?: string } }
   ): number {
     const aHlc = HybridLogicalClock.toHlc(a);
     const bHlc = HybridLogicalClock.toHlc(b);
@@ -129,8 +143,19 @@ export class HybridLogicalClock {
 
   /**
    * Normalizes any record or object into a standardized HlcState view.
+   * Records stamped by trackLocalMutation carry the stamp nested under
+   * `hlc`; bare `{pt, c}` objects and legacy `updatedAt`-only records are
+   * also accepted (legacy records order by wall clock with c = 0).
    */
-  static toHlc(record: { pt?: number; c?: number; nodeId?: string; updatedAt?: any; originRevision?: any; deviceId?: any }): HlcState {
+  static toHlc(record: { pt?: number; c?: number; nodeId?: string; updatedAt?: any; originRevision?: any; deviceId?: any; hlc?: { pt?: number; c?: number; nodeId?: string } }): HlcState {
+    const nested = (record as any)?.hlc;
+    if (nested && typeof nested.pt === 'number' && typeof nested.c === 'number') {
+      return {
+        pt: nested.pt,
+        c: nested.c,
+        nodeId: nested.nodeId || record.nodeId || record.deviceId || String(record.originRevision || 'legacy')
+      };
+    }
     if (record && typeof record.pt === 'number' && typeof record.c === 'number') {
       return {
         pt: record.pt,

@@ -12,6 +12,7 @@ import {
   DEFAULT_CAPABILITIES,
   CURRENT_SYNC_PROTOCOL_VERSION,
   PurgedRecordTombstone,
+  PeerWatermarkTable,
   TeacherSettingsRecord
 } from '../../types';
 import { exchangeDeltas, fetchPeerPageImageManifest, fetchPeerPageImageChunk } from './syncClient';
@@ -59,6 +60,84 @@ async function recordSyncHistory(
 }
 
 /**
+ * H15/M1 — per-peer protocol state that only ever travels on a confirmed
+ * exchange. The initiator builds its outbound before the exchange, but the
+ * acks/deferrals it owes the peer are only known after processing the
+ * previous response — so they wait here until the next outbound is built,
+ * and are dropped only once that outbound was actually delivered (a
+ * successful exchange). A failed exchange keeps them for the retry.
+ */
+interface PendingPeerExtras {
+  /** Sync-event ids this device applied from the peer: the peer may clear them. */
+  appliedEventIds: string[];
+  /** Record ids this device deferred (M1): the peer must re-send them. */
+  deferredByMe: string[];
+  /** Record ids the peer deferred (M1): force-include them next time. */
+  deferredByPeer: string[];
+}
+const pendingPeerExtras = new Map<string, PendingPeerExtras>();
+
+function peekPendingPeerExtras(peerId: string): PendingPeerExtras {
+  const existing = pendingPeerExtras.get(peerId);
+  return existing
+    ? { appliedEventIds: [...existing.appliedEventIds], deferredByMe: [...existing.deferredByMe], deferredByPeer: [...existing.deferredByPeer] }
+    : { appliedEventIds: [], deferredByMe: [], deferredByPeer: [] };
+}
+
+function rememberPendingPeerExtras(peerId: string, extras: Partial<PendingPeerExtras>): void {
+  if (!peerId) return;
+  const existing = pendingPeerExtras.get(peerId) || { appliedEventIds: [], deferredByMe: [], deferredByPeer: [] };
+  const mergeIds = (a: string[], b?: string[]) => Array.from(new Set([...a, ...(b || [])]));
+  pendingPeerExtras.set(peerId, {
+    appliedEventIds: mergeIds(existing.appliedEventIds, extras.appliedEventIds),
+    deferredByMe: mergeIds(existing.deferredByMe, extras.deferredByMe),
+    deferredByPeer: mergeIds(existing.deferredByPeer, extras.deferredByPeer)
+  });
+}
+
+function clearPendingPeerExtras(peerId: string): void {
+  pendingPeerExtras.delete(peerId);
+}
+
+/** Test hook: clears in-memory pending peer extras. */
+export function __resetPendingPeerExtrasForTests(): void {
+  pendingPeerExtras.clear();
+}
+
+/**
+ * H15 — folds the peer's watermark report into our table for that peer.
+ * `inboundPeerWatermarks[ourDeviceId][origin]` is the highest revision of
+ * origin's records the peer has exchanged with us: it only advances when
+ * the peer received records from us (its received-advance) or sent records
+ * to us after a successful exchange (its sent-advance, which implies we
+ * responded, i.e. we received them). Either way the revision genuinely
+ * crossed this pairing, so it is a confirmed delivery ack for our sends —
+ * unlike the old code, which advanced our sent watermark the moment the
+ * response was built, before the peer ever saw it.
+ */
+export function foldPeerWatermarkAck(
+  currentTable: PeerWatermarkTable,
+  peerId: string,
+  inboundPeerWatermarks: PeerWatermarkTable | undefined,
+  localDeviceId: string
+): { table: PeerWatermarkTable; advanced: boolean } {
+  const newTable: PeerWatermarkTable = JSON.parse(JSON.stringify(currentTable || {}));
+  let advanced = false;
+  const acked = inboundPeerWatermarks?.[localDeviceId];
+  if (!acked || typeof acked !== 'object') return { table: newTable, advanced };
+  if (!newTable[peerId]) newTable[peerId] = {};
+  for (const [originId, rev] of Object.entries(acked)) {
+    if (!originId || typeof rev !== 'number' || !Number.isFinite(rev)) continue;
+    const current = newTable[peerId][originId] || 0;
+    if (rev > current) {
+      newTable[peerId][originId] = rev;
+      advanced = true;
+    }
+  }
+  return { table: newTable, advanced };
+}
+
+/**
  * Extracts authoritative PurgedRecordTombstones from both local data and an inbound P2P delta,
  * merges them into local `settings[0].recentlyDeleted`, and sweeps all local collections
  * (`groups`, `students`, `lessons`, `schoolNotes`, `notifications`) so incoming tombstones
@@ -87,10 +166,33 @@ async function ingestAndSweepPurgedTombstonesOnDataSource(
     Array.isArray(inboundTeacherSettings.recentlyDeleted.purgedRecords)
   );
   const hasTopLevelTombstones = Array.isArray(inboundDelta.purgedRecords);
+  // M1: an empty purgedRecords array is NOT evidence of anything — the
+  // sender may simply never have learned of deletions made elsewhere — so
+  // it must not count as authoritative, and neither does a bare flag. The
+  // sender's claim is trusted only when it is backed by evidence the
+  // receiver can check: a non-empty purge list travelling with this delta,
+  // or a prior completed exchange with this sender (its tombstones have
+  // already flowed to us once). Otherwise unknown active records are
+  // deferred until the next cycle, when the exchange exists.
+  const inboundPurgedCount =
+    (Array.isArray(inboundDelta.purgedRecords) ? inboundDelta.purgedRecords.length : 0) +
+    (Array.isArray(inboundTeacherSettings?.recentlyDeleted?.purgedRecords)
+      ? inboundTeacherSettings.recentlyDeleted.purgedRecords.length
+      : 0);
+  let hasPriorSyncWithSender = false;
+  try {
+    const receiverState = dataSource.getSyncState();
+    const senderPeer = (receiverState.pairedPeers || []).find(p => p.deviceId === inboundDelta.senderDeviceId);
+    hasPriorSyncWithSender =
+      (senderPeer?.lastSyncedTimestamp || 0) > 0 ||
+      (senderPeer?.lastHeartbeat || 0) > 0 ||
+      Object.keys(receiverState.peerWatermarkTable?.[inboundDelta.senderDeviceId] || {}).length > 0;
+  } catch {
+    // No prior-sync evidence: the claim stays untrusted.
+  }
   const hasAuthoritativeTombstones = Boolean(
-    inboundDelta.hasAuthoritativeTombstones ||
-    hasTopLevelTombstones ||
-    hasInboundSettingsTombstones
+    inboundDelta.hasAuthoritativeTombstones === true &&
+    (inboundPurgedCount > 0 || hasPriorSyncWithSender)
   );
 
   let activePurgedRecords = mergePurgedTombstones(
@@ -280,15 +382,31 @@ export async function runSyncCycle(
     } catch {
       pendingEvents = [];
     }
+    // H15/M1: acks and deferrals owed to this peer from the previous
+    // exchange travel on this outbound. They are dropped only after this
+    // exchange succeeds (below) — a failed exchange keeps them for retry.
+    const pendingExtras = peekPendingPeerExtras(peerId);
     const rawOutboundDelta = buildOutboundDelta(
       peerId,
       syncState.peerWatermarkTable,
       localData,
       localDevice,
-      { peerLastSynced: workingPeer.lastSyncedTimestamp }
+      {
+        peerLastSynced: workingPeer.lastSyncedTimestamp,
+        peerLastHeartbeat: workingPeer.lastHeartbeat,
+        ...(pendingExtras.deferredByPeer.length > 0
+          ? { forceIncludeIds: new Set(pendingExtras.deferredByPeer) }
+          : {})
+      }
     );
     if (pendingEvents.length > 0) {
       rawOutboundDelta.syncEvents = pendingEvents;
+    }
+    if (pendingExtras.appliedEventIds.length > 0) {
+      rawOutboundDelta.appliedEventIds = pendingExtras.appliedEventIds;
+    }
+    if (pendingExtras.deferredByMe.length > 0) {
+      rawOutboundDelta.deferredRecordIds = pendingExtras.deferredByMe;
     }
 
     const agreedCapabilities = (workingPeer.capabilities && workingPeer.capabilities.length > 0)
@@ -337,6 +455,13 @@ export async function runSyncCycle(
       if (typeof exchangeRes.latencyMs === 'number') workingPeer.latencyMs = exchangeRes.latencyMs;
     }
 
+    // The exchange succeeded (a response arrived): the acks/deferrals
+    // attached to our outbound were delivered, so they can be dropped.
+    // H15: the responder has processed our events by now — its response
+    // is built only after merging them — so clearing our sent events
+    // here (below) is confirmed, not premature.
+    clearPendingPeerExtras(peerId);
+
     // 5. Ingest and sweep authoritative tombstones FIRST (before session events or entity merges)
     const { activePurgedRecords, hasAuthoritativeTombstones } = await ingestAndSweepPurgedTombstonesOnDataSource(
       localData,
@@ -347,11 +472,15 @@ export async function runSyncCycle(
     const purgedIdSet = new Set(activePurgedRecords.map(p => p.id.trim()));
 
     // Process incoming sync events (e.g. session cancellations), ignoring events for permanently purged lessons
+    // H15: collect the ids we actually applied so the peer can clear them
+    // from its outgoing queue on our next outbound (appliedEventIds).
+    const appliedInboundEventIds: string[] = [];
     if (inboundDelta.syncEvents && Array.isArray(inboundDelta.syncEvents)) {
       for (const evt of inboundDelta.syncEvents) {
         if (evt.type === 'session_cancelled' && evt.payload?.lessonId) {
           const lessonId = String(evt.payload.lessonId).trim();
           if (purgedIdSet.has(lessonId)) continue;
+          appliedInboundEventIds.push(String(evt.id || ''));
           const lessons = localData['lessons'] || [];
           let updated = false;
           const updatedLessons = lessons.map((l: any) => {
@@ -433,6 +562,16 @@ export async function runSyncCycle(
       }
     }
 
+    // H15/M1: remember what this cycle owes the peer on the next outbound —
+    // the events we applied (so the peer can clear them), the records we
+    // deferred (so the peer re-sends them), and the records the peer
+    // deferred (so we force-include them next time).
+    rememberPendingPeerExtras(peerId, {
+      appliedEventIds: appliedInboundEventIds.filter(Boolean),
+      deferredByMe: Array.from(deferredRecordIds),
+      deferredByPeer: Array.isArray(inboundDelta.deferredRecordIds) ? inboundDelta.deferredRecordIds : []
+    });
+
     // 7. Update Watermarks (excluding any deferred records so they will be re-requested once tombstones are known)
     let newWatermarks = syncState.peerWatermarkTable || {};
     
@@ -505,6 +644,33 @@ export async function handleInboundExchange(
   // test callers) the merge falls back to the self-asserted fields only.
   const authenticatedPeerDeviceId = options?.authenticatedPeerDeviceId;
 
+  // H15 — (0) Delivery acks FIRST, before anything is built or cleared:
+  // (a) the peer applied some of our previously-sent events — clear
+  // exactly those from the outgoing queue. This is the only proof of
+  // delivery the protocol has; clearing on send (the old code) lost
+  // session_cancelled events whenever WebRTC dropped the response.
+  // (b) the peer's watermark report acks revisions it received from us —
+  // fold it into our table for this peer. The folded table (not the
+  // pre-exchange one) is what the outbound delta is built from, so the
+  // M1 authority flag reflects the exchange that just happened.
+  let ackAdvanced = false;
+  if (Array.isArray(inboundDelta.appliedEventIds) && inboundDelta.appliedEventIds.length > 0) {
+    try {
+      await syncEventQueue.clearEvents(inboundDelta.appliedEventIds);
+      ackAdvanced = true;
+    } catch {
+      // Ignore in non-browser environment; the events are re-sent (idempotent).
+    }
+  }
+  const foldedAck = foldPeerWatermarkAck(
+    syncState.peerWatermarkTable,
+    peerId,
+    inboundDelta.peerWatermarks,
+    syncState.localDeviceId
+  );
+  ackAdvanced = ackAdvanced || foldedAck.advanced;
+  const ackedWatermarks = foldedAck.table;
+
   // 1. Ingest and sweep authoritative tombstones FIRST
   const { activePurgedRecords, hasAuthoritativeTombstones } = await ingestAndSweepPurgedTombstonesOnDataSource(
     localData,
@@ -514,11 +680,14 @@ export async function handleInboundExchange(
   const purgedIdSet = new Set(activePurgedRecords.map(p => p.id.trim()));
 
   // Process incoming sync events (e.g. session cancellations), ignoring purged lessons
+  // H15: collect the ids we applied so the peer can clear them on its side.
+  const appliedInboundEventIds: string[] = [];
   if (inboundDelta.syncEvents && Array.isArray(inboundDelta.syncEvents)) {
     for (const evt of inboundDelta.syncEvents) {
       if (evt.type === 'session_cancelled' && evt.payload?.lessonId) {
         const lessonId = String(evt.payload.lessonId).trim();
         if (purgedIdSet.has(lessonId)) continue;
+        appliedInboundEventIds.push(String(evt.id || ''));
         const lessons = localData['lessons'] || [];
         let updated = false;
         const updatedLessons = lessons.map((l: any) => {
@@ -588,6 +757,10 @@ export async function handleInboundExchange(
   }
 
   // 3. Build our delta payload to send back (including full DEFAULT_CAPABILITIES when negotiated or supported)
+  // H15: our pending events are attached but NOT cleared here — they are
+  // cleared only when the peer acks them (appliedEventIds on a later
+  // inbound delta). Clearing on send lost them whenever the response
+  // never arrived.
   const localDevice = { id: syncState.localDeviceId, name: syncState.localDeviceName };
   let pendingEvents: any[] = [];
   try {
@@ -597,14 +770,28 @@ export async function handleInboundExchange(
   }
   const pairedPeer = (syncState.pairedPeers || []).find(p => p.deviceId === peerId);
   const rawOutboundDelta = buildOutboundDelta(
-    peerId, 
-    syncState.peerWatermarkTable, 
-    localData, 
+    peerId,
+    ackedWatermarks,
+    localData,
     localDevice,
-    { peerLastSynced: pairedPeer?.lastSyncedTimestamp }
+    {
+      peerLastSynced: pairedPeer?.lastSyncedTimestamp,
+      peerLastHeartbeat: pairedPeer?.lastHeartbeat,
+      // M1: records the peer deferred in a previous exchange are
+      // force-included even when the watermark already passed them.
+      ...(Array.isArray(inboundDelta.deferredRecordIds) && inboundDelta.deferredRecordIds.length > 0
+        ? { forceIncludeIds: new Set(inboundDelta.deferredRecordIds) }
+        : {})
+    }
   );
   if (pendingEvents.length > 0) {
     rawOutboundDelta.syncEvents = pendingEvents;
+  }
+  if (appliedInboundEventIds.filter(Boolean).length > 0) {
+    rawOutboundDelta.appliedEventIds = appliedInboundEventIds.filter(Boolean);
+  }
+  if (deferredRecordIds.size > 0) {
+    rawOutboundDelta.deferredRecordIds = Array.from(deferredRecordIds);
   }
 
   const agreedCapabilities = inboundDelta.header?.capabilities?.length
@@ -613,29 +800,32 @@ export async function handleInboundExchange(
   const negotiatedVersion = inboundDelta.header?.protocolVersion || pairedPeer?.protocolVersion || CURRENT_SYNC_PROTOCOL_VERSION;
   const outboundDelta = adaptOutboundPayloadForPeer(rawOutboundDelta, negotiatedVersion, agreedCapabilities);
 
-  if (pendingEvents.length > 0) {
-    try {
-      await syncEventQueue.clearEvents(pendingEvents.map(e => e.id));
-    } catch {
-      // Ignore in non-browser environment
-    }
-  }
+  // 4. Update Watermarks (excluding deferred records).
+  // H15: only the RECEIVED advance happens here — we did receive and merge
+  // those records. The SENT advance is gone: it used to run before the
+  // response was delivered, so a dropped response left the peer believing
+  // it had revisions it never got (and the timeNewer fallback stopped
+  // firing). Sent revisions advance only via the ack fold at the top of
+  // the next exchange from this peer.
+  let newWatermarks = ackedWatermarks;
 
-  // 4. Update Watermarks (excluding deferred records)
-  let newWatermarks = syncState.peerWatermarkTable || {};
-  
   const receivedRecords = (Object.values(inboundDelta.records || {}).flat().filter(Boolean) as SyncableRecord[])
     .filter(r => r && r.id && !deferredRecordIds.has(r.id.trim()));
   newWatermarks = updateWatermarks(newWatermarks, peerId, receivedRecords);
 
-  const sentRecords = Object.values(outboundDelta.records || {}).flat().filter(Boolean) as SyncableRecord[];
-  newWatermarks = updateWatermarks(newWatermarks, peerId, sentRecords);
-
-  // Update paired peer timestamp
+  // Update paired peer presence. isOnline/lastHeartbeat reflect a receipt
+  // that genuinely happened (this inbound delta). lastSyncedTimestamp,
+  // however, means "the peer has our latest state" — it is set only when
+  // this exchange carried proof of that (a watermark ack or applied-event
+  // ack for our previous response); otherwise it keeps its old value and
+  // the timeNewer/initial-transfer fallbacks keep re-sending until the
+  // peer confirms.
   const pairedPeers = syncState.pairedPeers || [];
   const peerIndex = pairedPeers.findIndex(p => p.deviceId === peerId);
   if (peerIndex !== -1) {
-    pairedPeers[peerIndex].lastSyncedTimestamp = Date.now();
+    if (ackAdvanced) {
+      pairedPeers[peerIndex].lastSyncedTimestamp = Date.now();
+    }
     pairedPeers[peerIndex].isOnline = true;
     pairedPeers[peerIndex].lastHeartbeat = Date.now();
   }

@@ -194,7 +194,7 @@ export const compareLessonsChronologically = (
   return String(a.id || '').localeCompare(String(b.id || ''));
 };
 
-const doesLessonMatchScope = (
+export const doesLessonMatchScope = (
   candidate: Partial<Lesson>,
   targetLesson: Partial<Lesson>,
   options?: LessonCycleOptions

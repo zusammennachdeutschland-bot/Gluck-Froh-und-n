@@ -72,6 +72,14 @@ export interface ParentPortalRecordingEntry {
   /** Telegram mirror (Server 3) — t.me/c message link, set only when a
    *  complete Telegram mirror exists. Old snapshots lack it. */
   telegramUrl?: string;
+  /**
+   * Grain recording id behind this entry (R1-13, 2026-12-06). Lets the
+   * server DTO resolve the CURRENT mirror state live at portal-request
+   * time, so a mirror completed by the runner reaches parents without
+   * waiting for the next teacher save/cancel publish. Never rendered;
+   * old snapshots lack it (the DTO then keeps the snapshot URLs as-is).
+   */
+  grainRecordingId?: string;
 }
 
 /**
@@ -185,7 +193,7 @@ export interface ParentPortalSnapshotDoc {
   paymentHistory?: ParentPortalPaymentHistoryEntry[];
   /** Homework completion over the last 10 countable lessons. */
   homeworkCompletion?: { done: number; total: number } | null;
-  /** Past lesson recordings (video links only), newest first, max 5. */
+  /** Past lesson recordings (video links only), newest first, max 20. */
   recordings?: ParentPortalRecordingEntry[];
   /**
    * Per-student B1/B2 course unlocks (MCP `open_level_for_student`, W5).

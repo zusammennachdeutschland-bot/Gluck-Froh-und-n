@@ -10,6 +10,7 @@ import {
   createSeededRandom
 } from '../../../utils/lernstudioVocabularyAdapter';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
+import { TEMPLATE_GAME_PASS_THRESHOLD } from './useTemplateGameQuestions';
 import { GameStageBanner } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
 import {
@@ -43,6 +44,25 @@ const WIN_LINES = [
   [0, 4, 8],
   [2, 4, 6]
 ];
+
+/**
+ * M32 (2026-12-06): the shared games rule — victory only at >= 60%
+ * accuracy. A won board alone never passes: the X player (or either
+ * player in PvP) must also have answered at least 60% correctly.
+ * The win condition itself is unchanged (a PvP draw still passes, as
+ * before — only the accuracy gate is new). The victory
+ * fanfare/celebration is gated on the same decision.
+ */
+export function decideTicTacToeMatchPassed(args: {
+  matchWinner: Player | 'draw';
+  opponentMode: GameOpponent;
+  accuracy: number;
+}): boolean {
+  return (
+    args.accuracy >= TEMPLATE_GAME_PASS_THRESHOLD &&
+    (args.matchWinner === 'X' || (args.opponentMode === 'pvp' && args.matchWinner !== null))
+  );
+}
 
 export const LernstudioTicTacToeGame: React.FC<Props> = ({
   set,
@@ -127,7 +147,7 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
         score: (matchWinner === 'X' ? 100 : matchWinner === 'draw' ? 50 : 25) + correctAnswersRef.current * 25,
         maxScore: 325,
         accuracy,
-        passed: matchWinner === 'X' || (opponentMode === 'pvp' && matchWinner !== null),
+        passed: decideTicTacToeMatchPassed({ matchWinner, opponentMode, accuracy }),
         durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
         teamScores: { [teamXName]: updatedScores.X, [teamOName]: updatedScores.O },
         difficulty
@@ -279,11 +299,26 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
               reportMatchComplete(result.winner, next);
               return next;
             });
-            if (enableSoundFx) {
-              playLernstudioSound('victory');
-              playGermanVoiceFeedback('victory');
+            // M32: fanfare/celebration only on a real pass (>= 60%
+            // accuracy) — a board won with sloppy answers stays quiet.
+            // The winning answer was already counted into the refs.
+            const matchAccuracy = Math.min(
+              100,
+              Math.round((correctAnswersRef.current / Math.max(1, totalAnswersRef.current)) * 100)
+            );
+            if (
+              decideTicTacToeMatchPassed({
+                matchWinner: result.winner,
+                opponentMode,
+                accuracy: matchAccuracy
+              })
+            ) {
+              if (enableSoundFx) {
+                playLernstudioSound('victory');
+                playGermanVoiceFeedback('victory');
+              }
+              triggerCelebration(`الفائز: ${result.winner === 'X' ? teamXName : teamOName}! ❌⭕`);
             }
-            triggerCelebration(`الفائز: ${result.winner === 'X' ? teamXName : teamOName}! ❌⭕`);
           }
         } else {
           const nextPlayer: Player = currentPlayer === 'X' ? 'O' : 'X';

@@ -117,6 +117,15 @@ export interface SyncableRecord {
   originPlatform?: 'android' | 'web'; // Android primary device tie-breaker when timestamps match
   deleted?: boolean; // tombstone marker for soft deletes
   version?: number; // schema versioning fallback
+  /**
+   * M5: Hybrid Logical Clock stamp for this mutation (see
+   * services/sync/hlcClock.ts). The merge orders stamped records by
+   * (pt, c, nodeId) instead of wall-clock updatedAt, so a device whose
+   * clock runs ahead cannot win every conflict and a slow clock's later
+   * edit — stamped after seeing the fast stamp — orders after it.
+   * Absent on legacy records, which fall back to updatedAt ordering.
+   */
+  hlc?: { pt: number; c: number; nodeId: string };
 }
 
 export type PeerWatermarkTable = Record<string, Record<string, number>>;
@@ -248,6 +257,24 @@ export interface SyncDeltaPayload {
   };
   purgedRecords?: PurgedRecordTombstone[];
   hasAuthoritativeTombstones?: boolean;
+  /**
+   * H15: ids of outgoing sync events the sender previously received and
+   * applied. The receiver clears exactly these from its outgoing queue —
+   * the only proof of delivery the protocol has. Without it the responder
+   * would have to guess, and guessing wrong loses session_cancelled
+   * events for good.
+   */
+  appliedEventIds?: string[];
+  /**
+   * M1: ids of records this sender deferred in this exchange (unknown
+   * active records received while the peer's tombstones were not
+   * authoritative). The receiver force-includes them in its next outbound
+   * to this sender regardless of watermarks: per-origin max-revision
+   * watermarks would otherwise shadow a deferred low-revision record
+   * behind a higher-revision sibling from the same origin, and it would
+   * never be re-sent.
+   */
+  deferredRecordIds?: string[];
   syncEvents?: Array<{
     id: string;
     type: string;
@@ -1037,6 +1064,10 @@ export interface LessonReport {
 export interface DeletedItem<T> {
   item: T;
   deletedAt: string;
+  /** H12 (2026-12-06): student ids that were unlinked (groupId cleared) by
+   * a plain group delete — restoreItem re-links live students in this list
+   * whose groupId is currently empty. */
+  unlinkedStudentIds?: string[];
 }
 
 export interface PurgedRecordTombstone {
@@ -1058,7 +1089,8 @@ export interface PurgedRecordTombstone {
     | 'hodVisits'
     | 'customAiBackgrounds'
     | 'lernstudioSet'
-    | 'lernstudioSets';
+    | 'lernstudioSets'
+    | 'payment';
   purgedAt: string;
   updatedAt: number;
   originRevision?: number;
@@ -1068,6 +1100,15 @@ export interface RecentlyDeletedData {
   students: DeletedItem<Student>[];
   groups: DeletedItem<Group>[];
   lessons: DeletedItem<Lesson>[];
+  /** H12 (2026-12-06): payment records wiped by a group cascade — kept in
+   * the trash so they can be restored with the group. Older trash objects
+   * without this bucket are handled as empty (see RecentlyDeletedModal /
+   * mergeRecentlyDeleted defaults). */
+  payments?: DeletedItem<PaymentRecord>[];
+  // M42 (2026-12-06): deleted learning sets are soft-deleted into the trash
+  // like students/groups/lessons, so they can be restored. Optional like
+  // purgedRecords: older stored/synced trash data has no sets key.
+  sets?: DeletedItem<LernstudioSet>[];
   purgedRecords?: PurgedRecordTombstone[];
 }
 

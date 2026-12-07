@@ -64,12 +64,17 @@ export const recalculateAllAccountBalances = (
 
   return accounts.map(acc => {
     const safeAccount = { ...acc };
-    // Baseline safeguard: preserve initialBalance if undefined
+    // Baseline safeguard: preserve initialBalance if undefined.
+    // M24 (2026-12-06): NEVER seed initialBalance from currentBalance.
+    // currentBalance already includes every transaction, so stamping it as
+    // the baseline and then adding all transactions on top in
+    // computeAccountBalance doubles the balance once (and the corrupted
+    // value persists). A legacy account with no recorded opening balance
+    // starts from 0 — its balance is then exactly the sum of its
+    // transactions, which are the single source of truth.
     if (safeAccount.initialBalance === undefined) {
       if (safeAccount.openingBalance !== undefined) {
         safeAccount.initialBalance = safeAccount.openingBalance;
-      } else if (safeAccount.currentBalance !== undefined) {
-        safeAccount.initialBalance = safeAccount.currentBalance;
       } else {
         safeAccount.initialBalance = 0;
       }
@@ -81,6 +86,25 @@ export const recalculateAllAccountBalances = (
       currentBalance: derivedBalance,
     };
   });
+};
+
+/**
+ * M22 (2026-12-06): resolve the account a payment/transaction belongs to.
+ * An explicitly requested LIVE account wins. Otherwise the DEFAULT cash
+ * account (acc_main_cash) wins — never the first account in the list, which
+ * may be a bank or investment account. Only when the default is not a live
+ * account either do we fall back to the first live one; with no live
+ * accounts at all the id still names the default (created on first write).
+ */
+export const resolveFinanceAccountId = (
+  requestedId: string | undefined | null,
+  accounts: FinanceAccount[],
+  defaultId = 'acc_main_cash'
+): string => {
+  const live = (accounts || []).filter(a => !a.deleted);
+  if (requestedId && live.some(a => a.id === requestedId)) return requestedId;
+  if (live.some(a => a.id === defaultId)) return defaultId;
+  return live[0]?.id || defaultId;
 };
 
 export const calculateAccountPerformance = (
