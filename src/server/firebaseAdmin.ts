@@ -368,13 +368,37 @@ function isCacheableServerAssignment(assignment: any): boolean {
     }
   }
 
+  // G3 (sixth-pass 2026-12-07): same date-only end-of-day rule as
+  // isServerAssignmentOpen in expressApp — a `YYYY-MM-DD` deadline closes
+  // at local 23:59:59.999, not at UTC midnight (02:00 Cairo). This copy
+  // only gates cacheability (a miss re-fetches, it never closes anything),
+  // but it must agree with the server or dated assignments stop caching
+  // after 02:00 on their deadline day.
   if (typeof assignment.deadline === 'string' && assignment.deadline.trim()) {
-    const deadlineMs = Date.parse(assignment.deadline.trim());
+    const rawDeadline = assignment.deadline.trim();
+    const ymdMatch = rawDeadline.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    let deadlineMs = NaN;
+    if (ymdMatch) {
+      const y = Number(ymdMatch[1]);
+      const m = Number(ymdMatch[2]);
+      const d = Number(ymdMatch[3]);
+      const dt = new Date(y, m - 1, d, 23, 59, 59, 999);
+      if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) {
+        deadlineMs = dt.getTime();
+      }
+    } else {
+      deadlineMs = Date.parse(rawDeadline);
+    }
     if (Number.isFinite(deadlineMs) && nowMs > deadlineMs && reopenedAt < deadlineMs) {
       return false;
     }
   }
   return true;
+}
+
+/** Test hook: direct access to the cacheability rule (G3 deadline fix). */
+export function __isCacheableServerAssignmentForTesting(assignment: any): boolean {
+  return isCacheableServerAssignment(assignment);
 }
 
 export function invalidateServerAssignmentCache(assignmentId?: string): void {

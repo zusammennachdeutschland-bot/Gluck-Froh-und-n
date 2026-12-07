@@ -58,6 +58,7 @@ import {
   GrainRecordingSegmentItem
 } from '../services/grainRecordingStatus';
 import { requestPortalRepublish } from '../shared/portalPublishEvents';
+import { MirrorPortalStalenessNote } from './MirrorPortalStalenessNote';
 import { setRecordingMirrorRemoved } from '../shared/parentPortalService';
 import {
   getRecordingDailymotionStatus,
@@ -1378,6 +1379,10 @@ export const GrainRecordingsLibraryView: React.FC = () => {
 
   return (
     <div className="w-full min-w-0 space-y-2.5 pb-[calc(6rem+env(safe-area-inset-bottom,16px))] md:pb-8">
+      {/* S13 (sixth pass): mirror/portal chips on this screen come from
+          Firestore, not from P2P — show their staleness when offline or
+          when the last successful read is over an hour old. */}
+      <MirrorPortalStalenessNote />
       {/* Compact Top Action Bar (Header already displays the section title) */}
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0 text-xs text-text-muted truncate">

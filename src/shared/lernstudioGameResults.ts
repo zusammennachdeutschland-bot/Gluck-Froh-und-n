@@ -35,7 +35,37 @@ export async function recordLernstudioGameResult(
   };
   const next = [entry, ...existing].slice(0, MAX_STORED_GAME_RESULTS);
   await storage.setItem(LERNSTUDIO_GAME_RESULTS_STORAGE_KEY, next);
+  // S7 (sixth pass): AppContext listens for this and feeds the new list
+  // into the P2P delta (getLocalData) + triggers a sync cycle, so game
+  // history reaches the paired device instead of staying single-device.
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('gluck-lernstudio-game-results-updated', { detail: { results: next } })
+    );
+  }
   return next;
+}
+
+/**
+ * S7 (sixth pass): append-only union merge for P2P sync. Game results are
+ * immutable once recorded, so merging is a union by id — no last-write-wins
+ * per field. Newest-first by playedAt, capped at 200 per device as before.
+ */
+export function mergeLernstudioGameResults(
+  local: LernstudioGameResult[],
+  incoming: LernstudioGameResult[]
+): LernstudioGameResult[] {
+  const byId = new Map<string, LernstudioGameResult>();
+  for (const r of Array.isArray(local) ? local : []) {
+    if (r && typeof r.id === 'string') byId.set(r.id, r);
+  }
+  for (const r of Array.isArray(incoming) ? incoming : []) {
+    if (!r || typeof r.id !== 'string' || typeof r.setId !== 'string') continue;
+    if (!byId.has(r.id)) byId.set(r.id, r);
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => (Number(b.playedAt) || 0) - (Number(a.playedAt) || 0))
+    .slice(0, MAX_STORED_GAME_RESULTS);
 }
 
 export function buildSetGameStatsMap(

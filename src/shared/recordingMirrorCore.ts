@@ -60,7 +60,7 @@
  *   - a provider mirror with status === 'complete' and a real URL is
  *     usable for that provider;
  *   - resolveRecordingUrlWithMirror returns the PRIMARY provider's URL
- *     (per mirror_settings, default 'dailymotion') when complete, else
+ *     (per mirror_settings, default 'youtube') when complete, else
  *     the OTHER provider's URL when complete, else the current URL;
  *   - otherwise -> keep the Grain URL (fallback, never a broken link);
  *   - a URL the teacher already pasted as YouTube is never overwritten
@@ -584,16 +584,18 @@ export function getLessonSnapshotRecordingGrainIds(
 
 /**
  * Maps a mirror_settings provider to the single-URL primary provider
- * for resolveRecordingUrlWithMirror: 'youtube' stays YouTube;
- * 'dailymotion' and 'both' use Dailymotion (the default-first provider
- * — with 'both' the portal shows both servers separately anyway, and
- * the single `url` follows the default). Unknown / missing values also
- * fall back to 'dailymotion'.
+ * for resolveRecordingUrlWithMirror: 'youtube' and 'both' use YouTube
+ * (Server 1); only an explicit 'dailymotion' uses Dailymotion. S4
+ * (sixth-pass 2026-12-07): 'both' used to map to Dailymotion, but
+ * Dailymotion has been account-blocked with 403 since 2026-12-05, so
+ * the single `url` pointed parents at the dead provider whenever both
+ * mirrors existed. Unknown / missing values also fall back to
+ * 'youtube' now (same default as DEFAULT_MIRROR_PROVIDER).
  */
 export function resolveMirrorPrimaryProvider(
   provider: string | null | undefined
 ): 'youtube' | 'dailymotion' {
-  return provider === 'youtube' ? 'youtube' : 'dailymotion';
+  return provider === 'dailymotion' ? 'dailymotion' : 'youtube';
 }
 
 /**
@@ -604,7 +606,7 @@ export function resolveMirrorPrimaryProvider(
  * link that dies in 30 days; the portal already surfaces the channel
  * invite via the Server 3 button), else the current URL unchanged
  * (Grain fallback). Never throws, never returns an empty string for a
- * non-empty input. Default primary is 'dailymotion' (mirror_settings
+ * non-empty input. Default primary is 'youtube' (mirror_settings
  * default — see DEFAULT_MIRROR_PROVIDER in mirrorSettings.ts).
  */
 export function resolveRecordingUrlWithMirror(args: {
@@ -642,8 +644,12 @@ export function resolveRecordingUrlWithMirror(args: {
       return current;
     }
   }
+  // S4 (sixth-pass 2026-12-07): an omitted primary used to mean
+  // Dailymotion; Dailymotion is account-blocked since 2026-12-05, so the
+  // default is YouTube (Server 1). A Dailymotion-only complete mirror
+  // still resolves via the `otherMirror` fallback below.
   const primary: 'youtube' | 'dailymotion' =
-    args.primaryProvider === 'youtube' ? 'youtube' : 'dailymotion';
+    args.primaryProvider === 'dailymotion' ? 'dailymotion' : 'youtube';
   const primaryMirror = getProviderMirror(mirror, primary);
   if (primaryMirror) return primaryMirror.url;
   const otherMirror = getProviderMirror(

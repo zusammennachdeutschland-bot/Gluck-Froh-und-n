@@ -287,30 +287,54 @@ app.use('/api/mcp', handleMcpRequest);
 // can probe it question by question. Cap probes per link + IP so enumerating a
 // whole assignment key is slow, while a real student (one check per question,
 // a ~100-question homework) never hits it.
+//
+// G4 (sixth-pass 2026-12-07): the flat 300/link bucket alone does NOT stop
+// enumeration — a 4-option question costs at most 3 probes, so a whole
+// 100-question key fits in 300 probes and a 20–40-question homework in
+// 60–120. A second, per-question bucket caps probes at 2–3 checks per
+// (link, question) per hour: a legitimate student checks a question once
+// (twice if they fix a typo), an enumerator runs dry after 3 guesses on
+// the first few questions. Both buckets must pass before grading.
 const checkAnswerAttemptBuckets = new Map<string, number[]>();
+const checkAnswerPerQuestionBuckets = new Map<string, number[]>();
 let checkAnswerMaxAttemptsPerWindow = 300;
+let checkAnswerMaxAttemptsPerQuestionPerWindow = 3;
 let checkAnswerWindowMs = 60 * 60 * 1000;
 
-export function __setCheckAnswerAttemptCapForTesting(maxAttempts: number, windowMs = 60 * 60 * 1000): void {
+export function __setCheckAnswerAttemptCapForTesting(maxAttempts: number, windowMs = 60 * 60 * 1000, perQuestionMaxAttempts = 3): void {
   checkAnswerMaxAttemptsPerWindow = Math.max(1, maxAttempts);
+  checkAnswerMaxAttemptsPerQuestionPerWindow = Math.max(1, perQuestionMaxAttempts);
   checkAnswerWindowMs = Math.max(100, windowMs);
   checkAnswerAttemptBuckets.clear();
+  checkAnswerPerQuestionBuckets.clear();
 }
 
-function checkCheckAnswerAttemptCap(bucketKey: string): { allowed: boolean; retryAfterSeconds?: number } {
+function checkAttemptBucket(
+  buckets: Map<string, number[]>,
+  bucketKey: string,
+  maxAttempts: number
+): { allowed: boolean; retryAfterSeconds?: number } {
   const now = Date.now();
   const cutoff = now - checkAnswerWindowMs;
-  evictStaleRateLimitBuckets(checkAnswerAttemptBuckets, cutoff);
-  const existing = (checkAnswerAttemptBuckets.get(bucketKey) || []).filter((ts) => ts > cutoff);
-  if (existing.length >= checkAnswerMaxAttemptsPerWindow) {
+  evictStaleRateLimitBuckets(buckets, cutoff);
+  const existing = (buckets.get(bucketKey) || []).filter((ts) => ts > cutoff);
+  if (existing.length >= maxAttempts) {
     const oldest = existing[0] || now;
     const retryAfterSeconds = Math.max(1, Math.ceil((oldest + checkAnswerWindowMs - now) / 1000));
-    checkAnswerAttemptBuckets.set(bucketKey, existing);
+    buckets.set(bucketKey, existing);
     return { allowed: false, retryAfterSeconds };
   }
   existing.push(now);
-  checkAnswerAttemptBuckets.set(bucketKey, existing);
+  buckets.set(bucketKey, existing);
   return { allowed: true };
+}
+
+function checkCheckAnswerAttemptCap(bucketKey: string): { allowed: boolean; retryAfterSeconds?: number } {
+  return checkAttemptBucket(checkAnswerAttemptBuckets, bucketKey, checkAnswerMaxAttemptsPerWindow);
+}
+
+function checkCheckAnswerPerQuestionCap(bucketKey: string): { allowed: boolean; retryAfterSeconds?: number } {
+  return checkAttemptBucket(checkAnswerPerQuestionBuckets, bucketKey, checkAnswerMaxAttemptsPerQuestionPerWindow);
 }
 
 // Authoritative Firestore helpers (short-TTL process-local assignment lookup cache in firebaseAdmin)
@@ -483,13 +507,36 @@ function isServerAssignmentOpen(hw: any): boolean {
     }
   }
 
+  // G3 (sixth-pass 2026-12-07): a date-only `YYYY-MM-DD` deadline is the
+  // WHOLE day — it closes at local end-of-day (23:59:59.999), exactly like
+  // the dueDate branch above. `Date.parse('YYYY-MM-DD')` is UTC midnight
+  // (02:00 Cairo), which used to lose the entire deadline day. Full ISO
+  // instants (legacy stored deadlines) still parse as-is.
   if (typeof hw.deadline === 'string' && hw.deadline.trim()) {
-    const deadlineMs = Date.parse(hw.deadline.trim());
+    const rawDeadline = hw.deadline.trim();
+    const ymdMatch = rawDeadline.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    let deadlineMs = NaN;
+    if (ymdMatch) {
+      const y = Number(ymdMatch[1]);
+      const m = Number(ymdMatch[2]);
+      const d = Number(ymdMatch[3]);
+      const dt = new Date(y, m - 1, d, 23, 59, 59, 999);
+      if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) {
+        deadlineMs = dt.getTime();
+      }
+    } else {
+      deadlineMs = Date.parse(rawDeadline);
+    }
     if (Number.isFinite(deadlineMs) && nowMs > deadlineMs && reopenedAt < deadlineMs) {
       return false;
     }
   }
   return true;
+}
+
+/** Test hook: direct access to the assignment-open rule (G3 deadline fix). */
+export function __isServerAssignmentOpenForTesting(hw: any): boolean {
+  return isServerAssignmentOpen(hw);
 }
 
 /**
@@ -1627,7 +1674,14 @@ app.post('/api/parent/resolve', async (req, res) => {
         students.push({
           studentId: id,
           name: String(snap?.student?.name || ''),
-          groupName: String(snap?.student?.groupName || '')
+          groupName: String(snap?.student?.groupName || ''),
+          // A10 (sixth-pass 2026-12-07): avatar for the child picker —
+          // http(s) only, re-checked here (the snapshot already filters,
+          // but the picker reads the raw snapshot field).
+          ...(typeof (snap as any)?.student?.avatarUrl === 'string' &&
+          /^https?:\/\//i.test((snap as any).student.avatarUrl)
+            ? { avatarUrl: String((snap as any).student.avatarUrl) }
+            : {})
         });
       }
       return res.json({ students });
@@ -2116,9 +2170,17 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
   dto.lastUpdatedAt = '';
 
   if (snapshot) {
+    // A6/A10 (sixth-pass 2026-12-07): grade was already published in the
+    // snapshot but dropped here — pass it through; avatarUrl likewise
+    // (http(s) only, re-checked server-side — a data URL never leaves
+    // the server). Both are optional on old snapshots.
+    const snapGrade = String((snapshot as any).student?.grade || '').trim();
+    const snapAvatar = String((snapshot as any).student?.avatarUrl || '').trim();
     dto.student = {
       name: String(snapshot.student?.name || ''),
-      groupName: String(snapshot.student?.groupName || '')
+      groupName: String(snapshot.student?.groupName || ''),
+      ...(snapGrade ? { grade: snapGrade } : {}),
+      ...(snapAvatar && /^https?:\/\//i.test(snapAvatar) ? { avatarUrl: snapAvatar } : {})
     };
     const att = snapshot.attendance || ({} as any);
     dto.attendance = {
@@ -2126,8 +2188,10 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       absent: Number(att.absent) || 0,
       late: Number(att.late) || 0,
       cancelled: Number(att.cancelled) || 0,
+      // A7 (sixth-pass 2026-12-07): attendance cap 10 → 20, matching the
+      // publisher and the rules (attendance.last ≤ 20).
       last: Array.isArray(att.last)
-        ? att.last.slice(0, 10).map((e: any) => ({
+        ? att.last.slice(0, 20).map((e: any) => ({
             date: String(e?.date || ''),
             ...(e?.title ? { title: String(e.title) } : {}),
             status:
@@ -2165,7 +2229,20 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       status: dtoPaymentStatus,
       amountDue: dtoPaymentAmountDue,
       dueTiming: dtoPaymentDueTiming,
-      cycleDue: dtoPaymentCycleDue
+      cycleDue: dtoPaymentCycleDue,
+      // A3 (sixth-pass 2026-12-07): full cycle fee + paid-so-far, passed
+      // through only when the snapshot carries a real cycle price.
+      // cyclePaid may legitimately be 0 ("paid 0") — include it whenever
+      // cycleTotal is present and finite.
+      ...(Number.isFinite(Number((snapshot as any).payment?.cycleTotal)) &&
+      Number((snapshot as any).payment?.cycleTotal) > 0 &&
+      Number.isFinite(Number((snapshot as any).payment?.cyclePaid)) &&
+      Number((snapshot as any).payment?.cyclePaid) >= 0
+        ? {
+            cycleTotal: Number((snapshot as any).payment.cycleTotal),
+            cyclePaid: Number((snapshot as any).payment.cyclePaid)
+          }
+        : {})
     };
     dto.feedback =
       snapshot.feedback && typeof snapshot.feedback.text === 'string' && snapshot.feedback.text.trim()
@@ -2238,13 +2315,41 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
         : null;
     // Payment history: same {date, amount} sanitization as lastPayment,
     // newest first, max 5. Old snapshots lack the field → empty array.
+    // A8 (sixth-pass 2026-12-07): the partial marker passes through —
+    // the DTO used to strip entries to {date, amount}, so a partial
+    // payment was indistinguishable from a full one.
     dto.paymentHistory = (Array.isArray(snapAny.paymentHistory) ? snapAny.paymentHistory : [])
       .slice(0, 5)
       .map((p: any) => ({
         date: String(p?.date || ''),
-        amount: Number(p?.amount)
+        amount: Number(p?.amount),
+        ...(p?.status === 'partial' ? { status: 'partial' as const } : p?.status === 'paid' ? { status: 'paid' as const } : {})
       }))
       .filter((p: any) => p.date && Number.isFinite(p.amount) && p.amount >= 0);
+    // A2/A4/A5 (sixth-pass 2026-12-07): certificates, teacher-note
+    // history and taught history — sanitized, capped like the snapshot,
+    // absent on old snapshots.
+    dto.certificates = (Array.isArray(snapAny.certificates) ? snapAny.certificates : [])
+      .slice(0, 5)
+      .map((c: any) => ({
+        title: String(c?.title || ''),
+        type: String(c?.type || ''),
+        issueDate: String(c?.issueDate || '').slice(0, 10),
+        ...(typeof c?.score === 'string' && c.score.trim() ? { score: String(c.score) } : {})
+      }))
+      .filter((c: any) => c.title || c.type);
+    dto.feedbackHistory = (Array.isArray(snapAny.feedbackHistory) ? snapAny.feedbackHistory : [])
+      .slice(0, 3)
+      .map((f: any) => ({ date: String(f?.date || '').slice(0, 10), text: String(f?.text || '') }))
+      .filter((f: any) => f.date && f.text.trim());
+    dto.taughtHistory = (Array.isArray(snapAny.taughtHistory) ? snapAny.taughtHistory : [])
+      .slice(0, 5)
+      .map((h: any) => ({
+        date: String(h?.date || '').slice(0, 10),
+        ...(h?.title ? { title: String(h.title) } : {}),
+        text: String(h?.text || '')
+      }))
+      .filter((h: any) => h.date && h.text.trim());
     dto.homeworkCompletion =
       snapAny.homeworkCompletion &&
       Number.isFinite(Number(snapAny.homeworkCompletion.done)) &&
@@ -2295,7 +2400,9 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
           const mSnap = await liveDb.collection('recording_mirrors').doc(id).get();
           return mSnap.exists ? mSnap.data() : null;
         });
-        let livePrimary: 'youtube' | 'dailymotion' = 'dailymotion';
+        // S4 (sixth-pass 2026-12-07): the fallback default is YouTube
+        // (Server 1), not Dailymotion (account-blocked since 2026-12-05).
+        let livePrimary: 'youtube' | 'dailymotion' = 'youtube';
         let livePlayerId: string | undefined;
         try {
           const sSnap = await liveDb.collection('mirror_settings').doc('provider').get();
@@ -3036,16 +3143,34 @@ app.post('/api/homework/check-answer', async (req, res) => {
 
   // Answer-key oracle cap: one probe per question is legitimate, enumerating
   // the whole key is not. 300 probes per link + IP per hour is far above any
-  // real homework (one check per question, ~100 questions max).
-  const oracleCheck = checkCheckAnswerAttemptCap(
-    `${providedShortId || assignmentId || targetHw.id}:${getHomeworkClientIp(req)}`
-  );
+  // real homework (one check per question, ~100 questions max) — but on its
+  // own it still allows full enumeration (3 probes/question), so a second
+  // per-question bucket (3 checks per question per hour, G4) does the real
+  // work: an enumerator stalls on the first questions instead of walking
+  // the whole key. Both caps are enforced before grading.
+  const linkBucketKey = `${providedShortId || assignmentId || targetHw.id}:${getHomeworkClientIp(req)}`;
+  const oracleCheck = checkCheckAnswerAttemptCap(linkBucketKey);
   if (!oracleCheck.allowed) {
     res.setHeader('Retry-After', String(oracleCheck.retryAfterSeconds || 3600));
     return res.status(429).json({
       success: false,
       error: 'تم تجاوز عدد محاولات التحقق المسموح به لهذا الرابط — يرجى المحاولة لاحقاً.'
     });
+  }
+  const probeQuestionKey = String(
+    body.questionId || body.exerciseId || body.itemId || ''
+  ).trim();
+  if (probeQuestionKey) {
+    const perQuestionCheck = checkCheckAnswerPerQuestionCap(
+      `${linkBucketKey}:${probeQuestionKey}`
+    );
+    if (!perQuestionCheck.allowed) {
+      res.setHeader('Retry-After', String(perQuestionCheck.retryAfterSeconds || 3600));
+      return res.status(429).json({
+        success: false,
+        error: 'تم تجاوز عدد محاولات التحقق المسموح به لهذا السؤال — يرجى المحاولة لاحقاً.'
+      });
+    }
   }
 
   const studentAnswer = String(

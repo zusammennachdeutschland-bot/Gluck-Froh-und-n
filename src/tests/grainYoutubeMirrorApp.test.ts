@@ -882,8 +882,8 @@ check('resolver: primary complete -> primary; else other; else Grain', () => {
   };
   assert.equal(
     resolveRecordingUrlWithMirror(args),
-    DM_P1,
-    'no primaryProvider given -> default primary is Dailymotion'
+    YT_P1,
+    'no primaryProvider given -> default primary is YouTube (S4, sixth-pass 2026-12-07)'
   );
   assert.equal(resolveRecordingUrlWithMirror({ ...args, primaryProvider: 'dailymotion' }), DM_P1);
   assert.equal(resolveRecordingUrlWithMirror({ ...args, primaryProvider: 'youtube' }), YT_P1);
@@ -948,13 +948,13 @@ check('resolver keeps a teacher-pasted YouTube link and a foreign Grain URL (bot
   );
 });
 
-check('primary provider mapping: youtube stays, dailymotion/both/missing -> dailymotion', () => {
+check('primary provider mapping: explicit dailymotion stays, everything else -> youtube (S4, sixth-pass 2026-12-07)', () => {
   assert.equal(resolveMirrorPrimaryProvider('youtube'), 'youtube');
   assert.equal(resolveMirrorPrimaryProvider('dailymotion'), 'dailymotion');
-  assert.equal(resolveMirrorPrimaryProvider('both'), 'dailymotion');
-  assert.equal(resolveMirrorPrimaryProvider(undefined), 'dailymotion');
-  assert.equal(resolveMirrorPrimaryProvider(null), 'dailymotion');
-  assert.equal(resolveMirrorPrimaryProvider('vimeo'), 'dailymotion');
+  assert.equal(resolveMirrorPrimaryProvider('both'), 'youtube');
+  assert.equal(resolveMirrorPrimaryProvider(undefined), 'youtube');
+  assert.equal(resolveMirrorPrimaryProvider(null), 'youtube');
+  assert.equal(resolveMirrorPrimaryProvider('vimeo'), 'youtube');
 });
 
 check('Dailymotion embed URL builder: valid + missing/invalid inputs', () => {

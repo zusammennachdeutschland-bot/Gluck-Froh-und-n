@@ -1,4 +1,4 @@
-import { LernstudioSet } from './lernstudio.js';
+import { LernstudioSet, LernstudioGameResult } from './lernstudio.js';
 
 export type GradeLevel = 
   | 'Grade 1' | 'Grade 2' | 'Grade 3' | 'Grade 4' 
@@ -182,6 +182,28 @@ export interface TeacherSettingsRecord extends SyncableRecord {
   inspirationMessages?: InspirationMessage[];
   pickerNames?: string[];
   prunedLessonIds?: string[];
+  /** S2 (sixth-pass 2026-12-07): homework delete tombstones — union-merged
+   * like prunedLessonIds, so a delete on one device drops the assignment
+   * (and its short link) on the peer. */
+  deletedHomeworkIds?: string[];
+  /** S2: revoked homework short ids — union-merged with deletedHomeworkIds. */
+  revokedShortIds?: string[];
+  /** S4 (sixth-pass 2026-12-07): the teacher's chosen recording-mirror
+   * provider, carried in the P2P delta as the fallback when Firestore is
+   * unreachable. Firestore stays authoritative when readable; this field
+   * only fills the gap offline. Winner-takes-all by updatedAt (like theme). */
+  mirrorProvider?: 'youtube' | 'dailymotion' | 'both';
+  /** S5 (sixth-pass 2026-12-07): dispatch / morning / payment-reminder
+   * "sent" markers (collectDispatchedSentState output) — merged with
+   * mergeDispatchedSentState so neither device's sent markers are lost. */
+  dispatchedSentState?: Record<string, string>;
+  /** S6 (sixth-pass 2026-12-07): Grain recordings the teacher removed
+   * from the library — union-merged like prunedLessonIds. */
+  grainRemovedLibraryIds?: string[];
+  /** S6: Grain group-learning records — merged by id like any other
+   * collection. The Grain token/connection store
+   * (glueck_grain_integration_meta_v1) is intentionally NOT synced. */
+  grainGroupLearningRecords?: GrainGroupLearningRecord[];
   theme?: 'light' | 'dark' | 'amoled' | 'tinted';
   accentColor?: AccentColor;
   reportLanguage?: AppLanguage;
@@ -189,6 +211,78 @@ export interface TeacherSettingsRecord extends SyncableRecord {
   sidebarNavOrder?: string[];
   activeLessonSessionState?: ActiveLessonSessionState;
   syncedAt?: number;
+  /**
+   * S8 (sixth pass): "already alerted for this lesson" map, union-merged
+   * by lesson key — so two paired devices do not both fire the same
+   * 30-minute lesson alert. Keys are the same `${slot}_${date}_${time}_30m`
+   * keys the alert worker writes to `dl_notified_lesson_alerts`.
+   */
+  notifiedLessonAlerts?: Record<string, boolean>;
+  /**
+   * S12 (sixth pass): whether group parent reports list absent/late
+   * pupils' names. This changes report CONTENT, so it lives in the synced
+   * settings record — not in per-device localStorage. Cosmetic prefs
+   * (favourite accents, sound/animation, sidebar state) stay per-device.
+   */
+  showAbsentNamesInGroupReport?: boolean;
+  /**
+   * S11 (sixth pass): auto-backup schedule prefs — the few booleans/count
+   * that decide when this device takes automatic backups. Synced so both
+   * paired devices run the same schedule. The backup BLOBS themselves
+   * stay per-device by design (multi-MB, never in the P2P delta).
+   */
+  autoBackupDaily?: boolean;
+  autoBackupWeekly?: boolean;
+  autoBackupMonthly?: boolean;
+  autoBackupRetention?: number;
+}
+
+/**
+ * S11 (sixth pass): the auto-backup schedule, as owned by AppContext and
+ * surfaced to SmartBackupCenter / useAutomatedDailyBackup. Defaults:
+ * daily + weekly on, monthly off, keep 10 snapshots.
+ */
+export interface AutoBackupPrefs {
+  daily: boolean;
+  weekly: boolean;
+  monthly: boolean;
+  retention: number;
+}
+
+export const DEFAULT_AUTO_BACKUP_PREFS: AutoBackupPrefs = {
+  daily: true,
+  weekly: true,
+  monthly: false,
+  retention: 10
+};
+
+/**
+ * S10 (sixth pass): the P2P-safe shape of one downloaded-files registry
+ * entry. Metadata only — NEVER the device-local `nativeUri`,
+ * `fullStoragePath`, `storageDirectory`, `previewDataUrl` or `textContent`:
+ * those point at files on the device that saved them and are meaningless
+ * on the peer. Entries received from the peer are marked `remoteOnly` and
+ * are listed, not shared or deleted from disk, on this device.
+ */
+export interface DownloadedFileSyncMeta {
+  id: string;
+  title: string;
+  fileName: string;
+  category: string;
+  subFolder: string;
+  actionType: string;
+  format: string;
+  createdAt: string;
+  dateStr: string;
+  studentId?: string;
+  studentName?: string;
+  groupId?: string;
+  groupName?: string;
+  fileSizeBytes?: number;
+  remoteOnly?: boolean;
+  updatedAt?: number;
+  originDeviceId?: string;
+  originRevision?: number;
 }
 
 export type SchoolNoteType = 'class' | 'student' | 'lesson';
@@ -247,6 +341,8 @@ export interface SyncDeltaPayload {
     financeNotifications?: FinanceNotification[];
     customAiBackgrounds?: AICertificateBackground[];
     lernstudioSets?: LernstudioSet[];
+    lernstudioGameResults?: Array<LernstudioGameResult & SyncableRecord>;
+    downloadedFiles?: DownloadedFileSyncMeta[];
     homeworkAssignments?: any[];
     homeworkSubmissions?: any[];
     customVerbGroups?: any[];

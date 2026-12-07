@@ -464,7 +464,11 @@ check('PP-T9: clampSnapshotToRules keeps dueTiming + cycleDue', () => {
     status: 'pending',
     amountDue: 1200,
     dueTiming: 'on_completion',
-    cycleDue: true
+    cycleDue: true,
+    // A3 (sixth-pass W3 2026-12-07): full cycle fee + paid-so-far ride
+    // the payment map whenever a real cycle price exists.
+    cycleTotal: 1200,
+    cyclePaid: 0
   });
 });
 
@@ -621,7 +625,8 @@ check('PP-S7: home shows the attendance summary card only; details live on the a
   // note since R1-17) exists…
   const summaryAt = pageSrc.indexOf('const attendanceSummary =');
   assert.ok(summaryAt > 0, 'attendanceSummary fragment exists');
-  // …and the full section (summary + last-5 lesson list) is the ONLY place
+  // …and the full section (summary + last-lessons list, newest 5 +
+  // show-all up to 20 since A7, sixth-pass W3) is the ONLY place
   // att.last renders.
   const sectionAt = pageSrc.indexOf('const attendanceSection = (');
   assert.ok(sectionAt > summaryAt, 'attendanceSection defined after attendanceSummary');
@@ -630,8 +635,8 @@ check('PP-S7: home shows the attendance summary card only; details live on the a
     pageSrc.indexOf('const recordingsSection')
   );
   assert.ok(
-    sectionSrc.includes('att.last.map'),
-    'attendance page renders the last-5 lesson list'
+    sectionSrc.includes('(showAllAtt ? att.last : att.last.slice(0, 5)).map'),
+    'attendance page renders the last-lessons list (newest 5 + show-all)'
   );
   assert.ok(
     sectionSrc.includes('{attendanceSummary}'),
@@ -1044,14 +1049,14 @@ check('PP-F4: a fully-paid cycle shows paid with no amount due', () => {
   assert.equal(snap.payment.amountDue, 0, 'a paid student never shows an amount due');
 });
 
-check('PP-F5: home shows exactly one next lesson', () => {
+check('PP-F5: home shows all upcoming lessons (A1, sixth-pass W3 2026-12-07)', () => {
   assert.ok(
-    PAGE_SRC.includes('dto.nextLessons.slice(0, 1)'),
-    'home renders only the first upcoming lesson'
+    !PAGE_SRC.includes('dto.nextLessons.slice(0, 1)'),
+    'home no longer slices nextLessons to the first lesson only'
   );
   assert.ok(
-    !PAGE_SRC.includes('dto.nextLessons.slice(0, 3)'),
-    'no three-lesson slice left on the home page'
+    PAGE_SRC.includes('? dto.nextLessons'),
+    'home renders the full nextLessons list (up to 3, as the DTO carries)'
   );
 });
 

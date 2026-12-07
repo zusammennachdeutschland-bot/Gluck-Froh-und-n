@@ -90,7 +90,11 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       groups || [],
       groupWeeklySessions || [],
       uid,
-      payments || []
+      payments || [],
+      undefined,
+      undefined,
+      // A2 (sixth-pass 2026-12-07): earned certificates ride the snapshot.
+      certificates || []
     );
     if (ok) setPortalLastSnapshotAt(new Date().toISOString());
     return ok;

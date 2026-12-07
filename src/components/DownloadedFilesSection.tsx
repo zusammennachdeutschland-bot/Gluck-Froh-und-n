@@ -484,6 +484,14 @@ export const DownloadedFilesSection: React.FC = () => {
 
                     {/* Metadata Chips: Student, Group, Time, Folder Path */}
                     <div className="flex items-center gap-2 flex-wrap text-[11px] text-text-muted">
+                      {/* S10: entry synced from the paired device — the file
+                          itself lives on that device's disk, so this row is
+                          a listing only (no share / download from here). */}
+                      {rec.remoteOnly && (
+                        <span className="inline-flex items-center gap-1 bg-sky-500/10 px-1.5 py-0.5 rounded-md border border-sky-500/30 text-[10px] font-bold text-sky-700 dark:text-sky-400">
+                          {_t('على الجهاز الآخر', 'On the other device', 'Auf dem anderen Gerät')}
+                        </span>
+                      )}
                       {rec.studentName && (
                         <span className="inline-flex items-center gap-1 font-bold text-text-main">
                           <User className="w-3 h-3 text-primary" />
@@ -502,12 +510,20 @@ export const DownloadedFilesSection: React.FC = () => {
                       </span>
                     </div>
 
-                    {/* Phone Internal Storage Path */}
+                    {/* Phone Internal Storage Path — S10: remote-only
+                        entries have no file on this device, so show where
+                        the file lives instead of an empty path. */}
                     <div className="flex items-center gap-1.5 pt-0.5">
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-surface-hover text-text-muted rounded-md text-[10px] font-mono truncate max-w-full border border-surface-border">
-                        <Folder className="w-3 h-3 text-primary shrink-0" />
-                        <span className="truncate" dir="ltr">{rec.fullStoragePath}</span>
-                      </span>
+                      {rec.remoteOnly ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-surface-hover text-text-muted rounded-md text-[10px] font-bold border border-surface-border">
+                          {_t('الملف نفسه على الجهاز الآخر — يمكن إعادة إنشاؤه من هنا', 'The file itself is on the other device — it can be re-created from here', 'Die Datei selbst ist auf dem anderen Gerät — sie kann von hier neu erstellt werden')}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-surface-hover text-text-muted rounded-md text-[10px] font-mono truncate max-w-full border border-surface-border">
+                          <Folder className="w-3 h-3 text-primary shrink-0" />
+                          <span className="truncate" dir="ltr">{rec.fullStoragePath}</span>
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -527,7 +543,9 @@ export const DownloadedFilesSection: React.FC = () => {
                     </button>
                   )}
 
-                  {/* Re-Share to WhatsApp */}
+                  {/* Re-Share to WhatsApp — S10: remote-only entries have
+                      no file on this device, so there is nothing to share. */}
+                  {!rec.remoteOnly && (
                   <button
                     type="button"
                     onClick={() => reshareRegisteredFileToWhatsApp(rec)}
@@ -537,6 +555,7 @@ export const DownloadedFilesSection: React.FC = () => {
                     <Send className="w-3.5 h-3.5" />
                     <span>{_t('واتساب', 'WhatsApp', 'WhatsApp')}</span>
                   </button>
+                  )}
 
                   {/* Re-Print */}
                   {(rec.textContent || rec.previewDataUrl) && (

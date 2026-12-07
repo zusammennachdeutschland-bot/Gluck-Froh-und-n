@@ -781,7 +781,11 @@ export const LessonControlModal: React.FC = () => {
   const handleSendPaymentReminder = () => {
     const teacherAr = getTeacherArabicName(profile, 'المعلم');
     const teacherSig = teacherAr.startsWith('أ.') || teacherAr.startsWith('الأستاذ') ? teacherAr : `أ. ${teacherAr}`;
-    const text = `السلام عليكم ورحمة الله وبركاته.\nتم الانتهاء من عدد الحصص المتفق عليها. برجاء تحويل الرسوم المستحقة.\n\nبيانات التحويل:\n📱 رقم الهاتف: ${profile.phone || '01012345678'}\n💳 InstaPay: ${profile.instaPayId || 'abdulrahman@instapay'}\n\nمع الشكر والتقدير\n${teacherSig}`;
+    // G2 (sixth-pass 2026-12-07): NEVER fall back to a plausible-looking
+    // fake phone / InstaPay handle — a parent could send money to a
+    // stranger. Same honest fallback as SettingsView ('غير محدد'); the
+    // teacher fills the real details in Settings.
+    const text = `السلام عليكم ورحمة الله وبركاته.\nتم الانتهاء من عدد الحصص المتفق عليها. برجاء تحويل الرسوم المستحقة.\n\nبيانات التحويل:\n📱 رقم الهاتف: ${profile.phone || 'غير محدد'}\n💳 InstaPay: ${profile.instaPayId || 'غير محدد'}\n\nمع الشكر والتقدير\n${teacherSig}`;
     navigator.clipboard.writeText(text);
     setReminderCopied(true);
     /* confetti removed */
@@ -804,6 +808,9 @@ export const LessonControlModal: React.FC = () => {
       }
     } else if (selectedLesson.status === 'in_progress' && !activeLessonSession) {
       // Auto-start active global timer if lesson is in_progress
+      // G8: this fires ONLY when no session exists at all — when another
+      // lesson's session is running, opening this lesson must not steal or
+      // reset it; the timer below stays 0:00 until that session ends.
       startActiveLessonTimer(selectedLesson);
     } else {
       setTimerSeconds(0);

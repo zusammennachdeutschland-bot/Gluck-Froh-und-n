@@ -76,7 +76,7 @@ type PortalState =
   | { kind: 'not_found' }
   | { kind: 'no_snapshot' }
   | { kind: 'error'; message: string }
-  | { kind: 'pick_child'; students: { studentId: string; name: string; groupName: string }[] }
+  | { kind: 'pick_child'; students: { studentId: string; name: string; groupName: string; avatarUrl?: string }[] }
   | { kind: 'ready'; dto: ParentPortalDto };
 
 const LANG_STORAGE_KEY = 'parent-portal-lang';
@@ -377,6 +377,11 @@ const T: Record<PortalLang, Record<string, string>> = {
     dictation: 'الإملاء',
     homeworkGrade: 'الواجب',
     exam: 'الامتحان',
+    dictationAvg: 'متوسط الإملاء',
+    homeworkAvg: 'متوسط الواجب',
+    examAvg: 'متوسط الامتحان',
+    certificates: 'الشهادات',
+    noCertificates: 'لا توجد شهادات بعد',
     noGrades: 'لا توجد درجات بعد',
     homework: 'الهومورك',
     completion: 'إنجاز الواجب',
@@ -385,6 +390,8 @@ const T: Record<PortalLang, Record<string, string>> = {
     hideAll: 'إخفاء الواجبات القديمة',
     viewAllRec: 'عرض كل التسجيلات',
     hideRec: 'عرض تسجيلات أقل',
+    viewAllAtt: 'عرض كل الحصص',
+    hideAtt: 'عرض حصص أقل',
     noHw: 'لا يوجد هومورك حالياً',
     done: 'تم',
     pending: 'لسه',
@@ -411,8 +418,12 @@ const T: Record<PortalLang, Record<string, string>> = {
     online: 'أونلاين',
     offline: 'حضوري',
     taught: 'ما تم شرحه في آخر حصة',
+    taughtHistory: 'ما تم شرحه في الحصص السابقة',
     payment: 'الدفع',
     amountDue: 'المبلغ المستحق',
+    cycleFee: 'رسوم الدورة',
+    cyclePaid: 'المدفوع منها',
+    partial: 'دفعة جزئية',
     paymentNoPrice: 'الرسوم لم تُحدَّد بعد',
     paymentNoPriceSub: 'المعلم لسه ما حدّدش رسوم الدورة — هتظهر هنا أول ما تتحدد.',
     paymentDueOnCompletion: 'الدفع مع اكتمال السايكل',
@@ -425,6 +436,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     paymentHistory: 'آخر المدفوعات',
     currency: 'جنيه',
     feedback: 'آخر ملاحظة من المعلم',
+    previousNotes: 'ملاحظات سابقة',
     noFeedback: 'لا توجد ملاحظة بعد',
     updated: 'آخر تحديث',
     retry: 'حاول مرة أخرى',
@@ -467,6 +479,11 @@ const T: Record<PortalLang, Record<string, string>> = {
     dictation: 'Diktat',
     homeworkGrade: 'Hausaufgabe',
     exam: 'Prüfung',
+    dictationAvg: 'Diktat-Durchschnitt',
+    homeworkAvg: 'Hausaufgaben-Durchschnitt',
+    examAvg: 'Prüfungs-Durchschnitt',
+    certificates: 'Zertifikate',
+    noCertificates: 'Noch keine Zertifikate',
     noGrades: 'Keine Noten',
     homework: 'Hausaufgaben',
     completion: 'Hausaufgaben-Quote',
@@ -475,6 +492,8 @@ const T: Record<PortalLang, Record<string, string>> = {
     hideAll: 'Ältere ausblenden',
     viewAllRec: 'Alle Aufzeichnungen anzeigen',
     hideRec: 'Weniger Aufzeichnungen anzeigen',
+    viewAllAtt: 'Alle Stunden anzeigen',
+    hideAtt: 'Weniger Stunden anzeigen',
     noHw: 'Keine Hausaufgaben',
     done: 'Erledigt',
     pending: 'Offen',
@@ -501,8 +520,12 @@ const T: Record<PortalLang, Record<string, string>> = {
     online: 'Online',
     offline: 'Präsenz',
     taught: 'Zuletzt behandelter Stoff',
+    taughtHistory: 'Früher behandelter Stoff',
     payment: 'Zahlung',
     amountDue: 'Offener Betrag',
+    cycleFee: 'Kursgebühr',
+    cyclePaid: 'Bereits gezahlt',
+    partial: 'Teilzahlung',
     paymentNoPrice: 'Gebühr noch nicht festgelegt',
     paymentNoPriceSub: 'Der Lehrer hat die Kursgebühr noch nicht festgelegt — sie erscheint hier, sobald sie gesetzt ist.',
     paymentDueOnCompletion: 'Zahlung bei Zyklusende',
@@ -515,6 +538,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     paymentHistory: 'Letzte Zahlungen',
     currency: '£',
     feedback: 'Neueste Notiz',
+    previousNotes: 'Frühere Notizen',
     noFeedback: 'Keine Notiz',
     updated: 'Zuletzt aktualisiert',
     retry: 'Erneut versuchen',
@@ -557,6 +581,11 @@ const T: Record<PortalLang, Record<string, string>> = {
     dictation: 'Dictation',
     homeworkGrade: 'Homework',
     exam: 'Exam',
+    dictationAvg: 'Dictation average',
+    homeworkAvg: 'Homework average',
+    examAvg: 'Exam average',
+    certificates: 'Certificates',
+    noCertificates: 'No certificates yet',
     noGrades: 'No grades yet',
     homework: 'Homework',
     completion: 'Homework completion',
@@ -565,6 +594,8 @@ const T: Record<PortalLang, Record<string, string>> = {
     hideAll: 'Hide older homework',
     viewAllRec: 'Show all recordings',
     hideRec: 'Show fewer recordings',
+    viewAllAtt: 'Show all lessons',
+    hideAtt: 'Show fewer lessons',
     noHw: 'No homework right now',
     done: 'Done',
     pending: 'Pending',
@@ -591,8 +622,12 @@ const T: Record<PortalLang, Record<string, string>> = {
     online: 'Online',
     offline: 'In-Person',
     taught: 'Covered in the last lesson',
+    taughtHistory: 'Covered in earlier lessons',
     payment: 'Payment',
     amountDue: 'Amount due',
+    cycleFee: 'Cycle fee',
+    cyclePaid: 'Paid so far',
+    partial: 'Partial payment',
     paymentNoPrice: 'Fee not set yet',
     paymentNoPriceSub: 'The teacher hasn\'t set the cycle fee yet — it will appear here as soon as it is set.',
     paymentDueOnCompletion: 'Payment at cycle end',
@@ -605,6 +640,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     paymentHistory: 'Recent payments',
     currency: 'EGP',
     feedback: 'Latest Note',
+    previousNotes: 'Previous notes',
     noFeedback: 'No note yet',
     updated: 'Last updated',
     retry: 'Try again',
@@ -801,6 +837,9 @@ export const ParentPortalPage: React.FC = () => {
   // R1-28 (2026-12-06): recordings show the newest 5 first; the rest
   // need one tap (the DTO/snapshot carry 20 now).
   const [showAllRec, setShowAllRec] = useState(false);
+  // A7 (sixth-pass 2026-12-07): same show-all pattern for attendance —
+  // newest 5 first, the rest (up to 20) one tap away.
+  const [showAllAtt, setShowAllAtt] = useState(false);
   // Dailymotion in-portal player: index of the recording card whose DM
   // iframe is open (home preview and recordings tab never render together,
   // so one index covers both — they share renderRecRow).
@@ -819,7 +858,7 @@ export const ParentPortalPage: React.FC = () => {
   const lastTokenRef = useRef<string | null>(null);
   // Family token: the children list from the picker step (for "switch child").
   const [familyStudents, setFamilyStudents] = useState<
-    { studentId: string; name: string; groupName: string }[] | null
+    { studentId: string; name: string; groupName: string; avatarUrl?: string }[] | null
   >(null);
   // The child currently shown (null = single-student token).
   const currentStudentIdRef = useRef<string | null>(null);
@@ -923,7 +962,7 @@ export const ParentPortalPage: React.FC = () => {
       // Family token: the server returns the children list first — the
       // parent picks one child, then we resolve again with that studentId.
       if (Array.isArray(data?.students)) {
-        const list = data.students as { studentId: string; name: string; groupName: string }[];
+        const list = data.students as { studentId: string; name: string; groupName: string; avatarUrl?: string }[];
         setFamilyStudents(list);
         if (!studentId) {
           // Remembered choice (this browser): skip the picker.
@@ -1090,6 +1129,12 @@ export const ParentPortalPage: React.FC = () => {
         .pp-palpanel p { font-size:13px; font-weight:700; color:var(--pp-text); margin:0 0 8px; }
         .pp-palpanel .pp-dots { margin-top:0; }
         .pp-child { margin:20px 0 4px; font-size:22px; font-weight:900; letter-spacing:-.01em; line-height:1.3; }
+        /* A10 (sixth-pass 2026-12-07): student avatar in the header /
+           child picker — round, cropped, theme border. */
+        .pp-childrow { display:flex; align-items:center; gap:12px; margin:20px 0 4px; }
+        .pp-childrow .pp-child { margin:0; }
+        .pp-avatar { width:56px; height:56px; border-radius:50%; object-fit:cover; border:2px solid var(--pp-border); flex:none; }
+        .pp-picker-avatar { width:40px; height:40px; border-radius:50%; object-fit:cover; vertical-align:middle; margin-inline-end:8px; }
         .pp-stats { font-size:12px; font-weight:500; color:var(--pp-muted); line-height:1.7; margin:0 0 16px; font-variant-numeric:tabular-nums; }
         .pp-stats b { color:var(--pp-secondary); font-weight:700; }
         .pp-card { background:var(--pp-card); border:1px solid var(--pp-border); border-radius:16px; padding:16px; margin-bottom:12px; box-shadow:0 1px 2px rgba(15,23,42,.05); }
@@ -1244,6 +1289,9 @@ export const ParentPortalPage: React.FC = () => {
             className="pp-lang"
             onClick={() => void resolve(s.studentId)}
           >
+            {s.avatarUrl ? (
+              <img className="pp-picker-avatar" src={s.avatarUrl} alt="" />
+            ) : null}
             {s.name || t.studentFallback}
             {s.groupName ? (
               <small>
@@ -1337,7 +1385,7 @@ export const ParentPortalPage: React.FC = () => {
     .slice(0, 3);
   const nextLessons =
     dto.nextLessons && dto.nextLessons.length > 0
-      ? dto.nextLessons.slice(0, 1)
+      ? dto.nextLessons
       : dto.nextLesson
         ? [dto.nextLesson]
         : [];
@@ -1550,11 +1598,21 @@ export const ParentPortalPage: React.FC = () => {
   // --- Sections: each bottom-bar tab is its own page under the token ---
   const childCard = (
     <div>
-      <h2 className="pp-child">{dto.student.name}</h2>
+      <div className="pp-childrow">
+        {dto.student.avatarUrl ? (
+          <img className="pp-avatar" src={dto.student.avatarUrl} alt="" />
+        ) : null}
+        <h2 className="pp-child">{dto.student.name}</h2>
+      </div>
       <p className="pp-stats">
         {dto.student.groupName ? (
           <>
             <bdi>{dto.student.groupName}</bdi> ·{' '}
+          </>
+        ) : null}
+        {dto.student.grade ? (
+          <>
+            <bdi>{dto.student.grade}</bdi> ·{' '}
           </>
         ) : null}
         {attTotal > 0 ? (
@@ -1632,13 +1690,22 @@ export const ParentPortalPage: React.FC = () => {
       </section>
     ) : null;
 
+  // A9 (sixth-pass 2026-12-07): average of the grades already displayed
+  // in a group, one decimal. Pure page computation — no new data.
+  const gradeAverage = (rows: { grade: number }[] | undefined): string | null => {
+    if (!rows || rows.length === 0) return null;
+    const sum = rows.reduce((acc, g) => acc + (Number(g.grade) || 0), 0);
+    return (sum / rows.length).toFixed(1);
+  };
+
   const gradesSection = (
     <section className="pp-card">
       <h2>{t.grades}</h2>
       {(!dto.dictationGrades || dto.dictationGrades.length === 0) &&
       (!dto.examGrades || dto.examGrades.length === 0) &&
       (!dto.homeworkGrades || dto.homeworkGrades.length === 0) &&
-      scoredHw.length === 0 ? (
+      scoredHw.length === 0 &&
+      (!dto.certificates || dto.certificates.length === 0) ? (
         <p className="pp-text" style={{ marginTop: 0 }}>
           {t.noGrades}
         </p>
@@ -1653,6 +1720,13 @@ export const ParentPortalPage: React.FC = () => {
                   <b>{g.grade} / 10</b>
                 </div>
               ))}
+              {gradeAverage(dto.dictationGrades) !== null ? (
+                <p className="pp-status" style={{ margin: '6px 0 0' }}>
+                  <span className="pp-muted">
+                    {t.dictationAvg}: {gradeAverage(dto.dictationGrades)} / 10
+                  </span>
+                </p>
+              ) : null}
             </>
           ) : null}
           {dto.homeworkGrades && dto.homeworkGrades.length > 0 ? (
@@ -1664,6 +1738,13 @@ export const ParentPortalPage: React.FC = () => {
                   <b>{g.grade} / 10</b>
                 </div>
               ))}
+              {gradeAverage(dto.homeworkGrades) !== null ? (
+                <p className="pp-status" style={{ margin: '6px 0 0' }}>
+                  <span className="pp-muted">
+                    {t.homeworkAvg}: {gradeAverage(dto.homeworkGrades)} / 10
+                  </span>
+                </p>
+              ) : null}
             </>
           ) : null}
           {scoredHw.length > 0 ? (
@@ -1689,6 +1770,30 @@ export const ParentPortalPage: React.FC = () => {
                 <div className="pp-grade" key={`e-${i}`}>
                   <span>{formatDateShort(g.date, uiLang)}</span>
                   <b>{g.grade} / 10</b>
+                </div>
+              ))}
+              {gradeAverage(dto.examGrades) !== null ? (
+                <p className="pp-status" style={{ margin: '6px 0 0' }}>
+                  <span className="pp-muted">
+                    {t.examAvg}: {gradeAverage(dto.examGrades)} / 10
+                  </span>
+                </p>
+              ) : null}
+            </>
+          ) : null}
+          {/* A2 (sixth-pass 2026-12-07): earned certificates — list only,
+              no download link (no stored PDF URL exists). */}
+          {dto.certificates && dto.certificates.length > 0 ? (
+            <>
+              <div className="pp-gradesub">{t.certificates}</div>
+              {dto.certificates.map((c, i) => (
+                <div className="pp-grade" key={`c-${i}`}>
+                  <span>
+                    {c.title}
+                    {c.type ? ` · ${c.type}` : ''}
+                    {c.score ? ` · ${c.score}` : ''}
+                  </span>
+                  <b>{c.issueDate ? formatDateShort(c.issueDate, uiLang) : ''}</b>
                 </div>
               ))}
             </>
@@ -1782,7 +1887,7 @@ export const ParentPortalPage: React.FC = () => {
       <h2>{t.attendance}</h2>
       {attendanceSummary}
       {att.last.length > 0
-        ? att.last.map((entry, idx) => (
+        ? (showAllAtt ? att.last : att.last.slice(0, 5)).map((entry, idx) => (
             <div className="pp-row" key={`${entry.date}-${idx}`}>
               <p className="pp-title" style={{ fontSize: 14 }}>
                 {entry.title || t.lesson} · {formatDate(entry.date, uiLang)}
@@ -1796,6 +1901,15 @@ export const ParentPortalPage: React.FC = () => {
             </div>
           ))
         : null}
+      {att.last.length > 5 ? (
+        <button
+          type="button"
+          className="pp-btn ghost"
+          onClick={() => setShowAllAtt((v) => !v)}
+        >
+          {showAllAtt ? t.hideAtt : `${t.viewAllAtt} (${att.last.length - 5})`}
+        </button>
+      ) : null}
     </section>
   );
 
@@ -1864,12 +1978,42 @@ export const ParentPortalPage: React.FC = () => {
     </section>
   );
 
-  const taughtSection = dto.taught ? (
+  // A5: taughtHistory[0] is the newest lesson (== dto.taught when the
+  // snapshot is fresh) — the history list below skips it so the newest
+  // text is never shown twice. If dto.taught is missing (old snapshot),
+  // the history renders in full instead.
+  const taughtRest =
+    dto.taughtHistory && dto.taughtHistory.length > 0
+      ? dto.taught
+        ? dto.taughtHistory.slice(1)
+        : dto.taughtHistory
+      : [];
+  const taughtSection = dto.taught || taughtRest.length > 0 ? (
     <section className="pp-card">
       <h2>{t.taught}</h2>
-      <p className="pp-text" style={{ marginTop: 0 }}>
-        {dto.taught}
-      </p>
+      {dto.taught ? (
+        <p className="pp-text" style={{ marginTop: 0 }}>
+          {dto.taught}
+        </p>
+      ) : null}
+      {/* A5 (sixth-pass 2026-12-07): "what was taught" for earlier
+          lessons, with dates. */}
+      {taughtRest.length > 0 ? (
+        <>
+          <div className="pp-gradesub">{t.taughtHistory}</div>
+          {taughtRest.map((h, idx) => (
+            <div className="pp-row" key={`th-${idx}`}>
+              <p className="pp-title" style={{ fontSize: 14 }}>
+                {h.title ? `${h.title} · ` : ''}
+                {formatDate(h.date, uiLang)}
+              </p>
+              <p className="pp-text" style={{ marginTop: 2 }}>
+                {h.text}
+              </p>
+            </div>
+          ))}
+        </>
+      ) : null}
     </section>
   ) : null;
 
@@ -1906,6 +2050,18 @@ export const ParentPortalPage: React.FC = () => {
               </span>
             ) : null}
           </p>
+          {/* A3 (sixth-pass 2026-12-07): full cycle fee + paid-so-far
+              next to the amount due — only when a real cycle price
+              exists (the DTO omits both fields otherwise). */}
+          {dto.payment.cycleTotal !== undefined && dto.payment.cycleTotal > 0 ? (
+            <p className="pp-status" style={{ margin: '8px 0 0' }}>
+              <span className="pp-muted">
+                {t.cycleFee}: {dto.payment.cycleTotal} {t.currency} ·{' '}
+                {t.cyclePaid}: {dto.payment.cyclePaid ?? 0} {t.currency} ·{' '}
+                {t.amountDue}: {paymentAmountDue} {t.currency}
+              </span>
+            </p>
+          ) : null}
           {paymentCycle ? (
             <>
               <p className="pp-status" style={{ margin: '8px 0 0' }}>
@@ -1933,6 +2089,7 @@ export const ParentPortalPage: React.FC = () => {
               <span className="pp-muted">
                 {formatDateShort(row.date, uiLang)} · {row.amount} {t.currency}
                 {row.count > 1 ? ` × ${row.count}` : ''}
+                {row.partial ? ` · ${t.partial}` : ''}
               </span>
             </p>
           ))}
@@ -1992,6 +2149,24 @@ export const ParentPortalPage: React.FC = () => {
           {t.noFeedback}
         </p>
       )}
+      {/* A4 (sixth-pass 2026-12-07): teacher-note history — entry [0] is
+          the latest note shown above, so only the previous two render
+          here, with dates. */}
+      {dto.feedbackHistory && dto.feedbackHistory.length > 1 ? (
+        <>
+          <div className="pp-gradesub">{t.previousNotes}</div>
+          {dto.feedbackHistory.slice(1).map((f, idx) => (
+            <div className="pp-row" key={`fh-${idx}`}>
+              <p className="pp-title" style={{ fontSize: 14 }}>
+                {formatDate(f.date, uiLang)}
+              </p>
+              <p className="pp-text" style={{ marginTop: 2 }}>
+                {f.text}
+              </p>
+            </div>
+          ))}
+        </>
+      ) : null}
     </section>
   );
 

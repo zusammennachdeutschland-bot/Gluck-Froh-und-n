@@ -81,6 +81,12 @@ export interface DownloadedFileRecord {
   textContent?: string;       // Stored text for reports/receipts/messages
   previewDataUrl?: string;    // Compact preview or data URL if small enough
   fileSizeBytes?: number;
+  /**
+   * S10 (sixth pass): true when this entry arrived over P2P from the paired
+   * device. The file itself lives on that device's disk, not here — the
+   * entry is listed only. Never share / delete-from-disk a remote entry.
+   */
+  remoteOnly?: boolean;
 }
 
 const STORAGE_KEY_DOWNLOADED_FILES = 'gluck_downloaded_files_registry_v1';
@@ -200,6 +206,78 @@ export function getDownloadedFilesRegistry(): DownloadedFileRecord[] {
     console.warn('Failed to parse downloaded files registry:', e);
     return [];
   }
+}
+
+/**
+ * S10 (sixth pass): the P2P-safe shape of one registry entry — metadata
+ * only (name / date / kind / who it is for). The device-local fields are
+ * stripped: `nativeUri`, `fullStoragePath` and `storageDirectory` point
+ * at this device's disk, `previewDataUrl` is bulk, and `textContent` can
+ * hold report text. The peer lists the entry; it cannot open the file.
+ */
+export function toDownloadedFileSyncMeta(
+  record: DownloadedFileRecord
+): import('../types').DownloadedFileSyncMeta | null {
+  if (!record || typeof record.id !== 'string' || !record.id) return null;
+  return {
+    id: record.id,
+    title: record.title || record.fileName || '',
+    fileName: record.fileName || '',
+    category: record.category,
+    subFolder: record.subFolder || '',
+    actionType: record.actionType,
+    format: record.format,
+    createdAt: record.createdAt || '',
+    dateStr: record.dateStr || '',
+    studentId: record.studentId,
+    studentName: record.studentName,
+    groupId: record.groupId,
+    groupName: record.groupName,
+    fileSizeBytes: record.fileSizeBytes,
+    updatedAt: Date.parse(record.createdAt || '') || 0
+  };
+}
+
+/**
+ * S10 (sixth pass): union merge for the registry metadata received over
+ * P2P. A local entry always wins for its own id — it carries the real
+ * on-disk URI — so an incoming metadata-only copy never overwrites the
+ * local file reference. Entries the peer saved (and this device has never
+ * seen) are appended as `remoteOnly` list entries, newest first, capped
+ * at 350 like the registry itself.
+ */
+export function mergeDownloadedFilesMetadata(
+  local: DownloadedFileRecord[],
+  incoming: Array<import('../types').DownloadedFileSyncMeta>
+): DownloadedFileRecord[] {
+  const byId = new Map<string, DownloadedFileRecord>();
+  for (const r of Array.isArray(local) ? local : []) {
+    if (r && typeof r.id === 'string' && r.id) byId.set(r.id, r);
+  }
+  for (const m of Array.isArray(incoming) ? incoming : []) {
+    if (!m || typeof m.id !== 'string' || !m.id || byId.has(m.id)) continue;
+    byId.set(m.id, {
+      id: m.id,
+      title: m.title || m.fileName || '',
+      fileName: m.fileName || '',
+      category: (m.category as DownloadedFileCategory) || 'parent_reports',
+      subFolder: m.subFolder || '',
+      fullStoragePath: '',
+      actionType: (m.actionType as DownloadedFileActionType) || 'download_pdf',
+      format: (m.format as DownloadedFileFormat) || 'pdf',
+      createdAt: m.createdAt || '',
+      dateStr: m.dateStr || '',
+      studentId: m.studentId,
+      studentName: m.studentName,
+      groupId: m.groupId,
+      groupName: m.groupName,
+      fileSizeBytes: m.fileSizeBytes,
+      remoteOnly: true
+    });
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0))
+    .slice(0, MAX_STORED_RECORDS);
 }
 
 export interface SaveRegistryResult {
@@ -587,6 +665,11 @@ export async function deleteDownloadedFileRecord(id: string): Promise<DeleteDown
   if (!target) {
     return { recordRemoved: false, fileRemoved: false };
   }
+  // S10: a remote-only entry has no file on this device — removing the
+  // registry row is the whole job; never attempt a disk delete for it.
+  if (target.remoteOnly) {
+    return { recordRemoved: true, fileRemoved: false };
+  }
   const fileRemoved = await deleteRegisteredFileFromDisk(target);
   return { recordRemoved: true, fileRemoved };
 }
@@ -618,6 +701,10 @@ export function clearDownloadedFilesRegistry(category?: DownloadedFileCategory):
   return (async () => {
     let filesRemoved = 0;
     for (const rec of toClear) {
+      // S10: remote-only entries have no file on this device — the
+      // registry row is all there is; do not count a missing file as
+      // "left behind".
+      if (rec.remoteOnly) continue;
       // Best-effort: one stubborn file must not block clearing the rest.
       try {
         if (await deleteRegisteredFileFromDisk(rec)) filesRemoved++;
@@ -626,7 +713,7 @@ export function clearDownloadedFilesRegistry(category?: DownloadedFileCategory):
     return {
       removedRecords: toClear.length,
       filesRemoved,
-      filesLeftBehind: toClear.length - filesRemoved
+      filesLeftBehind: toClear.filter(r => !r.remoteOnly).length - filesRemoved
     };
   })();
 }

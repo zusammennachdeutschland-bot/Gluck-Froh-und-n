@@ -43,6 +43,7 @@ import {
   type ParentPortalTokenDoc
 } from './parentPortalToken';
 import { safeLocalStorageSetItem } from '../services/storageService';
+import { recordFirestoreRead } from './firestoreReadFreshness';
 
 // Re-exported for callers that already hold a token (e.g. StudentProfileModal).
 export { buildParentPortalLink };
@@ -106,6 +107,35 @@ export function removeLocalParentPortalToken(studentId: string): void {
     }
   } catch {
     // Ignore storage errors.
+  }
+}
+
+/**
+ * S9 (sixth pass): refresh the local token map from Firestore — the
+ * source of truth — on snapshot publish / report send, not only when the
+ * portal management page loads. Tokens are bearer secrets, so they are
+ * NEVER put in the P2P delta; this one-shot Firestore query is the only
+ * cross-device path. Throttled to one query per 60 s per process so a
+ * burst of sends does not hammer Firestore; failures are silent (the
+ * caller falls back to whatever the local map already holds).
+ */
+let lastTokenRefreshAtMs = 0;
+export const PORTAL_TOKEN_REFRESH_THROTTLE_MS = 60 * 1000;
+
+export async function refreshLocalParentPortalTokensFromFirestore(
+  opts?: { force?: boolean }
+): Promise<number> {
+  if (typeof window === 'undefined') return 0;
+  const now = Date.now();
+  if (!opts?.force && now - lastTokenRefreshAtMs < PORTAL_TOKEN_REFRESH_THROTTLE_MS) return 0;
+  lastTokenRefreshAtMs = now;
+  try {
+    const uid = auth?.currentUser?.uid || '';
+    if (!uid) return 0;
+    const docs = await listParentPortalTokens(uid);
+    return syncLocalParentPortalTokens(docs);
+  } catch {
+    return 0;
   }
 }
 
@@ -502,6 +532,9 @@ export async function listParentPortalTokens(
         : {})
     });
   }
+  // S13: a successful token-doc read is a successful Firestore read of
+  // portal state — stamp it so the staleness indicator knows.
+  recordFirestoreRead('portal');
   return out;
 }
 
@@ -887,8 +920,24 @@ export async function publishParentPortalSnapshot(
   }
   const token = tokenOverride || getLocalParentPortalToken(snapshot.studentId);
   if (!token) {
-    onError?.(new Error('no local token for student'));
-    return false;
+    // S9 (sixth pass): the local map is only a cache, refreshed before on
+    // management-page load alone — a token created/regenerated on the
+    // paired device was missing here, so publishing failed with "no local
+    // token". Refresh once from Firestore (throttled) and retry the map
+    // before giving up. Tokens never travel over P2P.
+    await refreshLocalParentPortalTokensFromFirestore();
+    const refreshedToken = getLocalParentPortalToken(snapshot.studentId);
+    if (!refreshedToken) {
+      onError?.(new Error('no local token for student'));
+      return false;
+    }
+    return publishParentPortalSnapshotWithWrites(
+      snapshot,
+      onError,
+      refreshedToken,
+      (s) => setDoc(doc(db, 'parent_portal_snapshots', s.studentId), s),
+      (t, now) => updateDoc(doc(db, 'parent_portal_tokens', t), { lastSnapshotAt: now })
+    );
   }
   return publishParentPortalSnapshotWithWrites(
     snapshot,
@@ -927,10 +976,13 @@ export interface GroupedPaymentHistoryRow {
   date: string;
   amount: number;
   count: number;
+  /** A8 (sixth-pass 2026-12-07): true when the grouped entries are
+   * partial payments (status 'partial'), not full ones. */
+  partial?: boolean;
 }
 
 export function groupPaymentHistoryRows(
-  history: Array<{ date: string; amount: number }> | undefined | null
+  history: Array<{ date: string; amount: number; status?: string }> | undefined | null
 ): GroupedPaymentHistoryRow[] {
   if (!history || history.length === 0) return [];
   const rows: GroupedPaymentHistoryRow[] = [];
@@ -938,11 +990,14 @@ export function groupPaymentHistoryRows(
     const date = String(entry?.date || '');
     const amount = Number(entry?.amount);
     if (!date || !Number.isFinite(amount)) continue;
+    // A8: a partial payment never merges with a full payment of the same
+    // date + amount — the marker must survive the grouping.
+    const partial = (entry as { status?: string })?.status === 'partial';
     const last = rows[rows.length - 1];
-    if (last && last.date === date && last.amount === amount) {
+    if (last && last.date === date && last.amount === amount && !!last.partial === partial) {
       last.count += 1;
     } else {
-      rows.push({ date, amount, count: 1 });
+      rows.push({ date, amount, count: 1, ...(partial ? { partial: true } : {}) });
     }
   }
   return rows;

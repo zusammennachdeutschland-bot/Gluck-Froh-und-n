@@ -4,23 +4,44 @@ import { v4 as uuidv4 } from 'uuid';
 /**
  * Pure, deterministic calculation of an account's financial balance based on the ledger.
  * Single Source of Truth: FinanceTransactions
+ *
+ * G5 (sixth-pass 2026-12-07) — ONE convention, enforced here: a credit
+ * account's `currentBalance` is the amount OWED, positive (spending grows
+ * it, paying the bill shrinks it). Every display already assumed this
+ * ("Used Balance", `creditLimit - currentBalance`, `totalDebt = Σ
+ * currentBalance`, debt line only when `totalDebt > 0`), but the ledger
+ * treated credit exactly like cash, so a 5000 EGP spend produced
+ * `currentBalance = -5000`: available credit ABOVE the limit, net worth
+ * INFLATED by the debt, and the debt line never rendered. So for
+ * `type === 'credit'` the income/expense/transfer movements are mirrored
+ * (expense adds to the debt, income/refund subtracts, a transfer TO the
+ * card — paying the bill — subtracts, a transfer FROM the card adds).
+ * `adjustment` is NOT mirrored: it is a direct correction of the balance
+ * in the account's own units (a +2000 adjustment on a credit account means
+ * "the debt is 2000 higher"). Cash/bank/wallet/investment accounts are
+ * untouched. `initialBalance` is already in the account's own units (a
+ * credit account opened owing 2000 carries `initialBalance: 2000`), so it
+ * is never negated either.
  */
 export const computeAccountBalance = (
   account: FinanceAccount,
   transactions: FinanceTransaction[]
 ): number => {
   if (!account) return 0;
-  
+
   // Baseline initial balance (safeguard for migrated or newly created accounts)
-  const initial = account.initialBalance !== undefined 
-    ? account.initialBalance 
+  const initial = account.initialBalance !== undefined
+    ? account.initialBalance
     : (account.openingBalance !== undefined ? account.openingBalance : 0);
-  
+
   let balance = initial;
-  
+
   if (!Array.isArray(transactions)) {
     return Math.round(balance * 100) / 100;
   }
+
+  // Credit accounts mirror every money movement: their balance is debt.
+  const mirror = account.type === 'credit' ? -1 : 1;
 
   // Iterate deterministically through all non-deleted transactions
   for (const tx of transactions) {
@@ -28,11 +49,11 @@ export const computeAccountBalance = (
 
     if (tx.type === 'income' || tx.type === 'investment_return') {
       if (tx.accountId === account.id) {
-        balance += tx.amount || 0;
+        balance += mirror * (tx.amount || 0);
       }
     } else if (tx.type === 'expense') {
       if (tx.accountId === account.id) {
-        balance -= tx.amount || 0;
+        balance -= mirror * (tx.amount || 0);
       }
     } else if (tx.type === 'adjustment') {
       if (tx.accountId === account.id) {
@@ -41,10 +62,10 @@ export const computeAccountBalance = (
       }
     } else if (tx.type === 'transfer') {
       if (tx.accountId === account.id) {
-        balance -= tx.amount || 0;
+        balance -= mirror * (tx.amount || 0);
       }
       if (tx.toAccountId === account.id) {
-        balance += tx.amount || 0;
+        balance += mirror * (tx.amount || 0);
       }
     }
   }

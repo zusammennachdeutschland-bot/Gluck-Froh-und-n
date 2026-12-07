@@ -40,6 +40,7 @@ import { getVercelPublicDomain } from '../shared/firebaseCloudSync';
 import { useParentPortalTokens } from '../hooks/useParentPortalTokens';
 import { publishParentPortalSnapshotForStudentNow } from '../services/parentPortalSnapshotPublisher';
 import { requestPortalRepublish } from '../shared/portalPublishEvents';
+import { MirrorPortalStalenessNote } from '../components/MirrorPortalStalenessNote';
 import { runBulkPublish } from '../shared/bulkPublish';
 import {
   buildNoticePaymentInput,
@@ -83,6 +84,7 @@ export const ParentPortalManagementPage: React.FC = () => {
     lessons,
     groupWeeklySessions,
     payments,
+    certificates,
     financeAccounts,
     markCyclePaymentPaid,
     t,
@@ -418,7 +420,9 @@ export const ParentPortalManagementPage: React.FC = () => {
         // 2026-12-03: pass the server token doc's token directly — the
         // local map has proven it can be empty on-device even when the
         // server docs are loaded ("no local token for student", 21:59).
-        tokensByStudent.get(studentId)?.token
+        tokensByStudent.get(studentId)?.token,
+        // A2 (sixth-pass 2026-12-07): earned certificates ride the snapshot.
+        certificates || []
       );
       // R1-19: the toast promises an automatic retry — make it true.
       if (!ok) requestPortalRepublish();
@@ -485,7 +489,9 @@ export const ParentPortalManagementPage: React.FC = () => {
           // 2026-12-03: the doc token directly — never depend on the local
           // map here (see handleUpdateNow). The doc is what qualified the
           // student as attemptable, so its token is always available.
-          tokensByStudent.get(s.id)?.token
+          tokensByStudent.get(s.id)?.token,
+          // A2 (sixth-pass 2026-12-07): earned certificates ride the snapshot.
+          certificates || []
         );
       } catch (err) {
         onError(err);
@@ -555,7 +561,11 @@ export const ParentPortalManagementPage: React.FC = () => {
               groups || [],
               groupWeeklySessions || [],
               uid,
-              payments || []
+              payments || [],
+              undefined,
+              undefined,
+              // A2 (sixth-pass 2026-12-07): earned certificates ride the snapshot.
+              certificates || []
             );
           } catch (err) {
             console.warn('Parent portal: snapshot publish after merge failed for', id, err);
@@ -800,6 +810,10 @@ export const ParentPortalManagementPage: React.FC = () => {
 
   return (
     <div className="space-y-3" dir={language === 'ar' ? 'rtl' : 'ltr'}>
+      {/* S13 (sixth pass): token/snapshot state on this page comes from
+          Firestore, not from P2P — show its staleness when offline or
+          when the last successful read is over an hour old. */}
+      <MirrorPortalStalenessNote />
       <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl space-y-2">
         <div className="flex items-center gap-2">
           <ShieldCheck className="w-5 h-5 text-teal-600 dark:text-teal-400" />

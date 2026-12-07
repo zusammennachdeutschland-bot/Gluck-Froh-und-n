@@ -22,6 +22,7 @@ import { syncHistoryService } from './syncHistoryService';
 import { negotiateProtocol, adaptOutboundPayloadForPeer } from './protocolNegotiator';
 import { syncEventQueue } from './syncEventQueue';
 import { recalculateAllAccountBalances } from '../financeService';
+import { storage } from '../storageService';
 import { isLegacyLanOnlyPeer, sanitizeSyncStateForStorage } from './syncMigration';
 import {
   DEFAULT_PAGE_IMAGE_CHUNK_SIZE,
@@ -64,8 +65,11 @@ async function recordSyncHistory(
  * exchange. The initiator builds its outbound before the exchange, but the
  * acks/deferrals it owes the peer are only known after processing the
  * previous response — so they wait here until the next outbound is built,
- * and are dropped only once that outbound was actually delivered (a
- * successful exchange). A failed exchange keeps them for the retry.
+ * and are dropped only once that outbound was actually delivered AND the
+ * inbound merge succeeded (G9: dropping on exchange success alone lost
+ * them whenever the merge afterwards threw). A failed exchange or a failed
+ * merge keeps them for the retry. The map is also persisted (see
+ * persistPendingPeerExtras) so an app restart does not drop it either.
  */
 interface PendingPeerExtras {
   /** Sync-event ids this device applied from the peer: the peer may clear them. */
@@ -93,14 +97,91 @@ function rememberPendingPeerExtras(peerId: string, extras: Partial<PendingPeerEx
     deferredByMe: mergeIds(existing.deferredByMe, extras.deferredByMe),
     deferredByPeer: mergeIds(existing.deferredByPeer, extras.deferredByPeer)
   });
+  persistPendingPeerExtras();
 }
 
 function clearPendingPeerExtras(peerId: string): void {
   pendingPeerExtras.delete(peerId);
+  persistPendingPeerExtras();
 }
 
-/** Test hook: clears in-memory pending peer extras. */
+/**
+ * G9 (sixth-pass 2026-12-07): the extras map used to live in memory only,
+ * so an app restart between receiving a deferred list and the next
+ * exchange dropped it the same way a merge failure did (the M1
+ * force-include list — `deferredByPeer` — could then let a deferred record
+ * be shadowed forever). The map is now persisted on every remember/clear
+ * (small: a few id lists) and restored at the start of each runSyncCycle,
+ * so a restart no longer loses what this device owes the peer. The write
+ * is fire-and-forget — a storage failure must never fail a sync cycle —
+ * and the in-memory map stays the live store; `__flush…ForTests` lets
+ * tests await the durable write.
+ */
+const PENDING_PEER_EXTRAS_STORAGE_KEY = 'dl_pending_peer_extras_v1';
+let pendingPeerExtrasPersistPromise: Promise<void> = Promise.resolve();
+
+function persistPendingPeerExtras(): void {
+  try {
+    const snapshot: Record<string, PendingPeerExtras> = {};
+    pendingPeerExtras.forEach((extras, peer) => {
+      snapshot[peer] = {
+        appliedEventIds: [...extras.appliedEventIds],
+        deferredByMe: [...extras.deferredByMe],
+        deferredByPeer: [...extras.deferredByPeer]
+      };
+    });
+    pendingPeerExtrasPersistPromise = storage
+      .setItem(PENDING_PEER_EXTRAS_STORAGE_KEY, snapshot)
+      .catch(() => {});
+  } catch {
+    // In-memory only from here on; sync must never fail on persistence.
+  }
+}
+
+async function restorePendingPeerExtrasFromStorage(): Promise<void> {
+  try {
+    const snapshot = await storage.getItem<Record<string, PendingPeerExtras>>(
+      PENDING_PEER_EXTRAS_STORAGE_KEY
+    );
+    if (!snapshot || typeof snapshot !== 'object') return;
+    for (const [peer, extras] of Object.entries(snapshot)) {
+      if (!extras || typeof extras !== 'object') continue;
+      // remember() unions with whatever is already in memory, so a
+      // restore never clobbers extras remembered since the last persist.
+      rememberPendingPeerExtras(peer, {
+        appliedEventIds: Array.isArray(extras.appliedEventIds) ? extras.appliedEventIds : [],
+        deferredByMe: Array.isArray(extras.deferredByMe) ? extras.deferredByMe : [],
+        deferredByPeer: Array.isArray(extras.deferredByPeer) ? extras.deferredByPeer : []
+      });
+    }
+  } catch {
+    // Missing/corrupt snapshot: keep the in-memory map as-is.
+  }
+}
+
+/** Test hook: clears in-memory pending peer extras (and the persisted copy). */
 export function __resetPendingPeerExtrasForTests(): void {
+  pendingPeerExtras.clear();
+  try {
+    pendingPeerExtrasPersistPromise = storage
+      .removeItem(PENDING_PEER_EXTRAS_STORAGE_KEY)
+      .catch(() => {});
+  } catch {
+    // Ignore — the in-memory map is already cleared.
+  }
+}
+
+/** Test hook: await the last durable write of the extras map. */
+export async function __flushPendingPeerExtrasForTests(): Promise<void> {
+  await pendingPeerExtrasPersistPromise;
+}
+
+/**
+ * Test hook: simulates an app restart for the extras map — drops ONLY the
+ * in-memory copy, leaving the persisted snapshot intact, so a test can
+ * prove the next runSyncCycle restores what was owed.
+ */
+export function __simulatePendingPeerExtrasRestartForTests(): void {
   pendingPeerExtras.clear();
 }
 
@@ -337,7 +418,17 @@ export async function runSyncCycle(
     durationMs: 0
   };
 
+  // G9: the acks/deferrals owed to this peer, as attached to this cycle's
+  // outbound (a copy of the map at peek time). The catch path re-remembers
+  // them, so a failure anywhere after the exchange can never silently
+  // drop what the peer is owed.
+  let pendingExtrasOwed: PendingPeerExtras | null = null;
+
   try {
+    // G9: restore any extras persisted by an earlier cycle (or before an
+    // app restart) before building the outbound — the in-memory map is
+    // empty after a restart, and the peek below is the only read.
+    await restorePendingPeerExtrasFromStorage().catch(() => {});
     // 1. Get the SyncStateMetadata and find the specific PairedPeer
     const syncState = dataSource.getSyncState();
     const pairedPeers = syncState.pairedPeers || [];
@@ -383,9 +474,13 @@ export async function runSyncCycle(
       pendingEvents = [];
     }
     // H15/M1: acks and deferrals owed to this peer from the previous
-    // exchange travel on this outbound. They are dropped only after this
-    // exchange succeeds (below) — a failed exchange keeps them for retry.
+    // exchange travel on this outbound. They are dropped only after the
+    // merge succeeds (below) — a failed exchange keeps them for retry.
+    // (G9: the old code cleared them right after the exchange, before the
+    // merge — a save failure in between lost them with no new ones
+    // remembered.)
     const pendingExtras = peekPendingPeerExtras(peerId);
+    pendingExtrasOwed = pendingExtras;
     const rawOutboundDelta = buildOutboundDelta(
       peerId,
       syncState.peerWatermarkTable,
@@ -455,12 +550,11 @@ export async function runSyncCycle(
       if (typeof exchangeRes.latencyMs === 'number') workingPeer.latencyMs = exchangeRes.latencyMs;
     }
 
-    // The exchange succeeded (a response arrived): the acks/deferrals
-    // attached to our outbound were delivered, so they can be dropped.
-    // H15: the responder has processed our events by now — its response
-    // is built only after merging them — so clearing our sent events
-    // here (below) is confirmed, not premature.
-    clearPendingPeerExtras(peerId);
+    // G9 (moved): the exchange succeeded, but the acks/deferrals attached
+    // to our outbound are dropped ONLY once the merge below succeeds
+    // (next to rememberPendingPeerExtras) — clearing here, before the
+    // tombstone ingest / event handling / merge, lost them whenever any
+    // of those steps threw, with no new extras remembered to replace them.
 
     // 5. Ingest and sweep authoritative tombstones FIRST (before session events or entity merges)
     const { activePurgedRecords, hasAuthoritativeTombstones } = await ingestAndSweepPurgedTombstonesOnDataSource(
@@ -562,6 +656,11 @@ export async function runSyncCycle(
       }
     }
 
+    // G9: the merge above succeeded, so — and only now — the extras this
+    // cycle's outbound delivered can be dropped. Clearing them first and
+    // then remembering the new ones keeps exactly the new set owed.
+    clearPendingPeerExtras(peerId);
+
     // H15/M1: remember what this cycle owes the peer on the next outbound —
     // the events we applied (so the peer can clear them), the records we
     // deferred (so the peer re-sends them), and the records the peer
@@ -624,6 +723,15 @@ export async function runSyncCycle(
     return { success: true, report: finalReport };
   } catch (error: any) {
     console.error(`Sync cycle failed for peer ${peerId}:`, error);
+    // G9: a failure after the exchange must not lose the acks/deferrals
+    // this cycle's outbound already delivered. The map still holds them
+    // in the normal case (the clear now runs only after a successful
+    // merge), but re-remember the peeked snapshot anyway — it is a union,
+    // so it can never duplicate or clobber, and it covers any path where
+    // the map was cleared before the throw.
+    if (pendingExtrasOwed) {
+      rememberPendingPeerExtras(peerId, pendingExtrasOwed);
+    }
     emptyReport.errorMessage = error?.message || 'Unexpected sync error.';
     emptyReport.durationMs = Date.now() - startTime;
     await recordSyncHistory(emptyReport, trigger, sentCount, receivedCount);

@@ -2,7 +2,7 @@ import { DEFAULT_FINANCE_CATEGORIES } from "../data/defaultFinanceCategories";
 import { DEFAULT_LERNSTUDIO_SETS } from "../data/defaultLernstudioSets";
 import { applyAccentToDocument } from '../utils/colorUtils';
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { LernstudioSet } from '../types/lernstudio';
+import { LernstudioSet, LernstudioGameResult } from '../types/lernstudio';
 import { 
   TeacherProfile, Group, Student, Lesson, PaymentRecord, NotificationItem, 
   LessonReport, StudentDocument, PaymentStatus, LessonStatus, AttendanceStatus, HomeworkStatus, SyncStatus, BackupData, BackupIntegrityReport, StudentPaymentDetail, AppLanguage, AccentColor, RecentlyDeletedData, PurgedRecordTombstone, ActiveLessonSession,
@@ -29,7 +29,7 @@ import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLess
 import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek } from '../utils/scheduleUtils';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
-import { getPrunedLessonIds, addPrunedLessonIds, executeLessonCleanup, analyzeLessonCleanup, formatLocalDateStr, LAST_CLEANUP_DATE_KEY, PRUNED_LESSONS_BACKUP_KEY, recordLastAutoCleanupSummary, repairFutureAutoLessonTombstones, repairFutureAutoLessonTombstonesFromStorage } from '../services/lessonCleanupService';
+import { getPrunedLessonIds, addPrunedLessonIds, PRUNED_LESSON_IDS_CHANGED_EVENT, executeLessonCleanup, analyzeLessonCleanup, formatLocalDateStr, LAST_CLEANUP_DATE_KEY, PRUNED_LESSONS_BACKUP_KEY, recordLastAutoCleanupSummary, repairFutureAutoLessonTombstones, repairFutureAutoLessonTombstonesFromStorage } from '../services/lessonCleanupService';
 import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicatePaymentsList, checkOverlap, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, buildGroupCycleAnchorFields, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport } from '../utils/lessonUtils';
 import { filterActiveLessonsList, mergeLessonListsMonotonically, normalizeStudentPaymentsForLesson } from '../services/lessonPersistenceEngine';
 import { translations, TranslationKey } from '../i18n/translations';
@@ -69,6 +69,9 @@ import {
   isAssignmentDeletedLocally,
   markAssignmentDeletedLocally,
   markShortIdRevokedLocally,
+  getDeletedAssignmentIds,
+  getManualDeletedAssignmentIds,
+  getRevokedShortIdsLocally,
   getLocalAssignments,
   getLocalSubmissions,
   writeLocalAssignmentsForScope,
@@ -98,11 +101,15 @@ import { alarmAudioService } from '../services/alarmAudioService';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { validateAndSanitizeBackupPayload, hasBackupSection, MAX_BACKUP_FILE_SIZE_BYTES, isBackupFileSizeValid, sweepPurgedIdsFromReplace } from '../utils/backupEngine';
-import { collectDispatchedSentState, restoreDispatchedSentState } from '../utils/whatsappQueueUtils';
+import { collectDispatchedSentState, restoreDispatchedSentState, pruneStaleDispatchedSentState } from '../utils/whatsappQueueUtils';
 import { replaceRestoreCollection } from '../utils/restorePointUtils';
 import { clearAllWidgetData, syncAllWidgetsToNative } from '../services/widgetService';
-import { saveToPhoneSubfolderAndRegister, shareFileNative } from '../services/downloadedFilesService';
-import { loadGrainGroupLearningRecords, saveGrainGroupLearningRecords, sanitizeGrainGroupLearningRecord, loadGrainIntegrationMeta, syncGrainRecordingsIncrementally } from '../services/grainService';
+import { saveToPhoneSubfolderAndRegister, shareFileNative, getDownloadedFilesRegistry, toDownloadedFileSyncMeta, mergeDownloadedFilesMetadata, saveDownloadedFilesRegistry } from '../services/downloadedFilesService';
+import { loadRemovedGrainLibraryIds, addRemovedGrainLibraryIds, GRAIN_LIBRARY_CHANGED_EVENT, loadGrainGroupLearningRecords, saveGrainGroupLearningRecords, sanitizeGrainGroupLearningRecord, loadGrainIntegrationMeta, syncGrainRecordingsIncrementally } from '../services/grainService';
+import { getCachedMirrorProviderLocally, cacheMirrorProviderLocally, MIRROR_PROVIDER_CHANGED_EVENT } from '../shared/mirrorSettings';
+import type { MirrorProvider } from '../shared/mirrorSettings';
+import { loadLernstudioGameResults, mergeLernstudioGameResults, LERNSTUDIO_GAME_RESULTS_STORAGE_KEY } from '../shared/lernstudioGameResults';
+import { DEFAULT_AUTO_BACKUP_PREFS, type AutoBackupPrefs } from '../types';
 import { loadZoomUiMeta, sanitizeZoomRecordForStorage, persistZoomWorkspaceDurably, autoSyncPendingZoomSessions, ZoomPersistenceVerificationResult } from '../services/zoomService';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
 import { DEFAULT_ZOOM_TIMEZONE, reconcileGroupWeeklySessions, resolveActiveMeetingLinkForLesson } from '../services/zoomSessionStandardizer';
@@ -346,6 +353,17 @@ interface AppContextType {
   reportLanguage: AppLanguage;
   setReportLanguage: (lang: AppLanguage) => void;
   reportT: (ar: string, en: string, de?: string) => string;
+  // S7 (sixth pass): Lernstudio game results, synced P2P as their own
+  // collection (append-only by id, cap 200).
+  lernstudioGameResults: import('../types/lernstudio').LernstudioGameResult[];
+  // S12 (sixth pass): absent-names flag is report CONTENT, so it lives in
+  // the synced settings record — the setter below is the only writer.
+  showAbsentNamesInGroupReport: boolean;
+  setShowAbsentNamesInGroupReport: (show: boolean) => void;
+  // S11 (sixth pass): auto-backup schedule prefs, synced in the settings
+  // record. The backup blobs themselves stay per-device by design.
+  autoBackupPrefs: AutoBackupPrefs;
+  setAutoBackupPrefs: (prefs: AutoBackupPrefs) => void;
   accentColor: AccentColor;
   setAccentColor: (color: AccentColor) => void;
   t: (key: TranslationKey) => string;
@@ -540,7 +558,10 @@ interface AppContextType {
   activeLessonSession: ActiveLessonSession | null;
   // F7: the Backup Center's Undo needs to restore the active session too.
   setActiveLessonSession: React.Dispatch<React.SetStateAction<ActiveLessonSession | null>>;
-  startActiveLessonTimer: (lesson: Lesson) => void;
+  // G8: returns false when another lesson's timer session is already running
+  // (the existing session is kept, nothing is replaced); true when a session
+  // was (re)started for this lesson.
+  startActiveLessonTimer: (lesson: Lesson) => boolean;
   pauseActiveLessonTimer: () => void;
   resumeActiveLessonTimer: () => void;
   endActiveLessonTimer: () => void;
@@ -730,6 +751,34 @@ const AppContext = createContext<AppContextType | undefined>(undefined);
 let lessonSyncQueue: Promise<void> = Promise.resolve();
 let paymentSyncQueue: Promise<void> = Promise.resolve();
 
+// S11 (sixth pass): auto-backup schedule prefs live in four localStorage
+// keys (the mirror useAutomatedDailyBackup reads). Pure helpers so the
+// AppContext state initializer, the setter, and the inbound-settings
+// apply path all read/write the same keys the same way.
+export function readAutoBackupPrefsFromStorage(): AutoBackupPrefs {
+  try {
+    if (typeof window === 'undefined') return { ...DEFAULT_AUTO_BACKUP_PREFS };
+    return {
+      daily: localStorage.getItem('dl_auto_backup_daily') !== 'false',
+      weekly: localStorage.getItem('dl_auto_backup_weekly') !== 'false',
+      monthly: localStorage.getItem('dl_auto_backup_monthly') === 'true',
+      retention: Number(localStorage.getItem('dl_backup_retention')) || DEFAULT_AUTO_BACKUP_PREFS.retention
+    };
+  } catch {
+    return { ...DEFAULT_AUTO_BACKUP_PREFS };
+  }
+}
+
+export function writeAutoBackupPrefsToStorage(prefs: AutoBackupPrefs): void {
+  try {
+    if (typeof window === 'undefined') return;
+    localStorage.setItem('dl_auto_backup_daily', String(prefs.daily));
+    localStorage.setItem('dl_auto_backup_weekly', String(prefs.weekly));
+    localStorage.setItem('dl_auto_backup_monthly', String(prefs.monthly));
+    localStorage.setItem('dl_backup_retention', String(prefs.retention));
+  } catch {}
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any }> = ({ children, initialData }) => {
   // Ensure a clean fresh start on app initialization
 
@@ -803,6 +852,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   });
 
   const [pickerNamesVersion, setPickerNamesVersion] = useState<number>(0);
+
+  // Sixth-pass S1/S2/S4/S5/S6 (2026-12-07): version counters for the
+  // settings-record fields that live in localStorage, not React state.
+  // Each is bumped by the window-event listener below when its store
+  // changes, so the teacherSettingsRecord memo recomputes and the new
+  // record is re-sent in the next P2P delta (same pattern as
+  // pickerNamesVersion). mirrorProvider is state itself (initialised
+  // from the local cache, which the P2P receive path also writes).
+  const [prunedLessonIdsVersion, setPrunedLessonIdsVersion] = useState<number>(0);
+  const [homeworkDeletedVersion, setHomeworkDeletedVersion] = useState<number>(0);
+  const [dispatchedSentVersion, setDispatchedSentVersion] = useState<number>(0);
+  const [grainLibraryVersion, setGrainLibraryVersion] = useState<number>(0);
+  const [mirrorProvider, setMirrorProviderState] = useState<MirrorProvider | null>(() =>
+    getCachedMirrorProviderLocally()
+  );
 
   useEffect(() => {
     applyAccentToDocument(accentColor);
@@ -1065,6 +1129,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       }
     };
 
+    // Sixth-pass S1/S2/S4/S5/S6 (2026-12-07): the settings-record fields
+    // below live in localStorage, not React state — each writer
+    // dispatches a change event ONLY when its store actually changed
+    // (change-gated, so applying an already-known set received over P2P
+    // does not re-bump the revision and ping-pong the record back).
+    // The bump makes the settings memo recompute and the new record
+    // re-send in the next delta.
+    const bumpSettingsRecordForLocalChange = (bumpVersion: () => void) => {
+      bumpVersion();
+      bumpSettingsTimestamp();
+      bumpSyncRevision();
+    };
+    const handlePrunedLessonsChanged = () => {
+      bumpSettingsRecordForLocalChange(() => setPrunedLessonIdsVersion(v => v + 1));
+    };
+    const handleDispatchedSentChanged = () => {
+      bumpSettingsRecordForLocalChange(() => setDispatchedSentVersion(v => v + 1));
+    };
+    const handleGrainLibraryChanged = () => {
+      bumpSettingsRecordForLocalChange(() => setGrainLibraryVersion(v => v + 1));
+    };
+    const handleMirrorProviderChanged = (evt: Event) => {
+      const next = (evt as CustomEvent)?.detail?.provider;
+      if (next === 'youtube' || next === 'dailymotion' || next === 'both') {
+        setMirrorProviderState(next as MirrorProvider);
+        bumpSettingsTimestamp();
+        bumpSyncRevision();
+      }
+    };
+
     const handleRecordPurged = (evt: Event) => {
       const detail = (evt as CustomEvent)?.detail;
       if (!detail || !detail.id || !detail.type) return;
@@ -1083,11 +1177,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     window.addEventListener('gluck-ai-backgrounds-mutated', handleAiBgMutated);
     window.addEventListener('gluck-local-data-mutated', handleLocalDataMutated);
     window.addEventListener('gluck-record-purged', handleRecordPurged);
+    window.addEventListener(PRUNED_LESSON_IDS_CHANGED_EVENT, handlePrunedLessonsChanged);
+    window.addEventListener('gluck_whatsapp_dispatched', handleDispatchedSentChanged);
+    window.addEventListener('gluck_morning_reminder_sent', handleDispatchedSentChanged);
+    window.addEventListener('gluck_payment_reminder_sent', handleDispatchedSentChanged);
+    window.addEventListener(GRAIN_LIBRARY_CHANGED_EVENT, handleGrainLibraryChanged);
+    window.addEventListener(MIRROR_PROVIDER_CHANGED_EVENT, handleMirrorProviderChanged);
     return () => {
       window.removeEventListener('gluck-sidebar-nav-updated', handleSidebarUpdated);
       window.removeEventListener('gluck-ai-backgrounds-mutated', handleAiBgMutated);
       window.removeEventListener('gluck-local-data-mutated', handleLocalDataMutated);
       window.removeEventListener('gluck-record-purged', handleRecordPurged);
+      window.removeEventListener(PRUNED_LESSON_IDS_CHANGED_EVENT, handlePrunedLessonsChanged);
+      window.removeEventListener('gluck_whatsapp_dispatched', handleDispatchedSentChanged);
+      window.removeEventListener('gluck_morning_reminder_sent', handleDispatchedSentChanged);
+      window.removeEventListener('gluck_payment_reminder_sent', handleDispatchedSentChanged);
+      window.removeEventListener(GRAIN_LIBRARY_CHANGED_EVENT, handleGrainLibraryChanged);
+      window.removeEventListener(MIRROR_PROVIDER_CHANGED_EVENT, handleMirrorProviderChanged);
     };
   }, []);
 
@@ -1205,6 +1311,82 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   const reportT = useCallback((ar: string, en: string, de?: string): string => {
     return reportLanguage === 'ar' ? ar : reportLanguage === 'de' ? (de || en) : en;
   }, [reportLanguage]);
+
+  // S7 (sixth pass): Lernstudio game results, synced P2P as their own
+  // collection (append-only by id, cap 200). Initialised from boot data,
+  // refreshed from storage on mount, and kept live by the event
+  // recordLernstudioGameResult dispatches after every recorded game.
+  const [lernstudioGameResults, setLernstudioGameResults] = useState<LernstudioGameResult[]>(() => {
+    const saved = initialData[LERNSTUDIO_GAME_RESULTS_STORAGE_KEY];
+    return Array.isArray(saved)
+      ? saved.filter((r: any) => r && typeof r.id === 'string' && typeof r.setId === 'string')
+      : [];
+  });
+  const lernstudioGameResultsRef = useRef<LernstudioGameResult[]>(lernstudioGameResults);
+  useEffect(() => {
+    lernstudioGameResultsRef.current = lernstudioGameResults;
+  }, [lernstudioGameResults]);
+  useEffect(() => {
+    let cancelled = false;
+    loadLernstudioGameResults()
+      .then((res) => { if (!cancelled) setLernstudioGameResults(res); })
+      .catch(() => {});
+    const handler = (evt: Event) => {
+      const next = (evt as CustomEvent)?.detail?.results;
+      if (Array.isArray(next)) {
+        setLernstudioGameResults(next);
+        autoSyncEngine.notifyMutation('lernstudioGameResults', 'local_game_result');
+      }
+    };
+    window.addEventListener('gluck-lernstudio-game-results-updated', handler);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('gluck-lernstudio-game-results-updated', handler);
+    };
+  }, []);
+
+  // S12 (sixth pass): the absent-names flag is report CONTENT, so it is
+  // owned here and synced in the settings record. The old per-device
+  // localStorage key stays as the local mirror (and the migration source
+  // for devices that set it before this change). The setter is the only
+  // writer; inbound settings apply through saveMergedData, not this.
+  const [showAbsentNamesInGroupReport, setShowAbsentNamesInGroupReportState] = useState<boolean>(() => {
+    try {
+      const saved = typeof window !== 'undefined'
+        ? localStorage.getItem('dl_show_absent_names_in_group_report')
+        : null;
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const setShowAbsentNamesInGroupReport = useCallback((show: boolean) => {
+    setShowAbsentNamesInGroupReportState(show);
+    try {
+      localStorage.setItem('dl_show_absent_names_in_group_report', String(show));
+    } catch {}
+    bumpSettingsTimestamp();
+    bumpSyncRevision();
+  }, [bumpSettingsTimestamp, bumpSyncRevision]);
+
+  // S11 (sixth pass): auto-backup schedule prefs, owned here and synced in
+  // the settings record. The backup BLOBS stay per-device by design — only
+  // these four values travel. The localStorage keys stay as the local
+  // mirror (useAutomatedDailyBackup still reads them directly).
+  const [autoBackupPrefs, setAutoBackupPrefsState] = useState<AutoBackupPrefs>(() => {
+    return readAutoBackupPrefsFromStorage();
+  });
+  const setAutoBackupPrefs = useCallback((prefs: AutoBackupPrefs) => {
+    const next: AutoBackupPrefs = {
+      ...DEFAULT_AUTO_BACKUP_PREFS,
+      ...prefs,
+      retention: Math.max(1, Math.floor(Number(prefs?.retention) || DEFAULT_AUTO_BACKUP_PREFS.retention))
+    };
+    setAutoBackupPrefsState(next);
+    writeAutoBackupPrefsToStorage(next);
+    bumpSettingsTimestamp();
+    bumpSyncRevision();
+  }, [bumpSettingsTimestamp, bumpSyncRevision]);
 
   
   // Initial state for fresh start with duplicate ID sanitization
@@ -3296,6 +3478,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             [alertKey]: true,
             [`${lesson.id}_${lesson.date}_30m`]: true
           }));
+          // S8 (sixth pass): the alerts map is in the synced settings
+          // record — a newly fired alert must re-stamp it, or the peer
+          // never learns this lesson was already alerted and fires too.
+          bumpSettingsTimestamp();
+          bumpSyncRevision();
 
           const studentOrGroupName = lesson.studentName || (lesson.groupName && lesson.groupName !== 'Quick Lesson' ? lesson.groupName : '') || lesson.title || _t('الحصّة', 'Lesson', 'Lektion');
           const titleText = language === 'ar'
@@ -3330,7 +3517,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     checkUpcomingLessonsAlerts();
     const interval = setInterval(checkUpcomingLessonsAlerts, 20000);
     return () => clearInterval(interval);
-  }, [lessons, profile.enableLessonAlerts, profile.enableBrowserPush, notifiedLessonAlerts, notificationSettings.masterEnabled, notificationSettings.lessonReminder.enabled, language]);
+  }, [lessons, profile.enableLessonAlerts, profile.enableBrowserPush, notifiedLessonAlerts, notificationSettings.masterEnabled, notificationSettings.lessonReminder.enabled, language, bumpSettingsTimestamp, bumpSyncRevision]);
 
   // Auto-sync recurring group schedules directly into calendar (#27 Set optimization)
   useEffect(() => {
@@ -10735,7 +10922,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // backup functions can list them in useCallback deps without a TDZ
   // crash — they must be declared before the functions that depend on them.
 
-  const startActiveLessonTimer = useCallback((lesson: Lesson) => {
+  const startActiveLessonTimer = useCallback((lesson: Lesson): boolean => {
+    // G8 (sixth-pass 2026-12-07): the active-lesson session is a singleton
+    // — starting lesson B while lesson A is running used to replace A's
+    // session outright, discarding A's accumulated seconds, while A stayed
+    // `in_progress` with no session (and re-opening A auto-started a fresh
+    // 0:00 timer). REFUSE instead: keep the existing session untouched and
+    // tell the caller (return value) so it can warn. The teacher ends or
+    // pauses A first; B stays `in_progress` (the caller marks that) and its
+    // timer starts when B's control modal is opened with no session running
+    // (LessonControlModal auto-start effect). Restarting the SAME lesson's
+    // timer is still allowed.
+    if (activeLessonSession && activeLessonSession.lessonId !== lesson.id) {
+      console.warn(
+        `[G8] startActiveLessonTimer refused: lesson ${activeLessonSession.lessonId} already has a running timer session; ` +
+        `not starting a second session for lesson ${lesson.id}. End or pause the first lesson first.`
+      );
+      return false;
+    }
     const startTimeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const now = bumpSettingsTimestamp();
     const targetGroup = groups.find(g => g.id === lesson.groupId);
@@ -10760,7 +10964,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setActiveLessonSession(session);
     updateLesson(lesson.id, { status: 'in_progress' });
     bumpSyncRevision();
-  }, [bumpSettingsTimestamp, bumpSyncRevision, groups, profile, updateLesson]);
+    return true;
+  }, [activeLessonSession, bumpSettingsTimestamp, bumpSyncRevision, groups, profile, updateLesson]);
 
   const pauseActiveLessonTimer = useCallback(() => {
     if (!activeLessonSession || !activeLessonSession.isRunning) return;
@@ -10885,6 +11090,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const pickerNamesList = readMergedPickerNames().names ?? undefined;
     const prunedIdsSet = getPrunedLessonIds();
     const prunedLessonIds = prunedIdsSet.size > 0 ? Array.from(prunedIdsSet) : undefined;
+    // S2 (sixth-pass 2026-12-07): homework delete tombstones — the
+    // deleted-ids set plus the manual-delete set (a manual delete marks
+    // both), and the revoked short ids. Union-merged on the peer.
+    const deletedHwIds = new Set<string>([
+      ...getDeletedAssignmentIds(),
+      ...getManualDeletedAssignmentIds()
+    ]);
+    const deletedHomeworkIds = deletedHwIds.size > 0 ? Array.from(deletedHwIds) : undefined;
+    const revokedShortIdsSet = getRevokedShortIdsLocally();
+    const revokedShortIds = revokedShortIdsSet.size > 0 ? Array.from(revokedShortIdsSet) : undefined;
+    // S5: dispatch / morning / payment-reminder "sent" markers.
+    const sentState = collectDispatchedSentState();
+    const dispatchedSentState = Object.keys(sentState).length > 0 ? sentState : undefined;
+    // S6: Grain library removals + group-learning records.
+    const removedGrainIds = loadRemovedGrainLibraryIds();
+    const grainRemovedLibraryIds = removedGrainIds.length > 0 ? removedGrainIds : undefined;
+    const grainLearning = loadGrainGroupLearningRecords();
+    const grainGroupLearningRecords = grainLearning.length > 0 ? grainLearning : undefined;
 
     return {
       id: 'singleton_teacher_settings',
@@ -10899,6 +11122,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       inspirationMessages,
       pickerNames: pickerNamesList,
       prunedLessonIds,
+      deletedHomeworkIds,
+      revokedShortIds,
+      // S4: the teacher's chosen mirror provider (Firestore stays
+      // authoritative when reachable; this is the offline P2P fallback).
+      mirrorProvider: mirrorProvider ?? undefined,
+      dispatchedSentState,
+      grainRemovedLibraryIds,
+      grainGroupLearningRecords,
       theme,
       accentColor,
       reportLanguage,
@@ -10908,6 +11139,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         session: activeLessonSession || null,
         updatedAt: activeLessonSessionUpdatedAtRef.current || activeLessonSession?.updatedAt || 0
       },
+      // S8: union-merged by mergeTeacherSettings — both devices firing
+      // the same 30-min alert is the bug this closes.
+      notifiedLessonAlerts: Object.keys(notifiedLessonAlerts).length > 0 ? notifiedLessonAlerts : undefined,
+      // S12: report content, not a device preference.
+      showAbsentNamesInGroupReport,
+      // S11: schedule prefs only — backup blobs stay per-device by design.
+      autoBackupDaily: autoBackupPrefs.daily,
+      autoBackupWeekly: autoBackupPrefs.weekly,
+      autoBackupMonthly: autoBackupPrefs.monthly,
+      autoBackupRetention: autoBackupPrefs.retention,
       recentlyDeleted,
       dismissedDashboardLessons: dismissedDashboardLessonIds,
       updatedAt: settingsUpdatedAtRef.current,
@@ -10927,9 +11168,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     bottomNavOrder,
     sidebarNavOrder,
     pickerNamesVersion,
+    prunedLessonIdsVersion,
+    homeworkDeletedVersion,
+    dispatchedSentVersion,
+    grainLibraryVersion,
+    mirrorProvider,
     activeLessonSession,
     recentlyDeleted,
     dismissedDashboardLessonIds,
+    notifiedLessonAlerts,
+    showAbsentNamesInGroupReport,
+    autoBackupPrefs,
     syncState?.localDeviceId
   ]);
 
@@ -11004,6 +11253,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     };
     const handleHomeworkDeleted = () => {
       autoSyncEngine.notifyMutation('homeworkAssignments', 'local_hw_delete');
+      // S2 (sixth-pass 2026-12-07): a delete also changes the settings
+      // record (deletedHomeworkIds / revokedShortIds tombstones) — bump
+      // it so the tombstones travel in the next delta, not just the
+      // (already absent) assignment list.
+      setHomeworkDeletedVersion(v => v + 1);
+      bumpSettingsTimestamp();
+      bumpSyncRevision();
     };
     window.addEventListener('glueck-homework-sync-updated', handleHomeworkMutated);
     window.addEventListener('gluck-homework-deleted', handleHomeworkDeleted);
@@ -11133,7 +11389,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           originRevision: b.originRevision || 1
         };
       });
-      
+
+      // S7 (sixth pass): Lernstudio game results travel as their own
+      // collection — append-only by id, capped at 200 per device.
+      // playedAt is the record's timestamp (no separate updatedAt).
+      const localGameResults = lernstudioGameResultsRef.current || [];
+      data.lernstudioGameResults = localGameResults.map((r: any) => ({
+        ...r,
+        updatedAt: typeof r.playedAt === 'number' ? r.playedAt : Date.now(),
+        originDeviceId: r.originDeviceId || localDeviceId,
+        originPlatform: r.originPlatform || localPlatform,
+        originRevision: r.originRevision || syncRevisionRef.current || 1
+      }));
+
+      // S10 (sixth pass): downloaded-files registry METADATA only — the
+      // peer lists what exists, it cannot open the file (the device-local
+      // URI / path / preview are stripped by toDownloadedFileSyncMeta).
+      const localDownloaded = getDownloadedFilesRegistry();
+      data.downloadedFiles = localDownloaded
+        .map((rec: any) => {
+          const meta = toDownloadedFileSyncMeta(rec);
+          if (!meta) return null;
+          return {
+            ...meta,
+            originDeviceId: localDeviceId,
+            originRevision: syncRevisionRef.current || 1
+          };
+        })
+        .filter(Boolean);
+
       return data;
     },
     getSyncState: () => syncStateRef.current as SyncStateMetadata,
@@ -11371,6 +11655,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           await storage.setItem('glueck_grain_recording_matches_v1', cleaned);
           break;
         }
+        case 'lernstudioGameResults': {
+          // S7 (sixth pass): append-only union by id, cap 200 — the merge
+          // helper keeps the newest 200 by playedAt. Persisted + state so
+          // the next outbound delta carries the union back.
+          const stored = (await storage.getItem<any[]>(LERNSTUDIO_GAME_RESULTS_STORAGE_KEY)) || [];
+          const mergedResults = mergeLernstudioGameResults(stored, Array.isArray(data) ? data : []);
+          await storage.setItem(LERNSTUDIO_GAME_RESULTS_STORAGE_KEY, mergedResults);
+          lernstudioGameResultsRef.current = mergedResults;
+          setLernstudioGameResults(mergedResults);
+          break;
+        }
+        case 'downloadedFiles': {
+          // S10 (sixth pass): metadata-only union — a local entry always
+          // wins for its own id (it carries the real on-disk URI); new
+          // peer entries arrive as remoteOnly list entries. The save
+          // broadcasts 'gluck_downloaded_files_updated' so the list UI
+          // refreshes.
+          const current = getDownloadedFilesRegistry();
+          const mergedRegistry = mergeDownloadedFilesMetadata(current, Array.isArray(data) ? data : []);
+          await saveDownloadedFilesRegistry(mergedRegistry);
+          break;
+        }
         case 'settings': {
           if (Array.isArray(data) && data.length > 0) {
             const incoming = data[0] as TeacherSettingsRecord;
@@ -11413,6 +11719,48 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               setReportLanguageState(incoming.reportLanguage);
               await storage.setItem('dl_report_language', incoming.reportLanguage);
               settingsKeys.push('dl_report_language');
+            }
+            if (incoming?.notifiedLessonAlerts && typeof incoming.notifiedLessonAlerts === 'object') {
+              // S8: union-merge by lesson key — an alert fired on the peer
+              // suppresses the duplicate here. Applied without a settings
+              // bump: this is receipt, not a local change.
+              const mergedAlerts = {
+                ...notifiedLessonAlertsRef.current,
+                ...incoming.notifiedLessonAlerts
+              };
+              notifiedLessonAlertsRef.current = mergedAlerts;
+              setNotifiedLessonAlerts(mergedAlerts);
+              await storage.setItem('dl_notified_lesson_alerts', mergedAlerts);
+              settingsKeys.push('dl_notified_lesson_alerts');
+            }
+            if (typeof incoming?.showAbsentNamesInGroupReport === 'boolean') {
+              // S12: report content — the peer's newer choice wins.
+              setShowAbsentNamesInGroupReportState(incoming.showAbsentNamesInGroupReport);
+              try {
+                localStorage.setItem('dl_show_absent_names_in_group_report', String(incoming.showAbsentNamesInGroupReport));
+              } catch {}
+            }
+            if (
+              typeof incoming?.autoBackupDaily === 'boolean' ||
+              typeof incoming?.autoBackupWeekly === 'boolean' ||
+              typeof incoming?.autoBackupMonthly === 'boolean' ||
+              typeof incoming?.autoBackupRetention === 'number'
+            ) {
+              // S11: schedule prefs only — the blobs stay per-device.
+              // Fallback reads the localStorage mirror (not the state
+              // captured by this memo's closure) when the peer sent a
+              // partial record.
+              const currentPrefs = readAutoBackupPrefsFromStorage();
+              const nextPrefs: AutoBackupPrefs = {
+                daily: typeof incoming.autoBackupDaily === 'boolean' ? incoming.autoBackupDaily : currentPrefs.daily,
+                weekly: typeof incoming.autoBackupWeekly === 'boolean' ? incoming.autoBackupWeekly : currentPrefs.weekly,
+                monthly: typeof incoming.autoBackupMonthly === 'boolean' ? incoming.autoBackupMonthly : currentPrefs.monthly,
+                retention: typeof incoming.autoBackupRetention === 'number' && Number.isFinite(incoming.autoBackupRetention)
+                  ? Math.max(1, Math.floor(incoming.autoBackupRetention))
+                  : currentPrefs.retention
+              };
+              setAutoBackupPrefsState(nextPrefs);
+              writeAutoBackupPrefsToStorage(nextPrefs);
             }
             if (Array.isArray(incoming?.mobileBottomNavOrder) && incoming.mobileBottomNavOrder.length > 0) {
               const filtered = incoming.mobileBottomNavOrder.filter(id => DEFAULT_BOTTOM_NAV_ORDER.includes(id));
@@ -11476,6 +11824,71 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                 dismissedLessonIds: dismissedDashboardLessonIds || [],
                 forceRun: true
               });
+            }
+            // S2 (sixth-pass 2026-12-07): homework delete tombstones.
+            // The incoming record is already the union-merged one
+            // (mergeTeacherSettings), so applying it drops the peer's
+            // deleted assignments here too. Marking the ids deleted
+            // makes every reader (incl. getLocalData) filter them out;
+            // the stored list is also rewritten so the raw copy is gone.
+            if (Array.isArray(incoming?.deletedHomeworkIds) && incoming.deletedHomeworkIds.length > 0) {
+              const tombstoned = incoming.deletedHomeworkIds.filter((id: any) => typeof id === 'string' && id);
+              if (tombstoned.length > 0) {
+                for (const id of tombstoned) markAssignmentDeletedLocally(id);
+                const remaining = getLocalAssignments().filter(
+                  (a: any) => a && a.id && !tombstoned.includes(a.id) && !tombstoned.includes(sanitizeDocId(a.id))
+                );
+                writeLocalAssignmentsForScope(remaining as any);
+                await storage.setItem(getAssignmentsStorageKey(), remaining);
+                setHomeworkDeletedVersion(v => v + 1);
+                setExternalDataVersion(v => v + 1);
+              }
+            }
+            if (Array.isArray(incoming?.revokedShortIds) && incoming.revokedShortIds.length > 0) {
+              let revokedAny = false;
+              for (const shortId of incoming.revokedShortIds) {
+                if (typeof shortId === 'string' && shortId) {
+                  markShortIdRevokedLocally(shortId);
+                  revokedAny = true;
+                }
+              }
+              if (revokedAny) setHomeworkDeletedVersion(v => v + 1);
+            }
+            // S4: the peer's chosen mirror provider — cache it locally
+            // so this device resolves recordings to the chosen provider
+            // when Firestore is unreachable. Firestore stays
+            // authoritative when readable (loadMirrorProvider).
+            if (
+              incoming?.mirrorProvider === 'youtube' ||
+              incoming?.mirrorProvider === 'dailymotion' ||
+              incoming?.mirrorProvider === 'both'
+            ) {
+              cacheMirrorProviderLocally(incoming.mirrorProvider);
+              setMirrorProviderState(incoming.mirrorProvider);
+            }
+            // S5: dispatch / morning / payment-reminder "sent" markers.
+            // restoreDispatchedSentState merges (never clobbers a newer
+            // local marker) and returns the keys it actually wrote.
+            if (incoming?.dispatchedSentState && typeof incoming.dispatchedSentState === 'object') {
+              const written = restoreDispatchedSentState(incoming.dispatchedSentState as Record<string, string>);
+              if (written.length > 0) setDispatchedSentVersion(v => v + 1);
+              // P17 second half: prune per-date markers older than
+              // ~90 days on receipt too, so the synced set cannot grow
+              // unboundedly behind the pruned sender.
+              pruneStaleDispatchedSentState();
+            }
+            // S6: Grain library removals + group-learning records. The
+            // incoming lists are already the merged unions
+            // (mergeTeacherSettings); the apply helpers dispatch the
+            // change event (which bumps the settings revision) only
+            // when the stored content actually changed.
+            if (Array.isArray(incoming?.grainRemovedLibraryIds) && incoming.grainRemovedLibraryIds.length > 0) {
+              addRemovedGrainLibraryIds(
+                incoming.grainRemovedLibraryIds.filter((id: any) => typeof id === 'string' && id)
+              );
+            }
+            if (Array.isArray(incoming?.grainGroupLearningRecords) && incoming.grainGroupLearningRecords.length > 0) {
+              saveGrainGroupLearningRecords(incoming.grainGroupLearningRecords as any);
             }
             if (incoming?.dismissedDashboardLessons) {
               await storage.setItem('dl_dismissed_dashboard_lessons', incoming.dismissedDashboardLessons);
@@ -11636,6 +12049,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         reportLanguage,
         setReportLanguage,
         reportT,
+        lernstudioGameResults,
+        showAbsentNamesInGroupReport,
+        setShowAbsentNamesInGroupReport,
+        autoBackupPrefs,
+        setAutoBackupPrefs,
         accentColor,
         setAccentColor,
         t,
@@ -11903,22 +12321,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     getHistoricalPayments, getNotesForClass, getNotesForLesson, getNotesForStudent, getPendingOutbox, getSyncHistory, hodActionPlans, hodComplaints,
     hodStudents, hodVisits, importBackupFile, inspirationMessages, inspirationSettings, isAddGroupModalOpen, isAddLessonModalOpen, isAddQuickLessonModalOpen,
     isAddStudentModalOpen, isBackupModalOpen, isControlModalOpen, isGlobalSearchOpen, isRecentlyDeletedModalOpen, isReorderBottomNavOpen, isStartLessonNowModalOpen, isSyncReady,
-    language, lastBackupTime, lernstudioSets, activeLernstudioSets, markAllFinanceNotificationsAsRead, markAllNotificationsRead, markCyclePaymentNotYet, markCyclePaymentPaid, markFinanceNotificationAsRead,
+    language, lastBackupTime, lernstudioSets, lernstudioGameResults, activeLernstudioSets, markAllFinanceNotificationsAsRead, markAllNotificationsRead, markCyclePaymentNotYet, markCyclePaymentPaid, markFinanceNotificationAsRead,
     markNotificationRead, moveStudent, moveStudentsBulk, notificationSettings, openLessonControl, pauseActiveLessonTimer, pendingScheduledNotifications, performBackup,
     permanentlyDeleteItem, previewInvalidBiweeklyAutoLessons, profile, purgeOrphanedRecords, rebuildNotificationSchedules, recentlyDeleted, reconcileGroupSessionsState, recordAdvancePayment,
     recordPayment, rediscoverPeers, refreshCalendarAndDashboard, refreshPendingScheduledNotifications, regeneratePin, registerFinanceActivity, reportLanguage, reportT,
     resetBottomNavOrder, restoreDefaultInspirationMessages, restoreItem, resumeActiveLessonTimer, roomState, saveLernstudioSet, saveLessonReport, selectedLesson,
-    setAccentColor, setActiveLessonSession, setActiveTab, setAutoSyncEnabled, setBottomNavOrder, setCertificates, setCustomAiBackgrounds, setDismissedDashboardLessonIds, setFinanceAccounts, setFinanceCategories, setFinanceInstallments, setFinanceNotifications,
+    setAccentColor, setActiveLessonSession, setActiveTab, setAutoBackupPrefs, setAutoSyncEnabled, setBottomNavOrder, setCertificates, setCustomAiBackgrounds, setDismissedDashboardLessonIds, setFinanceAccounts, setFinanceCategories, setFinanceInstallments, setFinanceNotifications,
     setFinanceRecurring, setFinanceTransactions, setGrainRecordingMatches, setGroupWeeklySessions, setGroups, setHodActionPlans, setHodComplaints, setHodStudents,
     setHodVisits, setInspirationMessages, setInspirationSettings, setIsAddGroupModalOpen, setIsAddLessonModalOpen, setIsAddQuickLessonModalOpen, setIsAddStudentModalOpen, setIsBackupModalOpen,
     setIsGlobalSearchOpen, setIsRecentlyDeletedModalOpen, setIsReorderBottomNavOpen, setIsStartLessonNowModalOpen, setLanguage, setLernstudioSets, setLessonSessionNumberAnchor, setLessons,
-    setNotificationSettings, setNotifications, setPayments, setProfile, setReportLanguage, setRecentlyDeletedState, setSchoolNotes, setSelectedLesson, setSidebarNavOrder, setStudents,
+    setNotificationSettings, setNotifications, setPayments, setProfile, setReportLanguage, setRecentlyDeletedState, setSchoolNotes, setSelectedLesson, setShowAbsentNamesInGroupReport, setSidebarNavOrder, setStudents,
     setTheme, setTodos, setZoomMeetingHistory, setZoomMeetingRecords, sidebarNavOrder, snoozeLessonAlarm, snoozedLessonAlarmMap, startActiveLessonTimer, startHosting,
     syncAllPeers, syncDataSource, syncState, t, theme, toggleFavoriteInspirationMessage, toggleQuickPaymentStatus, toggleStudentPaymentStatus,
     toggleTheme, toggleTodo, triggerLessonAlarm, triggerSync, triggerToast, unpairPeer, updateCertificate, updateFinanceAccount,
     updateFinanceCategory, updateFinanceInstallment, updateFinanceNotification, updateFinanceRecurring, updateFinanceTransaction, updateFullLessonsStorage, updateFullPaymentsStorage, updateFullStudentsStorage,
     updateGroup, updateInspirationMessage, updateInspirationSettings, updateLesson, updateLessonPaymentStatus, updateNotificationSettings, updateProfile, updateSchoolNote,
     updateStudent, updateStudentCertificateName, updateStudentCertificateNamesBulk, updateStudentPaymentPlan, updateTodo, uploadStudentDocument, verifyBackupIntegrity,
+    autoBackupPrefs, showAbsentNamesInGroupReport,
   ]);
 
   return (

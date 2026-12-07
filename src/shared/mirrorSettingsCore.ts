@@ -24,7 +24,11 @@
  * - The RUNNER writes `dailymotionPlayerId`; the app NEVER writes it.
  * - The Settings picker writes ONLY `provider` (+ `ownerUid` + `updatedAt`)
  *   with merge, so it can never clobber the runner-owned player id.
- * - Missing / invalid doc → default provider `dailymotion`.
+ * - Missing / invalid doc → default provider `youtube` (Server 1).
+ *   S4 (sixth-pass 2026-12-07): the old default was `dailymotion`, but
+ *   Dailymotion has been account-blocked with 403 since 2026-12-05, so
+ *   an offline / denied read silently resolved every recording URL to
+ *   the dead provider. YouTube is Server 1 and the safe fallback.
  *
  * No Firebase import in this core at all — the Firestore read/write
  * live in the client wrapper (mirrorSettings.ts), so importing this
@@ -37,7 +41,7 @@ export type MirrorProvider = 'youtube' | 'dailymotion' | 'both';
 export const MIRROR_SETTINGS_COLLECTION = 'mirror_settings';
 export const MIRROR_SETTINGS_DOC = 'provider';
 
-export const DEFAULT_MIRROR_PROVIDER: MirrorProvider = 'dailymotion';
+export const DEFAULT_MIRROR_PROVIDER: MirrorProvider = 'youtube';
 
 export interface MirrorSettings {
   provider: MirrorProvider;
@@ -69,7 +73,7 @@ export interface SaveMirrorProviderOverrides {
   updatedAt?: unknown;
 }
 
-function isMirrorProvider(value: unknown): value is MirrorProvider {
+export function isMirrorProvider(value: unknown): value is MirrorProvider {
   return value === 'youtube' || value === 'dailymotion' || value === 'both';
 }
 

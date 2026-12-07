@@ -1088,7 +1088,7 @@ export default function App() {
         'hod_german_students', 'hod_complaints', 'hod_student_action_plans', 'hod_visit_records', 'hod_visit_records_migrated_v1',
         'dl_school_notes', 'dl_finance_accounts', 'dl_finance_categories', 'dl_finance_transactions',
         'dl_finance_recurring', 'dl_finance_installments', 'dl_finance_notifications',
-        'dl_lernstudio_sets',
+        'dl_lernstudio_sets', 'dl_lernstudio_game_results',
         'dl_settings', 'dl_sync_state',
         ...ZOOM_STORAGE_KEYS
       ];

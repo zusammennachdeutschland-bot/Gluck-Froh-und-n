@@ -5,7 +5,7 @@ import { Lesson, Student, TeacherProfile, LessonReport } from '../types';
 import { useApp } from '../context/AppContext';
 import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay } from '../utils/phoneUtils';
 import { getTeacherArabicName } from '../utils/teacherUtils';
-import { formatTimeDisplay, parseLocalDate, getLocalDateStr } from '../utils/timeUtils';
+import { formatTimeDisplay, parseLocalDate, getLocalDateStr, formatLocalTimeCompact } from '../utils/timeUtils';
 import { isLikelyFemaleStudent, getStudentRoleLabel, getArabicAttendanceString } from '../utils/genderUtils';
 import { calculateSequentialSessionNumber, resolveLessonCycleNumber, resolveTaughtTodayTopic, resolveStudentReportAttendance, resolveReportHomework, resolvePreviousHomeworkStatusText, stripAbsentStudentGradesFromReport } from '../utils/lessonUtils';
 import { getTimeBasedGreeting, getCairoHour } from '../utils/greetingUtils';
@@ -19,7 +19,7 @@ import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
 import { recordStudentReportDispatched, isStudentReportDispatched } from '../utils/whatsappQueueUtils';
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
-import { appendParentPortalLinkLine, buildParentPortalLinkForStudent, createParentPortalToken, PARENT_PORTAL_TOKEN_MAP_KEY } from '../shared/parentPortalService';
+import { appendParentPortalLinkLine, buildParentPortalLinkForStudent, createParentPortalToken, PARENT_PORTAL_TOKEN_MAP_KEY, refreshLocalParentPortalTokensFromFirestore } from '../shared/parentPortalService';
 import { buildParentPortalLink, getFamilyStudentIds, type ParentPortalTokenDoc } from '../shared/parentPortalToken';
 import { getVercelPublicDomain } from '../shared/firebaseCloudSync';
 import { useParentPortalTokens } from '../hooks/useParentPortalTokens';
@@ -154,7 +154,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   onSaveReport,
   onBackToReport
 }) => {
-  const { students, groups, lessons, certificates, getFullLessonsSnapshot, updateLesson, saveLessonReport, _t, language, t, reportLanguage, reportT } = useApp();
+  const { students, groups, lessons, certificates, getFullLessonsSnapshot, updateLesson, saveLessonReport, _t, language, t, reportLanguage, reportT, showAbsentNamesInGroupReport, setShowAbsentNamesInGroupReport } = useApp();
   const { assignments: syncedAssignments, submissions: syncedSubmissions, currentOwnerUid } = useSyncedHomeworkData();
   const [copied, setCopied] = useState(false);
   const [showGroupProfile, setShowGroupProfile] = useState(false);
@@ -588,11 +588,12 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   );
   // Mirror provider (Dailymotion mirror, 2026-12-05): which provider's
   // URL the resolved links carry — loaded once on mount from
-  // mirror_settings (default 'dailymotion'; 'both' maps to Dailymotion
-  // for the single link — see resolveMirrorPrimaryProvider). A failed
-  // load keeps the default; the report never breaks on settings.
+  // mirror_settings (default 'youtube', Server 1 — S4, sixth-pass
+  // 2026-12-07; 'both' maps to YouTube for the single link — see
+  // resolveMirrorPrimaryProvider). A failed load keeps the default;
+  // the report never breaks on settings.
   const [mirrorPrimaryProvider, setMirrorPrimaryProvider] = useState<'youtube' | 'dailymotion'>(
-    'dailymotion'
+    'youtube'
   );
   useEffect(() => {
     let cancelled = false;
@@ -796,14 +797,10 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     };
   }, [lesson.id, lesson.grainMeta, selectedMultiLessonIds, candidateStudentOrGroupLessons]);
 
-  const [showAbsentNamesInGroupReport, setShowAbsentNamesInGroupReport] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem('dl_show_absent_names_in_group_report');
-      return saved === null ? true : saved === 'true';
-    } catch {
-      return true;
-    }
-  });
+  // S12 (sixth pass): the absent-names flag is report CONTENT, so it is
+  // owned by AppContext and synced in the settings record — the same
+  // group report built on either paired device now lists the same names.
+  // (The old per-device localStorage key stays as the local mirror.)
 
   // Local student attendance state for real-time toggling & syncing
   const [localAttendance, setLocalAttendance] = useState<Record<string, 'present' | 'late' | 'absent'>>(() => {
@@ -2188,6 +2185,11 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
   };
 
   const handleWhatsAppSendInner = async (target?: 'parent' | 'group' | 'student') => {
+    // S9 (sixth pass): refresh the local portal-token map from Firestore
+    // at send time (throttled, silent on failure) — a token created or
+    // regenerated on the paired device must not be missing from this send
+    // just because the management page was never opened here.
+    await refreshLocalParentPortalTokensFromFirestore();
     persistRecordings(undefined, undefined, finalGeneratedText);
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -2218,7 +2220,12 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       try {
         await saveToPhoneSubfolderAndRegister({
           title: `تقرير طالب (واتساب): ${activeStudent?.name || 'طالب'}`,
-          fileName: `Student_Report_${activeStudent?.name || 'Student'}_${lesson.date || getLocalDateStr()}.txt`,
+          // G6 (sixth-pass 2026-12-07, F9 residual): date-only names collide
+          // when the same report is sent twice — the second file overwrites
+          // the first on disk while both registry entries still point at
+          // the same path. Same `formatLocalTimeCompact()` fix as the
+          // payment notice / backup names.
+          fileName: `Student_Report_${activeStudent?.name || 'Student'}_${lesson.date || getLocalDateStr()}_${formatLocalTimeCompact()}.txt`,
           category: 'parent_reports',
           actionType: 'whatsapp',
           format: 'txt',
@@ -2290,7 +2297,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       try {
         await saveToPhoneSubfolderAndRegister({
           title: `تقرير مجموعة مجمع (واتساب): ${lesson.groupName || lesson.title || 'مجموعة'}`,
-          fileName: `Group_Report_${lesson.groupName || lesson.title || 'Group'}_${lesson.date || getLocalDateStr()}.txt`,
+          fileName: `Group_Report_${lesson.groupName || lesson.title || 'Group'}_${lesson.date || getLocalDateStr()}_${formatLocalTimeCompact()}.txt`,
           category: 'parent_reports',
           actionType: 'whatsapp',
           format: 'txt',
@@ -2351,7 +2358,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     try {
       await saveToPhoneSubfolderAndRegister({
         title: `تقرير ولي أمر (واتساب): ${activeStudent?.name || lesson.groupName || 'طالب'}`,
-        fileName: `Parent_Report_${activeStudent?.name || 'Student'}_${lesson.date || getLocalDateStr()}.txt`,
+        fileName: `Parent_Report_${activeStudent?.name || 'Student'}_${lesson.date || getLocalDateStr()}_${formatLocalTimeCompact()}.txt`,
         category: 'parent_reports',
         actionType: 'whatsapp',
         format: 'txt',
@@ -2642,9 +2649,6 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                       const checked = e.target.checked;
                       setShowAbsentNamesInGroupReport(checked);
                       setIsManualEdited(false);
-                      try {
-                        localStorage.setItem('dl_show_absent_names_in_group_report', String(checked));
-                      } catch {}
                     }}
                     className="rounded border-surface-border text-primary focus:ring-primary/30"
                   />

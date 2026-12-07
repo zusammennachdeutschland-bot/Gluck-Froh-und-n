@@ -134,19 +134,48 @@ function writePrunedLessonIds(next: Set<string>): void {
 }
 
 /**
+ * S1 (sixth-pass 2026-12-07): pruned-lesson tombstones travel inside the
+ * singleton settings record, which is only re-sent when its timestamp /
+ * revision bumps. Adding tombstones used to touch no React state, so the
+ * settings memo never recomputed and the peer never learned about the
+ * cleanup. Writers below dispatch `gluck-pruned-lessons-changed` — but
+ * ONLY when the set actually changed, so applying an already-known set
+ * received over P2P does not re-bump the revision and ping-pong the
+ * record back forever. AppContext listens and bumps the settings
+ * timestamp + sync revision + the memo version counter.
+ */
+export const PRUNED_LESSON_IDS_CHANGED_EVENT = 'gluck-pruned-lessons-changed';
+
+function dispatchPrunedLessonIdsChanged(): void {
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(PRUNED_LESSON_IDS_CHANGED_EVENT));
+    }
+  } catch {
+    // Ignore — the tombstones themselves are already written.
+  }
+}
+
+/**
  * Add IDs to the pruned tombstone set.
  */
 export function addPrunedLessonIds(ids: string[]): void {
   if (typeof window === 'undefined' || ids.length === 0) return;
   const current = getPrunedLessonIds();
+  const beforeSize = current.size;
   ids.forEach((id) => current.add(id));
+  if (current.size === beforeSize) return;
   writePrunedLessonIds(current);
+  dispatchPrunedLessonIdsChanged();
 }
 
 export function setPrunedLessonIds(ids: Iterable<string>): void {
   if (typeof window === 'undefined') return;
   const unique = new Set(Array.from(ids).filter(Boolean));
+  const current = getPrunedLessonIds();
+  if (current.size === unique.size && Array.from(unique).every((id) => current.has(id))) return;
   writePrunedLessonIds(unique);
+  dispatchPrunedLessonIdsChanged();
 }
 
 /**

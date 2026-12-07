@@ -76,11 +76,11 @@ import { safeLocalStorageSetItem } from '../services/storageService';
 export const PARENT_PORTAL_PUBLISHED_HASHES_KEY = 'dl_parent_portal_published_hashes';
 
 export function useParentPortalSnapshotPublisher(): void {
-  const { students, groups, lessons, groupWeeklySessions, payments, getFullLessonsSnapshot } = useApp();
+  const { students, groups, lessons, groupWeeklySessions, payments, certificates, getFullLessonsSnapshot } = useApp();
   const publishedHashesRef = useRef<Map<string, string>>(new Map());
   const retryAfterRef = useRef<Map<string, number>>(new Map());
-  const dataRef = useRef({ students, groups, lessons, groupWeeklySessions, payments, getFullLessonsSnapshot });
-  dataRef.current = { students, groups, lessons, groupWeeklySessions, payments, getFullLessonsSnapshot };
+  const dataRef = useRef({ students, groups, lessons, groupWeeklySessions, payments, certificates, getFullLessonsSnapshot });
+  dataRef.current = { students, groups, lessons, groupWeeklySessions, payments, certificates, getFullLessonsSnapshot };
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
@@ -161,6 +161,7 @@ export function useParentPortalSnapshotPublisher(): void {
           lessons: l,
           groupWeeklySessions: ws,
           payments: p,
+          certificates: certs,
           getFullLessonsSnapshot: getFull
         } = dataRef.current;
         // BUG-16/R4: attendance (and last-5 / open-homework) must be counted
@@ -191,14 +192,16 @@ export function useParentPortalSnapshotPublisher(): void {
         // content-hash dedupe flip-flopped, re-writing on every
         // alternating publish. Load the settings once per pass (same
         // call the one-shot publisher makes) and pass both through.
-        let mirrorPrimaryProvider: 'youtube' | 'dailymotion' = 'dailymotion';
+        // S4 (sixth-pass 2026-12-07): the fallback default is YouTube
+        // (Server 1), not Dailymotion (account-blocked since 2026-12-05).
+        let mirrorPrimaryProvider: 'youtube' | 'dailymotion' = 'youtube';
         let dailymotionPlayerId: string | undefined;
         try {
           const settings = await loadMirrorProvider();
           mirrorPrimaryProvider = resolveMirrorPrimaryProvider(settings.provider);
           dailymotionPlayerId = settings.dailymotionPlayerId || undefined;
         } catch {
-          mirrorPrimaryProvider = 'dailymotion';
+          mirrorPrimaryProvider = 'youtube';
           dailymotionPlayerId = undefined;
         }
         let anyFailed = false;
@@ -262,7 +265,10 @@ export function useParentPortalSnapshotPublisher(): void {
             p || [],
             recordingMirrors,
             mirrorPrimaryProvider,
-            dailymotionPlayerId
+            dailymotionPlayerId,
+            // A2 (sixth-pass 2026-12-07): earned certificates ride the
+            // snapshot — the builder filters to this student.
+            certs || []
           );
           snapshot.ownerUid = uid;
           const hash = hashParentPortalSnapshot(snapshot);

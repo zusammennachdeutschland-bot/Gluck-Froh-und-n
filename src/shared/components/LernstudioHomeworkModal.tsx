@@ -601,6 +601,11 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   const [editingHw, setEditingHw] = useState<HomeworkAssignment | null>(null);
   const [editHwTitle, setEditHwTitle] = useState('');
   const [editHwMaxAttempts, setEditHwMaxAttempts] = useState<number>(0);
+  // G3 (sixth-pass 2026-12-07): the deadline is editable here too — it used
+  // to be unchangeable from the UI once set. '' = no deadline. Stored as a
+  // date-only `YYYY-MM-DD` string (see the create path): the server treats
+  // it as local end-of-day, so the deadline day itself stays open.
+  const [editHwDeadline, setEditHwDeadline] = useState('');
   const [isSavingHwEdit, setIsSavingHwEdit] = useState(false);
   const [togglingActiveId, setTogglingActiveId] = useState<string | null>(null);
 
@@ -1171,7 +1176,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         maxAttempts,
         flowMode,
         blooketMode,
-        deadline: hasDeadline && deadlineDate ? new Date(deadlineDate).toISOString() : '',
+        deadline: hasDeadline && deadlineDate ? deadlineDate : '',
         ...(timeLimitMinutes !== '' ? { timeLimitMinutes: Number(timeLimitMinutes) } : {}),
         ownerUid: resolvedOwnerUid || '',
         groupName: isGroupMode && targetGroup ? targetGroup.name : '',
@@ -1292,7 +1297,13 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         groupId: isGroupMode ? selectedGroupId : undefined,
         groupName: isGroupMode && targetGroup ? targetGroup.name : undefined,
         assignedStudents: isGroupMode ? assignedStudentsList : undefined,
-        deadline: hasDeadline && deadlineDate ? new Date(deadlineDate).toISOString() : undefined,
+        // G3 (sixth-pass 2026-12-07): store the date-only string as-is.
+        // `new Date('YYYY-MM-DD').toISOString()` is UTC midnight = 02:00
+        // Cairo, so a homework "due Dec 10" used to close at 02:00 on Dec
+        // 10 and lose its whole deadline day. The server treats a
+        // `YYYY-MM-DD` deadline as local end-of-day (23:59:59.999) — the
+        // same convention as the dueDate branch.
+        deadline: hasDeadline && deadlineDate ? deadlineDate : undefined,
         ...(timeLimitMinutes !== '' ? { timeLimitMinutes: Number(timeLimitMinutes) } : {}),
         maxAttempts,
         allowReplay: maxAttempts !== 1,
@@ -1565,6 +1576,9 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     setEditingHw(hw);
     setEditHwTitle(hw.title || '');
     setEditHwMaxAttempts(typeof hw.maxAttempts === 'number' ? hw.maxAttempts : 0);
+    // Legacy deadlines were stored as full ISO instants; the date input
+    // needs the `YYYY-MM-DD` part only.
+    setEditHwDeadline(hw.deadline ? String(hw.deadline).slice(0, 10) : '');
   };
 
   const handleSaveEditAssignment = async (e: React.FormEvent) => {
@@ -1575,7 +1589,9 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       const res = await updateHomeworkAssignmentMetadata(editingHw.id, {
         title: editHwTitle.trim() || editingHw.title,
         maxAttempts: editHwMaxAttempts,
-        allowReplay: editHwMaxAttempts !== 1
+        allowReplay: editHwMaxAttempts !== 1,
+        // '' clears the deadline (every reader treats '' as "no deadline").
+        deadline: editHwDeadline.trim()
       });
       if (res.assignment) {
         setAssignmentsList((prev) =>
@@ -4072,6 +4088,17 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                   <option value={2}>2️⃣ محاولتان كحد أقصى</option>
                   <option value={3}>3️⃣ 3 محاولات كحد أقصى</option>
                 </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-text-main mb-1">آخر موعد للتسليم (اختياري):</label>
+                <input
+                  type="date"
+                  value={editHwDeadline}
+                  onChange={(e) => setEditHwDeadline(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main outline-none focus:border-primary"
+                />
+                <p className="text-[10px] text-text-muted mt-1">الواجب يبقى مفتوحاً حتى نهاية هذا اليوم. اتركه فارغاً لإلغاء الموعد.</p>
               </div>
             </div>
 

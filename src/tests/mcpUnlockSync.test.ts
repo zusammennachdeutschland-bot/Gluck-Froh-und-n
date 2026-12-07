@@ -10,10 +10,11 @@
  * What remains here is the removal guard: the two command types must not
  * be in the whitelist, and a stale queued doc for either must refuse
  * cleanly as an unknown command type (nothing executes, nothing is
- * written). The snapshot publisher still emits `openCourseLevels` (main
- * clone, rides the main push) and the store itself
- * (src/shared/courseLevelUnlocks.ts) still exists for it — the store is
- * still pinned directly in teacherCommandExecutors.test.ts.
+ * written). S3 (sixth-pass 2026-12-07) finished the removal: the store
+ * itself (src/shared/courseLevelUnlocks.ts) is deleted and the snapshot
+ * publisher no longer emits `openCourseLevels` (the DTO field is gone
+ * from src/shared/parentPortalTypes.ts) — the comment that used to claim
+ * otherwise was removed with them.
  *
  * Run:
  *   NODE_OPTIONS=--max-old-space-size=2048 ./node_modules/.bin/tsx src/tests/mcpUnlockSync.test.ts

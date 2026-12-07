@@ -50,9 +50,9 @@
  *   the per-provider URLs (youtubeUrl / dailymotionUrl, the Grain URL
  *   as grainUrl, and the Dailymotion embed URL when the runner has
  *   stored a player id); `url` is the primary provider's link per
- *   Settings (default Dailymotion), falling back to the other provider,
- *   then Grain. A failed or missing mirror/settings read never breaks
- *   a publish: the Grain URL stays.
+ *   Settings (default YouTube, Server 1 — S4, sixth-pass 2026-12-07),
+ *   falling back to the other provider, then Grain. A failed or missing
+ *   mirror/settings read never breaks a publish: the Grain URL stays.
  *   `taught` comes from resolveTaughtTodayTopic only — report.teacherNotes
  *   (teacher-private) never enters the snapshot.
  * - Recordings are PAST lesson video links only (recordingLink /
@@ -75,7 +75,8 @@ import {
 import { resolveLessonCycleNumber, resolveTaughtTodayTopic, isLessonTopicLeakedFromTeacherNotes } from '../utils/lessonUtils';
 import { calculateDuePaymentCycles, expandPaidLessonIdsToCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
 import { publishParentPortalSnapshot } from '../shared/parentPortalService';
-import type { Group, GroupWeeklySession, Lesson, PaymentRecord, Student } from '../types';
+import { recordFirestoreRead } from '../shared/firestoreReadFreshness';
+import type { CertificateRecord, Group, GroupWeeklySession, Lesson, PaymentRecord, Student } from '../types';
 import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
 import {
   buildDailymotionEmbedUrl,
@@ -97,12 +98,15 @@ import {
 } from './grainService';
 import type {
   ParentPortalAttendanceEntry,
+  ParentPortalCertificateEntry,
+  ParentPortalFeedbackHistoryEntry,
   ParentPortalGradeEntry,
   ParentPortalHomeworkRow,
   ParentPortalPaymentHistoryEntry,
   ParentPortalRecordingEntry,
   ParentPortalSkillEntry,
   ParentPortalSnapshotDoc,
+  ParentPortalTaughtHistoryEntry,
   PaymentDueTiming
 } from '../shared/parentPortalTypes';
 
@@ -255,11 +259,19 @@ export function clampSnapshotToRules(snapshot: ParentPortalSnapshotDoc): ParentP
     value === null || value === undefined ? null : String(value).slice(0, maxChars);
   const clampAmount = (value: number): number =>
     Number.isFinite(value) ? Math.max(0, value) : 0;
-  return {
+  const clamped: ParentPortalSnapshotDoc = {
     ...snapshot,
     payment: {
       ...snapshot.payment,
-      amountDue: clampAmount(snapshot.payment?.amountDue ?? 0)
+      amountDue: clampAmount(snapshot.payment?.amountDue ?? 0),
+      // A3: cycle amounts are real prices from getStudentCyclePricing —
+      // clamp only (never invent); an absent field stays absent.
+      ...(typeof snapshot.payment?.cycleTotal === 'number'
+        ? { cycleTotal: clampAmount(snapshot.payment.cycleTotal) }
+        : {}),
+      ...(typeof snapshot.payment?.cyclePaid === 'number'
+        ? { cyclePaid: clampAmount(snapshot.payment.cyclePaid) }
+        : {})
     },
     level: snapshot.level
       ? { ...snapshot.level, current: clampText(snapshot.level.current, 32) ?? '' }
@@ -267,6 +279,77 @@ export function clampSnapshotToRules(snapshot: ParentPortalSnapshotDoc): ParentP
     skills: snapshot.skills ? snapshot.skills.slice(0, 8) : null,
     taught: clampText(snapshot.taught ?? null, 2000)
   };
+  // A2/A4/A5 (sixth-pass 2026-12-07): caps must agree with
+  // firestore.rules (certificates ≤ 5, feedbackHistory ≤ 3,
+  // taughtHistory ≤ 5) — a snapshot over a cap is rejected whole.
+  // Keys are added ONLY when present: Firestore rejects `undefined`
+  // field values outright, so an absent field must stay absent, not
+  // become an explicit undefined.
+  if (snapshot.certificates) {
+    clamped.certificates = snapshot.certificates.slice(0, 5).map((c) => ({
+      title: String(c.title || '').slice(0, 200),
+      type: String(c.type || '').slice(0, 64),
+      issueDate: String(c.issueDate || '').slice(0, 10),
+      ...(c.score ? { score: String(c.score).slice(0, 64) } : {})
+    }));
+  }
+  if (snapshot.feedbackHistory) {
+    clamped.feedbackHistory = snapshot.feedbackHistory.slice(0, 3).map((f) => ({
+      date: String(f.date || '').slice(0, 10),
+      text: String(f.text || '').slice(0, 2000)
+    }));
+  }
+  if (snapshot.taughtHistory) {
+    clamped.taughtHistory = snapshot.taughtHistory.slice(0, 5).map((t) => ({
+      date: String(t.date || '').slice(0, 10),
+      ...(t.title ? { title: String(t.title).slice(0, 200) } : {}),
+      text: String(t.text || '').slice(0, 2000)
+    }));
+  }
+  return clamped;
+}
+
+/**
+ * A2 (sixth-pass 2026-12-07): the student's earned certificates as
+ * portal list entries — newest first, cap 5, list only (NO download
+ * link: CertificateRecord carries no stored PDF URL). Deleted records
+ * and records for other students are excluded; a record with no usable
+ * title is skipped. The score is the record's score / gradeOrScore /
+ * level / courseOrLevelTitle, whichever is present first — omitted when
+ * the record carries none.
+ */
+export function buildPortalCertificateEntries(
+  certificates: CertificateRecord[] | undefined,
+  studentId: string
+): ParentPortalCertificateEntry[] {
+  if (!certificates || !studentId) return [];
+  return (certificates || [])
+    .filter((c) => c && !c.deleted && c.studentId === studentId)
+    .sort((a, b) => {
+      const dateCmp = String(b.issueDate || '').localeCompare(String(a.issueDate || ''));
+      if (dateCmp !== 0) return dateCmp;
+      return Number(b.createdAt || 0) - Number(a.createdAt || 0);
+    })
+    .slice(0, 5)
+    .map((c) => {
+      const score = String(c.score || c.gradeOrScore || c.level || c.courseOrLevelTitle || '').trim();
+      return {
+        title: String(c.title || '').trim(),
+        type: String(c.certificateType || c.type || '').trim(),
+        issueDate: String(c.issueDate || '').slice(0, 10),
+        ...(score ? { score } : {})
+      };
+    })
+    .filter((c) => c.title || c.type);
+}
+
+/**
+ * A10 (sixth-pass 2026-12-07): an avatar URL is publishable ONLY as an
+ * http(s) URL. A data URL (inline base64) would bloat the snapshot and
+ * is never published — the field is simply omitted then.
+ */
+export function isPublishableAvatarUrl(value: unknown): value is string {
+  return typeof value === 'string' && /^https?:\/\//i.test(value.trim());
 }
 
 /**
@@ -307,11 +390,18 @@ export function buildParentPortalSnapshotForStudent(
   recordingMirrors?: ReadonlyMap<string, RecordingMirror>,
   // Mirror provider (Dailymotion mirror, 2026-12-05): which provider's
   // URL `url` carries (primary per mirror_settings; 'both' maps to
-  // Dailymotion — see resolveMirrorPrimaryProvider). Default
-  // 'dailymotion'. `dailymotionPlayerId` is the runner-stored player id
-  // for the portal embed URL; omit it and no embed URL is published.
+  // YouTube — see resolveMirrorPrimaryProvider). Default
+  // 'youtube' (S4, sixth-pass 2026-12-07). `dailymotionPlayerId` is the
+  // runner-stored player id for the portal embed URL; omit it and no
+  // embed URL is published.
   mirrorPrimaryProvider?: 'youtube' | 'dailymotion',
-  dailymotionPlayerId?: string
+  dailymotionPlayerId?: string,
+  // Earned certificates (A2, sixth-pass 2026-12-07): the teacher's
+  // CertificateRecord[] for ALL students — the builder filters to this
+  // student. Omit it and the snapshot carries no certificates field
+  // (old behaviour); callers that hold the records (auto-pass hook,
+  // one-shot wrapper) pass them through.
+  certificates?: CertificateRecord[]
 ): ParentPortalSnapshotDoc {
   const now = new Date();
   const todayStr = toLocalDateStr(now);
@@ -360,7 +450,10 @@ export function buildParentPortalSnapshotForStudent(
     else if (status === 'late') late += 1;
     else present += 1;
   }
-  for (const l of counted.filter((x) => x.status !== 'cancelled').slice(0, 5)) {
+  // A7 (sixth-pass 2026-12-07): up to 20 recent attendance entries
+  // (was 5) — the page shows the newest 5 + a show-all toggle, and the
+  // rules already allow attendance.last ≤ 20.
+  for (const l of counted.filter((x) => x.status !== 'cancelled').slice(0, 20)) {
     last.push({
       date: l.date,
       title: l.title || '',
@@ -515,6 +608,11 @@ export function buildParentPortalSnapshotForStudent(
   // lessons in the CURRENT cycle (the cycle has started).
   let hasDueCycle = false;
   let currentCycleHasBillable = false;
+  // A3 (sixth-pass 2026-12-07): sum of the due cycles' amountPaid, for
+  // payment.cyclePaid below. currentCycleFullyPaid is set by the PP-F
+  // fallback when every completed lesson of the current cycle is paid.
+  let dueCyclePaidSum = 0;
+  let currentCycleFullyPaid = false;
   try {
     cyclePricing = getStudentCyclePricing(student, group);
     if (cyclePricing.cycleLength > 1 && payments) {
@@ -526,6 +624,7 @@ export function buildParentPortalSnapshotForStudent(
       ).filter((c) => c.studentId === student.id);
       if (dueCycles.length > 0) {
         hasDueCycle = true;
+        dueCyclePaidSum = dueCycles.reduce((sum, c) => sum + (Number(c.amountPaid) || 0), 0);
         cycleAmount = dueCycles.reduce((sum, c) => sum + (c.amountDue || 0), 0);
         paymentStatus = dueCycles.some((c) => (c.amountPaid || 0) > 0)
           ? 'partial'
@@ -616,6 +715,7 @@ export function buildParentPortalSnapshotForStudent(
         amountDue = perSession;
       } else if (completed.length > 0) {
         // Every completed lesson of the current cycle is paid.
+        currentCycleFullyPaid = true;
         paymentStatus = 'paid';
         amountDue = 0;
       } else {
@@ -638,12 +738,35 @@ export function buildParentPortalSnapshotForStudent(
     amountDue = 0;
   }
 
-  // --- Latest feedback text (newest report first).
+  // A3 (sixth-pass 2026-12-07): full cycle fee + paid-so-far, shown next
+  // to the amount due — ONLY when a real cycle price exists
+  // (cycleLength > 1 and a positive price from getStudentCyclePricing).
+  // Per-lesson students (cycleLength 1) and fee-not-set students (price
+  // 0) carry neither field — never an invented price. cyclePaid is the
+  // due cycles' amountPaid while a cycle is due, the full total when the
+  // current cycle is fully paid, and 0 while nothing is paid yet.
+  let cycleTotal: number | undefined;
+  let cyclePaid: number | undefined;
+  if (cyclePricing && cyclePricing.cycleLength > 1 && (cyclePricing.amountDue || 0) > 0) {
+    cycleTotal = cyclePricing.amountDue;
+    cyclePaid = hasDueCycle
+      ? Math.max(0, dueCyclePaidSum)
+      : currentCycleFullyPaid
+        ? cycleTotal
+        : 0;
+  }
+
+  // --- Latest feedback text (newest report first) + note history (A4).
   // P1-3: a lesson the student was ABSENT from never supplies feedback —
   // the parent would read praise about a lesson the child never attended.
   // (Save-time strip covers new reports; this guards reports saved before
   // the strip existed.)
+  // A4 (sixth-pass 2026-12-07): the same loop collects the last 3 notes
+  // with dates (feedbackHistory) — same guards, same greeting strip.
+  // feedback stays the newest entry; the page renders the previous two
+  // underneath it.
   let feedback: { text: string } | null = null;
+  const feedbackHistory: ParentPortalFeedbackHistoryEntry[] = [];
   for (const l of byDateDesc) {
     // F-P2-8: a cancelled lesson never supplies feedback — its retained
     // report praise is about a lesson that did not happen.
@@ -658,8 +781,14 @@ export function buildParentPortalSnapshotForStudent(
       // Arabic feedback opens with "السلام عليكم…: " and the portal shows
       // the note bare. The WhatsApp report reads generatedFeedback
       // directly, so its greeting is untouched.
-      feedback = { text: stripFeedbackGreeting(text.trim()) };
-      break;
+      const clean = stripFeedbackGreeting(text.trim());
+      if (feedbackHistory.length < 3) {
+        feedbackHistory.push({ date: l.date, text: clean });
+      }
+      if (!feedback) {
+        feedback = { text: clean };
+      }
+      if (feedbackHistory.length >= 3) break;
     }
   }
 
@@ -785,12 +914,17 @@ export function buildParentPortalSnapshotForStudent(
     skills = mapped.length > 0 ? mapped : null;
   }
 
-  // What was taught in the newest reported lesson.
+  // What was taught in the newest reported lesson (+ history, A5).
   // Single source of truth: resolveTaughtTodayTopic — it uses ONLY
   // arabicTopicsExplained / lesson.topic and NEVER falls back to
   // report.teacherNotes (teacher-private notes must never reach parents).
   // The hand-rolled fallback chain here used to include teacherNotes.
+  // A5 (sixth-pass 2026-12-07): the same loop collects the taught text
+  // of the last 5 reported lessons (taughtHistory, newest first) — the
+  // home "taught" card keeps showing the newest one, and the page lists
+  // the earlier ones underneath with dates.
   let taught: string | null = null;
+  const taughtHistory: ParentPortalTaughtHistoryEntry[] = [];
   for (const l of reportedDesc) {
     const { text } = resolveTaughtTodayTopic(l);
     if (!text) continue;
@@ -800,8 +934,13 @@ export function buildParentPortalSnapshotForStudent(
     // parent-facing by design, so it is kept even if it matches the notes.
     const fromTopicFallback = !(l.report?.arabicTopicsExplained || '').trim();
     if (fromTopicFallback && isLessonTopicLeakedFromTeacherNotes(l)) continue;
-    taught = text;
-    break;
+    if (taughtHistory.length < 5) {
+      taughtHistory.push({ date: l.date, title: l.title || '', text });
+    }
+    if (taught === null) {
+      taught = text;
+    }
+    if (taughtHistory.length >= 5) break;
   }
 
   // --- Payment history: last 5 paid entries, newest first, from BOTH the
@@ -816,8 +955,11 @@ export function buildParentPortalSnapshotForStudent(
   // once, by that record (whole amount, payment date); report details are
   // used only for lessons no record covers. lastPayment stays history[0]
   // so history and lastPayment always agree (Idea 4 consistency).
-  // Only fully-paid records count — same rule as the old report loop
-  // (partials/exemptions are not "last payment" entries).
+  // A8 (sixth-pass 2026-12-07): partial records join the history, but
+  // they are NOT "last payment" entries — lastPayment is the newest
+  // FULLY-paid entry (a partial's own date/amount must never read as
+  // "last payment"). Report-derived entries carry no status and count
+  // as paid, as before.
   const paymentHistory: ParentPortalPaymentHistoryEntry[] = [];
   {
     const coveredLessonIds = new Set<string>();
@@ -825,7 +967,11 @@ export function buildParentPortalSnapshotForStudent(
     if (payments) {
       for (const p of payments) {
         if (!p || p.deleted || p.studentId !== student.id) continue;
-        if (p.status !== 'paid') continue;
+        // A8 (sixth-pass 2026-12-07): partial payments ARE history now
+        // (status === 'partial' with amountPaid > 0 only — a 0-amount
+        // can never look like a payment). Fully-paid records as before.
+        if (p.status !== 'paid' && p.status !== 'partial') continue;
+        if (p.status === 'partial' && !(Number(p.amountPaid ?? p.amount ?? 0) > 0)) continue;
         const date = String(p.paidDate || p.createdAt || p.dueDate || '').slice(0, 10);
         if (!date) continue;
         (p.lessonIds || []).forEach((id) => {
@@ -873,8 +1019,12 @@ export function buildParentPortalSnapshotForStudent(
   }
   // lastPayment stays {date, amount} only — the record ids live on the
   // history entries, not on lastPayment (the parent DTO copies it as-is).
-  const lastPayment: { date: string; amount: number } | null =
-    paymentHistory[0] ? { date: paymentHistory[0].date, amount: paymentHistory[0].amount } : null;
+  // A8: the newest FULLY-paid entry, not history[0] — history[0] may
+  // now be a partial record, which must never read as "last payment".
+  const lastPayment: { date: string; amount: number } | null = (() => {
+    const full = paymentHistory.find((e) => e.status !== 'partial');
+    return full ? { date: full.date, amount: full.amount } : null;
+  })();
 
   // --- Homework completion: last 10 countable reported lessons.
   // F-P2-6: a lesson the student was ABSENT from is not countable at
@@ -1040,6 +1190,9 @@ export function buildParentPortalSnapshotForStudent(
     if (recordings.length >= 20) break;
   }
 
+  // A2: the student's earned certificates (list only, no download link).
+  const portalCertificates = buildPortalCertificateEntries(certificates, student.id);
+
   return clampSnapshotToRules({
     studentId: student.id,
     ownerUid: '',
@@ -1051,12 +1204,23 @@ export function buildParentPortalSnapshotForStudent(
       // in the snapshot so the course-identity endpoint can return it
       // without a new Firestore read. Teacher-side local data only.
       // `?? null` covers test/legacy Student objects built without grade.
-      grade: student.grade ?? null
+      grade: student.grade ?? null,
+      // A10: avatar photo — http(s) URLs only, never a data URL (see
+      // isPublishableAvatarUrl). Absent when there is no usable URL.
+      ...(isPublishableAvatarUrl(student.avatarUrl) ? { avatarUrl: student.avatarUrl.trim() } : {})
     },
     openHomework,
     attendance: { present, absent, late, cancelled, last },
     nextLesson,
-    payment: { status: paymentStatus, amountDue: Math.max(0, amountDue), dueTiming, cycleDue },
+    payment: {
+      status: paymentStatus,
+      amountDue: Math.max(0, amountDue),
+      dueTiming,
+      cycleDue,
+      // A3: full cycle fee + paid-so-far — only when a real cycle price
+      // exists; absent otherwise (never invented).
+      ...(cycleTotal !== undefined ? { cycleTotal, cyclePaid: cyclePaid ?? 0 } : {})
+    },
     feedback,
     lastUpdatedAt: new Date().toISOString(),
     cycle,
@@ -1070,7 +1234,12 @@ export function buildParentPortalSnapshotForStudent(
     lastPayment,
     paymentHistory,
     homeworkCompletion,
-    recordings
+    recordings,
+    // A2/A4/A5: new top-level fields — included only when non-empty so
+    // students without them keep exactly the old snapshot shape.
+    ...(portalCertificates.length > 0 ? { certificates: portalCertificates } : {}),
+    ...(feedbackHistory.length > 0 ? { feedbackHistory } : {}),
+    ...(taughtHistory.length > 0 ? { taughtHistory } : {})
   });
 }
 
@@ -1121,7 +1290,11 @@ export async function loadStudentSnapshotMirrors(
   lessons: Lesson[]
 ): Promise<Map<string, RecordingMirror>> {
   try {
-    return await loadRecordingMirrors(collectStudentSnapshotMirrorIds(student, lessons || []));
+    const mirrors = await loadRecordingMirrors(collectStudentSnapshotMirrorIds(student, lessons || []));
+    // S13: a resolved mirror-doc read is a successful Firestore read of
+    // mirror state — stamp it for the staleness indicator.
+    recordFirestoreRead('mirror');
+    return mirrors;
   } catch {
     return new Map<string, RecordingMirror>();
   }
@@ -1133,8 +1306,9 @@ export async function loadStudentSnapshotMirrors(
  * settings (one extra getDoc of `mirror_settings/provider`) and builds
  * the snapshot with them. A failed lookup degrades to "no mirrors" and
  * a failed settings read degrades to the default provider
- * ('dailymotion') — the snapshot still builds with Grain URLs, never
- * throws.
+ * ('youtube', Server 1 — S4, sixth-pass 2026-12-07; Dailymotion is
+ * account-blocked since 2026-12-05) — the snapshot still builds with
+ * Grain URLs, never throws.
  */
 export async function buildParentPortalSnapshotForStudentWithMirrors(
   student: Student,
@@ -1142,24 +1316,26 @@ export async function buildParentPortalSnapshotForStudentWithMirrors(
   lessons: Lesson[],
   groups: Group[],
   groupWeeklySessions: GroupWeeklySession[],
-  payments?: PaymentRecord[]
+  payments?: PaymentRecord[],
+  // A2: earned certificates — passed straight through to the builder.
+  certificates?: CertificateRecord[]
 ): Promise<ParentPortalSnapshotDoc> {
   const mirrors = await loadStudentSnapshotMirrors(student, lessons || []);
   // Mirror provider (Dailymotion mirror, 2026-12-05): read once here,
   // alongside the mirrors load. loadMirrorProvider never throws (a
   // missing doc / denied read / Firestore error all mean the default),
   // but the try/catch stays so a settings failure can never break a
-  // publish. 'both' maps to Dailymotion for the single `url` — see
+  // publish. 'both' maps to YouTube for the single `url` — see
   // resolveMirrorPrimaryProvider; the portal shows both servers
   // separately from the per-provider URL fields.
-  let primaryProvider: 'youtube' | 'dailymotion' = 'dailymotion';
+  let primaryProvider: 'youtube' | 'dailymotion' = 'youtube';
   let dailymotionPlayerId: string | undefined;
   try {
     const settings = await loadMirrorProvider();
     primaryProvider = resolveMirrorPrimaryProvider(settings.provider);
     dailymotionPlayerId = settings.dailymotionPlayerId || undefined;
   } catch {
-    primaryProvider = 'dailymotion';
+    primaryProvider = 'youtube';
     dailymotionPlayerId = undefined;
   }
   return buildParentPortalSnapshotForStudent(
@@ -1171,7 +1347,8 @@ export async function buildParentPortalSnapshotForStudentWithMirrors(
     payments,
     mirrors,
     primaryProvider,
-    dailymotionPlayerId
+    dailymotionPlayerId,
+    certificates
   );
 }
 
@@ -1191,7 +1368,9 @@ export async function publishParentPortalSnapshotForStudentNow(
   ownerUid: string,
   payments?: PaymentRecord[],
   onError?: (err: unknown) => void,
-  tokenOverride?: string | null
+  tokenOverride?: string | null,
+  // A2: earned certificates — passed through to the builder.
+  certificates?: CertificateRecord[]
 ): Promise<boolean> {
   const snapshot = await buildParentPortalSnapshotForStudentWithMirrors(
     student,
@@ -1199,7 +1378,8 @@ export async function publishParentPortalSnapshotForStudentNow(
     lessons,
     groups,
     groupWeeklySessions,
-    payments
+    payments,
+    certificates
   );
   snapshot.ownerUid = ownerUid;
   return publishParentPortalSnapshot(snapshot, onError, tokenOverride);

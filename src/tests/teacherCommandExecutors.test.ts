@@ -16,10 +16,6 @@ import type { CertificateRecord } from '../types';
 import type { HomeworkAssignment, HomeworkSubmission } from '../shared/homeworkTypes';
 import type { LernstudioSet } from '../types/lernstudio';
 import { enqueuePendingDispatchMessage, getPendingDispatchMessages } from '../utils/whatsappQueueUtils';
-import {
-  openCourseLevelForStudent,
-  getOpenCourseLevelsForStudent,
-} from '../shared/courseLevelUnlocks';
 import { getGroupScheduleSlots, getDayNumber } from '../utils/scheduleUtils';
 import {
   buildLessonSlotSet,
@@ -2253,15 +2249,12 @@ await check('unknown command type fails defensively', async () => {
   assert.equal(res.message, 'unknown command type');
 });
 
-await check('course level unlock store (real): open is idempotent + per-student', () => {
-  const studentId = `test_student_${Date.now()}`;
-  assert.deepEqual(getOpenCourseLevelsForStudent(studentId), []);
-  openCourseLevelForStudent(studentId, 'B1');
-  openCourseLevelForStudent(studentId, 'B1');
-  assert.deepEqual(getOpenCourseLevelsForStudent(studentId), ['B1']);
-  openCourseLevelForStudent(studentId, 'B2');
-  assert.deepEqual(getOpenCourseLevelsForStudent(studentId), ['B1', 'B2']);
-});
+// S3 (sixth-pass 2026-12-07): the course level unlock store
+// (src/shared/courseLevelUnlocks.ts) is deleted with the removed
+// feature — the 'course level unlock store (real)' check that lived
+// here was removed with it. The removal itself is guarded in
+// mcpUnlockSync.test.ts (command types stay removed) and in
+// sixthPassW1SyncGaps.test.ts (module + DTO field stay gone).
 
 await check('pending dispatch outbox (real): enqueue returns a pending record', () => {
   const before = getPendingDispatchMessages().length;

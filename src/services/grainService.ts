@@ -322,9 +322,63 @@ export function loadRemovedGrainLibraryIds(): string[] {
   }
 }
 
+/**
+ * S6 (sixth-pass 2026-12-07): Grain library removals + group-learning
+ * records travel in the P2P settings record, which is only re-sent when
+ * its timestamp / revision bumps. Writers below dispatch
+ * `gluck-grain-library-changed` — but ONLY when the stored content
+ * actually changed, so applying an already-known set received over P2P
+ * does not re-bump the revision and ping-pong the record back forever.
+ * AppContext listens and bumps the settings timestamp + sync revision +
+ * the memo version counter. The Grain token/connection store
+ * (`glueck_grain_integration_meta_v1`) is intentionally NEVER synced —
+ * secrets must not travel over P2P.
+ */
+export const GRAIN_LIBRARY_CHANGED_EVENT = 'gluck-grain-library-changed';
+
+function dispatchGrainLibraryChanged(): void {
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(GRAIN_LIBRARY_CHANGED_EVENT));
+    }
+  } catch {
+    // Ignore — the library state itself is already written.
+  }
+}
+
+/**
+ * Union-merge ids into the removed-from-library set. Returns true when
+ * the set actually grew (i.e. the caller should treat this as a change
+ * worth syncing). Used by the P2P receive path to apply the peer's
+ * removal flags without touching the discovered-recordings cache —
+ * loadDiscoveredGrainRecordings() already filters by this set at read
+ * time, so the library view hides them on the peer as well.
+ */
+export function addRemovedGrainLibraryIds(ids: Iterable<string>): boolean {
+  const clean = Array.from(ids || [])
+    .map((id) => String(id || '').trim())
+    .filter(Boolean);
+  if (clean.length === 0) return false;
+  const current = new Set(loadRemovedGrainLibraryIds());
+  const beforeSize = current.size;
+  for (const id of clean) current.add(id);
+  if (current.size === beforeSize) return false;
+  inMemoryRemovedLibraryIdsFallback = current;
+  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(GRAIN_REMOVED_LIBRARY_IDS_KEY, JSON.stringify(Array.from(current)));
+    } catch {
+      // Ignore storage errors — the in-memory set already holds them.
+    }
+  }
+  dispatchGrainLibraryChanged();
+  return true;
+}
+
 export function removeGrainRecordingFromLocalLibrary(recordingId: string): GrainDiscoveredRecording[] {
   const cleanId = String(recordingId || '').trim();
   if (!cleanId) return loadDiscoveredGrainRecordings();
+  const alreadyRemoved = loadRemovedGrainLibraryIds().includes(cleanId);
   inMemoryRemovedLibraryIdsFallback.add(cleanId);
   if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
     try {
@@ -338,6 +392,10 @@ export function removeGrainRecordingFromLocalLibrary(recordingId: string): Grain
   const existing = loadDiscoveredGrainRecordings({ includeRemoved: true });
   const updated = existing.map((r) => (r.id === cleanId ? { ...r, removedFromLibrary: true } : r));
   saveDiscoveredGrainRecordings(updated);
+  // S6: only a genuinely new removal is a sync event — re-removing an
+  // already-removed recording (e.g. applying the peer's own flags back)
+  // must not re-bump the settings revision.
+  if (!alreadyRemoved) dispatchGrainLibraryChanged();
   return updated.filter((r) => !r.removedFromLibrary);
 }
 
@@ -2250,6 +2308,11 @@ export function saveGrainGroupLearningRecords(records: GrainGroupLearningRecord[
     .filter((item): item is GrainGroupLearningRecord => Boolean(item))
     .slice(0, 300);
 
+  // S6: only a real content change is a sync event — the P2P receive
+  // path re-saves the merged list here, and re-bumping on an identical
+  // save would ping-pong the settings record between devices forever.
+  const previousJson = JSON.stringify(inMemoryGroupLearningRecordsFallback);
+  const changed = JSON.stringify(sanitized) !== previousJson;
   inMemoryGroupLearningRecordsFallback = sanitized;
   if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
     try {
@@ -2258,6 +2321,7 @@ export function saveGrainGroupLearningRecords(records: GrainGroupLearningRecord[
       // Ignore storage quota errors
     }
   }
+  if (changed) dispatchGrainLibraryChanged();
   return sanitized;
 }
 
@@ -6190,21 +6254,41 @@ export function correctGrainRecordingAssignment(options: {
         prevR1 === recUrl && !nextPrevR2
           ? undefined
           : previousLesson.grainMeta
-          ? {
-              ...previousLesson.grainMeta,
-              ...(prevR2 === recUrl
-                ? {
-                    recordingIdPart2: undefined,
-                    recordingTitlePart2: undefined,
-                    recordingUrlPart2: undefined,
-                    startTimestampPart2: undefined,
-                    endTimestampPart2: undefined,
-                    durationMinutesPart2: undefined,
-                    shareAccessClassificationPart2: undefined,
-                    part2StartGapMinutes: undefined
-                  }
-                : {})
-            }
+          ? (() => {
+              const meta = { ...previousLesson.grainMeta };
+              if (prevR2 === recUrl) {
+                meta.recordingIdPart2 = undefined;
+                meta.recordingTitlePart2 = undefined;
+                meta.recordingUrlPart2 = undefined;
+                meta.startTimestampPart2 = undefined;
+                meta.endTimestampPart2 = undefined;
+                meta.durationMinutesPart2 = undefined;
+                meta.shareAccessClassificationPart2 = undefined;
+                meta.part2StartGapMinutes = undefined;
+              }
+              if (prevR1 === recUrl) {
+                // G1 (sixth-pass 2026-12-07): part 1 moves away but part 2
+                // survives — the kept meta must NOT keep claiming the moved
+                // recording. Clear every part-1 field (mirror of the part-2
+                // branch above and of buildGrainRecordingUnlinkPatch, which
+                // clears the unlinked slot unconditionally): ''/0 + drop the
+                // classification key (never write `undefined` into a patch
+                // Firestore rejects — delete the key instead). The gap to
+                // part 2 is meaningless once part 1 is gone, so it goes too.
+                meta.recordingId = '';
+                meta.recordingTitle = '';
+                meta.recordingUrl = '';
+                meta.startTimestamp = '';
+                meta.endTimestamp = '';
+                meta.durationMinutes = 0;
+                delete meta.shareAccessClassification;
+                meta.part2StartGapMinutes = undefined;
+                if (Array.isArray(meta.workflowStatuses)) {
+                  meta.workflowStatuses = meta.workflowStatuses.filter((s) => s !== 'part1_detected');
+                }
+              }
+              return meta;
+            })()
           : undefined;
       previousLessonPatch = {
         recordingLink: nextPrevR1,
@@ -6766,9 +6850,10 @@ export function buildMultiLessonParentReportData(options: {
   // snapshot publisher and the single-lesson report).
   recordingMirrors?: ReadonlyMap<string, RecordingMirror>;
   // Dailymotion mirror (2026-12-05): which provider's URL the resolved
-  // links carry ('youtube' | 'dailymotion'; default 'dailymotion' —
-  // same default as resolveRecordingUrlWithMirror). 'both' is resolved
-  // to 'dailymotion' by the caller via resolveMirrorPrimaryProvider.
+  // links carry ('youtube' | 'dailymotion'; default 'youtube', Server 1
+  // — S4, sixth-pass 2026-12-07 — same default as
+  // resolveRecordingUrlWithMirror). 'both' is resolved to 'youtube' by
+  // the caller via resolveMirrorPrimaryProvider.
   primaryProvider?: 'youtube' | 'dailymotion';
 }): {
   entries: MultiLessonParentReportEntry[];

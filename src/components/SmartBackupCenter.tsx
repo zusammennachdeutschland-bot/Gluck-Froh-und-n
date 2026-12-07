@@ -106,6 +106,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
     grainRecordingMatches, setGrainRecordingMatches,
     activeLessonSession, setActiveLessonSession,
     setTheme, setAccentColor, setReportLanguage, setBottomNavOrder, setSidebarNavOrder,
+    autoBackupPrefs, setAutoBackupPrefs,
     t, _t
   } = useApp();
 
@@ -153,11 +154,15 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
   const [hasRestorePoint, setHasRestorePoint] = useState<boolean>(false);
   const [isRollingBack, setIsRollingBack] = useState<boolean>(false);
 
-  // Auto Backups State
-  const [autoDaily, setAutoDaily] = useState<boolean>(() => localStorage.getItem('dl_auto_backup_daily') !== 'false');
-  const [autoWeekly, setAutoWeekly] = useState<boolean>(() => localStorage.getItem('dl_auto_backup_weekly') !== 'false');
-  const [autoMonthly, setAutoMonthly] = useState<boolean>(() => localStorage.getItem('dl_auto_backup_monthly') === 'true');
-  const [retentionCount, setRetentionCount] = useState<number>(() => Number(localStorage.getItem('dl_backup_retention')) || 10);
+  // Auto Backups State — S11 (sixth pass): the schedule prefs (daily /
+  // weekly / monthly / retention) are owned by AppContext and synced in
+  // the settings record, so both paired devices run the same schedule.
+  // The backup BLOBS stay per-device by design (see the note below) —
+  // only these four values travel.
+  const autoDaily = autoBackupPrefs.daily;
+  const autoWeekly = autoBackupPrefs.weekly;
+  const autoMonthly = autoBackupPrefs.monthly;
+  const retentionCount = autoBackupPrefs.retention;
 
   // P2-21 (review 2026-12-02): auto backups live on this device only —
   // the hook flags when no off-device export happened in 30 days.
@@ -204,17 +209,11 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
     }
   }, []);
 
-  // Save Auto Backup Settings
+  // Save Auto Backup Settings — S11: the single writer is the AppContext
+  // setter, which persists locally AND re-stamps the synced settings
+  // record so the paired device adopts the same schedule.
   const saveAutoBackupConfig = (daily: boolean, weekly: boolean, monthly: boolean, retention: number) => {
-    setAutoDaily(daily);
-    setAutoWeekly(weekly);
-    setAutoMonthly(monthly);
-    setRetentionCount(retention);
-
-    localStorage.setItem('dl_auto_backup_daily', String(daily));
-    localStorage.setItem('dl_auto_backup_weekly', String(weekly));
-    localStorage.setItem('dl_auto_backup_monthly', String(monthly));
-    localStorage.setItem('dl_backup_retention', String(retention));
+    setAutoBackupPrefs({ daily, weekly, monthly, retention });
   };
 
   // H1/H5: load the restorable on-device snapshots when the auto tab opens.
@@ -2966,10 +2965,24 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             </h3>
           </div>
 
+          {/* S11 (sixth pass): the schedule above is the same on both
+              paired devices (synced), but the backup files themselves stay
+              on the device that made them — a restore point created on the
+              phone cannot restore the laptop, and vice versa. Export a
+              copy outside the device for a real off-device restore point. */}
+          <div className="p-2.5 bg-surface-hover border border-surface-border rounded-lg">
+            <span className="text-[11px] font-bold text-text-muted">
+              {_t(
+                'جدول النسخ التلقائي متزامن بين جهازيك، لكن ملفات النسخ نفسها تبقى على الجهاز اللي عملها — لا يمكن استعادة جهاز من نسخة الجهاز الآخر.',
+                'The auto-backup schedule is synced between your devices, but the backup files themselves stay on the device that made them — one device cannot restore from the other device’s backups.',
+                'Der Zeitplan für automatische Sicherungen ist zwischen deinen Geräten synchronisiert, aber die Sicherungsdateien selbst bleiben auf dem Gerät, das sie erstellt hat — ein Gerät kann nicht aus den Sicherungen des anderen wiederhergestellt werden.'
+              )}
+            </span>
+          </div>
+
           {/* P2-21: auto backups live on this device only — remind the
               teacher to export a copy outside the device. */}
-          {exportReminderDue && (
-            <div className="p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-lg flex items-center justify-between gap-2">
+          {exportReminderDue && (            <div className="p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-lg flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-amber-700 dark:text-amber-400">
                 {_t(
                   'النسخ التلقائية على جهازك بس — صدّر نسخة برّه الجهاز',

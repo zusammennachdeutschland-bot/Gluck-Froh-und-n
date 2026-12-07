@@ -41,6 +41,38 @@ export interface ParentPortalGradeEntry {
   grade: number;
 }
 
+/** One earned certificate (A2, sixth-pass 2026-12-07). List only — no
+ * download link: CertificateRecord carries no stored PDF URL (PDFs are
+ * generated on demand and shared via WhatsApp). */
+export interface ParentPortalCertificateEntry {
+  title: string;
+  /** Certificate type key (e.g. 'completion' / 'excellence'). */
+  type: string;
+  /** Issue date (YYYY-MM-DD). */
+  issueDate: string;
+  /** Score / level when the record carries one (score, gradeOrScore,
+   * level or courseOrLevelTitle). Omitted when absent. */
+  score?: string;
+}
+
+/** One earlier teacher note (A4, sixth-pass 2026-12-07). Same source and
+ * guards as the latest note (feedback): absent/cancelled lessons
+ * excluded, greeting stripped. Newest first, cap 3. */
+export interface ParentPortalFeedbackHistoryEntry {
+  date: string;
+  text: string;
+}
+
+/** "What was taught" for one recent lesson (A5, sixth-pass 2026-12-07).
+ * Same source as the single `taught` field (resolveTaughtTodayTopic per
+ * reported lesson, teacher-notes leak guard applied). Newest first,
+ * cap 5. */
+export interface ParentPortalTaughtHistoryEntry {
+  date: string;
+  title?: string;
+  text: string;
+}
+
 /** A skill bar (0-10) from the latest per-student performance record. */
 export interface ParentPortalSkillEntry {
   key: string;
@@ -52,8 +84,9 @@ export interface ParentPortalRecordingEntry {
   date: string;
   title: string;
   /** Primary link: the primary provider's mirror URL (per
-   * mirror_settings, default Dailymotion) when complete, else the other
-   * provider's mirror URL when complete, else the Grain URL. */
+   * mirror_settings, default YouTube, Server 1 — S4, sixth-pass
+   * 2026-12-07) when complete, else the other provider's mirror URL
+   * when complete, else the Grain URL. */
   url: string;
   /**
    * Per-provider links (Dailymotion mirror, 2026-12-05). Optional:
@@ -101,9 +134,10 @@ export interface ParentPortalPaymentHistoryEntry {
   createdAt?: string;
   /**
    * Real Finance status of a RECORD-derived entry ('paid' by
-   * construction — the publisher only emits paid records). Report-derived
-   * entries omit it; readers must default to 'paid' (see
-   * get_payments_overview). Push 19.
+   * construction — the publisher only emits paid records — or 'partial'
+   * since A8, sixth-pass 2026-12-07, which also emits partial records
+   * with amountPaid > 0). Report-derived entries omit it; readers must
+   * default to 'paid' (see get_payments_overview). Push 19.
    */
   status?: PaymentStatus;
 }
@@ -136,6 +170,13 @@ export interface ParentPortalSnapshotDoc {
      * (A1..C2) means the student has no school grade.
      */
     grade?: string | null;
+    /**
+     * Student.avatarUrl (A10, sixth-pass 2026-12-07). Published ONLY
+     * when it is an http(s) URL — a data URL is never published, so a
+     * huge inline image can never land in a snapshot. Optional: old
+     * snapshots lack it and the page renders exactly as before.
+     */
+    avatarUrl?: string;
   };
   openHomework: ParentPortalHomeworkRow[];
   attendance: {
@@ -164,6 +205,19 @@ export interface ParentPortalSnapshotDoc {
      * has status 'pending' and a one-slice amountDue with cycleDue false.
      */
     cycleDue?: boolean;
+    /**
+     * Full cycle fee + amount already paid toward this cycle (A3,
+     * sixth-pass 2026-12-07). Present ONLY when a real cycle price
+     * exists (cycleLength > 1 and a positive price from
+     * getStudentCyclePricing — never invented; per-lesson students and
+     * fee-not-set students carry neither field). cyclePaid is the
+     * due-cycle amountPaid the publisher already sums (0 while nothing
+     * is paid yet, the full total when the current cycle is paid).
+     * Optional: old snapshots lack both — readers must treat them as
+     * absent, never as 0.
+     */
+    cycleTotal?: number;
+    cyclePaid?: number;
   };
   feedback: { text: string } | null;
   lastUpdatedAt: string;
@@ -195,15 +249,15 @@ export interface ParentPortalSnapshotDoc {
   homeworkCompletion?: { done: number; total: number } | null;
   /** Past lesson recordings (video links only), newest first, max 20. */
   recordings?: ParentPortalRecordingEntry[];
-  /**
-   * Per-student B1/B2 course unlocks (MCP `open_level_for_student`, W5).
-   * Published by the teacher-side snapshot publisher from the teacher's
-   * local courseLevelUnlocks store, so the unlock reaches the parent's
-   * browser through the snapshot (the parent never shares the teacher's
-   * localStorage). Optional: snapshots published before this field exist
-   * lack it — all readers must default to [] (locked).
-   */
-  openCourseLevels?: ('B1' | 'B2')[];
+  /** Earned certificates, newest first, max 5 (A2, sixth-pass
+   * 2026-12-07). List only — no download link (no stored PDF URL). */
+  certificates?: ParentPortalCertificateEntry[];
+  /** Teacher-note history, newest first, max 3 (A4, sixth-pass
+   * 2026-12-07). Entry [0] is the latest note (feedback). */
+  feedbackHistory?: ParentPortalFeedbackHistoryEntry[];
+  /** "What was taught" for recent lessons, newest first, max 5 (A5,
+   * sixth-pass 2026-12-07). Entry [0] is the newest lesson (taught). */
+  taughtHistory?: ParentPortalTaughtHistoryEntry[];
 }
 
 /** One homework row in the server-built parent DTO. */
@@ -227,7 +281,7 @@ export interface ParentPortalHomeworkDtoRow {
 
 /** The ONLY data a parent ever receives (POST /api/parent/resolve). */
 export interface ParentPortalDto {
-  student: { name: string; groupName: string };
+  student: { name: string; groupName: string; grade?: string; avatarUrl?: string };
   homework: ParentPortalHomeworkDtoRow[];
   attendance: {
     present: number;
@@ -256,6 +310,14 @@ export interface ParentPortalDto {
      * amountDue and cycleDue false.
      */
     cycleDue?: boolean;
+    /**
+     * Full cycle fee + amount already paid toward this cycle (A3,
+     * sixth-pass 2026-12-07) — passed through from the snapshot when
+     * present; absent on old snapshots and for per-lesson / fee-not-set
+     * students.
+     */
+    cycleTotal?: number;
+    cyclePaid?: number;
   };
   feedback: { text: string } | null;
   lastUpdatedAt: string;
@@ -270,10 +332,22 @@ export interface ParentPortalDto {
   lastPayment?: { date: string; amount: number } | null;
   /** Last 5 payments (date + amount), newest first, max 5.
    * Absent on old snapshots — the page falls back to lastPayment.
-   * The server DTO strips this to {date, amount} only (no record ids). */
+   * The server DTO strips this to {date, amount} only (no record ids)
+   * but DOES pass the partial marker through (A8, sixth-pass
+   * 2026-12-07): an entry with status 'partial' is a part-payment, not
+   * a full one. */
   paymentHistory?: ParentPortalPaymentHistoryEntry[];
   homeworkCompletion?: { done: number; total: number } | null;
   recordings?: ParentPortalRecordingEntry[];
+  /** Earned certificates, newest first, max 5 (A2, sixth-pass
+   * 2026-12-07). List only — no download link. */
+  certificates?: ParentPortalCertificateEntry[];
+  /** Teacher-note history, newest first, max 3 (A4, sixth-pass
+   * 2026-12-07). Entry [0] is the latest note (feedback). */
+  feedbackHistory?: ParentPortalFeedbackHistoryEntry[];
+  /** "What was taught" for recent lessons, newest first, max 5 (A5,
+   * sixth-pass 2026-12-07). Entry [0] is the newest lesson (taught). */
+  taughtHistory?: ParentPortalTaughtHistoryEntry[];
   /** Telegram (Server 3) — the family's invite link for the group's
    *  private channel, served server-side only. Null until the runner
    *  creates it. */

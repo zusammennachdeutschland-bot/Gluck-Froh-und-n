@@ -48,7 +48,7 @@ export function resolveStartLessonTypeForTarget(args: {
 }
 
 export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClose }) => {
-  const { groups, students, profile, lessons, getFullLessonsSnapshot, groupWeeklySessions, addLesson, updateLesson, openLessonControl, saveLessonReport, startActiveLessonTimer, t, language, _t } = useApp();
+  const { groups, students, profile, lessons, getFullLessonsSnapshot, groupWeeklySessions, addLesson, updateLesson, openLessonControl, saveLessonReport, startActiveLessonTimer, triggerToast, t, language, _t } = useApp();
 
   const now = new Date();
   const todayStr = formatLocalDate(now);
@@ -240,7 +240,12 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
       if (mode === 'start_live') {
         /* confetti removed */
         updateLesson(existingLesson.id, { status: 'in_progress' });
-        startActiveLessonTimer(existingLesson);
+        // G8: a second live timer is refused while another lesson's timer
+        // runs — the lesson still opens (in_progress, 0:00 timer) but the
+        // teacher must be told why its timer did not start.
+        if (!startActiveLessonTimer(existingLesson)) {
+          triggerToast(_t('في حصة تانية شغالة دلوقتي — مؤقتها لسه شغال. خلّصها أو وقّفها الأول وبعدين ابدأ دي.', 'Another lesson timer is still running — finish or pause it first, then start this one.', 'Ein anderer Lektionstimer läuft noch — bitte zuerst beenden oder pausieren.'));
+        }
         openLessonControl(existingLesson);
         onClose();
         return;
@@ -310,7 +315,11 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
     if (mode === 'start_live') {
       // Launch live timer & control modal immediately
       /* confetti removed */
-      startActiveLessonTimer(addedLesson);
+      // G8: see the existing-lesson branch above — a refused second timer
+      // still opens the lesson, with a toast explaining the timer stayed off.
+      if (!startActiveLessonTimer(addedLesson)) {
+        triggerToast(_t('في حصة تانية شغالة دلوقتي — مؤقتها لسه شغال. خلّصها أو وقّفها الأول وبعدين ابدأ دي.', 'Another lesson timer is still running — finish or pause it first, then start this one.', 'Ein anderer Lektionstimer läuft noch — bitte zuerst beenden oder pausieren.'));
+      }
       openLessonControl(addedLesson);
       onClose();
     } else {

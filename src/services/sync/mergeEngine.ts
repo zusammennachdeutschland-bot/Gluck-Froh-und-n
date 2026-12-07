@@ -1,5 +1,6 @@
 import { SyncableRecord, SyncConflictRecord, SyncEntityDiff, TeacherSettingsRecord, DeletedItem, RecentlyDeletedData, PurgedRecordTombstone, Student, Group, Lesson, SchoolNote, NotificationItem } from '../../types';
 import { HybridLogicalClock, globalHlc } from './hlcClock';
+import { mergeDispatchedSentState } from '../../utils/whatsappQueueUtils';
 
 export interface MergeResult<T extends SyncableRecord> {
   merged: T[];
@@ -1312,10 +1313,30 @@ export function mergeEntities<T extends SyncableRecord>(
         'remote'
       ).merged as any;
 
+      // G101 (sixth pass): mergeConcurrentEntityFields merges the
+      // _fieldUpdatedAt map by per-field max, but the reconciled record
+      // keeps only the WINNER's status — so when the loser was stamped
+      // more recently (the normal P5 shape: cancelled twin newer than the
+      // re-created live twin), the winner ended up with status 'scheduled'
+      // and a status stamp from the loser's cancellation. Reset the
+      // status stamp to the winner's own stamp (or drop it when the
+      // winner never stamped its status) so stamp and status describe
+      // the same event. Other fields' stamps are untouched.
+      const winnerStatusStamp = (winner as any)?._fieldUpdatedAt?.status;
+      const reconciledFieldTimes: Record<string, number> = {
+        ...((fieldMerged as any)?._fieldUpdatedAt || {})
+      };
+      if (typeof winnerStatusStamp === 'number') {
+        reconciledFieldTimes.status = winnerStatusStamp;
+      } else {
+        delete reconciledFieldTimes.status;
+      }
+
       const reconciled = {
         ...fieldMerged,
         id: winner.id,
         status: winner.status,
+        ...(fieldMerged._fieldUpdatedAt ? { _fieldUpdatedAt: reconciledFieldTimes } : {}),
         updatedAt: Math.max(existingTime, candidateTime, parseTimestampMs(fieldMerged.updatedAt)),
         version: Math.max(Number(existing.version) || 0, Number(l.version) || 0, 1),
         // F13: never synthesize originRevision with Math.max — that
@@ -1594,6 +1615,51 @@ export function mergeTeacherSettings(
     ? Array.from(new Set([...(baseRecord?.prunedLessonIds || []), ...(fallbackRecord?.prunedLessonIds || [])].filter(Boolean)))
     : undefined;
 
+  // S8 (sixth pass): the "already alerted" map is a union by lesson key —
+  // an alert fired on either device must suppress the duplicate on the
+  // other. A key is only ever set to true, so union-merge is exact.
+  const mergedNotifiedLessonAlerts =
+    baseRecord?.notifiedLessonAlerts || fallbackRecord?.notifiedLessonAlerts
+      ? { ...(fallbackRecord?.notifiedLessonAlerts || {}), ...(baseRecord?.notifiedLessonAlerts || {}) }
+      : undefined;
+
+  // S2 (sixth-pass 2026-12-07): homework delete tombstones + revoked short
+  // ids — union-merged exactly like prunedLessonIds, so a delete on either
+  // device survives the merge on both.
+  const mergedDeletedHomeworkIds = Array.isArray(baseRecord?.deletedHomeworkIds) || Array.isArray(fallbackRecord?.deletedHomeworkIds)
+    ? Array.from(new Set([...(baseRecord?.deletedHomeworkIds || []), ...(fallbackRecord?.deletedHomeworkIds || [])].filter(Boolean)))
+    : undefined;
+
+  const mergedRevokedShortIds = Array.isArray(baseRecord?.revokedShortIds) || Array.isArray(fallbackRecord?.revokedShortIds)
+    ? Array.from(new Set([...(baseRecord?.revokedShortIds || []), ...(fallbackRecord?.revokedShortIds || [])].filter(Boolean)))
+    : undefined;
+
+  // S5: dispatch / morning / payment-reminder "sent" markers — the
+  // whatsappQueueUtils merge keeps the newer record per key and unions
+  // queue progress lists; on an exact timestamp tie the fallback side
+  // wins (deterministic per merge direction; a tie needs identical
+  // timestamps on both devices for the same key).
+  const mergedDispatchedSentState =
+    (baseRecord?.dispatchedSentState && typeof baseRecord.dispatchedSentState === 'object') ||
+    (fallbackRecord?.dispatchedSentState && typeof fallbackRecord.dispatchedSentState === 'object')
+      ? mergeDispatchedSentState(
+          (baseRecord?.dispatchedSentState || {}) as Record<string, string>,
+          (fallbackRecord?.dispatchedSentState || {}) as Record<string, string>
+        )
+      : undefined;
+
+  // S6: Grain library removal flags — union-merged like prunedLessonIds.
+  const mergedGrainRemovedLibraryIds = Array.isArray(baseRecord?.grainRemovedLibraryIds) || Array.isArray(fallbackRecord?.grainRemovedLibraryIds)
+    ? Array.from(new Set([...(baseRecord?.grainRemovedLibraryIds || []), ...(fallbackRecord?.grainRemovedLibraryIds || [])].filter(Boolean)))
+    : undefined;
+
+  // S6: Grain group-learning records — merged by id like any other
+  // collection (winner's fields win per record, loser's records kept).
+  const mergedGrainGroupLearningRecords =
+    Array.isArray(baseRecord?.grainGroupLearningRecords) || Array.isArray(fallbackRecord?.grainGroupLearningRecords)
+      ? mergeArrayById(baseRecord?.grainGroupLearningRecords, fallbackRecord?.grainGroupLearningRecords)
+      : undefined;
+
   const localSessionTs = parseTimestampMs(local?.activeLessonSessionState?.updatedAt);
   const incomingSessionTs = parseTimestampMs(incoming?.activeLessonSessionState?.updatedAt);
   const useIncomingSession =
@@ -1633,9 +1699,28 @@ export function mergeTeacherSettings(
       : undefined,
     pickerNames: mergedPickerNames,
     prunedLessonIds: mergedPrunedLessonIds,
+    deletedHomeworkIds: mergedDeletedHomeworkIds,
+    revokedShortIds: mergedRevokedShortIds,
+    // S4: mirror provider choice — winner-takes-all by updatedAt, like
+    // theme/accentColor. Firestore stays authoritative when reachable;
+    // this field is only the offline P2P fallback.
+    mirrorProvider: baseRecord?.mirrorProvider ?? fallbackRecord?.mirrorProvider,
+    dispatchedSentState: mergedDispatchedSentState,
+    grainRemovedLibraryIds: mergedGrainRemovedLibraryIds,
+    grainGroupLearningRecords: mergedGrainGroupLearningRecords,
     theme: baseRecord?.theme ?? fallbackRecord?.theme,
     accentColor: baseRecord?.accentColor ?? fallbackRecord?.accentColor,
     reportLanguage: baseRecord?.reportLanguage ?? fallbackRecord?.reportLanguage,
+    // S8/S11/S12 (sixth pass): winner-takes-all like theme/reportLanguage —
+    // the newer settings record's value wins, the older is the fallback.
+    // (notifiedLessonAlerts above is the exception: it union-merges.)
+    notifiedLessonAlerts: mergedNotifiedLessonAlerts,
+    showAbsentNamesInGroupReport:
+      baseRecord?.showAbsentNamesInGroupReport ?? fallbackRecord?.showAbsentNamesInGroupReport,
+    autoBackupDaily: baseRecord?.autoBackupDaily ?? fallbackRecord?.autoBackupDaily,
+    autoBackupWeekly: baseRecord?.autoBackupWeekly ?? fallbackRecord?.autoBackupWeekly,
+    autoBackupMonthly: baseRecord?.autoBackupMonthly ?? fallbackRecord?.autoBackupMonthly,
+    autoBackupRetention: baseRecord?.autoBackupRetention ?? fallbackRecord?.autoBackupRetention,
     mobileBottomNavOrder: mergeNavOrder(baseRecord?.mobileBottomNavOrder, fallbackRecord?.mobileBottomNavOrder),
     sidebarNavOrder: mergeNavOrder(baseRecord?.sidebarNavOrder, fallbackRecord?.sidebarNavOrder),
     activeLessonSessionState: mergedActiveLessonSessionState,

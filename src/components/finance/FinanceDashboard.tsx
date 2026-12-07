@@ -137,20 +137,31 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
   const netWorth = totalAssets - totalDebt;
 
   // Upcoming Obligations (Bills & Installments due within next 7 days)
+  // G7 (sixth-pass 2026-12-07): the old filter admitted `diff <= 7` with no
+  // lower bound, so an overdue installment (diff < 0, stuck in the past
+  // because installments advance only one period per payment) counted as
+  // "upcoming" forever and inflated the amount. Overdue items now live in
+  // their own bucket and get their own line below.
   const upcomingDues = useMemo(() => {
     let count = 0;
     let amount = 0;
-    
+    let overdueCount = 0;
+    let overdueAmount = 0;
+
     financeInstallments.filter(i => !i.deleted && i.status !== 'completed').forEach(inst => {
       if (inst.nextDueDate) {
         const due = new Date(inst.nextDueDate);
         const today = new Date(); today.setHours(0,0,0,0);
         const diff = Math.ceil((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-        if (diff <= 7) {
+        // F16 (fourth-pass 2026-12-07): the next due is the remainder
+        // when it is smaller than one installment (last payment).
+        const nextDue = Math.min(inst.installmentAmount || 0, inst.remainingAmount ?? (inst.installmentAmount || 0));
+        if (diff >= 0 && diff <= 7) {
           count++;
-          // F16 (fourth-pass 2026-12-07): the next due is the remainder
-          // when it is smaller than one installment (last payment).
-          amount += Math.min(inst.installmentAmount || 0, inst.remainingAmount ?? (inst.installmentAmount || 0));
+          amount += nextDue;
+        } else if (diff < 0) {
+          overdueCount++;
+          overdueAmount += nextDue;
         }
       }
     });
@@ -160,14 +171,17 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
         const due = new Date(rec.nextDueDate);
         const today = new Date(); today.setHours(0,0,0,0);
         const diff = Math.ceil((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-        if (diff <= 7) {
+        if (diff >= 0 && diff <= 7) {
           count++;
           amount += rec.amount;
+        } else if (diff < 0) {
+          overdueCount++;
+          overdueAmount += rec.amount;
         }
       }
     });
 
-    return { count, amount };
+    return { count, amount, overdueCount, overdueAmount };
   }, [financeInstallments, financeRecurring]);
 
   // --------------------------------------------------------------------------
@@ -706,6 +720,36 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
                   {upcomingDues.amount.toLocaleString()}
                 </span>
                 <span className="text-[10px] font-bold text-amber-500/80 ms-1">EGP</span>
+              </div>
+            </div>
+          )}
+
+          {/* Line 5b (G7): Overdue Obligations — kept out of the upcoming
+              bucket above so a months-overdue installment is never again
+              presented as "due soon". */}
+          {upcomingDues.overdueCount > 0 && (
+            <div
+              onClick={() => onNavigateTab?.(financeInstallments.length > 0 ? 'installments' : 'recurring')}
+              className="p-2 sm:p-2.5 flex items-center justify-between hover:bg-rose-500/5 transition-colors cursor-pointer group"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="w-7 h-7 rounded-lg bg-rose-500/10 text-rose-500 flex items-center justify-center shrink-0">
+                  <CalendarDays className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <h4 className="font-bold text-xs sm:text-sm text-text-main group-hover:text-rose-600 transition-colors">
+                    {_t('التزامات متأخرة', 'Overdue Obligations', 'Überfällige Zahlungen')}
+                  </h4>
+                  <p className="text-[10px] text-text-muted">
+                    {upcomingDues.overdueCount} {_t('فواتير أو أقساط', 'due items', 'fällige Posten')}
+                  </p>
+                </div>
+              </div>
+              <div className="text-end">
+                <span className="text-sm sm:text-base font-black text-rose-500 font-sans">
+                  {upcomingDues.overdueAmount.toLocaleString()}
+                </span>
+                <span className="text-[10px] font-bold text-rose-500/80 ms-1">EGP</span>
               </div>
             </div>
           )}

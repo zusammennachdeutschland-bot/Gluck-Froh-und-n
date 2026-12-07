@@ -50,29 +50,31 @@ async function main(): Promise<void> {
   await check('collection/doc ids are mirror_settings/provider', () => {
     assert.equal(MIRROR_SETTINGS_COLLECTION, 'mirror_settings');
     assert.equal(MIRROR_SETTINGS_DOC, 'provider');
-    assert.equal(DEFAULT_MIRROR_PROVIDER, 'dailymotion');
+    // S4 (sixth-pass 2026-12-07): the default is YouTube (Server 1) —
+    // Dailymotion has been account-blocked with 403 since 2026-12-05.
+    assert.equal(DEFAULT_MIRROR_PROVIDER, 'youtube');
   });
 
   // --- parseMirrorSettings: defaults -----------------------------------
-  await check('parse: null → default dailymotion', () => {
-    assert.deepEqual(parseMirrorSettings(null), { provider: 'dailymotion' });
+  await check('parse: null → default youtube', () => {
+    assert.deepEqual(parseMirrorSettings(null), { provider: 'youtube' });
   });
-  await check('parse: undefined → default dailymotion', () => {
-    assert.deepEqual(parseMirrorSettings(undefined), { provider: 'dailymotion' });
+  await check('parse: undefined → default youtube', () => {
+    assert.deepEqual(parseMirrorSettings(undefined), { provider: 'youtube' });
   });
   await check('parse: non-object (string/number/array) → default', () => {
-    assert.deepEqual(parseMirrorSettings('youtube'), { provider: 'dailymotion' });
-    assert.deepEqual(parseMirrorSettings(42), { provider: 'dailymotion' });
-    assert.deepEqual(parseMirrorSettings(['youtube']), { provider: 'dailymotion' });
+    assert.deepEqual(parseMirrorSettings('youtube'), { provider: 'youtube' });
+    assert.deepEqual(parseMirrorSettings(42), { provider: 'youtube' });
+    assert.deepEqual(parseMirrorSettings(['youtube']), { provider: 'youtube' });
   });
   await check('parse: {} (missing provider) → default', () => {
-    assert.deepEqual(parseMirrorSettings({}), { provider: 'dailymotion' });
+    assert.deepEqual(parseMirrorSettings({}), { provider: 'youtube' });
   });
   await check('parse: unknown provider string → default', () => {
-    assert.deepEqual(parseMirrorSettings({ provider: 'vimeo' }), { provider: 'dailymotion' });
-    assert.deepEqual(parseMirrorSettings({ provider: 'YOUTUBE' }), { provider: 'dailymotion' });
-    assert.deepEqual(parseMirrorSettings({ provider: '' }), { provider: 'dailymotion' });
-    assert.deepEqual(parseMirrorSettings({ provider: 1 }), { provider: 'dailymotion' });
+    assert.deepEqual(parseMirrorSettings({ provider: 'vimeo' }), { provider: 'youtube' });
+    assert.deepEqual(parseMirrorSettings({ provider: 'YOUTUBE' }), { provider: 'youtube' });
+    assert.deepEqual(parseMirrorSettings({ provider: '' }), { provider: 'youtube' });
+    assert.deepEqual(parseMirrorSettings({ provider: 1 }), { provider: 'youtube' });
   });
 
   // --- parseMirrorSettings: valid docs ----------------------------------
@@ -107,7 +109,7 @@ async function main(): Promise<void> {
   });
   await check('parse: unknown provider still keeps player id (runner-owned field survives)', () => {
     assert.deepEqual(parseMirrorSettings({ provider: 'vimeo', dailymotionPlayerId: 'x9abc' }), {
-      provider: 'dailymotion',
+      provider: 'youtube',
       dailymotionPlayerId: 'x9abc'
     });
   });
@@ -115,7 +117,7 @@ async function main(): Promise<void> {
   // --- loadMirrorProvider: injected reader -------------------------------
   await check('load: missing doc (null) → default', async () => {
     assert.deepEqual(await loadMirrorProvider(async () => null), {
-      provider: 'dailymotion'
+      provider: 'youtube'
     });
   });
   await check('load: valid doc → its provider + player id', async () => {
@@ -130,7 +132,7 @@ async function main(): Promise<void> {
   });
   await check('load: invalid doc → default', async () => {
     assert.deepEqual(await loadMirrorProvider(async () => ({ provider: 'vimeo' })), {
-      provider: 'dailymotion'
+      provider: 'youtube'
     });
   });
   await check('load: reader throws → default, never throws', async () => {
@@ -138,7 +140,7 @@ async function main(): Promise<void> {
       await loadMirrorProvider(async () => {
         throw new Error('permission-denied');
       }),
-      { provider: 'dailymotion' }
+      { provider: 'youtube' }
     );
   });
 

@@ -1971,12 +1971,12 @@ export async function setHomeworkAssignmentActiveStatus(
 }
 
 /**
- * Updates editable homework assignment metadata (title, maxAttempts, allowReplay)
+ * Updates editable homework assignment metadata (title, maxAttempts, allowReplay, deadline)
  * directly on Android or Web and persists the updated snapshot to Homework Cloud & P2P.
  */
 export async function updateHomeworkAssignmentMetadata(
   assignmentId: string,
-  updates: Partial<Pick<HomeworkAssignment, 'title' | 'maxAttempts' | 'allowReplay'>>
+  updates: Partial<Pick<HomeworkAssignment, 'title' | 'maxAttempts' | 'allowReplay' | 'deadline'>>
 ): Promise<{ assignment: HomeworkAssignment | null; cloudSynced: boolean }> {
   if (!assignmentId) return { assignment: null, cloudSynced: false };
   const scopeUid = getActiveHomeworkScopeUid();
