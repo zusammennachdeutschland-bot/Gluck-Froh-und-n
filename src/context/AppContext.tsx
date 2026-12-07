@@ -10873,13 +10873,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }
 
     if (analysis.totalToPrune === 0) {
+      // Nothing to prune today — record the date gate so the daily effect
+      // stops rescheduling the cleanup after every lessons change for the
+      // rest of the day. (The gate is best-effort: a failed write just
+      // reschedules, as before. No gate is set on the invariance-failure
+      // path above — a failed check must retry, not be silenced.)
+      // NOTE: recordLastAutoCleanupSummary writes a different key (the
+      // summary shown on the cleanup card), not the date gate the daily
+      // effect reads, so the gate is written directly here.
+      try {
+        localStorage.setItem(LAST_CLEANUP_DATE_KEY, formatLocalDateStr(new Date()));
+      } catch {
+        // Ignore storage errors — the gate is best-effort only.
+      }
       return { prunedCount: 0, remainingCount: currentLessons.length };
     }
 
+    // Prunable ids are fixed by the analysis above; the archive write,
+    // tombstones and date-gate inside executeLessonCleanup still use the
+    // captured list (they only need the pruned lesson objects).
+    const prunableIds = new Set([
+      ...analysis.historicalEligibleToPrune.map((l) => l.id),
+      ...analysis.futureBloatToPrune.map((l) => l.id)
+    ]);
+
     const res = await executeLessonCleanup(currentLessons, analysis);
-    setLessons(res.cleanedLessons);
-    fullLessonsRef.current = res.cleanedLessons;
-    await storage.setItem('dl_lessons', res.cleanedLessons);
+
+    // FIX (2026-12-07, quick-complete flip-back race): NEVER write back a
+    // lessons list captured before an await. executeLessonCleanup's archive
+    // I/O takes seconds; any complete/cancel landing in that window was
+    // erased by the old setLessons(res.cleanedLessons) write-back, which is
+    // why a quick-complete flipped back ~1 s later and a cancel wiped an
+    // earlier good completion. Prune by id from the FRESH list instead,
+    // through the same serialized queue every other lesson writer uses —
+    // concurrent completions survive.
+    const remaining = await updateFullLessonsStorage((all) => all.filter((l) => !prunableIds.has(l.id)));
 
     // P2-24: the automatic run only archives locally (no external copy).
     // Record what it pruned so the cleanup card can show it and warn that
@@ -10895,8 +10923,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     // Notify auto-sync engine of cleanup
     autoSyncEngine.notifyMutation('lessons', 'cleanup_batch');
-    return { prunedCount: res.prunedCount, remainingCount: res.cleanedLessons.length };
-  }, [lessons, groups, students, payments, financeTransactions]);
+    return { prunedCount: res.prunedCount, remainingCount: remaining.length };
+  }, [lessons, groups, students, payments, financeTransactions, updateFullLessonsStorage]);
 
   // Automated Daily Maintenance: Rolling 14-day future window & settled historical cleanup (>30 days)
   useEffect(() => {
