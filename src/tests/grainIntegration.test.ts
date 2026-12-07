@@ -644,9 +644,17 @@ async function runGrainIntegrationTests() {
     meetCode: 'abc-defg-hij',
     zoomMeetingUrl: 'https://meet.google.com/abc-defg-hij'
   };
+  // L13 instants are built from LOCAL wall-clock (same convention as
+  // toLocalIso in p2Group4GrainLeaks): the matcher reads recording
+  // instants in machine-local time, so a hardcoded
+  // '2026-11-18T17:35:00.000Z' only means 17:35 when the machine runs
+  // UTC — CI runs Africa/Cairo, where 17:35Z is 19:35, 125 min from
+  // the 17:30 slot and outside the ±30 min gate. Building from local
+  // wall-clock keeps 17:35 meaning 17:35 in every TZ.
+  const l13Iso = (h: number, m: number) => new Date(2026, 10, 18, h, m).toISOString();
   assert.equal(
     findCancelledLessonForRecording(
-      { ...l13Base, startDatetime: '2026-11-18T17:55:00.000Z' },
+      { ...l13Base, startDatetime: l13Iso(17, 55) },
       [l13Cancelled, l13Active],
       l13Group,
       [],
@@ -657,7 +665,7 @@ async function runGrainIntegrationTests() {
   );
   assert.equal(
     findCancelledLessonForRecording(
-      { ...l13Base, startDatetime: '2026-11-18T17:35:00.000Z' },
+      { ...l13Base, startDatetime: l13Iso(17, 35) },
       [l13Cancelled, l13Active],
       l13Group,
       [],
@@ -671,7 +679,7 @@ async function runGrainIntegrationTests() {
       {
         ...l13Base,
         title: 'Wednesday - 17:30 - Klasse 4 Gruppe A',
-        startDatetime: '2026-11-18T17:55:00.000Z'
+        startDatetime: l13Iso(17, 55)
       },
       [l13Cancelled, l13Active],
       l13Group,
