@@ -14,10 +14,13 @@ Run:  python3 scripts/test_telegram_mirror.py
 
 import asyncio
 import importlib.util
+import io
 import sys
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("telegram_mirror", HERE / "telegram-mirror.py")
@@ -30,12 +33,13 @@ try:
     # The rest of the suite stays stdlib-only and runs without telethon.
     from telethon.tl.types import (
         DialogFilter as RealDialogFilter,
+        InputChannel as RealInputChannel,
         InputPeerChannel as RealInputPeerChannel,
         TextWithEntities as RealTextWithEntities,
     )
     REAL_TELETHON = True
 except ImportError:  # pragma: no cover - telethon installed by the workflow
-    RealDialogFilter = RealInputPeerChannel = RealTextWithEntities = None
+    RealDialogFilter = RealInputChannel = RealInputPeerChannel = RealTextWithEntities = None
     REAL_TELETHON = False
 
 
@@ -113,12 +117,26 @@ class FakeGateway:
         self.fail_photo_with = None
         self.fail_send_with = None
         self.fail_folder_with = None
+        self.registered = {}        # channel_id -> access_hash (register_channel)
+        self.dialog_hashes = {}     # channel_id -> access_hash (find_channel_access_hash)
+        self.channel_hashes = {}    # channel_id -> access_hash returned at creation
+        self.fail_hash_lookup_with = None
 
     async def create_channel(self, title, about):
         cid = self.next_channel
         self.next_channel -= 1
+        access_hash = 900000000 + len(self.channels)
         self.channels[cid] = {"title": title, "about": about, "protected": False}
-        return {"id": cid, "title": title}
+        self.channel_hashes[cid] = access_hash
+        return {"id": cid, "title": title, "access_hash": access_hash}
+
+    def register_channel(self, channel_id, access_hash):
+        self.registered[int(channel_id)] = int(access_hash)
+
+    async def find_channel_access_hash(self, channel_id):
+        if self.fail_hash_lookup_with is not None:
+            raise self.fail_hash_lookup_with
+        return self.dialog_hashes.get(int(channel_id))
 
     async def enable_content_protection(self, channel_id):
         self.channels[channel_id]["protected"] = True
@@ -206,27 +224,87 @@ class _DialogFiltersResult:
 
 class FakeTelethonClient:
     """Stands in for a real Telethon client, for the real-gateway
-    DialogFilter regression tests: answers GetDialogFiltersRequest with
-    canned REAL DialogFilter objects, records UpdateDialogFilterRequest,
-    resolves entities to REAL InputPeerChannel objects."""
+    regression tests: answers GetDialogFiltersRequest with canned REAL
+    DialogFilter objects, records UpdateDialogFilterRequest, resolves
+    entities to REAL InputPeerChannel objects, and records every other
+    request / client-method call so the tests can assert an InputChannel
+    (not a bare int) reaches Telethon.
 
-    def __init__(self, filters=None):
+    strict_unresolved=True mimics a fresh process with an empty entity
+    cache: get_input_entity on a bare int raises exactly like the live
+    run #6 failure ('Could not find the input entity for
+    PeerUser(...)'). An InputChannel always resolves — that is the fix."""
+
+    def __init__(self, filters=None, dialogs=None, strict_unresolved=False):
         self.filters = list(filters or [])
+        self.dialogs = list(dialogs or [])
+        self.strict_unresolved = strict_unresolved
         self.updates = []  # UpdateDialogFilterRequest objects received
+        self.requests = []  # every Telethon request received, in order
         self.peer = None
+        self.peer_arg = None  # last peer passed to get_input_entity
+        self.sent = []         # (peer, text) from send_message
+        self.sent_files = []   # (peer, file_path) from send_file
+        self.got_messages = []  # peers passed to get_messages
+        self.uploaded_files = []  # paths passed to upload_file
 
     async def __call__(self, request):
         name = type(request).__name__
+        self.requests.append(request)
         if name == "GetDialogFiltersRequest":
             return _DialogFiltersResult(self.filters)
         if name == "UpdateDialogFilterRequest":
             self.updates.append(request)
             return None
-        raise AssertionError(f"unexpected Telethon request: {name}")
+        if name == "CreateChannelRequest":
+            return SimpleNamespace(chats=[SimpleNamespace(
+                id=5800427271, title=request.title, access_hash=999888777)])
+        if name == "ExportChatInviteRequest":
+            return SimpleNamespace(link="https://t.me/+fake0001")
+        if name == "ExportMessageLinkRequest":
+            return SimpleNamespace(link="https://t.me/c/5800427271/5")
+        if name == "GetChatInviteImportersRequest":
+            return SimpleNamespace(importers=[])
+        return None
 
-    async def get_input_entity(self, channel_id):
-        self.peer = RealInputPeerChannel(channel_id=channel_id, access_hash=0)
-        return self.peer
+    async def get_input_entity(self, peer):
+        self.peer_arg = peer
+        if RealInputChannel is not None and isinstance(peer, RealInputChannel):
+            # The real client short-circuits an InputChannel to its
+            # InputPeerChannel directly, with no cache lookup.
+            self.peer = RealInputPeerChannel(
+                channel_id=peer.channel_id, access_hash=peer.access_hash)
+            return self.peer
+        if isinstance(peer, int):
+            if self.strict_unresolved:
+                raise ValueError(
+                    "Could not find the input entity for "
+                    f"PeerUser(user_id={peer}). Please read "
+                    "https://docs.telethon.dev/en/stable/concepts/entities.html "
+                    "to find out more details."
+                )
+            self.peer = RealInputPeerChannel(channel_id=peer, access_hash=0)
+            return self.peer
+        raise AssertionError(f"unexpected get_input_entity arg: {peer!r}")
+
+    async def get_dialogs(self):
+        return list(self.dialogs)
+
+    async def send_file(self, peer, file_path, **kwargs):
+        self.sent_files.append((peer, file_path))
+        return SimpleNamespace(id=7)
+
+    async def send_message(self, peer, text):
+        self.sent.append((peer, text))
+        return SimpleNamespace(id=8)
+
+    async def get_messages(self, peer, limit=20):
+        self.got_messages.append(peer)
+        return []
+
+    async def upload_file(self, path):
+        self.uploaded_files.append(path)
+        return SimpleNamespace(id=1)
 
 
 def make_recording(rid, title, start, end, duration, zoom_id=""):
@@ -839,6 +917,155 @@ class TestChannelPhoto(unittest.IsolatedAsyncioTestCase):
 
 
 # ---------------------------------------------------------------------------
+# BUG 2 FIX — channel access hash (adopted channels, live run #6)
+# ---------------------------------------------------------------------------
+
+class TestAccessHashRunner(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.orig_download = stub_download(tm)
+        self.tmp = Path("/tmp/telegram-mirror-test")
+        self.tmp.mkdir(parents=True, exist_ok=True)
+        self.logo_root = make_logo_repo("/tmp/telegram-mirror-test-logo")
+
+    def tearDown(self):
+        tm.download_recording = self.orig_download
+
+    def _runner(self, store, gateway, grain, dry_run=False, repo_root=None):
+        return tm.TelegramMirrorRunner(
+            store, gateway, grain, repo_root or Path("/tmp"), self.tmp,
+            dry_run=dry_run, limit=10,
+        )
+
+    def _nour_rec(self):
+        return make_recording("g1", "Friday - 15:00 - Nour und Linda",
+                              "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400,
+                              zoom_id="999")
+
+    def _nour_rec_next_week(self):
+        # A second, later lesson of the same group (confirms via Zoom
+        # id) — used as the run-2 recording so the adopted-channel
+        # upload is exercised instead of the idempotent skip. Past
+        # date: the session must already have ended.
+        return make_recording("g2", "Friday - 15:00 - Nour und Linda",
+                              "2026-12-04T15:00:00Z", "2026-12-04T15:40:00Z", 2400,
+                              zoom_id="1000")
+
+    async def test_access_hash_stored_at_creation(self):
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([self._nour_rec()]),
+                                    repo_root=self.logo_root).run()
+        self.assertEqual(counts["uploaded"], 1)
+        cid = next(iter(gateway.channels))
+        self.assertEqual(store.channels["g_nl"]["accessHash"], gateway.channel_hashes[cid])
+        self.assertEqual(gateway.registered[cid], gateway.channel_hashes[cid])
+
+    async def test_adopted_channel_with_stored_hash_registers(self):
+        # Second run, new gateway object (new process): the stored hash
+        # is registered, so photo/folder/invite/upload calls address
+        # the channel as InputChannel instead of a bare id.
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        await self._runner(store, gateway, FakeGrain([self._nour_rec()]),
+                           repo_root=self.logo_root).run()
+        cid = next(iter(gateway.channels))
+        saved_hash = store.channels["g_nl"]["accessHash"]
+        gateway2 = FakeGateway()
+        gateway2.channels[cid] = dict(gateway.channels[cid])
+        counts = await self._runner(store, gateway2, FakeGrain([self._nour_rec_next_week()]),
+                                    repo_root=self.logo_root).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(counts["failed"], 0)
+        self.assertEqual(gateway2.registered[cid], saved_hash)
+
+    async def test_backfill_recovers_hash_from_dialogs(self):
+        # Channel doc from the pre-access-hash code (Adam Ramy live
+        # case): no accessHash — recovered once from the dialogs and
+        # stored; the adopted upload proceeds.
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        await self._runner(store, gateway, FakeGrain([self._nour_rec()]),
+                           repo_root=self.logo_root).run()
+        cid = next(iter(gateway.channels))
+        saved_hash = store.channels["g_nl"]["accessHash"]
+        del store.channels["g_nl"]["accessHash"]
+        gateway2 = FakeGateway()
+        gateway2.channels[cid] = dict(gateway.channels[cid])
+        gateway2.dialog_hashes[cid] = saved_hash
+        counts = await self._runner(store, gateway2, FakeGrain([self._nour_rec_next_week()]),
+                                    repo_root=self.logo_root).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(counts["failed"], 0)
+        self.assertEqual(store.channels["g_nl"]["accessHash"], saved_hash)
+        self.assertEqual(gateway2.registered[cid], saved_hash)
+
+    async def test_backfill_missing_hash_does_not_fail_upload(self):
+        # Channel is not in the account's dialogs at all: backfill
+        # finds nothing, the run continues with the bare id.
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        await self._runner(store, gateway, FakeGrain([self._nour_rec()]),
+                           repo_root=self.logo_root).run()
+        cid = next(iter(gateway.channels))
+        del store.channels["g_nl"]["accessHash"]
+        gateway2 = FakeGateway()
+        gateway2.channels[cid] = dict(gateway.channels[cid])
+        counts = await self._runner(store, gateway2, FakeGrain([self._nour_rec_next_week()]),
+                                    repo_root=self.logo_root).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(counts["failed"], 0)
+        self.assertNotIn("accessHash", store.channels["g_nl"])
+
+    async def test_backfill_lookup_error_does_not_fail_upload(self):
+        # The dialog lookup itself explodes: logged, upload continues.
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        await self._runner(store, gateway, FakeGrain([self._nour_rec()]),
+                           repo_root=self.logo_root).run()
+        cid = next(iter(gateway.channels))
+        del store.channels["g_nl"]["accessHash"]
+        gateway2 = FakeGateway()
+        gateway2.channels[cid] = dict(gateway.channels[cid])
+        gateway2.fail_hash_lookup_with = RuntimeError("get_dialogs exploded")
+        counts = await self._runner(store, gateway2, FakeGrain([self._nour_rec_next_week()]),
+                                    repo_root=self.logo_root).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(counts["failed"], 0)
+
+    async def test_summary_retry_pass_registers_adopted_channel(self):
+        # A video uploaded by the pre-summary code, report saved later:
+        # the retry pass resolves the adopted channel's hash before
+        # posting the summary (it has no upload of its own to do it).
+        store = FakeStore(nour_snapshots_with_report())
+        cid = -1001000000001
+        store.mirrors["g1"] = {
+            "title": "Friday - 15:00 - Nour und Linda",
+            "startDatetime": "2026-12-04T13:00:00Z",
+            "durationSeconds": 2400,
+            "providers": {"telegram": {
+                "status": "complete", "channelId": cid, "messageId": 3,
+                "url": "https://t.me/c/1000000001/3",
+            }},
+            "updatedAt": "2026-12-05T10:00:00Z",
+        }
+        store.channels["g_nl"] = {
+            "channelId": cid, "groupName": "Nour und Linda", "families": {},
+        }
+        gateway = FakeGateway()
+        gateway.channels[cid] = {"title": "🎓 Deutsch · Nour und Linda", "protected": True}
+        gateway.dialog_hashes[cid] = 555666777
+        runner = self._runner(store, gateway, FakeGrain([]), repo_root=self.logo_root)
+        await runner._post_pending_summaries(
+            tm.build_report_view(store.snapshots),
+            tm.build_schedule_view(store.snapshots),
+        )
+        self.assertEqual(runner.counts["summaries_posted"], 1)
+        self.assertEqual(gateway.registered[cid], 555666777)
+        self.assertEqual(store.channels["g_nl"]["accessHash"], 555666777)
+        self.assertTrue(gateway.sent_texts[cid])
+
+
+# ---------------------------------------------------------------------------
 # FEATURE 2 — auto lesson summary after each video upload
 # ---------------------------------------------------------------------------
 
@@ -1021,8 +1248,48 @@ class TestPart2Sibling(unittest.TestCase):
                             "2026-12-04T13:45:00Z", "2026-12-04T14:05:00Z", 1200)
         self.assertEqual([r.id for r in tm.find_part_siblings(p2, [p1, p2])], ["a"])
         # Full-title find_siblings does NOT pair them (titles differ) —
-        # that is why part siblings need the base-title match.
+        # that is why part siblings need the group+date match.
         self.assertEqual(tm.find_siblings(p2, [p1, p2]), [])
+
+
+class TestSiblingKeyFix(unittest.TestCase):
+    def test_find_part_siblings_pairs_parts_with_own_start_times(self):
+        # Live run #6 regression: part 2's title carries its OWN start
+        # time (08:15), part 1's carries 07:30 — the old base-title
+        # match never fired and all 7 part 2s stayed held.
+        p1 = make_recording("a", "Friday - 07:30 - Abdullah Ahmed \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644",
+                            "2026-12-04T05:30:00Z", "2026-12-04T06:10:00Z", 2400)
+        p2 = make_recording("b", "Friday - 08:15 - Abdullah Ahmed \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u062b\u0627\u0646\u064a",
+                            "2026-12-04T06:15:00Z", "2026-12-04T06:35:00Z", 1200)
+        self.assertEqual([r.id for r in tm.find_part_siblings(p2, [p1, p2])], ["a"])
+        self.assertEqual([r.id for r in tm.find_part_siblings(p1, [p1, p2])], ["b"])
+        # base_title still differs across the parts — that is the trap.
+        self.assertNotEqual(tm.base_title(p1.title), tm.base_title(p2.title))
+        # Same-time titles (the old tests' case) still pair.
+        p1_same = make_recording("c", "Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644",
+                                 "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400)
+        p2_same = make_recording("d", "Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u062b\u0627\u0646\u064a",
+                                 "2026-12-04T13:45:00Z", "2026-12-04T14:05:00Z", 1200)
+        self.assertEqual([r.id for r in tm.find_part_siblings(p2_same, [p1_same, p2_same])], ["c"])
+
+    def test_find_part_siblings_rejects_other_group_and_date(self):
+        p1 = make_recording("a", "Friday - 07:30 - Abdullah Ahmed \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644",
+                            "2026-12-04T05:30:00Z", "2026-12-04T06:10:00Z", 2400)
+        p2 = make_recording("b", "Friday - 08:15 - Abdullah Ahmed \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u062b\u0627\u0646\u064a",
+                            "2026-12-04T06:15:00Z", "2026-12-04T06:35:00Z", 1200)
+        other_group = make_recording("x", "Friday - 07:30 - Other Group \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644",
+                                     "2026-12-04T05:30:00Z", "2026-12-04T06:10:00Z", 2400)
+        other_date = make_recording("y", "Friday - 07:30 - Abdullah Ahmed \u2013 2026-11-27 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644",
+                                    "2026-11-27T05:30:00Z", "2026-11-27T06:10:00Z", 2400)
+        self.assertEqual(tm.find_part_siblings(p2, [other_group, other_date, p2]), [])
+        self.assertEqual([r.id for r in tm.find_part_siblings(p2, [p1, other_group, other_date])], ["a"])
+
+    def test_sibling_key_needs_group_and_date(self):
+        self.assertIsNone(tm.sibling_key("", "2026-12-04T05:30:00Z"))
+        self.assertIsNone(tm.sibling_key("Nour und Linda", ""))
+        self.assertIsNone(tm.sibling_key("", ""))
+        self.assertEqual(tm.sibling_key("  Nour   und Linda ", "2026-12-04T13:00:00Z"),
+                         ("nour und linda", "2026-12-04"))
 
 
 class TestPart2SiblingRunner(unittest.IsolatedAsyncioTestCase):
@@ -1143,6 +1410,112 @@ class TestPart2SiblingRunner(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(counts["uploaded"], 1)
         self.assertEqual(counts["held"], 0)
         self.assertEqual(store.mirrors["p2"]["providers"]["telegram"]["part"], 2)
+
+
+def abdullah_snapshots():
+    """Snapshots for group 'Abdullah Ahmed' (groupId g_abd): one student,
+    Friday 07:30 slot — the live run #6 case."""
+    return [{
+        "studentId": "s_abdullah", "groupId": "g_abd",
+        "student": {"name": "Abdullah Ahmed", "groupName": "Abdullah Ahmed"},
+        "nextLessons": [{"date": "2026-12-04", "time": "07:30", "type": "group", "title": "Lektion"}],
+    }]
+
+
+class TestPart2OwnStartTimeRunner(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.orig_download = stub_download(tm)
+        self.tmp = Path("/tmp/telegram-mirror-test")
+        self.tmp.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        tm.download_recording = self.orig_download
+
+    def _runner(self, store, gateway, grain, dry_run=False):
+        return tm.TelegramMirrorRunner(
+            store, gateway, grain, Path("/tmp"), self.tmp,
+            dry_run=dry_run, limit=10,
+        )
+
+    def _abdullah_parts(self):
+        # Live run #6 titles: part 2 carries its OWN start time (08:15),
+        # part 1 carries the slot time (07:30).
+        p1 = make_recording("a1", "Friday - 07:30 - Abdullah Ahmed \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644",
+                            "2026-12-04T05:30:00Z", "2026-12-04T06:10:00Z", 2400)
+        p2 = make_recording("a2", "Friday - 08:15 - Abdullah Ahmed \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u062b\u0627\u0646\u064a",
+                            "2026-12-04T06:15:00Z", "2026-12-04T06:35:00Z", 1200)
+        return p1, p2
+
+    async def test_part2_with_own_start_time_uploads_via_sibling(self):
+        # The test that would have caught live run #6: with the old
+        # base-title match, part 2 stayed held (base titles differ).
+        p1, p2 = self._abdullah_parts()
+        store = FakeStore(abdullah_snapshots())
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([p1, p2])).run()
+        self.assertEqual(counts["uploaded"], 2)
+        self.assertEqual(counts["held"], 0)
+        self.assertEqual(store.mirrors["a2"]["providers"]["telegram"]["part"], 2)
+        self.assertEqual(store.mirrors["a1"]["providers"]["telegram"]["part"], 1)
+
+    async def test_part2_with_own_start_time_confirms_in_dry_run_with_evidence(self):
+        # The sibling evidence string must appear in the log line, so
+        # the next dry-run shows WHY part 2 confirmed.
+        p1, p2 = self._abdullah_parts()
+        store = FakeStore(abdullah_snapshots())
+        gateway = FakeGateway()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            counts = await self._runner(store, gateway, FakeGrain([p1, p2]), dry_run=True).run()
+        self.assertEqual(counts["confirmed"], 2)
+        self.assertEqual(counts["held"], 0)
+        out = buf.getvalue()
+        self.assertIn(
+            "Confirmed a2 (\"Friday - 08:15 - Abdullah Ahmed",
+            out,
+        )
+        self.assertIn(
+            "sibling-part-1 (part-1 sibling a1 confirmed (schedule-slot))",
+            out,
+        )
+
+    async def test_part2_with_own_start_time_via_mirrored_sibling(self):
+        # Path (b): part 1 uploaded by an earlier run; its mirror doc
+        # carries the own-start-time title too.
+        _, p2 = self._abdullah_parts()
+        store = FakeStore(abdullah_snapshots())
+        store.mirrors["a1"] = {
+            "title": "Friday - 07:30 - Abdullah Ahmed \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644",
+            "startDatetime": "2026-12-04T05:30:00Z",
+            "durationSeconds": 2400,
+            "providers": {"telegram": {
+                "status": "complete", "channelId": -1001000000001, "messageId": 3,
+                "url": "https://t.me/c/1000000001/3",
+            }},
+            "updatedAt": "2026-12-05T10:00:00Z",
+        }
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([p2])).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(counts["held"], 0)
+        self.assertEqual(store.mirrors["a2"]["providers"]["telegram"]["part"], 2)
+
+    async def test_part2_with_own_start_time_other_group_stays_held(self):
+        # Same day, same times, other group — the group name is the identity.
+        p2_other = make_recording("x2", "Friday - 08:15 - Other Group \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u062b\u0627\u0646\u064a",
+                                  "2026-12-04T06:15:00Z", "2026-12-04T06:35:00Z", 1200)
+        snaps = abdullah_snapshots()
+        snaps.append({
+            "studentId": "s_other", "groupId": "g_other",
+            "student": {"name": "Omar Test", "groupName": "Other Group"},
+            "nextLessons": [{"date": "2026-12-04", "time": "07:30", "type": "group", "title": "Lektion"}],
+        })
+        store = FakeStore(snaps)
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([p2_other])).run()
+        self.assertEqual(counts["held"], 1)
+        self.assertEqual(counts["uploaded"], 0)
+        self.assertEqual(store.mirrors["x2"]["providers"]["telegram"]["status"], "held")
 
 
 # ---------------------------------------------------------------------------
@@ -1431,6 +1804,111 @@ class TestRealDialogFilterConstruction(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(copied.exclude_muted)
         self.assertEqual(copied.emoticon, "📚")
         self.assertIsInstance(copied._bytes(), bytes)
+
+
+# ---------------------------------------------------------------------------
+# BUG 2 FIX — adopted channels addressed as InputChannel (live run #6)
+# ---------------------------------------------------------------------------
+
+@unittest.skipUnless(REAL_TELETHON, "telethon not installed")
+class TestChannelAccessHash(unittest.IsolatedAsyncioTestCase):
+    """The REAL TelegramGateway against the fake client: assert an
+    InputChannel (not a bare int) reaches every Telethon call for an
+    adopted channel. The channel id below is the live Adam Ramy id
+    from run #6's error line."""
+
+    CHANNEL_ID = 5800427271
+    ACCESS_HASH = 999888777
+
+    def _gateway(self, dialogs=None, strict_unresolved=False):
+        client = FakeTelethonClient(
+            dialogs=dialogs, strict_unresolved=strict_unresolved)
+        return tm.TelegramGateway(client), client
+
+    async def test_create_channel_returns_access_hash(self):
+        gateway, client = self._gateway()
+        created = await gateway.create_channel("🎓 Deutsch · Test", "about")
+        self.assertEqual(created["id"], self.CHANNEL_ID)
+        self.assertEqual(created["access_hash"], self.ACCESS_HASH)
+        self.assertEqual(created["title"], "🎓 Deutsch · Test")
+
+    async def test_adopted_channel_photo_uses_input_channel(self):
+        gateway, client = self._gateway()
+        gateway.register_channel(self.CHANNEL_ID, self.ACCESS_HASH)
+        await gateway.set_channel_photo(self.CHANNEL_ID, "/tmp/fake-logo.png")
+        reqs = [r for r in client.requests
+                if type(r).__name__ == "EditPhotoRequest"]
+        self.assertEqual(len(reqs), 1)
+        peer = reqs[0].channel
+        self.assertIsInstance(peer, RealInputChannel)
+        self.assertEqual(peer.channel_id, self.CHANNEL_ID)
+        self.assertEqual(peer.access_hash, self.ACCESS_HASH)
+
+    async def test_adopted_channel_folder_uses_input_channel(self):
+        gateway, client = self._gateway()
+        gateway.register_channel(self.CHANNEL_ID, self.ACCESS_HASH)
+        self.assertTrue(await gateway.add_channel_to_folder(self.CHANNEL_ID, "السبت"))
+        self.assertIsInstance(client.peer_arg, RealInputChannel)
+        self.assertEqual(client.peer_arg.channel_id, self.CHANNEL_ID)
+        self.assertEqual(client.peer_arg.access_hash, self.ACCESS_HASH)
+        # The folder update itself carries the resolved peer too.
+        self.assertEqual(len(client.updates), 1)
+        self.assertEqual(client.updates[0].filter.include_peers[0].channel_id, self.CHANNEL_ID)
+        self.assertEqual(client.updates[0].filter.include_peers[0].access_hash, self.ACCESS_HASH)
+
+    async def test_adopted_channel_message_uses_input_channel(self):
+        gateway, client = self._gateway()
+        gateway.register_channel(self.CHANNEL_ID, self.ACCESS_HASH)
+        await gateway.send_message(self.CHANNEL_ID, "hello")
+        self.assertIsInstance(client.sent[0][0], RealInputChannel)
+        self.assertEqual(client.sent[0][0].channel_id, self.CHANNEL_ID)
+        self.assertEqual(client.sent[0][0].access_hash, self.ACCESS_HASH)
+        await gateway.has_message_with_text(self.CHANNEL_ID, "hello")
+        self.assertIsInstance(client.got_messages[0], RealInputChannel)
+        self.assertEqual(client.got_messages[0].channel_id, self.CHANNEL_ID)
+
+    async def test_adopted_channel_invite_and_protection_use_input_channel(self):
+        gateway, client = self._gateway()
+        gateway.register_channel(self.CHANNEL_ID, self.ACCESS_HASH)
+        await gateway.enable_content_protection(self.CHANNEL_ID)
+        link = await gateway.create_invite_link(self.CHANNEL_ID, "Family: Adam")
+        self.assertEqual(link, "https://t.me/+fake0001")
+        reqs = {type(r).__name__: r for r in client.requests}
+        self.assertIsInstance(reqs["ToggleNoForwardsRequest"].peer, RealInputChannel)
+        self.assertEqual(reqs["ToggleNoForwardsRequest"].peer.access_hash, self.ACCESS_HASH)
+        self.assertIsInstance(reqs["ExportChatInviteRequest"].peer, RealInputChannel)
+        self.assertEqual(reqs["ExportChatInviteRequest"].peer.channel_id, self.CHANNEL_ID)
+
+    async def test_bare_int_without_registration_fails_like_live(self):
+        # Documents the live run #6 failure verbatim: with an empty
+        # entity cache, Telethon reads a positive bare int as a USER id
+        # and cannot find the channel. With the hash registered, the
+        # same call succeeds.
+        gateway, client = self._gateway(strict_unresolved=True)
+        with self.assertRaises(ValueError) as ctx:
+            await gateway.add_channel_to_folder(self.CHANNEL_ID, "السبت")
+        self.assertIn(
+            "Could not find the input entity for "
+            f"PeerUser(user_id={self.CHANNEL_ID})",
+            str(ctx.exception),
+        )
+        gateway.register_channel(self.CHANNEL_ID, self.ACCESS_HASH)
+        self.assertTrue(await gateway.add_channel_to_folder(self.CHANNEL_ID, "السبت"))
+
+    async def test_find_channel_access_hash_recovers_from_dialogs(self):
+        dialogs = [
+            SimpleNamespace(
+                entity=SimpleNamespace(id=self.CHANNEL_ID, access_hash=self.ACCESS_HASH),
+                id=self.CHANNEL_ID),
+            SimpleNamespace(
+                entity=SimpleNamespace(id=111, access_hash=222), id=111),
+        ]
+        gateway, client = self._gateway(dialogs=dialogs)
+        self.assertEqual(
+            await gateway.find_channel_access_hash(self.CHANNEL_ID), self.ACCESS_HASH)
+        self.assertIsNone(await gateway.find_channel_access_hash(123456789))
+        gateway2, _ = self._gateway(dialogs=[])
+        self.assertIsNone(await gateway2.find_channel_access_hash(self.CHANNEL_ID))
 
 
 if __name__ == "__main__":

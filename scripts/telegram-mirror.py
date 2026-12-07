@@ -244,25 +244,34 @@ def parse_part_marker(title: str) -> int | None:
 
 
 def base_title(title: str) -> str:
-    """Grain title without the " – {date} – {part}" suffix: the lesson
-    identity shared by part 1 and part 2 of one lesson (their full titles
-    differ only in the part word)."""
+    """Grain title without the " – {date} – {part}" suffix. NOTE: this is
+    NOT a lesson identity — the remaining "{Weekday} - {HH:mm} - {Group}"
+    segment still carries the recording's OWN start time, so part 1 and
+    part 2 of one lesson differ here (live run #6: part 1 "Friday -
+    07:30 - ..." vs part 2 "Friday - 08:15 - ..."). Pair parts with
+    sibling_key(), never with this."""
     return str(title or "").split(" – ")[0].strip()
 
 
 def find_part_siblings(recording: Recording, all_recordings: list[Recording]) -> list[Recording]:
-    """Same Cairo day + same base title (suffix stripped), excluding self.
+    """Same Cairo day + same (normalized) group name, excluding self.
     Unlike find_siblings (full-title match), this pairs part 1 and part 2
-    of one lesson, whose titles differ in the part word only."""
-    day = cairo_date_string(recording.start_datetime)
-    base = base_title(recording.title).lower()
-    if not day or not base:
+    of one lesson, whose titles differ in the part word AND in the
+    "{Weekday} - {HH:mm}" segment (each part carries its own start
+    time)."""
+    key = sibling_key(
+        recording.group_name or parse_group_name_from_title(recording.title),
+        recording.start_datetime,
+    )
+    if key is None:
         return []
     return [
         r for r in (all_recordings or [])
         if r.id != recording.id
-        and cairo_date_string(r.start_datetime) == day
-        and base_title(r.title).lower() == base
+        and sibling_key(
+            r.group_name or parse_group_name_from_title(r.title),
+            r.start_datetime,
+        ) == key
     ]
 
 
@@ -284,6 +293,21 @@ def parse_group_name_from_title(title: str) -> str:
 
 def normalize_name(name: str) -> str:
     return re.sub(r"\s+", " ", str(name or "").strip().lower())
+
+
+def sibling_key(group_name: str, start_datetime: str) -> tuple[str, str] | None:
+    """(normalized group name, Cairo date) — the lesson identity shared by
+    part 1 and part 2 of one lesson. Grain titles carry each recording's
+    own start time in the "{Weekday} - {HH:mm} - {Group}" segment, so
+    only the parsed group name + the date is stable across both parts
+    (live run #6 proved the base-title match never fires: part 1
+    "Friday - 07:30 - ..." vs part 2 "Friday - 08:15 - ..."). None when
+    the group or the date is unknowable."""
+    group = normalize_name(group_name)
+    day = cairo_date_string(start_datetime)
+    if not group or not day:
+        return None
+    return (group, day)
 
 
 def slugify_group_key(name: str) -> str:
@@ -546,7 +570,14 @@ def detect_part(recording: Recording, siblings: list[Recording]) -> int:
 
 
 def find_siblings(recording: Recording, all_recordings: list[Recording]) -> list[Recording]:
-    """Same Cairo day + same (case-insensitive) title, excluding self."""
+    """Same Cairo day + same (case-insensitive) title, excluding self.
+    Deliberately full-title: two separate lessons of one group on the
+    same day must NOT be treated as parts of one lesson, so part
+    pairing uses find_part_siblings (group + date + part marker)
+    instead. detect_part relies on the title marker first and the
+    duration fallback otherwise — both number part 2 correctly without
+    this ever pairing parts (their titles differ in the start-time
+    segment too)."""
     day = cairo_date_string(recording.start_datetime)
     title = recording.title.strip().lower()
     return [
@@ -888,6 +919,61 @@ class TelegramGateway:
 
     def __init__(self, client):
         self._client = client
+        self._peers: dict[int, object] = {}  # channel_id -> InputChannel
+
+    def register_channel(self, channel_id: int, access_hash) -> None:
+        """Remember how to address an adopted channel: Telethon cannot
+        resolve a bare channel id that is not in its in-memory/session
+        cache — a positive bare int is read as a USER id, so the call
+        fails with 'Could not find the input entity for PeerUser(...)'
+        (live run #6, Adam Ramy's adopted channel). An InputChannel(id,
+        access_hash) resolves directly, with no cache lookup. A missing
+        hash is ignored — the bare id still resolves for freshly
+        created channels (in Telethon's in-memory cache)."""
+        if access_hash is None:
+            return
+        try:
+            from telethon.tl.types import InputChannel
+            self._peers[int(channel_id)] = InputChannel(int(channel_id), int(access_hash))
+        except (ImportError, TypeError, ValueError):
+            return
+
+    def _peer(self, channel_id):
+        """InputChannel when the access hash is registered, else the bare
+        id (unchanged behaviour for freshly created channels)."""
+        try:
+            return self._peers.get(int(channel_id), channel_id)
+        except (TypeError, ValueError):
+            return channel_id
+
+    async def find_channel_access_hash(self, channel_id: int) -> int | None:
+        """Access hash for a channel adopted from the telegram_channels
+        doc (pre-access-hash code never stored one), recovered from the
+        account's own dialogs, matched by channel id. None when the
+        channel is not among the account's dialogs — the caller then
+        proceeds with the bare id and any failure is logged, never
+        fatal to the upload."""
+        try:
+            target = int(channel_id)
+        except (TypeError, ValueError):
+            return None
+        try:
+            dialogs = await self._client.get_dialogs()
+        except Exception:
+            return None
+        for dialog in dialogs or []:
+            entity = getattr(dialog, "entity", None)
+            candidate = getattr(entity, "id", None)
+            if candidate is None:
+                candidate = getattr(dialog, "id", None)
+            if candidate == target:
+                access_hash = getattr(entity, "access_hash", None)
+                if access_hash:
+                    try:
+                        return int(access_hash)
+                    except (TypeError, ValueError):
+                        return None
+        return None
 
     async def create_channel(self, title: str, about: str) -> dict:
         from telethon.tl.functions.channels import CreateChannelRequest
@@ -896,13 +982,17 @@ class TelegramGateway:
             CreateChannelRequest(title=title, about=about, broadcast=True, megagroup=False)
         )
         channel = result.chats[0]
-        return {"id": int(channel.id), "title": str(channel.title or "")}
+        return {
+            "id": int(channel.id),
+            "access_hash": getattr(channel, "access_hash", None),
+            "title": str(channel.title or ""),
+        }
 
     async def enable_content_protection(self, channel_id: int) -> None:
         from telethon.tl.functions.messages import ToggleNoForwardsRequest
 
         await self._client(
-            ToggleNoForwardsRequest(peer=channel_id, enabled=True)
+            ToggleNoForwardsRequest(peer=self._peer(channel_id), enabled=True)
         )
 
     async def create_invite_link(self, channel_id: int, label: str) -> str:
@@ -910,7 +1000,7 @@ class TelegramGateway:
 
         invite = await self._client(
             ExportChatInviteRequest(
-                peer=channel_id, title=label, usage_limit=2
+                peer=self._peer(channel_id), title=label, usage_limit=2
             )
         )
         return str(invite.link)
@@ -920,7 +1010,7 @@ class TelegramGateway:
 
         await self._client(
             EditExportedChatInviteRequest(
-                peer=channel_id, link=link, revoked=True
+                peer=self._peer(channel_id), link=link, revoked=True
             )
         )
 
@@ -931,7 +1021,7 @@ class TelegramGateway:
         parents can play before the whole file downloads; NEVER
         force_document (that would send the mp4 as a generic file)."""
         msg = await self._client.send_file(
-            channel_id,
+            self._peer(channel_id),
             file_path,
             caption=caption,
             supports_streaming=True,
@@ -943,7 +1033,7 @@ class TelegramGateway:
         from telethon.tl.functions.channels import ExportMessageLinkRequest
 
         result = await self._client(
-            ExportMessageLinkRequest(channel=channel_id, id=message_id)
+            ExportMessageLinkRequest(channel=self._peer(channel_id), id=message_id)
         )
         return str(result.link)
 
@@ -954,7 +1044,7 @@ class TelegramGateway:
 
         await self._client(
             EditBannedRequest(
-                channel_id,
+                self._peer(channel_id),
                 user,
                 ChatBannedRights(until_date=None, view_messages=True),
             )
@@ -965,13 +1055,13 @@ class TelegramGateway:
         from telethon.tl.types import ChatBannedRights
 
         await self._client(
-            EditBannedRequest(channel_id, user, ChatBannedRights(until_date=None))
+            EditBannedRequest(self._peer(channel_id), user, ChatBannedRights(until_date=None))
         )
 
     async def rename_channel(self, channel_id: int, title: str) -> None:
         from telethon.tl.functions.channels import EditTitleRequest
 
-        await self._client(EditTitleRequest(channel_id, title))
+        await self._client(EditTitleRequest(self._peer(channel_id), title))
 
     async def set_channel_photo(self, channel_id: int, photo_path: str) -> None:
         """Set the channel photo to the teacher's logo. The file is
@@ -981,12 +1071,12 @@ class TelegramGateway:
 
         uploaded = await self._client.upload_file(photo_path)
         await self._client(
-            EditPhotoRequest(channel=channel_id, photo=InputChatUploadedPhoto(file=uploaded))
+            EditPhotoRequest(channel=self._peer(channel_id), photo=InputChatUploadedPhoto(file=uploaded))
         )
 
     async def send_message(self, channel_id: int, text: str) -> int:
         """Post a text message to the channel. Returns the message id."""
-        msg = await self._client.send_message(channel_id, text)
+        msg = await self._client.send_message(self._peer(channel_id), text)
         return int(msg.id)
 
     async def has_message_with_text(self, channel_id: int, text: str, limit: int = 20) -> bool:
@@ -995,7 +1085,7 @@ class TelegramGateway:
         previous run may have sent the message but died before writing
         the summaryPosted flag. Exact match is safe because the summary
         text is deterministic from (group, date, explained, homework)."""
-        messages = await self._client.get_messages(channel_id, limit=limit)
+        messages = await self._client.get_messages(self._peer(channel_id), limit=limit)
         for m in messages or []:
             body = getattr(m, "text", None)
             if body is None:
@@ -1029,7 +1119,7 @@ class TelegramGateway:
                 getattr(f, "title", None)
             ) == folder_title:
                 target = f
-        peer = await self._client.get_input_entity(channel_id)
+        peer = await self._client.get_input_entity(self._peer(channel_id))
         if target is not None:
             peers = list(target.include_peers or [])
             if any(_same_peer(p, peer) for p in peers):
@@ -1062,7 +1152,7 @@ class TelegramGateway:
         try:
             result = await self._client(
                 GetChatInviteImportersRequest(
-                    peer=channel_id, offset_date=None, offset_user=0, limit=100
+                    peer=self._peer(channel_id), offset_date=None, offset_user=0, limit=100
                 )
             )
         except Exception:
@@ -1274,7 +1364,7 @@ class TelegramMirrorRunner:
             # after the upload (or uploaded by the pre-summary code) get
             # their one summary once the report exists.
             try:
-                await self._post_pending_summaries(report_view)
+                await self._post_pending_summaries(report_view, schedule_view)
             except Exception as e:
                 log(f"Summary retry failed (uploads already done): {sanitize_log_text(str(e))[:200]}")
         return self.counts
@@ -1315,6 +1405,11 @@ class TelegramMirrorRunner:
             if not doc or not doc.get("channelId"):
                 continue
             channel_id = int(doc["channelId"])
+            # Adopted channels must be addressed as InputChannel(id,
+            # access_hash) — a bare id fails for channels Telethon has
+            # not cached (live run #6). Recover the hash from the
+            # account's dialogs once when the doc predates it.
+            await self._ensure_channel_access_hash(group_key, channel_id, doc)
             # Backfill: channels created by the pre-photo code get the
             # teacher's logo once (flagged in the doc; never overwritten).
             await self._ensure_channel_photo(group_key, channel_id, doc, entry.group_name)
@@ -1362,6 +1457,48 @@ class TelegramMirrorRunner:
                 doc["families"] = families
                 doc["updatedAt"] = self.store.server_timestamp()
                 self.store.write_channel(group_key, doc)
+
+    async def _ensure_channel_access_hash(self, group_key: str, channel_id: int,
+                                          channel_doc: dict | None) -> int | None:
+        """Address an adopted channel as InputChannel(id, access_hash) —
+        see TelegramGateway.register_channel for why a bare id fails
+        (live run #6: 'Could not find the input entity for
+        PeerUser(...)'). The hash is stored in the telegram_channels doc
+        at creation; for older docs it is recovered once from the
+        account's dialogs and stored. Never raises and never fails an
+        upload or a sync pass: without a hash the gateway falls back to
+        the bare id. Returns the hash when known, else None. Skipped in
+        dry-run."""
+        if self.dry_run:
+            return None
+        group_name = str((channel_doc or {}).get("groupName") or "").strip()
+        access_hash = (channel_doc or {}).get("accessHash")
+        if access_hash:
+            try:
+                self.gateway.register_channel(channel_id, int(access_hash))
+                return int(access_hash)
+            except (TypeError, ValueError):
+                pass
+        try:
+            found = await self.gateway.find_channel_access_hash(channel_id)
+        except Exception as e:
+            log(f"Channel access-hash lookup failed for \"{group_name}\" — "
+                "continuing with bare id: "
+                f"{sanitize_log_text(str(e))[:200]}")
+            return None
+        if found:
+            try:
+                found = int(found)
+            except (TypeError, ValueError):
+                return None
+            self.gateway.register_channel(channel_id, found)
+            self.store.write_channel(group_key, {
+                "accessHash": found,
+                "updatedAt": self.store.server_timestamp(),
+            })
+            log(f"Recovered channel access hash for \"{group_name}\"")
+            return found
+        return None
 
     async def _ensure_channel_photo(self, group_key: str, channel_id: int,
                                     channel_doc: dict | None, group_name: str) -> bool:
@@ -1508,7 +1645,8 @@ class TelegramMirrorRunner:
             log(f"Lesson summary failed for {rec.id}: {sanitize_log_text(str(e))[:200]}")
             return False
 
-    async def _post_pending_summaries(self, report_view: dict | None) -> None:
+    async def _post_pending_summaries(self, report_view: dict | None,
+                                      schedule_view: dict | None = None) -> None:
         """Retry/backfill pass: mirrors whose video is complete but whose
         summary was never posted — the report was saved after the upload,
         or the video was uploaded by the pre-summary code (e.g. the
@@ -1543,6 +1681,18 @@ class TelegramMirrorRunner:
                 start_datetime=str(doc.get("startDatetime") or ""),
                 duration_seconds=int(doc.get("durationSeconds") or 0),
             )
+            if schedule_view is not None:
+                # The summary goes to an adopted channel: resolve its
+                # access hash first (same as the upload path), or the
+                # send fails with 'Could not find the input entity'.
+                ckey = self._adopt_channel_key(
+                    group_key_for(rec, schedule_view), rec.group_name
+                )
+                cdoc = self.store.get_channel(ckey)
+                if cdoc and cdoc.get("channelId"):
+                    await self._ensure_channel_access_hash(
+                        ckey, int(channel_id), cdoc
+                    )
             if await self._post_lesson_summary(rec, int(channel_id), report_view):
                 posted += 1
         if posted:
@@ -1566,20 +1716,22 @@ class TelegramMirrorRunner:
         after the lesson slot — the ±15 min slot tolerance can never
         confirm it, and parents would only ever get part 1. A part 2
         confirms when its part-1 sibling — SAME group, SAME Cairo date,
-        SAME base title, part marker 1 — either confirms by the normal
-        trigger in this run, or already has a complete Telegram mirror
-        from an earlier run. The link is group + date + the part marker
-        from the title, NEVER time proximity alone: a part-2 start at
-        slot+45 sits within 15 min of the NEXT lesson's slot, so widening
-        the tolerance would mis-assign it to the next lesson. A part 2
-        with no confirmed part-1 sibling stays held. Returns
-        (confirmed, evidence) — the evidence names the sibling recording
-        id and how it confirmed, for the log line."""
+        part marker 1 — either confirms by the normal trigger in this
+        run, or already has a complete Telegram mirror from an earlier
+        run. The link is group + date + the part marker from the title,
+        NEVER time proximity alone: a part-2 start at slot+45 sits within
+        15 min of the NEXT lesson's slot, so widening the tolerance would
+        mis-assign it to the next lesson. A part 2 with no confirmed
+        part-1 sibling stays held. Returns (confirmed, evidence) — the
+        evidence names the sibling recording id and how it confirmed,
+        for the log line."""
         if parse_part_marker(rec.title) != 2:
             return (False, "")
-        day = cairo_date_string(rec.start_datetime)
-        base = base_title(rec.title).lower()
-        if not day or not base:
+        key = sibling_key(
+            rec.group_name or parse_group_name_from_title(rec.title),
+            rec.start_datetime,
+        )
+        if key is None:
             return (False, "")
         # (a) Sibling in this run's queue: mirror already complete, or it
         # confirms by the normal trigger (zoom-id / slot / title).
@@ -1597,16 +1749,15 @@ class TelegramMirrorRunner:
                 return (True, f"part-1 sibling {sib.id} confirmed ({reason})")
         # (b) Sibling older than the 48h Grain window: not in the queue
         # (complete mirrors are skipped from the seed), so look for its
-        # complete mirror doc directly — same base title + same date +
-        # part marker 1.
+        # complete mirror doc directly — same group + same date +
+        # part marker 1. (The old base-title comparison never matched:
+        # the two parts carry different start times in their titles.)
         for doc in self._recent_mirror_docs():
             title = str(doc.get("title") or "")
             if parse_part_marker(title) != 1:
                 continue
-            if base_title(title).lower() != base:
-                continue
             start = str(doc.get("startDatetime") or "")
-            if cairo_date_string(start) != day:
+            if sibling_key(parse_group_name_from_title(title), start) != key:
                 continue
             providers = doc.get("providers") or {}
             tg = providers.get("telegram") or {}
@@ -1706,8 +1857,11 @@ class TelegramMirrorRunner:
             title = build_channel_title(rec.group_name)
             created = await self.gateway.create_channel(title, CHANNEL_ABOUT)
             channel_id = int(created["id"])
-            await self.gateway.enable_content_protection(channel_id)
-            self.store.write_channel(key, {
+            # Persist the access hash at creation and register it at
+            # once, so even the protection call below already addresses
+            # the channel as InputChannel(id, access_hash).
+            access_hash = created.get("access_hash")
+            new_doc = {
                 "ownerUid": OWNER_UID,
                 "groupId": (entry.group_id if entry else ""),
                 "groupName": rec.group_name,
@@ -1715,10 +1869,25 @@ class TelegramMirrorRunner:
                 "families": {},
                 "createdAt": self.store.server_timestamp(),
                 "updatedAt": self.store.server_timestamp(),
-            })
+            }
+            if access_hash:
+                try:
+                    access_hash = int(access_hash)
+                    self.gateway.register_channel(channel_id, access_hash)
+                    new_doc["accessHash"] = access_hash
+                except (TypeError, ValueError):
+                    pass
+            await self.gateway.enable_content_protection(channel_id)
+            self.store.write_channel(key, new_doc)
             self.counts["channels_created"] += 1
             log(f"Created private channel for \"{rec.group_name}\"")
             channel_doc = self.store.get_channel(key) or {}
+
+        # Adopted channels must be addressed as InputChannel(id,
+        # access_hash) — a bare id fails for channels Telethon has not
+        # cached (live run #6). Fresh creates registered above; older
+        # docs backfill the hash from the account's dialogs once.
+        await self._ensure_channel_access_hash(key, channel_id, channel_doc or {})
 
         # Channel photo = the teacher's logo, once per channel (also
         # backfills channels the pre-photo code created; never overwrites
