@@ -162,6 +162,15 @@ export const FloatingNetworkMonitor: React.FC = () => {
     setShowPopover((prev) => !prev);
   };
 
+  // L15 (2026-12-06): the pill is a clickable div, so it needs button
+  // semantics + keyboard support for screen-reader / keyboard users.
+  const handlePillKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      setShowPopover((prev) => !prev);
+    }
+  };
+
   // Default Position Style if not dragged
   const positionStyle: React.CSSProperties = position
     ? {
@@ -184,8 +193,13 @@ export const FloatingNetworkMonitor: React.FC = () => {
       {/* 1. COMPACT FLOATING PILL */}
       <div
         ref={pillRef}
+        role="button"
+        tabIndex={0}
+        aria-label={isArabic ? 'عرض تفاصيل اتصال الشبكة' : 'View Network Diagnostics'}
+        aria-expanded={showPopover}
         onPointerDown={handlePointerDown}
         onClick={handlePillClick}
+        onKeyDown={handlePillKeyDown}
         title={isArabic ? 'انقر لعرض تفاصيل اتصال الشبكة' : 'Click to view Network Diagnostics'}
         className="group flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-slate-950/90 hover:bg-slate-900 active:scale-95 text-white font-mono text-[11px] font-bold shadow-lg shadow-black/40 border border-slate-700/80 backdrop-blur-md cursor-pointer transition-transform duration-100"
       >
@@ -240,18 +254,23 @@ export const FloatingNetworkMonitor: React.FC = () => {
                 <span>{_t('جودة الشبكة المباشرة', 'Network Diagnostics', 'Netzwerkdiagnose')}</span>
               </div>
               <div className="flex items-center gap-1">
+                {/* L15 (2026-12-06): icon-only buttons need names for
+                    screen readers and 44px touch targets (were ~22px). */}
                 <button
                   type="button"
                   onClick={() => networkMonitorService.pingNow()}
+                  aria-label={_t('إعادة الفحص الآن', 'Test Ping Now', 'Jetzt testen')}
                   title={_t('إعادة الفحص الآن', 'Test Ping Now', 'Jetzt testen')}
-                  className="p-1 text-slate-400 hover:text-white rounded-md hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="p-1 min-w-11 min-h-11 flex items-center justify-center text-slate-400 hover:text-white rounded-md hover:bg-slate-800 transition-colors cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowPopover(false)}
-                  className="p-1 text-slate-400 hover:text-white rounded-md hover:bg-slate-800 transition-colors cursor-pointer"
+                  aria-label={_t('إغلاق', 'Close', 'Schließen')}
+                  title={_t('إغلاق', 'Close', 'Schließen')}
+                  className="p-1 min-w-11 min-h-11 flex items-center justify-center text-slate-400 hover:text-white rounded-md hover:bg-slate-800 transition-colors cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -353,7 +372,8 @@ export const FloatingNetworkMonitor: React.FC = () => {
 
             {/* Helpful tip footer */}
             <div className="text-[9.5px] text-slate-500 text-center pt-1 border-t border-slate-800/80">
-              {_t('يتم التحديث كل ثانية خلال الحصة النشطة', 'Live updates 1x/sec during active session', 'Live-Aktualisierung im Minutentakt während der Lektion')}
+              {/* L16 (2026-12-06): probes run every 15s, every 60s on mobile data. */}
+              {_t('يتم التحديث كل 15 ثانية خلال الحصة النشطة (كل دقيقة على بيانات الهاتف)', 'Live updates every 15s during active session (every 60s on mobile data)', 'Live-Aktualisierung alle 15 s während der Lektion (alle 60 s bei mobilen Daten)')}
             </div>
           </motion.div>
         )}

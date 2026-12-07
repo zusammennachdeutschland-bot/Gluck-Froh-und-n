@@ -253,8 +253,17 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   );
 
   // 5. Resolve Students & Map each student to their exact lesson
-  const { queueStudents, studentLessonMap } = useMemo(() => {
+  const { queueStudents, studentLessonMap, studentLessonsMap } = useMemo(() => {
     const sMap: Record<string, Lesson> = {};
+    // R1-9: EVERY lesson of the day per student. studentLessonMap keeps
+    // only the LAST one — a student with two lessons a day lost the first
+    // one's confirmation entirely. Morning mode expands from this map.
+    const sLessonsMap: Record<string, Lesson[]> = {};
+    const addLessonForStudent = (stId: string, ls: Lesson) => {
+      sMap[stId] = ls;
+      if (!sLessonsMap[stId]) sLessonsMap[stId] = [];
+      if (!sLessonsMap[stId].some((l) => l.id === ls.id)) sLessonsMap[stId].push(ls);
+    };
 
     // Mode: ALL STUDENTS (or explicit initialStudents prop)
     if (effectiveDateStr === 'all') {
@@ -264,16 +273,16 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
       baseList.forEach(st => {
         if (lesson) {
-          sMap[st.id] = lesson;
+          addLessonForStudent(st.id, lesson);
         } else if (st.groupId) {
           const grpLesson = (lessons || []).find(l => !l.deleted && l.groupId === st.groupId);
-          sMap[st.id] = grpLesson || fallbackSyntheticLesson;
+          addLessonForStudent(st.id, grpLesson || fallbackSyntheticLesson);
         } else {
-          sMap[st.id] = fallbackSyntheticLesson;
+          addLessonForStudent(st.id, fallbackSyntheticLesson);
         }
       });
 
-      return { queueStudents: baseList, studentLessonMap: sMap };
+      return { queueStudents: baseList, studentLessonMap: sMap, studentLessonsMap: sLessonsMap };
     }
 
     // Mode: SPECIFIC DAY SELECTED
@@ -288,15 +297,18 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
             s => !s.deleted && s.status !== 'archived' && s.groupId === ls.groupId
           );
         } else if (ls.studentId) {
-          const st = (students || []).find(s => s.id === ls.studentId);
+          // Review #26 (2026-12-06): an archived student does not exist
+          // right now — a 1:1 lesson must not put them in the queue.
+          // (The group branch above already filters archived students.)
+          const st = (students || []).find(s => s.id === ls.studentId && !s.deleted && s.status !== 'archived');
           if (st) lessonStudents = [st];
         } else if (ls.studentName) {
-          const st = (students || []).find(s => typeof s.name === 'string' && s.name.trim().toLowerCase() === ls.studentName!.trim().toLowerCase());
+          const st = (students || []).find(s => !s.deleted && s.status !== 'archived' && typeof s.name === 'string' && s.name.trim().toLowerCase() === ls.studentName!.trim().toLowerCase());
           if (st) lessonStudents = [st];
         }
 
         lessonStudents.forEach(st => {
-          sMap[st.id] = ls;
+          addLessonForStudent(st.id, ls);
           if (!studentIdSet.has(st.id)) {
             studentIdSet.add(st.id);
             resolvedList.push(st);
@@ -309,15 +321,15 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
         const allowedIds = new Set(initialStudents.map(s => s.id));
         const filtered = resolvedList.filter(s => allowedIds.has(s.id));
         if (filtered.length > 0) {
-          return { queueStudents: filtered, studentLessonMap: sMap };
+          return { queueStudents: filtered, studentLessonMap: sMap, studentLessonsMap: sLessonsMap };
         }
       }
 
-      return { queueStudents: resolvedList, studentLessonMap: sMap };
+      return { queueStudents: resolvedList, studentLessonMap: sMap, studentLessonsMap: sLessonsMap };
     }
 
     // No lessons on this day
-    return { queueStudents: [], studentLessonMap: sMap };
+    return { queueStudents: [], studentLessonMap: sMap, studentLessonsMap: sLessonsMap };
   }, [effectiveDateStr, activeLessonsForDay, initialStudents, students, lessons, lesson, fallbackSyntheticLesson]);
 
   // 6. Persistence Queue Key
@@ -577,19 +589,24 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
   const morningGroupEntries: MorningReminderEntry[] = useMemo(() => {
     if (!morningMode || !activeStudent) return [];
+    // R1-9: one entry per (student, lesson) — a student with two lessons
+    // today gets BOTH times confirmed, not just the last one. The merged
+    // message builder sorts by time and renders one block per entry.
     return queueStudents
       .filter(st => getMorningParentKey(st, effectiveRecipientTarget) === morningParentKey)
-      .map(st => {
-        const ls = studentLessonMap[st.id] || fallbackSyntheticLesson;
-        const grp = (groups || []).find(g => g.id === ls.groupId) || targetGroup;
-        return {
-          student: st,
-          lesson: ls,
-          group: grp,
-          meetingLink: morningMeetingLinks[ls.id] || ''
-        };
+      .flatMap(st => {
+        const lessonsForStudent = studentLessonsMap[st.id] || [studentLessonMap[st.id] || fallbackSyntheticLesson];
+        return lessonsForStudent.map(ls => {
+          const grp = (groups || []).find(g => g.id === ls.groupId) || targetGroup;
+          return {
+            student: st,
+            lesson: ls,
+            group: grp,
+            meetingLink: morningMeetingLinks[ls.id] || ''
+          };
+        });
       });
-  }, [morningMode, activeStudent, queueStudents, effectiveRecipientTarget, morningParentKey, studentLessonMap, fallbackSyntheticLesson, groups, targetGroup, morningMeetingLinks]);
+  }, [morningMode, activeStudent, queueStudents, effectiveRecipientTarget, morningParentKey, studentLessonMap, studentLessonsMap, fallbackSyntheticLesson, groups, targetGroup, morningMeetingLinks]);
 
   // --- Morning mode: online lesson without a synced meeting link ---
   // Same gate as LessonReminderModal: warn (amber) and block the send.
@@ -605,7 +622,8 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     [morningMode, morningGroupEntries]
   );
   const morningZoomBlocked = morningZoomBlockedEntries.length > 0;
-  const morningZoomBlockedNames = morningZoomBlockedEntries.map(e => e.student.name).join('، ');
+  // R1-9: distinct names — one student with two link-less lessons is named once.
+  const morningZoomBlockedNames = [...new Set(morningZoomBlockedEntries.map(e => e.student.name))].join('، ');
 
   // --- Group send: the active lesson's whole WhatsApp group ---
   // Every queue student whose lesson belongs to the active lesson's
@@ -698,11 +716,15 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // ("بانا") embedded mid-German-sentence is misread at phone size as a
   // Latin name ("Lily"), while the message itself addresses "Bana".
   // Button and message can never name different recipients now.
-  const sendTargetDisplayName = morningMode && morningGroupEntries.length > 1
+  // R1-9: morningGroupEntries is per (student, lesson) now — the display
+  // name counts DISTINCT students, so one student with two lessons is
+  // never named twice.
+  const morningGroupStudentNames = [...new Set(morningGroupEntries.map(e => getMorningStudentDisplayName(e.student, language)))];
+  const sendTargetDisplayName = morningMode && morningGroupStudentNames.length > 1
     ? _t(
-        `ولي أمر ${morningGroupEntries.map(e => getMorningStudentDisplayName(e.student, language)).join(' و ')}`,
-        `the parent of ${morningGroupEntries.map(e => getMorningStudentDisplayName(e.student, language)).join(' & ')}`,
-        `die Eltern von ${morningGroupEntries.map(e => getMorningStudentDisplayName(e.student, language)).join(' & ')}`
+        `ولي أمر ${morningGroupStudentNames.join(' و ')}`,
+        `the parent of ${morningGroupStudentNames.join(' & ')}`,
+        `die Eltern von ${morningGroupStudentNames.join(' & ')}`
       )
     : activeStudent ? getMorningStudentDisplayName(activeStudent, language) : '';
 
@@ -718,17 +740,21 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     // morning message is about the time, not the report.
     if (morningMode) {
       const rowParentKey = getMorningParentKey(st, effectiveRecipientTarget);
+      // R1-9: one entry per (student, lesson) — a student with two lessons
+      // today lists BOTH times in the one merged confirmation.
       const rowGroupEntries: MorningReminderEntry[] = queueStudents
         .filter(other => getMorningParentKey(other, effectiveRecipientTarget) === rowParentKey)
-        .map(other => {
-          const ls = studentLessonMap[other.id] || fallbackSyntheticLesson;
-          const grp = (groups || []).find(g => g.id === ls.groupId) || targetGroup;
-          return {
-            student: other,
-            lesson: ls,
-            group: grp,
-            meetingLink: morningMeetingLinks[ls.id] || ''
-          };
+        .flatMap(other => {
+          const lessonsForStudent = studentLessonsMap[other.id] || [studentLessonMap[other.id] || fallbackSyntheticLesson];
+          return lessonsForStudent.map(ls => {
+            const grp = (groups || []).find(g => g.id === ls.groupId) || targetGroup;
+            return {
+              student: other,
+              lesson: ls,
+              group: grp,
+              meetingLink: morningMeetingLinks[ls.id] || ''
+            };
+          });
         });
       return buildMorningReminderMessage(rowGroupEntries, profile, { language });
     }
@@ -786,6 +812,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     morningMode,
     queueStudents,
     studentLessonMap,
+    studentLessonsMap,
     fallbackSyntheticLesson,
     groups,
     morningMeetingLinks,
@@ -1188,7 +1215,19 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     if (isSendingRef.current || isSending || pendingSendConfirm || pendingGroupSendConfirm) return;
     const contact = getPendingDispatchContact(entry);
     const phoneToUse = contact.cleanForUrl || contact.contact;
-    if (!phoneToUse) return;
+    // L11 (2026-12-06): a pending entry with no parent phone used to
+    // silently do nothing — the teacher tapped "send" and nothing
+    // happened, with no explanation. Say so in the banner instead.
+    if (!phoneToUse) {
+      setSaveError(
+        _t(
+          `لا يوجد رقم هاتف لولي أمر ${entry.studentName || ''} — لا يمكن إرسال هذه الرسالة.`,
+          `No parent phone number for ${entry.studentName || ''} — this message cannot be sent.`,
+          `Keine Telefonnummer der Eltern für ${entry.studentName || ''} vorhanden – diese Nachricht kann nicht gesendet werden.`
+        )
+      );
+      return;
+    }
     isSendingRef.current = true;
     setIsSending(true);
     try {
@@ -1270,7 +1309,8 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
         setPendingSendConfirm(null);
         return;
       }
-      const groupStudentIds = morningGroupEntries.map(e => e.student.id);
+      // R1-9: distinct ids — the merged group may hold two lessons for one student.
+      const groupStudentIds = [...new Set(morningGroupEntries.map(e => e.student.id))];
       const idsToMark = groupStudentIds.length > 0 ? groupStudentIds : [studentId];
       const newSent = { ...sentMap };
       idsToMark.forEach(id => { newSent[id] = timeStr; });

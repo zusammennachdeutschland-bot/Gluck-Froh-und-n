@@ -585,9 +585,13 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
               <span className="hidden sm:inline">{_t('فحص قاعدة البيانات', 'Scan Database', 'Scan durchführen')}</span>
             </button>
 
-            <button 
-              onClick={onClose} 
-              className="p-1 sm:p-2 bg-surface-hover rounded-lg sm:rounded-xl text-text-muted hover:text-text-main transition-colors cursor-pointer"
+            {/* L15 (2026-12-06): icon-only close needs a name for screen
+                readers and a 44px touch target. */}
+            <button
+              onClick={onClose}
+              aria-label={_t('إغلاق', 'Close', 'Schließen')}
+              title={_t('إغلاق', 'Close', 'Schließen')}
+              className="p-1 sm:p-2 min-w-11 min-h-11 flex items-center justify-center bg-surface-hover rounded-lg sm:rounded-xl text-text-muted hover:text-text-main transition-colors cursor-pointer"
             >
               <X className="w-4 h-4 sm:w-5 sm:h-5" />
             </button>
@@ -1319,9 +1323,12 @@ const DetailRecordRow: React.FC<DetailRecordRowProps> = ({
         <p className="text-[11px] text-text-muted truncate">{subtitle}</p>
       </div>
 
+      {/* L15 (2026-12-06): icon-only delete needs a name for screen
+          readers and a 44px touch target (was ~30px). */}
       <button
         onClick={onDeleteSingle}
-        className="p-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 rounded-lg transition-colors shrink-0 cursor-pointer"
+        aria-label={_t('حذف هذا السجل فقط', 'Delete this record', 'Diesen Eintrag löschen')}
+        className="p-1.5 min-w-11 min-h-11 flex items-center justify-center bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 rounded-lg transition-colors shrink-0 cursor-pointer"
         title={_t('حذف هذا السجل فقط', 'Delete this record', 'Diesen Eintrag löschen')}
       >
         <Trash2 className="w-3.5 h-3.5" />

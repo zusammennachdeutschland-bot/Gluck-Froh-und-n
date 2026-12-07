@@ -1,14 +1,24 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { Plus, ArrowDownLeft, ArrowUpRight, ArrowLeftRight, Landmark, Search, Filter } from 'lucide-react';
+import { Plus, ArrowDownLeft, ArrowUpRight, ArrowLeftRight, Landmark, Search, Filter, Pencil, Trash2 } from 'lucide-react';
 import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal';
+import { FinanceTransaction } from '../../types';
 
 export const FinanceTransactions: React.FC = () => {
-  const { _t, financeTransactions, financeAccounts, financeCategories } = useApp();
+  const { _t, financeTransactions, financeAccounts, financeCategories, deleteFinanceTransaction } = useApp();
   const [modalType, setModalType] = useState<'income' | 'expense' | 'transfer' | null>(null);
+  const [editingTx, setEditingTx] = useState<FinanceTransaction | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState<string>('all');
   const [filterAccountId, setFilterAccountId] = useState<string>('all');
+
+  // M28 (2026-12-06): only MANUAL transactions can be edited/deleted
+  // here. System-linked ones must not be touched — a payment-linked tx is
+  // recreated by the startup reconciliation for paid payments, investment
+  // auto txs would desync totals, and recurring contributions are owned
+  // by the recurring schedule.
+  const isManualTx = (tx: FinanceTransaction) =>
+    !tx.relatedPaymentId && !tx.investmentPeriodKey && tx.type !== 'investment_return' && tx.note !== 'Recurring Contribution';
 
   const getAccountName = (id: string) => {
     return financeAccounts.find(a => a.id === id)?.name || _t('حساب محذوف', 'Deleted Account', 'Gelöschtes Konto');
@@ -129,12 +139,40 @@ export const FinanceTransactions: React.FC = () => {
                     </p>
                   </div>
                 </div>
-                <div className={`font-black text-xs sm:text-sm font-sans whitespace-nowrap ${
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <div className={`font-black text-xs sm:text-sm font-sans whitespace-nowrap ${
                     tx.type === 'income' || tx.type === 'investment_return' ? 'text-emerald-500' : 
                     tx.type === 'expense' ? 'text-rose-500' : 'text-blue-500'
                 }`}>
                   {tx.type === 'income' || tx.type === 'investment_return' ? '+' : tx.type === 'expense' ? '-' : ''}
                   {tx.amount.toLocaleString()} EGP
+                  </div>
+                  {/* M28 (2026-12-06): icon-only edit/delete for MANUAL
+                      transactions — system-linked ones have no actions. */}
+                  {isManualTx(tx) && (
+                    <>
+                      <button
+                        onClick={() => setEditingTx(tx)}
+                        className="p-1.5 text-text-muted hover:text-primary rounded-lg transition"
+                        title={_t('تعديل', 'Edit', 'Bearbeiten')}
+                        aria-label={_t('تعديل العملية', 'Edit transaction', 'Transaktion bearbeiten')}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => {
+                          if (window.confirm(_t('حذف هذه العملية نهائياً؟', 'Delete this transaction permanently?', 'Diese Transaktion endgültig löschen?'))) {
+                            deleteFinanceTransaction(tx.id);
+                          }
+                        }}
+                        className="p-1.5 text-text-muted hover:text-rose-500 rounded-lg transition"
+                        title={_t('حذف', 'Delete', 'Löschen')}
+                        aria-label={_t('حذف العملية', 'Delete transaction', 'Transaktion löschen')}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             ))}
@@ -153,6 +191,14 @@ export const FinanceTransactions: React.FC = () => {
         <AddFinanceTransactionModal 
           onClose={() => setModalType(null)} 
           type={modalType} 
+        />
+      )}
+
+      {editingTx && (
+        <AddFinanceTransactionModal
+          onClose={() => setEditingTx(null)}
+          type={editingTx.type as 'income' | 'expense' | 'transfer'}
+          editingTx={editingTx}
         />
       )}
     </div>

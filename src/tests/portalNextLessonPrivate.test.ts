@@ -14,6 +14,9 @@
  * Run: tsx src/tests/portalNextLessonPrivate.test.ts
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   buildParentPortalSnapshotForStudent,
   isLessonForStudent
@@ -21,6 +24,9 @@ import {
 import type { Group, Lesson, Student } from '../types';
 
 console.log('--- Running Portal Next Lesson (Private Students) Unit Tests ---');
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const read = (rel: string): string => readFileSync(join(root, rel), 'utf8');
 
 function datePlusDays(days: number): string {
   const d = new Date();
@@ -247,6 +253,51 @@ check('F-P1-7.13: private student\'s attendance does not count another groupless
   );
   assert.equal(snap.attendance.present, 0);
   assert.equal(snap.attendance.last.length, 0);
+});
+
+check('R1-25: fallback nextLesson for a group without any type never carries the pseudo-type group', () => {
+  // Group record with a weekly schedule but NEITHER lessonType NOR type
+  // (legacy record) and no explicit lessons at all: the projection yields
+  // nothing, so the weekly-schedule fallback builds the next lesson. Its
+  // type used to default to the literal string 'group', which the portal
+  // rendered raw on the next-lesson card — a parent saw the English word
+  // "group" inside the Arabic card. Now it must be '' (no suffix).
+  const groupNoType = {
+    id: 'grp_notype',
+    name: 'No Type Group',
+    grade: 'Grade 10',
+    sessionCount: 4,
+    paymentCycle: 'monthly',
+    paymentModel: 'package',
+    scheduleDays: ['Friday'],
+    scheduleTime: '09:00'
+  } as unknown as Group;
+  const studentNoType: Student = {
+    id: 'stu_notype',
+    name: 'No Type',
+    groupId: 'grp_notype',
+    status: 'active'
+  } as Student;
+  const snap = buildParentPortalSnapshotForStudent(
+    studentNoType,
+    groupNoType,
+    [],
+    [groupNoType],
+    []
+  );
+  assert.ok(snap.nextLesson !== null, 'weekly-schedule fallback must produce a next lesson');
+  assert.notEqual(snap.nextLesson!.type, 'group', 'type must never be the pseudo-type group');
+  assert.equal(snap.nextLesson!.type, '', 'typeless group fallback renders no type suffix');
+});
+
+check('R1-25: portal never renders a lesson type raw — online/offline go through translated labels', () => {
+  const page = read('src/pages/ParentPortalPage.tsx');
+  assert.ok(!page.includes(": nl.type}`"), 'portal must never render nl.type raw');
+  assert.ok(page.includes("nl.type === 'online' ? ` · ${t.online}`"), 'online lessons must show the translated label');
+  assert.ok(page.includes("nl.type === 'offline' ? ` · ${t.offline}`"), 'offline lessons must show the translated label, not raw "offline"');
+  assert.ok(page.includes("offline: 'حضوري'"), 'Arabic offline label must exist');
+  assert.ok(page.includes("offline: 'Präsenz'"), 'German offline label must exist');
+  assert.ok(page.includes("offline: 'In-Person'"), 'English offline label must exist');
 });
 
 console.log(`✅ All Portal Next Lesson (Private Students) Unit Tests Passed (${passed} checks)!`);

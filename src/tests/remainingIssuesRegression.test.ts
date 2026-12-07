@@ -29,6 +29,7 @@ import {
 import {
   calculateDuePaymentCycles,
   allocateAdvancePaymentFifo,
+  expandPaidLessonIdsToCycles,
   getStudentAdvanceLessonCredits,
   buildMovedStudentRecord,
   getUnresolvedHistoricalLessonDebts,
@@ -36,6 +37,12 @@ import {
 } from '../utils/paymentUtils';
 import { mergeEntities } from '../services/sync/mergeEngine';
 import {
+  NETWORK_PING_INTERVAL_MS,
+  NETWORK_PING_INTERVAL_CELLULAR_MS,
+  resolvePingIntervalMs
+} from '../services/networkMonitorService';
+import {
+  getHomeworkAutoCloseAtMs,
   isHomeworkAssignmentOpenForStudents,
   isHomeworkAutoClosedAfterDueDate,
   normalizeHomeworkAssignment,
@@ -357,6 +364,57 @@ async function runTests() {
     );
     assert.equal(getLessonsForDate('2026-11-22', restartedLessons, [groupG1], []).length, 0, 'Deleted lesson stays hidden in getLessonsForDate');
     assert.equal(getLessonsForDate('2026-11-28', restartedLessons, [groupG1], []).length, 0, 'Cancelled lesson stays hidden in getLessonsForDate');
+
+    // Review #26 (2026-12-06): an unstarted 1:1 lesson of an archived
+    // student is a phantom — dropped when the caller passes students.
+    // A completed 1:1 lesson of the same student is history and stays.
+    const archivedOneToOne = {
+      id: 'l_11_arch',
+      studentId: 'stu_arch',
+      studentName: 'Archived One',
+      date: '2026-11-22',
+      time: '17:00',
+      type: 'online',
+      status: 'scheduled',
+      sessionNumber: 1,
+      totalSessionsInPackage: 4
+    } as Lesson;
+    const archivedOneToOneDone = {
+      ...archivedOneToOne,
+      id: 'l_11_arch_done',
+      status: 'completed',
+      report: { attendanceStatus: 'present', topicCovered: 'Lektion 1' }
+    } as Lesson;
+    const activeOneToOne = {
+      ...archivedOneToOne,
+      id: 'l_11_active',
+      studentId: 'stu_active',
+      studentName: 'Active One'
+    } as Lesson;
+    const archivedStudent = { id: 'stu_arch', name: 'Archived One', status: 'archived' } as Student;
+    const activeStudent = { id: 'stu_active', name: 'Active One' } as Student;
+    // NOTE: groups [] here — groupG1 projects its own Sunday 17:00 lesson
+    // onto this date, which would mask the 1:1 result.
+    assert.equal(
+      getLessonsForDate('2026-11-22', [archivedOneToOne], [], [], { students: [archivedStudent] }).length,
+      0,
+      'Unstarted 1:1 lesson of an archived student is hidden when students are passed'
+    );
+    assert.equal(
+      getLessonsForDate('2026-11-22', [archivedOneToOneDone], [], [], { students: [archivedStudent] }).length,
+      1,
+      'Completed 1:1 lesson of an archived student stays (history)'
+    );
+    assert.equal(
+      getLessonsForDate('2026-11-22', [activeOneToOne], [], [], { students: [archivedStudent, activeStudent] }).length,
+      1,
+      'Unstarted 1:1 lesson of an active student still shows'
+    );
+    assert.equal(
+      getLessonsForDate('2026-11-22', [archivedOneToOne], [], []).length,
+      1,
+      'Without students passed, behaviour is unchanged (no silent hiding)'
+    );
 
     // 3) After sync (mergeEntities) with an incoming active l_auto_ lesson on the same slot in canonical ISO/24h format
     const incomingAutoResurrectAttempt: Lesson[] = [
@@ -1223,6 +1281,207 @@ async function runTests() {
   }
 
   // =========================================================================
+  // M34 (2026-12-06): reopening an auto-closed homework stays open.
+  // The server already exempted assignments reopened after their auto-close
+  // moment (manualReopenedAt), but nothing ever SET the field and the local
+  // normalizer never checked it — so every reopen re-closed on the next read.
+  // =========================================================================
+  {
+    const dueIso = '2026-11-01T12:00:00.000Z';
+    const dueMs = Date.parse(dueIso);
+    const autoCloseAtMs = dueMs + 14 * 24 * 60 * 60 * 1000;
+    const hwBase: any = {
+      id: 'hw_m34',
+      title: 'Test Homework',
+      deadline: dueIso,
+      isActive: true,
+      status: 'active',
+      audienceMode: 'open',
+      allowedGameModes: ['classic_quiz'],
+      questionCount: 5,
+      maxAttempts: 2,
+      allowReplay: true,
+      createdAt: '2026-10-25T12:00:00.000Z',
+      createdBy: 'Teacher',
+      setSnapshot: { id: 's1', title: 'Set 1', items: [] }
+    };
+
+    // The shared instant: due + 14 days.
+    assert.equal(getHomeworkAutoCloseAtMs(hwBase), autoCloseAtMs, 'M34: auto-close instant is due + 14 days');
+    assert.equal(getHomeworkAutoCloseAtMs({} as any), null, 'M34: no due date -> no auto-close instant');
+
+    // Reopened AFTER the auto-close moment (the teacher's reopen just now,
+    // long past Nov 15) -> normalization must NOT re-close it.
+    const reopened = normalizeHomeworkAssignment({
+      ...hwBase,
+      isActive: true,
+      status: 'active',
+      manualReopenedAt: Date.now()
+    });
+    assert.equal(reopened.isActive, true, 'M34: a manually reopened assignment stays active after normalize');
+    assert.equal(reopened.status, 'active', 'M34: a manually reopened assignment stays active (status) after normalize');
+
+    // Reopened BEFORE the auto-close moment (stale stamp) -> still closes.
+    const staleReopen = normalizeHomeworkAssignment({
+      ...hwBase,
+      isActive: true,
+      status: 'active',
+      manualReopenedAt: dueMs + 24 * 60 * 60 * 1000
+    });
+    assert.equal(staleReopen.isActive, false, 'M34: a reopen stamped before the auto-close moment does not exempt it');
+    assert.equal(staleReopen.status, 'closed', 'M34: stale reopen still auto-closes');
+
+    // The toggle must stamp the field: setHomeworkAssignmentActiveStatus
+    // writes manualReopenedAt = Date.now() when reopening.
+    const syncSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'shared', 'homeworkStorageSync.ts'), 'utf8');
+    const toggleStart = syncSrc.indexOf('export async function setHomeworkAssignmentActiveStatus');
+    assert.ok(toggleStart >= 0, 'M34: setHomeworkAssignmentActiveStatus exists');
+    const toggleBody = syncSrc.slice(toggleStart, syncSrc.indexOf('export async function updateHomeworkAssignmentMetadata', toggleStart));
+    assert.ok(
+      toggleBody.includes('updated.manualReopenedAt = Date.now()'),
+      'M34: reopening stamps manualReopenedAt so the reopen sticks'
+    );
+    console.log('✓ M34 passed');
+  }
+
+  // =========================================================================
+  // R1-4 (2026-12-06): a PAID bundle record settles its WHOLE cycle.
+  // Saving a mid-cycle report stamps a fabricated 'pending' entry on the
+  // cycle's later lessons; the paid bundle record lists only the lessons
+  // known when it was created. Without settlement expansion those later
+  // lessons look unpaid and the cycle looks due again (and the portal
+  // shows 'pending' for a settled cycle).
+  // =========================================================================
+  {
+    const student: Student = {
+      id: 'st_r14',
+      name: 'R14 Student',
+      groupId: 'g_r14',
+      status: 'active',
+      paymentPlan: 'package',
+      bundleSize: 4,
+      monthlyFee: 1600
+    } as unknown as Student;
+    const group: Group = {
+      id: 'g_r14',
+      name: 'R14 Group',
+      grade: 'B1',
+      type: 'online',
+      sessionCount: 4,
+      monthlyPackagePrice: 1600,
+      paymentModel: 'package',
+      status: 'active'
+    } as Group;
+    const mkLesson = (id: string, date: string, sessionNumber: number): Lesson => ({
+      id,
+      groupId: 'g_r14',
+      groupName: group.name,
+      title: 'Lesson',
+      date,
+      time: '17:00',
+      type: 'online',
+      sessionNumber,
+      totalSessionsInPackage: 4,
+      status: 'completed',
+      paymentStatus: 'pending',
+      amountDue: 400,
+      report: { attendanceStatus: 'present' },
+      studentPayments: { st_r14: { paymentStatus: 'pending', amount: 400 } }
+    } as unknown as Lesson);
+    const lessons = [
+      mkLesson('l_r14_1', '2026-11-03', 1),
+      mkLesson('l_r14_2', '2026-11-05', 2),
+      mkLesson('l_r14_3', '2026-11-07', 3),
+      mkLesson('l_r14_4', '2026-11-10', 4)
+    ];
+    const paidBundle: any = {
+      id: 'pay_r14',
+      studentId: 'st_r14',
+      groupId: 'g_r14',
+      status: 'paid',
+      bundleSize: 4,
+      lessonIds: ['l_r14_1'],
+      amountDue: 1600,
+      amountPaid: 1600
+    };
+
+    // The helper expands the one listed lesson to the whole cycle.
+    const expanded = expandPaidLessonIdsToCycles({
+      student,
+      group,
+      lessons,
+      payments: [paidBundle],
+      paidLessonIds: new Set(['l_r14_1'])
+    });
+    assert.deepEqual(
+      [...expanded].sort(),
+      ['l_r14_1', 'l_r14_2', 'l_r14_3', 'l_r14_4'],
+      'R1-4: a paid 4-bundle listing one lesson settles all four'
+    );
+
+    // End to end: no due cycle for the settled cycle.
+    const dueCycles = calculateDuePaymentCycles([student], [group], lessons, [paidBundle]);
+    assert.equal(dueCycles.length, 0, 'R1-4: a settled cycle produces no due cycle');
+
+    // Negative: a per-lesson paid record settles only its own lesson.
+    const perLessonPaid: any = { ...paidBundle, id: 'pay_r14_single', bundleSize: 1, amountDue: 400, amountPaid: 400 };
+    const expandedSingle = expandPaidLessonIdsToCycles({
+      student,
+      group,
+      lessons,
+      payments: [perLessonPaid],
+      paidLessonIds: new Set(['l_r14_1'])
+    });
+    assert.deepEqual([...expandedSingle].sort(), ['l_r14_1'], 'R1-4: a per-lesson record expands to nothing');
+    const dueAfterSingle = calculateDuePaymentCycles([student], [group], lessons, [perLessonPaid]);
+    assert.equal(dueAfterSingle.length, 1, 'R1-4: with only one lesson paid, the cycle is still due');
+    // The due cycle lists the completed cycle window (the paid lesson is
+    // backfilled by the cycle-completion fill — pre-existing display
+    // behaviour); what matters is the three unpaid lessons are in it.
+    for (const id of ['l_r14_2', 'l_r14_3', 'l_r14_4']) {
+      assert.ok(dueAfterSingle[0].lessonIds.includes(id), `R1-4: the due cycle holds unpaid lesson ${id}`);
+    }
+
+    // Negative: another student's bundle never settles this student's lessons.
+    const otherStudentBundle: any = { ...paidBundle, id: 'pay_r14_other', studentId: 'st_other' };
+    const expandedOther = expandPaidLessonIdsToCycles({
+      student,
+      group,
+      lessons,
+      payments: [otherStudentBundle],
+      paidLessonIds: new Set(['l_r14_1'])
+    });
+    assert.deepEqual([...expandedOther].sort(), ['l_r14_1'], 'R1-4: a foreign bundle settles nothing here');
+
+    // Negative: a cancelled lesson in the cycle is never added as settled.
+    const lessonsWithCancelled = [
+      ...lessons,
+      { ...mkLesson('l_r14_x', '2026-11-12', 1), status: 'cancelled' } as unknown as Lesson
+    ];
+    const expandedCancelled = expandPaidLessonIdsToCycles({
+      student,
+      group,
+      lessons: lessonsWithCancelled,
+      payments: [paidBundle],
+      paidLessonIds: new Set(['l_r14_1'])
+    });
+    assert.equal(expandedCancelled.has('l_r14_x'), false, 'R1-4: a cancelled lesson is never settled');
+
+    // Portal wiring pin: the PP-F fallback checks the SETTLED set, not the
+    // raw per-lesson paidIds, so a settled cycle shows 'paid', not 'pending'.
+    const publisherSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'services', 'parentPortalSnapshotPublisher.ts'), 'utf8');
+    assert.ok(
+      publisherSrc.includes('const settledPaidIds = expandPaidLessonIdsToCycles({'),
+      'R1-4: the portal fallback must expand paid ids to settled cycles'
+    );
+    assert.ok(
+      publisherSrc.includes('if (settledPaidIds.has(l.id)) return true;'),
+      'R1-4: isPaidForStudent must consult the settled set'
+    );
+    console.log('✓ R1-4 passed');
+  }
+
+  // =========================================================================
   // P24, P25, P26, P27: Notifications & Pending Counters
   // =========================================================================
   {
@@ -1682,6 +1941,71 @@ async function runTests() {
       assert.equal(getTopmostDismissableOverlay(makeFakeDoc([])), null, 'empty document → null');
     }
     console.log('✓ BB-9 behavioral back-step + overlay checks passed');
+  }
+
+  {
+    // L15: icon-only controls must be named for screen readers, have a
+    // 44px touch target, and the network pill must be keyboard-operable.
+    // A refresh failure must be visible on screen, not console-only.
+    const healthSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'DataHealthCenterModal.tsx'), 'utf8');
+    const monitorSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'FloatingNetworkMonitor.tsx'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'BackupModal.tsx'), 'utf8');
+    const pullSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'PullToRefresh.tsx'), 'utf8');
+
+    assert.ok(healthSrc.includes("aria-label={_t('إغلاق', 'Close', 'Schließen')}"), 'L15: health-center close button must have an aria-label');
+    assert.ok(healthSrc.includes("aria-label={_t('حذف هذا السجل فقط', 'Delete this record', 'Diesen Eintrag löschen')}"), 'L15: health-center row delete must have an aria-label');
+    assert.ok(healthSrc.includes('min-w-11 min-h-11'), 'L15: health-center icon buttons must be 44px targets');
+    assert.ok(backupSrc.includes("aria-label={_t('إغلاق', 'Close', 'Schließen')}"), 'L15: backup close button must have an aria-label');
+    assert.ok(backupSrc.includes('min-w-11 min-h-11'), 'L15: backup close button must be a 44px target');
+    assert.ok(!backupSrc.includes('title="Close"'), 'L15: backup close must not keep the English-only title');
+    assert.ok(monitorSrc.includes('role="button"'), 'L15: network pill must expose button semantics');
+    assert.ok(monitorSrc.includes('tabIndex={0}'), 'L15: network pill must be keyboard-focusable');
+    assert.ok(monitorSrc.includes('aria-expanded={showPopover}'), 'L15: network pill must expose popover state');
+    assert.ok(monitorSrc.includes("if (e.key === 'Enter' || e.key === ' ')"), 'L15: network pill must toggle on Enter/Space');
+    assert.ok(monitorSrc.includes("aria-label={_t('إغلاق', 'Close', 'Schließen')}"), 'L15: network popover close must have an aria-label');
+    assert.ok(monitorSrc.includes('min-w-11 min-h-11'), 'L15: network popover icon buttons must be 44px targets');
+    assert.ok(pullSrc.includes('refreshError'), 'L15: pull-to-refresh must track a visible refresh error');
+    assert.ok(pullSrc.includes('role="status"'), 'L15: refresh error must be announced via role=status');
+    assert.ok(pullSrc.includes('setRefreshError(refreshErrorText)'), 'L15: refresh failure must set the visible error');
+    console.log('✓ L15 icon-only control accessibility checks passed');
+  }
+
+  {
+    // L16: the network monitor must not ping every second during a lesson
+    // (mobile-data burn). 15s normally, 60s on cellular / save-data.
+    const svcSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'services', 'networkMonitorService.ts'), 'utf8');
+    const monitorSrc2 = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'FloatingNetworkMonitor.tsx'), 'utf8');
+
+    assert.equal(NETWORK_PING_INTERVAL_MS, 15_000, 'L16: normal probe cadence is 15s');
+    assert.equal(NETWORK_PING_INTERVAL_CELLULAR_MS, 60_000, 'L16: cellular probe cadence is 60s');
+    assert.equal(resolvePingIntervalMs(null), 15_000, 'L16: unknown connection → 15s');
+    assert.equal(resolvePingIntervalMs(undefined), 15_000, 'L16: no connection info → 15s');
+    assert.equal(resolvePingIntervalMs({ type: 'wifi' }), 15_000, 'L16: wifi → 15s');
+    assert.equal(resolvePingIntervalMs({ type: 'cellular' }), 60_000, 'L16: cellular → 60s');
+    assert.equal(resolvePingIntervalMs({ type: 'CELLULAR' }), 60_000, 'L16: cellular match is case-insensitive');
+    assert.equal(resolvePingIntervalMs({ type: 'wifi', saveData: true }), 60_000, 'L16: save-data mode → 60s even on wifi');
+    assert.ok(svcSrc.includes('}, this.getProbeIntervalMs());'), 'L16: runPingCycle must schedule via the connection-aware interval');
+    assert.ok(!svcSrc.includes('}, 1000);'), 'L16: the 1s probe delay must be gone');
+    assert.ok(monitorSrc2.includes('كل 15 ثانية'), 'L16: footer must state the 15s cadence');
+    assert.ok(!monitorSrc2.includes('كل ثانية خلال الحصة'), 'L16: footer must not claim per-second updates');
+    assert.ok(!monitorSrc2.includes('1x/sec'), 'L16: footer must not claim 1x/sec updates');
+    console.log('✓ L16 network-monitor probe cadence checks passed');
+  }
+
+  {
+    // M18: the ErrorBoundary "Home" button only cleared hasError, so a
+    // render error re-threw and the button went nowhere; and the raw
+    // error.message rendered on screen.
+    const boundarySrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'ErrorBoundary.tsx'), 'utf8');
+
+    assert.ok(!boundarySrc.includes('handleReset'), 'M18: the dead-end soft-reset handler must be gone');
+    assert.ok(boundarySrc.includes('handleGoHome'), 'M18: Home must use a handler that actually reaches home');
+    assert.ok(boundarySrc.includes('onClick={this.handleGoHome}'), 'M18: the Home button must call handleGoHome');
+    assert.ok(boundarySrc.includes('window.location.reload()'), 'M18: Home must reload to the initial (home) view');
+    assert.ok(!boundarySrc.includes('this.state.error.message'), 'M18: the raw error message must not render on screen');
+    assert.ok(!boundarySrc.includes('String(this.state.error)'), 'M18: the raw error object must not render on screen');
+    assert.ok(boundarySrc.includes("console.error('[ErrorBoundary caught error]:'"), 'M18: the error must still be logged to the console for debugging');
+    console.log('✓ M18 ErrorBoundary Home + raw-error checks passed');
   }
 
   console.log('=== ALL REMAINING ISSUES REGRESSION TESTS PASSED ===');

@@ -646,6 +646,32 @@ async function runTests() {
     console.log('✓ Test 5 (OLD-ZOOM-REC): PATCH requests cloud auto-recording in client + server, never disables it, Android plugin carries it');
   }
 
+  // ---- Test 6 (R1-24, 2026-12-06): a Meet group never falls back to a Zoom link ----
+  {
+    const { getGroupMeetingLink } = await import('../utils/groupPlatformUtils');
+    const meetNoLink = { id: 'g1', onlinePlatform: 'meet', zoomLink: 'https://zoom.us/j/111', meetLink: '' } as unknown as Group;
+    assert.equal(
+      getGroupMeetingLink(meetNoLink),
+      '',
+      'R1-24: Meet group without a Meet link must show NO link, never its stale Zoom link'
+    );
+    const meetWithLink = { id: 'g2', onlinePlatform: 'meet', zoomLink: 'https://zoom.us/j/111', meetLink: 'https://meet.google.com/abc-defg-hij' } as unknown as Group;
+    assert.equal(
+      getGroupMeetingLink(meetWithLink),
+      'https://meet.google.com/abc-defg-hij',
+      'R1-24: Meet group with a Meet link shows the Meet link'
+    );
+    const zoomGroup = { id: 'g3', onlinePlatform: 'zoom', zoomLink: 'https://zoom.us/j/222', meetLink: '' } as unknown as Group;
+    assert.equal(
+      getGroupMeetingLink(zoomGroup),
+      'https://zoom.us/j/222',
+      'R1-24: Zoom groups still show their Zoom link'
+    );
+
+    passed++;
+    console.log('✓ Test 6 (R1-24): Meet groups never fall back to a Zoom link');
+  }
+
   console.log(`\nALL ${passed} AUDIT ZOOM FIXES TESTS PASSED!`);
 }
 

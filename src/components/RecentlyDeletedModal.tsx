@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { Trash2, RefreshCw, X, AlertTriangle, Users, BookOpen, Calendar, User } from 'lucide-react';
+import { Trash2, RefreshCw, X, AlertTriangle, Users, BookOpen, Calendar, User, Wallet } from 'lucide-react';
 
 export const RecentlyDeletedModal: React.FC = () => {
   const { 
@@ -13,7 +13,7 @@ export const RecentlyDeletedModal: React.FC = () => {
     _t
   } = useApp();
 
-  const [activeType, setActiveType] = useState<'all' | 'students' | 'groups' | 'lessons'>('all');
+  const [activeType, setActiveType] = useState<'all' | 'students' | 'groups' | 'lessons' | 'payments' | 'sets'>('all');
 
   // Handle Escape key
   useEffect(() => {
@@ -29,7 +29,7 @@ export const RecentlyDeletedModal: React.FC = () => {
 
   if (!isRecentlyDeletedModalOpen) return null;
 
-  const totalCount = recentlyDeleted.students.length + recentlyDeleted.groups.length + recentlyDeleted.lessons.length;
+  const totalCount = recentlyDeleted.students.length + recentlyDeleted.groups.length + recentlyDeleted.lessons.length + (recentlyDeleted.payments || []).length + (recentlyDeleted.sets || []).length;
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center pt-[max(24px,env(safe-area-inset-top,24px))] bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200 p-0 sm:p-4 pb-0">
@@ -115,6 +115,27 @@ export const RecentlyDeletedModal: React.FC = () => {
             }`}
           >
             {_t('الحصص', 'Lessons', 'Lektionen')} ({recentlyDeleted.lessons.length})
+          </button>
+          <button
+            onClick={() => setActiveType('payments')}
+            className={`px-3 py-1.5 rounded-lg transition ${
+              activeType === 'payments'
+                ? 'bg-primary text-white font-semibold shadow-sm'
+                : 'text-text-muted hover:bg-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            {_t('المدفوعات', 'Payments', 'Zahlungen')} ({(recentlyDeleted.payments || []).length})
+          </button>
+          {/* M42 (2026-12-06): trashed learning sets */}
+          <button
+            onClick={() => setActiveType('sets')}
+            className={`px-3 py-1.5 rounded-lg transition ${
+              activeType === 'sets'
+                ? 'bg-primary text-white font-semibold shadow-sm'
+                : 'text-text-muted hover:bg-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            {_t('المجموعات التعليمية', 'Learning sets', 'Lernsets')} ({(recentlyDeleted.sets || []).length})
           </button>
         </div>
 
@@ -233,6 +254,83 @@ export const RecentlyDeletedModal: React.FC = () => {
                     </button>
                     <button
                       onClick={() => permanentlyDeleteItem('lesson', item.id)}
+                      className="p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
+                      title={_t('حذف نهائي', 'Delete permanently', 'Endgültig löschen')}
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {/* Payments — H12 (2026-12-06): payment records wiped by a
+                  group cascade land in the trash so they can be restored
+                  with the group (or on their own). */}
+              {(activeType === 'all' || activeType === 'payments') && (recentlyDeleted.payments || []).map(({ item, deletedAt }) => (
+                <div
+                  key={item.id}
+                  className="p-3.5 bg-background/50 rounded-xl border border-surface-border dark:border-surface-border-soft flex items-center justify-between gap-4"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary flex items-center justify-center font-bold text-xs shrink-0">
+                      <Wallet className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-text-main truncate">
+                        {item.studentName} <span className="text-xs font-normal text-slate-500">({item.groupName || _t('دفعة', 'Payment', 'Zahlung')})</span>
+                      </p>
+                      <p className="text-xs text-text-muted/70">
+                        {_t('حُذف بتاريخ', 'Deleted on', 'Gelöscht am')} {new Date(deletedAt).toLocaleDateString()} · {(item.amountPaid || 0)}/{item.amountDue || 0} EGP · {item.status}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => restoreItem('payment', item.id)}
+                      className="px-3 py-1.5 bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary hover:bg-primary-soft dark:hover:bg-primary-soft text-xs font-semibold rounded-lg flex items-center gap-1.5 transition"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      {_t('استعادة', 'Restore', 'Wiederherstellen')}
+                    </button>
+                    <button
+                      onClick={() => permanentlyDeleteItem('payment', item.id)}
+                      className="p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
+                      title={_t('حذف نهائي', 'Delete permanently', 'Endgültig löschen')}
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+
+              {/* M42 (2026-12-06): Learning sets */}
+              {(activeType === 'all' || activeType === 'sets') && (recentlyDeleted.sets || []).map(({ item, deletedAt }) => (
+                <div
+                  key={item.id}
+                  className="p-3.5 bg-background/50 rounded-xl border border-surface-border dark:border-surface-border-soft flex items-center justify-between gap-4"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary flex items-center justify-center font-bold text-xs shrink-0">
+                      <BookOpen className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-text-main truncate">
+                        {item.title} <span className="text-xs font-normal text-slate-500">({_t('مجموعة تعليمية', 'Learning set', 'Lernset')})</span>
+                      </p>
+                      <p className="text-xs text-text-muted/70">
+                        {_t('حُذف بتاريخ', 'Deleted on', 'Gelöscht am')} {new Date(deletedAt).toLocaleDateString()}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => restoreItem('set', item.id)}
+                      className="px-3 py-1.5 bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary hover:bg-primary-soft dark:hover:bg-primary-soft text-xs font-semibold rounded-lg flex items-center gap-1.5 transition"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      {_t('استعادة', 'Restore', 'Wiederherstellen')}
+                    </button>
+                    <button
+                      onClick={() => permanentlyDeleteItem('set', item.id)}
                       className="p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
                       title={_t('حذف نهائي', 'Delete permanently', 'Endgültig löschen')}
                     >

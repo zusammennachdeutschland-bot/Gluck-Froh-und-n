@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { 
-  buildQueueMessageForStudent, 
+import {
+  buildQueueMessageForStudent,
   buildGroupReminderMessage,
+  buildMorningReminderMessage,
   MorningReminderEntry,
   getArabicDayFromDate, 
   formatArabicDateDisplay, 
@@ -384,6 +385,77 @@ const groupMixedEntries: MorningReminderEntry[] = [
 const groupMixedMsg = buildGroupReminderMessage(groupMixedEntries, mockProfile, { language: 'ar' });
 assert.ok(groupMixedMsg.includes('الساعة 10:00 ص.'), 'Disagreeing entries must use the first entry’s time');
 assert.ok(!groupMixedMsg.includes('11:00'), 'Disagreeing entries must not leak the second time');
+
+// L11 (2026-12-06): sending a pending outbox entry with no parent phone
+// must SHOW an error, never silently do nothing. Pin on the handler: the
+// no-phone branch sets the banner error (with the student's name) instead
+// of a bare `return`.
+{
+  const fnStart = dqModalSrc.indexOf('const handleSendPendingDispatch');
+  assert.ok(fnStart >= 0, 'L11: handleSendPendingDispatch exists');
+  const fnBody = dqModalSrc.slice(fnStart, fnStart + 4000);
+  const noPhoneAt = fnBody.indexOf('if (!phoneToUse)');
+  assert.ok(noPhoneAt >= 0, 'L11: the no-phone guard exists');
+  const noPhoneBranch = fnBody.slice(noPhoneAt, noPhoneAt + 700);
+  assert.ok(
+    noPhoneBranch.includes('setSaveError('),
+    'L11: the no-phone branch must set the visible error banner'
+  );
+  assert.ok(
+    noPhoneBranch.includes('entry.studentName'),
+    'L11: the error names the student whose parent has no phone'
+  );
+}
+
+// R1-9 (2026-12-06): a student with TWO lessons the same day gets BOTH
+// times confirmed in the one merged morning message — the old per-student
+// map kept only the last lesson, so the first lesson's time was never
+// confirmed or sent.
+{
+  const twoLessonsSameDay: MorningReminderEntry[] = [
+    {
+      student: mockStudent,
+      lesson: { ...mockLesson, id: 'les_morning', date: '2026-12-04', time: '09:00', type: 'offline' } as unknown as Lesson,
+      group: mockGroup,
+      meetingLink: ''
+    },
+    {
+      student: mockStudent,
+      lesson: { ...mockLesson, id: 'les_evening', date: '2026-12-04', time: '17:00', type: 'offline' } as unknown as Lesson,
+      group: mockGroup,
+      meetingLink: ''
+    }
+  ];
+  const merged = buildMorningReminderMessage(twoLessonsSameDay, mockProfile, { language: 'ar' });
+  assert.ok(merged.includes('حصتين'), 'R1-9: the header must count two lessons for one student');
+  assert.ok(merged.includes(formatArabicTimeDisplay('09:00')), 'R1-9: the FIRST lesson time (09:00) must be confirmed');
+  assert.ok(merged.includes(formatArabicTimeDisplay('17:00')), 'R1-9: the SECOND lesson time (17:00) must be confirmed');
+  // The two blocks are time-ordered (morning first) even when handed in reverse.
+  const reversed = buildMorningReminderMessage([...twoLessonsSameDay].reverse(), mockProfile, { language: 'ar' });
+  assert.ok(
+    reversed.indexOf(formatArabicTimeDisplay('09:00')) < reversed.indexOf(formatArabicTimeDisplay('17:00')),
+    'R1-9: blocks stay time-ordered regardless of input order'
+  );
+}
+
+// R1-9 wiring pins: the modal expands per (student, lesson) from
+// studentLessonsMap (not the last-lesson-only studentLessonMap), and the
+// portal link is emitted once per child even with two entries.
+{
+  assert.ok(
+    dqModalSrc.includes('studentLessonsMap[other.id]'),
+    'R1-9: the message builder must expand from studentLessonsMap'
+  );
+  assert.ok(
+    dqModalSrc.includes('studentLessonsMap[st.id]'),
+    'R1-9: the merged group entries must expand from studentLessonsMap'
+  );
+  const utilsSrc = dqReadFileSync(new URL('../utils/whatsappQueueUtils.ts', import.meta.url), 'utf8');
+  assert.ok(
+    utilsSrc.includes("sorted.findIndex((e) => e.student.id === entry.student.id) === idx"),
+    'R1-9: portal link lines must dedupe to one line per child'
+  );
+}
 
 // Empty entries → empty message (the modal guards this anyway).
 assert.equal(buildGroupReminderMessage([], mockProfile, { language: 'ar' }), '', 'Empty entries must produce an empty group message');

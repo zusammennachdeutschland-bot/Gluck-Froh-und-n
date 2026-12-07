@@ -32,6 +32,7 @@ import {
   getProviderMirror,
   getRecordingDailymotionStatus,
   getRecordingProviderStatus,
+  getRecordingTelegramStatus,
   getRecordingYoutubeStatus,
   hasAnyCompleteMirror,
   hasAnyRecordingMirror,
@@ -276,17 +277,34 @@ check('id collection dedupes and caps', () => {
 });
 
 // --- 4. One-shot lookup (fake reader — never touches Firestore) -------------
-await check('loadRecordingMirrors returns only complete mirrors', async () => {
+// TG-APP-STATUS: the map also carries docs whose ONLY entry is a
+// Telegram status ('held' / 'uploading' / 'failed') — the recordings
+// page needs that state even with no complete provider. hasAny*
+// still means "a complete mirror exists".
+await check('loadRecordingMirrors returns complete mirrors (+ Telegram-status docs)', async () => {
   const seen: string[] = [];
-  const found = await loadRecordingMirrors(['rec_p1', 'rec_p2', 'rec_missing'], async (id) => {
+  const found = await loadRecordingMirrors(['rec_p1', 'rec_p2', 'rec_tg_held', 'rec_missing'], async (id) => {
     seen.push(id);
     if (id === 'rec_p1') return { youtubeUrl: YT_P1, status: 'complete', ownerUid: 'u1' };
     if (id === 'rec_p2') return { youtubeUrl: YT_P2, status: 'uploaded', ownerUid: 'u1' };
+    if (id === 'rec_tg_held')
+      return {
+        ownerUid: 'u1',
+        providers: { telegram: { status: 'held', reason: 'session unconfirmed' } }
+      };
     return null;
   });
-  assert.deepEqual(seen, ['rec_p1', 'rec_p2', 'rec_missing']);
-  assert.equal(found.size, 1, 'uploaded + missing docs are not mirrors');
+  assert.deepEqual(seen, ['rec_p1', 'rec_p2', 'rec_tg_held', 'rec_missing']);
+  assert.equal(found.size, 2, 'uploaded + missing docs are not mirrors; a held Telegram doc is');
   assert.equal(found.get('rec_p1')?.youtubeUrl, YT_P1);
+  assert.equal(found.get('rec_tg_held')?.telegramStatus?.status, 'held');
+  assert.equal(found.get('rec_tg_held')?.telegramStatus?.reason, 'session unconfirmed');
+  assert.equal(
+    found.get('rec_tg_held')?.providers?.telegram,
+    undefined,
+    'a held Telegram entry is status only — never a usable provider mirror'
+  );
+  assert.equal(hasAnyCompleteMirror(found.get('rec_tg_held')!), false);
 });
 
 await check('loadRecordingMirrors tolerates reader errors and dedupes ids', async () => {
@@ -314,6 +332,24 @@ await check('hasAnyRecordingMirror is true only for a complete mirror', async ()
       throw new Error('offline');
     }),
     false
+  );
+  // TG-APP-STATUS: a held-only Telegram doc is in the map but is NOT a
+  // complete mirror — it must not trigger a portal republish.
+  assert.equal(
+    await hasAnyRecordingMirror(['rec_tg_held'], async () => ({
+      providers: { telegram: { status: 'held', reason: 'session unconfirmed' } }
+    })),
+    false,
+    'held Telegram only must not count as a complete mirror'
+  );
+  assert.equal(
+    await hasAnyRecordingMirror(['rec_tg_done'], async () => ({
+      providers: {
+        telegram: { status: 'complete', url: 'https://t.me/c/1234567890/5', messageId: 5 }
+      }
+    })),
+    true,
+    'a complete Telegram mirror IS a complete mirror'
   );
 });
 
@@ -565,6 +601,11 @@ check('report modal resolves mirrors and the library view renders YouTube status
     viewSrc.includes('getRecordingDailymotionStatus'),
     'library must derive Dailymotion status from mirrors'
   );
+  assert.ok(
+    viewSrc.includes('getRecordingTelegramStatus'),
+    'library must derive Telegram status from mirrors (TG-APP-STATUS)'
+  );
+  assert.ok(viewSrc.includes('<Send className='), 'library must use the Send icon for the Telegram chip');
   assert.ok(viewSrc.includes('loadRecordingMirrors(ids)'), 'library must load mirrors one-shot');
   assert.ok(viewSrc.includes('<Youtube className='), 'library must use the Youtube icon');
 
@@ -1067,6 +1108,137 @@ check('modal + publisher load the mirror provider from mirror_settings', () => {
   assert.ok(publisherSrc.includes('getCompleteProviderUrls'), 'publisher must read per-provider URLs');
   assert.ok(publisherSrc.includes('buildDailymotionEmbedUrl'), 'publisher must build the DM embed URL');
   assert.ok(publisherSrc.includes('primaryProvider: mirrorPrimaryProvider'), 'publisher must pass primaryProvider');
+});
+
+// --- 11. Telegram upload status (TG-APP-STATUS, 2026-12-06) --------------
+// The runner (scripts/telegram-mirror.py — NOT touched here) writes one
+// providers.telegram entry per recording: 'complete' (+ the t.me/c
+// message link), 'uploading', 'held' (schedule unconfirmed), 'failed'
+// (+ sanitised reason), 'blocked' (flood-wait). The teacher app shows
+// that state per recording segment on the recordings page, from the
+// SAME one-shot recording_mirrors read as YouTube/Dailymotion — no new
+// data source, no runner change. Live example: da89a7db (Adam Ramy,
+// Sat Dec 5 21:00) was the first real upload — its doc carries a
+// complete providers.telegram entry like TG_COMPLETE below.
+const TG_LINK = 'https://t.me/c/1234567890/5';
+const tgDoc = (status: string, extra: Record<string, unknown> = {}) => ({
+  ownerUid: 'u1',
+  grainRecordingId: 'rec_tg',
+  providers: { telegram: { status, ...extra } }
+});
+
+check('parse keeps the Telegram status for every runner state (not just complete)', () => {
+  const done = parseRecordingMirrorDoc('rec_tg', tgDoc('complete', { url: TG_LINK, messageId: 5 }));
+  assert.ok(done, 'complete Telegram doc must parse');
+  assert.equal(done.providers?.telegram?.url, TG_LINK, 'complete Telegram IS a usable provider mirror');
+  assert.deepEqual(done.telegramStatus, { status: 'complete', url: TG_LINK });
+  assert.deepEqual(getCompleteProviderUrls(done), { telegram: TG_LINK });
+  assert.equal(hasAnyCompleteMirror(done), true);
+
+  const held = parseRecordingMirrorDoc('rec_tg', tgDoc('held', { reason: 'session unconfirmed' }));
+  assert.ok(held, 'a held-only Telegram doc must parse — it is the common case right now');
+  assert.equal(held.providers?.telegram, undefined, 'held is status only, never a provider mirror');
+  assert.deepEqual(held.telegramStatus, { status: 'held', reason: 'session unconfirmed' });
+  assert.deepEqual(getCompleteProviderUrls(held), {}, 'no URL leaks into the portal swap from a held doc');
+  assert.equal(hasAnyCompleteMirror(held), false);
+
+  const uploading = parseRecordingMirrorDoc('rec_tg', tgDoc('uploading', { channelId: -1001234567890 }));
+  assert.ok(uploading);
+  assert.equal(uploading.telegramStatus?.status, 'uploading');
+
+  const failed = parseRecordingMirrorDoc('rec_tg', tgDoc('failed', { reason: 'FloodWait 123s' }));
+  assert.ok(failed);
+  assert.deepEqual(failed.telegramStatus, { status: 'failed', reason: 'FloodWait 123s' });
+
+  const blocked = parseRecordingMirrorDoc('rec_tg', tgDoc('blocked', { reason: 'flood-wait' }));
+  assert.ok(blocked);
+  assert.equal(blocked.telegramStatus?.status, 'blocked');
+
+  // A complete Telegram entry next to an incomplete YouTube entry: the
+  // YouTube side stays dropped, the Telegram side stays usable.
+  const mixed = parseRecordingMirrorDoc('rec_tg', {
+    providers: {
+      youtube: { url: YT_P1, status: 'uploaded' },
+      telegram: { status: 'complete', url: TG_LINK }
+    }
+  });
+  assert.ok(mixed);
+  assert.equal(mixed.providers?.youtube, undefined);
+  assert.equal(mixed.providers?.telegram?.url, TG_LINK);
+
+  // Unknown / missing Telegram status is not a status — and with no
+  // complete provider the doc is still null.
+  assert.equal(
+    parseRecordingMirrorDoc('rec_tg', tgDoc('processing', {})),
+    null,
+    "an unknown Telegram status ('processing') is not a mirror and not a status"
+  );
+  assert.equal(parseRecordingMirrorDoc('rec_tg', { providers: { telegram: {} } }), null);
+});
+
+check('per-recording Telegram status: uploaded / uploading / held / failed / pending', () => {
+  const mapFor = (doc: unknown) => {
+    const parsed = parseRecordingMirrorDoc('rec_tg', doc);
+    return new Map<string, RecordingMirror>(parsed ? [['rec_tg', parsed]] : []);
+  };
+  assert.deepEqual(getRecordingTelegramStatus('rec_tg', mapFor(tgDoc('complete', { url: TG_LINK }))), {
+    status: 'uploaded',
+    telegramUrl: TG_LINK
+  });
+  assert.deepEqual(getRecordingTelegramStatus('rec_tg', mapFor(tgDoc('uploading', {}))), {
+    status: 'uploading',
+    telegramUrl: null
+  });
+  assert.deepEqual(
+    getRecordingTelegramStatus('rec_tg', mapFor(tgDoc('held', { reason: 'session unconfirmed' }))),
+    { status: 'held', telegramUrl: null, reason: 'session unconfirmed' }
+  );
+  assert.deepEqual(
+    getRecordingTelegramStatus('rec_tg', mapFor(tgDoc('failed', { reason: 'download failed' }))),
+    { status: 'failed', telegramUrl: null, reason: 'download failed' }
+  );
+  // Flood-wait ('blocked') reads as held: not uploaded yet, retried later.
+  assert.deepEqual(
+    getRecordingTelegramStatus('rec_tg', mapFor(tgDoc('blocked', { reason: 'flood-wait' }))),
+    { status: 'held', telegramUrl: null, reason: 'flood-wait' }
+  );
+  // A 'complete' entry whose url is not a real t.me/c link is never an
+  // uploaded link.
+  assert.deepEqual(
+    getRecordingTelegramStatus('rec_tg', mapFor(tgDoc('complete', { url: 'https://example.com/x' }))),
+    { status: 'pending', telegramUrl: null }
+  );
+  assert.deepEqual(getRecordingTelegramStatus('rec_other', mapFor(tgDoc('complete', { url: TG_LINK }))), {
+    status: 'pending',
+    telegramUrl: null
+  });
+  assert.deepEqual(getRecordingTelegramStatus('', new Map()), { status: 'pending', telegramUrl: null });
+  assert.deepEqual(getRecordingTelegramStatus('rec_tg', null), { status: 'pending', telegramUrl: null });
+});
+
+check('library renders the Telegram chip per segment (source pin)', () => {
+  const viewSrc = read('src/components/GrainRecordingsLibraryView.tsx');
+  assert.ok(viewSrc.includes('getRecordingTelegramStatus(seg.recordingId, mirrors)'), 'chips must read Telegram status per segment');
+  assert.ok(viewSrc.includes('tgStatus.status === \'uploaded\''), 'uploaded Telegram must be a link chip');
+  assert.ok(viewSrc.includes('بانتظار تيليجرام'), 'pending Telegram chip must exist');
+  assert.ok(viewSrc.includes('يُرفع إلى تيليجرام'), 'uploading Telegram chip must exist');
+  assert.ok(viewSrc.includes('تيليجرام مؤجل'), 'held Telegram chip must exist');
+  assert.ok(viewSrc.includes('فشل تيليجرام'), 'failed Telegram chip must exist');
+  assert.ok(!viewSrc.includes('youtubeMirrors'), 'the mirrors map is no longer YouTube-only in name');
+});
+
+check('server imports the browser-free mirror core, never the wrapper (source pin)', () => {
+  // Split 2026-12-06: w4's R1-2 pulled recordingMirrors into the server
+  // graph and its lazy import('./firebaseCloudSync') broke the Vercel
+  // NodeNext compile (TS2835) and the bundle-isolation guard. The core
+  // must stay free of any browser Firebase reference, and the server
+  // must import the core, never the client wrapper.
+  const coreSrc = read('src/shared/recordingMirrorCore.ts');
+  assert.ok(!coreSrc.includes('firebaseCloudSync'), 'core must never reference the browser Firebase sync module');
+  assert.ok(!coreSrc.includes('import('), 'core must have no dynamic imports (NodeNext TS2835)');
+  const serverSrc = read('src/api/expressApp.ts');
+  assert.ok(serverSrc.includes("from '../shared/recordingMirrorCore.js'"), 'server must import the mirror core');
+  assert.ok(!serverSrc.includes("from '../shared/recordingMirrors.js'"), 'server must NOT import the browser wrapper');
 });
 
 console.log(`✅ All Grain -> YouTube Mirror Unit Tests Passed Successfully! (${passed} checks)`);

@@ -23,6 +23,7 @@ import {
   revokeParentPortalToken
 } from '../shared/parentPortalService';
 import { publishParentPortalSnapshotForStudentNow } from '../services/parentPortalSnapshotPublisher';
+import { requestPortalRepublish } from '../shared/portalPublishEvents';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { CreateCertificateModal, buildOneTapCertificatePrefill } from './certificates/CreateCertificateModal';
 import { CertificatePreviewModal } from './certificates/CertificatePreviewModal';
@@ -102,6 +103,9 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       const token = await createParentPortalToken(currentStudent.id);
       setPortalToken(token);
       const published = await handlePortalPublishNow();
+      // R1-19: the notice promises an automatic publish — make it true:
+      // the publisher hook runs a (debounced) pass with its own 60s retry.
+      if (!published) requestPortalRepublish();
       setPortalNotice(
         published
           ? _t('تم إنشاء الرابط ونشر البيانات', 'Link created and data published', 'Link erstellt und Daten veröffentlicht')
@@ -173,6 +177,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     setPortalNotice(null);
     try {
       const ok = await handlePortalPublishNow();
+      // R1-19: the notice promises an automatic retry — make it true.
+      if (!ok) requestPortalRepublish();
       setPortalNotice(
         ok
           ? _t('تم تحديث بيانات البوابة', 'Portal data updated', 'Portaldaten aktualisiert')

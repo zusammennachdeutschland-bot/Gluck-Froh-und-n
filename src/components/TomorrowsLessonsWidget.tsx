@@ -9,7 +9,7 @@ import {
 } from '../utils/lessonHomeworkLinkUtils';
 
 export const TomorrowsLessonsWidget: React.FC = () => {
-  const { lessons, getFullLessonsSnapshot, groups, groupWeeklySessions, profile, openLessonControl, _t, t } = useApp();
+  const { lessons, getFullLessonsSnapshot, groups, groupWeeklySessions, profile, openLessonControl, _t, t, students } = useApp();
   const { assignments: syncedAssignments, currentOwnerUid } = useSyncedHomeworkData();
   const [copiedLessonId, setCopiedLessonId] = useState<string | null>(null);
 
@@ -24,9 +24,12 @@ export const TomorrowsLessonsWidget: React.FC = () => {
       {
         includeCancelled: false,
         defaultZoomLink: profile.defaultZoomLink,
+        // Review #26 (2026-12-06): unstarted 1:1 lessons of archived
+        // students are dropped by the resolver (see dailyLessonUtils).
+        students: students || [],
       }
     );
-  }, [lessons, getFullLessonsSnapshot, groups, groupWeeklySessions, tomorrowStr, profile.defaultZoomLink]);
+  }, [lessons, getFullLessonsSnapshot, groups, groupWeeklySessions, tomorrowStr, profile.defaultZoomLink, students]);
 
   const getTypeBadge = (type?: string, location?: string) => {
     let label = '';

@@ -480,10 +480,16 @@ check('LRC-2: Zoom-link field never shown for offline lessons', () => {
   const panelSrc = src('../components/GrainLessonMatcherPanel.tsx');
   // The Grain panel (which owns the Zoom-link input) is rendered only for
   // online lessons, and the panel itself returns null for offline lessons.
+  // R1-7 (2026-12-06): the gate is now isEffectivelyOnline (which itself
+  // requires type === 'online') — same intent, tighter gate.
   assert.ok(
-    modalSrc.includes("{selectedLesson.type === 'online' && (") &&
+    modalSrc.includes('{isEffectivelyOnline && (') &&
       modalSrc.includes('<GrainLessonMatcherPanel'),
     'Grain panel rendered only for online lessons'
+  );
+  assert.ok(
+    modalSrc.includes("selectedLesson.type === 'online' && !(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
+    'isEffectivelyOnline still requires an online lesson type'
   );
   assert.ok(
     panelSrc.includes("if (selectedLesson.type === 'offline') return null;"),
@@ -496,8 +502,10 @@ check('LRC-2: Zoom-link field never shown for offline lessons', () => {
   // to an input in this modal. (The two type="url" inputs here are the Grain
   // recording-link fields.)
   assert.ok(!modalSrc.includes('value={lessonZoomMeetingLink}'), 'no Zoom-link input in the modal');
+  // R1-7 (2026-12-06): the header Zoom button gate is now isEffectivelyOnline
+  // (which itself requires type === 'online') — same intent, tighter gate.
   assert.ok(
-    modalSrc.includes("selectedLesson.type === 'online' && canonicalZoomStatus?.url"),
+    modalSrc.includes('isEffectivelyOnline && canonicalZoomStatus?.url'),
     'header Zoom button online-only, from the canonical synced link'
   );
   // v2: the Grain panel shows the canonical link read-only (open + copy) and

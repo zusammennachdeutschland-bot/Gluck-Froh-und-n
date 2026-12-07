@@ -31,6 +31,22 @@ export function getDirectRecordingAttendanceStudents(
   return groupStudents;
 }
 
+/**
+ * R1-7 (2026-12-06): the lesson type follows the target — a group's own
+ * type (offline groups start offline lessons), a 1-on-1 student's group
+ * type, 'online' when no target is known. The modal used to hardcode
+ * 'online' until the teacher tapped a group, so the pre-selected first
+ * group (if offline) silently created an ONLINE lesson — and
+ * LessonControl then asked for a Zoom link to link it to Grain.
+ */
+export function resolveStartLessonTypeForTarget(args: {
+  group?: Pick<Group, 'type'> | null;
+  studentGroup?: Pick<Group, 'type'> | null;
+  fallback?: LessonType;
+}): LessonType {
+  return args.group?.type || args.studentGroup?.type || args.fallback || 'online';
+}
+
 export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClose }) => {
   const { groups, students, profile, lessons, getFullLessonsSnapshot, groupWeeklySessions, addLesson, updateLesson, openLessonControl, saveLessonReport, startActiveLessonTimer, t, language, _t } = useApp();
 
@@ -71,7 +87,11 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
   const [lessonDate, setLessonDate] = useState<string>(todayStr);
   const [startTime, setStartTime] = useState<string>(currentTimeStr);
   const [durationMinutes, setDurationMinutes] = useState<number>(60);
-  const [lessonType, setLessonType] = useState<LessonType>('online');
+  // R1-7: the type starts from the pre-selected first group, not a hardcoded
+  // 'online' — an offline first group starts an offline lesson.
+  const [lessonType, setLessonType] = useState<LessonType>(
+    resolveStartLessonTypeForTarget({ group: activeGroups[0] })
+  );
 
   // Mode: Start Live Stopwatch vs Record Completed Lesson directly
   const [mode, setMode] = useState<'start_live' | 'record_completed'>('start_live');
@@ -114,7 +134,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
 
     const targetG = activeGroups.find(g => g.id === groupId);
     if (targetG) {
-      setLessonType(targetG.type || 'online');
+      setLessonType(resolveStartLessonTypeForTarget({ group: targetG }));
     }
   };
 
@@ -124,6 +144,11 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
     const st = activeStudents.find(s => s.id === studentId);
     if (st) {
       setStudentAttendance({ [st.id]: 'present' });
+      // R1-7: a 1-on-1 inherits its student's group type, like a group
+      // selection does — picking a student of an offline group must not
+      // leave an 'online' lesson behind.
+      const studentGroup = st.groupId ? activeGroups.find(g => g.id === st.groupId) : undefined;
+      setLessonType(resolveStartLessonTypeForTarget({ studentGroup }));
     }
   };
 
@@ -229,7 +254,8 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
           homeworkDescription,
           quizScore,
           examScore,
-          participationScore: 100,
+          // R1-11 (2026-12-06): no participation input exists in this modal —
+          // a fabricated 100/100 must never be saved. Omitted = no score.
           paymentStatus: instantPaymentStatus,
           amountPaid: instantAmountPaid,
           studentPayments: instantStudentPayments,
@@ -297,7 +323,8 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
         homeworkDescription,
         quizScore,
         examScore,
-        participationScore: 100,
+        // R1-11 (2026-12-06): no participation input exists in this modal —
+        // a fabricated 100/100 must never be saved. Omitted = no score.
         paymentStatus: instantPaymentStatus,
         amountPaid: instantAmountPaid,
         studentPayments: instantStudentPayments,

@@ -1,6 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw, Home, Wrench, Trash2 } from 'lucide-react';
-import { clearAllLocalDataAndReset } from '../services/dataSanitizer';
+import { clearAllLocalDataAndReset, saveEmergencyBackup } from '../services/dataSanitizer';
 
 interface Props {
   children: React.ReactNode;
@@ -29,12 +29,26 @@ export class ErrorBoundary extends React.Component<Props, State> {
     window.location.reload();
   };
 
-  handleReset = (): void => {
-    (this as any).setState({ hasError: false, error: null });
+  // M18 (2026-12-06): the old "Home" only cleared hasError, so a render
+  // error re-threw on the next render and the button went nowhere. This
+  // boundary wraps <App/> in main.tsx, outside any navigation state, so
+  // the only way home is a reload — and a reload always lands on the
+  // initial (home) view, because the app does not restore the view from
+  // storage. (Reload does the same by definition; Home just says so.)
+  handleGoHome = (): void => {
+    window.location.reload();
   };
 
-  handleClearData = (): void => {
-    if (window.confirm('هل تود تفريغ البيانات القديمة التالفة وإعادة تشغيل التطبيق بحالة نظيفة؟ (سيتم حفظ نسخة طوارئ احتياطية تلقائياً)')) {
+  handleClearData = async (): Promise<void> => {
+    // H5 (review 2026-12-06): the old confirm promised an emergency backup
+    // "سيتم حفظ نسخة طوارئ احتياطية تلقائياً" that usually never got written
+    // (one localStorage value, over quota). Take the backup first and tell
+    // the truth about whether it landed before asking.
+    const backup = await saveEmergencyBackup();
+    const message = backup.saved
+      ? 'هل تود تفريغ البيانات القديمة التالفة وإعادة تشغيل التطبيق بحالة نظيفة؟ (تم حفظ نسخة طوارئ — يمكن استعادتها من مركز النسخ الاحتياطي)'
+      : 'هل تود تفريغ البيانات القديمة التالفة وإعادة تشغيل التطبيق بحالة نظيفة؟ (تعذّر حفظ نسخة الطوارئ — سيتم مسح البيانات نهائياً بلا نسخة)';
+    if (window.confirm(message)) {
       clearAllLocalDataAndReset();
     }
   };
@@ -54,16 +68,14 @@ export class ErrorBoundary extends React.Component<Props, State> {
             تم حماية التطبيق ومنع إغلاقه. إذا كان الخطأ بسبب بيانات قديمة غير متوافقة، يمكنك استخدام خيار الترميم أو إعادة التشغيل بأمان.
           </p>
 
-          {this.state.error && (
-            <div className="mb-6 p-3 bg-slate-800/80 border border-slate-700/60 rounded-xl text-[11px] font-mono text-rose-300 max-w-md overflow-x-auto text-left w-full max-h-24">
-              {this.state.error.message || String(this.state.error)}
-            </div>
-          )}
+          {/* M18 (2026-12-06): the raw error message used to render here.
+              It is still logged to the console in componentDidCatch for
+              debugging, but it no longer shows on screen. */}
 
           <div className="flex flex-col gap-3 w-full max-w-xs">
             <div className="flex items-center gap-3 w-full">
               <button
-                onClick={this.handleReset}
+                onClick={this.handleGoHome}
                 className="flex-1 py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-95"
               >
                 <Home className="w-4 h-4" />

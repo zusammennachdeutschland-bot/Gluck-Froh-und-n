@@ -14,6 +14,9 @@
  * Run: ./node_modules/.bin/tsx src/tests/mirrorSettings.test.ts
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_MIRROR_PROVIDER,
   MIRROR_SETTINGS_COLLECTION,
@@ -24,6 +27,9 @@ import {
   saveMirrorProvider,
   type MirrorProviderSavePayload
 } from '../shared/mirrorSettings';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const read = (rel: string): string => readFileSync(join(root, rel), 'utf8');
 
 let passed = 0;
 function check(name: string, fn: () => void | Promise<void>): Promise<void> {
@@ -190,6 +196,20 @@ async function main(): Promise<void> {
       }),
       /unavailable/
     );
+  });
+
+  // Split 2026-12-06: w4's R1-2 pulled mirrorSettings into the server
+  // graph and its lazy import('./firebaseCloudSync') broke the Vercel
+  // NodeNext compile (TS2835) and the bundle-isolation guard. The core
+  // must stay free of any browser Firebase reference, and the server
+  // must import the core, never the client wrapper.
+  await check('server imports the browser-free settings core, never the wrapper (source pin)', () => {
+    const coreSrc = read('src/shared/mirrorSettingsCore.ts');
+    assert.ok(!coreSrc.includes('firebaseCloudSync'), 'core must never reference the browser Firebase sync module');
+    assert.ok(!coreSrc.includes('import('), 'core must have no dynamic imports (NodeNext TS2835)');
+    const serverSrc = read('src/api/expressApp.ts');
+    assert.ok(serverSrc.includes("from '../shared/mirrorSettingsCore.js'"), 'server must import the settings core');
+    assert.ok(!serverSrc.includes("from '../shared/mirrorSettings.js'"), 'server must NOT import the browser wrapper');
   });
 
   console.log(`\nAll ${passed} mirrorSettings checks passed.`);

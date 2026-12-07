@@ -11,14 +11,36 @@ import { storage } from '../services/storageService';
 
 // P2-21 (review 2026-12-02): retention was capped by COUNT only — 10
 // full snapshots with no size cap, all on the same device. The total cap
-// below (20 MB) is the binding constraint: snapshots are dropped oldest
-// first until both the count and the size cap hold. Sizes are UTF-8 byte
-// estimates (TextEncoder), not string lengths.
-export const AUTO_BACKUP_MAX_TOTAL_BYTES = 20 * 1024 * 1024; // 20 MB
+// (20 MB, in services/autoBackupSnapshots.ts) is the binding constraint:
+// snapshots are dropped oldest first until both the count and the size cap
+// hold. Sizes are UTF-8 byte estimates (TextEncoder), not string lengths.
 export const AUTO_BACKUP_EXPORT_REMINDER_DAYS = 30;
 export const AUTO_BACKUP_LAST_FAILURE_KEY = 'dl_auto_backup_last_failure';
 export const AUTO_BACKUP_LAST_EXTERNAL_EXPORT_KEY = 'dl_last_external_backup_export';
 export const AUTO_BACKUP_EXPORT_REMINDER_DUE_KEY = 'dl_backup_export_reminder_due';
+
+// H1 storage lives in services/autoBackupSnapshots.ts (importable without
+// AppContext, so the Backup Center and the tests can use it too).
+export {
+  AUTO_BACKUP_MAX_TOTAL_BYTES,
+  AUTO_BACKUP_HISTORY_INDEX_KEY,
+  AUTO_BACKUP_SNAPSHOT_KEY_PREFIX,
+  autoBackupSnapshotKey,
+  pruneAutoBackupSnapshotMetas,
+  readAutoBackupSnapshotIndex,
+  readAutoBackupSnapshotData,
+  listAutoBackupSnapshots,
+  deleteAutoBackupSnapshot
+} from '../services/autoBackupSnapshots';
+export type { AutoBackupSnapshotMeta } from '../services/autoBackupSnapshots';
+import {
+  AUTO_BACKUP_MAX_TOTAL_BYTES,
+  AUTO_BACKUP_HISTORY_INDEX_KEY,
+  autoBackupSnapshotKey,
+  pruneAutoBackupSnapshotMetas,
+  readAutoBackupSnapshotIndex
+} from '../services/autoBackupSnapshots';
+import type { AutoBackupSnapshotMeta } from '../services/autoBackupSnapshots';
 
 export type AutoBackupSnapshot = { date: string; timestamp: string; data: string };
 
@@ -122,37 +144,33 @@ export const useAutomatedDailyBackup = () => {
 
           if (snapshotJson) {
             const retentionCount = Number(localStorage.getItem('dl_backup_retention')) || 10;
-            const historySnapshotsRaw = await storage.getItem('dl_auto_backup_history_snapshots');
-            let historySnapshots: Array<{ date: string; timestamp: string; data: string }> = [];
-
-            if (historySnapshotsRaw) {
-              if (typeof historySnapshotsRaw === 'string') {
-                try {
-                  historySnapshots = JSON.parse(historySnapshotsRaw);
-                } catch {
-                  historySnapshots = [];
-                }
-              } else if (Array.isArray(historySnapshotsRaw)) {
-                historySnapshots = historySnapshotsRaw;
-              }
-            }
-
-            // Remove existing snapshot for today if present
-            historySnapshots = historySnapshots.filter(s => s.date !== todayStr);
-
-            // Add new snapshot at top
             const dataStr = typeof snapshotJson === 'string' ? snapshotJson : JSON.stringify(snapshotJson);
-            historySnapshots.unshift({
+
+            // H1: one IndexedDB key per snapshot (dl_auto_backup_snapshot_<date>);
+            // the history key is only the metadata index. Write the data key
+            // BEFORE the index, so the index never points at a missing key.
+            const newMeta: AutoBackupSnapshotMeta = {
               date: todayStr,
               timestamp: new Date().toISOString(),
-              data: dataStr
-            });
+              byteSize: autoBackupSnapshotByteSize({ date: todayStr, timestamp: '', data: dataStr })
+            };
+            await storage.setItem(autoBackupSnapshotKey(todayStr), dataStr);
+
+            const existingMetas = await readAutoBackupSnapshotIndex();
+            const mergedMetas = [newMeta, ...existingMetas.filter((m) => m.date !== todayStr)];
 
             // Enforce retention limit: the user-configured count AND the
             // 20 MB total size cap (P2-21) — oldest snapshots drop first.
-            historySnapshots = pruneAutoBackupSnapshots(historySnapshots, retentionCount);
-
-            await storage.setItem('dl_auto_backup_history_snapshots', JSON.stringify(historySnapshots));
+            const keptMetas = pruneAutoBackupSnapshotMetas(mergedMetas, retentionCount);
+            const droppedMetas = mergedMetas.filter((m) => !keptMetas.includes(m));
+            for (const dropped of droppedMetas) {
+              try {
+                await storage.removeItem(autoBackupSnapshotKey(dropped.date));
+              } catch {
+                // A leftover orphan key is harmless; the index no longer lists it.
+              }
+            }
+            await storage.setItem(AUTO_BACKUP_HISTORY_INDEX_KEY, JSON.stringify(keptMetas));
           }
 
           // 3. Update last auto backup date marker

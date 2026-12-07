@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PaymentRecord, Student, Group, Lesson } from '../../types';
-import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, getStudentAdvanceLessonCredits, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup } from '../../utils/paymentUtils';
+import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, getStudentAdvanceLessonCredits, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER } from '../../utils/paymentUtils';
 import { formatLocalDate, normalizeDateToISO } from '../../utils/timeUtils';
 import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../../utils/phoneUtils';
 import { getTimeBasedGreeting } from '../../utils/greetingUtils';
@@ -142,10 +142,13 @@ export const FinanceStudentPayments: React.FC = () => {
     // Find the latest valid entry containing real date digits (DD/MM/YYYY or YYYY-MM-DD)
     const validWithDigits = [...list].reverse().find(d => /\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}/.test(d));
     if (validWithDigits) {
+      // R1-21: an estimated date keeps its marker — never show it as a
+      // bare real date on the cycle card.
+      const estimatedSuffix = validWithDigits.includes(ESTIMATED_LESSON_DATE_MARKER) ? ESTIMATED_LESSON_DATE_MARKER : '';
       const match = validWithDigits.match(/\d{2}\/\d{2}\/\d{4}/);
-      if (match) return match[0];
+      if (match) return match[0] + estimatedSuffix;
       const isoMatch = validWithDigits.match(/\d{4}-\d{2}-\d{2}/);
-      if (isoMatch) return formatDateDisplay(isoMatch[0]);
+      if (isoMatch) return formatDateDisplay(isoMatch[0]) + estimatedSuffix;
     }
     return formatDateDisplay(todayStr);
   };
@@ -160,7 +163,9 @@ export const FinanceStudentPayments: React.FC = () => {
       const sessNum = parseInt(match[1], 10);
       const totalSess = parseInt(match[2], 10) || bundleSize;
       const pastDate = calculateEstimatedPastDate(baseDueDate || todayStr, sessNum, totalSess);
-      return `${formatDateDisplay(pastDate)} (Session ${sessNum}/${totalSess})`;
+      // R1-21: this date is estimated (no real lesson behind it) — mark it
+      // so it never reads as a real lesson date in Finance.
+      return `${formatDateDisplay(pastDate)} (Session ${sessNum}/${totalSess})${ESTIMATED_LESSON_DATE_MARKER}`;
     }
     return dateStr.replace('Offline', _t('حصة سابقة', 'Prior Session', 'Vorherige Sitzung'));
   };
@@ -2049,6 +2054,9 @@ export const FinanceStudentPayments: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  // M25 (2026-12-06): pass the existing record id so the
+                  // tap updates the prorated record in place instead of
+                  // silently doing nothing.
                   markCyclePaymentNotYet({
                     studentId: prorateModalItem.studentId,
                     studentName: prorateModalItem.studentName,
@@ -2056,7 +2064,8 @@ export const FinanceStudentPayments: React.FC = () => {
                     groupName: prorateModalItem.groupName,
                     amountDue: customProrateAmount,
                     lessonDates: prorateModalItem.lessonDates,
-                    lessonIds: prorateModalItem.lessonIds
+                    lessonIds: prorateModalItem.lessonIds,
+                    existingPaymentRecordId: prorateModalItem.existingPaymentRecordId
                   });
                   setProrateModalItem(null);
                   /* confetti removed */

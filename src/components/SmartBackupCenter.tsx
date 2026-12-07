@@ -12,8 +12,25 @@ import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { shareFileNative } from '../services/downloadedFilesService';
 import {
   AUTO_BACKUP_LAST_EXTERNAL_EXPORT_KEY,
-  AUTO_BACKUP_EXPORT_REMINDER_DUE_KEY
+  AUTO_BACKUP_EXPORT_REMINDER_DUE_KEY,
+  listAutoBackupSnapshots,
+  readAutoBackupSnapshotData,
+  deleteAutoBackupSnapshot,
+  AutoBackupSnapshotMeta
 } from '../hooks/useAutomatedDailyBackup';
+import {
+  listEmergencyBackups,
+  restoreEmergencyBackup,
+  EmergencyBackupInfo
+} from '../services/dataSanitizer';
+import {
+  loadRestorePointSnapshot,
+  buildRestorePointSnapshot,
+  replaceRestoreCollection,
+  createRollbackFailureTracker,
+  formatPartialRollbackMessage,
+  RestorePointSnapshot
+} from '../utils/restorePointUtils';
 import {
   ALL_BACKUP_CATEGORIES, BackupCategory, calculateBackupStats,
   generateBackupFilename, encryptBackupData, decryptBackupData,
@@ -35,7 +52,7 @@ import {
   MessageSquare, Video, FileText, Layout, Bell, AlertTriangle, 
   CheckCircle2, Share2, Save, HardDrive, Sparkles, History, 
   Eye, Sliders, ArrowRight, ShieldAlert, FileCode, Check, Building, School,
-  GraduationCap, Trophy
+  GraduationCap, Trophy, Trash2
 } from 'lucide-react';
 import { GoogleCloudSyncCard } from './GoogleCloudSyncCard';
 import { SmartDataCleanupCard } from './SmartDataCleanupCard';
@@ -129,6 +146,15 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
   // History Log
   const [historyLogs, setHistoryLogs] = useState<RestoreHistoryEntry[]>([]);
 
+  // H1/H5: on-device snapshots restorable from this tab (automatic daily
+  // snapshots + emergency backups). Loaded when the auto tab opens.
+  const [autoSnapshots, setAutoSnapshots] = useState<AutoBackupSnapshotMeta[]>([]);
+  const [isLoadingAutoSnapshots, setIsLoadingAutoSnapshots] = useState(false);
+  const [restoringAutoSnapshot, setRestoringAutoSnapshot] = useState<string | null>(null);
+  const [emergencyBackups, setEmergencyBackups] = useState<EmergencyBackupInfo[]>([]);
+  const [restoringEmergency, setRestoringEmergency] = useState<string | null>(null);
+  const [autoTabMsg, setAutoTabMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Check for existing restore point & load history on mount
@@ -163,6 +189,129 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
     localStorage.setItem('dl_auto_backup_weekly', String(weekly));
     localStorage.setItem('dl_auto_backup_monthly', String(monthly));
     localStorage.setItem('dl_backup_retention', String(retention));
+  };
+
+  // H1/H5: load the restorable on-device snapshots when the auto tab opens.
+  useEffect(() => {
+    if (activeTab !== 'auto_settings') return;
+    let cancelled = false;
+    setIsLoadingAutoSnapshots(true);
+    setAutoTabMsg(null);
+    Promise.all([listAutoBackupSnapshots(), listEmergencyBackups()])
+      .then(([snaps, emerg]) => {
+        if (cancelled) return;
+        setAutoSnapshots(snaps);
+        setEmergencyBackups(emerg);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error('Failed to list on-device backups:', err);
+        setAutoTabMsg({
+          kind: 'err',
+          text: _t(
+            'تعذّر تحميل النسخ المحفوظة على الجهاز.',
+            'Failed to load on-device backups.',
+            'Sicherungen konnten nicht geladen werden.'
+          )
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingAutoSnapshots(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab]);
+
+  // H1: restore one automatic daily snapshot. importBackupFile merges
+  // (newer local records win), exactly like restoring from a file.
+  const handleRestoreAutoSnapshot = async (date: string) => {
+    setRestoringAutoSnapshot(date);
+    setAutoTabMsg(null);
+    try {
+      const data = await readAutoBackupSnapshotData(date);
+      if (!data) {
+        setAutoTabMsg({
+          kind: 'err',
+          text: _t(
+            `تعذّر العثور على نسخة ${date} على الجهاز.`,
+            `Could not find the ${date} snapshot on this device.`,
+            `Sicherung vom ${date} nicht gefunden.`
+          )
+        });
+        return;
+      }
+      const ok = await importBackupFile(data);
+      if (ok) {
+        setAutoTabMsg({
+          kind: 'ok',
+          text: _t(
+            `تمت استعادة النسخة التلقائية بتاريخ ${date} بنجاح.`,
+            `Restored the ${date} automatic backup.`,
+            `Automatische Sicherung vom ${date} wiederhergestellt.`
+          )
+        });
+      } else {
+        setAutoTabMsg({
+          kind: 'err',
+          text: _t(
+            'تعذّرت استعادة النسخة — البيانات غير صالحة.',
+            'Could not restore the snapshot — invalid backup data.',
+            'Sicherung ungültig.'
+          )
+        });
+      }
+    } catch (err: any) {
+      setAutoTabMsg({ kind: 'err', text: err?.message || 'Restore failed' });
+    } finally {
+      setRestoringAutoSnapshot(null);
+    }
+  };
+
+  const handleDeleteAutoSnapshot = async (date: string) => {
+    try {
+      await deleteAutoBackupSnapshot(date);
+      setAutoSnapshots((prev) => prev.filter((s) => s.date !== date));
+    } catch (err) {
+      console.error('Failed to delete auto snapshot:', err);
+    }
+  };
+
+  // H5: restore an emergency backup — writes the snapshotted collections
+  // back, then reloads so the app rehydrates from them.
+  const handleRestoreEmergencyBackup = async (timestamp: string) => {
+    setRestoringEmergency(timestamp);
+    setAutoTabMsg(null);
+    try {
+      const res = await restoreEmergencyBackup(timestamp);
+      if (!res.restored) {
+        setAutoTabMsg({
+          kind: 'err',
+          text: _t(
+            'تعذّرت استعادة نسخة الطوارئ — لا توجد بيانات محفوظة لها.',
+            'Could not restore the emergency backup — no data saved for it.',
+            'Notfallsicherung enthält keine Daten.'
+          )
+        });
+        return;
+      }
+      if (res.missingKeys.length > 0) {
+        setAutoTabMsg({
+          kind: 'err',
+          text: _t(
+            `تمت استعادة نسخة الطوارئ جزئياً — الأقسام المفقودة: ${res.missingKeys.join('، ')}`,
+            `Emergency backup partially restored — missing sections: ${res.missingKeys.join(', ')}`,
+            `Notfallsicherung teilweise wiederhergestellt — fehlt: ${res.missingKeys.join(', ')}`
+          )
+        });
+        return;
+      }
+      window.location.reload();
+    } catch (err: any) {
+      setAutoTabMsg({ kind: 'err', text: err?.message || 'Restore failed' });
+    } finally {
+      setRestoringEmergency(null);
+    }
   };
 
   // Helper for Category Icons
@@ -623,8 +772,11 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       // Safety step: Create automatic restore point first (with full lessons & payments archive)!
       const fullLessonsSnapshot = (await storage.getItem<Lesson[]>('dl_lessons')) || lessons;
       const fullPaymentsSnapshot = (await storage.getItem<PaymentRecord[]>('dl_payments')) || payments;
-      const currentSnapshot = {
-        timestamp: new Date().toISOString(),
+      // M9: the shared builder always includes the delete tombstones
+      // (recentlyDeleted) — the old inline snapshot omitted them, so
+      // undoing a simple restore lost them and deleted records could
+      // resurrect via P2P.
+      const currentSnapshot = buildRestorePointSnapshot({
         students,
         groups,
         lessons: fullLessonsSnapshot,
@@ -646,8 +798,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         financeCategories,
         financeTransactions,
         financeRecurring,
-        financeInstallments
-      };
+        financeInstallments,
+        recentlyDeleted
+      });
       let snapshotSaved = false;
       try {
         await storage.setItem('dl_restore_point_snapshot', currentSnapshot);
@@ -663,98 +816,111 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       }
       setHasRestorePoint(snapshotSaved);
 
-      const rollbackToSnapshot = async (rp: typeof currentSnapshot) => {
+      // M9/M10: restores the delete tombstones too, and records every
+      // section whose rollback write fails instead of swallowing it — the
+      // caller reports the failed sections to the user. Returns the failed
+      // section labels (empty = full rollback).
+      const rollbackToSnapshot = async (rp: RestorePointSnapshot): Promise<string[]> => {
+        const tracker = createRollbackFailureTracker();
         try {
           if (rp.students) {
             setStudents(rp.students);
-            await storage.setItem('dl_students', rp.students);
+            await tracker.attempt('students', () => storage.setItem('dl_students', rp.students));
           }
           if (rp.groups) {
             setGroups(rp.groups);
-            await storage.setItem('dl_groups', rp.groups);
+            await tracker.attempt('groups', () => storage.setItem('dl_groups', rp.groups));
           }
           if (rp.lessons) {
-            await updateFullLessonsStorage(() => rp.lessons);
+            await tracker.attempt('lessons', () => updateFullLessonsStorage(() => rp.lessons));
           }
           if (rp.payments) {
-            await updateFullPaymentsStorage(() => rp.payments);
+            await tracker.attempt('payments', () => updateFullPaymentsStorage(() => rp.payments));
           }
           if (rp.profile) {
             setProfile(rp.profile);
-            await storage.setItem('dl_profile', rp.profile);
+            await tracker.attempt('profile', () => storage.setItem('dl_profile', rp.profile));
           }
           if (rp.todos) {
             setTodos(rp.todos);
-            await storage.setItem('dl_quick_todos', rp.todos);
+            await tracker.attempt('todos', () => storage.setItem('dl_quick_todos', rp.todos));
           }
           if (rp.certificates) {
             setCertificates(rp.certificates);
-            await storage.setItem('dl_certificates', rp.certificates);
+            await tracker.attempt('certificates', () => storage.setItem('dl_certificates', rp.certificates));
           }
           if (rp.schoolNotes) {
             setSchoolNotes(rp.schoolNotes);
-            await storage.setItem('dl_school_notes', rp.schoolNotes);
+            await tracker.attempt('schoolNotes', () => storage.setItem('dl_school_notes', rp.schoolNotes));
           }
           if (rp.notifications) {
             setNotifications(rp.notifications);
-            await storage.setItem('dl_notifications', rp.notifications);
+            await tracker.attempt('notifications', () => storage.setItem('dl_notifications', rp.notifications));
           }
           if (rp.notificationSettings) {
             setNotificationSettings(rp.notificationSettings);
-            await storage.setItem('dl_notification_settings', rp.notificationSettings);
+            await tracker.attempt('notificationSettings', () => storage.setItem('dl_notification_settings', rp.notificationSettings));
           }
           if (rp.inspirationSettings) {
             setInspirationSettings(rp.inspirationSettings);
-            await storage.setItem('dl_inspiration_settings', rp.inspirationSettings);
+            await tracker.attempt('inspirationSettings', () => storage.setItem('dl_inspiration_settings', rp.inspirationSettings));
           }
           if (rp.inspirationMessages) {
             setInspirationMessages(rp.inspirationMessages);
-            await storage.setItem('dl_inspiration_messages', rp.inspirationMessages);
+            await tracker.attempt('inspirationMessages', () => storage.setItem('dl_inspiration_messages', rp.inspirationMessages));
           }
           if (rp.hodStudents) {
             setHodStudents(rp.hodStudents);
-            await storage.setItem('hod_german_students', rp.hodStudents);
+            await tracker.attempt('hodStudents', () => storage.setItem('hod_german_students', rp.hodStudents));
           }
           if (rp.hodComplaints) {
             setHodComplaints(rp.hodComplaints);
-            await storage.setItem('hod_complaints', rp.hodComplaints);
+            await tracker.attempt('hodComplaints', () => storage.setItem('hod_complaints', rp.hodComplaints));
           }
           if (rp.hodActionPlans) {
             setHodActionPlans(rp.hodActionPlans);
-            await storage.setItem('hod_student_action_plans', rp.hodActionPlans);
+            await tracker.attempt('hodActionPlans', () => storage.setItem('hod_student_action_plans', rp.hodActionPlans));
           }
           if (rp.hodVisits) {
             setHodVisits(rp.hodVisits);
-            await storage.setItem('hod_visit_records', rp.hodVisits);
+            await tracker.attempt('hodVisits', () => storage.setItem('hod_visit_records', rp.hodVisits));
           }
           if (rp.financeAccounts) {
             setFinanceAccounts(rp.financeAccounts);
-            await storage.setItem('dl_finance_accounts', rp.financeAccounts);
+            await tracker.attempt('financeAccounts', () => storage.setItem('dl_finance_accounts', rp.financeAccounts));
           }
           if (rp.financeCategories) {
             setFinanceCategories(rp.financeCategories);
-            await storage.setItem('dl_finance_categories', rp.financeCategories);
+            await tracker.attempt('financeCategories', () => storage.setItem('dl_finance_categories', rp.financeCategories));
           }
           if (rp.financeTransactions) {
             setFinanceTransactions(rp.financeTransactions);
-            await storage.setItem('dl_finance_transactions', rp.financeTransactions);
+            await tracker.attempt('financeTransactions', () => storage.setItem('dl_finance_transactions', rp.financeTransactions));
           }
           if (rp.financeRecurring) {
             setFinanceRecurring(rp.financeRecurring);
-            await storage.setItem('dl_finance_recurring', rp.financeRecurring);
+            await tracker.attempt('financeRecurring', () => storage.setItem('dl_finance_recurring', rp.financeRecurring));
           }
           if (rp.financeInstallments) {
             setFinanceInstallments(rp.financeInstallments);
-            await storage.setItem('dl_finance_installments', rp.financeInstallments);
+            await tracker.attempt('financeInstallments', () => storage.setItem('dl_finance_installments', rp.financeInstallments));
           }
           if (rp.lernstudioSets) {
             setLernstudioSets(rp.lernstudioSets);
-            await storage.setItem('dl_lernstudio_sets', rp.lernstudioSets);
+            await tracker.attempt('lernstudioSets', () => storage.setItem('dl_lernstudio_sets', rp.lernstudioSets));
+          }
+          // M9: the delete tombstones are part of the restore point — put
+          // them back too, or the undo resurrects deleted records via P2P.
+          if (rp.recentlyDeleted) {
+            setRecentlyDeleted(rp.recentlyDeleted);
+            await tracker.attempt('recentlyDeleted', () => storage.setItem('dl_recently_deleted', rp.recentlyDeleted));
           }
           bumpExternalDataVersion();
         } catch (rollbackErr) {
           console.error('Atomic restore rollback error:', rollbackErr);
+          tracker.failedSections.push('rollback-aborted');
         }
+        return tracker.failedSections;
       };
 
       setTimeout(async () => {
@@ -767,6 +933,20 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             throw new Error(validation.errorMessage || 'Validation failed');
           }
           const data = validation.data;
+
+          // H6/M9: merge the backup's delete tombstones with the local ones
+          // FIRST — the replace below sweeps purged records out of the
+          // incoming collections, and the merged tombstones are adopted
+          // after a successful restore so a purged record cannot come back
+          // via P2P.
+          const mergedSimpleRecentlyDeleted =
+            hasBackupSection(parsed, 'recentlyDeleted') && (data as any).recentlyDeleted
+              ? mergeRecentlyDeleted(
+                  recentlyDeleted || { students: [], groups: [], lessons: [], purgedRecords: [] },
+                  (data as any).recentlyDeleted
+                )
+              : (recentlyDeleted || { students: [], groups: [], lessons: [], purgedRecords: [] });
+          const simplePurged = mergedSimpleRecentlyDeleted.purgedRecords || [];
 
           // Prepare final state variables in-memory
           let finalStudents = students;
@@ -836,27 +1016,20 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           }
 
           if (hasLessons && data.lessons) {
-            await updateFullLessonsStorage(allLessons => {
-              const activeMap = new Map<string, Lesson>(finalLessons.map(l => [l.id, l]));
-              const fullIds = new Set(allLessons.map(l => l.id));
-              const merged = allLessons.map(l => activeMap.get(l.id) || l);
-              finalLessons.forEach(l => {
-                if (!fullIds.has(l.id)) merged.push(l);
-              });
-              return merged;
-            });
+            // H6: a simple restore is a REPLACE for lessons — the old code
+            // merged (records present now but absent in the backup were
+            // kept), so restoring an older backup could never undo a bad
+            // deletion or a bad edit. Purged records are swept out first.
+            await updateFullLessonsStorage(() =>
+              sweepPurgedIdsFromReplace(replaceRestoreCollection(finalLessons), simplePurged)
+            );
           }
 
           if (hasPayments && data.payments) {
-            await updateFullPaymentsStorage(allPayments => {
-              const activeMap = new Map<string, PaymentRecord>(finalPayments.map(p => [p.id, p]));
-              const fullIds = new Set(allPayments.map(p => p.id));
-              const merged = allPayments.map(p => activeMap.get(p.id) || p);
-              finalPayments.forEach(p => {
-                if (!fullIds.has(p.id)) merged.push(p);
-              });
-              return merged;
-            });
+            // H6: same replace semantics for payments as for lessons.
+            await updateFullPaymentsStorage(() =>
+              sweepPurgedIdsFromReplace(replaceRestoreCollection(finalPayments), simplePurged)
+            );
           }
 
           if ((hasProfile && data.profile) || (hasSchoolSettings && data.schoolSettings)) {
@@ -945,6 +1118,17 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           }
 
           bumpExternalDataVersion();
+
+          // Adopt the merged delete tombstones (see above): without this, a
+          // record purged during the restore could be re-introduced by a
+          // later P2P sync. A failure here must not fail the restore itself.
+          try {
+            setRecentlyDeleted(mergedSimpleRecentlyDeleted);
+            await storage.setItem('dl_recently_deleted', mergedSimpleRecentlyDeleted);
+          } catch (adoptErr) {
+            console.warn('[SmartBackupCenter] Failed to adopt merged restore tombstones (restore itself succeeded):', adoptErr);
+          }
+
           setSimpleSuccessMsg(t('auto_all_data_restored_successful'));
           
           // Log to history
@@ -967,9 +1151,17 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         } catch (err: any) {
           console.error('Simple restore failed:', err);
           if (startedCommit) {
-            await rollbackToSnapshot(currentSnapshot);
+            // M10: report a partially-failed rollback by name instead of
+            // the generic "restore failed" while data is mixed.
+            const failedSections = await rollbackToSnapshot(currentSnapshot);
+            if (failedSections.length > 0) {
+              setSimpleErrorMsg(formatPartialRollbackMessage(failedSections));
+            } else {
+              setSimpleErrorMsg(t('auto_failed_to_restore_data_plea'));
+            }
+          } else {
+            setSimpleErrorMsg(t('auto_failed_to_restore_data_plea'));
           }
-          setSimpleErrorMsg(t('auto_failed_to_restore_data_plea'));
         } finally {
           setIsSimpleRestoring(false);
           // Reset file input
@@ -1077,8 +1269,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
     const fullLessonsSnapshot = (await storage.getItem<Lesson[]>('dl_lessons')) || lessons;
     const fullPaymentsSnapshot = (await storage.getItem<PaymentRecord[]>('dl_payments')) || payments;
 
-    const currentSnapshot = {
-      timestamp: new Date().toISOString(),
+    const currentSnapshot = buildRestorePointSnapshot({
       students,
       groups,
       lessons: fullLessonsSnapshot,
@@ -1105,7 +1296,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       // otherwise "undo restore" after a restore that adopted new tombstones
       // loses them, and the deleted records come back via P2P afterwards.
       recentlyDeleted
-    };
+    });
 
     let snapshotSaved = false;
     try {
@@ -1571,33 +1762,42 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           localStorage.setItem('dl_restore_history', JSON.stringify(updatedLogs));
         } catch (commitErr: any) {
           if (startedAdvancedCommit) {
-            if (currentSnapshot.students) { setStudents(currentSnapshot.students); await storage.setItem('dl_students', currentSnapshot.students).catch(() => {}); }
-            if (currentSnapshot.groups) { setGroups(currentSnapshot.groups); await storage.setItem('dl_groups', currentSnapshot.groups).catch(() => {}); }
-            if (currentSnapshot.lessons) { await updateFullLessonsStorage(() => currentSnapshot.lessons).catch(() => {}); }
-            if (currentSnapshot.payments) { await updateFullPaymentsStorage(() => currentSnapshot.payments).catch(() => {}); }
-            if (currentSnapshot.profile) { setProfile(currentSnapshot.profile); await storage.setItem('dl_profile', currentSnapshot.profile).catch(() => {}); }
-            if (currentSnapshot.todos) { setTodos(currentSnapshot.todos); await storage.setItem('dl_quick_todos', currentSnapshot.todos).catch(() => {}); }
-            if (currentSnapshot.certificates) { setCertificates(currentSnapshot.certificates); await storage.setItem('dl_certificates', currentSnapshot.certificates).catch(() => {}); }
-            if (currentSnapshot.schoolNotes) { setSchoolNotes(currentSnapshot.schoolNotes); await storage.setItem('dl_school_notes', currentSnapshot.schoolNotes).catch(() => {}); }
-            if (currentSnapshot.notifications) { setNotifications(currentSnapshot.notifications); await storage.setItem('dl_notifications', currentSnapshot.notifications).catch(() => {}); }
-            if (currentSnapshot.notificationSettings) { setNotificationSettings(currentSnapshot.notificationSettings); await storage.setItem('dl_notification_settings', currentSnapshot.notificationSettings).catch(() => {}); }
-            if (currentSnapshot.inspirationSettings) { setInspirationSettings(currentSnapshot.inspirationSettings); await storage.setItem('dl_inspiration_settings', currentSnapshot.inspirationSettings).catch(() => {}); }
-            if (currentSnapshot.inspirationMessages) { setInspirationMessages(currentSnapshot.inspirationMessages); await storage.setItem('dl_inspiration_messages', currentSnapshot.inspirationMessages).catch(() => {}); }
-            if (currentSnapshot.hodStudents) { setHodStudents(currentSnapshot.hodStudents); await storage.setItem('hod_german_students', currentSnapshot.hodStudents).catch(() => {}); }
-            if (currentSnapshot.hodComplaints) { setHodComplaints(currentSnapshot.hodComplaints); await storage.setItem('hod_complaints', currentSnapshot.hodComplaints).catch(() => {}); }
-            if (currentSnapshot.hodActionPlans) { setHodActionPlans(currentSnapshot.hodActionPlans); await storage.setItem('hod_student_action_plans', currentSnapshot.hodActionPlans).catch(() => {}); }
-            if (currentSnapshot.hodVisits) { setHodVisits(currentSnapshot.hodVisits); await storage.setItem('hod_visit_records', currentSnapshot.hodVisits).catch(() => {}); }
-            if (currentSnapshot.financeAccounts) { setFinanceAccounts(currentSnapshot.financeAccounts); await storage.setItem('dl_finance_accounts', currentSnapshot.financeAccounts).catch(() => {}); }
-            if (currentSnapshot.financeCategories) { setFinanceCategories(currentSnapshot.financeCategories); await storage.setItem('dl_finance_categories', currentSnapshot.financeCategories).catch(() => {}); }
-            if (currentSnapshot.financeTransactions) { setFinanceTransactions(currentSnapshot.financeTransactions); await storage.setItem('dl_finance_transactions', currentSnapshot.financeTransactions).catch(() => {}); }
-            if (currentSnapshot.financeRecurring) { setFinanceRecurring(currentSnapshot.financeRecurring); await storage.setItem('dl_finance_recurring', currentSnapshot.financeRecurring).catch(() => {}); }
-            if (currentSnapshot.financeInstallments) { setFinanceInstallments(currentSnapshot.financeInstallments); await storage.setItem('dl_finance_installments', currentSnapshot.financeInstallments).catch(() => {}); }
-            if (currentSnapshot.lernstudioSets) { setLernstudioSets(currentSnapshot.lernstudioSets); await storage.setItem('dl_lernstudio_sets', currentSnapshot.lernstudioSets).catch(() => {}); }
+            // M10: every failed rollback write used to be swallowed
+            // (.catch(() => {})) and the original error rethrown, so the
+            // user saw "restore failed" while the data was a mix of
+            // restored + half-rolled-back. Record each failed section and
+            // surface it in the error instead.
+            const tracker = createRollbackFailureTracker();
+            if (currentSnapshot.students) { setStudents(currentSnapshot.students); await tracker.attempt('students', () => storage.setItem('dl_students', currentSnapshot.students)); }
+            if (currentSnapshot.groups) { setGroups(currentSnapshot.groups); await tracker.attempt('groups', () => storage.setItem('dl_groups', currentSnapshot.groups)); }
+            if (currentSnapshot.lessons) { await tracker.attempt('lessons', () => updateFullLessonsStorage(() => currentSnapshot.lessons)); }
+            if (currentSnapshot.payments) { await tracker.attempt('payments', () => updateFullPaymentsStorage(() => currentSnapshot.payments)); }
+            if (currentSnapshot.profile) { setProfile(currentSnapshot.profile); await tracker.attempt('profile', () => storage.setItem('dl_profile', currentSnapshot.profile)); }
+            if (currentSnapshot.todos) { setTodos(currentSnapshot.todos); await tracker.attempt('todos', () => storage.setItem('dl_quick_todos', currentSnapshot.todos)); }
+            if (currentSnapshot.certificates) { setCertificates(currentSnapshot.certificates); await tracker.attempt('certificates', () => storage.setItem('dl_certificates', currentSnapshot.certificates)); }
+            if (currentSnapshot.schoolNotes) { setSchoolNotes(currentSnapshot.schoolNotes); await tracker.attempt('schoolNotes', () => storage.setItem('dl_school_notes', currentSnapshot.schoolNotes)); }
+            if (currentSnapshot.notifications) { setNotifications(currentSnapshot.notifications); await tracker.attempt('notifications', () => storage.setItem('dl_notifications', currentSnapshot.notifications)); }
+            if (currentSnapshot.notificationSettings) { setNotificationSettings(currentSnapshot.notificationSettings); await tracker.attempt('notificationSettings', () => storage.setItem('dl_notification_settings', currentSnapshot.notificationSettings)); }
+            if (currentSnapshot.inspirationSettings) { setInspirationSettings(currentSnapshot.inspirationSettings); await tracker.attempt('inspirationSettings', () => storage.setItem('dl_inspiration_settings', currentSnapshot.inspirationSettings)); }
+            if (currentSnapshot.inspirationMessages) { setInspirationMessages(currentSnapshot.inspirationMessages); await tracker.attempt('inspirationMessages', () => storage.setItem('dl_inspiration_messages', currentSnapshot.inspirationMessages)); }
+            if (currentSnapshot.hodStudents) { setHodStudents(currentSnapshot.hodStudents); await tracker.attempt('hodStudents', () => storage.setItem('hod_german_students', currentSnapshot.hodStudents)); }
+            if (currentSnapshot.hodComplaints) { setHodComplaints(currentSnapshot.hodComplaints); await tracker.attempt('hodComplaints', () => storage.setItem('hod_complaints', currentSnapshot.hodComplaints)); }
+            if (currentSnapshot.hodActionPlans) { setHodActionPlans(currentSnapshot.hodActionPlans); await tracker.attempt('hodActionPlans', () => storage.setItem('hod_student_action_plans', currentSnapshot.hodActionPlans)); }
+            if (currentSnapshot.hodVisits) { setHodVisits(currentSnapshot.hodVisits); await tracker.attempt('hodVisits', () => storage.setItem('hod_visit_records', currentSnapshot.hodVisits)); }
+            if (currentSnapshot.financeAccounts) { setFinanceAccounts(currentSnapshot.financeAccounts); await tracker.attempt('financeAccounts', () => storage.setItem('dl_finance_accounts', currentSnapshot.financeAccounts)); }
+            if (currentSnapshot.financeCategories) { setFinanceCategories(currentSnapshot.financeCategories); await tracker.attempt('financeCategories', () => storage.setItem('dl_finance_categories', currentSnapshot.financeCategories)); }
+            if (currentSnapshot.financeTransactions) { setFinanceTransactions(currentSnapshot.financeTransactions); await tracker.attempt('financeTransactions', () => storage.setItem('dl_finance_transactions', currentSnapshot.financeTransactions)); }
+            if (currentSnapshot.financeRecurring) { setFinanceRecurring(currentSnapshot.financeRecurring); await tracker.attempt('financeRecurring', () => storage.setItem('dl_finance_recurring', currentSnapshot.financeRecurring)); }
+            if (currentSnapshot.financeInstallments) { setFinanceInstallments(currentSnapshot.financeInstallments); await tracker.attempt('financeInstallments', () => storage.setItem('dl_finance_installments', currentSnapshot.financeInstallments)); }
+            if (currentSnapshot.lernstudioSets) { setLernstudioSets(currentSnapshot.lernstudioSets); await tracker.attempt('lernstudioSets', () => storage.setItem('dl_lernstudio_sets', currentSnapshot.lernstudioSets)); }
             // P1-12: restore the delete tombstones too, or the failed restore
             // leaves the teacher's deletes forgotten and the records come
             // back via P2P.
-            if (currentSnapshot.recentlyDeleted) { setRecentlyDeleted(currentSnapshot.recentlyDeleted); await storage.setItem('dl_recently_deleted', currentSnapshot.recentlyDeleted).catch(() => {}); }
+            if (currentSnapshot.recentlyDeleted) { setRecentlyDeleted(currentSnapshot.recentlyDeleted); await tracker.attempt('recentlyDeleted', () => storage.setItem('dl_recently_deleted', currentSnapshot.recentlyDeleted)); }
             bumpExternalDataVersion();
+            if (tracker.failedSections.length > 0) {
+              throw new Error(formatPartialRollbackMessage(tracker.failedSections));
+            }
           }
           throw commitErr;
         }
@@ -1615,18 +1815,11 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
     setIsRollingBack(true);
     setTimeout(async () => {
       try {
-        let rp: any = null;
-        const rpStr = localStorage.getItem('dl_restore_point_snapshot');
-        if (rpStr) {
-          try {
-            rp = JSON.parse(rpStr);
-          } catch (parseErr) {
-            console.error('Failed to parse restore point snapshot from localStorage:', parseErr);
-          }
-        }
-        if (!rp) {
-          rp = await storage.getItem('dl_restore_point_snapshot');
-        }
+        // H3: read the authoritative IndexedDB copy FIRST — the old code
+        // read the localStorage copy first, and that write routinely throws
+        // quota for a full dataset, so undo could restore an OLDER dataset
+        // while claiming success.
+        const rp = await loadRestorePointSnapshot();
         if (!rp) {
           console.error('Rollback failed: no valid restore point snapshot found.');
           const errMsg = _t(
@@ -1639,100 +1832,113 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           setIsRollingBack(false);
           return;
         }
+        // M10: record every section whose rollback write fails instead of
+        // letting one failure abort the undo silently — and tell the user
+        // which sections are mixed instead of claiming success.
+        const tracker = createRollbackFailureTracker();
         if (rp.students) {
           setStudents(rp.students);
-          await storage.setItem('dl_students', rp.students);
+          await tracker.attempt('students', () => storage.setItem('dl_students', rp.students));
         }
         if (rp.groups) {
           setGroups(rp.groups);
-          await storage.setItem('dl_groups', rp.groups);
+          await tracker.attempt('groups', () => storage.setItem('dl_groups', rp.groups));
         }
         if (rp.lessons) {
-          await updateFullLessonsStorage(() => rp.lessons);
+          await tracker.attempt('lessons', () => updateFullLessonsStorage(() => rp.lessons));
         }
         if (rp.payments) {
-          await updateFullPaymentsStorage(() => rp.payments);
+          await tracker.attempt('payments', () => updateFullPaymentsStorage(() => rp.payments));
         }
         if (rp.notifications) {
           setNotifications(rp.notifications);
-          await storage.setItem('dl_notifications', rp.notifications);
+          await tracker.attempt('notifications', () => storage.setItem('dl_notifications', rp.notifications));
         }
         if (rp.certificates) {
           setCertificates(rp.certificates);
-          await storage.setItem('dl_certificates', rp.certificates);
+          await tracker.attempt('certificates', () => storage.setItem('dl_certificates', rp.certificates));
         }
         if (rp.schoolNotes) {
           setSchoolNotes(rp.schoolNotes);
-          await storage.setItem('dl_school_notes', rp.schoolNotes);
+          await tracker.attempt('schoolNotes', () => storage.setItem('dl_school_notes', rp.schoolNotes));
         }
         if (rp.profile) {
           setProfile(rp.profile);
-          await storage.setItem('dl_profile', rp.profile);
+          await tracker.attempt('profile', () => storage.setItem('dl_profile', rp.profile));
         }
         if (rp.todos) {
           setTodos(rp.todos);
-          await storage.setItem('dl_quick_todos', rp.todos);
+          await tracker.attempt('todos', () => storage.setItem('dl_quick_todos', rp.todos));
         }
         if (rp.notificationSettings) {
           setNotificationSettings(rp.notificationSettings);
-          await storage.setItem('dl_notification_settings', rp.notificationSettings);
+          await tracker.attempt('notificationSettings', () => storage.setItem('dl_notification_settings', rp.notificationSettings));
         }
         if (rp.inspirationSettings) {
           setInspirationSettings(rp.inspirationSettings);
-          await storage.setItem('dl_inspiration_settings', rp.inspirationSettings);
+          await tracker.attempt('inspirationSettings', () => storage.setItem('dl_inspiration_settings', rp.inspirationSettings));
         }
         if (rp.inspirationMessages) {
           setInspirationMessages(rp.inspirationMessages);
-          await storage.setItem('dl_inspiration_messages', rp.inspirationMessages);
+          await tracker.attempt('inspirationMessages', () => storage.setItem('dl_inspiration_messages', rp.inspirationMessages));
         }
         if (rp.hodStudents) {
           setHodStudents(rp.hodStudents);
-          await storage.setItem('hod_german_students', rp.hodStudents);
+          await tracker.attempt('hodStudents', () => storage.setItem('hod_german_students', rp.hodStudents));
         }
         if (rp.hodComplaints) {
           setHodComplaints(rp.hodComplaints);
-          await storage.setItem('hod_complaints', rp.hodComplaints);
+          await tracker.attempt('hodComplaints', () => storage.setItem('hod_complaints', rp.hodComplaints));
         }
         if (rp.hodActionPlans) {
           setHodActionPlans(rp.hodActionPlans);
-          await storage.setItem('hod_student_action_plans', rp.hodActionPlans);
+          await tracker.attempt('hodActionPlans', () => storage.setItem('hod_student_action_plans', rp.hodActionPlans));
         }
         if (rp.hodVisits) {
           setHodVisits(rp.hodVisits);
-          await storage.setItem('hod_visit_records', rp.hodVisits);
+          await tracker.attempt('hodVisits', () => storage.setItem('hod_visit_records', rp.hodVisits));
         }
         if (rp.financeAccounts) {
           setFinanceAccounts(rp.financeAccounts);
-          await storage.setItem('dl_finance_accounts', rp.financeAccounts);
+          await tracker.attempt('financeAccounts', () => storage.setItem('dl_finance_accounts', rp.financeAccounts));
         }
         if (rp.financeCategories) {
           setFinanceCategories(rp.financeCategories);
-          await storage.setItem('dl_finance_categories', rp.financeCategories);
+          await tracker.attempt('financeCategories', () => storage.setItem('dl_finance_categories', rp.financeCategories));
         }
         if (rp.financeTransactions) {
           setFinanceTransactions(rp.financeTransactions);
-          await storage.setItem('dl_finance_transactions', rp.financeTransactions);
+          await tracker.attempt('financeTransactions', () => storage.setItem('dl_finance_transactions', rp.financeTransactions));
         }
         if (rp.financeRecurring) {
           setFinanceRecurring(rp.financeRecurring);
-          await storage.setItem('dl_finance_recurring', rp.financeRecurring);
+          await tracker.attempt('financeRecurring', () => storage.setItem('dl_finance_recurring', rp.financeRecurring));
         }
         if (rp.financeInstallments) {
           setFinanceInstallments(rp.financeInstallments);
-          await storage.setItem('dl_finance_installments', rp.financeInstallments);
+          await tracker.attempt('financeInstallments', () => storage.setItem('dl_finance_installments', rp.financeInstallments));
         }
         if (rp.lernstudioSets) {
           setLernstudioSets(rp.lernstudioSets);
-          await storage.setItem('dl_lernstudio_sets', rp.lernstudioSets);
+          await tracker.attempt('lernstudioSets', () => storage.setItem('dl_lernstudio_sets', rp.lernstudioSets));
         }
         // P1-12: the restore point remembers the delete tombstones — restore
         // them too, or a deleted record comes back via P2P after the undo.
         if (rp.recentlyDeleted) {
           setRecentlyDeleted(rp.recentlyDeleted);
-          await storage.setItem('dl_recently_deleted', rp.recentlyDeleted);
+          await tracker.attempt('recentlyDeleted', () => storage.setItem('dl_recently_deleted', rp.recentlyDeleted));
         }
 
         bumpExternalDataVersion();
+
+        if (tracker.failedSections.length > 0) {
+          // Partial undo: do NOT claim success and do NOT log a rollback —
+          // the user must know which sections are mixed.
+          const partialMsg = formatPartialRollbackMessage(tracker.failedSections);
+          setSimpleErrorMsg(partialMsg);
+          setRestoreSuccessMsg(partialMsg);
+          return;
+        }
 
         setRestoreSuccessMsg(t('auto_rollback_successful_restore'));
 
@@ -1754,7 +1960,16 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         localStorage.setItem('dl_restore_history', JSON.stringify(updatedLogs));
 
       } catch (e) {
+        // M10: the old catch only did console.error — the spinner stopped
+        // with no user-facing message at all.
         console.error('Rollback error', e);
+        const errMsg = _t(
+          '❌ تعذّر التراجع عن آخر استعادة — لم يتغيّر شيء، أعد المحاولة.',
+          '❌ Failed to undo the last restore — nothing was changed, please retry.',
+          '❌ Rückgängig fehlgeschlagen — nichts wurde geändert.'
+        );
+        setSimpleErrorMsg(errMsg);
+        setRestoreSuccessMsg(errMsg);
       } finally {
         setIsRollingBack(false);
       }
@@ -2067,6 +2282,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
               </div>
             </div>
           </div>
+
         </div>
       )}
 
@@ -2668,6 +2884,105 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                 </button>
               ))}
             </div>
+          </div>
+
+          {/* H1: the automatic snapshots, restorable at last. Before this
+              fix the snapshots were write-only — up to 10 of them with no
+              screen, button or code path that could ever read them back. */}
+          <div className="pt-1.5 space-y-1.5 border-t border-surface-border">
+            <h4 className="text-xs font-bold text-text-main">
+              {_t('النسخ التلقائية المحفوظة على الجهاز', 'Automatic backups on this device', 'Automatische Sicherungen auf diesem Gerät')}
+            </h4>
+            {autoTabMsg && (
+              <div
+                className={`p-2.5 rounded-lg text-xs font-bold border ${
+                  autoTabMsg.kind === 'ok'
+                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
+                    : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20'
+                }`}
+              >
+                {autoTabMsg.text}
+              </div>
+            )}
+            {isLoadingAutoSnapshots ? (
+              <p className="text-[11px] text-text-muted">
+                {_t('جارٍ تحميل النسخ…', 'Loading backups…', 'Sicherungen werden geladen…')}
+              </p>
+            ) : autoSnapshots.length === 0 && emergencyBackups.length === 0 ? (
+              <p className="text-[11px] text-text-muted">
+                {_t(
+                  'لا توجد نسخ تلقائية بعد — تُحفظ أول نسخة تلقائياً بعد تفعيل النسخ اليومي.',
+                  'No automatic backups yet — the first one is saved automatically once daily backup is on.',
+                  'Noch keine automatischen Sicherungen — die erste wird automatisch gespeichert, sobald die tägliche Sicherung aktiv ist.'
+                )}
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {autoSnapshots.map((snap) => (
+                  <div
+                    key={snap.date}
+                    className="flex items-center justify-between gap-2 p-2.5 bg-surface-hover rounded-lg border border-surface-border"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-text-main" dir="ltr">{snap.date}</p>
+                      <p className="text-[10px] text-text-muted">
+                        {snap.timestamp ? new Date(snap.timestamp).toLocaleString() : ''}
+                        {snap.byteSize > 0
+                          ? ` • ${snap.byteSize >= 1024 * 1024 ? `${(snap.byteSize / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(snap.byteSize / 1024))} KB`}`
+                          : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={restoringAutoSnapshot !== null}
+                        onClick={() => void handleRestoreAutoSnapshot(snap.date)}
+                        className="px-2.5 py-1.5 rounded-lg bg-primary text-white text-[11px] font-bold hover:bg-primary-hover disabled:opacity-50 cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>{restoringAutoSnapshot === snap.date ? _t('جارٍ الاستعادة…', 'Restoring…', 'Wird wiederhergestellt…') : _t('استعادة', 'Restore', 'Wiederherstellen')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={restoringAutoSnapshot !== null}
+                        onClick={() => void handleDeleteAutoSnapshot(snap.date)}
+                        aria-label={_t('حذف النسخة', 'Delete snapshot', 'Sicherung löschen')}
+                        className="p-1.5 rounded-lg bg-surface border border-surface-border text-text-muted hover:text-rose-600 hover:border-rose-500/40 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                {/* H5: emergency backups — restorable here instead of nowhere. */}
+                {emergencyBackups.map((backup) => (
+                  <div
+                    key={backup.timestamp}
+                    className="flex items-center justify-between gap-2 p-2.5 bg-amber-500/5 rounded-lg border border-amber-500/20"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-text-main">
+                        {_t('نسخة طوارئ', 'Emergency backup', 'Notfallsicherung')}
+                        {backup.legacy ? ` (${_t('قديمة', 'legacy', 'alt')})` : ''}
+                      </p>
+                      <p className="text-[10px] text-text-muted">
+                        {new Date(Number(backup.timestamp)).toLocaleString()}
+                        {backup.keys.length > 0 ? ` • ${backup.keys.length} ${_t('أقسام', 'sections', 'Bereiche')}` : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={restoringEmergency !== null}
+                      onClick={() => void handleRestoreEmergencyBackup(backup.timestamp)}
+                      className="px-2.5 py-1.5 rounded-lg bg-amber-500 text-white text-[11px] font-bold hover:bg-amber-600 disabled:opacity-50 cursor-pointer inline-flex items-center gap-1 shrink-0"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>{restoringEmergency === backup.timestamp ? _t('جارٍ الاستعادة…', 'Restoring…', 'Wird wiederhergestellt…') : _t('استعادة', 'Restore', 'Wiederherstellen')}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

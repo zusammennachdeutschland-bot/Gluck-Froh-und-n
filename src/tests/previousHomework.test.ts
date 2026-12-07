@@ -4,6 +4,7 @@ import {
   detectPreviousHomework,
   detectPreviousHomeworkWithSource,
   formatPreviousHomeworkSourceDate,
+  hasReportDraftContent,
   resolveSavedPreviousHomework
 } from '../components/LessonControlModal';
 
@@ -155,5 +156,90 @@ check('no previous homework means empty text and no source lesson', () => {
   assert.equal(formatPreviousHomeworkSourceDate(''), '');
   assert.equal(formatPreviousHomeworkSourceDate(undefined), '');
 });
+
+// R1-8 (2026-12-06): the draft auto-save gate. A report where the teacher
+// marked attendance / grades / scores but wrote no text IS draft content —
+// closing the modal must not wipe it. A freshly opened, untouched form is
+// NOT content, so opening a lesson never writes a draft over nothing.
+{
+  const untouched = {
+    attendance: 'present' as const,
+    studentAttendance: {},
+    homeworkStatus: 'assigned' as const,
+    homeworkTitle: '',
+    homeworkDescription: '',
+    quizScore: 0,
+    examScore: 0,
+    participationScore: 0,
+    teacherNotes: '',
+    lessonWhatWasTaught: '',
+    lessonNextHomework: '',
+    onlineHomeworkAssignmentId: '',
+    onlineHomeworkShortId: '',
+    onlineHomeworkTitle: '',
+    lessonPreviousHomework: '',
+    previousHomeworkCleared: false,
+    lessonRecordingLink: '',
+    lessonRecordingLink2: '',
+    studentHomeworkDone: {},
+    studentDictationGrade: {},
+    studentExamGrade: {},
+    studentHomeworkGrade: {},
+    studentNotes: {},
+    studentPerformance: {}
+  };
+  assert.equal(hasReportDraftContent(untouched), false, 'R1-8: untouched form is not draft content');
+  assert.equal(hasReportDraftContent({}), false, 'R1-8: empty state is not draft content');
+  assert.equal(
+    hasReportDraftContent({ ...untouched, studentAttendance: { s1: 'absent' } }),
+    true,
+    'R1-8: one absent student is draft content (no text written)'
+  );
+  assert.equal(
+    hasReportDraftContent({ ...untouched, studentAttendance: { s1: 'present' } }),
+    false,
+    'R1-8: all-present attendance is the init default, not content'
+  );
+  assert.equal(
+    hasReportDraftContent({ ...untouched, attendance: 'absent' }),
+    true,
+    'R1-8: overall absent is draft content'
+  );
+  assert.equal(
+    hasReportDraftContent({ ...untouched, studentDictationGrade: { s1: 9 } }),
+    true,
+    'R1-8: a dictation grade is draft content'
+  );
+  assert.equal(
+    hasReportDraftContent({ ...untouched, studentPerformance: { s1: { rating: 'good' } as any } }),
+    true,
+    'R1-8: a per-student performance rating is draft content'
+  );
+  assert.equal(
+    hasReportDraftContent({ ...untouched, quizScore: 8 }),
+    true,
+    'R1-8: a quiz score is draft content'
+  );
+  assert.equal(
+    hasReportDraftContent({ ...untouched, homeworkStatus: 'not_completed' }),
+    true,
+    'R1-8: a changed homework status is draft content'
+  );
+  assert.equal(
+    hasReportDraftContent({ ...untouched, previousHomeworkCleared: true }),
+    true,
+    'R1-8: an explicitly cleared previous-homework field is draft content'
+  );
+  assert.equal(
+    hasReportDraftContent({ ...untouched, lessonWhatWasTaught: '  ' }),
+    false,
+    'R1-8: whitespace-only text is not content'
+  );
+  assert.equal(
+    hasReportDraftContent({ ...untouched, lessonWhatWasTaught: 'Der Artikel' }),
+    true,
+    'R1-8: written text is still draft content (old gate preserved)'
+  );
+}
 
 console.log('✅ All Previous Homework Tests PASSED!');

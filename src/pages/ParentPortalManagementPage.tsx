@@ -39,6 +39,7 @@ import {
 import { getVercelPublicDomain } from '../shared/firebaseCloudSync';
 import { useParentPortalTokens } from '../hooks/useParentPortalTokens';
 import { publishParentPortalSnapshotForStudentNow } from '../services/parentPortalSnapshotPublisher';
+import { requestPortalRepublish } from '../shared/portalPublishEvents';
 import { runBulkPublish } from '../shared/bulkPublish';
 import {
   buildNoticePaymentInput,
@@ -182,7 +183,11 @@ export const ParentPortalManagementPage: React.FC = () => {
         notice,
         student,
         student ? groupsById.get(student.groupId) : undefined,
-        financeAccounts || []
+        financeAccounts || [],
+        // R1-5 (2026-12-06): pass the payment records so the notice settles
+        // the student's actual open record instead of minting a second paid
+        // record beside an open debt.
+        payments || []
       );
       // NOTE: `built.ok === false` (not `!built.ok`) — this repo runs with
       // strictNullChecks off, where a negated discriminant does NOT narrow
@@ -415,6 +420,8 @@ export const ParentPortalManagementPage: React.FC = () => {
         // server docs are loaded ("no local token for student", 21:59).
         tokensByStudent.get(studentId)?.token
       );
+      // R1-19: the toast promises an automatic retry — make it true.
+      if (!ok) requestPortalRepublish();
       toast(
         ok
           ? _t('تم تحديث بيانات البوابة', 'Portal data updated', 'Portaldaten aktualisiert')
@@ -487,6 +494,9 @@ export const ParentPortalManagementPage: React.FC = () => {
     });
     setBusyId(null);
     void refresh();
+    // R1-19: the toast below promises the rest will retry automatically —
+    // make it true (the hook runs a debounced pass with its own 60s retry).
+    if (result.failed > 0 || result.stoppedEarly) requestPortalRepublish();
     // When nothing at all published, append the first real error message
     // (raw, language-neutral) so the teacher sees WHY it failed.
     const firstErrorSuffix =
@@ -1083,8 +1093,15 @@ export const ParentPortalManagementPage: React.FC = () => {
                   </div>
                   <span className="text-[10px] font-black text-slate-500">
                     {doc && !doc.revoked
-                      ? _t('الرابط محتفظ به', 'Link kept', 'Link behalten')
-                      : _t('بلا رابط نشط', 'No active link', 'Kein aktiver Link')}
+                      // Review #26 (2026-12-06): archiving revokes the
+                      // link — an archived student never keeps a live one.
+                      // A still-live doc here means the revoke write is
+                      // pending (archived offline; the sweep revokes it on
+                      // the next publish pass), never "kept".
+                      ? _t('الرابط سيُلغى', 'Link will be revoked', 'Link wird widerrufen')
+                      : doc
+                        ? _t('الرابط ملغى', 'Link revoked', 'Link widerrufen')
+                        : _t('بلا رابط نشط', 'No active link', 'Kein aktiver Link')}
                   </span>
                 </div>
               );

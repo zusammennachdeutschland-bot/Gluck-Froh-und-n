@@ -127,9 +127,15 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
       setLessons(res.cleanedLessons);
 
       setCleanupMessage(
+        // M15 (review 2026-12-06): the old message claimed the backup was
+        // saved "in the Backup Center" — false. The pruned lessons live in
+        // the on-device archive (same device only, not the Backup Center);
+        // the file download attempted above is a best-effort external copy
+        // that Android WebView may silently drop. Point at the real
+        // external copy instead: the "download archive" button.
         isRtl
-          ? `تم تنظيف ${res.prunedCount} حصة بنجاح وحفظ نسخة احتياطية في مركز الأمان.`
-          : `${res.prunedCount} Lektionen erfolgreich bereinigt & Sicherung im Backup-Center abgelegt.`
+          ? `تم تنظيف ${res.prunedCount} حصة بنجاح وحفظها في أرشيف هذا الجهاز (وليس في مركز النسخ الاحتياطي) — لحفظ نسخة خارجية استخدم زر «تنزيل الأرشيف» أدناه.`
+          : `${res.prunedCount} Lektionen bereinigt & im Geräte-Archiv abgelegt (nicht im Backup-Center) — externe Kopie über „Archiv herunterladen" unten.`
       );
 
       setIsPreviewOpen(false);

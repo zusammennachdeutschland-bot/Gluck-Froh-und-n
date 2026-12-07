@@ -19,7 +19,10 @@
  * Run: tsx src/tests/startLessonNow.test.ts
  */
 import assert from 'node:assert/strict';
-import { getDirectRecordingAttendanceStudents } from '../components/StartLessonNowModal';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getDirectRecordingAttendanceStudents, resolveStartLessonTypeForTarget } from '../components/StartLessonNowModal';
 import type { AttendanceStatus, Student } from '../types';
 
 console.log('--- Running Start Lesson Now (Individual Direct Recording) Unit Tests ---');
@@ -91,6 +94,75 @@ check('X-P2-24.5: one absent + one present student still records present', () =>
       ? 'absent'
       : 'present';
   assert.equal(recordedAttendance, 'present');
+});
+
+// --- R1-7 (2026-12-06): the lesson type follows the target --------------
+check('R1-7.1: an offline group starts an offline lesson', () => {
+  assert.equal(resolveStartLessonTypeForTarget({ group: { type: 'offline' } }), 'offline');
+});
+check('R1-7.2: an online group starts an online lesson', () => {
+  assert.equal(resolveStartLessonTypeForTarget({ group: { type: 'online' } }), 'online');
+});
+check('R1-7.3: a 1-on-1 inherits its student\'s group type', () => {
+  assert.equal(resolveStartLessonTypeForTarget({ studentGroup: { type: 'offline' } }), 'offline');
+  assert.equal(resolveStartLessonTypeForTarget({ studentGroup: { type: 'online' } }), 'online');
+});
+check('R1-7.4: no target known falls back to online', () => {
+  assert.equal(resolveStartLessonTypeForTarget({}), 'online');
+  assert.equal(resolveStartLessonTypeForTarget({ group: null, studentGroup: null }), 'online');
+});
+check('R1-7.5: the modal initializes the type from the pre-selected group, not a hardcoded online', () => {
+  const modalSrc = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'components', 'StartLessonNowModal.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    modalSrc.includes("resolveStartLessonTypeForTarget({ group: activeGroups[0] })"),
+    'R1-7: lessonType useState must derive from activeGroups[0]'
+  );
+  assert.ok(
+    !modalSrc.includes("useState<LessonType>('online')"),
+    'R1-7: no hardcoded online initial type may remain'
+  );
+});
+check('R1-7.6: LessonControl hides Grain/Zoom for a mistyped online lesson of an offline group', () => {
+  const lcmSrc = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'components', 'LessonControlModal.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    lcmSrc.includes('const isEffectivelyOnline'),
+    'R1-7: LessonControl must compute effective online-ness'
+  );
+  assert.ok(
+    lcmSrc.includes("!(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
+    'R1-7: a group lesson of an offline group is never effectively online'
+  );
+  assert.ok(
+    lcmSrc.includes('const canonicalZoomStatus = isEffectivelyOnline'),
+    'R1-7: the canonical Zoom status must be gated on effective online-ness'
+  );
+  assert.ok(
+    lcmSrc.includes('{isEffectivelyOnline && ('),
+    'R1-7: the Grain panel must be gated on effective online-ness'
+  );
+});
+
+// --- 5. R1-11 (2026-12-06): no fabricated participation 100/100 --------
+check('R1-11: neither instant-save path sets a participation score', () => {
+  const modalSrc = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'components', 'StartLessonNowModal.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    !modalSrc.includes('participationScore'),
+    'R1-11: StartLessonNowModal must never mention participationScore — it has no participation input, so no score may be invented'
+  );
+  assert.equal(
+    (modalSrc.match(/saveLessonReport\(/g) || []).length,
+    2,
+    'R1-11: both instant-save paths still exist (pin so the check above covers both)'
+  );
 });
 
 console.log(`✅ All Start Lesson Now (Individual Direct Recording) Unit Tests Passed (${passed} checks)!`);

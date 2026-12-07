@@ -20,7 +20,11 @@
  * - Offline / timeout / quota cooldown: the dirty flag is kept (the last
  *   published hash is NOT updated) and the publish is retried once after a
  *   60s cooldown via a one-shot timer — no recurring interval.
- * - Archived students: kept (snapshot retained), never deleted here.
+ * - Archived students: their portal link is REVOKED here (review #26,
+ *   2026-12-06 — an archived student does not exist right now, so the
+ *   link must 404, not stay live with frozen data) and the snapshot is
+ *   deleted. The archive actions revoke first; this sweep heals archives
+ *   made while offline and students archived before the fix shipped.
  *
  * F-P2-5 (2026-12-01): the retry used to share one timer with the
  * debounced pass, so a new event's schedulePass(5000) silently cleared a
@@ -49,6 +53,7 @@ import {
   hashParentPortalSnapshot,
   listParentPortalTokens,
   publishParentPortalSnapshot,
+  revokePortalAccessForArchivedStudent,
   setLocalParentPortalToken
 } from '../shared/parentPortalService';
 import {
@@ -60,8 +65,10 @@ import { PORTAL_REPUBLISH_EVENT } from '../shared/portalPublishEvents';
 import { buildParentPortalSnapshotForStudent } from '../services/parentPortalSnapshotPublisher';
 import {
   loadRecordingMirrorsForLessons,
+  resolveMirrorPrimaryProvider,
   type RecordingMirror
 } from '../shared/recordingMirrors';
+import { loadMirrorProvider } from '../shared/mirrorSettings';
 
 export function useParentPortalSnapshotPublisher(): void {
   const { students, groups, lessons, groupWeeklySessions, payments, getFullLessonsSnapshot } = useApp();
@@ -153,6 +160,24 @@ export function useParentPortalSnapshotPublisher(): void {
         } catch {
           recordingMirrors = new Map<string, RecordingMirror>();
         }
+        // M29 (2026-12-06): the auto-pass used to build snapshots with
+        // the mirrors but WITHOUT the mirror settings — so
+        // dailymotionEmbedUrl was always '' and `url` resolved via the
+        // 'dailymotion' default even when Settings says 'youtube'. The
+        // auto- and manual-published snapshots then disagreed and the
+        // content-hash dedupe flip-flopped, re-writing on every
+        // alternating publish. Load the settings once per pass (same
+        // call the one-shot publisher makes) and pass both through.
+        let mirrorPrimaryProvider: 'youtube' | 'dailymotion' = 'dailymotion';
+        let dailymotionPlayerId: string | undefined;
+        try {
+          const settings = await loadMirrorProvider();
+          mirrorPrimaryProvider = resolveMirrorPrimaryProvider(settings.provider);
+          dailymotionPlayerId = settings.dailymotionPlayerId || undefined;
+        } catch {
+          mirrorPrimaryProvider = 'dailymotion';
+          dailymotionPlayerId = undefined;
+        }
         let anyFailed = false;
         // Earliest per-student cooldown expiry seen in this pass — a
         // cooldown-skipped student arms the retry at their own expiry,
@@ -164,7 +189,22 @@ export function useParentPortalSnapshotPublisher(): void {
         };
         for (const student of s || []) {
           if (cancelled) return;
-          if (!student?.id || student.status === 'archived') continue;
+          if (!student?.id) continue;
+          if (student.status === 'archived') {
+            // Review #26 (2026-12-06): an archived student does not exist
+            // right now — their portal link must be revoked (the server
+            // 404s the token), not left live with frozen data. The archive
+            // action itself revokes first; this sweep heals archives made
+            // while offline (the failed write keeps the local token) and
+            // students archived before the fix shipped. Gated on a local
+            // token still being present: a successful revoke removes the
+            // map entry, so this runs at most once per archived student
+            // (plus once per failed attempt) and never on every pass.
+            if (getLocalParentPortalToken(student.id)) {
+              void revokePortalAccessForArchivedStudent(student.id, uid);
+            }
+            continue;
+          }
           let token = getLocalParentPortalToken(student.id);
           if (!token) {
             const docs = await loadServerTokens();
@@ -192,7 +232,9 @@ export function useParentPortalSnapshotPublisher(): void {
             g || [],
             ws || [],
             p || [],
-            recordingMirrors
+            recordingMirrors,
+            mirrorPrimaryProvider,
+            dailymotionPlayerId
           );
           snapshot.ownerUid = uid;
           const hash = hashParentPortalSnapshot(snapshot);

@@ -39,7 +39,8 @@ import {
   getOrEnsureActivePairingPin,
   regeneratePairingPin,
   startLocalServer,
-  stopLocalServer
+  stopLocalServer,
+  __resetPinLockoutForTests
 } from '../services/sync/localServer';
 import { pairWithPeer } from '../services/sync/syncClient';
 import {
@@ -864,6 +865,13 @@ async function runTests() {
     const onlineSync = await runSyncCycle('dev_sync_b', dsA, 'Manual Sync');
     assert.equal(onlineSync.success, true);
 
+    // M1: on first contact A claims no tombstone authority (it carries no
+    // tombstones yet), so B defers A's never-seen student for one cycle
+    // and reports it via deferredRecordIds. The second cycle re-sends it
+    // with the now-authoritative flag and full convergence is reached.
+    const onlineSync2 = await runSyncCycle('dev_sync_b', dsA, 'Manual Sync');
+    assert.equal(onlineSync2.success, true);
+
     const aStudents = (dsA.getLocalData()['students'] || []) as any[];
     const bStudents = (dsB.getLocalData()['students'] || []) as any[];
     assert.equal(aStudents.find((s) => s.id === 'stu_conflict')?.name, 'Newer Android Name');
@@ -872,6 +880,45 @@ async function runTests() {
     assert.equal(bStudents.some((s: any) => s.id === 'stu_to_purge'), false);
     peerBHost.destroy();
     console.log('[PASS] 7. Offline retry queueing, bilateral P2P delta sync, LWW convergence & purged tombstones verified');
+
+    // =========================================================================
+    // 8. H16: PIN LOCKOUT IS GLOBAL — ROTATING THE CLAIMED deviceId MUST NOT RESET IT
+    // =========================================================================
+    resetHarness();
+    __resetPinLockoutForTests();
+    const lockoutDs = createMemoryDataSource('web_host_lockout', 'Teacher Web');
+    const lockoutStart = await startLocalServer('Teacher Web', 'web_host_lockout', lockoutDs.getSyncState(), lockoutDs);
+    assert.equal(lockoutStart.brokerConnected, true);
+    const routeHandler = (peerNetwork as any).activeRouteHandler as (route: string, data: any) => Promise<any>;
+    assert.equal(typeof routeHandler, 'function');
+    const wrongPin = lockoutStart.pin === '111111' ? '222222' : '111111';
+    // 4 wrong guesses, each claiming a DIFFERENT deviceId. The old code
+    // keyed the lockout on this attacker-controlled value, so rotating it
+    // per guess never tripped the lockout.
+    for (let i = 0; i < 4; i++) {
+      await assert.rejects(
+        routeHandler('/api/sync/pair', { pairingPin: wrongPin, deviceId: `attacker_${i}`, deviceName: 'Attacker' }),
+        (err: any) => err?.errorCode === 'PIN_INVALID'
+      );
+    }
+    // The 5th wrong guess trips the lock — it is itself refused as
+    // PIN_LOCKED, not PIN_INVALID.
+    await assert.rejects(
+      routeHandler('/api/sync/pair', { pairingPin: wrongPin, deviceId: 'attacker_4', deviceName: 'Attacker' }),
+      (err: any) => err?.errorCode === 'PIN_LOCKED'
+    );
+    // 6th guess with a FRESH deviceId must still be PIN_LOCKED, not PIN_INVALID.
+    await assert.rejects(
+      routeHandler('/api/sync/pair', { pairingPin: wrongPin, deviceId: 'attacker_fresh', deviceName: 'Attacker' }),
+      (err: any) => err?.errorCode === 'PIN_LOCKED'
+    );
+    // Even the CORRECT pin is refused while locked.
+    await assert.rejects(
+      routeHandler('/api/sync/pair', { pairingPin: lockoutStart.pin, deviceId: 'legit_device', deviceName: 'Legit' }),
+      (err: any) => err?.errorCode === 'PIN_LOCKED'
+    );
+    __resetPinLockoutForTests();
+    console.log('[PASS] 8. H16: PIN lockout is global — 5 wrong PINs with rotating deviceIds lock all pairing for 5 minutes');
 
     console.log('ALL P2P SYNC & DISCOVERY TESTS PASSED!');
   } finally {

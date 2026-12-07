@@ -26,7 +26,11 @@ export const CascadeDeleteGroupModal: React.FC<CascadeDeleteGroupModalProps> = (
   const groupStudents = students.filter(s => s.groupId === groupId && !s.deleted && s.status !== 'archived');
   const groupStudentIds = new Set(groupStudents.map(s => s.id));
   const groupLessons = lessons.filter(l => l.groupId === groupId);
-  const groupPayments = payments.filter(p => p.groupId === groupId || groupStudentIds.has(p.studentId));
+  // H12 (2026-12-06): the count must match the cascade's narrowed wipe —
+  // current members' payments + unattributed group payments only.
+  // Archived ex-members' payments (groupId === groupId but the student is
+  // no longer a member) are NOT wiped, so they are not counted here.
+  const groupPayments = payments.filter(p => !p.deleted && ((p.studentId && groupStudentIds.has(p.studentId)) || (p.groupId === groupId && !p.studentId)));
 
   let attendanceCount = 0;
   let homeworkCount = 0;

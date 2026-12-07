@@ -29,6 +29,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildParentPortalSnapshotForStudent } from '../services/parentPortalSnapshotPublisher';
 import { computeTemplateGameAccuracy, decideTemplateGameEnd, isTemplateGamePassed, TEMPLATE_GAME_PASS_THRESHOLD } from '../shared/components/games/useTemplateGameQuestions';
+import { decideTicTacToeMatchPassed } from '../shared/components/games/LernstudioTicTacToeGame';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 function localDateStr(d: Date): string {
@@ -81,6 +82,117 @@ export function runAuditGamesAttendanceFixesTests(): void {
     const end = decideTemplateGameEnd(acc);
     assert.equal(end.showVictory, end.passed, `accuracy ${acc}: showVictory === passed`);
     assert.equal(end.passed, acc >= TEMPLATE_GAME_PASS_THRESHOLD, `accuracy ${acc}: passed iff >= 60`);
+  }
+
+  // --- M32 (2026-12-06): TicTacToe victory gated on >= 60% accuracy. ---
+  // A won board alone never passes, and the fanfare fires on the same
+  // decision as the completion payload.
+  assert.equal(
+    decideTicTacToeMatchPassed({ matchWinner: 'X', opponentMode: 'ai', accuracy: 50 }),
+    false,
+    'M32: X wins the board at 50% accuracy → no pass'
+  );
+  assert.equal(
+    decideTicTacToeMatchPassed({ matchWinner: 'X', opponentMode: 'ai', accuracy: 60 }),
+    true,
+    'M32: X wins the board at 60% accuracy → pass'
+  );
+  assert.equal(
+    decideTicTacToeMatchPassed({ matchWinner: 'X', opponentMode: 'ai', accuracy: 100 }),
+    true,
+    'M32: X wins the board at 100% accuracy → pass'
+  );
+  assert.equal(
+    decideTicTacToeMatchPassed({ matchWinner: 'O', opponentMode: 'ai', accuracy: 100 }),
+    false,
+    'M32: O wins (AI mode) even at 100% → no pass (only X passes vs AI)'
+  );
+  assert.equal(
+    decideTicTacToeMatchPassed({ matchWinner: 'O', opponentMode: 'pvp', accuracy: 60 }),
+    true,
+    'M32: O wins in PvP at 60% → pass'
+  );
+  assert.equal(
+    decideTicTacToeMatchPassed({ matchWinner: 'O', opponentMode: 'pvp', accuracy: 40 }),
+    false,
+    'M32: O wins in PvP at 40% → no pass'
+  );
+  assert.equal(
+    decideTicTacToeMatchPassed({ matchWinner: 'draw', opponentMode: 'pvp', accuracy: 90 }),
+    true,
+    'M32: a PvP draw at 90% still passes (win condition unchanged — only the accuracy gate is new)'
+  );
+  assert.equal(
+    decideTicTacToeMatchPassed({ matchWinner: 'draw', opponentMode: 'pvp', accuracy: 40 }),
+    false,
+    'M32: a PvP draw at 40% does NOT pass (the new accuracy gate)'
+  );
+  assert.equal(
+    decideTicTacToeMatchPassed({ matchWinner: 'draw', opponentMode: 'ai', accuracy: 90 }),
+    false,
+    'M32: a draw vs AI never passes'
+  );
+
+  // --- L17 (2026-12-06): GameRunner plays the victory fanfare only on a
+  // real pass. No DOM harness exists, so this is a structural pin on the
+  // completion branch of handleNextQuestion: accuracy is computed first,
+  // and the fanfare/voice/confetti sit inside an `accuracy >= 60` guard.
+  {
+    const runnerSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'src', 'shared', 'components', 'LernstudioGameRunner.tsx'),
+      'utf8'
+    );
+    const fnStart = runnerSrc.indexOf('const handleNextQuestion');
+    assert.ok(fnStart >= 0, 'L17: handleNextQuestion exists');
+    const fnEnd = runnerSrc.indexOf('const handleRestartGame', fnStart);
+    assert.ok(fnEnd > fnStart, 'L17: handleNextQuestion closes before handleRestartGame');
+    const fnBody = runnerSrc.slice(fnStart, fnEnd);
+    const accIdx = fnBody.indexOf('const accuracy = Math.min(100');
+    const gateIdx = fnBody.indexOf('if (accuracy >= 60) {');
+    const fanfareIdx = fnBody.indexOf("playSfx('fanfare_victory')");
+    const voiceIdx = fnBody.indexOf("playVoice('gewonnen')");
+    const confettiIdx = fnBody.indexOf('triggerConfetti()');
+    const reportIdx = fnBody.indexOf('onGameComplete({');
+    assert.ok(accIdx >= 0 && gateIdx > accIdx, 'L17: accuracy is computed before the fanfare gate');
+    assert.ok(fanfareIdx > gateIdx && voiceIdx > gateIdx && confettiIdx > gateIdx, 'L17: fanfare, voice and confetti are inside the accuracy >= 60 gate');
+    assert.ok(reportIdx > fanfareIdx, 'L17: the completion report still follows the fanfare');
+    assert.ok(
+      fnBody.indexOf('passed: accuracy >= 60') > 0,
+      'L17: the reported passed flag still uses the same 60% rule'
+    );
+  }
+
+  // --- L18 (2026-12-06): WordNinja bomb game-over reports the live score.
+  // No DOM harness exists, so this is a structural pin: the bomb branch
+  // (inside the setLives updater) reports scoreRef.current — never the
+  // render closure's `score` — and scoreRef is mirrored wherever setScore
+  // is called and reset in restartGame.
+  {
+    const ninjaSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'src', 'shared', 'components', 'games', 'LernstudioWordNinjaGame.tsx'),
+      'utf8'
+    );
+    const bombStart = ninjaSrc.indexOf('if (fruit.isBomb)');
+    assert.ok(bombStart >= 0, 'L18: bomb branch exists');
+    const bombEnd = ninjaSrc.indexOf('if (fruit.isTarget)', bombStart);
+    assert.ok(bombEnd > bombStart, 'L18: bomb branch closes before the target branch');
+    const bombBody = ninjaSrc.slice(bombStart, bombEnd);
+    assert.ok(
+      bombBody.includes('reportResultOnce(scoreRef.current, false)'),
+      'L18: bomb game-over reports scoreRef.current (live score)'
+    );
+    assert.ok(
+      !bombBody.includes('reportResultOnce(score,'),
+      'L18: bomb game-over no longer reports the stale closure score'
+    );
+    assert.ok(
+      ninjaSrc.includes('scoreRef.current = nextScore'),
+      'L18: scoreRef is mirrored when the score changes'
+    );
+    const restartStart = ninjaSrc.indexOf('const restartGame');
+    assert.ok(restartStart >= 0, 'L18: restartGame exists');
+    const restartBody = ninjaSrc.slice(restartStart, ninjaSrc.indexOf('};', restartStart));
+    assert.ok(restartBody.includes('scoreRef.current = 0'), 'L18: restartGame resets scoreRef');
   }
 
   // --- Small-stuff P2-1 (re-review 2026-12-01): team-count toggle resets

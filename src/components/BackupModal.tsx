@@ -31,10 +31,13 @@ export const BackupModal: React.FC<BackupModalProps> = ({ onClose }) => {
               {_t('النسخ الاحتياطي والاستعادة', 'Backup & Restore', 'Sicherung & Wiederherstellung')}
             </h2>
           </div>
-          <button 
-            onClick={onClose} 
-            className="p-1 sm:p-1.5 hover:bg-surface/20 rounded-full transition-colors cursor-pointer shrink-0"
-            title="Close"
+          {/* L15 (2026-12-06): icon-only close needs a localized name for
+              screen readers and a 44px touch target. */}
+          <button
+            onClick={onClose}
+            aria-label={_t('إغلاق', 'Close', 'Schließen')}
+            className="p-1 sm:p-1.5 min-w-11 min-h-11 flex items-center justify-center hover:bg-surface/20 rounded-full transition-colors cursor-pointer shrink-0"
+            title={_t('إغلاق', 'Close', 'Schließen')}
           >
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>

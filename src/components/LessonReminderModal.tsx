@@ -233,13 +233,16 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
   }, [targetGroup?.id, lesson?.groupId, effectiveTargetLesson?.groupId, effectiveTargetLesson?.date, effectiveTargetLesson?.time, zoomReminderDiagnostics, resolvedZoomLink, effectiveGroupId, reminderGroupIdentity.identityReasonCode]);
 
   // Resolve first student and target student
-  const firstStudent = groupStudents.length > 0 
-    ? groupStudents[0] 
-    : (lesson?.studentId ? students.find(s => s.id === lesson.studentId) : null);
+  // Review #26 (2026-12-06): a 1:1 lesson of an archived student resolves
+  // to no student — the reminder must not go to a parent whose child does
+  // not exist right now. (groupStudents above is already archived-filtered.)
+  const firstStudent = groupStudents.length > 0
+    ? groupStudents[0]
+    : (lesson?.studentId ? students.find(s => s.id === lesson.studentId && !s.deleted && s.status !== 'archived') : null);
 
   // Resolve target student / parent contact for 1-on-1 lessons (including groups with only 1 student)
-  const targetStudent = lesson?.studentId 
-    ? students.find(s => s.id === lesson.studentId)
+  const targetStudent = lesson?.studentId
+    ? students.find(s => s.id === lesson.studentId && !s.deleted && s.status !== 'archived')
     : (groupStudents.length === 1 ? groupStudents[0] : (targetGroup && !isMultiStudentGroup ? groupStudents[0] : null));
 
   const resolvedContact = resolveStudentWhatsAppContact(targetStudent, {

@@ -68,6 +68,7 @@ import type {
   ParentPortalHomeworkDtoRow,
   ParentPortalRecordingEntry
 } from '../shared/parentPortalTypes';
+import { isGrainHostUrl } from '../shared/recordingMirrors';
 
 type PortalLang = 'ar' | 'de' | 'en';
 type PortalState =
@@ -375,7 +376,6 @@ const T: Record<PortalLang, Record<string, string>> = {
     grades: 'الدرجات',
     dictation: 'الإملاء',
     homeworkGrade: 'الواجب',
-    quiz: 'الكويز',
     exam: 'الامتحان',
     noGrades: 'لا توجد درجات بعد',
     homework: 'الهومورك',
@@ -384,6 +384,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     showAll: 'عرض كل الواجبات',
     hideAll: 'إخفاء الواجبات القديمة',
     viewAllRec: 'عرض كل التسجيلات',
+    hideRec: 'عرض تسجيلات أقل',
     noHw: 'لا يوجد هومورك حالياً',
     done: 'تم',
     pending: 'لسه',
@@ -392,6 +393,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     watchFirst: 'شاهد التسجيل أولاً ثم حل الواجب',
     deadlineUntil: 'حتى',
     attendance: 'الحضور',
+    noAttendance: 'لا توجد حصص بعد',
     present: 'حاضر',
     late: 'متأخر',
     absent: 'غائب',
@@ -407,6 +409,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     nextLessons: 'الحصص الجاية',
     noNext: 'لا توجد حصة قادمة مجدولة',
     online: 'أونلاين',
+    offline: 'حضوري',
     taught: 'ما تم شرحه في آخر حصة',
     payment: 'الدفع',
     amountDue: 'المبلغ المستحق',
@@ -463,7 +466,6 @@ const T: Record<PortalLang, Record<string, string>> = {
     grades: 'Noten',
     dictation: 'Diktat',
     homeworkGrade: 'Hausaufgabe',
-    quiz: 'Quiz',
     exam: 'Prüfung',
     noGrades: 'Keine Noten',
     homework: 'Hausaufgaben',
@@ -472,6 +474,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     showAll: 'Alle Hausaufgaben anzeigen',
     hideAll: 'Ältere ausblenden',
     viewAllRec: 'Alle Aufzeichnungen anzeigen',
+    hideRec: 'Weniger Aufzeichnungen anzeigen',
     noHw: 'Keine Hausaufgaben',
     done: 'Erledigt',
     pending: 'Offen',
@@ -480,6 +483,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     watchFirst: 'Erst Aufnahme ansehen, dann Hausaufgabe lösen',
     deadlineUntil: 'bis',
     attendance: 'Anwesenheit',
+    noAttendance: 'Noch keine Stunden',
     present: 'Anwesend',
     late: 'Verspätet',
     absent: 'Abwesend',
@@ -495,6 +499,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     nextLessons: 'Nächste Stunden',
     noNext: 'Keine Stunde geplant',
     online: 'Online',
+    offline: 'Präsenz',
     taught: 'Zuletzt behandelter Stoff',
     payment: 'Zahlung',
     amountDue: 'Offener Betrag',
@@ -551,7 +556,6 @@ const T: Record<PortalLang, Record<string, string>> = {
     grades: 'Grades',
     dictation: 'Dictation',
     homeworkGrade: 'Homework',
-    quiz: 'Quiz',
     exam: 'Exam',
     noGrades: 'No grades yet',
     homework: 'Homework',
@@ -560,6 +564,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     showAll: 'Show all homework',
     hideAll: 'Hide older homework',
     viewAllRec: 'Show all recordings',
+    hideRec: 'Show fewer recordings',
     noHw: 'No homework right now',
     done: 'Done',
     pending: 'Pending',
@@ -568,6 +573,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     watchFirst: 'Watch the recording first, then solve the homework',
     deadlineUntil: 'until',
     attendance: 'Attendance',
+    noAttendance: 'No lessons yet',
     present: 'Present',
     late: 'Late',
     absent: 'Absent',
@@ -583,6 +589,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     nextLessons: 'Next Lessons',
     noNext: 'No lesson scheduled',
     online: 'Online',
+    offline: 'In-Person',
     taught: 'Covered in the last lesson',
     payment: 'Payment',
     amountDue: 'Amount due',
@@ -723,14 +730,31 @@ export interface RecordingServerButtons {
   grainUrl: string;
 }
 
+/** Grain free-plan retention: a Grain share link dies 30 days after the
+ * lesson (R1-23, 2026-12-06). */
+export const GRAIN_LINK_RETENTION_DAYS = 30;
+
+/** True when the recording date is more than 30 days before `nowMs`. */
+export function isGrainRecordingExpired(date: string, nowMs: number = Date.now()): boolean {
+  const ms = Date.parse(date.length === 10 ? `${date}T00:00:00` : date);
+  if (Number.isNaN(ms)) return false;
+  return nowMs - ms > GRAIN_LINK_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+}
+
 /**
  * Pure server-button decision for one portal recording row. The Grain
  * button disappears once ANY mirror (YouTube, Dailymotion or Telegram) is complete;
  * an entry with only `url` (old snapshots) renders the single Watch link.
  * Never throws; blank strings count as absent.
+ * R1-23: a Grain link older than the 30-day retention is DEAD — it is
+ * never offered as a working button (nor as the Watch fallback), so a
+ * dead video cannot look available. A complete mirror, or a non-Grain
+ * `url` (e.g. a teacher-pasted YouTube link), still renders.
+ * `nowMs` is injectable so tests can pin "today".
  */
 export function resolveRecordingServerButtons(
-  rec: ParentPortalRecordingEntry
+  rec: ParentPortalRecordingEntry,
+  nowMs: number = Date.now()
 ): RecordingServerButtons {
   const r = rec as RecordingEntryWithMirrors;
   const youtubeUrl =
@@ -748,10 +772,14 @@ export function resolveRecordingServerButtons(
       ? r.grainUrl.trim()
       : rec.url;
   const hasMirror = Boolean(youtubeUrl || dailymotionUrl || telegramUrl);
+  const grainExpired = isGrainRecordingExpired(rec.date, nowMs);
   const hasGrainUrl =
-    typeof r.grainUrl === 'string' && Boolean(r.grainUrl.trim());
+    typeof r.grainUrl === 'string' && Boolean(r.grainUrl.trim()) && !grainExpired;
+  // The plain Watch link is only a fallback for a LIVE url: when the
+  // entry's only url is an expired Grain link, there is nothing to watch.
+  const urlIsDeadGrain = grainExpired && isGrainHostUrl(rec.url);
   return {
-    showWatch: !hasMirror && !hasGrainUrl,
+    showWatch: !hasMirror && !hasGrainUrl && !urlIsDeadGrain,
     showYoutube: Boolean(youtubeUrl),
     showDailymotion: Boolean(dailymotionUrl),
     showTelegram: Boolean(telegramUrl),
@@ -770,6 +798,9 @@ export const ParentPortalPage: React.FC = () => {
   const [accent, setAccent] = useState<string>(() => loadSavedPortalAccent());
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [showAllHw, setShowAllHw] = useState(false);
+  // R1-28 (2026-12-06): recordings show the newest 5 first; the rest
+  // need one tap (the DTO/snapshot carry 20 now).
+  const [showAllRec, setShowAllRec] = useState(false);
   // Dailymotion in-portal player: index of the recording card whose DM
   // iframe is open (home preview and recordings tab never render together,
   // so one index covers both — they share renderRecRow).
@@ -845,6 +876,17 @@ export const ParentPortalPage: React.FC = () => {
       setState({ kind: 'not_found' });
       return;
     }
+    // R1-15 (2026-12-06): opening a second family's link in the SAME
+    // tab must never show the first family's names — not even briefly.
+    // A token change drops the previous family's picker list / picked
+    // child immediately (before the fetch), and a response that arrives
+    // after ANOTHER token took over is discarded instead of overwriting
+    // the new family's page (the old resolve had no such guard, so a
+    // slow first response could replace the second family's DTO).
+    if (tok !== lastTokenRef.current) {
+      setFamilyStudents(null);
+      currentStudentIdRef.current = null;
+    }
     lastTokenRef.current = tok;
     setToken(tok);
     setState({ kind: 'loading' });
@@ -857,6 +899,7 @@ export const ParentPortalPage: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(studentId ? { token: tok, studentId } : { token: tok })
       });
+      if (lastTokenRef.current !== tok) return; // superseded by a newer link
       if (res.status === 404) {
         setState({ kind: 'not_found' });
         return;
@@ -876,6 +919,7 @@ export const ParentPortalPage: React.FC = () => {
         return;
       }
       const data = (await res.json()) as any;
+      if (lastTokenRef.current !== tok) return; // superseded while parsing
       // Family token: the server returns the children list first — the
       // parent picks one child, then we resolve again with that studentId.
       if (Array.isArray(data?.students)) {
@@ -1010,14 +1054,16 @@ export const ParentPortalPage: React.FC = () => {
   };
 
   // Open the standalone course in the browser as this student's own local
-  // guest profile (?guest= + name): the course saves the guest's lessons
+  // guest profile (?guest= only): the course saves the guest's lessons
   // locally on this device, per student, with no login and no picker.
+  // R1-27 (2026-12-06): the child's FULL NAME used to travel in the URL
+  // (?guest=<id>&name=<full name>) — visible in history, shared links
+  // and server logs. The guest key alone identifies the profile; the
+  // course site must not require `name`.
   const openCourse = () => {
     const key = courseGuestKey(currentStudentIdRef.current, token);
     const q = new URLSearchParams();
     if (key) q.set('guest', key);
-    const nm = state.kind === 'ready' ? state.dto.student?.name?.trim() : '';
-    if (nm) q.set('name', nm);
     const url = q.toString() ? `${COURSE_PORTAL_URL}?${q.toString()}` : COURSE_PORTAL_URL;
     window.open(url, '_blank');
   };
@@ -1242,7 +1288,11 @@ export const ParentPortalPage: React.FC = () => {
   const homework = filterPortalHomeworkRows(dto.homework);
   const att = dto.attendance;
   const attTotal = att.present + att.absent + att.late;
-  const attPct = attTotal > 0 ? Math.round((att.present / attTotal) * 100) : 100;
+  // R1-17 (2026-12-06): a student with no lessons yet has NO attendance
+  // rate — the old `: 100` fallback rendered a full ring with "100%"
+  // next to a 0/0 count. null = no rate; the ring stays empty and the
+  // sections below render "no lessons yet" instead of counts.
+  const attPct = attTotal > 0 ? Math.round((att.present / attTotal) * 100) : null;
   const hwDone = homework.filter((h) => h.done).length;
   // P2-4 (re-review 2026-12-01): a "pending" with no amount is not a
   // pending payment — it means the fee was never set. Show an honest
@@ -1292,7 +1342,7 @@ export const ParentPortalPage: React.FC = () => {
         ? [dto.nextLesson]
         : [];
   const ringCirc = 2 * Math.PI * 30;
-  const ringOff = ringCirc * (1 - attPct / 100);
+  const ringOff = attPct === null ? ringCirc : ringCirc * (1 - attPct / 100);
   const firstName = firstNameOf(dto.student.name);
 
   const header = (
@@ -1507,7 +1557,17 @@ export const ParentPortalPage: React.FC = () => {
             <bdi>{dto.student.groupName}</bdi> ·{' '}
           </>
         ) : null}
-        {t.attendance} <b>{att.present}/{attTotal}</b> · {t.homework} <b>{hwDone}/{homework.length}</b> · {t.payment}:{' '}
+        {attTotal > 0 ? (
+          <>
+            {t.attendance} <b>{att.present}/{attTotal}</b> ·{' '}
+          </>
+        ) : null}
+        {homework.length > 0 ? (
+          <>
+            {t.homework} <b>{hwDone}/{homework.length}</b> ·{' '}
+          </>
+        ) : null}
+        {t.payment}:{' '}
         <span className={paymentClass}>{paymentLabel}</span>
         {dto.cycle ? (
           <>
@@ -1608,7 +1668,12 @@ export const ParentPortalPage: React.FC = () => {
           ) : null}
           {scoredHw.length > 0 ? (
             <>
-              <div className="pp-gradesub">{t.quiz}</div>
+              {/* R1-16 (2026-12-06): these are ONLINE HOMEWORK scores
+                  (accuracy of a homework attempt), not quiz/test grades —
+                  the old "Quiz" subheading made parents read them as
+                  exam grades. Same homework label as the teacher-entered
+                  homework grades above. */}
+              <div className="pp-gradesub">{t.homeworkGrade}</div>
               {scoredHw.map((h, i) => (
                 <div className="pp-grade" key={`q-${i}`}>
                   <span>{h.title}</span>
@@ -1664,7 +1729,13 @@ export const ParentPortalPage: React.FC = () => {
     </section>
   );
 
-  const attendanceSummary = (
+  // R1-17: no lessons yet → no ring, no 0/0 counts, just the honest note.
+  const attendanceSummary =
+    attTotal === 0 ? (
+      <p className="pp-text pp-muted" style={{ margin: '12px 0 0' }}>
+        {t.noAttendance}
+      </p>
+    ) : (
     <>
       <div className="pp-ringwrap">
         <svg className="pp-ring" viewBox="0 0 72 72">
@@ -1747,7 +1818,20 @@ export const ParentPortalPage: React.FC = () => {
           {t.noRecordings}
         </p>
       ) : (
-        dto.recordings.map((rec, idx) => renderRecRow(rec, idx))
+        <>
+          {(showAllRec ? dto.recordings : dto.recordings.slice(0, 5)).map((rec, idx) =>
+            renderRecRow(rec, idx)
+          )}
+          {dto.recordings.length > 5 ? (
+            <button
+              type="button"
+              className="pp-btn ghost"
+              onClick={() => setShowAllRec((v) => !v)}
+            >
+              {showAllRec ? t.hideRec : `${t.viewAllRec} (${dto.recordings.length - 5})`}
+            </button>
+          ) : null}
+        </>
       )}
     </section>
   );
@@ -1766,7 +1850,13 @@ export const ParentPortalPage: React.FC = () => {
             </p>
             <p className="pp-text" style={{ marginTop: 2 }}>
               {nl.time}
-              {nl.type ? ` · ${nl.type === 'online' ? t.online : nl.type}` : ''}
+              {/* R1-25 (2026-12-06): the lesson type is NEVER rendered raw —
+                  the old `nl.type === 'online' ? t.online : nl.type` showed
+                  the literal English words "group" (publisher fallback for
+                  a group without a type) and "offline" to parents. Only
+                  the two real LessonTypes get a translated label; anything
+                  else renders no suffix at all. */}
+              {nl.type === 'online' ? ` · ${t.online}` : nl.type === 'offline' ? ` · ${t.offline}` : ''}
             </p>
           </div>
         ))

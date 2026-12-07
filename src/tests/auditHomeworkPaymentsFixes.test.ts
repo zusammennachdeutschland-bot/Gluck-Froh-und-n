@@ -427,7 +427,14 @@ async function run(): Promise<void> {
       assert.ok(center.includes(coll), `replace must sweep ${coll}`);
       assert.ok(center.includes(types), `sweep must be type-aware (${types})`);
     }
-    assert.ok(center.includes('recentlyDeleted\n    };'), 'restore-point snapshot must remember the tombstones');
+    // H3/M9 (2026-12-06): the restore-point snapshot is now built by the
+    // shared buildRestorePointSnapshot builder (which always carries the
+    // delete tombstones) instead of the old inline literal — the pin
+    // follows the new shape, same intent: undo must not lose tombstones.
+    assert.ok(center.includes('buildRestorePointSnapshot({'), 'restore-point snapshot must be built by the shared builder');
+    assert.ok(center.includes('recentlyDeleted\n      });'), 'restore-point snapshot must remember the tombstones');
+    const builder = read('src/utils/restorePointUtils.ts');
+    assert.ok(builder.includes('recentlyDeleted: input.recentlyDeleted'), 'shared builder must carry the tombstones into the snapshot');
     assert.ok(center.includes('if (rp.recentlyDeleted)'), 'undo must restore the tombstones');
     assert.ok(center.includes('if (currentSnapshot.recentlyDeleted)'), 'commit-error rollback must restore the tombstones');
     assert.ok(center.includes("storage.setItem('dl_recently_deleted', rp.recentlyDeleted)"), 'undo must persist the tombstones');

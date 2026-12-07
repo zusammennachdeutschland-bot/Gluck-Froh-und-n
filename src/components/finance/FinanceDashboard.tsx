@@ -29,7 +29,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
   } = useApp();
   
   const [isEditingGoal, setIsEditingGoal] = useState(false);
-  const [goalInput, setGoalInput] = useState(profile.monthlyIncomeGoal?.toString() || '30000');
+  const [goalInput, setGoalInput] = useState(profile.monthlyIncomeGoal?.toString() || '');
   
   // Quick action modals
   const [txModalType, setTxModalType] = useState<'income' | 'expense' | 'transfer' | null>(null);
@@ -103,8 +103,11 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
   }, [thisMonthTransactions]);
 
   const netThisMonth = incomeThisMonth - expensesThisMonth;
-  const currentGoal = profile.monthlyIncomeGoal || 30000;
-  const progressPercent = Math.min(100, Math.round((incomeThisMonth / currentGoal) * 100)) || 0;
+  // L19 (2026-12-06): no invented goal — when the teacher never set one,
+  // there is no goal (0) and no fake progress percent. The old fallback
+  // made an unset goal look like a thirty-thousand EGP target.
+  const currentGoal = profile.monthlyIncomeGoal || 0;
+  const progressPercent = currentGoal > 0 ? Math.min(100, Math.round((incomeThisMonth / currentGoal) * 100)) : 0;
   const todaysIncome = calculateTodaysIncome(financeTransactions);
 
   const activeAccounts = financeAccounts.filter(a => !a.deleted);
@@ -415,11 +418,16 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
           <div className="flex items-end justify-between mb-2 cursor-pointer group" onClick={() => setIsEditingGoal(true)}>
             <div>
               <div className="text-lg sm:text-xl font-black text-text-main font-sans tracking-tight">
-                {incomeThisMonth.toLocaleString()} <span className="text-xs text-text-muted font-bold">/ {currentGoal.toLocaleString()} EGP</span>
+                {incomeThisMonth.toLocaleString()} {currentGoal > 0 && (<span className="text-xs text-text-muted font-bold">/ {currentGoal.toLocaleString()} EGP</span>)}
               </div>
               <div className="text-[11px] font-medium text-primary mt-0.5 flex items-center gap-1 group-hover:underline">
-                <span>{progressPercent}% {_t('منجز', 'completed', 'erreicht')}</span>
-                <Edit3 className="w-3 h-3 opacity-0 group-hover:opacity-100 transition-opacity" />
+                {currentGoal > 0 ? (
+                  <><span>{progressPercent}% {_t('منجز', 'completed', 'erreicht')}</span>
+                  <Edit3 className="w-3 h-3 opacity-0 group-hover:opacity-100 transition-opacity" /></>
+                ) : (
+                  <><span>{_t('لم يتم تحديد هدف بعد — اضغط لتحديد هدف', 'No goal set — tap to set one', 'Kein Ziel festgelegt – tippen, um eines zu setzen')}</span>
+                  <Edit3 className="w-3 h-3 opacity-0 group-hover:opacity-100 transition-opacity" /></>
+                )}
               </div>
             </div>
             <div className="text-end">
@@ -660,7 +668,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
                   {_t('صافي التدفق المالي للشهر', 'Monthly Net Cash Flow', 'Monatssaldo')}
                 </h4>
                 <p className="text-[10px] text-text-muted">
-                  {progressPercent}% {_t('من الهدف', 'of goal', 'vom Ziel')}
+                  {currentGoal > 0 ? `${progressPercent}% ${_t('من الهدف', 'of goal', 'vom Ziel')}` : _t('لا يوجد هدف شهري محدد', 'No monthly goal set', 'Kein Monatsziel festgelegt')}
                 </p>
               </div>
             </div>

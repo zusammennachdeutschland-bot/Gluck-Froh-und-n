@@ -13,6 +13,12 @@ import { FinanceInstallments } from './FinanceInstallments';
 import { FinanceStudentPayments } from './FinanceStudentPayments';
 import { FinanceInvestmentsView } from './investments/FinanceInvestmentsView';
 
+// M39 (2026-12-06): cap on investment catch-up transactions minted per
+// mount, shared across all accounts and both loops. A stale account (e.g.
+// a year of missed daily contributions) used to mint hundreds of
+// transactions in one mount, freezing the app.
+const MAX_INVESTMENT_CATCHUP_PER_MOUNT = 100;
+
 export const FinanceView: React.FC = () => {
   const { _t, payments, financeRecurring, financeInstallments, financeNotifications, addFinanceNotification, markAllFinanceNotificationsAsRead, updateFinanceAccount, addFinanceTransaction, financeAccounts, students, groups, lessons } = useApp();
   const [activeTab, setActiveTab] = useState<'dashboard' | 'accounts' | 'investments' | 'transactions' | 'student-payments' | 'recurring' | 'installments'>('dashboard');
@@ -53,6 +59,8 @@ export const FinanceView: React.FC = () => {
 
     const todayStr = formatLocalDate();
     const todayDate = new Date();
+    // M39: shared across every account and both loops below.
+    let catchupMinted = 0;
 
     financeAccounts.filter(a => !a.deleted && a.type === 'investment').forEach(acc => {
       let needsUpdate = false;
@@ -64,7 +72,7 @@ export const FinanceView: React.FC = () => {
         let newContributions = acc.totalContributions || 0;
         let newBalance = acc.currentBalance;
         
-        while (nextDate <= todayDate) {
+        while (nextDate <= todayDate && catchupMinted < MAX_INVESTMENT_CATCHUP_PER_MOUNT) {
           // Add transaction
           addFinanceTransaction({
             accountId: acc.id,
@@ -73,6 +81,7 @@ export const FinanceView: React.FC = () => {
             note: 'Recurring Contribution',
             date: nextDate.toISOString()
           });
+          catchupMinted++;
           
           newContributions += acc.recurringContributionAmount;
           newBalance += acc.recurringContributionAmount;
@@ -105,8 +114,14 @@ export const FinanceView: React.FC = () => {
           
           let newReturns = acc.accumulatedReturns || 0;
           let returnsNeedsUpdate = false;
-          
-          while (lastDate <= todayDate) {
+          // M39: the last date whose compounding was actually evaluated.
+          // When the cap stops the loop mid-way, the resume marker is this
+          // date — NOT today — so the unprocessed days are re-scanned on
+          // the next mount instead of being skipped forever.
+          let processedThrough: Date | null = null;
+
+          while (lastDate <= todayDate && catchupMinted < MAX_INVESTMENT_CATCHUP_PER_MOUNT) {
+            processedThrough = new Date(lastDate);
             let returnRate = 0;
             let shouldCalculate = false;
             
@@ -136,7 +151,8 @@ export const FinanceView: React.FC = () => {
                   note: 'Investment Return',
                   date: lastDate.toISOString()
                 });
-                
+                catchupMinted++;
+
                 newReturns += dailyProfit;
                 returnsNeedsUpdate = true;
               }
@@ -149,8 +165,11 @@ export const FinanceView: React.FC = () => {
             updates.accumulatedReturns = newReturns;
             needsUpdate = true;
           }
-          
-          updates.lastCompoundedDate = todayStr;
+
+          // M39: resume from the last processed date (see processedThrough
+          // above). Uncapped runs process through today, so this equals
+          // todayStr exactly as before.
+          updates.lastCompoundedDate = processedThrough ? formatLocalDate(processedThrough) : todayStr;
           needsUpdate = true;
         }
       }

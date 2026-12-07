@@ -119,6 +119,7 @@ export const SettingsView: React.FC = () => {
     t,
     _t,
     clearAllData,
+    exportBackupFile,
     inspirationSettings,
     inspirationMessages,
     updateInspirationSettings,
@@ -341,6 +342,9 @@ export const SettingsView: React.FC = () => {
   const [copiedTemplateText, setCopiedTemplateText] = useState(false);
   const [savedSuccessToast, setSavedSuccessToast] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  // H2: the wipe is async — disable the buttons while it runs so a second
+  // tap cannot start a second wipe, and await it before closing the modal.
+  const [isWiping, setIsWiping] = useState(false);
   const [showDataHealthCenterModal, setShowDataHealthCenterModal] = useState(false);
 
   const isRtl = language === 'ar';
@@ -2160,27 +2164,70 @@ export const SettingsView: React.FC = () => {
 
             <div>
               <h3 className="text-sm font-black text-text-main">{t('settings_clear_data')}</h3>
-              <p className="text-xs text-text-muted mt-1">{t('confirm')}</p>
+              {/* H2 (review 2026-12-06): the old body was just t('confirm') —
+                  one tap on a button labelled "confirm" with no backup, and
+                  the wipe also destroyed the on-device backups. Say exactly
+                  what goes, what is kept for recovery, and what is NOT
+                  removed here. */}
+              <p className="text-xs text-text-muted mt-1">
+                {_t(
+                  'سيتم مسح كل بيانات البرنامج نهائياً: الطلاب والمجموعات والحصص والمدفوعات والإعدادات. قبل المسح تُحفظ نسخة أمان كاملة، وتبقى النسخ الاحتياطية التلقائية ونقطة الاستعادة على جهازك لتستطيع استرجاع بياناتك بعدها.',
+                  'This permanently deletes all app data: students, groups, lessons, payments and settings. A full safety backup is taken first, and your automatic backups and restore point stay on this device so you can restore afterwards.',
+                  'Alle App-Daten werden endgültig gelöscht: Schüler, Gruppen, Lektionen, Zahlungen und Einstellungen. Vorher wird eine vollständige Sicherheitskopie erstellt; automatische Sicherungen und der Wiederherstellungspunkt bleiben auf diesem Gerät.'
+                )}
+              </p>
+              <p className="text-[11px] text-text-muted mt-1">
+                {_t(
+                  'الملفات المُنزَّلة والحسابات المسجَّلة (Zoom / Grain / Google) تبقى على الجهاز ولا تُمسح من هنا.',
+                  'Downloaded files and signed-in accounts (Zoom / Grain / Google) stay on the device and are not removed here.',
+                  'Heruntergeladene Dateien und angemeldete Konten (Zoom / Grain / Google) bleiben auf dem Gerät.'
+                )}
+              </p>
             </div>
+
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await exportBackupFile();
+                } catch (err) {
+                  console.error('Pre-wipe export failed:', err);
+                  triggerToast(_t('تعذّر تصدير النسخة الاحتياطية — أعد المحاولة.', 'Backup export failed — please retry.', 'Export fehlgeschlagen — bitte erneut versuchen.'));
+                }
+              }}
+              className="w-full min-h-[42px] py-2 bg-surface-hover border border-surface-border text-text-main rounded-xl font-bold text-xs cursor-pointer"
+            >
+              {_t('تصدير نسخة احتياطية أولاً', 'Export a backup first', 'Zuerst Sicherung exportieren')}
+            </button>
 
             <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => setShowClearConfirm(false)}
-                className="flex-1 min-h-[42px] py-2 bg-surface-hover border border-surface-border text-text-main rounded-xl font-bold text-xs cursor-pointer"
+                disabled={isWiping}
+                className="flex-1 min-h-[42px] py-2 bg-surface-hover border border-surface-border text-text-main rounded-xl font-bold text-xs cursor-pointer disabled:opacity-50"
               >
                 {t('cancel')}
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  clearAllData();
+                disabled={isWiping}
+                onClick={async () => {
+                  setIsWiping(true);
+                  try {
+                    await clearAllData();
+                  } catch (err) {
+                    console.error('Data wipe failed:', err);
+                    triggerToast(_t('تعذّر مسح البيانات — لم يُمسح شيء، أعد المحاولة.', 'Data wipe failed — nothing was deleted, please retry.', 'Löschen fehlgeschlagen — nichts wurde gelöscht.'));
+                    setIsWiping(false);
+                    return;
+                  }
                   setShowClearConfirm(false);
                   setActiveCategory(null);
                 }}
-                className="flex-1 min-h-[42px] py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs cursor-pointer shadow-2xs"
+                className="flex-1 min-h-[42px] py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs cursor-pointer shadow-2xs disabled:opacity-50"
               >
-                {t('confirm')}
+                {isWiping ? _t('جارٍ المسح…', 'Wiping…', 'Wird gelöscht…') : t('confirm')}
               </button>
             </div>
           </div>

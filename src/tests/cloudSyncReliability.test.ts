@@ -64,8 +64,13 @@ import {
 import {
   runSyncCycle,
   handleInboundExchange,
+  foldPeerWatermarkAck,
+  __resetPendingPeerExtrasForTests,
   SyncDataSource
 } from '../services/sync/syncOrchestrator';
+import { buildOutboundDelta, updateWatermarks } from '../services/sync/deltaBuilder';
+import { trackLocalMutation } from '../services/sync/mutationTracker';
+import { syncEventQueue } from '../services/sync/syncEventQueue';
 import {
   validateAndSanitizeBackupPayload,
   mergeBackupPayloadIntoWorkspace
@@ -3763,6 +3768,142 @@ export async function runCloudSyncReliabilityTests(): Promise<{ passed: boolean;
     assert.equal(finalVal31[0].id, 'rem_31_A');
     assert.equal(finalVal31[1].id, 'rem_31_B');
     log.push('[PASS] [Unit Test] RA-31. Concurrent queue persistence operations run serially without out-of-order overwrites');
+
+    // -------------------------------------------------------------------------
+    // H15: the sync responder must NOT advance watermarks, clear outgoing
+    // events, or stamp lastSyncedTimestamp before its response is delivered.
+    // Delivery is proven only by the peer's ack (peerWatermarks report /
+    // appliedEventIds) on a later exchange.
+    // -------------------------------------------------------------------------
+    __resetPendingPeerExtrasForTests();
+    // H15a: outgoing events survive the response — they are cleared only
+    // when the peer acks them.
+    const h15Event = await syncEventQueue.enqueue('session_cancelled', { lessonId: 'les_h15' }, 'peer_X_device');
+    const dsH15X = createInMemoryP2PDataSource(
+      'peer_X_device',
+      'Peer X',
+      [{ deviceId: 'peer_Y_device', deviceName: 'Peer Y', pairingToken: 'tok_xy', lastKnownIp: '127.0.0.1', port: 41234, lastSyncedTimestamp: 0 }],
+      { lessons: [{ id: 'les_h15', title: 'H15 lesson', status: 'scheduled', updatedAt: 1000, originRevision: 1, originDeviceId: 'peer_X_device' }] }
+    );
+    const respH15 = await handleInboundExchange(
+      { senderDeviceId: 'peer_Y_device', senderDeviceName: 'Peer Y', peerWatermarks: {}, records: {} } as any,
+      dsH15X
+    );
+    assert.ok((respH15.syncEvents || []).some((e: any) => e.id === h15Event.id), 'response carries the pending event');
+    assert.ok(
+      (await syncEventQueue.getPendingEvents()).some((e) => e.id === h15Event.id),
+      'H15: responder must NOT clear outgoing events before delivery'
+    );
+    // H15c: the event IS cleared once the peer acks it via appliedEventIds.
+    await handleInboundExchange(
+      { senderDeviceId: 'peer_Y_device', senderDeviceName: 'Peer Y', peerWatermarks: {}, appliedEventIds: [h15Event.id], records: {} } as any,
+      dsH15X
+    );
+    assert.equal(
+      (await syncEventQueue.getPendingEvents()).some((e) => e.id === h15Event.id),
+      false,
+      'H15: an acked event is cleared on the next inbound delta'
+    );
+    log.push('[PASS] H15. Responder keeps outgoing events until the peer acks them (appliedEventIds)');
+
+    // H15b: no premature sent-watermark advance or lastSyncedTimestamp;
+    // the peer's watermark ack advances both.
+    const dsH15Y = createInMemoryP2PDataSource(
+      'peer_Y_device',
+      'Peer Y',
+      [{ deviceId: 'peer_X_device', deviceName: 'Peer X', pairingToken: 'tok_yx', lastKnownIp: '127.0.0.1', port: 41234, lastSyncedTimestamp: 0 }],
+      { students: [{ id: 'st_h15', name: 'H15 Student', updatedAt: 5000, originRevision: 7, originDeviceId: 'peer_Y_device' }] }
+    );
+    await handleInboundExchange(
+      { senderDeviceId: 'peer_X_device', senderDeviceName: 'Peer X', peerWatermarks: {}, records: {} } as any,
+      dsH15Y
+    );
+    assert.equal(dsH15Y.syncState.pairedPeers[0].lastSyncedTimestamp, 0, 'H15: no lastSyncedTimestamp without a delivery ack');
+    assert.equal(
+      dsH15Y.syncState.peerWatermarkTable?.['peer_X_device']?.['peer_Y_device'] || 0,
+      0,
+      'H15: no sent-watermark advance before delivery'
+    );
+    await handleInboundExchange(
+      { senderDeviceId: 'peer_X_device', senderDeviceName: 'Peer X', peerWatermarks: { peer_Y_device: { peer_Y_device: 7 } }, records: {} } as any,
+      dsH15Y
+    );
+    assert.equal(
+      dsH15Y.syncState.peerWatermarkTable?.['peer_X_device']?.['peer_Y_device'],
+      7,
+      'H15: watermark advances once the peer acks receipt'
+    );
+    assert.ok(dsH15Y.syncState.pairedPeers[0].lastSyncedTimestamp > 0, 'H15: lastSyncedTimestamp is set once the ack arrives');
+    // foldPeerWatermarkAck unit check: a legacy/empty report advances nothing.
+    const foldedEmpty = foldPeerWatermarkAck({}, 'peer_X_device', {}, 'peer_Y_device');
+    assert.equal(foldedEmpty.advanced, false);
+    assert.deepEqual(foldedEmpty.table, {});
+    log.push('[PASS] H15. Responder advances watermarks/lastSyncedTimestamp only on the peer watermark ack');
+
+    // -------------------------------------------------------------------------
+    // M1: "defer unknown active records until tombstones are known" is live.
+    // -------------------------------------------------------------------------
+    const m1Settings = (purged: any[]) => [{ id: 'singleton_teacher_settings', recentlyDeleted: { purgedRecords: purged } }];
+    // M1a: empty purge list + no prior exchange -> NOT authoritative.
+    const deltaNoTomb = buildOutboundDelta('peer_B_device', {}, { settings: m1Settings([]) } as any, { id: 'peer_A_device', name: 'Peer A' }, { peerLastSynced: 0 });
+    assert.equal(deltaNoTomb.hasAuthoritativeTombstones, false, 'M1: empty purge list on first contact is not authoritative');
+    // M1b: non-empty purge list -> authoritative.
+    const deltaWithTomb = buildOutboundDelta('peer_B_device', {}, { settings: m1Settings([{ id: 'st_x', type: 'student', purgedAt: '2026-01-01T00:00:00.000Z', updatedAt: 1 }]) } as any, { id: 'peer_A_device', name: 'Peer A' }, { peerLastSynced: 0 });
+    assert.equal(deltaWithTomb.hasAuthoritativeTombstones, true);
+    // M1c: prior exchange (watermark entry) -> authoritative even with an empty list.
+    const deltaPrior = buildOutboundDelta('peer_B_device', { peer_B_device: { peer_A_device: 3 } }, { settings: m1Settings([]) } as any, { id: 'peer_A_device', name: 'Peer A' }, { peerLastSynced: 0 });
+    assert.equal(deltaPrior.hasAuthoritativeTombstones, true);
+    log.push('[PASS] M1. buildOutboundDelta claims authoritative tombstones only with a purge list or a prior exchange');
+
+    // M1d: end-to-end — first-contact unknown record is deferred, then
+    // lands on the second cycle once the exchange exists.
+    __resetPendingPeerExtrasForTests();
+    const dsM1A = createInMemoryP2PDataSource(
+      'm1_A',
+      'A',
+      [{ deviceId: 'm1_B', deviceName: 'B', pairingToken: 'tok_m1', lastKnownIp: '127.0.0.1', port: 41234, lastSyncedTimestamp: 0 }],
+      { students: [{ id: 'st_m1', name: 'M1 Student', updatedAt: 5000, originRevision: 1, originDeviceId: 'm1_A' }] }
+    );
+    const dsM1B = createInMemoryP2PDataSource(
+      'm1_B',
+      'B',
+      [{ deviceId: 'm1_A', deviceName: 'A', pairingToken: 'tok_m1', lastKnownIp: '127.0.0.1', port: 41234, lastSyncedTimestamp: 0 }],
+      {}
+    );
+    const m1Cycle1 = await runSyncCycle('m1_B', dsM1A, 'Manual Sync', async (outbound) => handleInboundExchange(outbound, dsM1B));
+    assert.equal(m1Cycle1.success, true);
+    assert.equal(dsM1B.state.students.some((s: any) => s.id === 'st_m1'), false, 'M1: first-contact unknown record is deferred, not inserted');
+    const m1Cycle2 = await runSyncCycle('m1_B', dsM1A, 'Manual Sync', async (outbound) => handleInboundExchange(outbound, dsM1B));
+    assert.equal(m1Cycle2.success, true);
+    assert.equal(dsM1B.state.students.some((s: any) => s.id === 'st_m1'), true, 'M1: deferred record arrives on the second cycle');
+    log.push('[PASS] M1. First-contact unknown records defer one cycle, then land');
+
+    // M1e: a deferred low-revision record shadowed by a higher-revision
+    // sibling from the same origin is re-sent via deferredRecordIds.
+    const m1Low = { id: 'st_m1_low', name: 'Low', updatedAt: 1000, originRevision: 12, originDeviceId: 'peer_S' };
+    const shadowedTable = { peer_R: { peer_S: 500 } };
+    const deltaShadowed = buildOutboundDelta('peer_R', shadowedTable, { students: [m1Low] } as any, { id: 'peer_S', name: 'S' }, { peerLastSynced: Date.now() });
+    assert.equal((deltaShadowed.records.students || []).length, 0, 'M1: low-revision record is shadowed by the origin watermark');
+    const deltaForced = buildOutboundDelta('peer_R', shadowedTable, { students: [m1Low] } as any, { id: 'peer_S', name: 'S' }, { peerLastSynced: Date.now(), forceIncludeIds: new Set(['st_m1_low']) });
+    assert.equal((deltaForced.records.students || []).length, 1, 'M1: deferredRecordIds force-include defeats the shadowing');
+    log.push('[PASS] M1. Deferred records are force-included past per-origin watermark shadowing');
+
+    // -------------------------------------------------------------------------
+    // L12 (verification, not a bug): trackLocalMutation IS the revision-bump
+    // path delta sync relies on — pin it: a stamped record is picked up
+    // for a peer that has not seen the revision, and excluded once the
+    // watermark advances past it.
+    // -------------------------------------------------------------------------
+    const l12Stamped = trackLocalMutation({ id: 'st_l12', name: 'L12 Student' } as any, 'dev_l12', 42);
+    assert.equal(l12Stamped.originRevision, 42);
+    assert.equal(l12Stamped.originDeviceId, 'dev_l12');
+    assert.ok(l12Stamped.hlc && typeof l12Stamped.hlc.pt === 'number' && typeof l12Stamped.hlc.c === 'number');
+    const l12Delta = buildOutboundDelta('peer_L', {}, { students: [l12Stamped] } as any, { id: 'dev_l12', name: 'Dev' }, { peerLastSynced: 0 });
+    assert.ok((l12Delta.records.students || []).some((s: any) => s.id === 'st_l12'), 'L12: stamped record is picked up for an unseen peer');
+    const l12Advanced = updateWatermarks({}, 'peer_L', [{ ...l12Stamped, updatedAt: 1000 }]);
+    const l12Delta2 = buildOutboundDelta('peer_L', l12Advanced, { students: [{ ...l12Stamped, updatedAt: 1000 }] } as any, { id: 'dev_l12', name: 'Dev' }, { peerLastSynced: Date.now() });
+    assert.equal((l12Delta2.records.students || []).length, 0, 'L12: record is excluded once the peer watermark covers its revision');
+    log.push('[PASS] L12. trackLocalMutation revision-bump path is wired into delta sync (verified, not a bug)');
 
     return { passed: true, log };
   } catch (err: any) {

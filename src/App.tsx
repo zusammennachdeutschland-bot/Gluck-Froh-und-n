@@ -958,7 +958,7 @@ function MainApp() {
 
 import { migrateFromLocalStorageToIndexedDB } from './services/migrationService';
 import { storage } from './services/storageService';
-import { sanitizeInitialData, clearAllLocalDataAndReset, ZOOM_STORAGE_KEYS } from './services/dataSanitizer';
+import { sanitizeInitialData, clearAllLocalDataAndReset, saveEmergencyBackup, ZOOM_STORAGE_KEYS } from './services/dataSanitizer';
 import { mergeHodVisitMigration } from './utils/hodVisitMigration';
 import { HomeworkPlayerPage } from './pages/HomeworkPlayerPage';
 import { ParentPortalPage } from './pages/ParentPortalPage';
@@ -1191,18 +1191,13 @@ export default function App() {
           <button
             onClick={async () => {
               // P0-3: the "repair" path mounts the app on empty data, so take
-              // an emergency snapshot FIRST (same pattern as
-              // clearAllLocalDataAndReset) — without it, a failed boot could
-              // silently destroy the real stored data.
-              try {
-                const keys = ['dl_groups', 'dl_students', 'dl_lessons', 'dl_payments', 'dl_profile', 'dl_recently_deleted', 'dl_lernstudio_sets'];
-                const snapshot: Record<string, any> = {};
-                for (const k of keys) {
-                  snapshot[k] = await storage.getItem(k);
-                }
-                window.localStorage.setItem('dl_emergency_backup_' + Date.now(), JSON.stringify(snapshot));
-              } catch (backupErr) {
-                console.error('Failed to write emergency backup snapshot before repair:', backupErr);
+              // an emergency snapshot FIRST — without it, a failed boot could
+              // silently destroy the real stored data. H5: saveEmergencyBackup
+              // writes one IndexedDB key per collection (the old single
+              // localStorage blob routinely exceeded quota and was lost).
+              const backup = await saveEmergencyBackup();
+              if (!backup.saved) {
+                console.error('Failed to write emergency backup snapshot before repair.');
               }
               setLoadError(false);
               const fallback = sanitizeInitialData({});

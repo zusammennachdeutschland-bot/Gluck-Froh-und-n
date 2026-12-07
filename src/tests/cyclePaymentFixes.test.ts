@@ -11,6 +11,11 @@ import {
   deriveGroupLessonPaymentStatus,
   findAlreadyBilledPaymentRecord
 } from '../context/AppContext';
+import {
+  ESTIMATED_LESSON_DATE_MARKER,
+  formatPaymentLessonDateLabel,
+  sanitizePaymentLessonDates
+} from '../utils/paymentUtils';
 
 // F-P1-4 / F-P1-5 — cycle payment fixes regression tests.
 // F-P1-4: marking ONE lesson of a cycle paid must not flip the whole cycle
@@ -239,6 +244,23 @@ check('wiring: cancelLesson reverses payment records and their income', () => {
   assert.ok(fn.includes('reverseRecordIncomeTransactions('), 'cancel must reverse the linked income transactions');
 });
 
+check('#1 fix (review 2026-12-06): a new payment record is never stamped with the first group member', () => {
+  const appCtx = read('src/context/AppContext.tsx');
+  const fn = extractFunction(appCtx, 'const updateLessonPaymentStatus = useCallback((');
+  assert.ok(
+    !fn.includes('students.find(s => s.groupId === targetLesson.groupId)'),
+    'group create branch must not fall back to the first roster member'
+  );
+  assert.ok(
+    fn.includes('const resolvedStudentId = effectiveStudentId'),
+    'new record must be attributed to the tapped student (effectiveStudentId)'
+  );
+  assert.ok(
+    fn.includes('relatedStudentId: resolvedStudentId'),
+    'linked income transaction must carry the same student as the record'
+  );
+});
+
 check('wiring: Finance single-lesson call site is unchanged (fix lives in AppContext)', () => {
   const finance = read('src/components/finance/FinanceStudentPayments.tsx');
   assert.ok(
@@ -355,5 +377,54 @@ check('Q1-3: normal case unchanged — unpaid record is still toggled, no-record
   const after = appCtx.slice(appCtx.indexOf('const toggleStudentPaymentStatus'));
   assert.ok(after.includes('toggleQuickPaymentStatus,\n    triggerToast,\n    updateFullPaymentsStorage,'), 'triggerToast must be in the callback deps');
 });
+
+// R1-21 (2026-12-06): estimated lesson dates are marked as estimated —
+// they must never look like real lesson dates in Finance.
+{
+  // The label helper marks estimated dates and leaves real ones bare.
+  assert.equal(
+    formatPaymentLessonDateLabel('2026-12-01', 1, 4, true),
+    `01/12/2026 (Session 1/4)${ESTIMATED_LESSON_DATE_MARKER}`,
+    'R1-21: an estimated label carries the (تقديري) marker'
+  );
+  assert.equal(
+    formatPaymentLessonDateLabel('2026-12-01', 1, 4, false),
+    '01/12/2026 (Session 1/4)',
+    'R1-21: a real lesson date label has no marker'
+  );
+  // sanitizePaymentLessonDates only ever ESTIMATES (placeholder entries),
+  // so every generated label is marked.
+  const sanitized = sanitizePaymentLessonDates(['Session 1/4', 'Session 2/4'], '2026-12-04', 4);
+  assert.equal(sanitized.length, 2, 'R1-21: both placeholder entries get a date');
+  for (const label of sanitized) {
+    assert.ok(label.includes(ESTIMATED_LESSON_DATE_MARKER), `R1-21: sanitized label "${label}" must be marked estimated`);
+  }
+  // A real date entry passes through untouched — never marked.
+  assert.deepEqual(
+    sanitizePaymentLessonDates(['01/12/2026 (Session 1/4)'], '2026-12-04', 4),
+    ['01/12/2026 (Session 1/4)'],
+    'R1-21: a real-date entry is not marked estimated'
+  );
+  // Wiring pin: the payment updater in AppContext marks the label exactly
+  // when there is NO matched real lesson for that session (all 4 sites).
+  const appCtxSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'context', 'AppContext.tsx'), 'utf8');
+  const markedSites = (appCtxSrc.match(/formatPaymentLessonDateLabel\(pastDate, i, bundleSize, !matchedLesson\)/g) || []).length;
+  assert.equal(markedSites, 4, 'R1-21: all 4 virtual-date sites mark estimated labels when no lesson matched');
+  assert.ok(
+    !appCtxSrc.includes('`${formatSingleDate(pastDate)} (Session ${i}/${bundleSize})`'),
+    'R1-21: no virtual-date site still builds an unmarked label'
+  );
+  // Display pin: the Finance chip marks computed estimates too, and the
+  // cycle-card date keeps the marker instead of stripping it to bare digits.
+  const financeSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'components', 'finance', 'FinanceStudentPayments.tsx'), 'utf8');
+  assert.ok(
+    financeSrc.includes('(Session ${sessNum}/${totalSess})${ESTIMATED_LESSON_DATE_MARKER}'),
+    'R1-21: the Finance date chip marks computed estimates'
+  );
+  assert.ok(
+    financeSrc.includes("const estimatedSuffix = validWithDigits.includes(ESTIMATED_LESSON_DATE_MARKER)"),
+    'R1-21: the cycle-card date preserves the estimated marker'
+  );
+}
 
 console.log('✅ All Cycle Payment Fixes Unit Tests Passed Successfully!');

@@ -165,4 +165,82 @@ assert.equal(
   'An unsendable student must not add to the count once the real parents are sent'
 );
 
+// Review #26 (2026-12-06): an archived student does not exist right now —
+// a 1:1 lesson must not count them as a parent to confirm (the group
+// branch already filtered archived students; the 1:1 branches did not).
+const mockStudentArchived: Student = {
+  ...mockStudentA,
+  id: 'st_arch',
+  name: 'مؤرشف',
+  groupId: '',
+  status: 'archived'
+} as unknown as Student;
+
+const mockStudentDeleted: Student = {
+  ...mockStudentA,
+  id: 'st_del',
+  name: 'محذوف',
+  groupId: '',
+  deleted: true
+} as unknown as Student;
+
+const mockOneToOneArchivedLesson = {
+  id: 'les_11_arch',
+  title: 'حصة فردية مؤرشف',
+  studentId: 'st_arch',
+  date: '2026-11-30',
+  time: '18:00',
+  duration: 60,
+  type: 'online',
+  status: 'scheduled',
+  sessionNumber: 1,
+  totalSessionsInPackage: 4
+} as unknown as Lesson;
+
+const mockOneToOneDeletedLesson = {
+  ...mockOneToOneArchivedLesson,
+  id: 'les_11_del',
+  studentId: 'st_del'
+} as unknown as Lesson;
+
+const mockOneToOneActiveLesson = {
+  ...mockOneToOneArchivedLesson,
+  id: 'les_11_active',
+  title: 'حصة فردية نشط',
+  studentId: 'st_1'
+} as unknown as Lesson;
+
+const mockOneToOneArchivedByNameLesson = {
+  ...mockOneToOneArchivedLesson,
+  id: 'les_11_arch_name',
+  studentId: undefined,
+  studentName: 'مؤرشف'
+} as unknown as Lesson;
+
+assert.equal(
+  getMorningRemainingCount([mockOneToOneArchivedLesson], [mockStudentArchived], {}),
+  0,
+  'A 1:1 lesson of an archived student must not count a parent to confirm'
+);
+assert.equal(
+  getMorningRemainingCount([mockOneToOneDeletedLesson], [mockStudentDeleted], {}),
+  0,
+  'A 1:1 lesson of a deleted student must not count a parent to confirm'
+);
+assert.equal(
+  getMorningRemainingCount([mockOneToOneActiveLesson], [mockStudentA], {}),
+  1,
+  'A 1:1 lesson of an active student still counts one parent to confirm'
+);
+assert.equal(
+  getMorningRemainingCount([mockOneToOneArchivedByNameLesson], [mockStudentArchived], {}),
+  0,
+  'A 1:1 lesson resolved by name of an archived student must not count'
+);
+assert.equal(
+  isMorningConfirmDone([mockOneToOneArchivedLesson], [mockStudentArchived], {}),
+  true,
+  'With only an archived 1:1 lesson left, the morning button is done'
+);
+
 console.log('✅ All Morning Button Remaining-Count Tests Passed Successfully!');

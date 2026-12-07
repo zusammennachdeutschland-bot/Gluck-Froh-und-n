@@ -461,9 +461,12 @@ export const TodaysProgressTimeline: React.FC = () => {
         includeCancelled: true,
         dismissedLessonIds: dismissedDashboardLessonIds,
         defaultZoomLink: profile.defaultZoomLink,
+        // Review #26 (2026-12-06): unstarted 1:1 lessons of archived
+        // students are dropped by the resolver (see dailyLessonUtils).
+        students: students || [],
       }
     );
-  }, [lessons, getFullLessonsSnapshot, groups, groupWeeklySessions, todayStr, dismissedDashboardLessonIds, profile.defaultZoomLink]);
+  }, [lessons, getFullLessonsSnapshot, groups, groupWeeklySessions, todayStr, dismissedDashboardLessonIds, profile.defaultZoomLink, students]);
 
   const getLessonState = (lesson: Lesson): 'completed' | 'cancelled' | 'active' | 'upcoming' => {
     if (lesson.status === 'completed') return 'completed';

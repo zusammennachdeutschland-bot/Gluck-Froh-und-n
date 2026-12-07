@@ -2,25 +2,28 @@
 import React, { useState, useMemo } from 'react';
 import { ArrowLeftRight, X, Save, Search, ChevronRight, Tag, Clock } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
-import { FinanceCategory } from '../../../types';
+import { FinanceCategory, FinanceTransaction } from '../../../types';
 import { formatLocalDate } from '../../../utils/timeUtils';
 
 interface Props {
   type: 'income' | 'expense' | 'transfer';
   onClose: () => void;
+  /** M28 (2026-12-06): when set, the modal edits this manual transaction
+   * in place instead of adding a new one. */
+  editingTx?: FinanceTransaction;
 }
 
-export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose }) => {
-  const { financeAccounts, financeCategories, financeTransactions, addFinanceTransaction, _t, language } = useApp();
+export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, editingTx }) => {
+  const { financeAccounts, financeCategories, financeTransactions, addFinanceTransaction, updateFinanceTransaction, _t, language } = useApp();
   
 
-  const [amount, setAmount] = useState('');
-  const [categoryId, setCategoryId] = useState('');
+  const [amount, setAmount] = useState(editingTx ? String(editingTx.amount) : '');
+  const [categoryId, setCategoryId] = useState(editingTx?.categoryId || '');
   const activeAccounts = useMemo(() => financeAccounts.filter(a => !a.deleted), [financeAccounts]);
-  const [accountId, setAccountId] = useState(() => activeAccounts[0]?.id || '');
-  const [toAccountId, setToAccountId] = useState('');
-  const [date, setDate] = useState(() => formatLocalDate());
-  const [note, setNote] = useState('');
+  const [accountId, setAccountId] = useState(() => editingTx?.accountId || activeAccounts[0]?.id || '');
+  const [toAccountId, setToAccountId] = useState(editingTx?.toAccountId || '');
+  const [date, setDate] = useState(() => editingTx?.date || formatLocalDate());
+  const [note, setNote] = useState(editingTx?.note || '');
 
   // Auto-set account if empty but accounts exist
   React.useEffect(() => {
@@ -34,7 +37,9 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose }) =
   const [categorySearch, setCategorySearch] = useState('');
   const [selectedParentId, setSelectedParentId] = useState<string | null>(null);
 
-  const title = type === 'income' 
+  const title = editingTx
+    ? _t('تعديل العملية', 'Edit Transaction', 'Transaktion bearbeiten')
+    : type === 'income' 
     ? _t('إضافة دخل', 'Add Income', 'Einnahmen hinzufügen')
     : type === 'expense' 
     ? _t('إضافة مصروف', 'Add Expense', 'Ausgaben hinzufügen')
@@ -69,6 +74,21 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose }) =
     if (!amount || parseFloat(amount) <= 0) return;
     if (type !== 'transfer' && !categoryId) return;
     if (type === 'transfer' && (!accountId || !toAccountId)) return;
+
+    // M28 (2026-12-06): editing a manual transaction updates it in place
+    // (amount/category/account/date/note) instead of adding a duplicate.
+    if (editingTx) {
+      updateFinanceTransaction(editingTx.id, {
+        amount: parseFloat(amount),
+        categoryId: type !== 'transfer' ? categoryId : '',
+        accountId,
+        toAccountId: type === 'transfer' ? toAccountId : undefined,
+        date,
+        note
+      });
+      onClose();
+      return;
+    }
 
     addFinanceTransaction({
       amount: parseFloat(amount),

@@ -17,7 +17,8 @@ import {
   Download,
   Play,
   Video,
-  Youtube
+  Youtube,
+  Send
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
@@ -35,6 +36,7 @@ import {
   correctGrainRecordingAssignment,
   removeGrainRecordingFromLocalLibrary,
   restoreRemovedGrainLibraryEntries,
+  buildGrainRecordingUnlinkPatch,
   generateEducationalDraftForRecording,
   buildLernstudioDraftFromGrainEducationalDraft,
   loadGrainIntegrationMeta,
@@ -57,6 +59,7 @@ import {
 import { requestPortalRepublish } from '../shared/portalPublishEvents';
 import {
   getRecordingDailymotionStatus,
+  getRecordingTelegramStatus,
   getRecordingYoutubeStatus,
   hasAnyRecordingMirror,
   loadRecordingMirrors,
@@ -210,13 +213,17 @@ function buildCompactPipelineSummary(entry: GrainLibraryEntry, tr: Translator): 
 
 /**
  * Mirror status per recording segment (2026-12-05 YouTube, 2026-12-05
- * Dailymotion). Two compact chips per segment — one per provider.
- * Uploaded is a badge-styled link to the provider URL (status text follows
- * the card's existing status-text pattern; the badge itself is the link, no
- * extra labelled button), pending is a muted badge. Theme colours only, no
- * extra explanation. The YouTube chip is unchanged from the original
- * one-provider version; the Dailymotion chip mirrors it in the same style
- * (no Dailymotion brand icon exists in lucide — generic Video icon).
+ * Dailymotion, 2026-12-06 Telegram). Three compact chips per segment —
+ * one per provider. Uploaded is a badge-styled link to the provider URL
+ * (status text follows the card's existing status-text pattern; the
+ * badge itself is the link, no extra labelled button), pending is a
+ * muted badge. Theme colours only, no extra explanation. The YouTube
+ * chip is unchanged from the original one-provider version; the
+ * Dailymotion chip mirrors it in the same style (no Dailymotion brand
+ * icon exists in lucide — generic Video icon); the Telegram chip does
+ * the same with the Send icon. Telegram also has uploading / held /
+ * failed states from the runner (providers.telegram), shown as muted
+ * or red badges — never a link until the upload is complete.
  */
 function MirrorStatusChips({
   segments,
@@ -234,6 +241,7 @@ function MirrorStatusChips({
       {segments.map((seg) => {
         const ytStatus = getRecordingYoutubeStatus(seg.recordingId, mirrors);
         const dmStatus = getRecordingDailymotionStatus(seg.recordingId, mirrors);
+        const tgStatus = getRecordingTelegramStatus(seg.recordingId, mirrors);
         const partLabel = multi
           ? `${seg.slot === 'part2' ? '2' : '1'} · `
           : '';
@@ -306,6 +314,96 @@ function MirrorStatusChips({
                 </span>
               </span>
             )}
+            {/* TG-APP-STATUS (2026-12-06): Telegram upload status per
+                segment — same chip pattern. Only a complete upload is a
+                link (t.me/c message link); uploading / held / failed are
+                badges, and a recording the runner has not seen yet shows
+                the pending badge like the other providers. */}
+            {tgStatus.status === 'uploaded' && tgStatus.telegramUrl ? (
+              <a
+                key={`${seg.recordingId}-tg`}
+                href={tgStatus.telegramUrl}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={tr(
+                  `مشاهدة الجزء ${seg.slot === 'part2' ? 'الثاني' : 'الأول'} على تيليجرام`,
+                  `Watch Part ${partWord} on Telegram`,
+                  `Teil ${partWord} auf Telegram ansehen`
+                )}
+                title={tr('مرفوع على تيليجرام — اضغط للمشاهدة', 'Uploaded to Telegram — tap to watch', 'Auf Telegram hochgeladen — tippen zum Ansehen')}
+                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap"
+              >
+                <Send className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {partLabel}
+                  Telegram
+                </span>
+              </a>
+            ) : tgStatus.status === 'failed' ? (
+              <span
+                key={`${seg.recordingId}-tg`}
+                title={
+                  tgStatus.reason
+                    ? tr(
+                        `فشل الرفع إلى تيليجرام: ${tgStatus.reason}`,
+                        `Telegram upload failed: ${tgStatus.reason}`,
+                        `Telegram-Upload fehlgeschlagen: ${tgStatus.reason}`
+                      )
+                    : tr('فشل الرفع إلى تيليجرام', 'Telegram upload failed', 'Telegram-Upload fehlgeschlagen')
+                }
+                className="inline-flex items-center gap-1 rounded-full bg-red-500/10 text-red-700 dark:text-red-400 px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+              >
+                <XCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {partLabel}
+                  {tr('فشل تيليجرام', 'Telegram failed', 'Telegram fehlgeschlagen')}
+                </span>
+              </span>
+            ) : tgStatus.status === 'uploading' ? (
+              <span
+                key={`${seg.recordingId}-tg`}
+                title={tr('جارٍ الرفع إلى تيليجرام', 'Uploading to Telegram', 'Wird auf Telegram hochgeladen')}
+                className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {partLabel}
+                  {tr('يُرفع إلى تيليجرام', 'Uploading to Telegram', 'Telegram-Upload läuft')}
+                </span>
+              </span>
+            ) : tgStatus.status === 'held' ? (
+              <span
+                key={`${seg.recordingId}-tg`}
+                title={
+                  tgStatus.reason
+                    ? tr(
+                        `تيليجرام مؤجل: ${tgStatus.reason}`,
+                        `Telegram held: ${tgStatus.reason}`,
+                        `Telegram zurückgestellt: ${tgStatus.reason}`
+                      )
+                    : tr('لم يُرفع على تيليجرام بعد — بانتظار التأكيد', 'Not uploaded to Telegram yet — waiting to be confirmed', 'Noch nicht auf Telegram — wartet auf Bestätigung')
+                }
+                className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {partLabel}
+                  {tr('تيليجرام مؤجل', 'Telegram held', 'Telegram zurückgestellt')}
+                </span>
+              </span>
+            ) : (
+              <span
+                key={`${seg.recordingId}-tg`}
+                title={tr('لم يُرفع على تيليجرام بعد — التسجيل متاح على Grain فقط', 'Not uploaded to Telegram yet — Grain only', 'Noch nicht auf Telegram — nur Grain')}
+                className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {partLabel}
+                  {tr('بانتظار تيليجرام', 'Telegram pending', 'Telegram ausstehend')}
+                </span>
+              </span>
+            )}
           </React.Fragment>
         );
       })}
@@ -318,14 +416,14 @@ interface RecordingRowProps {
   language: string;
   tr: Translator;
   isRetrying: boolean;
-  youtubeMirrors: ReadonlyMap<string, RecordingMirror>;
+  recordingMirrors: ReadonlyMap<string, RecordingMirror>;
   onPrimaryAction: (entry: GrainLibraryEntry) => void;
   onOpenOverflow: (entry: GrainLibraryEntry) => void;
   onOpenDetails: (entry: GrainLibraryEntry) => void;
 }
 
 const MobileRecordingItem = React.memo<RecordingRowProps>(
-  ({ entry, language, tr, isRetrying, youtubeMirrors, onPrimaryAction, onOpenOverflow, onOpenDetails }) => {
+  ({ entry, language, tr, isRetrying, recordingMirrors, onPrimaryAction, onOpenOverflow, onOpenDetails }) => {
     const statusMeta = getStatusMeta(entry.lifecycleStatus, tr);
     const StatusIcon = statusMeta.Icon;
     const primaryLabel = getPrimaryActionLabel(entry.primaryAction, tr);
@@ -393,9 +491,10 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
           )}
         </div>
 
-        {/* YouTube mirror status per segment (2026-12-05) */}
+        {/* Mirror status per segment (2026-12-05 YouTube/Dailymotion,
+            2026-12-06 Telegram) */}
         <div className="flex flex-wrap items-center gap-1">
-          <MirrorStatusChips segments={entry.segments} mirrors={youtubeMirrors} tr={tr} />
+          <MirrorStatusChips segments={entry.segments} mirrors={recordingMirrors} tr={tr} />
         </div>
 
         {/* Unrecognized: review reason (group name already sits under the video) */}
@@ -448,7 +547,7 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
 MobileRecordingItem.displayName = 'MobileRecordingItem';
 
 const DesktopRecordingRow = React.memo<RecordingRowProps>(
-  ({ entry, language, tr, isRetrying, youtubeMirrors, onPrimaryAction, onOpenOverflow, onOpenDetails }) => {
+  ({ entry, language, tr, isRetrying, recordingMirrors, onPrimaryAction, onOpenOverflow, onOpenDetails }) => {
     const statusMeta = getStatusMeta(entry.lifecycleStatus, tr);
     const StatusIcon = statusMeta.Icon;
     const primaryLabel = getPrimaryActionLabel(entry.primaryAction, tr);
@@ -483,10 +582,11 @@ const DesktopRecordingRow = React.memo<RecordingRowProps>(
               </div>
             )}
           </button>
-          {/* YouTube mirror status per segment (2026-12-05) — outside the
-              details button above: a link must never nest inside a button. */}
+          {/* Mirror status per segment (2026-12-05 YouTube/Dailymotion,
+              2026-12-06 Telegram) — outside the details button above: a
+              link must never nest inside a button. */}
           <div className="mt-1.5 flex flex-wrap items-center gap-1">
-            <MirrorStatusChips segments={entry.segments} mirrors={youtubeMirrors} tr={tr} />
+            <MirrorStatusChips segments={entry.segments} mirrors={recordingMirrors} tr={tr} />
           </div>
         </td>
 
@@ -604,11 +704,13 @@ export const GrainRecordingsLibraryView: React.FC = () => {
   const [processingRecordingIds, setProcessingRecordingIds] = useState<Set<string>>(() => new Set());
   const [failedRecordingErrors, setFailedRecordingErrors] = useState<Record<string, string>>({});
 
-  // Grain -> YouTube mirrors (2026-12-05): complete mirrors for the
-  // visible page only, loaded one-shot (<=20 reads) when the visible
-  // list changes. No listener, no polling — a mirror that lands later
-  // shows after the next sync / page change / reopen.
-  const [youtubeMirrors, setYoutubeMirrors] = useState<Map<string, RecordingMirror>>(
+  // Grain -> YouTube / Dailymotion / Telegram mirrors (2026-12-05,
+  // 2026-12-06): complete mirrors — plus Telegram upload status
+  // (held/uploading/failed) — for the visible page only, loaded
+  // one-shot (<=20 reads) when the visible list changes. No listener,
+  // no polling — a mirror that lands later shows after the next sync /
+  // page change / reopen.
+  const [recordingMirrors, setRecordingMirrors] = useState<Map<string, RecordingMirror>>(
     () => new Map()
   );
 
@@ -731,7 +833,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     [filteredEntries, safePage]
   );
 
-  // Load YouTube mirrors for the visible page only (one-shot, <=20
+  // Load mirrors for the visible page only (one-shot, <=20
   // reads: 10 cards x at most 2 segments). Merges into the map so a
   // page change never drops mirrors loaded for another page.
   useEffect(() => {
@@ -746,7 +848,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     void loadRecordingMirrors(ids)
       .then((found) => {
         if (cancelled || found.size === 0) return;
-        setYoutubeMirrors((prev) => {
+        setRecordingMirrors((prev) => {
           const next = new Map(prev);
           for (const [id, mirror] of found) next.set(id, mirror);
           return next;
@@ -1009,6 +1111,23 @@ export const GrainRecordingsLibraryView: React.FC = () => {
       for (const seg of entry.segments) {
         removeGrainRecordingFromLocalLibrary(seg.recordingId);
       }
+      // M7 (2026-12-06): removing a recording from the library must
+      // ALSO unlink it from its lesson — the old code only set
+      // removedFromLibrary, so the lesson kept recordingLink/grainMeta
+      // and the portal kept showing a recording the teacher thought he
+      // removed. Only the matching slot is cleared (a part 2 on the same
+      // lesson survives a part 1 delete); the republish then carries
+      // the removal to parents.
+      let unlinked = false;
+      for (const seg of entry.segments) {
+        for (const lesson of lessons || []) {
+          const patch = buildGrainRecordingUnlinkPatch(lesson, seg.recordingId, seg.recordingUrl);
+          if (!patch) continue;
+          updateLesson(lesson.id, patch);
+          unlinked = true;
+        }
+      }
+      if (unlinked) requestPortalRepublish();
       if (detailsEntryId === entry.id) setDetailsEntryId(null);
       setDeleteTargetEntryId(null);
       refreshLocalLibrary();
@@ -1021,7 +1140,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
         )
       });
     },
-    [detailsEntryId, refreshLocalLibrary, tr]
+    [detailsEntryId, lessons, refreshLocalLibrary, tr, updateLesson]
   );
 
   const handleRestoreRemoved = useCallback(() => {
@@ -1512,7 +1631,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                   language={language}
                   tr={tr}
                   isRetrying={processingRecordingIds.has(entry.id)}
-                  youtubeMirrors={youtubeMirrors}
+                  recordingMirrors={recordingMirrors}
                   onPrimaryAction={handlePrimaryAction}
                   onOpenOverflow={handleOpenOverflow}
                   onOpenDetails={openDetailsForEntry}
@@ -1541,7 +1660,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                       language={language}
                       tr={tr}
                       isRetrying={processingRecordingIds.has(entry.id)}
-                      youtubeMirrors={youtubeMirrors}
+                      recordingMirrors={recordingMirrors}
                       onPrimaryAction={handlePrimaryAction}
                       onOpenOverflow={handleOpenOverflow}
                       onOpenDetails={openDetailsForEntry}

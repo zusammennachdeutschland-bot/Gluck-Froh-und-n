@@ -13,6 +13,11 @@ import {
   buildCanonicalGrainRequestBody,
   runGrainRecordingDiscoveryDiagnostics,
   evaluateRecordingMatchAgainstLessons,
+  nameTokensMatch,
+  findCancelledLessonForRecording,
+  saveDiscoveredGrainRecordings,
+  loadDiscoveredGrainRecordings,
+  buildGrainRecordingUnlinkPatch,
   recordConfirmedGrainGroupLearning,
   loadGrainGroupLearningRecords,
   saveGrainGroupLearningRecords,
@@ -505,6 +510,278 @@ async function runGrainIntegrationTests() {
     ),
     'no duration reason may be recorded when the duration field is missing'
   );
+
+  // Case L3 (2026-12-06): name matching is token-based, never
+  // substring-based — "Ali" must not match "Salim" (the old
+  // pn.includes(sn) did: 'salim'.includes('ali')). A first name IS
+  // still a match when it is a whole token of the other name.
+  assert.equal(nameTokensMatch('ali', 'salim'), false, '"Ali" is not "Salim"');
+  assert.equal(nameTokensMatch('ali', 'salim ahmed'), false);
+  assert.equal(nameTokensMatch('salim', 'salim ahmed'), true);
+  assert.equal(nameTokensMatch('mohamed', 'mohamed osama'), true);
+  assert.equal(nameTokensMatch('omar hassan', 'omar hassan ahmed'), true);
+  assert.equal(nameTokensMatch('omar hassan ahmed', 'omar hassan'), true);
+  assert.equal(nameTokensMatch('', 'ali'), false);
+  assert.equal(nameTokensMatch('ali', ''), false);
+
+  // Case L3-behaviour: a recording whose participant is 'Salim Ahmed'
+  // must NOT pick up student 'Ali' (same group) — the candidate must
+  // carry no matched student. Control: participant 'Ali' does match.
+  const aliStudents: Student[] = [
+    { id: 'stu_ali', name: 'Ali', groupId: 'grp_1' } as any
+  ];
+  const salimRec: any = {
+    id: 'rec_l3_salim',
+    title: `Wednesday - ${recLocalTime} - Klasse 4 Gruppe A`,
+    startDatetime: '2026-11-18T16:05:00.000Z',
+    durationSeconds: 3600,
+    recordingUrl: 'https://grain.com/share/recording/rec_l3_salim',
+    sourcePlatform: 'zoom',
+    zoomMeetingUrl: 'https://zoom.us/j/9988776655',
+    participantNames: ['Salim Ahmed']
+  };
+  const salimEval = evaluateRecordingMatchAgainstLessons(
+    salimRec,
+    sampleLessons,
+    sampleGroups,
+    aliStudents
+  );
+  assert.equal(salimEval.candidates.length, 1);
+  assert.deepEqual(
+    salimEval.candidates[0].evidence.matchedStudentIds || [],
+    [],
+    "'Salim Ahmed' must not match student 'Ali'"
+  );
+  assert.ok(
+    !salimEval.candidates[0].evidence.reasons.some((r) => r.includes('Matched 1 student')),
+    'no student-relationship reason may be recorded for a substring-only name'
+  );
+  const aliEval = evaluateRecordingMatchAgainstLessons(
+    { ...salimRec, id: 'rec_l3_ali', participantNames: ['Ali'] },
+    sampleLessons,
+    sampleGroups,
+    aliStudents
+  );
+  assert.deepEqual(aliEval.candidates[0].evidence.matchedStudentIds, ['stu_ali']);
+
+  // Case L1 (2026-12-06): the ambiguity guard ignored a second
+  // candidate scoring 44 even when it was backed by a programmatic
+  // identifier. Two same-group lessons (16:00 / 18:00) share one
+  // calendar UID; the recording (20 min, 16:55, plain title) scores
+  // 52 for 16:00 and exactly 40 for 18:00 — both calendar_uid backed,
+  // gap 12. The old >=45 floor let the top candidate through as a
+  // single suggestion ('needs_confirmation'); the fix must hold both
+  // up for the teacher ('multiple_possible_lessons').
+  const l1Eval = evaluateRecordingMatchAgainstLessons(
+    {
+      id: 'rec_l1',
+      title: 'German Lesson',
+      startDatetime: '2026-11-18T16:55:00.000Z',
+      durationSeconds: 1200,
+      recordingUrl: 'https://grain.com/share/recording/rec_l1',
+      sourcePlatform: 'zoom',
+      calendarEventUid: 'cal-uid-l1',
+      participantNames: []
+    },
+    [
+      { ...sampleLessons[0], id: 'lesson_l1_a', zoomMeetingLink: undefined },
+      {
+        ...sampleLessons[0],
+        id: 'lesson_l1_b',
+        time: '18:00',
+        durationMinutes: 120,
+        zoomMeetingLink: undefined
+      }
+    ],
+    sampleGroups,
+    groupStudents,
+    undefined,
+    undefined,
+    [{ id: 'ws_l1', groupId: 'grp_1', calendarEventUid: 'cal-uid-l1' } as any]
+  );
+  assert.equal(l1Eval.candidates.length, 2);
+  assert.equal(l1Eval.candidates[0].lessonId, 'lesson_l1_a');
+  assert.equal(l1Eval.candidates[0].confidenceScore, 52);
+  assert.equal(l1Eval.candidates[1].lessonId, 'lesson_l1_b');
+  assert.equal(
+    l1Eval.candidates[1].confidenceScore,
+    40,
+    'second candidate must score below the old 45 floor to pin the new branch'
+  );
+  assert.equal(l1Eval.candidates[1].matchTier, 'calendar_uid');
+  assert.equal(
+    l1Eval.matchStatus,
+    'multiple_possible_lessons',
+    'an identifier-backed second candidate at 40 (gap 12) is ambiguous — teacher picks'
+  );
+
+  // Case L13 (2026-12-06): with one shared Meet link for the whole
+  // group, a recording of an ACTIVE lesson must not be hidden as the
+  // cancelled lesson's. Cancelled 17:30, active 18:00, recording
+  // 17:55 — the active lesson is strictly closer, so the cancelled
+  // candidate is skipped (undefined). Control: recording 17:35 is
+  // nearer the cancelled slot, so it still flags the cancelled
+  // lesson. Exemption: an exact standardized-topic match pins group
+  // + time + weekday, so it is NOT disambiguated.
+  const l13Group = sampleGroups;
+  const l13Cancelled: Lesson = {
+    ...sampleLessons[0],
+    id: 'lesson_l13_cancelled',
+    time: '17:30',
+    meetingLink: 'https://meet.google.com/abc-defg-hij',
+    zoomMeetingLink: undefined,
+    status: 'cancelled'
+  } as any;
+  const l13Active: Lesson = {
+    ...sampleLessons[0],
+    id: 'lesson_l13_active',
+    time: '18:00',
+    meetingLink: 'https://meet.google.com/abc-defg-hij',
+    zoomMeetingLink: undefined,
+    status: 'scheduled'
+  } as any;
+  const l13Base: any = {
+    meetCode: 'abc-defg-hij',
+    zoomMeetingUrl: 'https://meet.google.com/abc-defg-hij'
+  };
+  assert.equal(
+    findCancelledLessonForRecording(
+      { ...l13Base, startDatetime: '2026-11-18T17:55:00.000Z' },
+      [l13Cancelled, l13Active],
+      l13Group,
+      [],
+      []
+    ),
+    undefined,
+    'recording 17:55 belongs to the active 18:00 lesson, not the cancelled 17:30 one'
+  );
+  assert.equal(
+    findCancelledLessonForRecording(
+      { ...l13Base, startDatetime: '2026-11-18T17:35:00.000Z' },
+      [l13Cancelled, l13Active],
+      l13Group,
+      [],
+      []
+    )?.id,
+    'lesson_l13_cancelled',
+    'recording 17:35 is nearer the cancelled slot — it still flags it'
+  );
+  assert.equal(
+    findCancelledLessonForRecording(
+      {
+        ...l13Base,
+        title: 'Wednesday - 17:30 - Klasse 4 Gruppe A',
+        startDatetime: '2026-11-18T17:55:00.000Z'
+      },
+      [l13Cancelled, l13Active],
+      l13Group,
+      [],
+      []
+    )?.id,
+    'lesson_l13_cancelled',
+    'an exact-topic match is exempt from the closer-active disambiguation'
+  );
+
+  // Case L4 (2026-12-06): the 200 cap must never drop an UNLINKED
+  // recording — the incremental sync never re-fetches it. 200 linked
+  // + 3 unlinked + 2 linked past the cap: the 3 unlinked survive,
+  // the 2 extra linked are trimmed. Store is restored afterwards so
+  // later sections see what they saved.
+  const l4Before = loadDiscoveredGrainRecordings({ includeRemoved: true });
+  try {
+    const fakeRec = (id: string, matchStatus: string, linked: boolean): any => ({
+      id,
+      title: `Rec ${id}`,
+      startDatetime: '2026-11-18T16:00:00.000Z',
+      durationSeconds: 3600,
+      recordingUrl: `https://grain.com/share/recording/${id}`,
+      sourcePlatform: 'zoom',
+      matchStatus,
+      ...(linked ? { confirmedLessonId: 'lesson_exact_1' } : {})
+    });
+    const l4Input = [
+      ...Array.from({ length: 200 }, (_, i) => fakeRec(`rec_l4_linked_${i}`, 'automatically_matched', true)),
+      fakeRec('rec_l4_unlinked_a', 'unmatched', false),
+      fakeRec('rec_l4_unlinked_b', 'needs_confirmation', false),
+      fakeRec('rec_l4_unlinked_c', 'unmatched', false),
+      fakeRec('rec_l4_linked_extra_1', 'automatically_matched', true),
+      fakeRec('rec_l4_linked_extra_2', 'already_linked', true)
+    ];
+    saveDiscoveredGrainRecordings(l4Input);
+    const l4Loaded = loadDiscoveredGrainRecordings({ includeRemoved: true });
+    assert.equal(l4Loaded.length, 203, '200 linked + 3 unlinked past the cap survive');
+    for (const id of ['rec_l4_unlinked_a', 'rec_l4_unlinked_b', 'rec_l4_unlinked_c']) {
+      assert.ok(
+        l4Loaded.some((r) => r.id === id),
+        `unlinked recording ${id} past position 200 must survive the trim`
+      );
+    }
+    assert.ok(!l4Loaded.some((r) => r.id === 'rec_l4_linked_extra_1'), 'linked extras past the cap are trimmed');
+    assert.ok(!l4Loaded.some((r) => r.id === 'rec_l4_linked_extra_2'), 'linked extras past the cap are trimmed');
+  } finally {
+    saveDiscoveredGrainRecordings(l4Before);
+  }
+
+  // Case M7 (2026-12-06): deleting a recording from the library must
+  // unlink it from the lesson — lesson-level AND report-level links +
+  // grainMeta, slot by slot. Clearing part 1 must leave part 2 fully
+  // intact (and vice versa), and the patch must never carry `undefined`
+  // (Firestore rejects it).
+  const m7Lesson: Lesson = {
+    ...sampleLessons[0],
+    id: 'lesson_m7',
+    recordingLink: 'https://grain.com/share/recording/rec_m7_p1',
+    recordingLink2: 'https://grain.com/share/recording/rec_m7_p2',
+    report: {
+      recordingLink: 'https://grain.com/share/recording/rec_m7_p1',
+      recordingLink2: 'https://grain.com/share/recording/rec_m7_p2'
+    } as any,
+    grainMeta: {
+      recordingId: 'rec_m7_p1',
+      recordingTitle: 'Part 1',
+      startTimestamp: '2026-11-18T16:00:00.000Z',
+      durationMinutes: 40,
+      recordingUrl: 'https://grain.com/share/recording/rec_m7_p1',
+      recordingIdPart2: 'rec_m7_p2',
+      recordingTitlePart2: 'Part 2',
+      startTimestampPart2: '2026-11-18T16:40:00.000Z',
+      durationMinutesPart2: 20,
+      recordingUrlPart2: 'https://grain.com/share/recording/rec_m7_p2',
+      workflowStatuses: ['part1_detected', 'part2_detected', 'automatically_matched'],
+      shareAccessClassification: 'public_access_verified',
+      shareAccessClassificationPart2: 'public_access_verified'
+    } as any
+  };
+  const m7p1 = buildGrainRecordingUnlinkPatch(m7Lesson, 'rec_m7_p1');
+  assert.ok(m7p1, 'part 1 must produce a patch');
+  assert.equal(m7p1.recordingLink, '');
+  assert.equal(m7p1.recordingLink2, undefined, 'part 2 link must be untouched');
+  assert.equal(m7p1.report?.recordingLink, '');
+  assert.equal(m7p1.report?.recordingLink2, 'https://grain.com/share/recording/rec_m7_p2');
+  assert.equal(m7p1.grainMeta?.recordingId, '');
+  assert.equal(m7p1.grainMeta?.recordingUrl, '');
+  assert.equal(m7p1.grainMeta?.recordingIdPart2, 'rec_m7_p2', 'part 2 id must be untouched');
+  assert.equal(m7p1.grainMeta?.recordingUrlPart2, 'https://grain.com/share/recording/rec_m7_p2');
+  assert.deepEqual(m7p1.grainMeta?.workflowStatuses, ['part2_detected', 'automatically_matched']);
+  assert.equal(
+    'shareAccessClassification' in (m7p1.grainMeta || {}),
+    false,
+    "the cleared slot's classification key is deleted, not undefined"
+  );
+  assert.equal(m7p1.grainMeta?.shareAccessClassificationPart2, 'public_access_verified');
+  assert.ok(
+    !Object.values(m7p1.grainMeta || {}).some((v) => v === undefined),
+    'no undefined values in the patch (Firestore rejects them)'
+  );
+  const m7p2 = buildGrainRecordingUnlinkPatch(m7Lesson, 'rec_m7_p2');
+  assert.ok(m7p2, 'part 2 must produce a patch');
+  assert.equal(m7p2.recordingLink2, '');
+  assert.equal(m7p2.recordingLink, undefined, 'part 1 link must be untouched');
+  assert.equal(m7p2.grainMeta?.recordingIdPart2, '');
+  assert.equal(m7p2.grainMeta?.recordingId, 'rec_m7_p1', 'part 1 id must be untouched');
+  assert.deepEqual(m7p2.grainMeta?.workflowStatuses, ['part1_detected', 'automatically_matched']);
+  assert.equal(buildGrainRecordingUnlinkPatch(m7Lesson, 'rec_unknown'), null);
+  assert.equal(buildGrainRecordingUnlinkPatch(m7Lesson, ''), null);
 
   // Case F-P2-15a: an already-linked recording reports the confidence its
   // OWN link deserves — the recomputed candidate for the linked lesson —
@@ -2656,9 +2933,16 @@ async function runGrainIntegrationTests() {
       path.resolve(process.cwd(), 'src/components/LessonControlModal.tsx'),
       'utf8'
     );
+    // R1-7 (2026-12-06): the render gate is now isEffectivelyOnline (which
+    // itself requires type === 'online') — a mistyped 'online' lesson of an
+    // offline group hides the picker too. The cancelled check is unchanged.
     assert.ok(
-      modalSrc.includes("selectedLesson.type === 'online' && selectedLesson.status !== 'cancelled'"),
+      modalSrc.includes("isEffectivelyOnline && selectedLesson.status !== 'cancelled'"),
       'GrainTitlePicker is only rendered for non-cancelled online lessons'
+    );
+    assert.ok(
+      modalSrc.includes("selectedLesson.type === 'online' && !(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
+      'isEffectivelyOnline still requires an online lesson type'
     );
     const pickerSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/components/GrainTitlePicker.tsx'),

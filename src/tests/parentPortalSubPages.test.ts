@@ -52,7 +52,8 @@
  *   slab on the dark page.
  * - PP-COURSE (2026-12-05): the dock carries a sixth item — the standalone
  *   course, opened in the browser as this student's own local guest
- *   profile (?guest= + name), so the guest's lessons save locally per
+ *   profile (?guest= only since R1-27, 2026-12-06 — the full name no
+ *   longer travels in the URL), so the guest's lessons save locally per
  *   student. It is NOT a sub-page route, and the raw portal token never
  *   enters the course URL (the fallback key is a hash of the token).
  * - PP-T1..T9 (W2, payment-due timing flag, 2026-12-04): the snapshot
@@ -93,7 +94,8 @@ import {
   extractParentPortalSubPage,
   extractParentPortalTokenFromLocation,
   findSiblingGroups,
-  isPortalSnapshotStale
+  isPortalSnapshotStale,
+  planArchivedStudentTokenCleanup
 } from '../shared/parentPortalToken';
 import { isGroupMissingPricing } from '../utils/paymentUtils';
 import { findStudentsMissingGrades } from '../utils/lessonUtils';
@@ -106,6 +108,7 @@ import {
   publishParentPortalSnapshot,
   publishParentPortalSnapshotWithWrites,
   revokeParentPortalToken,
+  revokePortalAccessForArchivedStudent,
   setLocalParentPortalToken,
   syncLocalParentPortalTokens
 } from '../shared/parentPortalService';
@@ -614,8 +617,9 @@ check('PP-S7: home shows the attendance summary card only; details live on the a
     fileURLToPath(new URL('../pages/ParentPortalPage.tsx', import.meta.url)),
     'utf8'
   );
-  // The summary fragment (ring + percent + counts) exists…
-  const summaryAt = pageSrc.indexOf('const attendanceSummary = (');
+  // The summary fragment (ring + percent + counts, or the no-lessons
+  // note since R1-17) exists…
+  const summaryAt = pageSrc.indexOf('const attendanceSummary =');
   assert.ok(summaryAt > 0, 'attendanceSummary fragment exists');
   // …and the full section (summary + last-5 lesson list) is the ONLY place
   // att.last renders.
@@ -864,10 +868,11 @@ check('PP-COURSE: dock carries the course — opens in the browser as the guest\
   // The dock button opens the course; it is NOT a sub-page route.
   assert.ok(PAGE_SRC.includes('onClick={openCourse}'), 'dock has a course button');
   assert.ok(!PAGE_SRC.includes("goToTab('course')"), 'course is not a sub-page route');
-  // The link carries the per-student guest key + name, so the course saves
+  // The link carries the per-student guest key, so the course saves
   // the guest's lessons locally, per student, with no login and no picker.
+  // R1-27 (2026-12-06): the child's name no longer travels in the URL.
   assert.ok(PAGE_SRC.includes("q.set('guest', key)"), 'course link carries the guest key');
-  assert.ok(PAGE_SRC.includes("q.set('name', nm)"), 'course link carries the student name');
+  assert.ok(!PAGE_SRC.includes("q.set('name'"), 'course link never carries the student name');
   assert.ok(PAGE_SRC.includes('courseGuestKey(currentStudentIdRef.current, token)'), 'key comes from the guest-key helper');
   // The raw portal token never enters the course URL: the fallback is a hash.
   assert.ok(PAGE_SRC.includes('return `t${(h2 >>> 0).toString(16)}${(h1 >>> 0).toString(16)}`'), 'token fallback is a hash, not the token');
@@ -2460,6 +2465,41 @@ tdDb
   .getPortalSnapshotsMap()
   .set('stu_td8', tdSnapshot('stu_td8', 'CycleDue Only', { status: 'pending', amountDue: 300, cycleDue: true }));
 
+// R1-2 / R1-13 (2026-12-06): recordings DTO — mirror fields + live overlay.
+// stu_r12: snapshot already carries every mirror field (no grain id) —
+// the DTO must pass all six through (the old map dropped four of them).
+// stu_r113: snapshot carries ONLY the Grain URL + grainRecordingId — the
+// DTO must resolve the live mirror doc (seeded below) at request time.
+tdDb.getPortalTokensMap().set('R2DmYtSrv399', tdTokenDoc('R2DmYtSrv399', 'stu_r12'));
+tdDb.getPortalTokensMap().set('R2LvMrr999Ab', tdTokenDoc('R2LvMrr999Ab', 'stu_r113'));
+tdDb.getPortalSnapshotsMap().set('stu_r12', {
+  ...tdSnapshot('stu_r12', 'Mirror Fields', { status: 'paid', amountDue: 0 }),
+  recordings: [
+    {
+      date: '2026-12-05',
+      title: 'Lektion',
+      url: 'https://www.dailymotion.com/video/k8testid',
+      grainUrl: 'https://grain.com/rec/test',
+      youtubeUrl: 'https://www.youtube.com/watch?v=test1234567',
+      dailymotionUrl: 'https://www.dailymotion.com/video/k8testid',
+      dailymotionEmbedUrl: 'https://geo.dailymotion.com/player/x9test.html?video=k8testid',
+      telegramUrl: 'https://t.me/c/123456789/42'
+    }
+  ]
+});
+tdDb.getPortalSnapshotsMap().set('stu_r113', {
+  ...tdSnapshot('stu_r113', 'Live Overlay', { status: 'paid', amountDue: 0 }),
+  recordings: [
+    {
+      date: '2026-12-05',
+      title: 'Lektion',
+      url: 'https://grain.com/rec/test',
+      grainUrl: 'https://grain.com/rec/test',
+      grainRecordingId: 'grain-r113'
+    }
+  ]
+});
+
 const tdServer = expressApp.listen(0);
 const tdAddress = tdServer.address() as any;
 const tdBaseUrl = `http://127.0.0.1:${tdAddress.port}`;
@@ -2473,6 +2513,47 @@ const tdResolvePayment = async (token: string): Promise<any> => {
   const dto: any = await res.json();
   return dto.payment;
 };
+const tdResolveRecordings = async (token: string): Promise<any[]> => {
+  const res = await fetch(`${tdBaseUrl}/api/parent/resolve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token })
+  });
+  assert.equal(res.status, 200, `resolve must succeed for ${token}`);
+  const dto: any = await res.json();
+  return dto.recordings || [];
+};
+
+// R1-13 live mirror doc: completed AFTER stu_r113's snapshot was
+// published (the snapshot has no mirror URLs at all). The DTO must
+// still serve them. Seeded via the mock collection API — the mock
+// falls back to one shared store for unknown collections, and these
+// docs carry no studentId/assignmentId so the submissions lookup in
+// the same resolve call ignores them.
+await tdDb.collection('recording_mirrors').doc('grain-r113').set({
+  ownerUid: 'teacher_1',
+  grainRecordingId: 'grain-r113',
+  title: 'Lektion',
+  part: 1,
+  providers: {
+    youtube: {
+      videoId: 'test1234567',
+      url: 'https://www.youtube.com/watch?v=test1234567',
+      status: 'complete'
+    },
+    dailymotion: {
+      videoId: 'k8testid',
+      url: 'https://www.dailymotion.com/video/k8testid',
+      privateId: 'k8testid',
+      status: 'complete'
+    }
+  }
+});
+await tdDb.collection('mirror_settings').doc('provider').set({
+  provider: 'youtube',
+  ownerUid: 'teacher_1',
+  dailymotionPlayerId: 'x9test'
+});
 
 try {
   await checkAsync('PP-TD1: new snapshot (on_completion, not due) passes through verbatim', async () => {
@@ -2545,6 +2626,42 @@ try {
       dueTiming: 'on_completion',
       cycleDue: true
     });
+  });
+
+  await checkAsync('PP-R12: DTO carries all six recording fields (mirror URLs no longer dropped)', async () => {
+    const recs = await tdResolveRecordings('R2DmYtSrv399');
+    assert.equal(recs.length, 1);
+    assert.equal(recs[0].url, 'https://www.dailymotion.com/video/k8testid');
+    assert.equal(recs[0].grainUrl, 'https://grain.com/rec/test');
+    assert.equal(recs[0].youtubeUrl, 'https://www.youtube.com/watch?v=test1234567');
+    assert.equal(recs[0].dailymotionUrl, 'https://www.dailymotion.com/video/k8testid');
+    assert.equal(
+      recs[0].dailymotionEmbedUrl,
+      'https://geo.dailymotion.com/player/x9test.html?video=k8testid'
+    );
+    assert.equal(recs[0].telegramUrl, 'https://t.me/c/123456789/42');
+    assert.equal(recs[0].grainRecordingId, undefined, 'Grain id is server-side only, never exposed');
+  });
+
+  await checkAsync('PP-R113: DTO resolves the live mirror — a recording completed after publish reaches parents with no manual update', async () => {
+    const recs = await tdResolveRecordings('R2LvMrr999Ab');
+    assert.equal(recs.length, 1);
+    assert.equal(
+      recs[0].youtubeUrl,
+      'https://www.youtube.com/watch?v=test1234567',
+      'live YouTube mirror overlays the snapshot'
+    );
+    assert.equal(recs[0].dailymotionUrl, 'https://www.dailymotion.com/video/k8testid');
+    assert.equal(
+      recs[0].dailymotionEmbedUrl,
+      'https://geo.dailymotion.com/player/x9test.html?video=k8testid',
+      'embed built from the live player id'
+    );
+    assert.equal(
+      recs[0].url,
+      'https://www.youtube.com/watch?v=test1234567',
+      'primary follows live mirror_settings (youtube)'
+    );
   });
 } finally {
   resetAdminFirestoreForTesting();
@@ -2635,10 +2752,16 @@ const DM_EMBED =
 const DM_URL = 'https://www.dailymotion.com/video/k8testid';
 const YT_URL = 'https://www.youtube.com/watch?v=test1234567';
 const GRAIN_URL = 'https://grain.com/rec/test';
+// R1-23 (2026-12-06): the resolver hides Grain links older than the
+// 30-day retention — these fixtures must stay "recent" or they rot.
+// Yesterday, computed at run time, never a fixed old date.
+const DM_RECENT_DATE = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+// "Today" pinned for the expiry tests below (2026-12-06 noon Cairo).
+const DM_NOW = Date.parse('2026-12-06T12:00:00+02:00');
 
 check('PP-DM-1: YouTube only → Server 1 only, Grain hidden', () => {
   const b = resolveRecordingServerButtons({
-    date: '2026-12-05',
+    date: DM_RECENT_DATE,
     title: 'Lektion',
     url: GRAIN_URL,
     grainUrl: GRAIN_URL,
@@ -2653,7 +2776,7 @@ check('PP-DM-1: YouTube only → Server 1 only, Grain hidden', () => {
 
 check('PP-DM-2: Dailymotion only → Server 2 only, Grain hidden, embed kept', () => {
   const b = resolveRecordingServerButtons({
-    date: '2026-12-05',
+    date: DM_RECENT_DATE,
     title: 'Lektion',
     url: GRAIN_URL,
     grainUrl: GRAIN_URL,
@@ -2674,7 +2797,7 @@ check('PP-DM-2: Dailymotion only → Server 2 only, Grain hidden, embed kept', (
 
 check('PP-DM-3: both mirrors → Server 1 + Server 2, no Grain', () => {
   const b = resolveRecordingServerButtons({
-    date: '2026-12-05',
+    date: DM_RECENT_DATE,
     title: 'Lektion',
     url: GRAIN_URL,
     grainUrl: GRAIN_URL,
@@ -2690,7 +2813,7 @@ check('PP-DM-3: both mirrors → Server 1 + Server 2, no Grain', () => {
 
 check('PP-DM-4: no mirror + Grain URL → Grain button to grainUrl', () => {
   const b = resolveRecordingServerButtons({
-    date: '2026-12-05',
+    date: DM_RECENT_DATE,
     title: 'Lektion',
     url: GRAIN_URL,
     grainUrl: GRAIN_URL
@@ -2704,7 +2827,7 @@ check('PP-DM-4: no mirror + Grain URL → Grain button to grainUrl', () => {
 
 check('PP-DM-5: old entry (url only) → single Watch link, nothing else', () => {
   const b = resolveRecordingServerButtons({
-    date: '2026-12-05',
+    date: DM_RECENT_DATE,
     title: 'Lektion',
     url: GRAIN_URL
   });
@@ -2717,7 +2840,7 @@ check('PP-DM-5: old entry (url only) → single Watch link, nothing else', () =>
 
 check('PP-DM-6: DM without embed URL → no embed, fallback link keeps DM URL', () => {
   const b = resolveRecordingServerButtons({
-    date: '2026-12-05',
+    date: DM_RECENT_DATE,
     title: 'Lektion',
     url: GRAIN_URL,
     grainUrl: GRAIN_URL,
@@ -2727,6 +2850,64 @@ check('PP-DM-6: DM without embed URL → no embed, fallback link keeps DM URL', 
   assert.equal(b.dailymotionEmbedUrl, null, 'no Player ID → no iframe, external link instead');
   assert.equal(b.dailymotionUrl, DM_URL);
   assert.equal(b.showGrain, false);
+});
+
+check('PP-R123-1: Grain link older than 30 days is never offered (no mirror)', () => {
+  const b = resolveRecordingServerButtons(
+    {
+      date: '2026-10-01',
+      title: 'Lektion',
+      url: GRAIN_URL,
+      grainUrl: GRAIN_URL
+    } as any,
+    DM_NOW
+  );
+  assert.equal(b.showGrain, false, 'expired Grain link must not render as a working button');
+  assert.equal(b.showWatch, false, 'expired Grain url must not render as a Watch link either');
+  assert.equal(b.showYoutube, false);
+  assert.equal(b.showDailymotion, false);
+});
+
+check('PP-R123-2: expired Grain link + complete YouTube mirror → Server 1 only', () => {
+  const b = resolveRecordingServerButtons(
+    {
+      date: '2026-10-01',
+      title: 'Lektion',
+      url: GRAIN_URL,
+      grainUrl: GRAIN_URL,
+      youtubeUrl: YT_URL
+    } as any,
+    DM_NOW
+  );
+  assert.equal(b.showYoutube, true, 'a complete mirror stays watchable past Grain expiry');
+  assert.equal(b.showGrain, false);
+});
+
+check('PP-R123-3: expired Grain link, teacher-pasted YouTube url stays watchable', () => {
+  const b = resolveRecordingServerButtons(
+    {
+      date: '2026-10-01',
+      title: 'Lektion',
+      url: YT_URL,
+      grainUrl: GRAIN_URL
+    } as any,
+    DM_NOW
+  );
+  assert.equal(b.showWatch, true, 'a live non-Grain url is still offered as Watch');
+  assert.equal(b.showGrain, false);
+});
+
+check('PP-R123-4: 30-day boundary — 29 days alive, 31 days dead', () => {
+  const alive = resolveRecordingServerButtons(
+    { date: '2026-11-07', title: 'Lektion', url: GRAIN_URL, grainUrl: GRAIN_URL } as any,
+    DM_NOW
+  );
+  assert.equal(alive.showGrain, true, '29 days old is still within retention');
+  const dead = resolveRecordingServerButtons(
+    { date: '2026-11-05', title: 'Lektion', url: GRAIN_URL, grainUrl: GRAIN_URL } as any,
+    DM_NOW
+  );
+  assert.equal(dead.showGrain, false, '31 days old is past retention');
 });
 
 check('PP-DM-7: renderRecRow wires the servers (source pins)', () => {
@@ -2782,6 +2963,260 @@ check('PP-DM-8: library shows YouTube + Dailymotion chips per segment (source pi
   assert.ok(!lib.includes('DailymotionIcon'), 'no invented Dailymotion brand icon');
   const callSites = lib.match(/<MirrorStatusChips /g) || [];
   assert.equal(callSites.length, 2, 'both YoutubeStatusChips call sites renamed');
+});
+
+// ---------------------------------------------------------------------------
+// Fix batch 2026-12-06 (worker w4): portal / mirror regressions.
+// ---------------------------------------------------------------------------
+
+check('PP-R113-PUB: snapshot recording entries carry their Grain id (DTO live overlay key)', () => {
+  const lessons = [
+    makeLesson({
+      id: 'l-rec-1',
+      date: '2026-12-05',
+      report: {
+        recordingLink: 'https://grain.com/rec/test',
+        studentHomeworkDone: {},
+        studentAttendance: {}
+      } as any,
+      grainMeta: {
+        recordingId: 'grain-r113',
+        recordingUrl: 'https://grain.com/rec/test'
+      } as any
+    })
+  ];
+  const snap = buildParentPortalSnapshotForStudent(student, cycleGroup, lessons, [cycleGroup], [], []);
+  assert.equal(snap.recordings?.length, 1);
+  assert.equal(snap.recordings?.[0].grainRecordingId, 'grain-r113');
+  assert.equal(snap.recordings?.[0].grainUrl, 'https://grain.com/rec/test');
+});
+
+check('PP-R128-PUB: snapshot carries 6 recordings, not 5 (cap raised to 20)', () => {
+  const lessons = [1, 2, 3, 4, 5, 6].map((day) =>
+    makeLesson({
+      id: `l-rec-${day}`,
+      date: `2026-11-${String(day).padStart(2, '0')}`,
+      report: {
+        recordingLink: `https://grain.com/rec/test${day}`,
+        studentHomeworkDone: {},
+        studentAttendance: {}
+      } as any
+    })
+  );
+  const snap = buildParentPortalSnapshotForStudent(student, cycleGroup, lessons, [cycleGroup], [], []);
+  assert.equal(snap.recordings?.length, 6, 'the 6th (oldest) recording must survive the snapshot cap');
+});
+
+check('PP-W4-PINS: page + hook + server carry the fix-batch pins (source pins)', () => {
+  const page = readFileSync(
+    fileURLToPath(new URL('../pages/ParentPortalPage.tsx', import.meta.url)),
+    'utf8'
+  );
+  const hook = readFileSync(
+    fileURLToPath(new URL('../hooks/useParentPortalSnapshotPublisher.ts', import.meta.url)),
+    'utf8'
+  );
+  const server = readFileSync(
+    fileURLToPath(new URL('../api/expressApp.ts', import.meta.url)),
+    'utf8'
+  );
+  // R1-15: a response that arrives after a newer link took over is discarded.
+  assert.ok(page.includes('superseded by a newer link'), 'stale resolve responses are discarded');
+  assert.ok(
+    page.includes('setFamilyStudents(null)') && page.includes('tok !== lastTokenRef.current'),
+    'a token change drops the previous family before the fetch'
+  );
+  // R1-16: homework scores are labelled homework, never "Quiz".
+  assert.ok(!page.includes('t.quiz'), 'no Quiz label left on the page');
+  assert.ok(
+    page.includes('R1-16') && page.includes('<div className="pp-gradesub">{t.homeworkGrade}</div>'),
+    'scored-homework subheading uses the homework label'
+  );
+  // R1-17: no lessons yet → no 100% / 0/0.
+  assert.ok(page.includes("noAttendance: 'لا توجد حصص بعد'"), 'ar no-lessons-yet string exists');
+  assert.ok(page.includes('attPct === null'), 'attendance rate is null (not 100) with no lessons');
+  assert.ok(page.includes('attTotal === 0'), 'zero-lesson branch renders instead of counts');
+  // R1-18: DTO homework is newest-first (live rows no longer trail snapshot rows).
+  assert.ok(
+    server.includes("String(b.date || '').localeCompare(String(a.date || ''))"),
+    'DTO homework sorts newest-first'
+  );
+  // R1-27: the course URL carries the guest key only — never the child's name.
+  assert.ok(!page.includes("q.set('name'"), 'course URL never carries the child name');
+  assert.ok(page.includes("q.set('guest', key)"), 'course URL still carries the guest key');
+  // R1-28: recordings tab shows 5 + a show-all toggle (DTO/snapshot carry 20).
+  assert.ok(page.includes('showAllRec'), 'recordings show-all state exists');
+  assert.ok(page.includes('dto.recordings.slice(0, 5)'), 'recordings tab shows the newest 5 first');
+  assert.ok(server.includes('.slice(0, 20)'), 'DTO recordings cap is 20');
+  // M29: the auto-publish pass loads the mirror settings like the one-shot path.
+  assert.ok(hook.includes('loadMirrorProvider()'), 'auto-pass loads mirror settings');
+  assert.ok(
+    hook.includes('mirrorPrimaryProvider,') && hook.includes('dailymotionPlayerId'),
+    'auto-pass passes provider + player id to the snapshot builder'
+  );
+  // R1-13: the DTO resolves live mirrors (no manual update needed).
+  assert.ok(
+    server.includes("loadRecordingMirrors(liveMirrorIds"),
+    'DTO resolves live mirrors at request time'
+  );
+  assert.ok(server.includes("collection('mirror_settings')"), 'DTO reads live mirror settings');
+});
+
+check('PP-W4-PINS-2: rules + CSP pins (source pins)', () => {
+  const rules = readFileSync(
+    fileURLToPath(new URL('../../firestore.rules', import.meta.url)),
+    'utf8'
+  );
+  const vercel = readFileSync(
+    fileURLToPath(new URL('../../vercel.json', import.meta.url)),
+    'utf8'
+  );
+  // H17: the Dailymotion geo player origin is frameable.
+  assert.ok(vercel.includes('https://geo.dailymotion.com'), 'CSP frame-src allows the DM player origin');
+  // L23: mirror_settings writes are pinned to the client-writable fields.
+  const mirrorBlock = rules.slice(rules.indexOf('match /mirror_settings/{docId}'));
+  assert.ok(
+    mirrorBlock.includes("incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt'])"),
+    'mirror_settings rules pin the writable fields (player id is runner-owned)'
+  );
+  assert.ok(!mirrorBlock.includes('dailymotionPlayerId'), 'no rule path lets a client write the player id');
+  // L24: /test is signed-in-only now.
+  const testBlock = rules.slice(rules.indexOf('match /test/{docId}'), rules.indexOf('match /test/{docId}') + 200);
+  assert.ok(testBlock.includes('isSignedIn()'), '/test reads require sign-in');
+});
+
+// ---------------------------------------------------------------------------
+// PP-26 (review #26, 2026-12-06): archiving a student revokes the portal
+// link — an archived student is treated as NOT currently existing.
+// ---------------------------------------------------------------------------
+
+const pp26SoloDoc = (): ParentPortalTokenDoc => ({
+  token: 'AaSsDdFfGgHh',
+  studentId: 'stu_1',
+  ownerUid: 'teacher_1',
+  createdAt: '2026-11-28T10:00:00.000Z',
+  revoked: false,
+  lastSnapshotAt: null
+});
+
+const pp26FamilyDoc = (): ParentPortalTokenDoc => ({
+  token: 'AaSsDdFfGgHh',
+  studentId: 'stu_1',
+  studentIds: ['stu_1', 'stu_3', 'stu_5'],
+  ownerUid: 'teacher_1',
+  createdAt: '2026-11-28T10:00:00.000Z',
+  revoked: false,
+  lastSnapshotAt: null
+});
+
+check('PP-26.1: planner revokes a solo token', () => {
+  assert.deepEqual(planArchivedStudentTokenCleanup(pp26SoloDoc(), 'stu_1'), {
+    action: 'revoke',
+    remainingIds: []
+  });
+});
+
+check('PP-26.2: planner removes one child from a family token, keeping siblings in order', () => {
+  assert.deepEqual(planArchivedStudentTokenCleanup(pp26FamilyDoc(), 'stu_3'), {
+    action: 'remove-from-family',
+    remainingIds: ['stu_1', 'stu_5']
+  });
+  // Removing the primary re-points to the first remaining sibling.
+  assert.deepEqual(planArchivedStudentTokenCleanup(pp26FamilyDoc(), 'stu_1'), {
+    action: 'remove-from-family',
+    remainingIds: ['stu_3', 'stu_5']
+  });
+});
+
+check('PP-26.3: planner does nothing for a student the doc does not cover', () => {
+  assert.deepEqual(planArchivedStudentTokenCleanup(pp26FamilyDoc(), 'stu_9'), {
+    action: 'none',
+    remainingIds: ['stu_1', 'stu_3', 'stu_5']
+  });
+  assert.deepEqual(planArchivedStudentTokenCleanup(pp26FamilyDoc(), ''), {
+    action: 'none',
+    remainingIds: ['stu_1', 'stu_3', 'stu_5']
+  });
+});
+
+await checkAsync('PP-26.4: archive revoke without a signed-in teacher fails safe and keeps the token', async () => {
+  const restore = installPortalLocalStorage();
+  try {
+    setLocalParentPortalToken('stu_arch', 'AaSsDdFfGgHh');
+    // No auth in this test env (auth.currentUser is null) and no ownerUid
+    // passed: the function must return false BEFORE any server call, and
+    // the local token stays — the link is still live.
+    const ok = await revokePortalAccessForArchivedStudent('stu_arch');
+    assert.equal(ok, false, 'no uid → false, no server write attempted');
+    assert.equal(
+      getLocalParentPortalToken('stu_arch'),
+      'AaSsDdFfGgHh',
+      'local token is kept — the link is still live'
+    );
+  } finally {
+    restore();
+  }
+});
+
+check('PP-26.5: every archive path revokes the portal link (source pin)', () => {
+  const appSrc = readFileSync(
+    fileURLToPath(new URL('../context/AppContext.tsx', import.meta.url)),
+    'utf8'
+  );
+  // One import + five fire-and-forget call sites: updateStudent (guarded
+  // on status → archived), deleteStudent, deleteStudentsBulk,
+  // deleteStudentsByGroup, archiveStudent.
+  assert.equal(
+    appSrc.split('void revokePortalAccessForArchivedStudent(').length - 1,
+    5,
+    'all five archive paths call revokePortalAccessForArchivedStudent'
+  );
+  assert.ok(
+    appSrc.includes("if (updates.status === 'archived') {\n      void revokePortalAccessForArchivedStudent(id);"),
+    'updateStudent revokes only when the update archives the student'
+  );
+  const hookSrc = readFileSync(
+    fileURLToPath(new URL('../hooks/useParentPortalSnapshotPublisher.ts', import.meta.url)),
+    'utf8'
+  );
+  assert.ok(
+    hookSrc.includes('void revokePortalAccessForArchivedStudent(student.id, uid);'),
+    'publisher sweep retries the revoke for archived students with a local token'
+  );
+  assert.ok(
+    !hookSrc.includes('Archived students: kept (snapshot retained), never deleted here.'),
+    'hook header no longer claims archived snapshots are kept'
+  );
+  const pageSrc = readFileSync(
+    fileURLToPath(new URL('../pages/ParentPortalManagementPage.tsx', import.meta.url)),
+    'utf8'
+  );
+  assert.ok(!pageSrc.includes('الرابط محتفظ به'), 'archived section never says the link is kept');
+  assert.ok(pageSrc.includes('الرابط ملغى'), 'archived section shows the link as revoked');
+  const modalSrc = readFileSync(
+    fileURLToPath(new URL('../components/WhatsAppDispatchQueueModal.tsx', import.meta.url)),
+    'utf8'
+  );
+  assert.ok(
+    modalSrc.includes('s.id === ls.studentId && !s.deleted && s.status !== \'archived\''),
+    'dispatch queue skips archived 1:1 students, like the group branch does'
+  );
+  const queueSrc = readFileSync(
+    fileURLToPath(new URL('../utils/whatsappQueueUtils.ts', import.meta.url)),
+    'utf8'
+  );
+  assert.ok(
+    queueSrc.includes('s.id === ls.studentId && !s.deleted && s.status !== \'archived\''),
+    'morning count skips archived 1:1 students, like the group branch does'
+  );
+  const dailySrc = readFileSync(
+    fileURLToPath(new URL('../utils/dailyLessonUtils.ts', import.meta.url)),
+    'utf8'
+  );
+  assert.ok(
+    dailySrc.includes('options?.students') && dailySrc.includes('st.deleted || st.status === \'archived\''),
+    'getLessonsForDate drops unstarted 1:1 lessons of archived students when students are passed'
+  );
 });
 
 console.log(`\n🎉 ALL PARENT PORTAL SUB-PAGE TESTS PASSED (${passed} checks)!`);

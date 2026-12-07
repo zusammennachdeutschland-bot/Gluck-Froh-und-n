@@ -245,9 +245,16 @@ check('old scoped guard is gone: no absentBlocksAutoPaid carve-out', () => {
 });
 
 check('offline-Grain gating preserved: Grain panel renders for online lessons only', () => {
+  // R1-7 (2026-12-06): the panel gate is now isEffectivelyOnline (which
+  // itself requires type === 'online') — a mistyped 'online' lesson of
+  // an offline group hides the panel too. Same intent, tighter gate.
   assert.ok(
-    modal.includes("{selectedLesson.type === 'online' && ("),
+    modal.includes('{isEffectivelyOnline && ('),
     'Grain panel must stay gated to online lessons (separate batch fix, untouched here)'
+  );
+  assert.ok(
+    modal.includes("selectedLesson.type === 'online' && !(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
+    'isEffectivelyOnline still requires an online lesson type'
   );
 });
 

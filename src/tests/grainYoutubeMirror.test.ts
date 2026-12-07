@@ -24,6 +24,8 @@ import {
   buildMirrorDoc,
   buildMirrorCompletionUpdate,
   isCompleteMirror,
+  deleteYoutubeProviderEntry,
+  describeYouTubeError,
   resolvePlaylistMode,
   resolveMirrorProvider,
   buildConsentUrl,
@@ -44,6 +46,7 @@ import {
   normalizeRecording as normalizeRecordingFromCommon,
   buildVideoTitle as buildVideoTitleFromCommon,
   sanitizeLogText as sanitizeLogTextFromCommon,
+  deleteYoutubeProviderEntry as deleteYoutubeProviderEntryFromCommon,
   PART_1_MIN_SECONDS
 } from '../../scripts/grainMirrorCommon.mjs';
 
@@ -70,10 +73,34 @@ async function runGrainYoutubeMirrorTests(): Promise<void> {
 
   // --- Part rule: Judy part 1 (40:02, no siblings) must resolve to part 1 ---
   assert.equal(detectPart(judy, []), 1, 'Judy 40:02 alone must be part 1');
-  assert.equal(detectPart(normalizeRecording({ id: 'a', duration_seconds: 1800 }), []), 1, 'exactly 30 min → part 1');
-  assert.equal(detectPart(normalizeRecording({ id: 'a', duration_seconds: 1799 }), []), 2, 'just under 30 min → part 2');
-  assert.equal(detectPart(normalizeRecording({ id: 'a', duration_seconds: 1200 }), []), 2, 'lone 20-min recording → part 2');
-  assert.equal(detectPart(normalizeRecording({ id: 'a' }), []), 2, 'lone recording with unknown duration → part 2 (specified fallback)');
+  // R1-22 (2026-12-06): the lone-recording fallback is the APP's rule now
+  // (start >25 min after the scheduled time in the title → part 2, else
+  // part 1) — NOT the old duration rule. A lone short lesson that ended
+  // early is part 1 in the app (recordingLink) and must be part 1 here.
+  const loneShortOnTime = normalizeRecording({
+    id: 'a', title: 'Freitag - 07:30 - Jungen 5C',
+    start_datetime: '2026-12-04T07:30:00+02:00', duration_seconds: 1200
+  });
+  assert.equal(detectPart(loneShortOnTime, []), 1, 'lone 20-min recording starting on time → part 1');
+  assert.equal(detectPart(normalizeRecording({ id: 'a', duration_seconds: 1799 }), []), 1,
+    'lone recording with no title time → part 1 (only recording of its lesson)');
+  assert.equal(detectPart(normalizeRecording({ id: 'a' }), []), 1,
+    'lone recording with unknown duration → part 1');
+  const loneLatePart2 = normalizeRecording({
+    id: 'b', title: 'Samstag - 21:00 - Adam Ramy und Mohamed Osama',
+    start_datetime: '2026-12-05T21:40:00+02:00', duration_seconds: 1200
+  });
+  assert.equal(detectPart(loneLatePart2, []), 2, 'lone short recording starting 40 min late → part 2');
+  const loneAtThreshold = normalizeRecording({
+    id: 'c', title: 'Samstag - 21:00 - Adam Ramy und Mohamed Osama',
+    start_datetime: '2026-12-05T21:25:00+02:00', duration_seconds: 1200
+  });
+  assert.equal(detectPart(loneAtThreshold, []), 1, 'exactly +25 min is NOT part 2 (strictly over 25)');
+  const loneJustOver = normalizeRecording({
+    id: 'd', title: 'Samstag - 21:00 - Adam Ramy und Mohamed Osama',
+    start_datetime: '2026-12-05T21:26:00+02:00', duration_seconds: 1200
+  });
+  assert.equal(detectPart(loneJustOver, []), 2, '+26 min → part 2');
 
   // --- Part rule: same-day same-title siblings, earlier = part 1 ---
   const part1 = normalizeRecording({
@@ -328,6 +355,31 @@ async function runGrainYoutubeMirrorTests(): Promise<void> {
   );
   assert.equal(sanitizeLogText('plain kinder words stay'), 'plain kinder words stay',
     'ordinary words starting with k must NOT be stripped');
+  // L21 (2026-12-06): bare YouTube video/playlist ids in an error message
+  // must be stripped too — GitHub Actions logs for this public repo are public.
+  assert.equal(
+    sanitizeLogText('upload failed for video AbC12345678, retry later'),
+    'upload failed for video [video-id], retry later',
+    'bare 11-char video id is stripped'
+  );
+  assert.equal(
+    sanitizeLogText('playlist PL0123456789abcdef0123456789abcd not found'),
+    'playlist [playlist-id] not found',
+    'bare PL playlist id is stripped'
+  );
+  assert.equal(
+    sanitizeLogText('playlist UU0123456789abcdef0123 not found'),
+    'playlist [playlist-id] not found',
+    'bare UU playlist id is stripped'
+  );
+  assert.equal(sanitizeLogText('Dailymotion upload finished'), 'Dailymotion upload finished',
+    'plain 11-letter words survive the bare-id rule');
+  assert.equal(sanitizeLogText('processing the recording now'), 'processing the recording now',
+    'ordinary words survive');
+  assert.ok(
+    !describeYouTubeError({ response: { data: { error: { message: 'video AbC12345678 rejected' } } } }).includes('AbC12345678'),
+    'describeYouTubeError never leaks a bare video id from raw error text'
+  );
 
   // --- Provider resolution (mirror_settings/provider) ---
   assert.equal(resolveMirrorProvider(null, { dmEnvPresent: true }), 'dailymotion', 'missing doc + DM env → dailymotion');
@@ -338,6 +390,44 @@ async function runGrainYoutubeMirrorTests(): Promise<void> {
   assert.equal(resolveMirrorProvider({ provider: 'both' }), 'both');
   assert.equal(resolveMirrorProvider({ provider: ' YouTube ' }), 'youtube', 'stored value is trimmed + lowercased');
   assert.throws(() => resolveMirrorProvider({ provider: 'vimeo' }), /Unknown mirror provider/);
+
+  // --- H18: stale-YouTube removal is surgical — a complete DM entry survives ---
+  const deletedFields: string[] = [];
+  let docDeleted = false;
+  const fakeFieldValue = { delete: () => 'FIELD_DELETE' };
+  const fakeDb = {
+    collection: (name: string) => {
+      assert.equal(name, 'recording_mirrors');
+      return {
+        doc: (id: string) => {
+          assert.equal(id, 'grain-h18');
+          return {
+            delete: async () => {
+              docDeleted = true;
+            },
+            update: async (patch: Record<string, unknown>) => {
+              for (const [k, v] of Object.entries(patch)) {
+                assert.equal(v, 'FIELD_DELETE', `${k} must be a FieldValue.delete()`);
+                deletedFields.push(k);
+              }
+            }
+          };
+        }
+      };
+    }
+  };
+  await deleteYoutubeProviderEntry(fakeDb as any, fakeFieldValue as any, 'grain-h18');
+  assert.equal(docDeleted, false, 'surgical delete must NOT delete the whole doc');
+  assert.deepEqual(
+    deletedFields.sort(),
+    ['providers.youtube', 'status', 'youtubeUrl', 'youtubeVideoId'].sort(),
+    'only the YouTube entry + legacy flat YouTube fields are removed'
+  );
+  assert.equal(
+    deleteYoutubeProviderEntry,
+    deleteYoutubeProviderEntryFromCommon,
+    'YT script re-exports the common surgical delete'
+  );
 
   // --- grainMirrorCommon re-exports: same functions, not copies ---
   assert.equal(normalizeRecordingFromCommon, normalizeRecording, 'YT script re-exports the common normalizeRecording');

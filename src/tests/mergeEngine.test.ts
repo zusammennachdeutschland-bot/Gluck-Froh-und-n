@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mergeEntities, mergeTeacherSettings, stampFieldTimestamps } from '../services/sync/mergeEngine';
+import { mergeEntities, mergeTeacherSettings, stampFieldTimestamps, mergePurgedTombstones, enforcePurgedTombstonesOnWorkspace } from '../services/sync/mergeEngine';
 import { trackLocalMutation } from '../services/sync/mutationTracker';
 import { pickAuthoritativeLesson } from '../utils/lessonUtils';
 import { SyncableRecord, TeacherSettingsRecord } from '../types';
@@ -219,6 +219,49 @@ export function runMergeEngineTests(): { passed: boolean; log: string[] } {
   assert.equal(activeSlotLessons[0].status, 'completed');
 
   log.push('[PASS] Lesson status sync preserves progressions, intentional reverts to scheduled, cancelled/pending_action priority, and slot deduplication');
+
+  // L6: an unknown tombstone type is kept as-is (never silently re-typed
+  // as 'student'), the record itself is still purged by id, and the
+  // cascade stays silent (fail-closed).
+  const unknownTomb = { id: 'st_l6', type: 'mysteryType', purgedAt: '2026-01-01T00:00:00.000Z', updatedAt: 1000 } as any;
+  const mergedTombs = mergePurgedTombstones([], [unknownTomb]);
+  assert.equal(mergedTombs.length, 1);
+  assert.equal(mergedTombs[0].type, 'mysteryType', 'L6: unknown tombstone type must not be re-typed as student');
+  const unknownGroupTomb = { id: 'g_l6', type: 'mysteryType', purgedAt: '2026-01-01T00:00:00.000Z', updatedAt: 1000 } as any;
+  const wsL6 = enforcePurgedTombstonesOnWorkspace({
+    groups: [{ id: 'g_l6', name: 'L6 Group' }],
+    students: [
+      { id: 'st_l6', name: 'L6 Student' },
+      { id: 'st_l6_member', name: 'Member of g_l6', groupId: 'g_l6' }
+    ],
+    lessons: [],
+    recentlyDeleted: { students: [], groups: [], lessons: [], purgedRecords: [unknownTomb, unknownGroupTomb] }
+  } as any);
+  assert.equal(wsL6.students.some((s: any) => s.id === 'st_l6'), false, 'L6: the tombstoned record itself is still purged by id');
+  assert.equal(wsL6.groups.some((g: any) => g.id === 'g_l6'), false, 'L6: the unknown-typed group tombstone still purges the group by id');
+  assert.equal(wsL6.students.some((s: any) => s.id === 'st_l6_member'), true, 'L6: an unknown type must not cascade-purge the group members');
+  log.push('[PASS] L6. Unknown tombstone types are kept as-is, purge by id, and never cascade');
+
+  // L8: settings merge must not re-stamp updatedAt to now on every sync,
+  // and nav order merges as a union (winner first, loser unique ids appended).
+  const localSettingsL8 = {
+    id: 'singleton_teacher_settings',
+    updatedAt: 5000,
+    mobileBottomNavOrder: ['home', 'lessons', 'finance'],
+    sidebarNavOrder: ['a', 'b']
+  } as unknown as TeacherSettingsRecord;
+  const incomingSettingsL8 = {
+    id: 'singleton_teacher_settings',
+    updatedAt: 8000,
+    mobileBottomNavOrder: ['finance', 'home', 'games'],
+    sidebarNavOrder: ['b', 'c']
+  } as unknown as TeacherSettingsRecord;
+  const mergedSettingsL8 = mergeTeacherSettings(localSettingsL8, incomingSettingsL8);
+  assert.equal(mergedSettingsL8.updatedAt, 8000, 'L8: updatedAt is the max of the two sides, not a fresh now() stamp');
+  assert.ok((mergedSettingsL8.updatedAt as number) < Date.now(), 'L8: updatedAt must not be re-stamped to now');
+  assert.deepEqual(mergedSettingsL8.mobileBottomNavOrder, ['finance', 'home', 'games', 'lessons']);
+  assert.deepEqual(mergedSettingsL8.sidebarNavOrder, ['b', 'c', 'a']);
+  log.push('[PASS] L8. Settings merge keeps the max updatedAt and unions nav orders instead of winner-takes-all');
 
   return { passed, log };
 }

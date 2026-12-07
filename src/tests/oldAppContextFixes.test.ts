@@ -10,6 +10,7 @@ import {
 } from '../context/AppContext';
 import { normalizeStudentPaymentsForLesson } from '../services/lessonPersistenceEngine';
 import { resolveHistoricalLessonFeeForStudent } from '../utils/paymentUtils';
+import { mergeRecentlyDeleted } from '../services/sync/mergeEngine';
 
 // OLD-17 / F-P2-8 / F-P2-10 / F-P2-11 / F-P2-12 / F-P2-18 — AppContext
 // old-review fixes regression tests.
@@ -27,6 +28,8 @@ function read(rel: string): string {
 const appContext = read('src/context/AppContext.tsx');
 const finance = read('src/components/finance/FinanceStudentPayments.tsx');
 const engine = read('src/services/lessonPersistenceEngine.ts');
+const recentlyDeletedModal = read('src/components/RecentlyDeletedModal.tsx');
+const mergeEngineSrc = read('src/services/sync/mergeEngine.ts');
 
 function check(name: string, fn: () => void): void {
   fn();
@@ -188,6 +191,70 @@ check('OLD-17: moved declarations precede their first useCallback dep use', () =
 
 check('OLD-17: reverseRecordIncomeTransactions is memoized (dep of 3 callbacks)', () => {
   assert.ok(appContext.includes('const reverseRecordIncomeTransactions = useCallback('), 'reverseRecordIncomeTransactions must be useCallback');
+});
+
+// ------------------------------------------------------------------ M42
+// Deleting a learning set must be a soft delete into Recently Deleted
+// (restorable), never a hard delete with a purge tombstone.
+const delSetStart = appContext.indexOf('const deleteLernstudioSet = useCallback');
+const delSetEnd = appContext.indexOf('const deleteCertificate = useCallback', delSetStart);
+const delSetBody = appContext.slice(delSetStart, delSetEnd);
+
+check('M42: deleteLernstudioSet soft-deletes into the trash, no purge tombstone', () => {
+  assert.ok(delSetStart >= 0 && delSetEnd > delSetStart, 'deleteLernstudioSet must precede deleteCertificate (OLD-17 ordering)');
+  assert.ok(delSetBody.includes('sets: [{ item: target, deletedAt:'), 'must add the set to recentlyDeleted.sets');
+  assert.ok(delSetBody.includes('prev.map(s => s.id === setId ? wrapDeletion(s) : s)'), 'must mark the set deleted:true via wrapDeletion, not filter it out');
+  assert.ok(!delSetBody.includes('PurgedRecordTombstone'), 'must not create a purge tombstone on delete');
+  assert.ok(!delSetBody.includes('applyCascadePurgeTombstonesToAppState'), 'must not purge on delete');
+  assert.ok(!delSetBody.includes('.filter(s => s.id !== setId)'), 'must not hard-filter the set out of state');
+});
+
+check('M42: restoreItem / permanentlyDeleteItem / clearRecentlyDeleted handle sets', () => {
+  // Merge note (2026-12-06): w2's H12 added 'payment' to the same unions,
+  // so the merged tree carries both 'payment' and 'set' — the pin asserts
+  // the full merged union, not w5's copy alone.
+  assert.ok(appContext.includes("restoreItem: (type: 'student' | 'group' | 'lesson' | 'payment' | 'set'"), 'restoreItem type union must include set');
+  assert.ok(appContext.includes("permanentlyDeleteItem: (type: 'student' | 'group' | 'lesson' | 'payment' | 'set'"), 'permanentlyDeleteItem type union must include set');
+  assert.ok(appContext.includes("} else if (type === 'set') {"), 'restoreItem must have a set branch');
+  assert.ok(appContext.includes("const tombstoneType: PurgedRecordTombstone['type'] = type === 'set' ? 'lernstudioSet' : type;"), 'permanent delete must purge a set as a lernstudioSet tombstone');
+  assert.ok(appContext.includes('setIdsBeingPurged'), 'clearRecentlyDeleted must purge trashed sets');
+});
+
+check('M42: provider exposes active-only sets, trash state initialises sets', () => {
+  assert.ok(appContext.includes('const activeLernstudioSets = useMemo(() => getActiveRecords(lernstudioSets), [lernstudioSets]);'), 'must memo active sets via getActiveRecords');
+  assert.ok(appContext.includes('lernstudioSets: activeLernstudioSets,'), 'provider value must expose the filtered sets');
+  assert.ok(appContext.includes("sets: (saved && Array.isArray(saved.sets)) ? saved.sets : [],"), 'initial trash state must read saved sets');
+});
+
+check('M42: RecentlyDeletedModal has a sets tab with restore / permanent delete', () => {
+  assert.ok(recentlyDeletedModal.includes("'sets'"), 'modal filter must include sets');
+  assert.ok(recentlyDeletedModal.includes("restoreItem('set', item.id)"), 'modal must restore sets');
+  assert.ok(recentlyDeletedModal.includes("permanentlyDeleteItem('set', item.id)"), 'modal must permanently delete sets');
+  assert.ok(recentlyDeletedModal.includes('(recentlyDeleted.sets || []).length'), 'modal count must include sets');
+});
+
+check('M42: mergeRecentlyDeleted merges sets and honours set tombstones', () => {
+  assert.ok(mergeEngineSrc.includes('const mergedSets = mergeDeletedItems(local.sets, incoming.sets);'), 'merge must union trash sets');
+  assert.ok(mergeEngineSrc.includes('sets: filterSoftDeleted(mergedSets),'), 'merge must return filtered sets');
+  const setA: any = { id: 'set_a', title: 'A', level: 'A1', topic: 'T', difficulty: 'easy', items: [] };
+  const setB: any = { id: 'set_b', title: 'B', level: 'A1', topic: 'T', difficulty: 'easy', items: [] };
+  const merged = mergeRecentlyDeleted(
+    { students: [], groups: [], lessons: [], sets: [{ item: setA, deletedAt: '2026-12-06T10:00:00.000Z' }], purgedRecords: [] },
+    { students: [], groups: [], lessons: [], sets: [{ item: setB, deletedAt: '2026-12-06T11:00:00.000Z' }], purgedRecords: [] }
+  );
+  assert.deepEqual((merged.sets || []).map(d => d.item.id).sort(), ['set_a', 'set_b']);
+  // A purged set never re-enters the trash, and old trash data without a
+  // sets key still merges without crashing.
+  const purged = mergeRecentlyDeleted(
+    { students: [], groups: [], lessons: [], sets: [{ item: setA, deletedAt: '2026-12-06T10:00:00.000Z' }], purgedRecords: [] },
+    { students: [], groups: [], lessons: [], purgedRecords: [{ id: 'set_a', type: 'lernstudioSet', purgedAt: '2026-12-06T12:00:00.000Z', updatedAt: 1 }] }
+  );
+  assert.deepEqual(purged.sets || [], []);
+  const legacy = mergeRecentlyDeleted(
+    { students: [], groups: [], lessons: [], purgedRecords: [] } as any,
+    { students: [], groups: [], lessons: [], sets: [{ item: setB, deletedAt: '2026-12-06T11:00:00.000Z' }], purgedRecords: [] }
+  );
+  assert.deepEqual((legacy.sets || []).map(d => d.item.id), ['set_b']);
 });
 
 console.log('ALL OLD APPCONTEXT FIXES TESTS PASSED!');

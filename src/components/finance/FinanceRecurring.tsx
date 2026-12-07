@@ -1,9 +1,10 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import { Plus, Repeat, CalendarCheck, CheckCircle2, MoreVertical, Edit2, Trash2, CalendarDays, Wallet, AlertCircle, TrendingUp, TrendingDown, Bell } from 'lucide-react';
 import { FinanceRecurring as FinanceRecurringType } from '../../types';
 import { AddFinanceRecurringModal } from './modals/AddFinanceRecurringModal';
 import { parseLocalDate, formatLocalDate } from '../../utils/timeUtils';
+import { resolveFinanceAccountId } from '../../services/financeService';
 
 export const FinanceRecurring: React.FC = () => {
   const { 
@@ -15,11 +16,23 @@ export const FinanceRecurring: React.FC = () => {
   const [editingRecurring, setEditingRecurring] = useState<FinanceRecurringType | undefined>();
   const [payingId, setPayingId] = useState<string | null>(null);
   const [selectedAccountId, setSelectedAccountId] = useState('');
+  // M40 (2026-12-06): double-tap guard — ids being paid right now.
+  const payingRef = useRef(new Set<string>());
 
   const activeRecurring = financeRecurring.filter(r => !r.deleted);
 
   const handleMarkPaid = (rec: FinanceRecurringType) => {
-    const accId = selectedAccountId || rec.accountId || financeAccounts.find(a => !a.deleted)?.id;
+    // M40 (2026-12-06): never pay an inactive recurring bill, and never
+    // double-pay from a double tap. The freshest record is read from
+    // state — the card's prop can be stale.
+    const freshest = financeRecurring.find(r => r.id === rec.id) || rec;
+    if (!freshest.isActive) return;
+    if (payingRef.current.has(rec.id)) return;
+    payingRef.current.add(rec.id);
+    setTimeout(() => payingRef.current.delete(rec.id), 1500);
+
+    // M22 (2026-12-06): no explicit account → the DEFAULT cash account.
+    const accId = selectedAccountId || rec.accountId || resolveFinanceAccountId(undefined, financeAccounts);
     if (!accId) return;
 
     const todayStr = formatLocalDate();
@@ -32,24 +45,46 @@ export const FinanceRecurring: React.FC = () => {
       note: rec.name + ' - ' + _t('دفع متكرر', 'Recurring Payment', 'Wiederkehrende Zahlung')
     });
 
-    // Determine next due date based on frequency using local calendar math
-    const baseDueStr = rec.nextDueDate || rec.startDate || todayStr;
+    // Determine next due date based on frequency using local calendar math.
+    // M40 (2026-12-06): step forward from the base date until the due date
+    // is after today — a months-overdue bill must not stay "overdue" right
+    // after payment. Capped at 1200 steps; if still past, anchor on today
+    // + one period. The monthly step clamps to the target month's last day
+    // (Jan 31 → Feb 28 → Mar 31) instead of overflowing.
+    const baseDueStr = freshest.nextDueDate || freshest.startDate || todayStr;
     const baseDate = parseLocalDate(baseDueStr);
     const dayOfMonth = baseDate.getDate();
+    const todayMidnight = new Date();
+    todayMidnight.setHours(0, 0, 0, 0);
+
+    const advanceOnce = (d: Date): Date => {
+      const next = new Date(d);
+      if (rec.frequency === 'daily') {
+        next.setDate(next.getDate() + 1);
+      } else if (rec.frequency === 'monthly') {
+        const targetMonth = next.getMonth() + 1;
+        const targetYear = next.getFullYear() + Math.floor(targetMonth / 12);
+        const month = ((targetMonth % 12) + 12) % 12;
+        const lastDay = new Date(targetYear, month + 1, 0).getDate();
+        return new Date(targetYear, month, Math.min(dayOfMonth, lastDay));
+      } else if (rec.frequency === 'weekly') {
+        next.setDate(next.getDate() + 7);
+      } else if (rec.frequency === 'yearly') {
+        next.setFullYear(next.getFullYear() + 1);
+      } else {
+        next.setDate(next.getDate() + 1);
+      }
+      return next;
+    };
 
     let nextDue = new Date(baseDate);
-    if (rec.frequency === 'daily') {
-      nextDue.setDate(nextDue.getDate() + 1);
-    } else if (rec.frequency === 'monthly') {
-      nextDue.setMonth(nextDue.getMonth() + 1);
-      // If month rolled over too far (e.g. Jan 31 -> Mar 2), clamp to last day of expected month
-      if (nextDue.getDate() !== dayOfMonth) {
-        nextDue.setDate(0);
-      }
-    } else if (rec.frequency === 'weekly') {
-      nextDue.setDate(nextDue.getDate() + 7);
-    } else if (rec.frequency === 'yearly') {
-      nextDue.setFullYear(nextDue.getFullYear() + 1);
+    let steps = 0;
+    while (nextDue <= todayMidnight && steps < 1200) {
+      nextDue = advanceOnce(nextDue);
+      steps++;
+    }
+    if (nextDue <= todayMidnight) {
+      nextDue = advanceOnce(todayMidnight);
     }
 
     updateFinanceRecurring(rec.id, {

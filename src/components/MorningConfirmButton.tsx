@@ -75,7 +75,12 @@ export const MorningConfirmButton: React.FC = () => {
       todayStr,
       lessons || [],
       groups || [],
-      groupWeeklySessions
+      groupWeeklySessions,
+      {
+        // Review #26 (2026-12-06): unstarted 1:1 lessons of archived
+        // students are dropped by the resolver (see dailyLessonUtils).
+        students: students || []
+      }
     );
     const eligible = filterMorningLessons(todaysLessons);
     const sent = getMorningSentForDate(todayStr);

@@ -104,7 +104,7 @@ check('P2-21: backup failure is recorded and surfaced in the health center', () 
   const hookSrc = read('src/hooks/useAutomatedDailyBackup.ts');
   assert.ok(hookSrc.includes('dl_auto_backup_last_failure'), 'hook must record the failure flag');
   assert.ok(
-    hookSrc.includes('pruneAutoBackupSnapshots(historySnapshots, retentionCount)'),
+    hookSrc.includes('pruneAutoBackupSnapshotMetas(mergedMetas, retentionCount)'),
     'hook must apply the size cap'
   );
   assert.ok(hookSrc.includes('dl_backup_export_reminder_due'), 'hook must flag the export reminder');

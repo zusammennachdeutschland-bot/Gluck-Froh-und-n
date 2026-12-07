@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import expressApp from '../api/expressApp';
+import expressApp, {
+  __setInMemoryMapCapsForTesting,
+  __getInMemoryMapSizesForTesting
+} from '../api/expressApp';
 import {
   getInMemoryAdminFirestore,
   resetAdminFirestoreForTesting,
@@ -13,7 +16,8 @@ const VALID_TOKEN = 'AbCdEfGhJjKm';
 const REVOKED_TOKEN = 'ZzYyXxWwVvUu';
 const UNKNOWN_TOKEN = 'QqWwEeRrTtYy';
 const NO_SNAPSHOT_TOKEN = 'MmNnBbVvCcXx';
-const FAMILY_TOKEN = 'QaWsEdRfTgYh'; // 12 chars, valid portal-token alphabet — covers stu_1 + stu_2
+const FAMILY_TOKEN = 'QaWsEdRfTgYh';
+const FAMILY_REMOVED_TOKEN = 'AaSsDdFfGgHh'; // 12 chars, valid portal-token alphabet — covers stu_1 + stu_2
 
 async function runParentPortalResolveTests() {
   console.log('================================================================================');
@@ -57,6 +61,19 @@ async function runParentPortalResolveTests() {
       token: FAMILY_TOKEN,
       studentId: 'stu_1',
       studentIds: ['stu_1', 'stu_3'],
+      ownerUid: 'teacher_1',
+      createdAt: '2026-11-28T10:00:00.000Z',
+      revoked: false,
+      lastSnapshotAt: '2026-11-28T10:05:00.000Z'
+    });
+    // PP-26 (review #26): the same family link AFTER stu_3 was archived —
+    // the app removed stu_3 from studentIds (stu_1 stays the primary).
+    // stu_3's snapshot is deliberately still seeded below: the 404 must
+    // come from the token membership, not from a missing snapshot.
+    inMemDb.getPortalTokensMap().set(FAMILY_REMOVED_TOKEN, {
+      token: FAMILY_REMOVED_TOKEN,
+      studentId: 'stu_1',
+      studentIds: ['stu_1'],
       ownerUid: 'teacher_1',
       createdAt: '2026-11-28T10:00:00.000Z',
       revoked: false,
@@ -367,6 +384,28 @@ async function runParentPortalResolveTests() {
       console.log('✅ [PP-P3] Family token with a foreign studentId returns 404');
     }
 
+    // Test PP-26 (review #26, 2026-12-06): a child REMOVED from a family
+    // token (archived — the app drops them from studentIds) resolves to
+    // the same uniform 404, even though their snapshot still exists; the
+    // remaining sibling still resolves, and a bare resolve serves the
+    // sibling (one child left = solo behaviour, no picker).
+    console.log('Testing [PP-26] Removed family child returns 404, sibling still resolves...');
+    {
+      const resRemoved = await postResolve({ token: FAMILY_REMOVED_TOKEN, studentId: 'stu_3' });
+      assert.equal(resRemoved.status, 404);
+      const bodyRemoved: any = await resRemoved.json();
+      assert.equal(bodyRemoved.status, 'not_found');
+      const resBare = await postResolve({ token: FAMILY_REMOVED_TOKEN });
+      assert.equal(resBare.status, 200);
+      const dtoBare: any = await resBare.json();
+      assert.equal(dtoBare.student.name, 'Judy Hossam');
+      const resSibling = await postResolve({ token: FAMILY_REMOVED_TOKEN, studentId: 'stu_1' });
+      assert.equal(resSibling.status, 200);
+      const dtoSibling: any = await resSibling.json();
+      assert.equal(dtoSibling.student.name, 'Judy Hossam');
+      console.log('✅ [PP-26] Removed family child returns 404, sibling still resolves');
+    }
+
     // Test PP-P4: every homework row carries a date — snapshot rows from
     // the publisher, live-only rows from the assignment createdAt.
     console.log('Testing [PP-P4] Homework rows carry a date...');
@@ -622,6 +661,42 @@ token: P214_TOKEN,
         'unparseable stamp must stay empty, never stamped "now"'
       );
       console.log('✅ [PP-FP29] Snapshot without a stamp keeps an empty lastUpdatedAt');
+    }
+
+    // L22: the in-memory rate-limit maps must stay bounded — an attacker
+    // must not be able to grow them without limit by rotating client IPs.
+    // (The DTO cache is covered by the same cap hooks; its eviction runs
+    // before each insert, so it never exceeds its cap either.)
+    {
+      __setInMemoryMapCapsForTesting(5, 2);
+      const sizes0 = __getInMemoryMapSizesForTesting();
+      assert.equal(sizes0.homeworkRateLimitBuckets, 0, 'L22: test hook must start from an empty homework bucket map');
+      for (let i = 0; i < 20; i++) {
+        // Distinct X-Forwarded-For IPs (trust proxy 1 -> req.ip is the
+        // forwarded address); the route 404s, but the limiter middleware
+        // runs first and creates a bucket per IP.
+        await fetch(`${baseUrl}/api/homework/ping`, { headers: { 'X-Forwarded-For': `203.0.113.${i + 1}` } });
+      }
+      const sizes = __getInMemoryMapSizesForTesting();
+      assert.ok(
+        sizes.homeworkRateLimitBuckets <= 5,
+        `L22: homework bucket map must stay at the cap (got ${sizes.homeworkRateLimitBuckets} after 20 distinct IPs)`
+      );
+      assert.ok(sizes.homeworkRateLimitBuckets > 0, 'L22: buckets must still be recorded (eviction must not disable limiting)');
+      // DTO cache: same bound, via two successful resolves with a cap of 1.
+      __setInMemoryMapCapsForTesting(5000, 1);
+      const r1 = await postResolve({ token: VALID_TOKEN });
+      assert.equal(r1.status, 200);
+      const r2 = await postResolve({ token: FAMILY_TOKEN });
+      assert.equal(r2.status, 200);
+      const dtoSizes = __getInMemoryMapSizesForTesting();
+      assert.equal(
+        dtoSizes.parentPortalDtoCache,
+        1,
+        `L22: DTO cache must hold exactly 1 entry after 2 distinct resolves (cap 1) — caching happens and eviction bounds it (got ${dtoSizes.parentPortalDtoCache})`
+      );
+      __setInMemoryMapCapsForTesting(5000, 1000);
+      console.log(`✅ [L22] Rate-limit bucket map stayed bounded at ${sizes.homeworkRateLimitBuckets} entries after 20 distinct IPs (cap 5); DTO cache stayed at ${dtoSizes.parentPortalDtoCache} after 2 resolves (cap 1)`);
     }
 
     console.log('\n🎉 ALL PARENT PORTAL RESOLVE TESTS PASSED!');

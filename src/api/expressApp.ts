@@ -51,6 +51,15 @@ import {
 } from '../shared/parentPortalTypes.js';
 import type { HomeworkLinkedRecording } from '../shared/homeworkTypes.js';
 import { getFamilyStudentIds } from '../shared/parentPortalToken.js';
+import {
+  buildDailymotionEmbedUrl,
+  getCompleteProviderUrls,
+  getProviderMirror,
+  loadRecordingMirrors,
+  resolveMirrorPrimaryProvider,
+  resolveRecordingUrlWithMirror
+} from '../shared/recordingMirrorCore.js';
+import { parseMirrorSettings } from '../shared/mirrorSettingsCore.js';
 
 const app = express();
 // Trust exactly ONE proxy hop (the Vercel edge). With this, Express's req.ip
@@ -112,6 +121,59 @@ app.use((req, res, next) => {
 const homeworkRateLimitBuckets = new Map<string, number[]>();
 let homeworkRateLimitMaxRequests = 600;
 let homeworkRateLimitWindowMs = 60 * 1000;
+// L22: the in-memory rate-limit maps and the portal DTO cache grow forever
+// per serverless instance — entries are filtered on access but never
+// deleted, so one-off IPs/tokens accumulate without bound. Each map is
+// capped: once it passes the cap, expired entries are swept and the
+// oldest-inserted keys are evicted. The caps are generous (far above the
+// real peer/parent population) so eviction only ever drops cold entries.
+let rateLimitBucketMapMaxKeys = 5000;
+let parentPortalDtoCacheMaxEntries = 1000;
+
+/** Test hook: lowers the in-memory map caps so eviction is observable. */
+export function __setInMemoryMapCapsForTesting(maxBucketKeys: number, maxDtoEntries: number): void {
+  rateLimitBucketMapMaxKeys = Math.max(1, maxBucketKeys);
+  parentPortalDtoCacheMaxEntries = Math.max(1, maxDtoEntries);
+  homeworkRateLimitBuckets.clear();
+  parentPortalRateLimitBuckets.clear();
+  checkAnswerAttemptBuckets.clear();
+  parentPortalDtoCache.clear();
+}
+
+/** Test hook: current in-memory map sizes. */
+export function __getInMemoryMapSizesForTesting(): {
+  homeworkRateLimitBuckets: number;
+  parentPortalRateLimitBuckets: number;
+  checkAnswerAttemptBuckets: number;
+  parentPortalDtoCache: number;
+} {
+  return {
+    homeworkRateLimitBuckets: homeworkRateLimitBuckets.size,
+    parentPortalRateLimitBuckets: parentPortalRateLimitBuckets.size,
+    checkAnswerAttemptBuckets: checkAnswerAttemptBuckets.size,
+    parentPortalDtoCache: parentPortalDtoCache.size
+  };
+}
+
+/**
+ * Drops fully-expired buckets, then oldest-inserted keys, until the map
+ * is back under its cap. Only runs when the map is over the cap, so the
+ * per-request cost is a single size comparison in the common case.
+ */
+function evictStaleRateLimitBuckets(map: Map<string, number[]>, cutoffMs: number): void {
+  // L22: the map must stay bounded AT the cap — evicting down to cap-1
+  // makes room for the key the caller is about to insert.
+  if (map.size < rateLimitBucketMapMaxKeys) return;
+  for (const [key, timestamps] of map) {
+    if (!timestamps.some((ts) => ts > cutoffMs)) map.delete(key);
+    if (map.size < rateLimitBucketMapMaxKeys) return;
+  }
+  while (map.size >= rateLimitBucketMapMaxKeys) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
 
 export function __setHomeworkRateLimitForTesting(maxRequests: number, windowMs = 60000): void {
   homeworkRateLimitMaxRequests = Math.max(1, maxRequests);
@@ -123,6 +185,7 @@ export function __setHomeworkRateLimitForTesting(maxRequests: number, windowMs =
 function checkHomeworkRateLimit(bucketKey: string): { allowed: boolean; retryAfterSeconds?: number } {
   const now = Date.now();
   const cutoff = now - homeworkRateLimitWindowMs;
+  evictStaleRateLimitBuckets(homeworkRateLimitBuckets, cutoff);
   const existing = (homeworkRateLimitBuckets.get(bucketKey) || []).filter((ts) => ts > cutoff);
   if (existing.length >= homeworkRateLimitMaxRequests) {
     const oldest = existing[0] || now;
@@ -186,6 +249,7 @@ const PARENT_PORTAL_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 function checkParentPortalRateLimit(bucketKey: string): { allowed: boolean; retryAfterSeconds?: number } {
   const now = Date.now();
   const cutoff = now - PARENT_PORTAL_RATE_LIMIT_WINDOW_MS;
+  evictStaleRateLimitBuckets(parentPortalRateLimitBuckets, cutoff);
   const existing = (parentPortalRateLimitBuckets.get(bucketKey) || []).filter((ts) => ts > cutoff);
   if (existing.length >= PARENT_PORTAL_RATE_LIMIT_MAX) {
     const oldest = existing[0] || now;
@@ -236,6 +300,7 @@ export function __setCheckAnswerAttemptCapForTesting(maxAttempts: number, window
 function checkCheckAnswerAttemptCap(bucketKey: string): { allowed: boolean; retryAfterSeconds?: number } {
   const now = Date.now();
   const cutoff = now - checkAnswerWindowMs;
+  evictStaleRateLimitBuckets(checkAnswerAttemptBuckets, cutoff);
   const existing = (checkAnswerAttemptBuckets.get(bucketKey) || []).filter((ts) => ts > cutoff);
   if (existing.length >= checkAnswerMaxAttemptsPerWindow) {
     const oldest = existing[0] || now;
@@ -1486,6 +1551,25 @@ const PARENT_PORTAL_NOT_FOUND = { error: 'الرابط غير موجود أو ت
 const PARENT_PORTAL_DTO_CACHE_TTL_MS = 45 * 1000;
 const parentPortalDtoCache = new Map<string, { dto: ParentPortalDto; cachedAtMs: number }>();
 
+/**
+ * L22: bounds the portal DTO cache. Expired entries are swept first,
+ * then the oldest-inserted entries are evicted until the cache is back
+ * under its cap. Only runs when the cache is at/over the cap.
+ */
+function evictStaleDtoCacheEntries(): void {
+  if (parentPortalDtoCache.size < parentPortalDtoCacheMaxEntries) return;
+  const now = Date.now();
+  for (const [key, entry] of parentPortalDtoCache) {
+    if (now - entry.cachedAtMs >= PARENT_PORTAL_DTO_CACHE_TTL_MS) parentPortalDtoCache.delete(key);
+    if (parentPortalDtoCache.size < parentPortalDtoCacheMaxEntries) return;
+  }
+  while (parentPortalDtoCache.size >= parentPortalDtoCacheMaxEntries) {
+    const oldestKey = parentPortalDtoCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    parentPortalDtoCache.delete(oldestKey);
+  }
+}
+
 app.post('/api/parent/resolve', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   res.setHeader('Pragma', 'no-cache');
@@ -1555,6 +1639,7 @@ app.post('/api/parent/resolve', async (req, res) => {
   const targetStudentId = requestedStudentId || familyIds[0];
   try {
     const dto = await buildParentPortalDto(targetStudentId, resolved.doc.ownerUid);
+    evictStaleDtoCacheEntries();
     parentPortalDtoCache.set(cacheKey, { dto: JSON.parse(JSON.stringify(dto)), cachedAtMs: Date.now() });
     return res.json(dto);
   } catch (err) {
@@ -1672,22 +1757,48 @@ export function sortParentPaymentNotices(
   });
 }
 
+/**
+ * M30 (2026-12-06): fetch ALL of one teacher's payment-notice docs.
+ * The old `.limit(100)` with no orderBy silently dropped everything past
+ * the first 100 docs in arbitrary order — unhandled notices were crowded
+ * out by handled ones, and the dedupe check could miss a live notice.
+ * Pages of 500 by document ID (orderBy '__name__' + startAfter cursors)
+ * keep the single-field query (no composite index needed) and return
+ * every doc; callers filter/sort in code as before.
+ */
+export async function listAllParentPaymentNoticesForOwner(
+  ownerUid: string
+): Promise<Array<{ id: string; data: any }>> {
+  const db = getAuthoritativeFirestore();
+  const out: Array<{ id: string; data: any }> = [];
+  let cursor: any = null;
+  for (;;) {
+    let q: any = db
+      .collection(PARENT_PAYMENT_NOTICES_COLLECTION)
+      .where('ownerUid', '==', String(ownerUid).trim())
+      .orderBy('__name__')
+      .limit(500);
+    if (cursor) q = q.startAfter(cursor);
+    const snap = await q.get();
+    const docs = snap.docs || [];
+    for (const d of docs) out.push({ id: d.id, data: d.data() || {} });
+    if (docs.length < 500) break;
+    cursor = docs[docs.length - 1];
+  }
+  return out;
+}
+
 /** Unhandled notices of ONE student (dedupe check for confirm-payment). */
 async function listUnhandledParentPaymentNotices(
   ownerUid: string,
   studentId: string
 ): Promise<ParentPaymentNotice[]> {
-  const db = getAuthoritativeFirestore();
-  // Single-field query (ownerUid) + in-code filter: no composite index
-  // needed (same pattern as listSubmissionsByStudentId in firebaseAdmin).
-  const snap = await db
-    .collection(PARENT_PAYMENT_NOTICES_COLLECTION)
-    .where('ownerUid', '==', String(ownerUid).trim())
-    .limit(100)
-    .get();
+  // M30: paginated full fetch — the dedupe check must see every live
+  // notice, never just the first 100 docs.
+  const docs = await listAllParentPaymentNoticesForOwner(ownerUid);
   const out: ParentPaymentNotice[] = [];
-  for (const d of snap.docs || []) {
-    const n = normalizeParentPaymentNotice({ ...(d.data() || {}), id: d.id });
+  for (const d of docs) {
+    const n = normalizeParentPaymentNotice({ ...d.data, id: d.id });
     if (n && !n.handled && n.studentId === String(studentId).trim()) out.push(n);
   }
   return out;
@@ -1799,15 +1910,12 @@ app.get('/api/parent/payment-notices', async (req, res) => {
   }
   const ownerUid = verification.payload.sub;
   try {
-    const db = getAuthoritativeFirestore();
-    const snap = await db
-      .collection(PARENT_PAYMENT_NOTICES_COLLECTION)
-      .where('ownerUid', '==', ownerUid)
-      .limit(100)
-      .get();
+    // M30: paginated full fetch — the teacher list must see every notice,
+    // never just the first 100 docs in arbitrary order.
+    const docs = await listAllParentPaymentNoticesForOwner(ownerUid);
     const notices: ParentPaymentNotice[] = [];
-    for (const d of snap.docs || []) {
-      const n = normalizeParentPaymentNotice({ ...(d.data() || {}), id: d.id });
+    for (const d of docs) {
+      const n = normalizeParentPaymentNotice({ ...d.data, id: d.id });
       if (n) notices.push(n);
     }
     return res.json({ notices: sortParentPaymentNotices(notices) });
@@ -1819,9 +1927,12 @@ app.get('/api/parent/payment-notices', async (req, res) => {
   }
 });
 
-// Teacher-side: mark ONE notice handled. Dismiss ONLY — this flips `handled`
-// on the notice doc and touches NO payment or finance record; Abdo records
-// the payment himself.
+// Teacher-side: mark ONE notice handled. Dismiss ONLY — this DELETES the
+// notice doc and touches NO payment or finance record; Abdo records the
+// payment himself. M30 (2026-12-06): handled docs used to be kept forever
+// (handled=true), accumulating until the 100-doc list cap crowded live
+// notices out. The teacher UI shows unhandled only, so a handled notice
+// has no reader left — deleting it is the dismiss.
 app.post('/api/parent/payment-notices/:id/handle', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   const authHeader = String(req.headers.authorization || '');
@@ -1859,11 +1970,7 @@ app.post('/api/parent/payment-notices/:id/handle', async (req, res) => {
         error: "Forbidden: Notice belongs to another teacher account"
       });
     }
-    await ref.set({
-      ...raw,
-      handled: true,
-      handledAt: new Date().toISOString()
-    });
+    await ref.delete();
     return res.json({ success: true, id: noticeId });
   } catch (err: any) {
     return res.status(err?.status || 500).json({
@@ -2062,15 +2169,87 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       Number(snapAny.homeworkCompletion.done) <= Number(snapAny.homeworkCompletion.total)
         ? { done: Number(snapAny.homeworkCompletion.done), total: Number(snapAny.homeworkCompletion.total) }
         : null;
+    // R1-2 (2026-12-06): the DTO used to carry only {date, title, url,
+    // telegramUrl} — the per-provider mirror URLs were dropped here, so
+    // the Server 1 / Server 2 / Grain buttons could never render in the
+    // portal. The map now carries ALL SIX fields: url, grainUrl,
+    // youtubeUrl, dailymotionUrl, dailymotionEmbedUrl, telegramUrl.
+    // R1-28: cap 20 (was 5) — the portal page shows 5 + a show-all toggle.
     dto.recordings = (Array.isArray(snapAny.recordings) ? snapAny.recordings : [])
-      .slice(0, 5)
+      .slice(0, 20)
       .map((r: any) => ({
         date: String(r?.date || ''),
         title: String(r?.title || ''),
         url: String(r?.url || ''),
-        telegramUrl: String(r?.telegramUrl || '')
+        grainUrl: String(r?.grainUrl || ''),
+        youtubeUrl: String(r?.youtubeUrl || ''),
+        dailymotionUrl: String(r?.dailymotionUrl || ''),
+        dailymotionEmbedUrl: String(r?.dailymotionEmbedUrl || ''),
+        telegramUrl: String(r?.telegramUrl || ''),
+        grainRecordingId: String(r?.grainRecordingId || '')
       }))
       .filter((r: any) => r.date && r.title && /^https?:\/\//i.test(r.url));
+
+    // R1-13 (2026-12-06): resolve the CURRENT mirror state live at
+    // request time, so a mirror the runner completed after the last
+    // teacher publish still reaches parents on their next visit — no
+    // manual "update all" needed. The snapshot URLs stay the fallback
+    // when the live read fails or a recording has no mirror doc (the
+    // overlay only rewrites entries with a live complete mirror).
+    const liveMirrorIds = [
+      ...new Set(
+        (dto.recordings as any[])
+          .map((r) => String(r.grainRecordingId || ''))
+          .filter(Boolean)
+      )
+    ];
+    if (liveMirrorIds.length > 0) {
+      try {
+        const liveDb = getAuthoritativeFirestore();
+        const liveMirrors = await loadRecordingMirrors(liveMirrorIds, async (id) => {
+          const mSnap = await liveDb.collection('recording_mirrors').doc(id).get();
+          return mSnap.exists ? mSnap.data() : null;
+        });
+        let livePrimary: 'youtube' | 'dailymotion' = 'dailymotion';
+        let livePlayerId: string | undefined;
+        try {
+          const sSnap = await liveDb.collection('mirror_settings').doc('provider').get();
+          const settings = parseMirrorSettings(sSnap.exists ? sSnap.data() : null);
+          livePrimary = resolveMirrorPrimaryProvider(settings.provider);
+          livePlayerId = settings.dailymotionPlayerId || undefined;
+        } catch {
+          // Defaults stand — the overlay still applies the live mirrors.
+        }
+        for (const rec of dto.recordings as any[]) {
+          const gid = String(rec.grainRecordingId || '');
+          const mirror = gid ? liveMirrors.get(gid) : undefined;
+          if (!mirror) continue;
+          const urls = getCompleteProviderUrls(mirror);
+          const dm = getProviderMirror(mirror, 'dailymotion');
+          const dmPrivateId =
+            dm?.privateId ||
+            (urls.dailymotion
+              ? urls.dailymotion.split('/video/')[1]?.split(/[?#/]/)[0] || ''
+              : '');
+          rec.url = resolveRecordingUrlWithMirror({
+            currentUrl: rec.url,
+            grainRecordingUrl: rec.grainUrl,
+            grainRecordingId: gid,
+            mirrors: liveMirrors,
+            primaryProvider: livePrimary
+          });
+          rec.youtubeUrl = urls.youtube || '';
+          rec.dailymotionUrl = urls.dailymotion || '';
+          rec.telegramUrl = urls.telegram || '';
+          rec.dailymotionEmbedUrl =
+            dm && livePlayerId ? buildDailymotionEmbedUrl(livePlayerId, dmPrivateId) : '';
+        }
+      } catch (err) {
+        console.warn('Parent portal live-mirror overlay failed:', err);
+      }
+    }
+    // The Grain id served its server-side purpose — never expose it.
+    for (const rec of dto.recordings as any[]) delete rec.grainRecordingId;
   }
 
   // Homework rows: snapshot rows first (they carry the written text), keyed
@@ -2227,7 +2406,14 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     }
   }
 
-  dto.homework = [...rowsByAssignmentId.values(), ...openRows];
+  // R1-18 (2026-12-06): newest first. Snapshot rows used to come first
+  // (in snapshot order) with live unlinked assignments appended AFTER
+  // them — so the newest homework (a live assignment not yet in any
+  // snapshot) sat last, hidden behind "show all" until the next publish
+  // moved it into the snapshot. Date desc, undated rows last.
+  dto.homework = [...rowsByAssignmentId.values(), ...openRows].sort((a, b) =>
+    String(b.date || '').localeCompare(String(a.date || ''))
+  );
 
   return dto;
 }

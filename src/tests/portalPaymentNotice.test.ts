@@ -501,10 +501,11 @@ async function runPortalPaymentNoticeTests() {
         'marking handled must not touch any payment record'
       );
       const after = await listNoticesForTeacher1();
+      // M30 (2026-12-06): a handled notice is DELETED, not kept — the
+      // teacher UI shows unhandled only, and kept handled docs used to
+      // accumulate until the list cap crowded live notices out.
       const handled = after.find((x: any) => x.id === judy.id);
-      assert.ok(handled, 'handled notice stays listed');
-      assert.equal(handled.handled, true);
-      assert.ok(handled.handledAt, 'handledAt is stamped');
+      assert.equal(handled, undefined, 'M30: a handled notice is deleted from the list, not kept as handled=true');
       assert.equal(after.filter((x: any) => !x.handled).length, 1, 'only the stu_3 notice is still open');
       console.log('✅ [B6-E2] Handle dismisses only — other teacher 403, unknown id 404');
     }
@@ -515,8 +516,53 @@ async function runPortalPaymentNoticeTests() {
       assert.equal(res.status, 200);
       const notices = await listNoticesForTeacher1();
       assert.equal(notices.filter((x: any) => !x.handled).length, 2, 'a handled notice does not block a new confirm');
-      assert.equal(notices.length, 3, 'two stu_1 notices (one handled, one open) + one stu_3 notice');
+      // M30: the handled one was deleted, so only 2 docs remain (one open
+      // stu_1 notice + one stu_3 notice) — not 3.
+      assert.equal(notices.length, 2, 'M30: handled notice deleted; one open stu_1 + one stu_3 remain');
       console.log('✅ [B6-E3] Re-confirm after handling files a fresh notice');
+    }
+
+    console.log('Testing [M30] Teacher list paginates past 100 docs — no notice is crowded out...');
+    {
+      // Fresh owner, isolated from the teacher_1 notices above. Seed 149
+      // handled docs first, then ONE unhandled notice last: under the old
+      // .limit(100) the list stopped at 100 docs and never saw it.
+      const owner = 'teacher_m30';
+      const coll = inMemDb.collection('parent_payment_notices');
+      for (let i = 0; i < 149; i++) {
+        await coll.doc(`m30_handled_${String(i).padStart(3, '0')}`).set({
+          ownerUid: owner,
+          studentId: 'stu_m30',
+          studentName: 'M30 Student',
+          parentName: 'Parent',
+          amountDue: 0,
+          paymentStatus: 'pending',
+          createdAt: '2026-11-28T10:00:00.000Z',
+          handled: true,
+          handledAt: '2026-11-28T11:00:00.000Z'
+        });
+      }
+      await coll.doc('m30_live_zzz').set({
+        ownerUid: owner,
+        studentId: 'stu_m30',
+        studentName: 'M30 Student',
+        parentName: 'Parent',
+        amountDue: 200,
+        paymentStatus: 'pending',
+        createdAt: '2026-11-28T12:00:00.000Z',
+        handled: false,
+        handledAt: null
+      });
+      const listRes = await getNotices(makeTestBearerToken(owner));
+      assert.equal(listRes.status, 200);
+      const body: any = await listRes.json();
+      assert.equal(body.notices.length, 150, 'M30: the list must return all 150 docs, not the first 100');
+      const live = body.notices.find((x: any) => x.id === 'm30_live_zzz');
+      assert.ok(live, 'M30: the unhandled notice seeded last must be visible');
+      assert.equal(live.handled, false);
+      // Unhandled-first sort still holds with the full set.
+      assert.equal(body.notices[0].id, 'm30_live_zzz', 'M30: the unhandled notice sorts first');
+      console.log('✅ [M30] Teacher list paginates past 100 docs — no notice is crowded out');
     }
 
     console.log('\n🎉 ALL PORTAL PAYMENT NOTICE TESTS PASSED!');

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   executeTeacherCommand,
   validateLearningSetInput,
@@ -1780,11 +1782,30 @@ await check('prepare_parent_reports: queues one report per student, sends nothin
   });
   const res = await executeTeacherCommand(makeCmd('prepare_parent_reports', { groupId: 'g1', date: '2026-12-04' }), ctx);
   assert.equal(res.ok, true);
-  // Dedupe: same 4 students across 2 lessons on the same day -> 4 entries.
-  assert.equal(spies.enqueue.length, 4);
+  // M3 (2026-12-06): same 4 students across 2 lessons on the same day ->
+  // 8 entries (one report PER lesson, not one per student per day).
+  assert.equal(spies.enqueue.length, 8);
   assert.equal(spies.enqueue[0].kind, 'parent_report');
-  assert.match(res.message, /4/);
+  assert.match(res.message, /8/);
   assert.match(res.message, /لم يُرسل/);
+});
+
+await check('prepare_parent_reports: a student with two lessons the same day gets both reports (M3)', async () => {
+  const { ctx, spies } = makeCtx({
+    lessons: [
+      makeLesson({ id: 'l1', date: '2026-12-04', groupId: 'g1', status: 'scheduled' }),
+      makeLesson({ id: 'l4', date: '2026-12-04', groupId: 'g1', status: 'scheduled', time: '17:00' }),
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('prepare_parent_reports', { groupId: 'g1', date: '2026-12-04' }), ctx);
+  assert.equal(res.ok, true);
+  const s1Entries = spies.enqueue.filter((e) => e.studentId === 's1');
+  assert.equal(s1Entries.length, 2, 'M3: student s1 must get a report for each of the two lessons');
+  assert.deepEqual(
+    s1Entries.map((e) => e.lessonId).sort(),
+    ['l1', 'l4'],
+    'M3: the two reports are for the two different lessons'
+  );
 });
 
 await check('prepare_parent_reports: already-queued reports are skipped, not re-queued (G1-A)', async () => {
@@ -1800,8 +1821,10 @@ await check('prepare_parent_reports: already-queued reports are skipped, not re-
   });
   const res = await executeTeacherCommand(makeCmd('prepare_parent_reports', { groupId: 'g1', date: '2026-12-04' }), ctx);
   assert.equal(res.ok, true);
-  assert.equal(spies.enqueue.length, 2);
-  assert.deepEqual(spies.enqueue.map((e) => e.studentId).sort(), ['s3', 's4']);
+  // M3: the two already-queued (s1/l1, s2/l1) are skipped, but s1/s2 still
+  // get their l4 reports and s3/s4 get both lessons' reports -> 6 new.
+  assert.equal(spies.enqueue.length, 6);
+  assert.deepEqual(spies.enqueue.map((e) => e.studentId).sort(), ['s1', 's2', 's3', 's3', 's4', 's4']);
   assert.match(res.message, /تم تخطي 2 تقريراً/);
 });
 
@@ -3048,9 +3071,50 @@ await check('publish_portal_snapshot: publish failure is honest, unknown student
   assert.equal(failed.ok, false);
   assert.ok(failed.message.includes('تعذّر'));
   assert.equal(spies.publishedSnapshots.length, 1);
+  // R1-19: the failure message promises an automatic retry — the retry
+  // must actually be requested (publisher hook pass + its 60s retry).
+  assert.equal(spies.republish.length, 1, 'R1-19: a failed single publish must request a republish pass');
+  assert.ok(failed.message.includes('سيُعاد تلقائياً'), 'R1-19: the message still promises the retry');
   const unknown = await executeTeacherCommand(makeCmd('publish_portal_snapshot', { studentId: 'ghost' }), ctx);
   assert.equal(unknown.ok, false);
   assert.ok(unknown.message.includes('غير موجود'));
+  // No republish for a refusal (nothing to retry — the student does not exist).
+  assert.equal(spies.republish.length, 1, 'R1-19: an unknown-student refusal must not request a republish');
+});
+
+await check('publish_portal_snapshot: success requests NO republish; bulk failure does (R1-19)', async () => {
+  const { ctx, spies } = makeCtx();
+  const ok = await executeTeacherCommand(makeCmd('publish_portal_snapshot', { studentId: 's1' }), ctx);
+  assert.equal(ok.ok, true);
+  assert.equal(spies.republish.length, 0, 'R1-19: a successful publish needs no retry pass');
+  const { ctx: ctx2, spies: spies2 } = makeCtx({ publishFails: true });
+  const bulkFailed = await executeTeacherCommand(makeCmd('publish_portal_snapshot', { all: true }), ctx2);
+  assert.equal(bulkFailed.ok, false);
+  assert.equal(spies2.republish.length, 1, 'R1-19: a failed bulk publish must request a republish pass');
+});
+
+await check('publish_portal_snapshot: the UI sites request the retry they promise (R1-19)', async () => {
+  // Source pins: each manual publish flow that tells the teacher the
+  // publish "will retry automatically" must actually call
+  // requestPortalRepublish() on failure — otherwise the promise is false.
+  const profileSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'StudentProfileModal.tsx'), 'utf8');
+  assert.ok(
+    profileSrc.includes("if (!published) requestPortalRepublish();"),
+    'R1-19: StudentProfileModal create-link failure must request a republish'
+  );
+  assert.ok(
+    profileSrc.includes("if (!ok) requestPortalRepublish();"),
+    'R1-19: StudentProfileModal update-now failure must request a republish'
+  );
+  const mgmtSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'pages', 'ParentPortalManagementPage.tsx'), 'utf8');
+  assert.ok(
+    mgmtSrc.includes("if (!ok) requestPortalRepublish();"),
+    'R1-19: management-page single update failure must request a republish'
+  );
+  assert.ok(
+    mgmtSrc.includes("if (result.failed > 0 || result.stoppedEarly) requestPortalRepublish();"),
+    'R1-19: management-page bulk failure must request a republish'
+  );
 });
 
 await check('publish_portal_snapshot: all publishes every linked student, skips the token-less', async () => {
@@ -4306,6 +4370,42 @@ await check('MCP8 certificate: supplied certificateName is used and saved on the
   assert.ok(
     spies.updateStudent.some((u) => u.id === 's2' && (u.updates as { certificateName?: string }).certificateName === 'Sara Ali'),
   );
+});
+
+// M2: double-approve must not create a duplicate set. A re-run of the
+// same command reuses the set it already created (found via the
+// createdByCommandId stamp), so the real saver (upsert by id) stores one
+// set. The id itself stays the app's own random scheme (Gap 9) — the
+// test fake does not upsert into `sets`, so the saved set is pushed in
+// manually to simulate the real saver's upsert before the re-run.
+await check('M2: create_learning_set executed twice with the same command id saves one set id', async () => {
+  const { ctx, spies, sets } = makeCtx({});
+  const payload = { title: 'Test', type: 'vocab', level: 'A1', words: [{ de: 'die Katze', ar: 'القطة' }] };
+  const res1 = await executeTeacherCommand(makeCmd('create_learning_set', payload), ctx);
+  assert.equal(res1.ok, true);
+  assert.equal(spies.saveLernstudioSet.length, 1);
+  assert.equal(spies.saveLernstudioSet[0].createdByCommandId, 'cmd_create_learning_set');
+  assert.ok(spies.saveLernstudioSet[0].id.startsWith('set_'));
+  assert.ok(!spies.saveLernstudioSet[0].id.startsWith('set_mcp_'));
+  sets.push(spies.saveLernstudioSet[0]);
+  const res2 = await executeTeacherCommand(makeCmd('create_learning_set', payload), ctx);
+  assert.equal(res2.ok, true);
+  assert.equal(spies.saveLernstudioSet.length, 2, 'both executions save');
+  assert.equal(spies.saveLernstudioSet[0].id, spies.saveLernstudioSet[1].id, 'M2: same command id must reuse the set it already created');
+});
+
+await check('M2: create_set executed twice with the same command id saves one set id', async () => {
+  const { ctx, spies, sets } = makeCtx({});
+  const payload = { name: 'حيوانات', lesson: 'Tiere', grade: 'Grade 3' };
+  const res1 = await executeTeacherCommand(makeCmd('create_set', payload), ctx);
+  assert.equal(res1.ok, true);
+  assert.equal(spies.saveLernstudioSet.length, 1);
+  assert.equal(spies.saveLernstudioSet[0].createdByCommandId, 'cmd_create_set');
+  sets.push(spies.saveLernstudioSet[0]);
+  const res2 = await executeTeacherCommand(makeCmd('create_set', payload), ctx);
+  assert.equal(res2.ok, true);
+  assert.equal(spies.saveLernstudioSet.length, 2, 'both executions save');
+  assert.equal(spies.saveLernstudioSet[0].id, spies.saveLernstudioSet[1].id, 'M2: same command id must reuse the set it already created');
 });
 
 console.log(`✅ All Teacher Command Executors Unit Tests Passed Successfully! (${passed} checks)`);

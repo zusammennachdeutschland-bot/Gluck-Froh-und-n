@@ -786,6 +786,21 @@ async function runZoomGrainV2Tests() {
 
     assert.equal(redactZoomSecrets('Error https://zoom.us/s/1?zak=abc123SECRET').includes('abc123SECRET'), false);
 
+    // L14: the sanitizer must recurse into arrays — it used to pass array
+    // values through verbatim, leaking secrets nested in array items.
+    const dirtyArrayRecord = sanitizeZoomRecordForStorage({
+      id: 'rec_l14',
+      participants: [
+        { name: 'Alice', startUrl: 'https://zoom.us/s/1?zak=LEAKED_ZAK' },
+        'note https://zoom.us/s/2?zak=LEAKED_ZAK2'
+      ],
+      nested: { deep: [{ clientSecret: 'LEAKED_SECRET' }] }
+    } as any);
+    assert.equal((dirtyArrayRecord as any).participants[0].startUrl, undefined, 'L14: secret keys inside array objects are dropped');
+    assert.equal((dirtyArrayRecord as any).participants[0].name, 'Alice');
+    assert.equal(JSON.stringify(dirtyArrayRecord).includes('LEAKED_ZAK'), false, 'L14: secrets inside array strings are redacted');
+    assert.equal(JSON.stringify(dirtyArrayRecord).includes('LEAKED_SECRET'), false, 'L14: secrets inside nested arrays are dropped');
+
     // Verify backup sanitization & Firestore partitioning include new collections cleanly & strip secrets
     const backupCheck = validateAndSanitizeBackupPayload({
       timestamp: new Date().toISOString(),

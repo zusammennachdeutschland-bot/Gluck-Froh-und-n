@@ -253,6 +253,65 @@ export function resolveSavedReportHomework(args: {
   };
 }
 
+export interface LessonReportDraftContent {
+  attendance?: AttendanceStatus;
+  studentAttendance?: Record<string, AttendanceStatus>;
+  homeworkStatus?: HomeworkStatus;
+  homeworkTitle?: string;
+  homeworkDescription?: string;
+  quizScore?: number;
+  examScore?: number;
+  participationScore?: number;
+  teacherNotes?: string;
+  lessonWhatWasTaught?: string;
+  lessonNextHomework?: string;
+  onlineHomeworkAssignmentId?: string;
+  onlineHomeworkShortId?: string;
+  onlineHomeworkTitle?: string;
+  lessonPreviousHomework?: string;
+  previousHomeworkCleared?: boolean;
+  lessonRecordingLink?: string;
+  lessonRecordingLink2?: string;
+  studentHomeworkDone?: Record<string, 'yes' | 'no' | 'none'>;
+  studentDictationGrade?: Record<string, number>;
+  studentExamGrade?: Record<string, number>;
+  studentHomeworkGrade?: Record<string, number>;
+  studentNotes?: Record<string, string>;
+  studentPerformance?: Record<string, StudentSessionPerformance>;
+}
+
+/**
+ * R1-8 (2026-12-06): whether the in-progress report holds anything worth
+ * auto-saving as a draft. The old gate only looked at TEXT fields, so a
+ * report where the teacher had marked attendance / grades / scores but
+ * written no text was never drafted — closing the modal wiped it, and
+ * reopening re-initialized everything from the saved lesson.
+ * Non-default values count as content: any non-'present' attendance, any
+ * per-student map entry, any score > 0, a changed homework status, or an
+ * explicitly cleared previous-homework field. All-defaults (a freshly
+ * opened, untouched form) is NOT content, so opening a lesson never
+ * writes a draft over nothing.
+ */
+export function hasReportDraftContent(s: LessonReportDraftContent): boolean {
+  const hasText = (v?: string) => typeof v === 'string' && v.trim().length > 0;
+  if (
+    hasText(s.lessonWhatWasTaught) || hasText(s.lessonNextHomework) ||
+    hasText(s.onlineHomeworkAssignmentId) || hasText(s.onlineHomeworkShortId) ||
+    hasText(s.onlineHomeworkTitle) || hasText(s.lessonPreviousHomework) ||
+    hasText(s.lessonRecordingLink) || hasText(s.lessonRecordingLink2) ||
+    hasText(s.teacherNotes) || hasText(s.homeworkTitle) || hasText(s.homeworkDescription)
+  ) return true;
+  if (s.attendance && s.attendance !== 'present') return true;
+  if (s.studentAttendance && Object.values(s.studentAttendance).some((a) => a !== 'present')) return true;
+  if (s.homeworkStatus && s.homeworkStatus !== 'assigned') return true;
+  if ((s.quizScore || 0) > 0 || (s.examScore || 0) > 0 || (s.participationScore || 0) > 0) return true;
+  if (s.previousHomeworkCleared) return true;
+  for (const m of [s.studentHomeworkDone, s.studentDictationGrade, s.studentExamGrade, s.studentHomeworkGrade, s.studentNotes, s.studentPerformance]) {
+    if (m && Object.keys(m).length > 0) return true;
+  }
+  return false;
+}
+
 export const LessonControlModal: React.FC = () => {
   const { 
     selectedLesson, 
@@ -700,8 +759,16 @@ export const LessonControlModal: React.FC = () => {
   }, [selectedLesson?.id]);
 
   // Auto-save report draft as teacher types
+  // R1-8: the gate is hasReportDraftContent — attendance, grades and
+  // scores count as content too, not just written text.
   useEffect(() => {
-    if (selectedLesson && (lessonWhatWasTaught || lessonNextHomework || onlineHomeworkAssignmentId || lessonPreviousHomework || lessonRecordingLink || lessonRecordingLink2 || teacherNotes || homeworkTitle || homeworkDescription)) {
+    if (selectedLesson && hasReportDraftContent({
+      attendance, studentAttendance, homeworkStatus, homeworkTitle, homeworkDescription,
+      quizScore, examScore, participationScore, teacherNotes,
+      lessonWhatWasTaught, lessonNextHomework, onlineHomeworkAssignmentId, onlineHomeworkShortId, onlineHomeworkTitle,
+      lessonPreviousHomework, previousHomeworkCleared, lessonRecordingLink, lessonRecordingLink2,
+      studentHomeworkDone, studentDictationGrade, studentExamGrade, studentHomeworkGrade, studentNotes, studentPerformance
+    })) {
       storage.setItem(`dl_draft_report_${selectedLesson.id}`, {
         attendance, studentAttendance, homeworkStatus, homeworkTitle, homeworkDescription,
         quizScore, examScore, participationScore, teacherNotes,
@@ -807,10 +874,21 @@ export const LessonControlModal: React.FC = () => {
     || (selectedLesson.groupName ? groups.find(g => typeof g.name === 'string' && g.name.trim().toLowerCase() === selectedLesson.groupName.trim().toLowerCase()) : undefined)
     || (safeLessonTitleLower ? groups.find(g => typeof g.name === 'string' && g.name.trim() && safeLessonTitleLower.includes(g.name.toLowerCase())) : undefined)
     || (safeCleanLessonTitleLower ? groups.find(g => typeof g.name === 'string' && g.name.trim() && g.name.toLowerCase().includes(safeCleanLessonTitleLower)) : undefined);
+  // R1-7: effective online-ness — a GROUP lesson is online only when BOTH
+  // the lesson and its group are online. A lesson mistyped 'online' for an
+  // offline group (e.g. created before the quick-start modal learned the
+  // group's type) must never show Grain/Zoom UI. A genuinely online 1-on-1
+  // (a studentId is set, even for a student of an offline group) keeps it.
+  // R1-7: named distinctly from the pre-existing isGroupLesson below
+  // (line ~1129, broader: any lesson of a multi-student group). This one
+  // is the narrow scope check — a groupId with no single student targeted.
+  const isUntargetedGroupLesson = Boolean(selectedLesson.groupId && !selectedLesson.studentId);
+  const isEffectivelyOnline =
+    selectedLesson.type === 'online' && !(isUntargetedGroupLesson && targetGroup?.type === 'offline');
   // v2 redesign: the Zoom link is never typed — it comes from the single
   // source of truth (the synced Zoom session). Computed once here and reused
   // by the actions grid, the Grain panel and the save path.
-  const canonicalZoomStatus = selectedLesson.type === 'online'
+  const canonicalZoomStatus = isEffectivelyOnline
     ? resolveCanonicalZoomLinkStatus({ group: targetGroup, lesson: selectedLesson, groupWeeklySessions })
     : null;
   const isPerLessonGroup = Boolean(
@@ -855,13 +933,14 @@ export const LessonControlModal: React.FC = () => {
     cycleTotalSessions
   });
 
+  // R1-6 (2026-12-06): the collection fee for ONE lesson is always the
+  // per-lesson share — never the full bundle price. The old bundle branch
+  // returned amountDue (e.g. 2400 for a 4-lesson package), so one tap on
+  // one lesson settled the whole package at full price.
   const getCollectionFeeForStudent = (st?: Student): number => {
     if (!st) return selectedLesson.amountDue || 0;
     const stPricing = getStudentCyclePricing(st, targetGroup);
-    if (isPerLessonGroup || stPricing.cycleLength <= 1) {
-      return stPricing.pricePerSession || 0;
-    }
-    return stPricing.amountDue || (stPricing.pricePerSession ? stPricing.pricePerSession * cycleTotalSessions : 0);
+    return stPricing.pricePerSession || 0;
   };
 
   const handleUpdateSessionNumber = (newNumber: number) => {
@@ -870,7 +949,14 @@ export const LessonControlModal: React.FC = () => {
     setCustomSessionNumber(clampedNumber);
 
     // Save in-progress draft immediately so user inputs are never lost
-    if (lessonWhatWasTaught || lessonNextHomework || onlineHomeworkAssignmentId || lessonPreviousHomework) {
+    // R1-8: same hasReportDraftContent gate as the auto-save effect.
+    if (hasReportDraftContent({
+      attendance, studentAttendance, homeworkStatus, homeworkTitle, homeworkDescription,
+      quizScore, examScore, participationScore, teacherNotes,
+      lessonWhatWasTaught, lessonNextHomework, onlineHomeworkAssignmentId, onlineHomeworkShortId, onlineHomeworkTitle,
+      lessonPreviousHomework, previousHomeworkCleared, lessonRecordingLink, lessonRecordingLink2,
+      studentHomeworkDone, studentDictationGrade, studentExamGrade, studentHomeworkGrade, studentNotes, studentPerformance
+    })) {
       storage.setItem(`dl_draft_report_${selectedLesson.id}`, {
         attendance, studentAttendance, homeworkStatus, homeworkTitle, homeworkDescription,
         quizScore, examScore, participationScore, teacherNotes: lessonWhatWasTaught || teacherNotes,
@@ -908,7 +994,10 @@ export const LessonControlModal: React.FC = () => {
       // default paid.
       setIsLessonPaid(resolveEffectiveLessonPaid(selectedLesson, activeLessonStudents.map((st) => st.id), activeLessonStudents.some((st) => getCollectionFeeForStudent(st) > 0)));
       const pricing = targetStudent ? getStudentCyclePricing(targetStudent, targetGroup) : null;
-      const defaultAmt = selectedLesson.amountPaid || selectedLesson.amountDue || pricing?.amountDue || pricing?.pricePerSession || 0;
+      // R1-6 (2026-12-06): the input default is the per-lesson share —
+      // the old `pricing?.amountDue` default pre-filled the FULL bundle
+      // price for one lesson.
+      const defaultAmt = selectedLesson.amountPaid || selectedLesson.amountDue || pricing?.pricePerSession || 0;
       setPaymentAmountInput(defaultAmt);
       if (targetGroup?.defaultFinanceAccountId && financeAccounts.some(a => a.id === targetGroup.defaultFinanceAccountId && !a.deleted)) {
         setSelectedReceivingAccountId(targetGroup.defaultFinanceAccountId);
@@ -1653,13 +1742,13 @@ export const LessonControlModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setShowLessonReminderModal(true)}
-                  className={`bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-2 px-2.5 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs min-w-0 ${selectedLesson.type !== 'online' || !canonicalZoomStatus?.url ? 'col-span-2' : ''}`}
+                  className={`bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-2 px-2.5 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs min-w-0 ${!isEffectivelyOnline || !canonicalZoomStatus?.url ? 'col-span-2' : ''}`}
                 >
                   <Send className="w-3.5 h-3.5 fill-white shrink-0" />
                   <span className="truncate">{t('auto_send_lesson_reminder')}</span>
                 </button>
 
-                {selectedLesson.type === 'online' && canonicalZoomStatus?.url ? (
+                {isEffectivelyOnline && canonicalZoomStatus?.url ? (
                   <a
                     href={canonicalZoomStatus.url}
                     target="_blank"
@@ -1670,7 +1759,7 @@ export const LessonControlModal: React.FC = () => {
                     <span className="truncate">{t('auto_open_zoom_link')}</span>
                     <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
                   </a>
-                ) : selectedLesson.type === 'online' ? (
+                ) : isEffectivelyOnline ? (
                   <div className="col-span-2 flex items-center gap-1.5 px-2.5 py-2 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg text-[11px] font-bold text-amber-800 dark:text-amber-300">
                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                     <span>
@@ -1783,8 +1872,8 @@ export const LessonControlModal: React.FC = () => {
                       </div>
                     )}
 
-                    {/* Grain Assistant: Zoom Link Verification, Recording Matcher & Educational Drafts — online lessons only: an offline (in-person) lesson has no recording, so never ask for a Zoom link or attempt Grain linking. */}
-                    {selectedLesson.type === 'online' && (
+                    {/* Grain Assistant: Zoom Link Verification, Recording Matcher & Educational Drafts — online lessons only: an offline (in-person) lesson has no recording, so never ask for a Zoom link or attempt Grain linking. R1-7: gated on isEffectivelyOnline — a mistyped 'online' lesson of an offline group hides this too. */}
+                    {isEffectivelyOnline && (
                     <GrainLessonMatcherPanel
                       selectedLesson={selectedLesson}
                       lessons={lessons}
@@ -1855,8 +1944,8 @@ export const LessonControlModal: React.FC = () => {
                         className="w-full px-3 py-1.5 bg-surface-hover hover:bg-slate-50 focus:bg-white border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/60"
                         placeholder={t('auto_enter_topics_taught_new_gramm')}
                       />
-                      {/* Q14: Grain title picker — auto-fetches the matched recording when the report opens (online lessons only, never cancelled lessons). */}
-                      {selectedLesson.type === 'online' && selectedLesson.status !== 'cancelled' && (
+                      {/* Q14: Grain title picker — auto-fetches the matched recording when the report opens (online lessons only, never cancelled lessons). R1-7: isEffectivelyOnline, like the Grain panel above. */}
+                      {isEffectivelyOnline && selectedLesson.status !== 'cancelled' && (
                         <GrainTitlePicker
                           selectedLesson={selectedLesson}
                           lessons={lessons}

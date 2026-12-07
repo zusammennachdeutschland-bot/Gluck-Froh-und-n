@@ -8,6 +8,7 @@ interface PullToRefreshProps {
   pullText?: string;
   releaseText?: string;
   refreshingText?: string;
+  refreshErrorText?: string;
   disabled?: boolean;
 }
 
@@ -18,10 +19,14 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
   pullText = 'اسحب للتحديث...',
   releaseText = 'اترك للتحديث الآن',
   refreshingText = 'جارٍ تحديث البيانات...',
+  refreshErrorText = 'تعذّر التحديث — تحقق من الاتصال وحاول مجدداً',
   disabled = false,
 }) => {
   const [pullDistance, setPullDistance] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  // L15 (2026-12-06): a failed refresh used to fail silently (console only).
+  // Show the failure on screen so the user knows the data did not refresh.
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const startYRef = useRef<number | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const isPullingRef = useRef(false);
@@ -123,12 +128,17 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
 
     if (pullDistance >= THRESHOLD) {
       setIsRefreshing(true);
+      setRefreshError(null);
       setPullDistance(50); // Keep spinner visible during refresh
 
       try {
         await Promise.resolve(onRefresh());
       } catch (err) {
         console.error('Pull to refresh error:', err);
+        // L15 (2026-12-06): surface the failure visibly; it clears itself
+        // after a few seconds or on the next refresh attempt.
+        setRefreshError(refreshErrorText);
+        window.setTimeout(() => setRefreshError(null), 4000);
       } finally {
         // Smooth timeout
         setTimeout(() => {
@@ -176,6 +186,21 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
           </span>
         </div>
       </div>
+
+      {/* L15 (2026-12-06): visible refresh-failure notice (role=status so
+          screen readers announce it). */}
+      {refreshError && !isRefreshing && (
+        <div
+          role="status"
+          className="absolute left-0 right-0 top-2 z-20 flex justify-center pointer-events-none px-4"
+        >
+          <div className="flex items-center gap-2 bg-rose-50 dark:bg-rose-950/90 border border-rose-200 dark:border-rose-800 px-3.5 py-1.5 rounded-full shadow-lg">
+            <span className="text-[11px] font-bold text-rose-700 dark:text-rose-300">
+              {refreshError}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Content wrapper shifted down when pulled */}
       <div

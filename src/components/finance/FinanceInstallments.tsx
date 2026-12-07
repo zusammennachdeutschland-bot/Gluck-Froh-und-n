@@ -1,9 +1,10 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import { Plus, CreditCard, CalendarDays, Wallet, AlertCircle, CheckCircle2, MoreVertical, Edit2, Trash2, Bell, Landmark, ShieldCheck } from 'lucide-react';
 import { FinanceInstallment } from '../../types';
 import { AddFinanceInstallmentModal } from './modals/AddFinanceInstallmentModal';
 import { formatLocalDate, advanceDueDateByFrequency } from '../../utils/timeUtils';
+import { resolveFinanceAccountId } from '../../services/financeService';
 
 export const FinanceInstallments: React.FC = () => {
   const { 
@@ -15,17 +16,31 @@ export const FinanceInstallments: React.FC = () => {
   const [editingInstallment, setEditingInstallment] = useState<FinanceInstallment | undefined>();
   const [payingId, setPayingId] = useState<string | null>(null);
   const [selectedAccountId, setSelectedAccountId] = useState('');
+  // M40 (2026-12-06): double-tap guard — ids being paid right now.
+  const payingRef = useRef(new Set<string>());
 
   const activeInstallments = financeInstallments.filter(i => !i.deleted);
 
   const handleMarkPaid = (inst: FinanceInstallment) => {
-    const accId = selectedAccountId || inst.accountId || financeAccounts.find(a => !a.deleted)?.id;
+    // M40 (2026-12-06): read the freshest record from state — the card's
+    // prop can be stale, and a completed plan must never be paid again.
+    const freshest = financeInstallments.find(i => i.id === inst.id) || inst;
+    const totalCount = freshest.totalInstallments || 1;
+    const freshPaid = freshest.paidInstallments || 0;
+    if (freshest.status === 'completed' || freshPaid >= totalCount) return;
+    // M40: double-tap guard — two taps within 1.5s must not record the
+    // same instalment twice.
+    if (payingRef.current.has(inst.id)) return;
+    payingRef.current.add(inst.id);
+    setTimeout(() => payingRef.current.delete(inst.id), 1500);
+
+    // M22 (2026-12-06): no explicit account → the DEFAULT cash account.
+    const accId = selectedAccountId || inst.accountId || resolveFinanceAccountId(undefined, financeAccounts);
     if (!accId) return;
 
-    const instAmt = inst.installmentAmount || 0;
-    const paidCount = inst.paidInstallments || 0;
-    const remAmt = inst.remainingAmount ?? Math.max(0, (inst.originalAmount || 0) - paidCount * instAmt);
-    const totalCount = inst.totalInstallments || 1;
+    const instAmt = freshest.installmentAmount || 0;
+    const paidCount = freshPaid;
+    const remAmt = freshest.remainingAmount ?? Math.max(0, (freshest.originalAmount || 0) - paidCount * instAmt);
 
     const todayStr = formatLocalDate();
     addFinanceTransaction({
@@ -41,7 +56,7 @@ export const FinanceInstallments: React.FC = () => {
     const remaining = Math.max(0, remAmt - instAmt);
     const newStatus = nextPaid >= totalCount || remaining === 0 ? 'completed' : 'active';
     
-    let nextDue = inst.nextDueDate || inst.firstDueDate || todayStr;
+    let nextDue = freshest.nextDueDate || freshest.firstDueDate || todayStr;
     if (newStatus === 'active') {
       nextDue = advanceDueDateByFrequency(nextDue, inst.frequency);
     }

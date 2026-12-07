@@ -175,16 +175,38 @@ export const DownloadedFilesSection: React.FC = () => {
   };
 
   const handleDeleteRecord = async (rec: DownloadedFileRecord) => {
-    await deleteDownloadedFileRecord(rec.id);
+    const res = await deleteDownloadedFileRecord(rec.id);
     refreshRegistry();
-    triggerToast(_t('تم حذف الملف من السجل', 'File removed from list', 'Datei entfernt'));
+    if (res.fileRemoved) {
+      triggerToast(_t('تم حذف الملف من السجل', 'File removed from list', 'Datei entfernt'));
+    } else {
+      // M17: the registry entry is gone but the file itself could not be
+      // deleted from phone storage — say so instead of claiming success.
+      triggerToast(
+        _t(
+          'تم حذف الملف من السجل، لكن تعذّر حذف الملف نفسه من ذاكرة الهاتف — قد يكون ما زال في مجلد Gluck_Lernstudio.',
+          'Removed from the list, but the file itself could not be deleted from phone storage — it may still be in the Gluck_Lernstudio folder.',
+          'Aus der Liste entfernt, aber die Datei konnte nicht vom Gerät gelöscht werden.'
+        )
+      );
+    }
   };
 
-  const handleClearAll = () => {
-    clearDownloadedFilesRegistry(selectedCategory === 'all' ? undefined : selectedCategory);
+  const handleClearAll = async () => {
+    const res = await clearDownloadedFilesRegistry(selectedCategory === 'all' ? undefined : selectedCategory);
     setConfirmClearAll(false);
     refreshRegistry();
-    triggerToast(_t('تم مسح سجل الملفات المحملة', 'Cleared downloaded files history', 'Verlauf gelöscht'));
+    if (res.filesLeftBehind > 0) {
+      triggerToast(
+        _t(
+          `تم مسح السجل، لكن ${res.filesLeftBehind} ملف لم يُحذف من ذاكرة الهاتف.`,
+          `History cleared, but ${res.filesLeftBehind} file(s) could not be deleted from phone storage.`,
+          `Verlauf gelöscht, aber ${res.filesLeftBehind} Datei(en) konnten nicht gelöscht werden.`
+        )
+      );
+    } else {
+      triggerToast(_t('تم مسح سجل الملفات المحملة', 'Cleared downloaded files history', 'Verlauf gelöscht'));
+    }
   };
 
   return (
