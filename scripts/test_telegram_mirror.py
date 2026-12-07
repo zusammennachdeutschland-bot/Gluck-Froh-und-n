@@ -93,6 +93,20 @@ class FakeStore:
     def delete_channel(self, group_key):
         self.channels.pop(group_key, None)
 
+    def list_channels(self):
+        docs = []
+        for key, data in self.channels.items():
+            d = dict(data)
+            d["_id"] = key
+            docs.append(d)
+        return docs
+
+    def clear_telegram_provider(self, grain_id):
+        cur = self.mirrors.get(grain_id)
+        if not cur:
+            return
+        (cur.get("providers") or {}).pop("telegram", None)
+
     def server_timestamp(self):
         return datetime.now(timezone.utc)
 
@@ -120,6 +134,7 @@ class FakeGateway:
         self.registered = {}        # channel_id -> access_hash (register_channel)
         self.dialog_hashes = {}     # channel_id -> access_hash (find_channel_access_hash)
         self.channel_hashes = {}    # channel_id -> access_hash returned at creation
+        self.deleted_channels = []  # channel ids passed to delete_channel
         self.fail_hash_lookup_with = None
 
     async def create_channel(self, title, about):
@@ -129,6 +144,10 @@ class FakeGateway:
         self.channels[cid] = {"title": title, "about": about, "protected": False}
         self.channel_hashes[cid] = access_hash
         return {"id": cid, "title": title, "access_hash": access_hash}
+
+    async def delete_channel(self, channel_id):
+        self.deleted_channels.append(int(channel_id))
+        self.channels.pop(int(channel_id), None)
 
     def register_channel(self, channel_id, access_hash):
         self.registered[int(channel_id)] = int(access_hash)
@@ -1879,6 +1898,19 @@ class TestChannelAccessHash(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(reqs["ExportChatInviteRequest"].peer, RealInputChannel)
         self.assertEqual(reqs["ExportChatInviteRequest"].peer.channel_id, self.CHANNEL_ID)
 
+    async def test_delete_channel_uses_input_channel(self):
+        # Phantom-channel repair: the delete must address the adopted
+        # channel as InputChannel, never a bare id (same run-#6 trap).
+        gateway, client = self._gateway()
+        gateway.register_channel(self.CHANNEL_ID, self.ACCESS_HASH)
+        await gateway.delete_channel(self.CHANNEL_ID)
+        reqs = [r for r in client.requests
+                if type(r).__name__ == "DeleteChannelRequest"]
+        self.assertEqual(len(reqs), 1)
+        self.assertIsInstance(reqs[0].channel, RealInputChannel)
+        self.assertEqual(reqs[0].channel.channel_id, self.CHANNEL_ID)
+        self.assertEqual(reqs[0].channel.access_hash, self.ACCESS_HASH)
+
     async def test_bare_int_without_registration_fails_like_live(self):
         # Documents the live run #6 failure verbatim: with an empty
         # entity cache, Telethon reads a positive bare int as a USER id
@@ -1909,6 +1941,464 @@ class TestChannelAccessHash(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await gateway.find_channel_access_hash(123456789))
         gateway2, _ = self._gateway(dialogs=[])
         self.assertIsNone(await gateway2.find_channel_access_hash(self.CHANNEL_ID))
+
+
+# ---------------------------------------------------------------------------
+# RUN #7 FIX — real title shapes (bare Grain titles + em-dash YT seed titles)
+# ---------------------------------------------------------------------------
+# Ground truth (diagnosis 2026-12-07): Grain titles are BARE —
+# "{Weekday} - {HH:mm} - {Group}" with HH:mm the SCHEDULED slot time, no
+# date, no part marker. Part 1 and part 2 share the IDENTICAL title and
+# differ only in startDatetime. The " – {date} – {part}" suffix (EN dash
+# in the old tests) never existed on a Grain title; the suffixed titles
+# are the video titles the YouTube/Dailymotion mirrors build
+# ("{Grain title} — {date} — {part}", EM dash), which surface again in
+# seeded mirror docs. Every fixture below uses one of those two real
+# shapes — no fictional suffixes.
+
+EM_DASH = "\u2014"
+PART_1_AR = "\u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644"
+PART_2_AR = "\u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u062b\u0627\u0646\u064a"
+
+
+def yt_seed_title(bare_title, date, part):
+    """Video title as the YouTube mirror builds it (grainMirrorCommon
+    buildVideoTitle): bare Grain title + em-dash date + em-dash part."""
+    suffix = PART_1_AR if part == 1 else PART_2_AR
+    return f"{bare_title} {EM_DASH} {date} {EM_DASH} {suffix}"
+
+
+class TestRealTitleShapes(unittest.TestCase):
+    def test_em_dash_seed_title_parses_to_clean_group(self):
+        # Run #7 phantom: the seed fed this exact title shape into a
+        # parser that only stripped en-dash suffixes.
+        title = yt_seed_title("Friday - 15:00 - Nour und Linda", "2026-12-04", 2)
+        self.assertEqual(tm.parse_group_name_from_title(title), "Nour und Linda")
+        title1 = yt_seed_title("Friday - 15:00 - Nour und Linda", "2026-12-04", 1)
+        self.assertEqual(tm.parse_group_name_from_title(title1), "Nour und Linda")
+
+    def test_em_dash_part_marker_and_base_title(self):
+        title = yt_seed_title("Friday - 15:00 - Nour und Linda", "2026-12-04", 2)
+        self.assertEqual(tm.parse_part_marker(title), 2)
+        title1 = yt_seed_title("Friday - 15:00 - Nour und Linda", "2026-12-04", 1)
+        self.assertEqual(tm.parse_part_marker(title1), 1)
+        self.assertEqual(tm.base_title(title), "Friday - 15:00 - Nour und Linda")
+
+    def test_bare_titles_have_no_marker(self):
+        self.assertIsNone(tm.parse_part_marker("Friday - 07:30 - Abdullah Ahmed"))
+        self.assertIsNone(tm.parse_part_marker("Saturday - 21:00 - Adam Ramy und Mohamed Osama"))
+        self.assertEqual(
+            tm.parse_group_name_from_title("Friday - 07:30 - Abdullah Ahmed"),
+            "Abdullah Ahmed")
+
+    def test_part_by_marker_or_offset_bare_titles(self):
+        # Part 1 and part 2 share the IDENTICAL bare title; only the
+        # start differs (Cairo = UTC+2 in December).
+        p1 = make_recording("a", "Friday - 07:30 - Abdullah Ahmed",
+                            "2026-12-04T05:30:00Z", "2026-12-04T06:10:00Z", 2400)
+        p2 = make_recording("b", "Friday - 07:30 - Abdullah Ahmed",
+                            "2026-12-04T06:15:00Z", "2026-12-04T06:35:00Z", 1200)
+        self.assertEqual(tm.part_by_marker_or_offset(p1), 1)
+        self.assertEqual(tm.part_by_marker_or_offset(p2), 2)
+        # Boundary: exactly 25 min after the slot is still part 1 (>25).
+        edge1 = make_recording("c", "Friday - 07:30 - Abdullah Ahmed",
+                               "2026-12-04T05:55:00Z", "2026-12-04T06:15:00Z", 1200)
+        edge2 = make_recording("d", "Friday - 07:30 - Abdullah Ahmed",
+                               "2026-12-04T05:56:00Z", "2026-12-04T06:16:00Z", 1200)
+        self.assertEqual(tm.part_by_marker_or_offset(edge1), 1)
+        self.assertEqual(tm.part_by_marker_or_offset(edge2), 2)
+
+    def test_part_by_marker_or_offset_no_usable_title_time_is_part1(self):
+        rec = make_recording("x", "Random test meeting",
+                             "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400)
+        self.assertEqual(tm.part_by_marker_or_offset(rec), 1)
+        rec2 = make_recording("y", "Friday - 07:30 - Abdullah Ahmed",
+                              "", "", 1200)
+        self.assertEqual(tm.part_by_marker_or_offset(rec2), 1)
+
+    def test_part_marker_is_authoritative_when_present(self):
+        # A seeded YT title carries the mirror's own part decision; the
+        # marker wins even when the offset rule would say otherwise.
+        p2 = make_recording("x", yt_seed_title("Friday - 08:15 - X", "2026-12-04", 2),
+                            "2026-12-04T06:15:00Z", "2026-12-04T06:35:00Z", 1200)
+        self.assertEqual(tm.part_by_marker_or_offset(p2), 2)
+        p1 = make_recording("y", yt_seed_title("Friday - 07:30 - X", "2026-12-04", 1),
+                            "2026-12-04T06:15:00Z", "2026-12-04T06:35:00Z", 1200)
+        self.assertEqual(tm.part_by_marker_or_offset(p1), 1)
+
+    def test_bad_group_parse_held(self):
+        # Defense in depth: a group name that still carries a date/part
+        # suffix is held, never confirmed (the run-#7 phantom channel).
+        view = tm.build_schedule_view(nour_snapshots())
+        now = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+        rec = tm.Recording(
+            id="bad1",
+            title="Friday - 15:00 - Nour und Linda — 2026-12-04 — الجزء الثاني",
+            group_name="Nour und Linda — 2026-12-04 — الجزء الثاني",
+            start_datetime="2026-12-04T13:46:00Z",
+            end_datetime="2026-12-04T14:06:00Z", duration_seconds=1200)
+        decision, reason = tm.confirm_session(rec, view, now)
+        self.assertEqual((decision, reason), ("held", "bad-group-parse"))
+        self.assertTrue(tm._is_bad_group_name("Nour und Linda — 2026-12-04 — الجزء الثاني"))
+        self.assertTrue(tm._is_bad_group_name("nour-und-linda-2026-12-04"))
+        self.assertFalse(tm._is_bad_group_name("Nour und Linda"))
+        self.assertFalse(tm._is_bad_group_name("Adam Ramy und Mohamed Osama"))
+
+
+def dec4_snapshots():
+    """Snapshots for the four Dec-4 groups with a held part 2 each:
+    Friday 07:30 Abdullah Ahmed, 09:00 Adam/Saif/Jahia/Farida,
+    10:00 Jungen 5C, 22:00 Judy Mahmoud."""
+    return [
+        {"studentId": "s_abd", "groupId": "g_abd",
+         "student": {"name": "Abdullah Ahmed", "groupName": "Abdullah Ahmed"},
+         "nextLessons": [{"date": "2026-12-04", "time": "07:30", "type": "group", "title": "Lektion"}]},
+        {"studentId": "s_adam", "groupId": "g_asjf",
+         "student": {"name": "Adam Khaled", "groupName": "Adam, Saif, Jahia und Farida"},
+         "nextLessons": [{"date": "2026-12-04", "time": "09:00", "type": "group", "title": "Lektion"}]},
+        {"studentId": "s_j5", "groupId": "g_j5c",
+         "student": {"name": "Anas Khaled", "groupName": "Jungen 5C"},
+         "nextLessons": [{"date": "2026-12-04", "time": "10:00", "type": "group", "title": "Lektion"}]},
+        {"studentId": "s_judy", "groupId": "g_jm",
+         "student": {"name": "Judy Mahmoud", "groupName": "Judy Mahmoud"},
+         "nextLessons": [{"date": "2026-12-04", "time": "22:00", "type": "group", "title": "Lektion"}]},
+    ]
+
+
+def dec4_parts():
+    """The four live Dec-4 part 2s (run #6 hold lines) with their part 1s.
+    Both parts share the IDENTICAL bare Grain title; only startDatetime
+    differs. Cairo = UTC+2."""
+    return [
+        (make_recording("6329e2a6-p1", "Friday - 07:30 - Abdullah Ahmed",
+                        "2026-12-04T05:30:00Z", "2026-12-04T06:10:00Z", 2400),
+         make_recording("6329e2a6", "Friday - 07:30 - Abdullah Ahmed",
+                        "2026-12-04T06:15:00Z", "2026-12-04T06:35:00Z", 1200)),
+        (make_recording("3e6055e7-p1", "Friday - 09:00 - Adam, Saif, Jahia und Farida",
+                        "2026-12-04T07:00:00Z", "2026-12-04T07:40:00Z", 2400),
+         make_recording("3e6055e7", "Friday - 09:00 - Adam, Saif, Jahia und Farida",
+                        "2026-12-04T07:42:00Z", "2026-12-04T08:02:00Z", 1200)),
+        (make_recording("36295dc6-p1", "Friday - 10:00 - Jungen 5C",
+                        "2026-12-04T08:00:00Z", "2026-12-04T08:40:00Z", 2400),
+         make_recording("36295dc6", "Friday - 10:00 - Jungen 5C",
+                        "2026-12-04T08:43:00Z", "2026-12-04T09:03:00Z", 1200)),
+        (make_recording("74f20bf1-p1", "Friday - 22:00 - Judy Mahmoud",
+                        "2026-12-04T20:00:00Z", "2026-12-04T20:40:00Z", 2400),
+         make_recording("74f20bf1", "Friday - 22:00 - Judy Mahmoud",
+                        "2026-12-04T20:42:00Z", "2026-12-04T21:02:00Z", 1200)),
+    ]
+
+
+class TestSiblingConfirmationRealTitles(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.orig_download = stub_download(tm)
+        self.tmp = Path("/tmp/telegram-mirror-test")
+        self.tmp.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        tm.download_recording = self.orig_download
+
+    def _runner(self, store, gateway, grain, dry_run=False):
+        return tm.TelegramMirrorRunner(
+            store, gateway, grain, Path("/tmp"), self.tmp,
+            dry_run=dry_run, limit=10,
+        )
+
+    async def test_bad_group_title_creates_no_channel(self):
+        # A title shape the parsers cannot strip (no dash separators
+        # around the part word) must still never create a channel.
+        rec = make_recording("bad2", "Friday - 15:00 - Nour und Linda الجزء الثاني",
+                             "2026-12-04T13:46:00Z", "2026-12-04T14:06:00Z", 1200)
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([rec])).run()
+        self.assertEqual(counts["held"], 1)
+        self.assertEqual(counts["uploaded"], 0)
+        self.assertEqual(gateway.channels, {})
+        self.assertEqual(
+            store.mirrors["bad2"]["providers"]["telegram"]["reason"], "bad-group-parse")
+
+    async def test_dec4_part2s_confirm_via_sibling_path_a(self):
+        # Live run #6 regression: all four Dec-4 part 2s stayed held
+        # because the sibling check required a part marker Grain titles
+        # never carry. With bare titles + the offset rule, each part 2
+        # confirms via its part-1 sibling in the same run.
+        recs = [r for pair in dec4_parts() for r in pair]
+        store = FakeStore(dec4_snapshots())
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain(recs)).run()
+        self.assertEqual(counts["uploaded"], 8)
+        self.assertEqual(counts["held"], 0)
+        self.assertEqual(counts["channels_created"], 4)
+        for p1, p2 in dec4_parts():
+            self.assertEqual(store.mirrors[p2.id]["providers"]["telegram"]["part"], 2)
+            self.assertEqual(store.mirrors[p1.id]["providers"]["telegram"]["part"], 1)
+
+    async def test_cila_and_adam_part2s_confirm_via_mirrored_sibling_path_b(self):
+        # Live run #7 regression: Cila Sat 11:43 + Adam Sat 21:43 came
+        # from the Grain list with bare titles, so the marker gate
+        # returned before any sibling lookup. Their part 1s are already
+        # mirrored (complete docs) — path (b) must find them.
+        cases = [
+            ("8db43e9a", "bc849f17", "Saturday - 11:00 - Cila und Hannah",
+             "2026-12-05T09:43:00Z", "2026-12-05T09:00:00Z",
+             "g_ch", "Cila und Hannah", "s_cila", "Cila", "11:00"),
+            ("5bff887c", "da89a7db", "Saturday - 21:00 - Adam Ramy und Mohamed Osama",
+             "2026-12-05T19:43:00Z", "2026-12-05T19:00:00Z",
+             "g_ar", "Adam Ramy und Mohamed Osama", "s_adam", "Adam Ramy", "21:00"),
+        ]
+        for p2_id, p1_id, title, p2_start, p1_start, gid, gname, sid, sname, slot in cases:
+            with self.subTest(group=gname):
+                snaps = [{
+                    "studentId": sid, "groupId": gid,
+                    "student": {"name": sname, "groupName": gname},
+                    "nextLessons": [{"date": "2026-12-05", "time": slot, "type": "group", "title": "Lektion"}],
+                }]
+                store = FakeStore(snaps)
+                cid = -1001000000001
+                store.channels[gid] = {
+                    "groupId": gid, "groupName": gname, "channelId": cid, "families": {},
+                }
+                store.mirrors[p1_id] = {
+                    "title": yt_seed_title(title, "2026-12-05", 1),
+                    "startDatetime": p1_start, "durationSeconds": 2400, "part": 1,
+                    "providers": {"telegram": {
+                        "status": "complete", "channelId": cid, "messageId": 3,
+                        "url": "https://t.me/c/1000000001/3",
+                    }},
+                    "updatedAt": "2026-12-06T10:00:00Z",
+                }
+                gateway = FakeGateway()
+                gateway.channels[cid] = {"title": f"🎓 Deutsch · {gname}", "protected": True}
+                p2 = make_recording(p2_id, title, p2_start,
+                                    "2026-12-05T10:03:00Z", 1200)
+                counts = await self._runner(store, gateway, FakeGrain([p2])).run()
+                self.assertEqual(counts["uploaded"], 1)
+                self.assertEqual(counts["held"], 0)
+                self.assertEqual(counts["channels_created"], 0)
+                self.assertEqual(store.mirrors[p2_id]["providers"]["telegram"]["part"], 2)
+                self.assertIn(cid, gateway.messages)
+
+    async def test_nour_part2_via_seed_group_parse_and_sibling(self):
+        # Run #7 phantom regression: Nour part 2 entered via the seed
+        # with the YT-built title, parsed as group
+        # "Nour und Linda — 2026-12-04 — الجزء الثاني", and got its own
+        # channel. The corrected parse + sibling rule must upload it
+        # into the REAL "Nour und Linda" channel (part 1's channel).
+        store = FakeStore(nour_snapshots())
+        cid = -1001000000001
+        store.channels["g_nl"] = {
+            "groupId": "g_nl", "groupName": "Nour und Linda",
+            "channelId": cid, "families": {},
+        }
+        store.mirrors["274d66cc"] = {
+            "title": yt_seed_title("Friday - 15:00 - Nour und Linda", "2026-12-04", 1),
+            "startDatetime": "2026-12-04T13:00:00Z", "durationSeconds": 2400, "part": 1,
+            "providers": {"telegram": {
+                "status": "complete", "channelId": cid, "messageId": 3,
+                "url": "https://t.me/c/1000000001/3",
+            }},
+            "updatedAt": "2026-12-05T10:00:00Z",
+        }
+        store.mirrors["aada4f2d"] = {
+            "title": yt_seed_title("Friday - 15:00 - Nour und Linda", "2026-12-04", 2),
+            "startDatetime": "2026-12-04T13:46:00Z", "durationSeconds": 1200, "part": 2,
+            "providers": {"youtube": {
+                "status": "complete", "url": "https://www.youtube.com/watch?v=xxxxxxxxxxx",
+            }},
+            "updatedAt": "2026-12-05T10:00:00Z",
+        }
+        gateway = FakeGateway()
+        gateway.channels[cid] = {"title": "🎓 Deutsch · Nour und Linda", "protected": True}
+        # Grain list is empty (Dec 4 is outside 48h) — the seed alone
+        # must queue part 2.
+        counts = await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(counts["held"], 0)
+        self.assertEqual(counts["channels_created"], 0)
+        self.assertEqual(len(gateway.channels), 1)
+        self.assertEqual(gateway.channels[cid]["title"], "🎓 Deutsch · Nour und Linda")
+        self.assertIn(cid, gateway.messages)
+        tg = store.mirrors["aada4f2d"]["providers"]["telegram"]
+        self.assertEqual(tg["status"], "complete")
+        self.assertEqual(tg["part"], 2)
+        for key, doc in store.channels.items():
+            self.assertNotIn("2026", key)
+            self.assertNotIn("الجزء", str(doc.get("groupName") or ""))
+
+
+class TestSeedFields(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.orig_download = stub_download(tm)
+        self.tmp = Path("/tmp/telegram-mirror-test")
+        self.tmp.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        tm.download_recording = self.orig_download
+
+    def _runner(self, store, gateway, grain, dry_run=False):
+        return tm.TelegramMirrorRunner(
+            store, gateway, grain, Path("/tmp"), self.tmp,
+            dry_run=dry_run, limit=10,
+        )
+
+    async def test_held_write_carries_seed_fields_and_requeues(self):
+        # Bug C: a held recording's mirror doc had no title/startDatetime,
+        # so it could never re-enter a later run's queue through the seed.
+        rec = make_recording("h1", "Wednesday - 10:00 - Nour und Linda",
+                             "2026-12-02T08:00:00Z", "2026-12-02T08:40:00Z", 2400)
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([rec])).run()
+        self.assertEqual(counts["held"], 1)
+        doc = store.mirrors["h1"]
+        self.assertEqual(doc["title"], "Wednesday - 10:00 - Nour und Linda")
+        self.assertEqual(doc["startDatetime"], "2026-12-02T08:00:00Z")
+        self.assertEqual(doc["part"], 1)
+        # Next run, empty Grain list: the seed re-queues it (and holds it
+        # again — still unconfirmed — proving the seed saw it).
+        counts2 = await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(counts2["listed"], 1)
+        self.assertEqual(counts2["held"], 1)
+
+    async def test_failed_write_carries_seed_fields(self):
+        rec = make_recording("f1", "Friday - 15:00 - Nour und Linda",
+                             "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400,
+                             zoom_id="999")
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        orig = tm.download_recording
+
+        def boom(grain_id, dest_path, repo_root):
+            raise RuntimeError("download exploded")
+
+        tm.download_recording = boom
+        try:
+            counts = await self._runner(store, gateway, FakeGrain([rec])).run()
+        finally:
+            tm.download_recording = orig
+        self.assertEqual(counts["failed"], 1)
+        doc = store.mirrors["f1"]
+        self.assertEqual(doc["title"], "Friday - 15:00 - Nour und Linda")
+        self.assertEqual(doc["startDatetime"], "2026-12-04T13:00:00Z")
+        self.assertEqual(doc["providers"]["telegram"]["status"], "failed")
+
+
+class TestPhantomCleanup(unittest.IsolatedAsyncioTestCase):
+    """One-time repair of the run-#7 Nour phantom channel (teacher-approved
+    2026-12-07): delete the wrong channel + its doc, clear the part-2
+    mirror's Telegram entry, and let the same run re-upload part 2 into
+    the real "Nour und Linda" channel."""
+
+    PHANTOM_KEY = "nour-und-linda-2026-12-04"
+    PHANTOM_CID = -1001000000002
+    REAL_CID = -1001000000001
+
+    def setUp(self):
+        self.orig_download = stub_download(tm)
+        self.tmp = Path("/tmp/telegram-mirror-test")
+        self.tmp.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        tm.download_recording = self.orig_download
+
+    def _runner(self, store, gateway, grain, dry_run=False):
+        return tm.TelegramMirrorRunner(
+            store, gateway, grain, Path("/tmp"), self.tmp,
+            dry_run=dry_run, limit=10,
+        )
+
+    def test_phantom_signature_gate(self):
+        self.assertTrue(tm._is_phantom_channel_signature(
+            self.PHANTOM_KEY, "Nour und Linda — 2026-12-04 — الجزء الثاني"))
+        self.assertTrue(tm._is_phantom_channel_signature(
+            "name:nour-und-linda-2026-12-04", "Nour und Linda"))
+        self.assertFalse(tm._is_phantom_channel_signature("g_nl", "Nour und Linda"))
+        self.assertFalse(tm._is_phantom_channel_signature(
+            "g_ar", "Adam Ramy und Mohamed Osama"))
+        self.assertFalse(tm._is_phantom_channel_signature("name:jungen-5c", "Jungen 5C"))
+        self.assertFalse(tm._is_phantom_channel_signature("g_x", "Freitag um 3 Uhr"))
+        self.assertFalse(tm._is_phantom_channel_signature("g_y", "مجموعة الأهل"))
+        self.assertFalse(tm._is_phantom_channel_signature(
+            "name:adam-ramy-und-mohamed-osama", "Adam Ramy und Mohamed Osama"))
+
+    def _phantom_store(self, with_invites=False):
+        store = FakeStore(nour_snapshots())
+        store.channels["g_nl"] = {
+            "groupId": "g_nl", "groupName": "Nour und Linda",
+            "channelId": self.REAL_CID, "families": {},
+        }
+        store.mirrors["274d66cc"] = {
+            "title": yt_seed_title("Friday - 15:00 - Nour und Linda", "2026-12-04", 1),
+            "startDatetime": "2026-12-04T13:00:00Z", "durationSeconds": 2400, "part": 1,
+            "providers": {"telegram": {
+                "status": "complete", "channelId": self.REAL_CID, "messageId": 3,
+                "url": "https://t.me/c/1000000001/3",
+            }},
+            "updatedAt": "2026-12-05T10:00:00Z",
+        }
+        store.mirrors["aada4f2d"] = {
+            "title": yt_seed_title("Friday - 15:00 - Nour und Linda", "2026-12-04", 2),
+            "startDatetime": "2026-12-04T13:46:00Z", "durationSeconds": 1200, "part": 2,
+            "providers": {
+                "youtube": {"status": "complete",
+                            "url": "https://www.youtube.com/watch?v=xxxxxxxxxxx"},
+                "telegram": {"status": "complete", "channelId": self.PHANTOM_CID,
+                             "messageId": 9, "url": "https://t.me/c/1000000002/9"},
+            },
+            "updatedAt": "2026-12-06T10:00:00Z",
+        }
+        families = {}
+        if with_invites:
+            families = {"s_x": {"inviteLink": "https://t.me/+fake0001"}}
+        store.channels[self.PHANTOM_KEY] = {
+            "groupName": "Nour und Linda — 2026-12-04 — الجزء الثاني",
+            "channelId": self.PHANTOM_CID, "families": families,
+        }
+        gateway = FakeGateway()
+        gateway.channels[self.REAL_CID] = {"title": "🎓 Deutsch · Nour und Linda", "protected": True}
+        gateway.channels[self.PHANTOM_CID] = {
+            "title": "🎓 Deutsch · Nour und Linda — 2026-12-04 — الجزء الثاني",
+            "protected": True}
+        return store, gateway
+
+    async def test_cleanup_deletes_phantom_and_reuploads_part2_to_real_channel(self):
+        store, gateway = self._phantom_store()
+        counts = await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(gateway.deleted_channels, [self.PHANTOM_CID])
+        self.assertNotIn(self.PHANTOM_KEY, store.channels)
+        self.assertNotIn(self.PHANTOM_CID, gateway.channels)
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(counts["held"], 0)
+        self.assertEqual(counts["channels_created"], 0)
+        self.assertIn(self.REAL_CID, gateway.messages)
+        self.assertNotIn(self.PHANTOM_CID, gateway.messages)
+        tg = store.mirrors["aada4f2d"]["providers"]["telegram"]
+        self.assertEqual(tg["status"], "complete")
+        self.assertEqual(tg["channelId"], self.REAL_CID)
+        self.assertEqual(tg["part"], 2)
+
+    async def test_cleanup_is_idempotent_second_run(self):
+        store, gateway = self._phantom_store()
+        await self._runner(store, gateway, FakeGrain([])).run()
+        gateway.deleted_channels.clear()
+        counts = await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(gateway.deleted_channels, [])
+        self.assertEqual(counts["uploaded"], 0)  # part 2 already mirrored now
+        self.assertEqual(counts["listed"], 0)  # both mirrors complete: nothing re-queues
+
+    async def test_cleanup_skips_doc_with_invites(self):
+        store, gateway = self._phantom_store(with_invites=True)
+        counts = await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(gateway.deleted_channels, [])
+        self.assertIn(self.PHANTOM_KEY, store.channels)
+        self.assertEqual(counts["uploaded"], 0)  # part 2 stays in the phantom channel
+
+    async def test_cleanup_skipped_in_dry_run(self):
+        store, gateway = self._phantom_store()
+        await self._runner(store, gateway, FakeGrain([]), dry_run=True).run()
+        self.assertEqual(gateway.deleted_channels, [])
+        self.assertIn(self.PHANTOM_KEY, store.channels)
 
 
 if __name__ == "__main__":

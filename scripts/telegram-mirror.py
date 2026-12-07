@@ -98,6 +98,7 @@ MIRROR_SINCE_ENV = "TELEGRAM_MIRROR_SINCE"  # optional ISO pilot floor (see docs
 UPLOADING_STALE_MINUTES = 30    # 'uploading' older than this is retried
 MAX_UPLOADS_PER_RUN = 10        # hourly runs: ~40 lessons/week, 10 covers Fri+Sat catch-up
 PART_1_MIN_SECONDS = 1800       # lone recording >= 30 min is part 1, else part 2
+PART_2_START_OFFSET_MINUTES = 25  # part 2 starts this far after the scheduled time in its title (YT mirror loneRecordingPart)
 CAPTION_MAX_CHARS = 1024
 CHANNEL_TITLE_PREFIX = "🎓 Deutsch · "
 CHANNEL_PHOTO_REL_PATH = "public/assets/brand/teacher-crest-logo.png"
@@ -225,14 +226,28 @@ def parse_mirror_since(value: str) -> datetime | None:
     return dt
 
 
+def _normalize_dashes(title: str) -> str:
+    """Collapse the em-dash separator (" — ", U+2014) to the en-dash one
+    (" – ", U+2013) so both title shapes parse the same way. Bare Grain
+    titles carry no suffix at all; the suffixed titles are the video
+    titles the YouTube/Dailymotion mirrors build ("{Grain title} — {date}
+    — {part}", em-dash — cf. grainMirrorCommon PART_SUFFIX), which
+    surface again in seeded mirror docs. Only the spaced separators are
+    normalized — the hyphen-minus " - " inside the base title is
+    untouched."""
+    return str(title or "").replace(" — ", " – ")
+
+
 def parse_part_marker(title: str) -> int | None:
-    """1 / 2 when the Grain title carries the part suffix
-    " – {date} – الجزء الأول/الثاني" (en-dash separators — the suffix
-    Grain itself appends; cf. grainMirrorCommon PART_SUFFIX, which is
-    the em-dash suffix the YouTube mirror appends to ITS video titles).
-    None when the title carries no part marker (a lone recording has no
-    suffix at all, e.g. the Adam Ramy pilot title)."""
-    parts = str(title or "").split(" – ")
+    """1 / 2 when the title carries the part suffix
+    " – {date} – الجزء الأول/الثاني" (either dash variant — see
+    _normalize_dashes). The suffix is NEVER on a bare Grain title: it is
+    appended by the YouTube/Dailymotion mirrors to their video titles
+    (grainMirrorCommon PART_SUFFIX, em-dash), and only reaches this
+    script through seeded mirror docs. None when the title carries no
+    part marker (every bare Grain title, e.g. the Adam Ramy pilot
+    title)."""
+    parts = _normalize_dashes(title).split(" – ")
     if len(parts) < 2:
         return None
     tail = parts[-1].strip()
@@ -244,13 +259,13 @@ def parse_part_marker(title: str) -> int | None:
 
 
 def base_title(title: str) -> str:
-    """Grain title without the " – {date} – {part}" suffix. NOTE: this is
-    NOT a lesson identity — the remaining "{Weekday} - {HH:mm} - {Group}"
-    segment still carries the recording's OWN start time, so part 1 and
-    part 2 of one lesson differ here (live run #6: part 1 "Friday -
-    07:30 - ..." vs part 2 "Friday - 08:15 - ..."). Pair parts with
-    sibling_key(), never with this."""
-    return str(title or "").split(" – ")[0].strip()
+    """Title without the " – {date} – {part}" suffix (either dash
+    variant). NOTE: this is NOT a lesson identity — pair parts with
+    sibling_key(), never with this: the "{Weekday} - {HH:mm} - {Group}"
+    segment is the scheduled slot time, so part 1 and part 2 of one
+    lesson normally share it, but the title alone still cannot tell two
+    separate lessons of one group on one day apart."""
+    return _normalize_dashes(title).split(" – ")[0].strip()
 
 
 def find_part_siblings(recording: Recording, all_recordings: list[Recording]) -> list[Recording]:
@@ -277,14 +292,16 @@ def find_part_siblings(recording: Recording, all_recordings: list[Recording]) ->
 
 def parse_group_name_from_title(title: str) -> str:
     """Group name from the standardized Grain title "{Weekday} - {HH:mm} -
-    {GroupName}": everything after the second " - ". Grain appends a
-    " – {date} – {part}" suffix (en-dash separators) to the title; the
-    suffix is stripped so part 1 and part 2 of one lesson — and every
-    lesson of the group — resolve to the same group name (one private
-    channel per group). A group name itself never contains the en-dash
-    separator. '' when the title does not follow the pattern (the channel
-    is then never guessed)."""
-    parts = str(title or "").split(" - ")
+    {GroupName}": everything after the second " - ". A bare Grain title
+    carries no suffix at all; the " – {date} – {part}" suffix (either
+    dash variant) appears only on the video titles the YouTube/
+    Dailymotion mirrors build, which surface again in seeded mirror
+    docs — the suffix is stripped so part 1 and part 2 of one lesson —
+    and every lesson of the group — resolve to the same group name
+    (one private channel per group). A group name itself never contains
+    either dash separator. '' when the title does not follow the pattern
+    (the channel is then never guessed)."""
+    parts = _normalize_dashes(title).split(" - ")
     if len(parts) < 3:
         return ""
     group = " - ".join(parts[2:]).strip()
@@ -308,6 +325,90 @@ def sibling_key(group_name: str, start_datetime: str) -> tuple[str, str] | None:
     if not group or not day:
         return None
     return (group, day)
+
+
+_BAD_GROUP_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}")
+
+
+def _is_bad_group_name(name: str) -> bool:
+    """True when a parsed group name still carries a date/part suffix —
+    i.e. the title parsers failed to strip it. A real group name never
+    contains 'الجزء' or a date (live run #7: the seed parsed
+    "Nour und Linda — 2026-12-04 — الجزء الثاني" as a group and created
+    a phantom channel for it)."""
+    text = str(name or "")
+    return "الجزء" in text or bool(_BAD_GROUP_DATE_RE.search(text))
+
+
+def _is_phantom_channel_signature(key: str, group_name: str) -> bool:
+    """True when a telegram_channels doc looks like the run-#7 phantom:
+    its key or stored group name still carries a date/part suffix. Real
+    group channel names never contain either."""
+    return _is_bad_group_name(key) or _is_bad_group_name(group_name)
+
+
+def _cairo_minutes_of_day(iso_datetime: str) -> int:
+    """Minutes since midnight in Africa/Cairo for an ISO datetime, or -1
+    when unparsable."""
+    try:
+        d = datetime.fromisoformat(str(iso_datetime).replace("Z", "+00:00"))
+    except ValueError:
+        return -1
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    d = d.astimezone(CAIRO_TZ)
+    return d.hour * 60 + d.minute
+
+
+def _start_datetime_or_none(iso_datetime: str):
+    """Aware datetime for an ISO start, or None when unparsable."""
+    try:
+        d = datetime.fromisoformat(str(iso_datetime).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return d
+
+
+def part_by_marker_or_offset(recording: Recording) -> int:
+    """Part 1 / 2 for the sibling decision. The part marker is
+    authoritative when present — it only exists on the video titles the
+    YouTube/Dailymotion mirrors build (seeded mirror docs), where the
+    mirror already decided the part. Bare Grain titles carry no marker
+    at all, so the YT mirror's lone-recording rule decides instead
+    (grainMirrorCommon loneRecordingPart): a recording starting more
+    than PART_2_START_OFFSET_MINUTES after the scheduled time parsed
+    from its title is part 2, else part 1; no usable title time is
+    part 1. The title time is the SCHEDULED slot time — part 1 and
+    part 2 of one lesson share the identical title and differ only in
+    startDatetime."""
+    marker = parse_part_marker(recording.title)
+    if marker in (1, 2):
+        return marker
+    m = re.search(r" - (\d{1,2}):(\d{2}) - ", str(recording.title or ""))
+    if not m:
+        return 1
+    scheduled = int(m.group(1)) * 60 + int(m.group(2))
+    actual = _cairo_minutes_of_day(recording.start_datetime)
+    if actual < 0:
+        return 1
+    return 2 if actual - scheduled > PART_2_START_OFFSET_MINUTES else 1
+
+
+def _mirror_doc_part(doc: dict) -> int | None:
+    """Stored part (1/2) of a mirror doc, from the top-level `part` field
+    the YouTube/Dailymotion/Telegram writers store, else the provider
+    entries. None when the doc carries no part anywhere."""
+    if not isinstance(doc, dict):
+        return None
+    part = doc.get("part")
+    if part in (1, 2, "1", "2"):
+        return int(part)
+    for provider in (doc.get("providers") or {}).values():
+        if isinstance(provider, dict) and provider.get("part") in (1, 2, "1", "2"):
+            return int(provider["part"])
+    return None
 
 
 def slugify_group_key(name: str) -> str:
@@ -571,13 +672,13 @@ def detect_part(recording: Recording, siblings: list[Recording]) -> int:
 
 def find_siblings(recording: Recording, all_recordings: list[Recording]) -> list[Recording]:
     """Same Cairo day + same (case-insensitive) title, excluding self.
-    Deliberately full-title: two separate lessons of one group on the
-    same day must NOT be treated as parts of one lesson, so part
-    pairing uses find_part_siblings (group + date + part marker)
-    instead. detect_part relies on the title marker first and the
-    duration fallback otherwise — both number part 2 correctly without
-    this ever pairing parts (their titles differ in the start-time
-    segment too)."""
+    Bare Grain titles carry the scheduled slot time, so part 1 and
+    part 2 of one lesson share the identical title and ARE paired here
+    (detect_part orders them by start). Two separate lessons of one
+    group on the same day also share the title when they share the
+    slot — part pairing for the sibling confirmation still uses
+    find_part_siblings (group + date) plus the earlier-start rule, so
+    a later lesson is never vouched for by an earlier lesson's part 1."""
     day = cairo_date_string(recording.start_datetime)
     title = recording.title.strip().lower()
     return [
@@ -697,6 +798,9 @@ def confirm_session(
         SLOT_TOLERANCE_MINUTES -> confirmed (see slot_matches()).
       - Group has NO snapshot yet (brand-new group) -> confirmed, the
         Grain title is authoritative until the first snapshot lands.
+      - Group name still carries a date/part suffix (the title parsers
+        failed to strip it) -> held (bad-group-parse); a suffix-shaped
+        group name is never a real group (live run #7 phantom channel).
       - Group HAS snapshots but neither Zoom nor slot matches -> held.
         Typical causes: the group was renamed (snapshots still carry the
         old name), or a one-off extra lesson. The next run re-checks after
@@ -706,6 +810,11 @@ def confirm_session(
         return ("not-ready", "session-not-ended")
     if not recording.group_name:
         return ("held", "no-group-in-title")
+    if _is_bad_group_name(recording.group_name):
+        # Defense in depth (live run #7): a group name that still
+        # carries a date/part suffix is a parser failure, never a real
+        # group — confirming it would create a phantom channel.
+        return ("held", "bad-group-parse")
     if recording.zoom_meeting_id or recording.zoom_meeting_url:
         return ("confirmed", "zoom-id")
     entry = schedule_view.get(normalize_name(recording.group_name))
@@ -728,6 +837,8 @@ def hold_detail(recording: Recording, schedule_view: dict[str, GroupSchedule], r
         return f"recorded {weekday or '?'} {hhmm or '?'} vs slots {slots}"
     if reason == "no-group-in-title":
         return f"title {recording.title!r} carries no group"
+    if reason == "bad-group-parse":
+        return f"group name {recording.group_name!r} still carries a date/part suffix"
     return ""
 
 
@@ -860,6 +971,24 @@ class MirrorStore:
     def delete_channel(self, group_key: str) -> None:
         self.db.collection(TELEGRAM_CHANNELS_COLLECTION).document(group_key).delete()
 
+    def list_channels(self) -> list[dict]:
+        """All telegram_channels docs (one-time phantom-channel cleanup:
+        the runner must see docs the schedule view never mentions)."""
+        out = []
+        for d in self.db.collection(TELEGRAM_CHANNELS_COLLECTION).stream():
+            data = d.to_dict() or {}
+            data["_id"] = d.id
+            out.append(data)
+        return out
+
+    def clear_telegram_provider(self, grain_id: str) -> None:
+        """Delete ONLY providers.telegram on a mirror doc, so the
+        recording re-queues as not-yet-mirrored (one-time phantom-channel
+        repair). DELETE_FIELD — a merge write could never remove the key."""
+        self.db.collection(MIRRORS_COLLECTION).document(grain_id).update(
+            {"providers.telegram": self._firestore.DELETE_FIELD}
+        )
+
     def server_timestamp(self):
         return self._ts
 
@@ -894,6 +1023,24 @@ def telegram_provider_doc(
     if updated_at is not None:
         doc["updatedAt"] = updated_at
     return doc
+
+
+def _mirror_seed_fields(rec: Recording, part: int | None = None) -> dict:
+    """Top-level mirror-doc fields that let a recording re-enter a later
+    run's queue through the mirror-doc seed (Bug C): the seed needs
+    title + startDatetime (+ part when known) and skips docs without
+    them. Only non-empty values are included, so a write never clobbers
+    a field with an empty string."""
+    fields: dict = {}
+    if rec.title:
+        fields["title"] = rec.title
+    if rec.start_datetime:
+        fields["startDatetime"] = rec.start_datetime
+    if rec.duration_seconds:
+        fields["durationSeconds"] = rec.duration_seconds
+    if part in (1, 2):
+        fields["part"] = part
+    return fields
 
 
 # ---------------------------------------------------------------------------
@@ -987,6 +1134,14 @@ class TelegramGateway:
             "access_hash": getattr(channel, "access_hash", None),
             "title": str(channel.title or ""),
         }
+
+    async def delete_channel(self, channel_id: int) -> None:
+        """Delete the channel itself (one-time phantom-channel repair).
+        Resolved via _peer so an adopted channel is addressed as
+        InputChannel(id, access_hash), never a bare id."""
+        from telethon.tl.functions.channels import DeleteChannelRequest
+
+        await self._client(DeleteChannelRequest(channel=self._peer(channel_id)))
 
     async def enable_content_protection(self, channel_id: int) -> None:
         from telethon.tl.functions.messages import ToggleNoForwardsRequest
@@ -1264,6 +1419,16 @@ class TelegramMirrorRunner:
         if floor is not None:
             log(f"Mirror floor: {floor.isoformat()} — recordings starting before this are out of scope")
 
+        # One-time repair of the run-#7 phantom channel (see
+        # _cleanup_phantom_channels): must run BEFORE the seed is built,
+        # so the re-queued part 2 enters this run's queue.
+        if not self.dry_run:
+            try:
+                await self._cleanup_phantom_channels()
+            except Exception as e:
+                log(f"Phantom channel cleanup failed (run continues): "
+                    f"{sanitize_log_text(str(e))[:200]}")
+
         candidates: list[Recording] = []
         if recording_id:
             mirror = self.store.get_mirror(recording_id)
@@ -1347,7 +1512,10 @@ class TelegramMirrorRunner:
                             "failed", reason=sanitize_log_text(str(e))[:200],
                             updated_at=self.store.server_timestamp(),
                         )
-                        self.store.write_mirror(rec.id, {"providers": providers})
+                        self.store.write_mirror(rec.id, {
+                            **_mirror_seed_fields(rec),
+                            "providers": providers,
+                        })
                     except Exception:
                         pass
         # Maintenance pass (no new recording needed): new-student invites,
@@ -1390,6 +1558,101 @@ class TelegramMirrorRunner:
         self.store.delete_channel(name_key)
         log(f"Adopted channel doc {name_key} -> {key}")
         return key
+
+    async def _cleanup_phantom_channels(self) -> None:
+        """One-time repair of the run-#7 phantom channel (2026-12-07,
+        teacher-approved): the seed parsed the YT-built video title
+        "Friday - 15:00 - Nour und Linda — 2026-12-04 — الجزء الثاني"
+        as a group name and created a channel for it, so part 2 sits in
+        a parent-invisible channel with no invite links while part 1 is
+        in the real "Nour und Linda" channel. The repair deletes the
+        phantom Telegram channel + its telegram_channels doc and clears
+        providers.telegram on the affected recording mirror(s), so the
+        same run re-uploads part 2 into the real channel — the one
+        exception to never-re-upload the teacher approved.
+
+        Gated tightly: only a doc whose key or stored group name still
+        carries a date/part suffix can ever match (real group names
+        never contain either), and a doc with any family invite link is
+        never touched. Idempotent: once the doc is gone it cannot
+        re-fire. Never raises — a failure is logged and the run
+        continues without the repair."""
+        if self.dry_run:
+            return
+        try:
+            docs = self.store.list_channels()
+        except Exception as e:
+            log("Phantom channel cleanup: cannot list channels "
+                f"({sanitize_log_text(str(e))[:200]}) — skipping")
+            return
+        for doc in docs or []:
+            if not isinstance(doc, dict):
+                continue
+            key = str(doc.get("_id") or "")
+            group_name = str(doc.get("groupName") or "")
+            if not _is_phantom_channel_signature(key, group_name):
+                continue
+            log(f"Phantom channel cleanup: doc {key!r} (group {group_name!r}) "
+                "matches the bad-group-parse signature")
+            families = doc.get("families") or {}
+            has_invites = False
+            if isinstance(families, dict):
+                has_invites = any(
+                    bool((fam or {}).get("inviteLink"))
+                    for fam in families.values()
+                    if isinstance(fam, dict)
+                )
+            if has_invites:
+                log(f"Phantom channel cleanup: doc {key!r} has family invite "
+                    "link(s) — leaving it untouched")
+                continue
+            try:
+                channel_id = int(doc.get("channelId"))
+            except (TypeError, ValueError):
+                log(f"Phantom channel cleanup: doc {key!r} has no usable "
+                    "channel id — leaving it untouched")
+                continue
+            try:
+                await self._ensure_channel_access_hash(key, channel_id, doc)
+                await self.gateway.delete_channel(channel_id)
+            except Exception as e:
+                log("Phantom channel cleanup: could not delete channel for "
+                    f"doc {key!r} ({sanitize_log_text(str(e))[:200]}) — leaving it untouched")
+                continue
+            log(f"Phantom channel cleanup: deleted Telegram channel for doc {key!r}")
+            try:
+                self.store.delete_channel(key)
+            except Exception as e:
+                log("Phantom channel cleanup: channel deleted but doc "
+                    f"{key!r} could not be removed ({sanitize_log_text(str(e))[:200]})")
+                continue
+            cleared = 0
+            for mirror_doc in self._recent_mirror_docs():
+                if not isinstance(mirror_doc, dict):
+                    continue
+                providers = mirror_doc.get("providers") or {}
+                tg = providers.get("telegram") or {}
+                try:
+                    if int(tg.get("channelId") or 0) != channel_id:
+                        continue
+                except (TypeError, ValueError):
+                    continue
+                gid = str(mirror_doc.get("_id") or mirror_doc.get("grainRecordingId") or "")
+                if not gid:
+                    continue
+                try:
+                    self.store.clear_telegram_provider(gid)
+                    cleared += 1
+                except Exception as e:
+                    log("Phantom channel cleanup: could not clear Telegram "
+                        f"provider on mirror {gid} ({sanitize_log_text(str(e))[:200]})")
+            log(f"Phantom channel cleanup: doc {key!r} removed, {cleared} "
+                "recording mirror(s) re-queued — part 2 will re-upload to "
+                "the real channel (approved one-time exception to "
+                "never-re-upload)")
+            # The mirror cache was populated before the clears — drop it
+            # so the sibling check sees the cleared state.
+            self._recent_mirrors_cache = None
 
     async def _sync_channels(self, schedule_view: dict[str, GroupSchedule]) -> None:
         """Lifecycle without a new recording: for every group in the
@@ -1637,7 +1900,10 @@ class TelegramMirrorRunner:
                 return False
             tg["summaryPosted"] = True
             providers["telegram"] = tg
-            self.store.write_mirror(rec.id, {"providers": providers})
+            self.store.write_mirror(rec.id, {
+                **_mirror_seed_fields(rec),
+                "providers": providers,
+            })
             if sent:
                 self.counts["summaries_posted"] += 1
             return True
@@ -1716,16 +1982,21 @@ class TelegramMirrorRunner:
         after the lesson slot — the ±15 min slot tolerance can never
         confirm it, and parents would only ever get part 1. A part 2
         confirms when its part-1 sibling — SAME group, SAME Cairo date,
-        part marker 1 — either confirms by the normal trigger in this
+        starting EARLIER — either confirms by the normal trigger in this
         run, or already has a complete Telegram mirror from an earlier
-        run. The link is group + date + the part marker from the title,
-        NEVER time proximity alone: a part-2 start at slot+45 sits within
-        15 min of the NEXT lesson's slot, so widening the tolerance would
-        mis-assign it to the next lesson. A part 2 with no confirmed
-        part-1 sibling stays held. Returns (confirmed, evidence) — the
-        evidence names the sibling recording id and how it confirmed,
-        for the log line."""
-        if parse_part_marker(rec.title) != 2:
+        run. "Is part 2" is decided by part_by_marker_or_offset: the
+        part marker is authoritative when present (it only exists on the
+        video titles the YouTube/Dailymotion mirrors build, in seeded
+        mirror docs); bare Grain titles carry no marker at all, so the
+        YT lone-recording offset rule decides (>25 min after the
+        scheduled time in the title). The link is group + date + the
+        earlier start, NEVER time proximity alone: a part-2 start at
+        slot+45 sits within 15 min of the NEXT lesson's slot, so
+        widening the tolerance would mis-assign it to the next lesson.
+        A part 2 with no confirmed part-1 sibling stays held. Returns
+        (confirmed, evidence) — the evidence names the sibling recording
+        id and how it confirmed, for the log line."""
+        if part_by_marker_or_offset(rec) != 2:
             return (False, "")
         key = sibling_key(
             rec.group_name or parse_group_name_from_title(rec.title),
@@ -1733,10 +2004,17 @@ class TelegramMirrorRunner:
         )
         if key is None:
             return (False, "")
+        rec_start = _start_datetime_or_none(rec.start_datetime)
+        if rec_start is None:
+            return (False, "")
         # (a) Sibling in this run's queue: mirror already complete, or it
-        # confirms by the normal trigger (zoom-id / slot / title).
+        # confirms by the normal trigger (zoom-id / slot / title). The
+        # sibling must itself be part 1 and start earlier.
         for sib in find_part_siblings(rec, all_recordings):
-            if parse_part_marker(sib.title) != 1:
+            if part_by_marker_or_offset(sib) != 1:
+                continue
+            sib_start = _start_datetime_or_none(sib.start_datetime)
+            if sib_start is None or sib_start >= rec_start:
                 continue
             mirror = self.store.get_mirror(sib.id) or {}
             tg = (mirror.get("providers") or {}).get("telegram") or {}
@@ -1749,15 +2027,25 @@ class TelegramMirrorRunner:
                 return (True, f"part-1 sibling {sib.id} confirmed ({reason})")
         # (b) Sibling older than the 48h Grain window: not in the queue
         # (complete mirrors are skipped from the seed), so look for its
-        # complete mirror doc directly — same group + same date +
-        # part marker 1. (The old base-title comparison never matched:
-        # the two parts carry different start times in their titles.)
+        # complete mirror doc directly — same group + same date, part 1
+        # (the doc's stored `part` field when present, else the marker,
+        # else the offset rule), starting earlier.
         for doc in self._recent_mirror_docs():
-            title = str(doc.get("title") or "")
-            if parse_part_marker(title) != 1:
+            if not isinstance(doc, dict):
                 continue
+            title = str(doc.get("title") or "")
             start = str(doc.get("startDatetime") or "")
             if sibling_key(parse_group_name_from_title(title), start) != key:
+                continue
+            doc_start = _start_datetime_or_none(start)
+            if doc_start is None or doc_start >= rec_start:
+                continue
+            part = _mirror_doc_part(doc)
+            if part is None:
+                part = part_by_marker_or_offset(
+                    Recording(title=title, start_datetime=start)
+                )
+            if part != 1:
                 continue
             providers = doc.get("providers") or {}
             tg = providers.get("telegram") or {}
@@ -1823,6 +2111,9 @@ class TelegramMirrorRunner:
             )
             if sibling_ok:
                 decision, reason = "confirmed", f"sibling-part-1 ({sibling_evidence})"
+        # Part for the caption + mirror doc (also recorded on held docs so
+        # the seed can re-queue them — Bug C).
+        part = detect_part(rec, find_siblings(rec, all_recordings))
         if decision == "held":
             detail = hold_detail(rec, schedule_view, reason)
             log(f"Hold {rec.id} — session unconfirmed ({reason})"
@@ -1834,12 +2125,14 @@ class TelegramMirrorRunner:
                     "held", reason=reason,
                     updated_at=self.store.server_timestamp(),
                 )
-                self.store.write_mirror(rec.id, {"providers": providers})
+                self.store.write_mirror(rec.id, {
+                    **_mirror_seed_fields(rec, part),
+                    "providers": providers,
+                })
             return
         self.counts["confirmed"] += 1
         log(f"Confirmed {rec.id} (\"{rec.title}\") — {reason}")
 
-        part = detect_part(rec, find_siblings(rec, all_recordings))
         caption = build_caption(rec, part)
 
         if self.dry_run:
@@ -1925,7 +2218,10 @@ class TelegramMirrorRunner:
             "uploading", channel_id=channel_id, part=part,
             updated_at=self.store.server_timestamp(),
         )
-        self.store.write_mirror(rec.id, {"providers": providers})
+        self.store.write_mirror(rec.id, {
+            **_mirror_seed_fields(rec, part),
+            "providers": providers,
+        })
         try:
             size = download_recording(rec.id, str(dest), self.repo_root)
             log(f"Downloaded {rec.id} ({size} bytes)")
@@ -1953,7 +2249,10 @@ class TelegramMirrorRunner:
                         reason="flood-wait", blocked_until=blocked_until,
                         updated_at=self.store.server_timestamp(),
                     )
-                    self.store.write_mirror(rec.id, {"providers": providers})
+                    self.store.write_mirror(rec.id, {
+                        **_mirror_seed_fields(rec, part),
+                        "providers": providers,
+                    })
                     raise FloodWait(int(seconds)) from e
                 raise
             link = await self.gateway.export_message_link(channel_id, message_id)
