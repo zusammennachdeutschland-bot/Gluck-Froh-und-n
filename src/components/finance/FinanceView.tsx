@@ -69,6 +69,10 @@ export const FinanceView: React.FC = () => {
       // Process recurring contributions
       if (acc.recurringContributionAmount && acc.nextContributionDate) {
         let nextDate = new Date(acc.nextContributionDate);
+        // F17 (fourth-pass 2026-12-07): anchor on the original
+        // contribution day (the advanceOnce pattern in FinanceRecurring)
+        // so a clamped February still leads back to the 31st in March.
+        const contributionDay = nextDate.getDate();
         let newContributions = acc.totalContributions || 0;
         let newBalance = acc.currentBalance;
         
@@ -89,7 +93,16 @@ export const FinanceView: React.FC = () => {
           // Advance date
           if (acc.recurringContributionFrequency === 'daily') nextDate.setDate(nextDate.getDate() + 1);
           else if (acc.recurringContributionFrequency === 'weekly') nextDate.setDate(nextDate.getDate() + 7);
-          else if (acc.recurringContributionFrequency === 'monthly') nextDate.setMonth(nextDate.getMonth() + 1);
+          else if (acc.recurringContributionFrequency === 'monthly') {
+            // F17: clamp to the target month's last day — bare setMonth
+            // overflowed Jan 31 to Mar 3, so February was never minted
+            // and the schedule drifted to the 3rd forever.
+            const targetMonth = nextDate.getMonth() + 1;
+            const targetYear = nextDate.getFullYear() + Math.floor(targetMonth / 12);
+            const month = ((targetMonth % 12) + 12) % 12;
+            const lastDay = new Date(targetYear, month + 1, 0).getDate();
+            nextDate = new Date(targetYear, month, Math.min(contributionDay, lastDay));
+          }
           else nextDate.setDate(nextDate.getDate() + 1); // fallback
           
           needsUpdate = true;

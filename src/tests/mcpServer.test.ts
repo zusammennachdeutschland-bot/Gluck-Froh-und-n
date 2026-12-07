@@ -19,7 +19,7 @@ import {
   resetAdminFirestoreForTesting,
   setAdminFirestoreOverrideForTesting
 } from '../server/firebaseAdmin';
-import { __resetMcpRateLimitForTesting, __setMcpRateLimitForTesting } from '../api/mcpServer';
+import { __resetMcpRateLimitForTesting, __setMcpRateLimitForTesting, __setMcpRateLimitBucketCapForTesting, __getMcpRateLimitBucketCountForTesting } from '../api/mcpServer';
 import { TEACHER_COMMAND_TYPES } from '../shared/teacherCommands';
 
 // Set test environment flag for the test runner
@@ -101,14 +101,15 @@ async function runMcpServerTests() {
   const queryCount = (name: string) => collectionQueryCounts.get(name) || 0;
 
   let rpcId = 0;
-  const postMcp = async (body: any, token?: string, method = 'POST') => {
+  const postMcp = async (body: any, token?: string, method = 'POST', extraHeaders: Record<string, string> = {}) => {
     const res = await fetch(`${baseUrl}/api/mcp`, {
       method,
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
         'MCP-Protocol-Version': '2025-11-25',
-        ...(token ? { Authorization: `Bearer ${token}` } : {})
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...extraHeaders
       },
       ...(method === 'POST' ? { body: JSON.stringify(body) } : {})
     });
@@ -725,6 +726,25 @@ async function runMcpServerTests() {
       const res = await postMcp({ jsonrpc: '2.0', id: ++rpcId, method: 'tools/list', params: {} }, TOKEN_MUSE);
       assert.equal(res.status, 200);
       console.log('✅ [MCP-17] Rate limit burst returns 429 with Retry-After');
+    }
+
+    // Test 17b (F21, fourth pass): bucket-map eviction — requests from
+    // distinct IPs past the cap evict the oldest bucket instead of
+    // growing the map forever (same L22 root cause as expressApp).
+    console.log('Testing [MCP-17b] F21 rate-limit buckets evicted past the cap...');
+    {
+      __resetMcpRateLimitForTesting();
+      __setMcpRateLimitBucketCapForTesting(2);
+      try {
+        for (const ip of ['10.0.0.1', '10.0.0.2', '10.0.0.3']) {
+          const res = await postMcp({ jsonrpc: '2.0', id: ++rpcId, method: 'tools/list', params: {} }, TOKEN_MUSE, 'POST', { 'X-Forwarded-For': ip });
+          assert.equal(res.status, 200, `request from ${ip} should be 200, got ${res.status}`);
+        }
+        assert.equal(__getMcpRateLimitBucketCountForTesting(), 2, 'bucket map must stay bounded at the cap after 3 distinct IPs');
+      } finally {
+        __resetMcpRateLimitForTesting();
+      }
+      console.log('✅ [MCP-17b] F21 rate-limit buckets evicted past the cap');
     }
 
     // Test 18: get_payments_overview (push 19 rework) — enriched +

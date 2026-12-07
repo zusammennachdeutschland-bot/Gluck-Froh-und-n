@@ -7,6 +7,12 @@ import {
 } from '../../types';
 import { createProtocolHeader } from './protocolNegotiator';
 import {
+  countDeltaRecords,
+  mergeResponseDeltas,
+  splitDeltaByEntityType,
+  SYNC_EXCHANGE_CHUNK_RECORD_THRESHOLD
+} from './deltaBuilder';
+import {
   formatDevicePeerId,
   formatPairingPinId,
   getP2pErrorCode,
@@ -273,19 +279,28 @@ export async function sendHeartbeat(
   }
 }
 
-export async function exchangeDeltas(
-  peer: PairedPeer,
-  outboundDelta: SyncDeltaPayload
-): Promise<{
+type ExchangeDeltasResult = {
   ok: boolean;
   delta?: SyncDeltaPayload;
   errorCode?: P2pSyncErrorCode;
   message?: string;
   latencyMs?: number;
   iceCandidateType?: string;
-}> {
-  const startedAt = Date.now();
-  const targetPeerId = formatDevicePeerId(peer.deviceId);
+};
+
+/**
+ * One exchange round-trip: sends a single delta and validates the
+ * response. Extracted from exchangeDeltas so the chunked path below can
+ * reuse the exact same request, validation, and diagnostic shape per
+ * chunk. `startedAt`/`targetPeerId` are the outer call's, so the
+ * diagnostic latency covers the whole exchange, not one chunk.
+ */
+async function exchangeSingleDelta(
+  peer: PairedPeer,
+  outboundDelta: SyncDeltaPayload,
+  startedAt: number,
+  targetPeerId: string
+): Promise<ExchangeDeltasResult> {
   try {
     const res = await peerNetwork.fetch(
       peer.deviceId,
@@ -350,6 +365,70 @@ export async function exchangeDeltas(
       latencyMs
     };
   }
+}
+
+export async function exchangeDeltas(
+  peer: PairedPeer,
+  outboundDelta: SyncDeltaPayload
+): Promise<ExchangeDeltasResult> {
+  const startedAt = Date.now();
+  const targetPeerId = formatDevicePeerId(peer.deviceId);
+  // F24 (fourth pass): a force-full sync is a single unchunked request
+  // with a 25 s budget and no resume — a large dataset may never
+  // complete it. Above the record threshold the delta is paginated by
+  // entity type (splitDeltaByEntityType): each chunk is its own exchange
+  // with its own 25 s budget, and the responses are merged back into one
+  // delta for the caller. A failed chunk is retried once in place —
+  // resume from the last acknowledged chunk — so an early chunk that the
+  // peer already applied is never re-sent within this call. If a chunk
+  // still fails, the exchange reports failure; the peer keeps the chunks
+  // it already applied and the next cycle re-sends the whole delta
+  // (merges are idempotent), so nothing is lost or half-applied.
+  const totalRecords = countDeltaRecords(outboundDelta);
+  const chunks =
+    totalRecords > SYNC_EXCHANGE_CHUNK_RECORD_THRESHOLD
+      ? splitDeltaByEntityType(outboundDelta)
+      : [];
+  if (chunks.length <= 1) {
+    return exchangeSingleDelta(peer, outboundDelta, startedAt, targetPeerId);
+  }
+  const responses: SyncDeltaPayload[] = [];
+  let lastIceCandidateType: string | undefined;
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
+    let res = await exchangeSingleDelta(peer, chunk, startedAt, targetPeerId);
+    if (!res.ok) {
+      // Resume: retry just this chunk once before giving up.
+      res = await exchangeSingleDelta(peer, chunk, startedAt, targetPeerId);
+    }
+    if (!res.ok || !res.delta) {
+      const latencyMs = Date.now() - startedAt;
+      recordP2pDiagnosticAttempt({
+        operation: 'exchange',
+        targetPeerId,
+        ok: false,
+        errorCode: res.errorCode || 'PEER_OFFLINE',
+        message: `Chunked sync exchange failed at chunk ${i + 1}/${chunks.length}: ${res.message || res.errorCode || 'unknown error'}`,
+        latencyMs
+      });
+      return {
+        ok: false,
+        errorCode: res.errorCode,
+        message: `Chunked sync exchange failed at chunk ${i + 1}/${chunks.length}: ${res.message || res.errorCode || 'unknown error'}`,
+        latencyMs
+      };
+    }
+    responses.push(res.delta);
+    lastIceCandidateType = res.iceCandidateType || lastIceCandidateType;
+  }
+  const mergedDelta = mergeResponseDeltas(responses);
+  const latencyMs = Date.now() - startedAt;
+  return {
+    ok: true,
+    delta: mergedDelta,
+    latencyMs,
+    iceCandidateType: lastIceCandidateType
+  };
 }
 
 export async function fetchPeerPageImageManifest(

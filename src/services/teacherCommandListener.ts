@@ -60,6 +60,26 @@ export interface TeacherCommandStore {
   getCommand?: (id: string) => Promise<TeacherCommandDoc | null>;
 }
 
+/**
+ * firestore.rules caps `result.message` at 500 chars
+ * (`isValidTeacherCommand`: `data.result.message.size() <= 500`) and no
+ * executor enforces it — a longer message would make the status
+ * write-back fail with PERMISSION_DENIED, breaking the single-use guard
+ * for even the allowed command types (fourth-pass F3, latent trigger).
+ * Truncate here, in the real store's updateStatus — the single choke
+ * point for every client status write-back — instead of loosening the
+ * rules cap, so the rules pin stays as a backstop. The cap counts
+ * characters (Firestore `String.size()`), so slice by code units is
+ * close enough for the messages executors produce (plain Arabic/Latin
+ * text); the 500-char bound is kept, not approximated away.
+ */
+export const TEACHER_COMMAND_RESULT_MESSAGE_MAX_CHARS = 500;
+
+export function truncateTeacherCommandResult(result: TeacherCommandResult): TeacherCommandResult {
+  if (result.message.length <= TEACHER_COMMAND_RESULT_MESSAGE_MAX_CHARS) return result;
+  return { ...result, message: result.message.slice(0, TEACHER_COMMAND_RESULT_MESSAGE_MAX_CHARS) };
+}
+
 /** Real store: pending docs owned by this teacher, oldest first. */
 export function createFirestoreTeacherCommandStore(uid: string): TeacherCommandStore {
   return {
@@ -82,7 +102,10 @@ export function createFirestoreTeacherCommandStore(uid: string): TeacherCommandS
       );
     },
     async updateStatus(id, status, result) {
-      await updateDoc(doc(db, TEACHER_COMMANDS_COLLECTION, id), { status, result });
+      // Truncate the message to the rules cap (see
+      // TEACHER_COMMAND_RESULT_MESSAGE_MAX_CHARS above) so a long
+      // executor message can never deny this write.
+      await updateDoc(doc(db, TEACHER_COMMANDS_COLLECTION, id), { status, result: truncateTeacherCommandResult(result) });
     },
     async getCommand(id) {
       const snap = await getDoc(doc(db, TEACHER_COMMANDS_COLLECTION, id));

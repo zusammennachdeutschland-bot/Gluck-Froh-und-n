@@ -53,21 +53,30 @@ export function pruneAutoBackupSnapshotMetas(
  * the single history blob, each snapshot is split out into its own
  * per-date key first, then the index is rewritten metadata-only — so the
  * migration itself is what rescues the old snapshots.
+ *
+ * F19 (fourth-pass review 2026-12-07): the detailed form also reports
+ * whether the stored index is CORRUPT (present but unparseable / not an
+ * array). Callers that rewrite the index must tell a corrupt index apart
+ * from a genuinely empty one — rewriting a corrupt index as `[]` would
+ * unlist every snapshot and orphan their per-date data keys.
  */
-export async function readAutoBackupSnapshotIndex(): Promise<AutoBackupSnapshotMeta[]> {
+export async function readAutoBackupSnapshotIndexDetailed(): Promise<{
+  metas: AutoBackupSnapshotMeta[];
+  corrupt: boolean;
+}> {
   const raw = await storage.getItem(AUTO_BACKUP_HISTORY_INDEX_KEY);
-  if (!raw) return [];
+  if (!raw) return { metas: [], corrupt: false };
   let parsed: unknown = null;
   if (typeof raw === 'string') {
     try {
       parsed = JSON.parse(raw);
     } catch {
-      return [];
+      return { metas: [], corrupt: true };
     }
   } else if (Array.isArray(raw)) {
     parsed = raw;
   }
-  if (!Array.isArray(parsed)) return [];
+  if (!Array.isArray(parsed)) return { metas: [], corrupt: true };
 
   const hasLegacyPayload = parsed.some(
     (entry: any) => entry && typeof entry.data === 'string'
@@ -95,16 +104,23 @@ export async function readAutoBackupSnapshotIndex(): Promise<AutoBackupSnapshotM
       // The per-date keys are already written; the index rewrite retries
       // on the next read (legacy entries are detected again).
     }
-    return metas;
+    return { metas, corrupt: false };
   }
 
-  return (parsed as any[])
-    .filter((entry) => entry && typeof entry.date === 'string')
-    .map((entry) => ({
-      date: entry.date,
-      timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '',
-      byteSize: typeof entry.byteSize === 'number' ? entry.byteSize : 0
-    }));
+  return {
+    metas: (parsed as any[])
+      .filter((entry) => entry && typeof entry.date === 'string')
+      .map((entry) => ({
+        date: entry.date,
+        timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '',
+        byteSize: typeof entry.byteSize === 'number' ? entry.byteSize : 0
+      })),
+    corrupt: false
+  };
+}
+
+export async function readAutoBackupSnapshotIndex(): Promise<AutoBackupSnapshotMeta[]> {
+  return (await readAutoBackupSnapshotIndexDetailed()).metas;
 }
 
 /** The stored backup JSON for one snapshot date (the performBackup() payload), or null. */
@@ -120,14 +136,39 @@ export async function listAutoBackupSnapshots(): Promise<AutoBackupSnapshotMeta[
   return readAutoBackupSnapshotIndex();
 }
 
-/** Deletes one snapshot's data key and drops it from the index. */
+/**
+ * Deletes one snapshot's data key and drops it from the index.
+ *
+ * F19 (fourth-pass review 2026-12-07): the old order deleted the data
+ * key FIRST and then rewrote the index with both failures swallowed, so
+ * an index-write failure left a listed-but-unrestorable snapshot — and a
+ * corrupt index (read back as `[]`) was rewritten as `[]`, unlisting
+ * EVERY snapshot. Now the index is rewritten FIRST, failures are
+ * surfaced (the caller must not remove the entry from the UI), a corrupt
+ * index refuses the delete outright, and a data-key failure restores the
+ * index entry best-effort before throwing.
+ */
 export async function deleteAutoBackupSnapshot(date: string): Promise<void> {
+  const { metas, corrupt } = await readAutoBackupSnapshotIndexDetailed();
+  if (corrupt) {
+    throw new Error(
+      'Auto-backup index is corrupt — refusing to delete the snapshot so no other snapshot is unlisted. Free up storage and try again.'
+    );
+  }
+  const kept = metas.filter((m) => m.date !== date);
+  // Index first: if this write fails, the data key is untouched and the
+  // snapshot stays listed AND restorable.
+  await storage.setItem(AUTO_BACKUP_HISTORY_INDEX_KEY, JSON.stringify(kept));
   try {
     await storage.removeItem(autoBackupSnapshotKey(date));
-  } catch {}
-  const metas = await readAutoBackupSnapshotIndex();
-  const kept = metas.filter((m) => m.date !== date);
-  try {
-    await storage.setItem(AUTO_BACKUP_HISTORY_INDEX_KEY, JSON.stringify(kept));
-  } catch {}
+  } catch (err) {
+    // The index already dropped the entry — put it back so the snapshot
+    // stays listed (its data is still there), then surface the failure.
+    try {
+      await storage.setItem(AUTO_BACKUP_HISTORY_INDEX_KEY, JSON.stringify(metas));
+    } catch {
+      // Best effort only — the throw below still reports the failure.
+    }
+    throw err;
+  }
 }

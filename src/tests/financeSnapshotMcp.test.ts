@@ -3,10 +3,13 @@
  * stateless). Mirrors the mcpServer.test.ts pattern (in-memory Admin
  * Firestore override + live HTTP server on port 0).
  *
- * Fixture: one mismatched account (displayed != computed — the N15
- * legacy-doubled-balance signal), one clean account, and the missing-doc
- * case. Also covers fail-closed without MCP_TEACHER_UID, the read-only
- * proof, and the single-doc-read proof.
+ * Fixture: one mismatched account (true opening 1000 + transactions 500
+ * = 1500, but the app displays 1900 — the N15 legacy-doubled-balance
+ * signal, caught even though displayed == computed), one clean account,
+ * one inconclusive account (no true opening recorded), and the
+ * missing-doc case. Also covers a legacy pre-P1 snapshot doc, fail-closed
+ * without MCP_TEACHER_UID, the read-only proof, and the single-doc-read
+ * proof.
  *
  * Run: ./node_modules/.bin/tsx src/tests/financeSnapshotMcp.test.ts
  */
@@ -28,27 +31,46 @@ const TEACHER_UID = 'teacher_1';
 
 const FINANCE_SNAPSHOT = {
   ownerUid: TEACHER_UID,
-  // acc_cash is the N15 signal: opening 1000 + transactions 500 = 1500
-  // computed, but the app displays 3000 (legacy doubled balance).
-  // acc_bank is clean: 200 + 50 = 250 computed, 250 displayed.
+  // P1 (fifth-pass 2026-12-07): acc_cash is the N15 signal in the shape
+  // the old flag could never see — initialBalance was seeded doubled
+  // (true opening 1000 + 400 already counted = 1400), transactions 500,
+  // so computed (1400 + 500 = 1900) EQUALS displayed (1900) while the
+  // true-opening check (1000 + 500 = 1500 != 1900) is a mismatch.
+  // acc_bank is clean (true opening on file, agrees). acc_wallet has no
+  // true opening recorded, so its N15 check is inconclusive, never clean.
   accounts: [
     {
       id: 'acc_cash',
       name: 'Cash',
+      initialBalance: 1400,
       openingBalance: 1000,
       transactionSum: 500,
       transactionCount: 3,
-      computedBalance: 1500,
-      displayedBalance: 3000
+      computedBalance: 1900,
+      displayedBalance: 1900,
+      balanceCheck: 'mismatch'
     },
     {
       id: 'acc_bank',
       name: 'Bank',
+      initialBalance: 200,
       openingBalance: 200,
       transactionSum: 50,
       transactionCount: 1,
       computedBalance: 250,
-      displayedBalance: 250
+      displayedBalance: 250,
+      balanceCheck: 'clean'
+    },
+    {
+      id: 'acc_wallet',
+      name: 'Wallet',
+      initialBalance: 70,
+      openingBalance: null,
+      transactionSum: 70,
+      transactionCount: 1,
+      computedBalance: 140,
+      displayedBalance: 140,
+      balanceCheck: 'inconclusive'
     }
   ],
   updatedAt: '2026-12-07T10:00:00.000Z'
@@ -147,8 +169,8 @@ async function runFinanceSnapshotMcpTests() {
       console.log('✅ [FIN-01] tools/list offers get_finance_accounts as read-only');
     }
 
-    // --- Mismatched + clean accounts --------------------------------------
-    console.log('Testing [FIN-02] mismatched account flagged, clean account not...');
+    // --- Mismatched + clean + inconclusive accounts -----------------------
+    console.log('Testing [FIN-02] mismatched account flagged, clean account not, inconclusive listed...');
     {
       await seedSnapshot();
       resetQueryCounts();
@@ -158,30 +180,48 @@ async function runFinanceSnapshotMcpTests() {
       assert.deepEqual(out.reads, { finance_snapshots: 1 });
       assert.equal(queryCount('finance_snapshots'), 1, 'must do exactly one doc read');
       assert.ok(out.scope.includes('mismatch=true'), 'scope must explain the mismatch flag');
+      assert.ok(out.scope.includes('inconclusive'), 'scope must explain the inconclusive state');
       assert.deepEqual(out.accounts, [
         {
           id: 'acc_cash',
           name: 'Cash',
+          initialBalance: 1400,
           openingBalance: 1000,
           transactionSum: 500,
           transactionCount: 3,
-          computedBalance: 1500,
-          displayedBalance: 3000,
+          computedBalance: 1900,
+          displayedBalance: 1900,
+          balanceCheck: 'mismatch',
           mismatch: true
         },
         {
           id: 'acc_bank',
           name: 'Bank',
+          initialBalance: 200,
           openingBalance: 200,
           transactionSum: 50,
           transactionCount: 1,
           computedBalance: 250,
           displayedBalance: 250,
+          balanceCheck: 'clean',
+          mismatch: false
+        },
+        {
+          id: 'acc_wallet',
+          name: 'Wallet',
+          initialBalance: 70,
+          openingBalance: null,
+          transactionSum: 70,
+          transactionCount: 1,
+          computedBalance: 140,
+          displayedBalance: 140,
+          balanceCheck: 'inconclusive',
           mismatch: false
         }
       ]);
       assert.deepEqual(out.mismatchedAccounts, ['acc_cash']);
-      console.log('✅ [FIN-02] mismatched account flagged, clean account not');
+      assert.deepEqual(out.inconclusiveAccounts, ['acc_wallet']);
+      console.log('✅ [FIN-02] mismatched account flagged (displayed == computed — the old flag would have missed it), clean account not, inconclusive listed');
     }
 
     // --- Read-only: the tool writes nothing -------------------------------
@@ -202,6 +242,7 @@ async function runFinanceSnapshotMcpTests() {
       assert.equal(out.snapshotMissing, true);
       assert.deepEqual(out.accounts, []);
       assert.deepEqual(out.mismatchedAccounts, []);
+      assert.deepEqual(out.inconclusiveAccounts, []);
       assert.deepEqual(out.reads, { finance_snapshots: 1 });
       assert.ok(out.scope.includes('No finance snapshot has been published'), 'scope must say no snapshot exists yet');
       console.log('✅ [FIN-04] missing snapshot doc returns snapshotMissing:true');
@@ -247,6 +288,75 @@ async function runFinanceSnapshotMcpTests() {
         inMemDb.getFinanceSnapshotsMap().delete('teacher_2');
       }
       console.log('✅ [FIN-06] another teacher\'s snapshot stays invisible');
+    }
+
+    // --- Legacy pre-P1 snapshot doc: no initialBalance/balanceCheck ------
+    console.log('Testing [FIN-07] legacy pre-P1 snapshot doc falls back honestly...');
+    {
+      // Old publisher wrote the baseline under `openingBalance` and no
+      // balanceCheck. A real displayed != computed discrepancy is still
+      // a mismatch; an agreeing account is inconclusive (its opening is
+      // really the baseline, so no true opening is on file to prove it
+      // clean) — never clean.
+      await inMemDb.collection('finance_snapshots').doc(TEACHER_UID).set({
+        ownerUid: TEACHER_UID,
+        accounts: [
+          {
+            id: 'acc_old_bad',
+            name: 'Old Bad',
+            openingBalance: 1000,
+            transactionSum: 500,
+            transactionCount: 3,
+            computedBalance: 1500,
+            displayedBalance: 3000
+          },
+          {
+            id: 'acc_old_ok',
+            name: 'Old Ok',
+            openingBalance: 200,
+            transactionSum: 50,
+            transactionCount: 1,
+            computedBalance: 250,
+            displayedBalance: 250
+          }
+        ],
+        updatedAt: '2026-12-07T09:00:00.000Z'
+      });
+      try {
+        const out = toolJson(await callTool('get_finance_accounts', {}));
+        assert.equal(out.snapshotMissing, false);
+        assert.deepEqual(out.accounts, [
+          {
+            id: 'acc_old_bad',
+            name: 'Old Bad',
+            initialBalance: 1000,
+            openingBalance: null,
+            transactionSum: 500,
+            transactionCount: 3,
+            computedBalance: 1500,
+            displayedBalance: 3000,
+            balanceCheck: 'mismatch',
+            mismatch: true
+          },
+          {
+            id: 'acc_old_ok',
+            name: 'Old Ok',
+            initialBalance: 200,
+            openingBalance: null,
+            transactionSum: 50,
+            transactionCount: 1,
+            computedBalance: 250,
+            displayedBalance: 250,
+            balanceCheck: 'inconclusive',
+            mismatch: false
+          }
+        ]);
+        assert.deepEqual(out.mismatchedAccounts, ['acc_old_bad']);
+        assert.deepEqual(out.inconclusiveAccounts, ['acc_old_ok']);
+      } finally {
+        inMemDb.getFinanceSnapshotsMap().delete(TEACHER_UID);
+      }
+      console.log('✅ [FIN-07] legacy pre-P1 snapshot doc falls back honestly');
     }
 
     console.log('\n🎉 ALL FINANCE SNAPSHOT MCP TESTS PASSED!');

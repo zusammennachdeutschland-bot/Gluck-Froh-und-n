@@ -1,4 +1,4 @@
-import { checkOverlap } from "../utils/lessonUtils";
+import { checkOverlap, isEffectivelyOnlineLesson } from "../utils/lessonUtils";
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { Lesson, Group, Student } from '../types';
@@ -388,7 +388,9 @@ export const ScheduleView: React.FC = () => {
         || (lessonBefore.groupName
           ? groups.find(g => g.name && g.name.trim().toLowerCase() === lessonBefore.groupName!.trim().toLowerCase())
           : undefined);
-      const isOnlineLesson = lessonBefore.type === 'online' || targetGroup?.type === 'online';
+      // P21 (fifth-pass): N22's shared helper — a lesson mistyped 'online'
+      // for an offline group must not move a Zoom meeting that does not exist.
+      const isOnlineLesson = isEffectivelyOnlineLesson(lessonBefore, targetGroup);
       if (isOnlineLesson && !isMeetGroup(targetGroup)) {
         const session = resolveActiveWeeklySessionForLesson({
           group: targetGroup,
@@ -536,7 +538,9 @@ export const ScheduleView: React.FC = () => {
       const targetGroup = groups.find(g => g.id === l.groupId);
       const groupName = l.groupName || targetGroup?.name || 'Group';
       const grade = l.grade || targetGroup?.grade || 'General';
-      const isOnlineLesson = l.type === 'online' || targetGroup?.type === 'online';
+      // P21 (fifth-pass): N22's shared helper — a lesson mistyped 'online'
+      // for an offline group must not get a Zoom link in its ICS event.
+      const isOnlineLesson = isEffectivelyOnlineLesson(l, targetGroup);
       const resolvedOnlineLink = isOnlineLesson
         ? resolveActiveMeetingLinkForLesson({
             group: targetGroup,
@@ -1294,7 +1298,10 @@ export const ScheduleView: React.FC = () => {
                           )}
 
                           {/* Location Badge */}
-                          {lesson.type === 'online' ? (() => {
+                          {/* P21 (fifth-pass): N22's shared helper — a lesson mistyped
+                              'online' for an offline group showed a Zoom
+                              "missing/needs update" warning on an in-person lesson. */}
+                          {isEffectivelyOnlineLesson(lesson, lesson.groupId ? groups.find(g => g.id === lesson.groupId) : null) ? (() => {
                             const lessonGroup = lesson.groupId ? groups.find(g => g.id === lesson.groupId) : null;
                             const zoomStatus = resolveCanonicalZoomLinkStatus({
                               group: lessonGroup,
@@ -1545,8 +1552,8 @@ export const ScheduleView: React.FC = () => {
                           className={`p-1.5 rounded-lg border text-xs cursor-pointer transition-all hover:scale-[1.02] ${
                             conflict
                               ? 'bg-primary-soft border-primary-border/60 text-primary'
-                              : l.type === 'online'
-                              ? 'bg-primary-soft border-primary-border text-primary'
+                              // P21 (fifth-pass): dead ternary removed — both
+                              // branches were the identical class string.
                               : 'bg-primary-soft border-primary-border text-primary'
                           }`}
                         >

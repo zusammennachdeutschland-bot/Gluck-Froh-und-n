@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PaymentRecord, Student, Group, Lesson } from '../../types';
 import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, getStudentAdvanceLessonCredits, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER } from '../../utils/paymentUtils';
-import { formatLocalDate, normalizeDateToISO } from '../../utils/timeUtils';
+import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO } from '../../utils/timeUtils';
 import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../../utils/phoneUtils';
 import { getTimeBasedGreeting } from '../../utils/greetingUtils';
 import { 
@@ -831,7 +831,7 @@ export const FinanceStudentPayments: React.FC = () => {
     const stName = selectedCycleForWhatsApp?.studentName || 'طالب';
     await saveToPhoneSubfolderAndRegister({
       title: `إشعار استحقاق سداد (واتساب): ${stName}`,
-      fileName: `Payment_Notice_${stName}_${formatLocalDate()}.txt`,
+      fileName: `Payment_Notice_${stName}_${formatLocalDate()}_${formatLocalTimeCompact()}.txt`,
       category: 'finance',
       actionType: 'whatsapp',
       format: 'txt',
@@ -2088,6 +2088,11 @@ export const FinanceStudentPayments: React.FC = () => {
                     amountPaid: customProrateAmount,
                     lessonDates: prorateModalItem.lessonDates,
                     lessonIds: prorateModalItem.lessonIds,
+                    // F5 (fourth-pass 2026-12-07): pass the existing record
+                    // id like the "mark as unpaid" button above (M25) — without
+                    // it the overlap fallback could hijack a single-lesson
+                    // paid record instead of updating this prorated one.
+                    existingPaymentRecordId: prorateModalItem.existingPaymentRecordId,
                     notes: t('auto_flexible_prorated_payment_p'),
                     accountId: targetAcc
                   });

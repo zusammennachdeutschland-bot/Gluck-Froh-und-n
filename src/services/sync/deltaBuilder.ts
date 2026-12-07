@@ -123,6 +123,101 @@ export function buildOutboundDelta(
   };
 }
 
+/**
+ * F24 (fourth pass): force-full sync used to be a single unchunked
+ * request with a 25 s budget and no resume — a large dataset could never
+ * complete it. The smallest safe form is pagination by entity type:
+ * split an outbound delta into one chunk per non-empty entity-type key
+ * ('settings' first, mirroring the receiver's merge order), each chunk a
+ * valid standalone exchange with its own 25 s budget. The H15 extras
+ * (syncEvents, appliedEventIds, deferredRecordIds, peerWatermarks) ride
+ * on the FIRST chunk only — the peer folds the watermark ack and clears
+ * the events once, and later chunks carry no duplicates.
+ */
+export function splitDeltaByEntityType(delta: SyncDeltaPayload): SyncDeltaPayload[] {
+  const keys = Object.keys(delta.records || {}).filter(
+    (key) => Array.isArray((delta.records as any)[key]) && (delta.records as any)[key].length > 0
+  );
+  keys.sort((a, b) => {
+    if (a === 'settings') return -1;
+    if (b === 'settings') return 1;
+    return 0;
+  });
+  const total = keys.length;
+  return keys.map((key, index) => {
+    const chunk: SyncDeltaPayload = {
+      ...delta,
+      records: { [key]: (delta.records as any)[key] } as SyncDeltaPayload['records'],
+      chunk: { index, total },
+      metadata: {
+        ...(delta.metadata || {}),
+        totalEntitiesCount: (delta.records as any)[key].length,
+      },
+    };
+    if (index > 0) {
+      // H15 extras travel once, on the first chunk: the peer clears the
+      // events and folds the deferral list exactly once. peerWatermarks
+      // stays on every chunk (folding the same ack twice is a max-merge,
+      // so it is idempotent) and keeps each chunk a valid delta.
+      delete (chunk as any).syncEvents;
+      delete (chunk as any).appliedEventIds;
+      delete (chunk as any).deferredRecordIds;
+    }
+    return chunk;
+  });
+}
+
+/**
+ * F24: merges the per-chunk response deltas of a chunked exchange back
+ * into one delta for the caller (runSyncCycle applies it exactly like a
+ * single exchange's response). Records union by (entity key, id) with
+ * later chunks winning; acks/deferrals union across chunks.
+ */
+export function mergeResponseDeltas(deltas: SyncDeltaPayload[]): SyncDeltaPayload {
+  const merged: SyncDeltaPayload = {
+    ...(deltas[0] || {}),
+    records: {},
+  } as SyncDeltaPayload;
+  const appliedEventIds: string[] = [];
+  const deferredRecordIds: string[] = [];
+  for (const d of deltas) {
+    if (!d) continue;
+    for (const [key, items] of Object.entries(d.records || {})) {
+      if (!Array.isArray(items)) continue;
+      const byId = new Map<string, any>();
+      for (const existing of ((merged.records as any)[key] || [])) {
+        if (existing && existing.id) byId.set(existing.id, existing);
+      }
+      for (const item of items) {
+        if (item && item.id) byId.set(item.id, item);
+      }
+      (merged.records as any)[key] = Array.from(byId.values());
+    }
+    if (Array.isArray(d.appliedEventIds)) appliedEventIds.push(...d.appliedEventIds);
+    if (Array.isArray(d.deferredRecordIds)) deferredRecordIds.push(...d.deferredRecordIds);
+  }
+  if (appliedEventIds.length > 0) merged.appliedEventIds = Array.from(new Set(appliedEventIds));
+  if (deferredRecordIds.length > 0) merged.deferredRecordIds = Array.from(new Set(deferredRecordIds));
+  delete (merged as any).chunk;
+  return merged;
+}
+
+/**
+ * F24: an exchange is chunked by entity type once the outbound delta
+ * passes this many records. Below it the single-request path is
+ * unchanged (normal incremental syncs stay one round-trip); above it —
+ * the force-full case (hundreds of lessons) — each entity type gets its
+ * own 25 s budget instead of sharing one.
+ */
+export const SYNC_EXCHANGE_CHUNK_RECORD_THRESHOLD = 250;
+
+export function countDeltaRecords(delta: SyncDeltaPayload): number {
+  return Object.values(delta.records || {}).reduce(
+    (acc, curr) => acc + (Array.isArray(curr) ? curr.length : 0),
+    0
+  );
+}
+
 export function updateWatermarks(
   currentTable: PeerWatermarkTable,
   targetPeerId: string,

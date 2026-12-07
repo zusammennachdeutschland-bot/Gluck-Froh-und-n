@@ -556,6 +556,10 @@ function makeCtx(opts?: {
       saveLernstudioSet: services.saveLernstudioSet,
       lernstudioSets: sets,
       profile: { displayNameAr: 'أ. عبد الرحمن' },
+      // F11: live certificates for the M2 reuse lookup — the SAME array
+      // the addCertificate fake appends to, mirroring the AppContext
+      // value (activeCertificates) the production executor reads.
+      certificates: spies.savedCerts,
       // Fix #2: Finance seams (omitted when noFinanceSeam is set).
       ...financeSeams,
       // Coverage expansion 1: the saveLessonReport fake records the
@@ -1466,6 +1470,49 @@ await check('record_payment: already-paid same amount TODAY refuses — no secon
   assert.equal(spies.recordAdvance.length, 0);
 });
 
+// P4 (fifth-pass 2026-12-07): the same-day guard matched only 'paid'
+// records, but a partial payment genuinely produces a 'partial' record
+// (allocateAdvancePaymentFifo) — and the no-debt refusal does NOT save
+// it, because the cycle still has 800 due. Re-running the same 800
+// partial used to record a second 800 and flip the cycle to paid.
+await check('record_payment: already-PARTIAL same amount TODAY refuses — no second record (P4)', async () => {
+  const today = todayLocalDateStr();
+  const { ctx, spies } = makeCtx({
+    lessons: makeCycleLessons(),
+    payments: [
+      makePayment({ id: 'p_part', studentId: 's1', amountDue: 1600, amountPaid: 800, status: 'partial', paidDate: today, lessonIds: ['c1', 'c2', 'c3', 'c4'], lessonDates: ['2026-11-06'] }),
+    ],
+    cycles: cycleFake(['c1', 'c2', 'c3', 'c4']),
+  });
+  const res = await executeTeacherCommand(makeCmd('record_payment', { studentId: 's1', amount: 800 }), ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message || '', /مسجَّل بالفعل/);
+  assert.equal(spies.addPaymentRecord.length, 0);
+  assert.equal(spies.markCycle.length, 0);
+  assert.equal(spies.recordPayment.length, 0);
+  assert.equal(spies.recordAdvance.length, 0);
+  assert.equal(spies.paymentsWrites.length, 0);
+});
+
+// P4 control: a partial from ANOTHER day does not trip the guard —
+// paying the remaining 800 still settles the cycle.
+await check('record_payment: partial paid on ANOTHER day still settles the remaining debt (P4)', async () => {
+  const { ctx, spies, paymentsStore } = makeCtx({
+    lessons: makeCycleLessons(),
+    payments: [
+      makePayment({ id: 'p_part', studentId: 's1', amountDue: 1600, amountPaid: 800, status: 'partial', paidDate: '2026-11-30', lessonIds: ['c1', 'c2', 'c3', 'c4'], lessonDates: ['2026-11-06'] }),
+    ],
+    cycles: cycleFake(['c1', 'c2', 'c3', 'c4']),
+  });
+  const res = await executeTeacherCommand(makeCmd('record_payment', { studentId: 's1', amount: 800 }), ctx);
+  assert.equal(res.ok, true);
+  assert.equal(spies.recordAdvance.length, 1);
+  const stored = paymentsStore().find((p) => p.id === 'p_part')!;
+  assert.equal(stored.status, 'paid');
+  assert.equal(stored.amountPaid, 1600);
+  assert.equal(spies.addPaymentRecord.length, 0);
+});
+
 await check('record_payment: same amount paid on ANOTHER day still settles the due cycle', async () => {
   const { ctx, spies, paymentsStore } = makeCtx({
     lessons: makeCycleLessons(),
@@ -1911,6 +1958,31 @@ await check('generate_certificate: saves the record FIRST, then builds the PDF f
   assert.equal(spies.downloadCert[0].id, saved.id);
   assert.match(res.message, /حُفظت في سجل الشهادات/);
   assert.match(res.message, /لم تُرسل/);
+});
+
+/* F11 (fourth pass, M2): re-approving the SAME generate_certificate
+ * command reuses the stamped certificate — no duplicate record, the PDF
+ * is re-exported from the saved one. A DIFFERENT command id mints a
+ * second certificate (the teacher asked twice on purpose). */
+await check('generate_certificate: double-execution of the same command reuses the saved certificate (F11)', async () => {
+  const { ctx, spies } = makeCtx({ lessons: fourCompletedLessons() });
+  const cmd = makeCmd('generate_certificate', { studentId: 's1' });
+  const first = await executeTeacherCommand(cmd, ctx);
+  assert.equal(first.ok, true);
+  assert.equal(spies.savedCerts.length, 1);
+  assert.equal(spies.savedCerts[0].createdByCommandId, cmd.id);
+  const second = await executeTeacherCommand(cmd, ctx);
+  assert.equal(second.ok, true);
+  assert.equal(spies.savedCerts.length, 1, 're-run must not mint a second certificate');
+  assert.equal(spies.downloadCert.length, 2, 'the PDF is re-exported from the saved record');
+  assert.equal(spies.downloadCert[1].id, spies.savedCerts[0].id);
+  assert.match(second.message, /لم تُنشأ شهادة مكررة/);
+  // A different command id is a genuinely new request — it mints again.
+  // (makeCmd derives the id from the type, so override it explicitly.)
+  const otherCmd = { ...makeCmd('generate_certificate', { studentId: 's1' }), id: 'cmd_generate_certificate_second' };
+  const other = await executeTeacherCommand(otherCmd, ctx);
+  assert.equal(other.ok, true);
+  assert.equal(spies.savedCerts.length, 2);
 });
 
 await check('generate_certificate: student missing from a lesson map is NOT counted present (G2-B)', async () => {

@@ -743,9 +743,16 @@ async function runZoomReminderSyncRegressionTests() {
       [deviceBLegacyIdPending],
       'groupWeeklySessions'
     );
-    assert.equal(mergedDiffIds.merged.length, 1, 'Two-device merge must deduplicate same (groupId, weekday, startTime) slot without duplicate rows');
-    assert.equal(mergedDiffIds.merged[0].syncState, 'synced');
-    assert.equal(mergedDiffIds.merged[0].zoomMeetingId, '88001122334');
+    // F23: the dedup loser is kept as a soft-deleted tombstone so the peer
+    // learns of the dedup — merged now carries winner + tombstone, so count
+    // live rows, not total rows.
+    const liveRows = mergedDiffIds.merged.filter(m => !m.deleted);
+    assert.equal(liveRows.length, 1, 'Two-device merge must deduplicate same (groupId, weekday, startTime) slot without duplicate live rows');
+    assert.equal(liveRows[0].syncState, 'synced');
+    assert.equal(liveRows[0].zoomMeetingId, '88001122334');
+    const tombstones = mergedDiffIds.merged.filter(m => m.deleted);
+    assert.equal(tombstones.length, 1, 'Slot-dedup loser must be kept as a soft-deleted tombstone (F23)');
+    assert.equal(tombstones[0].id, 'gws_random_device_b');
 
     // 5F. Canonical Link Consistency across Group, Lesson, Reminder, and Schedule + Warning instead of Silent Fallback
     const multiSlotGroup: Group = {

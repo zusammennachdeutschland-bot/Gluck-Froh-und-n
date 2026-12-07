@@ -43,6 +43,7 @@ import {
   __resetPinLockoutForTests
 } from '../services/sync/localServer';
 import { pairWithPeer } from '../services/sync/syncClient';
+import { storage } from '../services/storageService';
 import {
   __resetPresenceRoomForTests,
   __setPresencePeerConstructorForTests,
@@ -919,6 +920,33 @@ async function runTests() {
     );
     __resetPinLockoutForTests();
     console.log('[PASS] 8. H16: PIN lockout is global — 5 wrong PINs with rotating deviceIds lock all pairing for 5 minutes');
+
+    // =========================================================================
+    // 8b. F22: PIN FAILURE COUNT IS PERSISTED ON EVERY FAILURE — failures
+    // below the lockout threshold must already be in storage, so an app
+    // restart does not reset the count.
+    // =========================================================================
+    resetHarness();
+    __resetPinLockoutForTests();
+    const f22Ds = createMemoryDataSource('web_host_f22', 'Teacher Web');
+    const f22Start = await startLocalServer('Teacher Web', 'web_host_f22', f22Ds.getSyncState(), f22Ds);
+    assert.equal(f22Start.brokerConnected, true);
+    const f22RouteHandler = (peerNetwork as any).activeRouteHandler as (route: string, data: any) => Promise<any>;
+    assert.equal(typeof f22RouteHandler, 'function');
+    const f22WrongPin = f22Start.pin === '111111' ? '222222' : '111111';
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(
+        f22RouteHandler('/api/sync/pair', { pairingPin: f22WrongPin, deviceId: `f22_attacker_${i}`, deviceName: 'Attacker' }),
+        (err: any) => err?.errorCode === 'PIN_INVALID'
+      );
+    }
+    // 2 failures, no lockout yet — the count must already be persisted.
+    const persistedF22 = await storage.getItem<{ failures: number; lockedUntilMs: number }>('dl_pin_lockout');
+    assert.ok(persistedF22, 'F22: dl_pin_lockout must exist after failures below the lockout threshold');
+    assert.equal(persistedF22!.failures, 2, 'F22: persisted failure count must be 2 after 2 wrong PINs');
+    assert.equal(persistedF22!.lockedUntilMs, 0, 'F22: no lockout yet after 2 failures');
+    __resetPinLockoutForTests();
+    console.log('[PASS] 8b. F22: PIN failure count persisted on every failure (2 wrong PINs already stored, no lockout yet)');
 
     console.log('ALL P2P SYNC & DISCOVERY TESTS PASSED!');
   } finally {

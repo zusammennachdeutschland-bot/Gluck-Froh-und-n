@@ -4,7 +4,7 @@ import { Plus, CreditCard, CalendarDays, Wallet, AlertCircle, CheckCircle2, More
 import { FinanceInstallment } from '../../types';
 import { AddFinanceInstallmentModal } from './modals/AddFinanceInstallmentModal';
 import { formatLocalDate, advanceDueDateByFrequency } from '../../utils/timeUtils';
-import { resolveFinanceAccountId } from '../../services/financeService';
+import { resolveFinanceAccountId, installmentBookAmount } from '../../services/financeService';
 
 export const FinanceInstallments: React.FC = () => {
   const { 
@@ -41,22 +41,29 @@ export const FinanceInstallments: React.FC = () => {
     const instAmt = freshest.installmentAmount || 0;
     const paidCount = freshPaid;
     const remAmt = freshest.remainingAmount ?? Math.max(0, (freshest.originalAmount || 0) - paidCount * instAmt);
+    const nextPaid = paidCount + 1;
+    // F16 (fourth-pass 2026-12-07): the last installment settles the exact
+    // remainder — never more (2 × 600 on a 1000 plan overpaid 200) and
+    // never less (3 × 333.33 left 0.01 stranded on a completed plan). A
+    // mid-plan payment never exceeds the remainder either.
+    const bookAmt = installmentBookAmount(instAmt, remAmt, nextPaid >= totalCount);
 
     const todayStr = formatLocalDate();
-    addFinanceTransaction({
-      type: 'expense',
-      amount: instAmt,
-      accountId: accId,
-      categoryId: inst.categoryId,
-      date: todayStr,
-      // N30 (third-pass 2026-12-07): real system marker — the transaction
-      // list must not offer edit/delete on this tx.
-      relatedInstallmentId: freshest.id,
-      note: inst.name + ' - ' + _t('قسط رقم', 'Installment #', 'Rate Nr.') + ' ' + (paidCount + 1)
-    });
+    if (bookAmt > 0) {
+      addFinanceTransaction({
+        type: 'expense',
+        amount: bookAmt,
+        accountId: accId,
+        categoryId: inst.categoryId,
+        date: todayStr,
+        // N30 (third-pass 2026-12-07): real system marker — the transaction
+        // list must not offer edit/delete on this tx.
+        relatedInstallmentId: freshest.id,
+        note: inst.name + ' - ' + _t('قسط رقم', 'Installment #', 'Rate Nr.') + ' ' + (paidCount + 1)
+      });
+    }
 
-    const nextPaid = paidCount + 1;
-    const remaining = Math.max(0, remAmt - instAmt);
+    const remaining = Math.max(0, remAmt - bookAmt);
     const newStatus = nextPaid >= totalCount || remaining === 0 ? 'completed' : 'active';
     
     let nextDue = freshest.nextDueDate || freshest.firstDueDate || todayStr;

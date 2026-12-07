@@ -606,6 +606,53 @@ export async function markParentPaymentNoticeHandled(noticeId: string): Promise<
   }
 }
 
+/**
+ * P9 (fifth-pass review 2026-12-07): retract (removed=true) or
+ * un-retract (removed=false) a recording's mirrors. The server sets
+ * the `removed` flag on recording_mirrors/{grainId} through the Admin
+ * SDK — the teacher app cannot write that collection directly
+ * (firestore.rules: owner-only get-by-id). The runners read the flag:
+ * they never (re-)upload a removed recording and delete the provider
+ * artifacts it still holds. `meta` carries the title/startDatetime
+ * the seed needs to age the doc; omit it when unknown (the flag alone
+ * still stops uploads from the 48h Grain list). Returns false when the
+ * call fails — the caller tells the teacher the mirrors were NOT
+ * retracted. Never throws.
+ */
+export async function setRecordingMirrorRemoved(
+  grainRecordingId: string,
+  removed: boolean,
+  meta?: { title?: string; startDatetime?: string }
+): Promise<boolean> {
+  const id = String(grainRecordingId || '').trim();
+  if (!id) return false;
+  let idToken: string;
+  try {
+    idToken = await getHomeworkAuthToken();
+  } catch {
+    return false;
+  }
+  try {
+    const res = await fetchHomeworkApi(
+      `/api/teacher/recordings/${encodeURIComponent(id)}/retract`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify({
+          removed,
+          ...(meta?.title ? { title: meta.title } : {}),
+          ...(meta?.startDatetime ? { startDatetime: meta.startDatetime } : {})
+        })
+      }
+    );
+    if (!res.ok) return false;
+    const data = (await res.json()) as any;
+    return data?.success === true;
+  } catch {
+    return false;
+  }
+}
+
 // --- One-tap record from an "I paid" notice (2026-12-03) ------------------
 // The parent's tap only creates the notice — it never records anything.
 // When ABDO taps the notice button, the payment is recorded through the

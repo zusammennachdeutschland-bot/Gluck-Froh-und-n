@@ -519,12 +519,20 @@ export async function runCloudSyncReliabilityTests(): Promise<{ passed: boolean;
     log.push('[PASS] [Production-boundary integration] P8-03. Soft-deleted student moves to Recently Deleted across devices');
 
     // Restore on Device B using real executeRestoreItemOnWorkspace()
+    // F13 (fourth pass): the restore is stamped 15 s after the delete —
+    // a restore within 10 s of the delete is indistinguishable from a
+    // concurrent peer edit, so the delete guard (10 s rule) lets the
+    // delete win there by design; past the window the restore is a
+    // genuinely newer post-delete edit and propagates. (The old +5 s
+    // stamp only passed because any higher revision bypassed the guard
+    // — exactly the F13 bug.) A teacher restoring takes far longer than
+    // 10 s in practice, and a too-early restore can simply be retried.
     let revCounter = 10;
     const restoredOnB = executeRestoreItemOnWorkspace(
       wsDeviceB,
       'student',
       'st_active_1',
-      (record) => ({ ...record, updatedAt: softDelMs + 5000, originRevision: ++revCounter })
+      (record) => ({ ...record, updatedAt: softDelMs + 15000, originRevision: ++revCounter })
     );
     assert.equal(restoredOnB.restored, true);
     assert.equal(wsDeviceB.recentlyDeleted.students.length, 0);

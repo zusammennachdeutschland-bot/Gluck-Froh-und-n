@@ -7,6 +7,7 @@ import { getCairoHour, getTimeBasedGreeting } from './greetingUtils';
 import { resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from './phoneUtils';
 import { DuePaymentCycle } from './paymentUtils';
 import { appendParentPortalLinkLine, buildParentPortalLinkForStudent } from '../shared/parentPortalService';
+import { storage } from '../services/storageService';
 
 export type QueueTemplateType = 'egyptian' | 'streamlined' | 'standard' | 'reminder' | 'custom';
 
@@ -832,6 +833,314 @@ export function buildQueueProgressKey(input: QueueProgressKeyInput): string {
   return `date_${input.dateStr}_${hashQueueStudentIds(input.studentIds)}${sess}`;
 }
 
+// ============================================================================
+// P17 — DISPATCHED / MORNING "SENT" STATE DURABILITY (fifth-pass 2026-12-07)
+//
+// Every "sent" marker the dispatch queue, the morning button and the
+// payment reminders depend on is a raw localStorage entry. None of them
+// was in the IndexedDB migration list or in any backup payload, and none
+// was ever pruned — one key per day / per lesson, forever. After a
+// restore, a new device, or a storage clear, all markers were gone and
+// the queue re-offered every already-sent report as unsent.
+//
+// The helpers below keep the change to key lists + pruning (no storage
+// redesign — the record/read functions still use localStorage, so the
+// UI behaviour is unchanged):
+//  - DISPATCHED_SENT_KEY_PREFIXES: the sent-state key space, used by
+//    the migration list (migrationService) and the backup sanitizer
+//    (backupEngine) so the markers are copied to IndexedDB and carried
+//    in backup files.
+//  - collectDispatchedSentState / restoreDispatchedSentState: the
+//    backup payload's raw key/value view of the markers; restore merges
+//    (never clobbers a newer local marker for the same date/lesson).
+//  - pruneStaleDispatchedSentState: drops per-date markers older than
+//    ~90 days; runs at most once per session, opportunistically, from
+//    the three record functions below.
+// ============================================================================
+
+/** Every localStorage key that holds dispatch-queue "sent" state. */
+export const DISPATCHED_SENT_KEY_PREFIXES: readonly string[] = [
+  'gluck_dispatched_student_',
+  'gluck_date_dispatched_',
+  'gluck_lesson_dispatched_',
+  'gluck_morning_date_',
+  'gluck_payment_reminder_',
+  'gluck_queue_'
+];
+
+/** True when the key holds dispatch-queue "sent" state (any of the prefixes). */
+export function isDispatchedSentKey(key: string): boolean {
+  if (!key || typeof key !== 'string') return false;
+  return DISPATCHED_SENT_KEY_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+
+/** Snapshot of the live localStorage key names (safe when storage is unavailable). */
+function listLocalStorageKeys(): string[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key) keys.push(key);
+    }
+    return keys;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Raw key/value view of all live "sent" markers, for the backup payload.
+ * Values are the stored JSON strings, verbatim.
+ */
+export function collectDispatchedSentState(): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    if (typeof localStorage === 'undefined') return out;
+    for (const key of listLocalStorageKeys()) {
+      if (!isDispatchedSentKey(key)) continue;
+      const value = localStorage.getItem(key);
+      if (typeof value === 'string') out[key] = value;
+    }
+  } catch {}
+  return out;
+}
+
+type JsonRecord = Record<string, any>;
+
+function isPlainRecord(value: unknown): value is JsonRecord {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Pure merge of an incoming (backup) sent-state map into the live one.
+ * Per key: map-valued keys merge per entry, a single-record key
+ * (`gluck_dispatched_student_*`) keeps the newer record by timestamp,
+ * and a `gluck_queue_*` progress value unions its sent/skipped lists.
+ * On a tie or a missing timestamp the LIVE (current) value wins — a
+ * restore must never downgrade a newer local marker. Keys the backup
+ * does not mention are untouched; malformed incoming values are skipped.
+ */
+export function mergeDispatchedSentState(
+  incoming: Record<string, string>,
+  current: Record<string, string>
+): Record<string, string> {
+  const merged: Record<string, string> = { ...current };
+  if (!incoming || typeof incoming !== 'object') return merged;
+  for (const [key, rawIncoming] of Object.entries(incoming)) {
+    if (!isDispatchedSentKey(key) || typeof rawIncoming !== 'string') continue;
+    let incomingValue: unknown;
+    try {
+      incomingValue = JSON.parse(rawIncoming);
+    } catch {
+      continue;
+    }
+    if (!isPlainRecord(incomingValue)) continue;
+    const rawCurrent = current[key];
+    if (typeof rawCurrent !== 'string') {
+      merged[key] = rawIncoming;
+      continue;
+    }
+    let currentValue: unknown;
+    try {
+      currentValue = JSON.parse(rawCurrent);
+    } catch {
+      merged[key] = rawIncoming;
+      continue;
+    }
+    if (!isPlainRecord(currentValue)) {
+      merged[key] = rawIncoming;
+      continue;
+    }
+
+    if (key.startsWith('gluck_dispatched_student_')) {
+      // Single DispatchedRecord — keep the newer send.
+      const incomingTs = Number((incomingValue as JsonRecord).timestamp) || 0;
+      const currentTs = Number((currentValue as JsonRecord).timestamp) || 0;
+      merged[key] = incomingTs > currentTs ? rawIncoming : rawCurrent;
+      continue;
+    }
+
+    if (key.startsWith('gluck_queue_')) {
+      // QueueProgressState — union the sent/skipped lists, merge timestamps.
+      const sent = new Set<string>([
+        ...((currentValue as JsonRecord).sentStudentIds || []),
+        ...((incomingValue as JsonRecord).sentStudentIds || [])
+      ].filter((id: unknown) => typeof id === 'string'));
+      const skipped = new Set<string>([
+        ...((currentValue as JsonRecord).skippedStudentIds || []),
+        ...((incomingValue as JsonRecord).skippedStudentIds || [])
+      ].filter((id: unknown) => typeof id === 'string'));
+      for (const id of sent) skipped.delete(id);
+      merged[key] = JSON.stringify({
+        ...(currentValue as JsonRecord),
+        ...(incomingValue as JsonRecord),
+        sentStudentIds: Array.from(sent),
+        skippedStudentIds: Array.from(skipped),
+        timestamps: {
+          ...((currentValue as JsonRecord).timestamps || {}),
+          ...((incomingValue as JsonRecord).timestamps || {})
+        }
+      });
+      continue;
+    }
+
+    // Per-date / per-lesson maps (date_dispatched, lesson_dispatched,
+    // morning_date, payment_reminder): merge per entry, newer timestamp
+    // wins per entry, live wins on a tie / missing timestamp.
+    const nextEntries: JsonRecord = { ...(currentValue as JsonRecord) };
+    for (const [entryKey, entryIncoming] of Object.entries(incomingValue as JsonRecord)) {
+      const entryCurrent = (currentValue as JsonRecord)[entryKey];
+      if (!isPlainRecord(entryCurrent) || !isPlainRecord(entryIncoming)) {
+        if (entryCurrent === undefined) nextEntries[entryKey] = entryIncoming;
+        continue;
+      }
+      const incomingTs = Number((entryIncoming as JsonRecord).timestamp) || 0;
+      const currentTs = Number((entryCurrent as JsonRecord).timestamp) || 0;
+      if (incomingTs > currentTs) nextEntries[entryKey] = entryIncoming;
+    }
+    merged[key] = JSON.stringify(nextEntries);
+  }
+  return merged;
+}
+
+/**
+ * Restores backup sent-state into live localStorage (merge, see above)
+ * and returns the keys actually written, so the caller can track them
+ * for durable-read-back verification. Never throws.
+ */
+export function restoreDispatchedSentState(
+  incoming: Record<string, string>
+): string[] {
+  try {
+    if (!incoming || typeof incoming !== 'object') return [];
+    const current = collectDispatchedSentState();
+    const merged = mergeDispatchedSentState(incoming, current);
+    const written: string[] = [];
+    for (const [key, value] of Object.entries(merged)) {
+      if (current[key] === value) continue;
+      try {
+        localStorage.setItem(key, value);
+        written.push(key);
+      } catch {}
+    }
+    return written;
+  } catch {
+    return [];
+  }
+}
+
+export interface PruneDispatchedSentStateResult {
+  /** Whole keys removed (per-date keys past the cutoff, emptied lesson maps). */
+  removedKeys: string[];
+  /** Individual entries dropped from a surviving per-lesson map. */
+  prunedEntries: number;
+}
+
+const DISPATCHED_SENT_STATE_MAX_AGE_DAYS = 90;
+
+/**
+ * Drops per-date "sent" markers older than `maxAgeDays` (default 90).
+ * Per-date keys (`gluck_date_dispatched_*`, `gluck_dispatched_student_*`,
+ * `gluck_morning_date_*`, `gluck_payment_reminder_*`) are removed whole;
+ * `gluck_lesson_dispatched_*` maps are pruned entry by entry (an entry
+ * is dated by its record's `dateStr`, falling back to `timestamp`) and
+ * the key is removed only when the map empties. `gluck_queue_*` keys
+ * carry no date in the key or the value, so they are left alone — their
+ * lessons are pruned by the lesson-cleanup service instead. Entries
+ * whose date cannot be determined are always kept (fail-safe: never
+ * delete what cannot be dated). Removed keys are also cleared from the
+ * IndexedDB mirror copy (best-effort) so the migrated copy does not
+ * grow unboundedly behind the pruned localStorage copy.
+ */
+export function pruneStaleDispatchedSentState(
+  maxAgeDays: number = DISPATCHED_SENT_STATE_MAX_AGE_DAYS,
+  now: Date = new Date()
+): PruneDispatchedSentStateResult {
+  const removedKeys: string[] = [];
+  let prunedEntries = 0;
+  try {
+    if (typeof localStorage === 'undefined') return { removedKeys, prunedEntries };
+    const cutoffMs = now.getTime() - (Number(maxAgeDays) || 0) * 24 * 60 * 60 * 1000;
+    const cutoffDateStr = formatLocalDate(new Date(cutoffMs));
+    const trailingDate = /(\d{4}-\d{2}-\d{2})$/;
+
+    const removeKey = (key: string): void => {
+      try {
+        localStorage.removeItem(key);
+      } catch {}
+      removedKeys.push(key);
+      // Best-effort: keep the IndexedDB mirror (migration copy) in sync.
+      try {
+        void storage.removeItem(key).catch(() => {});
+      } catch {}
+    };
+
+    for (const key of listLocalStorageKeys()) {
+      if (!isDispatchedSentKey(key)) continue;
+      if (key.startsWith('gluck_queue_')) continue;
+      if (key.startsWith('gluck_lesson_dispatched_')) {
+        let map: unknown;
+        try {
+          map = JSON.parse(localStorage.getItem(key) || 'null');
+        } catch {
+          continue;
+        }
+        if (!isPlainRecord(map)) continue;
+        const next: JsonRecord = {};
+        let changed = false;
+        for (const [studentId, record] of Object.entries(map as JsonRecord)) {
+          if (!isPlainRecord(record)) {
+            next[studentId] = record;
+            continue;
+          }
+          const dateStr = typeof record.dateStr === 'string' ? record.dateStr : '';
+          const entryDateStr = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+            ? dateStr
+            : (typeof record.timestamp === 'number'
+              ? formatLocalDate(new Date(record.timestamp))
+              : '');
+          if (entryDateStr && entryDateStr < cutoffDateStr) {
+            changed = true;
+            prunedEntries += 1;
+            continue;
+          }
+          next[studentId] = record;
+        }
+        if (!changed) continue;
+        if (Object.keys(next).length === 0) {
+          removeKey(key);
+        } else {
+          try {
+            localStorage.setItem(key, JSON.stringify(next));
+          } catch {}
+          try {
+            void storage.setItem(key, next).catch(() => {});
+          } catch {}
+        }
+        continue;
+      }
+      const match = key.match(trailingDate);
+      if (!match) continue;
+      if (match[1] < cutoffDateStr) removeKey(key);
+    }
+  } catch {}
+  return { removedKeys, prunedEntries };
+}
+
+// Opportunistic pruning: the sent stores grow by one key per day / per
+// lesson, so prune at most once per session, on the first sent-marker
+// write. The scan is a single localStorage key listing — cheap enough
+// to run inline, and the once-per-session guard keeps it off the hot path.
+let dispatchedSentStatePrunedThisSession = false;
+function maybePruneStaleDispatchedSentState(): void {
+  if (dispatchedSentStatePrunedThisSession) return;
+  dispatchedSentStatePrunedThisSession = true;
+  try {
+    pruneStaleDispatchedSentState();
+  } catch {}
+}
+
 /**
  * Records that a student's report was dispatched (sent via WhatsApp),
  * synchronizing across the session report modal, the dispatch queue, and localStorage.
@@ -844,6 +1153,8 @@ export function recordStudentReportDispatched(
   source: 'queue' | 'session_modal' = 'session_modal',
   customTimeStr?: string
 ): void {
+  // P17: opportunistic once-per-session pruning of stale sent markers.
+  maybePruneStaleDispatchedSentState();
   const now = new Date();
   const timeStr = customTimeStr || now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const effectiveDate = dateStr || getLocalDateStr();
@@ -1141,6 +1452,8 @@ export function recordMorningReminderSent(
   dateStr?: string,
   timeStr?: string
 ): void {
+  // P17: opportunistic once-per-session pruning of stale sent markers.
+  maybePruneStaleDispatchedSentState();
   const effectiveDate = dateStr || getLocalDateStr();
   const now = new Date();
   const record: MorningSentRecord = {
@@ -1285,6 +1598,8 @@ export function recordPaymentReminderSent(
   dateStr?: string,
   timeStr?: string
 ): void {
+  // P17: opportunistic once-per-session pruning of stale sent markers.
+  maybePruneStaleDispatchedSentState();
   const effectiveDate = dateStr || getLocalDateStr();
   const now = new Date();
   const record: PaymentReminderSentRecord = {

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -476,6 +476,42 @@ function createWindow() {
   // Load the compiled index.html
   mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
 
+  // F25 (fourth pass): navigation / window-open guard. The window is
+  // sandboxed, but without these handlers any renderer navigation to an
+  // external origin would load remote content inside the app window (a
+  // remote page mimicking the app could phish the Google sign-in), and
+  // window.open() would spawn a child with Electron's DEFAULT
+  // webPreferences — i.e. WITHOUT sandbox: true. External URLs open in
+  // the system browser instead; in-app navigation stays on file:// (and
+  // dev localhost). IPC token theft stays blocked either way
+  // (validateIpcSender rejects non-file:///non-localhost frames), so
+  // this closes the spoofing / unsandboxed-child surface.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      shell.openExternal(url);
+    } catch {}
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      event.preventDefault();
+      return;
+    }
+    const isAppUrl =
+      parsed.protocol === 'file:' ||
+      ((parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'));
+    if (!isAppUrl) {
+      event.preventDefault();
+      try {
+        shell.openExternal(url);
+      } catch {}
+    }
+  });
+
   // Reveal window seamlessly when ready to render
   mainWindow.once('ready-to-show', () => {
     if (mainWindow) {
@@ -546,11 +582,21 @@ function parseElectronZoomJsonSafeIds(rawText) {
   return JSON.parse(safeText);
 }
 
-async function performElectronZoomFetch(url, init, retriesLeft = 3) {
+async function performElectronZoomFetch(url, init, retriesLeft = 3, opts = {}) {
   const parsedUrl = new URL(url);
   if (parsedUrl.protocol !== 'https:' || (parsedUrl.hostname !== 'zoom.us' && parsedUrl.hostname !== 'api.zoom.us')) {
     return { status: 400, bodyText: JSON.stringify({ message: 'Forbidden target host.' }) };
   }
+  const method = String((init && init.method) || 'GET').toUpperCase();
+  // F26 (fourth pass): after a NETWORK exception the outcome is unknown
+  // — the first attempt may have succeeded server-side while the response
+  // was lost. Retrying a non-idempotent request (POST) after such an
+  // ambiguous failure would mint a duplicate resource (a second Zoom
+  // meeting), so POSTs are never retried here unless the caller
+  // explicitly opts in (the OAuth token mint creates no duplicate
+  // resource). Retries after a 429/5xx RESPONSE stay safe for every
+  // method: the first attempt definitively failed server-side.
+  const allowAmbiguousRetry = opts.allowAmbiguousRetry === true || method !== 'POST';
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15000);
   try {
@@ -565,13 +611,13 @@ async function performElectronZoomFetch(url, init, retriesLeft = 3) {
         ? Math.min(5000, Math.max(400, Number(retryAfter) * 1000 || 1000))
         : Math.min(3500, 450 * (4 - Math.min(3, retriesLeft)));
       await new Promise((resolve) => setTimeout(resolve, waitMs));
-      return performElectronZoomFetch(url, init, retriesLeft - 1);
+      return performElectronZoomFetch(url, init, retriesLeft - 1, opts);
     }
     return { status: resp.status, bodyText, retryAfter };
   } catch (err) {
-    if (retriesLeft > 0) {
+    if (retriesLeft > 0 && allowAmbiguousRetry) {
       await new Promise((resolve) => setTimeout(resolve, Math.min(3000, 450 * (4 - Math.min(3, retriesLeft)))));
-      return performElectronZoomFetch(url, init, retriesLeft - 1);
+      return performElectronZoomFetch(url, init, retriesLeft - 1, opts);
     }
     return { status: 502, bodyText: JSON.stringify({ message: err?.message || 'Zoom network timeout' }) };
   } finally {
@@ -593,7 +639,10 @@ async function getElectronZoomAccessToken(creds, forceRefresh = false) {
       Accept: 'application/json'
     },
     body: formBody
-  });
+    // F26: minting an OAuth token creates no duplicate resource, so
+    // this POST keeps its retry after an ambiguous failure (unlike
+    // createMeeting, which must never be retried blindly).
+  }, 3, { allowAmbiguousRetry: true });
   if (res.status < 200 || res.status >= 300) {
     let reason = `Zoom Server-to-Server OAuth authentication failed (HTTP ${res.status}).`;
     try {
@@ -765,6 +814,47 @@ function registerZoomSecureIpcHandlers() {
     return { ok: true, httpStatus: 200, disconnected: true, hasCredentials: false };
   });
 
+  /**
+   * F26 (fourth pass): after an ambiguous create failure (network error,
+   * response lost) the POST may already have minted the meeting. List
+   * recent scheduled meetings and reuse the one with the same topic and
+   * start time instead of creating a duplicate. A 60 s tolerance covers
+   * second-level normalization between the requested start_time and
+   * what Zoom stores. Returns null when nothing matches (or the list
+   * itself fails) — the caller then fails honestly.
+   */
+  async function findRecentZoomMeetingByTopicAndStart(accessToken, topic, startTime) {
+    const qs = new URLSearchParams({ type: 'scheduled', page_size: '100' });
+    const res = await performElectronZoomFetch(`${ZOOM_API_BASE_URL}/users/me/meetings?${qs.toString()}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }
+    }, 0);
+    if (res.status < 200 || res.status >= 300) return null;
+    try {
+      const parsed = parseElectronZoomJsonSafeIds(res.bodyText);
+      const meetings = Array.isArray(parsed.meetings) ? parsed.meetings : [];
+      const targetMs = Date.parse(String(startTime || ''));
+      if (!Number.isFinite(targetMs)) return null;
+      const wanted = String(topic || '').trim();
+      for (const m of meetings) {
+        if (!m || String(m.topic || '').trim() !== wanted) continue;
+        const startMs = Date.parse(String(m.start_time || ''));
+        if (!Number.isFinite(startMs)) continue;
+        if (Math.abs(startMs - targetMs) <= 60000) {
+          return {
+            id: String(m.id),
+            joinUrl: String(m.join_url || ''),
+            startUrl: typeof m.start_url === 'string' ? m.start_url : undefined,
+            password: typeof m.password === 'string' ? m.password : undefined,
+            topic: String(m.topic || wanted),
+            timezone: typeof m.timezone === 'string' ? m.timezone : undefined
+          };
+        }
+      }
+    } catch {}
+    return null;
+  }
+
   ipcMain.handle('zoom:createMeeting', async (event, payload) => {
     validateIpcSender(event);
     const creds = loadDecryptedElectronZoomCreds();
@@ -779,26 +869,67 @@ function registerZoomSecureIpcHandlers() {
     const repeatInterval = Number(payload?.repeatInterval) === 2 ? 2 : 1;
     if (!topic || !startTime) return { ok: false, httpStatus: 400, error: 'topic and startTime are required to create a Zoom meeting.' };
 
-    const apiRes = await performElectronZoomFetch(`${ZOOM_API_BASE_URL}/users/me/meetings`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${tokenRes.accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        topic,
-        type: 8,
-        start_time: startTime,
-        duration,
-        timezone,
-        recurrence: { type: 2, repeat_interval: repeatInterval, weekly_days: String(weeklyDay), end_times: 50 },
-        settings: {
-          host_video: true,
-          participant_video: true,
-          join_before_host: false,
-          mute_upon_entry: true,
-          waiting_room: payload?.waitingRoom === true,
-          auto_recording: payload?.autoRecording === 'cloud' ? 'cloud' : 'none'
-        }
-      })
+    const createBody = JSON.stringify({
+      topic,
+      type: 8,
+      start_time: startTime,
+      duration,
+      timezone,
+      recurrence: { type: 2, repeat_interval: repeatInterval, weekly_days: String(weeklyDay), end_times: 50 },
+      settings: {
+        host_video: true,
+        participant_video: true,
+        join_before_host: false,
+        mute_upon_entry: true,
+        waiting_room: payload?.waitingRoom === true,
+        auto_recording: payload?.autoRecording === 'cloud' ? 'cloud' : 'none'
+      }
     });
+    let activeToken = tokenRes.accessToken;
+    let apiRes = await performElectronZoomFetch(`${ZOOM_API_BASE_URL}/users/me/meetings`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${activeToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: createBody
+    });
+    // F27 (fourth pass): refresh-once-and-retry on 401, exactly like
+    // list/get/delete already do. A 401 means the attempt definitively
+    // did NOT create anything, so retrying the POST after a refresh is
+    // safe (unlike the ambiguous-failure case in F26).
+    if (apiRes.status === 401) {
+      const refreshed = await getElectronZoomAccessToken(creds, true);
+      if (refreshed.ok && refreshed.accessToken) {
+        activeToken = refreshed.accessToken;
+        apiRes = await performElectronZoomFetch(`${ZOOM_API_BASE_URL}/users/me/meetings`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${activeToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: createBody
+        }, 0);
+      }
+    }
+    // F26: a 502 here means the POST may have succeeded server-side
+    // while the response was lost (POSTs are never retried after an
+    // ambiguous failure now). Look for the meeting it may have created
+    // and reuse it instead of minting a duplicate. A refused redirect
+    // (502 with the redirect message) is NOT ambiguous — the server
+    // answered — so it skips the lookup and fails honestly below.
+    if (apiRes.status === 502 && !String(apiRes.bodyText || '').includes('redirect refused')) {
+      const existing = await findRecentZoomMeetingByTopicAndStart(activeToken, topic, startTime);
+      if (existing) {
+        return {
+          ok: true,
+          httpStatus: 200,
+          zoomMeetingId: existing.id,
+          joinUrl: existing.joinUrl,
+          startUrl: existing.startUrl,
+          meetingPasscode: existing.password,
+          topic: existing.topic,
+          timezone: existing.timezone || timezone,
+          hostEmail: creds.hostEmail || undefined,
+          planWarning40Min: Boolean(creds.isBasicPlan && duration >= 41),
+          reusedExistingMeeting: true
+        };
+      }
+    }
     if (apiRes.status < 200 || apiRes.status >= 300) {
       let msg = `Zoom API error (HTTP ${apiRes.status})`;
       try { msg = JSON.parse(apiRes.bodyText).message || msg; } catch {}
@@ -847,11 +978,25 @@ function registerZoomSecureIpcHandlers() {
     // OLD-ZOOM-REC: pass auto-recording through on PATCH (cloud only — never
     // send 'none', which would switch off recording on a meeting that had it).
     if (payload?.autoRecording === 'cloud') patchBody.settings.auto_recording = 'cloud';
-    const apiRes = await performElectronZoomFetch(`${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}`, {
+    // F27 (fourth pass): refresh-once-and-retry on 401, exactly like
+    // list/get/delete already do — PATCH is idempotent, so the retry is
+    // safe. Without this a server-side-revoked cached token fails every
+    // update until it expires (up to 1 h).
+    let apiRes = await performElectronZoomFetch(`${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}`, {
       method: 'PATCH',
       headers: { Authorization: `Bearer ${tokenRes.accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(patchBody)
     });
+    if (apiRes.status === 401) {
+      const refreshed = await getElectronZoomAccessToken(creds, true);
+      if (refreshed.ok && refreshed.accessToken) {
+        apiRes = await performElectronZoomFetch(`${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}`, {
+          method: 'PATCH',
+          headers: { Authorization: `Bearer ${refreshed.accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify(patchBody)
+        }, 0);
+      }
+    }
     if (apiRes.status < 200 || apiRes.status >= 300) {
       let msg = `Zoom PATCH error (HTTP ${apiRes.status})`;
       try { msg = JSON.parse(apiRes.bodyText).message || msg; } catch {}

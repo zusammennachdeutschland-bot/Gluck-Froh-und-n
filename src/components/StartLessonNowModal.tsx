@@ -315,6 +315,14 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
       onClose();
     } else {
       // Save completed report immediately
+      // P2 (fifth-pass 2026-12-07): pass the just-created lesson as the
+      // 5th `lessonSnapshot` argument. addLesson persists through the
+      // queued updateFullLessonsStorage, so in this same tick the lesson
+      // is not yet in fullLessonsRef/lessons state and saveLessonReport
+      // would resolve no target and silently drop the whole report. Every
+      // other create-then-save call site passes the snapshot
+      // (LessonControlModal, TodaysProgressTimeline,
+      // teacherCommandExecutors); this was the only one that omitted it.
       saveLessonReport(addedLesson.id, {
         attendanceStatus: recordedAttendance,
         studentAttendance,
@@ -330,7 +338,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
         studentPayments: instantStudentPayments,
         teacherNotes,
         savedAt: new Date().toISOString()
-      });
+      }, undefined, undefined, addedLesson);
 
       /* confetti removed */
       onClose();

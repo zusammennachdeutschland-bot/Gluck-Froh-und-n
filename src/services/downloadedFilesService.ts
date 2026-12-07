@@ -207,6 +207,12 @@ export interface SaveRegistryResult {
   saved: boolean;
   /** How many oldest entries the 350 cap dropped on this save (0 normally). */
   droppedCount: number;
+  /**
+   * F8: how many oldest entries the QUOTA fallback dropped on this save
+   * (0 normally). Unlike the cap, this is a storage-pressure loss — the
+   * caller must surface it to the user, never drop silently.
+   */
+  quotaDroppedCount: number;
 }
 
 /**
@@ -219,8 +225,13 @@ export interface SaveRegistryResult {
  * the save landed and how many entries the cap dropped. The localStorage
  * write still happens synchronously first: the registry has synchronous
  * readers (UI + tests), so the mirror must update in the same tick.
+ *
+ * Exported (not just module-private) so the F8 regression test can pin
+ * the quota fallback's accounting directly — the public
+ * saveToPhoneSubfolderAndRegister path always adds one more record and
+ * the storage-service mirror can overwrite the localStorage result.
  */
-async function saveDownloadedFilesRegistry(records: DownloadedFileRecord[]): Promise<SaveRegistryResult> {
+export async function saveDownloadedFilesRegistry(records: DownloadedFileRecord[]): Promise<SaveRegistryResult> {
   const droppedCount = Math.max(0, records.length - MAX_STORED_RECORDS);
   const trimmed = records.slice(0, MAX_STORED_RECORDS);
   if (droppedCount > 0) {
@@ -229,20 +240,44 @@ async function saveDownloadedFilesRegistry(records: DownloadedFileRecord[]): Pro
     );
   }
   let localSaved = false;
+  let quotaDroppedCount = 0;
   try {
     localStorage.setItem(STORAGE_KEY_DOWNLOADED_FILES, JSON.stringify(trimmed));
     localSaved = true;
   } catch (e) {
+    // F8 (fourth-pass review 2026-12-07): the old fallback retried with
+    // only the newest 150 records and previews stripped — silently
+    // discarding the oldest ~200 entries from the list (their files stay
+    // on disk, unlisted and undeletable from the app). Previews are the
+    // bulk (~90 KB each), so strip them FIRST and keep every entry; only
+    // if the preview-stripped registry still does not fit, evict oldest —
+    // and report exactly how many were dropped so the caller can tell the
+    // user instead of dropping silently. (The IndexedDB write below still
+    // persists the full 350-entry list, so the durable copy never loses
+    // entries to this fallback.)
     console.warn('Quota exceeded while saving downloaded files registry, pruning previewDataUrls:', e);
     try {
-      const lightweight = records.slice(0, 150).map(r => ({
+      const lightweight = trimmed.map(r => ({
         ...r,
         previewDataUrl: undefined
       }));
       localStorage.setItem(STORAGE_KEY_DOWNLOADED_FILES, JSON.stringify(lightweight));
       localSaved = true;
     } catch {
-      // Both localStorage attempts failed — the IndexedDB write below is the last chance.
+      try {
+        const newestKept = trimmed.slice(0, 150).map(r => ({
+          ...r,
+          previewDataUrl: undefined
+        }));
+        localStorage.setItem(STORAGE_KEY_DOWNLOADED_FILES, JSON.stringify(newestKept));
+        localSaved = true;
+        quotaDroppedCount = trimmed.length - newestKept.length;
+        console.warn(
+          `Downloaded files registry still over quota after stripping previews — kept the newest 150 entries, dropped ${quotaDroppedCount} oldest (their files stay on disk, unregistered).`
+        );
+      } catch {
+        // Both localStorage attempts failed — the IndexedDB write below is the last chance.
+      }
     }
   }
   let durableSaved = false;
@@ -260,10 +295,10 @@ async function saveDownloadedFilesRegistry(records: DownloadedFileRecord[]): Pro
   }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
-      new CustomEvent('gluck_downloaded_files_updated', { detail: { saved, droppedCount } })
+      new CustomEvent('gluck_downloaded_files_updated', { detail: { saved, droppedCount, quotaDroppedCount } })
     );
   }
-  return { saved, droppedCount };
+  return { saved, droppedCount, quotaDroppedCount };
 }
 
 export interface SaveAndRegisterFileInput {
@@ -424,6 +459,16 @@ export async function saveToPhoneSubfolderAndRegister(
     try {
       await Toast.show({
         text: `سجل الملفات المُنزَّلة ممتلئ — أُسقطت أقدم الملفات من القائمة (الملفات نفسها ما زالت في هاتفك).`,
+        duration: 'long'
+      });
+    } catch {}
+  }
+  // F8: a quota-driven eviction is a loss the user must hear about, with
+  // the exact count — never a silent trim below the 350 the UI promises.
+  if (registrySave.quotaDroppedCount > 0) {
+    try {
+      await Toast.show({
+        text: `مساحة التخزين ممتلئة — أُسقطت ${registrySave.quotaDroppedCount} من أقدم الملفات من قائمة «الملفات المُنزَّلة» (الملفات نفسها ما زالت في هاتفك).`,
         duration: 'long'
       });
     } catch {}
@@ -632,14 +677,25 @@ export async function reshareRegisteredFileToWhatsApp(record: DownloadedFileReco
   return true;
 }
 
+export interface RedownloadRegisteredFileResult {
+  /** True when a file (native share, preview, or text fallback) was produced. */
+  ok: boolean;
+  /**
+   * F20: true when no fallback could produce the file — the on-disk file
+   * is gone (Cache purge / deleted in a file manager). The caller should
+   * offer to remove the stale registry entry.
+   */
+  stale: boolean;
+}
+
 /**
  * Re-downloads a registered file record on Web/Desktop or alerts the phone path on Native.
  */
-export async function redownloadRegisteredFile(record: DownloadedFileRecord): Promise<boolean> {
+export async function redownloadRegisteredFile(record: DownloadedFileRecord): Promise<RedownloadRegisteredFileResult> {
   if (Capacitor.isNativePlatform() && record.nativeUri) {
     const shareResult = await shareFileNative(record.nativeUri, record.fileName, 'فتح أو حفظ الملف');
     if (shareResult !== 'failed') {
-      return true;
+      return { ok: true, stale: false };
     }
     // 'failed': the helper already showed a clear error toast; fall through
     // to the direct-download fallbacks below.
@@ -654,7 +710,7 @@ export async function redownloadRegisteredFile(record: DownloadedFileRecord): Pr
     setTimeout(() => {
       if (document.body.contains(link)) document.body.removeChild(link);
     }, 1000);
-    return true;
+    return { ok: true, stale: false };
   }
 
   if (record.textContent) {
@@ -677,10 +733,21 @@ export async function redownloadRegisteredFile(record: DownloadedFileRecord): Pr
       if (document.body.contains(link)) document.body.removeChild(link);
       URL.revokeObjectURL(blobUrl);
     }, 1500);
-    return true;
+    return { ok: true, stale: false };
   }
 
-  return false;
+  // F20 (fourth-pass review 2026-12-07): no fallback can produce the
+  // file — the old code returned false silently and the user saw nothing
+  // after asking for a file that no longer exists. Toast (mirroring the
+  // sibling shareFileNative behaviour) and flag the entry stale so the
+  // caller can offer to remove it from the registry.
+  try {
+    await Toast.show({
+      text: `تعذّر العثور على الملف «${record.fileName}» في هاتفك — قد يكون حُذف أو كان محفوظاً في ذاكرة مؤقتة مسحها النظام.`,
+      duration: 'long'
+    });
+  } catch {}
+  return { ok: false, stale: true };
 }
 
 /**

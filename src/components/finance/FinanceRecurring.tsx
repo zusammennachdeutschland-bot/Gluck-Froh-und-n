@@ -43,7 +43,12 @@ export const computeRecurringCatchUp = (
     } else if (frequency === 'weekly') {
       next.setDate(next.getDate() + 7);
     } else if (frequency === 'yearly') {
-      next.setFullYear(next.getFullYear() + 1);
+      // F17 (fourth-pass 2026-12-07): clamp Feb 29 to Feb 28 in non-leap
+      // years, anchored on the base day-of-month like the monthly branch
+      // — bare setFullYear drifted the bill to Mar 1 forever.
+      const targetYear = next.getFullYear() + 1;
+      const lastDay = new Date(targetYear, next.getMonth() + 1, 0).getDate();
+      return new Date(targetYear, next.getMonth(), Math.min(dayOfMonth, lastDay));
     } else {
       next.setDate(next.getDate() + 1);
     }

@@ -128,6 +128,20 @@ export const formatLocalDate = (date: Date = new Date()): string => {
   return `${y}-${m}-${d}`;
 };
 
+/**
+ * F9 (fourth-pass review 2026-12-07): compact local time `HHmmss` for
+ * file names. Date-only backup/notice names collide when two files are
+ * saved the same day (the second silently overwrites the first on disk
+ * while both registry entries still point at the same path); appending
+ * the time makes each name unique.
+ */
+export const formatLocalTimeCompact = (date: Date = new Date()): string => {
+  const h = String(date.getHours()).padStart(2, '0');
+  const m = String(date.getMinutes()).padStart(2, '0');
+  const s = String(date.getSeconds()).padStart(2, '0');
+  return `${h}${m}${s}`;
+};
+
 export const getLocalDateStr = formatLocalDate;
 
 export interface TimeSlot {

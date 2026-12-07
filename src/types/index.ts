@@ -286,6 +286,14 @@ export interface SyncDeltaPayload {
     totalEntitiesCount?: number;
     checksum?: string;
   };
+  /**
+   * F24 (fourth pass): chunk marker for paginated force-full exchanges.
+   * When an outbound delta is split by entity type, each chunk carries
+   * its index/total so the peer (and diagnostics) can tell a chunked
+   * exchange from a single one. Receivers ignore it — every chunk is a
+   * valid standalone exchange.
+   */
+  chunk?: { index: number; total: number };
 }
 
 // ==========================================
@@ -1273,6 +1281,11 @@ export interface BackupData {
   zoomMeetingRecords?: ZoomMeetingRecord[];
   zoomMeetingHistory?: ZoomMeetingHistory[];
   grainRecordingMatches?: GrainRecordingMatch[];
+  // P17 (fifth-pass 2026-12-07): dispatch-queue / morning / payment-
+  // reminder "sent" markers as raw localStorage key/value pairs (see
+  // whatsappQueueUtils.collectDispatchedSentState). A restore merges
+  // them back so already-sent reports are not re-offered as unsent.
+  dispatchedSentState?: Record<string, string>;
 }
 
 export type InspirationFrequency = 'disabled' | 'daily' | 'before_first_lesson' | 'random_daily';
@@ -1599,6 +1612,13 @@ export interface CertificateRecord extends SyncableRecord {
   customBadgeText?: string; // Optional custom badge text
   badgeText?: string;
   signatureUrl?: string;
+  /**
+   * F11 (fourth pass): M2 double-execution guard — the id of the teacher
+   * command that minted this certificate (same stamp as
+   * create_learning_set/create_set). A re-run of the same command reuses
+   * the stamped record instead of minting a duplicate.
+   */
+  createdByCommandId?: string;
   customBackgroundId?: string;
   customBackgroundUrl?: string;
   customBackgroundTextColor?: 'dark' | 'light' | 'gold_on_dark';

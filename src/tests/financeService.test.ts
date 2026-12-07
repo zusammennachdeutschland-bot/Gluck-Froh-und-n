@@ -87,6 +87,20 @@ export function runFinanceServiceTests(): { passed: boolean; log: string[] } {
       createdAt: `${todayStr}T14:00:00.000Z`,
       deleted: true,
     },
+    // P16 (fifth-pass 2026-12-07): legacy self-transfer acc_a -> acc_a.
+    // It moves no money: computeAccountBalance nets it to 0 (balance
+    // unaffected) and calculateAccountPerformance must report 0 for it
+    // (the old code reported +amount of today/month change).
+    {
+      id: 'tx_6_self_transfer',
+      accountId: 'acc_a',
+      toAccountId: 'acc_a',
+      type: 'transfer',
+      amount: 500,
+      categoryId: 'Transfer',
+      date: `${todayStr}T15:00:00.000Z`,
+      createdAt: `${todayStr}T15:00:00.000Z`,
+    },
   ];
 
   // 1. computeAccountBalance: income, expense, transfer out, and ignoring deleted tx
@@ -111,10 +125,17 @@ export function runFinanceServiceTests(): { passed: boolean; log: string[] } {
 
   // 4. calculateAccountPerformance computes todayChange and monthChange
   const perfA = calculateAccountPerformance('acc_a', transactions);
-  // +250.555 - 50.055 - 300 = -99.5
+  // +250.555 - 50.055 - 300 = -99.5 (the 500 self-transfer contributes 0)
   assert.equal(perfA.todayChange, -99.5);
   assert.equal(perfA.monthChange, -99.5);
   log.push('[PASS] calculateAccountPerformance computes daily and monthly net change accurately');
+
+  // 4b. P16 (fifth-pass 2026-12-07): a legacy self-transfer is a no-op
+  // for performance — alone it reports zero change, never +amount.
+  const perfSelfOnly = calculateAccountPerformance('acc_a', [transactions[5]]);
+  assert.equal(perfSelfOnly.todayChange, 0);
+  assert.equal(perfSelfOnly.monthChange, 0);
+  log.push('[PASS] P16: calculateAccountPerformance treats a self-transfer as a no-op (0 change, not +amount)');
 
   // 5. calculateTodaysIncome sums only non-deleted today income/investment_return
   const todayIncome = calculateTodaysIncome(transactions);

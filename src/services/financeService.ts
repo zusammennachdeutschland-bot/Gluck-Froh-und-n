@@ -140,8 +140,18 @@ export const calculateAccountPerformance = (
     } else if (tx.type === 'expense' || (tx.type === 'adjustment' && tx.amount < 0)) {
         if (tx.accountId === accountId) effectiveAmount = -Math.abs(tx.amount);
     } else if (tx.type === 'transfer') {
-        if (tx.accountId === accountId) effectiveAmount = -tx.amount;
-        if (tx.toAccountId === accountId) effectiveAmount = tx.amount;
+        // P16 (fifth-pass 2026-12-07, N33 residual): a legacy self-transfer
+        // (accountId === toAccountId) moves no money — it is a no-op for
+        // this account's flow figures. The old code assigned -amount then
+        // overwrote it with +amount, so a self-transfer reported +amount
+        // of today/month change. (The balance itself was always correct:
+        // computeAccountBalance nets the two legs to 0.)
+        if (tx.accountId === accountId && tx.toAccountId === accountId) {
+            effectiveAmount = 0;
+        } else {
+            if (tx.accountId === accountId) effectiveAmount = -tx.amount;
+            if (tx.toAccountId === accountId) effectiveAmount = tx.amount;
+        }
     }
 
     if (isToday) todayChange += effectiveAmount;
@@ -199,9 +209,42 @@ export const shouldSettlePendingCycleRecord = (
 };
 
 /**
+ * F16 (fourth-pass 2026-12-07): remainder of an installment plan after
+ * `paidCount` installments — original − down payment − paid × installment.
+ * Used when the money terms of a plan are edited, so the stored
+ * remainingAmount can never go stale. Pure.
+ */
+export const recomputeInstallmentRemainingAmount = (
+  originalAmount: number,
+  downPayment: number,
+  paidInstallments: number,
+  installmentAmount: number
+): number => Math.max(0, Math.round(((Number(originalAmount) || 0) - (Number(downPayment) || 0) - (Number(paidInstallments) || 0) * (Number(installmentAmount) || 0)) * 100) / 100);
+
+/**
+ * F16 (fourth-pass 2026-12-07): what one installment payment books. The
+ * last installment settles the exact remainder — never more (2 × 600 on a
+ * 1000 plan overpaid 200) and never less (3 × 333.33 left 0.01 stranded on
+ * a completed plan). A mid-plan payment never exceeds the remainder
+ * either. Pure.
+ */
+export const installmentBookAmount = (
+  installmentAmount: number,
+  remainingAmount: number,
+  isLast: boolean
+): number => {
+  const rem = Math.max(0, Number(remainingAmount) || 0);
+  const per = Math.max(0, Number(installmentAmount) || 0);
+  return Math.round((isLast ? rem : Math.min(per, rem)) * 100) / 100;
+};
+
+/**
  * Fix #2: Computes total students needing payment and total amount due without double-counting records
  * already represented in dueCycles and using amountDue/amountPaid so NaN never occurs.
+ * F18: live open statuses for the standalone list ('not_paid' is legacy-only).
  */
+const OPEN_BANNER_STATUSES = new Set(['not_paid', 'partial', 'due', 'overdue', 'pending', 'not_yet']);
+
 export const calculateStudentDueBannerTotals = (
   dueCycles: { id: string; existingPaymentRecordId?: string; amountDue?: number }[],
   payments: PaymentRecord[]
@@ -217,7 +260,17 @@ export const calculateStudentDueBannerTotals = (
 
   const standalonePendingList = safePayments.filter(p => {
     const st = String(p.status || '');
-    return !p.deleted && (st === 'not_paid' || st === 'partial') && !coveredRecordIds.has(p.id);
+    // F18 (fourth-pass 2026-12-07): the live open statuses are 'due',
+    // 'overdue', 'pending' and 'not_yet' — 'not_paid' is a status nothing
+    // writes. A record in one of those states that no due cycle covers
+    // was invisible in the banner. ('not_paid' stays listed for legacy
+    // rows.) Only records with a positive net remainder count — a 0-due
+    // pending record (fee not set) owes nothing and must not inflate the
+    // student count.
+    if (p.deleted || !OPEN_BANNER_STATUSES.has(st) || coveredRecordIds.has(p.id)) return false;
+    const legacyRec = p as PaymentRecord & { amount?: number; paidAmount?: number };
+    const net = Math.max(0, Math.round(((Number(legacyRec.amountDue ?? legacyRec.amount ?? 0) || 0) - (Number(legacyRec.amountPaid ?? legacyRec.paidAmount ?? 0) || 0) - (Number(legacyRec.discountAmount ?? 0) || 0)) * 100) / 100);
+    return net > 0;
   });
 
   const cycleTotal = safeCycles.reduce((sum, c) => sum + (Number(c.amountDue) || 0), 0);

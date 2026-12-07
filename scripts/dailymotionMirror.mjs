@@ -62,10 +62,17 @@
  *      added because the create body is the documented place for video
  *      object fields and an unknown-field rejection would surface in the
  *      first live test log.
- *   5. PLAYLIST LIST/RESOLVE: GET /v2/profiles/{profile_id}/playlists
+ *   5. VIDEO DELETE (P9, fifth-pass review 2026-12-07): DELETE
+ *      /v2/videos/{video_id} with the `video.manage` scope (verified
+ *      from the public API reference 2026-12-07: DELETE /video/{id}
+ *      exists and `video.manage` covers deleting videos) — NOT yet
+ *      verified live against the teacher's account; a 404 is treated
+ *      as already-gone and any other failure retries the retraction
+ *      on the next run instead of failing the run.
+ *   6. PLAYLIST LIST/RESOLVE: GET /v2/profiles/{profile_id}/playlists
  *      with ?fields=id,name&limit=100, single page (a channel with >100
  *      playlists would need pagination — not expected here).
- *   6. PLAYLIST MEMBERSHIP CHECK: GET /v2/playlists/{id}/videos
+ *   7. PLAYLIST MEMBERSHIP CHECK: GET /v2/playlists/{id}/videos
  *      ?fields=id&page=N&limit=100, paged up to 10 pages.
  *
  * DAILY CAPS (official, updated 2026-12-01): 15 videos AND 10 hours total
@@ -103,6 +110,7 @@ import {
   downloadRecording,
   getMirror,
   writeMirror,
+  isRemovedMirrorDoc,
   initFirestore
 } from './grainMirrorCommon.mjs';
 
@@ -318,6 +326,19 @@ export function isDmAuthError(err) {
   return dmErrorStatus(err) === 401;
 }
 
+/**
+ * Auth/config failure: HTTP 401 (token rejected even after one refresh)
+ * or 403 (scope denied, host-level block — the live 403 the preflight
+ * exists to separate). Retrying the queue cannot succeed, so the run
+ * stops and defers like the 429 path (F14). The message fallback covers
+ * a wrapped preflight failure whose status was lost upstream.
+ */
+export function isDmAuthOrConfigError(err) {
+  const status = dmErrorStatus(err);
+  if (status === 401 || status === 403) return true;
+  return /preflight failed/i.test(collectDmErrorText(err));
+}
+
 /** HTTP 404 on a just-created playlist that has not propagated yet — retry only this shape. */
 export function isDmNotFoundError(err) {
   return dmErrorStatus(err) === 404;
@@ -477,7 +498,13 @@ export async function checkDmApiAccess(client, profileId) {
   try {
     await dmFetch(client, `${DM_API_ORIGIN}/v2/profiles/${encodeURIComponent(profileId)}?fields=id`, { method: 'GET' });
   } catch (err) {
-    throw new Error(`Dailymotion API preflight failed: ${sanitizeLogText(err.message)}`);
+    // F14: keep the HTTP status on the wrapped error — the old plain
+    // Error lost `.status`, so the loop's break check could not tell a
+    // 401/403 auth failure from a transient one.
+    const wrapped = new Error(`Dailymotion API preflight failed: ${sanitizeLogText(err.message)}`);
+    if (err?.status !== undefined) wrapped.status = err.status;
+    if (typeof err?.dmMessage === 'string' && err.dmMessage) wrapped.dmMessage = err.dmMessage;
+    throw wrapped;
   }
   log(`Dailymotion API reachable (profile ${profileId})`);
 }
@@ -537,6 +564,9 @@ export async function getDmProfileId(client) {
  * Create the video as private + Made for Kids. The create body carries
  * `embedding: {enable_embed: true}` (see header assumption 4).
  * Returns the parsed {videoId (x-id), videoUrl, privateId (k-id)}.
+ * F28: throws when BOTH video_url and a parseable private id are missing
+ * — without either, no portal URL can ever be built, and writing the
+ * mirror anyway ends 'complete' with an empty url (re-uploaded every run).
  */
 export async function createDmVideo(client, profileId, { title, description, fileUrl }) {
   const res = await dmFetch(client, `${DM_API_ORIGIN}/v2/profiles/${encodeURIComponent(profileId)}/videos`, {
@@ -558,6 +588,9 @@ export async function createDmVideo(client, profileId, { title, description, fil
   const data = await res.json();
   const parsed = parseDmVideoResponse(data);
   if (!parsed.videoId) throw new Error('Dailymotion video creation returned no video_id');
+  if (!parsed.videoUrl && !parsed.privateId) {
+    throw new Error('Dailymotion video creation returned no video_url and no parseable private id — cannot build a portal URL');
+  }
   return parsed;
 }
 
@@ -773,6 +806,35 @@ export async function deleteDmProviderEntry(db, FieldValue, grainId) {
 }
 
 // ---------------------------------------------------------------------------
+// P9: Dailymotion retraction (teacher removed the recording from the library)
+// ---------------------------------------------------------------------------
+
+/**
+ * Delete one Dailymotion video (DELETE /v2/videos/{video_id}; the
+ * `video.manage` scope covers deletes). Returns 'deleted', or
+ * 'already-gone' when Dailymotion answers 404 (already deleted by
+ * hand). Any other error throws so the run retries the retraction
+ * next time. Never logs the id.
+ */
+export async function deleteDmVideo(client, videoId) {
+  try {
+    await dmFetch(client, `${DM_API_ORIGIN}/v2/videos/${encodeURIComponent(videoId)}`, {
+      method: 'DELETE'
+    });
+  } catch (err) {
+    if (isDmNotFoundError(err)) return 'already-gone';
+    throw err;
+  }
+  return 'deleted';
+}
+
+/** The Dailymotion video id a mirror doc holds (nested v2). '' when none. */
+export function resolveDmVideoIdFromMirror(mirror) {
+  const v = mirror?.providers?.dailymotion?.videoId;
+  return typeof v === 'string' && v ? v : '';
+}
+
+// ---------------------------------------------------------------------------
 // Runtime — the Dailymotion flow (called by the dispatcher)
 // ---------------------------------------------------------------------------
 
@@ -787,7 +849,7 @@ function requireDmEnv(names) {
  * Mirror `recordings` (already filtered, oldest-first, with .part and
  * .groupName attached by the dispatcher) to Dailymotion.
  * Returns {done, skippedMirrored, deferred, failed, uploadedThisRun,
- * uploadedSecondsThisRun, stoppedByCap}.
+ * uploadedSecondsThisRun, stoppedByCap, retracted}.
  * DM_PLAYER_ID missing → warn only (uploads still work; the embed URL
  * just can't be baked until the player id exists).
  */
@@ -842,11 +904,27 @@ export async function runDailymotionFlow({
       secondsBudget
     });
 
+  // F14: ONE preflight BEFORE the loop (before any download) — a dead or
+  // denied API must defer the whole queue once, not fail every recording
+  // in turn. Any preflight failure returns early with the queue deferred
+  // (exit 0); the next run retries. Auth/config failures are the
+  // expected case here; a transient failure defers the same way.
+  if (recordings.length > 0) {
+    try {
+      await checkDmApiAccess(client, await getProfileId());
+    } catch (err) {
+      const kind = isDmAuthOrConfigError(err) ? 'auth/config error' : 'preflight failed';
+      log(`Dailymotion ${kind} (${sanitizeLogText(describeDmError(err))}) — ${recordings.length} recording(s) deferred to the next run`);
+      return { done: 0, skippedMirrored: 0, deferred: recordings.length, failed: 0, uploadedThisRun: 0, uploadedSecondsThisRun: 0, stoppedByCap: true };
+    }
+  }
+
   let done = 0;
   let skippedMirrored = 0;
   let deferred = 0;
   let failed = 0;
   let stoppedByCap = false;
+  let retracted = 0;
 
   for (let idx = 0; idx < recordings.length; idx++) {
     const rec = recordings[idx];
@@ -854,6 +932,25 @@ export async function runDailymotionFlow({
     let tmpPath = null;
     try {
       const mirror = await getMirror(db, rec.id);
+      // P9 (fifth-pass review 2026-12-07): same rule as the YouTube
+      // flow — a removed recording is retracted, never (re-)uploaded.
+      // Runs BEFORE the complete-skip, so a removed recording with a
+      // complete Dailymotion mirror still has its video deleted. The
+      // `removed` flag stays on the doc; only the dailymotion entry
+      // is removed (a complete YouTube entry on the same doc survives
+      // for its own flow to retract).
+      if (isRemovedMirrorDoc(mirror)) {
+        const videoId = resolveDmVideoIdFromMirror(mirror);
+        if (videoId) {
+          const outcome = await deleteDmVideo(client, videoId);
+          log(`Retracting ${rec.id} ("${rec.title}" part ${rec.part}) — removed from the library; Dailymotion video ${outcome}`);
+        } else {
+          log(`Skipping ${rec.id} ("${rec.title}" part ${rec.part}) — removed from the library, no Dailymotion video to delete`);
+        }
+        await deleteDmProviderEntry(db, FieldValue, rec.id);
+        retracted++;
+        continue;
+      }
       if (isCompleteDmMirror(mirror)) {
         log(`Skipping ${rec.id} ("${rec.title}" part ${rec.part}) — Dailymotion mirror already complete`);
         skippedMirrored++;
@@ -903,7 +1000,6 @@ export async function runDailymotionFlow({
         const videoTitle = buildVideoTitle(rec, rec.part);
         const videoDesc = buildVideoDescription(videoTitle, cairoDateString(rec.startDatetime));
         const pid = await getProfileId();
-        await checkDmApiAccess(client, pid);
         const session = await createUploadSession(client);
         const { fileUrl } = await uploadFileToSession(client, session.uploadUrl, tmpPath);
         dmVideo = await createDmVideo(client, pid, {
@@ -951,6 +1047,17 @@ export async function runDailymotionFlow({
       const pl = await ensureDmVideoInPlaylist(client, await getProfileId(), rec.groupName, dmVideo.videoId, playlistCache);
       if (pl.added) log(`Added ${rec.id} ("${rec.title}" part ${rec.part}) to playlist "${rec.groupName}"`);
       else if (pl.alreadyPresent) log(`${rec.id} already in playlist "${rec.groupName}" — skipped duplicate`);
+      // F28: never promote a DM entry whose URL is empty — 'complete'
+      // with an empty url is not complete (isCompleteDmMirror needs a
+      // non-empty url) and the resume branch only fires on 'uploaded',
+      // so it would re-upload every run. Leave it 'uploaded' so the
+      // next run re-checks instead of re-uploading.
+      const dmUrl = dmVideo.videoUrl || buildDmVideoUrl(dmVideo.privateId);
+      if (!dmUrl) {
+        log(`Deferring ${rec.id} ("${rec.title}" part ${rec.part}) — Dailymotion video has no URL yet; mirror stays 'uploaded'`);
+        deferred++;
+        continue;
+      }
       await writeMirror(
         db,
         rec.id,
@@ -963,6 +1070,12 @@ export async function runDailymotionFlow({
     } catch (err) {
       if (isDmRateLimitError(err)) {
         log(`Dailymotion rate limit reached (429) — ${remainingInQueue} recording(s) deferred to the next run`);
+        deferred += remainingInQueue;
+        stoppedByCap = true;
+        break;
+      }
+      if (isDmAuthOrConfigError(err)) {
+        log(`Dailymotion auth/config error — ${remainingInQueue} recording(s) deferred to the next run`);
         deferred += remainingInQueue;
         stoppedByCap = true;
         break;
@@ -983,8 +1096,8 @@ export async function runDailymotionFlow({
   }
 
   log(`Dailymotion summary: ${done} uploaded, ${skippedMirrored} already mirrored, ` +
-    `${deferred} deferred, ${failed} failed. ` +
+    `${deferred} deferred, ${failed} failed, ${retracted} retracted. ` +
     `Daily uploads used: ${usedCount + uploadedThisRun}/${countBudget} videos, ` +
     `${usedSeconds + uploadedSecondsThisRun}/${secondsBudget}s.`);
-  return { done, skippedMirrored, deferred, failed, uploadedThisRun, uploadedSecondsThisRun, stoppedByCap };
+  return { done, skippedMirrored, deferred, failed, uploadedThisRun, uploadedSecondsThisRun, stoppedByCap, retracted };
 }

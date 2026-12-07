@@ -104,7 +104,10 @@ check('F-P1-4: status derivation honours discounts and the zero edges', () => {
   assert.equal(derivePaymentRecordStatus(1800, 2400, 600), 'paid');
   assert.equal(computePaymentRemainingBalance(2400, 1800, 600), 0);
   assert.equal(derivePaymentRecordStatus(0, 2400), 'pending');
-  assert.equal(derivePaymentRecordStatus(0, 0), 'paid');
+  // F10 (fourth-pass 2026-12-07): 0 paid / 0 due / 0 discount is NOT paid —
+  // it is a fee-not-set record. A discount that settles the due still is.
+  assert.equal(derivePaymentRecordStatus(0, 0), 'pending');
+  assert.equal(derivePaymentRecordStatus(0, 0, 600), 'paid');
   assert.equal(derivePaymentRecordStatus(300, 600), 'partial');
 });
 

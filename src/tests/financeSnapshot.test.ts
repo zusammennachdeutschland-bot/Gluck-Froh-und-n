@@ -1,10 +1,14 @@
 /**
- * Finance snapshot publisher tests (MCP finance read, 2026-12-07).
+ * Finance snapshot publisher tests (MCP finance read, 2026-12-07;
+ * P1 rework 2026-12-07).
  *
- * - Builder: seeded fixture with one doubled-balance account
- *   (displayed != computed) and one clean account; transfer / adjustment
- *   signs, deleted transactions/accounts excluded, opening-balance
- *   fallback (initialBalance ?? openingBalance ?? 0).
+ * - Builder: the N15 verdict runs against the TRUE opening balance
+ *   (account.openingBalance) only — never against initialBalance, which
+ *   is itself the suspect value. A doubled account with no true opening
+ *   is 'inconclusive' (never clean); a doubled seed WITH a true opening
+ *   is 'mismatch' even though displayed == computed. Transfer /
+ *   adjustment signs, deleted transactions/accounts excluded,
+ *   initialBalance fallback (initialBalance ?? openingBalance ?? 0).
  * - Publish: mocked Firestore write (injected, same pattern as
  *   publishParentPortalSnapshotWithWrites) — success returns true and
  *   writes the snapshot; a throwing write returns false and never throws;
@@ -60,17 +64,43 @@ export function runFinanceSnapshotTests(): { passed: boolean; log: string[] } {
   );
   log.push('[PASS] collection name is finance_snapshots');
 
-  // --- Fixture: one doubled account, one clean account -------------------
-  // Doubled (N15 shape): opening 1000, one income +400, but the stored
-  // displayed balance counts the transaction twice (1000 + 400 + 400).
+  // --- Fixture: doubled-without-true-opening, doubled-with-true-opening,
+  //     clean, no-baseline ----------------------------------------------
+  // P1 (fifth-pass 2026-12-07): the OLD fixture proved detection with a
+  // state the app can never produce or persist — initialBalance 1000,
+  // currentBalance 1800, tx +400. Any finance mutation runs the recalc
+  // and collapses currentBalance to 1000 + 400 = 1400, so displayed !=
+  // computed can never be the N15 signal. The reworked fixture below
+  // keeps that shape only to prove it is INCONCLUSIVE now, and adds the
+  // shape that CAN catch a doubling: a true opening on file.
+  //
+  // Doubled, no true opening (N15 shape): initialBalance 1000, one income
+  // +400, but the stored displayed balance counts the transaction twice
+  // (1000 + 400 + 400 = 1800). No openingBalance is recorded, so the
+  // N15 check cannot run: the verdict is 'inconclusive' — NOT clean,
+  // NOT mismatch. (computed 1400 != displayed 1800 here is transient
+  // staleness only — the recalc collapses it on the next mutation.)
   const doubled = account({
     id: 'acc_doubled',
     name: 'Main Cash',
     initialBalance: 1000,
     currentBalance: 1800
   });
+  // Doubled seed WITH a true opening: true opening 1000, one income +400,
+  // but initialBalance was seeded from the already-summed current 1400.
+  // computed (1400 + 400 = 1800) == displayed (1800) — the old flag
+  // would have called this clean — yet the true-opening check
+  // (1000 + 400 = 1400 != 1800) correctly reports 'mismatch'.
+  const trueOpeningDoubled = account({
+    id: 'acc_trueopen',
+    name: 'Doubled With Opening',
+    initialBalance: 1400,
+    openingBalance: 1000,
+    currentBalance: 1800
+  });
   // Clean: opening 200, +100 income, -50 expense, -70 transfer-out,
-  // +10 adjustment -> computed 190 == displayed 190.
+  // +10 adjustment -> computed 190 == displayed 190, true opening on
+  // file, so the verdict is 'clean'.
   const clean = account({
     id: 'acc_clean',
     name: 'Bank',
@@ -80,11 +110,13 @@ export function runFinanceSnapshotTests(): { passed: boolean; log: string[] } {
   });
   // Deleted accounts never appear in the snapshot (Finance never renders them).
   const deleted = account({ id: 'acc_deleted', name: 'Old', deleted: true as never, currentBalance: 999 });
-  // No initialBalance/openingBalance at all -> baseline 0.
+  // No initialBalance/openingBalance at all -> baseline 0, no true
+  // opening -> 'inconclusive' even though displayed == computed (70).
   const noBaseline = account({ id: 'acc_nobase', name: 'Wallet', type: 'wallet', currentBalance: 70 });
 
   const transactions: FinanceTransaction[] = [
     tx({ id: 'tx1', type: 'income', amount: 400, accountId: 'acc_doubled' }),
+    tx({ id: 'tx8', type: 'income', amount: 400, accountId: 'acc_trueopen' }),
     tx({ id: 'tx2', type: 'income', amount: 100, accountId: 'acc_clean' }),
     tx({ id: 'tx3', type: 'expense', amount: 50, accountId: 'acc_clean' }),
     // Transfer out of clean, into nobase: -70 / +70.
@@ -99,42 +131,56 @@ export function runFinanceSnapshotTests(): { passed: boolean; log: string[] } {
 
   const snapshot = buildFinanceSnapshot(
     'owner_1',
-    [doubled, clean, deleted, noBaseline],
+    [doubled, trueOpeningDoubled, clean, deleted, noBaseline],
     transactions,
     (acc) => acc.currentBalance
   );
 
   assert.equal(snapshot.ownerUid, 'owner_1', 'snapshot carries the ownerUid');
-  assert.equal(snapshot.accounts.length, 3, 'deleted account excluded, 3 live accounts kept');
+  assert.equal(snapshot.accounts.length, 4, 'deleted account excluded, 4 live accounts kept');
   assert.ok(typeof snapshot.updatedAt === 'string' && snapshot.updatedAt.length > 0, 'updatedAt stamped');
 
   const byId = new Map<string, FinanceAccountSnapshot>(snapshot.accounts.map((a) => [a.id, a]));
 
   const d = byId.get('acc_doubled')!;
-  assert.equal(d.openingBalance, 1000, 'doubled: openingBalance');
+  assert.equal(d.initialBalance, 1000, 'doubled: initialBalance is the stored baseline');
+  assert.equal(d.openingBalance, null, 'doubled: no true opening recorded');
   assert.equal(d.transactionSum, 400, 'doubled: transactionSum counts the single live income only');
   assert.equal(d.transactionCount, 1, 'doubled: deleted tx excluded from count');
-  assert.equal(d.computedBalance, 1400, 'doubled: computed = opening + txSum');
+  assert.equal(d.computedBalance, 1400, 'doubled: computed = initialBalance + txSum');
   assert.equal(d.displayedBalance, 1800, 'doubled: displayed is the app\'s stored currentBalance, NOT recomputed');
-  assert.notEqual(d.displayedBalance, d.computedBalance, 'doubled: displayed != computed exposes the suspect balance');
-  log.push('[PASS] builder: doubled account exposes displayed(1800) != computed(1400)');
+  assert.equal(d.balanceCheck, 'inconclusive', 'doubled: no true opening -> N15 check is INCONCLUSIVE, never clean');
+  log.push('[PASS] builder: doubled account without a true opening is inconclusive (old displayed!=computed flag was vacuous here)');
+
+  const t = byId.get('acc_trueopen')!;
+  assert.equal(t.initialBalance, 1400, 'true-opening doubled: initialBalance is the doubled seed');
+  assert.equal(t.openingBalance, 1000, 'true-opening doubled: true opening published separately');
+  assert.equal(t.transactionSum, 400, 'true-opening doubled: transactionSum');
+  assert.equal(t.computedBalance, 1800, 'true-opening doubled: computed = 1400 + 400');
+  assert.equal(t.displayedBalance, 1800, 'true-opening doubled: displayed == computed — the old flag would have said clean');
+  assert.equal(t.balanceCheck, 'mismatch', 'true-opening doubled: true opening 1000 + 400 != displayed 1800 -> mismatch');
+  log.push('[PASS] builder: doubled seed WITH a true opening is mismatch even though displayed == computed');
 
   const c = byId.get('acc_clean')!;
-  assert.equal(c.openingBalance, 200, 'clean: openingBalance falls back to openingBalance field');
+  assert.equal(c.initialBalance, 200, 'clean: initialBalance falls back to openingBalance');
+  assert.equal(c.openingBalance, 200, 'clean: true opening published');
   // +100 income -50 expense -70 transfer-out +10 adjustment = -10
   assert.equal(c.transactionSum, -10, 'clean: transfer-out and adjustment signed correctly');
   assert.equal(c.transactionCount, 4, 'clean: 4 live transactions touch the account');
   assert.equal(c.computedBalance, 190, 'clean: computed = 200 - 10');
   assert.equal(c.displayedBalance, 190, 'clean: displayed == computed for a healthy account');
-  log.push('[PASS] builder: clean account signs (income/expense/transfer/adjustment) correct');
+  assert.equal(c.balanceCheck, 'clean', 'clean: true opening agrees -> clean');
+  log.push('[PASS] builder: clean account signs (income/expense/transfer/adjustment) correct, verdict clean');
 
   const n = byId.get('acc_nobase')!;
-  assert.equal(n.openingBalance, 0, 'no-baseline account starts from 0, never invents a balance');
+  assert.equal(n.initialBalance, 0, 'no-baseline: initialBalance falls back to 0');
+  assert.equal(n.openingBalance, null, 'no-baseline: no true opening recorded');
   assert.equal(n.transactionSum, 70, 'transfer-in adds to the destination account');
   assert.equal(n.transactionCount, 1, 'transfer counts once for the destination');
   assert.equal(n.computedBalance, 70, 'no-baseline computed = 0 + 70');
   assert.equal(n.displayedBalance, 70, 'no-baseline displayed == computed for a healthy account');
-  log.push('[PASS] builder: transfer-in, deleted-account exclusion, zero baseline');
+  assert.equal(n.balanceCheck, 'inconclusive', 'no-baseline: no true opening -> inconclusive, not clean');
+  log.push('[PASS] builder: transfer-in, deleted-account exclusion, zero baseline, inconclusive verdict');
 
   assert.equal(byId.has('acc_deleted'), false, 'deleted account absent from snapshot');
   log.push('[PASS] builder: deleted accounts excluded');

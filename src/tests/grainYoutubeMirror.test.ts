@@ -32,7 +32,9 @@ import {
   YOUTUBE_OAUTH_SCOPE,
   isUploadLimitError,
   isQuotaExceededError,
+  isYouTubeAuthError,
   isPlaylistNotFoundError,
+  isYouTubeNotFoundError,
   ensureVideoInPlaylist,
   PLAYLIST_PROPAGATION_ATTEMPTS,
   dailyBudgetRemaining,
@@ -40,7 +42,21 @@ import {
   ptDateString,
   parseArgs,
   parseDailyBudget,
-  sanitizeLogText
+  sanitizeLogText,
+  // P6 (fifth-pass review 2026-12-07): mirror-doc seed for recordings
+  // older than 48h. P9: retraction of removed recordings.
+  MIRROR_SEED_WINDOW_DAYS,
+  MIRROR_SEED_LIMIT,
+  MIRROR_SEED_INTERVAL_MS,
+  isRemovedMirrorDoc,
+  hasMirrorProviderArtifact,
+  listRecentMirrorDocs,
+  readSeedState,
+  writeSeedState,
+  selectSeededRecordings,
+  maybeLoadSeededRecordings,
+  deleteYouTubeVideo,
+  resolveYoutubeVideoIdFromMirror
 } from '../../scripts/grain-youtube-mirror.mjs';
 import {
   normalizeRecording as normalizeRecordingFromCommon,
@@ -246,6 +262,14 @@ async function runGrainYoutubeMirrorTests(): Promise<void> {
   assert.equal(isQuotaExceededError({ code: 400, errors: [{ reason: 'uploadLimitExceeded' }] }), false, 'cap error is not API quota');
   assert.equal(isQuotaExceededError({ code: 403, message: 'Forbidden' }), false);
 
+  // --- F14: auth/config errors break the loop like the cap/quota paths ---
+  assert.equal(isYouTubeAuthError({ code: 401, message: 'Unauthorized' }), true);
+  assert.equal(isYouTubeAuthError({ code: 403, message: 'Forbidden' }), true, '403 without quotaExceeded is auth/config, not quota');
+  assert.equal(isYouTubeAuthError({ code: 400, message: 'invalid_grant' }), true, 'revoked refresh token stops the run');
+  assert.equal(isYouTubeAuthError({ code: 403, errors: [{ reason: 'quotaExceeded' }] }), false, 'quota is not auth — the quota branch owns it');
+  assert.equal(isYouTubeAuthError({ code: 400, errors: [{ reason: 'uploadLimitExceeded' }] }), false, 'cap error is not auth');
+  assert.equal(isYouTubeAuthError({ code: 500, message: 'Internal error' }), false);
+
   // --- Playlist propagation: 404 playlistNotFound only, never other errors ---
   const notFoundErr = {
     code: 404,
@@ -428,6 +452,155 @@ async function runGrainYoutubeMirrorTests(): Promise<void> {
     deleteYoutubeProviderEntryFromCommon,
     'YT script re-exports the common surgical delete'
   );
+
+  // --- P6: mirror-doc seed (recordings older than 48h re-enter) ---
+  assert.equal(MIRROR_SEED_WINDOW_DAYS, 30, 'seed covers Grain retention (30 days)');
+  assert.equal(MIRROR_SEED_LIMIT, 1000, 'seed lists up to 1000 docs like Telegram');
+  assert.equal(MIRROR_SEED_INTERVAL_MS, 60 * 60_000, 'seed runs at most once an hour');
+  {
+    const nowMs = Date.parse('2026-12-07T12:00:00Z');
+    const doc = (over: Record<string, unknown>) => ({
+      id: String(over.id),
+      data: {
+        title: 'Freitag - 15:00 - Jungen 5C',
+        startDatetime: '2026-12-04T15:00:00+02:00',
+        durationSeconds: 2400,
+        mediaType: 'video',
+        ...(over.data as Record<string, unknown>)
+      } as Record<string, unknown>
+    });
+    const incomplete = doc({ id: 'seed-incomplete', data: { providers: { youtube: { status: 'uploaded', videoId: 'AAAAAAAAAAA' } } } });
+    const ytOnlyComplete = doc({ id: 'seed-yt-only', data: { providers: { youtube: { status: 'complete', videoId: 'AAAAAAAAAAA', url: 'https://www.youtube.com/watch?v=AAAAAAAAAAA' } } } });
+    const bothComplete = doc({ id: 'seed-done', data: { providers: { youtube: { status: 'complete', videoId: 'AAAAAAAAAAA', url: 'https://www.youtube.com/watch?v=AAAAAAAAAAA' }, dailymotion: { status: 'complete', videoId: 'x123', url: 'https://www.dailymotion.com/video/kAbC123x' } } } });
+    const tooOld = { id: 'seed-old', data: { title: 'Freitag - 15:00 - Jungen 5C', startDatetime: '2026-11-01T15:00:00+02:00', durationSeconds: 2400, mediaType: 'video' } };
+    const noStart = { id: 'seed-nostart', data: { title: 'Freitag - 15:00 - Jungen 5C', durationSeconds: 2400 } };
+    const removedWithArtifact = doc({ id: 'seed-retract', data: { startDatetime: '2026-12-04T14:00:00+02:00', removed: true, providers: { youtube: { status: 'complete', videoId: 'BBBBBBBBBBB', url: 'https://www.youtube.com/watch?v=BBBBBBBBBBB' } } } });
+    const removedNoArtifact = doc({ id: 'seed-removed-clean', data: { removed: true } });
+    const seeded = selectSeededRecordings(
+      [bothComplete, tooOld, noStart, removedNoArtifact, ytOnlyComplete, incomplete, removedWithArtifact] as any,
+      { nowMs, alreadyQueuedIds: new Set(['seed-incomplete']) }
+    );
+    assert.deepEqual(
+      seeded.map((r: any) => r.id),
+      ['seed-retract', 'seed-yt-only'],
+      'seed keeps the retraction candidate + the YT-only doc (DM still missing), oldest first; drops done/too-old/no-start/clean-removed/already-queued'
+    );
+    assert.equal(seeded[0].groupName, 'Jungen 5C', 'seeded recording carries the parsed group name');
+    assert.equal(seeded[0].mediaType, 'video');
+    // Stored part wins over re-detection: a seeded part 2 keeps part 2
+    // even when its sibling aged out of the 48h list.
+    const withPart = selectSeededRecordings(
+      [doc({ id: 'seed-p2', data: { part: 2 } })] as any,
+      { nowMs }
+    );
+    assert.equal(withPart[0].part, 2, 'stored part is preserved by the seed');
+  }
+
+  // --- P6: seed throttle — at most once an hour, fail-open on read errors ---
+  {
+    const fakeFieldValue = { serverTimestamp: () => 'TS' };
+    let listCalls = 0;
+    let lastLimit = 0;
+    let stateWrites = 0;
+    let seedState: Record<string, unknown> = {};
+    const mirrorDocs = [
+      { id: 'thr-1', data: () => ({ title: 'Freitag - 15:00 - Jungen 5C', startDatetime: '2026-12-06T15:00:00+02:00', durationSeconds: 2400, mediaType: 'video' }) }
+    ];
+    const fakeDb: any = {
+      collection: (name: string) => {
+        if (name === 'mirror_state') {
+          return {
+            doc: () => ({
+              get: async () => ({ exists: Object.keys(seedState).length > 0, data: () => seedState }),
+              set: async (patch: any) => {
+                stateWrites++;
+                seedState = { ...seedState, ...patch };
+              }
+            })
+          };
+        }
+        assert.equal(name, 'recording_mirrors');
+        return {
+          orderBy: () => ({
+            limit: (n: number) => {
+              lastLimit = n;
+              return {
+                get: async () => {
+                  listCalls++;
+                  return { docs: mirrorDocs };
+                }
+              };
+            }
+          })
+        };
+      }
+    };
+    const nowMs = Date.parse('2026-12-07T12:00:00Z');
+    const first = await maybeLoadSeededRecordings(fakeDb, fakeFieldValue, { nowMs, alreadyQueuedIds: new Set() });
+    assert.equal(first.throttled, false, 'first seed runs (no state yet)');
+    assert.deepEqual(first.seeded.map((r: any) => r.id), ['thr-1']);
+    assert.equal(listCalls, 1);
+    assert.equal(lastLimit, MIRROR_SEED_LIMIT, 'seed lists up to MIRROR_SEED_LIMIT docs');
+    assert.equal(stateWrites, 1);
+    const second = await maybeLoadSeededRecordings(fakeDb, fakeFieldValue, { nowMs: nowMs + 10 * 60_000, alreadyQueuedIds: new Set() });
+    assert.equal(second.throttled, true, 'second seed within the hour is throttled');
+    assert.deepEqual(second.seeded, []);
+    assert.equal(listCalls, 1, 'throttled seed performs no list read');
+    const third = await maybeLoadSeededRecordings(fakeDb, fakeFieldValue, { nowMs: nowMs + 61 * 60_000, alreadyQueuedIds: new Set() });
+    assert.equal(third.throttled, false, 'seed runs again after the hour');
+    assert.equal(listCalls, 2);
+    // readSeedState / writeSeedState round-trip through the same fake.
+    assert.equal((await readSeedState(fakeDb)).lastSeedAt, new Date(nowMs + 61 * 60_000).toISOString());
+    await writeSeedState(fakeDb, fakeFieldValue, '2026-12-07T14:00:00.000Z');
+    assert.equal((await readSeedState(fakeDb)).lastSeedAt, '2026-12-07T14:00:00.000Z');
+    // listRecentMirrorDocs returns [{id, data}] from the query chain.
+    assert.deepEqual(
+      (await listRecentMirrorDocs(fakeDb, 10)).map((d: any) => d.id),
+      ['thr-1']
+    );
+  }
+
+  // --- P9: removed-doc helpers + YouTube video delete ---
+  assert.equal(isRemovedMirrorDoc(null), false);
+  assert.equal(isRemovedMirrorDoc({}), false);
+  assert.equal(isRemovedMirrorDoc({ removed: false }), false);
+  assert.equal(isRemovedMirrorDoc({ removed: true }), true);
+  assert.equal(hasMirrorProviderArtifact({}), false);
+  assert.equal(hasMirrorProviderArtifact({ removed: true }), false);
+  assert.equal(hasMirrorProviderArtifact({ providers: { youtube: { videoId: 'AAAAAAAAAAA' } } }), true);
+  assert.equal(hasMirrorProviderArtifact({ youtubeVideoId: 'AAAAAAAAAAA' }), true, 'legacy flat id counts');
+  assert.equal(hasMirrorProviderArtifact({ providers: { dailymotion: { videoId: 'x123' } } }), true);
+  assert.equal(hasMirrorProviderArtifact({ providers: { telegram: { messageId: 42 } } }), true);
+  assert.equal(hasMirrorProviderArtifact({ providers: { youtube: { status: 'uploaded' } } }), false, 'status without an id is not an artifact');
+  assert.equal(resolveYoutubeVideoIdFromMirror({ providers: { youtube: { videoId: 'AAAAAAAAAAA' } } }), 'AAAAAAAAAAA');
+  assert.equal(resolveYoutubeVideoIdFromMirror({ youtubeVideoId: 'BBBBBBBBBBB' }), 'BBBBBBBBBBB', 'legacy flat fallback');
+  assert.equal(resolveYoutubeVideoIdFromMirror({}), '');
+  {
+    const deleted: string[] = [];
+    const fakeYoutube = {
+      videos: {
+        delete: async ({ id }: { id: string }) => {
+          if (id === 'gone-AAAAAAA') {
+            const err: any = new Error('video not found');
+            err.code = 404;
+            throw err;
+          }
+          deleted.push(id);
+          return {};
+        }
+      }
+    };
+    assert.equal(await deleteYouTubeVideo(fakeYoutube as any, 'AAAAAAAAAAA'), 'deleted');
+    assert.deepEqual(deleted, ['AAAAAAAAAAA']);
+    assert.equal(await deleteYouTubeVideo(fakeYoutube as any, 'gone-AAAAAAA'), 'already-gone', '404 = already deleted by hand, not an error');
+    assert.equal(isYouTubeNotFoundError({ code: 404 }), true);
+    assert.equal(isYouTubeNotFoundError({ code: 403 }), false);
+    await assert.rejects(
+      deleteYouTubeVideo({ videos: { delete: async () => { const e: any = new Error('forbidden'); e.code = 403; throw e; } } } as any, 'AAAAAAAAAAA'),
+      /forbidden/,
+      'a non-404 delete failure throws so the run retries the retraction'
+    );
+  }
 
   // --- grainMirrorCommon re-exports: same functions, not copies ---
   assert.equal(normalizeRecordingFromCommon, normalizeRecording, 'YT script re-exports the common normalizeRecording');

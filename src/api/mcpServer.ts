@@ -117,6 +117,46 @@ const MCP_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 let mcpRateLimitMaxRequests = MCP_RATE_LIMIT_MAX;
 let mcpRateLimitWindowMs = MCP_RATE_LIMIT_WINDOW_MS;
 const mcpRateLimitBuckets = new Map<string, number[]>();
+// F21 (fourth pass, same root cause as L22): the MCP bucket map grew
+// forever per serverless instance — entries were filtered on access but
+// keys were never deleted. Mirror the expressApp L22 fix: once the map
+// passes its cap, expired buckets are swept and the oldest-inserted keys
+// are evicted. The cap is far above the real client population, so
+// eviction only ever drops cold entries.
+let mcpRateLimitBucketMapMaxKeys = 5000;
+
+/** Test hook: lowers the bucket-map cap so eviction is observable. */
+export function __setMcpRateLimitBucketCapForTesting(maxKeys: number): void {
+  mcpRateLimitBucketMapMaxKeys = Math.max(1, maxKeys);
+}
+
+/** Test hook: current bucket-map size. */
+export function __getMcpRateLimitBucketCountForTesting(): number {
+  return mcpRateLimitBuckets.size;
+}
+
+/**
+ * Drops fully-expired buckets, then oldest-inserted keys, until the map
+ * is back under its cap. Only runs when the map is over the cap, so the
+ * per-request cost is a single size comparison in the common case.
+ * (Same shape as evictStaleRateLimitBuckets in expressApp.ts — kept
+ * local because expressApp imports this module, so importing the helper
+ * from there would be a cycle.)
+ */
+function evictStaleMcpRateLimitBuckets(cutoffMs: number): void {
+  // The map must stay bounded AT the cap — evicting down to cap-1
+  // makes room for the key the caller is about to insert.
+  if (mcpRateLimitBuckets.size < mcpRateLimitBucketMapMaxKeys) return;
+  for (const [key, timestamps] of mcpRateLimitBuckets) {
+    if (!timestamps.some((ts) => ts > cutoffMs)) mcpRateLimitBuckets.delete(key);
+    if (mcpRateLimitBuckets.size < mcpRateLimitBucketMapMaxKeys) return;
+  }
+  while (mcpRateLimitBuckets.size >= mcpRateLimitBucketMapMaxKeys) {
+    const oldestKey = mcpRateLimitBuckets.keys().next().value;
+    if (oldestKey === undefined) break;
+    mcpRateLimitBuckets.delete(oldestKey);
+  }
+}
 
 export function __setMcpRateLimitForTesting(maxRequests: number, windowMs = 60000): void {
   mcpRateLimitMaxRequests = Math.max(1, maxRequests);
@@ -127,12 +167,15 @@ export function __setMcpRateLimitForTesting(maxRequests: number, windowMs = 6000
 export function __resetMcpRateLimitForTesting(): void {
   mcpRateLimitMaxRequests = MCP_RATE_LIMIT_MAX;
   mcpRateLimitWindowMs = MCP_RATE_LIMIT_WINDOW_MS;
+  mcpRateLimitBucketMapMaxKeys = 5000;
   mcpRateLimitBuckets.clear();
 }
 
 function checkMcpRateLimit(bucketKey: string): { allowed: boolean; retryAfterSeconds?: number } {
   const now = Date.now();
   const cutoff = now - mcpRateLimitWindowMs;
+  // F21: evict stale buckets before inserting, so the map stays bounded.
+  evictStaleMcpRateLimitBuckets(cutoff);
   const existing = (mcpRateLimitBuckets.get(bucketKey) || []).filter((ts) => ts > cutoff);
   if (existing.length >= mcpRateLimitMaxRequests) {
     const oldest = existing[0] || now;
@@ -1404,7 +1447,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     {
       title: 'Get Finance Accounts',
       description:
-        'Per-account Finance balances from the teacher app\'s published snapshot (finance_snapshots/{ownerUid}): opening balance, transaction sum/count, computed balance (opening + transactions) and the balance the app displays, each with a mismatch flag (displayedBalance != computedBalance) for the suspected legacy doubled balances (N15). Returns snapshotMissing:true when the app has not published a snapshot yet — never invents data. Read-only, one doc read.',
+        'Per-account Finance balances from the teacher app\'s published snapshot (finance_snapshots/{ownerUid}): stored baseline (initialBalance), true opening balance (openingBalance, null when none is recorded), transaction sum/count, computed balance (initialBalance + transactions) and the balance the app displays, each with a balanceCheck verdict against the TRUE opening (mismatch = suspected legacy doubled balance, N15; inconclusive = no true opening recorded, so the N15 check cannot run — never reported as clean) and the legacy mismatch flag (displayedBalance != computedBalance). inconclusiveAccounts lists the accounts whose N15 check is inconclusive. Returns snapshotMissing:true when the app has not published a snapshot yet — never invents data. Read-only, one doc read.',
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     },
@@ -1419,6 +1462,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
             snapshotMissing: true,
             accounts: [],
             mismatchedAccounts: [],
+            inconclusiveAccounts: [],
             reads: { finance_snapshots: 1 },
             scope:
               'No finance snapshot has been published by the teacher app yet (finance_snapshots/{ownerUid} is missing) — ask the teacher to open the app so it publishes one, then try again. Nothing here is estimated.'
@@ -1427,36 +1471,81 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         const data: FinanceSnapshot = (snap.data() || {}) as FinanceSnapshot;
         const rawAccounts: any[] = Array.isArray(data.accounts) ? data.accounts : [];
         const accounts = rawAccounts.map((a: any) => {
-          const openingBalance = Number(a?.openingBalance ?? 0) || 0;
+          // P1 (fifth-pass 2026-12-07): the snapshot publishes the stored
+          // baseline (initialBalance) AND the true opening (openingBalance)
+          // as separate fields. The N15 check runs against the true
+          // opening only — displayed vs openingBalance + transactions —
+          // because the old flag (displayed != computed) could never fire
+          // on a doubled account: both sides derive from the same
+          // corrupted initialBalance.
+          // Legacy docs (published before this change) carry no
+          // initialBalance/balanceCheck, and their openingBalance IS the
+          // initialBalance: for those, mismatch keeps the old rule
+          // (displayed != computed) — a real discrepancy is still a real
+          // mismatch — but a legacy account that agrees is
+          // 'inconclusive', never 'clean', because no true opening is on
+          // file to prove it.
+          const isLegacyDoc = typeof a?.initialBalance !== 'number' || !Number.isFinite(a.initialBalance);
+          const initialBalance = isLegacyDoc
+            ? Number(a?.openingBalance ?? 0) || 0
+            : a.initialBalance;
+          // A legacy doc's openingBalance IS its initialBalance (the old
+          // publisher wrote the baseline under that name) — it is NOT a
+          // true opening, so it must not be re-published as one.
+          const openingBalance =
+            isLegacyDoc
+              ? null
+              : typeof a?.openingBalance === 'number' && Number.isFinite(a.openingBalance)
+                ? a.openingBalance
+                : null;
           const transactionSum = Number(a?.transactionSum ?? 0) || 0;
           // computedBalance is the snapshot's own figure; fall back to
           // opening + transactions when the publisher did not stamp it.
           const computedBalance =
             typeof a?.computedBalance === 'number' && Number.isFinite(a.computedBalance)
               ? a.computedBalance
-              : openingBalance + transactionSum;
+              : initialBalance + transactionSum;
           const displayedBalance = Number(a?.displayedBalance ?? 0) || 0;
+          const legacyMismatch = displayedBalance !== computedBalance;
+          let balanceCheck: 'clean' | 'mismatch' | 'inconclusive';
+          if (
+            typeof a?.balanceCheck === 'string' &&
+            (a.balanceCheck === 'clean' || a.balanceCheck === 'mismatch' || a.balanceCheck === 'inconclusive')
+          ) {
+            balanceCheck = a.balanceCheck;
+          } else if (isLegacyDoc) {
+            balanceCheck = legacyMismatch ? 'mismatch' : 'inconclusive';
+          } else if (openingBalance === null) {
+            balanceCheck = 'inconclusive';
+          } else {
+            balanceCheck = displayedBalance !== openingBalance + transactionSum ? 'mismatch' : 'clean';
+          }
           return {
             id: String(a?.id ?? ''),
             name: String(a?.name ?? ''),
+            initialBalance,
             openingBalance,
             transactionSum,
             transactionCount: typeof a?.transactionCount === 'number' ? a.transactionCount : 0,
             computedBalance,
             displayedBalance,
-            // N15: a legacy doubled balance shows up as displayed != computed.
-            mismatch: displayedBalance !== computedBalance
+            balanceCheck,
+            // N15: mismatch = the true-opening check failed. The legacy
+            // displayed != computed comparison is NOT the N15 signal (P1).
+            mismatch: balanceCheck === 'mismatch'
           };
         });
         const mismatchedAccounts = accounts.filter((a) => a.mismatch).map((a) => a.id);
+        const inconclusiveAccounts = accounts.filter((a) => a.balanceCheck === 'inconclusive').map((a) => a.id);
         return textResult({
           snapshotMissing: false,
           accounts,
           mismatchedAccounts,
+          inconclusiveAccounts,
           updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : null,
           reads: { finance_snapshots: 1 },
           scope:
-            'Balances are the teacher app\'s published Finance snapshot (one doc per teacher), not live Finance records — the app republishes it from the device. mismatch=true means the balance the app displays differs from opening + transactions for that account (suspected legacy doubled balance, N15).'
+            'Balances are the teacher app\'s published Finance snapshot (one doc per teacher), not live Finance records — the app republishes it from the device. mismatch=true means the balance the app displays differs from the TRUE opening balance + transactions for that account (suspected legacy doubled balance, N15). inconclusiveAccounts are accounts with no true opening balance recorded, so the N15 check cannot run on them — they are NOT proven clean, and a doubled balance on one of them would not show up here.'
         });
       } catch {
         return errorResult('Could not read finance accounts right now. Try again later.');

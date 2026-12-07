@@ -26,6 +26,8 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
   
   const [notes, setNotes] = useState(existingInstallment?.notes || '');
   const [notificationsEnabled, setNotificationsEnabled] = useState(existingInstallment?.notificationsEnabled !== false);
+  // F16 (fourth-pass 2026-12-07): installment × count mismatch warning.
+  const [amountWarning, setAmountWarning] = useState<null | { expected: number; remaining: number }>(null);
 
   // Auto-calculate installment amount if left empty
   useEffect(() => {
@@ -47,7 +49,19 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
     const down = parseFloat(downPayment) || 0;
     const count = parseInt(totalInstallments);
     const instAmt = parseFloat(installmentAmount);
+    const remaining = Math.max(0, orig - down);
+    const expectedTotal = Math.round(instAmt * count * 100) / 100;
+    // F16 (fourth-pass 2026-12-07): warn when the typed installment does
+    // not add up to the amount being split — the last installment absorbs
+    // the difference at pay time. Offer to fix the amount, or save as-is.
+    if (Math.abs(expectedTotal - remaining) > 0.01) {
+      setAmountWarning({ expected: expectedTotal, remaining });
+      return;
+    }
+    doSave(orig, down, count, instAmt, remaining);
+  };
 
+  const doSave = (orig: number, down: number, count: number, instAmt: number, remaining: number) => {
     if (existingInstallment) {
       updateFinanceInstallment(existingInstallment.id, {
         name,
@@ -63,7 +77,6 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
         notificationsEnabled
       });
     } else {
-      const remaining = Math.max(0, orig - down);
       addFinanceInstallment({
         name,
         categoryId,
@@ -233,7 +246,44 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
 
         </div>
 
-        <div className="p-4 border-t border-surface-border">
+        <div className="p-4 border-t border-surface-border space-y-3">
+          {amountWarning && (
+            <div className="p-3 bg-amber-500/10 border border-amber-500/40 rounded-xl space-y-2">
+              <p className="text-xs font-bold text-amber-700 dark:text-amber-300 leading-relaxed">
+                {_t(
+                  `قيمة القسط × عدد الأقساط (${amountWarning.expected.toFixed(2)}) لا تساوي المبلغ المتبقي بعد المقدم (${amountWarning.remaining.toFixed(2)}). القسط الأخير سيتحمّل الفرق عند الدفع.`,
+                  `Installment × count (${amountWarning.expected.toFixed(2)}) does not equal the amount left after the down payment (${amountWarning.remaining.toFixed(2)}). The last installment will absorb the difference when paid.`,
+                  `Rate × Anzahl (${amountWarning.expected.toFixed(2)}) ergibt nicht den Restbetrag nach der Anzahlung (${amountWarning.remaining.toFixed(2)}). Die letzte Rate gleicht die Differenz beim Bezahlen aus.`
+                )}
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const count = parseInt(totalInstallments) || 1;
+                    setInstallmentAmount((amountWarning.remaining / count).toFixed(2));
+                    setAmountWarning(null);
+                  }}
+                  className="flex-1 py-2 bg-amber-500/20 hover:bg-amber-500/30 text-amber-700 dark:text-amber-300 rounded-lg font-bold text-xs cursor-pointer transition-colors"
+                >
+                  {_t('تعديل قيمة القسط', 'Adjust installment amount', 'Ratenbetrag anpassen')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const orig = parseFloat(originalAmount);
+                    const down = parseFloat(downPayment) || 0;
+                    const count = parseInt(totalInstallments);
+                    const instAmt = parseFloat(installmentAmount);
+                    doSave(orig, down, count, instAmt, Math.max(0, orig - down));
+                  }}
+                  className="flex-1 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-lg font-bold text-xs cursor-pointer transition-colors"
+                >
+                  {_t('حفظ كما هو', 'Save anyway', 'Trotzdem speichern')}
+                </button>
+              </div>
+            </div>
+          )}
           <button 
             onClick={handleSave}
             disabled={!name.trim() || !originalAmount || !totalInstallments || !installmentAmount || !categoryId || !accountId}

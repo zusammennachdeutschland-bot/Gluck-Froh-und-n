@@ -1487,6 +1487,16 @@ export const LessonControlModal: React.FC = () => {
     setHomeworkStatus(finalHomeworkStatus);
 
     saveLessonReport(selectedLesson.id, reportData, cycleTotalSessions, currentSessionNumber, selectedLesson);
+    // P10 (fifth-pass 2026-12-07): do NOT pass `report: reportData` here.
+    // saveLessonReport already stored the report — with the paid-on-0
+    // entries converted to pending (P2-6 choke point) and absent grades
+    // stripped (P2-12). This second write carried the RAW reportData, so
+    // for a single-student offline lesson (pre-filled 'paid'/0) it
+    // overwrote the converted report map and the lesson counted as paid
+    // while no payment record or Finance transaction existed. The other
+    // fields below are the same values saveLessonReport just wrote, so
+    // dropping `report:` loses nothing; the group path is unaffected
+    // (its entries carry amount = fee, so the conversion never fires).
     updateLesson(selectedLesson.id, { 
       status: 'completed',
       sessionNumber: currentSessionNumber,
@@ -1496,8 +1506,7 @@ export const LessonControlModal: React.FC = () => {
       recordingLink: lessonRecordingLink.trim() || undefined,
       recordingLink2: lessonRecordingLink2.trim() || undefined,
       zoomMeetingLink: (canonicalZoomStatus?.url || lessonZoomMeetingLink.trim()) || undefined,
-      grainMeta: lessonGrainMeta,
-      report: reportData
+      grainMeta: lessonGrainMeta
     }, selectedLesson);
 
     if (shouldShowPaymentCollection) {

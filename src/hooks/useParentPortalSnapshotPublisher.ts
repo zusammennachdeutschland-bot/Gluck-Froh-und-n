@@ -62,13 +62,18 @@ import {
   type ParentPortalTokenDoc
 } from '../shared/parentPortalToken';
 import { PORTAL_REPUBLISH_EVENT } from '../shared/portalPublishEvents';
-import { buildParentPortalSnapshotForStudent } from '../services/parentPortalSnapshotPublisher';
+import { buildParentPortalSnapshotForStudent, loadStudentSnapshotMirrors } from '../services/parentPortalSnapshotPublisher';
 import {
-  loadRecordingMirrorsForLessons,
   resolveMirrorPrimaryProvider,
   type RecordingMirror
 } from '../shared/recordingMirrors';
 import { loadMirrorProvider } from '../shared/mirrorSettings';
+import { safeLocalStorageSetItem } from '../services/storageService';
+
+/** Published content-hash map, persisted so a reload does not republish
+ * every portal student once (F33 — the in-memory-only dedupe re-wrote
+ * all snapshots after every app restart). */
+export const PARENT_PORTAL_PUBLISHED_HASHES_KEY = 'dl_parent_portal_published_hashes';
 
 export function useParentPortalSnapshotPublisher(): void {
   const { students, groups, lessons, groupWeeklySessions, payments, getFullLessonsSnapshot } = useApp();
@@ -86,6 +91,23 @@ export function useParentPortalSnapshotPublisher(): void {
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let passActive = false;
     let cancelAfterPass = false;
+
+    // F33: restore the persisted published-hashes map into the ref so
+    // the dedupe survives a reload. Corrupt JSON starts empty (the next
+    // pass republishes once, then re-saves).
+    try {
+      const raw = localStorage.getItem(PARENT_PORTAL_PUBLISHED_HASHES_KEY);
+      if (raw) {
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [studentId, hash] of Object.entries(parsed as Record<string, unknown>)) {
+            if (typeof hash === 'string') publishedHashesRef.current.set(studentId, hash);
+          }
+        }
+      }
+    } catch {
+      // Corrupt or unreadable — start empty.
+    }
 
     const clearPassTimer = () => {
       if (passTimer) {
@@ -147,19 +169,20 @@ export function useParentPortalSnapshotPublisher(): void {
         // RAM. getFullLessonsSnapshot() reads fullLessonsRef (dl_lessons mirror).
         const fullLessons = getFull ? getFull() : (l || []);
         const groupsById = new Map((g || []).map((gr) => [gr.id, gr]));
-        // Grain -> YouTube mirrors (2026-12-05): one shared one-shot
-        // prefetch per pass (<=60 reads, newest lessons first) so every
-        // student's snapshot in this pass can swap a Grain link for its
-        // permanent YouTube link. A failed prefetch degrades to "no
-        // mirrors" — snapshots still publish with Grain URLs, and the
-        // content-hash dedupe below skips students whose snapshot did
-        // not change, so a pass with no new mirrors writes nothing.
-        let recordingMirrors = new Map<string, RecordingMirror>();
-        try {
-          recordingMirrors = await loadRecordingMirrorsForLessons(fullLessons || [], 60);
-        } catch {
-          recordingMirrors = new Map<string, RecordingMirror>();
-        }
+        // P7 (fifth-pass review 2026-12-07): mirrors are prefetched PER
+        // STUDENT inside the loop below (loadStudentSnapshotMirrors,
+        // <=20 reads each) — NOT one shared prefetch for the whole pass.
+        // The old shared prefetch (one global 60-read cap) covered only
+        // the newest ~30 lessons across all groups, so a student's older
+        // recordings resolved to Grain URLs here but to mirror URLs in
+        // the one-shot publish, and the content-hash dedupe flip-flopped,
+        // rewriting the snapshot on every alternation. Per-student
+        // prefetch is the same read set the one-shot publish uses, so
+        // both paths build identical recording URL sets and the hash
+        // finally agrees. A failed prefetch degrades to "no mirrors" for
+        // that student — the snapshot still publishes with Grain URLs,
+        // and the dedupe below skips students whose snapshot did not
+        // change, so a pass with no new mirrors writes nothing.
         // M29 (2026-12-06): the auto-pass used to build snapshots with
         // the mirrors but WITHOUT the mirror settings — so
         // dailymotionEmbedUrl was always '' and `url` resolved via the
@@ -225,6 +248,11 @@ export function useParentPortalSnapshotPublisher(): void {
             noteRetryAt(retryAt);
             continue;
           }
+          // P7: per-student mirror prefetch (see above) — placed AFTER
+          // the token/cooldown skips so a skipped student costs no
+          // reads, and BEFORE the snapshot build so the hash is computed
+          // on the same mirror-resolved URLs the one-shot publish uses.
+          const recordingMirrors = await loadStudentSnapshotMirrors(student, fullLessons || []);
           const snapshot = buildParentPortalSnapshotForStudent(
             student,
             groupsById.get(student.groupId),
@@ -243,6 +271,12 @@ export function useParentPortalSnapshotPublisher(): void {
           if (cancelled) return;
           if (ok) {
             publishedHashesRef.current.set(student.id, hash);
+            // F33: persist on each successful publish (quota-safe writer,
+            // same one the token map uses) so the dedupe survives a reload.
+            safeLocalStorageSetItem(
+              PARENT_PORTAL_PUBLISHED_HASHES_KEY,
+              JSON.stringify(Object.fromEntries(publishedHashesRef.current))
+            );
             retryAfterRef.current.delete(student.id);
           } else {
             // Keep dirty; retry once after a 60s cooldown (one-shot timer,

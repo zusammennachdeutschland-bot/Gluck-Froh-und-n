@@ -170,10 +170,18 @@ service cloud.firestore {
       // or rejects. Payload shape is validated client-side
       // (validateTeacherCommand in src/shared/teacherCommands.ts) and
       // server-side before the doc is written; the rule pins the envelope.
+      // Type allowlist — MUST equal TEACHER_COMMAND_TYPES in
+      // src/shared/teacherCommands.ts (single source of truth). Pinned by
+      // src/tests/teacherCommandRulesPin.test.ts: if the app adds a type
+      // without updating this list, the client's status write-back for
+      // that command is denied and the doc stays 'pending' forever
+      // (fourth-pass F3). Dead types (assign_course_lesson,
+      // open_level_for_student — removed from the app 2026-12-04) were
+      // dropped here; do not re-add them.
       return data.keys().hasAll(['id', 'type', 'payload', 'status', 'createdAt', 'expiresAt', 'createdBy', 'ownerUid'])
         && data.keys().hasOnly(['id', 'type', 'payload', 'status', 'createdAt', 'expiresAt', 'createdBy', 'ownerUid', 'result'])
         && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
-        && data.type is string && data.type in ['promote_students', 'change_group_time', 'record_payment', 'create_homework', 'reschedule_lesson', 'cancel_lesson', 'add_student', 'prepare_parent_reports', 'generate_certificate', 'move_student_to_group', 'assign_course_lesson', 'extend_homework_deadline', 'open_level_for_student', 'regenerate_portal_link', 'send_payment_reminder', 'block_date', 'create_learning_set']
+        && data.type is string && data.type in ['promote_students', 'change_group_time', 'record_payment', 'create_homework', 'reschedule_lesson', 'cancel_lesson', 'add_student', 'prepare_parent_reports', 'generate_certificate', 'move_student_to_group', 'extend_homework_deadline', 'regenerate_portal_link', 'send_payment_reminder', 'block_date', 'create_learning_set', 'update_payment_record', 'delete_payment_record', 'update_student', 'cancel_pending_command', 'create_set', 'update_set', 'add_set_words', 'update_set_word', 'delete_set_word', 'complete_lesson', 'publish_portal_snapshot', 'add_lesson', 'delete_lesson', 'edit_group']
         && data.payload is map
         && data.status is string && data.status in ['pending', 'applied', 'rejected', 'failed']
         && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
@@ -426,13 +434,20 @@ service cloud.firestore {
     // runner owns dailymotionPlayerId and the app never writes it); the
     // mirror runner reads the doc each run. Owner-only get-by-id, and
     // owner-only create/update with an ownerUid match and provider in
-    // the allowed set. The field set is pinned: only provider,
-    // ownerUid and updatedAt may be written from a client — the
-    // runner-owned `dailymotionPlayerId` can never be overwritten or
-    // deleted by a client write (bug or compromised session), which
-    // would break the portal embed for every recording. No delete (the
-    // doc is never removed — flipping back is an update) and no list
-    // (single doc, read by id).
+    // the allowed set. The field set is pinned: a client write may
+    // change ONLY provider, ownerUid and updatedAt. `dailymotionPlayerId`
+    // is runner-owned and the runner merges it into this doc on every
+    // run, so it MUST be allowed to be present in the post-write doc —
+    // but the diff guard below means a client can never add, change or
+    // delete it: any write whose affected keys include anything other
+    // than provider/ownerUid/updatedAt is denied (fourth-pass F4 — the
+    // old hasOnly without the key denied every Settings provider switch
+    // once the runner had written the player id). A plain
+    // `incoming().dailymotionPlayerId == existing().dailymotionPlayerId`
+    // check was NOT used: it errors (and denies) when the key is absent
+    // from both docs, i.e. before the runner ever writes it. No delete
+    // (the doc is never removed — flipping back is an update) and no
+    // list (single doc, read by id).
     match /mirror_settings/{docId} {
       allow get: if isSignedIn()
         && existing().ownerUid == request.auth.uid;
@@ -445,15 +460,20 @@ service cloud.firestore {
 
       allow update: if isSignedIn()
         && isValidId(docId)
-        && incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt'])
+        && incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt', 'dailymotionPlayerId'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['provider', 'ownerUid', 'updatedAt'])
         && existing().ownerUid == request.auth.uid
         && incoming().ownerUid == existing().ownerUid
         && incoming().provider in ['youtube', 'dailymotion', 'both'];
     }
 
-    // Finance snapshot (MCP finance read, 2026-12-07) — finance_snapshots/{ownerUid} =
-    //   { ownerUid, accounts: [{ id, name, openingBalance, transactionSum,
-    //     transactionCount, computedBalance, displayedBalance }], updatedAt }.
+    // Finance snapshot (MCP finance read, 2026-12-07; P1 shape 2026-12-07) — finance_snapshots/{ownerUid} =
+    //   { ownerUid, accounts: [{ id, name, initialBalance, openingBalance,
+    //     transactionSum, transactionCount, computedBalance, displayedBalance,
+    //     balanceCheck }], updatedAt }. `openingBalance` is the true opening
+    //   (null when none is recorded) and `balanceCheck` is the N15 verdict
+    //   against it ('clean' | 'mismatch' | 'inconclusive'); the rules pin
+    //   only the top-level keys, so the per-account fields are free to evolve.
     // The teacher app publishes it (best-effort, debounced) whenever Finance
     // data changes and once on start; the MCP reads it via the Admin SDK
     // (which bypasses rules) to answer Finance questions without asking

@@ -340,6 +340,18 @@ function getLernstudioSets(ctx: TeacherCommandContext): LernstudioSet[] {
   return Array.isArray(sets) ? sets : [];
 }
 
+/**
+ * F11 (fourth pass): live certificates, via the same `app` escape hatch
+ * as getLernstudioSets — the M2 reuse lookup for generate_certificate
+ * reads the AppContext value (activeCertificates), so a re-run finds the
+ * record the first run saved. Test fakes expose their saved certs the
+ * same way (ctx.app.certificates).
+ */
+function getCertificates(ctx: TeacherCommandContext): CertificateRecord[] {
+  const certs = getAppField<CertificateRecord[]>(ctx, 'certificates');
+  return Array.isArray(certs) ? certs : [];
+}
+
 /* ------------------------------------------------------------------ */
 /* Small pure helpers                                                  */
 /* ------------------------------------------------------------------ */
@@ -970,17 +982,23 @@ async function execRecordPayment(
   }
 
   // GUARD (push 17 — one lesson = one payment record): if this student
-  // already has a non-deleted PAID record with the same amount and the
-  // same paid date (today), the payment is already recorded — refuse
-  // instead of recording it twice. This is the only defence against a
-  // re-run after a failed status write-back, so it stays unconditional.
+  // already has a non-deleted PAID or PARTIAL record with the same amount
+  // and the same paid date (today), the payment is already recorded —
+  // refuse instead of recording it twice. This is the only defence
+  // against a re-run after a failed status write-back, so it stays
+  // unconditional. P4 (fifth-pass 2026-12-07): the guard used to match
+  // only status 'paid', but a partial payment genuinely produces a
+  // 'partial' record (allocateAdvancePaymentFifo sets status 'partial'
+  // until the cycle is fully paid) — on re-run the no-debt refusal does
+  // not save it (debt remains), so the partial was recorded a second
+  // time and the cycle flipped to paid for half the money.
   const today = todayLocalDateStr();
   const alreadyRecorded = ctx.payments.find(
     (p) =>
       p &&
       !p.deleted &&
       p.studentId === studentId &&
-      p.status === 'paid' &&
+      (p.status === 'paid' || p.status === 'partial') &&
       Number(p.amountPaid || 0) === amount &&
       p.paidDate === today,
   );
@@ -1746,6 +1764,7 @@ async function checkStudentCycleComplete(
 async function execGenerateCertificate(
   payload: TeacherCommandPayloads['generate_certificate'],
   ctx: TeacherCommandContext,
+  commandId?: string,
 ): Promise<TeacherCommandResult> {
   const student = findStudent(ctx, payload.studentId);
   if (!student) return fail('الطالب غير موجود.');
@@ -1793,7 +1812,17 @@ async function execGenerateCertificate(
     );
   }
   const recipientName = language === 'ar' ? student.name : latinName;
-  const cert: Omit<CertificateRecord, 'id' | 'createdAt'> = {
+  // F11 (fourth pass, M2 double-execution guard): the cycle gate does
+  // NOT consume the cycle, so a re-approval used to mint a second
+  // certificate for the same student/cycle. Mirror
+  // create_learning_set/create_set — stamp the command id on the saved
+  // record and, on a re-run of the SAME command, reuse the stamped
+  // record (re-export its PDF) instead of saving a duplicate.
+  const priorCert =
+    commandId !== undefined
+      ? getCertificates(ctx).find((c) => (c as CertificateRecord).createdByCommandId === commandId)
+      : undefined;
+  const cert: Omit<CertificateRecord, 'id' | 'createdAt'> & { createdByCommandId?: string } = {
     studentId: student.id,
     studentName: student.name,
     recipientName,
@@ -1810,6 +1839,7 @@ async function execGenerateCertificate(
     courseOrLevelTitle: courseLevel ? `Deutschkurs ${courseLevel}` : undefined,
     gradeOrScore: attendanceRate !== null ? `${attendanceRate}% (${attended}/${total})` : undefined,
     level: courseLevel || undefined,
+    ...(commandId ? { createdByCommandId: commandId } : {}),
   };
 
   // G2-A — save FIRST, then export the PDF from the saved record, exactly
@@ -1835,7 +1865,11 @@ async function execGenerateCertificate(
   if (suppliedName && suppliedName !== (student.certificateName || '').trim() && ctx.updateStudent) {
     ctx.updateStudent(student.id, { certificateName: suppliedName });
   }
-  const saved = ctx.addCertificate(cert);
+  // F11 (M2): a re-run of the same command reuses the certificate it
+  // already saved — the PDF is re-exported from the saved record, no
+  // second record is minted. The cycle gate above already passed again
+  // (the certificate does not consume the cycle), so reuse is safe here.
+  const saved = priorCert ?? ctx.addCertificate(cert);
   const overrides = getOverrides(ctx);
   let downloadCertificatePDF = overrides.downloadCertificatePDF;
   if (!downloadCertificatePDF) {
@@ -1849,7 +1883,7 @@ async function execGenerateCertificate(
     return fail(`تم حفظ الشهادة في سجل الشهادات، لكن تعذّر إنشاء ملف PDF: ${err instanceof Error ? err.message : 'خطأ غير معروف'} — يمكن تصديره من التطبيق.`);
   }
   if (!res.success) return fail('تم حفظ الشهادة في سجل الشهادات، لكن تعذّر إنشاء ملف PDF — يمكن تصديره من التطبيق.');
-  return { ok: true, message: `تم إنشاء شهادة PDF للطالب ${student.name} وحُفظت في سجل الشهادات — لم تُرسل لأحد.` };
+  return { ok: true, message: `تم إنشاء شهادة PDF للطالب ${student.name} وحُفظت في سجل الشهادات — لم تُرسل لأحد.${priorCert ? ' (أُعيد استخدام الشهادة المحفوظة من التنفيذ السابق — لم تُنشأ شهادة مكررة.)' : ''}` };
 }
 
 /* ------------------------------------------------------------------ */
@@ -3751,7 +3785,7 @@ export async function executeTeacherCommand(
       case 'prepare_parent_reports':
         return await execPrepareParentReports(cmd.payload as unknown as TeacherCommandPayloads['prepare_parent_reports'], ctx);
       case 'generate_certificate':
-        return await execGenerateCertificate(cmd.payload as unknown as TeacherCommandPayloads['generate_certificate'], ctx);
+        return await execGenerateCertificate(cmd.payload as unknown as TeacherCommandPayloads['generate_certificate'], ctx, cmd.id);
       case 'move_student_to_group':
         return await execMoveStudentToGroup(cmd.payload as unknown as TeacherCommandPayloads['move_student_to_group'], ctx);
       case 'extend_homework_deadline':

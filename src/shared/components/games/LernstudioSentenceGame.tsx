@@ -43,6 +43,25 @@ const TEAM_STYLE_CLASSES = [
   'from-amber-500 to-yellow-600'
 ];
 
+/**
+ * P12 (fifth-pass): accuracy refs for a SentenceGame run. The solo↔team
+ * mode switcher restarts the match, so these must restart with it —
+ * otherwise the 60% gate is computed on answers from the abandoned mode's
+ * run (same root cause as RaceGame's P2-1 reset, which resets refs,
+ * question index, clock and seed on its toggle). Pure so the reset is
+ * testable without a React/DOM harness; the switcher below calls it and
+ * additionally resets the score/team/streak state.
+ */
+export function resetSentenceGameAccuracyRefs(refs: {
+  correctRef: { current: number };
+  totalRef: { current: number };
+  startedAtRef: { current: number };
+}): void {
+  refs.correctRef.current = 0;
+  refs.totalRef.current = 0;
+  refs.startedAtRef.current = Date.now();
+}
+
 export const LernstudioSentenceGame: React.FC<Props> = ({
   set,
   activeTheme,
@@ -263,6 +282,26 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
     setCurrentTeamIndex(0);
   };
 
+  // P12 (fifth-pass): switching solo↔team restarts the match — mirror the
+  // RaceGame P2-1 / GameRunner A11 reset so accuracy refs, scores, teams,
+  // streak and clock never carry over from the abandoned mode's run.
+  // (No sessionSeed reset: unlike a full restart, the fresh match replays
+  // the same question order — GameRunner's A11 switch does the same.)
+  const handleModeSwitch = (mode: 'solo' | 'team') => {
+    resetSentenceGameAccuracyRefs({ correctRef, totalRef, startedAtRef });
+    setGameMode(mode);
+    setCurrentIndex(0);
+    setSelectedWordIndices([]);
+    setCheckedState('idle');
+    setShowHint(false);
+    setCurrentTeamIndex(0);
+    setStreak(0);
+    setSoloScore(0);
+    setTeams(defaultTeams.slice(0, teamCountFromConfig));
+    setIsGameOver(false);
+    setGamePassed(false);
+  };
+
   if (questions.length === 0) {
     return (
       <div className={`min-h-[85vh] p-6 text-center flex flex-col items-center justify-center space-y-4 rounded-3xl ${activeTheme.bgGradient}`} dir={isRtl ? 'rtl' : 'ltr'}>
@@ -386,12 +425,7 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
           <div className="bg-slate-800 p-1 rounded-2xl border border-slate-700 flex items-center gap-1">
             <button
               type="button"
-              onClick={() => {
-                setGameMode('solo');
-                setCurrentIndex(0);
-                setSelectedWordIndices([]);
-                setCheckedState('idle');
-              }}
+              onClick={() => handleModeSwitch('solo')}
               className={`px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 ${
                 gameMode === 'solo' ? 'bg-primary text-white shadow-xs' : 'text-slate-400 hover:text-white'
               }`}
@@ -401,12 +435,7 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
             </button>
             <button
               type="button"
-              onClick={() => {
-                setGameMode('team');
-                setCurrentIndex(0);
-                setSelectedWordIndices([]);
-                setCheckedState('idle');
-              }}
+              onClick={() => handleModeSwitch('team')}
               className={`px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 ${
                 gameMode === 'team' ? 'bg-amber-500 text-white shadow-xs' : 'text-slate-400 hover:text-white'
               }`}

@@ -96,7 +96,10 @@ check('N2: fully-paid record with paid lesson entries produces no due cycle', ()
 
 check('N2 wiring: markCyclePaymentPaid accumulates lesson entries and gates paid on full settlement', () => {
   const appContext = read('src/context/AppContext.tsx');
-  assert.ok(appContext.includes('const cumulativePaid = round2(prevEntryPaid + perLessonFee)'), 'lesson entry accumulates');
+  // P14 (fifth-pass 2026-12-07): the accumulator now credits the larger
+  // of the entry vs the record's prior-paid share (a recordPayment
+  // instalment wrote no entry) and adds only this call's new money.
+  assert.ok(appContext.includes('const cumulativePaid = round2(Math.max(prevEntryPaid, priorShare) + perLessonFee)'), 'lesson entry accumulates (P14: prior-share fallback, new money only)');
   assert.ok(appContext.includes("const entryStatus: PaymentStatus = recordFullySettled"), 'entry paid only when fully settled');
   assert.ok(appContext.includes("paymentStatus: recordFullySettled ? 'paid' : (data.amountPaid > 0 ? 'partial' : s.paymentStatus)"), 'student flips to partial, not paid');
   assert.ok(read('src/utils/paymentUtils.ts').includes('studentPaidByRecordLessons'), 'record-only paid set exists');

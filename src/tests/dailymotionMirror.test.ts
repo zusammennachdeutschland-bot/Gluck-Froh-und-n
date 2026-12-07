@@ -52,11 +52,14 @@ import {
   resolveMirrorProvider,
   isDmRateLimitError,
   isDmAuthError,
+  isDmAuthOrConfigError,
   isDmNotFoundError,
   describeDmError,
   readDmDailyUploadState,
   incrementDmDailyUploadCount,
   deleteDmProviderEntry,
+  deleteDmVideo,
+  resolveDmVideoIdFromMirror,
   getDmProfileId,
   checkDmApiAccess,
   readMirrorSettings,
@@ -238,6 +241,34 @@ async function runDailymotionMirrorTests(): Promise<void> {
     );
   }
 
+  // --- F14: the wrapped preflight error keeps .status, and the
+  // auth/config detector reads it (or the preflight message) ---
+  {
+    const denied = mockFetch([
+      tokenRoute(),
+      { test: (url) => url.includes('/v2/profiles/x6t3bze'), respond: () => jsonRes(403, 'Access denied') }
+    ]);
+    const deniedClient = createDmClient({ clientId: 'KEY123', clientSecret: 'SECRET123', fetchImpl: denied.fetchImpl });
+    let caught = null;
+    try {
+      await checkDmApiAccess(deniedClient, 'x6t3bze');
+    } catch (e) {
+      caught = e;
+    }
+    assert.ok(caught, 'denied preflight throws');
+    assert.equal(caught.status, 403, 'wrapped preflight error keeps .status so the loop break check can read it');
+    assert.equal(isDmAuthOrConfigError(caught), true);
+    assert.equal(isDmAuthOrConfigError({ status: 401 }), true);
+    assert.equal(isDmAuthOrConfigError({ status: 403, dmMessage: 'MISSING_PERMISSIONS' }), true);
+    assert.equal(isDmAuthOrConfigError({ status: 429 }), false, 'rate limit is a different break path');
+    assert.equal(isDmAuthOrConfigError(new Error('boom')), false);
+    assert.equal(
+      isDmAuthOrConfigError(new Error('Dailymotion API preflight failed: something')),
+      true,
+      'wrapped preflight failure breaks even when .status was lost upstream'
+    );
+  }
+
   // --- dmFetch: 401 refreshes the token once and retries ---
   {
     let tokenCalls = 0;
@@ -331,6 +362,24 @@ async function runDailymotionMirrorTests(): Promise<void> {
     assert.equal(created.videoId, 'x9abcde', 'video_id is the x-id');
     assert.equal(created.videoUrl, 'https://www.dailymotion.com/video/k7abc123');
     assert.equal(created.privateId, 'k7abc123', 'privateId is the k-id parsed from video_url');
+  }
+
+  // --- F28: create-video with no video_url and no parseable private id
+  // throws — a video with no URL can never become a portal link, and
+  // writing it as 'complete' with an empty url re-uploads every run ---
+  {
+    const client = {
+      fetchImpl: async () => jsonRes(201, { video_id: 'x9abcde' }),
+      getToken: async () => 'TOK'
+    };
+    await assert.rejects(
+      () => createDmVideo(client, 'xprofile1', {
+        title: 't',
+        description: 'd',
+        fileUrl: 'https://cdn.dailymotion.com/file/xyz.mp4'
+      }),
+      /no video_url and no parseable private id/
+    );
   }
 
   // --- Private-id parsing: x-id vs k-id ---
@@ -644,6 +693,51 @@ async function runDailymotionMirrorTests(): Promise<void> {
     assert.equal(newDayTx.captured.uploadedSeconds, 1200, 'new Cairo day → seconds reset to this video');
     // Stale/failed resume path deletes ONLY the dailymotion entry.
     await deleteDmProviderEntry(fakeDb, fakeFieldValue, '5bc3cccf-6673-436d-b4a4-e97ddc657e49');
+  }
+
+  // --- P9: Dailymotion video delete (retraction) ---
+  assert.equal(resolveDmVideoIdFromMirror({ providers: { dailymotion: { videoId: 'x123' } } }), 'x123');
+  assert.equal(resolveDmVideoIdFromMirror({}), '');
+  assert.equal(resolveDmVideoIdFromMirror({ providers: { youtube: { videoId: 'AAAAAAAAAAA' } } }), '', 'a YouTube id is not a DM id');
+  {
+    const { fetchImpl, calls } = mockFetch([
+      tokenRoute(),
+      {
+        test: (url, opts) => url === `${DM_API_ORIGIN}/v2/videos/x123` && opts?.method === 'DELETE',
+        respond: () => jsonRes(200, {})
+      }
+    ]);
+    const client = createDmClient({ clientId: 'K', clientSecret: 'S', fetchImpl });
+    assert.equal(await deleteDmVideo(client, 'x123'), 'deleted');
+    const delCall = calls.find((c) => String(c.url).includes('/v2/videos/'));
+    assert.ok(delCall, 'delete hits the video endpoint');
+    assert.equal(delCall.opts.method, 'DELETE');
+    assert.ok(String(delCall.opts.headers.Authorization).startsWith('Bearer '), 'delete is authenticated');
+    assert.ok(!String(delCall.url).includes('x123'.repeat(2)), 'no id duplication in the URL');
+  }
+  {
+    // 404 = already deleted by hand, not an error.
+    const { fetchImpl } = mockFetch([
+      tokenRoute(),
+      {
+        test: (url) => url === `${DM_API_ORIGIN}/v2/videos/xgone`,
+        respond: () => jsonRes(404, { error: { message: 'video not found' } })
+      }
+    ]);
+    const client = createDmClient({ clientId: 'K', clientSecret: 'S', fetchImpl });
+    assert.equal(await deleteDmVideo(client, 'xgone'), 'already-gone');
+  }
+  {
+    // A non-404 failure throws so the run retries the retraction.
+    const { fetchImpl } = mockFetch([
+      tokenRoute(),
+      {
+        test: (url) => url === `${DM_API_ORIGIN}/v2/videos/x403`,
+        respond: () => jsonRes(403, { error: { message: 'forbidden' } })
+      }
+    ]);
+    const client = createDmClient({ clientId: 'K', clientSecret: 'S', fetchImpl });
+    await assert.rejects(deleteDmVideo(client, 'x403'), /403/);
   }
 
   console.log('=== All Grain → Dailymotion Mirror Tests Passed Successfully! ===');

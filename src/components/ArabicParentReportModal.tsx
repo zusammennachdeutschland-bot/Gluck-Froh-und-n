@@ -47,6 +47,7 @@ import {
 } from '../shared/recordingMirrors';
 import { loadMirrorProvider } from '../shared/mirrorSettings';
 import { createPendingPersistQueue, getMissingGradesGapsForReport, stableStringify, type ReportGradesGap } from '../utils/gradesNudge';
+import { pickRecordingLinkFromMessageText } from '../utils/recordingLinkUtils';
 import { CreateCertificateModal, buildOneTapCertificatePrefill } from './certificates/CreateCertificateModal';
 import type { OneTapCertificatePrefill } from './certificates/CreateCertificateModal';
 import { shareCertificate } from '../utils/certificateExportUtils';
@@ -910,14 +911,14 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     let finalR1 = raw1.trim();
     let finalR2 = raw2.trim();
 
-    // If direct link field is empty, detect video recording links from custom edited message
+    // If direct link field is empty, detect video recording links from custom edited message.
+    // P19 (fifth-pass 2026-12-07): ONLY a URL on a recording host
+    // (grain/zoom/youtube/loom/vimeo) may be auto-saved as the recording
+    // link — the old catch-all took the first URL of any kind, so a
+    // pasted worksheet / LearningApps / Drive material link became the
+    // lesson's "recording". No recording-host URL => no auto-save.
     if (!finalR1 && textToCheck) {
-      const urls: string[] = textToCheck.match(/https?:\/\/[^\s\n\r"']+/g) || [];
-      const match = urls.find(u => 
-        u.includes('grain.co') || u.includes('grain.com') || u.includes('zoom.us') || 
-        u.includes('drive.google') || u.includes('youtube.com') || u.includes('youtu.be') || 
-        u.includes('loom.com') || u.includes('vimeo.com')
-      ) || (urls.length > 0 && !urls[0].includes('whatsapp') && !urls[0].includes('wa.me') ? urls[0] : undefined);
+      const match = pickRecordingLinkFromMessageText(textToCheck);
 
       if (match) {
         finalR1 = match;

@@ -45,6 +45,21 @@ export const DAILY_STATE_DOC = 'daily_uploads';
 export const PART_1_MIN_SECONDS = 1800;
 export const LIST_WINDOW_HOURS = 48;
 export const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+/**
+ * P6 (fifth-pass review 2026-12-07): the mirror-doc seed window. Grain
+ * keeps recordings 30 days, so a mirror doc whose recording never
+ * completed stays retryable for 30 days — the same window the Telegram
+ * runner's N43 seed uses (SEED_WINDOW_DAYS = 30 there). The seed lists
+ * up to MIRROR_SEED_LIMIT docs and runs at most once an hour
+ * (MIRROR_SEED_INTERVAL_MS, tracked in mirror_state/seed_state): the
+ * YT/DM job polls every 15 min, so an unthrottled 1000-doc seed would
+ * cost ~96k Firestore reads/day; throttled it costs the same ~24k/day
+ * as Telegram's hourly 1000-doc seed, with full 30-day coverage.
+ */
+export const MIRROR_SEED_WINDOW_DAYS = 30;
+export const MIRROR_SEED_LIMIT = 1000;
+export const MIRROR_SEED_INTERVAL_MS = 60 * 60_000;
+export const MIRROR_SEED_STATE_DOC = 'seed_state';
 
 export const PART_SUFFIX = { 1: ' — الجزء الأول', 2: ' — الجزء الثاني', 3: ' — الجزء الثالث' };
 
@@ -429,6 +444,72 @@ export async function initFirestore() {
 export async function getMirror(db, grainId) {
   const snap = await db.collection(MIRRORS_COLLECTION).doc(grainId).get();
   return snap.exists ? snap.data() : null;
+}
+
+/**
+ * P9 (fifth-pass review 2026-12-07): a mirror doc the teacher retracted
+ * by deleting the recording from the Grain library (the app sets
+ * `removed: true` via POST /api/teacher/recordings/:grainId/retract).
+ * Runners must NEVER (re-)upload a removed recording and must delete
+ * the provider artifacts it still holds — see isRemovedMirrorDoc /
+ * hasMirrorProviderArtifact and the retraction branches in the flows.
+ * The flag stays on the doc forever: deleting the doc would let the
+ * next run re-upload the recording from the Grain list.
+ */
+export function isRemovedMirrorDoc(doc) {
+  return !!doc && typeof doc === 'object' && doc.removed === true;
+}
+
+/** P9: does the doc still hold a provider artifact to retract — a
+ * YouTube video id (nested v2 or legacy flat), a Dailymotion video id,
+ * or a Telegram message id? A removed doc with no artifact needs no
+ * retraction pass and never re-enters a seed. */
+export function hasMirrorProviderArtifact(doc) {
+  if (!doc || typeof doc !== 'object') return false;
+  const providers = doc.providers && typeof doc.providers === 'object' ? doc.providers : {};
+  const yt = providers.youtube;
+  if (yt && typeof yt.videoId === 'string' && yt.videoId) return true;
+  const dm = providers.dailymotion;
+  if (dm && typeof dm.videoId === 'string' && dm.videoId) return true;
+  const tg = providers.telegram;
+  if (tg && typeof tg.messageId === 'number') return true;
+  if (typeof doc.youtubeVideoId === 'string' && doc.youtubeVideoId) return true;
+  return false;
+}
+
+/**
+ * P6: mirror docs newest-first by startDatetime, for the seed. Docs
+ * without startDatetime are excluded by the orderBy (every mirror doc
+ * the runners write carries one; the retract endpoint writes it when
+ * the app knows it). Returns [{ id, data }] — the caller filters.
+ */
+export async function listRecentMirrorDocs(db, limit = MIRROR_SEED_LIMIT) {
+  const snap = await db
+    .collection(MIRRORS_COLLECTION)
+    .orderBy('startDatetime', 'desc')
+    .limit(limit)
+    .get();
+  const docs = [];
+  for (const d of snap.docs || []) {
+    docs.push({ id: d.id, data: typeof d.data === 'function' ? d.data() : null });
+  }
+  return docs;
+}
+
+/** P6: when the seed last ran (mirror_state/seed_state). '' = never. */
+export async function readSeedState(db) {
+  const snap = await db.collection(DAILY_STATE_COLLECTION).doc(MIRROR_SEED_STATE_DOC).get();
+  if (!snap.exists) return { lastSeedAt: '' };
+  const d = snap.data() || {};
+  return { lastSeedAt: typeof d.lastSeedAt === 'string' ? d.lastSeedAt : '' };
+}
+
+/** P6: record a seed pass (ISO strings — comparable and unit-testable). */
+export async function writeSeedState(db, FieldValue, nowIso) {
+  await db
+    .collection(DAILY_STATE_COLLECTION)
+    .doc(MIRROR_SEED_STATE_DOC)
+    .set({ lastSeedAt: nowIso, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
 }
 
 export async function writeMirror(db, grainId, doc) {

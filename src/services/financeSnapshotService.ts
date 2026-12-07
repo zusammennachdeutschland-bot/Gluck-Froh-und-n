@@ -8,20 +8,29 @@
  * asking Abdo to check on-device.
  *
  * Snapshot shape (one doc per teacher, keyed by ownerUid):
- *   { ownerUid, accounts: [{ id, name, openingBalance, transactionSum,
- *     transactionCount, computedBalance, displayedBalance }], updatedAt }
+ *   { ownerUid, accounts: [{ id, name, initialBalance, openingBalance,
+ *     transactionSum, transactionCount, computedBalance, displayedBalance,
+ *     balanceCheck }], updatedAt }
  *
- * The two balances per account are the whole point of the snapshot:
- * - `computedBalance` = openingBalance + signed sum of the account's
+ * The balances per account:
+ * - `computedBalance` = initialBalance + signed sum of the account's
  *   transactions, recomputed here with the SAME sign rules as
  *   computeAccountBalance in financeService.ts (the ledger is the single
  *   source of truth).
  * - `displayedBalance` = the value the app actually shows the teacher
  *   (account.currentBalance, maintained by recalculateAllAccountBalances
  *   on every finance mutation) — passed in through a getter, NEVER
- *   recomputed here. When the two disagree, the account's stored balance
- *   is suspect (e.g. a legacy account whose initialBalance was seeded
- *   from an already-summed currentBalance — the M24 doubling shape).
+ *   recomputed here.
+ * - `balanceCheck` = the N15 verdict (P1, fifth-pass 2026-12-07). The
+ *   old flag (displayed != computed) could never catch a legacy doubled
+ *   balance: both sides derive from the same initialBalance, and the
+ *   N15/M24 corruption lives IN initialBalance itself (it was seeded
+ *   from a currentBalance that already included all transactions). So
+ *   the check runs against the TRUE opening balance
+ *   (account.openingBalance) when one is recorded — displayed vs
+ *   openingBalance + transactions — and is `inconclusive` (never clean)
+ *   when no true opening is on file, which is the case for essentially
+ *   every real account.
  *
  * Best-effort throughout: publish never throws to the caller and never
  * blocks the UI. Writes go through executeSafeFirestoreWrite, the same
@@ -49,6 +58,29 @@ export function resolveSnapshotOpeningBalance(account: FinanceAccount): number {
   if (account.initialBalance !== undefined) return account.initialBalance;
   if (account.openingBalance !== undefined) return account.openingBalance;
   return 0;
+}
+
+/**
+ * P1 (fifth-pass 2026-12-07): the TRUE opening balance — the value
+ * recorded as `account.openingBalance`, and ONLY that. `null` when the
+ * account carries no true opening, which is the case for essentially
+ * every real account (creation and the modal use initialBalance).
+ * Unlike resolveSnapshotOpeningBalance above, this never falls back to
+ * initialBalance: the N15 corruption lives in initialBalance itself,
+ * so a check built on it can never see a doubled account.
+ */
+export function resolveSnapshotTrueOpeningBalance(account: FinanceAccount): number | null {
+  return account.openingBalance !== undefined ? account.openingBalance : null;
+}
+
+/** P1: N15 verdict for one account against its true opening (null = cannot check). */
+export function checkBalanceAgainstTrueOpening(
+  displayedBalance: number,
+  trueOpeningBalance: number | null,
+  transactionSum: number
+): 'clean' | 'mismatch' | 'inconclusive' {
+  if (trueOpeningBalance === null) return 'inconclusive';
+  return displayedBalance !== round2(trueOpeningBalance + transactionSum) ? 'mismatch' : 'clean';
 }
 
 /**
@@ -104,7 +136,13 @@ export function buildFinanceSnapshot(
     accounts: safeAccounts
       .filter((acc) => acc && !acc.deleted)
       .map((acc) => {
-        const openingBalance = resolveSnapshotOpeningBalance(acc);
+        // P1: publish the stored baseline AND the true opening as
+        // separate fields. `computedBalance` stays initialBalance +
+        // transactions (the ledger recomputed from the stored baseline);
+        // the N15 verdict runs against the true opening only, and is
+        // 'inconclusive' — never clean — when no true opening is on file.
+        const initialBalance = resolveSnapshotOpeningBalance(acc);
+        const openingBalance = resolveSnapshotTrueOpeningBalance(acc);
         let transactionSum = 0;
         let transactionCount = 0;
         for (const tx of safeTxs) {
@@ -113,7 +151,7 @@ export function buildFinanceSnapshot(
           transactionSum += signedAmountForAccount(tx, acc.id);
         }
         transactionSum = round2(transactionSum);
-        const computedBalance = round2(openingBalance + transactionSum);
+        const computedBalance = round2(initialBalance + transactionSum);
         const displayedRaw = getDisplayedBalance(acc);
         // Defensive only: in the app the getter always returns the
         // finite currentBalance. A non-finite value must never be written
@@ -125,11 +163,13 @@ export function buildFinanceSnapshot(
         return {
           id: acc.id,
           name: acc.name || '',
+          initialBalance,
           openingBalance,
           transactionSum,
           transactionCount,
           computedBalance,
-          displayedBalance
+          displayedBalance,
+          balanceCheck: checkBalanceAgainstTrueOpening(displayedBalance, openingBalance, transactionSum)
         };
       }),
     updatedAt: new Date().toISOString()
@@ -187,6 +227,17 @@ export interface FinanceSnapshotScheduler {
 export const FINANCE_SNAPSHOT_RETRY_DELAYS_MS: readonly number[] = [5000, 15000, 45000];
 
 /**
+ * P15 (fifth-pass 2026-12-07): slow background re-attempt after the
+ * bounded retries above are exhausted — one attempt per hour, so a
+ * persistent publish failure (rules never deployed, offline at boot)
+ * is retried within the session instead of silently never publishing
+ * again. Each slow attempt runs the same bounded retry chain if it
+ * fails, so the worst case is one small burst per hour — never a tight
+ * loop. Exported so tests can pass a short delay.
+ */
+export const FINANCE_SNAPSHOT_SLOW_RETRY_MS = 60 * 60 * 1000;
+
+/**
  * Debounced scheduler for change-triggered publishes. A snapshot whose
  * content is identical to the last published one is never scheduled (the
  * AppContext effect re-runs on state identity changes that carry no real
@@ -200,8 +251,13 @@ export const FINANCE_SNAPSHOT_RETRY_DELAYS_MS: readonly number[] = [5000, 15000,
  *   propagated) never looks published.
  * - On failure the scheduler retries with bounded backoff
  *   (`retryDelaysMs`, default 5s / 15s / 45s, max 3 retries) and then
- *   stops silently until the next `schedule()` call — never an infinite
- *   loop.
+ *   — P15 (fifth-pass 2026-12-07) — logs the terminal give-up distinctly
+ *   (not as another transient failure) and arms ONE slow background
+ *   re-attempt (`slowRetryDelayMs`, default 1h) that publishes the
+ *   latest snapshot; if that fails too, the chain re-arms hourly. A
+ *   persistent failure is therefore retried within the session instead
+ *   of silently never publishing again, and the MCP stops answering
+ *   `snapshotMissing: true` indefinitely.
  * - A newer snapshot supersedes a pending retry: scheduling cancels the
  *   pending retry and the debounced publish (or the retry itself, if it
  *   fires first) always publishes the latest snapshot, never stale
@@ -212,18 +268,27 @@ export const FINANCE_SNAPSHOT_RETRY_DELAYS_MS: readonly number[] = [5000, 15000,
 export function createFinanceSnapshotScheduler(
   publish: (snapshot: FinanceSnapshot) => Promise<boolean> = publishFinanceSnapshot,
   delayMs: number = FINANCE_SNAPSHOT_DEBOUNCE_MS,
-  retryDelaysMs: readonly number[] = FINANCE_SNAPSHOT_RETRY_DELAYS_MS
+  retryDelaysMs: readonly number[] = FINANCE_SNAPSHOT_RETRY_DELAYS_MS,
+  slowRetryDelayMs: number = FINANCE_SNAPSHOT_SLOW_RETRY_MS
 ): FinanceSnapshotScheduler {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let latest: FinanceSnapshot | null = null;
   let lastPublishedKey: string | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let retrySnapshot: FinanceSnapshot | null = null;
+  let slowRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearSlowRetry = (): void => {
+    if (slowRetryTimer) clearTimeout(slowRetryTimer);
+    slowRetryTimer = null;
+  };
 
   const clearRetry = (): void => {
     if (retryTimer) clearTimeout(retryTimer);
     retryTimer = null;
     retrySnapshot = null;
+    // A newer schedule / success / cancel also moots a pending slow re-attempt.
+    clearSlowRetry();
   };
 
   /**
@@ -258,6 +323,28 @@ export function createFinanceSnapshotScheduler(
         retrySnapshot = null;
         if (toPublish) void attemptPublish(toPublish, attempt + 1);
       }, retryDelaysMs[attempt]);
+    } else if (latest === null) {
+      // P15: terminal give-up — all bounded retries exhausted and no
+      // newer snapshot is pending. Log it distinctly from a transient
+      // failure (this is the line that tells the teacher/MCP why the
+      // snapshot is missing), and arm one slow background re-attempt
+      // with the latest content so a persistent failure gets retried
+      // within the session. A failed slow attempt re-arms hourly via
+      // this same branch.
+      retrySnapshot = null;
+      console.warn(
+        '[finance-snapshot] publish failed after all retries — giving up for now; ' +
+          `will retry in the background in ${Math.round(slowRetryDelayMs / 1000)}s. ` +
+          'If this repeats, the snapshot publish is failing persistently (e.g. finance_snapshots rules not deployed, or offline at boot) — the MCP will keep answering snapshotMissing:true until a retry lands.'
+      );
+      const toPublish = snapshot;
+      slowRetryTimer = setTimeout(() => {
+        slowRetryTimer = null;
+        // Publish the newest content, not the stale snapshot that failed.
+        const latestNow = latest ?? toPublish;
+        latest = null;
+        if (latestNow) void attemptPublish(latestNow, 0);
+      }, slowRetryDelayMs);
     } else {
       retrySnapshot = null;
     }

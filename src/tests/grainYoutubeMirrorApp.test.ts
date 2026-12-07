@@ -204,6 +204,62 @@ check('a different Grain URL pasted into the slot is never swapped', () => {
   );
 });
 
+// --- F15: Telegram-only complete mirror is the last-resort single URL ---
+const TG_P1 = 'https://t.me/c/1234567890/5';
+const tgOnlyMirror = (id: string, url: string, status = 'complete'): RecordingMirror => ({
+  grainRecordingId: id,
+  providers: { telegram: { status, url, messageId: 5 } }
+});
+
+check('Telegram-only complete mirror replaces the Grain URL (F15)', () => {
+  const tgOnly = new Map<string, RecordingMirror>([
+    ['rec_p1', tgOnlyMirror('rec_p1', TG_P1)]
+  ]);
+  assert.equal(
+    resolveRecordingUrlWithMirror({
+      currentUrl: GRAIN_P1,
+      grainRecordingUrl: GRAIN_P1,
+      grainRecordingId: 'rec_p1',
+      mirrors: tgOnly
+    }),
+    TG_P1
+  );
+});
+
+check('Telegram fallback loses to YouTube and Dailymotion (F15)', () => {
+  const withTg = new Map<string, RecordingMirror>([
+    ['rec_p1', { ...completeMirror('rec_p1', YT_P1), providers: { telegram: { status: 'complete', url: TG_P1, messageId: 5 } } }]
+  ]);
+  assert.equal(
+    resolveRecordingUrlWithMirror({
+      currentUrl: GRAIN_P1,
+      grainRecordingUrl: GRAIN_P1,
+      grainRecordingId: 'rec_p1',
+      mirrors: withTg
+    }),
+    YT_P1,
+    'a complete YouTube mirror still wins over Telegram'
+  );
+});
+
+check('Telegram held/uploaded mirror does not replace the Grain URL (F15)', () => {
+  for (const status of ['uploaded', 'held', 'failed']) {
+    const m = new Map<string, RecordingMirror>([
+      ['rec_p1', tgOnlyMirror('rec_p1', TG_P1, status)]
+    ]);
+    assert.equal(
+      resolveRecordingUrlWithMirror({
+        currentUrl: GRAIN_P1,
+        grainRecordingUrl: GRAIN_P1,
+        grainRecordingId: 'rec_p1',
+        mirrors: m
+      }),
+      GRAIN_P1,
+      `Telegram status '${status}' must fall back to Grain`
+    );
+  }
+});
+
 check('missing grain id / empty URL fall back safely', () => {
   assert.equal(
     resolveRecordingUrlWithMirror({
@@ -422,6 +478,10 @@ check('snapshot swaps a mirrored recording to YouTube, Grain otherwise', () => {
       recordingTitle: 'Freitag - 09:00 - Kinda und Judy',
       startTimestamp: '2026-12-04T09:00:00',
       durationMinutes: 40,
+      // P8 (fifth-pass review 2026-12-07): the Grain fallback only
+      // applies to a verified-public link — without this the entry is
+      // dropped by the publisher gate, not published with the Grain URL.
+      shareAccessClassification: 'public_access_verified',
       matchingStatus: 'confirmed'
     } as any
   });
@@ -617,8 +677,12 @@ check('report modal resolves mirrors and the library view renders YouTube status
 
   const hookSrc = read('src/hooks/useParentPortalSnapshotPublisher.ts');
   assert.ok(
-    hookSrc.includes('loadRecordingMirrorsForLessons'),
-    'auto-publish hook must prefetch mirrors once per pass'
+    hookSrc.includes('loadStudentSnapshotMirrors'),
+    'auto-publish hook must prefetch mirrors per student (P7: one read set per tokened student, same as the one-shot publish)'
+  );
+  assert.ok(
+    !hookSrc.includes('loadRecordingMirrorsForLessons'),
+    'auto-publish hook must NOT use the old shared 60-read prefetch (P7: its global cap starved older recordings)'
   );
 
   const publisherSrc = read('src/services/parentPortalSnapshotPublisher.ts');
@@ -1009,6 +1073,8 @@ check('snapshot entry without a player id has no embed URL; without mirrors only
     grainMeta: {
       recordingId: 'rec_p1',
       recordingUrl: GRAIN_P1,
+      // P8: the no-mirror Grain fallback below needs a verified-public link.
+      shareAccessClassification: 'public_access_verified',
       matchingStatus: 'confirmed'
     } as any
   });

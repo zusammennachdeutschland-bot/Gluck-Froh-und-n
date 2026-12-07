@@ -134,14 +134,39 @@ export async function runComprehensiveAuditVerificationTests(): Promise<void> {
   assert.equal(mergeRes1.merged[0].deleted, true, 'Local deletion tombstone must be preserved against same-ver clock drift');
   assert.equal(mergeRes1.conflicts[0].winner, 'local', 'Local must win against same-ver clock drift');
 
-  // Remote with higher version should win
-  const remoteHigherVer: AuditTestEntity[] = [
-    { id: 'rec_1', name: 'Recreated Item', deleted: false, updatedAt: 5200, version: 3 }
+  // F13 (fourth pass): a higher remote version must NO LONGER override a
+  // local tombstone when the two records are not same-origin — the remote
+  // version/revision is a per-device counter, and the busier peer's higher
+  // counter used to silently undo the deletion. The tombstone wins unless
+  // the remote edit is same-origin with a higher version, or at least 10 s
+  // after the delete (the 10 s rule).
+  // Remote with higher version, different/unknown origin — tombstone wins
+  const remoteHigherVerCrossDevice: AuditTestEntity[] = [
+    { id: 'rec_1', name: 'Recreated Item', deleted: false, updatedAt: 5200, version: 3, originDeviceId: 'dev_B' }
   ];
-  const mergeRes2 = mergeEntities(localDeleted, remoteHigherVer, 'lesson');
-  assert.equal(mergeRes2.merged[0].deleted, false, 'Higher remote version must override local tombstone');
-  assert.equal(mergeRes2.merged[0].name, 'Recreated Item', 'Remote data must be applied on higher version');
-  assert.equal(mergeRes2.conflicts[0].winner, 'remote');
+  const mergeRes2 = mergeEntities(localDeleted, remoteHigherVerCrossDevice, 'lesson');
+  assert.equal(mergeRes2.merged[0].deleted, true, 'Higher remote version from another device must NOT override local tombstone (F13)');
+  assert.equal(mergeRes2.conflicts[0].winner, 'local', 'Local must win against cross-device higher version');
+
+  // Same-origin higher version — the legitimate override still works
+  const localDeletedSameOrigin: AuditTestEntity[] = [
+    { id: 'rec_1', name: 'Deleted Item', deleted: true, updatedAt: 5000, version: 2, originDeviceId: 'dev_A' }
+  ];
+  const remoteHigherVerSameOrigin: AuditTestEntity[] = [
+    { id: 'rec_1', name: 'Recreated Item', deleted: false, updatedAt: 5200, version: 3, originDeviceId: 'dev_A' }
+  ];
+  const mergeRes3 = mergeEntities(localDeletedSameOrigin, remoteHigherVerSameOrigin, 'lesson');
+  assert.equal(mergeRes3.merged[0].deleted, false, 'Same-origin higher version must override local tombstone');
+  assert.equal(mergeRes3.merged[0].name, 'Recreated Item', 'Remote data must be applied on same-origin higher version');
+  assert.equal(mergeRes3.conflicts[0].winner, 'remote');
+
+  // Remote edit at least 10 s after the delete wins via the 10 s rule
+  const remoteAfter10s: AuditTestEntity[] = [
+    { id: 'rec_1', name: 'Recreated Item', deleted: false, updatedAt: 15000, version: 2 }
+  ];
+  const mergeRes4 = mergeEntities(localDeleted, remoteAfter10s, 'lesson');
+  assert.equal(mergeRes4.merged[0].deleted, false, 'Remote edit 10 s after the delete must win via the 10 s rule');
+  assert.equal(mergeRes4.conflicts[0].winner, 'remote');
   console.log('✅ [AUDIT-02] Merge engine correctly preserves tombstones and respects logical versions');
 
   // --------------------------------------------------------------------------

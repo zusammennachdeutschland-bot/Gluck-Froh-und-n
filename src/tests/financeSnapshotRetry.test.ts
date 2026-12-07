@@ -20,6 +20,9 @@
  *     the latest content, not the stale snapshot that failed;
  * (e) flush() on a failed publish returns false and does NOT mark the
  *     content published.
+ * (f) P15 (fifth-pass 2026-12-07): after the bounded retries exhaust,
+ *     the terminal give-up is logged distinctly and a slow background
+ *     re-attempt fires; cancel() clears the pending slow re-attempt.
  *
  * Run: ./node_modules/.bin/tsx src/tests/financeSnapshotRetry.test.ts
  */
@@ -175,6 +178,50 @@ async function main(): Promise<void> {
     assert.ok(attempts >= 2, '(e) same content after a failed flush is attempted again');
     scheduler.cancel();
     log.push('[PASS] (e) flush() only marks published on success');
+  }
+
+  // --- (f) P15: after the bounded retries exhaust, a slow background
+  //     re-attempt fires (and the terminal give-up is logged distinctly) ---
+  {
+    let attempts = 0;
+    const warnings: string[] = [];
+    const origWarn = console.warn;
+    console.warn = (...args: any[]) => {
+      warnings.push(args.map(String).join(' '));
+    };
+    try {
+      const scheduler = createFinanceSnapshotScheduler(
+        async () => {
+          attempts += 1;
+          return false;
+        },
+        10,
+        [10, 15, 20],
+        40 // slow re-attempt delay (production default is 1h)
+      );
+      scheduler.schedule(snapWithAccount('acc_f', 60));
+      // Bounded attempts at ~10ms, ~20ms, ~35ms, ~55ms, then the slow
+      // re-attempt (~95ms) starts a fresh bounded chain — well past 4
+      // attempts by 250ms.
+      await sleep(250);
+      assert.ok(attempts >= 5, `(f) slow background re-attempt fired after exhaustion, got ${attempts} attempts`);
+      assert.ok(
+        warnings.some((w) => w.includes('[finance-snapshot]') && w.includes('giving up for now')),
+        '(f) terminal give-up logged distinctly from a transient failure'
+      );
+      assert.ok(
+        warnings.some((w) => w.includes('snapshotMissing')),
+        '(f) terminal log says the MCP will keep answering snapshotMissing:true'
+      );
+      // cancel() clears the pending slow re-attempt: no more attempts.
+      const frozen = attempts;
+      scheduler.cancel();
+      await sleep(200);
+      assert.equal(attempts, frozen, '(f) cancel() drops the pending slow re-attempt');
+      log.push('[PASS] (f) P15: terminal give-up logged distinctly + slow background re-attempt fires, cancel() clears it');
+    } finally {
+      console.warn = origWarn;
+    }
   }
 
   log.forEach((line) => console.log(line));

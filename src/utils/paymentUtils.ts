@@ -1,4 +1,4 @@
-import { Student, Group, Lesson, PaymentRecord, ScheduleRecurrence } from '../types';
+import { Student, Group, Lesson, PaymentRecord, PaymentStatus, ScheduleRecurrence } from '../types';
 import { areDuplicateLessons, compareLessonsChronologically, doesLessonMatchScope, isGroupPerLesson, resolveLessonCycleNumber } from './lessonUtils';
 import type { LessonCycleResolution } from './lessonUtils';
 import { resolveStudentWhatsAppContact } from './phoneUtils';
@@ -2091,6 +2091,97 @@ export const allocateAdvancePaymentFifo = (
  * Recalculates pending/partial payment records when a group's package price changes,
  * preserving existing discounts (`discountAmount`) without dropping or double-subtracting them.
  */
+/**
+ * F5 (fourth-pass 2026-12-07): the overlap fallback in markCyclePaymentPaid
+ * must never hijack a record whose lessons are a strict subset of the
+ * target cycle when the incoming payment exceeds that record's own due —
+ * e.g. a single-lesson record (400 due, paid) hijacked by a 1600
+ * whole-cycle payment and re-settled at 1600/400 with all four lesson
+ * ids. Pure: unit-tested in src/tests/fourthPassW3Payments.test.ts.
+ */
+export const shouldSkipFallbackPaymentMatch = (
+  recordLessonIds: string[],
+  targetLessonIds: string[],
+  incomingAmount: number,
+  recordAmountDue: number
+): boolean => {
+  const rec = new Set((recordLessonIds || []).filter(id => id && !id.startsWith('virtual_')));
+  const tgt = new Set((targetLessonIds || []).filter(id => id && !id.startsWith('virtual_')));
+  if (rec.size === 0 || rec.size >= tgt.size) return false;
+  const isStrictSubset = [...rec].every(id => tgt.has(id));
+  return isStrictSubset && (Number(incomingAmount) || 0) > (Number(recordAmountDue) || 0);
+};
+
+/**
+ * F2 (fourth-pass 2026-12-07): mirror of what markCyclePaymentPaid wrote —
+ * clear one student's lesson-level payment entry (top-level
+ * studentPayments AND report.studentPayments) from the given lessons,
+ * e.g. when a quick-toggle un-pay reopens the debt. Only entries that
+ * read 'paid'/'partial' are cleared — an 'exempted' entry is never the
+ * payment record's doing and is left alone. The lesson's aggregate
+ * paymentStatus/amountPaid are recomputed from the remaining entries:
+ * with no settled entry left the lesson is 'pending' again, so the
+ * reopened lessons re-enter the unpaid pool instead of staying hidden
+ * behind a stale 'paid' entry (which also wrongly consumed advance
+ * credit). Lessons without the student's entry are returned by reference
+ * (unchanged). Pure: unit-tested in src/tests/fourthPassW3Payments.test.ts.
+ */
+export const removeStudentPaymentFromLessons = (
+  lessons: Lesson[],
+  opts: { studentId: string; groupId?: string; lessonIds?: string[]; lessonDates?: string[] }
+): Lesson[] => {
+  const targetIds = new Set((opts.lessonIds || []).filter(id => id && !id.startsWith('virtual_')));
+  const targetDates = new Set<string>();
+  if (targetIds.size === 0) {
+    (opts.lessonDates || []).forEach(dStr => {
+      if (!dStr || typeof dStr !== 'string') return;
+      const match = dStr.match(/(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
+      if (match) targetDates.add(normalizeDateToISO(match[1]));
+    });
+  }
+  const isSettledEntry = (sp: any): boolean =>
+    sp?.paymentStatus === 'paid' || sp?.status === 'paid' ||
+    sp?.paymentStatus === 'partial' || sp?.status === 'partial';
+  return lessons.map(l => {
+    const matchesId = targetIds.has(l.id);
+    const matchesDate = targetIds.size === 0 && targetDates.size > 0 &&
+      (l.studentId === opts.studentId || (Boolean(opts.groupId) && l.groupId === opts.groupId)) &&
+      targetDates.has(normalizeDateToISO(l.date || ''));
+    if (!matchesId && !matchesDate) return l;
+    const entry: any = (l.studentPayments as any)?.[opts.studentId]
+      || (l.report?.studentPayments as any)?.[opts.studentId];
+    if (!isSettledEntry(entry)) return l;
+    const strip = (entries: Record<string, any> | undefined): Record<string, any> | undefined => {
+      if (!entries || !entries[opts.studentId]) return entries;
+      const next = { ...entries };
+      delete next[opts.studentId];
+      return next;
+    };
+    const nextStudentPayments = strip(l.studentPayments as any);
+    const nextReportStudentPayments = l.report ? strip(l.report.studentPayments as any) : undefined;
+    // The report map mirrors the top-level map — count each student once.
+    const sourceEntries = (nextStudentPayments ?? nextReportStudentPayments ?? {}) as Record<string, any>;
+    const totalPaid = Math.round(Object.values(sourceEntries).reduce((sum: number, sp: any) => sum + (Number(sp?.amountPaid ?? sp?.amount ?? 0) || 0), 0) * 100) / 100;
+    const anySettled = Object.values(sourceEntries).some((sp: any) =>
+      sp?.paymentStatus === 'paid' || sp?.status === 'paid' ||
+      sp?.paymentStatus === 'partial' || sp?.status === 'partial' ||
+      sp?.paymentStatus === 'exempted' || sp?.status === 'exempted');
+    const overallStatus: PaymentStatus = (totalPaid > 0 || anySettled) ? 'partial' : 'pending';
+    return {
+      ...l,
+      paymentStatus: overallStatus,
+      amountPaid: totalPaid,
+      studentPayments: nextStudentPayments,
+      report: l.report ? {
+        ...l.report,
+        paymentStatus: overallStatus,
+        amountPaid: totalPaid,
+        studentPayments: nextReportStudentPayments
+      } : undefined
+    } as Lesson;
+  });
+};
+
 export const recalculatePendingPaymentsForGroupPriceChange = (
   payments: PaymentRecord[],
   groupId: string,
@@ -2107,6 +2198,21 @@ export const recalculatePendingPaymentsForGroupPriceChange = (
     const matchesGroup = p.groupId === groupId && (!p.studentId || groupStudentIds.has(p.studentId));
     const studentBelongsToGroup = Boolean(p.studentId && groupStudentIds.has(p.studentId) && (!p.groupId || p.groupId === groupId));
     if (!matchesGroup && !studentBelongsToGroup) return p;
+
+    // F6 (fourth-pass 2026-12-07): only a record that covers a FULL
+    // targetBundle may be repriced to the full package price. A
+    // partial-bundle pending record (e.g. a prorated 2-of-4 cycle) keeps
+    // its prorated amount — repricing it billed parents a full package
+    // for two lessons — and its `Session n/m` labels stay as they are.
+    // A record with no usable lesson ids cannot be shown to cover a full
+    // bundle, so it is left untouched too.
+    const recordRealIds = Array.from(new Set([
+      ...(p.lessonIds || []),
+      ...(p.lessonId ? [p.lessonId] : [])
+    ].filter(id => id && !id.startsWith('virtual_'))));
+    if (recordRealIds.length < targetBundle) {
+      return p;
+    }
 
     changed = true;
     const updatedDates = (p.lessonDates || []).map(d =>

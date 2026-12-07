@@ -212,6 +212,114 @@ async function main(): Promise<void> {
     assert.ok(!serverSrc.includes("from '../shared/mirrorSettings.js'"), 'server must NOT import the browser wrapper');
   });
 
+  // --- F4 pin (fourth-pass review 2026-12-07) -------------------------
+  // The L23 key pin denied every Settings provider switch once the
+  // runner had merged dailymotionPlayerId into mirror_settings/provider:
+  // the post-write doc has four keys, hasOnly(['provider','ownerUid',
+  // 'updatedAt']) fails, PERMISSION_DENIED — the escape hatch off dead
+  // Dailymotion was the switch that was broken. The fix allows the
+  // runner-owned key in the post-write doc but forbids the client from
+  // ever adding/changing/deleting it, via the diff guard
+  // `request.resource.data.diff(resource.data).affectedKeys()
+  //  .hasOnly(['provider','ownerUid','updatedAt'])`.
+  //
+  // No Firestore emulator exists in this repo, so the pin is twofold:
+  // (a) a source pin asserting the rule text carries both the key and
+  // the guard, and (b) a JS mirror of the rule's key logic (same
+  // semantics: post-write keys + affected-keys set) exercised over the
+  // exact save-over-a-doc-that-already-carries-the-player-id case plus
+  // the tamper cases. If the rule text drifts, (a) fails; if the
+  // intended semantics change, (b) must be updated with it.
+  await check('F4: rules update allows dailymotionPlayerId in post-write keys + diff guard (source pin)', () => {
+    const rulesSrc = read('firestore.rules');
+    const updateBlock = rulesSrc.match(
+      /match \/mirror_settings\/\{docId\} \{[\s\S]*?allow update: if isSignedIn\(\)([\s\S]*?);/
+    );
+    assert.ok(updateBlock, 'firestore.rules must have a mirror_settings update rule');
+    const rule = updateBlock![1];
+    assert.ok(
+      rule.includes("incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt', 'dailymotionPlayerId'])"),
+      'update rule must allow dailymotionPlayerId in the post-write key set'
+    );
+    assert.ok(
+      rule.includes("request.resource.data.diff(resource.data).affectedKeys().hasOnly(['provider', 'ownerUid', 'updatedAt'])"),
+      'update rule must pin the diff guard so the client can never add/change/delete dailymotionPlayerId'
+    );
+    // The create rule must NOT allow the key: the client never creates
+    // the doc carrying a player id (the runner merges it later).
+    const createBlock = rulesSrc.match(
+      /match \/mirror_settings\/\{docId\} \{[\s\S]*?allow create: if isSignedIn\(\)([\s\S]*?);/
+    );
+    assert.ok(createBlock, 'firestore.rules must have a mirror_settings create rule');
+    assert.ok(
+      createBlock![1].includes("incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt'])"),
+      'create rule must still pin keys to provider/ownerUid/updatedAt only'
+    );
+    assert.ok(
+      !createBlock![1].includes('dailymotionPlayerId'),
+      'create rule must never mention dailymotionPlayerId'
+    );
+  });
+
+  await check('F4: save provider over a doc already carrying dailymotionPlayerId is allowed (rule mirror)', () => {
+    // JS mirror of the mirror_settings update rule's key logic:
+    // incoming keys must be within the 4 allowed keys, and the set of
+    // keys whose value differs from the existing doc (added/removed/
+    // changed) must be within provider/ownerUid/updatedAt.
+    const updateAllowed = (existing: Record<string, unknown>, incoming: Record<string, unknown>): boolean => {
+      const allowedKeys = ['provider', 'ownerUid', 'updatedAt', 'dailymotionPlayerId'];
+      if (!Object.keys(incoming).every((k) => allowedKeys.includes(k))) return false;
+      const allKeys = new Set([...Object.keys(existing), ...Object.keys(incoming)]);
+      const affected = [...allKeys].filter((k) => existing[k] !== incoming[k]);
+      return affected.every((k) => ['provider', 'ownerUid', 'updatedAt'].includes(k));
+    };
+    const existing = {
+      provider: 'dailymotion',
+      ownerUid: 'uid-1',
+      updatedAt: 'T1',
+      dailymotionPlayerId: 'x9abc'
+    };
+    // The live F4 case: app saves { provider, ownerUid, updatedAt }
+    // with merge over the doc above — the merged doc keeps the player
+    // id untouched, only provider/updatedAt change.
+    const merged = { ...existing, provider: 'youtube', updatedAt: 'T2' };
+    assert.equal(updateAllowed(existing, merged), true, 'provider switch over a doc carrying dailymotionPlayerId must be allowed');
+    // Same switch on a doc that never had a player id (pre-runner).
+    const fresh = { provider: 'dailymotion', ownerUid: 'uid-1', updatedAt: 'T1' };
+    assert.equal(
+      updateAllowed(fresh, { ...fresh, provider: 'both', updatedAt: 'T2' }),
+      true,
+      'provider switch on a doc without dailymotionPlayerId must be allowed'
+    );
+    // Tamper cases — the client must never touch the runner-owned key.
+    assert.equal(
+      updateAllowed(existing, { ...merged, dailymotionPlayerId: 'forged' }),
+      false,
+      'client changing dailymotionPlayerId must be denied'
+    );
+    const { dailymotionPlayerId: _dropped, ...deleted } = merged;
+    assert.equal(updateAllowed(existing, deleted), false, 'client deleting dailymotionPlayerId must be denied');
+    assert.equal(
+      updateAllowed(fresh, { ...fresh, provider: 'youtube', updatedAt: 'T2', dailymotionPlayerId: 'x9abc' }),
+      false,
+      'client adding dailymotionPlayerId must be denied'
+    );
+    assert.equal(
+      updateAllowed(existing, { ...merged, evil: 1 }),
+      false,
+      'client adding an unrelated key must be denied'
+    );
+  });
+
+  await check('F4: saveMirrorProvider payload never carries dailymotionPlayerId (merge-safe by construction)', () => {
+    // The app payload is only { provider, ownerUid?, updatedAt } — the
+    // merge preserves the runner-owned key server-side; the client
+    // never writes it. (Also covered above; repeated here so the F4
+    // regression is visible in this file's own save-path checks.)
+    const payload = buildMirrorProviderSavePayload('youtube', 'uid-1', 'TS');
+    assert.equal('dailymotionPlayerId' in payload, false);
+  });
+
   console.log(`\nAll ${passed} mirrorSettings checks passed.`);
 }
 

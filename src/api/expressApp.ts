@@ -1980,6 +1980,91 @@ app.post('/api/parent/payment-notices/:id/handle', async (req, res) => {
   }
 });
 
+// Teacher-side: retract (or un-retract) a recording's mirrors.
+// P9 (fifth-pass review 2026-12-07): deleting a recording from the
+// Grain library must retract its mirrors — the video stays on YouTube
+// / Dailymotion / Telegram otherwise. The teacher app cannot write
+// recording_mirrors directly (firestore.rules: owner-only get-by-id,
+// no client writes), so this endpoint sets the `removed` flag through
+// the Admin SDK — same pattern as GET /api/parent/payment-notices
+// (Bearer auth, ownerUid-scoped, no firestore.rules change). The
+// runners read the flag: they never (re-)upload a removed recording
+// and delete the provider artifacts it still holds. The flag stays on
+// the doc (deleting the doc would let the next run re-upload the
+// recording from the Grain list); `removed: false` clears it again
+// when the teacher restores the recording. Creating the doc when none
+// exists is deliberate: a recording deleted before its first mirror
+// attempt has no doc yet, and the flag is what stops the next run
+// from uploading it anyway. Idempotent: repeating the same call
+// rewrites the same fields.
+app.post('/api/teacher/recordings/:grainId/retract', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const authHeader = String(req.headers.authorization || '');
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  if (!bearerToken) {
+    return res.status(401).json({
+      success: false,
+      error: 'Unauthorized: Firebase Bearer token is required'
+    });
+  }
+  const verification = await verifyFirebaseIdToken(bearerToken);
+  if (!verification.isValid || !verification.payload) {
+    return res.status(401).json({
+      success: false,
+      error: `Unauthorized: ${verification.error || 'Invalid Firebase ID token'}`
+    });
+  }
+  const ownerUid = verification.payload.sub;
+  const grainId = String(req.params.grainId || '').trim();
+  if (!grainId || grainId.length > 256) {
+    return res.status(400).json({ success: false, error: 'Recording id is required' });
+  }
+  const removed = req.body?.removed;
+  if (typeof removed !== 'boolean') {
+    return res.status(400).json({ success: false, error: '`removed` must be a boolean' });
+  }
+  const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 512) : '';
+  const startDatetime =
+    typeof req.body?.startDatetime === 'string' ? req.body.startDatetime.trim().slice(0, 64) : '';
+  try {
+    const db = getAuthoritativeFirestore();
+    const ref = db.collection('recording_mirrors').doc(grainId);
+    const snap = await ref.get();
+    if (snap.exists) {
+      const raw = snap.data() || {};
+      // Owner check first: a teacher must never retract another
+      // teacher's mirror. A doc WITHOUT ownerUid (e.g. a Telegram-only
+      // doc — the TG runner's seed fields carry no ownerUid) is
+      // claimable: the write below stamps the caller's uid on it.
+      if (raw.ownerUid && String(raw.ownerUid) !== ownerUid) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: Recording belongs to another teacher account'
+        });
+      }
+    }
+    const nowIso = new Date().toISOString();
+    await ref.set(
+      {
+        grainRecordingId: grainId,
+        ownerUid,
+        removed,
+        removedAt: nowIso,
+        ...(title ? { title } : {}),
+        ...(startDatetime ? { startDatetime } : {}),
+        updatedAt: nowIso
+      },
+      { merge: true }
+    );
+    return res.json({ success: true, grainRecordingId: grainId, removed });
+  } catch (err: any) {
+    return res.status(err?.status || 500).json({
+      success: false,
+      error: err?.message || 'Failed to retract recording mirrors'
+    });
+  }
+});
+
 /**
  * Build the parent portal DTO field-by-field (allowlist only).
  * Deliberately NOT derived from toPublicAssignmentDto: that DTO carries the

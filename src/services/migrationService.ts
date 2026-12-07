@@ -1,4 +1,5 @@
 import { storage } from './storageService';
+import { isDispatchedSentKey } from '../utils/whatsappQueueUtils';
 
 const STORAGE_KEYS = [
   'dl_theme',
@@ -112,10 +113,27 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
     // forever. Retry ONLY the keys that failed last time; keys that
     // migrated cleanly are never touched again.
     const previouslyFailed = await getMigrationFailedKeys();
-    const keysToMigrate =
+    const fixedKeysToMigrate =
       previouslyFailed.length > 0
         ? previouslyFailed.filter((k) => STORAGE_KEYS.includes(k))
         : STORAGE_KEYS;
+    // P17 (fifth-pass 2026-12-07): the dispatched/morning sent keys are
+    // dynamic (one per date / per lesson), so no fixed list can enumerate
+    // them — discover them by prefix at migration time. They are ALWAYS
+    // (re-)migrated, not only on retry: unlike the fixed keys, their
+    // writers use raw localStorage only, so IndexedDB can never hold a
+    // newer value for them and re-copying cannot clobber anything (the
+    // N24 rule above does not apply to this set). A failed dynamic key
+    // is re-discovered by the scan on the next launch, so it is retried
+    // even though it never appears in STORAGE_KEYS.
+    const dynamicSentKeys: string[] = [];
+    try {
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const candidate = window.localStorage.key(i);
+        if (candidate && isDispatchedSentKey(candidate)) dynamicSentKeys.push(candidate);
+      }
+    } catch {}
+    const keysToMigrate = [...fixedKeysToMigrate, ...dynamicSentKeys];
     if (previouslyFailed.length > 0) {
       console.log(`Retrying migration for ${keysToMigrate.length} previously-failed key(s):`, keysToMigrate);
     }

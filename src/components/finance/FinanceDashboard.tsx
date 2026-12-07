@@ -148,7 +148,9 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
         const diff = Math.ceil((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
         if (diff <= 7) {
           count++;
-          amount += (inst.installmentAmount || 0);
+          // F16 (fourth-pass 2026-12-07): the next due is the remainder
+          // when it is smaller than one installment (last payment).
+          amount += Math.min(inst.installmentAmount || 0, inst.remainingAmount ?? (inst.installmentAmount || 0));
         }
       }
     });

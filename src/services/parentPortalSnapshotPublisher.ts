@@ -41,11 +41,12 @@
  * - Grades / level / skills / taught / recordings all come from the same
  *   local lesson reports the publisher already loads — zero extra reads,
  *   EXCEPT the Grain -> YouTube / Dailymotion mirror swap (2026-12-05):
- *   one-shot getDoc reads of `recording_mirrors` (<=5 per one-shot
- *   publish, or one shared prefetch of <=60 per auto pass — see the
- *   hook) plus one getDoc of `mirror_settings/provider`, so a recording
- *   that already has a mirror reaches parents as the permanent provider
- *   link instead of the 30-day Grain link. Each recording entry carries
+ *   one-shot getDoc reads of `recording_mirrors` (<=20 per student per
+ *   publish — one per-student prefetch in the auto-pass too, see
+ *   loadStudentSnapshotMirrors and the hook) plus one getDoc of
+ *   `mirror_settings/provider`, so a recording that already has a mirror
+ *   reaches parents as the permanent provider link instead of the
+ *   30-day Grain link. Each recording entry carries
  *   the per-provider URLs (youtubeUrl / dailymotionUrl, the Grain URL
  *   as grainUrl, and the Dailymotion embed URL when the runner has
  *   stored a player id); `url` is the primary provider's link per
@@ -56,6 +57,15 @@
  *   (teacher-private) never enters the snapshot.
  * - Recordings are PAST lesson video links only (recordingLink /
  *   recordingLink2). A live meeting / join link NEVER enters the snapshot.
+ * - P7 (fifth-pass review 2026-12-07): the auto-pass prefetches mirrors
+ *   PER STUDENT (loadStudentSnapshotMirrors, <=20 reads each) — the old
+ *   shared 60-read prefetch across the whole history covered only the
+ *   newest ~30 lessons, so a student's older recordings resolved to
+ *   Grain URLs in the auto-pass but to mirror URLs in the one-shot
+ *   publish, and the content-hash dedupe flip-flopped, rewriting the
+ *   snapshot on every alternation. Per-student prefetch makes the
+ *   auto-pass and the one-shot publish build byte-identical recording
+ *   URL sets, so the hash finally agrees.
  */
 import {
   getDayNumber,
@@ -79,6 +89,12 @@ import {
   type RecordingMirror
 } from '../shared/recordingMirrors';
 import { loadMirrorProvider } from '../shared/mirrorSettings';
+import {
+  getLessonRecordingShareClassification,
+  isGrainRecordingUrl,
+  isParentReadyPublicGrainLink,
+  loadDiscoveredGrainRecordings
+} from './grainService';
 import type {
   ParentPortalAttendanceEntry,
   ParentPortalGradeEntry,
@@ -283,10 +299,10 @@ export function buildParentPortalSnapshotForStudent(
   groupWeeklySessions: GroupWeeklySession[],
   payments?: PaymentRecord[],
   // Grain -> YouTube / Dailymotion mirrors (2026-12-05): when the caller
-  // already holds them (the auto-publish hook prefetches one shared map
-  // per pass; the one-shot wrapper below loads <=5), a recording with a
-  // complete mirror is published with its provider URL. Omit it and
-  // every recording keeps its Grain URL — the builder never reads
+  // already holds them (the auto-publish hook prefetches one map per
+  // student per pass; the one-shot wrapper below loads <=20), a recording
+  // with a complete mirror is published with its provider URL. Omit it
+  // and every recording keeps its Grain URL — the builder never reads
   // Firestore itself.
   recordingMirrors?: ReadonlyMap<string, RecordingMirror>,
   // Mirror provider (Dailymotion mirror, 2026-12-05): which provider's
@@ -882,6 +898,18 @@ export function buildParentPortalSnapshotForStudent(
   }
 
   // --- Recordings: past lesson video links only (never a live join link).
+  // P8 (fifth-pass review 2026-12-07): the share classification for the
+  // gate below comes from the discovered-recordings list, loaded ONCE
+  // per snapshot (not per slot) — getLessonRecordingShareClassification
+  // reads lesson.grainMeta first and only falls back to this list. A
+  // load failure degrades to [] (every Grain link then reads 'unknown'
+  // and is gated out until its mirror completes — the safe direction).
+  let discoveredRecordings: ReturnType<typeof loadDiscoveredGrainRecordings> = [];
+  try {
+    discoveredRecordings = loadDiscoveredGrainRecordings({ includeRemoved: true });
+  } catch {
+    discoveredRecordings = [];
+  }
   const recordings: ParentPortalRecordingEntry[] = [];
   for (const l of byDateDesc) {
     // P2-10 (re-review 2026-12-01): a cancelled lesson's recording never
@@ -944,6 +972,28 @@ export function buildParentPortalSnapshotForStudent(
         : null;
       const mirror = grainRef ? recordingMirrors?.get(grainRef.grainRecordingId) : undefined;
       const providerUrls = mirror ? getCompleteProviderUrls(mirror) : {};
+      // P8 (fifth-pass review 2026-12-07): the SAME gate the parent
+      // report applies (buildMultiLessonParentReportData) — a Grain link
+      // reaches parents ONLY when its share classification is
+      // 'public_access_verified'. The portal used to publish every Grain
+      // link unchecked, so parents got a Grain button that hit a login
+      // wall whenever Grain had never confirmed the share public (or
+      // returned no share state at all — 'unknown' is NOT public). A
+      // complete mirror bypasses the gate: the provider URL is
+      // parent-accessible without any Grain login, so the entry is
+      // published with the mirror URL instead. Without a mirror and
+      // without a verified-public Grain link the slot is dropped
+      // entirely — it reappears on the next publish once the mirror
+      // completes. Non-Grain URLs (e.g. a teacher-pasted YouTube link)
+      // are untouched by this gate, exactly like the report.
+      if (Object.keys(providerUrls).length === 0 && isGrainRecordingUrl(rawUrl)) {
+        const classification = getLessonRecordingShareClassification(
+          l,
+          slot.slot === 'part2' ? 'recordingLink2' : 'recordingLink',
+          discoveredRecordings
+        );
+        if (!isParentReadyPublicGrainLink(rawUrl, classification)) continue;
+      }
       const dmMirror = mirror ? getProviderMirror(mirror, 'dailymotion') : null;
       // The embed needs the k-private id: prefer the stored privateId,
       // else take it from the Dailymotion watch URL (/video/<k-id>).
@@ -1031,8 +1081,10 @@ export function buildParentPortalSnapshotForStudent(
  * the student joined, carrying a recording URL). Up to two ids per
  * lesson (part 1 + part 2, N5) — the slots the loop itself would pick —
  * so a part-2 mirror is prefetched for the one-shot publish too.
+ * Exported for the auto-pass hook (P7: one read set per tokened
+ * student, via loadStudentSnapshotMirrors) and its tests.
  */
-function collectStudentSnapshotMirrorIds(student: Student, lessons: Lesson[]): string[] {
+export function collectStudentSnapshotMirrorIds(student: Student, lessons: Lesson[]): string[] {
   const studentLessons = (lessons || []).filter(
     (l) => !l.deleted && isLessonForStudent(l, student)
   );
@@ -1054,6 +1106,28 @@ function collectStudentSnapshotMirrorIds(student: Student, lessons: Lesson[]): s
 }
 
 /**
+ * P7 (fifth-pass review 2026-12-07): this student's mirrors (<=20
+ * one-shot getDoc reads), covering exactly the recording slots the
+ * snapshot builder would emit for them — see
+ * collectStudentSnapshotMirrorIds. Used by the one-shot publish AND by
+ * the auto-pass (one read set per tokened student): the two paths must
+ * resolve the same mirrors, or the content-hash dedupe flip-flops
+ * between Grain URLs and mirror URLs. Never throws — a failed lookup
+ * degrades to "no mirrors" and the snapshot still builds with Grain
+ * URLs.
+ */
+export async function loadStudentSnapshotMirrors(
+  student: Student,
+  lessons: Lesson[]
+): Promise<Map<string, RecordingMirror>> {
+  try {
+    return await loadRecordingMirrors(collectStudentSnapshotMirrorIds(student, lessons || []));
+  } catch {
+    return new Map<string, RecordingMirror>();
+  }
+}
+
+/**
  * Async sibling of buildParentPortalSnapshotForStudent: loads this
  * student's mirrors (<=20 one-shot getDoc reads) and the mirror provider
  * settings (one extra getDoc of `mirror_settings/provider`) and builds
@@ -1070,12 +1144,7 @@ export async function buildParentPortalSnapshotForStudentWithMirrors(
   groupWeeklySessions: GroupWeeklySession[],
   payments?: PaymentRecord[]
 ): Promise<ParentPortalSnapshotDoc> {
-  let mirrors = new Map<string, RecordingMirror>();
-  try {
-    mirrors = await loadRecordingMirrors(collectStudentSnapshotMirrorIds(student, lessons || []));
-  } catch {
-    mirrors = new Map<string, RecordingMirror>();
-  }
+  const mirrors = await loadStudentSnapshotMirrors(student, lessons || []);
   // Mirror provider (Dailymotion mirror, 2026-12-05): read once here,
   // alongside the mirrors load. loadMirrorProvider never throws (a
   // missing doc / denied read / Firestore error all mean the default),

@@ -36,8 +36,10 @@ const hostStatusListeners = new Set<(status: P2pHostStartResult) => void>();
 // rotates after every successful pairing), so a global 5-minute lockout
 // after 5 wrong guesses only ever inconveniences an attacker — a teacher
 // who mistypes 5 times waits 5 minutes or taps "New Code", which clears
-// the lockout because the guessed PIN is dead anyway. The lockout is
-// persisted (dl_pin_lockout) so an app restart does not clear it either.
+// the lockout because the guessed PIN is dead anyway. The lockout AND
+// the failure count are persisted (dl_pin_lockout) so an app restart does
+// not clear either (F22: the count used to live in memory only until the
+// lockout tripped).
 const PIN_LOCKOUT_MAX_ATTEMPTS = 5;
 const PIN_LOCKOUT_MS = 5 * 60 * 1000;
 const PIN_LOCKOUT_STORAGE_KEY = 'dl_pin_lockout';
@@ -49,9 +51,14 @@ async function loadPinLockoutState(): Promise<void> {
   pinLockoutLoadedFromStorage = true;
   try {
     const stored = await storage.getItem<{ failures: number; lockedUntilMs: number }>(PIN_LOCKOUT_STORAGE_KEY);
-    if (stored && typeof stored.lockedUntilMs === 'number' && stored.lockedUntilMs > Date.now()) {
-      pinLockoutState = { failures: stored.failures || 0, lockedUntilMs: stored.lockedUntilMs };
-    }
+    if (!stored) return;
+    const lockedUntilMs = typeof stored.lockedUntilMs === 'number' ? stored.lockedUntilMs : 0;
+    // F22: restore the failure count even when not locked yet — failures
+    // 1–4 are persisted on every recordPinFailure now, so an app restart
+    // must not reset the count. An expired lockout is discarded (the
+    // count resets with it, same as the in-memory expiry path).
+    if (lockedUntilMs > 0 && lockedUntilMs <= Date.now()) return;
+    pinLockoutState = { failures: stored.failures || 0, lockedUntilMs };
   } catch {
     // In-memory state stands; a storage failure must never unlock pairing.
   }
@@ -59,7 +66,9 @@ async function loadPinLockoutState(): Promise<void> {
 
 async function persistPinLockoutState(): Promise<void> {
   try {
-    if (pinLockoutState.lockedUntilMs > 0) {
+    // F22: persist whenever there is anything to remember (failures or a
+    // live lockout); remove the key only when the slate is clean.
+    if (pinLockoutState.failures > 0 || pinLockoutState.lockedUntilMs > 0) {
       await storage.setItem(PIN_LOCKOUT_STORAGE_KEY, pinLockoutState);
     } else {
       await storage.removeItem(PIN_LOCKOUT_STORAGE_KEY);
@@ -85,8 +94,12 @@ async function recordPinFailure(): Promise<boolean> {
   pinLockoutState.failures += 1;
   if (pinLockoutState.failures >= PIN_LOCKOUT_MAX_ATTEMPTS) {
     pinLockoutState.lockedUntilMs = Date.now() + PIN_LOCKOUT_MS;
-    await persistPinLockoutState();
   }
+  // F22: persist the failure count on EVERY failure, not only when the
+  // lockout trips — otherwise an app restart resets the count and the
+  // header comment's "persisted so an app restart does not clear it"
+  // holds only once the lockout has already tripped.
+  await persistPinLockoutState();
   return pinLockoutState.lockedUntilMs > 0 && Date.now() < pinLockoutState.lockedUntilMs;
 }
 

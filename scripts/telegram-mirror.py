@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -413,7 +414,14 @@ def _mirror_doc_part(doc: dict) -> int | None:
 
 def slugify_group_key(name: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", normalize_name(name)).strip("-")
-    return slug[:64] or "unnamed-group"
+    if slug:
+        return slug[:64]
+    # F34: a non-Latin-only name (e.g. Arabic-only) slugged to '' — the
+    # old constant "unnamed-group" collided every such group into ONE
+    # channel. Fall back to a stable per-name hash so distinct names get
+    # distinct, stable keys.
+    digest = hashlib.sha256(str(name or "").encode("utf-8")).hexdigest()[:8]
+    return f"unnamed-{digest}"
 
 
 def build_channel_title(group_name: str) -> str:
@@ -713,6 +721,10 @@ class GroupSchedule:
     student_ids: list[str] = field(default_factory=list)
     student_names: dict[str, str] = field(default_factory=dict)
     slots: set = field(default_factory=set)  # {(weekday_en, "HH:MM")}
+    # F31: {"YYYY-MM-DD"} from snapshot attendance.last — date-level
+    # only (those entries carry NO time), so a one-off/rescheduled
+    # lesson without a Zoom id can still confirm on its date.
+    completed_dates: set = field(default_factory=set)
 
 
 def build_schedule_view(snapshots: list[dict]) -> dict[str, GroupSchedule]:
@@ -760,6 +772,18 @@ def build_schedule_view(snapshots: list[dict]) -> dict[str, GroupSchedule]:
             except ValueError:
                 continue
             entry.slots.add((weekday, hhmm))
+        # F31: completed-lesson dates from attendance.last ({date, title,
+        # status} — NO time). Cancelled lessons never reach `last` (the
+        # publisher filters them), so every date here is a lesson held.
+        attendance = snap.get("attendance") or {}
+        last = attendance.get("last") if isinstance(attendance, dict) else None
+        if isinstance(last, list):
+            for att in last:
+                if not isinstance(att, dict):
+                    continue
+                att_date = str(att.get("date") or "").strip()
+                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", att_date):
+                    entry.completed_dates.add(att_date)
     return view
 
 
@@ -807,8 +831,13 @@ def confirm_session(
         group name is never a real group (live run #7 phantom channel).
       - Group HAS snapshots but neither Zoom nor slot matches -> held.
         Typical causes: the group was renamed (snapshots still carry the
-        old name), or a one-off extra lesson. The next run re-checks after
-        the next snapshot publish; nothing is uploaded to a wrong channel.
+        old name), or a stray meeting. Nothing is uploaded to a wrong
+        channel.
+      - Date-level fallback (F31): a one-off or rescheduled lesson with
+        no Zoom id and no slot match still confirms when the group held
+        a lesson on the recording's Cairo date (attendance.last dates —
+        those entries carry no time, so this is date-level, not a slot
+        match).
     """
     if not session_ended(recording, now):
         return ("not-ready", "session-not-ended")
@@ -827,6 +856,12 @@ def confirm_session(
     weekday, hhmm = cairo_weekday_time(recording.start_datetime)
     if slot_matches(weekday, hhmm, entry.slots):
         return ("confirmed", "schedule-slot")
+    # F31: date-level fallback — snapshot attendance.last carries no
+    # time, so a one-off/rescheduled lesson (no Zoom id, no slot match)
+    # confirms when this group held a lesson on the recording's date.
+    day = cairo_date_string(recording.start_datetime)
+    if day and day in entry.completed_dates:
+        return ("confirmed", "schedule-completed-date")
     return ("held", "schedule-unconfirmed")
 
 
@@ -1238,6 +1273,14 @@ class TelegramGateway:
         msg = await self._client.send_message(self._peer(channel_id), text)
         return int(msg.id)
 
+    async def delete_message(self, channel_id: int, message_id: int) -> None:
+        """Delete one message from a channel (P9 retraction, fifth-pass
+        review 2026-12-07). revoke=True removes it for everyone, not
+        just for the teacher's account."""
+        await self._client.delete_messages(
+            self._peer(channel_id), message_id, revoke=True
+        )
+
     async def has_message_with_text(self, channel_id: int, text: str, limit: int = 20) -> bool:
         """True when the channel's recent messages already contain this
         exact text — the crash-recovery check for the lesson summary: a
@@ -1404,6 +1447,7 @@ class TelegramMirrorRunner:
             "listed": 0, "confirmed": 0, "uploaded": 0, "skipped": 0,
             "held": 0, "failed": 0, "channels_created": 0, "invites_created": 0,
             "photos_set": 0, "summaries_posted": 0, "folders_set": 0,
+            "retracted": 0,
         }
 
     async def run(self, recording_id: str | None = None) -> dict:
@@ -1473,19 +1517,32 @@ class TelegramMirrorRunner:
                     continue
                 providers = doc.get("providers") or {}
                 tg = providers.get("telegram") or {}
-                if tg.get("status") == "complete" and is_telegram_message_link(
-                    str(tg.get("url") or "")
-                ):
-                    continue
                 start = str(doc.get("startDatetime") or "")
-                try:
-                    start_dt = datetime.fromisoformat(start.replace("Z", "+00:00"))
-                except ValueError:
-                    continue
-                if start_dt.tzinfo is None:
-                    start_dt = start_dt.replace(tzinfo=timezone.utc)
-                if start_dt < cutoff:
-                    continue
+                if doc.get("removed"):
+                    # P9 (fifth-pass review 2026-12-07): a retracted doc
+                    # re-enters ONLY while it still holds a Telegram
+                    # message to delete — the retraction branch clears
+                    # the entry, so the next seed drops it. No Grain
+                    # download is involved, so the 30-day retention
+                    # cutoff does NOT apply here (a message posted 40
+                    # days ago still needs deleting). Without a message
+                    # id there is nothing to retract and the doc never
+                    # re-enters.
+                    if not tg.get("messageId") or not tg.get("channelId"):
+                        continue
+                else:
+                    if tg.get("status") == "complete" and is_telegram_message_link(
+                        str(tg.get("url") or "")
+                    ):
+                        continue
+                    try:
+                        start_dt = datetime.fromisoformat(start.replace("Z", "+00:00"))
+                    except ValueError:
+                        continue
+                    if start_dt.tzinfo is None:
+                        start_dt = start_dt.replace(tzinfo=timezone.utc)
+                    if start_dt < cutoff:
+                        continue
                 title = str(doc.get("title") or "")
                 candidates.append(Recording(
                     id=gid, title=title,
@@ -1929,12 +1986,18 @@ class TelegramMirrorRunner:
         if self.dry_run:
             return
         posted = 0
-        docs = self.store.list_recent_mirrors(limit=200)
+        # F30: the seed loop already pages with limit=1000 (N43) — the
+        # backfill shared the 200-doc cap, so pending summaries past 200
+        # never retried (30 days x ~26/day ~= 780 docs).
+        docs = self.store.list_recent_mirrors(limit=1000)
         for doc in reversed(docs):
             if posted >= SUMMARY_RETRY_LIMIT:
                 break
             gid = str(doc.get("_id") or doc.get("grainRecordingId") or "")
             if not gid:
+                continue
+            # P9: never post a lesson summary for a removed recording.
+            if doc.get("removed"):
                 continue
             providers = doc.get("providers") or {}
             tg = providers.get("telegram") or {}
@@ -2063,12 +2126,63 @@ class TelegramMirrorRunner:
                 return (True, f"part-1 sibling {gid} already mirrored")
         return (False, "")
 
+    async def _retract_one(self, rec: Recording, mirror: dict,
+                           schedule_view) -> None:
+        """P9 retraction (fifth-pass review 2026-12-07): delete the
+        Telegram video message (channelId + messageId from the mirror
+        doc) and clear providers.telegram. The `removed` flag stays on
+        the doc so the recording never re-queues. Runs BEFORE any
+        confirm/hold/upload logic — a removed recording is never
+        (re-)uploaded, even when it is still inside the 48h Grain list.
+        KNOWN GAP: the lesson-summary message has no stored id (only
+        the summaryPosted flag), so it cannot be deleted and stays in
+        the channel. A delete failure counts as failed and retries on
+        the next run; the provider entry is cleared only after a
+        successful delete (or when there was no message at all)."""
+        if self.dry_run:
+            log(f"DRY RUN: would retract {rec.id} (removed from the library)")
+            self.counts["retracted"] += 1
+            return
+        providers = dict(mirror.get("providers") or {})
+        tg = providers.get("telegram") or {}
+        channel_id = tg.get("channelId")
+        message_id = tg.get("messageId")
+        if channel_id and message_id:
+            try:
+                key = group_key_for(rec, schedule_view)
+                key = self._adopt_channel_key(key, rec.group_name)
+                channel_doc = self.store.get_channel(key) or {}
+                # Never raises (falls back to the bare id); the delete
+                # itself decides whether the message is gone.
+                await self._ensure_channel_access_hash(key, int(channel_id), channel_doc)
+                await self.gateway.delete_message(int(channel_id), int(message_id))
+                log(f"Retracted {rec.id} — deleted Telegram message from channel")
+            except Exception as e:
+                log(f"Retract {rec.id} failed ({sanitize_log_text(str(e))[:200]}) — will retry next run")
+                self.counts["failed"] += 1
+                return
+        else:
+            log(f"Skip {rec.id} — removed from the library, no Telegram message to delete")
+        try:
+            self.store.clear_telegram_provider(rec.id)
+        except Exception as e:
+            log(f"Retract {rec.id}: could not clear telegram provider ({sanitize_log_text(str(e))[:200]})")
+        self.counts["retracted"] += 1
+
     async def _process_one(self, rec: Recording, schedule_view, now: datetime,
                            all_recordings: list[Recording], report_view: dict | None = None) -> None:
         # --- idempotency: never re-upload a complete mirror ----------------
         mirror = self.store.get_mirror(rec.id) or {}
         providers = dict(mirror.get("providers") or {})
         tg = providers.get("telegram") or {}
+        # P9 (fifth-pass review 2026-12-07): the teacher removed this
+        # recording from the Grain library — retract the Telegram
+        # message instead of (re-)uploading it. Runs BEFORE the
+        # complete/blocked/uploading skips: a removed recording with a
+        # complete mirror must still be deleted from the channel.
+        if mirror.get("removed"):
+            await self._retract_one(rec, mirror, schedule_view)
+            return
         if tg.get("status") == "complete" and is_telegram_message_link(str(tg.get("url") or "")):
             log(f"Skip {rec.id} — Telegram mirror already complete")
             self.counts["skipped"] += 1
@@ -2208,7 +2322,17 @@ class TelegramMirrorRunner:
             if fam.get("inviteLink"):
                 continue
             label = f"Family: {first_name(entry.student_names.get(student_id, '')) or student_id}"
-            link = await self.gateway.create_invite_link(channel_id, label)
+            try:
+                link = await self.gateway.create_invite_link(channel_id, label)
+            except Exception as e:
+                # F32: one family's invite failing (e.g. Telethon
+                # FloodWaitError, which the upload path converts but the
+                # invite path never did) must not abort the video upload
+                # for the whole recording — the missing invite is
+                # backfilled by _sync_channels. The link itself is never
+                # logged (it is an access token).
+                log(f"Invite link failed for one family in \"{rec.group_name}\" (upload continues): {sanitize_log_text(str(e))[:200]}")
+                continue
             # NOTE: the link itself is never logged (it is an access token).
             families[student_id] = {"inviteLink": link}
             self.counts["invites_created"] += 1

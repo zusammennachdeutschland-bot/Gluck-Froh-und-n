@@ -29,6 +29,7 @@ import {
 } from '../types';
 import {
   loadDiscoveredGrainRecordings,
+  loadRemovedGrainLibraryIds,
   saveDiscoveredGrainRecordings,
   syncGrainRecordingsIncrementally,
   evaluateRecordingMatchAgainstLessons,
@@ -57,6 +58,7 @@ import {
   GrainRecordingSegmentItem
 } from '../services/grainRecordingStatus';
 import { requestPortalRepublish } from '../shared/portalPublishEvents';
+import { setRecordingMirrorRemoved } from '../shared/parentPortalService';
 import {
   getRecordingDailymotionStatus,
   getRecordingTelegramStatus,
@@ -1107,7 +1109,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
   );
 
   const handleConfirmDelete = useCallback(
-    (entry: GrainLibraryEntry) => {
+    async (entry: GrainLibraryEntry) => {
       for (const seg of entry.segments) {
         removeGrainRecordingFromLocalLibrary(seg.recordingId);
       }
@@ -1128,16 +1130,38 @@ export const GrainRecordingsLibraryView: React.FC = () => {
         }
       }
       if (unlinked) requestPortalRepublish();
+      // P9 (fifth-pass review 2026-12-07): retract the mirrors too —
+      // deleting from the library must not leave the video watchable
+      // on YouTube / Dailymotion / Telegram, and must not let a later
+      // run upload it anyway. The server sets `removed: true` on the
+      // mirror doc; the runners delete the provider artifacts on
+      // their next run. Best-effort: a failed call leaves the local
+      // delete in place, but the teacher is told the mirrors were NOT
+      // retracted so he can try again.
+      let retractFailed = false;
+      for (const seg of entry.segments) {
+        const ok = await setRecordingMirrorRemoved(seg.recordingId, true, {
+          title: seg.title || entry.title,
+          startDatetime: seg.startDatetime || entry.startDatetime
+        });
+        if (!ok) retractFailed = true;
+      }
       if (detailsEntryId === entry.id) setDetailsEntryId(null);
       setDeleteTargetEntryId(null);
       refreshLocalLibrary();
       setFeedbackNotice({
-        kind: 'success',
-        text: tr(
-          'تمت إزالة التسجيل من مكتبة Glück المحلية فقط (دون حذفه من Grain).',
-          'Removed from local Glück library only (remains intact in Grain).',
-          'Nur aus der lokalen Glück-Bibliothek entfernt (in Grain weiterhin vorhanden).'
-        )
+        kind: retractFailed ? 'error' : 'success',
+        text: retractFailed
+          ? tr(
+              'تمت إزالة التسجيل من المكتبة المحلية، لكن تعذّر سحب نسخه المنشورة (YouTube / Dailymotion / Telegram) — حاول حذفه مرة أخرى.',
+              'Removed from the local library, but its published copies (YouTube / Dailymotion / Telegram) could not be retracted — try deleting it again.',
+              'Aus der lokalen Bibliothek entfernt, aber die veröffentlichten Kopien (YouTube / Dailymotion / Telegram) konnten nicht zurückgezogen werden — bitte erneut löschen.'
+            )
+          : tr(
+              'تمت إزالة التسجيل من مكتبة Glück، وسيتم سحب نسخه المنشورة (YouTube / Dailymotion / Telegram) — ويبقى محفوظاً في Grain.',
+              'Removed from the local Glück library; its published copies (YouTube / Dailymotion / Telegram) will be retracted — it remains intact in Grain.',
+              'Aus der lokalen Glück-Bibliothek entfernt; die veröffentlichten Kopien (YouTube / Dailymotion / Telegram) werden zurückgezogen — in Grain weiterhin vorhanden.'
+            )
       });
     },
     [detailsEntryId, lessons, refreshLocalLibrary, tr, updateLesson]
@@ -1145,8 +1169,17 @@ export const GrainRecordingsLibraryView: React.FC = () => {
 
   const handleRestoreRemoved = useCallback(() => {
     setShowHeaderMenu(false);
+    // P9: clear the mirror-retraction flag for the recordings being
+    // restored, so the runners can mirror them again — otherwise a
+    // restored recording would stay retracted forever while the library
+    // shows it again. Fire-and-forget: the local restore itself never
+    // fails on a server error.
+    const removedIds = loadRemovedGrainLibraryIds();
     const restored = restoreRemovedGrainLibraryEntries();
     refreshLocalLibrary();
+    if (removedIds.length > 0) {
+      void Promise.all(removedIds.map((id) => setRecordingMirrorRemoved(id, false)));
+    }
     setFeedbackNotice({
       kind: 'success',
       text: tr(

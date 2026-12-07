@@ -432,7 +432,10 @@ async function run(): Promise<void> {
     // delete tombstones) instead of the old inline literal — the pin
     // follows the new shape, same intent: undo must not lose tombstones.
     assert.ok(center.includes('buildRestorePointSnapshot({'), 'restore-point snapshot must be built by the shared builder');
-    assert.ok(center.includes('recentlyDeleted\n      });'), 'restore-point snapshot must remember the tombstones');
+    // F7 (fourth pass): the builder call now passes the full field set, so
+    // recentlyDeleted is no longer the last field — pin that the call still
+    // passes the tombstones, right before the new homework fields.
+    assert.ok(center.includes('      recentlyDeleted,\n      homeworkAssignments: getLocalAssignments(),'), 'restore-point snapshot must remember the tombstones');
     const builder = read('src/utils/restorePointUtils.ts');
     assert.ok(builder.includes('recentlyDeleted: input.recentlyDeleted'), 'shared builder must carry the tombstones into the snapshot');
     assert.ok(center.includes('if (rp.recentlyDeleted)'), 'undo must restore the tombstones');

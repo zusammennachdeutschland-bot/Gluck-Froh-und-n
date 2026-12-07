@@ -21,6 +21,7 @@ import {
 } from '../services/sync/mergeEngine';
 import { sanitizeEntityForGrainPrivacy, sanitizeGrainLessonMetadata, sanitizeGrainGroupLearningRecord } from '../services/grainService';
 import { storage } from '../services/storageService';
+import { isDispatchedSentKey } from './whatsappQueueUtils';
 
 export const MAX_BACKUP_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25MB max backup file size (#14)
 
@@ -470,6 +471,127 @@ export function generateBackupFilename(isFull: boolean): string {
   return `TeacherAssistant_Backup_${typeTag}_${dateStr}_${hours}-${mins}.json`;
 }
 
+/**
+ * F1 (fourth-pass review 2026-12-07): which payload keys each export
+ * category contributes. A category with no keys here is stats-only /
+ * derived (attendance + exams live inside lessons; reports + dashboard
+ * are not exportable data) and is excluded from the completeness check.
+ */
+export const BACKUP_CATEGORY_PAYLOAD_KEYS: Partial<Record<BackupCategory, string[]>> = {
+  students: ['students'],
+  groups: ['groups'],
+  schedule: ['lessons'],
+  financial: ['payments', 'financeAccounts', 'financeCategories', 'financeTransactions', 'financeRecurring', 'financeInstallments'],
+  notifications: ['notifications', 'notificationSettings'],
+  certificates: ['certificates'],
+  school_notes: ['schoolNotes'],
+  lernstudio: ['lernstudioSets'],
+  settings: ['profile', 'schoolSettings', 'notificationSettings', 'inspirationSettings', 'inspirationMessages', 'todos', 'lernstudioSets'],
+  availability: ['workingHours'],
+  templates: ['parentMessageTemplates'],
+  meeting_links: ['meetingLinks', 'zoomMeetingRecords', 'zoomMeetingHistory', 'grainRecordingMatches', 'groupWeeklySessions', 'grainGroupLearningRecords'],
+  school_hod: ['schoolSettings', 'hodStudents', 'hodComplaints', 'hodActionPlans', 'hodVisits'],
+  homework: ['homeworkAssignments', 'homeworkSubmissions']
+};
+
+/**
+ * F1: a file may only be labelled `Full` when every selected category
+ * that has payload keys actually contributed at least one of them. This
+ * is the guard that would have caught the homework omission: the
+ * Homework category was selectable (and counted) while the export never
+ * wrote its keys, so the file claimed a category it never carried.
+ */
+export function isBackupPayloadCompleteForCategories(
+  payloadData: Record<string, unknown>,
+  selectedCategories: BackupCategory[]
+): boolean {
+  for (const category of selectedCategories) {
+    const keys = BACKUP_CATEGORY_PAYLOAD_KEYS[category];
+    if (!keys || keys.length === 0) continue;
+    const contributed = keys.some(
+      (key) => Object.prototype.hasOwnProperty.call(payloadData, key) && payloadData[key] !== undefined
+    );
+    if (!contributed) return false;
+  }
+  return true;
+}
+
+/**
+ * F7 (fourth-pass review 2026-12-07): every BackupData section a file
+ * can carry, and the export category that gates it in the advanced
+ * (selective) restore. Sections whose category is not selected are the
+ * ones the chosen restore mode will not apply — the caller surfaces
+ * them as a warning instead of restoring silently without them.
+ * `syncQueue` is sync metadata, never a user section, so it is excluded.
+ */
+export const BACKUP_SECTION_CATEGORY: { key: string; category: BackupCategory; label: string }[] = [
+  { key: 'students', category: 'students', label: 'Students' },
+  { key: 'groups', category: 'groups', label: 'Groups' },
+  { key: 'lessons', category: 'schedule', label: 'Lessons' },
+  { key: 'payments', category: 'financial', label: 'Payments' },
+  { key: 'financeAccounts', category: 'financial', label: 'Finance accounts' },
+  { key: 'financeCategories', category: 'financial', label: 'Finance categories' },
+  { key: 'financeTransactions', category: 'financial', label: 'Finance transactions' },
+  { key: 'financeRecurring', category: 'financial', label: 'Recurring finance entries' },
+  { key: 'financeInstallments', category: 'financial', label: 'Finance installments' },
+  { key: 'financeNotifications', category: 'financial', label: 'Finance notifications' },
+  { key: 'homeworkAssignments', category: 'homework', label: 'Homework assignments' },
+  { key: 'homeworkSubmissions', category: 'homework', label: 'Homework submissions' },
+  { key: 'notifications', category: 'notifications', label: 'Notifications' },
+  { key: 'notificationSettings', category: 'notifications', label: 'Notification settings' },
+  { key: 'certificates', category: 'certificates', label: 'Certificates' },
+  { key: 'schoolNotes', category: 'school_notes', label: 'School notes' },
+  { key: 'lernstudioSets', category: 'lernstudio', label: 'Lernstudio sets' },
+  { key: 'profile', category: 'settings', label: 'Teacher profile' },
+  { key: 'schoolSettings', category: 'settings', label: 'School settings' },
+  { key: 'inspirationSettings', category: 'settings', label: 'Inspiration settings' },
+  { key: 'inspirationMessages', category: 'settings', label: 'Inspiration messages' },
+  { key: 'todos', category: 'settings', label: 'To-dos' },
+  { key: 'theme', category: 'settings', label: 'Theme' },
+  { key: 'accentColor', category: 'settings', label: 'Accent color' },
+  { key: 'reportLanguage', category: 'settings', label: 'Report language' },
+  { key: 'mobileBottomNavOrder', category: 'settings', label: 'Bottom nav order' },
+  { key: 'sidebarNavOrder', category: 'settings', label: 'Sidebar nav order' },
+  { key: 'customAiBackgrounds', category: 'settings', label: 'Custom AI backgrounds' },
+  { key: 'pickerNames', category: 'settings', label: 'Saved picker names' },
+  { key: 'workingHours', category: 'availability', label: 'Working hours' },
+  { key: 'parentMessageTemplates', category: 'templates', label: 'WhatsApp message templates' },
+  { key: 'meetingLinks', category: 'meeting_links', label: 'Meeting links' },
+  { key: 'zoomMeetingRecords', category: 'meeting_links', label: 'Zoom meeting records' },
+  { key: 'zoomMeetingHistory', category: 'meeting_links', label: 'Zoom meeting history' },
+  { key: 'grainRecordingMatches', category: 'meeting_links', label: 'Grain recording matches' },
+  { key: 'groupWeeklySessions', category: 'meeting_links', label: 'Weekly Zoom sessions' },
+  { key: 'grainGroupLearningRecords', category: 'meeting_links', label: 'Grain group learning records' },
+  { key: 'hodStudents', category: 'school_hod', label: 'HOD students' },
+  { key: 'hodComplaints', category: 'school_hod', label: 'HOD complaints' },
+  { key: 'hodActionPlans', category: 'school_hod', label: 'HOD action plans' },
+  { key: 'hodVisits', category: 'school_hod', label: 'HOD visits' },
+  { key: 'dismissedDashboardLessons', category: 'dashboard', label: 'Dismissed dashboard lessons' },
+  { key: 'prunedLessonIds', category: 'schedule', label: 'Pruned lesson ids' },
+  { key: 'activeLessonSessionState', category: 'schedule', label: 'Active lesson session' }
+  // NB: `recentlyDeleted` is deliberately absent — the restore paths merge
+  // the tombstones unconditionally (for the purge sweep) before any
+  // category is applied, so it is never a "skipped" section.
+];
+
+/**
+ * F7: labels of the sections present in the file that the selected
+ * categories will NOT restore. Empty = the restore applies everything
+ * the file carries.
+ */
+export function listSkippedBackupSections(
+  rawPayload: any,
+  selectedCategories: BackupCategory[]
+): string[] {
+  const selected = new Set(selectedCategories);
+  const skipped: string[] = [];
+  for (const section of BACKUP_SECTION_CATEGORY) {
+    if (selected.has(section.category)) continue;
+    if (hasBackupSection(rawPayload, section.key)) skipped.push(section.label);
+  }
+  return skipped;
+}
+
 // Analyze backup payload against current app state
 export interface ValidationResult {
   isValid: boolean;
@@ -492,6 +614,34 @@ export interface ValidationResult {
   sanitizedData?: {
     [key: string]: any;
   };
+}
+
+/**
+ * P17 (fifth-pass 2026-12-07): sanitize the backup's dispatched-sent-state
+ * section — a Record<key, raw JSON string>. Only known sent-state keys
+ * survive, values must be strings holding a JSON object, and the section
+ * is bounded (count + per-value size) so a crafted backup cannot flood
+ * localStorage on restore. Returns undefined for a missing / empty /
+ * wholly-invalid section, so the restore skips it like any absent section.
+ */
+export function sanitizeDispatchedSentState(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const MAX_SENT_STATE_ENTRIES = 10000;
+  const MAX_SENT_STATE_VALUE_BYTES = 64 * 1024;
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (Object.keys(out).length >= MAX_SENT_STATE_ENTRIES) break;
+    if (!isDispatchedSentKey(key)) continue;
+    if (typeof value !== 'string' || value.length > MAX_SENT_STATE_VALUE_BYTES) continue;
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    } catch {
+      continue;
+    }
+    out[key] = value;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResult {
@@ -1239,6 +1389,13 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       ? data.sidebarNavOrder.filter((id: any) => typeof id === 'string' && id.trim())
       : undefined,
     todos: Array.isArray(data.todos) ? data.todos : undefined,
+    // P17 (fifth-pass 2026-12-07): the dispatch-queue / morning /
+    // payment-reminder "sent" markers, carried as raw key/value pairs
+    // (see whatsappQueueUtils.collectDispatchedSentState). Sanitized
+    // below: only known sent-state keys, string JSON values, bounded
+    // count + size, so a hostile backup cannot smuggle arbitrary keys
+    // into localStorage on restore.
+    dispatchedSentState: sanitizeDispatchedSentState(data.dispatchedSentState),
     activeLessonSessionState:
       data.activeLessonSessionState && typeof data.activeLessonSessionState === 'object'
         ? {

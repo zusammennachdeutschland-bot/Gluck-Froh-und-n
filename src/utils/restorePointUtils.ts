@@ -2,11 +2,14 @@ import { storage } from '../services/storageService';
 import {
   Student, Group, Lesson, PaymentRecord, CertificateRecord, NotificationItem,
   FinanceAccount, FinanceCategory, FinanceTransaction, FinanceRecurring, FinanceInstallment,
-  SchoolNote, RecentlyDeletedData, TeacherProfile, NotificationSettings,
+  FinanceNotification, SchoolNote, RecentlyDeletedData, TeacherProfile, NotificationSettings,
   InspirationSettings, InspirationMessage, TodoItem, HodGermanStudent,
-  Complaint, StudentActionPlan, VisitRecord
+  Complaint, StudentActionPlan, VisitRecord, AICertificateBackground,
+  GroupWeeklySession, ZoomMeetingRecord, ZoomMeetingHistory, GrainRecordingMatch,
+  GrainGroupLearningRecord, ActiveLessonSessionState, AccentColor, AppLanguage
 } from '../types';
 import { LernstudioSet } from '../types/lernstudio';
+import { HomeworkAssignment, HomeworkSubmission } from '../shared/homeworkTypes';
 
 // ---------------------------------------------------------------------------
 // Restore-point / rollback helpers (H3, H6, M9, M10 — review 2026-12-06).
@@ -61,6 +64,33 @@ export interface RestorePointSnapshotInput {
   financeRecurring: FinanceRecurring[];
   financeInstallments: FinanceInstallment[];
   recentlyDeleted: RecentlyDeletedData;
+  /**
+   * F7 (fourth-pass review 2026-12-07): the restore point used to
+   * snapshot exactly the 23 sections above, so Undo after a restore
+   * could not revert homework, finance notifications, Zoom/Grain
+   * records, dismissed lessons, pruned-lesson ids, backgrounds,
+   * theme/accent, nav orders, or the active session — the sections
+   * `importBackupFile` restores but the Center paths skipped. The new
+   * fields are optional so older callers/tests keep compiling; the
+   * Backup Center always passes them (see buildFullRestorePointSnapshot).
+   */
+  homeworkAssignments?: HomeworkAssignment[];
+  homeworkSubmissions?: HomeworkSubmission[];
+  financeNotifications?: FinanceNotification[];
+  zoomMeetingRecords?: ZoomMeetingRecord[];
+  zoomMeetingHistory?: ZoomMeetingHistory[];
+  grainRecordingMatches?: GrainRecordingMatch[];
+  groupWeeklySessions?: GroupWeeklySession[];
+  grainGroupLearningRecords?: GrainGroupLearningRecord[];
+  dismissedDashboardLessons?: string[];
+  prunedLessonIds?: string[];
+  customAiBackgrounds?: AICertificateBackground[];
+  theme?: 'light' | 'dark' | 'amoled' | 'tinted';
+  accentColor?: AccentColor;
+  reportLanguage?: AppLanguage;
+  mobileBottomNavOrder?: string[];
+  sidebarNavOrder?: string[];
+  activeLessonSessionState?: ActiveLessonSessionState | null;
 }
 
 export interface RestorePointSnapshot extends RestorePointSnapshotInput {
@@ -99,7 +129,26 @@ export function buildRestorePointSnapshot(input: RestorePointSnapshotInput): Res
     financeTransactions: input.financeTransactions,
     financeRecurring: input.financeRecurring,
     financeInstallments: input.financeInstallments,
-    recentlyDeleted: input.recentlyDeleted
+    recentlyDeleted: input.recentlyDeleted,
+    // F7: the full BackupData field set — passed through when the caller
+    // provides them so Undo can revert the sections the restore applied.
+    homeworkAssignments: input.homeworkAssignments,
+    homeworkSubmissions: input.homeworkSubmissions,
+    financeNotifications: input.financeNotifications,
+    zoomMeetingRecords: input.zoomMeetingRecords,
+    zoomMeetingHistory: input.zoomMeetingHistory,
+    grainRecordingMatches: input.grainRecordingMatches,
+    groupWeeklySessions: input.groupWeeklySessions,
+    grainGroupLearningRecords: input.grainGroupLearningRecords,
+    dismissedDashboardLessons: input.dismissedDashboardLessons,
+    prunedLessonIds: input.prunedLessonIds,
+    customAiBackgrounds: input.customAiBackgrounds,
+    theme: input.theme,
+    accentColor: input.accentColor,
+    reportLanguage: input.reportLanguage,
+    mobileBottomNavOrder: input.mobileBottomNavOrder,
+    sidebarNavOrder: input.sidebarNavOrder,
+    activeLessonSessionState: input.activeLessonSessionState
   };
 }
 

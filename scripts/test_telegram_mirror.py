@@ -131,10 +131,12 @@ class FakeGateway:
         self.fail_photo_with = None
         self.fail_send_with = None
         self.fail_folder_with = None
+        self.fail_invite_with = None
         self.registered = {}        # channel_id -> access_hash (register_channel)
         self.dialog_hashes = {}     # channel_id -> access_hash (find_channel_access_hash)
         self.channel_hashes = {}    # channel_id -> access_hash returned at creation
         self.deleted_channels = []  # channel ids passed to delete_channel
+        self.deleted_messages = []  # (channel_id, message_id) passed to delete_message
         self.fail_hash_lookup_with = None
 
     async def create_channel(self, title, about):
@@ -149,6 +151,12 @@ class FakeGateway:
         self.deleted_channels.append(int(channel_id))
         self.channels.pop(int(channel_id), None)
 
+    async def delete_message(self, channel_id, message_id):
+        self.deleted_messages.append((int(channel_id), int(message_id)))
+        msgs = self.messages.get(int(channel_id), [])
+        if int(message_id) in msgs:
+            msgs.remove(int(message_id))
+
     def register_channel(self, channel_id, access_hash):
         self.registered[int(channel_id)] = int(access_hash)
 
@@ -161,6 +169,8 @@ class FakeGateway:
         self.channels[channel_id]["protected"] = True
 
     async def create_invite_link(self, channel_id, label):
+        if self.fail_invite_with is not None:
+            raise self.fail_invite_with
         link = f"https://t.me/+fake{len(self.invites) + 1:04d}"
         self.invites[(channel_id, label)] = link
         return link
@@ -434,6 +444,18 @@ class TestPureHelpers(unittest.TestCase):
         self.assertEqual(tm.parse_group_name_from_title("No pattern here"), "")
         self.assertEqual(tm.parse_group_name_from_title("Thursday \u2013 2026-12-03"), "")
 
+    def test_slugify_group_key_arabic_names_distinct_stable(self):
+        # F34: two Arabic-only distinct names must not collide on the old
+        # constant "unnamed-group" — the fallback is a stable per-name hash.
+        a = tm.slugify_group_key("مجموعة الصف الخامس")
+        b = tm.slugify_group_key("مجموعة الصف السادس")
+        self.assertNotEqual(a, b)
+        self.assertTrue(a.startswith("unnamed-"))
+        self.assertTrue(b.startswith("unnamed-"))
+        self.assertEqual(a, tm.slugify_group_key("مجموعة الصف الخامس"))
+        # Latin names still slug normally.
+        self.assertEqual(tm.slugify_group_key("Nour und Linda"), "nour-und-linda")
+
     def test_cairo_weekday_time(self):
         # 2026-12-04 is a Friday; 05:30 UTC == 07:30 Cairo (EET, UTC+2).
         self.assertEqual(tm.cairo_weekday_time("2026-12-04T05:30:00Z"), ("Friday", "07:30"))
@@ -587,6 +609,35 @@ class TestTrigger(unittest.TestCase):
         self.assertEqual(tm.confirm_session(late, self.view, self.now),
                          ("confirmed", "schedule-slot"))
 
+    def test_confirmed_by_completed_date(self):
+        # F31: one-off lesson, Wednesday 10:00 — no slot, no Zoom id —
+        # but the group held a lesson that day per attendance.last
+        # (which carries dates only, no times).
+        view = tm.build_schedule_view([{
+            "studentId": "s_nour", "groupId": "g_nl",
+            "student": {"name": "Nour Mahmoud", "groupName": "Nour und Linda"},
+            "nextLessons": [{"date": "2026-12-04", "time": "15:00"}],
+            "attendance": {"last": [{"date": "2026-12-02", "title": "Lektion", "status": "present"}]},
+        }])
+        self.assertIn("2026-12-02", view["nour und linda"].completed_dates)
+        rec = make_recording("x", "Wednesday - 10:00 - Nour und Linda",
+                             "2026-12-02T08:00:00Z", "2026-12-02T08:40:00Z", 2400)
+        decision, reason = tm.confirm_session(rec, view, self.now)
+        self.assertEqual((decision, reason), ("confirmed", "schedule-completed-date"))
+
+    def test_completed_date_other_day_stays_held(self):
+        # Same completed date, but the recording is on a different day.
+        view = tm.build_schedule_view([{
+            "studentId": "s_nour", "groupId": "g_nl",
+            "student": {"name": "Nour Mahmoud", "groupName": "Nour und Linda"},
+            "nextLessons": [{"date": "2026-12-04", "time": "15:00"}],
+            "attendance": {"last": [{"date": "2026-12-02", "title": "Lektion", "status": "present"}]},
+        }])
+        rec = make_recording("x", "Thursday - 10:00 - Nour und Linda",
+                             "2026-12-03T08:00:00Z", "2026-12-03T08:40:00Z", 2400)
+        decision, reason = tm.confirm_session(rec, view, self.now)
+        self.assertEqual((decision, reason), ("held", "schedule-unconfirmed"))
+
     def test_held_schedule_30_minutes_off(self):
         # 30 min off the slot is a different lesson (or a stray meeting),
         # not start jitter — stays held.
@@ -682,6 +733,24 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(counts2["uploaded"], 0)
         self.assertEqual(counts2["skipped"], 2)
         self.assertEqual(len(gateway.messages[cid]), 2)
+
+    async def test_invite_failure_does_not_block_upload(self):
+        # F32: a per-family invite failure (e.g. Telethon FloodWaitError)
+        # must not abort the video upload — the missing invite is
+        # backfilled by _sync_channels.
+        rec = make_recording("g1", "Friday - 15:00 - Nour und Linda",
+                             "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400,
+                             zoom_id="999")
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        gateway.fail_invite_with = Exception("A wait of 60 seconds is required")
+        counts = await self._runner(store, gateway, FakeGrain([rec])).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(counts["failed"], 0)
+        tg = store.mirrors["g1"]["providers"]["telegram"]
+        self.assertEqual(tg["status"], "complete")
+        self.assertTrue(tm.is_telegram_message_link(tg["url"]))
+        self.assertEqual(counts["invites_created"], 0)
 
     async def test_held_recording_creates_nothing(self):
         rec = make_recording("h1", "Wednesday - 10:00 - Nour und Linda",
@@ -875,6 +944,120 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
         after = datetime.fromisoformat(grain.last_after.replace("Z", "+00:00"))
         now = datetime.now(timezone.utc)
         self.assertLess(abs((now - after).total_seconds() - 48 * 3600), 120)
+
+
+# ---------------------------------------------------------------------------
+# P9 (fifth-pass review 2026-12-07) — retraction of removed recordings
+# ---------------------------------------------------------------------------
+
+class TestRetraction(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.orig_download = stub_download(tm)
+        self.tmp = Path("/tmp/telegram-mirror-test")
+        self.tmp.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        tm.download_recording = self.orig_download
+
+    def _runner(self, store, gateway, grain, dry_run=False):
+        return tm.TelegramMirrorRunner(
+            store, gateway, grain, Path("/tmp"), self.tmp,
+            dry_run=dry_run, limit=10, mirror_since=None,
+        )
+
+    def _removed_doc(self, gid, channel_id=-1001000000001, message_id=7,
+                     start="2026-12-04T13:00:00Z", with_message=True):
+        doc = {
+            "title": "Friday - 15:00 - Nour und Linda",
+            "startDatetime": start,
+            "durationSeconds": 2400,
+            "removed": True,
+            "providers": {},
+        }
+        if with_message:
+            doc["providers"]["telegram"] = {
+                "status": "complete",
+                "channelId": channel_id,
+                "messageId": message_id,
+                "url": f"https://t.me/c/1000000001/{message_id}",
+            }
+        return doc
+
+    async def test_removed_recording_in_grain_list_is_retracted_not_uploaded(self):
+        # Still inside the 48h Grain list, mirror complete: the run must
+        # DELETE the channel message and clear providers.telegram — never
+        # re-upload — and the `removed` flag must stay so it never re-queues.
+        rec = make_recording("r1", "Friday - 15:00 - Nour und Linda",
+                             "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400,
+                             zoom_id="999")
+        store = FakeStore(nour_snapshots())
+        store.mirrors["r1"] = self._removed_doc("r1")
+        gateway = FakeGateway()
+        gateway.messages[-1001000000001] = [7]
+        counts = await self._runner(store, gateway, FakeGrain([rec])).run()
+        self.assertEqual(counts["retracted"], 1)
+        self.assertEqual(counts["uploaded"], 0)
+        self.assertEqual(gateway.deleted_messages, [(-1001000000001, 7)])
+        self.assertNotIn(7, gateway.messages[-1001000000001])
+        self.assertTrue(store.mirrors["r1"]["removed"], "removed flag stays")
+        self.assertNotIn("telegram", store.mirrors["r1"].get("providers") or {})
+
+    async def test_removed_recording_without_message_just_skips(self):
+        rec = make_recording("r2", "Friday - 15:00 - Nour und Linda",
+                             "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400,
+                             zoom_id="999")
+        store = FakeStore(nour_snapshots())
+        store.mirrors["r2"] = self._removed_doc("r2", with_message=False)
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([rec])).run()
+        self.assertEqual(counts["retracted"], 1)
+        self.assertEqual(counts["uploaded"], 0)
+        self.assertEqual(gateway.deleted_messages, [])
+
+    async def test_seed_requeues_removed_with_message_but_not_without(self):
+        # Outside the 48h Grain list (Dec 1, run "now" is Dec 7): the seed
+        # must re-queue a removed doc that still holds a message — and the
+        # 30-day retention cutoff must NOT apply to retraction (no Grain
+        # download is involved). A removed doc with no message never
+        # re-enters.
+        store = FakeStore(nour_snapshots())
+        store.mirrors["old-r"] = self._removed_doc(
+            "old-r", start="2026-11-01T13:00:00Z")
+        store.mirrors["old-clean"] = self._removed_doc(
+            "old-clean", start="2026-12-01T13:00:00Z", with_message=False)
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(counts["retracted"], 1, "only the 37-day-old removed doc with a message retracts")
+        self.assertEqual(counts["uploaded"], 0)
+        self.assertEqual(gateway.deleted_messages, [(-1001000000001, 7)])
+        self.assertNotIn("telegram", store.mirrors["old-r"].get("providers") or {})
+        # The clean removed doc was never a candidate: no telegram entry
+        # was created for it and nothing was deleted for it.
+        self.assertEqual(store.mirrors["old-clean"].get("providers"), {})
+
+    async def test_dry_run_retracts_nothing(self):
+        rec = make_recording("r3", "Friday - 15:00 - Nour und Linda",
+                             "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400,
+                             zoom_id="999")
+        store = FakeStore(nour_snapshots())
+        store.mirrors["r3"] = self._removed_doc("r3")
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([rec]), dry_run=True).run()
+        self.assertEqual(counts["retracted"], 1)
+        self.assertEqual(gateway.deleted_messages, [])
+        self.assertIn("telegram", store.mirrors["r3"].get("providers") or {})
+
+    async def test_pending_summaries_skip_removed_docs(self):
+        # A removed doc with a complete video but no summary yet must NOT
+        # get a summary posted by the backfill pass.
+        store = FakeStore(nour_snapshots_with_report())
+        doc = self._removed_doc("r4")
+        doc["providers"]["telegram"].pop("summaryPosted", None)
+        store.mirrors["r4"] = doc
+        gateway = FakeGateway()
+        runner = self._runner(store, gateway, FakeGrain([]))
+        await runner._post_pending_summaries(tm.build_report_view(store.snapshots), None)
+        self.assertEqual(gateway.sent_texts, {})
 
 
 # ---------------------------------------------------------------------------
@@ -1250,6 +1433,39 @@ class TestLessonSummaryRunner(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(counts["summaries_posted"], 1)
         self.assertEqual(len(gateway.sent_texts[-1001000000001]), 1)
         self.assertTrue(store.mirrors["old1"]["providers"]["telegram"]["summaryPosted"])
+
+    async def test_pending_summary_backfill_pages_past_200(self):
+        # F30: _post_pending_summaries must page past the old 200-doc cap
+        # (the seed loop already uses 1000) — record every limit the run
+        # asks list_recent_mirrors for and assert none is 200.
+        class RecordingStore(FakeStore):
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                self.list_limits = []
+
+            def list_recent_mirrors(self, limit=200):
+                self.list_limits.append(limit)
+                return super().list_recent_mirrors(limit=limit)
+
+        store = RecordingStore(nour_snapshots_with_report())
+        store.mirrors["old1"] = {
+            "title": "Friday - 15:00 - Nour und Linda",
+            "startDatetime": "2026-12-04T13:00:00Z",
+            "durationSeconds": 2400,
+            "providers": {"telegram": {
+                "status": "complete", "channelId": -1001000000001, "messageId": 7,
+                "url": "https://t.me/c/1000000001/7",
+            }},
+            "updatedAt": "2026-12-05T10:00:00Z",
+        }
+        gateway = FakeGateway()
+        gateway.channels[-1001000000001] = {"title": "🎓 Deutsch · Nour und Linda", "protected": True}
+        counts = await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(counts["summaries_posted"], 1)
+        # Seed loop + pending-summary backfill both page 1000; the
+        # _recent_mirror_docs cache (sibling/phantom checks) still uses
+        # 200, so count the 1000s instead of asserting no 200 anywhere.
+        self.assertEqual(store.list_limits.count(1000), 2)
 
     async def test_summary_send_failure_retries_next_run(self):
         p1, _ = self._two_parts()

@@ -101,7 +101,10 @@ check(
 // --- Save path preserves the field (spread-merge, no field-by-field rebuild) ---
 const ctxSrc = read('src/context/AppContext.tsx');
 check(
-  ctxSrc.includes('return wrapMutation({ ...s, ...nextUpdates } as Student);'),
+  // F12 (fourth pass) wraps the merged student in stampFieldTimestamps —
+  // the spread-merge itself is unchanged, so the pin matches the merge
+  // expression without the `return ` prefix.
+  ctxSrc.includes('wrapMutation({ ...s, ...nextUpdates } as Student)'),
   'updateStudent must spread-merge updates so paymentDueTiming survives'
 );
 check(

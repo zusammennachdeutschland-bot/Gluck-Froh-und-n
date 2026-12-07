@@ -356,6 +356,15 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
         ...(derivedVerbIds.length > 0 ? { verbIds: derivedVerbIds } : {}),
         items: validItems,
         ...(nextGrammarContent ? { grammarContent: nextGrammarContent } : {}),
+        // P18 (fifth-pass): clearing must be explicit — the conditional
+        // spreads above only overwrite when new content exists, so the old
+        // grammarContent / verbIds survived from the setToEdit spread when
+        // everything was deleted. An explicit undefined is dropped by
+        // normalizeLernstudioSet / JSON storage, so the field is gone from
+        // the saved set. Grammar is only cleared when the grammar editor
+        // is shown (otherwise the teacher never touched it).
+        ...(derivedVerbIds.length === 0 ? { verbIds: undefined } : {}),
+        ...(showGrammarEditor && !nextGrammarContent ? { grammarContent: undefined } : {}),
         createdAt: isNonOwned ? new Date().toISOString() : setToEdit?.createdAt || new Date().toISOString(),
         updatedAt: Date.now()
       })

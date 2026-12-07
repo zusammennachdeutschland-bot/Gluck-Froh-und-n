@@ -701,7 +701,16 @@ check('PP-R10: recordings include video links, never live join links', () => {
     makeLesson({
       id: 'l-rec-3',
       date: '2026-11-14',
-      report: { recordingLink2: 'https://grain.com/rec/xyz' } as any
+      report: { recordingLink2: 'https://grain.com/rec/xyz' } as any,
+      // P8: the publisher gate drops an unverified Grain link, so this
+      // fixture needs a verified-public classification to stay listed.
+      // recordingLink2 is the PART 2 slot, so the field is
+      // shareAccessClassificationPart2, not shareAccessClassification.
+      grainMeta: {
+        recordingIdPart2: 'rec-xyz',
+        recordingUrlPart2: 'https://grain.com/rec/xyz',
+        shareAccessClassificationPart2: 'public_access_verified'
+      } as any
     })
   ];
   const snap = buildParentPortalSnapshotForStudent(student, group, lessons, [group], []);

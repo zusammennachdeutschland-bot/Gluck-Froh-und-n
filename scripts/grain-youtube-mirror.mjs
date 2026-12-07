@@ -53,7 +53,23 @@
  *     failure. Unmirrored recordings are picked up by later runs (state-
  *     based retry); Grain keeps recordings 30 days, so a multi-day drain
  *     (Fri+Sat ≈ 40 videos at ~10/day ≈ 4 days) loses nothing.
+ *     P6 (fifth-pass review 2026-12-07): the retry is the MIRROR-DOC
+ *     SEED (selectSeededRecordings / maybeLoadSeededRecordings) — after
+ *     the 48h Grain list, mirror docs lacking a complete provider entry
+ *     whose startDatetime is within Grain's 30-day retention re-enter
+ *     the queue (same seed Telegram has since N43). Without it a Friday
+ *     recording whose upload failed left the 48h window on Sunday and
+ *     was never retried. The seed runs at most once an hour
+ *     (mirror_state/seed_state) so the 15-min cadence costs the same
+ *     ~24k Firestore reads/day as Telegram's hourly 1000-doc seed.
  *   - Every run logs the queue depth (how many recordings are still waiting).
+ *   - P9: a recording the teacher deleted from the Grain library carries
+ *     `removed: true` on its mirror doc (set via POST
+ *     /api/teacher/recordings/:grainId/retract). The flows NEVER upload
+ *     it and instead DELETE the provider video (YouTube videos.delete /
+ *     Dailymotion DELETE /v2/videos/{id} / Telegram message delete)
+ *     and drop that provider's entry; the `removed` flag stays so the
+ *     recording never re-queues.
  *
  * PLAYLISTS (Abdo's decision, final 2026-12-05: ONE playlist per GROUP):
  *   - Playlist name = the group name exactly as in the Grain title
@@ -130,6 +146,9 @@ import {
   PART_1_MIN_SECONDS,
   PART_SUFFIX,
   LIST_WINDOW_HOURS,
+  MIRROR_SEED_WINDOW_DAYS,
+  MIRROR_SEED_LIMIT,
+  MIRROR_SEED_INTERVAL_MS,
   DOWNLOAD_TIMEOUT_MS,
   sanitizeLogText,
   cairoDateString,
@@ -151,6 +170,11 @@ import {
   writeMirror,
   deleteMirror,
   deleteYoutubeProviderEntry,
+  isRemovedMirrorDoc,
+  hasMirrorProviderArtifact,
+  listRecentMirrorDocs,
+  readSeedState,
+  writeSeedState,
   readDailyUploadState,
   incrementDailyUploadCount
 } from './grainMirrorCommon.mjs';
@@ -161,6 +185,7 @@ import {
   readMirrorSettings,
   writeMirrorSettingsPlayerId,
   runDailymotionFlow,
+  isCompleteDmMirror,
   parseDmDailyBudgets,
   parseDmProcessTimeoutMs,
   DM_DAILY_VIDEO_BUDGET,
@@ -178,6 +203,9 @@ export {
   PART_1_MIN_SECONDS,
   PART_SUFFIX,
   LIST_WINDOW_HOURS,
+  MIRROR_SEED_WINDOW_DAYS,
+  MIRROR_SEED_LIMIT,
+  MIRROR_SEED_INTERVAL_MS,
   DOWNLOAD_TIMEOUT_MS,
   sanitizeLogText,
   cairoDateString,
@@ -199,6 +227,11 @@ export {
   writeMirror,
   deleteMirror,
   deleteYoutubeProviderEntry,
+  isRemovedMirrorDoc,
+  hasMirrorProviderArtifact,
+  listRecentMirrorDocs,
+  readSeedState,
+  writeSeedState,
   readDailyUploadState,
   incrementDailyUploadCount,
   resolveMirrorProvider
@@ -300,6 +333,128 @@ export function isCompleteMirror(doc) {
     typeof doc.youtubeVideoId === 'string' &&
     doc.youtubeVideoId.length > 0
   );
+}
+
+// ---------------------------------------------------------------------------
+// Mirror-doc seed (P6, fifth-pass review 2026-12-07)
+// ---------------------------------------------------------------------------
+
+/**
+ * P6: pick the mirror docs that re-enter this run's queue. A doc is
+ * seeded when its recording started within Grain's 30-day retention
+ * and it still lacks a complete mirror on YouTube OR Dailymotion —
+ * the exact hole the old 48h-only Grain list had: a Friday recording
+ * whose upload failed (or whose video sat 'uploaded' but unprocessed)
+ * aged out of the list on Sunday and was never retried, even though
+ * the design drains the Friday backlog over the following lighter days.
+ * Docs complete on BOTH providers are done and never re-enter. A
+ * removed (P9) doc re-enters ONLY while it still holds a provider
+ * artifact to retract — the flows' retraction branch deletes the
+ * artifact, so the next seed drops it. Docs without a parseable
+ * startDatetime cannot be aged and are skipped (they can still be
+ * mirrored through the 48h Grain list or --recording-id).
+ * Returns recording-like objects (oldest first) with the stored part
+ * when the doc has one — the part was computed at write time with
+ * sibling context that may no longer be in the 48h list.
+ */
+export function selectSeededRecordings(
+  mirrorDocs,
+  { nowMs = Date.now(), alreadyQueuedIds = new Set() } = {}
+) {
+  const cutoffMs = nowMs - MIRROR_SEED_WINDOW_DAYS * 24 * 3600_000;
+  const out = [];
+  for (const entry of mirrorDocs || []) {
+    const id = String(entry?.id || '').trim();
+    if (!id || alreadyQueuedIds.has(id)) continue;
+    const data = entry?.data && typeof entry.data === 'object' ? entry.data : null;
+    if (!data) continue;
+    const startMs = Date.parse(String(data.startDatetime || ''));
+    if (!Number.isFinite(startMs) || startMs < cutoffMs) continue;
+    if (isRemovedMirrorDoc(data)) {
+      if (!hasMirrorProviderArtifact(data)) continue;
+    } else if (isCompleteMirror(data) && isCompleteDmMirror(data)) {
+      continue;
+    }
+    const part = Number.isInteger(data.part) && data.part >= 1 ? data.part : undefined;
+    out.push({
+      id,
+      title: String(data.title || '').trim(),
+      startDatetime: String(data.startDatetime || '').trim(),
+      durationSeconds: typeof data.durationSeconds === 'number' ? data.durationSeconds : 0,
+      mediaType:
+        typeof data.mediaType === 'string' && data.mediaType ? data.mediaType : 'video',
+      ...(part !== undefined ? { part } : {}),
+      groupName: parseGroupNameFromTitle(String(data.title || ''))
+    });
+  }
+  return sortOldestFirst(out);
+}
+
+/**
+ * P6: run the seed at most once an hour (mirror_state/seed_state).
+ * A failed state read fails OPEN (seed anyway — a Firestore hiccup
+ * must not block retries); a failed state write only warns, so the
+ * next run seeds again. Returns { seeded, throttled }.
+ */
+export async function maybeLoadSeededRecordings(
+  db,
+  FieldValue,
+  { nowMs = Date.now(), alreadyQueuedIds = new Set() } = {}
+) {
+  let lastSeedMs = NaN;
+  try {
+    const state = await readSeedState(db);
+    lastSeedMs = Date.parse(state.lastSeedAt || '');
+  } catch (err) {
+    log(`WARNING: could not read mirror seed state (${sanitizeLogText(err?.message || String(err))}) — seeding anyway`);
+  }
+  if (Number.isFinite(lastSeedMs)) {
+    const elapsed = nowMs - lastSeedMs;
+    if (elapsed >= 0 && elapsed < MIRROR_SEED_INTERVAL_MS) {
+      return { seeded: [], throttled: true };
+    }
+  }
+  const mirrorDocs = await listRecentMirrorDocs(db, MIRROR_SEED_LIMIT);
+  const seeded = selectSeededRecordings(mirrorDocs, { nowMs, alreadyQueuedIds });
+  try {
+    await writeSeedState(db, FieldValue, new Date(nowMs).toISOString());
+  } catch (err) {
+    log(`WARNING: could not write mirror seed state (${sanitizeLogText(err?.message || String(err))}) — the next run will seed again`);
+  }
+  return { seeded, throttled: false };
+}
+
+// ---------------------------------------------------------------------------
+// P9: YouTube retraction (teacher removed the recording from the library)
+// ---------------------------------------------------------------------------
+
+/** HTTP 404 on a YouTube call — the video is already gone, not an error. */
+export function isYouTubeNotFoundError(err) {
+  return errorStatus(err) === 404;
+}
+
+/**
+ * Delete one YouTube video. Returns 'deleted', or 'already-gone' when
+ * YouTube answers 404 (already deleted by hand). Any other error
+ * throws so the run retries the retraction next time. Never logs the id.
+ */
+export async function deleteYouTubeVideo(youtube, videoId) {
+  try {
+    await youtube.videos.delete({ id: videoId });
+  } catch (err) {
+    if (isYouTubeNotFoundError(err)) return 'already-gone';
+    throw err;
+  }
+  return 'deleted';
+}
+
+/** The YouTube video id a mirror doc holds (nested v2, else legacy flat). '' when none. */
+export function resolveYoutubeVideoIdFromMirror(mirror) {
+  const nested = mirror?.providers?.youtube?.videoId;
+  if (typeof nested === 'string' && nested) return nested;
+  const flat = mirror?.youtubeVideoId;
+  if (typeof flat === 'string' && flat) return flat;
+  return '';
 }
 
 // ---------------------------------------------------------------------------
@@ -406,6 +561,22 @@ export function isQuotaExceededError(err) {
 }
 
 /**
+ * Auth/config failure: HTTP 401, or 403 that is NOT quota (revoked or
+ * expired OAuth token, invalid_grant, missing scope). Retrying the rest
+ * of the queue cannot succeed, so the run stops and defers like the cap
+ * paths (F14). The quota branch above runs first — this helper must
+ * never claim a quotaExceeded error.
+ */
+export function isYouTubeAuthError(err) {
+  const text = collectErrorText(err);
+  if (/invalid_grant/i.test(text)) return true;
+  const status = errorStatus(err);
+  if (status === 401) return true;
+  if (status === 403 && !/quotaexceeded/i.test(text)) return true;
+  return false;
+}
+
+/**
  * A playlist created seconds ago is not yet visible to the playlistItems
  * endpoints — YouTube answers 404 playlistNotFound until it propagates
  * (proven by test #10: "Created playlist" then 404 on the very next call).
@@ -485,6 +656,9 @@ Notes:
     (uploadLimitExceeded, HTTP 400) or API quota (quotaExceeded, HTTP 403)
     the run stops and exits 0; unmirrored recordings are picked up by
     later runs (Grain keeps them 30 days).
+  - Recordings older than 48h that never completed re-enter through a
+    mirror-doc seed (up to 30 days, at most once an hour); a dry run
+    does not seed (no Firestore in dry-run mode).
   - Playlist: one playlist per group, named exactly like the group
     in the Grain title. Requires the broad "youtube" OAuth scope, not just
     "youtube.upload" (see YOUTUBE_OAUTH_SCOPE in the script).
@@ -710,7 +884,7 @@ function requireEnv(names) {
  * The YouTube flow, extracted unchanged from the old main() (2026-12-05):
  * resume-or-upload each recording, playlist it, mark the mirror complete.
  * Returns {done, skippedMirrored, deferred, failed, uploadedThisRun,
- * stoppedByCap}.
+ * stoppedByCap, retracted}.
  */
 async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, processTimeoutMs }) {
   const youtube = await createYouTubeClient();
@@ -737,6 +911,7 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
   let deferred = 0;
   let failed = 0;
   let stoppedByCap = false;
+  let retracted = 0;
 
   for (let idx = 0; idx < withParts.length; idx++) {
     const rec = withParts[idx];
@@ -744,6 +919,26 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
     let tmpPath = null;
     try {
       const mirror = await getMirror(db, rec.id);
+      // P9 (fifth-pass review 2026-12-07): the teacher removed this
+      // recording from the Grain library — retract the YouTube video
+      // instead of (re-)uploading it. This check runs BEFORE the
+      // complete-skip: a removed recording with a complete mirror must
+      // still be deleted from YouTube. The `removed` flag stays on the
+      // doc so the recording never re-queues; only the YouTube entry
+      // is removed (a complete Dailymotion entry on the same doc
+      // survives for its own flow to retract).
+      if (isRemovedMirrorDoc(mirror)) {
+        const videoId = resolveYoutubeVideoIdFromMirror(mirror);
+        if (videoId) {
+          const outcome = await deleteYouTubeVideo(youtube, videoId);
+          log(`Retracting ${rec.id} ("${rec.title}" part ${rec.part}) — removed from the library; YouTube video ${outcome}`);
+        } else {
+          log(`Skipping ${rec.id} ("${rec.title}" part ${rec.part}) — removed from the library, no YouTube video to delete`);
+        }
+        await deleteYoutubeProviderEntry(db, FieldValue, rec.id);
+        retracted++;
+        continue;
+      }
       if (isCompleteMirror(mirror)) {
         log(`Skipping ${rec.id} ("${rec.title}" part ${rec.part}) — mirror already complete`);
         skippedMirrored++;
@@ -866,6 +1061,12 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
         stoppedByCap = true;
         break;
       }
+      if (isYouTubeAuthError(err)) {
+        log(`YouTube auth/config error (${describeYouTubeError(err)}) — ${remainingInQueue} recording(s) deferred to the next run`);
+        deferred += remainingInQueue;
+        stoppedByCap = true;
+        break;
+      }
       log(`Failed ${rec.id} ("${rec.title}" part ${rec.part}): ${sanitizeLogText(err.message)}`);
       log(`YouTube error detail: ${sanitizeLogText(describeYouTubeError(err))}`);
       failed++;
@@ -883,9 +1084,9 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
 
   const waiting = withParts.length - done - skippedMirrored;
   log(`YouTube summary: ${done} uploaded, ${skippedMirrored} already mirrored, ` +
-    `${deferred} deferred, ${failed} failed. Queue depth: ${waiting} recording(s) still waiting. ` +
+    `${deferred} deferred, ${failed} failed, ${retracted} retracted. Queue depth: ${waiting} recording(s) still waiting. ` +
     `Daily uploads used: ${usedToday + uploadedThisRun}/${budget}.`);
-  return { done, skippedMirrored, deferred, failed, uploadedThisRun, stoppedByCap };
+  return { done, skippedMirrored, deferred, failed, uploadedThisRun, stoppedByCap, retracted };
 }
 
 async function main() {
@@ -942,7 +1143,9 @@ async function main() {
   const eligible = sortOldestFirst(
     recordings.filter((r) => r.mediaType === '' || r.mediaType === 'video')
   );
-  const withParts = eligible.map((rec) => ({
+  // `let`: the live path extends this queue with the P6 mirror-doc seed
+  // (recordings older than 48h) after Firestore is up.
+  let withParts = eligible.map((rec) => ({
     ...rec,
     part: detectPart(rec, findSiblings(rec, eligible)),
     groupName: parseGroupNameFromTitle(rec.title)
@@ -978,6 +1181,40 @@ async function main() {
   const provider = resolveMirrorProvider(settingsDoc, { dmEnvPresent });
   log(`Mirror provider: ${provider} (mirror_settings/provider${settingsDoc ? '' : ' — doc missing, using default'})`);
 
+  // P6 (fifth-pass review 2026-12-07): mirror-doc seed — recordings
+  // that aged out of the 48h Grain list before their mirror completed
+  // (failed upload, quota, channel cap, processing timeout) re-enter
+  // the queue from their mirror docs, up to Grain's 30-day retention
+  // (same seed the Telegram runner has since N43). Throttled to once
+  // an hour via mirror_state/seed_state — the job polls every 15 min,
+  // so an unthrottled seed would cost ~96k Firestore reads/day. A
+  // failed seed never kills the run: the 48h list still processes.
+  try {
+    const { seeded, throttled } = await maybeLoadSeededRecordings(db, FieldValue, {
+      nowMs: Date.now(),
+      alreadyQueuedIds: new Set(withParts.map((r) => r.id))
+    });
+    if (seeded.length > 0) {
+      const merged = [...withParts, ...seeded];
+      withParts = sortOldestFirst(merged).map((rec) => ({
+        ...rec,
+        // A seeded recording keeps the part stored on its mirror doc
+        // (computed at write time with sibling context); only a doc
+        // without a stored part is re-detected against the merged queue.
+        part:
+          Number.isInteger(rec.part) && rec.part >= 1
+            ? rec.part
+            : detectPart(rec, findSiblings(rec, merged)),
+        groupName: rec.groupName || parseGroupNameFromTitle(rec.title)
+      }));
+      log(`Mirror-doc seed: ${seeded.length} recording(s) re-queued from mirror docs (older than 48h, incomplete or retracted-with-artifact)`);
+    } else if (!throttled) {
+      log('Mirror-doc seed: no incomplete recordings older than 48h');
+    }
+  } catch (err) {
+    log(`WARNING: mirror-doc seed failed (${sanitizeLogText(err?.message || String(err))}) — continuing with the 48h Grain list only`);
+  }
+
   // Keep the portal embed working: record the Dailymotion player id in the
   // settings doc whenever the env var is present (merge; warn, don't fail).
   if (process.env.DM_PLAYER_ID) {
@@ -991,12 +1228,13 @@ async function main() {
   const ytCredsPresent = !!(process.env.YT_CLIENT_ID && process.env.YT_CLIENT_SECRET && process.env.YT_REFRESH_TOKEN);
   const dmCredsPresent = dmEnvPresent;
 
-  const totals = { done: 0, skippedMirrored: 0, deferred: 0, failed: 0 };
+  const totals = { done: 0, skippedMirrored: 0, deferred: 0, failed: 0, retracted: 0 };
   const mergeTotals = (s) => {
     totals.done += s.done;
     totals.skippedMirrored += s.skippedMirrored;
     totals.deferred += s.deferred;
     totals.failed += s.failed;
+    totals.retracted += s.retracted || 0;
   };
 
   if (provider === 'youtube' || provider === 'both') {
@@ -1032,7 +1270,7 @@ async function main() {
   }
 
   log(`Summary (provider ${provider}): ${totals.done} uploaded, ${totals.skippedMirrored} already mirrored, ` +
-    `${totals.deferred} deferred, ${totals.failed} failed.`);
+    `${totals.deferred} deferred, ${totals.failed} failed, ${totals.retracted} retracted.`);
   if (totals.failed > 0) return 1;
   return 0;
 }

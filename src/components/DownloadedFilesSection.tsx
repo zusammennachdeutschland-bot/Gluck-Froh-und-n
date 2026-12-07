@@ -174,6 +174,28 @@ export const DownloadedFilesSection: React.FC = () => {
     } catch {}
   };
 
+  // F20 (fourth-pass review 2026-12-07): when the on-disk file is gone
+  // (Cache purge / deleted in a file manager) the re-download reports the
+  // entry stale — offer to remove it from the registry instead of leaving
+  // a dead entry the user keeps tapping.
+  const handleRedownload = async (rec: DownloadedFileRecord) => {
+    const res = await redownloadRegisteredFile(rec);
+    if (!res.stale) return;
+    if (
+      window.confirm(
+        _t(
+          `الملف «${rec.fileName}» لم يعد موجوداً في هاتفك. هل تريد حذفه من قائمة «الملفات المُنزَّلة»؟`,
+          `The file "${rec.fileName}" is no longer on this device. Remove it from the Downloaded Files list?`,
+          `Die Datei „${rec.fileName}“ ist nicht mehr auf diesem Gerät. Aus der Liste entfernen?`
+        )
+      )
+    ) {
+      await deleteDownloadedFileRecord(rec.id);
+      refreshRegistry();
+      triggerToast(_t('تم حذف الملف من السجل', 'File removed from list', 'Datei entfernt'));
+    }
+  };
+
   const handleDeleteRecord = async (rec: DownloadedFileRecord) => {
     const res = await deleteDownloadedFileRecord(rec.id);
     refreshRegistry();
@@ -532,7 +554,7 @@ export const DownloadedFilesSection: React.FC = () => {
                   {(rec.textContent || rec.previewDataUrl || rec.nativeUri) && (
                     <button
                       type="button"
-                      onClick={() => redownloadRegisteredFile(rec)}
+                      onClick={() => void handleRedownload(rec)}
                       className="p-1.5 bg-surface-hover hover:bg-primary-soft text-text-main rounded-xl border border-surface-border transition-all cursor-pointer"
                       title={_t('تحميل الملف', 'Download', 'Herunterladen')}
                     >

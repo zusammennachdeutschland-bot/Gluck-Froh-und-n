@@ -35,7 +35,13 @@
  *     updatedAt }
  * The script writes through the Firebase Admin SDK; the client NEVER
  * writes this collection (see firestore.rules — owner-only get-by-id,
- * no client writes).
+ * no client writes). The one client-visible write goes through the
+ * server instead: POST /api/teacher/recordings/:grainId/retract sets
+ * `removed: true` on the doc when the teacher deletes the recording
+ * from the Grain library (P9, fifth-pass review 2026-12-07). A removed
+ * doc parses as NO mirror here (parseRecordingMirrorDoc returns null)
+ * and the runners delete the provider artifacts instead of uploading
+ * — the flag stays on the doc so the recording never re-queues.
  *
  * A provider mirror is complete ONLY when its status === 'complete' AND
  * its url is non-empty (a real watch URL for that provider). The script
@@ -160,6 +166,14 @@ export function parseRecordingMirrorDoc(
 ): RecordingMirror | null {
   if (!data || typeof data !== 'object') return null;
   const d = data as Record<string, unknown>;
+
+  // P9 (fifth-pass review 2026-12-07): a retracted mirror is no
+  // mirror. The teacher deleted the recording from the Grain library,
+  // so no reader — portal snapshot, parent report, recordings library,
+  // DTO live overlay — may use its provider URLs anymore, even in the
+  // window before the runners delete the artifacts. The `removed` flag
+  // stays on the doc (the runners need it); only the parsed view drops.
+  if (d.removed === true) return null;
 
   // Nested v2 providers (Dailymotion mirror, 2026-12-05): only a
   // provider with status === 'complete' AND a real watch URL counts.
@@ -585,8 +599,11 @@ export function resolveMirrorPrimaryProvider(
 /**
  * Pure swap: the PRIMARY provider's URL when that provider has a
  * complete mirror for this slot's Grain recording, else the OTHER
- * provider's URL when complete, else the current URL unchanged (Grain
- * fallback). Never throws, never returns an empty string for a
+ * provider's URL when complete, else a complete Telegram mirror URL
+ * (last resort — a join-gated permanent t.me/c/… link beats the Grain
+ * link that dies in 30 days; the portal already surfaces the channel
+ * invite via the Server 3 button), else the current URL unchanged
+ * (Grain fallback). Never throws, never returns an empty string for a
  * non-empty input. Default primary is 'dailymotion' (mirror_settings
  * default — see DEFAULT_MIRROR_PROVIDER in mirrorSettings.ts).
  */
@@ -634,6 +651,13 @@ export function resolveRecordingUrlWithMirror(args: {
     primary === 'youtube' ? 'dailymotion' : 'youtube'
   );
   if (otherMirror) return otherMirror.url;
+  // F15: Telegram-only complete mirror is the last-resort fallback —
+  // the bare t.me/c/… link only plays for a parent who joined the
+  // channel, but the portal already surfaces the channel invite via
+  // the Server 3 button, and a join-gated permanent link beats the
+  // Grain link that dies in 30 days.
+  const telegramMirror = getProviderMirror(mirror, 'telegram');
+  if (telegramMirror) return telegramMirror.url;
   return current;
 }
 

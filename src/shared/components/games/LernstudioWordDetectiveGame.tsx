@@ -31,6 +31,35 @@ const GERMAN_LETTERS_ROW1 = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
 const GERMAN_LETTERS_ROW2 = ['K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T'];
 const GERMAN_LETTERS_ROW3 = ['U', 'V', 'W', 'X', 'Y', 'Z', 'Ä', 'Ö', 'Ü', 'ß'];
 
+/**
+ * P11 (fifth-pass): letter-attempt tally for WordDetective accuracy.
+ * Accuracy used to be words-solved / total-words, so a player could guess
+ * any number of wrong letters on every word and still finish at 100% —
+ * the 60% victory rule was bypassed in this one game. Accuracy is now
+ * first-attempt letter accuracy: every player letter guess counts in the
+ * denominator, only correct letters in the numerator. Pure so the gate is
+ * testable without a React/DOM harness.
+ */
+export interface WordDetectiveLetterTally {
+  correctGuesses: number;
+  totalGuesses: number;
+}
+
+export function recordWordDetectiveLetterGuess(
+  tally: WordDetectiveLetterTally,
+  isCorrectLetter: boolean
+): WordDetectiveLetterTally {
+  return {
+    correctGuesses: tally.correctGuesses + (isCorrectLetter ? 1 : 0),
+    totalGuesses: tally.totalGuesses + 1
+  };
+}
+
+/** First-attempt letter accuracy (0–100) — the 60% gate input. 0 guesses is 0%. */
+export function computeWordDetectiveAccuracy(tally: WordDetectiveLetterTally): number {
+  return computeTemplateGameAccuracy(tally.correctGuesses, tally.totalGuesses);
+}
+
 export const LernstudioWordDetectiveGame: React.FC<Props> = ({
   set,
   language = 'ar',
@@ -62,7 +91,10 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
   const { particles, popups, triggerCorrect, triggerWrong, triggerVictory } = useGameEffects();
 
   const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
-  const solvedCountRef = useRef(0);
+  // P11: letter-attempt tally (see recordWordDetectiveLetterGuess) — the
+  // accuracy denominator. Replaces the old solved-words count, which let
+  // any number of wrong guesses still report 100%.
+  const letterTallyRef = useRef<WordDetectiveLetterTally>({ correctGuesses: 0, totalGuesses: 0 });
   const reportedRef = useRef(false);
   const startedAtRef = useRef(Date.now());
 
@@ -82,7 +114,9 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
         gameMode: 'word_detective',
         score: finalScore,
         maxScore: total * 100,
-        accuracy: Math.min(100, Math.round((solvedCountRef.current / total) * 100)),
+        // P11: the recorded accuracy is the letter-attempt accuracy, not
+        // words solved — otherwise the per-set game stats still showed 100%.
+        accuracy: computeWordDetectiveAccuracy(letterTallyRef.current),
         passed,
         durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
         difficulty
@@ -115,7 +149,7 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
   };
 
   // Handle letter guess
-  const handleGuessLetter = (letter: string) => {
+  const handleGuessLetter = (letter: string, fromHint = false) => {
     if (guessedLetters.has(letter) || isGameOver || isWordSolved) return;
 
     const nextGuessed = new Set(guessedLetters);
@@ -124,12 +158,18 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
 
     const isInWord = requiredChars.includes(letter);
 
+    // P11: every player guess counts toward accuracy; a hint-revealed
+    // letter is not a player guess and is not tallied (otherwise hints
+    // could be spammed to inflate accuracy back to 100%).
+    if (!fromHint) {
+      letterTallyRef.current = recordWordDetectiveLetterGuess(letterTallyRef.current, isInWord);
+    }
+
     if (isInWord) {
       if (enableSoundFx) playLernstudioSound('correct');
 
       const allDone = requiredChars.every((ch) => nextGuessed.has(ch));
       if (allDone) {
-        solvedCountRef.current += 1;
         if (enableAudio) speakGermanText(targetWord);
         const nextScore = score + 100;
         setScore(nextScore);
@@ -138,7 +178,9 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
 
         if (currentIndex + 1 >= items.length) {
           // OLD-12: victory gated on first-attempt accuracy >= 60%.
-          const end = decideTemplateGameEnd(computeTemplateGameAccuracy(solvedCountRef.current, items.length));
+          // P11: the accuracy is letter-attempt accuracy, not words
+          // solved — wrong guesses now lower it below the gate.
+          const end = decideTemplateGameEnd(computeWordDetectiveAccuracy(letterTallyRef.current));
           if (end.showVictory) {
             setIsVictory(true);
             triggerVictory();
@@ -177,14 +219,14 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
 
     const rng = createSeededRandom(sessionSeed + currentIndex * 29 + hintsUsed * 13);
     const randomLetter = remaining[Math.floor(rng() * remaining.length)];
-    handleGuessLetter(randomLetter);
+    handleGuessLetter(randomLetter, true);
     setHintsUsed((h) => h + 1);
   };
 
   const handleRestart = () => {
     timeoutsRef.current.forEach(clearTimeout);
     timeoutsRef.current = [];
-    solvedCountRef.current = 0;
+    letterTallyRef.current = { correctGuesses: 0, totalGuesses: 0 };
     reportedRef.current = false;
     startedAtRef.current = Date.now();
     setSessionSeed(Date.now());

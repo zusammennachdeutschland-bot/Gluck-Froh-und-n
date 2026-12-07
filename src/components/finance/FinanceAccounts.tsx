@@ -66,8 +66,13 @@ export const FinanceAccounts: React.FC = () => {
 
   const getAccountStats = (accountId: string) => {
     const txs = financeTransactions.filter(tx => !tx.deleted && (tx.accountId === accountId || tx.toAccountId === accountId));
-    const income = txs.filter(tx => tx.type === 'income' || (tx.type === 'transfer' && tx.toAccountId === accountId)).reduce((sum, tx) => sum + tx.amount, 0);
-    const expense = txs.filter(tx => tx.type === 'expense' || (tx.type === 'transfer' && tx.accountId === accountId)).reduce((sum, tx) => sum + tx.amount, 0);
+    // P16 (fifth-pass 2026-12-07, N33 residual): a legacy self-transfer
+    // matches BOTH the income filter (toAccountId) and the expense filter
+    // (accountId) — it must be counted in NEITHER total, it moves no money.
+    const isSelfTransfer = (tx: { type: string; accountId?: string; toAccountId?: string }) =>
+      tx.type === 'transfer' && tx.accountId === accountId && tx.toAccountId === accountId;
+    const income = txs.filter(tx => tx.type === 'income' || (tx.type === 'transfer' && tx.toAccountId === accountId && !isSelfTransfer(tx))).reduce((sum, tx) => sum + tx.amount, 0);
+    const expense = txs.filter(tx => tx.type === 'expense' || (tx.type === 'transfer' && tx.accountId === accountId && !isSelfTransfer(tx))).reduce((sum, tx) => sum + tx.amount, 0);
     return { income, expense, count: txs.length };
   };
 

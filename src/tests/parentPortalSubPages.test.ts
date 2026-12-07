@@ -2981,7 +2981,9 @@ check('PP-R113-PUB: snapshot recording entries carry their Grain id (DTO live ov
       } as any,
       grainMeta: {
         recordingId: 'grain-r113',
-        recordingUrl: 'https://grain.com/rec/test'
+        recordingUrl: 'https://grain.com/rec/test',
+        // P8: the publisher gate drops an unverified Grain link.
+        shareAccessClassification: 'public_access_verified'
       } as any
     })
   ];
@@ -3000,6 +3002,13 @@ check('PP-R128-PUB: snapshot carries 6 recordings, not 5 (cap raised to 20)', ()
         recordingLink: `https://grain.com/rec/test${day}`,
         studentHomeworkDone: {},
         studentAttendance: {}
+      } as any,
+      // P8: the publisher gate drops an unverified Grain link — the cap
+      // test needs verified-public links to reach the recordings list.
+      grainMeta: {
+        recordingId: `grain-r128-${day}`,
+        recordingUrl: `https://grain.com/rec/test${day}`,
+        shareAccessClassification: 'public_access_verified'
       } as any
     })
   );
@@ -3077,9 +3086,21 @@ check('PP-W4-PINS-2: rules + CSP pins (source pins)', () => {
   const mirrorBlock = rules.slice(rules.indexOf('match /mirror_settings/{docId}'));
   assert.ok(
     mirrorBlock.includes("incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt'])"),
-    'mirror_settings rules pin the writable fields (player id is runner-owned)'
+    'mirror_settings create pins the writable fields (player id is runner-owned)'
   );
-  assert.ok(!mirrorBlock.includes('dailymotionPlayerId'), 'no rule path lets a client write the player id');
+  // F4 (fourth pass): the update rule must ALSO allow the runner-owned
+  // player id to be present in the post-write doc (the runner merges it in
+  // on every run), but the diff guard means a client can never add, change
+  // or delete it — the old "string must not appear" pin denied every
+  // Settings provider switch once the runner had written the player id.
+  assert.ok(
+    mirrorBlock.includes("incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt', 'dailymotionPlayerId'])"),
+    'mirror_settings update allows the runner-owned player id to be present'
+  );
+  assert.ok(
+    mirrorBlock.includes("request.resource.data.diff(resource.data).affectedKeys().hasOnly(['provider', 'ownerUid', 'updatedAt'])"),
+    'no rule path lets a client write the player id (diff guard)'
+  );
   // L24: /test is signed-in-only now.
   const testBlock = rules.slice(rules.indexOf('match /test/{docId}'), rules.indexOf('match /test/{docId}') + 200);
   assert.ok(testBlock.includes('isSignedIn()'), '/test reads require sign-in');

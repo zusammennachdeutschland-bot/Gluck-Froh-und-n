@@ -852,6 +852,47 @@ export const areDuplicateLessons = (l1: any, l2: any, students?: any[], students
   return Boolean(l1.sessionNumber && l2.sessionNumber && l1.sessionNumber === l2.sessionNumber);
 };
 
+/**
+ * P20 (fifth-pass): N38's newer-wins rule, duplicated here instead of
+ * imported from lessonPersistenceEngine.ts — that module imports
+ * pickAuthoritativeLesson from this file, so importing it back would be
+ * circular. Same semantics as `newerPaymentAmountWins` there: a strictly
+ * newer side wins, but only with a non-zero amount, so a newer copy that
+ * simply never recorded a payment cannot zero a recorded one; max() is
+ * the tie-break when neither side is strictly newer.
+ */
+function newerPaymentAmountWins(
+  existingAmount: number,
+  incomingAmount: number,
+  existingTs: number,
+  incomingTs: number
+): number {
+  if (incomingTs > existingTs && incomingAmount > 0) return incomingAmount;
+  if (existingTs > incomingTs && existingAmount > 0) return existingAmount;
+  return Math.max(existingAmount, incomingAmount);
+}
+
+/**
+ * P20: per-entry timestamp, same rule as `paymentEntryTimestamp` in
+ * lessonPersistenceEngine.ts — an entry's own paidAt / updatedAt when
+ * present, floored by the lesson record's updatedAt (a correction bumps
+ * the lesson, so the entry cannot be older than the record that carries
+ * it). Entries with no timestamp at all read the lesson timestamp.
+ */
+function paymentEntryTimestamp(
+  entry: Record<string, any> | undefined | null,
+  lessonTs: number
+): number {
+  const raw = (entry as any)?.paidAt ?? (entry as any)?.updatedAt;
+  let ts = 0;
+  if (typeof raw === 'number' && Number.isFinite(raw)) ts = raw;
+  else if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) ts = parsed;
+  }
+  return Math.max(ts, lessonTs);
+}
+
 export const pickAuthoritativeLesson = (l1: any, l2: any): { survivor: any; duplicate: any } => {
   const statusScore = (s: string) => {
     if (s === 'completed') return 100;
@@ -880,6 +921,10 @@ export const pickAuthoritativeLesson = (l1: any, l2: any): { survivor: any; dupl
   let survivor = l1Wins ? { ...l1 } : { ...l2 };
   let duplicate = l1Wins ? { ...l2 } : { ...l1 };
 
+  // P20: lesson timestamps for the newer-wins amount merges below.
+  const survivorTs = l1Wins ? t1 : t2;
+  const duplicateTs = l1Wins ? t2 : t1;
+
   // Merge valuable report data if survivor is missing it
   if (!survivor.report && duplicate.report) {
     survivor.report = duplicate.report;
@@ -902,7 +947,17 @@ export const pickAuthoritativeLesson = (l1: any, l2: any): { survivor: any; dupl
         ...spSurv,
         paymentStatus: isPaid ? 'paid' : (spSurv.paymentStatus || spDupe.paymentStatus || 'pending'),
         status: isPaid ? 'paid' : (spSurv.status || spDupe.status || 'pending'),
-        amountPaid: Math.max(spSurv.amountPaid || spSurv.amount || 0, spDupe.amountPaid || spDupe.amount || 0)
+        // P20 (fifth-pass): N38's newer-wins rule, not an unconditional
+        // max — a deliberate downward correction on the newer copy must
+        // not be reverted by the stale copy's larger amount. Per-entry
+        // timestamps (paidAt/updatedAt, floored by each lesson's
+        // updatedAt), same as mergeLessonStudentPaymentsPreservingPaid.
+        amountPaid: newerPaymentAmountWins(
+          spSurv.amountPaid || spSurv.amount || 0,
+          spDupe.amountPaid || spDupe.amount || 0,
+          paymentEntryTimestamp(spSurv, survivorTs),
+          paymentEntryTimestamp(spDupe, duplicateTs)
+        )
       };
     } else {
       mergedStudentPayments[stId] = spSurv || spDupe;
@@ -920,10 +975,19 @@ export const pickAuthoritativeLesson = (l1: any, l2: any): { survivor: any; dupl
     }
   }
 
-  if ((duplicate.amountPaid || 0) > (survivor.amountPaid || 0)) {
-    survivor.amountPaid = duplicate.amountPaid;
+  // P20 (fifth-pass): same newer-wins rule as the per-student merge above
+  // — the stale copy's larger amount must not revert a downward
+  // correction on the newer copy.
+  const mergedAmountPaid = newerPaymentAmountWins(
+    survivor.amountPaid || 0,
+    duplicate.amountPaid || 0,
+    survivorTs,
+    duplicateTs
+  );
+  if (mergedAmountPaid !== (survivor.amountPaid || 0)) {
+    survivor.amountPaid = mergedAmountPaid;
     if (survivor.report) {
-      survivor.report.amountPaid = duplicate.amountPaid;
+      survivor.report.amountPaid = mergedAmountPaid;
     }
   }
   if (duplicate.status === 'completed' && survivor.status !== 'completed') {
