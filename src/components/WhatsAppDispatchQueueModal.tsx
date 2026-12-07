@@ -53,7 +53,7 @@ import {
 } from '../utils/phoneUtils';
 import { playLernstudioSound } from '../utils/lernstudioAudioUtils';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
-import { resolveStudentReportAttendance } from '../utils/lessonUtils';
+import { resolveStudentReportAttendance, isEffectivelyOnlineLesson, normalizeTime } from '../utils/lessonUtils';
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence } from '../utils/scheduleUtils';
 import { getLocalDateStr, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
@@ -188,11 +188,19 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     const targetD = parseLocalDate(targetDate);
     const dayNum = targetD.getDay();
     const activeGroups = (groups || []).filter(g => !g.deleted && g.status !== 'archived');
-    const existingGroupIds = new Set(matchingExplicit.map(l => l.groupId).filter(Boolean));
+    // N23 (third pass): per-slot projection, like getProjectedLessonsForRange
+    // — a group with two slots on one day must still project the slot that
+    // has no explicit lesson. A slot is occupied when ANY stored lesson
+    // (live, cancelled or deleted) sits at that group + date + time, so a
+    // cancelled slot is never re-projected into the queue.
+    const occupiedSlotKeys = new Set(
+      (lessons || [])
+        .filter(l => l.groupId && l.time && normalizeDateToISO(l.date) === targetDate)
+        .map(l => `${l.groupId}_${targetDate}_${normalizeTime(l.time) || l.time}`)
+    );
 
     const projectedForDate: Lesson[] = [];
     activeGroups.forEach(group => {
-      if (existingGroupIds.has(group.id)) return;
       if (!isDateMatchingGroupRecurrence(group.scheduleRecurrence, targetDate)) return;
 
       const slots = getGroupScheduleSlots(group);
@@ -200,6 +208,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
       matchingSlots.forEach(slot => {
         const sessionTime = slot.time || group.scheduleTime || '17:00';
+        if (occupiedSlotKeys.has(`${group.id}_${targetDate}_${normalizeTime(sessionTime) || sessionTime}`)) return;
         projectedForDate.push({
           id: `proj_${group.id}_${targetDate}_${sessionTime.replace(':', '')}`,
           groupId: group.id,
@@ -563,8 +572,10 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     if (!morningMode) return {} as Record<string, string>;
     const links: Record<string, string> = {};
     activeLessonsForDay.forEach((ls) => {
-      if (ls.type !== 'online') return;
       const grp = (groups || []).find(g => g.id === ls.groupId) || targetGroup;
+      // N22: only resolve a Zoom link for effectively-online lessons (R1-7)
+      // — a lesson mistyped 'online' for an offline group has no session.
+      if (!isEffectivelyOnlineLesson(ls, grp)) return;
       try {
         const status = resolveCanonicalZoomLinkStatus({
           group: grp ?? null,
@@ -617,7 +628,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // explicitly instead of dropping the line).
   const morningZoomBlockedEntries = useMemo(
     () => (morningMode
-      ? morningGroupEntries.filter(e => e.lesson.type === 'online' && !e.meetingLink)
+      ? morningGroupEntries.filter(e => isEffectivelyOnlineLesson(e.lesson, e.group) && !e.meetingLink)
       : []),
     [morningMode, morningGroupEntries]
   );
@@ -648,9 +659,11 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // Canonical meeting link for one lesson, in both modes (morning mode
   // reads the pre-resolved morning map; otherwise the same resolver).
   const resolveLessonMeetingLink = useCallback((ls: Lesson): string => {
-    if (ls.type !== 'online') return '';
-    if (morningMode) return morningMeetingLinks[ls.id] || '';
+    // N22: same gate as morningMeetingLinks above — no link is resolved
+    // for an effectively-offline lesson (R1-7).
     const grp = (groups || []).find(g => g.id === ls.groupId) || targetGroup;
+    if (!isEffectivelyOnlineLesson(ls, grp)) return '';
+    if (morningMode) return morningMeetingLinks[ls.id] || '';
     try {
       return resolveCanonicalZoomLinkStatus({
         group: grp ?? null,
@@ -688,7 +701,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // the group send, so no child in the group message can silently lose
   // its link line.
   const groupSendZoomBlockedEntries = useMemo(
-    () => groupSendEntries.filter(e => e.lesson.type === 'online' && !e.meetingLink),
+    () => groupSendEntries.filter(e => isEffectivelyOnlineLesson(e.lesson, e.group) && !e.meetingLink),
     [groupSendEntries]
   );
   const groupSendZoomBlocked = groupSendZoomBlockedEntries.length > 0;

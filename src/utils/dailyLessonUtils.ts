@@ -148,7 +148,13 @@ export function getLessonsForDate(
     const normTime = normalizeTime(l.time) || l.time || '00:00';
     if (l.groupId && l.groupId !== 'quick_group') {
       const slotKey = `${l.groupId}_${targetDateKey}_${normTime}`;
-      if (suppressedSlotKeys.has(slotKey) && l.status === 'scheduled') {
+      // N6 (third pass): suppression exists so the projector does not resurrect
+      // a cancelled/deleted slot — but getProjectedLessonsForRange already
+      // refuses to project such slots (cancelledKeys/deletedKeys), so the only
+      // scheduled lessons that can sit on a suppressed slot are EXPLICIT ones
+      // (e.g. a lesson re-created at a cancelled slot). Suppress projected
+      // rows only; an explicit re-created lesson must stay visible.
+      if (suppressedSlotKeys.has(slotKey) && l.status === 'scheduled' && l.id?.startsWith('l_auto_')) {
         return false;
       }
     }

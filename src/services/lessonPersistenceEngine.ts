@@ -167,26 +167,73 @@ export function mergeLessonRecordMonotonically(
     recordingLink: incoming.recordingLink || existing.recordingLink,
     recordingLink2: incoming.recordingLink2 || existing.recordingLink2,
     zoomMeetingLink: incoming.zoomMeetingLink || existing.zoomMeetingLink,
-    studentPayments: mergeLessonStudentPaymentsPreservingPaid(existing.studentPayments, incoming.studentPayments),
+    studentPayments: mergeLessonStudentPaymentsPreservingPaid(
+      existing.studentPayments,
+      incoming.studentPayments,
+      existingTs,
+      incomingTs,
+    ),
     grainMeta: incoming.grainMeta || existing.grainMeta,
     ...(existingPaid && !incomingPaid
       ? {
           paymentStatus: existing.paymentStatus,
-          amountPaid: Math.max(existing.amountPaid || 0, incoming.amountPaid || 0)
+          // N38: same rule as the per-student merge below — a strictly
+          // newer non-zero amount wins over the stale max, so a deliberate
+          // downward correction is not reverted by the peer's older copy.
+          amountPaid: newerPaymentAmountWins(
+            existing.amountPaid || 0,
+            incoming.amountPaid || 0,
+            existingTs,
+            incomingTs,
+          )
         }
       : {})
   };
 }
 
 /**
+ * N38: timestamp of one per-student payment entry — its own paidAt /
+ * updatedAt when present, floored by the lesson record's updatedAt (a
+ * correction bumps the lesson, so the entry cannot be older than the
+ * record that carries it). Entries with no timestamp at all read 0.
+ */
+function paymentEntryTimestamp(entry: Record<string, any>, lessonTs: number): number {
+  return Math.max(getNumericTimestamp(entry?.paidAt ?? entry?.updatedAt), lessonTs);
+}
+
+/**
+ * N38: pick the amountPaid that survives a merge. A strictly newer side
+ * wins — but only with a non-zero amount, so a newer copy that simply
+ * never recorded a payment (amount 0) cannot zero a recorded one. When
+ * neither side is strictly newer, max() is the tie-break (the old rule).
+ */
+function newerPaymentAmountWins(
+  existingAmount: number,
+  incomingAmount: number,
+  existingTs: number,
+  incomingTs: number,
+): number {
+  if (incomingTs > existingTs && incomingAmount > 0) return incomingAmount;
+  if (existingTs > incomingTs && existingAmount > 0) return existingAmount;
+  return Math.max(existingAmount, incomingAmount);
+}
+
+/**
  * Merges per-student payment maps so a paid student stays paid no matter
  * which side recorded it (mirrors pickAuthoritativeLesson's rule): paid
- * wins per student, amountPaid takes the max, other fields prefer the
- * incoming (newer) record and fall back to the existing one.
+ * wins per student, other fields prefer the incoming (newer) record and
+ * fall back to the existing one. N38: amountPaid is NOT an unconditional
+ * max anymore — a strictly newer side's (non-zero) amount wins, so a
+ * deliberate downward correction (1600 → 1200) is not reverted by the
+ * peer's stale 1600 copy; max() survives only as the tie-break when
+ * neither side is strictly newer (per-entry paidAt/updatedAt, floored by
+ * each lesson's updatedAt — see paymentEntryTimestamp).
  */
 function mergeLessonStudentPaymentsPreservingPaid(
   existingPayments: Lesson['studentPayments'],
-  incomingPayments: Lesson['studentPayments']
+  incomingPayments: Lesson['studentPayments'],
+  existingLessonTs = 0,
+  incomingLessonTs = 0,
 ): Lesson['studentPayments'] {
   const existing = existingPayments || {};
   const incoming = incomingPayments || {};
@@ -205,7 +252,12 @@ function mergeLessonStudentPaymentsPreservingPaid(
         ...spIncoming,
         paymentStatus: isPaid ? 'paid' : (spIncoming.paymentStatus || spExisting.paymentStatus || 'pending'),
         status: isPaid ? 'paid' : (spIncoming.status || spExisting.status || 'pending'),
-        amountPaid: Math.max(spExisting.amountPaid || spExisting.amount || 0, spIncoming.amountPaid || spIncoming.amount || 0)
+        amountPaid: newerPaymentAmountWins(
+          spExisting.amountPaid || spExisting.amount || 0,
+          spIncoming.amountPaid || spIncoming.amount || 0,
+          paymentEntryTimestamp(spExisting, existingLessonTs),
+          paymentEntryTimestamp(spIncoming, incomingLessonTs),
+        )
       };
     } else {
       merged[stId] = spIncoming || spExisting;

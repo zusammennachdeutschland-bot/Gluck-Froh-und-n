@@ -890,12 +890,27 @@ export function createMcpServer(clientId: McpClientId): McpServer {
   // ---- Read tools (16) ------------------------------------------------------
 
   /**
+   * N41: redact Egyptian phone numbers inside free-text string values, so
+   * a number typed into a note / description / answer (a key that does not
+   * contain 'phone') cannot leak in full-mode export_backup. wa.me URLs
+   * are redacted whole first — their digits would otherwise survive as a
+   * bare `wa.me/[redacted]` link. Key-name stripping (below) is unchanged.
+   */
+  function redactPhonesFromText(value: string): string {
+    return value
+      .replace(/(?:https?:\/\/)?wa\.me\/[^\s"']+/gi, '[phone-redacted]')
+      .replace(/(?:\+?20|0020|0)?1[0-9]{9}/g, '[phone-redacted]');
+  }
+
+  /**
    * Strip every key containing 'phone' (case-insensitive) at any depth.
    * Command payloads can carry parentPhone (e.g. add_student) and phone
    * numbers must NEVER be returned by a read tool. Arrays are walked too;
-   * primitives pass through unchanged.
+   * string values are also phone-redacted (N41: free text can carry a
+   * number under a non-phone key); other primitives pass through unchanged.
    */
   function stripPhoneKeys(value: unknown): unknown {
+    if (typeof value === 'string') return redactPhonesFromText(value);
     if (Array.isArray(value)) return value.map(stripPhoneKeys);
     if (value !== null && typeof value === 'object') {
       const out: Record<string, unknown> = {};

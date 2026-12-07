@@ -49,6 +49,9 @@ export const FinanceInstallments: React.FC = () => {
       accountId: accId,
       categoryId: inst.categoryId,
       date: todayStr,
+      // N30 (third-pass 2026-12-07): real system marker — the transaction
+      // list must not offer edit/delete on this tx.
+      relatedInstallmentId: freshest.id,
       note: inst.name + ' - ' + _t('قسط رقم', 'Installment #', 'Rate Nr.') + ' ' + (paidCount + 1)
     });
 

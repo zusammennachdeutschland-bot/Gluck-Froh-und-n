@@ -223,8 +223,61 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
     };
   }, [activeTab]);
 
-  // H1: restore one automatic daily snapshot. importBackupFile merges
-  // (newer local records win), exactly like restoring from a file.
+  // N9: auto-snapshot restores used to take no restore point — a
+  // mid-import failure left half-merged live data with no undo. Takes
+  // the same restore point the file-restore paths take (same builder,
+  // IndexedDB + localStorage mirrors). Returns false when the safety net
+  // itself could not be saved, in which case the caller must not restore.
+  const saveRestorePointBeforeAutoRestore = async (): Promise<boolean> => {
+    const fullLessonsSnapshot = (await storage.getItem<Lesson[]>('dl_lessons')) || lessons;
+    const fullPaymentsSnapshot = (await storage.getItem<PaymentRecord[]>('dl_payments')) || payments;
+    const currentSnapshot = buildRestorePointSnapshot({
+      students,
+      groups,
+      lessons: fullLessonsSnapshot,
+      payments: fullPaymentsSnapshot,
+      notifications,
+      certificates,
+      profile,
+      notificationSettings,
+      inspirationSettings,
+      inspirationMessages,
+      todos,
+      hodStudents,
+      hodComplaints,
+      hodActionPlans,
+      hodVisits,
+      schoolNotes,
+      lernstudioSets,
+      financeAccounts,
+      financeCategories,
+      financeTransactions,
+      financeRecurring,
+      financeInstallments,
+      recentlyDeleted
+    });
+    let snapshotSaved = false;
+    try {
+      await storage.setItem('dl_restore_point_snapshot', currentSnapshot);
+      snapshotSaved = true;
+    } catch (storageErr) {
+      console.warn('Storage snapshot notice:', storageErr);
+    }
+    try {
+      localStorage.setItem('dl_restore_point_snapshot', JSON.stringify(currentSnapshot));
+      snapshotSaved = true;
+    } catch (lsErr) {
+      console.error('Failed to save restore point snapshot to localStorage:', lsErr);
+    }
+    setHasRestorePoint(snapshotSaved);
+    return snapshotSaved;
+  };
+
+  // H1: restore one automatic daily snapshot.
+  // N7: importBackupFile merges (newer local records win), so restoring
+  // yesterday's snapshot after today's bad edit could never revert the
+  // edit — the H6 defect, on the auto path. Auto snapshots restore with
+  // the simple restore's replace semantics for lessons/payments.
   const handleRestoreAutoSnapshot = async (date: string) => {
     setRestoringAutoSnapshot(date);
     setAutoTabMsg(null);
@@ -241,7 +294,21 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         });
         return;
       }
-      const ok = await importBackupFile(data);
+      // N9: no restore point, no restore — without it a mid-import
+      // failure would leave half-merged live data with no undo.
+      const restorePointSaved = await saveRestorePointBeforeAutoRestore();
+      if (!restorePointSaved) {
+        setAutoTabMsg({
+          kind: 'err',
+          text: _t(
+            'تعذّر حفظ نقطة الاستعادة — أُلغيت الاستعادة لحماية بياناتك الحالية. حرّر مساحة ثم أعد المحاولة.',
+            'Could not save a restore point — the restore was cancelled to protect your current data. Free up space and try again.',
+            'Wiederherstellungspunkt konnte nicht gespeichert werden — die Wiederherstellung wurde abgebrochen, um Ihre Daten zu schützen.'
+          )
+        });
+        return;
+      }
+      const ok = await importBackupFile(data, { replaceLessonsAndPayments: true });
       if (ok) {
         setAutoTabMsg({
           kind: 'ok',
@@ -252,12 +319,16 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           )
         });
       } else {
+        // N9: importBackupFile writes section by section, so a failure
+        // can leave earlier sections already applied — say so honestly
+        // instead of the old generic "invalid data" message, and point
+        // at the Undo that the restore point above makes possible.
         setAutoTabMsg({
           kind: 'err',
           text: _t(
-            'تعذّرت استعادة النسخة — البيانات غير صالحة.',
-            'Could not restore the snapshot — invalid backup data.',
-            'Sicherung ungültig.'
+            'تعذّرت استعادة النسخة — قد تكون بعض البيانات قد طُبّقت جزئياً. استخدم زر «تراجع» للعودة إلى بياناتك السابقة.',
+            'Could not restore the snapshot — some data may have been partially applied. Use Undo to go back to your previous data.',
+            'Sicherung konnte nicht wiederhergestellt werden — einige Daten wurden möglicherweise teilweise übernommen. Nutzen Sie „Rückgängig“, um zu Ihren vorherigen Daten zurückzukehren.'
           )
         });
       }
@@ -304,6 +375,11 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             `Notfallsicherung teilweise wiederhergestellt — fehlt: ${res.missingKeys.join(', ')}`
           )
         });
+        // N10: some collections DID come back — reload so the app shows
+        // the restored state instead of the pre-restore state. The
+        // message above is shown briefly first so the user sees which
+        // sections are missing.
+        setTimeout(() => window.location.reload(), 2500);
         return;
       }
       window.location.reload();
@@ -816,6 +892,24 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       }
       setHasRestorePoint(snapshotSaved);
 
+      // N8 (review 2026-12-07): the old code proceeded with NO restore
+      // point and NO warning when the snapshot save failed — the
+      // destructive restore then ran with no undo possible, at exactly
+      // the quota-pressure moment a restore is attempted. Abort instead
+      // and say so.
+      if (!snapshotSaved) {
+        setIsSimpleRestoring(false);
+        setSimpleErrorMsg(
+          _t(
+            'تعذّر حفظ نقطة الاستعادة — أُلغيت الاستعادة لحماية بياناتك الحالية. حرّر مساحة ثم أعد المحاولة.',
+            'Could not save a restore point — the restore was cancelled to protect your current data. Free up space and try again.',
+            'Wiederherstellungspunkt konnte nicht gespeichert werden — die Wiederherstellung wurde abgebrochen, um Ihre Daten zu schützen.'
+          )
+        );
+        if (simpleFileInputRef.current) simpleFileInputRef.current.value = '';
+        return;
+      }
+
       // M9/M10: restores the delete tombstones too, and records every
       // section whose rollback write fails instead of swallowing it — the
       // caller reports the failed sections to the user. Returns the failed
@@ -1312,6 +1406,22 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       console.error('Failed to save restore point snapshot to localStorage:', lsErr);
     }
     setHasRestorePoint(snapshotSaved);
+
+    // N8 (review 2026-12-07): same as the simple path — abort when the
+    // restore point could not be saved instead of running a destructive
+    // restore with no undo.
+    if (!snapshotSaved) {
+      setIsRestoring(false);
+      setRestoreProgress(0);
+      setRestoreSuccessMsg(
+        _t(
+          '❌ تعذّر حفظ نقطة الاستعادة — أُلغيت الاستعادة لحماية بياناتك الحالية. حرّر مساحة ثم أعد المحاولة.',
+          '❌ Could not save a restore point — the restore was cancelled to protect your current data. Free up space and try again.',
+          '❌ Wiederherstellungspunkt konnte nicht gespeichert werden — die Wiederherstellung wurde abgebrochen, um Ihre Daten zu schützen.'
+        )
+      );
+      return;
+    }
     setRestoreProgress(30);
 
     setTimeout(async () => {

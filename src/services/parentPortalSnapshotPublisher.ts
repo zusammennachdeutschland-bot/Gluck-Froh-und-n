@@ -71,7 +71,6 @@ import {
   buildDailymotionEmbedUrl,
   collectLessonGrainRecordingIds,
   getCompleteProviderUrls,
-  getLessonSnapshotRecordingGrainId,
   getProviderMirror,
   isGrainHostUrl,
   loadRecordingMirrors,
@@ -891,59 +890,103 @@ export function buildParentPortalSnapshotForStudent(
     // reaches them either.
     if (l.status === 'cancelled') continue;
     if (isLessonBeforeStudentJoinedGroup(l, student)) continue;
-    const rawUrl = String(
-      l.report?.recordingLink || l.report?.recordingLink2 || (l as any).recordingLink || ''
-    ).trim();
-    if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) continue;
-    // Grain -> YouTube / Dailymotion mirror (2026-12-05): a complete
-    // mirror swaps the 30-day Grain link for the permanent provider
-    // link; without one the Grain URL stays (fallback). The swap only
-    // applies to the slot's own matched Grain recording — see
-    // resolveRecordingUrlWithMirror. Each entry also carries the
-    // per-provider URLs (youtubeUrl / dailymotionUrl / telegramUrl), the raw Grain URL
-    // (grainUrl), and the Dailymotion embed URL when the runner has
-    // stored a player id — the portal shows a Server button per
-    // provider and hides the Grain button once any mirror is complete.
-    const grainRef = getLessonSnapshotRecordingGrainId(l);
-    const mirror = grainRef ? recordingMirrors?.get(grainRef.grainRecordingId) : undefined;
-    const providerUrls = mirror ? getCompleteProviderUrls(mirror) : {};
-    const dmMirror = mirror ? getProviderMirror(mirror, 'dailymotion') : null;
-    // The embed needs the k-private id: prefer the stored privateId,
-    // else take it from the Dailymotion watch URL (/video/<k-id>).
-    const dmPrivateId =
-      dmMirror?.privateId ||
-      (providerUrls.dailymotion
-        ? providerUrls.dailymotion.split('/video/')[1]?.split(/[?#/]/)[0] || ''
-        : '');
-    const dailymotionEmbedUrl =
-      dmMirror && dailymotionPlayerId
-        ? buildDailymotionEmbedUrl(dailymotionPlayerId, dmPrivateId)
-        : '';
-    const url = resolveRecordingUrlWithMirror({
-      currentUrl: rawUrl,
-      grainRecordingUrl: grainRef?.grainRecordingUrl,
-      grainRecordingId: grainRef?.grainRecordingId,
-      mirrors: recordingMirrors,
-      primaryProvider: mirrorPrimaryProvider
-    });
-    recordings.push({
-      date: l.date,
-      title: String(l.title || group?.name || 'Lektion'),
-      url,
-      // R1-13 (2026-12-06): the Grain id lets the server DTO resolve
-      // the CURRENT mirror state live at portal-request time, so a
-      // mirror completed by the runner reaches parents without waiting
-      // for the next teacher save/cancel publish.
-      ...(grainRef ? { grainRecordingId: grainRef.grainRecordingId } : {}),
-      grainUrl: isGrainHostUrl(rawUrl) ? rawUrl : grainRef?.grainRecordingUrl || '',
-      ...(providerUrls.youtube ? { youtubeUrl: providerUrls.youtube } : {}),
-      ...(providerUrls.dailymotion ? { dailymotionUrl: providerUrls.dailymotion } : {}),
-      ...(providerUrls.telegram ? { telegramUrl: providerUrls.telegram } : {}),
-      ...(dailymotionEmbedUrl ? { dailymotionEmbedUrl } : {})
-    });
-    // R1-28 (2026-12-06): the portal used to cap recordings at 5 with
-    // no way to see the rest — the snapshot carries 20 now (the DTO
-    // and the portal page cap at 20 too, with a show-all toggle).
+    // N5 (third-pass review 2026-12-07): one entry per recording slot.
+    // The old loop picked ONE url per lesson (recordingLink, else
+    // recordingLink2 as a fallback), so part 2 — the last ~20 min of
+    // every 60-min Zoom lesson — never reached parents even though its
+    // mirrors exist. Each slot gets its own entry, its own Grain id and
+    // its own mirror resolution; part 2's title carries "— الجزء الثاني".
+    // Same slot rule as getLessonSnapshotRecordingGrainIds in
+    // recordingMirrorCore (used by collectStudentSnapshotMirrorIds for
+    // the one-shot prefetch) — keep the two in agreement.
+    const slots: Array<{
+      url: string;
+      grainRecordingId: string;
+      grainRecordingUrl: string;
+      slot: 'part1' | 'part2';
+    }> = [];
+    const url1 = String(l.report?.recordingLink || (l as any).recordingLink || '').trim();
+    if (url1) {
+      slots.push({
+        url: url1,
+        grainRecordingId: String(l.grainMeta?.recordingId || '').trim(),
+        grainRecordingUrl: String(l.grainMeta?.recordingUrl || '').trim(),
+        slot: 'part1'
+      });
+    }
+    const url2 = String(l.report?.recordingLink2 || l.grainMeta?.recordingUrlPart2 || '').trim();
+    if (url2 && url2 !== url1) {
+      slots.push({
+        url: url2,
+        grainRecordingId: String(l.grainMeta?.recordingIdPart2 || '').trim(),
+        grainRecordingUrl: String(l.grainMeta?.recordingUrlPart2 || '').trim(),
+        slot: 'part2'
+      });
+    }
+    for (const slot of slots) {
+      const rawUrl = slot.url;
+      if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) continue;
+      // Grain -> YouTube / Dailymotion mirror (2026-12-05): a complete
+      // mirror swaps the 30-day Grain link for the permanent provider
+      // link; without one the Grain URL stays (fallback). The swap only
+      // applies to the slot's own matched Grain recording — see
+      // resolveRecordingUrlWithMirror. Each entry also carries the
+      // per-provider URLs (youtubeUrl / dailymotionUrl / telegramUrl), the raw Grain URL
+      // (grainUrl), and the Dailymotion embed URL when the runner has
+      // stored a player id — the portal shows a Server button per
+      // provider and hides the Grain button once any mirror is complete.
+      const grainRef = slot.grainRecordingId
+        ? {
+            grainRecordingId: slot.grainRecordingId,
+            grainRecordingUrl: slot.grainRecordingUrl,
+            slot: slot.slot
+          }
+        : null;
+      const mirror = grainRef ? recordingMirrors?.get(grainRef.grainRecordingId) : undefined;
+      const providerUrls = mirror ? getCompleteProviderUrls(mirror) : {};
+      const dmMirror = mirror ? getProviderMirror(mirror, 'dailymotion') : null;
+      // The embed needs the k-private id: prefer the stored privateId,
+      // else take it from the Dailymotion watch URL (/video/<k-id>).
+      const dmPrivateId =
+        dmMirror?.privateId ||
+        (providerUrls.dailymotion
+          ? providerUrls.dailymotion.split('/video/')[1]?.split(/[?#/]/)[0] || ''
+          : '');
+      const dailymotionEmbedUrl =
+        dmMirror && dailymotionPlayerId
+          ? buildDailymotionEmbedUrl(dailymotionPlayerId, dmPrivateId)
+          : '';
+      const url = resolveRecordingUrlWithMirror({
+        currentUrl: rawUrl,
+        grainRecordingUrl: grainRef?.grainRecordingUrl,
+        grainRecordingId: grainRef?.grainRecordingId,
+        mirrors: recordingMirrors,
+        primaryProvider: mirrorPrimaryProvider
+      });
+      recordings.push({
+        date: l.date,
+        title:
+          slot.slot === 'part2'
+            ? `${String(l.title || group?.name || 'Lektion')} — الجزء الثاني`
+            : String(l.title || group?.name || 'Lektion'),
+        url,
+        // R1-13 (2026-12-06): the Grain id lets the server DTO resolve
+        // the CURRENT mirror state live at portal-request time, so a
+        // mirror completed by the runner reaches parents without waiting
+        // for the next teacher save/cancel publish.
+        ...(grainRef ? { grainRecordingId: grainRef.grainRecordingId } : {}),
+        grainUrl: isGrainHostUrl(rawUrl) ? rawUrl : grainRef?.grainRecordingUrl || '',
+        ...(providerUrls.youtube ? { youtubeUrl: providerUrls.youtube } : {}),
+        ...(providerUrls.dailymotion ? { dailymotionUrl: providerUrls.dailymotion } : {}),
+        ...(providerUrls.telegram ? { telegramUrl: providerUrls.telegram } : {}),
+        ...(dailymotionEmbedUrl ? { dailymotionEmbedUrl } : {})
+      });
+      // R1-28 (2026-12-06): the portal used to cap recordings at 5 with
+      // no way to see the rest — the snapshot carries 20 now (the DTO
+      // and the portal page cap at 20 too, with a show-all toggle).
+      // The cap counts entries, so a two-part lesson takes two slots.
+      if (recordings.length >= 20) break;
+    }
     if (recordings.length >= 20) break;
   }
 
@@ -985,8 +1028,9 @@ export function buildParentPortalSnapshotForStudent(
  * Grain ids the snapshot for this student could actually swap (<=20
  * one-shot reads): the first 20 lessons, newest-first, that pass the
  * same filters as the recordings loop above (not cancelled, not before
- * the student joined, carrying a recording URL). One id per lesson —
- * the slot the loop itself would pick.
+ * the student joined, carrying a recording URL). Up to two ids per
+ * lesson (part 1 + part 2, N5) — the slots the loop itself would pick —
+ * so a part-2 mirror is prefetched for the one-shot publish too.
  */
 function collectStudentSnapshotMirrorIds(student: Student, lessons: Lesson[]): string[] {
   const studentLessons = (lessons || []).filter(

@@ -35,7 +35,13 @@ const STORAGE_KEYS = [
   'hod_complaints',
   'hod_student_action_plans',
   'hod_visit_records',
-  'dl_lernstudio_sets'
+  'dl_lernstudio_sets',
+  // N26/N27 (review 2026-12-07): the pruned-lesson tombstones and the
+  // downloaded-files registry used to live in localStorage only — migrate
+  // any legacy localStorage copy into IndexedDB like the other keys.
+  'dl_pruned_lesson_ids',
+  'gluck_pruned_lesson_ids',
+  'gluck_downloaded_files_registry_v1'
 ];
 
 // M14: a legacy value that fails to parse is quarantined (raw bytes kept
@@ -47,6 +53,32 @@ export const MIGRATION_FAILED_KEYS_KEY = 'dl_migration_v2_failed_keys';
 
 export function quarantineKeyFor(key: string): string {
   return `${MIGRATION_QUARANTINE_KEY_PREFIX}${key}`;
+}
+
+/**
+ * N24 (review 2026-12-07): readers for the Data Health Center — the
+ * failed-keys list and the quarantined raw bytes had no reader anywhere,
+ * so a collection that failed to migrate ran on empty/default data
+ * indefinitely with no way to see or recover it in-app. The failed-keys
+ * list IS the quarantine list (every failed key is quarantined).
+ */
+export async function getMigrationFailedKeys(): Promise<string[]> {
+  try {
+    const value = await storage.getItem<string[]>(MIGRATION_FAILED_KEYS_KEY);
+    return Array.isArray(value) ? value.filter((k) => typeof k === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Raw quarantined bytes for one failed key (null when there is none). */
+export async function getQuarantinedRawValue(key: string): Promise<string | null> {
+  try {
+    const value = await storage.getItem<string>(quarantineKeyFor(key));
+    return typeof value === 'string' ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
@@ -72,9 +104,25 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
 
     console.log('Starting migration from localStorage to IndexedDB...');
 
+    // N24 (review 2026-12-07): the retry used to re-write EVERY key from
+    // localStorage on each launch — where a key's localStorage mirror was
+    // stale (e.g. a quota-failed mirror write left the old value while
+    // IndexedDB held the newer one), the retry clobbered the newer
+    // IndexedDB value with the stale localStorage value, every launch,
+    // forever. Retry ONLY the keys that failed last time; keys that
+    // migrated cleanly are never touched again.
+    const previouslyFailed = await getMigrationFailedKeys();
+    const keysToMigrate =
+      previouslyFailed.length > 0
+        ? previouslyFailed.filter((k) => STORAGE_KEYS.includes(k))
+        : STORAGE_KEYS;
+    if (previouslyFailed.length > 0) {
+      console.log(`Retrying migration for ${keysToMigrate.length} previously-failed key(s):`, keysToMigrate);
+    }
+
     const failedKeys: string[] = [];
 
-    for (const key of STORAGE_KEYS) {
+    for (const key of keysToMigrate) {
       const value = window.localStorage.getItem(key);
       if (value !== null) {
         try {
@@ -106,8 +154,8 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
 
     if (failedKeys.length > 0) {
       // Migration is incomplete: record which keys failed and do NOT set
-      // dl_migrated_v2, so the next app launch retries them. Keys that
-      // migrated cleanly are simply re-written (idempotent) on retry.
+      // dl_migrated_v2, so the next app launch retries them — only the
+      // failed keys (N24), never the ones that already migrated.
       try {
         await storage.setItem(MIGRATION_FAILED_KEYS_KEY, failedKeys);
       } catch {}

@@ -785,9 +785,31 @@ export const isSameLessonTarget = (l1: any, l2: any, students?: any[], studentsB
   return false;
 };
 
+/**
+ * R1-7 / N22 (third pass): effective online-ness — a GROUP lesson is online
+ * only when BOTH the lesson and its group are online. A lesson mistyped
+ * 'online' for an offline group (e.g. created before the quick-start modal
+ * learned the group's type) must never show Grain/Zoom UI. A genuinely
+ * online 1-on-1 (a studentId is set, even for a student of an offline
+ * group) keeps it. Single source of truth for every surface that gates
+ * Zoom UI on a lesson (LessonControlModal, timeline, reminder modal,
+ * dispatch queue, queue message builders, tomorrow widget).
+ */
+export const isEffectivelyOnlineLesson = (lesson: any, targetGroup?: any): boolean => {
+  if (!lesson) return false;
+  const isUntargetedGroupLesson = Boolean(lesson.groupId && !lesson.studentId);
+  return lesson.type === 'online' && !(isUntargetedGroupLesson && targetGroup?.type === 'offline');
+};
+
 export const areDuplicateLessons = (l1: any, l2: any, students?: any[], studentsById?: Map<string, any>): boolean => {
   if (!l1 || !l2 || l1.id === l2.id) return false;
   if (l1.deleted || l2.deleted) return false;
+  // N6 (third pass): a cancelled lesson must never be the authoritative twin
+  // of a live lesson. A lesson re-created at a slot occupied by a cancelled
+  // lesson is a new lesson, not a duplicate of the cancelled one — otherwise
+  // the creation write's own dedupe keeps the cancelled record and destroys
+  // the new lesson. Two cancelled lessons at one slot still dedupe.
+  if ((l1.status === 'cancelled') !== (l2.status === 'cancelled')) return false;
   if (l1.date !== l2.date) return false;
 
   if (!isSameLessonTarget(l1, l2, students, studentsById)) return false;

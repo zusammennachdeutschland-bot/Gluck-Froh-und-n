@@ -2948,8 +2948,11 @@ async function runGrainIntegrationTests() {
       modalSrc.includes("isEffectivelyOnline && selectedLesson.status !== 'cancelled'"),
       'GrainTitlePicker is only rendered for non-cancelled online lessons'
     );
+    // N22 (third pass): the rule moved into the shared helper in
+    // lessonUtils.ts — the modal calls it, the helper keeps the rule.
     assert.ok(
-      modalSrc.includes("selectedLesson.type === 'online' && !(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
+      modalSrc.includes('isEffectivelyOnlineLesson(selectedLesson, targetGroup)') &&
+        fs.readFileSync(path.resolve(process.cwd(), 'src/utils/lessonUtils.ts'), 'utf8').includes("lesson.type === 'online' && !(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
       'isEffectivelyOnline still requires an online lesson type'
     );
     const pickerSrc = fs.readFileSync(

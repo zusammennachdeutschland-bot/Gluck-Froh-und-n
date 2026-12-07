@@ -130,13 +130,24 @@ check('R1-7.6: LessonControl hides Grain/Zoom for a mistyped online lesson of an
     path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'components', 'LessonControlModal.tsx'),
     'utf8'
   );
+  // N22 (third pass): the rule moved into the shared helper in
+  // lessonUtils.ts — the pin now asserts the helper call in the modal
+  // AND the rule itself in the helper, instead of the old inline form.
+  const lessonUtilsSrc = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'utils', 'lessonUtils.ts'),
+    'utf8'
+  );
   assert.ok(
     lcmSrc.includes('const isEffectivelyOnline'),
     'R1-7: LessonControl must compute effective online-ness'
   );
   assert.ok(
-    lcmSrc.includes("!(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
-    'R1-7: a group lesson of an offline group is never effectively online'
+    lcmSrc.includes('isEffectivelyOnlineLesson(selectedLesson, targetGroup)'),
+    'R1-7/N22: LessonControl must compute effective online-ness from the shared helper'
+  );
+  assert.ok(
+    lessonUtilsSrc.includes("!(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
+    'R1-7/N22: the shared helper keeps the rule — a group lesson of an offline group is never effectively online'
   );
   assert.ok(
     lcmSrc.includes('const canonicalZoomStatus = isEffectivelyOnline'),

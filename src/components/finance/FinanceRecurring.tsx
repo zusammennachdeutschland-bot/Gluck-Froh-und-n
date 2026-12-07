@@ -6,6 +6,68 @@ import { AddFinanceRecurringModal } from './modals/AddFinanceRecurringModal';
 import { parseLocalDate, formatLocalDate } from '../../utils/timeUtils';
 import { resolveFinanceAccountId } from '../../services/financeService';
 
+export interface RecurringCatchUpResult {
+  /** First due date after today (the schedule's new nextDueDate). */
+  nextDueDate: string;
+  /** Overdue periods stepped past without billing — all due dates on/before
+   * today except the most recent one, which is the period this payment covers. */
+  skippedPeriods: { dueDate: string; amount: number }[];
+}
+
+/**
+ * N32 (third-pass 2026-12-07): step a recurring bill's due date forward
+ * past today (M40 behaviour) AND report which overdue periods the step
+ * skipped, so they can be recorded as skipped instead of silently
+ * forgiven. Pure: unit-tested in src/tests/thirdPassFinanceW2.test.ts.
+ */
+export const computeRecurringCatchUp = (
+  baseDueStr: string,
+  todayStr: string,
+  frequency: FinanceRecurringType['frequency'],
+  amount: number
+): RecurringCatchUpResult => {
+  const baseDate = parseLocalDate(baseDueStr);
+  const dayOfMonth = baseDate.getDate();
+  const todayMidnight = parseLocalDate(todayStr);
+
+  const advanceOnce = (d: Date): Date => {
+    const next = new Date(d);
+    if (frequency === 'daily') {
+      next.setDate(next.getDate() + 1);
+    } else if (frequency === 'monthly') {
+      const targetMonth = next.getMonth() + 1;
+      const targetYear = next.getFullYear() + Math.floor(targetMonth / 12);
+      const month = ((targetMonth % 12) + 12) % 12;
+      const lastDay = new Date(targetYear, month + 1, 0).getDate();
+      return new Date(targetYear, month, Math.min(dayOfMonth, lastDay));
+    } else if (frequency === 'weekly') {
+      next.setDate(next.getDate() + 7);
+    } else if (frequency === 'yearly') {
+      next.setFullYear(next.getFullYear() + 1);
+    } else {
+      next.setDate(next.getDate() + 1);
+    }
+    return next;
+  };
+
+  const overdueDates: string[] = [];
+  let nextDue = new Date(baseDate);
+  let steps = 0;
+  while (nextDue <= todayMidnight && steps < 1200) {
+    overdueDates.push(formatLocalDate(nextDue));
+    nextDue = advanceOnce(nextDue);
+    steps++;
+  }
+  if (nextDue <= todayMidnight) {
+    nextDue = advanceOnce(todayMidnight);
+  }
+
+  return {
+    nextDueDate: formatLocalDate(nextDue),
+    skippedPeriods: overdueDates.slice(0, -1).map(dueDate => ({ dueDate, amount }))
+  };
+};
+
 export const FinanceRecurring: React.FC = () => {
   const { 
     _t, financeRecurring, financeAccounts, financeCategories, 
@@ -42,6 +104,9 @@ export const FinanceRecurring: React.FC = () => {
       accountId: accId,
       categoryId: rec.categoryId,
       date: todayStr,
+      // N30 (third-pass 2026-12-07): real system marker — the transaction
+      // list must not offer edit/delete on this tx.
+      relatedRecurringId: rec.id,
       note: rec.name + ' - ' + _t('دفع متكرر', 'Recurring Payment', 'Wiederkehrende Zahlung')
     });
 
@@ -51,45 +116,18 @@ export const FinanceRecurring: React.FC = () => {
     // after payment. Capped at 1200 steps; if still past, anchor on today
     // + one period. The monthly step clamps to the target month's last day
     // (Jan 31 → Feb 28 → Mar 31) instead of overflowing.
+    // N32 (third-pass 2026-12-07): the periods stepped past are recorded
+    // as skipped on the bill — one payment settles the most recent period
+    // only; the missed ones are NOT silently forgiven.
     const baseDueStr = freshest.nextDueDate || freshest.startDate || todayStr;
-    const baseDate = parseLocalDate(baseDueStr);
-    const dayOfMonth = baseDate.getDate();
-    const todayMidnight = new Date();
-    todayMidnight.setHours(0, 0, 0, 0);
-
-    const advanceOnce = (d: Date): Date => {
-      const next = new Date(d);
-      if (rec.frequency === 'daily') {
-        next.setDate(next.getDate() + 1);
-      } else if (rec.frequency === 'monthly') {
-        const targetMonth = next.getMonth() + 1;
-        const targetYear = next.getFullYear() + Math.floor(targetMonth / 12);
-        const month = ((targetMonth % 12) + 12) % 12;
-        const lastDay = new Date(targetYear, month + 1, 0).getDate();
-        return new Date(targetYear, month, Math.min(dayOfMonth, lastDay));
-      } else if (rec.frequency === 'weekly') {
-        next.setDate(next.getDate() + 7);
-      } else if (rec.frequency === 'yearly') {
-        next.setFullYear(next.getFullYear() + 1);
-      } else {
-        next.setDate(next.getDate() + 1);
-      }
-      return next;
-    };
-
-    let nextDue = new Date(baseDate);
-    let steps = 0;
-    while (nextDue <= todayMidnight && steps < 1200) {
-      nextDue = advanceOnce(nextDue);
-      steps++;
-    }
-    if (nextDue <= todayMidnight) {
-      nextDue = advanceOnce(todayMidnight);
-    }
+    const { nextDueDate, skippedPeriods } = computeRecurringCatchUp(baseDueStr, todayStr, rec.frequency, rec.amount);
 
     updateFinanceRecurring(rec.id, {
       lastPaidDate: todayStr,
-      nextDueDate: formatLocalDate(nextDue)
+      nextDueDate,
+      ...(skippedPeriods.length > 0
+        ? { skippedPeriods: [...(freshest.skippedPeriods || []), ...skippedPeriods] }
+        : {})
     });
 
     setPayingId(null);
@@ -285,6 +323,12 @@ export const FinanceRecurring: React.FC = () => {
                     <Wallet className="w-3 h-3" />
                     <span className="truncate max-w-[100px]">{acc?.name || _t('محذوف', 'Deleted', 'Gelöscht')}</span>
                   </div>
+                  {/* N32: skipped overdue periods stay visible on the bill instead of vanishing. */}
+                  {rec.skippedPeriods && rec.skippedPeriods.length > 0 && (
+                    <span className="text-amber-600 dark:text-amber-400 font-bold">
+                      {_t(`تم تخطي ${rec.skippedPeriods.length} فترات متأخرة`, `${rec.skippedPeriods.length} overdue periods skipped`, `${rec.skippedPeriods.length} überfällige Zeiträume übersprungen`)}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1">

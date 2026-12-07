@@ -169,8 +169,15 @@ export const FinanceView: React.FC = () => {
           // M39: resume from the last processed date (see processedThrough
           // above). Uncapped runs process through today, so this equals
           // todayStr exactly as before.
-          updates.lastCompoundedDate = processedThrough ? formatLocalDate(processedThrough) : todayStr;
-          needsUpdate = true;
+          // N13 (third-pass 2026-12-07): advance the marker ONLY when at
+          // least one day was actually processed. When the shared cap is
+          // exhausted by the contributions loop, this loop runs zero
+          // iterations (processedThrough stays null) and stamping today
+          // would skip the unprocessed returns forever.
+          if (processedThrough) {
+            updates.lastCompoundedDate = formatLocalDate(processedThrough);
+            needsUpdate = true;
+          }
         }
       }
       

@@ -91,7 +91,7 @@ SNAPSHOTS_COLLECTION = "parent_portal_snapshots"
 CAIRO_TZ = ZoneInfo("Africa/Cairo")
 
 LIST_WINDOW_HOURS = 48          # Grain list window (same as the YT mirror)
-SEED_WINDOW_DAYS = 7            # mirror docs this old without Telegram are re-queued
+SEED_WINDOW_DAYS = 30           # mirror docs this old without Telegram are re-queued (N43: Grain retains recordings 30 days, so a held/failed recording must stay retryable until its Grain source expires — the old 7-day window froze held/failed/uploading chips forever)
 SESSION_GRACE_MINUTES = 5       # a finished session must be >= 5 min old
 SLOT_TOLERANCE_MINUTES = 15     # a recording may start this far off its published slot
 MIRROR_SINCE_ENV = "TELEGRAM_MIRROR_SINCE"  # optional ISO pilot floor (see docstring)
@@ -650,13 +650,17 @@ def detect_part(recording: Recording, siblings: list[Recording]) -> int:
     plus the Grain title's own part marker, which is authoritative when
     present (the marker survives even when a part 2 runs longer than
     30 min, which would fool the duration fallback).
-    Marker present: it decides. Siblings present: earlier start = part 1,
-    later = part 2. No siblings: duration >= 30 min = part 1, < 30 min
-    = part 2."""
+    Marker present: it decides (except with 3+ siblings — see N44).
+    Siblings present: numbered 1..n by start order. No siblings:
+    duration >= 30 min = part 1, < 30 min = part 2."""
     marker = parse_part_marker(recording.title)
-    if marker in (1, 2):
-        return marker
     group = [r for r in [recording, *siblings] if r]
+    # N44 (third-pass review 2026-12-07): the marker only expresses
+    # part 1/2, so with 3+ siblings start order decides — a third
+    # segment seeded from a video titled "— الجزء الثاني" by the old
+    # 2-only rule would otherwise stay mislabelled part 2.
+    if marker in (1, 2) and len(group) < 3:
+        return marker
     if len(group) >= 2:
         def start_ms(r: Recording) -> float:
             try:
@@ -666,7 +670,7 @@ def detect_part(recording: Recording, siblings: list[Recording]) -> int:
             except ValueError:
                 return 0.0
         ordered = sorted(group, key=start_ms)
-        return 1 if ordered[0].id == recording.id else 2
+        return next(i + 1 for i, r in enumerate(ordered) if r.id == recording.id)
     return 1 if (recording.duration_seconds or 0) >= PART_1_MIN_SECONDS else 2
 
 
@@ -918,7 +922,7 @@ class MirrorStore:
         self.db.collection(MIRRORS_COLLECTION).document(grain_id).set(doc, merge=True)
 
     def list_recent_mirrors(self, limit: int = 200) -> list[dict]:
-        """Newest mirror docs first (for the 7-day seed: recordings that
+        """Newest mirror docs first (for the 30-day seed: recordings that
         aged out of the 48h Grain list window before their Telegram turn)."""
         docs = (
             self.db.collection(MIRRORS_COLLECTION)
@@ -1452,15 +1456,18 @@ class TelegramMirrorRunner:
             after = after_dt.isoformat()
             listed = self.grain.list_recordings(after)
             candidates = list(listed)
-            # Seed: mirror docs (last 7 days) that still lack Telegram —
-            # covers recordings that aged out of the 48h list window.
-            # The floor bounds the seed too, so Dec-3 recordings never
-            # re-enter through it (start_dt < max(cutoff, floor)).
+            # Seed: mirror docs (last 30 days — Grain's retention) that
+            # still lack Telegram — covers recordings that aged out of the
+            # 48h list window. The seed reads up to 1000 docs (N43): at
+            # ~26 recordings/day a 30-day window holds ~780 docs, so the
+            # old 200-doc read truncated the oldest docs out of the seed
+            # early. The floor bounds the seed too, so Dec-3 recordings
+            # never re-enter through it (start_dt < max(cutoff, floor)).
             seen = {r.id for r in candidates}
             cutoff = now - timedelta(days=SEED_WINDOW_DAYS)
             if floor is not None and floor > cutoff:
                 cutoff = floor
-            for doc in self.store.list_recent_mirrors(limit=200):
+            for doc in self.store.list_recent_mirrors(limit=1000):
                 gid = str(doc.get("_id") or doc.get("grainRecordingId") or "")
                 if not gid or gid in seen:
                     continue

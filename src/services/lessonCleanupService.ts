@@ -6,6 +6,14 @@ import { calculateStudentDueBannerTotals } from './financeService';
 import { storage } from './storageService';
 
 export const PRUNED_LESSON_IDS_KEY = 'gluck_pruned_lesson_ids';
+/**
+ * N26 (review 2026-12-07): the storage-service key for the same
+ * tombstone set. performBackup reads this key through the storage
+ * service (IndexedDB-first) and importBackupFile writes it the same way,
+ * so this is the canonical key — the legacy localStorage key above is
+ * kept as a read fallback and a synchronous mirror.
+ */
+export const PRUNED_LESSON_IDS_STORAGE_KEY = 'dl_pruned_lesson_ids';
 export const PRUNED_LESSONS_BACKUP_KEY = 'gluck_pruned_lessons_archive';
 export const LAST_CLEANUP_DATE_KEY = 'gluck_last_auto_cleanup_date';
 export const FUTURE_TOMBSTONE_REPAIR_FLAG_KEY = 'dl_future_tombstone_repair_v2';
@@ -67,18 +75,61 @@ export function formatLocalDateStr(d: Date): string {
   return `${year}-${month}-${day}`;
 }
 
+function readPrunedIdsFromLocalStorageKey(key: string): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return new Set(Array.isArray(arr) ? arr.filter((id) => typeof id === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
 /**
  * Get the set of IDs that have been explicitly pruned so they are never re-imported or resurrected.
+ * N26 (review 2026-12-07): the tombstones used to live in two stores
+ * that diverged — cleanup wrote only raw localStorage
+ * (gluck_pruned_lesson_ids) while performBackup read the same key through
+ * the storage service (dl_pruned_lesson_ids, IndexedDB-first), so backups
+ * silently carried the stale set once an import had written a non-empty
+ * IndexedDB copy. Readers stay synchronous (the call sites are sync),
+ * so this unions both localStorage copies: the storage-service key
+ * (which storage.setItem mirrors to localStorage) and the legacy key.
  */
 export function getPrunedLessonIds(): Set<string> {
   if (typeof window === 'undefined') return new Set();
+  const merged = new Set<string>();
+  for (const id of readPrunedIdsFromLocalStorageKey(PRUNED_LESSON_IDS_STORAGE_KEY)) merged.add(id);
+  for (const id of readPrunedIdsFromLocalStorageKey(PRUNED_LESSON_IDS_KEY)) merged.add(id);
+  return merged;
+}
+
+/**
+ * Single write path for the tombstone set: synchronous localStorage
+ * writes first (synchronous readers must see the new ids immediately),
+ * then the durable IndexedDB copy through the storage service so
+ * performBackup (IndexedDB-first) and the legacy localStorage readers
+ * can never diverge again. The storage write is fire-and-forget — the
+ * localStorage mirrors are already durable for this tick.
+ */
+function writePrunedLessonIds(next: Set<string>): void {
+  const arr = Array.from(next);
   try {
-    const raw = localStorage.getItem(PRUNED_LESSON_IDS_KEY);
-    if (!raw) return new Set();
-    const arr = JSON.parse(raw);
-    return new Set(Array.isArray(arr) ? arr : []);
+    localStorage.setItem(PRUNED_LESSON_IDS_STORAGE_KEY, JSON.stringify(arr));
   } catch {
-    return new Set();
+    // Ignore storage quota — the IndexedDB write below may still land.
+  }
+  try {
+    localStorage.setItem(PRUNED_LESSON_IDS_KEY, JSON.stringify(arr));
+  } catch {
+    // Ignore storage quota
+  }
+  try {
+    void storage.setItem(PRUNED_LESSON_IDS_STORAGE_KEY, arr).catch(() => {});
+  } catch {
+    // Ignore storage errors — the localStorage mirrors already hold the set.
   }
 }
 
@@ -87,23 +138,15 @@ export function getPrunedLessonIds(): Set<string> {
  */
 export function addPrunedLessonIds(ids: string[]): void {
   if (typeof window === 'undefined' || ids.length === 0) return;
-  try {
-    const current = getPrunedLessonIds();
-    ids.forEach((id) => current.add(id));
-    localStorage.setItem(PRUNED_LESSON_IDS_KEY, JSON.stringify(Array.from(current)));
-  } catch {
-    // Ignore storage quota
-  }
+  const current = getPrunedLessonIds();
+  ids.forEach((id) => current.add(id));
+  writePrunedLessonIds(current);
 }
 
 export function setPrunedLessonIds(ids: Iterable<string>): void {
   if (typeof window === 'undefined') return;
-  try {
-    const unique = Array.from(new Set(Array.from(ids).filter(Boolean)));
-    localStorage.setItem(PRUNED_LESSON_IDS_KEY, JSON.stringify(unique));
-  } catch {
-    // Ignore storage quota
-  }
+  const unique = new Set(Array.from(ids).filter(Boolean));
+  writePrunedLessonIds(unique);
 }
 
 /**

@@ -10,6 +10,16 @@ export interface SyncOutgoingEvent {
 
 const OUTGOING_EVENTS_KEY = 'dl_sync_outgoing_events';
 
+/**
+ * N39: the outgoing queue is bounded — events older than 30 days are
+ * dropped, the queue keeps at most the newest 200 events, and a repeated
+ * `session_cancelled` for the same lesson replaces (never duplicates) the
+ * pending one. Without this, events for a peer that never acks ride along
+ * on every outbound delta forever and the stored value grows unbounded.
+ */
+export const SYNC_EVENT_QUEUE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+export const SYNC_EVENT_QUEUE_MAX_EVENTS = 200;
+
 class SyncEventQueue {
   private events: SyncOutgoingEvent[] = [];
   private loaded: boolean = false;
@@ -25,10 +35,37 @@ class SyncEventQueue {
       console.warn('[SyncEventQueue] Failed to load outgoing events:', err);
     }
     this.loaded = true;
+    // N39: drop expired / over-cap events found on disk, and persist the
+    // trimmed queue so the stored value shrinks instead of growing back.
+    if (this.prune()) {
+      await this.save();
+    }
+  }
+
+  /**
+   * N39: expiry + cap, applied in memory. Returns true when anything was
+   * dropped. Keeps the newest events (array order is enqueue order, so the
+   * tail is the newest); expired events are dropped wherever they sit.
+   */
+  private prune(): boolean {
+    const cutoff = Date.now() - SYNC_EVENT_QUEUE_MAX_AGE_MS;
+    const before = this.events.length;
+    const fresh = this.events.filter((e) => (e?.timestamp || 0) >= cutoff);
+    this.events = fresh.length > SYNC_EVENT_QUEUE_MAX_EVENTS
+      ? fresh.slice(fresh.length - SYNC_EVENT_QUEUE_MAX_EVENTS)
+      : fresh;
+    return this.events.length !== before;
   }
 
   public async enqueue(type: string, payload: any, deviceId: string = 'local'): Promise<SyncOutgoingEvent> {
     await this.ensureLoaded();
+    // N39: dedup — cancelling the same lesson twice must not enqueue two
+    // `session_cancelled` events; the fresh one replaces the pending one.
+    if (type === 'session_cancelled' && payload && typeof payload.lessonId === 'string') {
+      this.events = this.events.filter(
+        (e) => !(e.type === 'session_cancelled' && e.payload?.lessonId === payload.lessonId),
+      );
+    }
     const event: SyncOutgoingEvent = {
       id: 'evt_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
       type,
@@ -37,6 +74,7 @@ class SyncEventQueue {
       deviceId
     };
     this.events.push(event);
+    this.prune();
     await this.save();
     return event;
   }

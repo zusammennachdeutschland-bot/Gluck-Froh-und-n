@@ -487,8 +487,11 @@ check('LRC-2: Zoom-link field never shown for offline lessons', () => {
       modalSrc.includes('<GrainLessonMatcherPanel'),
     'Grain panel rendered only for online lessons'
   );
+  // N22 (third pass): the rule moved into the shared helper in
+  // lessonUtils.ts — the modal calls it, the helper keeps the rule.
   assert.ok(
-    modalSrc.includes("selectedLesson.type === 'online' && !(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
+    modalSrc.includes('isEffectivelyOnlineLesson(selectedLesson, targetGroup)') &&
+      src('../utils/lessonUtils.ts').includes("lesson.type === 'online' && !(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
     'isEffectivelyOnline still requires an online lesson type'
   );
   assert.ok(

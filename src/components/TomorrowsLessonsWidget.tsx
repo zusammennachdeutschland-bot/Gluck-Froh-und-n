@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
+import type { Lesson } from '../types';
 import { useApp } from '../context/AppContext';
 import { getLessonsForDate, useLocalDateKey } from '../utils/dailyLessonUtils';
+import { isEffectivelyOnlineLesson } from '../utils/lessonUtils';
 import { Calendar, Video, MapPin, Home, User, Clock, ChevronRight, Link2, Copy, Check, ExternalLink, AlertCircle } from 'lucide-react';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
 import {
@@ -31,9 +33,18 @@ export const TomorrowsLessonsWidget: React.FC = () => {
     );
   }, [lessons, getFullLessonsSnapshot, groups, groupWeeklySessions, tomorrowStr, profile.defaultZoomLink, students]);
 
-  const getTypeBadge = (type?: string, location?: string) => {
+  // N22 (third pass): the online badge follows effective online-ness
+  // (R1-7) — a lesson mistyped 'online' for an offline group shows the
+  // in-person badge. The other badges still follow the stored type.
+  const getTypeBadge = (lesson: Lesson) => {
+    // LessonType is 'online' | 'offline', but legacy stored lessons may
+    // carry loose type/location strings ('center' | 'home' | 'private') —
+    // keep the comparison loose, as the old (type?: string) signature did.
+    const type = lesson.type as string;
+    const location = (lesson as any).location as string | undefined;
+    const targetGroup = lesson.groupId ? groups.find(g => g.id === lesson.groupId) : undefined;
     let label = '';
-    if (type === 'online') {
+    if (isEffectivelyOnlineLesson(lesson, targetGroup)) {
       label = t('auto_online');
       return (
         <span className="inline-flex items-center gap-1 text-[10px] font-bold text-primary dark:text-primary bg-primary-soft dark:bg-primary-soft/60 px-2 py-0.5 rounded-md border border-primary-border dark:border-primary-border">
@@ -137,7 +148,7 @@ export const TomorrowsLessonsWidget: React.FC = () => {
 
                   {/* Right: Type Badge & Arrow */}
                   <div className="flex items-center gap-1 shrink-0">
-                    {getTypeBadge(lesson.type, lesson.location)}
+                    {getTypeBadge(lesson)}
                     <ChevronRight className="w-3 h-3 text-text-muted/70 group-hover:text-primary transition-colors" />
                   </div>
                 </div>

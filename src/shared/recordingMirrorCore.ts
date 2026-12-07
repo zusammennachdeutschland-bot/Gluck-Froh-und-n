@@ -57,7 +57,9 @@
  *     (per mirror_settings, default 'dailymotion') when complete, else
  *     the OTHER provider's URL when complete, else the current URL;
  *   - otherwise -> keep the Grain URL (fallback, never a broken link);
- *   - a URL the teacher already pasted as YouTube is never overwritten;
+ *   - a URL the teacher already pasted as YouTube is never overwritten
+ *     (unless it IS this recording's own complete mirror URL — N42:
+ *     then it re-resolves against the live primary provider);
  *   - a Grain URL that is NOT this slot's stored Grain recording is
  *     never swapped (the mirror belongs to the recording id, not to
  *     whatever text happens to sit in the field).
@@ -459,6 +461,14 @@ export interface LessonRecordingLinkSource {
     recordingIdPart2?: string | null;
     recordingUrlPart2?: string | null;
   } | null;
+  /**
+   * Optional ordering fields (a full Lesson carries both): the mirror
+   * loader sorts newest-first on `${date}T${time}` (N19) so a read cap
+   * keeps the most recent lessons. Sources without them keep their
+   * input order (they sort as the empty key, i.e. last).
+   */
+  date?: string | null;
+  time?: string | null;
 }
 
 /**
@@ -507,6 +517,58 @@ export function getLessonSnapshotRecordingGrainId(
 }
 
 /**
+ * Both recording slots of a lesson, in slot order (N5, third-pass
+ * review 2026-12-07): part 1 (report.recordingLink, else the lesson's
+ * own recordingLink) and — when it exists — part 2
+ * (report.recordingLink2, else the matched part-2 Grain URL). A slot is
+ * listed when it has a URL to show, even when its Grain id is missing
+ * (then no mirror can apply and the URL stays as-is); `grainRecordingId`
+ * is '' for such a slot. Part 2 is skipped when its URL duplicates the
+ * part-1 URL. Unlike getLessonSnapshotRecordingGrainId (which returns
+ * the single slot the old publisher picked), this is what the snapshot
+ * publisher and the id collector use so the last ~20 min of a 60-min
+ * Zoom lesson reaches parents with its own entry and its own mirror
+ * resolution.
+ */
+export function getLessonSnapshotRecordingGrainIds(
+  lesson: LessonRecordingLinkSource | null | undefined
+): Array<{
+  grainRecordingId: string;
+  grainRecordingUrl: string;
+  slot: 'part1' | 'part2';
+  url: string;
+}> {
+  if (!lesson) return [];
+  const out: Array<{
+    grainRecordingId: string;
+    grainRecordingUrl: string;
+    slot: 'part1' | 'part2';
+    url: string;
+  }> = [];
+  const url1 = String(lesson.report?.recordingLink || lesson.recordingLink || '').trim();
+  if (url1) {
+    out.push({
+      grainRecordingId: String(lesson.grainMeta?.recordingId || '').trim(),
+      grainRecordingUrl: String(lesson.grainMeta?.recordingUrl || '').trim(),
+      slot: 'part1',
+      url: url1
+    });
+  }
+  const url2 = String(
+    lesson.report?.recordingLink2 || lesson.grainMeta?.recordingUrlPart2 || ''
+  ).trim();
+  if (url2 && url2 !== url1) {
+    out.push({
+      grainRecordingId: String(lesson.grainMeta?.recordingIdPart2 || '').trim(),
+      grainRecordingUrl: String(lesson.grainMeta?.recordingUrlPart2 || '').trim(),
+      slot: 'part2',
+      url: url2
+    });
+  }
+  return out;
+}
+
+/**
  * Maps a mirror_settings provider to the single-URL primary provider
  * for resolveRecordingUrlWithMirror: 'youtube' stays YouTube;
  * 'dailymotion' and 'both' use Dailymotion (the default-first provider
@@ -541,16 +603,27 @@ export function resolveRecordingUrlWithMirror(args: {
   if (!grainId || !args.mirrors) return current;
   const mirror = args.mirrors.get(grainId);
   if (!mirror) return current;
-  // The teacher already pasted a YouTube link: keep exactly that video.
-  if (isYouTubeWatchUrl(current)) return current;
-  const storedGrainUrl = String(args.grainRecordingUrl || '').trim();
-  if (storedGrainUrl) {
-    // Only swap when the shown URL IS this slot's stored Grain recording.
-    // A different Grain URL pasted into the field belongs to another
-    // recording and must keep its own link.
-    if (current !== storedGrainUrl) return current;
-  } else if (!isGrainHostUrl(current)) {
-    return current;
+  // N42 (third-pass review 2026-12-07): when the shown URL is one of
+  // THIS mirror's own complete provider URLs, it belongs to this
+  // recording — re-resolve it against the live primary instead of
+  // pinning `url` to the old primary until the next teacher publish
+  // (e.g. the snapshot's url is a Dailymotion link from when DM was
+  // primary, and Settings now says YouTube). Anything else keeps the
+  // guards below: a teacher-pasted YouTube link, or a Grain URL that
+  // is not this slot's stored recording, is never swapped.
+  const ownProviderUrls = new Set(Object.values(getCompleteProviderUrls(mirror)));
+  if (!ownProviderUrls.has(current)) {
+    // The teacher already pasted a YouTube link: keep exactly that video.
+    if (isYouTubeWatchUrl(current)) return current;
+    const storedGrainUrl = String(args.grainRecordingUrl || '').trim();
+    if (storedGrainUrl) {
+      // Only swap when the shown URL IS this slot's stored Grain recording.
+      // A different Grain URL pasted into the field belongs to another
+      // recording and must keep its own link.
+      if (current !== storedGrainUrl) return current;
+    } else if (!isGrainHostUrl(current)) {
+      return current;
+    }
   }
   const primary: 'youtube' | 'dailymotion' =
     args.primaryProvider === 'youtube' ? 'youtube' : 'dailymotion';
@@ -564,7 +637,8 @@ export function resolveRecordingUrlWithMirror(args: {
   return current;
 }
 
-/** Grain ids for a list of lessons (one per lesson, deduped, capped). */
+/** Grain ids for a list of lessons (up to two per lesson — part 1 +
+ * part 2, N5 — deduped, capped). */
 export function collectLessonGrainRecordingIds(
   lessons: readonly (LessonRecordingLinkSource | null | undefined)[],
   maxIds = 5
@@ -573,10 +647,12 @@ export function collectLessonGrainRecordingIds(
   const seen = new Set<string>();
   for (const lesson of lessons || []) {
     if (out.length >= maxIds) break;
-    const found = getLessonSnapshotRecordingGrainId(lesson);
-    if (!found || seen.has(found.grainRecordingId)) continue;
-    seen.add(found.grainRecordingId);
-    out.push(found.grainRecordingId);
+    for (const found of getLessonSnapshotRecordingGrainIds(lesson)) {
+      if (out.length >= maxIds) break;
+      if (!found.grainRecordingId || seen.has(found.grainRecordingId)) continue;
+      seen.add(found.grainRecordingId);
+      out.push(found.grainRecordingId);
+    }
   }
   return out;
 }
@@ -628,17 +704,37 @@ export async function loadRecordingMirrors(
 }
 
 /**
+ * Newest-first ordering key for a lesson source (`${date}T${time}` —
+ * same shape as the snapshot publisher's lessonKey). N19: the loader
+ * enforces newest-first itself instead of assuming the caller passed
+ * the lessons in that order — a read cap must keep the most recent
+ * lessons, not the oldest.
+ */
+function lessonNewestFirstKey(
+  lesson: LessonRecordingLinkSource | null | undefined
+): string {
+  return `${lesson?.date || ''}T${lesson?.time || '00:00'}`;
+}
+
+/**
  * Mirror lookup for whole lessons: collects each lesson's snapshot Grain
- * id (one per lesson) and reads those docs, capped at `maxReads` reads.
- * Pass the lessons newest-first so the cap keeps the most recent ones.
+ * ids (part 1 + part 2, N5) and reads those docs, capped at `maxReads`
+ * reads. The lessons are sorted newest-first HERE (N19), so the cap
+ * keeps the most recent ones even when the caller passes
+ * storage-ordered (oldest-first) history.
  */
 export async function loadRecordingMirrorsForLessons(
   lessons: readonly (LessonRecordingLinkSource | null | undefined)[],
   maxReads = 60,
   readDoc: MirrorDocReader
 ): Promise<Map<string, RecordingMirror>> {
+  const newestFirst = [...(lessons || [])].sort((a, b) => {
+    const ka = lessonNewestFirstKey(a);
+    const kb = lessonNewestFirstKey(b);
+    return ka < kb ? 1 : ka > kb ? -1 : 0;
+  });
   return loadRecordingMirrors(
-    collectLessonGrainRecordingIds(lessons, Math.max(0, maxReads)),
+    collectLessonGrainRecordingIds(newestFirst, Math.max(0, maxReads)),
     readDoc
   );
 }

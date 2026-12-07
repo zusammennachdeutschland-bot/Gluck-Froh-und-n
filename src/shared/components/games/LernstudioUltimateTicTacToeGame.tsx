@@ -13,6 +13,7 @@ import {
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
+import { decideTemplateGameEnd } from './useTemplateGameQuestions';
 import {
   ArrowLeft,
   RotateCcw,
@@ -672,29 +673,35 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
         setGameWinner(sim.macroOutcome.winner);
         setMacroWinningLine(sim.macroOutcome.line);
 
+        // N20 (third pass): the shared games rule — victory only at >= 60%
+        // accuracy. `passed` is accuracy-gated AND requires an X win, so a
+        // draw never passes; the fanfare/celebration follow the same
+        // decision. P1-1 (re-review 2026-12-01): 0 vocab attempts is 0%
+        // accuracy, never 100% — a match won without answering any vocab
+        // question must not report 100%.
+        const attempts = Math.max(1, vocabTotalRef.current);
+        const acc = vocabTotalRef.current > 0 ? Math.round((vocabCorrectRef.current / attempts) * 100) : 0;
+        const matchPassed = decideTemplateGameEnd(acc).passed && sim.macroOutcome.winner === 'X';
+
         if (sim.macroOutcome.winner === 'X' || sim.macroOutcome.winner === 'O') {
           const w = sim.macroOutcome.winner;
           setMatchScores((prev) => ({ ...prev, [w]: prev[w] + 1 }));
-          playGameSfx('fanfare_victory');
-          if (soundEnabled) playGermanVoiceFeedback('gewonnen');
-          triggerCelebration();
+          if (matchPassed) {
+            playGameSfx('fanfare_victory');
+            if (soundEnabled) playGermanVoiceFeedback('gewonnen');
+            triggerCelebration();
+          }
         } else {
           setMatchScores((prev) => ({ ...prev, draws: prev.draws + 1 }));
           playGameSfx('powerup_swap');
         }
         if (onGameComplete) {
-          const attempts = Math.max(1, vocabTotalRef.current);
-          // P1-1 (re-review 2026-12-01): 0 vocab attempts is 0% accuracy,
-          // never 100%. `passed` here is winner-based, not accuracy-based,
-          // so this only fixes the reported accuracy — but a match won
-          // without answering any vocab question must not report 100%.
-          const acc = vocabTotalRef.current > 0 ? Math.round((vocabCorrectRef.current / attempts) * 100) : 0;
           onGameComplete({
             gameMode: 'ultimate_tictactoe',
             score: (sim.macroOutcome.winner === 'X' ? 200 : sim.macroOutcome.winner === 'draw' ? 100 : 50) + vocabCorrectRef.current * 20,
             maxScore: 400,
             accuracy: acc,
-            passed: sim.macroOutcome.winner !== 'O',
+            passed: matchPassed,
             durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
             difficulty: aiDifficulty
           });

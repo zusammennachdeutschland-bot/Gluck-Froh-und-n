@@ -422,8 +422,10 @@ check('P2-6: modal save passes the exempted flag to the resolver and converts ol
 });
 
 check('P2-15: markCyclePaymentPaid settlement branch skips a 0-amount pending record', () => {
+  // N12 (third-pass 2026-12-07): the branch is additionally gated on the
+  // cycle being fully settled — the amountDue > 0 guard it pins is intact.
   assert.ok(
-    appContext.includes('if ((p.amountDue ?? 0) > 0 && shouldSettlePendingCycleRecord('),
+    appContext.includes('if (recordFullySettled && (p.amountDue ?? 0) > 0 && shouldSettlePendingCycleRecord('),
     'the settlement branch must skip records with amountDue <= 0'
   );
 });

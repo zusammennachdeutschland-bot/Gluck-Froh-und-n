@@ -2,7 +2,7 @@ import { Lesson, Student, TeacherProfile, Group } from '../types';
 import { getTeacherArabicName, getTeacherEnglishName } from './teacherUtils';
 import { formatTimeDisplay, parseLocalDate, getLocalDateStr, formatLocalDate } from './timeUtils';
 import { isLikelyFemaleStudent } from './genderUtils';
-import { resolveTaughtTodayTopic, resolveReportHomework, resolvePreviousHomeworkStatusText, resolveStudentReportAttendance } from './lessonUtils';
+import { resolveTaughtTodayTopic, resolveReportHomework, resolvePreviousHomeworkStatusText, resolveStudentReportAttendance, isEffectivelyOnlineLesson } from './lessonUtils';
 import { getCairoHour, getTimeBasedGreeting } from './greetingUtils';
 import { resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from './phoneUtils';
 import { DuePaymentCycle } from './paymentUtils';
@@ -182,7 +182,10 @@ export function buildMorningReminderMessage(
     // explicit "link not available yet" line instead of vanishing from
     // the message, so the parent can see the link is missing (and in
     // morning mode the send gate blocks the send anyway).
-    const zoomLine = lesson.type === 'online'
+    // N22: effective online-ness (R1-7) — a lesson mistyped 'online' for
+    // an offline group is offline, so parents never get the false
+    // "link not available yet" line for an in-person lesson.
+    const zoomLine = isEffectivelyOnlineLesson(lesson, group)
       ? (meetingLink?.trim()
         ? `🔗 لينك الحصة: ${meetingLink.trim()}`
         : `⚠️ لينك الحصة: غير متوفر بعد — سيتم إرساله لاحقاً`)
@@ -286,8 +289,9 @@ export function buildGroupReminderMessage(
   // F-P2-1 — same rule as the individual card: an online lesson with no
   // synced link gets an explicit "link not available yet" line instead
   // of vanishing from the message.
+  // N22: effective online-ness (R1-7) — see the individual card above.
   const meetingLink = (first.meetingLink || '').trim();
-  const zoomSection = lesson.type === 'online'
+  const zoomSection = isEffectivelyOnlineLesson(lesson, first.group)
     ? (meetingLink
       ? `🔗 لينك الحصة:\n${meetingLink}`
       : '⚠️ لينك الحصة: غير متوفر بعد — سيتم إرساله لاحقاً')

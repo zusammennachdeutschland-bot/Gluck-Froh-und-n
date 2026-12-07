@@ -252,8 +252,11 @@ check('offline-Grain gating preserved: Grain panel renders for online lessons on
     modal.includes('{isEffectivelyOnline && ('),
     'Grain panel must stay gated to online lessons (separate batch fix, untouched here)'
   );
+  // N22 (third pass): the rule moved into the shared helper in
+  // lessonUtils.ts — the modal calls it, the helper keeps the rule.
   assert.ok(
-    modal.includes("selectedLesson.type === 'online' && !(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
+    modal.includes('isEffectivelyOnlineLesson(selectedLesson, targetGroup)') &&
+      readFileSync(join(root, 'src/utils/lessonUtils.ts'), 'utf8').includes("lesson.type === 'online' && !(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
     'isEffectivelyOnline still requires an online lesson type'
   );
 });

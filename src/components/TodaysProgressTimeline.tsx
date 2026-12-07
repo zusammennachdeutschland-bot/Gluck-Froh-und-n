@@ -1,4 +1,4 @@
-import { isPendingStatus, isGroupPerLesson, calculateSequentialSessionNumber, resolveLessonCycleNumber, pickAuthoritativeLesson, normalizeTime } from "../utils/lessonUtils";
+import { isPendingStatus, isGroupPerLesson, calculateSequentialSessionNumber, resolveLessonCycleNumber, pickAuthoritativeLesson, normalizeTime, isEffectivelyOnlineLesson } from "../utils/lessonUtils";
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { Lesson, Group, Student, LessonReport, AttendanceStatus, PaymentStatus } from '../types';
@@ -897,7 +897,7 @@ export const TodaysProgressTimeline: React.FC = () => {
               const isCompletedState = lesson.status === 'completed';
               const isCancelledState = lesson.status === 'cancelled';
               const endTime = getLessonEndTime(lesson.time, lesson.durationMinutes || 60);
-              const isOnlineLesson = lesson.type === 'online' || (!lesson.type && targetGroup?.type === 'online');
+              const isOnlineLesson = isEffectivelyOnlineLesson(lesson, targetGroup);
               const offlineLocationText = !isOnlineLesson
                 ? resolveOfflineLessonDisplayLocation(lesson, targetGroup, t('next_action_offline'))
                 : '';

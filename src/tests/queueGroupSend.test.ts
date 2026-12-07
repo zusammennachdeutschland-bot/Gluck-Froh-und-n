@@ -50,7 +50,12 @@ const mockGroup = {
   id: 'grp_1',
   name: 'Bana Arwa Lojain Fairoz und Iayan',
   grade: 'Grade 5',
-  type: 'offline',
+  // N22 (third pass): this mock must be a genuinely-online group — the
+  // Job-3 assertions below pin first-entry-wins link selection, which
+  // only applies to effectively-online lessons. An offline group with
+  // online lessons is the R1-7 mistype, which correctly shows NO link
+  // line (pinned in n22N23OnlineAndProjection.test.ts).
+  type: 'online',
   pricePerLesson: 150
 } as unknown as Group;
 

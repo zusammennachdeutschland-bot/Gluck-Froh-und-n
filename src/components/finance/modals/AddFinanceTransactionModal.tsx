@@ -4,6 +4,7 @@ import { ArrowLeftRight, X, Save, Search, ChevronRight, Tag, Clock } from 'lucid
 import { useApp } from '../../../context/AppContext';
 import { FinanceCategory, FinanceTransaction } from '../../../types';
 import { formatLocalDate } from '../../../utils/timeUtils';
+import { resolveFinanceAccountId } from '../../../services/financeService';
 
 interface Props {
   type: 'income' | 'expense' | 'transfer';
@@ -20,7 +21,10 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
   const [amount, setAmount] = useState(editingTx ? String(editingTx.amount) : '');
   const [categoryId, setCategoryId] = useState(editingTx?.categoryId || '');
   const activeAccounts = useMemo(() => financeAccounts.filter(a => !a.deleted), [financeAccounts]);
-  const [accountId, setAccountId] = useState(() => editingTx?.accountId || activeAccounts[0]?.id || '');
+  // N33 (third-pass 2026-12-07): default to the DEFAULT cash account via
+  // resolveFinanceAccountId (M22 semantics) — never the first account in
+  // the list, which may be a bank or investment account.
+  const [accountId, setAccountId] = useState(() => editingTx?.accountId || resolveFinanceAccountId(undefined, activeAccounts));
   const [toAccountId, setToAccountId] = useState(editingTx?.toAccountId || '');
   const [date, setDate] = useState(() => editingTx?.date || formatLocalDate());
   const [note, setNote] = useState(editingTx?.note || '');
@@ -28,7 +32,7 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
   // Auto-set account if empty but accounts exist
   React.useEffect(() => {
     if (!accountId && activeAccounts.length > 0) {
-      setAccountId(activeAccounts[0].id);
+      setAccountId(resolveFinanceAccountId(undefined, activeAccounts));
     }
   }, [accountId, activeAccounts]);
 
@@ -74,6 +78,10 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
     if (!amount || parseFloat(amount) <= 0) return;
     if (type !== 'transfer' && !categoryId) return;
     if (type === 'transfer' && (!accountId || !toAccountId)) return;
+    // N33 (third-pass 2026-12-07): refuse a self-transfer — picking "to"
+    // first and then changing "from" to the same account used to save a
+    // net-zero transfer that performance reporting counted as +amount.
+    if (type === 'transfer' && accountId === toAccountId) return;
 
     // M28 (2026-12-06): editing a manual transaction updates it in place
     // (amount/category/account/date/note) instead of adding a duplicate.
@@ -357,7 +365,7 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
 
               <button 
                 onClick={handleSave} 
-                disabled={!amount || parseFloat(amount) <= 0 || !accountId || (type === 'transfer' && !toAccountId) || (type !== 'transfer' && !categoryId)}
+                disabled={!amount || parseFloat(amount) <= 0 || !accountId || (type === 'transfer' && !toAccountId) || (type === 'transfer' && accountId === toAccountId) || (type !== 'transfer' && !categoryId)}
                 className="w-full flex items-center justify-center gap-2 py-3 bg-primary hover:bg-primary-hover text-white rounded-xl font-bold disabled:opacity-50 mt-2 transition-colors cursor-pointer shadow-2xs"
               >
                 <Save className="w-5 h-5" />

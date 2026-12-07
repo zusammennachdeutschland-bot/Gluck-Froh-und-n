@@ -63,7 +63,11 @@ import {
 import { normalizeGrammarContent } from '../shared/grammarEngine';
 import type { GrammarContent } from '../types/lernstudio';
 import { TEACHER_COMMANDS_COLLECTION, TYPE_LABELS_AR } from '../shared/teacherCommands';
-import type { AttendanceStatus, FinanceTransaction, GradeLevel, Group, GroupScheduleSlot, GroupWeeklySession, Lesson, LessonReport, PaymentRecord, PerformanceLevel, Student, TeacherProfile } from '../types';
+import type { AttendanceStatus, FinanceAccount, FinanceTransaction, GradeLevel, Group, GroupScheduleSlot, GroupWeeklySession, Lesson, LessonReport, PaymentRecord, PerformanceLevel, Student, TeacherProfile } from '../types';
+// N37: the app's own finance-account resolver (M22 chain: requested live
+// account, else the default cash account, else the first live account) —
+// the executor must not keep its own first-account fallback.
+import { resolveFinanceAccountId } from './financeService';
 import type { BulkPublishResult } from '../shared/bulkPublish';
 import { getDayNumber, NUM_TO_SHORT_DAY } from '../utils/scheduleUtils';
 import { resolveActiveWeeklySessionForLesson } from '../services/zoomSessionStandardizer';
@@ -505,14 +509,23 @@ function nextGrade(grade: string): { next: string | null; reason: 'grade12' | 'k
 async function execPromoteStudents(
   payload: TeacherCommandPayloads['promote_students'],
   ctx: TeacherCommandContext,
+  commandId?: string,
 ): Promise<TeacherCommandResult> {
   const except = new Set(payload.exceptStudentIds || []);
   let promoted = 0;
+  let alreadyPromoted = 0;
   let keptGrade12 = 0;
   let keptKlasse5 = 0;
   let skippedCefr = 0;
   let skippedUnknown = 0;
   let skippedArchived = 0;
+  // N17 (double-execution idempotency): a re-run of the SAME command must
+  // never promote twice. Each promoted student is stamped with the command
+  // id (see below); a stamped student is skipped, and a full re-run — every
+  // promotable student already stamped by this command — fails honestly
+  // instead of promoting Grade 6 → 7 → 8 in one approval round. A later
+  // school year's promotion is a different command id, so it is unaffected.
+  const promotedBefore: Array<{ name: string; from: string; to: string }> = [];
   // P2: the group's grade must follow its students — collect the next
   // grade per group (a group is updated only when ALL its promoted
   // students agree on one next grade; mixed grades are never guessed).
@@ -533,7 +546,19 @@ async function execPromoteStudents(
       else skippedUnknown++;
       continue;
     }
-    ctx.updateStudent(student.id, { grade: next as GradeLevel });
+    // N17: already promoted by this exact command — skip, never promote twice.
+    if (commandId && (student as Student & { promotedByCommandId?: string }).promotedByCommandId === commandId) {
+      alreadyPromoted++;
+      continue;
+    }
+    // N17: stamp the command id on the student so a re-run finds it; the
+    // pre-promotion grade is snapshotted into the result message below, so
+    // a double run is detectable from the result alone.
+    promotedBefore.push({ name: student.name, from: student.grade, to: next });
+    ctx.updateStudent(student.id, {
+      grade: next as GradeLevel,
+      ...(commandId ? { promotedByCommandId: commandId } : {}),
+    } as Partial<Student>);
     promoted++;
     if (student.groupId) {
       const set = nextGradesByGroup.get(student.groupId) ?? new Set<string>();
@@ -558,7 +583,21 @@ async function execPromoteStudents(
     await ctx.updateGroup(group.id, { grade: next as GradeLevel });
     updatedGroups.push(group.name);
   }
+  // N17: full re-run of the same command — refuse honestly, promote nobody.
+  if (promoted === 0 && alreadyPromoted > 0) {
+    return fail(
+      `هذا الأمر نُفِّذ من قبل — تمت ترقية ${alreadyPromoted} طالباً به بالفعل، ولم تتم ترقية أحد مرة أخرى.`,
+    );
+  }
   const parts = [`تم ترقية ${promoted} طالباً إلى الصف التالي`];
+  // N17: snapshot the pre-promotion grades into the result so a double
+  // run is detectable (each entry is "name: Grade 6 → Grade 7" pre → post).
+  if (promotedBefore.length > 0) {
+    parts.push(
+      `قبل الترقية: ${promotedBefore.map((p) => `${p.name} ${p.from} → ${p.to}`).join('، ')}`,
+    );
+  }
+  if (alreadyPromoted > 0) parts.push(`تم تخطي ${alreadyPromoted} طالب رُقّي بهذا الأمر من قبل`);
   if (keptGrade12 > 0) parts.push(`بقي ${keptGrade12} في Grade 12 (لا يوجد صف أعلى)`);
   if (keptKlasse5 > 0) parts.push(`بقي ${keptKlasse5} في Klasse 5 (لا يوجد ترقية رقمية)`);
   if (skippedCefr > 0) parts.push(`تم تخطي ${skippedCefr} بمستويات CEFR (ليست صفوفاً مدرسية)`);
@@ -1155,6 +1194,7 @@ async function saveHomeworkAssignment(
 async function execCreateHomework(
   payload: TeacherCommandPayloads['create_homework'],
   ctx: TeacherCommandContext,
+  commandId?: string,
 ): Promise<TeacherCommandResult> {
   const sets = getLernstudioSets(ctx);
   const set = sets.find((s) => s.id === payload.setId && !s.deleted);
@@ -1180,8 +1220,34 @@ async function execCreateHomework(
   const { audience, error } = resolveHomeworkAudience(ctx, payload.groupId, payload.studentIds);
   if (!audience || error) return fail(error || 'تعذر تحديد المستلمين.');
   const services = await resolveHomeworkServices(ctx);
-  const ids = services.createHomeworkIds();
   const title = payload.title?.trim() || `واجب: ${set.title}`;
+  // N16 (double-execution idempotency, same pattern as execCreateLearningSet
+  // / execCreateSet): a re-run of the SAME command reuses the assignment it
+  // already created — found via the createdByCommandId stamp — instead of
+  // minting a second identical homework with a different short link. The
+  // stamp lives on the assignment object (HomeworkAssignment carries no
+  // typed field for it, so it is read/written through a cast, exactly like
+  // the set stamp is read through a cast at :2276/:2545).
+  if (commandId) {
+    const prior = services.getLocalAssignments().find(
+      (a) => (a as HomeworkAssignment & { createdByCommandId?: string }).createdByCommandId === commandId,
+    );
+    if (prior && !prior.deleted && prior.status !== 'deleted') {
+      let shareUrl = '';
+      try {
+        shareUrl = services.buildHomeworkShareUrl(prior);
+      } catch {
+        shareUrl = '';
+      }
+      return {
+        ok: true,
+        message: shareUrl
+          ? `الواجب «${prior.title}» أُنشئ بهذا الأمر من قبل — رابط الواجب: ${shareUrl}`
+          : `الواجب «${prior.title}» أُنشئ بهذا الأمر من قبل (معرّف ${prior.id}) — لم يُنشأ واجب ثانٍ.`,
+      };
+    }
+  }
+  const ids = services.createHomeworkIds();
   const items = Array.isArray(set.items) ? set.items : [];
   // A 0-item set would create a 0-question homework, which the app itself
   // refuses to create.
@@ -1191,10 +1257,13 @@ async function execCreateHomework(
   // G4 — the question count is the app's own total across the default
   // question types (words × types), not the item count.
   const totalQ = services.calculateTotalHomeworkQuestions(items.length);
-  const assignment: HomeworkAssignment = {
+  const assignment: HomeworkAssignment & { createdByCommandId?: string } = {
     id: ids.id,
     shortId: ids.shortId,
     shareToken: ids.shareToken,
+    // N16: stamp the command id so a re-run of the same command finds
+    // this assignment and reuses it instead of creating a duplicate.
+    ...(commandId ? { createdByCommandId: commandId } : {}),
     title,
     contentSource,
     setId: set.id,
@@ -2496,8 +2565,13 @@ function nextItemNumber(set: LernstudioSet): number {
   return max + 1;
 }
 
+/** Normalized German text for dedup: article-stripped, trimmed, lowercased. */
+function normalizeSetWordGerman(text: string): string {
+  return parseArticle(text || '').german.trim().toLowerCase();
+}
+
 /** One SetWordInput -> LernstudioItem (article parse + explicit-article-wins, like create_learning_set). */
-function setWordToItem(w: SetWordInput, id: string): LernstudioItem {
+function setWordToItem(w: SetWordInput, id: string, commandId?: string): LernstudioItem {
   const { german, article } = parseArticle(w.german);
   const explicit = (w.article || '').trim().toLowerCase();
   const resolvedArticle =
@@ -2511,7 +2585,12 @@ function setWordToItem(w: SetWordInput, id: string): LernstudioItem {
     ...(resolvedArticle ? { article: resolvedArticle } : {}),
     ...(sentence ? { exampleSentenceGerman: sentence } : {}),
     ...(emoji ? { emoji } : {}),
-  };
+    // N18: stamp the command id on each added item so a re-run of the same
+    // command can tell its own words apart from pre-existing ones.
+    // (LernstudioItem carries no typed field for it — read via a cast,
+    // like the set-level createdByCommandId stamp.)
+    ...(commandId ? { createdByCommandId: commandId } : {}),
+  } as LernstudioItem;
 }
 
 function asTrimmed(value: unknown): string | null {
@@ -2546,8 +2625,24 @@ async function execCreateSet(
     if (prior) setId = prior.id;
   }
   if (!setId) {
-    setId = `set_mcp_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    // N35: same 5-attempt collision loop as execCreateLearningSet —
+    // saveLernstudioSet upserts by id, so a colliding id would silently
+    // replace an existing set. When no set source is wired at all
+    // (liveSetsForReuse is null) there is nothing to check against, so a
+    // single fresh id is minted as before.
+    if (liveSetsForReuse) {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const candidate = `set_mcp_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+        if (!liveSetsForReuse.some((s) => s.id === candidate)) {
+          setId = candidate;
+          break;
+        }
+      }
+    } else {
+      setId = `set_mcp_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    }
   }
+  if (!setId) return fail('تعذّر إنشاء معرّف جديد غير متصادم للسيت — حاول مرة أخرى.');
   const set: LernstudioSet = {
     id: setId,
     title,
@@ -2624,6 +2719,7 @@ async function execUpdateSet(
 async function execAddSetWords(
   payload: TeacherCommandPayloads['add_set_words'],
   ctx: TeacherCommandContext,
+  commandId?: string,
 ): Promise<TeacherCommandResult> {
   const sets = getSetsSource(ctx);
   if (!sets) return fail('تعذر الوصول للسيتات — مسار قراءة السيتات غير متاح.');
@@ -2633,12 +2729,43 @@ async function execAddSetWords(
   if (validation.ok === false) return fail(validation.reason);
   const saver = getSetSaver(ctx);
   if (!saver) return fail('تعذر حفظ السيت — مسار حفظ السيتات غير متاح.');
+  // N18 (double-execution idempotency): a re-run of the SAME command must
+  // never append the same words again. Two guards, either sufficient alone:
+  // (a) words this command already added (createdByCommandId stamp) are
+  // skipped; (b) a word whose normalized German text already exists in the
+  // set is skipped — so even a stamp lost in transit cannot duplicate it.
+  // Words already present are counted, not re-added; when nothing is new
+  // the set is left untouched and the run reports the words as already there.
+  const existingGerman = new Set(set.items.map((it) => normalizeSetWordGerman(it.german)));
+  const alreadyAddedByCommand = new Set(
+    set.items
+      .filter((it) => commandId && (it as LernstudioItem & { createdByCommandId?: string }).createdByCommandId === commandId)
+      .map((it) => normalizeSetWordGerman(it.german)),
+  );
+  let skipped = 0;
+  const wordsToAdd = (payload.words as SetWordInput[]).filter((w) => {
+    const norm = normalizeSetWordGerman(w.german);
+    if (alreadyAddedByCommand.has(norm) || existingGerman.has(norm)) {
+      skipped++;
+      return false;
+    }
+    existingGerman.add(norm);
+    return true;
+  });
+  if (wordsToAdd.length === 0) {
+    return {
+      ok: true,
+      message: `الكلمات موجودة بالفعل في السيت «${set.title}» — لم تتم إضافة كلمات مكررة${skipped > 0 ? ` (${skipped} كلمة)` : ''}.`,
+    };
+  }
   let n = nextItemNumber(set);
-  const newItems = (payload.words as SetWordInput[]).map((w) => setWordToItem(w, `${set.id}_it${n++}`));
+  const newItems = wordsToAdd.map((w) => setWordToItem(w, `${set.id}_it${n++}`, commandId));
   saver({ ...set, items: [...set.items, ...newItems], updatedAt: Date.now() }, { silent: true });
   return {
     ok: true,
-    message: `تمت إضافة ${newItems.length} كلمة إلى السيت «${set.title}» — أول كلمة: ${newItems[0].german}.`,
+    message:
+      `تمت إضافة ${newItems.length} كلمة إلى السيت «${set.title}» — أول كلمة: ${newItems[0].german}.` +
+      (skipped > 0 ? ` (تم تخطي ${skipped} كلمة موجودة بالفعل.)` : ''),
   };
 }
 
@@ -2820,15 +2947,10 @@ function getFinanceSeams(ctx: TeacherCommandContext): {
   return { addFinanceTransaction, updateFinanceTransaction, deleteFinanceTransaction };
 }
 
-/** Account for a newly created income transaction — same fallback chain as the app's toggleQuickPaymentStatus. */
-function resolveFinanceAccountId(ctx: TeacherCommandContext, record: PaymentRecord): string {
-  if (record.financeAccountId) return record.financeAccountId;
-  const student = findStudent(ctx, record.studentId);
-  const group = student ? findGroup(ctx, student.groupId) : undefined;
-  if (group?.defaultFinanceAccountId) return group.defaultFinanceAccountId;
-  const accounts = getAppField<Array<{ id: string; deleted?: boolean }>>(ctx, 'financeAccounts');
-  return accounts?.find((a) => !a.deleted)?.id || 'acc_main_cash';
-}
+// N37: the local first-account fallback resolver is gone — the account for
+// a newly created income transaction is resolved by the app's own
+// resolveFinanceAccountId from financeService (M22 chain), called at the
+// single use site in adjustFinanceForRecordAmount below.
 
 /**
  * Keep the Finance income in step with a payment record's paid amount
@@ -2891,10 +3013,16 @@ async function adjustFinanceForRecordAmount(
   }
   // delta > 0 — grow the linked income by the delta.
   if (linked.length === 0) {
+    // N37: resolve via financeService (M22 chain) — the record's own
+    // account wins when live, else the group's default finance account,
+    // else the default cash account, else the first live account.
+    const student = findStudent(ctx, record.studentId);
+    const group = student ? findGroup(ctx, student.groupId) : undefined;
+    const financeAccounts = getAppField<FinanceAccount[]>(ctx, 'financeAccounts') ?? [];
     seams.addFinanceTransaction({
       type: 'income',
       amount: newAmount,
-      accountId: resolveFinanceAccountId(ctx, record),
+      accountId: resolveFinanceAccountId(record.financeAccountId || group?.defaultFinanceAccountId, financeAccounts),
       categoryId: 'cat_student_fees',
       date: todayLocalDateStr(),
       note: `زيادة مبلغ سجل دفع: ${studentName}${groupName ? ` (${groupName})` : ''}`,
@@ -3111,8 +3239,11 @@ async function execUpdateStudent(
     changes.push(`الاسم من ${student.name} إلى ${name}`);
   }
   if (payload.parentPhone !== undefined) {
-    const phone = payload.parentPhone.trim();
-    if (!phone) return fail('هاتف ولي الأمر لا يمكن أن يكون فارغًا.');
+    // N36: normalize exactly like execAddStudent — a raw `010…` / `00201…`
+    // phone must never be stored; a value that normalizes to nothing is
+    // not a phone at all, so refuse it honestly.
+    const phone = normalizeContactForStudent(payload.parentPhone);
+    if (!phone) return fail('رقم هاتف ولي الأمر غير صحيح.');
     updates.parentPhone = phone;
     changes.push(`هاتف ولي الأمر من ${student.parentPhone} إلى ${phone}`);
   }
@@ -3604,13 +3735,13 @@ export async function executeTeacherCommand(
   try {
     switch (cmd.type) {
       case 'promote_students':
-        return await execPromoteStudents(cmd.payload as unknown as TeacherCommandPayloads['promote_students'], ctx);
+        return await execPromoteStudents(cmd.payload as unknown as TeacherCommandPayloads['promote_students'], ctx, cmd.id);
       case 'change_group_time':
         return await execChangeGroupTime(cmd.payload as unknown as TeacherCommandPayloads['change_group_time'], ctx);
       case 'record_payment':
         return await execRecordPayment(cmd.payload as unknown as TeacherCommandPayloads['record_payment'], ctx);
       case 'create_homework':
-        return await execCreateHomework(cmd.payload as unknown as TeacherCommandPayloads['create_homework'], ctx);
+        return await execCreateHomework(cmd.payload as unknown as TeacherCommandPayloads['create_homework'], ctx, cmd.id);
       case 'reschedule_lesson':
         return await execRescheduleLesson(cmd.payload as unknown as TeacherCommandPayloads['reschedule_lesson'], ctx);
       case 'cancel_lesson':
@@ -3638,7 +3769,7 @@ export async function executeTeacherCommand(
       case 'update_set':
         return await execUpdateSet(cmd.payload as unknown as TeacherCommandPayloads['update_set'], ctx);
       case 'add_set_words':
-        return await execAddSetWords(cmd.payload as unknown as TeacherCommandPayloads['add_set_words'], ctx);
+        return await execAddSetWords(cmd.payload as unknown as TeacherCommandPayloads['add_set_words'], ctx, cmd.id);
       case 'update_set_word':
         return await execUpdateSetWord(cmd.payload as unknown as TeacherCommandPayloads['update_set_word'], ctx);
       case 'delete_set_word':

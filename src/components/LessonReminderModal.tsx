@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { Lesson, Group } from '../types';
 import { buildWhatsAppUrl, formatWhatsAppPhone, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
 import { getUpcomingGroupSchedule, isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
-import { getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, compareLessonsChronologically, computeStartingSessionNumberForTargetLesson } from '../utils/lessonUtils';
+import { getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, compareLessonsChronologically, computeStartingSessionNumberForTargetLesson, isEffectivelyOnlineLesson } from '../utils/lessonUtils';
 import { 
   X, Send, Copy, Check, MessageSquare, AlertTriangle, Clock, Link as LinkIcon, 
   MapPin, Video, Sparkles, Phone, Users, CheckCircle2, AtSign, Plus, Hash, BookOpen 
@@ -162,8 +162,13 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
     console.warn(`Time mismatch detected! Lesson time (${lesson.time}) differs from group schedule (${rawTime}). Forced to use group schedule.`);
   }
 
-  // Determine if lesson/group is online or offline
-  const isOnline = lesson?.type === 'online' || targetGroup?.type === 'online';
+  // N22 (third pass): R1-7 — effective online-ness from the shared
+  // helper. A lesson mistyped 'online' for an offline group is offline,
+  // so the reminder never demands a Zoom link an in-person lesson must
+  // never have, and never shows the false "Zoom link not registered"
+  // warning. Uses lesson || upcomingLesson (the effective target lesson
+  // the Zoom resolution below already uses).
+  const isOnline = isEffectivelyOnlineLesson(lesson || upcomingLesson, targetGroup);
 
   // Only use the synced Zoom API link for the exact scheduled weekly session.
   // Legacy group, lesson and profile URLs are intentionally never used.

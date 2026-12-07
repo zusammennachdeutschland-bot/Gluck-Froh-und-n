@@ -1351,6 +1351,12 @@ export interface FinanceTransaction extends SyncableRecord {
   note?: string;
   relatedStudentId?: string;
   relatedPaymentId?: string;
+  // N30 (third-pass 2026-12-07): real system-transaction markers, so the
+  // transaction list can tell system transactions from manual ones without
+  // guessing from the note text. Set at creation by the installment /
+  // recurring payment handlers.
+  relatedInstallmentId?: string;
+  relatedRecurringId?: string;
   createdAt: string;
   investmentPeriodKey?: string; // used to prevent duplicate returns
 }
@@ -1370,6 +1376,11 @@ export interface FinanceRecurring extends SyncableRecord {
   autoGenerateTransaction?: boolean;
   isActive?: boolean;
   lastPaidDate?: string;
+  // N32 (third-pass 2026-12-07): overdue periods a payment skipped over
+  // (stepped past without billing) — recorded so the schedule stays
+  // honest instead of silently forgiving them. Each entry is one missed
+  // period's due date + the amount that was never billed for it.
+  skippedPeriods?: { dueDate: string; amount: number }[];
   createdAt: string;
 }
 

@@ -302,7 +302,10 @@ check('wiring M27: payment writes chain after lesson writes with retry', () => {
 });
 
 check('wiring M25: markCyclePaymentNotYet updates the existing record in place', () => {
-  assert.ok(appContext.includes('if (p.id !== data.existingPaymentRecordId'), 'in-place update by record id');
+  // N28 (third-pass 2026-12-07): the id is now resolved first (explicit id
+  // or an overlapping open record found by lesson ids), then updated by
+  // the resolved id — same in-place update, no duplicate mint.
+  assert.ok(appContext.includes('if (p.id !== resolvedExistingId'), 'in-place update by record id');
   assert.ok(read('src/components/finance/FinanceStudentPayments.tsx').includes('existingPaymentRecordId: prorateModalItem.existingPaymentRecordId'), 'prorate modal passes the record id');
 });
 

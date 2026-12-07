@@ -158,7 +158,7 @@ service cloud.firestore {
         && (!('nextLessons' in data) || data.nextLessons == null || (data.nextLessons is list && data.nextLessons.size() <= 3))
         && (!('lastPayment' in data) || data.lastPayment == null || (data.lastPayment is map && data.lastPayment.date is string && data.lastPayment.amount is number && data.lastPayment.amount >= 0))
         && (!('homeworkCompletion' in data) || data.homeworkCompletion == null || (data.homeworkCompletion is map && data.homeworkCompletion.done is number && data.homeworkCompletion.total is number && data.homeworkCompletion.total >= 1))
-        && (!('recordings' in data) || data.recordings == null || (data.recordings is list && data.recordings.size() <= 5))
+        && (!('recordings' in data) || data.recordings == null || (data.recordings is list && data.recordings.size() <= 20))
         && (!('paymentHistory' in data) || data.paymentHistory == null || (data.paymentHistory is list && data.paymentHistory.size() <= 5))
         && (!('openCourseLevels' in data) || data.openCourseLevels == null || (data.openCourseLevels is list && data.openCourseLevels.size() <= 2));
     }

@@ -246,6 +246,12 @@ async function flushPendingWrite(key: string): Promise<void> {
     await performWrite(key, pending.value);
     for (const { resolve } of pending.resolvers) resolve();
   } catch (err) {
+    // N34 (third-pass 2026-12-07): the optimistic memory value never
+    // reached disk — drop it before rejecting, so later reads serve the
+    // last durable value (or null for a brand-new key) instead of a
+    // phantom. A newer pending write for the same key owns the memory
+    // value now, so roll back only when nothing newer is pending.
+    if (!pendingWrites[key]) delete memoryStore[key];
     for (const { reject } of pending.resolvers) reject(err);
     throw err;
   }
@@ -350,10 +356,18 @@ export const storage = {
       // Sync-critical keys (offline queue + pending-push flag) must be
       // durable before the caller proceeds: ack/removal ordering depends on
       // it, and the queue is written rarely, so there is nothing to coalesce.
-      if (storageFailureHookForTests) {
-        storageFailureHookForTests('set', key);
+      // N34 (third-pass 2026-12-07): same phantom-value rollback as the
+      // debounced path below — a failed immediate write must not leave
+      // the un-persisted value in the memory cache.
+      try {
+        if (storageFailureHookForTests) {
+          storageFailureHookForTests('set', key);
+        }
+        await performWrite(key, value);
+      } catch (err) {
+        delete memoryStore[key];
+        throw err;
       }
-      await performWrite(key, value);
       return;
     }
     const pending = pendingWrites[key] || (pendingWrites[key] = { value, resolvers: [] });

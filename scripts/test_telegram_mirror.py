@@ -494,6 +494,24 @@ class TestPureHelpers(unittest.TestCase):
         self.assertEqual(tm.detect_part(lone_long, []), 1)
         self.assertEqual(tm.detect_part(lone_short, []), 2)
 
+    def test_detect_part_numbers_three_siblings(self):
+        # N44: siblings are numbered 1..n by start order — the old code
+        # labelled every non-earliest sibling part 2.
+        first = make_recording("a", "Friday - 15:00 - G", "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400)
+        second = make_recording("b", "Friday - 15:00 - G", "2026-12-04T13:40:00Z", "2026-12-04T14:00:00Z", 1200)
+        third = make_recording("c", "Friday - 15:00 - G", "2026-12-04T14:20:00Z", "2026-12-04T14:40:00Z", 1200)
+        self.assertEqual(tm.detect_part(first, [second, third]), 1)
+        self.assertEqual(tm.detect_part(second, [first, third]), 2)
+        self.assertEqual(tm.detect_part(third, [first, second]), 3)
+        # A third segment seeded from a video titled "— الجزء الثاني" by
+        # the old 2-only rule must still number 3: the 1/2-only marker
+        # cannot express part 3 and must not override start order.
+        third_marked = make_recording("c", "Friday - 15:00 - G — 2026-12-04 — الجزء الثاني",
+                                      "2026-12-04T14:20:00Z", "2026-12-04T14:40:00Z", 1200)
+        self.assertEqual(tm.detect_part(third_marked, [first, second]), 3)
+        # With exactly two siblings the marker stays authoritative.
+        self.assertEqual(tm.detect_part(third_marked, [first]), 2)
+
     def test_caption(self):
         rec = make_recording("a", "Friday - 15:00 - Nour und Linda",
                              "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2520)
@@ -782,6 +800,28 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
         counts = await self._runner(store, gateway, FakeGrain([])).run()
         self.assertEqual(counts["uploaded"], 1)
         self.assertEqual(store.mirrors["old1"]["providers"]["telegram"]["status"], "complete")
+
+    async def test_seed_from_mirror_docs_within_30_days(self):
+        # N43: a non-complete mirror doc 17 days old (Friday 2026-11-20,
+        # 15:00 Cairo — a published Friday 15:00 slot) must still seed.
+        # The old 7-day window never re-queued it, freezing its
+        # held/failed/uploading chip forever. Date-anchored like the
+        # other seed tests: valid while "now" is within 30 days of
+        # 2026-11-20 (and it fails under the old 7-day window once "now"
+        # is past 2026-11-27).
+        self.assertGreaterEqual(tm.SEED_WINDOW_DAYS, 30)
+        store = FakeStore(nour_snapshots())
+        store.mirrors["old30"] = {
+            "title": "Friday - 15:00 - Nour und Linda",
+            "startDatetime": "2026-11-20T13:00:00Z",
+            "durationSeconds": 2400,
+            "providers": {"youtube": {"status": "complete", "url": "https://www.youtube.com/watch?v=xxxxxxxxxxx"}},
+            "updatedAt": "2026-11-21T10:00:00Z",
+        }
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(store.mirrors["old30"]["providers"]["telegram"]["status"], "complete")
 
     def _thursday_store_with_dec3_seed(self):
         """A Dec-3 mirror doc (Thursday 17:30 lesson) that would upload

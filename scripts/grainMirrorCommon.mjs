@@ -46,7 +46,7 @@ export const PART_1_MIN_SECONDS = 1800;
 export const LIST_WINDOW_HOURS = 48;
 export const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 
-export const PART_SUFFIX = { 1: ' — الجزء الأول', 2: ' — الجزء الثاني' };
+export const PART_SUFFIX = { 1: ' — الجزء الأول', 2: ' — الجزء الثاني', 3: ' — الجزء الثالث' };
 
 // ---------------------------------------------------------------------------
 // Logging (never log provider ids/URLs or secrets — see sanitizeLogText)
@@ -209,8 +209,11 @@ export function loneRecordingPart(recording) {
 export function detectPart(recording, siblings = []) {
   const group = [recording, ...siblings].filter(Boolean);
   if (group.length >= 2) {
+    // N44 (third-pass review 2026-12-07): number siblings 1..n by start
+    // order. The old code labelled every non-earliest sibling "part 2",
+    // so a 3-segment lesson got two videos both titled "— الجزء الثاني".
     const sorted = sortOldestFirst(group);
-    return sorted[0].id === recording.id ? 1 : 2;
+    return sorted.findIndex((r) => r.id === recording.id) + 1;
   }
   return loneRecordingPart(recording);
 }

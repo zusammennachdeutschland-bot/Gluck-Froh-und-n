@@ -12,6 +12,7 @@ import {
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
+import { decideTemplateGameEnd } from './useTemplateGameQuestions';
 import {
   ArrowLeft,
   RotateCcw,
@@ -122,18 +123,26 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
     return () => clearAllTimeouts();
   }, [clearAllTimeouts]);
 
+  // N21 (third pass): the shared games rule — victory only at >= 60%
+  // first-attempt accuracy, in both modes. The refs hold the final counts
+  // by the time either game-over path runs (handleAnswer counts the answer
+  // before calling them).
+  const computeAccuracy = useCallback(() => {
+    const attempts = Math.max(1, totalRef.current);
+    return Math.min(100, Math.round((correctRef.current / attempts) * 100));
+  }, []);
+
   const reportCompletion = useCallback(
     (victor: 1 | 2 | 'draw') => {
       if (reportedRef.current || !onGameComplete) return;
       reportedRef.current = true;
-      const attempts = Math.max(1, totalRef.current);
-      const accuracy = Math.min(100, Math.round((correctRef.current / attempts) * 100));
+      const accuracy = computeAccuracy();
       onGameComplete({
         gameMode: 'tug_of_war',
         score: Math.max(team1ScoreRef.current, team2ScoreRef.current),
         maxScore: maxRounds * 25,
         accuracy,
-        passed: victor !== 2 || gameMode === 'teams',
+        passed: decideTemplateGameEnd(accuracy).passed,
         durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
         teamScores: {
           [team1Name]: team1ScoreRef.current,
@@ -142,7 +151,7 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
         difficulty
       });
     },
-    [onGameComplete, maxRounds, gameMode, team1Name, team2Name, t.smartBot, difficulty]
+    [onGameComplete, maxRounds, gameMode, team1Name, team2Name, t.smartBot, difficulty, computeAccuracy]
   );
 
   // Generate Seeded Questions from items
@@ -215,16 +224,21 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
       isGameOverRef.current = true;
       setIsGameOver(true);
       setWinner(victor);
-      if (enableSoundFx) {
-        playLernstudioSound('victory');
-        playGermanVoiceFeedback('victory');
+      // N21: victory sound + celebration only on a real pass (>= 60%
+      // accuracy) — a rope won with sloppy answers stays quiet.
+      const passed = decideTemplateGameEnd(computeAccuracy()).passed;
+      if (passed) {
+        if (enableSoundFx) {
+          playLernstudioSound('victory');
+          playGermanVoiceFeedback('victory');
+        }
+        const victorName = victor === 1 ? team1Name : (gameMode === 'vs_bot' ? t.smartBot : team2Name);
+        const winMsg = language === 'ar' ? `فاز ${victorName}! 🪢` : language === 'de' ? `${victorName} hat gewonnen! 🪢` : `${victorName} won! 🪢`;
+        triggerCelebration(winMsg);
       }
-      const victorName = victor === 1 ? team1Name : (gameMode === 'vs_bot' ? t.smartBot : team2Name);
-      const winMsg = language === 'ar' ? `فاز ${victorName}! 🪢` : language === 'de' ? `${victorName} hat gewonnen! 🪢` : `${victorName} won! 🪢`;
-      triggerCelebration(winMsg);
       reportCompletion(victor);
     },
-    [enableSoundFx, team1Name, team2Name, gameMode, t.smartBot, language, triggerCelebration, reportCompletion]
+    [enableSoundFx, team1Name, team2Name, gameMode, t.smartBot, language, triggerCelebration, reportCompletion, computeAccuracy]
   );
 
   const finishGameByPosition = useCallback(() => {
@@ -233,13 +247,17 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
     const pos = ropePosRef.current;
     const victor: 1 | 2 | 'draw' = pos < -5 ? 1 : pos > 5 ? 2 : 'draw';
     setWinner(victor);
-    if (enableSoundFx) {
-      playLernstudioSound('victory');
-      playGermanVoiceFeedback('victory');
+    // N21: same gate as triggerGameOver — no victory fanfare/celebration
+    // below 60% accuracy, even when a team leads on position.
+    if (decideTemplateGameEnd(computeAccuracy()).passed) {
+      if (enableSoundFx) {
+        playLernstudioSound('victory');
+        playGermanVoiceFeedback('victory');
+      }
+      triggerCelebration(language === 'ar' ? 'نهاية شد الحبل! 🪢' : language === 'de' ? 'Ende des Tauziehens! 🪢' : 'Tug of war ended! 🪢');
     }
-    triggerCelebration(language === 'ar' ? 'نهاية شد الحبل! 🪢' : language === 'de' ? 'Ende des Tauziehens! 🪢' : 'Tug of war ended! 🪢');
     reportCompletion(victor);
-  }, [enableSoundFx, language, triggerCelebration, reportCompletion]);
+  }, [enableSoundFx, language, triggerCelebration, reportCompletion, computeAccuracy]);
 
   // Handle answering
   const handleAnswer = (answer: string, answeringTeam: 1 | 2) => {

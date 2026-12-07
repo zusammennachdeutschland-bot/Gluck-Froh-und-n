@@ -724,6 +724,12 @@ export const calculateDuePaymentCycles = (
 
   // Map studentId -> Set of paid or exempted lesson IDs for fast lookup
   const studentPaidLessons = new Map<string, Set<string>>();
+  // N2 (third-pass 2026-12-07): lessons whose ONLY "paid" evidence is a
+  // lesson-level entry must never count as record-paid. A partial record
+  // used to stamp its lessons 'paid' at the lesson level, so the
+  // standalone-records loop dropped the still-open record as "covered".
+  // This set holds only ids covered by a 'paid'/'exempted' payment RECORD.
+  const studentPaidByRecordLessons = new Map<string, Set<string>>();
   // Map studentId -> Set of lesson IDs already attached to an existing open/partial PaymentRecord
   const studentBilledPendingLessons = new Map<string, Set<string>>();
 
@@ -762,6 +768,10 @@ export const calculateDuePaymentCycles = (
             studentPaidLessons.set(stId, new Set<string>());
           }
           ids.forEach(id => studentPaidLessons.get(stId)!.add(id));
+          if (!studentPaidByRecordLessons.has(stId)) {
+            studentPaidByRecordLessons.set(stId, new Set<string>());
+          }
+          ids.forEach(id => studentPaidByRecordLessons.get(stId)!.add(id));
         }
       }
     } else if (p.studentId && ids.length > 0) {
@@ -976,7 +986,6 @@ export const calculateDuePaymentCycles = (
     );
     const totalAdvanceLessonsCount = advancePayments.reduce((sum, p) => sum + Math.max(0, Number(p.bundleSize) || 0), 0);
     const explicitlyLinkedCount = advancePayments.reduce((sum, p) => sum + (p.lessonIds ? p.lessonIds.filter(id => !id.startsWith('virtual_')).length : 0), 0);
-    const unlinkedAdvanceLessons = Math.max(0, totalAdvanceLessonsCount - explicitlyLinkedCount);
 
     // H7 (2026-12-06): advance credit only covers lessons from the advance
     // payment's date onward. The old slice dropped the FIRST N completed
@@ -994,6 +1003,55 @@ export const calculateDuePaymentCycles = (
           .map(p => normalizeDateToISO(p.paidDate || p.createdAt || '') || '9999-99-99')
           .sort()[0]
       : null;
+
+    // N11 (third-pass 2026-12-07): credit already consumed by legacy
+    // waived-then-paid lessons — lessons paid through another record after
+    // the advance was bought, never linked onto the advance record (linking
+    // only started with this fix). Without this, the same credit re-applies
+    // to the next unpaid lessons. A lesson does NOT consume credit when the
+    // record that paid it was created before the advance (it was billed
+    // before the credit existed), or when it was exempted.
+    let legacyConsumedAdvanceLessons = 0;
+    if (advanceCoverStartIso && totalAdvanceLessonsCount - explicitlyLinkedCount > 0) {
+      const earliestAdvanceCreated = unlinkedAdvanceSources
+        .map(p => p.createdAt || p.paidDate || '')
+        .sort()[0] || '';
+      const paidByRecord = studentPaidLessons.get(st.id) || new Set<string>();
+      const advanceLinkedIds = new Set<string>();
+      advancePayments.forEach(p => (p.lessonIds || []).forEach(id => { if (id && !id.startsWith('virtual_')) advanceLinkedIds.add(id); }));
+      for (const lessonId of paidByRecord) {
+        if (advanceLinkedIds.has(lessonId)) continue;
+        const lesson = activeLessons.find(l => l.id === lessonId);
+        if (!lesson || lesson.status !== 'completed' || lesson.paymentStatus === 'exempted') continue;
+        const lessonIso = normalizeDateToISO(lesson.date || '') || '';
+        if (!lessonIso || lessonIso < advanceCoverStartIso) continue;
+        const covering = activePayments.find(p =>
+          p && !p.deleted && p.studentId === st.id && p.status === 'paid' &&
+          p.paymentType !== 'advance_payment' && p.paymentType !== 'exemption' &&
+          ((p.lessonIds || []).includes(lessonId) || p.lessonId === lessonId)
+        );
+        if (covering && earliestAdvanceCreated && (covering.createdAt || covering.paidDate || '') < earliestAdvanceCreated) continue;
+        // Exempted lessons never consume credit (their only "paid"
+        // evidence is an exemption, not a payment through another record).
+        if (!covering) {
+          const exemptCover = activePayments.find(p =>
+            p && !p.deleted && p.studentId === st.id &&
+            (p.status === 'exempted' || p.paymentType === 'exemption') &&
+            ((p.lessonIds || []).includes(lessonId) || p.lessonId === lessonId)
+          );
+          if (exemptCover) continue;
+          const entry: any = lesson.studentPayments?.[st.id] || lesson.report?.studentPayments?.[st.id];
+          if (entry?.paymentStatus === 'exempted' || entry?.status === 'exempted') continue;
+        }
+        legacyConsumedAdvanceLessons++;
+      }
+      legacyConsumedAdvanceLessons = Math.min(
+        legacyConsumedAdvanceLessons,
+        Math.max(0, totalAdvanceLessonsCount - explicitlyLinkedCount)
+      );
+    }
+    const unlinkedAdvanceLessons = Math.max(0, totalAdvanceLessonsCount - explicitlyLinkedCount - legacyConsumedAdvanceLessons);
+
     const billableCompletedLessons: Lesson[] = [];
     if (unlinkedAdvanceLessons > 0 && advanceCoverStartIso) {
       let toSkip = unlinkedAdvanceLessons;
@@ -1227,8 +1285,12 @@ export const calculateDuePaymentCycles = (
         ...(p.lessonIds || []),
         ...(p.lessonId ? [p.lessonId] : [])
       ].filter(id => id && !id.startsWith('virtual_'));
+      // N2 (third-pass 2026-12-07): only a payment RECORD's coverage drops
+      // a still-open record here — a lesson-level 'paid' entry alone (e.g.
+      // stamped by a partial mark-paid) must not hide the open record's
+      // remaining debt. See studentPaidByRecordLessons above.
       const isIdsCovered = pLessonIds.length > 0 && pLessonIds.every(id => {
-        const paidSet = p.studentId ? studentPaidLessons.get(p.studentId) : null;
+        const paidSet = p.studentId ? studentPaidByRecordLessons.get(p.studentId) : null;
         return paidSet ? paidSet.has(id) : false;
       });
       if (isIdsCovered) return;
@@ -1635,7 +1697,7 @@ export const getRealPricePerSession = (
   return null;
 };
 
-const isAdvanceCreditPaymentRecord = (p: PaymentRecord): boolean => {
+export const isAdvanceCreditPaymentRecord = (p: PaymentRecord): boolean => {
   if (!p || p.deleted || p.status !== 'paid') return false;
   if (p.paymentType === 'advance_payment') return true;
   const hasRealLessonIds = Boolean(
@@ -1650,6 +1712,66 @@ const isAdvanceCreditPaymentRecord = (p: PaymentRecord): boolean => {
     !p.notes?.includes('تسوية') &&
     !p.notes?.includes('التسوية')
   );
+};
+
+/**
+ * N11 (third-pass 2026-12-07): link lessons that were paid through another
+ * record onto the student's advance-credit record(s), consuming the credit
+ * once. Advance credit is re-derived from `bundleSize` on every computation
+ * with no consumption tracking, so waived lessons paid elsewhere used to
+ * re-apply the same credit to the next unpaid lessons. Only lessons dated
+ * on/after the advance purchase can have been waived by it, and a lesson
+ * already linked to any advance record is never linked twice. Lessons with
+ * no date evidence are left unlinked rather than guessed.
+ */
+export const linkPaidLessonsToAdvanceCredit = (
+  payments: PaymentRecord[],
+  studentId: string,
+  lessonIds: string[],
+  lessons: Lesson[],
+  wrapMutationFn: <T>(item: T) => T = (x) => x
+): PaymentRecord[] => {
+  const realIds = [...new Set((lessonIds || []).filter(id => id && !id.startsWith('virtual_')))];
+  if (realIds.length === 0) return payments;
+  const lessonById = new Map<string, Lesson>();
+  (lessons || []).forEach(l => { if (l && l.id) lessonById.set(l.id, l); });
+  const advanceRecs = payments
+    .filter(p => p && p.studentId === studentId && isAdvanceCreditPaymentRecord(p))
+    .slice()
+    .sort((a, b) => String(a.paidDate || a.createdAt || '').localeCompare(String(b.paidDate || b.createdAt || '')));
+  if (advanceRecs.length === 0) return payments;
+  // A lesson already linked to any advance record of this student is
+  // already consumed — never link it twice.
+  const alreadyLinked = new Set<string>();
+  advanceRecs.forEach(p => (p.lessonIds || []).forEach(id => { if (id && !id.startsWith('virtual_')) alreadyLinked.add(id); }));
+  const unlinkedIds = realIds.filter(id => !alreadyLinked.has(id));
+  if (unlinkedIds.length === 0) return payments;
+
+  let remaining = [...unlinkedIds];
+  const updates = new Map<string, string[]>();
+  for (const adv of advanceRecs) {
+    if (remaining.length === 0) break;
+    const linkedCount = (adv.lessonIds || []).filter(id => id && !id.startsWith('virtual_')).length;
+    const capacity = Math.max(0, (Number(adv.bundleSize) || 0) - linkedCount);
+    if (capacity <= 0) continue;
+    const advStart = normalizeDateToISO(adv.paidDate || adv.createdAt || '') || '';
+    const take: string[] = [];
+    const still: string[] = [];
+    for (const id of remaining) {
+      if (take.length >= capacity) { still.push(id); continue; }
+      const lesson = lessonById.get(id);
+      if (!lesson) { still.push(id); continue; }
+      const lessonIso = normalizeDateToISO(lesson.date || '') || '';
+      if (advStart && lessonIso && lessonIso < advStart) { still.push(id); continue; }
+      take.push(id);
+    }
+    if (take.length > 0) updates.set(adv.id, [...(adv.lessonIds || []), ...take]);
+    remaining = still;
+  }
+  if (updates.size === 0) return payments;
+  return payments.map(p => updates.has(p.id)
+    ? wrapMutationFn({ ...p, lessonIds: updates.get(p.id)! } as PaymentRecord)
+    : p);
 };
 
 /**
@@ -1717,7 +1839,15 @@ export const getStudentAdvanceLessonCredits = (
     return true;
   });
 
-  const usedLessons = Math.min(totalAdvanceLessons, completedLessons.length);
+  // N11 (third-pass 2026-12-07): lessons already linked onto an advance
+  // record (paid through another record) have consumed the credit — they
+  // no longer count as waived-unpaid lessons, or the same credit would
+  // re-apply to the next unpaid lessons.
+  const linkedAdvanceLessonCount = advancePayments.reduce(
+    (sum, p) => sum + (p.lessonIds || []).filter(id => id && !id.startsWith('virtual_')).length,
+    0
+  );
+  const usedLessons = Math.min(totalAdvanceLessons, linkedAdvanceLessonCount + completedLessons.length);
   const remainingAdvanceLessons = Math.max(0, totalAdvanceLessons - usedLessons);
 
   return { totalAdvanceLessons, usedLessons, remainingAdvanceLessons };

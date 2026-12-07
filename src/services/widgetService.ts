@@ -374,6 +374,16 @@ export const syncContactRemindersToWidget = async (
 };
 
 /**
+ * N40: the interactive-schedule sync is bounded — every other widget sync
+ * filters or slices, but this one serialized the entire lesson history
+ * into one SharedPreferences value. Window: today ± 60 days (the
+ * active-lesson window), capped at 300 entries, sorted chronologically
+ * by date/time.
+ */
+export const WIDGET_SCHEDULE_WINDOW_DAYS = 60;
+export const WIDGET_SCHEDULE_MAX_ENTRIES = 300;
+
+/**
  * 10. Sync Interactive Full Schedule ('widget_all_schedule_lessons')
  */
 export const syncInteractiveScheduleToWidget = async (
@@ -382,7 +392,18 @@ export const syncInteractiveScheduleToWidget = async (
   students: Student[] = []
 ) => {
   try {
-    const scheduleItems = lessons.map(l => {
+    const today = new Date();
+    const start = new Date(today);
+    start.setDate(start.getDate() - WIDGET_SCHEDULE_WINDOW_DAYS);
+    const end = new Date(today);
+    end.setDate(end.getDate() + WIDGET_SCHEDULE_WINDOW_DAYS);
+    const startStr = formatLocalDate(start);
+    const endStr = formatLocalDate(end);
+    const scheduleItems = lessons
+      .filter((l) => l.date >= startStr && l.date <= endStr)
+      .sort((a, b) => a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || ''))
+      .slice(0, WIDGET_SCHEDULE_MAX_ENTRIES)
+      .map(l => {
       let details = l.notes || l.grade || '';
       if (!details) {
         if (l.groupId) {

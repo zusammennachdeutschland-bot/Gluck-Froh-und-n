@@ -3,6 +3,7 @@ import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { Toast } from '@capacitor/toast';
 import { buildWhatsAppUrl } from '../utils/phoneUtils';
+import { storage } from './storageService';
 
 export const APP_ROOT_FOLDER = 'Gluck_Lernstudio';
 
@@ -201,16 +202,36 @@ export function getDownloadedFilesRegistry(): DownloadedFileRecord[] {
   }
 }
 
+export interface SaveRegistryResult {
+  /** True when the registry landed in at least one durable store. */
+  saved: boolean;
+  /** How many oldest entries the 350 cap dropped on this save (0 normally). */
+  droppedCount: number;
+}
+
 /**
  * Saves the updated registry and broadcasts a live event so UI components update immediately.
+ * N27 (review 2026-12-07): the registry used to live in raw localStorage
+ * only — quota-evictable, unmigrated, and its second quota failure was
+ * swallowed silently, so a file could be on disk with no registry entry
+ * while the caller reported success. The registry is now written through
+ * the storage service (IndexedDB) as well, and the result reports whether
+ * the save landed and how many entries the cap dropped. The localStorage
+ * write still happens synchronously first: the registry has synchronous
+ * readers (UI + tests), so the mirror must update in the same tick.
  */
-function saveDownloadedFilesRegistry(records: DownloadedFileRecord[]): void {
+async function saveDownloadedFilesRegistry(records: DownloadedFileRecord[]): Promise<SaveRegistryResult> {
+  const droppedCount = Math.max(0, records.length - MAX_STORED_RECORDS);
+  const trimmed = records.slice(0, MAX_STORED_RECORDS);
+  if (droppedCount > 0) {
+    console.warn(
+      `Downloaded files registry capped at ${MAX_STORED_RECORDS} entries — dropped ${droppedCount} oldest entr${droppedCount === 1 ? 'y' : 'ies'} (their files stay on disk, unregistered).`
+    );
+  }
+  let localSaved = false;
   try {
-    const trimmed = records.slice(0, MAX_STORED_RECORDS);
     localStorage.setItem(STORAGE_KEY_DOWNLOADED_FILES, JSON.stringify(trimmed));
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('gluck_downloaded_files_updated'));
-    }
+    localSaved = true;
   } catch (e) {
     console.warn('Quota exceeded while saving downloaded files registry, pruning previewDataUrls:', e);
     try {
@@ -219,11 +240,30 @@ function saveDownloadedFilesRegistry(records: DownloadedFileRecord[]): void {
         previewDataUrl: undefined
       }));
       localStorage.setItem(STORAGE_KEY_DOWNLOADED_FILES, JSON.stringify(lightweight));
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('gluck_downloaded_files_updated'));
-      }
-    } catch {}
+      localSaved = true;
+    } catch {
+      // Both localStorage attempts failed — the IndexedDB write below is the last chance.
+    }
   }
+  let durableSaved = false;
+  try {
+    await storage.setItem(STORAGE_KEY_DOWNLOADED_FILES, trimmed);
+    durableSaved = true;
+  } catch (err) {
+    console.error('Failed to persist downloaded files registry to IndexedDB:', err);
+  }
+  const saved = localSaved || durableSaved;
+  if (!saved) {
+    console.error(
+      'Downloaded files registry could not be saved anywhere — the file is on disk but has no registry entry (invisible in Downloaded Files).'
+    );
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('gluck_downloaded_files_updated', { detail: { saved, droppedCount } })
+    );
+  }
+  return { saved, droppedCount };
 }
 
 export interface SaveAndRegisterFileInput {
@@ -375,7 +415,27 @@ export async function saveToPhoneSubfolderAndRegister(
   };
 
   const current = getDownloadedFilesRegistry();
-  saveDownloadedFilesRegistry([record, ...current]);
+  const registrySave = await saveDownloadedFilesRegistry([record, ...current]);
+  // N27: surface the cap / a failed registry save instead of reporting
+  // success while the file is unregistered (invisible in Downloaded
+  // Files). The file itself is already on disk; the record is still
+  // returned so callers that use its nativeUri keep working.
+  if (registrySave.droppedCount > 0) {
+    try {
+      await Toast.show({
+        text: `سجل الملفات المُنزَّلة ممتلئ — أُسقطت أقدم الملفات من القائمة (الملفات نفسها ما زالت في هاتفك).`,
+        duration: 'long'
+      });
+    } catch {}
+  }
+  if (!registrySave.saved) {
+    try {
+      await Toast.show({
+        text: `تعذّر حفظ «${record.title}» في سجل الملفات المُنزَّلة — الملف محفوظ في هاتفك لكنه لن يظهر في القائمة.`,
+        duration: 'long'
+      });
+    } catch {}
+  }
   return record;
 }
 
@@ -477,7 +537,7 @@ export async function deleteDownloadedFileRecord(id: string): Promise<DeleteDown
   const current = getDownloadedFilesRegistry();
   const target = current.find(r => r.id === id);
   const updated = current.filter(r => r.id !== id);
-  saveDownloadedFilesRegistry(updated);
+  await saveDownloadedFilesRegistry(updated);
 
   if (!target) {
     return { recordRemoved: false, fileRemoved: false };
@@ -503,9 +563,12 @@ export function clearDownloadedFilesRegistry(category?: DownloadedFileCategory):
   const current = getDownloadedFilesRegistry();
   const toClear = category ? current.filter(r => r.category === category) : current;
   if (!category) {
-    saveDownloadedFilesRegistry([]);
+    // Fire-and-forget: the synchronous localStorage mirror inside the
+    // save updates in this tick (callers read it right after clearing),
+    // while the IndexedDB copy follows through the storage service.
+    void saveDownloadedFilesRegistry([]);
   } else {
-    saveDownloadedFilesRegistry(current.filter(r => r.category !== category));
+    void saveDownloadedFilesRegistry(current.filter(r => r.category !== category));
   }
   return (async () => {
     let filesRemoved = 0;
@@ -543,6 +606,23 @@ export async function reshareRegisteredFileToWhatsApp(record: DownloadedFileReco
     // back to a WhatsApp text share — that is the reported bug (the file
     // title shared as text instead of the file). The file stays saved and
     // can be re-shared from Downloaded Files.
+    return false;
+  }
+
+  // N27 (review 2026-12-07): when there is no file to share — the native
+  // write failed, or on web the record never had a file — a text-only
+  // WhatsApp share of the title is the reported bug #1 pattern (the file
+  // title shared as text instead of the file). Refuse it, unless the
+  // record carries real text content: a report/receipt body IS the
+  // shareable content, not just a title.
+  if (!record.nativeUri && !record.textContent) {
+    console.warn(`Refusing text-only re-share for «${record.title}»: no file exists for this record.`);
+    try {
+      await Toast.show({
+        text: `لا يوجد ملف محفوظ لـ«${record.title}» — لم تتم مشاركة نص بديل.`,
+        duration: 'long'
+      });
+    } catch {}
     return false;
   }
 

@@ -72,6 +72,13 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
   // P2-21 (review 2026-12-02): a failed automatic backup used to fail
   // silently (console.warn only) — surface it here.
   const [autoBackupFailure, setAutoBackupFailure] = useState<{ at: string; reason: string } | null>(null);
+  // N24 (review 2026-12-07): keys that failed migration had no reader
+  // anywhere — their raw bytes sit quarantined with no UI. Surface them
+  // here with a retry + view-preserved action.
+  const [migrationFailedKeys, setMigrationFailedKeys] = useState<string[]>([]);
+  const [migrationRetryBusy, setMigrationRetryBusy] = useState(false);
+  const [migrationRetryMsg, setMigrationRetryMsg] = useState<string | null>(null);
+  const [migrationRawShown, setMigrationRawShown] = useState<Record<string, string | null>>({});
 
   // Interactive Modals
   const [viewCategory, setViewCategory] = useState<OrphanCategoryType | null>(null);
@@ -222,6 +229,62 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
       cancelled = true;
     };
   }, []);
+
+  // N24 (review 2026-12-07): load the failed-migration keys list so the
+  // Data Health Center can show it (previously unreadable anywhere).
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { getMigrationFailedKeys } = await import('../services/migrationService');
+        const keys = await getMigrationFailedKeys();
+        if (!cancelled) setMigrationFailedKeys(keys);
+      } catch {}
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // N24: retry the failed-keys migration, then refresh the list.
+  const retryMigration = async () => {
+    setMigrationRetryBusy(true);
+    setMigrationRetryMsg(null);
+    try {
+      const { migrateFromLocalStorageToIndexedDB, getMigrationFailedKeys } = await import('../services/migrationService');
+      await migrateFromLocalStorageToIndexedDB();
+      const keys = await getMigrationFailedKeys();
+      setMigrationFailedKeys(keys);
+      setMigrationRetryMsg(
+        keys.length === 0
+          ? _t('تم ترحيل كل المفاتيح بنجاح', 'All keys migrated successfully', 'Alle Schlüssel erfolgreich migriert')
+          : _t(`باقي ${keys.length} مفاتيح فشلت`, `${keys.length} keys still failing`, `${keys.length} Schlüssel weiterhin fehlerhaft`)
+      );
+    } catch {
+      setMigrationRetryMsg(_t('فشلت إعادة المحاولة', 'Retry failed', 'Erneuter Versuch fehlgeschlagen'));
+    } finally {
+      setMigrationRetryBusy(false);
+    }
+  };
+
+  // N24: toggle the preserved (quarantined) raw bytes for one failed key.
+  const toggleMigrationRaw = async (key: string) => {
+    if (migrationRawShown[key] !== undefined) {
+      setMigrationRawShown((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      return;
+    }
+    try {
+      const { getQuarantinedRawValue } = await import('../services/migrationService');
+      const raw = await getQuarantinedRawValue(key);
+      setMigrationRawShown((prev) => ({ ...prev, [key]: raw === null ? null : raw.slice(0, 500) }));
+    } catch {
+      setMigrationRawShown((prev) => ({ ...prev, [key]: null }));
+    }
+  };
 
   // Calculated totals
   const totalOrphanedRecords = useMemo(() => {
@@ -788,6 +851,56 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
                   {autoBackupFailure.at ? ` · ${new Date(autoBackupFailure.at).toLocaleDateString()}` : ''}
                   {autoBackupFailure.reason ? ` — ${autoBackupFailure.reason}` : ''}
                 </div>
+              </div>
+            )}
+
+            {/* N24: keys that failed migration — raw bytes quarantined, data runs on empty defaults */}
+            {migrationFailedKeys.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-bold text-xs">
+                  <AlertTriangle className="w-4 h-4" />
+                  <span>{migrationFailedKeys.length} {_t('مفاتيح فشل ترحيلها — بياناتها محفوظة ولم تُرحَّل', 'Keys failed to migrate — data preserved but not migrated', 'Schlüssel konnten nicht migriert werden — Daten erhalten, aber nicht migriert')}</span>
+                </div>
+                <div className="p-2 bg-amber-500/10 border border-amber-500/30 rounded-lg text-xs text-text-main">
+                  {_t(
+                    'مجموعة بيانات لم تنتقل للتخزين الجديد وبتشتغل على بيانات افتراضية فاضية — النسخة الأصلية محفوظة. جرّب إعادة المحاولة أو اعرض النسخة المحفوظة.',
+                    'A data collection did not move to the new storage and runs on empty defaults — the original bytes are preserved. Retry the migration or view the preserved copy.',
+                    'Eine Datensammlung wurde nicht in den neuen Speicher übernommen und läuft mit leeren Standardwerten — die Originaldaten sind erhalten. Versuche die Migration erneut oder sieh dir die erhaltene Kopie an.'
+                  )}
+                </div>
+                <div className="space-y-1 pl-6 rtl:pl-0 rtl:pr-6">
+                  {migrationFailedKeys.map((key) => (
+                    <div key={key} className="p-2 bg-surface-hover/50 rounded-lg text-xs space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-medium text-text-main break-all">{key}</span>
+                        <button
+                          onClick={() => toggleMigrationRaw(key)}
+                          className="px-3 py-1 bg-amber-500 text-white rounded-md font-bold hover:bg-amber-600 transition-colors cursor-pointer shrink-0"
+                        >
+                          {migrationRawShown[key] !== undefined ? _t('إخفاء', 'Hide', 'Ausblenden') : _t('عرض المحفوظ', 'View preserved', 'Erhaltene anzeigen')}
+                        </button>
+                      </div>
+                      {migrationRawShown[key] !== undefined && (
+                        <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all text-[10px] text-text-muted bg-surface rounded p-1.5" dir="ltr">
+                          {migrationRawShown[key] === null
+                            ? _t('لا توجد نسخة محفوظة لهذا المفتاح.', 'No preserved copy for this key.', 'Keine erhaltene Kopie für diesen Schlüssel.')
+                            : (migrationRawShown[key] || _t('(فارغ)', '(empty)', '(leer)'))}
+                        </pre>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <button
+                  onClick={retryMigration}
+                  disabled={migrationRetryBusy}
+                  className="w-full py-2.5 px-4 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>{migrationRetryBusy ? _t('جارٍ إعادة المحاولة…', 'Retrying…', 'Wird erneut versucht…') : _t('إعادة محاولة الترحيل', 'Retry migration', 'Migration erneut versuchen')}</span>
+                </button>
+                {migrationRetryMsg && (
+                  <div className="text-xs font-bold text-text-main">{migrationRetryMsg}</div>
+                )}
               </div>
             )}
 

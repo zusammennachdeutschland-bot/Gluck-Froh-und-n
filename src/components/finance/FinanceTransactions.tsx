@@ -4,6 +4,15 @@ import { Plus, ArrowDownLeft, ArrowUpRight, ArrowLeftRight, Landmark, Search, Fi
 import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal';
 import { FinanceTransaction } from '../../types';
 
+// N30 (third-pass 2026-12-07): system transactions carry a real marker
+// field (relatedInstallmentId / relatedRecurringId) instead of being
+// recognised by note text — installment and recurring-bill transactions
+// used to pass the manual test and could be edited/deleted out from under
+// their schedules. The 'Recurring Contribution' note check stays for
+// legacy investment-contribution txs, which have no marker field.
+export const isManualFinanceTransaction = (tx: FinanceTransaction): boolean =>
+  !tx.relatedPaymentId && !tx.relatedInstallmentId && !tx.relatedRecurringId && !tx.investmentPeriodKey && tx.type !== 'investment_return' && tx.note !== 'Recurring Contribution';
+
 export const FinanceTransactions: React.FC = () => {
   const { _t, financeTransactions, financeAccounts, financeCategories, deleteFinanceTransaction } = useApp();
   const [modalType, setModalType] = useState<'income' | 'expense' | 'transfer' | null>(null);
@@ -16,9 +25,9 @@ export const FinanceTransactions: React.FC = () => {
   // here. System-linked ones must not be touched — a payment-linked tx is
   // recreated by the startup reconciliation for paid payments, investment
   // auto txs would desync totals, and recurring contributions are owned
-  // by the recurring schedule.
-  const isManualTx = (tx: FinanceTransaction) =>
-    !tx.relatedPaymentId && !tx.investmentPeriodKey && tx.type !== 'investment_return' && tx.note !== 'Recurring Contribution';
+  // by the recurring schedule. (The predicate lives at module level as
+  // isManualFinanceTransaction; see below.)
+  const isManualTx = isManualFinanceTransaction;
 
   const getAccountName = (id: string) => {
     return financeAccounts.find(a => a.id === id)?.name || _t('حساب محذوف', 'Deleted Account', 'Gelöschtes Konto');
