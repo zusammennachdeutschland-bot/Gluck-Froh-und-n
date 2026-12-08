@@ -6,7 +6,7 @@ import { resolveTaughtTodayTopic, resolveReportHomework, resolvePreviousHomework
 import { getCairoHour, getTimeBasedGreeting } from './greetingUtils';
 import { resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from './phoneUtils';
 import { DuePaymentCycle } from './paymentUtils';
-import { appendParentPortalLinkLine, buildParentPortalLinkForStudent } from '../shared/parentPortalService';
+import { appendParentPortalLinkLine, buildParentPortalLinkForStudent, insertParentPortalLinkLineAtStudentData } from '../shared/parentPortalService';
 import { storage } from '../services/storageService';
 
 export type QueueTemplateType = 'egyptian' | 'streamlined' | 'standard' | 'reminder' | 'custom';
@@ -517,7 +517,8 @@ function buildQueueMessageBodyForStudent(
 /**
  * Builds the exact personalized message for a student in the WhatsApp dispatch queue.
  *
- * P1-1 — portal link at send time: appendParentPortalLinkLine on the send
+ * P1-1 — portal link at send time: inserted with the student-data header
+ * (2026-12-08: beginning of the report, not the end) on the send
  * copy (the queue preview shows the same text, so Abdo sees the coverage),
  * for 1:1 targets only (parent / student). A group WhatsApp target must
  * never receive an individual portal link. The 'reminder' template is
@@ -549,7 +550,7 @@ export function buildQueueMessageForStudent(
   if (options.templateType === 'reminder') return body;
   const targetRecipient = options.targetRecipient || 'parent';
   if (targetRecipient === 'parent' || targetRecipient === 'student') {
-    return appendParentPortalLinkLine(body, student.id);
+    return insertParentPortalLinkLineAtStudentData(body, student.id);
   }
   return body;
 }

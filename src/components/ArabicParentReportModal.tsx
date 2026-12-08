@@ -19,7 +19,7 @@ import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
 import { recordStudentReportDispatched, isStudentReportDispatched } from '../utils/whatsappQueueUtils';
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
-import { appendParentPortalLinkLine, buildParentPortalLinkForStudent, createParentPortalToken, PARENT_PORTAL_TOKEN_MAP_KEY, refreshLocalParentPortalTokensFromFirestore } from '../shared/parentPortalService';
+import { insertParentPortalLinkLineAtStudentData, buildParentPortalLinkForStudent, createParentPortalToken, PARENT_PORTAL_TOKEN_MAP_KEY, refreshLocalParentPortalTokensFromFirestore } from '../shared/parentPortalService';
 import { buildParentPortalLink, getFamilyStudentIds, type ParentPortalTokenDoc } from '../shared/parentPortalToken';
 import { getVercelPublicDomain } from '../shared/firebaseCloudSync';
 import { useParentPortalTokens } from '../hooks/useParentPortalTokens';
@@ -266,7 +266,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
 
   // Parent portal link in the report (2026-12-01, Abdo: the portal link
   // belongs in the report). The link is read from the LOCAL token map at
-  // send time (appendParentPortalLinkLine) — it only exists when the
+  // send time (insertParentPortalLinkLineAtStudentData) — it only exists when the
   // student already has a token. portalLinkVersion re-reads the map after
   // a token is created from this screen.
   //
@@ -2261,9 +2261,9 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
         }).catch(() => {});
       }
 
-      // Parent portal link: appended at SEND time only, in a local variable —
+      // Parent portal link: inserted with the student-data header at SEND time only, in a local variable —
       // the saved report copy and the clipboard keep the clean text.
-      const studentTextToSend = appendParentPortalLinkLine(
+      const studentTextToSend = insertParentPortalLinkLineAtStudentData(
         studentReportText,
         activeStudent?.id,
         activeStudent ? portalTokenForStudent(activeStudent.id) : null
@@ -2394,9 +2394,9 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       }).catch(() => {});
     }
 
-    // Parent portal link: appended at SEND time only, in a local variable —
+    // Parent portal link: inserted with the student-data header at SEND time only, in a local variable —
     // the saved report copy and the clipboard keep the clean text.
-    const parentTextToSend = appendParentPortalLinkLine(
+    const parentTextToSend = insertParentPortalLinkLineAtStudentData(
       finalGeneratedText,
       activeStudent?.id,
       activeStudent ? portalTokenForStudent(activeStudent.id) : null

@@ -136,7 +136,8 @@ const customMsg = buildQueueMessageForStudent(mockStudentA, mockLesson, mockProf
   group: mockGroup
 });
 assert.ok(customMsg.includes('رابط المتابعة:') && customMsg.includes(TOKEN_A), 'Custom template must contain the portal link line');
-assert.ok(customMsg.startsWith('مرحبا خالد عبد الله، تقرير محمد خالد.'), 'Custom template body must be unchanged before the link line');
+assert.ok(customMsg.includes('مرحبا خالد عبد الله، تقرير محمد خالد.'), 'Custom template body must be preserved');
+assert.ok(customMsg.indexOf('رابط المتابعة:') < customMsg.indexOf('مرحبا'), 'Portal link sits at the beginning (2026-12-08), not appended at the end');
 
 // 4. Reminder template — exactly ONE link line, named per child (no double-append).
 const reminderMsg = buildQueueMessageForStudent(mockStudentA, mockLesson, mockProfile, {
@@ -198,8 +199,8 @@ assert.ok(!groupTargetMsg.includes('رابط المتابعة'), 'Group target m
 
 // 8. Source pins — the wiring itself.
 const queueSrc = readFileSync(new URL('../utils/whatsappQueueUtils.ts', import.meta.url), 'utf8');
-assert.ok(queueSrc.includes("import { appendParentPortalLinkLine, buildParentPortalLinkForStudent } from '../shared/parentPortalService'"), 'Queue utils must import the portal link helpers');
-assert.ok(queueSrc.includes('appendParentPortalLinkLine(body, student.id)'), 'Queue message must append the link via the shared helper');
+assert.ok(queueSrc.includes('insertParentPortalLinkLineAtStudentData'), 'Queue utils must import the portal link helpers');
+assert.ok(queueSrc.includes('insertParentPortalLinkLineAtStudentData(body, student.id)'), 'Queue report must insert the link with the student-data header via the shared helper');
 
 const modalSrc = readFileSync(new URL('../components/WhatsAppDispatchQueueModal.tsx', import.meta.url), 'utf8');
 assert.ok(modalSrc.includes("import { buildParentPortalLinkForStudent } from '../shared/parentPortalService'"), 'Queue modal must import the portal link lookup');

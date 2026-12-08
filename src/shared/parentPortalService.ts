@@ -219,6 +219,43 @@ export function appendParentPortalLinkLine(
   return `${text}\nرابط المتابعة: ${link}`;
 }
 
+/**
+ * Insert the fixed portal link line with the student-data header at the
+ * BEGINNING of an individual parent report (2026-12-08, Abdo: "نخليه في
+ * الأول مع البيانات" — instead of appended at the end). Same send-time
+ * rules as appendParentPortalLinkLine: no token = text unchanged, never
+ * block the send, saved copy stays clean. The header block is the
+ * greeting/intro/student/date/time/cycle lines before the first blank
+ * line or body section; the link lands right after it.
+ */
+export function insertParentPortalLinkLineAtStudentData(
+  text: string,
+  studentId?: string | null,
+  tokenOverride?: string | null
+): string {
+  if (!studentId) return text;
+  const link =
+    tokenOverride && isValidParentPortalTokenFormat(tokenOverride)
+      ? buildParentPortalLink(getVercelPublicDomain(), tokenOverride)
+      : buildParentPortalLinkForStudent(studentId);
+  if (!link || text.includes(link)) return text;
+  const linkLine = `رابط المتابعة: ${link}`;
+  const lines = text.split('\n');
+  const isHeaderLine = (line: string): boolean =>
+    /^(السلام عليكم|Guten Tag|Guten Morgen|Good |Hello|📊|👤|📅|⏰|🔢|🇩🇪|⚡)/.test(line) ||
+    /(تقرير|كبسولة|Report|Bericht)/.test(line) && /[:🇩🇪]\s*$/.test(line);
+  let insertAt = 0;
+  for (let i = 0; i < Math.min(lines.length, 10); i += 1) {
+    const line = lines[i].trim();
+    if (!line) break;
+    if (!isHeaderLine(line)) break;
+    insertAt = i + 1;
+  }
+  if (insertAt === 0) return `${linkLine}\n${text}`;
+  lines.splice(insertAt, 0, linkLine);
+  return lines.join('\n');
+}
+
 // ---------------------------------------------------------------------------
 // Token documents (Firestore, teacher device)
 // ---------------------------------------------------------------------------
