@@ -32,6 +32,9 @@ import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO, parseLocal
 import { getPrunedLessonIds, addPrunedLessonIds, PRUNED_LESSON_IDS_CHANGED_EVENT, executeLessonCleanup, analyzeLessonCleanup, formatLocalDateStr, LAST_CLEANUP_DATE_KEY, PRUNED_LESSONS_BACKUP_KEY, recordLastAutoCleanupSummary, repairFutureAutoLessonTombstones, repairFutureAutoLessonTombstonesFromStorage } from '../services/lessonCleanupService';
 import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicateLessonsById, detectLostLessonSave, deduplicatePaymentsList, checkOverlap, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, buildGroupCycleAnchorFields, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport } from '../utils/lessonUtils';
 import { filterActiveLessonsList, mergeLessonListsMonotonically, normalizeStudentPaymentsForLesson } from '../services/lessonPersistenceEngine';
+// DIAG-FLIP (temporary): diagnostic logging for the lesson flip-back bug —
+// observation only, zero behavior change. See src/utils/diagFlipLog.ts.
+import { diagFlipLog, diagFlipMergeDecisions, diagFlipRefAssign, diagFlipScanDuplicates, diagFlipShortId, diagFlipStorageOp } from '../utils/diagFlipLog';
 import { translations, TranslationKey } from '../i18n/translations';
 import { syncTodayLessonsToWidget } from '../services/widgetService';
 import { runSyncMigration } from '../services/sync/syncMigration';
@@ -1651,6 +1654,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   // Persist cleaned deduplicated records on startup if duplicates were found
   useEffect(() => {
+    // DIAG-FLIP (temporary): one-time scan of the RAW stored list, before
+    // any dedup — settles the duplicate question on the live device.
+    diagFlipScanDuplicates(initialData['dl_lessons']);
     if (initialLessonDeduplication.hasChanges) {
       storage.setItem('dl_lessons', initialLessonDeduplication.deduplicated);
     }
@@ -1782,7 +1788,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [payments]);
 
   // Safe atomic full-storage manipulation methods to prevent synchronization race conditions or phantom resurrection
-  const updateFullLessonsStorage = useCallback(async (updater: (allLessons: Lesson[]) => Lesson[]): Promise<Lesson[]> => {
+  // DIAG-FLIP (temporary): optional debugLabel only names the caller in the
+  // log; the queue and the write are untouched.
+  const updateFullLessonsStorage = useCallback(async (updater: (allLessons: Lesson[]) => Lesson[], debugLabel?: string): Promise<Lesson[]> => {
     return new Promise<Lesson[]>((resolve, reject) => {
       const nextOp = lessonSyncQueue.then(async () => {
         const full = (fullLessonsRef.current && fullLessonsRef.current.length > 0)
@@ -1799,7 +1807,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         // Comprehensive lesson deduplication
         const { deduplicated: deduped } = deduplicateLessonList(dedupedById, students);
 
+        // DIAG-FLIP (temporary): input->output drop check for this op.
+        diagFlipStorageOp(debugLabel || 'update', full || [], deduped);
         fullLessonsRef.current = deduped;
+        // DIAG-FLIP (temporary): every ref assignment, with today's lessons.
+        diagFlipRefAssign(`storage:${debugLabel || 'update'}`, deduped);
         setLessons(filterActiveLessons(deduped));
         await storage.setItem('dl_lessons', deduped);
         if (typeof window !== 'undefined') {
@@ -3030,6 +3042,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const baseLessonsLen = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current.length : lessons.length;
     if (snap.lessons.length !== baseLessonsLen) {
       fullLessonsRef.current = snap.lessons;
+      // DIAG-FLIP (temporary): startup tombstone ref assignment.
+      diagFlipRefAssign('tombstone', snap.lessons);
       storage.setItem('dl_lessons', snap.lessons);
       setLessons(filterActiveLessons(snap.lessons));
     }
@@ -3225,6 +3239,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           : ((await storage.getItem<Lesson[]>('dl_lessons')) || []);
         const prunedIds = getPrunedLessonIds();
         const merged = mergeLessonListsMonotonically(full, currentLessons, prunedIds, 'react_sync');
+        // DIAG-FLIP (temporary): per-lesson merge decision for every
+        // completed/cancelled lesson on either side.
+        diagFlipMergeDecisions(full, currentLessons, merged, 'react_sync');
 
         // L-D2 (2026-12-08, lesson flip-back): same-id repeats keep the
         // AUTHORITATIVE copy, not the last occurrence — this merge runs
@@ -3234,6 +3251,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         const { deduplicated: deduped } = deduplicateLessonList(dedupedById, students);
 
         fullLessonsRef.current = deduped;
+        // DIAG-FLIP (temporary): every ref assignment, with today's lessons.
+        diagFlipRefAssign('lessons-effect', deduped);
         await storage.setItem('dl_lessons', deduped);
       }).catch(err => console.error('Lesson sync error:', err));
     }
@@ -6952,7 +6971,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     };
 
     syncEventQueue.enqueue('lesson_updated', { lessonId, status: 'completed', timestamp: Date.now() });
-    const lessonUpdatePromise = updateFullLessonsStorage(reportUpdater);
+    // DIAG-FLIP (temporary): was the lesson stored, or is this a projected
+    // lesson saved via the !found twin-prepend branch?
+    const saveWasFound = fullLessonsForCycle.some(l => l && l.id === lessonId);
+    diagFlipLog(`SAVE id=${diagFlipShortId(lessonId)} found=${saveWasFound} twin=${!saveWasFound} who=${targetLesson.groupName || targetLesson.studentName || ''}`);
+    const lessonUpdatePromise = updateFullLessonsStorage(reportUpdater, 'saveLessonReport');
 
     // L-D3 (2026-12-08, lesson flip-back): post-write confirmation INSIDE
     // the same queue. A save that lands and is then dropped by a later
@@ -6965,12 +6988,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // (they run independently below).
     const verifiedLessonUpdatePromise = lessonUpdatePromise.then((written) => {
       const lostFields = detectLostLessonSave(fullLessonsRef.current || [], lessonId);
-      if (lostFields.length === 0) return written;
+      // DIAG-FLIP (temporary): guard outcome for the flip-back diagnosis.
+      if (lostFields.length === 0) {
+        diagFlipLog(`GUARD save id=${diagFlipShortId(lessonId)} passed`);
+        return written;
+      }
+      diagFlipLog(`GUARD save id=${diagFlipShortId(lessonId)} LOST fields=${lostFields.join(',')} re-applying-once`);
       console.warn('[lesson-save-guard] saved lesson lost after write, re-applying once', {
         lessonId,
         changedFields: lostFields
       });
-      return updateFullLessonsStorage(reportUpdater);
+      return updateFullLessonsStorage(reportUpdater, 'saveLessonReport-guard-retry').then((rewritten) => {
+        // DIAG-FLIP (temporary): did the one retry heal it, or is it
+        // still lost (a later writer drops it again)?
+        const stillLost = detectLostLessonSave(fullLessonsRef.current || [], lessonId);
+        diagFlipLog(`GUARD save id=${diagFlipShortId(lessonId)} retry ${stillLost.length === 0 ? 'HEALED' : `STILL-LOST fields=${stillLost.join(',')}`}`);
+        return rewritten;
+      });
     });
 
     autoSyncEngine.notifyMutation('lessons', lessonId);
@@ -7570,6 +7604,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // failure cannot subtract the share twice. The Finance reversal runs
     // at most once per cancel (guarded by cancelFinanceReversed).
     let cancelFinanceReversed = false;
+    // DIAG-FLIP (temporary): was the lesson stored, or is this a projected
+    // lesson cancelled via the !found twin-prepend branch?
+    const cancelWasFound = (fullLessonsRef.current || []).some(l => l.id === lessonId) || lessons.some(l => l.id === lessonId);
+    diagFlipLog(`CANCEL id=${diagFlipShortId(lessonId)} target=${cancelTarget ? 'present' : 'absent'} found=${cancelWasFound} twin=${!cancelWasFound && !!cancelTarget}`);
     const runCancelPaymentReversals = () => {
       if (cancelPaymentReversals.length === 0) return Promise.resolve();
       const cancelledDateIso = cancelTarget?.date ? normalizeDateToISO(cancelTarget.date) : '';
@@ -7611,10 +7649,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         autoSyncEngine.notifyMutation('payments', lessonId);
       });
     };
-    updateFullLessonsStorage(updater).then(
-      () => runCancelPaymentReversals()
-        .catch(() => runCancelPaymentReversals())
-        .catch(() => triggerToast(_t('تعذّر إلغاء بيانات الدفع للحصة — أعد المحاولة.', 'Could not reverse the payment data for this lesson — try again.', 'Die Zahlungsdaten für diese Lektion konnten nicht storniert werden – bitte erneut versuchen.'))),
+    updateFullLessonsStorage(updater, 'cancelLesson').then(
+      () => {
+        // DIAG-FLIP (temporary): did the cancel stick right after the write?
+        const afterCancel = (fullLessonsRef.current || []).find(l => l.id === lessonId);
+        diagFlipLog(`CANCEL-DONE id=${diagFlipShortId(lessonId)} status=${afterCancel ? afterCancel.status : 'MISSING'}`);
+        return runCancelPaymentReversals()
+          .catch(() => runCancelPaymentReversals())
+          .catch(() => triggerToast(_t('تعذّر إلغاء بيانات الدفع للحصة — أعد المحاولة.', 'Could not reverse the payment data for this lesson — try again.', 'Die Zahlungsdaten für diese Lektion konnten nicht storniert werden – bitte erneut versuchen.')));
+      },
       () => triggerToast(_t('تعذّر إلغاء الحصة — حاول مجدداً.', 'Could not cancel the lesson — try again.', 'Die Lektion konnte nicht abgesagt werden – bitte erneut versuchen.'))
     );
 
@@ -10024,6 +10067,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         );
         finalLessonsForTrashReconcile = dedupedLessons;
         fullLessonsRef.current = dedupedLessons;
+        // DIAG-FLIP (temporary): restore ref assignment.
+        diagFlipRefAssign('restore', dedupedLessons);
         await writeAndTrack('dl_lessons', dedupedLessons);
         setLessons(filterActiveLessons(dedupedLessons));
 
@@ -10049,6 +10094,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         finalLessonsForTrashReconcile = sweptLessons;
         if (sweptLessons.length !== allLocalLessons.length) {
           fullLessonsRef.current = sweptLessons;
+          // DIAG-FLIP (temporary): restore-sweep ref assignment.
+          diagFlipRefAssign('restore-sweep', sweptLessons);
           await writeAndTrack('dl_lessons', sweptLessons);
           setLessons(filterActiveLessons(sweptLessons));
         }
@@ -11485,11 +11532,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                 getPrunedLessonIds(),
                 'cloud_sync'
               );
+              // DIAG-FLIP (temporary): per-lesson merge decision for every
+              // completed/cancelled lesson on either side.
+              diagFlipMergeDecisions(existingFull, incoming, merged, 'cloud_sync');
               // L-D2 (2026-12-08, lesson flip-back): same-id repeats keep
               // the AUTHORITATIVE copy, not the last occurrence.
               const dedupedById = deduplicateLessonsById(merged);
               const { deduplicated: deduped } = deduplicateLessonList(dedupedById, students);
               fullLessonsRef.current = deduped;
+              // DIAG-FLIP (temporary): every ref assignment, with today's lessons.
+              diagFlipRefAssign('saveMergedData', deduped);
               await storage.setItem('dl_lessons', deduped);
               setLessons(filterActiveLessons(deduped));
               resolve();

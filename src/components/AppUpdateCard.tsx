@@ -16,12 +16,15 @@ import {
   AlertTriangle,
   CheckCircle2,
   Download,
+  FileText,
   Loader2,
   RefreshCw,
   Smartphone,
   X
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+// DIAG-FLIP (temporary): one-tap export of the flip-back diagnostic log.
+import { diagFlipExportLog } from '../utils/diagFlipLog';
 import { APP_BUILD_NUMBER, getRuntimeAppInfo } from '../shared/appVersion';
 import {
   checkForAppUpdate,
@@ -87,6 +90,47 @@ export default function AppUpdateCard() {
   const handleWifiOnlyToggle = (next: boolean) => {
     setWifiOnly(next);
     writeWifiOnlyUpdateSetting(next);
+  };
+
+  // DIAG-FLIP (temporary): export the flip-back diagnostic log (ring
+  // buffer) as a shareable .txt file. Removed with the diag build.
+  const [diagExporting, setDiagExporting] = useState(false);
+  const [diagExportNote, setDiagExportNote] = useState('');
+  const handleDiagExport = async () => {
+    setDiagExporting(true);
+    setDiagExportNote('');
+    try {
+      const res = await diagFlipExportLog();
+      setDiagExportNote(
+        res.result === 'shared'
+          ? _t(
+              `اتشارك سجل التشخيص (${res.lines} سطر) — ابعته في الشات.`,
+              `Diagnostic log shared (${res.lines} lines) — send it in the chat.`,
+              `Diagnose-Protokoll geteilt (${res.lines} Zeilen) — bitte im Chat senden.`
+            )
+          : res.result === 'saved'
+            ? _t(
+                `اتحفظ سجل التشخيص (${res.lines} سطر) في ملف «${res.fileName}» — شاركه من «الملفات المُنزَّلة».`,
+                `Diagnostic log saved (${res.lines} lines) as «${res.fileName}» — share it from "Downloaded Files".`,
+                `Diagnose-Protokoll gespeichert (${res.lines} Zeilen) als «${res.fileName}» — bitte aus „Downloaded Files“ teilen.`
+              )
+            : _t(
+                'تعذّر تصدير سجل التشخيص — جرّب تاني.',
+                'Could not export the diagnostic log — try again.',
+                'Diagnose-Protokoll konnte nicht exportiert werden – bitte erneut versuchen.'
+              )
+      );
+    } catch {
+      setDiagExportNote(
+        _t(
+          'تعذّر تصدير سجل التشخيص — جرّب تاني.',
+          'Could not export the diagnostic log — try again.',
+          'Diagnose-Protokoll konnte nicht exportiert werden – bitte erneut versuchen.'
+        )
+      );
+    } finally {
+      setDiagExporting(false);
+    }
   };
 
   // Elapsed-time ticker for the download phase only.
@@ -505,6 +549,33 @@ export default function AppUpdateCard() {
                 : _t('تنزيل وتثبيت', 'Download & Install', 'Herunterladen & installieren')}
             </span>
           </button>
+        )}
+      </div>
+
+      {/* DIAG-FLIP (temporary): export the lesson flip-back diagnostic log. */}
+      <div className="pt-2 mt-2 border-t border-primary-border space-y-2">
+        <button
+          type="button"
+          onClick={() => void handleDiagExport()}
+          disabled={diagExporting}
+          className="w-full min-h-[42px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+        >
+          {diagExporting ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <FileText className="w-3.5 h-3.5" />
+          )}
+          <span>
+            {diagExporting
+              ? _t('جارٍ تصدير السجل…', 'Exporting the log…', 'Protokoll wird exportiert…')
+              : _t('تصدير سجل التشخيص', 'Export Diagnostic Log', 'Diagnose-Protokoll exportieren')}
+          </span>
+        </button>
+        {diagExportNote && (
+          <p className="text-xs font-bold text-primary flex items-start gap-1.5">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{diagExportNote}</span>
+          </p>
         )}
       </div>
     </div>
