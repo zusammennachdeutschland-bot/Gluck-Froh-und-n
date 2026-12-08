@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { HomeworkAssignment, HomeworkSubmission } from '../shared/homeworkTypes';
 import {
   getCurrentHomeworkOwnerUid,
@@ -34,12 +34,34 @@ export function isHomeworkCacheStale(lastRefreshMs: number, nowMs: number = Date
   return nowMs - lastRefreshMs > HOMEWORK_CACHE_STALE_AFTER_MS;
 }
 
+/** Poll cadence for opt-in modal surfaces (report/lesson/dispatch). */
+export const HOMEWORK_MODAL_POLL_INTERVAL_MS = 30_000;
+/** A poll tick only pulls when the last successful sync is this old, so
+ * several polling surfaces collapse into roughly one pull per interval. */
+export const HOMEWORK_MODAL_POLL_MIN_STALE_MS = 25_000;
+
+export function shouldPollHomeworkNow(
+  lastRefreshMs: number,
+  nowMs: number = Date.now(),
+  documentHidden = false
+): boolean {
+  if (documentHidden) return false;
+  return nowMs - lastRefreshMs >= HOMEWORK_MODAL_POLL_MIN_STALE_MS;
+}
+
 /**
  * Shared React hook providing account-isolated HomeworkAssignments and HomeworkSubmissions.
  * Quota-optimized: reads from local authoritative storage and P2P sync events by default,
  * and fetches from Homework Cloud on-demand when `refresh()` is explicitly invoked.
  */
-export function useSyncedHomeworkData(): SyncedHomeworkDataState {
+export function useSyncedHomeworkData(options?: {
+  /** Modal surfaces only: while enabled, pull at most once per
+   * HOMEWORK_MODAL_POLL_INTERVAL_MS (visible tab only) so a submission
+   * that lands while the teacher is looking at the report/lesson/
+   * dispatch queue arrives without closing and reopening it. Always-
+   * mounted dashboard widgets must NOT enable this (quota). */
+  pollWhileOpen?: boolean;
+}): SyncedHomeworkDataState {
   const [ownerUid, setOwnerUid] = useState<string | null>(() => getCurrentHomeworkOwnerUid());
   const [assignments, setAssignments] = useState<HomeworkAssignment[]>(() =>
     getLocalAssignments(ownerUid)
@@ -56,14 +78,17 @@ export function useSyncedHomeworkData(): SyncedHomeworkDataState {
   }, []);
 
   const refresh = useCallback(async () => {
-    const uid = getCurrentHomeworkOwnerUid();
     setLoading(true);
     try {
       await syncAndFetchTeacherAssignments(undefined, { force: true });
     } catch {
       // Keep local snapshot if offline
     } finally {
-      reloadLocalSnapshot(uid);
+      // P2 (2026-12-08): re-read the uid AFTER the sync — capturing it
+      // before meant an auth restore landing during the sync reloaded
+      // the unauthenticated scope, so assignments stored under the
+      // teacher scope stayed invisible ("linked assignment not found").
+      reloadLocalSnapshot(getCurrentHomeworkOwnerUid());
       setLoading(false);
     }
   }, [reloadLocalSnapshot]);
@@ -75,7 +100,8 @@ export function useSyncedHomeworkData(): SyncedHomeworkDataState {
   // submission that landed after the teacher's last sync never reaches a
   // parent report ("لم يحل الواجب بعد" for a homework the student solved).
   // One read when this hook mounts (i.e. when a report is built); no
-  // listener, no polling. Concurrent mounts collapse into one cloud sync via
+  // listener. Modal surfaces additionally opt into bounded polling below.
+  // Concurrent mounts collapse into one cloud sync via
   // the in-flight dedup inside syncAndFetchTeacherAssignments, and a
   // successful pull advances the timestamp, so later mounts skip the pull.
   useEffect(() => {
@@ -83,6 +109,29 @@ export function useSyncedHomeworkData(): SyncedHomeworkDataState {
       void refresh();
     }
   }, [refresh]);
+
+  const pollWhileOpen = Boolean(options?.pollWhileOpen);
+  const pollInFlightRef = useRef(false);
+  useEffect(() => {
+    if (!pollWhileOpen) return;
+    const pollId = window.setInterval(() => {
+      if (pollInFlightRef.current) return;
+      if (
+        !shouldPollHomeworkNow(
+          getHomeworkLastRefreshTimestamp('assignments'),
+          Date.now(),
+          typeof document !== 'undefined' && document.hidden
+        )
+      ) {
+        return;
+      }
+      pollInFlightRef.current = true;
+      void refresh().finally(() => {
+        pollInFlightRef.current = false;
+      });
+    }, HOMEWORK_MODAL_POLL_INTERVAL_MS);
+    return () => window.clearInterval(pollId);
+  }, [pollWhileOpen, refresh]);
 
   useEffect(() => {
     const unsubAuth = subscribeTeacherAuth((user) => {

@@ -3,11 +3,12 @@ import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from 
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
-import { getLernstudioTranslations, getLocalizedSetTitle, getItemTranslation } from '../../../utils/lernstudioTranslations';
+import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import {
   getSetVocabularyItems,
   AdaptedVocabItem,
   getDistractorChoices,
+  getVocabPromptText,
   createSeededRandom
 } from '../../../utils/lernstudioVocabularyAdapter';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
@@ -467,12 +468,12 @@ export const LernstudioBasketCatchGame: React.FC<Props> = ({
                   {stripLeadingArticle(targetItem.german)}
                 </h2>
                 <span className="text-sm font-bold text-text-muted">
-                  {getItemTranslation(targetItem.originalItem, language)}
+                  {getVocabPromptText(targetItem, language)}
                 </span>
               </>
             ) : (
               <h2 className="text-xl sm:text-2xl font-black text-text-main">
-                {getItemTranslation(targetItem.originalItem, language)}
+                {getVocabPromptText(targetItem, language)}
               </h2>
             )}
             <button

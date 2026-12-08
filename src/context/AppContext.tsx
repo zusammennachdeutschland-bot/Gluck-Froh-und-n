@@ -79,6 +79,7 @@ import {
   getLocalSubmissions,
   writeLocalAssignmentsForScope,
   writeLocalSubmissionsForScope,
+  preserveLocalHomeworkRecordsOnSyncSave,
   getAssignmentsStorageKey,
   getSubmissionsStorageKey,
   getCurrentHomeworkOwnerUid,
@@ -11722,17 +11723,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           break;
         }
         case 'homeworkAssignments': {
-          const activeAssignments = (Array.isArray(data) ? data : []).filter(
-            (a: any) => a && a.id && !a.deleted && a.status !== 'deleted' && !isAssignmentDeletedLocally(a.id)
-          );
           for (const a of Array.isArray(data) ? data : []) {
             if (a && a.id && (a.deleted || a.status === 'deleted')) {
               markAssignmentDeletedLocally(a.id);
               if (a.shortId) markShortIdRevokedLocally(a.shortId);
             }
           }
-          writeLocalAssignmentsForScope(activeAssignments as any);
-          await storage.setItem(getAssignmentsStorageKey(), activeAssignments);
+          const activeAssignments = (Array.isArray(data) ? data : []).filter(
+            (a: any) => a && a.id && !a.deleted && a.status !== 'deleted' && !isAssignmentDeletedLocally(a.id)
+          );
+          // P2 (2026-12-08): the merged list was computed from a snapshot
+          // taken before the sync exchange — a homework created locally
+          // during the exchange is absent from it, and the wholesale
+          // replace wiped it (report then showed the linked assignment
+          // as not found). Union with the current local list, like the
+          // lessons case above re-merges with existingFull.
+          const unionAssignments = preserveLocalHomeworkRecordsOnSyncSave(
+            getLocalAssignments() as any[],
+            [...activeAssignments, ...(Array.isArray(data) ? data.filter((a: any) => a && a.id && (a.deleted || a.status === 'deleted')) : [])]
+          ).filter((a: any) => a && a.id && !a.deleted && a.status !== 'deleted' && !isAssignmentDeletedLocally(a.id));
+          writeLocalAssignmentsForScope(unionAssignments as any);
+          await storage.setItem(getAssignmentsStorageKey(), unionAssignments);
           setExternalDataVersion(v => v + 1);
           break;
         }
@@ -11740,8 +11751,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           const activeSubs = (Array.isArray(data) ? data : []).filter(
             (s: any) => s && s.id && !s.deleted && (!s.assignmentId || !isAssignmentDeletedLocally(s.assignmentId))
           );
-          writeLocalSubmissionsForScope(activeSubs as any);
-          await storage.setItem(getSubmissionsStorageKey(), activeSubs);
+          // P2: same mid-exchange creation race as homeworkAssignments.
+          const unionSubs = preserveLocalHomeworkRecordsOnSyncSave(
+            getLocalSubmissions() as any[],
+            activeSubs
+          ).filter((s: any) => s && s.id && !s.deleted && (!s.assignmentId || !isAssignmentDeletedLocally(s.assignmentId)));
+          writeLocalSubmissionsForScope(unionSubs as any);
+          await storage.setItem(getSubmissionsStorageKey(), unionSubs);
           setExternalDataVersion(v => v + 1);
           break;
         }

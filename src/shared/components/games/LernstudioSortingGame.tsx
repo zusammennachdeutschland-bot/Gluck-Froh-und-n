@@ -1,9 +1,9 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
 import { extractSortingItems, SortingItem } from '../../../utils/lernstudioQuestionAdapter';
-import { createSeededRandom } from '../../../utils/lernstudioVocabularyAdapter';
+import { createSeededRandom, getItemPromptText } from '../../../utils/lernstudioVocabularyAdapter';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
-import { getLernstudioTranslations, getLocalizedSetTitle, getItemTranslation } from '../../../utils/lernstudioTranslations';
+import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
@@ -283,7 +283,7 @@ export const LernstudioSortingGame: React.FC<Props> = ({
               <h2 className="text-3xl sm:text-4xl font-black text-white tracking-tight">
                 {currentItem.nounOnly}
               </h2>
-              <p className="text-base text-slate-400 font-bold">{getItemTranslation(currentItem, language)}</p>
+              <p className="text-base text-slate-400 font-bold">{getItemPromptText(currentItem, language)}</p>
 
               {/* Instant feedback icon */}
               {feedback && (

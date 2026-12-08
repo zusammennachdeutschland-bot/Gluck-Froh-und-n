@@ -105,6 +105,10 @@ export const LernstudioRaceGame: React.FC<Props> = ({
   const [answeredState, setAnsweredState] = useState<'correct' | 'wrong' | null>(null);
   const [boostApplied, setBoostApplied] = useState(false);
   const [sentenceArranged, setSentenceArranged] = useState<string[]>([]);
+  // Synchronous mirror for tap handling: building the next arrangement
+  // from the render closure meant rapid taps (incl. duplicate words)
+  // overwrote each other and the completed sentence was judged short.
+  const sentenceArrangedRef = useRef<string[]>([]);
   const [typedAnswer, setTypedAnswer] = useState('');
 
   const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -129,6 +133,7 @@ export const LernstudioRaceGame: React.FC<Props> = ({
   );
 
   useEffect(() => {
+    sentenceArrangedRef.current = [];
     setSentenceArranged([]);
     setTypedAnswer('');
   }, [qIndex]);
@@ -451,7 +456,9 @@ export const LernstudioRaceGame: React.FC<Props> = ({
                         type="button"
                         disabled={!!answeredState}
                         onClick={() => {
-                          setSentenceArranged((prev) => prev.filter((_, i) => i !== idx));
+                          const nextArranged = sentenceArrangedRef.current.filter((_, i) => i !== idx);
+                          sentenceArrangedRef.current = nextArranged;
+                          setSentenceArranged(nextArranged);
                         }}
                         className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-xs font-bold shadow-xs hover:bg-indigo-500 cursor-pointer"
                       >
@@ -473,7 +480,11 @@ export const LernstudioRaceGame: React.FC<Props> = ({
                         type="button"
                         disabled={isFullyUsed || !!answeredState}
                         onClick={() => {
-                          const nextArranged = [...sentenceArranged, piece];
+                          const pieces = currentQuestion.sentencePieces!;
+                          const usedCount = sentenceArrangedRef.current.filter((p) => p === piece).length;
+                          if (usedCount >= countInPieces || sentenceArrangedRef.current.length >= pieces.length) return;
+                          const nextArranged = [...sentenceArrangedRef.current, piece];
+                          sentenceArrangedRef.current = nextArranged;
                           setSentenceArranged(nextArranged);
                           if (nextArranged.length === currentQuestion.sentencePieces!.length) {
                             const built = nextArranged.join(' ').trim();

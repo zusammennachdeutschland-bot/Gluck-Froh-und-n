@@ -9,7 +9,7 @@ import {
 import { CheckCircle2, XCircle, RotateCcw, ArrowRight, Award, Trophy, HelpCircle, ThumbsUp, Volume2 } from 'lucide-react';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../utils/lernstudioAudioUtils';
 import { speakGermanText } from '../../utils/audioSpeechUtils';
-import { getLernstudioTranslations, getLocalizedSetTitle, getItemTranslation } from '../../utils/lernstudioTranslations';
+import { getLernstudioTranslations, getLocalizedSetTitle } from '../../utils/lernstudioTranslations';
 import { GameStageBanner, SharedVictoryTrophyArt } from './GameArtAssets';
 import { useGameEffects } from './effects/GameEffectsOverlay';
 import { GameSetupConfig } from './LernstudioGameSetupScreen';
@@ -22,6 +22,7 @@ import {
 } from '../lernstudioQuestionAdapter';
 import {
   buildSeededSessionDeck,
+  getItemPromptText,
   createSeededRandom,
   seededShuffle
 } from '../lernstudioVocabularyAdapter';
@@ -1219,7 +1220,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                 <div className="p-4 bg-primary-soft/50 border border-primary-border/40 rounded-2xl text-center space-y-1">
                   <span className="text-3xl block mb-1">{currentItem.emoji || '📚'}</span>
                   <h3 className="text-2xl sm:text-3xl font-black text-text-main">
-                    {getItemTranslation(currentItem, language)}
+                    {getItemPromptText(currentItem, language)}
                   </h3>
                   <p className="text-xs font-bold text-primary mt-2">{t.mcPrompt}</p>
                 </div>
@@ -1263,7 +1264,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                   <h3 className="text-2xl sm:text-3xl font-black text-primary tracking-widest font-mono" dir="ltr">
                     {activeMaskedWord}
                   </h3>
-                  <p className="text-xs text-text-muted font-bold">{getItemTranslation(currentItem, language)}</p>
+                  <p className="text-xs text-text-muted font-bold">{getItemPromptText(currentItem, language)}</p>
                 </div>
 
                 <div className="space-y-3 max-w-md mx-auto">
@@ -1297,7 +1298,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
               <div className="space-y-5">
                 <div className="p-4 bg-primary-soft/50 border border-primary-border/40 rounded-2xl text-center space-y-1">
                   <span className="text-xs font-bold text-primary block">{t.sentenceBuilderPrompt}</span>
-                  <p className="text-xs text-text-muted font-bold">{currentItem.exampleSentenceArabic || getItemTranslation(currentItem, language)}</p>
+                  <p className="text-xs text-text-muted font-bold">{currentItem.exampleSentenceArabic || getItemPromptText(currentItem, language)}</p>
                 </div>
 
                 {/* Built sentence drop target */}
@@ -1409,7 +1410,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
               <div className="space-y-5">
                 <div className="p-4 bg-primary-soft/50 border border-primary-border/40 rounded-2xl text-center space-y-1">
                   <span className="text-xs font-bold text-primary block">{t.scrambledPrompt}</span>
-                  <p className="text-xs text-text-muted font-bold">{getItemTranslation(currentItem, language)}</p>
+                  <p className="text-xs text-text-muted font-bold">{getItemPromptText(currentItem, language)}</p>
                 </div>
 
                 {/* Built word target */}

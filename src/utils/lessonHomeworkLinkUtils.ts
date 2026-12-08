@@ -269,13 +269,40 @@ export function resolveLinkedOnlineHomeworkForLesson(
   if (!hwId) return null;
 
   const safeHwId = sanitizeDocId(hwId);
-  const matched = (assignments || []).find(
-    (a) => a && (a.id === hwId || sanitizeDocId(a.id) === safeHwId)
-  );
-
   const cachedTitle = lesson?.report?.onlineHomeworkTitle;
   const cachedShortId = lesson?.report?.onlineHomeworkShortId;
   const lessonGroupId = lesson?.groupId;
+
+  let matched = (assignments || []).find(
+    (a) => a && (a.id === hwId || sanitizeDocId(a.id) === safeHwId)
+  );
+
+  // P2 (2026-12-08): a lesson can keep a stale assignment id while the
+  // assignment itself still exists under a different id (server retry
+  // re-minted it, a sync/restore rewrote the record) — the report then
+  // showed "Verknüpfte Aufgabe nicht gefunden" for a homework that was
+  // never deleted, and the share path silently dropped it. The cached
+  // shortId is the stable public identity of the link, so fall back to a
+  // UNIQUE shortId/originalShortId match (the stored id itself may even
+  // be a shortId from an older linking path). Ambiguous matches never
+  // resolve, and owner/group/deleted/revoked checks still run below.
+  if (!matched) {
+    const shortIdCandidates = [cachedShortId, hwId]
+      .map((s) => (s || '').trim())
+      .filter((s, i, arr) => isValidHomeworkShortId(s) && arr.indexOf(s) === i);
+    for (const candidate of shortIdCandidates) {
+      const byShortId = (assignments || []).filter(
+        (a) =>
+          a &&
+          ((a.shortId || '').trim() === candidate ||
+            (a.originalShortId || '').trim() === candidate)
+      );
+      if (byShortId.length === 1) {
+        matched = byShortId[0];
+        break;
+      }
+    }
+  }
 
   if (!matched) {
     const cleanDeleted = Boolean(

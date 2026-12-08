@@ -8,9 +8,10 @@ import {
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
-import { getLernstudioTranslations, getLocalizedSetTitle, getItemTranslation } from '../../../utils/lernstudioTranslations';
+import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import {
   getSetPlayableItems,
+  getItemPromptText,
   buildSeededSessionDeck,
   createSeededRandom,
   seededShuffle
@@ -454,7 +455,7 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
               المطلوب تقطيعه بسيف النينجا 🗡️:
             </div>
             <div className="text-base sm:text-xl font-black text-text-main flex items-center gap-2">
-              <span>{getItemTranslation(targetItem, language)}</span>
+              <span>{getItemPromptText(targetItem, language)}</span>
             </div>
           </div>
         </div>

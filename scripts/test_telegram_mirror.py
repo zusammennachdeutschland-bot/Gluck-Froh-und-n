@@ -129,6 +129,8 @@ class FakeGateway:
         self.next_channel = -1001000000001
         self.next_msg = 1
         self.fail_upload_with = None
+        self.fail_export_with = None
+        self.fail_protection_with = None
         self.fail_photo_with = None
         self.fail_send_with = None
         self.fail_folder_with = None
@@ -174,7 +176,9 @@ class FakeGateway:
         return self.dialog_hashes.get(int(channel_id))
 
     async def enable_content_protection(self, channel_id):
-        self.channels[channel_id]["protected"] = True
+        if self.fail_protection_with is not None:
+            raise self.fail_protection_with
+        self.channels.setdefault(channel_id, {})["protected"] = True
 
     async def create_invite_link(self, channel_id, label):
         if self.fail_invite_with is not None:
@@ -198,6 +202,8 @@ class FakeGateway:
         return mid
 
     async def export_message_link(self, channel_id, message_id):
+        if self.fail_export_with is not None:
+            raise self.fail_export_with
         return f"https://t.me/c/{abs(channel_id) - 1000000000000}/{message_id}"
 
     async def remove_member(self, channel_id, user):
@@ -2813,6 +2819,218 @@ class TestPhantomCleanup(unittest.IsolatedAsyncioTestCase):
         await self._runner(store, gateway, FakeGrain([]), dry_run=True).run()
         self.assertEqual(gateway.deleted_channels, [])
         self.assertIn(self.PHANTOM_KEY, store.channels)
+
+
+class TestUploadCrashWindows(unittest.IsolatedAsyncioTestCase):
+    """Video-upload path defects (2026-12-08): failures AFTER send_file
+    succeeds must never cause a duplicate re-upload; empty downloads
+    must never reach send_file; non-essential side effects must not
+    abort or orphan."""
+
+    def setUp(self):
+        self.orig_download = stub_download(tm)
+        self.tmp = Path("/tmp/telegram-mirror-test")
+        self.tmp.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        tm.download_recording = self.orig_download
+
+    def _runner(self, store, gateway, grain):
+        return tm.TelegramMirrorRunner(
+            store, gateway, grain, Path("/tmp"), self.tmp, limit=10,
+        )
+
+    def _rec(self, rid="g1"):
+        return make_recording(
+            rid, "Friday - 15:00 - Nour und Linda",
+            "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400,
+            zoom_id="999")
+
+    async def test_export_failure_after_send_finalizes_without_reupload(self):
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        gateway.fail_export_with = RuntimeError("export boom")
+        counts = await self._runner(store, gateway, FakeGrain([self._rec()])).run()
+        cid = next(iter(gateway.channels))
+        self.assertEqual(len(gateway.messages[cid]), 1)
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(counts["failed"], 1)
+        tg = store.mirrors["g1"]["providers"]["telegram"]
+        self.assertEqual(tg["status"], "uploaded")
+        self.assertEqual(tg["channelId"], cid)
+        self.assertEqual(tg["messageId"], gateway.messages[cid][0])
+        # Next run: export works — finalize only, NO second video.
+        gateway.fail_export_with = None
+        counts2 = await self._runner(store, gateway, FakeGrain([self._rec()])).run()
+        self.assertEqual(counts2["uploaded"], 0)
+        self.assertEqual(len(gateway.messages[cid]), 1)
+        tg2 = store.mirrors["g1"]["providers"]["telegram"]
+        self.assertEqual(tg2["status"], "complete")
+        self.assertTrue(tm.is_telegram_message_link(tg2["url"]))
+
+    async def test_uploaded_doc_finalizes_without_download(self):
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        cid = -1001000000001
+        gateway.channels[cid] = {"title": "x", "protected": True}
+        gateway.messages[cid] = [7]
+        store.channels["g_nl"] = {
+            "groupName": "Nour und Linda", "channelId": cid, "families": {},
+            "contentProtectionSet": True,
+        }
+        store.mirrors["g1"] = {
+            "title": "Friday - 15:00 - Nour und Linda",
+            "startDatetime": "2026-12-04T13:00:00Z", "durationSeconds": 2400,
+            "providers": {"telegram": {
+                "status": "uploaded", "channelId": cid, "messageId": 7,
+                "part": 1}},
+        }
+        def boom(grain_id, dest_path, repo_root):
+            raise AssertionError("must not download an already-sent video")
+        tm.download_recording = boom
+        counts = await self._runner(store, gateway, FakeGrain([self._rec()])).run()
+        self.assertEqual(counts["uploaded"], 0)
+        self.assertEqual(gateway.messages[cid], [7])
+        self.assertEqual(
+            store.mirrors["g1"]["providers"]["telegram"]["status"], "complete")
+
+    async def test_empty_download_never_reaches_upload(self):
+        def empty(grain_id, dest_path, repo_root):
+            Path(dest_path).parent.mkdir(parents=True, exist_ok=True)
+            Path(dest_path).write_bytes(b"")
+            return 0
+        tm.download_recording = empty
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([self._rec()])).run()
+        self.assertEqual(counts["uploaded"], 0)
+        self.assertEqual(counts["failed"], 1)
+        cid = next(iter(gateway.channels))
+        self.assertNotIn(cid, gateway.messages)
+        tg = store.mirrors["g1"]["providers"]["telegram"]
+        self.assertEqual(tg["status"], "failed")
+        self.assertEqual(tg["channelId"], cid)
+        self.assertEqual(tg["part"], 1)
+
+    def test_download_recording_rejects_empty_and_missing(self):
+        orig_run = tm.subprocess.run
+        dest = self.tmp / "dl-test.mp4"
+        try:
+            def fake_run(cmd, **kwargs):
+                Path(cmd[cmd.index("--out") + 1]).write_bytes(b"")
+                return SimpleNamespace(
+                    returncode=0, stdout='{"bytes": 0}', stderr="")
+            tm.subprocess.run = fake_run
+            with self.assertRaises(RuntimeError):
+                self.orig_download("g1", str(dest), Path("/tmp"))
+            def fake_run_missing(cmd, **kwargs):
+                return SimpleNamespace(
+                    returncode=0, stdout='{"bytes": 123}', stderr="")
+            tm.subprocess.run = fake_run_missing
+            dest.unlink(missing_ok=True)
+            with self.assertRaises(RuntimeError):
+                self.orig_download("g1", str(dest), Path("/tmp"))
+            def fake_run_ok(cmd, **kwargs):
+                Path(cmd[cmd.index("--out") + 1]).write_bytes(b"12345")
+                return SimpleNamespace(
+                    returncode=0, stdout='{"bytes": 999}', stderr="")
+            tm.subprocess.run = fake_run_ok
+            # Actual file size wins over the driver's report.
+            self.assertEqual(self.orig_download("g1", str(dest), Path("/tmp")), 5)
+        finally:
+            tm.subprocess.run = orig_run
+            dest.unlink(missing_ok=True)
+
+    async def test_protection_failure_reuses_same_channel_next_run(self):
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        gateway.fail_protection_with = RuntimeError("protection boom")
+        counts = await self._runner(store, gateway, FakeGrain([self._rec()])).run()
+        self.assertEqual(counts["uploaded"], 0)
+        self.assertEqual(counts["failed"], 1)
+        self.assertEqual(len(gateway.channels), 1)
+        # Channel doc persisted despite the failure — no orphan.
+        self.assertIn("g_nl", store.channels)
+        cid = next(iter(gateway.channels))
+        self.assertEqual(store.channels["g_nl"]["channelId"], cid)
+        gateway.fail_protection_with = None
+        counts2 = await self._runner(store, gateway, FakeGrain([self._rec()])).run()
+        self.assertEqual(counts2["uploaded"], 1)
+        self.assertEqual(len(gateway.channels), 1)  # no duplicate channel
+        self.assertTrue(gateway.channels[cid]["protected"])
+
+    async def test_invite_persist_failure_does_not_block_upload(self):
+        class InvitePersistFailStore(FakeStore):
+            def write_channel(self, group_key, doc):
+                if doc.get("families"):
+                    raise RuntimeError("firestore boom")
+                return super().write_channel(group_key, doc)
+        store = InvitePersistFailStore(nour_snapshots())
+        gateway = FakeGateway()
+        counts = await self._runner(store, gateway, FakeGrain([self._rec()])).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(
+            store.mirrors["g1"]["providers"]["telegram"]["status"], "complete")
+
+    async def test_photo_and_hash_flag_persist_failures_do_not_raise(self):
+        class WriteFailStore(FakeStore):
+            def write_channel(self, group_key, doc):
+                raise RuntimeError("firestore boom")
+        store = WriteFailStore(nour_snapshots())
+        gateway = FakeGateway()
+        cid = -1001000000001
+        gateway.channels[cid] = {"title": "x", "protected": True}
+        gateway.dialog_hashes[cid] = 123456789
+        runner = tm.TelegramMirrorRunner(
+            store, gateway, FakeGrain([]), make_logo_repo(self.tmp),
+            self.tmp, limit=10)
+        self.assertEqual(
+            await runner._ensure_channel_access_hash("g_nl", cid, {}),
+            123456789)
+        self.assertTrue(await runner._ensure_channel_photo(
+            "g_nl", cid, {}, "Nour und Linda"))
+        self.assertTrue(await runner._ensure_channel_folder(
+            "g_nl", cid, {}, "Nour und Linda", "Friday"))
+
+    async def test_flood_wait_from_channel_create_stops_run(self):
+        class FakeFlood(Exception):
+            seconds = 3600
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        async def boom(title, about):
+            raise FakeFlood("wait")
+        gateway.create_channel = boom
+        rec2 = make_recording(
+            "g2", "Friday - 15:00 - Nour und Linda",
+            "2026-12-04T13:40:00Z", "2026-12-04T14:00:00Z", 1200,
+            zoom_id="999")
+        counts = await self._runner(
+            store, gateway, FakeGrain([self._rec(), rec2])).run()
+        self.assertEqual(counts["failed"], 1)
+        self.assertEqual(counts["uploaded"], 0)
+        self.assertNotIn("g2", store.mirrors)  # never attempted
+        self.assertEqual(
+            store.mirrors["g1"]["providers"]["telegram"]["status"], "blocked")
+
+    async def test_part2_confirmed_by_uploaded_part1_sibling(self):
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        part1 = self._rec("g1")
+        part2 = make_recording(
+            "g2", "Friday - 15:00 - Nour und Linda",
+            "2026-12-04T13:46:00Z", "2026-12-04T14:06:00Z", 1200)
+        store.mirrors["g1"] = {
+            "title": part1.title, "startDatetime": part1.start_datetime,
+            "durationSeconds": 2400, "part": 1,
+            "providers": {"telegram": {
+                "status": "uploaded", "channelId": -1001000000001,
+                "messageId": 3, "part": 1}},
+        }
+        runner = self._runner(store, gateway, FakeGrain([part1, part2]))
+        ok, evidence = runner._sibling_part1_confirmed(
+            part2, tm.build_schedule_view(nour_snapshots()),
+            datetime.now(timezone.utc), [part1, part2])
+        self.assertTrue(ok, evidence)
 
 
 if __name__ == "__main__":

@@ -253,6 +253,22 @@ export function resolveSavedReportHomework(args: {
   };
 }
 
+// P2 (2026-12-08): the recording-links section was the one Grain surface
+// not gated on isEffectivelyOnline — an OFFLINE lesson report still
+// showed "Aufnahmelinks der Lektion" + "Open Grain" (screenshot), even
+// though the Grain panel/title picker above are online-only and an
+// offline lesson has no recording. Show the section online, or offline
+// only when a recording link already exists (so it stays viewable /
+// clearable instead of being hidden with its data).
+export function shouldShowRecordingLinksSection(args: {
+  isEffectivelyOnline: boolean;
+  recordingLink?: string;
+  recordingLink2?: string;
+}): boolean {
+  if (args.isEffectivelyOnline) return true;
+  return Boolean((args.recordingLink || '').trim() || (args.recordingLink2 || '').trim());
+}
+
 export interface LessonReportDraftContent {
   attendance?: AttendanceStatus;
   studentAttendance?: Record<string, AttendanceStatus>;
@@ -341,7 +357,7 @@ export const LessonControlModal: React.FC = () => {
     lernstudioSets
   } = useApp();
 
-  const { assignments: syncedHomeworkAssignments, currentOwnerUid: homeworkOwnerUid } = useSyncedHomeworkData();
+  const { assignments: syncedHomeworkAssignments, currentOwnerUid: homeworkOwnerUid, refresh: refreshHomeworkAssignments } = useSyncedHomeworkData({ pollWhileOpen: true });
 
   // Cancel Lesson state
   const [showCancelPrompt, setShowCancelPrompt] = useState(false);
@@ -369,6 +385,27 @@ export const LessonControlModal: React.FC = () => {
   const [onlineHomeworkTitle, setOnlineHomeworkTitle] = useState('');
   const [showOnlineHomeworkModal, setShowOnlineHomeworkModal] = useState(false);
   const [copiedOnlineHwLink, setCopiedOnlineHwLink] = useState(false);
+  // P2 (2026-12-08): a linked assignment missing from the local list
+  // (created on another device, evicted from the local cache, or wiped
+  // by a sync race) showed "Verknüpfte Aufgabe nicht gefunden" forever —
+  // the hook only auto-refreshes when the cache is >60s stale at mount.
+  // Pull once per linked id so a cloud-existing assignment heals into
+  // the report instead of staying a phantom invalid link.
+  const homeworkRefreshAttemptedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const linkedId = onlineHomeworkAssignmentId.trim();
+    if (!linkedId) return;
+    const linkedShortId = onlineHomeworkShortId.trim();
+    const presentLocally = syncedHomeworkAssignments.some(
+      (a) =>
+        a &&
+        (a.id === linkedId ||
+          (linkedShortId && ((a.shortId || '').trim() === linkedShortId || (a.originalShortId || '').trim() === linkedShortId)))
+    );
+    if (presentLocally || homeworkRefreshAttemptedRef.current.has(linkedId)) return;
+    homeworkRefreshAttemptedRef.current.add(linkedId);
+    void refreshHomeworkAssignments();
+  }, [onlineHomeworkAssignmentId, onlineHomeworkShortId, syncedHomeworkAssignments, refreshHomeworkAssignments]);
   const [lessonPreviousHomework, setLessonPreviousHomework] = useState('');
   // X-P2-15: whether the teacher explicitly cleared the previous-homework
   // field. A cleared field must save empty — it must NOT fall back to the
@@ -2192,7 +2229,12 @@ export const LessonControlModal: React.FC = () => {
                       );
                     })()}
 
-                    {/* Lecture / Session Recording Links */}
+                    {/* Lecture / Session Recording Links — online only (P2): an offline lesson has no recording, so no Aufnahmelinks/Open Grain prompt; a pre-existing stored link stays visible/clearable. */}
+                    {shouldShowRecordingLinksSection({
+                      isEffectivelyOnline,
+                      recordingLink: lessonRecordingLink || selectedLesson.report?.recordingLink || selectedLesson.recordingLink,
+                      recordingLink2: lessonRecordingLink2 || selectedLesson.report?.recordingLink2 || selectedLesson.recordingLink2
+                    }) && (
                     <div className="space-y-2 bg-surface p-3 sm:p-3.5 rounded-xl border border-surface-border">
                       <div className="flex items-center justify-between flex-wrap gap-2">
                         <div className="flex items-center gap-1.5">
@@ -2202,7 +2244,8 @@ export const LessonControlModal: React.FC = () => {
                           </span>
                         </div>
 
-                        {/* Open Grain Button */}
+                        {/* Open Grain Button — online lessons only (P2) */}
+                        {isEffectivelyOnline && (
                         <a
                           href="https://grain.com/app/meetings"
                           target="_blank"
@@ -2213,6 +2256,7 @@ export const LessonControlModal: React.FC = () => {
                           <ExternalLink className="w-3 h-3 text-purple-600 dark:text-purple-400" />
                           <span>Open Grain</span>
                         </a>
+                        )}
                       </div>
 
                       {/* Part 1 Recording Input */}
@@ -2315,6 +2359,7 @@ export const LessonControlModal: React.FC = () => {
                       )}
 
                     </div>
+                    )}
 
                     {/* Individual Students Performance and Scores */}
                     <div className="space-y-2">

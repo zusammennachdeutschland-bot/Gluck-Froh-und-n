@@ -2,10 +2,11 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { LernstudioSet, LernstudioTheme, LernstudioItem, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
-import { getLernstudioTranslations, getLocalizedSetTitle, getItemTranslation, getLocalizedTeamName } from '../../../utils/lernstudioTranslations';
+import { getLernstudioTranslations, getLocalizedSetTitle, getLocalizedTeamName } from '../../../utils/lernstudioTranslations';
 import {
   getSetVocabularyItems,
   getDistractorChoices,
+  getVocabPromptText,
   createSeededRandom,
   seededShuffle
 } from '../../../utils/lernstudioVocabularyAdapter';
@@ -160,7 +161,7 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
     const safeLang = (language || 'ar').toLowerCase();
     const rng = createSeededRandom(sessionSeed);
 
-    return items.map((item, idx) => {
+    return items.flatMap<QuestionData>((item, idx) => {
       const canDoArticle =
         Boolean(item.article) &&
         gameConfig?.questionType !== 'de_to_ar' &&
@@ -177,19 +178,23 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
             ? `Welcher Artikel gehört zu "${cleanNoun}"?`
             : `ما هي أداة التعريف الصحيحة لـ "${cleanNoun}"؟`;
 
-        return {
+        return [{
           item: item.originalItem,
           prompt: articlePrompt,
           options: seededShuffle(['der', 'die', 'das'], createSeededRandom(sessionSeed + idx * 17)),
           correctAnswer: item.article || 'der',
           type: 'article'
-        };
+        }];
       }
 
       const distItems = getDistractorChoices(item, items, 3, createSeededRandom(sessionSeed + idx * 31));
-      const targetTrans = getItemTranslation(item.originalItem, language);
+      // Meaning-only options: the German fallback would make the correct
+      // option repeat the German prompt verbatim. No meaning -> no
+      // meaning question for this item (article questions above still run).
+      const targetTrans = getVocabPromptText(item, language);
+      if (!targetTrans) return [];
       const wrongTrans = distItems
-        .map((it) => getItemTranslation(it.originalItem, language))
+        .map((it) => getVocabPromptText(it, language))
         .filter((tr) => tr && tr.toLowerCase() !== targetTrans.toLowerCase());
       const options = seededShuffle(Array.from(new Set([targetTrans, ...wrongTrans])), rng);
 
@@ -200,13 +205,13 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
           ? `Was bedeutet das Wort "${item.german}"?`
           : `ما هو المعنى العربي لكلمة "${item.german}"؟`;
 
-      return {
+      return [{
         item: item.originalItem,
         prompt: qPrompt,
         options,
         correctAnswer: targetTrans,
         type: 'meaning'
-      };
+      }];
     });
   }, [items, language, sessionSeed, gameConfig?.questionType]);
 

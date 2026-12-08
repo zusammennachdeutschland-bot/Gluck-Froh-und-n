@@ -3,8 +3,8 @@ import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from 
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
-import { getLernstudioTranslations, getLocalizedSetTitle, getItemTranslation } from '../../../utils/lernstudioTranslations';
-import { getSetVocabularyItems, AdaptedVocabItem, createSeededRandom } from '../../../utils/lernstudioVocabularyAdapter';
+import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
+import { getSetVocabularyItems, AdaptedVocabItem, createSeededRandom, getVocabPromptText } from '../../../utils/lernstudioVocabularyAdapter';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
@@ -337,7 +337,10 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
           <div className="flex items-center justify-center gap-3 py-1">
             {currentItem.emoji && <span className="text-4xl select-none">{currentItem.emoji}</span>}
             <h2 className="text-2xl sm:text-3xl font-black text-text-main">
-              {getItemTranslation(currentItem, language)}
+              {/* Meaning-only clue: the adapted item has no arabic/english fields,
+                  so getItemTranslation(currentItem) always fell back to the
+                  German target word itself above its hidden letter slots. */}
+              {getVocabPromptText(currentItem, language)}
             </h2>
           </div>
 
@@ -459,7 +462,7 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
             أغلقت الخزينة! الكلمة كانت:
           </h2>
           <div className="text-2xl font-black text-primary font-mono py-1">
-            {targetWord} ({getItemTranslation(currentItem, language)})
+            {targetWord}{getVocabPromptText(currentItem, language) ? ` (${getVocabPromptText(currentItem, language)})` : ''}
           </div>
           <p className="text-xs sm:text-sm font-bold text-text-muted">
             لا تيأس يا بطل، تدرب على تهجئة الحروف الألمانية وجرب مرة ثانية.

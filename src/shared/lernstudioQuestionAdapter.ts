@@ -14,7 +14,7 @@ import {
   getLocalizedGrammarField,
   inferSetKind
 } from './grammarEngine';
-import { getSetPlayableItems } from './lernstudioVocabularyAdapter';
+import { getItemPromptText, getSetPlayableItems } from './lernstudioVocabularyAdapter';
 import {
   ALL_VERBS,
   buildVerbConjugationExercise,
@@ -617,7 +617,11 @@ export function buildDynamicQuestionPool(
     const verbEntry = itemIsVerb ? resolveVerbFromLernstudioItem(item) : null;
     const article = itemIsVerb ? null : item.article || extractGermanArticle(item.german);
     const nounOnly = cleanGermanNoun(item.german);
-    const itemTrans = getItemTranslation(item, safeLang);
+    // Meaning-only translation: getItemTranslation() falls back to the
+    // German word itself when no translation exists, which would put the
+    // answer verbatim in the ar->de prompt, as the correct de->ar option,
+    // and in the article/missing-letter sub-prompts (2026-12-08 audit).
+    const itemTrans = getItemPromptText(item, safeLang);
 
     // A) Verb Conjugation exercises via Shared Verb Engine
     if (
@@ -698,8 +702,9 @@ export function buildDynamicQuestionPool(
       });
     }
 
-    // C) Multiple Choice: Translation to German
-    if (modeFilter === 'mixed' || modeFilter === 'ar_to_de') {
+    // C) Multiple Choice: Translation to German (needs a real meaning;
+    // without one the prompt would be the German answer itself)
+    if (itemTrans && (modeFilter === 'mixed' || modeFilter === 'ar_to_de')) {
       const otherGerman = seededShuffle(
         items.filter((it) => it.id !== item.id).map((it) => it.german),
         rng
@@ -734,10 +739,11 @@ export function buildDynamicQuestionPool(
       });
     }
 
-    // D) Multiple Choice: German to Translation
-    if (modeFilter === 'mixed' || modeFilter === 'de_to_ar' || modeFilter === 'audio') {
+    // D) Multiple Choice: German to Translation (needs a real meaning;
+    // without one the correct option would repeat the German prompt)
+    if (itemTrans && (modeFilter === 'mixed' || modeFilter === 'de_to_ar' || modeFilter === 'audio')) {
       const otherTrans = seededShuffle(
-        items.filter((it) => it.id !== item.id).map((it) => getItemTranslation(it, safeLang)),
+        items.filter((it) => it.id !== item.id).map((it) => getItemPromptText(it, safeLang)),
         rng
       );
       const distractors = buildUniqueDistractors(
@@ -783,7 +789,7 @@ export function buildDynamicQuestionPool(
         id: `dyn_art_${item.id}_${index}`,
         type: 'der_die_das',
         prompt: articlePrompt,
-        subPrompt: itemTrans,
+        subPrompt: itemTrans || undefined,
         emoji: item.emoji,
         options: seededShuffle(['der', 'die', 'das'], rng),
         correctAnswer: article,
@@ -814,7 +820,7 @@ export function buildDynamicQuestionPool(
         id: `dyn_miss_${item.id}_${index}`,
         type: 'missing_letter',
         prompt: missingPrompt,
-        subPrompt: itemTrans,
+        subPrompt: itemTrans || undefined,
         emoji: item.emoji,
         missingLetterWord: item.missingLetterWord,
         options: letterOptions,
@@ -853,10 +859,10 @@ export function buildDynamicQuestionPool(
           prompt: sentencePrompt,
           subPrompt:
             safeLang === 'en'
-              ? item.english || itemTrans
+              ? itemTrans || undefined
               : safeLang === 'de'
               ? item.german || itemTrans
-              : item.exampleSentenceArabic || itemTrans,
+              : item.exampleSentenceArabic || itemTrans || undefined,
           emoji: item.emoji,
           sentencePieces,
           options: sentOptions,
@@ -894,7 +900,7 @@ export function buildDynamicQuestionPool(
           id: `dyn_plur_${item.id}_${index}`,
           type: 'plural_match',
           prompt: pluralPrompt,
-          subPrompt: itemTrans,
+          subPrompt: itemTrans || undefined,
           emoji: item.emoji,
           options: pluralOptions,
           correctAnswer: item.plural,
@@ -935,14 +941,32 @@ export function generateMemoryCards(
   rng: () => number = Math.random
 ): MemoryCard[] {
   const safeLang = (language || 'ar').toLowerCase();
-  const selectedItems = seededShuffle(items, rng).slice(0, Math.min(pairsCount, items.length));
+  // Dedupe by German text AND meaning, and skip items with no real
+  // meaning: duplicate pairs are interchangeable on screen but judged by
+  // pairId (a visually correct match counted wrong), and a meaning card
+  // falling back to the German word makes the pair two identical cards.
+  const seenGerman = new Set<string>();
+  const seenMeaning = new Set<string>();
+  const selectedItems: LernstudioItem[] = [];
+  for (const item of seededShuffle(items, rng)) {
+    if (selectedItems.length >= pairsCount) break;
+    const germanKey = String(item.german || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const meaning = getItemPromptText(item, safeLang);
+    const meaningKey = meaning.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!germanKey || !meaningKey || seenGerman.has(germanKey) || seenMeaning.has(meaningKey)) {
+      continue;
+    }
+    seenGerman.add(germanKey);
+    seenMeaning.add(meaningKey);
+    selectedItems.push(item);
+  }
   const cards: MemoryCard[] = [];
 
   selectedItems.forEach((item, index) => {
     const pairId = `pair_${item.id || index}`;
     const itemIsVerb = isItemVerb(item);
     const article = itemIsVerb ? null : item.article || extractGermanArticle(item.german);
-    const trans = getItemTranslation(item, safeLang);
+    const trans = getItemPromptText(item, safeLang);
 
     // Card 1: German word/phrase + Emoji
     cards.push({
@@ -1110,7 +1134,16 @@ export function buildSentenceGameQuestions(
         results.push({
           id: `gram_eg_sb_${eg.id || idx}`,
           germanFull: full,
-          arabicFull: eg.arabic || eg.english || full,
+          // Never fall back to the German sentence itself: that is the
+          // exact word order the player is asked to build.
+          arabicFull:
+            eg.arabic ||
+            eg.english ||
+            (safeLang === 'de'
+              ? 'Ordne die Wörter richtig an'
+              : safeLang === 'en'
+              ? 'Arrange the German words in the correct order'
+              : 'رتّب الكلمات لتكوين الجملة الصحيحة'),
           words,
           scrambledWords: shuffled,
           emoji: '💬',
@@ -1237,40 +1270,48 @@ export function buildSentenceGameQuestions(
       const art = isItemVerb(item) ? null : item.article || extractGermanArticle(item.german);
       let sentenceDe = '';
       let sentenceAr = '';
-      const trans = getItemTranslation(item, safeLang);
+      const trans = getItemPromptText(item, safeLang);
 
       if (art === 'der') {
         sentenceDe = `Der ${cleanGermanNoun(item.german)} ist sehr schön.`;
         sentenceAr =
           safeLang === 'en'
-            ? `The ${trans} is very nice.`
+            ? trans ? `The ${trans} is very nice.` : 'Arrange the German words in the correct order.'
             : safeLang === 'de'
-            ? `Der ${cleanGermanNoun(item.german)} ist sehr schön.`
-            : `${trans} جميل جداً.`;
+            ? 'Ordne die Wörter richtig an.'
+            : trans
+            ? `${trans} جميل جداً.`
+            : 'رتّب الكلمات لتكوين الجملة الصحيحة.';
       } else if (art === 'die') {
         sentenceDe = `Die ${cleanGermanNoun(item.german)} ist sehr nützlich.`;
         sentenceAr =
           safeLang === 'en'
-            ? `The ${trans} is very useful.`
+            ? trans ? `The ${trans} is very useful.` : 'Arrange the German words in the correct order.'
             : safeLang === 'de'
-            ? `Die ${cleanGermanNoun(item.german)} ist sehr nützlich.`
-            : `${trans} مفيدة جداً.`;
+            ? 'Ordne die Wörter richtig an.'
+            : trans
+            ? `${trans} مفيدة جداً.`
+            : 'رتّب الكلمات لتكوين الجملة الصحيحة.';
       } else if (art === 'das') {
         sentenceDe = `Das ${cleanGermanNoun(item.german)} gefällt mir gut.`;
         sentenceAr =
           safeLang === 'en'
-            ? `I really like the ${trans}.`
+            ? trans ? `I really like the ${trans}.` : 'Arrange the German words in the correct order.'
             : safeLang === 'de'
-            ? `Das ${cleanGermanNoun(item.german)} gefällt mir gut.`
-            : `${trans} يعجبني كثيراً.`;
+            ? 'Ordne die Wörter richtig an.'
+            : trans
+            ? `${trans} يعجبني كثيراً.`
+            : 'رتّب الكلمات لتكوين الجملة الصحيحة.';
       } else {
         sentenceDe = `Wir lernen heute ${item.german} zusammen.`;
         sentenceAr =
           safeLang === 'en'
-            ? `We are learning ${trans} together today.`
+            ? trans ? `We are learning ${trans} together today.` : 'Arrange the German words in the correct order.'
             : safeLang === 'de'
-            ? `Wir lernen heute ${item.german} zusammen.`
-            : `نحن نتعلم ${trans} اليوم معاً.`;
+            ? 'Ordne die Wörter richtig an.'
+            : trans
+            ? `نحن نتعلم ${trans} اليوم معاً.`
+            : 'رتّب الكلمات لتكوين الجملة الصحيحة.';
       }
 
       const words = sentenceDe.split(/\s+/).filter(Boolean);

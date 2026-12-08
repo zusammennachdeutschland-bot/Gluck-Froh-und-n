@@ -24,6 +24,71 @@ function normalizeChoiceText(text: string | undefined | null): string {
     .replace(/\s+/g, ' ');
 }
 
+const GERMAN_ARTICLE_TOKENS = new Set([
+  'der', 'die', 'das', 'den', 'dem', 'des', 'ein', 'eine', 'einen', 'einem', 'einer', 'eines'
+]);
+
+/**
+ * Prompt text for a "pick the German word" question: the meaning
+ * (Arabic/English), never the German answer itself.
+ *
+ * AdaptedVocabItem carries no arabic/english fields — they live on
+ * originalItem — so passing the adapted item to getItemTranslation()
+ * always fell through to its German fallback and the prompt card showed
+ * the correct option verbatim (TicTacToe challenge modal, 2026-12-08).
+ * Read the meaning from originalItem/translation instead, and reject any
+ * candidate that still contains the target word (missing translation,
+ * translation copied from the German, bare noun without its article):
+ * the caller then shows the emoji/image alone rather than the answer.
+ */
+function meaningPromptFromCandidates(german: string, candidates: unknown[]): string {
+  const germanTokens = normalizeChoiceText(german)
+    .split(/[^a-zäöüß]+/i)
+    .filter((token) => token && !GERMAN_ARTICLE_TOKENS.has(token));
+  for (const candidate of candidates) {
+    const prompt = String(candidate || '').trim();
+    if (!prompt) continue;
+    const promptTokens = new Set(
+      normalizeChoiceText(prompt).split(/[^a-zäöüß]+/i).filter(Boolean)
+    );
+    if (germanTokens.some((token) => promptTokens.has(token))) continue;
+    return prompt;
+  }
+  return '';
+}
+
+export function getVocabPromptText(item: AdaptedVocabItem, language: string = 'ar'): string {
+  if (!item) return '';
+  return meaningPromptFromCandidates(item.german, [
+    getItemTranslation(item.originalItem, language),
+    item.translation,
+    item.originalItem?.arabic,
+    item.originalItem?.english
+  ]);
+}
+
+/**
+ * Same meaning-only prompt for a RAW LernstudioItem (or any item-shaped
+ * value carrying german/arabic/english). getItemTranslation() falls back
+ * to the German word when no translation exists, so using it directly as
+ * a "pick the German word / article / missing letter" prompt — or as the
+ * correct translation choice under a German prompt — shows the answer
+ * verbatim (audit 2026-12-08, same class as the TicTacToe giveaway).
+ * Returns '' when no usable meaning exists; callers then show the
+ * emoji/image/audio clue alone or skip that question type.
+ */
+export function getItemPromptText(
+  item: Partial<LernstudioItem> | null | undefined,
+  language: string = 'ar'
+): string {
+  if (!item) return '';
+  return meaningPromptFromCandidates(item.german || '', [
+    getItemTranslation(item, language),
+    item.arabic,
+    item.english
+  ]);
+}
+
 /**
  * Builds a deterministic session deck of `count` items using a seeded PRNG.
  * No item is repeated within a pass until all available items have been used.

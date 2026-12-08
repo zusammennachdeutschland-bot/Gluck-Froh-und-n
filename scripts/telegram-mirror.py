@@ -1075,6 +1075,31 @@ def telegram_provider_doc(
     return doc
 
 
+def _preserve_summary_fields(new_doc: dict, old_tg: dict | None) -> dict:
+    """Carry summaryPosted/summaryMessageId across a providers.telegram
+    rewrite, so an upload-state write never erases the summary's
+    exactly-once/retraction bookkeeping."""
+    old_tg = old_tg or {}
+    for field in ("summaryPosted", "summaryMessageId"):
+        if old_tg.get(field) is not None and new_doc.get(field) is None:
+            new_doc[field] = old_tg[field]
+    return new_doc
+
+
+def _tg_video_already_sent(tg: dict | None) -> bool:
+    """True when the video message is already in the channel: either a
+    complete mirror, or a stored channelId+messageId from a send that
+    succeeded before the complete-write (status 'uploaded'). Such a
+    recording must only be FINALIZED (export link + complete write),
+    never re-uploaded."""
+    tg = tg or {}
+    if tg.get("status") == "complete" and is_telegram_message_link(
+        str(tg.get("url") or "")
+    ):
+        return True
+    return bool(tg.get("channelId") and tg.get("messageId"))
+
+
 def _mirror_seed_fields(rec: Recording, part: int | None = None) -> dict:
     """Top-level mirror-doc fields that let a recording re-enter a later
     run's queue through the mirror-doc seed (Bug C): the seed needs
@@ -1421,11 +1446,17 @@ def download_recording(grain_id: str, dest_path: str, repo_root: Path) -> int:
             f"download failed for {grain_id}: "
             f"{sanitize_log_text((proc.stderr or proc.stdout or '').strip()[-300:])}"
         )
+    # Never hand send_file a missing/empty file: a driver that exits 0
+    # without writing (or writes 0 bytes) must fail here, before the
+    # upload, so the recording retries instead of posting a broken
+    # video. The ACTUAL file size wins over the driver's report.
     try:
-        info = json.loads((proc.stdout or "").strip().splitlines()[-1])
-        return int(info["bytes"])
-    except (ValueError, KeyError, IndexError):
-        return Path(dest_path).stat().st_size
+        size = Path(dest_path).stat().st_size
+    except OSError:
+        raise RuntimeError(f"download failed for {grain_id}: no file written")
+    if size <= 0:
+        raise RuntimeError(f"download failed for {grain_id}: empty file")
+    return size
 
 
 # ---------------------------------------------------------------------------
@@ -1592,22 +1623,74 @@ class TelegramMirrorRunner:
                 self.counts["failed"] += 1
                 break
             except Exception as e:  # per-recording failure must not kill the run
+                # A Telethon FloodWaitError from ANY call (create_channel,
+                # content protection, ...) carries .seconds: stop the run
+                # like the upload path does instead of hammering on.
+                seconds = getattr(e, "seconds", None)
+                flood = isinstance(seconds, (int, float)) and bool(seconds)
                 log(f"FAILED {rec.id}: {sanitize_log_text(str(e))[:200]}")
                 self.counts["failed"] += 1
                 if not self.dry_run:
                     try:
                         mirror = self.store.get_mirror(rec.id) or {}
                         providers = dict(mirror.get("providers") or {})
-                        providers["telegram"] = telegram_provider_doc(
-                            "failed", reason=sanitize_log_text(str(e))[:200],
-                            updated_at=self.store.server_timestamp(),
-                        )
-                        self.store.write_mirror(rec.id, {
-                            **_mirror_seed_fields(rec),
-                            "providers": providers,
-                        })
+                        old_tg = providers.get("telegram") or {}
+                        if old_tg.get("status") == "complete" and (
+                            is_telegram_message_link(str(old_tg.get("url") or ""))
+                        ):
+                            pass  # already complete — never clobber it
+                        elif old_tg.get("channelId") and old_tg.get("messageId"):
+                            # The video is already in the channel; keep
+                            # the ids so the next run finalizes instead
+                            # of re-uploading a duplicate.
+                            providers["telegram"] = _preserve_summary_fields(
+                                telegram_provider_doc(
+                                    "uploaded",
+                                    channel_id=old_tg.get("channelId"),
+                                    message_id=old_tg.get("messageId"),
+                                    part=old_tg.get("part"),
+                                    reason=sanitize_log_text(str(e))[:200],
+                                    updated_at=self.store.server_timestamp(),
+                                ), old_tg)
+                            self.store.write_mirror(rec.id, {
+                                **_mirror_seed_fields(rec),
+                                "providers": providers,
+                            })
+                        elif flood:
+                            providers["telegram"] = _preserve_summary_fields(
+                                telegram_provider_doc(
+                                    "blocked",
+                                    channel_id=old_tg.get("channelId"),
+                                    part=old_tg.get("part"),
+                                    reason="flood-wait",
+                                    blocked_until=(
+                                        datetime.now(timezone.utc)
+                                        + timedelta(seconds=int(seconds))
+                                    ).isoformat(),
+                                    updated_at=self.store.server_timestamp(),
+                                ), old_tg)
+                            self.store.write_mirror(rec.id, {
+                                **_mirror_seed_fields(rec),
+                                "providers": providers,
+                            })
+                        else:
+                            providers["telegram"] = _preserve_summary_fields(
+                                telegram_provider_doc(
+                                    "failed",
+                                    channel_id=old_tg.get("channelId"),
+                                    part=old_tg.get("part"),
+                                    reason=sanitize_log_text(str(e))[:200],
+                                    updated_at=self.store.server_timestamp(),
+                                ), old_tg)
+                            self.store.write_mirror(rec.id, {
+                                **_mirror_seed_fields(rec),
+                                "providers": providers,
+                            })
                     except Exception:
                         pass
+                if flood:
+                    log("FloodWait — stopping uploads for this run; next hourly run retries")
+                    break
         # Maintenance pass (no new recording needed): new-student invites,
         # group renames, and leaving-student removal for groups that
         # already have a channel. Skipped in dry-run.
@@ -1845,13 +1928,55 @@ class TelegramMirrorRunner:
             except (TypeError, ValueError):
                 return None
             self.gateway.register_channel(channel_id, found)
-            self.store.write_channel(group_key, {
-                "accessHash": found,
-                "updatedAt": self.store.server_timestamp(),
-            })
+            try:
+                self.store.write_channel(group_key, {
+                    "accessHash": found,
+                    "updatedAt": self.store.server_timestamp(),
+                })
+            except Exception as e:
+                # The hash is registered for this run; a failed persist
+                # only means the next run recovers it again. It must
+                # never abort the upload.
+                log(f"Channel access-hash persist failed for \"{group_name}\" — "
+                    f"upload continues: {sanitize_log_text(str(e))[:200]}")
             log(f"Recovered channel access hash for \"{group_name}\"")
             return found
         return None
+
+    async def _ensure_content_protection(self, group_key: str, channel_id: int,
+                                         channel_doc: dict | None,
+                                         group_name: str,
+                                         required: bool) -> bool:
+        """Restrict Saving Content, once per channel (contentProtectionSet
+        flag in the doc). For a NEWLY created channel (required=True) a
+        failure raises — no video goes into an unprotected channel — but
+        the channel doc is already persisted by then, so the next run
+        reuses the SAME channel and retries instead of orphaning it and
+        creating a duplicate. For a pre-existing channel the old code
+        enabled protection at creation and only the flag is missing, so
+        a failure is logged and the upload continues. The flag persist
+        itself never fails an upload (re-enabling is idempotent)."""
+        if self.dry_run:
+            return False
+        if (channel_doc or {}).get("contentProtectionSet"):
+            return False
+        try:
+            await self.gateway.enable_content_protection(channel_id)
+        except Exception as e:
+            if required:
+                raise
+            log(f"Content protection check failed for \"{group_name}\" — "
+                f"upload continues: {sanitize_log_text(str(e))[:200]}")
+            return False
+        try:
+            self.store.write_channel(group_key, {
+                "contentProtectionSet": True,
+                "updatedAt": self.store.server_timestamp(),
+            })
+        except Exception as e:
+            log(f"Content protection flag persist failed for \"{group_name}\" — "
+                f"upload continues: {sanitize_log_text(str(e))[:200]}")
+        return True
 
     async def _ensure_channel_photo(self, group_key: str, channel_id: int,
                                     channel_doc: dict | None, group_name: str) -> bool:
@@ -1875,10 +2000,14 @@ class TelegramMirrorRunner:
             log(f"Channel photo failed for \"{group_name}\" — upload continues: "
                 f"{sanitize_log_text(str(e))[:200]}")
             return False
-        self.store.write_channel(group_key, {
-            "photoSet": True,
-            "updatedAt": self.store.server_timestamp(),
-        })
+        try:
+            self.store.write_channel(group_key, {
+                "photoSet": True,
+                "updatedAt": self.store.server_timestamp(),
+            })
+        except Exception as e:
+            log(f"Channel photo flag persist failed for \"{group_name}\" — "
+                f"upload continues: {sanitize_log_text(str(e))[:200]}")
         self.counts["photos_set"] += 1
         log(f"Set channel photo for \"{group_name}\"")
         return True
@@ -1906,10 +2035,14 @@ class TelegramMirrorRunner:
             log(f"Channel folder failed for \"{group_name}\" — upload continues: "
                 f"{sanitize_log_text(str(e))[:200]}")
             return False
-        self.store.write_channel(group_key, {
-            "folderSet": weekday_en,
-            "updatedAt": self.store.server_timestamp(),
-        })
+        try:
+            self.store.write_channel(group_key, {
+                "folderSet": weekday_en,
+                "updatedAt": self.store.server_timestamp(),
+            })
+        except Exception as e:
+            log(f"Channel folder flag persist failed for \"{group_name}\" — "
+                f"upload continues: {sanitize_log_text(str(e))[:200]}")
         self.counts["folders_set"] += 1
         log(f"Added channel for \"{group_name}\" to folder \"{title}\"")
         return True
@@ -2142,9 +2275,7 @@ class TelegramMirrorRunner:
                 continue
             mirror = self.store.get_mirror(sib.id) or {}
             tg = (mirror.get("providers") or {}).get("telegram") or {}
-            if tg.get("status") == "complete" and is_telegram_message_link(
-                str(tg.get("url") or "")
-            ):
+            if _tg_video_already_sent(tg):
                 return (True, f"part-1 sibling {sib.id} already mirrored")
             decision, reason = confirm_session(sib, schedule_view, now)
             if decision == "confirmed":
@@ -2173,9 +2304,7 @@ class TelegramMirrorRunner:
                 continue
             providers = doc.get("providers") or {}
             tg = providers.get("telegram") or {}
-            if tg.get("status") == "complete" and is_telegram_message_link(
-                str(tg.get("url") or "")
-            ):
+            if _tg_video_already_sent(tg):
                 gid = str(doc.get("_id") or doc.get("grainRecordingId") or "")
                 return (True, f"part-1 sibling {gid} already mirrored")
         return (False, "")
@@ -2284,6 +2413,57 @@ class TelegramMirrorRunner:
             log(f"Retract {rec.id}: could not clear telegram provider ({sanitize_log_text(str(e))[:200]})")
         self.counts["retracted"] += 1
 
+    async def _finalize_uploaded(self, rec: Recording, providers: dict,
+                                 old_tg: dict, channel_id: int,
+                                 message_id: int, part) -> bool:
+        """Export the message link and write the complete mirror for a
+        video that is ALREADY in the channel. Never re-uploads. A
+        failure here (link export, bad link format, Firestore write)
+        keeps the 'uploaded' state with channelId+messageId so the
+        next run finalizes again — previously such a failure erased
+        the ids and the next run posted a duplicate video."""
+        try:
+            link = await self.gateway.export_message_link(channel_id, message_id)
+            if not is_telegram_message_link(link):
+                raise RuntimeError("Telegram returned an unexpected message link format")
+            providers["telegram"] = _preserve_summary_fields(
+                telegram_provider_doc(
+                    "complete", channel_id=channel_id, message_id=message_id,
+                    message_link=link, part=part,
+                    updated_at=self.store.server_timestamp(),
+                ), old_tg)
+            self.store.write_mirror(rec.id, {
+                "ownerUid": OWNER_UID,
+                "grainRecordingId": rec.id,
+                "title": rec.title,
+                "startDatetime": rec.start_datetime,
+                "durationSeconds": rec.duration_seconds,
+                "mediaType": rec.media_type,
+                "part": part,
+                "providers": providers,
+                "updatedAt": self.store.server_timestamp(),
+            })
+            return True
+        except Exception as e:
+            log(f"Finalize {rec.id} failed ({sanitize_log_text(str(e))[:200]}) — "
+                "video already in channel; next run finalizes, no re-upload")
+            self.counts["failed"] += 1
+            try:
+                providers["telegram"] = _preserve_summary_fields(
+                    telegram_provider_doc(
+                        "uploaded", channel_id=channel_id,
+                        message_id=message_id, part=part,
+                        reason=sanitize_log_text(str(e))[:200],
+                        updated_at=self.store.server_timestamp(),
+                    ), old_tg)
+                self.store.write_mirror(rec.id, {
+                    **_mirror_seed_fields(rec, part if part in (1, 2) else None),
+                    "providers": providers,
+                })
+            except Exception:
+                pass
+            return False
+
     async def _process_one(self, rec: Recording, schedule_view, now: datetime,
                            all_recordings: list[Recording], report_view: dict | None = None) -> None:
         # --- idempotency: never re-upload a complete mirror ----------------
@@ -2302,6 +2482,33 @@ class TelegramMirrorRunner:
             log(f"Skip {rec.id} — Telegram mirror already complete")
             self.counts["skipped"] += 1
             return
+        if tg.get("channelId") and tg.get("messageId"):
+            # A previous run's send_file succeeded but the complete-write
+            # did not (status 'uploaded'). Finalize only — exporting the
+            # link again — NEVER download/re-upload a duplicate. This
+            # runs before the blocked/uploading/confirm checks: the
+            # video is already in the channel, confirmation is moot.
+            try:
+                channel_id = int(tg["channelId"])
+                message_id = int(tg["messageId"])
+            except (TypeError, ValueError):
+                channel_id = message_id = 0
+            if channel_id and message_id:
+                if self.dry_run:
+                    log(f"DRY RUN: would finalize {rec.id} (already uploaded; no re-upload)")
+                    self.counts["skipped"] += 1
+                    return
+                part = tg.get("part") if tg.get("part") in (1, 2) else mirror.get("part")
+                key = group_key_for(rec, schedule_view)
+                key = self._adopt_channel_key(key, rec.group_name)
+                channel_doc = self.store.get_channel(key) or {}
+                await self._ensure_channel_access_hash(key, channel_id, channel_doc)
+                if await self._finalize_uploaded(
+                    rec, providers, tg, channel_id, message_id, part
+                ):
+                    log(f"Finalized {rec.id} — already uploaded, no re-upload")
+                    await self._post_lesson_summary(rec, channel_id, report_view)
+                return
         if tg.get("status") == "blocked" and tg.get("blockedUntil"):
             try:
                 until = datetime.fromisoformat(str(tg["blockedUntil"]).replace("Z", "+00:00"))
@@ -2380,9 +2587,11 @@ class TelegramMirrorRunner:
         key = self._adopt_channel_key(key, rec.group_name)
         channel_doc = self.store.get_channel(key)
         entry = schedule_view.get(normalize_name(rec.group_name))
+        just_created = False
         if channel_doc and channel_doc.get("channelId"):
             channel_id = int(channel_doc["channelId"])
         else:
+            just_created = True
             title = build_channel_title(rec.group_name)
             created = await self.gateway.create_channel(title, CHANNEL_ABOUT)
             channel_id = int(created["id"])
@@ -2406,17 +2615,26 @@ class TelegramMirrorRunner:
                     new_doc["accessHash"] = access_hash
                 except (TypeError, ValueError):
                     pass
-            await self.gateway.enable_content_protection(channel_id)
+            # Persist the channel doc BEFORE any further Telegram call:
+            # if content protection (or anything after) fails, the next
+            # run reuses this channel instead of orphaning it in
+            # Telegram and creating a duplicate.
             self.store.write_channel(key, new_doc)
             self.counts["channels_created"] += 1
             log(f"Created private channel for \"{rec.group_name}\"")
-            channel_doc = self.store.get_channel(key) or {}
+            channel_doc = dict(new_doc)
 
         # Adopted channels must be addressed as InputChannel(id,
         # access_hash) — a bare id fails for channels Telethon has not
         # cached (live run #6). Fresh creates registered above; older
         # docs backfill the hash from the account's dialogs once.
         await self._ensure_channel_access_hash(key, channel_id, channel_doc or {})
+        # Restrict Saving Content: required before the first video goes
+        # into a new channel; a flag backfill for existing channels.
+        await self._ensure_content_protection(
+            key, channel_id, channel_doc or {}, rec.group_name,
+            required=just_created,
+        )
 
         # Channel photo = the teacher's logo, once per channel (also
         # backfills channels the pre-photo code created; never overwrites
@@ -2450,26 +2668,36 @@ class TelegramMirrorRunner:
                 continue
             # NOTE: the link itself is never logged (it is an access token).
             families[student_id] = {"inviteLink": link}
+            try:
+                self.store.write_channel(key, {
+                    "families": families,
+                    "updatedAt": self.store.server_timestamp(),
+                })
+            except Exception as e:
+                # Persisting the invite must not abort the video upload;
+                # _sync_channels backfills a fresh link next run.
+                log(f"Invite link persist failed for one family in \"{rec.group_name}\" (upload continues): {sanitize_log_text(str(e))[:200]}")
+                continue
             self.counts["invites_created"] += 1
-            self.store.write_channel(key, {
-                "families": families,
-                "updatedAt": self.store.server_timestamp(),
-            })
             log(f"Created invite link for one family in \"{rec.group_name}\"")
 
         # --- download + upload (one at a time) -------------------------------
         self.temp_dir.mkdir(parents=True, exist_ok=True)
         dest = self.temp_dir / f"{rec.id}.mp4"
-        providers["telegram"] = telegram_provider_doc(
-            "uploading", channel_id=channel_id, part=part,
-            updated_at=self.store.server_timestamp(),
-        )
+        providers["telegram"] = _preserve_summary_fields(
+            telegram_provider_doc(
+                "uploading", channel_id=channel_id, part=part,
+                updated_at=self.store.server_timestamp(),
+            ), tg)
         self.store.write_mirror(rec.id, {
             **_mirror_seed_fields(rec, part),
             "providers": providers,
         })
+        finalized = False
         try:
             size = download_recording(rec.id, str(dest), self.repo_root)
+            if not size or size <= 0:
+                raise RuntimeError(f"download failed for {rec.id}: empty file")
             log(f"Downloaded {rec.id} ({size} bytes)")
             last_pct = [0]
 
@@ -2490,43 +2718,44 @@ class TelegramMirrorRunner:
                     blocked_until = (
                         datetime.now(timezone.utc) + timedelta(seconds=int(seconds))
                     ).isoformat()
-                    providers["telegram"] = telegram_provider_doc(
-                        "blocked", channel_id=channel_id, part=part,
-                        reason="flood-wait", blocked_until=blocked_until,
-                        updated_at=self.store.server_timestamp(),
-                    )
+                    providers["telegram"] = _preserve_summary_fields(
+                        telegram_provider_doc(
+                            "blocked", channel_id=channel_id, part=part,
+                            reason="flood-wait", blocked_until=blocked_until,
+                            updated_at=self.store.server_timestamp(),
+                        ), tg)
                     self.store.write_mirror(rec.id, {
                         **_mirror_seed_fields(rec, part),
                         "providers": providers,
                     })
                     raise FloodWait(int(seconds)) from e
                 raise
-            link = await self.gateway.export_message_link(channel_id, message_id)
-            if not is_telegram_message_link(link):
-                raise RuntimeError("Telegram returned an unexpected message link format")
-            providers["telegram"] = telegram_provider_doc(
-                "complete", channel_id=channel_id, message_id=message_id,
-                message_link=link, part=part,
-                updated_at=self.store.server_timestamp(),
-            )
+            # Persist channelId+messageId IMMEDIATELY: from here on the
+            # video is in the channel, and any later failure (link
+            # export, complete-write) must finalize on a later run,
+            # never re-upload a duplicate.
+            providers["telegram"] = _preserve_summary_fields(
+                telegram_provider_doc(
+                    "uploaded", channel_id=channel_id,
+                    message_id=message_id, part=part,
+                    updated_at=self.store.server_timestamp(),
+                ), tg)
             self.store.write_mirror(rec.id, {
-                "ownerUid": OWNER_UID,
-                "grainRecordingId": rec.id,
-                "title": rec.title,
-                "startDatetime": rec.start_datetime,
-                "durationSeconds": rec.duration_seconds,
-                "mediaType": rec.media_type,
-                "part": part,
+                **_mirror_seed_fields(rec, part),
                 "providers": providers,
-                "updatedAt": self.store.server_timestamp(),
             })
             self.counts["uploaded"] += 1
             log(f"Uploaded {rec.id} part {part} to Telegram")
+            finalized = await self._finalize_uploaded(
+                rec, providers, tg, channel_id, message_id, part
+            )
         finally:
             try:
                 dest.unlink(missing_ok=True)
             except OSError:
                 pass
+        if not finalized:
+            return
 
         # Lesson summary: one short Arabic message under the video (what
         # was explained + homework, from the saved report). Best effort —

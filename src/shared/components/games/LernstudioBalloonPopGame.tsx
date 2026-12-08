@@ -8,9 +8,10 @@ import {
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
-import { getLernstudioTranslations, getLocalizedSetTitle, getItemTranslation } from '../../../utils/lernstudioTranslations';
+import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import {
   getSetPlayableItems,
+  getItemPromptText,
   buildSeededSessionDeck,
   createSeededRandom,
   seededShuffle
@@ -448,12 +449,12 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
                   {stripLeadingArticle(targetItem.german)}
                 </h2>
                 <span className="text-sm font-bold text-text-muted">
-                  {getItemTranslation(targetItem, language)}
+                  {getItemPromptText(targetItem, language)}
                 </span>
               </>
             ) : (
               <h2 className="text-2xl sm:text-3xl font-black text-text-main">
-                {getItemTranslation(targetItem, language)}
+                {getItemPromptText(targetItem, language)}
               </h2>
             )}
             <button

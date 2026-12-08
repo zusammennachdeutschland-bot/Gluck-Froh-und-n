@@ -11,6 +11,7 @@ import {
   getLocalizedGrammarField
 } from '../grammarEngine';
 import { getGameCompatibilityForSet } from '../lernstudioQuestionAdapter';
+import { getItemPromptText } from '../lernstudioVocabularyAdapter';
 import {
   Volume2,
   VolumeX,
@@ -223,6 +224,188 @@ interface WordCompleteQuestion {
   wordOnly: string;
   targetChars: string[];
   choices: WordCompleteChoice[];
+}
+
+// Stage 8 (complete-the-word) progress, kept in a ref inside the component
+// and mirrored into state only for rendering. The handler must read/write
+// this synchronously: reading the slot index / used-tile ids from the
+// render closure meant a second tap that arrived before React committed
+// the first tap's state (fast tapping, or a double-fired tap on the same
+// tile in the Android WebView) was judged against the PREVIOUS slot.
+// E.g. "das Mittagessen" with "Mittag" filled: tapping G and then E in
+// quick succession judged E against slot 5 ('g') and locked the question
+// as wrong (-25) even though the entered prefix and the next letter were
+// both correct. Duplicate letters suffer the same way: the two S tiles
+// are separate occurrences, but with stale slot/used state the second S
+// tap overwrote the first S tap's progress (its tile id was lost from the
+// used list and the slot fell one behind), so the following correct
+// letter was judged against an 's' slot and locked as wrong — the second
+// S effectively counted wrong although both S letters are valid. A
+// double-fired tap on an already-used tile likewise re-judged that tile
+// against the next slot instead of being ignored.
+// This pure transition is exported so tests can pin it without a DOM:
+// duplicate letters are distinct tiles (matched by id, compared by letter,
+// case-insensitively), a genuinely wrong letter still locks the question,
+// and completing the word locks it too (no extra taps before advancing).
+export interface WordCompleteProgress {
+  slotIndex: number;
+  filledChars: string[];
+  usedChoiceIds: string[];
+  locked: boolean;
+}
+
+export const emptyWordCompleteProgress = (): WordCompleteProgress => ({
+  slotIndex: 0,
+  filledChars: [],
+  usedChoiceIds: [],
+  locked: false
+});
+
+export type WordCompleteChoiceOutcome = 'ignored' | 'correct' | 'complete' | 'wrong';
+
+export function applyWordCompleteChoice(
+  progress: WordCompleteProgress,
+  targetChars: string[],
+  choice: WordCompleteChoice
+): { outcome: WordCompleteChoiceOutcome; progress: WordCompleteProgress } {
+  if (progress.locked || progress.usedChoiceIds.includes(choice.id)) {
+    return { outcome: 'ignored', progress };
+  }
+  const expectedChar = targetChars[progress.slotIndex];
+  if (!expectedChar) {
+    return { outcome: 'ignored', progress };
+  }
+  if (choice.char.toUpperCase() !== expectedChar.toUpperCase()) {
+    return { outcome: 'wrong', progress: { ...progress, locked: true } };
+  }
+  const nextSlotIndex = progress.slotIndex + 1;
+  const complete = nextSlotIndex >= targetChars.length;
+  return {
+    outcome: complete ? 'complete' : 'correct',
+    progress: {
+      slotIndex: nextSlotIndex,
+      filledChars: [...progress.filledChars, expectedChar],
+      usedChoiceIds: [...progress.usedChoiceIds, choice.id],
+      locked: complete
+    }
+  };
+}
+
+// Stage 5 (syllable puzzle) and stage 7 (consecutive missing letters) had
+// the identical stale-closure tap judging as stage 8: the handlers read
+// the step index / used-tile ids from the render closure, so a tap that
+// arrived before the previous tap's state committed was judged against
+// the PREVIOUS slot — with duplicate syllables ("Ba-na-na") or duplicate
+// missing letters ("Mittag-ess-en" -> S,S) the second identical tile
+// overwrote the first tap's progress and the next correct tile locked
+// the question as wrong. Same fix as stage 8: progress lives in a ref
+// updated synchronously through this pure transition; state mirrors it
+// for rendering. Duplicate tiles are distinct occurrences (matched by
+// id, compared by value); a genuinely wrong tile still locks.
+export interface SequenceChoiceProgress {
+  stepIndex: number;
+  filled: string[];
+  usedChoiceIds: string[];
+  locked: boolean;
+}
+
+export const emptySequenceChoiceProgress = (): SequenceChoiceProgress => ({
+  stepIndex: 0,
+  filled: [],
+  usedChoiceIds: [],
+  locked: false
+});
+
+export function applySequenceChoice(
+  progress: SequenceChoiceProgress,
+  expected: string[],
+  choice: { id: string; value: string },
+  caseInsensitive: boolean = false
+): { outcome: WordCompleteChoiceOutcome; progress: SequenceChoiceProgress } {
+  if (progress.locked || progress.usedChoiceIds.includes(choice.id)) {
+    return { outcome: 'ignored', progress };
+  }
+  const expectedValue = expected[progress.stepIndex];
+  if (!expectedValue) {
+    return { outcome: 'ignored', progress };
+  }
+  const isMatch = caseInsensitive
+    ? choice.value.toUpperCase() === expectedValue.toUpperCase()
+    : choice.value === expectedValue;
+  if (!isMatch) {
+    return { outcome: 'wrong', progress: { ...progress, locked: true } };
+  }
+  const nextStepIndex = progress.stepIndex + 1;
+  const complete = nextStepIndex >= expected.length;
+  return {
+    outcome: complete ? 'complete' : 'correct',
+    progress: {
+      stepIndex: nextStepIndex,
+      filled: [...progress.filled, expectedValue],
+      usedChoiceIds: [...progress.usedChoiceIds, choice.id],
+      locked: complete
+    }
+  };
+}
+
+function normalizeTeachChoiceText(text: string | undefined | null): string {
+  return String(text || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * A stage 2/3 distractor must differ from the target in German text AND
+ * in meaning: filtering by id alone let a duplicated set entry (same
+ * German word, or a synonym with the same meaning) appear as a second
+ * identical/correct-looking option that was judged wrong — or, in the
+ * true/false stage, made a "false" pairing actually true.
+ */
+export function isValidTeachDistractor(
+  target: LernstudioItem,
+  candidate: LernstudioItem,
+  language: string = 'ar'
+): boolean {
+  if (!candidate || candidate.id === target.id) return false;
+  if (
+    normalizeTeachChoiceText(candidate.german) ===
+    normalizeTeachChoiceText(target.german)
+  ) {
+    return false;
+  }
+  const targetMeaning = normalizeTeachChoiceText(getItemPromptText(target, language));
+  if (
+    targetMeaning &&
+    normalizeTeachChoiceText(getItemPromptText(candidate, language)) === targetMeaning
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Stage 4 choices: the whole set, minus entries that duplicate the
+ * target's German text or meaning (identical/synonym options judged
+ * wrong) and minus repeated German texts among the distractors.
+ */
+export function dedupeTeachChoices(
+  target: LernstudioItem,
+  items: LernstudioItem[],
+  language: string = 'ar'
+): LernstudioItem[] {
+  const seenGerman = new Set<string>();
+  const result: LernstudioItem[] = [];
+  for (const item of items) {
+    if (item.id !== target.id && !isValidTeachDistractor(target, item, language)) {
+      continue;
+    }
+    const germanKey = normalizeTeachChoiceText(item.german);
+    if (germanKey && seenGerman.has(germanKey)) continue;
+    if (germanKey) seenGerman.add(germanKey);
+    result.push(item);
+  }
+  return result;
 }
 
 export const LernstudioTeachPage: React.FC<Props> = ({
@@ -544,23 +727,26 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     const shuffledMatches = shuffleArray<boolean>(matchPool);
 
     return shuffledTargets.map((target: LernstudioItem, idx: number) => {
-      const isMatch = items.length === 1 ? true : shuffledMatches[idx];
+      let isMatch = items.length === 1 ? true : shuffledMatches[idx];
       let displayed: LernstudioItem = target;
       if (!isMatch) {
-        const distractors = items.filter((it) => it.id !== target.id);
+        const distractors = items.filter((it) => isValidTeachDistractor(target, it, language));
         if (distractors.length > 0) {
           displayed = distractors[Math.floor(Math.random() * distractors.length)];
+        } else {
+          // No genuinely different item to show: the pairing is true.
+          isMatch = true;
         }
       }
       return { targetItem: target, displayedItem: displayed, isMatch };
     });
-  }, [items, shuffleKey]);
+  }, [items, shuffleKey, language]);
 
   // Generate Questions for Stage 3 (2 Options Choice) - Randomized question order and choices
   const stage3Questions = useMemo<Choice2Question[]>(() => {
     const shuffledTargets = shuffleArray<LernstudioItem>(items);
     return shuffledTargets.map((target: LernstudioItem) => {
-      const distractors = items.filter((it) => it.id !== target.id);
+      const distractors = items.filter((it) => isValidTeachDistractor(target, it, language));
       const distractor: LernstudioItem =
         distractors.length > 0
           ? distractors[Math.floor(Math.random() * distractors.length)]
@@ -569,16 +755,16 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       const choices = shuffleArray<LernstudioItem>([target, distractor]);
       return { targetItem: target, choices };
     });
-  }, [items, shuffleKey]);
+  }, [items, shuffleKey, language]);
 
   // Generate Questions for Stage 4 (Full Set Choice)
   const stage4Questions = useMemo<ChoiceFullSetQuestion[]>(() => {
     const shuffledTargets = shuffleArray<LernstudioItem>(items);
     return shuffledTargets.map((target: LernstudioItem) => {
-      const choices = shuffleArray<LernstudioItem>(items);
+      const choices = shuffleArray<LernstudioItem>(dedupeTeachChoices(target, items, language));
       return { targetItem: target, choices };
     });
-  }, [items, shuffleKey]);
+  }, [items, shuffleKey, language]);
 
   // Generate Questions for Stage 5 (Silben zusammensetzen - Syllable Puzzle)
   const syllableQuestions = useMemo<SyllablePuzzleQuestion[]>(() => {
@@ -714,19 +900,27 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     });
   }, [items, shuffleKey]);
 
-  // Stage 5 (Silben zusammensetzen) interactive state
+  // Stage 5 (Silben zusammensetzen) interactive state. Progress ref is
+  // the synchronous tap-judging source of truth (applySequenceChoice);
+  // state mirrors it for rendering.
+  const syllableProgressRef = useRef<SequenceChoiceProgress>(emptySequenceChoiceProgress());
   const [syllableStepIndex, setSyllableStepIndex] = useState<number>(0);
   const [filledSyllables, setFilledSyllables] = useState<string[]>([]);
   const [usedSyllableChoiceIds, setUsedSyllableChoiceIds] = useState<string[]>([]);
   const [errorSyllableChoiceId, setErrorSyllableChoiceId] = useState<string | null>(null);
 
-  // Stage 7 interactive state
+  // Stage 7 interactive state (same progress-ref pattern as stage 5/8)
+  const stage6ProgressRef = useRef<SequenceChoiceProgress>(emptySequenceChoiceProgress());
   const [stage6StepIndex, setStage6StepIndex] = useState<number>(0);
   const [stage6FilledChars, setStage6FilledChars] = useState<Record<number, string>>({});
   const [stage6UsedChoiceIds, setStage6UsedChoiceIds] = useState<string[]>([]);
   const [stage6ErrorChoiceId, setStage6ErrorChoiceId] = useState<string | null>(null);
 
-  // Stage 8 interactive state
+  // Stage 8 interactive state. The ref is the synchronous source of truth
+  // for tap handling (see applyWordCompleteChoice); the state values only
+  // mirror it for rendering, so a tap arriving before the previous tap's
+  // render commits is still judged against the up-to-date slot.
+  const stage7ProgressRef = useRef<WordCompleteProgress>(emptyWordCompleteProgress());
   const [stage7CurrentSlotIndex, setStage7CurrentSlotIndex] = useState<number>(0);
   const [stage7FilledChars, setStage7FilledChars] = useState<string[]>([]);
   const [stage7UsedChoiceIds, setStage7UsedChoiceIds] = useState<string[]>([]);
@@ -792,14 +986,17 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     setIsCorrectAnswer(null);
     setFeedbackMessage('');
     setIsSpeakingFeedback(false);
+    syllableProgressRef.current = emptySequenceChoiceProgress();
     setSyllableStepIndex(0);
     setFilledSyllables([]);
     setUsedSyllableChoiceIds([]);
     setErrorSyllableChoiceId(null);
+    stage6ProgressRef.current = emptySequenceChoiceProgress();
     setStage6StepIndex(0);
     setStage6FilledChars({});
     setStage6UsedChoiceIds([]);
     setStage6ErrorChoiceId(null);
+    stage7ProgressRef.current = emptyWordCompleteProgress();
     setStage7CurrentSlotIndex(0);
     setStage7FilledChars([]);
     setStage7UsedChoiceIds([]);
@@ -1063,26 +1260,27 @@ export const LernstudioTeachPage: React.FC<Props> = ({
   };
 
   const handleSyllableChoiceClick = (choice: SyllableChoice) => {
-    if (usedSyllableChoiceIds.includes(choice.id) || isAnswerSubmitted) return;
     const currentQ = syllableQuestions[stageQuestionIndex];
     if (!currentQ) return;
 
-    const expectedSyllable = currentQ.expectedSyllables[syllableStepIndex];
-    if (!expectedSyllable) return;
+    // Judge through the ref, not the render closure (see
+    // applySequenceChoice): duplicate syllables tapped in quick
+    // succession must each consume their own tile occurrence.
+    const { outcome, progress } = applySequenceChoice(
+      syllableProgressRef.current,
+      currentQ.expectedSyllables,
+      { id: choice.id, value: choice.syllable }
+    );
+    if (outcome === 'ignored') return;
+    syllableProgressRef.current = progress;
 
-    const isMatch = choice.syllable === expectedSyllable;
-
-    if (isMatch) {
-      const nextStepIndex = syllableStepIndex + 1;
-      const nextUsedIds = [...usedSyllableChoiceIds, choice.id];
-      const nextFilled = [...filledSyllables, choice.syllable];
-
-      setUsedSyllableChoiceIds(nextUsedIds);
-      setFilledSyllables(nextFilled);
-      setSyllableStepIndex(nextStepIndex);
+    if (outcome === 'correct' || outcome === 'complete') {
+      setUsedSyllableChoiceIds(progress.usedChoiceIds);
+      setFilledSyllables(progress.filled);
+      setSyllableStepIndex(progress.stepIndex);
       setErrorSyllableChoiceId(null);
 
-      if (nextStepIndex >= currentQ.expectedSyllables.length) {
+      if (outcome === 'complete') {
         // Completed all syllables!
         // X-P2-12: re-answering after "Previous" grants no stars a second time;
         // a correct answer after a wrong one removes the word from the review list.
@@ -1190,26 +1388,32 @@ export const LernstudioTeachPage: React.FC<Props> = ({
   };
 
   const handleStage6ChoiceClick = (choice: MissingSeqChoice) => {
-    if (stage6UsedChoiceIds.includes(choice.id) || isAnswerSubmitted) return;
     const currentQ = stage6Questions[stageQuestionIndex];
-    const expectedChar = currentQ.expectedChars[stage6StepIndex];
+    if (!currentQ) return;
 
-    if (!expectedChar) return;
+    // Judge through the ref, not the render closure (see
+    // applySequenceChoice): duplicate missing letters tapped in quick
+    // succession must each consume their own tile occurrence.
+    const { outcome, progress } = applySequenceChoice(
+      stage6ProgressRef.current,
+      currentQ.expectedChars,
+      { id: choice.id, value: choice.char },
+      true
+    );
+    if (outcome === 'ignored') return;
+    stage6ProgressRef.current = progress;
 
-    const isMatch = choice.char.toUpperCase() === expectedChar.toUpperCase();
-
-    if (isMatch) {
-      const nextStepIndex = stage6StepIndex + 1;
-      const nextUsedIds = [...stage6UsedChoiceIds, choice.id];
-      const targetMissingIndex = currentQ.missingIndices[stage6StepIndex];
-      const nextFilled = { ...stage6FilledChars, [targetMissingIndex]: expectedChar };
-
-      setStage6UsedChoiceIds(nextUsedIds);
+    if (outcome === 'correct' || outcome === 'complete') {
+      const nextFilled: Record<number, string> = {};
+      progress.filled.forEach((ch, i) => {
+        nextFilled[currentQ.missingIndices[i]] = ch;
+      });
+      setStage6UsedChoiceIds(progress.usedChoiceIds);
       setStage6FilledChars(nextFilled);
-      setStage6StepIndex(nextStepIndex);
+      setStage6StepIndex(progress.stepIndex);
       setStage6ErrorChoiceId(null);
 
-      if (nextStepIndex >= currentQ.expectedChars.length) {
+      if (outcome === 'complete') {
         // Completed sequence!
         // X-P2-12: re-answering after "Previous" grants no stars a second time.
         const decision = applyTeachAnswer(`s7:${stageQuestionIndex}`, true, currentQ.targetItem);
@@ -1265,25 +1469,28 @@ export const LernstudioTeachPage: React.FC<Props> = ({
   };
 
   const handleStage7ChoiceClick = (choice: WordCompleteChoice) => {
-    if (stage7UsedChoiceIds.includes(choice.id) || isAnswerSubmitted) return;
     const currentQ = stage7Questions[stageQuestionIndex];
-    const expectedChar = currentQ.targetChars[stage7CurrentSlotIndex];
+    if (!currentQ) return;
 
-    if (!expectedChar) return;
+    // Judge the tap against the ref, not the render closure: a tap that
+    // arrives before the previous tap's state commits (fast tapping /
+    // double-fired tap) must see the already-advanced slot and used-tile
+    // ids, or a correct next letter is falsely locked as wrong.
+    const { outcome, progress } = applyWordCompleteChoice(
+      stage7ProgressRef.current,
+      currentQ.targetChars,
+      choice
+    );
+    if (outcome === 'ignored') return;
+    stage7ProgressRef.current = progress;
 
-    const isMatch = choice.char.toUpperCase() === expectedChar.toUpperCase();
-
-    if (isMatch) {
-      const nextSlotIndex = stage7CurrentSlotIndex + 1;
-      const nextUsedIds = [...stage7UsedChoiceIds, choice.id];
-      const nextFilled = [...stage7FilledChars, expectedChar];
-
-      setStage7UsedChoiceIds(nextUsedIds);
-      setStage7FilledChars(nextFilled);
-      setStage7CurrentSlotIndex(nextSlotIndex);
+    if (outcome === 'correct' || outcome === 'complete') {
+      setStage7UsedChoiceIds(progress.usedChoiceIds);
+      setStage7FilledChars(progress.filledChars);
+      setStage7CurrentSlotIndex(progress.slotIndex);
       setStage7ErrorChoiceId(null);
 
-      if (nextSlotIndex >= currentQ.targetChars.length) {
+      if (outcome === 'complete') {
         // Completed full word!
         // X-P2-12: re-answering after "Previous" grants no stars a second time.
         const decision = applyTeachAnswer(`s8:${stageQuestionIndex}`, true, currentQ.targetItem);
@@ -2297,7 +2504,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                       className="text-2xl sm:text-3xl font-black text-text-main leading-snug"
                       dir={language === 'ar' ? 'rtl' : 'ltr'}
                     >
-                      {getItemTranslation(stage2Questions[stageQuestionIndex].targetItem, language)}
+                      {getItemPromptText(stage2Questions[stageQuestionIndex].targetItem, language)}
                     </div>
                     <div
                       className="text-2xl sm:text-3xl font-black text-primary leading-snug"
@@ -2393,7 +2600,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                     {renderTeachEmoji(stage3Questions[stageQuestionIndex].targetItem.emoji)}
                   </div>
                   <h3 className="text-xl sm:text-2xl font-black text-text-main">
-                    {getItemTranslation(stage3Questions[stageQuestionIndex].targetItem, language)}
+                    {getItemPromptText(stage3Questions[stageQuestionIndex].targetItem, language)}
                   </h3>
                   <p className="text-xs text-text-muted font-bold">اختر الكلمة الألمانية المناسبة:</p>
                 </div>
@@ -2505,7 +2712,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                     {renderTeachEmoji(stage4Questions[stageQuestionIndex].targetItem.emoji)}
                   </div>
                   <h3 className="text-lg sm:text-xl font-black text-text-main">
-                    {getItemTranslation(stage4Questions[stageQuestionIndex].targetItem, language)}
+                    {getItemPromptText(stage4Questions[stageQuestionIndex].targetItem, language)}
                   </h3>
                   <p className="text-xs text-text-muted font-bold">ابحث عن الكلمة الصحيحة بين جميع الخيارات:</p>
                 </div>
@@ -2606,7 +2813,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                     {renderTeachEmoji(syllableQuestions[stageQuestionIndex].targetItem.emoji)}
                   </div>
                   <h3 className="text-lg sm:text-xl font-black text-text-main">
-                    {getItemTranslation(syllableQuestions[stageQuestionIndex].targetItem, language)}
+                    {getItemPromptText(syllableQuestions[stageQuestionIndex].targetItem, language)}
                   </h3>
                   <p className="text-xs text-text-muted font-bold">
                     اختر المقاطع الصوتية بالترتيب الصحيح لتكوين الكلمة ({syllableStepIndex + 1} من {syllableQuestions[stageQuestionIndex].expectedSyllables.length}):
@@ -2712,7 +2919,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                     {renderTeachEmoji(stage5Questions[stageQuestionIndex].targetItem.emoji)}
                   </div>
                   <h3 className="text-lg sm:text-xl font-black text-text-main">
-                    {getItemTranslation(stage5Questions[stageQuestionIndex].targetItem, language)}
+                    {getItemPromptText(stage5Questions[stageQuestionIndex].targetItem, language)}
                   </h3>
                   <p className="text-xs text-text-muted font-bold">
                     اختر الحرف المناسب لإكمال الكلمة بشكل صحيح:
@@ -2841,7 +3048,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                     {renderTeachEmoji(stage6Questions[stageQuestionIndex].targetItem.emoji)}
                   </div>
                   <h3 className="text-lg sm:text-xl font-black text-text-main">
-                    {getItemTranslation(stage6Questions[stageQuestionIndex].targetItem, language)}
+                    {getItemPromptText(stage6Questions[stageQuestionIndex].targetItem, language)}
                   </h3>
                   <p className="text-xs text-text-muted font-bold">
                     اختر الحروف المتتالية الناقصة بالتسلسل الصحيح ({stage6StepIndex + 1} من {stage6Questions[stageQuestionIndex].expectedChars.length}):
@@ -2958,7 +3165,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                     {renderTeachEmoji(stage7Questions[stageQuestionIndex].targetItem.emoji)}
                   </div>
                   <h3 className="text-lg sm:text-xl font-black text-text-main">
-                    {getItemTranslation(stage7Questions[stageQuestionIndex].targetItem, language)}
+                    {getItemPromptText(stage7Questions[stageQuestionIndex].targetItem, language)}
                   </h3>
                   <p className="text-xs text-text-muted font-bold">
                     اختر حروف الكلمة بالترتيب من البداية وحتى النهاية:

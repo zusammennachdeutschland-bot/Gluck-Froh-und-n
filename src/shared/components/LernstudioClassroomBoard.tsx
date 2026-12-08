@@ -21,6 +21,7 @@ import {
 import { hasGrammarContent } from '../grammarEngine';
 import {
   getSetPlayableItems,
+  getItemPromptText,
   createSeededRandom,
   seededShuffle
 } from '../lernstudioVocabularyAdapter';
@@ -205,7 +206,7 @@ function buildChoicesForItem(
   const isTargetGerman = promptType === 'ar_to_de' || promptType === 'audio';
   const targetLabel = isTargetGerman
     ? targetItem.german
-    : getItemTranslation(targetItem, activeLanguage) || targetItem.arabic || targetItem.english || targetItem.german;
+    : getItemPromptText(targetItem, activeLanguage);
 
   const distractorsPool = allItems.filter(
     (it) => it.id !== targetItem.id && it.german.toLowerCase() !== targetItem.german.toLowerCase()
@@ -233,8 +234,8 @@ function buildChoicesForItem(
   shuffledDistractors.forEach((dist, idx) => {
     const distLabel = isTargetGerman
       ? dist.german
-      : getItemTranslation(dist, activeLanguage) || dist.arabic || dist.english || dist.german;
-    if (!options.some((o) => o.label.toLowerCase() === distLabel.toLowerCase())) {
+      : getItemPromptText(dist, activeLanguage);
+    if (distLabel && !options.some((o) => o.label.toLowerCase() === distLabel.toLowerCase())) {
       options.push({
         id: `dist_${dist.id}_${idx}`,
         label: distLabel,
@@ -610,12 +611,14 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
           resolvedPrompt = 'ar_to_de';
         }
 
-        const translationText =
-          getItemTranslation(item, activeLanguage) ||
-          item.arabic ||
-          item.english ||
-          item.exampleSentenceArabic ||
-          item.german;
+        // Meaning-only: the German fallback would put the answer in the
+        // ar->de/audio prompt, inside the article prompt's parentheses,
+        // and as the correct de->ar choice label. With no meaning, fall
+        // back to the audio prompt (listen + emoji, German choices).
+        const translationText = getItemPromptText(item, activeLanguage);
+        if (!translationText && (resolvedPrompt === 'ar_to_de' || resolvedPrompt === 'de_to_ar')) {
+          resolvedPrompt = 'audio';
+        }
 
         if (resolvedPrompt === 'verb_conjugation' && verbEntry) {
           const subjectPrompt = SUBJECT_PROMPTS[(idx * 5 + Math.floor(tileRng() * SUBJECT_PROMPTS.length)) % SUBJECT_PROMPTS.length];
@@ -678,14 +681,17 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
           questionText = item.german;
         } else if (resolvedPrompt === 'article') {
           const parsed = extractArticle(item.german);
-          questionText = `___ ${parsed.noun} (${translationText})`;
+          questionText = translationText
+            ? `___ ${parsed.noun} (${translationText})`
+            : `___ ${parsed.noun}`;
         } else if (resolvedPrompt === 'audio') {
-          questionText =
+          const audioPrompt =
             activeLanguage === 'ar'
-              ? `استمع للكلمة واختر الإجابة الصحيحة: (${translationText})`
+              ? 'استمع للكلمة واختر الإجابة الصحيحة'
               : activeLanguage === 'de'
-              ? `Hör gut zu und wähle das Wort: (${translationText})`
-              : `Listen carefully and choose the German word: (${translationText})`;
+              ? 'Hör gut zu und wähle das Wort'
+              : 'Listen carefully and choose the German word';
+          questionText = translationText ? `${audioPrompt}: (${translationText})` : audioPrompt;
         }
 
         const choices = buildChoicesForItem(item, items, resolvedPrompt, activeLanguage, tileRng);

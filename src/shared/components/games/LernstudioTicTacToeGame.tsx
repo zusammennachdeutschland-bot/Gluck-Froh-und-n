@@ -2,11 +2,12 @@ import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
-import { getLernstudioTranslations, getLocalizedSetTitle, getItemTranslation } from '../../../utils/lernstudioTranslations';
+import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import {
   getSetVocabularyItems,
   AdaptedVocabItem,
   getDistractorChoices,
+  getVocabPromptText,
   createSeededRandom
 } from '../../../utils/lernstudioVocabularyAdapter';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
@@ -373,6 +374,11 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
     setQuestionFeedback(null);
   };
 
+  // Meaning-only prompt for the challenge modal ('' = emoji/image alone).
+  const activePromptText = activeQuestion
+    ? getVocabPromptText(activeQuestion.targetItem, language)
+    : '';
+
   return (
     <div
       className="min-h-[85vh] p-3 sm:p-5 rounded-3xl space-y-4 select-none transition-all bg-background text-text-main flex flex-col justify-between relative overflow-hidden"
@@ -556,14 +562,18 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
               <span className="text-lg">{currentPlayer === 'X' ? '❌' : '⭕'}</span>
             </div>
 
-            {/* Target Display */}
+            {/* Target Display: meaning/emoji only — never the German
+                answer, which is one of the choices below. When the item
+                has no usable translation the prompt is the emoji alone. */}
             <div className="p-4 bg-primary-soft/40 border border-primary-border/40 rounded-2xl space-y-1">
               {activeQuestion.targetItem.emoji && (
                 <div className="text-5xl select-none">{activeQuestion.targetItem.emoji}</div>
               )}
-              <h3 className="text-xl sm:text-2xl font-black text-text-main">
-                {getItemTranslation(activeQuestion.targetItem, language)}
-              </h3>
+              {activePromptText && (
+                <h3 className="text-xl sm:text-2xl font-black text-text-main">
+                  {activePromptText}
+                </h3>
+              )}
             </div>
 
             {/* Choices */}

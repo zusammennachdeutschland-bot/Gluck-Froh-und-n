@@ -8,6 +8,7 @@ import {
   getDistractorChoices,
   getSetPlayableItems,
   getSetVocabularyItems,
+  getVocabPromptText,
   createSeededRandom,
   seededShuffle
 } from '../../../utils/lernstudioVocabularyAdapter';
@@ -139,14 +140,24 @@ export function useTemplateGameSession(
             seen.add(key);
             return true;
           });
-          if (
-            q.correctAnswer &&
-            !seen.has(q.correctAnswer.trim().toLowerCase())
-          ) {
-            uniqueOpts.unshift(q.correctAnswer);
-          }
+          // Keep the correct answer inside the 4 shown options: slicing
+          // the raw option list could drop it when a grammar exercise
+          // carries more than 4 options, leaving no correct choice.
+          const correctKey = String(q.correctAnswer || '').trim().toLowerCase();
+          const correctOpt = correctKey
+            ? uniqueOpts.find((opt) => opt.trim().toLowerCase() === correctKey) ||
+              q.correctAnswer
+            : undefined;
+          const cappedOpts = correctOpt
+            ? [
+                correctOpt,
+                ...uniqueOpts.filter(
+                  (opt) => opt.trim().toLowerCase() !== correctKey
+                )
+              ].slice(0, 4)
+            : uniqueOpts.slice(0, 4);
           const finalOpts = seededShuffle(
-            uniqueOpts.slice(0, 4),
+            cappedOpts,
             createSeededRandom(`${sessionSeed}-opts-${idx}`)
           );
 
@@ -169,9 +180,16 @@ export function useTemplateGameSession(
       }
     }
 
-    // Default vocab mode ('de_to_ar' / 'audio' / fallback)
-    const deck = getSetVocabularyItems(set, language, targetCount, sessionSeed);
-    const distractorPool = getSetVocabularyItems(set, language, undefined, sessionSeed);
+    // Default vocab mode ('de_to_ar' / 'audio' / fallback). Items with no
+    // real meaning are excluded: their adapted `translation` falls back
+    // to the German word, so the correct choice would repeat the German
+    // prompt verbatim (2026-12-08 audit, TicTacToe giveaway class).
+    const deck = getSetVocabularyItems(set, language, targetCount, sessionSeed).filter(
+      (item) => getVocabPromptText(item, language)
+    );
+    const distractorPool = getSetVocabularyItems(set, language, undefined, sessionSeed).filter(
+      (item) => getVocabPromptText(item, language)
+    );
 
     return deck.map((item, idx) => {
       const choiceItems = getDistractorChoices(
@@ -189,7 +207,7 @@ export function useTemplateGameSession(
         article: item.article,
         choices: choiceItems.map((c) => ({
           id: c.id,
-          label: c.translation,
+          label: getVocabPromptText(c, language),
           emoji: c.emoji,
           isCorrect: c.id === item.id
         }))

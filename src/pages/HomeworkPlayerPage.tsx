@@ -82,6 +82,7 @@ import {
   getOrCreateStudentAttemptSecret,
   isHomeworkAssignmentOpenForStudents,
   saveSubmissionWithConfirmation,
+  isTerminalSubmissionRejection,
   flushPendingHomeworkCloudWrites,
   resolveAssignmentAudienceMode,
   getAuthorizedGroupStudentsForAssignment,
@@ -2778,7 +2779,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       setFinalScore(syncedSubmissionObj);
       playLernstudioSound('fanfare_victory');
     } catch (err: any) {
-      if (err?.rejected || err?.status === 409 || err?.status === 403 || err?.status === 404) {
+      if (isTerminalSubmissionRejection(err)) {
         setCloudSyncState('rejected');
         setSubmissionConflictError(formatSubmissionRejectionMessage(err));
         setFinalScore({ ...localSubmissionObj, cloudSynced: false });
@@ -2809,7 +2810,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
             return;
           }
         } catch (err: any) {
-          if (err?.rejected || err?.status === 409 || err?.status === 403 || err?.status === 404) {
+          if (isTerminalSubmissionRejection(err)) {
             setCloudSyncState('rejected');
             setSubmissionConflictError(formatSubmissionRejectionMessage(err));
             return;

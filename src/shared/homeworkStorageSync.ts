@@ -1416,8 +1416,8 @@ export function writeLocalAssignmentsForScope(
   writeLocalAssignmentsList(list, explicitUid);
 }
 
-function writeLocalAssignmentsList(list: HomeworkAssignment[], explicitUid?: string | null): void {
-  if (typeof window === 'undefined') return;
+function writeLocalAssignmentsList(list: HomeworkAssignment[], explicitUid?: string | null): boolean {
+  if (typeof window === 'undefined') return false;
   try {
     const scopeUid = getActiveHomeworkScopeUid(explicitUid);
     const isAuthenticatedScope = scopeUid !== UNAUTHENTICATED_HOMEWORK_SCOPE;
@@ -1439,10 +1439,63 @@ function writeLocalAssignmentsList(list: HomeworkAssignment[], explicitUid?: str
           ...(isAuthenticatedScope ? { ownerUid: scopeUid } : {})
         })
       );
-    localStorage.setItem(getAssignmentsStorageKey(scopeUid), JSON.stringify(normalized));
+    const storageKey = getAssignmentsStorageKey(scopeUid);
+    // P2 (2026-12-08): a quota failure used to be swallowed whole, so a
+    // just-created assignment silently never landed in the local list —
+    // the lesson report linked its id, then showed "not found" and the
+    // homework appeared never to have been created. The local list is a
+    // cache (cloud stays authoritative for synced records), so on quota
+    // pressure drop the tail (oldest entries; saveLocalAssignment
+    // unshifts the newest first) and retry instead of losing the write.
+    let attempt = normalized;
+    for (;;) {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(attempt));
+        return true;
+      } catch {
+        if (attempt.length <= 1) return false;
+        attempt = attempt.slice(0, Math.max(1, Math.floor(attempt.length / 2)));
+      }
+    }
   } catch {
-    // Ignore storage quota errors
+    return false;
   }
+}
+
+/**
+ * P2 (2026-12-08): union for the sync engine's saveMergedData write.
+ * The merged list was computed from a getLocalData snapshot taken before
+ * the exchange; an assignment/submission created locally DURING the
+ * exchange is absent from it, and a wholesale replace wiped the new
+ * record (lesson report then showed the linked homework as not found).
+ * Incoming records win by id; local-only records survive unless the
+ * incoming list explicitly tombstones them (deleted flag).
+ */
+export function preserveLocalHomeworkRecordsOnSyncSave<T extends { id: string }>(
+  localRecords: T[],
+  incomingRecords: T[]
+): T[] {
+  const incoming = (incomingRecords || []).filter((r) => r && r.id);
+  const incomingIds = new Set<string>();
+  const tombstonedIds = new Set<string>();
+  for (const record of incoming) {
+    incomingIds.add(record.id);
+    incomingIds.add(sanitizeDocId(record.id));
+    if ((record as any).deleted || (record as any).status === 'deleted') {
+      tombstonedIds.add(record.id);
+      tombstonedIds.add(sanitizeDocId(record.id));
+    }
+  }
+  const preservedLocal = (localRecords || []).filter(
+    (r) =>
+      r &&
+      r.id &&
+      !incomingIds.has(r.id) &&
+      !incomingIds.has(sanitizeDocId(r.id)) &&
+      !tombstonedIds.has(r.id) &&
+      !tombstonedIds.has(sanitizeDocId(r.id))
+  );
+  return [...preservedLocal, ...incoming];
 }
 
 export interface HomeworkCloudTransportOverride {
@@ -1727,16 +1780,28 @@ function isAssignmentProtectedFromRemotePrune(assignmentId: string): boolean {
 export function saveLocalAssignment(
   hw: HomeworkAssignment,
   syncCloud = true,
-  _options?: { throwOnError?: boolean }
+  options?: { throwOnError?: boolean }
 ): boolean {
-  if (typeof window === 'undefined' || !hw || !hw.id) return false;
+  // P2 (2026-12-08): throwOnError was accepted but ignored — both
+  // creation callers (homework modal, teacher commands) believed a
+  // failed local persist would throw, so a homework that never landed
+  // locally was still confirmed and linked into the lesson report,
+  // which then showed it as not found. Honor it: reject paths and a
+  // failed read-back now throw instead of silently returning false.
+  const failSave = (message: string): boolean => {
+    if (options?.throwOnError) throw new Error(message);
+    return false;
+  };
+  if (typeof window === 'undefined' || !hw || !hw.id) {
+    return failSave('تعذر حفظ الواجب محلياً على الجهاز.');
+  }
   const activeUid = getCurrentHomeworkOwnerUid();
   const scopeUid = getActiveHomeworkScopeUid();
   const recordOwnerUid = hw.ownerUid?.trim() || '';
 
   // Reject cross-account writes: Account B can never save or overwrite an assignment owned by Account A
   if (activeUid && recordOwnerUid && recordOwnerUid !== activeUid) {
-    return false;
+    return failSave('لا يمكن حفظ واجب تابع لحساب آخر.');
   }
 
   if ((hw as any).deleted) {
@@ -1744,13 +1809,15 @@ export function saveLocalAssignment(
     deleteLocalAssignment(hw.id, false);
     return true;
   }
-  if (isAssignmentDeletedLocally(hw.id, scopeUid)) return false;
+  if (isAssignmentDeletedLocally(hw.id, scopeUid)) {
+    return failSave('هذا الواجب محذوف محلياً ولا يمكن إعادة حفظه.');
+  }
 
   const currentList = getLocalAssignments(scopeUid);
   const existing = currentList.find((a) => a.id === hw.id);
   // Prevent mutating ownerUid on an already-owned assignment
   if (existing?.ownerUid && recordOwnerUid && existing.ownerUid !== recordOwnerUid) {
-    return false;
+    return failSave('لا يمكن تغيير ملكية الواجب بعد إنشائه.');
   }
 
   const resolvedOwnerUid = activeUid || recordOwnerUid || existing?.ownerUid || undefined;
@@ -1802,6 +1869,15 @@ export function saveLocalAssignment(
     const current = currentList.filter((a) => a.id !== hw.id);
     current.unshift(initialRecord);
     writeLocalAssignmentsList(current, scopeUid);
+  }
+
+  if (options?.throwOnError) {
+    const persisted = getLocalAssignments(scopeUid).some(
+      (a) => a.id === hw.id || sanitizeDocId(a.id) === sanitizeDocId(hw.id)
+    );
+    if (!persisted) {
+      throw new Error('تعذر حفظ الواجب محلياً على الجهاز (مساحة التخزين ممتلئة؟).');
+    }
   }
 
   if (syncCloud) {
@@ -3696,6 +3772,16 @@ export function saveLocalSubmission(sub: HomeworkSubmission, syncCloud = true): 
   return contentChanged;
 }
 
+/** True only for an authoritative server rejection (4xx). Transient
+ * failures (network, 5xx/503) are retryable: the submission stays local
+ * with cloudSynced=false and must go through the pending-retry loop,
+ * never be shown/treated as terminally rejected. */
+export function isTerminalSubmissionRejection(err: any): boolean {
+  const status = Number(err?.status) || 0;
+  if (status >= 500) return false;
+  return Boolean(err?.rejected) || status === 403 || status === 404 || status === 409;
+}
+
 export async function saveSubmissionWithConfirmation(
   sub: HomeworkSubmission,
   assignmentContext?: Partial<HomeworkAssignment> | null
@@ -5192,6 +5278,7 @@ async function runTeacherAssignmentsCloudSyncCore(
   const localAssignments = getLocalAssignments(scopeAtStart);
 
   let submissionsChanged = false;
+  let submissionsNotifiedEarly = false;
   if (!assignmentsOnly) {
     cloudSubmissions.forEach((sub) => {
       if (authUidAtStart && sub.ownerUid && sub.ownerUid !== authUidAtStart) {
@@ -5205,6 +5292,15 @@ async function runTeacherAssignmentsCloudSyncCore(
         submissionsChanged = true;
       }
     });
+    // Notify as soon as the cloud submissions are applied locally: the
+    // push-back loops below await one cloud write per missing local
+    // record, and gating the notification on them delayed a just-landed
+    // student submission in every open teacher surface until they all
+    // finished (or timed out).
+    if (submissionsChanged) {
+      submissionsNotifiedEarly = true;
+      notifyHomeworkSyncStateChanged({ assignmentsChanged: false, submissionsChanged: true });
+    }
   }
 
   let assignmentsChangedDuringSync = false;
@@ -5356,10 +5452,10 @@ async function runTeacherAssignmentsCloudSyncCore(
 
   recordHomeworkLastRefreshTimestamp('assignments', Date.now(), scopeAtStart);
 
-  if (assignmentsChangedDuringSync || submissionsChanged) {
+  if (assignmentsChangedDuringSync || (submissionsChanged && !submissionsNotifiedEarly)) {
     notifyHomeworkSyncStateChanged({
       assignmentsChanged: assignmentsChangedDuringSync,
-      submissionsChanged
+      submissionsChanged: submissionsChanged && !submissionsNotifiedEarly
     });
   }
 
@@ -5394,10 +5490,12 @@ export async function syncAndFetchTeacherAssignments(
     }
   }
 
-  const existingInFlight = !isUsingTestTransport ? inFlightHomeworkSyncByKey.get(syncKey) : undefined;
-  if (existingInFlight) {
-    await existingInFlight.catch(() => {});
-  } else {
+  const runSyncOnce = async (): Promise<void> => {
+    const inFlight = !isUsingTestTransport ? inFlightHomeworkSyncByKey.get(syncKey) : undefined;
+    if (inFlight) {
+      await inFlight.catch(() => {});
+      return;
+    }
     const syncPromise = (async () => {
       const succeeded = await runTeacherAssignmentsCloudSyncCore(
         scopeAtStart,
@@ -5416,6 +5514,16 @@ export async function syncAndFetchTeacherAssignments(
       inFlightHomeworkSyncByKey.set(syncKey, syncPromise);
     }
     await syncPromise;
+  };
+
+  const existingInFlight = !isUsingTestTransport ? inFlightHomeworkSyncByKey.get(syncKey) : undefined;
+  await runSyncOnce();
+  if (existingInFlight && options?.force) {
+    // A forced refresh that merely joined a sync started BEFORE the
+    // refresh was requested can return data fetched before the student
+    // submitted. Run one follow-up fetch that starts after the request
+    // (concurrent forced callers collapse into it via runSyncOnce).
+    await runSyncOnce();
   }
 
   if (getActiveHomeworkScopeUid() !== scopeAtStart || getCurrentHomeworkOwnerUid() !== authUidAtStart) {

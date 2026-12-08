@@ -339,7 +339,10 @@ async function runDailymotionMirrorTests(): Promise<void> {
     }
   }
 
-  // --- Create-video payload: private + is_for_kids + embed flag ---
+  // --- Create-video payload: ONLY documented mandatory fields ---
+  // Run #31 (2026-12-08) isolated the upstream 403 to create-video after
+  // session + transfer succeeded, so no optional/unverified field
+  // (description, embedding) may ride along.
   {
     let capturedBody = null;
     const client = {
@@ -353,13 +356,16 @@ async function runDailymotionMirrorTests(): Promise<void> {
     };
     const created = await createDmVideo(client, 'xprofile1', {
       title: 'Freitag - 22:00 - Judy Mahmoud — 2026-12-04 — الجزء الأول',
-      description: 'Freitag - 22:00 - Judy Mahmoud — 2026-12-04 — الجزء الأول\n2026-12-04',
       fileUrl: 'https://cdn.dailymotion.com/file/xyz.mp4'
     });
     assert.equal(capturedBody.visibility, 'private', 'DM has no "unlisted" — private IS the Unlisted equivalent');
     assert.equal(capturedBody.is_for_kids, true, 'is_for_kids is mandatory for lesson recordings');
     assert.equal(capturedBody.source.file_url, 'https://cdn.dailymotion.com/file/xyz.mp4');
-    assert.equal(capturedBody.embedding.enable_embed, true, 'embed must be enabled on create');
+    assert.deepEqual(
+      Object.keys(capturedBody).sort(),
+      ['is_for_kids', 'source', 'title', 'visibility'],
+      'create-video body must carry only the documented mandatory fields'
+    );
     assert.equal(created.videoId, 'x9abcde', 'video_id is the x-id');
     assert.equal(created.videoUrl, 'https://www.dailymotion.com/video/k7abc123');
     assert.equal(created.privateId, 'k7abc123', 'privateId is the k-id parsed from video_url');
@@ -376,7 +382,6 @@ async function runDailymotionMirrorTests(): Promise<void> {
     await assert.rejects(
       () => createDmVideo(client, 'xprofile1', {
         title: 't',
-        description: 'd',
         fileUrl: 'https://cdn.dailymotion.com/file/xyz.mp4'
       }),
       /no video_url and no parseable private id/

@@ -8,6 +8,7 @@ import {
   getSetVocabularyItems,
   AdaptedVocabItem,
   getDistractorChoices,
+  getVocabPromptText,
   createSeededRandom
 } from '../../../utils/lernstudioVocabularyAdapter';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
@@ -53,10 +54,17 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
     };
   }, []);
 
-  const allVocabPool = useMemo(() => getSetVocabularyItems(set, language), [set, language]);
+  // Meaning-only pool: an item with no real meaning would show its
+  // German word as the correct translation choice under the German prompt.
+  const allVocabPool = useMemo(
+    () => getSetVocabularyItems(set, language).filter((item) => getVocabPromptText(item, language)),
+    [set, language]
+  );
   const vocabItems = useMemo(() => {
     const requested = gameConfig?.questionCount && gameConfig.questionCount > 0 ? gameConfig.questionCount : allVocabPool.length;
-    return getSetVocabularyItems(set, language, requested, `${set.id}::box::${sessionNonce}`);
+    return getSetVocabularyItems(set, language, requested, `${set.id}::box::${sessionNonce}`).filter(
+      (item) => getVocabPromptText(item, language)
+    );
   }, [set, language, gameConfig?.questionCount, allVocabPool.length, sessionNonce]);
 
   const team1Name = gameConfig?.teamNames?.[0] || (isRtl ? 'الفريق 1 (🔴)' : 'Team 1 (🔴)');
@@ -330,7 +338,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
                   className={`p-4 rounded-2xl border transition-all cursor-pointer flex flex-col items-center justify-center gap-2 text-center shadow-xs ${btnStyle}`}
                 >
                   <span className="text-3xl">{choice.emoji}</span>
-                  <span className="text-sm font-bold">{choice.translation}</span>
+                  <span className="text-sm font-bold">{getVocabPromptText(choice, language)}</span>
                 </button>
               );
             })}

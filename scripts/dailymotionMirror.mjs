@@ -56,12 +56,15 @@
  *      (the v2 body fields are not documented in the public reference).
  *   3. PLAYLIST ADD-VIDEO BODY: POST /v2/playlists/{playlist_id}/videos
  *      is sent as {video_id} — likewise unverified in v2.
- *   4. EMBED FLAG: `embedding: {enable_embed: true}` is included in the
- *      create-video body. If the API rejects/ignores it, the video is
- *      still created (the field is additive); a PATCH fallback was NOT
- *      added because the create body is the documented place for video
- *      object fields and an unknown-field rejection would surface in the
- *      first live test log.
+ *   4. CREATE-VIDEO BODY IS MINIMAL (2026-12-08): run #31 proved the
+ *      upload session + file transfer succeed and POST create-video is
+ *      denied upstream (403). The body therefore carries ONLY the
+ *      documented mandatory fields (title, visibility, is_for_kids,
+ *      source.file_url) — the earlier unverified
+ *      `embedding: {enable_embed: true}` and optional description were
+ *      removed so an unknown/extra field cannot be the blocker. Embed
+ *      enablement, if needed, must be verified separately after a
+ *      successful create.
  *   5. VIDEO DELETE (P9, fifth-pass review 2026-12-07): DELETE
  *      /v2/videos/{video_id} with the `video.manage` scope (verified
  *      from the public API reference 2026-12-07: DELETE /video/{id}
@@ -106,7 +109,6 @@ import {
   sanitizeLogText,
   cairoDateString,
   buildVideoTitle,
-  buildVideoDescription,
   downloadRecording,
   getMirror,
   writeMirror,
@@ -579,24 +581,23 @@ export async function getDmProfileId(client) {
 }
 
 /**
- * Create the video as private + Made for Kids. The create body carries
- * `embedding: {enable_embed: true}` (see header assumption 4).
+ * Create the video as private + Made for Kids with ONLY the documented
+ * mandatory fields (see header note 4 — run #31 isolated the 403 to
+ * this step, so no optional/unverified fields ride along).
  * Returns the parsed {videoId (x-id), videoUrl, privateId (k-id)}.
  * F28: throws when BOTH video_url and a parseable private id are missing
  * — without either, no portal URL can ever be built, and writing the
  * mirror anyway ends 'complete' with an empty url (re-uploaded every run).
  */
-export async function createDmVideo(client, profileId, { title, description, fileUrl }) {
+export async function createDmVideo(client, profileId, { title, fileUrl }) {
   const res = await dmFetch(client, `${DM_API_ORIGIN}/v2/profiles/${encodeURIComponent(profileId)}/videos`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       title,
-      description,
       visibility: 'private',
       is_for_kids: true,
-      source: { file_url: fileUrl },
-      embedding: { enable_embed: true }
+      source: { file_url: fileUrl }
     })
   });
   if (res.status !== 201 && res.status !== 200) {
@@ -1020,7 +1021,6 @@ export async function runDailymotionFlow({
         const bytes = await downloadRecording(grainToken, rec.id, tmpPath);
         log(`Downloaded ${rec.id} ("${rec.title}" part ${rec.part}): ${(bytes / 1_000_000).toFixed(1)} MB`);
         const videoTitle = buildVideoTitle(rec, rec.part);
-        const videoDesc = buildVideoDescription(videoTitle, cairoDateString(rec.startDatetime));
         dmStep = 'get-profile';
         const pid = await getProfileId();
         dmStep = 'create-upload-session';
@@ -1030,7 +1030,6 @@ export async function runDailymotionFlow({
         dmStep = 'create-video';
         dmVideo = await createDmVideo(client, pid, {
           title: videoTitle,
-          description: videoDesc,
           fileUrl
         });
         uploadedThisRun++;

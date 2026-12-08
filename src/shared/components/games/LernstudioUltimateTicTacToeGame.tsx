@@ -6,6 +6,7 @@ import { speakGermanText } from '../../../utils/audioSpeechUtils';
 import { getLocalizedSetTitle, getItemTranslation } from '../../../utils/lernstudioTranslations';
 import {
   getSetVocabularyItems,
+  getItemPromptText,
   AdaptedVocabItem,
   createSeededRandom,
   seededShuffle
@@ -1668,7 +1669,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
                   <span className="text-5xl block select-none">{vocabQuestion.targetItem.emoji}</span>
                 )}
                 <h3 className="text-xl sm:text-2xl font-black text-white">
-                  {getItemTranslation(vocabQuestion.targetItem, language) || vocabQuestion.targetItem.arabic || vocabQuestion.targetItem.english}
+                  {getItemPromptText(vocabQuestion.targetItem, language)}
                 </h3>
                 <span className="text-[11px] font-bold text-amber-300/90 block">
                   {isRtl

@@ -662,12 +662,13 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       loadAllAssignments(true, { silent: true });
     }
 
-    // Poll at most once a minute ONLY while the modal is open, so a submission
+    // Poll at most once per 30s ONLY while the modal is open, so a submission
     // that lands while the teacher is looking at the list shows up without a
-    // manual tap. Stops when the modal closes (cleanup below). No onSnapshot.
+    // manual tap. (60s interval + 45s gate meant up to ~105s of delay.)
+    // Stops when the modal closes (cleanup below). No onSnapshot.
     const pollId = window.setInterval(() => {
       if (document.hidden) return;
-      if (Date.now() - getHomeworkLastRefreshTimestamp('assignments') < 45_000) return;
+      if (Date.now() - getHomeworkLastRefreshTimestamp('assignments') < 25_000) return;
       loadAllAssignments(true, { silent: true }).then((ok) => {
         if (ok) {
           pollingFailuresRef.current = 0;
@@ -677,7 +678,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
           if (pollingFailuresRef.current >= 2) setPollingUnavailable(true);
         }
       });
-    }, 60_000);
+    }, 30_000);
 
     const refreshFromLocalOrP2P = () => {
       syncAndFetchTeacherAssignments(studentsRef.current, { localOnly: true })
@@ -2940,6 +2941,10 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           const updatedHw: HomeworkAssignment = {
                             ...retryRes.assignment,
                             ...(serverHw || {}),
+                            // P2 (2026-12-08): keep the original id (as the
+                            // create path does) — a server-echoed different
+                            // id would orphan the lesson report's link.
+                            id: createdAssignment.id,
                             cloudSynced: synced,
                             cloudCreatePending: !synced
                           };

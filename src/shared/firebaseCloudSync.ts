@@ -3019,7 +3019,12 @@ export async function saveSubmissionToFirestoreWithDetails(
   lastSavedSubmissionPayloadHashById.delete(safeId);
   return {
     synced: false,
-    rejected: true,
+    // Transient transport/server failure is NOT a rejection: `rejected`
+    // is reserved for authoritative 4xx answers. Marking a 503 rejected
+    // made the player treat it as terminal, so its auto-retry (which only
+    // runs in 'pending_retry') never fired and the submission never
+    // reached the teacher until the student happened to reopen the page.
+    rejected: false,
     status: 503,
     error:
       'تعذّر إرسال الواجب إلى السيرفر الآن — تم حفظه على هذا الجهاز وستتم إعادة إرساله تلقائياً عند عودة الاتصال. إذا استمرت المشكلة، تأكد من الاتصال بالإنترنت ثم أعد المحاولة.'

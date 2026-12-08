@@ -155,7 +155,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   onBackToReport
 }) => {
   const { students, groups, lessons, certificates, getFullLessonsSnapshot, updateLesson, saveLessonReport, _t, language, t, reportLanguage, reportT, showAbsentNamesInGroupReport, setShowAbsentNamesInGroupReport } = useApp();
-  const { assignments: syncedAssignments, submissions: syncedSubmissions, currentOwnerUid } = useSyncedHomeworkData();
+  const { assignments: syncedAssignments, submissions: syncedSubmissions, currentOwnerUid, refresh: refreshHomeworkAssignments } = useSyncedHomeworkData({ pollWhileOpen: true });
   const [copied, setCopied] = useState(false);
   const [showGroupProfile, setShowGroupProfile] = useState(false);
   const [showDispatchQueueModal, setShowDispatchQueueModal] = useState(false);
@@ -1208,6 +1208,19 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       { currentOwnerUid }
     );
   }, [lesson, effectiveCurrentReport, syncedAssignments, currentOwnerUid]);
+
+  // P2 (2026-12-08): if the explicitly linked assignment is missing from
+  // the local list, pull once from the cloud before the share text is
+  // built without it — a cloud-existing homework must appear in the
+  // report, not silently drop out as "not found".
+  const homeworkRefreshAttemptedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const linkedId = (effectiveCurrentReport.onlineHomeworkAssignmentId || '').trim();
+    if (!linkedId || currentOnlineHwInfo?.assignment) return;
+    if (homeworkRefreshAttemptedRef.current.has(linkedId)) return;
+    homeworkRefreshAttemptedRef.current.add(linkedId);
+    void refreshHomeworkAssignments();
+  }, [effectiveCurrentReport.onlineHomeworkAssignmentId, currentOnlineHwInfo?.assignment, refreshHomeworkAssignments]);
 
   // Resolve Previous Lesson Online Homework strictly from latest eligible prior lesson of the same group/student
   const latestPrevEligibleLesson = useMemo(() => {

@@ -3,11 +3,12 @@ import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from 
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
-import { getLernstudioTranslations, getLocalizedSetTitle, getItemTranslation } from '../../../utils/lernstudioTranslations';
+import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import {
   getSetVocabularyItems,
   AdaptedVocabItem,
   getDistractorChoices,
+  getVocabPromptText,
   createSeededRandom
 } from '../../../utils/lernstudioVocabularyAdapter';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
@@ -384,7 +385,7 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
           <div className="flex items-center justify-center gap-3 pt-1">
             {targetItem.emoji && <span className="text-3xl select-none">{targetItem.emoji}</span>}
             <h2 className="text-2xl sm:text-3xl font-black text-cyan-300">
-              {getItemTranslation(targetItem.originalItem, language)}
+              {getVocabPromptText(targetItem, language)}
             </h2>
             <button
               type="button"

@@ -96,7 +96,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   morningMode = false
 }) => {
   const { students, groups, lessons, payments, profile, updateLesson, saveLessonReport, _t, language, t, groupWeeklySessions } = useApp();
-  const { assignments: syncedAssignments, submissions: syncedSubmissions, currentOwnerUid } = useSyncedHomeworkData();
+  const { assignments: syncedAssignments, submissions: syncedSubmissions, currentOwnerUid } = useSyncedHomeworkData({ pollWhileOpen: isOpen });
 
   // 1. Day / Date Selection State
   // Modes: 'today' | 'yesterday' | 'before_yesterday' | 'custom' | 'all'
