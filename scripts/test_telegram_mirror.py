@@ -120,6 +120,7 @@ class FakeGateway:
         self.messages = {}          # channel_id -> [message_id]
         self.photos = {}            # channel_id -> photo path
         self.sent_texts = {}        # channel_id -> [text]
+        self.sent_message_ids = {}  # channel_id -> [message_id], aligned with sent_texts
         self.folders = {}           # folder title -> {"id":, "peers": [channel_id]}
         self.removed = []           # (channel_id, user_id)
         self.revoked = []           # (channel_id, link)
@@ -156,6 +157,13 @@ class FakeGateway:
         msgs = self.messages.get(int(channel_id), [])
         if int(message_id) in msgs:
             msgs.remove(int(message_id))
+        sent_ids = self.sent_message_ids.get(int(channel_id), [])
+        if int(message_id) in sent_ids:
+            idx = sent_ids.index(int(message_id))
+            sent_ids.pop(idx)
+            texts = self.sent_texts.get(int(channel_id), [])
+            if idx < len(texts):
+                texts.pop(idx)
 
     def register_channel(self, channel_id, access_hash):
         self.registered[int(channel_id)] = int(access_hash)
@@ -214,10 +222,20 @@ class FakeGateway:
         mid = self.next_msg
         self.next_msg += 1
         self.sent_texts.setdefault(channel_id, []).append(text)
+        self.sent_message_ids.setdefault(channel_id, []).append(mid)
+        self.messages.setdefault(channel_id, []).append(mid)
         return mid
 
+    async def find_message_id_with_text(self, channel_id, text, limit=20):
+        texts = self.sent_texts.get(channel_id, [])[-limit:]
+        ids = self.sent_message_ids.get(channel_id, [])[-limit:]
+        for mid, body in zip(ids, texts):
+            if body == text:
+                return mid
+        return None
+
     async def has_message_with_text(self, channel_id, text, limit=20):
-        return text in self.sent_texts.get(channel_id, [])[-limit:]
+        return await self.find_message_id_with_text(channel_id, text, limit=limit) is not None
 
     async def add_channel_to_folder(self, channel_id, folder_title):
         if self.fail_folder_with is not None:
@@ -275,6 +293,7 @@ class FakeTelethonClient:
         self.sent = []         # (peer, text) from send_message
         self.sent_files = []   # (peer, file_path) from send_file
         self.got_messages = []  # peers passed to get_messages
+        self.messages = []      # canned get_messages results
         self.uploaded_files = []  # paths passed to upload_file
 
     async def __call__(self, request):
@@ -329,7 +348,7 @@ class FakeTelethonClient:
 
     async def get_messages(self, peer, limit=20):
         self.got_messages.append(peer)
-        return []
+        return list(self.messages[:limit])
 
     async def upload_file(self, path):
         self.uploaded_files.append(path)
@@ -554,6 +573,16 @@ class TestPureHelpers(unittest.TestCase):
         self.assertTrue(tm.is_telegram_message_link("https://t.me/c/1234567890/5"))
         self.assertFalse(tm.is_telegram_message_link("https://t.me/+abcdef"))
         self.assertFalse(tm.is_telegram_message_link("https://youtube.com/watch?v=x"))
+        secret = "A" * 90
+        dirty_secret = (
+            f"session_string={secret} api_hash=deadbeefcafe "
+            "channel -1001234567890 user 12345678901"
+        )
+        clean_secret = tm.sanitize_log_text(dirty_secret)
+        self.assertNotIn(secret, clean_secret)
+        self.assertNotIn("deadbeefcafe", clean_secret)
+        self.assertNotIn("-1001234567890", clean_secret)
+        self.assertNotIn("12345678901", clean_secret)
 
     def test_normalize_recording_duration_precedence(self):
         r = tm.normalize_recording({"id": "x", "duration_ms": 150000, "duration_seconds": 999})
@@ -1059,6 +1088,72 @@ class TestRetraction(unittest.IsolatedAsyncioTestCase):
         await runner._post_pending_summaries(tm.build_report_view(store.snapshots), None)
         self.assertEqual(gateway.sent_texts, {})
 
+    async def test_retraction_deletes_video_and_summary_messages(self):
+        rec = make_recording("r5", "Friday - 15:00 - Nour und Linda",
+                             "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400,
+                             zoom_id="999")
+        store = FakeStore(nour_snapshots())
+        doc = self._removed_doc("r5")
+        doc["providers"]["telegram"].update(
+            {"summaryPosted": True, "summaryMessageId": 8}
+        )
+        store.mirrors["r5"] = doc
+        gateway = FakeGateway()
+        gateway.messages[-1001000000001] = [7, 8]
+        counts = await self._runner(store, gateway, FakeGrain([rec])).run()
+        self.assertEqual(counts["retracted"], 1)
+        self.assertEqual(
+            gateway.deleted_messages,
+            [(-1001000000001, 7), (-1001000000001, 8)],
+        )
+        self.assertNotIn("telegram", store.mirrors["r5"].get("providers") or {})
+
+    async def test_retraction_keeps_summary_shared_with_live_part(self):
+        # One summary serves both parts of a lesson and both docs store
+        # its id. Removing part 1 must delete only part 1's video; the
+        # summary stays for the still-live part 2.
+        rec = make_recording("r6", "Friday - 15:00 - Nour und Linda",
+                             "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400,
+                             zoom_id="999")
+        store = FakeStore(nour_snapshots())
+        removed = self._removed_doc("r6")
+        removed["providers"]["telegram"].update(
+            {"summaryPosted": True, "summaryMessageId": 8}
+        )
+        store.mirrors["r6"] = removed
+        store.mirrors["r7"] = {
+            "title": "Friday - 15:00 - Nour und Linda",
+            "startDatetime": "2026-12-04T13:40:00Z",
+            "durationSeconds": 1200,
+            "providers": {"telegram": {
+                "status": "complete",
+                "channelId": -1001000000001,
+                "messageId": 9,
+                "summaryPosted": True,
+                "summaryMessageId": 8,
+                "url": "https://t.me/c/1000000001/9",
+            }},
+        }
+        gateway = FakeGateway()
+        gateway.messages[-1001000000001] = [7, 8, 9]
+        counts = await self._runner(store, gateway, FakeGrain([rec])).run()
+        self.assertEqual(counts["retracted"], 1)
+        self.assertEqual(gateway.deleted_messages, [(-1001000000001, 7)])
+        self.assertIn(8, gateway.messages[-1001000000001])
+
+    async def test_seed_requeues_summary_only_removed_doc(self):
+        store = FakeStore(nour_snapshots())
+        doc = self._removed_doc("r8", start="2026-11-01T13:00:00Z")
+        tg = doc["providers"]["telegram"]
+        tg.pop("messageId")
+        tg.update({"summaryPosted": True, "summaryMessageId": 8})
+        store.mirrors["r8"] = doc
+        gateway = FakeGateway()
+        gateway.messages[-1001000000001] = [8]
+        counts = await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(counts["retracted"], 1)
+        self.assertEqual(gateway.deleted_messages, [(-1001000000001, 8)])
+
 
 # ---------------------------------------------------------------------------
 # FEATURE 1 — channel photo = the teacher's logo
@@ -1386,6 +1481,15 @@ class TestLessonSummaryRunner(unittest.IsolatedAsyncioTestCase):
         self.assertIn("اكتب جمل بالأفعال المنفصلة", msg)
         self.assertTrue(store.mirrors["g1"]["providers"]["telegram"]["summaryPosted"])
         self.assertTrue(store.mirrors["g2"]["providers"]["telegram"]["summaryPosted"])
+        summary_id = gateway.sent_message_ids[cid][0]
+        self.assertEqual(
+            store.mirrors["g1"]["providers"]["telegram"]["summaryMessageId"],
+            summary_id,
+        )
+        self.assertEqual(
+            store.mirrors["g2"]["providers"]["telegram"]["summaryMessageId"],
+            summary_id,
+        )
 
     async def test_summary_skipped_when_report_missing(self):
         p1, _ = self._two_parts()
@@ -1408,11 +1512,18 @@ class TestLessonSummaryRunner(unittest.IsolatedAsyncioTestCase):
         # Second run: flag set — no duplicate.
         await self._runner(store, gateway, FakeGrain([])).run()
         self.assertEqual(len(gateway.sent_texts[cid]), 1)
-        # Simulate a crash between send and flag write: flag lost, text kept.
+        # Simulate a crash between send and flag write: flag/id lost,
+        # text kept. Recovery must restore both without a duplicate.
+        summary_id = store.mirrors["g1"]["providers"]["telegram"]["summaryMessageId"]
         del store.mirrors["g1"]["providers"]["telegram"]["summaryPosted"]
+        del store.mirrors["g1"]["providers"]["telegram"]["summaryMessageId"]
         await self._runner(store, gateway, FakeGrain([])).run()
         self.assertEqual(len(gateway.sent_texts[cid]), 1)  # still one message
         self.assertTrue(store.mirrors["g1"]["providers"]["telegram"]["summaryPosted"])
+        self.assertEqual(
+            store.mirrors["g1"]["providers"]["telegram"]["summaryMessageId"],
+            summary_id,
+        )
 
     async def test_summary_retry_pass_backfills_old_upload(self):
         # Video uploaded by the pre-summary code: complete mirror, no flag.
@@ -1433,6 +1544,42 @@ class TestLessonSummaryRunner(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(counts["summaries_posted"], 1)
         self.assertEqual(len(gateway.sent_texts[-1001000000001]), 1)
         self.assertTrue(store.mirrors["old1"]["providers"]["telegram"]["summaryPosted"])
+
+    async def test_flag_only_summary_backfills_message_id_without_duplicate(self):
+        # Older summaries stored only summaryPosted. The backfill pass
+        # must recover the existing message id from exact text so a later
+        # retraction can delete it, without posting a second summary.
+        store = FakeStore(nour_snapshots_with_report())
+        store.mirrors["old2"] = {
+            "title": "Friday - 15:00 - Nour und Linda",
+            "startDatetime": "2026-12-04T13:00:00Z",
+            "durationSeconds": 2400,
+            "providers": {"telegram": {
+                "status": "complete", "channelId": -1001000000001,
+                "messageId": 7, "summaryPosted": True,
+                "url": "https://t.me/c/1000000001/7",
+            }},
+            "updatedAt": "2026-12-05T10:00:00Z",
+        }
+        snap = nour_snapshots_with_report()[0]
+        taught, homework = tm.find_lesson_summary(snap, "2026-12-04")
+        text = tm.build_summary_message(
+            "Nour und Linda", "2026-12-04", taught, homework
+        )
+        gateway = FakeGateway()
+        gateway.channels[-1001000000001] = {
+            "title": "🎓 Deutsch · Nour und Linda", "protected": True,
+        }
+        gateway.sent_texts[-1001000000001] = [text]
+        gateway.sent_message_ids[-1001000000001] = [8]
+        gateway.messages[-1001000000001] = [7, 8]
+        counts = await self._runner(store, gateway, FakeGrain([])).run()
+        self.assertEqual(counts["summaries_posted"], 0)
+        self.assertEqual(gateway.sent_texts[-1001000000001], [text])
+        self.assertEqual(
+            store.mirrors["old2"]["providers"]["telegram"]["summaryMessageId"],
+            8,
+        )
 
     async def test_pending_summary_backfill_pages_past_200(self):
         # F30: _post_pending_summaries must page past the old 200-doc cap
@@ -2141,6 +2288,17 @@ class TestChannelAccessHash(unittest.IsolatedAsyncioTestCase):
         await gateway.has_message_with_text(self.CHANNEL_ID, "hello")
         self.assertIsInstance(client.got_messages[0], RealInputChannel)
         self.assertEqual(client.got_messages[0].channel_id, self.CHANNEL_ID)
+        client.messages = [
+            SimpleNamespace(id=41, text="other"),
+            SimpleNamespace(id=42, text="hello"),
+        ]
+        self.assertEqual(
+            await gateway.find_message_id_with_text(self.CHANNEL_ID, "hello"),
+            42,
+        )
+        self.assertIsNone(
+            await gateway.find_message_id_with_text(self.CHANNEL_ID, "missing")
+        )
 
     async def test_adopted_channel_invite_and_protection_use_input_channel(self):
         gateway, client = self._gateway()

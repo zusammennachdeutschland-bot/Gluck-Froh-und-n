@@ -146,7 +146,18 @@ def sanitize_log_text(text) -> str:
     out = str(text or "")
     out = re.sub(r"https?://t\.me/[^\s\"']+", "[telegram-link]", out)
     out = re.sub(r"t\.me/[^\s\"']+", "[telegram-link]", out)
+    # Credential-shaped values must never reach a public Actions log if a
+    # Telethon/Firestore exception echoes its inputs. Redact labelled
+    # secrets first, then very long token/session-shaped strings.
+    out = re.sub(
+        r"(?i)\b(session(?:_string)?|api_hash|api_id|password|token|secret)"
+        r"(\s*[:=]\s*)[^\s,;\"']+",
+        r"\1\2[redacted]",
+        out,
+    )
+    out = re.sub(r"\b[A-Za-z0-9+/=_-]{80,}\b", "[redacted]", out)
     out = re.sub(r"-\d{10,}", "[channel-id]", out)
+    out = re.sub(r"\b\d{10,}\b", "[id]", out)
     return out
 
 
@@ -1281,20 +1292,31 @@ class TelegramGateway:
             self._peer(channel_id), message_id, revoke=True
         )
 
-    async def has_message_with_text(self, channel_id: int, text: str, limit: int = 20) -> bool:
-        """True when the channel's recent messages already contain this
-        exact text — the crash-recovery check for the lesson summary: a
+    async def find_message_id_with_text(
+        self, channel_id: int, text: str, limit: int = 20
+    ) -> int | None:
+        """Message id of the recent exact-text match, or None.
+
+        This is the crash-recovery check for the lesson summary: a
         previous run may have sent the message but died before writing
-        the summaryPosted flag. Exact match is safe because the summary
-        text is deterministic from (group, date, explained, homework)."""
+        summaryPosted. Returning the id (not just a bool) lets the caller
+        store summaryMessageId so retraction can delete the summary too.
+        Exact match is safe because the summary text is deterministic
+        from (group, date, explained, homework)."""
         messages = await self._client.get_messages(self._peer(channel_id), limit=limit)
         for m in messages or []:
             body = getattr(m, "text", None)
             if body is None:
                 body = getattr(m, "message", "") or ""
             if body == text:
-                return True
-        return False
+                try:
+                    return int(m.id)
+                except (AttributeError, TypeError, ValueError):
+                    return None
+        return None
+
+    async def has_message_with_text(self, channel_id: int, text: str, limit: int = 20) -> bool:
+        return await self.find_message_id_with_text(channel_id, text, limit=limit) is not None
 
     async def add_channel_to_folder(self, channel_id: int, folder_title: str) -> bool:
         """Add the channel to the teacher's folder (folder_title),
@@ -1527,8 +1549,12 @@ class TelegramMirrorRunner:
                     # cutoff does NOT apply here (a message posted 40
                     # days ago still needs deleting). Without a message
                     # id there is nothing to retract and the doc never
-                    # re-enters.
-                    if not tg.get("messageId") or not tg.get("channelId"):
+                    # re-enters. A summary-only remainder counts too:
+                    # summaryMessageId may survive after the video entry
+                    # was partially cleared.
+                    if not tg.get("channelId") or not (
+                        tg.get("messageId") or tg.get("summaryMessageId")
+                    ):
                         continue
                 else:
                     if tg.get("status") == "complete" and is_telegram_message_link(
@@ -1926,24 +1952,31 @@ class TelegramMirrorRunner:
         posted (or already was). Never raises — a summary failure must
         never fail the upload that already succeeded.
 
-        Exactly-once, per recording: the mirror doc carries summaryPosted.
-        The flag is written only AFTER a successful send, so a failed send
-        leaves it unset and the next run retries. A crash between a
-        successful send and the flag write is caught by the content check:
-        has_message_with_text finds the already-posted text and only marks
-        the flag, so the message is never posted twice."""
+        Exactly-once, per recording: the mirror doc carries summaryPosted
+        AND summaryMessageId. Both are written only AFTER a successful
+        send, so a failed send leaves them unset and the next run retries.
+        A crash between a successful send and the flag write is caught by
+        the content check: find_message_id_with_text finds the already-
+        posted text and stores its id, so the message is never posted
+        twice and retraction can delete it later. Older docs that have
+        summaryPosted without an id get the id backfilled the same way;
+        if the exact text is no longer in recent history, nothing is
+        reposted."""
         if self.dry_run:
             return False
         try:
             mirror = self.store.get_mirror(rec.id) or {}
             providers = dict(mirror.get("providers") or {})
             tg = dict(providers.get("telegram") or {})
-            if tg.get("summaryPosted"):
+            already_posted = bool(tg.get("summaryPosted"))
+            if already_posted and tg.get("summaryMessageId"):
                 return True
             snapshot = (report_view or {}).get(normalize_name(rec.group_name))
             date = cairo_date_string(rec.start_datetime)
             found = find_lesson_summary(snapshot, date) if snapshot else None
             if not found:
+                if already_posted:
+                    return True
                 log(f"No lesson summary yet for {rec.id} "
                     "(report not saved or incomplete) — will retry next run")
                 return False
@@ -1951,11 +1984,23 @@ class TelegramMirrorRunner:
             text = build_summary_message(rec.group_name, date, taught, homework)
             sent = False
             try:
-                if await self.gateway.has_message_with_text(channel_id, text):
-                    # A previous run sent it but crashed before flagging it.
+                summary_message_id = await self.gateway.find_message_id_with_text(
+                    channel_id, text
+                )
+                if summary_message_id:
+                    # A previous run sent it but crashed before flagging
+                    # it, or this is an older flag-only summary whose id
+                    # is being backfilled for retraction.
                     log(f"Lesson summary already in channel for {rec.id} — marking posted")
+                elif already_posted:
+                    # Flag says it was posted, but the exact text is no
+                    # longer in recent history (or the report changed).
+                    # Never risk a duplicate just to recover the id.
+                    return True
                 else:
-                    await self.gateway.send_message(channel_id, text)
+                    summary_message_id = await self.gateway.send_message(
+                        channel_id, text
+                    )
                     sent = True
                     log(f"Posted lesson summary for {rec.id}")
             except Exception as e:
@@ -1963,6 +2008,8 @@ class TelegramMirrorRunner:
                     f"{sanitize_log_text(str(e))[:200]}")
                 return False
             tg["summaryPosted"] = True
+            if summary_message_id:
+                tg["summaryMessageId"] = int(summary_message_id)
             providers["telegram"] = tg
             self.store.write_mirror(rec.id, {
                 **_mirror_seed_fields(rec),
@@ -1980,18 +2027,21 @@ class TelegramMirrorRunner:
         """Retry/backfill pass: mirrors whose video is complete but whose
         summary was never posted — the report was saved after the upload,
         or the video was uploaded by the pre-summary code (e.g. the
-        rollout's first runs). Posts at most SUMMARY_RETRY_LIMIT per run,
-        oldest first (list_recent_mirrors is newest-first, so iterate in
-        reverse). Skipped in dry-run."""
+        rollout's first runs). Also backfills summaryMessageId on older
+        flag-only summaries so retraction can delete them. Attempts at
+        most SUMMARY_RETRY_LIMIT per run, oldest first
+        (list_recent_mirrors is newest-first, so iterate in reverse).
+        Skipped in dry-run."""
         if self.dry_run:
             return
         posted = 0
+        attempts = 0
         # F30: the seed loop already pages with limit=1000 (N43) — the
         # backfill shared the 200-doc cap, so pending summaries past 200
         # never retried (30 days x ~26/day ~= 780 docs).
         docs = self.store.list_recent_mirrors(limit=1000)
         for doc in reversed(docs):
-            if posted >= SUMMARY_RETRY_LIMIT:
+            if attempts >= SUMMARY_RETRY_LIMIT:
                 break
             gid = str(doc.get("_id") or doc.get("grainRecordingId") or "")
             if not gid:
@@ -2005,7 +2055,7 @@ class TelegramMirrorRunner:
                 str(tg.get("url") or "")
             ):
                 continue
-            if tg.get("summaryPosted"):
+            if tg.get("summaryPosted") and tg.get("summaryMessageId"):
                 continue
             channel_id = tg.get("channelId")
             if not channel_id:
@@ -2029,7 +2079,11 @@ class TelegramMirrorRunner:
                     await self._ensure_channel_access_hash(
                         ckey, int(channel_id), cdoc
                     )
-            if await self._post_lesson_summary(rec, int(channel_id), report_view):
+            was_posted = bool(tg.get("summaryPosted"))
+            attempts += 1
+            if await self._post_lesson_summary(
+                rec, int(channel_id), report_view
+            ) and not was_posted:
                 posted += 1
         if posted:
             log(f"Posted {posted} pending lesson summar{'y' if posted == 1 else 'ies'}")
@@ -2126,19 +2180,44 @@ class TelegramMirrorRunner:
                 return (True, f"part-1 sibling {gid} already mirrored")
         return (False, "")
 
+    def _summary_shared_with_live_recording(
+        self, rec_id: str, channel_id: int, summary_message_id: int
+    ) -> bool:
+        """True when another non-removed complete mirror references the
+        same summary message. A two-part lesson posts ONE summary and
+        both part docs store its id; retracting one part must not delete
+        the summary while the other part remains in the channel."""
+        for doc in self.store.list_recent_mirrors(limit=1000):
+            gid = str(doc.get("_id") or doc.get("grainRecordingId") or "")
+            if not gid or gid == rec_id or doc.get("removed"):
+                continue
+            tg = (doc.get("providers") or {}).get("telegram") or {}
+            try:
+                same_summary = (
+                    int(tg.get("channelId") or 0) == int(channel_id)
+                    and int(tg.get("summaryMessageId") or 0)
+                    == int(summary_message_id)
+                )
+            except (TypeError, ValueError):
+                continue
+            if same_summary and tg.get("status") == "complete" and (
+                is_telegram_message_link(str(tg.get("url") or ""))
+            ):
+                return True
+        return False
+
     async def _retract_one(self, rec: Recording, mirror: dict,
                            schedule_view) -> None:
         """P9 retraction (fifth-pass review 2026-12-07): delete the
-        Telegram video message (channelId + messageId from the mirror
-        doc) and clear providers.telegram. The `removed` flag stays on
-        the doc so the recording never re-queues. Runs BEFORE any
+        Telegram video message and, when its id is stored and it is not
+        shared with a live sibling part, the lesson-summary message;
+        then clear providers.telegram. The `removed` flag stays on the
+        doc so the recording never re-queues. Runs BEFORE any
         confirm/hold/upload logic — a removed recording is never
         (re-)uploaded, even when it is still inside the 48h Grain list.
-        KNOWN GAP: the lesson-summary message has no stored id (only
-        the summaryPosted flag), so it cannot be deleted and stays in
-        the channel. A delete failure counts as failed and retries on
-        the next run; the provider entry is cleared only after a
-        successful delete (or when there was no message at all)."""
+        A delete failure counts as failed and retries on the next run;
+        the provider entry is cleared only after successful deletes
+        (or when there was no message at all)."""
         if self.dry_run:
             log(f"DRY RUN: would retract {rec.id} (removed from the library)")
             self.counts["retracted"] += 1
@@ -2146,8 +2225,15 @@ class TelegramMirrorRunner:
         providers = dict(mirror.get("providers") or {})
         tg = providers.get("telegram") or {}
         channel_id = tg.get("channelId")
-        message_id = tg.get("messageId")
-        if channel_id and message_id:
+        message_ids: list[int] = []
+        for raw_id in (tg.get("messageId"), tg.get("summaryMessageId")):
+            try:
+                message_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if message_id and message_id not in message_ids:
+                message_ids.append(message_id)
+        if channel_id and message_ids:
             try:
                 key = group_key_for(rec, schedule_view)
                 key = self._adopt_channel_key(key, rec.group_name)
@@ -2155,8 +2241,37 @@ class TelegramMirrorRunner:
                 # Never raises (falls back to the bare id); the delete
                 # itself decides whether the message is gone.
                 await self._ensure_channel_access_hash(key, int(channel_id), channel_doc)
-                await self.gateway.delete_message(int(channel_id), int(message_id))
-                log(f"Retracted {rec.id} — deleted Telegram message from channel")
+                def _as_int(value):
+                    try:
+                        return int(value)
+                    except (TypeError, ValueError):
+                        return None
+
+                summary_message_id = _as_int(tg.get("summaryMessageId"))
+                video_message_id = _as_int(tg.get("messageId"))
+                deleted = 0
+                for message_id in message_ids:
+                    if (
+                        summary_message_id
+                        and message_id == summary_message_id
+                        and message_id != video_message_id
+                        and self._summary_shared_with_live_recording(
+                            rec.id, int(channel_id), message_id
+                        )
+                    ):
+                        log(
+                            f"Retract {rec.id}: keeping shared lesson "
+                            "summary for the remaining lesson part"
+                        )
+                        continue
+                    await self.gateway.delete_message(
+                        int(channel_id), int(message_id)
+                    )
+                    deleted += 1
+                log(
+                    f"Retracted {rec.id} — deleted {deleted} Telegram "
+                    "message(s) from channel"
+                )
             except Exception as e:
                 log(f"Retract {rec.id} failed ({sanitize_log_text(str(e))[:200]}) — will retry next run")
                 self.counts["failed"] += 1
