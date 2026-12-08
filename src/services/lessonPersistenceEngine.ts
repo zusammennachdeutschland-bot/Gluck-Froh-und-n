@@ -17,6 +17,7 @@ import {
   shouldRetainLessonInActiveWindow
 } from '../utils/lessonUtils';
 import { formatLocalDate, normalizeDateToISO } from '../utils/timeUtils';
+import { isTombstonedLessonStillPrunable } from './lessonCleanupService';
 
 export type LessonMergeMode = 'react_sync' | 'cloud_sync';
 
@@ -280,9 +281,30 @@ export function mergeLessonListsMonotonically(
   const safeExisting = Array.isArray(existingList) ? existingList : [];
   const safeIncoming = Array.isArray(incomingList) ? incomingList : [];
 
+  // M-G1 (2026-12-08, lesson flip-back — Build #855 diag log): an id
+  // present on BOTH sides is live data both sides agree on, NOT a stale
+  // resurrection, so a tombstone must NEVER drop it. The cleanup tombstones
+  // future l_auto_ ids permanently (dl_pruned_lesson_ids), but the SAME
+  // deterministic id (l_auto_<group>_<date>_<time>) denotes the LIVE lesson
+  // once its date arrives; the projector keeps showing it, the teacher
+  // saves/cancels it, and the old code dropped it here on EVERY
+  // [lessons]-effect run (~600ms after the save) — the ~1 s flip, and the
+  // projector then re-created it fresh/scheduled/empty ("مسح و تسجيل الحصة
+  // نفسها"). A tombstone may only suppress an id present on ONE side only
+  // (a stale snapshot trying to resurrect pruned bloat/history).
+  const existingIds = new Set<string>();
+  for (const l of safeExisting) if (l && l.id) existingIds.add(l.id);
+  const incomingIds = new Set<string>();
+  for (const l of safeIncoming) if (l && l.id) incomingIds.add(l.id);
+  const bothSidesIds = new Set<string>(
+    [...existingIds].filter((id) => incomingIds.has(id))
+  );
+  const isSuppressedByTombstone = (id: string): boolean =>
+    prunedIds.has(id) && !bothSidesIds.has(id);
+
   const incomingMap = new Map<string, Lesson>();
   for (const item of safeIncoming) {
-    if (item && item.id && !prunedIds.has(item.id)) {
+    if (item && item.id && !isSuppressedByTombstone(item.id)) {
       const prev = incomingMap.get(item.id);
       incomingMap.set(item.id, prev ? mergeLessonRecordMonotonically(prev, item, mode) : item);
     }
@@ -292,7 +314,7 @@ export function mergeLessonListsMonotonically(
   const merged: Lesson[] = [];
 
   for (const existing of safeExisting) {
-    if (!existing || !existing.id || prunedIds.has(existing.id)) continue;
+    if (!existing || !existing.id || isSuppressedByTombstone(existing.id)) continue;
     if (seen.has(existing.id)) continue;
     seen.add(existing.id);
 
@@ -422,7 +444,12 @@ export function createLessonPersistenceController(deps: LessonPersistenceControl
       const saved = await deps.storage.getItem<Lesson[]>('dl_lessons');
       const raw = Array.isArray(saved) ? saved : [];
       const prunedIds = deps.getPrunedLessonIds();
-      const filtered = raw.filter((l) => l && l.id && !prunedIds.has(l.id));
+      // M-G2 (2026-12-08, lesson flip-back): same rule as AppContext's
+      // startup load — a tombstoned id is dropped ONLY while the stored
+      // record is still prunable; a tombstoned-but-live lesson loads.
+      const filtered = raw.filter(
+        (l) => l && l.id && !(prunedIds.has(l.id) && isTombstonedLessonStillPrunable(l))
+      );
       const { deduplicated } = deduplicateLessonList(dedupeStrictById(filtered), deps.getStudents());
       fullLessons = deduplicated;
       const active = filterActiveLessonsList(deduplicated, deps.getStudents(), deps.getGroups());

@@ -179,6 +179,72 @@ export function setPrunedLessonIds(ids: Iterable<string>): void {
 }
 
 /**
+ * M-G2 (2026-12-08, lesson flip-back): the SAME root cause as the merge
+ * drop, on the restart path. The startup load filtered EVERY tombstoned id
+ * out of storage, so a save/cancel of a live lesson whose id the cleanup
+ * had tombstoned as future bloat vanished again at the next launch — after
+ * reopen the lesson came back empty ("فاضية", "ملهاش بيانات"). A tombstone
+ * is only valid while the stored record still looks like what the cleanup
+ * pruned; the cleanup's own criteria are time- and state-dependent, but
+ * the tombstone is permanent and id-based. This predicate re-evaluates the
+ * record against the SAME criteria analyzeLessonCleanup uses, so a
+ * tombstoned record is dropped at load ONLY while it is still prunable:
+ *  - still future bloat: date > today+14, l_auto_, scheduled, unmodified
+ *    (no report, no studentPayments, no user content);
+ *  - still settled history: date < today-30, completed, no portal-feeding
+ *    report (a transient reload of a settled record is re-pruned by the
+ *    next cleanup run anyway — the settled check itself is skipped here;
+ *    the load sites do not have the payment data handy);
+ *  - a deleted record stays dead.
+ * Everything else is LIVE — a terminal status (completed/cancelled), a
+ * report, payments, user content, a dateless record (L5: protected from
+ * pruning), or a date inside the live window — and must LOAD, because the
+ * teacher's work on a lesson whose date has arrived is not bloat. The
+ * tombstone itself is NOT removed here (a genuinely deleted lesson must
+ * stay tombstoned); the record simply survives the load, and the next
+ * cleanup re-prunes it if it is still prunable.
+ */
+export function isTombstonedLessonStillPrunable(
+  lesson: Lesson,
+  referenceDate: Date = new Date()
+): boolean {
+  if (!lesson || !lesson.id) return true;
+  if (lesson.deleted) return true;
+  const dateStr = typeof lesson.date === 'string' ? lesson.date : '';
+  // L5: a lesson with no (or no parseable) date cannot be placed in any
+  // window — it is protected from pruning, so it is not still prunable.
+  if (!/^\d{4}-\d{2}-\d{2}/.test(dateStr)) return false;
+  const today = new Date(referenceDate);
+  const fourteenDaysAhead = new Date(today);
+  fourteenDaysAhead.setDate(today.getDate() + 14);
+  const fourteenDaysAheadStr = formatLocalDateStr(fourteenDaysAhead);
+  const thirtyDaysAgo = new Date(today);
+  thirtyDaysAgo.setDate(today.getDate() - 30);
+  const thirtyDaysAgoStr = formatLocalDateStr(thirtyDaysAgo);
+  // Still future bloat (same test as analyzeLessonCleanup's future branch).
+  if (
+    dateStr > fourteenDaysAheadStr &&
+    lesson.id.startsWith('l_auto_') &&
+    lesson.status === 'scheduled' &&
+    (!lesson.report || Object.keys(lesson.report).length === 0) &&
+    (!lesson.studentPayments || Object.keys(lesson.studentPayments).length === 0) &&
+    !hasLessonUserContent(lesson)
+  ) {
+    return true;
+  }
+  // Still settled history (same test as analyzeLessonCleanup's historical
+  // branch, minus the fully-settled check — see the doc comment above).
+  if (
+    dateStr < thirtyDaysAgoStr &&
+    lesson.status === 'completed' &&
+    !hasPortalFeedingReport(lesson)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Extracts `{ groupId, date, time }` from an auto-generated lesson ID (`l_auto_<groupId>_<YYYY-MM-DD>_<HHMM>`).
  */
 export function extractAutoLessonMetaFromId(id: string): { groupId: string; date: string; time: string } | null {
