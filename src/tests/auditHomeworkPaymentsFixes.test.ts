@@ -137,17 +137,18 @@ async function run(): Promise<void> {
   // ---------------------------------------------------------------- Item 15
   check('15: quick-complete confirms and never writes fake grades/notes', () => {
     const fn = extractFunction(timeline, 'const handleQuickCompleteLesson =');
-    assert.ok(fn.includes('window.confirm'), 'quick-complete must confirm first');
-    assert.ok(!fn.includes('= -1'), 'quick-complete must never write -1 grades');
-    assert.ok(!fn.includes("'wiederholen'"), "quick-complete must never write 'wiederholen'");
-    assert.ok(!fn.includes('homeworkTitle:'), 'quick-complete must not invent a homework title');
-    assert.ok(!fn.includes('teacherNotes:'), 'quick-complete must not invent teacher notes');
-    assert.ok(fn.includes("homeworkStatus: 'none'"), 'honest "no homework assigned" state must still be recorded');
+    const execFn = extractFunction(timeline, 'const executeQuickCompleteLesson =');
+    assert.ok(fn.includes('setPendingQuickAction'), 'quick-complete must confirm first (in-app)');
+    assert.ok(!execFn.includes('= -1'), 'quick-complete must never write -1 grades');
+    assert.ok(!execFn.includes("'wiederholen'"), "quick-complete must never write 'wiederholen'");
+    assert.ok(!execFn.includes('homeworkTitle:'), 'quick-complete must not invent a homework title');
+    assert.ok(!execFn.includes('teacherNotes:'), 'quick-complete must not invent teacher notes');
+    assert.ok(execFn.includes("homeworkStatus: 'none'"), 'honest "no homework assigned" state must still be recorded');
   });
   check('15: quick-cancel confirms before cancelling', () => {
     const fn = extractFunction(timeline, 'const handleQuickCancelLesson =');
-    assert.ok(fn.includes('window.confirm'), 'quick-cancel must confirm first');
-    assert.ok(fn.includes('cancelLesson('), 'cancel must still run after confirmation');
+    assert.ok(fn.includes('setPendingQuickAction'), 'quick-cancel must confirm first (in-app)');
+    assert.ok(timeline.includes('cancelLesson(targetLesson.id, undefined, targetLesson)'), 'cancel must still run after confirmation with the shown lesson snapshot');
   });
 
   // ------------------------------------------- Mark all as paid (2026-11-29)

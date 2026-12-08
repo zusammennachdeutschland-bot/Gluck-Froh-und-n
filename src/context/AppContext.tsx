@@ -448,7 +448,7 @@ interface AppContextType {
   deleteFutureGroupLessons: (groupId: string, fromDate: string, currentLessonId?: string) => void;
   deleteAllGroupLessons: (groupId: string, onlyScheduled?: boolean) => void;
   saveLessonReport: (lessonId: string, report: LessonReport, packageCount?: number, sessionNumber?: number, lessonSnapshot?: Lesson) => void;
-  cancelLesson: (lessonId: string, notes?: string) => void;
+  cancelLesson: (lessonId: string, notes?: string, lessonSnapshot?: Lesson) => void;
   generateGroupScheduleLessons: (groupId: string, days: string[], time: string, numWeeks?: number, customDayTimes?: Record<string, string>, groupOverride?: Group) => void;
   previewInvalidBiweeklyAutoLessons: () => Promise<Lesson[]>;
   cleanupInvalidBiweeklyAutoLessons: (lessonIds?: string[]) => Promise<number>;
@@ -7540,7 +7540,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     });
   }, [deleteFinanceTransaction, financeTransactions, updateFinanceTransaction]);
 
-  const cancelLesson = useCallback((lessonId: string, notes?: string) => {
+  const cancelLesson = useCallback((lessonId: string, notes?: string, lessonSnapshot?: Lesson) => {
     syncEventQueue.enqueue('session_cancelled', { lessonId, notes, timestamp: Date.now() });
 
     // F-P1-5(c): snapshot the lesson BEFORE it is sealed as cancelled, so
@@ -7548,7 +7548,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // below. (The lesson updater itself runs async in the storage queue.)
     const cancelTarget = (fullLessonsRef.current || []).find(l => l.id === lessonId)
       || lessons.find(l => l.id === lessonId)
-      || (selectedLesson?.id === lessonId ? selectedLesson : null);
+      || (selectedLesson?.id === lessonId ? selectedLesson : null)
+      // Outside quick-cancel (2026-12-08): Home can show a PROJECTED
+      // lesson that has no stored row yet and is not selected. Without
+      // the shown snapshot this cancel silently no-opped (updater found
+      // nothing and had no twin to prepend), while cancelling from
+      // inside the modal worked via selectedLesson.
+      || (lessonSnapshot?.id === lessonId ? lessonSnapshot : null);
     // Per payment record containing this lesson: how much of the record's
     // collected money belongs to this lesson, and whether the record covers
     // only this lesson (then the debt dies with it).
@@ -7587,7 +7593,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     const updater = (allLessons: Lesson[]): Lesson[] => {
       let found = false;
-      const target = allLessons.find(l => l.id === lessonId) || (selectedLesson?.id === lessonId ? selectedLesson : null);
+      const target = allLessons.find(l => l.id === lessonId)
+        || (selectedLesson?.id === lessonId ? selectedLesson : null)
+        || (lessonSnapshot?.id === lessonId ? lessonSnapshot : null);
       const targetGroupId = target?.groupId;
       const targetStudentId = target?.studentId;
       const targetStudentName = target?.studentName;

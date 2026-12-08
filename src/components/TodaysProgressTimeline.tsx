@@ -90,6 +90,9 @@ export const TodaysProgressTimeline: React.FC = () => {
   const [reminderModalLesson, setReminderModalLesson] = useState<Lesson | null>(null);
   const [expandedLessonIds, setExpandedLessonIds] = useState<string[]>([]);
   const [collapsedLessonIds, setCollapsedLessonIds] = useState<string[]>([]);
+  // Outside quick actions confirm in-app: window.confirm can be swallowed
+  // in the Android WebView, which made the Home X look dead (2026-12-08).
+  const [pendingQuickAction, setPendingQuickAction] = useState<{ type: 'complete' | 'cancel'; lesson: Lesson } | null>(null);
   const [touchStartPos, setTouchStartPos] = useState<{ x: number; y: number; id: string } | null>(null);
   const [selectParentModalData, setSelectParentModalData] = useState<{
     isOpen: boolean;
@@ -146,9 +149,12 @@ export const TodaysProgressTimeline: React.FC = () => {
 
   const handleQuickCompleteLesson = (e: React.MouseEvent, targetLesson: Lesson) => {
     e.stopPropagation();
-    // BUG-08/I2 fix: quick-complete writes a real report — confirm first.
-    if (!window.confirm(_t('إتمام هذه الحصة سريعاً وحفظ تقريرها؟ سيُحفظ الحضور والواجب الحالي فقط — بدون درجات أو ملاحظات.', 'Quick-complete this lesson and save its report? Only the current attendance and homework state will be saved — no grades or notes.', 'Diese Stunde schnell abschließen und den Bericht speichern? Nur Anwesenheit und Hausaufgaben-Status werden gespeichert – keine Noten oder Notizen.'))) return;
+    // BUG-08/I2 fix: quick-complete writes a real report — confirm first
+    // (in-app; window.confirm can be swallowed on Android).
+    setPendingQuickAction({ type: 'complete', lesson: targetLesson });
+  };
 
+  const executeQuickCompleteLesson = (targetLesson: Lesson) => {
     const targetGroup = targetLesson.groupId
       ? (groups.find(g => g.id === targetLesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupId.trim().toLowerCase()))
       : (targetLesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupName!.trim().toLowerCase()) : undefined);
@@ -238,9 +244,15 @@ export const TodaysProgressTimeline: React.FC = () => {
 
   const handleQuickCancelLesson = (e: React.MouseEvent, targetLesson: Lesson) => {
     e.stopPropagation();
-    // BUG-08/I2 fix: cancelling a lesson is destructive — confirm first.
-    if (!window.confirm(_t('إلغاء هذه الحصة؟', 'Cancel this lesson?', 'Diese Stunde absagen?'))) return;
-    cancelLesson(targetLesson.id);
+    // BUG-08/I2 fix: cancelling a lesson is destructive — confirm first
+    // (in-app; window.confirm can be swallowed on Android).
+    setPendingQuickAction({ type: 'cancel', lesson: targetLesson });
+  };
+
+  const executeQuickCancelLesson = (targetLesson: Lesson) => {
+    // Pass the shown lesson: Home may display a projected lesson with no
+    // stored row yet; id-only cancel silently no-opped for those.
+    cancelLesson(targetLesson.id, undefined, targetLesson);
     storage.removeItem(`dl_draft_report_${targetLesson.id}`);
   };
 
@@ -1349,6 +1361,47 @@ export const TodaysProgressTimeline: React.FC = () => {
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+      {pendingQuickAction && (
+        <div
+          data-testid="quick-action-confirm"
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-4"
+          onClick={(e) => { e.stopPropagation(); setPendingQuickAction(null); }}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-surface border border-surface-border shadow-xl p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="text-sm font-bold text-text-main">
+              {pendingQuickAction.type === 'cancel'
+                ? _t('إلغاء هذه الحصة؟', 'Cancel this lesson?', 'Diese Stunde absagen?')
+                : _t('إتمام هذه الحصة سريعاً وحفظ تقريرها؟ سيُحفظ الحضور والواجب الحالي فقط — بدون درجات أو ملاحظات.', 'Quick-complete this lesson and save its report? Only the current attendance and homework state will be saved — no grades or notes.', 'Diese Stunde schnell abschließen und den Bericht speichern? Nur Anwesenheit und Hausaufgaben-Status werden gespeichert – keine Noten oder Notizen.')}
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingQuickAction(null)}
+                className="px-3 py-2 rounded-lg bg-surface hover:bg-primary-soft text-text-main border border-surface-border text-xs font-bold cursor-pointer"
+              >
+                {_t('رجوع', 'Back', 'Zurück')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const action = pendingQuickAction;
+                  setPendingQuickAction(null);
+                  if (action.type === 'cancel') executeQuickCancelLesson(action.lesson);
+                  else executeQuickCompleteLesson(action.lesson);
+                }}
+                className={`px-3 py-2 rounded-lg text-white text-xs font-black cursor-pointer active:scale-95 ${pendingQuickAction.type === 'cancel' ? 'bg-red-600 hover:bg-red-700' : 'bg-primary hover:bg-primary-hover'}`}
+              >
+                {pendingQuickAction.type === 'cancel'
+                  ? _t('أيوه، إلغاء الحصة', 'Yes, cancel lesson', 'Ja, Stunde absagen')
+                  : _t('أيوه، إتمام الحصة', 'Yes, complete lesson', 'Ja, Stunde abschließen')}
+              </button>
+            </div>
           </div>
         </div>
       )}
