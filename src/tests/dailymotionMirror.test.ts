@@ -55,6 +55,7 @@ import {
   isDmAuthOrConfigError,
   isDmNotFoundError,
   describeDmError,
+  formatDmDeferralDetail,
   readDmDailyUploadState,
   incrementDmDailyUploadCount,
   deleteDmProviderEntry,
@@ -622,6 +623,24 @@ async function runDailymotionMirrorTests(): Promise<void> {
     assert.equal(
       describeDmError(new Error('failed https://www.dailymotion.com/video/k7abc123')),
       'text=failed [dailymotion-url]'
+    );
+    // Deferral diagnostics name the failing step + HTTP status, but never
+    // echo upload locations, tokens, full URLs, or private k-ids.
+    const upload403: any = new Error(
+      'denied upload_url=https://upload.example.test/secret-path file_url=https://files.example.test/x.mp4 token=abc123 https://www.dailymotion.com/video/k7abc123'
+    );
+    upload403.status = 403;
+    const detail = formatDmDeferralDetail('create-upload-session', upload403);
+    assert.match(detail, /^step=create-upload-session status=403 text=denied /);
+    assert.equal(detail.includes('https://'), false);
+    assert.equal(detail.includes('secret-path'), false);
+    assert.equal(detail.includes('abc123'), false);
+    assert.equal(detail.includes('k7abc123'), false);
+    assert.match(detail, /upload_url=\[redacted\]/);
+    assert.match(detail, /file_url=\[redacted\]/);
+    assert.equal(
+      formatDmDeferralDetail('playlist', rate),
+      'step=playlist status=429 text=slow down'
     );
   }
 

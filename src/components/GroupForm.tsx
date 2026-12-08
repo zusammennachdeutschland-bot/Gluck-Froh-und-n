@@ -122,7 +122,12 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
       monthlyPackagePrice: isPerLesson ? Number(pricePerSession) : Number(monthlyPackagePrice),
       pricePerSession: Number(pricePerSession),
       sessionCount: effectiveSessionCount,
-      startingSessionNumber: isPerLesson ? 1 : Math.max(1, Number(startingSessionNumber) || 1),
+      // In edit mode the cycle anchor is not an editable form field: submit
+      // the group's existing anchor unchanged so a routine save can never
+      // silently reset it (the adjuster card owns next-lesson numbering).
+      startingSessionNumber: isPerLesson
+        ? 1
+        : Math.max(1, Number(isEdit ? (initialData?.startingSessionNumber ?? startingSessionNumber) : startingSessionNumber) || 1),
       defaultFinanceAccountId,
       scheduleRecurrence,
       scheduleDays,
@@ -310,27 +315,29 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
         )}
 
         {paymentCycle !== 'per_lesson' && (sessionCount > 1 || paymentCycle === 'monthly') ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-surface-border dark:border-surface-border-soft">
-            <div className="space-y-1">
-              <label className="text-xs font-bold text-text-main flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
-                <span>{_t('رقم السايكل / الحصة القادمة', 'Upcoming Session in Cycle', 'Nächste Sitzungsnummer')}</span>
-              </label>
-              <select
-                value={Math.min(startingSessionNumber, Math.max(1, sessionCount || 4))}
-                onChange={(e) => setStartingSessionNumber(Number(e.target.value))}
-                className="w-full px-3 py-1.5 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold"
-              >
-                {Array.from({ length: Math.max(1, sessionCount || 4) }, (_, i) => i + 1).map((num) => (
-                  <option key={num} value={num}>
-                    {num === 1 ? `${num} (${_t('بداية السايكل', 'Start of Cycle', 'Start')})` : `${_t('الحصة', 'Session', 'Sitzung')} ${num} ${_t(`من ${sessionCount || 4}`, `of ${sessionCount || 4}`, `von ${sessionCount || 4}`)}`}
-                  </option>
-                ))}
-              </select>
-              <p className="text-[10px] text-text-muted">
-                {_t('يحدد رقم الحصة القادمة ويضبط تسلسل الجدول والتقارير تلقائياً', 'Determines upcoming session and aligns reports automatically', 'Setzt nächste Sitzungsnummer')}
-              </p>
-            </div>
+          <div className={`grid grid-cols-1 ${isEdit ? '' : 'sm:grid-cols-2'} gap-2 pt-2 border-t border-surface-border dark:border-surface-border-soft`}>
+            {!isEdit && (
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-text-main flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
+                  <span>{_t('رقم بداية السايكل', 'Cycle Start Number', 'Startnummer des Zyklus')}</span>
+                </label>
+                <select
+                  value={Math.min(startingSessionNumber, Math.max(1, sessionCount || 4))}
+                  onChange={(e) => setStartingSessionNumber(Number(e.target.value))}
+                  className="w-full px-3 py-1.5 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold"
+                >
+                  {Array.from({ length: Math.max(1, sessionCount || 4) }, (_, i) => i + 1).map((num) => (
+                    <option key={num} value={num}>
+                      {num === 1 ? `${num} (${_t('بداية السايكل', 'Start of Cycle', 'Start')})` : num}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[10px] text-text-muted">
+                  {_t('يحدد رقم أول حصة في تاريخ المجموعة', 'Sets the number of the group’s first lesson', 'Legt die Nummer der ersten Stunde der Gruppe fest')}
+                </p>
+              </div>
+            )}
 
             <div className="space-y-1">
               <label className="text-xs font-bold text-text-main">

@@ -355,8 +355,26 @@ export function describeDmError(err) {
   const bits = [];
   if (status !== undefined && status !== null) bits.push(`status=${status}`);
   const text = collectDmErrorText(err);
-  if (text) bits.push(`text=${sanitizeLogText(text)}`);
+  if (text) {
+    // Defence in depth for public Actions logs: sanitizeLogText strips DM
+    // video/player URLs and k-ids; also strip any other URL and any
+    // credential/upload-location value an upstream error might echo.
+    const safeText = sanitizeLogText(text)
+      .replace(/https?:\/\/[^\s]+/gi, '[url]')
+      .replace(/\b(?:upload_url|progress_url|file_url|access_token|client_secret|token)=[^\s&]+/gi, (m) => `${m.split('=')[0]}=[redacted]`);
+    bits.push(`text=${safeText}`);
+  }
   return bits.join(' ') || 'no detail';
+}
+
+/**
+ * Diagnostic detail for a deferred Dailymotion recording: which step failed
+ * plus the sanitized HTTP/API error. Step names are internal constants; they
+ * are sanitized anyway so this formatter is safe for public Actions logs.
+ */
+export function formatDmDeferralDetail(step, err) {
+  const safeStep = sanitizeLogText(step || 'unknown').replace(/\s+/g, '-');
+  return `step=${safeStep} ${describeDmError(err)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -930,6 +948,7 @@ export async function runDailymotionFlow({
     const rec = recordings[idx];
     const remainingInQueue = recordings.length - idx;
     let tmpPath = null;
+    let dmStep = 'load-mirror';
     try {
       const mirror = await getMirror(db, rec.id);
       // P9 (fifth-pass review 2026-12-07): same rule as the YouTube
@@ -940,6 +959,7 @@ export async function runDailymotionFlow({
       // is removed (a complete YouTube entry on the same doc survives
       // for its own flow to retract).
       if (isRemovedMirrorDoc(mirror)) {
+        dmStep = 'retract/delete';
         const videoId = resolveDmVideoIdFromMirror(mirror);
         if (videoId) {
           const outcome = await deleteDmVideo(client, videoId);
@@ -961,6 +981,7 @@ export async function runDailymotionFlow({
       const existing = mirror?.providers?.dailymotion;
       if (existing?.status === 'uploaded' && typeof existing.videoId === 'string' && existing.videoId) {
         // Resume: video exists, no re-upload (protects the daily cap).
+        dmStep = 'resume/processing-check';
         const state = await checkDmProcessingOnce(client, existing.videoId);
         if (state === 'processed') {
           dmVideo = {
@@ -995,13 +1016,18 @@ export async function runDailymotionFlow({
           break;
         }
         tmpPath = path.join(os.tmpdir(), `grain-mirror-dm-${rec.id}.mp4`);
+        dmStep = 'download-recording';
         const bytes = await downloadRecording(grainToken, rec.id, tmpPath);
         log(`Downloaded ${rec.id} ("${rec.title}" part ${rec.part}): ${(bytes / 1_000_000).toFixed(1)} MB`);
         const videoTitle = buildVideoTitle(rec, rec.part);
         const videoDesc = buildVideoDescription(videoTitle, cairoDateString(rec.startDatetime));
+        dmStep = 'get-profile';
         const pid = await getProfileId();
+        dmStep = 'create-upload-session';
         const session = await createUploadSession(client);
+        dmStep = 'upload-file';
         const { fileUrl } = await uploadFileToSession(client, session.uploadUrl, tmpPath);
+        dmStep = 'create-video';
         dmVideo = await createDmVideo(client, pid, {
           title: videoTitle,
           description: videoDesc,
@@ -1018,6 +1044,7 @@ export async function runDailymotionFlow({
           log(`WARNING: could not update DM daily upload state (${sanitizeLogText(err.message)})`);
         }
         // Mirror as 'uploaded' BEFORE waiting for processing (same rule as YT).
+        dmStep = 'write-mirror-uploaded';
         await writeMirror(
           db,
           rec.id,
@@ -1034,6 +1061,7 @@ export async function runDailymotionFlow({
             }
           })
         );
+        dmStep = 'wait-processing';
         const processed = await waitForDmProcessed(client, dmVideo.videoId, { timeoutMs: processTimeoutMs });
         if (!processed) {
           log(`Deferring ${rec.id} ("${rec.title}" part ${rec.part}) — Dailymotion processing not finished within timeout; mirror stays 'uploaded'`);
@@ -1044,6 +1072,7 @@ export async function runDailymotionFlow({
       }
 
       // Video is processed: playlist it, then mark the mirror complete.
+      dmStep = 'playlist';
       const pl = await ensureDmVideoInPlaylist(client, await getProfileId(), rec.groupName, dmVideo.videoId, playlistCache);
       if (pl.added) log(`Added ${rec.id} ("${rec.title}" part ${rec.part}) to playlist "${rec.groupName}"`);
       else if (pl.alreadyPresent) log(`${rec.id} already in playlist "${rec.groupName}" — skipped duplicate`);
@@ -1058,6 +1087,7 @@ export async function runDailymotionFlow({
         deferred++;
         continue;
       }
+      dmStep = 'write-mirror-complete';
       await writeMirror(
         db,
         rec.id,
@@ -1069,19 +1099,19 @@ export async function runDailymotionFlow({
       done++;
     } catch (err) {
       if (isDmRateLimitError(err)) {
-        log(`Dailymotion rate limit reached (429) — ${remainingInQueue} recording(s) deferred to the next run`);
+        log(`Dailymotion rate limit reached (${formatDmDeferralDetail(dmStep, err)}) — ${remainingInQueue} recording(s) deferred to the next run`);
         deferred += remainingInQueue;
         stoppedByCap = true;
         break;
       }
       if (isDmAuthOrConfigError(err)) {
-        log(`Dailymotion auth/config error — ${remainingInQueue} recording(s) deferred to the next run`);
+        log(`Dailymotion auth/config error (${formatDmDeferralDetail(dmStep, err)}) — ${remainingInQueue} recording(s) deferred to the next run`);
         deferred += remainingInQueue;
         stoppedByCap = true;
         break;
       }
       log(`Failed ${rec.id} ("${rec.title}" part ${rec.part}): ${sanitizeLogText(err.message)}`);
-      log(`Dailymotion error detail: ${sanitizeLogText(describeDmError(err))}`);
+      log(`Dailymotion error detail: ${formatDmDeferralDetail(dmStep, err)}`);
       failed++;
     } finally {
       if (tmpPath) {

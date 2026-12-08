@@ -30,7 +30,7 @@ import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek } from '../utils/scheduleUtils';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import { getPrunedLessonIds, addPrunedLessonIds, PRUNED_LESSON_IDS_CHANGED_EVENT, executeLessonCleanup, analyzeLessonCleanup, formatLocalDateStr, LAST_CLEANUP_DATE_KEY, PRUNED_LESSONS_BACKUP_KEY, recordLastAutoCleanupSummary, repairFutureAutoLessonTombstones, repairFutureAutoLessonTombstonesFromStorage, isTombstonedLessonStillPrunable } from '../services/lessonCleanupService';
-import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicateLessonsById, detectLostLessonSave, deduplicatePaymentsList, checkOverlap, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, buildGroupCycleAnchorFields, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport } from '../utils/lessonUtils';
+import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicateLessonsById, detectLostLessonSave, deduplicatePaymentsList, checkOverlap, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, buildGroupCycleAnchorFields, buildPreservedAnchorFieldsForBareStartingChange, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport } from '../utils/lessonUtils';
 import { filterActiveLessonsList, mergeLessonListsMonotonically, normalizeStudentPaymentsForLesson } from '../services/lessonPersistenceEngine';
 // DIAG-FLIP (temporary): diagnostic logging for the lesson flip-back bug —
 // observation only, zero behavior change. See src/utils/diagFlipLog.ts.
@@ -4091,13 +4091,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       !hasExplicitAnchorUpdate &&
       updates.startingSessionNumber !== undefined &&
       updates.startingSessionNumber !== existingGroup.startingSessionNumber;
-    const effectiveAnchorFields = isPerLesson || startingChangedWithoutAnchor
+    // Taleen guard (2026-12-08): startingSessionNumber is the cycle anchor
+    // for the first historical lesson, not the next lesson's number. A bare
+    // change used to clear the anchor and renumber every lesson. When an
+    // upcoming lesson exists, anchor it at its current computed number so
+    // the bare change cannot shift the sequence; deliberate next-number
+    // changes go through setLessonSessionNumberAnchor / explicit fields.
+    const fullSourceLessonsForAnchorGuard =
+      (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
+    const preservedAnchorFields = (!isPerLesson && startingChangedWithoutAnchor)
+      ? buildPreservedAnchorFieldsForBareStartingChange({
+          group: {
+            ...existingGroup,
+            ...updates,
+            paymentCycle: 'monthly',
+            paymentModel: 'package',
+            sessionCount: mergedSessionCount,
+            startingSessionNumber: existingGroup.startingSessionNumber ?? 1,
+            cycleAnchorLessonId: existingGroup.cycleAnchorLessonId,
+            cycleAnchorDate: existingGroup.cycleAnchorDate,
+            cycleAnchorTime: existingGroup.cycleAnchorTime,
+            cycleAnchorSessionNumber: existingGroup.cycleAnchorSessionNumber
+          },
+          lessons: fullSourceLessonsForAnchorGuard,
+          todayStr: formatLocalDate(),
+          students
+        })
+      : null;
+    if (preservedAnchorFields) {
+      console.warn(
+        '[group-anchor-guard] Preserved upcoming lesson numbering against a bare startingSessionNumber change',
+        {
+          groupId: id,
+          proposedStartingSessionNumber: updates.startingSessionNumber,
+          effectiveStartingSessionNumber: preservedAnchorFields.startingSessionNumber,
+          cycleAnchorLessonId: preservedAnchorFields.cycleAnchorLessonId,
+          cycleAnchorSessionNumber: preservedAnchorFields.cycleAnchorSessionNumber
+        }
+      );
+    }
+    const effectiveStartingNumber = preservedAnchorFields?.startingSessionNumber ?? mergedStartingNumber;
+    const effectiveAnchorFields = isPerLesson
       ? {
           cycleAnchorLessonId: undefined,
           cycleAnchorDate: undefined,
           cycleAnchorTime: undefined,
           cycleAnchorSessionNumber: undefined
         }
+      : preservedAnchorFields
+        ? {
+            cycleAnchorLessonId: preservedAnchorFields.cycleAnchorLessonId,
+            cycleAnchorDate: preservedAnchorFields.cycleAnchorDate,
+            cycleAnchorTime: preservedAnchorFields.cycleAnchorTime,
+            cycleAnchorSessionNumber: preservedAnchorFields.cycleAnchorSessionNumber
+          }
+        : startingChangedWithoutAnchor
+          ? {
+              cycleAnchorLessonId: undefined,
+              cycleAnchorDate: undefined,
+              cycleAnchorTime: undefined,
+              cycleAnchorSessionNumber: undefined
+            }
       : hasExplicitAnchorUpdate
         ? {
             cycleAnchorLessonId: updates.cycleAnchorLessonId,
@@ -4123,7 +4177,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       paymentCycle: isPerLesson ? 'per_lesson' : 'monthly',
       paymentModel: isPerLesson ? 'per_session' : 'package',
       sessionCount: mergedSessionCount,
-      startingSessionNumber: mergedStartingNumber,
+      startingSessionNumber: effectiveStartingNumber,
       ...effectiveAnchorFields,
       pricePerSession: isPerLesson ? effectivePrice : (updates.pricePerSession ?? existingGroup.pricePerSession),
       monthlyPackagePrice: effectivePrice,

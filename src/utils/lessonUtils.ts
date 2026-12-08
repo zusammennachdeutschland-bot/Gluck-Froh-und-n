@@ -469,6 +469,62 @@ export const buildGroupCycleAnchorFields = (
   };
 };
 
+/**
+ * Guard for a bare `startingSessionNumber` change (one that arrives without
+ * explicit cycle-anchor fields). `startingSessionNumber` is the cycle anchor
+ * for the first lesson in the group's history, not the next lesson's number,
+ * so accepting a bare change would silently renumber the whole group.
+ *
+ * When an upcoming scheduled lesson exists, anchor that lesson at the number
+ * it already resolves to under the existing/prospective group settings. The
+ * returned fields therefore preserve the upcoming number (and the continuous
+ * sequence around it) instead of clearing the anchor. Returns null when
+ * there is no upcoming lesson to preserve, leaving the caller's legacy path
+ * available for deliberately setting a future group's start number.
+ */
+export const buildPreservedAnchorFieldsForBareStartingChange = (args: {
+  group: Partial<Group>;
+  lessons: Lesson[];
+  todayStr: string;
+  students?: LessonCycleOptions['students'];
+}): ReturnType<typeof buildGroupCycleAnchorFields> | null => {
+  const { group, lessons, todayStr, students } = args;
+  if (!group?.id || isGroupPerLesson(group) || (group.sessionCount ?? 0) <= 1) {
+    return null;
+  }
+
+  const groupName = (group.name || '').trim().toLowerCase();
+  const nearestUpcomingLesson = (lessons || [])
+    .filter((lesson) => {
+      if (!lesson || lesson.deleted || lesson.status !== 'scheduled') return false;
+      const belongsToGroup = lesson.groupId === group.id ||
+        (!lesson.groupId && Boolean(groupName) &&
+          (lesson.groupName || '').trim().toLowerCase() === groupName);
+      if (!belongsToGroup) return false;
+      const lessonDate = normalizeDateToISO(lesson.date) || lesson.date || '';
+      return lessonDate >= todayStr;
+    })
+    .sort(compareLessonsChronologically)[0];
+
+  if (!nearestUpcomingLesson) return null;
+
+  const currentResolution = resolveLessonCycleNumber(
+    nearestUpcomingLesson,
+    lessons,
+    { group, students },
+  );
+  if (currentResolution.isPerLesson || currentResolution.sessionNumber < 1) {
+    return null;
+  }
+
+  return buildGroupCycleAnchorFields(
+    nearestUpcomingLesson,
+    currentResolution.sessionNumber,
+    lessons,
+    { group, students },
+  );
+};
+
 export const getGroupCycleInfo = (
   group: Partial<Group> | null | undefined,
   lessons?: Lesson[],
