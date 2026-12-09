@@ -769,12 +769,24 @@ export async function readMirrorSettings(db) {
   return snap.exists ? snap.data() : null;
 }
 
-/** Write dailymotionPlayerId into mirror_settings/provider (merge). */
+/**
+ * Write dailymotionPlayerId into mirror_settings/provider (merge) —
+ * ONLY when the doc already exists. Creating it here would leave an
+ * orphan doc { dailymotionPlayerId, updatedAt } with no provider and
+ * no ownerUid: the rules then deny every client get/update, the UI
+ * falls back to the default provider, and the Settings switch can
+ * never save (live failure 2026-12-09). The teacher's first provider
+ * save creates the doc; the next run merges the player id into it.
+ */
 export async function writeMirrorSettingsPlayerId(db, playerId) {
-  await db
-    .collection(MIRROR_SETTINGS_COLLECTION)
-    .doc(MIRROR_SETTINGS_DOC)
-    .set({ dailymotionPlayerId: playerId, updatedAt: new Date().toISOString() }, { merge: true });
+  const ref = db.collection(MIRROR_SETTINGS_COLLECTION).doc(MIRROR_SETTINGS_DOC);
+  const snap = await ref.get();
+  if (!snap.exists) return false;
+  await ref.set(
+    { dailymotionPlayerId: playerId, updatedAt: new Date().toISOString() },
+    { merge: true }
+  );
+  return true;
 }
 
 /** Today's DM budget state from mirror_state/daily_uploads_dm (Cairo day). */

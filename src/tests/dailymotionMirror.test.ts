@@ -194,15 +194,43 @@ async function runDailymotionMirrorTests(): Promise<void> {
     assert.deepEqual(await readMirrorSettings(fakeDb), { provider: 'dailymotion' });
     assert.deepEqual(calls[0], ['get', 'mirror_settings', 'provider']);
     await writeMirrorSettingsPlayerId(fakeDb, 'x1p0cu');
-    assert.equal(calls[1][0], 'set');
-    assert.equal(calls[1][1], 'mirror_settings');
-    assert.equal(calls[1][2], 'provider');
-    assert.equal(calls[1][3].dailymotionPlayerId, 'x1p0cu');
-    assert.deepEqual(calls[1][4], { merge: true });
+    // Existence check first (orphan guard), then the merge set.
+    assert.deepEqual(calls[1], ['get', 'mirror_settings', 'provider']);
+    assert.equal(calls[2][0], 'set');
+    assert.equal(calls[2][1], 'mirror_settings');
+    assert.equal(calls[2][2], 'provider');
+    assert.equal(calls[2][3].dailymotionPlayerId, 'x1p0cu');
+    assert.deepEqual(calls[2][4], { merge: true });
     const missing = await readMirrorSettings({
       collection: () => ({ doc: () => ({ get: async () => ({ exists: false, data: () => null }) }) })
     });
     assert.equal(missing, null, 'missing doc returns null');
+    // Orphan-doc guard (2026-12-09): writing the player id must NOT
+    // create mirror_settings/provider when it does not exist yet — a
+    // doc with only { dailymotionPlayerId, updatedAt } has no ownerUid,
+    // so the rules deny every later client get/update and the Settings
+    // provider switch can never save.
+    const orphanCalls: any[] = [];
+    const orphanDb: any = {
+      collection: (name) => ({
+        doc: (id) => ({
+          get: async () => {
+            orphanCalls.push(['get', name, id]);
+            return { exists: false, data: () => null };
+          },
+          set: async (doc, opts) => {
+            orphanCalls.push(['set', name, id, doc, opts]);
+            return undefined;
+          }
+        })
+      })
+    };
+    await writeMirrorSettingsPlayerId(orphanDb, 'x1p0cu');
+    assert.equal(
+      orphanCalls.some((c) => c[0] === 'set'),
+      false,
+      'writeMirrorSettingsPlayerId must not create the settings doc when missing'
+    );
   }
 
   // --- createDmClient: one token fetch serves many calls ---

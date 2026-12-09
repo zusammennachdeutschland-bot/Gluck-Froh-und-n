@@ -240,7 +240,7 @@ async function main(): Promise<void> {
     assert.ok(updateBlock, 'firestore.rules must have a mirror_settings update rule');
     const rule = updateBlock![1];
     assert.ok(
-      rule.includes("incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt', 'dailymotionPlayerId'])"),
+      rule.includes("incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt', 'dailymotionPlayerId', 'telegramEnabled'])"),
       'update rule must allow dailymotionPlayerId in the post-write key set'
     );
     assert.ok(
@@ -320,6 +320,36 @@ async function main(): Promise<void> {
     // regression is visible in this file's own save-path checks.)
     const payload = buildMirrorProviderSavePayload('youtube', 'uid-1', 'TS');
     assert.equal('dailymotionPlayerId' in payload, false);
+  });
+
+  // --- Orphan doc claim (2026-12-09 live failure) ---------------------
+  // The runner's player-id merge created mirror_settings/provider with
+  // ONLY { dailymotionPlayerId, updatedAt } (no provider, no ownerUid)
+  // before the teacher ever saved a provider. The old rules then denied
+  // every client get/update (existing().ownerUid errors when absent),
+  // load fell back to default 'youtube' in the UI while the runner
+  // resolved the missing provider to 'dailymotion', and the Settings
+  // switch toasted "could not be saved". The rules must let a signed-in
+  // teacher CLAIM an ownerless doc (writing their own uid), and must
+  // tolerate the runner-owned telegramEnabled kill-switch key being
+  // present (diff guard still forbids the client touching it).
+  await check('orphan doc: rules allow claiming ownerless mirror_settings + telegramEnabled present (source pin)', () => {
+    const rulesSrc = read('firestore.rules');
+    const block = rulesSrc.match(/match \/mirror_settings\/\{docId\} \{([\s\S]*?)\n    \}/);
+    assert.ok(block, 'firestore.rules must have a mirror_settings block');
+    const rule = block![1];
+    assert.ok(
+      rule.includes("!('ownerUid' in existing())"),
+      'get/update must handle an existing doc with no ownerUid (runner-created orphan)'
+    );
+    assert.ok(
+      rule.includes("incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt', 'dailymotionPlayerId', 'telegramEnabled'])"),
+      'update rule must allow runner-owned telegramEnabled in the post-write key set'
+    );
+    assert.ok(
+      rule.includes("request.resource.data.diff(resource.data).affectedKeys().hasOnly(['provider', 'ownerUid', 'updatedAt'])"),
+      'diff guard must still forbid client touching runner-owned keys'
+    );
   });
 
   console.log(`\nAll ${passed} mirrorSettings checks passed.`);

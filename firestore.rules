@@ -454,8 +454,22 @@ service cloud.firestore {
     // (the doc is never removed — flipping back is an update) and no
     // list (single doc, read by id).
     match /mirror_settings/{docId} {
+      // Orphan claim (2026-12-09 live failure): the runner's player-id
+      // merge created this doc with ONLY { dailymotionPlayerId,
+      // updatedAt } — no provider, no ownerUid — before the teacher
+      // ever saved a provider. `existing().ownerUid` then errors, so
+      // every client get/update was denied: the UI fell back to the
+      // default 'youtube' while the runner resolved the missing
+      // provider to 'dailymotion', and the Settings switch could never
+      // save. A signed-in teacher may therefore read and CLAIM an
+      // ownerless doc by writing their own uid; once claimed, the
+      // owner-only checks below apply as before. `telegramEnabled`
+      // (runner-owned kill switch, read by telegram-mirror.py) may be
+      // present in the post-write doc; the diff guard still forbids
+      // the client adding/changing/deleting it.
       allow get: if isSignedIn()
-        && existing().ownerUid == request.auth.uid;
+        && (!('ownerUid' in existing())
+          || existing().ownerUid == request.auth.uid);
 
       allow create: if isSignedIn()
         && isValidId(docId)
@@ -465,10 +479,12 @@ service cloud.firestore {
 
       allow update: if isSignedIn()
         && isValidId(docId)
-        && incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt', 'dailymotionPlayerId'])
+        && incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt', 'dailymotionPlayerId', 'telegramEnabled'])
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['provider', 'ownerUid', 'updatedAt'])
-        && existing().ownerUid == request.auth.uid
-        && incoming().ownerUid == existing().ownerUid
+        && ((!('ownerUid' in existing())
+              && incoming().ownerUid == request.auth.uid)
+          || (existing().ownerUid == request.auth.uid
+              && incoming().ownerUid == existing().ownerUid))
         && incoming().provider in ['youtube', 'dailymotion', 'both'];
     }
 
