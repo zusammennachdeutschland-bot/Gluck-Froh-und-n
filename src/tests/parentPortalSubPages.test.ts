@@ -3099,7 +3099,7 @@ check('PP-W4-PINS-2: rules + CSP pins (source pins)', () => {
   // or delete it — the old "string must not appear" pin denied every
   // Settings provider switch once the runner had written the player id.
   assert.ok(
-    mirrorBlock.includes("incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt', 'dailymotionPlayerId'])"),
+    mirrorBlock.includes("incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt', 'dailymotionPlayerId', 'telegramEnabled'])"),
     'mirror_settings update allows the runner-owned player id to be present'
   );
   assert.ok(
