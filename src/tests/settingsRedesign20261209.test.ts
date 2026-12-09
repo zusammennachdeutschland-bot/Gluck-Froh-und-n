@@ -38,7 +38,7 @@ ok(src.indexOf('<AppUpdateCard />') < src.indexOf('auto_features'), 'update card
 
 // Icons-only 44px integration tabs; back clears search first; clear/data-health in back guard
 ok(src.includes('min-h-[44px] min-w-[44px]'), '44px icon targets');
-ok(src.includes('showClearConfirm ||') && src.includes('showDataHealthCenterModal ||'), 'back guard covers clear + data health (S7-69)');
+ok(src.includes('if (showClearConfirm)') && src.includes('setShowClearConfirm(false)') && src.includes('if (showDataHealthCenterModal)'), 'back guard covers clear + data health (S7-69 direct close)');
 ok(/searchQuery[\s\S]{0,200}setSearchQuery\(''\)/.test(src), 'back clears search first');
 
 console.log(`settingsRedesign20261209: ${checks} checks passed`);
