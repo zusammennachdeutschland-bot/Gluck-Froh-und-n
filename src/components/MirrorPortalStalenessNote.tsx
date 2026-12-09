@@ -14,7 +14,10 @@
  */
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
-import { getMirrorPortalFreshness } from '../shared/firestoreReadFreshness';
+import {
+  FIRESTORE_READ_RECORDED_EVENT,
+  getMirrorPortalFreshness
+} from '../shared/firestoreReadFreshness';
 
 export const MirrorPortalStalenessNote: React.FC = () => {
   const [online, setOnline] = useState<boolean>(
@@ -28,10 +31,13 @@ export const MirrorPortalStalenessNote: React.FC = () => {
     const onOffline = () => setOnline(false);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    const onReadRecorded = () => setTick((t) => t + 1);
+    window.addEventListener(FIRESTORE_READ_RECORDED_EVENT, onReadRecorded);
     const interval = setInterval(() => setTick((t) => t + 1), 60 * 1000);
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      window.removeEventListener(FIRESTORE_READ_RECORDED_EVENT, onReadRecorded);
       clearInterval(interval);
     };
   }, []);

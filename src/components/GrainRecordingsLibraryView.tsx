@@ -18,7 +18,8 @@ import {
   Play,
   Video,
   Youtube,
-  Send
+  Send,
+  Upload
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
@@ -58,8 +59,17 @@ import {
   GrainRecordingSegmentItem
 } from '../services/grainRecordingStatus';
 import { requestPortalRepublish } from '../shared/portalPublishEvents';
+import {
+  loadPendingYoutubeUploadRequestIds,
+  requestYoutubeUpload
+} from '../shared/mirrorUploadRequests';
 import { MirrorPortalStalenessNote } from './MirrorPortalStalenessNote';
-import { setRecordingMirrorRemoved } from '../shared/parentPortalService';
+import {
+  listParentPortalTokens,
+  setRecordingMirrorRemoved
+} from '../shared/parentPortalService';
+import { loadMirrorProvider } from '../shared/mirrorSettings';
+import { auth } from '../shared/firebaseCloudSync';
 import {
   buildYoutubeEmbedUrl,
   getRecordingDailymotionStatus,
@@ -252,12 +262,16 @@ function MirrorStatusChips({
   segments,
   mirrors,
   tr,
-  onPlayYoutube
+  onPlayYoutube,
+  youtubeUploadState,
+  onRequestYoutubeUpload
 }: {
   segments: GrainRecordingSegmentItem[];
   mirrors: ReadonlyMap<string, RecordingMirror>;
   tr: Translator;
   onPlayYoutube: (request: YoutubePlayRequest) => void;
+  youtubeUploadState: ReadonlyMap<string, 'pending' | 'requesting'>;
+  onRequestYoutubeUpload: (segment: GrainRecordingSegmentItem) => void;
 }) {
   if (!segments || segments.length === 0) return null;
   const multi = segments.length > 1;
@@ -297,17 +311,47 @@ function MirrorStatusChips({
                 </span>
               </button>
             ) : (
-              <span
-                key={`${seg.recordingId}-yt`}
-                title={tr('لم يُرفع على يوتيوب بعد — التسجيل متاح على Grain فقط', 'Not uploaded to YouTube yet — Grain only', 'Noch nicht auf YouTube — nur Grain')}
-                className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
-              >
-                <Clock className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {partLabel}
-                  {tr('بانتظار يوتيوب', 'YouTube pending', 'YouTube ausstehend')}
+              <>
+                <span
+                  key={`${seg.recordingId}-yt`}
+                  title={tr('لم يُرفع على يوتيوب بعد — التسجيل متاح على Grain فقط', 'Not uploaded to YouTube yet — Grain only', 'Noch nicht auf YouTube — nur Grain')}
+                  className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+                >
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {partLabel}
+                    {tr('بانتظار يوتيوب', 'YouTube pending', 'YouTube ausstehend')}
+                  </span>
                 </span>
-              </span>
+                {/* Upload-to-YouTube-now button (2026-12-09): icon-only
+                    44px; writes a mirror_upload_requests queue doc the
+                    mirror runner honours on its next run. Disabled
+                    while the request is being written or already
+                    pending. */}
+                <button
+                  type="button"
+                  key={`${seg.recordingId}-yt-upload`}
+                  disabled={youtubeUploadState.has(seg.recordingId)}
+                  onClick={() => onRequestYoutubeUpload(seg)}
+                  aria-label={tr(
+                    `رفع الجزء ${seg.slot === 'part2' ? 'الثاني' : 'الأول'} على يوتيوب الآن`,
+                    `Upload Part ${seg.slot === 'part2' ? '2' : '1'} to YouTube now`,
+                    `Teil ${seg.slot === 'part2' ? '2' : '1'} jetzt auf YouTube hochladen`
+                  )}
+                  title={
+                    youtubeUploadState.get(seg.recordingId) === 'pending'
+                      ? tr(
+                          'طلب الرفع مسجل — سيُرفع في التشغيلة القادمة',
+                          'Upload requested — it will upload on the next run',
+                          'Upload angefordert — wird beim nächsten Lauf hochgeladen'
+                        )
+                      : tr('رفع على يوتيوب الآن', 'Upload to YouTube now', 'Jetzt auf YouTube hochladen')
+                  }
+                  className="min-h-[44px] min-w-[44px] rounded-full bg-primary-soft text-primary border border-primary-border flex items-center justify-center cursor-pointer transition-colors hover:bg-primary hover:text-primary-fg disabled:opacity-50 disabled:cursor-default shrink-0"
+                >
+                  <Upload className="w-4 h-4" />
+                </button>
+              </>
             )}
             {dmStatus.status === 'uploaded' && dmStatus.dailymotionUrl ? (
               <a
@@ -449,10 +493,12 @@ interface RecordingRowProps {
   onOpenOverflow: (entry: GrainLibraryEntry) => void;
   onOpenDetails: (entry: GrainLibraryEntry) => void;
   onPlayYoutube: (request: YoutubePlayRequest) => void;
+  youtubeUploadState: ReadonlyMap<string, 'pending' | 'requesting'>;
+  onRequestYoutubeUpload: (segment: GrainRecordingSegmentItem) => void;
 }
 
 const MobileRecordingItem = React.memo<RecordingRowProps>(
-  ({ entry, language, tr, isRetrying, recordingMirrors, onPrimaryAction, onOpenOverflow, onOpenDetails, onPlayYoutube }) => {
+  ({ entry, language, tr, isRetrying, recordingMirrors, onPrimaryAction, onOpenOverflow, onOpenDetails, onPlayYoutube, youtubeUploadState, onRequestYoutubeUpload }) => {
     const statusMeta = getStatusMeta(entry.lifecycleStatus, tr);
     const StatusIcon = statusMeta.Icon;
     const primaryLabel = getPrimaryActionLabel(entry.primaryAction, tr);
@@ -524,7 +570,7 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
         {/* Mirror status per segment (2026-12-05 YouTube/Dailymotion,
             2026-12-06 Telegram) */}
         <div className="flex flex-wrap items-center gap-1">
-          <MirrorStatusChips segments={entry.segments} mirrors={recordingMirrors} tr={tr} onPlayYoutube={onPlayYoutube} />
+          <MirrorStatusChips segments={entry.segments} mirrors={recordingMirrors} tr={tr} onPlayYoutube={onPlayYoutube} youtubeUploadState={youtubeUploadState} onRequestYoutubeUpload={onRequestYoutubeUpload} />
         </div>
 
         {/* Unrecognized: review reason (group name already sits under the video) */}
@@ -577,7 +623,7 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
 MobileRecordingItem.displayName = 'MobileRecordingItem';
 
 const DesktopRecordingRow = React.memo<RecordingRowProps>(
-  ({ entry, language, tr, isRetrying, recordingMirrors, onPrimaryAction, onOpenOverflow, onOpenDetails, onPlayYoutube }) => {
+  ({ entry, language, tr, isRetrying, recordingMirrors, onPrimaryAction, onOpenOverflow, onOpenDetails, onPlayYoutube, youtubeUploadState, onRequestYoutubeUpload }) => {
     const statusMeta = getStatusMeta(entry.lifecycleStatus, tr);
     const StatusIcon = statusMeta.Icon;
     const primaryLabel = getPrimaryActionLabel(entry.primaryAction, tr);
@@ -617,7 +663,7 @@ const DesktopRecordingRow = React.memo<RecordingRowProps>(
               2026-12-06 Telegram) — outside the details button above: a
               link must never nest inside a button. */}
           <div className="mt-1.5 flex flex-wrap items-center gap-1">
-            <MirrorStatusChips segments={entry.segments} mirrors={recordingMirrors} tr={tr} onPlayYoutube={onPlayYoutube} />
+            <MirrorStatusChips segments={entry.segments} mirrors={recordingMirrors} tr={tr} onPlayYoutube={onPlayYoutube} youtubeUploadState={youtubeUploadState} onRequestYoutubeUpload={onRequestYoutubeUpload} />
           </div>
         </td>
 
@@ -754,6 +800,60 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     const embedUrl = buildYoutubeEmbedUrl(request.youtubeUrl);
     if (embedUrl) setPlayingYoutube({ title: request.title, embedUrl });
   }, []);
+  // Upload-to-YouTube-now requests (2026-12-09): per-segment state for
+  // the icon button — 'requesting' while the queue doc is written,
+  // 'pending' once the runner still owes the upload.
+  const [youtubeUploadState, setYoutubeUploadState] = useState<
+    Map<string, 'pending' | 'requesting'>
+  >(() => new Map());
+  const handleRequestYoutubeUpload = useCallback(
+    async (segment: GrainRecordingSegmentItem) => {
+      const id = segment.recordingId;
+      if (!id) return;
+      setYoutubeUploadState((prev) => {
+        if (prev.has(id)) return prev;
+        const next = new Map(prev);
+        next.set(id, 'requesting');
+        return next;
+      });
+      try {
+        await requestYoutubeUpload({
+          grainRecordingId: id,
+          title: segment.title,
+          startDatetime: segment.startDatetime,
+          durationSeconds: Math.round((segment.durationMinutes || 0) * 60)
+        });
+        setYoutubeUploadState((prev) => {
+          const next = new Map(prev);
+          next.set(id, 'pending');
+          return next;
+        });
+        setFeedbackNotice({
+          kind: 'success',
+          text: tr(
+            'طلب الرفع مسجل — سيُرفع على يوتيوب في التشغيلة القادمة.',
+            'Upload requested — it will upload to YouTube on the next run.',
+            'Upload angefordert — wird beim nächsten Lauf auf YouTube hochgeladen.'
+          )
+        });
+      } catch {
+        setYoutubeUploadState((prev) => {
+          const next = new Map(prev);
+          next.delete(id);
+          return next;
+        });
+        setFeedbackNotice({
+          kind: 'error',
+          text: tr(
+            'تعذر تسجيل طلب الرفع. تحقق من الاتصال وحاول مرة أخرى.',
+            'Could not register the upload request. Check your connection and try again.',
+            'Upload-Anforderung konnte nicht gespeichert werden.'
+          )
+        });
+      }
+    },
+    [tr]
+  );
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -886,6 +986,20 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     }
     if (ids.length === 0) return;
     let cancelled = false;
+    // Pending upload-to-YouTube requests for the visible page, so the
+    // button shows its queued state after a reopen too.
+    void loadPendingYoutubeUploadRequestIds(ids)
+      .then((pendingIds) => {
+        if (cancelled || pendingIds.size === 0) return;
+        setYoutubeUploadState((prev) => {
+          const next = new Map(prev);
+          for (const id of pendingIds) {
+            if (!next.has(id)) next.set(id, 'pending');
+          }
+          return next;
+        });
+      })
+      .catch(() => undefined);
     void loadRecordingMirrors(ids)
       .then((found) => {
         if (cancelled || found.size === 0) return;
@@ -923,6 +1037,20 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     setGroupFilter('all');
     setStudentFilter('all');
     setDateFilter('');
+  }, []);
+
+  // Staleness note (2026-12-09): Sync must actually refresh the
+  // Firestore mirror + portal state the note reports on — a Grain-only
+  // sync left 'portal never read on this device' standing forever.
+  // loadMirrorProvider records a 'mirror' read, listParentPortalTokens
+  // records a 'portal' read; both notify the note via
+  // FIRESTORE_READ_RECORDED_EVENT so it clears immediately when fresh.
+  const refreshMirrorPortalFreshness = useCallback(async () => {
+    const uid = auth?.currentUser?.uid || '';
+    await Promise.allSettled([
+      loadMirrorProvider(),
+      uid ? listParentPortalTokens(uid) : Promise.resolve([])
+    ]);
   }, []);
 
   const handleSyncFromGrain = useCallback(
@@ -990,10 +1118,11 @@ export const GrainRecordingsLibraryView: React.FC = () => {
           text: err?.message || tr('حدث خطأ أثناء المزامنة.', 'Sync error occurred.', 'Synchronisierungsfehler.')
         });
       } finally {
+        await refreshMirrorPortalFreshness();
         setIsSyncing(false);
       }
     },
-    [lessons, groups, students, groupWeeklySessions, zoomMeetingHistory, updateLesson, refreshLocalLibrary, tr]
+    [lessons, groups, students, groupWeeklySessions, zoomMeetingHistory, updateLesson, refreshLocalLibrary, refreshMirrorPortalFreshness, tr]
   );
 
   // Idea 1 — "Import from date": re-fetch recordings from the chosen date
@@ -1712,6 +1841,8 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                   onOpenOverflow={handleOpenOverflow}
                   onOpenDetails={openDetailsForEntry}
                   onPlayYoutube={handlePlayYoutube}
+                  youtubeUploadState={youtubeUploadState}
+                  onRequestYoutubeUpload={handleRequestYoutubeUpload}
                 />
               ))}
             </div>
@@ -1742,6 +1873,8 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                       onOpenOverflow={handleOpenOverflow}
                       onOpenDetails={openDetailsForEntry}
                   onPlayYoutube={handlePlayYoutube}
+                      youtubeUploadState={youtubeUploadState}
+                      onRequestYoutubeUpload={handleRequestYoutubeUpload}
                     />
                   ))}
                 </tbody>

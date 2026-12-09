@@ -55,8 +55,8 @@ import {
   buildDailymotionEmbedUrl,
   getCompleteProviderUrls,
   getProviderMirror,
+  isRecordingHostUrl,
   loadRecordingMirrors,
-  resolveMirrorPrimaryProvider,
   resolveRecordingUrlWithMirror
 } from '../shared/recordingMirrorCore.js';
 import { parseMirrorSettings } from '../shared/mirrorSettingsCore.js';
@@ -2378,7 +2378,23 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
         telegramUrl: String(r?.telegramUrl || ''),
         grainRecordingId: String(r?.grainRecordingId || '')
       }))
-      .filter((r: any) => r.date && r.title && /^https?:\/\//i.test(r.url));
+      // A legacy snapshot may carry a homework/material link as the
+      // recording url (Jungen 5C Nov 13, 2026-12-09): drop entries with
+      // no recording-host url and no provider mirror, and repair the
+      // default url to YouTube-first when a mirror exists.
+      .map((r: any) => {
+        if (!isRecordingHostUrl(r.url)) {
+          r.url = r.youtubeUrl || r.dailymotionUrl || r.telegramUrl || r.grainUrl || r.url;
+        }
+        return r;
+      })
+      .filter(
+        (r: any) =>
+          r.date &&
+          r.title &&
+          /^https?:\/\//i.test(r.url) &&
+          (isRecordingHostUrl(r.url) || r.youtubeUrl || r.dailymotionUrl || r.telegramUrl)
+      );
 
     // R1-13 (2026-12-06): resolve the CURRENT mirror state live at
     // request time, so a mirror the runner completed after the last
@@ -2400,14 +2416,13 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
           const mSnap = await liveDb.collection('recording_mirrors').doc(id).get();
           return mSnap.exists ? mSnap.data() : null;
         });
-        // S4 (sixth-pass 2026-12-07): the fallback default is YouTube
-        // (Server 1), not Dailymotion (account-blocked since 2026-12-05).
-        let livePrimary: 'youtube' | 'dailymotion' = 'youtube';
+        // YouTube is the portal primary/default server (2026-12-09),
+        // whatever mirror_settings says; other servers stay options.
+        const livePrimary: 'youtube' | 'dailymotion' = 'youtube';
         let livePlayerId: string | undefined;
         try {
           const sSnap = await liveDb.collection('mirror_settings').doc('provider').get();
           const settings = parseMirrorSettings(sSnap.exists ? sSnap.data() : null);
-          livePrimary = resolveMirrorPrimaryProvider(settings.provider);
           livePlayerId = settings.dailymotionPlayerId || undefined;
         } catch {
           // Defaults stand — the overlay still applies the live mirrors.
@@ -2430,6 +2445,9 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
             mirrors: liveMirrors,
             primaryProvider: livePrimary
           });
+          if (!isRecordingHostUrl(rec.url)) {
+            rec.url = urls.youtube || urls.dailymotion || urls.telegram || rec.url;
+          }
           rec.youtubeUrl = urls.youtube || '';
           rec.dailymotionUrl = urls.dailymotion || '';
           rec.telegramUrl = urls.telegram || '';

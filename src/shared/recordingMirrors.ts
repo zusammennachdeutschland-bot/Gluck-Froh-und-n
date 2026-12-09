@@ -36,6 +36,7 @@ export {
   isCompleteRecordingMirror,
   isDailymotionVideoUrl,
   isGrainHostUrl,
+  isRecordingHostUrl,
   isTelegramMessageLink,
   isYouTubeWatchUrl,
   parseRecordingMirrorDoc,

@@ -2135,10 +2135,18 @@ export function getLessonRecordingShareClassification(
   slot: 'recordingLink' | 'recordingLink2' = 'recordingLink',
   discoveredRecordings?: GrainDiscoveredRecording[]
 ): GrainShareAccessClassification {
-  const rawUrl =
+  // A legacy polluted recordingLink (homework/material URL) must not
+  // mask the matched Grain URL in grainMeta (2026-12-09): classify the
+  // first actual Grain URL among the candidates.
+  const candidates =
     slot === 'recordingLink'
-      ? (lesson.recordingLink || lesson.report?.recordingLink || lesson.grainMeta?.recordingUrl || '').trim()
-      : (lesson.recordingLink2 || lesson.report?.recordingLink2 || lesson.grainMeta?.recordingUrlPart2 || '').trim();
+      ? [lesson.recordingLink, lesson.report?.recordingLink, lesson.grainMeta?.recordingUrl]
+      : [lesson.recordingLink2, lesson.report?.recordingLink2, lesson.grainMeta?.recordingUrlPart2];
+  const rawUrl = (
+    candidates.find((c) => c && isGrainRecordingUrl(c.trim())) ||
+    candidates.find((c) => c && c.trim()) ||
+    ''
+  ).trim();
 
   if (!rawUrl || !isGrainRecordingUrl(rawUrl)) {
     return 'link_unavailable';

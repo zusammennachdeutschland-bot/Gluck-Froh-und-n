@@ -35,6 +35,7 @@ export const DEFAULT_FIREBASE_DATABASE_ID =
   'ai-studio-remixgluckgerman-fc71e704-09a9-492f-82ad-623b4e7b445e';
 export const OWNER_UID = 'oGDnAuh9HMYRklNcfTmlGpkyT3r1';
 export const MIRRORS_COLLECTION = 'recording_mirrors';
+export const MIRROR_UPLOAD_REQUESTS_COLLECTION = 'mirror_upload_requests';
 export const MIRROR_SETTINGS_COLLECTION = 'mirror_settings';
 export const MIRROR_SETTINGS_DOC = 'provider';
 export const DAILY_STATE_COLLECTION = 'mirror_state';
@@ -510,6 +511,43 @@ export async function writeSeedState(db, FieldValue, nowIso) {
     .collection(DAILY_STATE_COLLECTION)
     .doc(MIRROR_SEED_STATE_DOC)
     .set({ lastSeedAt: nowIso, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+}
+
+/**
+ * Explicit "upload to YouTube now" queue (2026-12-09): pending
+ * mirror_upload_requests docs written by the recordings-library
+ * button. Single-field where on status (no composite index needed);
+ * provider/owner filtering happens in selectYoutubeUploadRequests.
+ * Returns [{ id, data }] like listRecentMirrorDocs.
+ */
+export async function listPendingYoutubeUploadRequests(db, limit = 50) {
+  const snap = await db
+    .collection(MIRROR_UPLOAD_REQUESTS_COLLECTION)
+    .where('status', '==', 'pending')
+    .limit(limit)
+    .get();
+  const docs = [];
+  for (const d of snap.docs || []) {
+    docs.push({ id: d.id, data: typeof d.data === 'function' ? d.data() : null });
+  }
+  return docs;
+}
+
+/** Mark one upload request consumed. Merge, so the teacher's request
+ * fields stay as the audit trail; only the runner writes these. */
+export async function markYoutubeUploadRequestDone(db, FieldValue, grainId, result) {
+  await db
+    .collection(MIRROR_UPLOAD_REQUESTS_COLLECTION)
+    .doc(grainId)
+    .set(
+      {
+        status: 'done',
+        result: String(result || 'complete'),
+        completedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp()
+      },
+      { merge: true }
+    );
 }
 
 export async function writeMirror(db, grainId, doc) {

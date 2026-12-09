@@ -491,6 +491,39 @@ export function isGrainHostUrl(rawUrl?: string | null): boolean {
 }
 
 /**
+ * True when the URL lives on a recording host (Grain, Zoom, YouTube,
+ * Loom, Vimeo, Dailymotion, Telegram). Homework short links, Drive /
+ * LearningApps material links and everything else are NOT recordings —
+ * a legacy polluted recordingLink holding one of those must never
+ * publish or render as a lesson recording (Jungen 5C Nov 13 card,
+ * 2026-12-09: Watch opened an old homework link). Same host list as
+ * RECORDING_LINK_HOSTS in utils/recordingLinkUtils, plus the mirror
+ * providers; kept here so the server DTO can use it too.
+ */
+export function isRecordingHostUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const u = new URL(rawUrl.trim());
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const host = u.hostname.toLowerCase();
+    if (host === 'api.grain.com' || host === 'api.grain.co') return false;
+    return [
+      'grain.com',
+      'grain.co',
+      'zoom.us',
+      'youtube.com',
+      'youtu.be',
+      'loom.com',
+      'vimeo.com',
+      'dailymotion.com',
+      't.me'
+    ].some((h) => host === h || host.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Minimal lesson shape the swap needs (structural — Lesson satisfies it).
  * recordingLink(2) live on the lesson AND on its report; grainMeta holds
  * the matched Grain recording ids (part 1: recordingId, part 2:

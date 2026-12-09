@@ -84,6 +84,7 @@ import {
   getCompleteProviderUrls,
   getProviderMirror,
   isGrainHostUrl,
+  isRecordingHostUrl,
   loadRecordingMirrors,
   resolveMirrorPrimaryProvider,
   resolveRecordingUrlWithMirror,
@@ -1083,7 +1084,14 @@ export function buildParentPortalSnapshotForStudent(
       grainRecordingUrl: string;
       slot: 'part1' | 'part2';
     }> = [];
-    const url1 = String(l.report?.recordingLink || (l as any).recordingLink || '').trim();
+    // A legacy polluted recordingLink (homework/material URL harvested
+    // before P19) is not a recording: fall back to the matched Grain
+    // URL when grainMeta knows it, else the slot is dropped below.
+    const rawUrl1 = String(l.report?.recordingLink || (l as any).recordingLink || '').trim();
+    const url1 =
+      rawUrl1 && !isRecordingHostUrl(rawUrl1) && String(l.grainMeta?.recordingUrl || '').trim()
+        ? String(l.grainMeta?.recordingUrl || '').trim()
+        : rawUrl1;
     if (url1) {
       slots.push({
         url: url1,
@@ -1092,7 +1100,11 @@ export function buildParentPortalSnapshotForStudent(
         slot: 'part1'
       });
     }
-    const url2 = String(l.report?.recordingLink2 || l.grainMeta?.recordingUrlPart2 || '').trim();
+    const rawUrl2 = String(l.report?.recordingLink2 || '').trim();
+    const url2 =
+      rawUrl2 && isRecordingHostUrl(rawUrl2)
+        ? rawUrl2
+        : String(l.grainMeta?.recordingUrlPart2 || '').trim() || rawUrl2;
     if (url2 && url2 !== url1) {
       slots.push({
         url: url2,
@@ -1136,6 +1148,9 @@ export function buildParentPortalSnapshotForStudent(
       // entirely — it reappears on the next publish once the mirror
       // completes. Non-Grain URLs (e.g. a teacher-pasted YouTube link)
       // are untouched by this gate, exactly like the report.
+      // Non-recording URLs (homework/material links) never publish as
+      // recordings; a complete mirror still publishes via providerUrls.
+      if (Object.keys(providerUrls).length === 0 && !isRecordingHostUrl(rawUrl)) continue;
       if (Object.keys(providerUrls).length === 0 && isGrainRecordingUrl(rawUrl)) {
         const classification = getLessonRecordingShareClassification(
           l,
@@ -1156,13 +1171,22 @@ export function buildParentPortalSnapshotForStudent(
         dmMirror && dailymotionPlayerId
           ? buildDailymotionEmbedUrl(dailymotionPlayerId, dmPrivateId)
           : '';
-      const url = resolveRecordingUrlWithMirror({
+      // YouTube is the portal primary/default server (2026-12-09):
+      // `url` carries the YouTube mirror when complete, whatever the
+      // Settings provider says; the other servers stay as options via
+      // their own fields. mirrorPrimaryProvider is kept for signature
+      // compatibility and no longer picks the portal default.
+      void mirrorPrimaryProvider;
+      const resolvedUrl = resolveRecordingUrlWithMirror({
         currentUrl: rawUrl,
         grainRecordingUrl: grainRef?.grainRecordingUrl,
         grainRecordingId: grainRef?.grainRecordingId,
         mirrors: recordingMirrors,
-        primaryProvider: mirrorPrimaryProvider
+        primaryProvider: 'youtube'
       });
+      const url = isRecordingHostUrl(resolvedUrl)
+        ? resolvedUrl
+        : providerUrls.youtube || providerUrls.dailymotion || providerUrls.telegram || resolvedUrl;
       recordings.push({
         date: l.date,
         title:

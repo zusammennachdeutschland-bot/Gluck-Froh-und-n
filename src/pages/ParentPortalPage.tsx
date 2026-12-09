@@ -68,7 +68,7 @@ import type {
   ParentPortalHomeworkDtoRow,
   ParentPortalRecordingEntry
 } from '../shared/parentPortalTypes';
-import { isGrainHostUrl } from '../shared/recordingMirrors';
+import { isGrainHostUrl, isRecordingHostUrl } from '../shared/recordingMirrors';
 
 type PortalLang = 'ar' | 'de' | 'en';
 type PortalState =
@@ -814,8 +814,11 @@ export function resolveRecordingServerButtons(
   // The plain Watch link is only a fallback for a LIVE url: when the
   // entry's only url is an expired Grain link, there is nothing to watch.
   const urlIsDeadGrain = grainExpired && isGrainHostUrl(rec.url);
+  // A legacy polluted url (homework/material link) is never a Watch
+  // target (Jungen 5C Nov 13, 2026-12-09).
+  const urlIsRecording = isRecordingHostUrl(rec.url);
   return {
-    showWatch: !hasMirror && !hasGrainUrl && !urlIsDeadGrain,
+    showWatch: !hasMirror && !hasGrainUrl && !urlIsDeadGrain && urlIsRecording,
     showYoutube: Boolean(youtubeUrl),
     showDailymotion: Boolean(dailymotionUrl),
     showTelegram: Boolean(telegramUrl),

@@ -11,7 +11,10 @@
  * else 'youtube') → wait until processed → add to the group's playlist →
  * write `recording_mirrors/{grainRecordingId}` in Firestore (nested doc
  * v2: providers.youtube / providers.dailymotion, plus the legacy flat
- * YouTube fields for existing readers).
+ * YouTube fields for existing readers). Explicit teacher requests
+ * (mirror_upload_requests/{grainId}, written by the recordings-library
+ * upload button) force provider=youtube for those recordings only and
+ * are marked done once their mirror is complete.
  *
  * YouTube flow: upload as Unlisted (Made for Kids). Dailymotion flow
  * (scripts/dailymotionMirror.mjs): upload as private + Made for Kids;
@@ -141,6 +144,7 @@ import {
   DEFAULT_FIREBASE_DATABASE_ID,
   OWNER_UID,
   MIRRORS_COLLECTION,
+  MIRROR_UPLOAD_REQUESTS_COLLECTION,
   DAILY_STATE_COLLECTION,
   DAILY_STATE_DOC,
   PART_1_MIN_SECONDS,
@@ -173,6 +177,8 @@ import {
   isRemovedMirrorDoc,
   hasMirrorProviderArtifact,
   listRecentMirrorDocs,
+  listPendingYoutubeUploadRequests,
+  markYoutubeUploadRequestDone,
   readSeedState,
   writeSeedState,
   readDailyUploadState,
@@ -198,6 +204,7 @@ export {
   DEFAULT_FIREBASE_DATABASE_ID,
   OWNER_UID,
   MIRRORS_COLLECTION,
+  MIRROR_UPLOAD_REQUESTS_COLLECTION,
   DAILY_STATE_COLLECTION,
   DAILY_STATE_DOC,
   PART_1_MIN_SECONDS,
@@ -230,6 +237,8 @@ export {
   isRemovedMirrorDoc,
   hasMirrorProviderArtifact,
   listRecentMirrorDocs,
+  listPendingYoutubeUploadRequests,
+  markYoutubeUploadRequestDone,
   readSeedState,
   writeSeedState,
   readDailyUploadState,
@@ -422,6 +431,96 @@ export async function maybeLoadSeededRecordings(
     log(`WARNING: could not write mirror seed state (${sanitizeLogText(err?.message || String(err))}) — the next run will seed again`);
   }
   return { seeded, throttled: false };
+}
+
+// ---------------------------------------------------------------------------
+// Explicit "upload to YouTube now" requests (2026-12-09)
+// ---------------------------------------------------------------------------
+
+/**
+ * Pick this owner's pending YouTube upload requests out of the raw
+ * mirror_upload_requests docs (the recordings-library button writes
+ * one doc per recording). Anything else — done, another provider,
+ * another owner, malformed — is ignored, never guessed at. Returns
+ * recording-like objects built from the request metadata (the app
+ * copied title/start/duration from the Grain segment it showed), so
+ * honouring a request needs no extra Grain list call; the download
+ * itself still goes through Grain by id.
+ */
+export function selectYoutubeUploadRequests(requestDocs, { ownerUid = OWNER_UID } = {}) {
+  const out = [];
+  const seen = new Set();
+  for (const entry of requestDocs || []) {
+    const id = String(entry?.id || '').trim();
+    if (!id || seen.has(id)) continue;
+    const data = entry?.data && typeof entry.data === 'object' ? entry.data : null;
+    if (!data) continue;
+    if (data.status !== 'pending' || data.provider !== 'youtube') continue;
+    if (data.ownerUid !== ownerUid) continue;
+    if (String(data.grainRecordingId || '').trim() !== id) continue;
+    seen.add(id);
+    out.push({
+      id,
+      title: String(data.title || '').trim(),
+      startDatetime: String(data.startDatetime || '').trim(),
+      durationSeconds: typeof data.durationSeconds === 'number' ? data.durationSeconds : 0,
+      mediaType: 'video'
+    });
+  }
+  return sortOldestFirst(out);
+}
+
+/**
+ * Merge explicit requests into the run queue. A requested recording
+ * joins even when the 48h list and the mirror-doc seed both missed it
+ * (aged out, never mirrored, held as schedule-unconfirmed elsewhere):
+ * the teacher's tap IS the confirmation, for that recording only.
+ * Already-queued recordings are flagged in place, never duplicated.
+ * `explicitYoutubeOnly` marks recordings whose ONLY reason to be in
+ * this run is the request, so a Dailymotion-provider run does not
+ * also upload them to Dailymotion unasked.
+ */
+export function applyYoutubeUploadRequests(withParts, requestedRecordings) {
+  const requestedIds = new Set((requestedRecordings || []).map((r) => r.id));
+  if (requestedIds.size === 0) return withParts;
+  const queuedIds = new Set(withParts.map((r) => r.id));
+  const merged = withParts.map((rec) =>
+    requestedIds.has(rec.id) ? { ...rec, explicitYoutubeRequest: true } : rec
+  );
+  for (const rec of requestedRecordings || []) {
+    if (queuedIds.has(rec.id)) continue;
+    merged.push({ ...rec, explicitYoutubeRequest: true, explicitYoutubeOnly: true });
+  }
+  const sorted = sortOldestFirst(merged);
+  return sorted.map((rec) => ({
+    ...rec,
+    part:
+      Number.isInteger(rec.part) && rec.part >= 1
+        ? rec.part
+        : detectPart(rec, findSiblings(rec, sorted)),
+    groupName: rec.groupName || parseGroupNameFromTitle(rec.title)
+  }));
+}
+
+/**
+ * Which requests this run consumed. Done only when the mirror ended
+ * complete, was already complete (never re-uploaded), or the
+ * recording was removed from the library (retraction wins over the
+ * request). Deferred/failed/unseen stay pending for the next run —
+ * the mirror doc makes the retry idempotent.
+ */
+export function youtubeRequestCompletion(outcomes, requestIds) {
+  const done = [];
+  const keepPending = [];
+  for (const id of requestIds || []) {
+    const outcome = outcomes?.[id];
+    if (outcome === 'complete' || outcome === 'already-complete' || outcome === 'removed') {
+      done.push(id);
+    } else {
+      keepPending.push(id);
+    }
+  }
+  return { done, keepPending };
 }
 
 // ---------------------------------------------------------------------------
@@ -912,6 +1011,14 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
   let failed = 0;
   let stoppedByCap = false;
   let retracted = 0;
+  // Per-recording outcome for explicit upload requests (2026-12-09):
+  // 'complete' | 'already-complete' | 'removed' | 'deferred' | 'failed'.
+  const outcomes = {};
+  const deferRemaining = (fromIdx) => {
+    for (let i = fromIdx; i < withParts.length; i++) {
+      if (!outcomes[withParts[i].id]) outcomes[withParts[i].id] = 'deferred';
+    }
+  };
 
   for (let idx = 0; idx < withParts.length; idx++) {
     const rec = withParts[idx];
@@ -937,11 +1044,13 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
         }
         await deleteYoutubeProviderEntry(db, FieldValue, rec.id);
         retracted++;
+        outcomes[rec.id] = 'removed';
         continue;
       }
       if (isCompleteMirror(mirror)) {
         log(`Skipping ${rec.id} ("${rec.title}" part ${rec.part}) — mirror already complete`);
         skippedMirrored++;
+        outcomes[rec.id] = 'already-complete';
         continue;
       }
 
@@ -955,6 +1064,7 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
         } else if (state === 'processing') {
           log(`Deferring ${rec.id} ("${rec.title}" part ${rec.part}) — still processing on YouTube`);
           deferred++;
+          outcomes[rec.id] = 'deferred';
           continue;
         } else {
           // H18 (2026-12-06): remove ONLY the stale YouTube entry — a
@@ -972,6 +1082,7 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
         } else if (state === 'processing') {
           log(`Deferring ${rec.id} ("${rec.title}" part ${rec.part}) — still processing on YouTube`);
           deferred++;
+          outcomes[rec.id] = 'deferred';
           continue;
         } else {
           // H18 (2026-12-06): remove ONLY the stale YouTube entry — a
@@ -988,6 +1099,7 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
           log(`Daily upload budget reached (${budget}/day${dailyStateOk ? '' : ', per-run fallback'}) — ` +
             `${remainingInQueue} recording(s) deferred to the next run`);
           deferred += remainingInQueue;
+          deferRemaining(idx);
           break;
         }
         tmpPath = path.join(os.tmpdir(), `grain-mirror-${rec.id}.mp4`);
@@ -1030,6 +1142,7 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
         if (!processed) {
           log(`Deferring ${rec.id} ("${rec.title}" part ${rec.part}) — YouTube processing not finished within timeout; mirror stays 'uploaded'`);
           deferred++;
+          outcomes[rec.id] = 'deferred';
           continue;
         }
         log(`Uploaded ${rec.id} ("${rec.title}" part ${rec.part}) — processed`);
@@ -1048,28 +1161,33 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
         })
       );
       done++;
+      outcomes[rec.id] = 'complete';
     } catch (err) {
       if (isUploadLimitError(err)) {
         log(`YouTube daily upload limit reached — ${remainingInQueue} recording(s) deferred to the next run`);
         deferred += remainingInQueue;
+        deferRemaining(idx);
         stoppedByCap = true;
         break;
       }
       if (isQuotaExceededError(err)) {
         log(`YouTube API quota exceeded (quotaExceeded) — ${remainingInQueue} recording(s) deferred to the next run`);
         deferred += remainingInQueue;
+        deferRemaining(idx);
         stoppedByCap = true;
         break;
       }
       if (isYouTubeAuthError(err)) {
         log(`YouTube auth/config error (${describeYouTubeError(err)}) — ${remainingInQueue} recording(s) deferred to the next run`);
         deferred += remainingInQueue;
+        deferRemaining(idx);
         stoppedByCap = true;
         break;
       }
       log(`Failed ${rec.id} ("${rec.title}" part ${rec.part}): ${sanitizeLogText(err.message)}`);
       log(`YouTube error detail: ${sanitizeLogText(describeYouTubeError(err))}`);
       failed++;
+      outcomes[rec.id] = 'failed';
     } finally {
       if (tmpPath) {
         try {
@@ -1086,7 +1204,7 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
   log(`YouTube summary: ${done} uploaded, ${skippedMirrored} already mirrored, ` +
     `${deferred} deferred, ${failed} failed, ${retracted} retracted. Queue depth: ${waiting} recording(s) still waiting. ` +
     `Daily uploads used: ${usedToday + uploadedThisRun}/${budget}.`);
-  return { done, skippedMirrored, deferred, failed, uploadedThisRun, stoppedByCap, retracted };
+  return { done, skippedMirrored, deferred, failed, uploadedThisRun, stoppedByCap, retracted, outcomes };
 }
 
 async function main() {
@@ -1215,6 +1333,31 @@ async function main() {
     log(`WARNING: mirror-doc seed failed (${sanitizeLogText(err?.message || String(err))}) — continuing with the 48h Grain list only`);
   }
 
+  // Explicit "upload to YouTube now" requests (2026-12-09): the
+  // recordings-library button queues mirror_upload_requests docs; the
+  // teacher's tap is the confirmation for that recording only, so it
+  // joins the YouTube queue even when it aged out of the 48h list /
+  // seed or would sit held as schedule-unconfirmed, and provider is
+  // forced to youtube for requested recordings even when Settings
+  // says Dailymotion. A failed queue read never kills the run — the
+  // requests simply stay pending for the next one. Single-recording
+  // mode honours only a request for the dispatched recording.
+  let youtubeRequestIds = [];
+  try {
+    const requestDocs = await listPendingYoutubeUploadRequests(db);
+    let requested = selectYoutubeUploadRequests(requestDocs, { ownerUid: OWNER_UID });
+    if (args.recordingId) {
+      requested = requested.filter((r) => r.id === args.recordingId);
+    }
+    if (requested.length > 0) {
+      withParts = applyYoutubeUploadRequests(withParts, requested);
+      youtubeRequestIds = requested.map((r) => r.id);
+      log(`Explicit YouTube upload request(s): ${youtubeRequestIds.length} recording(s) queued by the teacher`);
+    }
+  } catch (err) {
+    log(`WARNING: could not read YouTube upload requests (${sanitizeLogText(err?.message || String(err))}) — continuing without them`);
+  }
+
   // Keep the portal embed working: record the Dailymotion player id in the
   // settings doc whenever the env var is present (merge; warn, don't fail).
   if (process.env.DM_PLAYER_ID) {
@@ -1237,14 +1380,51 @@ async function main() {
     totals.retracted += s.retracted || 0;
   };
 
-  if (provider === 'youtube' || provider === 'both') {
+  // Explicit requests force the YouTube flow for the requested
+  // recordings only; the rest of the queue follows the Settings
+  // provider as before.
+  const hasYoutubeRequests = youtubeRequestIds.length > 0;
+  if (provider === 'youtube' || provider === 'both' || hasYoutubeRequests) {
     if (!ytCredsPresent) {
       if (provider === 'youtube') {
         throw new Error('Missing required env var(s): YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN');
       }
-      log('WARNING: YouTube creds missing (YT_CLIENT_ID / YT_CLIENT_SECRET / YT_REFRESH_TOKEN) — skipping the YouTube side');
+      log('WARNING: YouTube creds missing (YT_CLIENT_ID / YT_CLIENT_SECRET / YT_REFRESH_TOKEN) — skipping the YouTube side; explicit requests stay pending');
     } else {
-      mergeTotals(await runYoutubeFlow({ db, FieldValue, token, withParts, budget, processTimeoutMs }));
+      const ytQueue =
+        provider === 'youtube' || provider === 'both'
+          ? withParts
+          : withParts.filter((r) => r.explicitYoutubeRequest);
+      const ytResult = await runYoutubeFlow({
+        db,
+        FieldValue,
+        token,
+        withParts: ytQueue,
+        budget,
+        processTimeoutMs
+      });
+      mergeTotals(ytResult);
+      // Consume the requests this run settled; deferred/failed stay
+      // pending and retry next run (mirror doc keeps it idempotent).
+      if (hasYoutubeRequests) {
+        const { done: consumed, keepPending } = youtubeRequestCompletion(
+          ytResult.outcomes,
+          youtubeRequestIds
+        );
+        for (const id of consumed) {
+          try {
+            await markYoutubeUploadRequestDone(db, FieldValue, id, ytResult.outcomes[id]);
+          } catch (err) {
+            log(`WARNING: could not mark YouTube upload request done for ${id} (${sanitizeLogText(err?.message || String(err))}) — next run will re-check`);
+          }
+        }
+        if (consumed.length > 0) {
+          log(`Explicit YouTube upload request(s) done: ${consumed.length}`);
+        }
+        if (keepPending.length > 0) {
+          log(`Explicit YouTube upload request(s) still pending: ${keepPending.length} (deferred/failed — retry next run)`);
+        }
+      }
     }
   }
   if (provider === 'dailymotion' || provider === 'both') {
@@ -1258,7 +1438,12 @@ async function main() {
         db,
         FieldValue,
         grainToken: token,
-        recordings: withParts,
+        // Recordings queued ONLY by an explicit YouTube request are
+        // not uploaded to Dailymotion unasked.
+        recordings:
+          provider === 'both'
+            ? withParts
+            : withParts.filter((r) => !r.explicitYoutubeOnly),
         countBudget: dmBudgets.count,
         secondsBudget: dmBudgets.seconds,
         processTimeoutMs: dmProcessTimeoutMs

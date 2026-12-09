@@ -38,6 +38,10 @@ function storageKey(scope: FirestoreReadScope): string {
   return `${STORAGE_PREFIX}${scope}`;
 }
 
+/** Dispatched on window whenever a read is recorded, so the staleness
+ * note re-renders and clears immediately instead of on its 60s tick. */
+export const FIRESTORE_READ_RECORDED_EVENT = 'gluck-firestore-read-recorded';
+
 export function recordFirestoreRead(scope: FirestoreReadScope, atMs: number = Date.now()): void {
   if (!Number.isFinite(atMs) || atMs <= 0) return;
   memoryLastRead[scope] = atMs;
@@ -45,6 +49,17 @@ export function recordFirestoreRead(scope: FirestoreReadScope, atMs: number = Da
     localStorage.setItem(storageKey(scope), String(atMs));
   } catch {
     // In-memory copy still stands; the persisted copy is best-effort.
+  }
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(
+        typeof CustomEvent === 'function'
+          ? new CustomEvent(FIRESTORE_READ_RECORDED_EVENT, { detail: { scope } })
+          : ({ type: FIRESTORE_READ_RECORDED_EVENT } as Event)
+      );
+    }
+  } catch {
+    // Listener notification is best-effort; the timestamp already landed.
   }
 }
 

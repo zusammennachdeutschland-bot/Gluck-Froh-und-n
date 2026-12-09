@@ -1010,7 +1010,7 @@ await check('loadRecordingMirrors + hasAnyRecordingMirror accept a DM-only v2 do
 });
 
 // --- 10b. Snapshot publisher entries carry per-provider URLs ---------------
-check('snapshot entry carries both provider URLs + embed URL + grainUrl (primary DM)', () => {
+check('snapshot entry carries both provider URLs + embed URL + grainUrl (YouTube portal primary)', () => {
   const student = makeStudent();
   const group = makeGroup();
   const lesson = makeLesson({
@@ -1042,7 +1042,9 @@ check('snapshot entry carries both provider URLs + embed URL + grainUrl (primary
   );
   assert.equal(snap.recordings?.length, 1);
   const entry = snap.recordings?.[0];
-  assert.equal(entry?.url, DM_P1, 'primary provider (Dailymotion) wins the single url');
+  // 2026-12-09: YouTube is the portal primary/default even when the
+  // Settings provider passed in is Dailymotion; DM stays an option.
+  assert.equal(entry?.url, YT_P1, 'YouTube wins the single portal url');
   assert.equal(entry?.youtubeUrl, YT_P1);
   assert.equal(entry?.dailymotionUrl, DM_P1);
   assert.equal(entry?.dailymotionEmbedUrl, DM_EMBED_P1);
@@ -1091,7 +1093,7 @@ check('snapshot entry without a player id has no embed URL; without mirrors only
     mirrorsV2,
     'dailymotion'
   );
-  assert.equal(noPlayer.recordings?.[0]?.url, DM_P1);
+  assert.equal(noPlayer.recordings?.[0]?.url, YT_P1, 'YouTube portal primary (2026-12-09)');
   assert.equal(noPlayer.recordings?.[0]?.dailymotionUrl, DM_P1);
   assert.equal(noPlayer.recordings?.[0]?.dailymotionEmbedUrl, undefined, 'no player id -> no embed URL');
   assert.equal(noPlayer.recordings?.[0]?.grainUrl, GRAIN_P1);
@@ -1173,7 +1175,9 @@ check('modal + publisher load the mirror provider from mirror_settings', () => {
   assert.ok(publisherSrc.includes('loadMirrorProvider'), 'publisher wrapper must load the provider');
   assert.ok(publisherSrc.includes('getCompleteProviderUrls'), 'publisher must read per-provider URLs');
   assert.ok(publisherSrc.includes('buildDailymotionEmbedUrl'), 'publisher must build the DM embed URL');
-  assert.ok(publisherSrc.includes('primaryProvider: mirrorPrimaryProvider'), 'publisher must pass primaryProvider');
+  // 2026-12-09: the portal default is always YouTube, so the publisher
+  // resolves with primaryProvider 'youtube' regardless of Settings.
+  assert.ok(publisherSrc.includes("primaryProvider: 'youtube'"), 'publisher defaults portal url to YouTube');
 });
 
 // --- 11. Telegram upload status (TG-APP-STATUS, 2026-12-06) --------------

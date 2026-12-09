@@ -420,6 +420,51 @@ service cloud.firestore {
         && existing().ownerUid == request.auth.uid;
     }
 
+    // Explicit "upload to YouTube now" requests (2026-12-09) — the
+    // recordings-library upload button writes ONE queue doc per
+    // recording: mirror_upload_requests/{grainId} =
+    //   { ownerUid, grainRecordingId, provider: 'youtube',
+    //     status: 'pending', title, startDatetime, durationSeconds,
+    //     requestedAt, updatedAt }.
+    // The grain-youtube-mirror runner (Admin SDK, bypasses rules)
+    // reads pending requests each run, forces provider=youtube for
+    // those recordings only, and marks them done (status/result/
+    // completedAt are runner-owned). The client may therefore only
+    // create or refresh a PENDING youtube request with pinned fields;
+    // the diff guard on update means it can never add/change/delete
+    // the runner-owned completion fields, and it can never mark a
+    // request done itself. Owner-only get-by-id (the app checks the
+    // visible page's recordings), no list, no delete — a consumed
+    // request stays as the audit trail and a re-tap refreshes it.
+    match /mirror_upload_requests/{grainId} {
+      allow get: if isSignedIn()
+        && existing().ownerUid == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(grainId)
+        && incoming().keys().hasOnly(['ownerUid', 'grainRecordingId', 'provider', 'status', 'title', 'startDatetime', 'durationSeconds', 'requestedAt', 'updatedAt'])
+        && incoming().ownerUid == request.auth.uid
+        && incoming().grainRecordingId == grainId
+        && incoming().provider == 'youtube'
+        && incoming().status == 'pending'
+        && incoming().title is string && incoming().title.size() <= 300
+        && incoming().startDatetime is string && incoming().startDatetime.size() <= 64
+        && incoming().durationSeconds is number;
+
+      allow update: if isSignedIn()
+        && isValidId(grainId)
+        && incoming().keys().hasOnly(['ownerUid', 'grainRecordingId', 'provider', 'status', 'title', 'startDatetime', 'durationSeconds', 'requestedAt', 'updatedAt', 'completedAt', 'result'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerUid', 'grainRecordingId', 'provider', 'status', 'title', 'startDatetime', 'durationSeconds', 'requestedAt', 'updatedAt'])
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().grainRecordingId == grainId
+        && incoming().provider == 'youtube'
+        && incoming().status == 'pending'
+        && incoming().title is string && incoming().title.size() <= 300
+        && incoming().startDatetime is string && incoming().startDatetime.size() <= 64
+        && incoming().durationSeconds is number;
+    }
+
     // Telegram (Server 3, 2026-12-06): per-group channel records —
     // invite links are read server-side only (expressApp.ts via the
     // Admin SDK, which bypasses rules); clients (teacher app / portal)
