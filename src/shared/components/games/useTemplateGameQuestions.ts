@@ -74,6 +74,29 @@ export function decideTemplateGameEnd(accuracy: number): TemplateGameEndOutcome 
   return { passed, showVictory: passed };
 }
 
+/**
+ * S7-60: true maximum score for the streak arcade games (BalloonPop,
+ * WhackAMole), where the k-th consecutive correct answer earns
+ * 100 + 25k points. The old fixed cap (items * 150) was exceeded by any
+ * streak above 2, so best-score stats could pass 100%.
+ */
+export function computeStreakArcadeMaxScore(questionCount: number): number {
+  const n = Math.max(0, Math.floor(questionCount) || 0);
+  return n * 100 + 25 * ((n * (n + 1)) / 2);
+}
+
+/**
+ * S7-60: true maximum score for WordNinja, where the k-th consecutive
+ * correct slice earns 20 * min(4, k) points (old cap items * 40 was
+ * exceeded from the third combo slice on).
+ */
+export function computeWordNinjaMaxScore(questionCount: number): number {
+  const n = Math.max(0, Math.floor(questionCount) || 0);
+  let total = 0;
+  for (let k = 1; k <= n; k++) total += 20 * Math.min(4, k);
+  return total;
+}
+
 export interface TemplateQuestion {
   id: string;
   prompt: string;
@@ -192,10 +215,12 @@ export function useTemplateGameSession(
     );
 
     return deck.map((item, idx) => {
+      // S7-59: target + 3 distractors = 4 options, matching the dynamic
+      // pool questions (was 5 options here, 4 there).
       const choiceItems = getDistractorChoices(
         item,
         distractorPool.length >= deck.length ? distractorPool : deck,
-        4,
+        3,
         createSeededRandom(`${sessionSeed}-q${idx}`)
       );
       return {

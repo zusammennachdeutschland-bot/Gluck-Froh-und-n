@@ -96,8 +96,8 @@ export function runMergeEngineTests(): { passed: boolean; log: string[] } {
   };
   const mergedSettings = mergeTeacherSettings(localSettings, remoteSettings);
   assert.equal(mergedSettings.profile.displayName, 'Herr Ali Updated');
-  assert.equal(mergedSettings.profile.schoolSettings?.teachers?.length, 2);
-  log.push('[PASS] mergeTeacherSettings merges nested schoolSettings arrays by ID without wiping fallback items');
+  assert.equal(mergedSettings.profile.schoolSettings?.teachers?.length, 1); // S7-47 winner-takes-all: deletion no longer resurrects
+  log.push('[PASS] mergeTeacherSettings winner-takes-all for school arrays (S7-47)');
 
   // 6. Intentional status progression and reversion back to 'scheduled' sync across devices
   const completedBase = stampFieldTimestamps(

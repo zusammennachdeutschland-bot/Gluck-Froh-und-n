@@ -14,7 +14,11 @@ import {
   getLocalizedGrammarField,
   inferSetKind
 } from './grammarEngine';
-import { getItemPromptText, getSetPlayableItems } from './lernstudioVocabularyAdapter';
+import {
+  getItemPromptText,
+  getSetPlayableItems,
+  isValidMeaningDistractor
+} from './lernstudioVocabularyAdapter';
 import {
   ALL_VERBS,
   buildVerbConjugationExercise,
@@ -427,6 +431,31 @@ export function cleanGermanNoun(german: string): string {
   return german.replace(/^(der|die|das)\s+/i, '').trim();
 }
 
+/**
+ * S7-52: chunk a full example sentence into at most `maxBlocks`
+ * contiguous blocks for the sentence builder. The old code took only the
+ * first 4 WORDS, teaching a truncated fragment as the correct sentence.
+ * Blocks joined with spaces always reproduce the original sentence.
+ */
+export function chunkSentenceIntoBlocks(
+  sentence: string,
+  maxBlocks: number = 4
+): string[] {
+  const words = String(sentence || '').trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  const blockCount = Math.max(1, Math.min(maxBlocks, words.length));
+  const blocks: string[] = [];
+  let start = 0;
+  for (let b = 0; b < blockCount; b++) {
+    const remainingWords = words.length - start;
+    const remainingBlocks = blockCount - b;
+    const size = Math.ceil(remainingWords / remainingBlocks);
+    blocks.push(words.slice(start, start + size).join(' '));
+    start += size;
+  }
+  return blocks.filter(Boolean);
+}
+
 function buildUniqueDistractors(
   correctValue: string,
   candidatePool: string[],
@@ -604,7 +633,6 @@ export function buildDynamicQuestionPool(
   }
 
   // Fallback German/Arabic banks for small sets (< 4 items) so MCQ distractors stay valid
-  const fallbackGermanVerbs = ALL_VERBS.slice(0, 20).map((v) => v.infinitive);
   const fallbackArabicVerbs = ALL_VERBS.slice(0, 20).map((v) => v.arabic);
 
   const verbEntriesInSet: VerbEntry[] = items
@@ -705,14 +733,28 @@ export function buildDynamicQuestionPool(
     // C) Multiple Choice: Translation to German (needs a real meaning;
     // without one the prompt would be the German answer itself)
     if (itemTrans && (modeFilter === 'mixed' || modeFilter === 'ar_to_de')) {
+      // S7-54: exclude synonyms (same meaning as the target) — deduping
+      // by German text alone offered a second correct-looking option.
       const otherGerman = seededShuffle(
-        items.filter((it) => it.id !== item.id).map((it) => it.german),
+        items
+          .filter((it) => isValidMeaningDistractor(item, it, safeLang))
+          .map((it) => it.german),
         rng
       );
+      const meaningKey = itemTrans.trim().toLowerCase();
+      const verbFallback = itemIsVerb
+        ? ALL_VERBS.slice(0, 20)
+            .filter(
+              (v) =>
+                v.arabic.trim().toLowerCase() !== meaningKey &&
+                String(v.english || '').trim().toLowerCase() !== meaningKey
+            )
+            .map((v) => v.infinitive)
+        : [];
       const distractors = buildUniqueDistractors(
         item.german,
         otherGerman,
-        itemIsVerb ? fallbackGermanVerbs : [],
+        verbFallback,
         3
       );
       const mcOptions = seededShuffle([item.german, ...distractors], rng);
@@ -836,9 +878,11 @@ export function buildDynamicQuestionPool(
       if (item.sentence4Elements && item.sentence4Elements.length === 4) {
         sentencePieces = [...item.sentence4Elements];
       } else if (item.exampleSentenceGerman) {
-        const parts = item.exampleSentenceGerman.split(' ').filter(Boolean);
-        if (parts.length >= 3) {
-          sentencePieces = parts.slice(0, 4);
+        // S7-52: chunk the WHOLE sentence into <=4 blocks; never teach
+        // the first 4 words as if they were the complete sentence.
+        const blocks = chunkSentenceIntoBlocks(item.exampleSentenceGerman, 4);
+        if (blocks.length >= 3) {
+          sentencePieces = blocks;
         }
       }
 

@@ -6,7 +6,11 @@ import {
   LernstudioGameCompletionPayload
 } from '../../../types/lernstudio';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
-import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
+import {
+  computeStreakArcadeMaxScore,
+  computeTemplateGameAccuracy,
+  decideTemplateGameEnd
+} from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import {
@@ -118,6 +122,10 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
   const completedRef = useRef(false);
   const correctRef = useRef(0);
   const wrongRef = useRef(0);
+  // S7-62: synchronous guards — state closures lag a render behind a fast
+  // double-tap, so popped/streak/advance locks live in refs.
+  const streakRef = useRef(0);
+  const advanceLockRef = useRef(false);
   const [poppedBurst, setPoppedBurst] = useState<{ x: number; y: number; text: string; correct: boolean } | null>(null);
   const { particles, popups, triggerCorrect, triggerWrong, triggerVictory } = useGameEffects();
 
@@ -147,7 +155,7 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
     onGameComplete({
       gameMode: 'balloon_pop',
       score: finalScore,
-      maxScore: items.length * 150,
+      maxScore: computeStreakArcadeMaxScore(items.length),
       accuracy,
       passed,
       difficulty
@@ -254,7 +262,12 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
 
   // Handle Popping
   const handlePopBalloon = (balloon: Balloon) => {
-    if (balloon.popped || isGameOver || isVictory || !targetItem) return;
+    // S7-62: re-check popped in the ref (updated synchronously on pop);
+    // the render-closure balloon object still says popped:false on a
+    // double-tap before React commits, double-counting score/lives and
+    // scheduling two advance timers that skip a word.
+    const liveBalloon = balloonsRef.current.find((b) => b.id === balloon.id);
+    if (!liveBalloon || liveBalloon.popped || advanceLockRef.current || isGameOver || isVictory || !targetItem) return;
 
     const isCorrect = isArticleMode && balloon.article
       ? balloon.article === targetItem.article
@@ -284,9 +297,11 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
       }
       if (gameConfig?.enableAudio !== false) speakGermanText(balloon.item.german);
 
-      const nextStreak = streak + 1;
+      advanceLockRef.current = true;
+      const nextStreak = streakRef.current + 1;
+      streakRef.current = nextStreak;
       const points = 100 + nextStreak * 25;
-      const nextScore = score + points;
+      const nextScore = scoreRef.current + points;
       scoreRef.current = nextScore;
       setScore(nextScore);
       setStreak(nextStreak);
@@ -308,6 +323,7 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
       } else {
         timeoutsRef.current.push(
           setTimeout(() => {
+            advanceLockRef.current = false;
             setTargetIndex((prev) => prev + 1);
           }, 1600)
         );
@@ -317,6 +333,7 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
       if (gameConfig?.enableSoundFx !== false) playLernstudioSound('wrong');
       triggerWrong(balloon.xPercent, balloon.yPercent);
       if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('try_again');
+      streakRef.current = 0;
       setStreak(0);
       const nextL = Math.max(0, livesRef.current - 1);
       livesRef.current = nextL;
@@ -339,6 +356,8 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
     setWaveRev(0);
     setScore(0);
     scoreRef.current = 0;
+    streakRef.current = 0;
+    advanceLockRef.current = false;
     setStreak(0);
     setLives(maxLives);
     livesRef.current = maxLives;

@@ -2,7 +2,7 @@ import { Lesson, Student, TeacherProfile, Group } from '../types';
 import { getTeacherArabicName, getTeacherEnglishName } from './teacherUtils';
 import { formatTimeDisplay, parseLocalDate, getLocalDateStr, formatLocalDate } from './timeUtils';
 import { isLikelyFemaleStudent } from './genderUtils';
-import { resolveTaughtTodayTopic, resolveReportHomework, resolvePreviousHomeworkStatusText, resolveStudentReportAttendance, isEffectivelyOnlineLesson } from './lessonUtils';
+import { resolveTaughtTodayTopic, resolveReportHomework, resolvePreviousHomeworkStatusText, resolveStudentReportAttendance, isEffectivelyOnlineLesson, normalizeTime } from './lessonUtils';
 import { getCairoHour, getTimeBasedGreeting } from './greetingUtils';
 import { resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from './phoneUtils';
 import { DuePaymentCycle } from './paymentUtils';
@@ -1363,7 +1363,8 @@ export function getLessonStartMs(lesson: Pick<Lesson, 'date' | 'time'>): number 
   try {
     const d = parseLocalDate(lesson.date);
     if (Number.isNaN(d.getTime())) return null;
-    const timeToken = (lesson.time || '').split('-')[0].trim();
+    // S7-6: normalize first so '5:00 م' / '5:00 PM' read as 17:00, not 05:00.
+    const timeToken = normalizeTime((lesson.time || '').split('-')[0].trim());
     const m = timeToken.match(/(\d{1,2}):(\d{2})/);
     if (!m) return null;
     d.setHours(parseInt(m[1], 10), parseInt(m[2], 10), 0, 0);
@@ -1495,6 +1496,88 @@ export function isMorningReminderSent(
   const rec = map[parentKey];
   if (!rec) return { isSent: false };
   return { isSent: true, time: rec.time, studentIds: rec.studentIds };
+}
+
+
+/**
+ * S7-3: queue reset must clear the sent-marker stores the reopened queue
+ * re-derives its state from — clearing only gluck_queue_* progress made
+ * reset evaporate on close/reopen. Morning variant: drop the given
+ * students from that date's morning records (a merged sibling record
+ * survives for siblings not in the reset queue).
+ */
+export function clearMorningSentForStudents(studentIds: string[], dateStr: string): void {
+  const ids = new Set(studentIds || []);
+  if (ids.size === 0 || !dateStr) return;
+  try {
+    const key = `gluck_morning_date_${dateStr}`;
+    const raw = localStorage.getItem(key);
+    if (!raw) return;
+    const map: Record<string, MorningSentRecord> = JSON.parse(raw);
+    let changed = false;
+    for (const [parentKey, rec] of Object.entries(map)) {
+      const remaining = (rec.studentIds || []).filter(id => !ids.has(id));
+      if (remaining.length !== (rec.studentIds || []).length) {
+        changed = true;
+        if (remaining.length === 0) delete map[parentKey];
+        else map[parentKey] = { ...rec, studentIds: remaining };
+      }
+    }
+    if (!changed) return;
+    if (Object.keys(map).length === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(map));
+  } catch {}
+}
+
+/**
+ * S7-3: report-queue variant — remove each (student, lesson, date) entry
+ * from every dispatch index recordStudentReportDispatched writes
+ * (direct student+date key, date index, lesson index, lesson queue
+ * progress). Other students/lessons on the same date are untouched.
+ */
+export function clearReportDispatchedForStudents(
+  entries: Array<{ studentId: string; lessonId?: string; dateStr: string }>
+): void {
+  for (const { studentId, lessonId, dateStr } of entries || []) {
+    if (!studentId || !dateStr) continue;
+    try {
+      const directKey = `gluck_dispatched_student_${studentId}_${dateStr}`;
+      const directRaw = localStorage.getItem(directKey);
+      if (directRaw) {
+        const rec: DispatchedRecord = JSON.parse(directRaw);
+        if (!lessonId || !rec.lessonId || rec.lessonId === lessonId) localStorage.removeItem(directKey);
+      }
+      const dateKey = `gluck_date_dispatched_${dateStr}`;
+      const dateRaw = localStorage.getItem(dateKey);
+      if (dateRaw) {
+        const dateMap: Record<string, DispatchedRecord> = JSON.parse(dateRaw);
+        delete dateMap[dateDispatchedKey(studentId, lessonId)];
+        if (!lessonId) {
+          for (const k of Object.keys(dateMap)) if (k.startsWith(`${studentId}::`)) delete dateMap[k];
+        } else if (dateMap[studentId] && (!dateMap[studentId].lessonId || dateMap[studentId].lessonId === lessonId)) {
+          delete dateMap[studentId];
+        }
+        if (Object.keys(dateMap).length === 0) localStorage.removeItem(dateKey);
+        else localStorage.setItem(dateKey, JSON.stringify(dateMap));
+      }
+      if (lessonId) {
+        const lessonKey = `gluck_lesson_dispatched_${lessonId}`;
+        const lessonRaw = localStorage.getItem(lessonKey);
+        if (lessonRaw) {
+          const lessonMap: Record<string, DispatchedRecord> = JSON.parse(lessonRaw);
+          delete lessonMap[studentId];
+          if (Object.keys(lessonMap).length === 0) localStorage.removeItem(lessonKey);
+          else localStorage.setItem(lessonKey, JSON.stringify(lessonMap));
+        }
+        const qState = getSavedQueueProgress(lessonId);
+        if (qState.sentStudentIds.includes(studentId)) {
+          qState.sentStudentIds = qState.sentStudentIds.filter(id => id !== studentId);
+          delete qState.timestamps[studentId];
+          saveQueueProgress(lessonId, qState);
+        }
+      }
+    } catch {}
+  }
 }
 
 // ============================================================================

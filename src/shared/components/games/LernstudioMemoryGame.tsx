@@ -67,6 +67,11 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
 
   const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const reportedRef = useRef(false);
+  // S7-62: synchronous mirrors of cards/flippedCards. The render-closure
+  // state lags a fast double-tap: tapping one card twice judged it as a
+  // pair with itself, and a third tap could strand a flipped card.
+  const cardsRef = useRef<MemoryCard[]>(cards);
+  const flippedCardsRef = useRef<MemoryCard[]>([]);
 
   useEffect(() => {
     return () => {
@@ -124,14 +129,26 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
   }, [cards, soundEnabled, triggerVictory, onGameComplete, movesCount, timerSeconds, difficulty]);
 
   const handleCardClick = (card: MemoryCard) => {
-    if (card.isFlipped || card.isMatched || flippedCards.length >= 2) return;
+    const liveCard = cardsRef.current.find((c) => c.id === card.id) || card;
+    if (
+      liveCard.isFlipped ||
+      liveCard.isMatched ||
+      flippedCardsRef.current.length >= 2 ||
+      flippedCardsRef.current.some((c) => c.id === card.id)
+    ) {
+      return;
+    }
 
     if (soundEnabled) playLernstudioSound('card_flip');
 
-    const updatedCards = cards.map((c) => (c.id === card.id ? { ...c, isFlipped: true } : c));
+    const updatedCards = cardsRef.current.map((c) =>
+      c.id === card.id ? { ...c, isFlipped: true } : c
+    );
+    cardsRef.current = updatedCards;
     setCards(updatedCards);
 
-    const newFlipped = [...flippedCards, card];
+    const newFlipped = [...flippedCardsRef.current, liveCard];
+    flippedCardsRef.current = newFlipped;
     setFlippedCards(newFlipped);
 
     if (newFlipped.length === 2) {
@@ -145,11 +162,11 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
         }
         triggerCorrect(100, 'Paar gefunden!');
         const tid = setTimeout(() => {
-          setCards((prev) =>
-            prev.map((c) =>
-              c.pairId === first.pairId ? { ...c, isMatched: true, isFlipped: true } : c
-            )
+          cardsRef.current = cardsRef.current.map((c) =>
+            c.pairId === first.pairId ? { ...c, isMatched: true, isFlipped: true } : c
           );
+          setCards(cardsRef.current);
+          flippedCardsRef.current = [];
           setFlippedCards([]);
         }, 450);
         timeoutsRef.current.push(tid);
@@ -157,11 +174,11 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
         const tid = setTimeout(() => {
           if (soundEnabled) playLernstudioSound('wrong');
           triggerWrong();
-          setCards((prev) =>
-            prev.map((c) =>
-              c.id === first.id || c.id === second.id ? { ...c, isFlipped: false } : c
-            )
+          cardsRef.current = cardsRef.current.map((c) =>
+            c.id === first.id || c.id === second.id ? { ...c, isFlipped: false } : c
           );
+          setCards(cardsRef.current);
+          flippedCardsRef.current = [];
           setFlippedCards([]);
         }, 950);
         timeoutsRef.current.push(tid);
@@ -177,7 +194,12 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
       const nextSeed = Date.now();
       setSessionSeed(nextSeed);
       setCardsCount(newPairCount);
-      setCards(generateMemoryCardsForSet(set, newPairCount, language, createSeededRandom(nextSeed)));
+      const freshCards = generateMemoryCardsForSet(
+        set, newPairCount, language, createSeededRandom(nextSeed)
+      );
+      cardsRef.current = freshCards;
+      flippedCardsRef.current = [];
+      setCards(freshCards);
       setFlippedCards([]);
       setMovesCount(0);
       setTimerSeconds(0);

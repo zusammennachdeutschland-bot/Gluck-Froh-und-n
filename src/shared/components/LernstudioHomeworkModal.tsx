@@ -46,6 +46,8 @@ import {
   getLocalSubmissions,
   isHomeworkAutoClosedByDeadline,
   getHomeworkLastRefreshTimestamp,
+  deleteStudentHomeworkData,
+  getHomeworkLocalTruncationWarning,
   ArchivedAssignmentMeta,
   isBuiltinCurriculumSetId
 } from '../homeworkStorageSync';
@@ -55,6 +57,7 @@ import {
   getHomeworkAuthToken,
   signInTeacherWithGoogle
 } from '../firebaseCloudSync';
+import { inAppConfirm, inAppToast } from '../inAppDialog';
 import {
   ALL_VERBS,
   BUILTIN_VERB_GROUPS,
@@ -1503,6 +1506,29 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     setInspectingSubmission(sub);
   };
 
+  // S7-36: teacher-requested erasure of one student's data for this
+  // assignment (server tombstone prevents resurrection from other devices).
+  const handleDeleteStudentData = async (sub: HomeworkSubmission) => {
+    if (!sub.studentId && !sub.participantId) return;
+    if (!(await inAppConfirm(`حذف بيانات ${sub.studentName} في هذا الواجب نهائياً من السيرفر وهذا الجهاز؟`))) return;
+    const res = await deleteStudentHomeworkData({
+      assignmentId: sub.assignmentId,
+      studentId: sub.studentId,
+      participantId: sub.participantId
+    });
+    if (!res.success) {
+      inAppToast(res.error || 'تعذر حذف بيانات الطالب');
+      return;
+    }
+    await loadAllAssignments(true, { silent: true });
+    if (selectedDetails?.assignment?.id) {
+      const d = await fetchAssignmentDetailsWithSync(
+        selectedDetails.assignment.id, studentsRef.current, selectedDetails.assignment, { limit: 100 }
+      );
+      if (d) setSelectedDetails(d);
+    }
+  };
+
   const handleDeleteAssignment = async () => {
     if (!deleteConfirmHw) return;
     setIsDeleting(true);
@@ -1765,6 +1791,12 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
               <RefreshCw className={`w-3 h-3 ${flushingPending ? 'animate-spin' : ''}`} />
               <span>{flushingPending ? 'جاري المزامنة...' : 'إعادة محاولة المزامنة'}</span>
             </button>
+          </div>
+        )}
+
+        {getHomeworkLocalTruncationWarning() && (
+          <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-500/20 text-xs font-bold text-amber-700 dark:text-amber-300">
+            ⚠ {getHomeworkLocalTruncationWarning()}
           </div>
         )}
 
@@ -3710,6 +3742,17 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                     <Eye className="w-3.5 h-3.5 text-primary" />
                                     <span>تفاصيل الإجابات</span>
                                   </button>
+                                  {(sub.studentId || sub.participantId) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteStudentData(sub)}
+                                      className="p-1.5 rounded-lg text-text-muted hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                                      title="حذف بيانات هذا الطالب في الواجب"
+                                      aria-label="حذف بيانات هذا الطالب في الواجب"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                 </div>
                               </div>
                             );

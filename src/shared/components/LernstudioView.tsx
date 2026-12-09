@@ -60,6 +60,7 @@ import {
   stagesForBookInGrade
 } from '../seriesMeta';
 import { BACK_STEP_EVENT } from '../backNavigation';
+import { inAppConfirm } from '../inAppDialog';
 
 /** Standalone Herr Abdul-rahman course portal — opened in the browser, never embedded (in-app course removed 2026-12-04). */
 const COURSE_PORTAL_URL = 'https://herr-abdul-rahman.vercel.app';
@@ -2604,8 +2605,8 @@ export const LernstudioView: React.FC<Props> = ({
 
                               <button
                                 type="button"
-                                onClick={() => {
-                                  if (window.confirm(language === 'ar' ? `هل أنت متأكد من حذف مجموعة (${set.title})؟` : `Delete set (${set.title})?`)) {
+                                onClick={async () => {
+                                  if (await inAppConfirm(language === 'ar' ? `هل أنت متأكد من حذف مجموعة (${set.title})؟` : `Delete set (${set.title})?`)) {
                                     handleDeleteSetLocal(set.id);
                                   }
                                 }}
@@ -3302,8 +3303,8 @@ export const LernstudioView: React.FC<Props> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                if (window.confirm(language === 'ar' ? `حذف مجموعة الأفعال (${grp.titleAr})؟` : `Delete (${grp.titleDe})?`)) {
+                              onClick={async () => {
+                                if (await inAppConfirm(language === 'ar' ? `حذف مجموعة الأفعال (${grp.titleAr})؟` : `Delete (${grp.titleDe})?`)) {
                                   handleDeleteSetLocal(grp.id);
                                 }
                               }}

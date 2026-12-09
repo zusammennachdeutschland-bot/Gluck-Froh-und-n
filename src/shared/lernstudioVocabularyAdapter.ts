@@ -90,6 +90,66 @@ export function getItemPromptText(
 }
 
 /**
+ * S7-54: a distractor for a meaning->German question must differ from the
+ * target in German text AND in meaning. Deduping by German text alone let
+ * a synonym (different German word, same Arabic meaning) appear as a
+ * second correct-looking option that was judged wrong. Same rule the
+ * teach page applies via isValidTeachDistractor, shared here so the
+ * question adapter, GameRunner and ClassroomBoard cannot drift apart.
+ */
+export function isValidMeaningDistractor(
+  target: Partial<LernstudioItem> | null | undefined,
+  candidate: Partial<LernstudioItem> | null | undefined,
+  language: string = 'ar'
+): boolean {
+  if (!target || !candidate) return false;
+  if (candidate.id && target.id && candidate.id === target.id) return false;
+  if (
+    normalizeChoiceText(candidate.german) ===
+    normalizeChoiceText(target.german)
+  ) {
+    return false;
+  }
+  const targetMeaning = normalizeChoiceText(getItemPromptText(target, language));
+  if (
+    targetMeaning &&
+    normalizeChoiceText(getItemPromptText(candidate, language)) === targetMeaning
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * S7-58: partition set-editor items for saving. An item with a German word
+ * and an English meaning (but no Arabic) is KEPT — imported English-only
+ * sets used to lose every item silently on save. Only items with no
+ * German word, or with neither Arabic nor English meaning, are dropped,
+ * and the caller warns with `droppedCount` before saving.
+ */
+export function partitionSaveableSetItems(items: LernstudioItem[]): {
+  validItems: LernstudioItem[];
+  droppedCount: number;
+  englishOnlyCount: number;
+} {
+  const validItems: LernstudioItem[] = [];
+  let droppedCount = 0;
+  let englishOnlyCount = 0;
+  for (const item of Array.isArray(items) ? items : []) {
+    const hasGerman = Boolean(item?.german?.trim());
+    const hasArabic = Boolean(item?.arabic?.trim());
+    const hasEnglish = Boolean(item?.english?.trim());
+    if (!hasGerman || (!hasArabic && !hasEnglish)) {
+      droppedCount += 1;
+      continue;
+    }
+    if (!hasArabic && hasEnglish) englishOnlyCount += 1;
+    validItems.push(item);
+  }
+  return { validItems, droppedCount, englishOnlyCount };
+}
+
+/**
  * Builds a deterministic session deck of `count` items using a seeded PRNG.
  * No item is repeated within a pass until all available items have been used.
  */

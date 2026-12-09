@@ -513,17 +513,79 @@ export function buildVerbSentenceGapExercise(
   }
 
   if (!matchedCore || matchedIndex === -1) {
-    // Graceful fallback using 3rd-person singular form
+    // S7-53: no Präsens form appears in the example sentence (past tense,
+    // modal + infinitive, irregular stem change, …). The old fallback
+    // printed the WHOLE unblanked sentence plus a blank, handing over the
+    // correct form inside the prompt. Instead: blank a stem-matching
+    // token of the sentence when one exists (spielte/ging-style forms),
+    // otherwise fall back to a synthetic blank sentence that never shows
+    // the original sentence or the answer.
     const fallbackCore = extractFiniteCore(verb.praesens.er_sie_es, verb);
-    const answer =
-      verb.isSeparable && verb.separablePrefix
-        ? `${fallbackCore} ... ${verb.separablePrefix}`
-        : fallbackCore;
+    const infinitiveCore =
+      verb.isSeparable && verb.separablePrefix &&
+      verb.infinitive.toLowerCase().startsWith(verb.separablePrefix.toLowerCase())
+        ? verb.infinitive.slice(verb.separablePrefix.length)
+        : verb.infinitive;
+    const stem = infinitiveCore.replace(/(en|n)$/i, '').toLowerCase();
+    let stemToken = '';
+    let stemIndex = -1;
+    if (stem.length >= 3) {
+      const tokenRe = /[A-Za-zÄÖÜäöüß]+/g;
+      let m: RegExpExecArray | null;
+      while ((m = tokenRe.exec(sentence)) !== null) {
+        const token = m[0];
+        const lower = token.toLowerCase();
+        if (verb.isSeparable && lower === verb.separablePrefix?.toLowerCase()) continue;
+        const stemForm = new RegExp(
+          `^(ge)?${escapeRegex(stem)}(e|st|t|en|te|test|ten|tet|end)?$`,
+          'i'
+        );
+        if (lower === verb.infinitive.toLowerCase() || stemForm.test(lower)) {
+          stemToken = token;
+          stemIndex = m.index;
+          break;
+        }
+      }
+    }
+
+    let sentenceWithBlank: string;
+    let answer: string;
+    let finiteVerbCore: string;
+    if (stemToken && stemIndex >= 0) {
+      let blanked =
+        sentence.slice(0, stemIndex) +
+        '______' +
+        sentence.slice(stemIndex + stemToken.length);
+      answer = stemToken;
+      finiteVerbCore = stemToken;
+      if (verb.isSeparable && verb.separablePrefix) {
+        const prefixRe = new RegExp(
+          `(^|[^A-Za-zÄÖÜäöüß])(${escapeRegex(verb.separablePrefix)})(?=$|[^A-Za-zÄÖÜäöüß])`,
+          'i'
+        );
+        const pm = prefixRe.exec(blanked);
+        if (pm) {
+          const pIdx = pm.index + pm[1].length;
+          blanked =
+            blanked.slice(0, pIdx) + '______' + blanked.slice(pIdx + pm[2].length);
+          answer = `${stemToken} ... ${pm[2]}`;
+        }
+      }
+      sentenceWithBlank = `${blanked} (${verb.infinitive})`;
+    } else {
+      answer =
+        verb.isSeparable && verb.separablePrefix
+          ? `${fallbackCore} ... ${verb.separablePrefix}`
+          : fallbackCore;
+      finiteVerbCore = fallbackCore;
+      sentenceWithBlank = `Er/Sie ______ (${verb.infinitive})`;
+    }
+
     const rawOptions = Array.from(
       new Set(
         (Object.values(verb.praesens) as string[]).map((f) => {
           const c = extractFiniteCore(f, verb);
-          return verb.isSeparable && verb.separablePrefix
+          return verb.isSeparable && verb.separablePrefix && answer.includes('...')
             ? `${c} ... ${verb.separablePrefix}`
             : c;
         })
@@ -535,7 +597,9 @@ export function buildVerbSentenceGapExercise(
       if (cand && cand.id !== verb.id) {
         const cCore = extractFiniteCore(cand.praesens.er_sie_es, cand);
         const opt =
-          cand.isSeparable && cand.separablePrefix ? `${cCore} ... ${cand.separablePrefix}` : cCore;
+          verb.isSeparable && verb.separablePrefix && answer.includes('...')
+            ? `${cCore} ... ${verb.separablePrefix}`
+            : cCore;
         if (opt.toLowerCase() !== answer.toLowerCase() && !distractors.includes(opt)) {
           distractors.push(opt);
         }
@@ -549,9 +613,9 @@ export function buildVerbSentenceGapExercise(
       arabic: verb.arabic,
       sentenceOriginal: sentence,
       sentenceArabic: verb.exampleArabic,
-      sentenceWithBlank: `${sentence} — ______ (${verb.infinitive})`,
+      sentenceWithBlank,
       correctAnswer: answer,
-      finiteVerbCore: fallbackCore,
+      finiteVerbCore,
       isSeparable: verb.isSeparable,
       separablePrefix: verb.separablePrefix,
       options: shuffleArray([answer, ...distractors.slice(0, 3)])

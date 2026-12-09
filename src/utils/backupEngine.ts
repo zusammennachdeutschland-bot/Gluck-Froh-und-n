@@ -253,7 +253,16 @@ export async function encryptBackupData(dataObj: any, password?: string): Promis
   combined.set(iv, salt.length);
   combined.set(new Uint8Array(encryptedBuffer), salt.length + iv.length);
 
-  return btoa(String.fromCharCode(...combined));
+  // S7-41: chunked base64 — spreading the whole ciphertext into
+  // String.fromCharCode throws RangeError on real-sized workspaces.
+  // The output is byte-identical plain base64 of salt|iv|ciphertext,
+  // so existing encrypted backups decrypt unchanged (and vice versa).
+  let binary = '';
+  const CHUNK_SIZE = 0x8000; // 32 KB
+  for (let i = 0; i < combined.length; i += CHUNK_SIZE) {
+    binary += String.fromCharCode(...combined.subarray(i, i + CHUNK_SIZE));
+  }
+  return btoa(binary);
 }
 
 // Helper: Decrypt string using Web Crypto API, or fallback to legacy Salted XOR + Base64 with warning

@@ -1263,10 +1263,12 @@ async function runTests() {
       setSnapshot: { id: 's1', title: 'Set 1', items: [] }
     };
 
-    // Exactly 14 days after due date -> still open
+    // S7-34: an explicit deadline is a hard close (Africa/Cairo end of
+    // day); the +14d grace applies to dueDate only. 14 days after the
+    // deadline it is long closed.
     const exactly14DaysMs = dueMs + 14 * 24 * 60 * 60 * 1000;
-    assert.equal(isHomeworkAutoClosedAfterDueDate(hwBase, exactly14DaysMs), false);
-    assert.equal(isHomeworkAssignmentOpenForStudents(hwBase, exactly14DaysMs), true);
+    assert.equal(isHomeworkAutoClosedAfterDueDate(hwBase, exactly14DaysMs), true);
+    assert.equal(isHomeworkAssignmentOpenForStudents(hwBase, exactly14DaysMs), false);
 
     // 14 days + 1 ms after due date -> auto-closed!
     const after14DaysMs = dueMs + 14 * 24 * 60 * 60 * 1000 + 1;
@@ -1289,7 +1291,7 @@ async function runTests() {
   {
     const dueIso = '2026-11-01T12:00:00.000Z';
     const dueMs = Date.parse(dueIso);
-    const autoCloseAtMs = dueMs + 14 * 24 * 60 * 60 * 1000;
+    const autoCloseAtMs = dueMs; // S7-34: full-ISO deadline is a hard close as-is
     const hwBase: any = {
       id: 'hw_m34',
       title: 'Test Homework',
@@ -1307,7 +1309,7 @@ async function runTests() {
     };
 
     // The shared instant: due + 14 days.
-    assert.equal(getHomeworkAutoCloseAtMs(hwBase), autoCloseAtMs, 'M34: auto-close instant is due + 14 days');
+    assert.equal(getHomeworkAutoCloseAtMs(hwBase), autoCloseAtMs, 'M34/S7-34: auto-close instant is the hard deadline');
     assert.equal(getHomeworkAutoCloseAtMs({} as any), null, 'M34: no due date -> no auto-close instant');
 
     // Reopened AFTER the auto-close moment (the teacher's reopen just now,
@@ -1326,7 +1328,7 @@ async function runTests() {
       ...hwBase,
       isActive: true,
       status: 'active',
-      manualReopenedAt: dueMs + 24 * 60 * 60 * 1000
+      manualReopenedAt: dueMs - 24 * 60 * 60 * 1000
     });
     assert.equal(staleReopen.isActive, false, 'M34: a reopen stamped before the auto-close moment does not exempt it');
     assert.equal(staleReopen.status, 'closed', 'M34: stale reopen still auto-closes');
@@ -1849,7 +1851,7 @@ async function runTests() {
     );
     // BB-4: the 6s startup grace and the double-tap-to-minimize on Home are
     // unchanged (back on Home with nothing open still needs two taps).
-    assert.ok(appSrc.includes('appMountTimeRef.current < 6000'), 'startup grace period kept');
+    assert.ok(appSrc.includes('appMountTimeRef.current < 2000'), 'S7-76: 2s exit-only startup grace kept');
     assert.ok(appSrc.includes('CapacitorApp.minimizeApp()'), 'double-tap minimize on Home kept');
     // BB-5: the shared channel is a cancelable event; a view that steps
     // back prevents the default so App does nothing more.

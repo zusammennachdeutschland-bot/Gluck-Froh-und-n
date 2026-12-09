@@ -6,7 +6,11 @@ import {
   LernstudioGameCompletionPayload
 } from '../../../types/lernstudio';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
-import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
+import {
+  computeTemplateGameAccuracy,
+  computeWordNinjaMaxScore,
+  decideTemplateGameEnd
+} from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import {
@@ -118,6 +122,11 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
   // runs inside a setLives updater and must report the score as of THIS
   // slice, not the render closure's (possibly one slice stale) `score`.
   const scoreRef = useRef(0);
+  // S7-62: synchronous slice guards — fruit.isSliced/combo from the render
+  // closure lag a fast double-slice, double-counting score and attempts.
+  const slicedFruitIdsRef = useRef<Set<string>>(new Set());
+  const comboRef = useRef(0);
+  const advanceLockRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -267,7 +276,7 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
     onGameComplete({
       gameMode: 'word_ninja',
       score: finalScore,
-      maxScore: items.length * 40,
+      maxScore: computeWordNinjaMaxScore(items.length),
       accuracy,
       passed,
       difficulty
@@ -276,7 +285,16 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
 
   // Slash / Slice handler
   const handleSliceFruit = (fruit: FloatingFruit) => {
-    if (fruit.isSliced || isGameOver || isVictory) return;
+    if (
+      fruit.isSliced ||
+      slicedFruitIdsRef.current.has(fruit.id) ||
+      advanceLockRef.current ||
+      isGameOver ||
+      isVictory
+    ) {
+      return;
+    }
+    slicedFruitIdsRef.current.add(fruit.id);
 
     // Mark as sliced
     setFruits((prev) =>
@@ -286,6 +304,7 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
     if (fruit.isBomb) {
       wrongRef.current += 1;
       if (gameConfig?.enableSoundFx !== false) playLernstudioSound('powerup_boom');
+      comboRef.current = 0;
       setCombo(0);
       setLives((prev) => {
         const next = prev - 1;
@@ -309,12 +328,14 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
         speakGermanText(fruit.item.german);
       }
 
-      const nextCombo = combo + 1;
+      advanceLockRef.current = true;
+      const nextCombo = comboRef.current + 1;
+      comboRef.current = nextCombo;
       setCombo(nextCombo);
       setMaxCombo((prev) => Math.max(prev, nextCombo));
       const pointsAdded = 20 * Math.min(4, nextCombo);
       triggerScorePopup(`+${pointsAdded} 🥷`, fruit.x, Math.max(12, fruit.y - 8), 'positive');
-      const nextScore = score + pointsAdded;
+      const nextScore = scoreRef.current + pointsAdded;
       setScore(nextScore);
       scoreRef.current = nextScore;
 
@@ -336,6 +357,7 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
         }, 600);
       } else {
         safeTimeout(() => {
+          advanceLockRef.current = false;
           setCurrentTargetIndex((idx) => idx + 1);
         }, 500);
       }
@@ -343,6 +365,7 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
       wrongRef.current += 1;
       if (gameConfig?.enableSoundFx !== false) playLernstudioSound('wrong');
       if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('wrong');
+      comboRef.current = 0;
       setCombo(0);
     }
   };
@@ -354,6 +377,9 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
     correctRef.current = 0;
     wrongRef.current = 0;
     scoreRef.current = 0;
+    comboRef.current = 0;
+    slicedFruitIdsRef.current = new Set();
+    advanceLockRef.current = false;
     setSessionNonce((n) => n + 1);
     setCurrentTargetIndex(0);
     setScore(0);

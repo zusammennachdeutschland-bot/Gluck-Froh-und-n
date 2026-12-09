@@ -83,6 +83,13 @@ export interface HomeworkQuestionResponse {
   sentence?: string;
   isVerbQuestion?: boolean;
   exerciseId?: string;
+  itemId?: string;
+  expectedField?: string;
+  // S7-28: which letter(s) were missing, so the server can re-grade
+  // missing_letter/missing_two_letters from the set item instead of
+  // comparing the single letter against the masked/full word.
+  missingIndex?: number;
+  missingIndices?: number[];
   grammarType?: string;
   explanation?: string;
   pendingServerGrading?: boolean;

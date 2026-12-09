@@ -35,7 +35,7 @@ function runTabSwitchKeyframesAssertions(): void {
 
   // The wrapper class must still exist and still animate on tab switch.
   assert.ok(css.includes('.animate-tab-switch'), 'index.css must keep .animate-tab-switch');
-  const rule = (css.match(/\.animate-tab-switch\s*\{([^}]*)\}/) || [])[1] || '';
+  const rule = [...css.matchAll(/\.animate-tab-switch\s*\{([^}]*)\}/g)].map(m => m[1]).find(r => r.includes('tabSwitchIn')) || ''; // S7-74 reduced-motion override also matches
   assert.ok(rule.length > 0, '.animate-tab-switch must have a rule');
   assert.match(rule, /animation:\s*tabSwitchIn/, '.animate-tab-switch must run the tabSwitchIn animation');
 

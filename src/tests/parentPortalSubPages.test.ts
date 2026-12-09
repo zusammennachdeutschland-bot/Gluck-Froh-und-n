@@ -3070,7 +3070,7 @@ check('PP-W4-PINS: page + hook + server carry the fix-batch pins (source pins)',
   );
   // R1-13: the DTO resolves live mirrors (no manual update needed).
   assert.ok(
-    server.includes("loadRecordingMirrors(liveMirrorIds"),
+    server.includes("loadRecordingMirrorStates(liveMirrorIds"),
     'DTO resolves live mirrors at request time'
   );
   assert.ok(server.includes("collection('mirror_settings')"), 'DTO reads live mirror settings');

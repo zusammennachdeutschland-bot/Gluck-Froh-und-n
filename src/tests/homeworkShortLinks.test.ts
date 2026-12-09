@@ -251,7 +251,7 @@ async function runHomeworkShortLinksTests() {
     assert.equal(submitRes.status, 200, 'Student submission via shortId must succeed on another device');
     const submitData = (await submitRes.json()) as any;
     assert.equal(submitData.submission.studentName, 'عمر أحمد');
-    assert.equal(submitData.submission.scorePercentage, 100);
+    assert.equal(submitData.submission.scorePercentage, 25); // S7-33 denominator = expected total (1/4)
     console.log('✅ [SL-02] Cross-device short link resolution and student submission succeeded');
 
     // -------------------------------------------------------------------------

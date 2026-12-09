@@ -1072,10 +1072,10 @@ export interface TeacherCommandContext {
     repeatWeeks?: number,
     opts?: { silent?: boolean },
   ) => Lesson[];
-  updateLesson: (id: string, updates: Partial<Lesson>, lessonSnapshot?: Lesson) => void | Promise<void>;
-  deleteLesson?: (id: string) => void | Promise<void>;
+  updateLesson: (id: string, updates: Partial<Lesson>, lessonSnapshot?: Lesson) => void | Promise<void | Lesson[]>;
+  deleteLesson?: (id: string, lessonSnapshot?: Lesson) => void | Promise<void | Lesson[]>;
   cancelLesson: (lessonId: string, notes?: string) => void;
-  deleteFutureGroupLessons: (groupId: string, fromDate: string, currentLessonId?: string) => void | Promise<void>;
+  deleteFutureGroupLessons: (groupId: string, fromDate: string, currentLessonId?: string, lessonSnapshot?: Lesson) => void | Promise<void | Lesson[]>;
   generateGroupScheduleLessons: (
     groupId: string,
     days: string[],

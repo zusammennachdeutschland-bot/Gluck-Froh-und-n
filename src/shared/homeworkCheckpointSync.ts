@@ -109,9 +109,21 @@ export function serializeKeepaliveCheckpointBody(bodyObj: Record<string, any>): 
   // Stage 2: Truncate overly long string values inside responses if still above 56 KB
   const ultraCompactObj: Record<string, any> = {
     ...compactObj,
+    // S7-35: keep every server-grading identifier; dropping itemId/
+    // exerciseId made compacted answers unverifiable and swallowed.
     responses: compactResponses.map((r: any) => ({
       questionId: String(r?.questionId || '').slice(0, 48),
       questionType: String(r?.questionType || '').slice(0, 24),
+      ...(r?.itemId ? { itemId: String(r.itemId).slice(0, 64) } : {}),
+      ...(r?.exerciseId ? { exerciseId: String(r.exerciseId).slice(0, 64) } : {}),
+      ...(r?.expectedField ? { expectedField: String(r.expectedField).slice(0, 32) } : {}),
+      ...(r?.grammarType ? { grammarType: String(r.grammarType).slice(0, 32) } : {}),
+      ...(Number.isInteger(r?.missingIndex) ? { missingIndex: r.missingIndex } : {}),
+      ...(Array.isArray(r?.missingIndices) ? { missingIndices: r.missingIndices.slice(0, 8) } : {}),
+      ...(r?.isVerbQuestion ? { isVerbQuestion: true } : {}),
+      ...(r?.verbId ? { verbId: String(r.verbId).slice(0, 64) } : {}),
+      ...(r?.infinitive ? { infinitive: String(r.infinitive).slice(0, 64) } : {}),
+      ...(r?.subject ? { subject: String(r.subject).slice(0, 64) } : {}),
       germanWord: String(r?.germanWord || '').slice(0, 64),
       studentAnswer: String(r?.studentAnswer || '').slice(0, 64),
       correctAnswer: String(r?.correctAnswer || '').slice(0, 64),
@@ -166,6 +178,10 @@ export function clearPendingExitCheckpoint(submissionId: string): void {
   } catch {}
 }
 
+// S7-35: only explicit terminal statuses drop a checkpoint; other 4xx
+// (400 grading/snapshot lag, 401, 429...) stay pending for retry instead
+// of being treated as delivered.
+const TERMINAL_CHECKPOINT_STATUSES = new Set([403, 404, 409, 410]);
 let pendingExitCheckpointFlushInFlight = false;
 let pendingExitCheckpointOnlineListenerRegistered = false;
 
@@ -203,11 +219,10 @@ export async function flushPendingExitCheckpoints(exceptSubmissionId?: string): 
         if (res && typeof res.ok === 'boolean' && res.ok) {
           clearPendingExitCheckpoint(id);
           flushed++;
-        } else if (res && typeof res.status === 'number' && res.status >= 400 && res.status < 500) {
-          // Non-retryable (e.g. rejected/closed assignment) — drop it.
+        } else if (res && TERMINAL_CHECKPOINT_STATUSES.has(res.status)) {
           clearPendingExitCheckpoint(id);
         }
-        // 5xx / network failure: keep it stored for the next flush.
+        // Other 4xx / 5xx / network failure: keep stored for next flush.
       } catch {
         // Network failure — keep it stored for the next flush.
       }
@@ -291,6 +306,9 @@ export async function sendExitProgressCheckpointKeepalive(
   });
 
   if (getUtf8ByteLength(bodyJson) > 63 * 1024) {
+    // Too big for keepalive: keep it pending; the flush path sends it
+    // without keepalive instead of dropping the progress.
+    storePendingExitCheckpoint(submission.id, bodyJson);
     return false;
   }
 
@@ -314,9 +332,14 @@ export async function sendExitProgressCheckpointKeepalive(
       keepalive: true,
       body: bodyJson
     });
-    if (res && typeof res.ok === 'boolean' && !res.ok && res.status >= 500) {
+    if (res && typeof res.ok === 'boolean' && !res.ok) {
       lastExitCheckpointSignatureById.delete(submission.id);
-      storePendingExitCheckpoint(submission.id, bodyJson);
+      if (TERMINAL_CHECKPOINT_STATUSES.has(res.status)) {
+        clearPendingExitCheckpoint(submission.id);
+      } else {
+        // S7-35: 4xx is NOT success — keep pending for retry.
+        storePendingExitCheckpoint(submission.id, bodyJson);
+      }
       return false;
     }
     clearPendingExitCheckpoint(submission.id);

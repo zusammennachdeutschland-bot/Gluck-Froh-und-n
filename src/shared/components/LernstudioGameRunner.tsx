@@ -23,6 +23,7 @@ import {
 import {
   buildSeededSessionDeck,
   getItemPromptText,
+  isValidMeaningDistractor,
   createSeededRandom,
   seededShuffle
 } from '../lernstudioVocabularyAdapter';
@@ -212,7 +213,9 @@ export const LernstudioGameRunner: React.FC<Props> = ({
     const seen = new Set<string>([correct.toLowerCase()]);
     const uniquePool: string[] = [];
     for (const candidate of seededShuffle(rawItems, rng)) {
-      if (!candidate || candidate.id === currentItem.id) continue;
+      // S7-54: skip synonyms of the target (same meaning, different
+      // German) — they are a second correct-looking option judged wrong.
+      if (!candidate || !isValidMeaningDistractor(currentItem, candidate, language)) continue;
       const g = candidate.german.trim();
       if (!g || seen.has(g.toLowerCase())) continue;
       seen.add(g.toLowerCase());
@@ -220,7 +223,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
       if (uniquePool.length >= 3) break;
     }
     return seededShuffle([correct, ...uniquePool], rng);
-  }, [currentItem, rawItems, selectedGameType, currentIndex, sessionSeed]);
+  }, [currentItem, rawItems, selectedGameType, currentIndex, sessionSeed, language]);
 
   // Prepare Scrambled Letters
   const scrambledLetters = useMemo(() => {

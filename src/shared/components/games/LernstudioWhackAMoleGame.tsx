@@ -6,7 +6,11 @@ import {
   LernstudioGameCompletionPayload
 } from '../../../types/lernstudio';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
-import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
+import {
+  computeStreakArcadeMaxScore,
+  computeTemplateGameAccuracy,
+  decideTemplateGameEnd
+} from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import {
@@ -99,6 +103,12 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
   const completedRef = useRef(false);
   const correctRef = useRef(0);
   const wrongRef = useRef(0);
+  // S7-62: synchronous mirrors — a fast double-tap reads stale state
+  // closures, so hole/streak/score/advance guards live in refs.
+  const holesRef = useRef<MoleHole[]>([]);
+  const streakRef = useRef(0);
+  const scoreRef = useRef(0);
+  const advanceLockRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -121,7 +131,7 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
     onGameComplete({
       gameMode: 'whack_a_mole',
       score: finalScore,
-      maxScore: items.length * 150,
+      maxScore: computeStreakArcadeMaxScore(items.length),
       accuracy,
       passed,
       difficulty
@@ -154,25 +164,25 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
       }
       const assignedCandidates = seededShuffle([targetItem, ...distractors], rng);
 
-      setHoles(
-        Array.from({ length: 6 }).map((_, idx) => {
-          const matchPos = holeIndices.indexOf(idx);
-          if (matchPos !== -1 && assignedCandidates[matchPos]) {
-            return {
-              holeIndex: idx,
-              item: assignedCandidates[matchPos],
-              isVisible: true,
-              isHit: false
-            };
-          }
+      const spawnedHoles = Array.from({ length: 6 }).map((_, idx) => {
+        const matchPos = holeIndices.indexOf(idx);
+        if (matchPos !== -1 && assignedCandidates[matchPos]) {
           return {
             holeIndex: idx,
-            item: null,
-            isVisible: false,
+            item: assignedCandidates[matchPos],
+            isVisible: true,
             isHit: false
           };
-        })
-      );
+        }
+        return {
+          holeIndex: idx,
+          item: null,
+          isVisible: false,
+          isHit: false
+        };
+      });
+      holesRef.current = spawnedHoles;
+      setHoles(spawnedHoles);
     };
 
     spawnWave();
@@ -183,8 +193,10 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
 
   // Handle whacking a mole
   const handleWhack = (holeIdx: number) => {
-    const hole = holes[holeIdx];
-    if (!hole || !hole.isVisible || hole.isHit || !hole.item || isGameOver || isVictory || !targetItem) return;
+    // S7-62: judge against the ref, not the render-closure holes — a
+    // double-tap before commit otherwise whacks the same mole twice.
+    const hole = holesRef.current[holeIdx] || holes[holeIdx];
+    if (!hole || !hole.isVisible || hole.isHit || !hole.item || advanceLockRef.current || isGameOver || isVictory || !targetItem) return;
 
     const isCorrect = hole.item.id === targetItem.id;
 
@@ -192,10 +204,11 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
     setHammerPos({ holeIdx, correct: isCorrect });
     timeoutsRef.current.push(setTimeout(() => setHammerPos(null), 500));
 
-    // Mark hole as hit
-    setHoles((prev) =>
-      prev.map((h) => (h.holeIndex === holeIdx ? { ...h, isHit: true, isVisible: false } : h))
+    // Mark hole as hit (ref first, synchronously)
+    holesRef.current = holesRef.current.map((h) =>
+      h.holeIndex === holeIdx ? { ...h, isHit: true, isVisible: false } : h
     );
+    setHoles(holesRef.current);
 
     if (isCorrect) {
       correctRef.current += 1;
@@ -205,9 +218,12 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
       }
       if (gameConfig?.enableAudio !== false) speakGermanText(hole.item.german);
 
-      const nextStreak = streak + 1;
+      advanceLockRef.current = true;
+      const nextStreak = streakRef.current + 1;
+      streakRef.current = nextStreak;
       const pts = 100 + nextStreak * 25;
-      const nextScore = score + pts;
+      const nextScore = scoreRef.current + pts;
+      scoreRef.current = nextScore;
       setStreak(nextStreak);
       setScore(nextScore);
       triggerCorrect(pts, nextStreak >= 2 ? `x${nextStreak} Whack!` : 'Treffer!');
@@ -227,6 +243,7 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
       } else {
         timeoutsRef.current.push(
           setTimeout(() => {
+            advanceLockRef.current = false;
             setTargetIndex((prev) => prev + 1);
           }, 400)
         );
@@ -236,12 +253,13 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
       if (gameConfig?.enableSoundFx !== false) playLernstudioSound('wrong');
       triggerWrong();
       if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('try_again');
+      streakRef.current = 0;
       setStreak(0);
       setLives((l) => {
         const next = l - 1;
         if (next <= 0) {
           setIsGameOver(true);
-          reportFinishOnce(score, false);
+          reportFinishOnce(scoreRef.current, false);
         }
         return Math.max(0, next);
       });
@@ -256,6 +274,10 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
     wrongRef.current = 0;
     setSessionNonce((n) => n + 1);
     setTargetIndex(0);
+    scoreRef.current = 0;
+    streakRef.current = 0;
+    advanceLockRef.current = false;
+    holesRef.current = createEmptyHoles();
     setScore(0);
     setStreak(0);
     setLives(maxLives);

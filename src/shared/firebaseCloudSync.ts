@@ -1210,10 +1210,22 @@ export function serializeSafeFirestorePayload(record: any, maxUtf8Bytes = 440000
       };
     }
   }
-  if (Array.isArray(clone.responses) && clone.responses.length > 150) {
-    clone.responses = clone.responses.slice(0, 150);
+  if (Array.isArray(clone.responses)) {
+    // S7-40: compact each response instead of truncating the list at 150
+    // (silent answer loss). Grading identifiers are preserved.
+    clone.responses = clone.responses.map((r: any) => {
+      if (!r || typeof r !== 'object') return r;
+      const { promptText: _p, sentence: _s, explanation: _e, ...essential } = r;
+      return essential;
+    });
   }
-  return JSON.stringify(clone);
+  const compactJson = JSON.stringify(clone);
+  if (getUtf8ByteLength(compactJson) > maxUtf8Bytes) {
+    // Fail loudly (caller keeps the record pending) rather than storing a
+    // silently truncated payload.
+    throw new Error('Homework payload exceeds the safe Firestore size limit');
+  }
+  return compactJson;
 }
 
 async function writeFirestoreDocViaRest(
@@ -2019,8 +2031,10 @@ export async function saveAssignmentToFirestore(
     }
   }
 
-  let shortLinkSaved = true;
-  if (cleanShortId) {
+  let shortLinkSaved = !cleanShortId;
+  // S7-40: never create a short link whose assignment doc failed to save
+  // (orphan link); the API fallback below writes both atomically.
+  if (cleanShortId && firestoreSaved) {
     const shortRes = await saveShortLinkToFirestore(normalized, ownerUid);
     if (shortRes.collision) {
       const collisionErr: any = new Error('SHORT_ID_COLLISION');
@@ -2860,6 +2874,12 @@ function buildSubmissionDedupeSignature(
   const responsesCanonical = Array.isArray(submission.responses)
     ? submission.responses.map((r) => ({
         q: r?.questionId || '',
+        itemId: r?.itemId || '',
+        exerciseId: r?.exerciseId || '',
+        expectedField: r?.expectedField || '',
+        grammarType: r?.grammarType || '',
+        missingIndex: r?.missingIndex ?? null,
+        missingIndices: r?.missingIndices ?? null,
         t: r?.questionType || '',
         w: r?.germanWord || '',
         s: r?.studentAnswer ?? '',
@@ -3105,6 +3125,10 @@ export async function fetchSubmissionsPageFromFirestore(
         where('assignmentId', '==', safeAssignmentId),
         orderBy('completedAt', 'desc')
       ];
+      if (options?.cursor && !(cursorSnap && cursorSnap.exists())) {
+        // S7-40: vanished cursor terminates pagination (no page-1 loop).
+        return { submissions: [], nextCursor: null, hasMore: false };
+      }
       if (cursorSnap && cursorSnap.exists()) {
         constraints.push(startAfter(cursorSnap));
       }

@@ -9,6 +9,7 @@ import {
   DEFAULT_HOMEWORK_QUESTION_TYPES
 } from './homeworkTypes';
 import { calculateUnifiedHomeworkQuestionCount } from './verbEngine';
+import { getHomeworkCloseAtMs, isHomeworkClosedByDate } from './homeworkDeadline';
 import { stripHeavyGrammarMediaForSync } from './grammarEngine';
 import {
   getVercelPublicDomain,
@@ -192,43 +193,23 @@ export const HOMEWORK_AUTO_CLOSE_AFTER_DUE_DAYS = 14;
 export const HOMEWORK_AUTO_CLOSE_AFTER_DUE_MS = HOMEWORK_AUTO_CLOSE_AFTER_DUE_DAYS * 24 * 60 * 60 * 1000;
 
 /**
- * The instant an assignment auto-closes (due-date end + 14 days), or null
- * when there is no parseable due date. Shared by the auto-close check and
- * by the manual-reopen exemption (M34) so both agree on the same instant.
+ * S7-34: the instant an assignment closes for students, shared with the
+ * server (homeworkDeadline): `deadline` is a hard close at Africa/Cairo
+ * end-of-day; `dueDate` closes 14 days after Cairo end-of-day. The client
+ * used to give deadline the 14-day grace too, so the modal showed active
+ * while the student link already refused.
  */
 export function getHomeworkAutoCloseAtMs(
   hw: Partial<HomeworkAssignment> | null | undefined
 ): number | null {
-  if (!hw) return null;
-  const rawDue = String((hw as any).dueDate || hw.deadline || '').trim();
-  if (!rawDue) return null;
-
-  let dueMs = NaN;
-  const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(rawDue);
-  if (ymdMatch) {
-    const y = parseInt(ymdMatch[1], 10);
-    const m = parseInt(ymdMatch[2], 10);
-    const d = parseInt(ymdMatch[3], 10);
-    dueMs = new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
-  } else {
-    dueMs = Date.parse(rawDue);
-  }
-
-  if (!Number.isFinite(dueMs)) return null;
-  return dueMs + HOMEWORK_AUTO_CLOSE_AFTER_DUE_MS;
+  return getHomeworkCloseAtMs(hw as any);
 }
 
-/**
- * Parses the due date (`deadline` or `dueDate`) of a homework assignment and returns true
- * if the assignment is strictly more than 14 days past its due date (P23).
- */
 export function isHomeworkAutoClosedAfterDueDate(
   hw: Partial<HomeworkAssignment> | null | undefined,
   nowMs: number = Date.now()
 ): boolean {
-  const autoCloseAtMs = getHomeworkAutoCloseAtMs(hw);
-  if (autoCloseAtMs === null) return false;
-  return nowMs > autoCloseAtMs;
+  return isHomeworkClosedByDate(hw as any, nowMs);
 }
 
 export const isHomeworkAutoClosedByDeadline = isHomeworkAutoClosedAfterDueDate;
@@ -479,6 +460,12 @@ export function normalizeHomeworkAssignment(hw: HomeworkAssignment): HomeworkAss
       ? stripHeavyGrammarMediaForSync(hw.setSnapshot)
       : hw.setSnapshot;
 
+  // S7-40: duplicate question types in old data generated duplicate
+  // question ids and could hang the player; keep first occurrence only.
+  const dedupedQuestionTypes = Array.isArray(hw.questionTypes)
+    ? Array.from(new Set(hw.questionTypes))
+    : hw.questionTypes;
+  const hwWithDedupedTypes = dedupedQuestionTypes ? { ...hw, questionTypes: dedupedQuestionTypes } : hw;
   const autoCloseAtMs = getHomeworkAutoCloseAtMs(hw);
   const autoClosed = autoCloseAtMs !== null && Date.now() > autoCloseAtMs;
   // M34 (2026-12-06): a manual reopen AFTER the auto-close moment keeps the
@@ -497,7 +484,7 @@ export function normalizeHomeworkAssignment(hw: HomeworkAssignment): HomeworkAss
 
   if (mode === 'open') {
     const copy: HomeworkAssignment = {
-      ...hw,
+      ...hwWithDedupedTypes,
       ...autoCloseOverrides,
       ...(normalizedSnapshot ? { setSnapshot: normalizedSnapshot } : {}),
       ...normalizedOriginalShortId,
@@ -819,7 +806,7 @@ function pickBetterSubmission(a: HomeworkSubmission, b: HomeworkSubmission): Hom
     const winner = aCompleted ? a : b;
     return {
       ...winner,
-      cloudSynced: Boolean(a.cloudSynced || b.cloudSynced)
+      cloudSynced: Boolean(winner.cloudSynced) // S7-32: only the winner's own sync state
     };
   }
 
@@ -838,7 +825,7 @@ function pickBetterSubmission(a: HomeworkSubmission, b: HomeworkSubmission): Hom
   const winner = bTime >= aTime ? b : a;
   return {
     ...winner,
-    cloudSynced: Boolean(a.cloudSynced || b.cloudSynced)
+    cloudSynced: Boolean(winner.cloudSynced) // S7-32: only the winner's own sync state
   };
 }
 
@@ -1416,6 +1403,39 @@ export function writeLocalAssignmentsForScope(
   writeLocalAssignmentsList(list, explicitUid);
 }
 
+
+// S7-38: local caps must never silently drop pending/unsynced records.
+// Keep every pending record plus the newest synced ones up to the cap;
+// record a visible warning when synced history was truncated.
+export const HOMEWORK_LOCAL_TRUNCATION_WARNING_KEY = 'gluck_hw_local_truncation_warning';
+export function getHomeworkLocalTruncationWarning(): string | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    return localStorage.getItem(HOMEWORK_LOCAL_TRUNCATION_WARNING_KEY);
+  } catch { return null; }
+}
+function noteLocalTruncation(kind: string, dropped: number): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (dropped > 0) {
+      localStorage.setItem(HOMEWORK_LOCAL_TRUNCATION_WARNING_KEY,
+        `تم الاحتفاظ بأحدث السجلات محلياً فقط (${kind}: حُذف ${dropped} سجل متزامن قديم من الجهاز؛ البيانات السحابية لم تُمس).`);
+    }
+  } catch {}
+}
+export function capLocalRecordsKeepingPending<T extends { cloudSynced?: boolean }>(
+  records: T[], cap: number, kind: string
+): T[] {
+  if (records.length <= cap) return records;
+  const pending = records.filter((r) => r.cloudSynced === false);
+  const synced = records.filter((r) => r.cloudSynced !== false);
+  const keptSynced = synced.slice(0, Math.max(0, cap - pending.length));
+  const kept = new Set<any>([...pending, ...keptSynced]);
+  const result = records.filter((r) => kept.has(r));
+  noteLocalTruncation(kind, records.length - result.length);
+  return result;
+}
+
 function writeLocalAssignmentsList(list: HomeworkAssignment[], explicitUid?: string | null): boolean {
   if (typeof window === 'undefined') return false;
   try {
@@ -1432,13 +1452,13 @@ function writeLocalAssignmentsList(list: HomeworkAssignment[], explicitUid?: str
         }
         return true;
       })
-      .slice(0, 150)
       .map((hw) =>
         normalizeHomeworkAssignment({
           ...hw,
           ...(isAuthenticatedScope ? { ownerUid: scopeUid } : {})
         })
       );
+    const cappedNormalized = capLocalRecordsKeepingPending(normalized, 150, 'الواجبات');
     const storageKey = getAssignmentsStorageKey(scopeUid);
     // P2 (2026-12-08): a quota failure used to be swallowed whole, so a
     // just-created assignment silently never landed in the local list —
@@ -1447,14 +1467,18 @@ function writeLocalAssignmentsList(list: HomeworkAssignment[], explicitUid?: str
     // cache (cloud stays authoritative for synced records), so on quota
     // pressure drop the tail (oldest entries; saveLocalAssignment
     // unshifts the newest first) and retry instead of losing the write.
-    let attempt = normalized;
+    let attempt = cappedNormalized;
     for (;;) {
       try {
         localStorage.setItem(storageKey, JSON.stringify(attempt));
         return true;
       } catch {
         if (attempt.length <= 1) return false;
-        attempt = attempt.slice(0, Math.max(1, Math.floor(attempt.length / 2)));
+        // S7-38: quota shrink drops synced tail first, pending last.
+        const pendingOnly = attempt.filter((a) => a.cloudSynced === false);
+        attempt = pendingOnly.length > 0 && pendingOnly.length < attempt.length
+          ? pendingOnly
+          : attempt.slice(0, Math.max(1, Math.floor(attempt.length / 2)));
       }
     }
   } catch {
@@ -3362,6 +3386,17 @@ export function applyCloudAssignmentsSnapshot(
       }
     }
 
+    // S7-30: a pending (unsynced) local edit/close must not be overwritten
+    // by the cloud snapshot nor have its pending flag cleared. Only a
+    // strictly newer cloud record wins over a pending local one.
+    const localExisting = getLocalAssignments(scopeUid).find(
+      (a) => a.id === hw.id || sanitizeDocId(a.id) === sanitizeDocId(hw.id)
+    );
+    if (localExisting && localExisting.cloudSynced === false) {
+      const localUpdated = Number((localExisting as any).updatedAt) || Date.parse(String((localExisting as any).updatedAt || '')) || 0;
+      const cloudUpdated = Number((hw as any).updatedAt) || Date.parse(String((hw as any).updatedAt || '')) || 0;
+      if (!(cloudUpdated > localUpdated)) return;
+    }
     const changed = saveLocalAssignment(
       { ...hw, ...(authUid ? { ownerUid: authUid } : {}), cloudSynced: true },
       false
@@ -3536,7 +3571,7 @@ function writeLocalSubmissionsList(list: HomeworkSubmission[], explicitUid?: str
     });
     localStorage.setItem(
       getSubmissionsStorageKey(scopeUid),
-      JSON.stringify(deduplicateSubmissions(filtered).slice(0, 600))
+      JSON.stringify(capLocalRecordsKeepingPending(deduplicateSubmissions(filtered), 600, 'التسليمات'))
     );
   } catch {
     // Ignore storage quota errors
@@ -3986,10 +4021,11 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
           }
         }
 
+        // S7-30: flush edited/closed existing assignments too, not only
+        // newly-created ones.
         const pendingAssignments = getLocalAssignments(scopeAtStart).filter(
           (assignment) =>
             assignment.cloudSynced === false &&
-            (assignment as any).cloudCreatePending === true &&
             assignment.ownerUid === authUidAtStart
         );
         for (const assignment of pendingAssignments) {
@@ -4123,7 +4159,7 @@ export function getPendingHomeworkSyncCount(explicitUid?: string | null): number
   const activeIds = new Set(
     activeAssignments.flatMap((a) => [a.id, sanitizeDocId(a.id)])
   );
-  const pendingHw = activeAssignments.filter((a) => a.cloudSynced === false && (a as any).cloudCreatePending === true).length;
+  const pendingHw = activeAssignments.filter((a) => a.cloudSynced === false).length; // S7-30 edits count too
   const pendingSubs = getLocalSubmissions(scopeUid).filter(
     (s) =>
       s.cloudSynced === false &&
@@ -4325,7 +4361,7 @@ export function calculateTotalHomeworkQuestions(
   if (safeWords <= 0 && safeVerbs <= 0 && safeGrammar <= 0) return 0;
   const activeTypes =
     Array.isArray(questionTypes) && questionTypes.length > 0
-      ? questionTypes
+      ? Array.from(new Set(questionTypes)) // S7-40 duplicate types
       : DEFAULT_HOMEWORK_QUESTION_TYPES;
 
   // Clamp any custom counts by stage ceiling before passing to shared engine
@@ -5389,7 +5425,18 @@ async function runTeacherAssignmentsCloudSyncCore(
           }
         }
       } else if (localHw.cloudSynced === false || (localHw as any).cloudCreatePending === true) {
-        saveLocalAssignment({ ...localHw, ownerUid: authUidAtStart, cloudSynced: true, cloudCreatePending: false } as HomeworkAssignment, false);
+        // S7-30: present in cloud but locally edited offline — push the
+        // edit; never just mark it synced (the edit would be lost).
+        const { cloudCreatePending: _pendingEdit, ...cleanEditForCloud } = localHw as any;
+        const ok = await activeSaveAssignmentToCloud(cleanEditForCloud as HomeworkAssignment).catch(() => false);
+        if (getActiveHomeworkScopeUid() !== scopeAtStart || getCurrentHomeworkOwnerUid() !== authUidAtStart) {
+          return false;
+        }
+        if (ok) {
+          markAssignmentRecentlySaved(localHw.id);
+          saveLocalAssignment({ ...localHw, ownerUid: authUidAtStart, cloudSynced: true, cloudCreatePending: false } as HomeworkAssignment, false);
+          assignmentsChangedDuringSync = true;
+        }
       }
 
       if (!assignmentsOnly && isUsingTestTransport && testCloudTransport?.fetchSubmissionsForAssignment) {

@@ -186,14 +186,17 @@ const page = readFileSync(
 );
 
 check('all vocab stage handlers route through applyTeachAnswer', () => {
-  for (const key of ['s2:', 's3:', 's4:', 's5:', 's6:', 's7:', 's8:']) {
+  // S7-51: keyed by stage + item id (teachQuestionKey), NOT by shuffled
+  // question index — an index key let a different word inherit another
+  // word's outcome after a reshuffle/stage change.
+  for (const stage of [2, 3, 4, 5, 6, 7, 8]) {
     assert.ok(
-      page.includes(`applyTeachAnswer(\`${key}\${stageQuestionIndex}\``),
-      `missing applyTeachAnswer wiring for stage key ${key}`
+      page.includes(`applyTeachAnswer(teachQuestionKey(${stage}, currentQ.targetItem.id)`),
+      `missing applyTeachAnswer wiring for stage ${stage}`
     );
   }
   assert.ok(
-    page.includes('applyTeachAnswer(`gram:${grammarExIndex}`'),
+    page.includes('applyTeachAnswer(`gram:${currentEx.id || grammarExIndex}`'),
     'grammar practice must route through applyTeachAnswer too'
   );
 });

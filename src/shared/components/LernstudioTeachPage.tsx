@@ -31,6 +31,7 @@ import {
   Lightbulb,
   Eye
 } from 'lucide-react';
+import { inAppConfirm } from '../inAppDialog';
 
 function shuffleArray<T>(array: T[]): T[] {
   const result = [...array];
@@ -186,6 +187,59 @@ export function removeTeachWrongItem(
   itemId: string
 ): LernstudioItem[] {
   return wrongItems.filter((w) => w.id !== itemId);
+}
+
+/**
+ * S7-51: answered-map key for a vocab stage question. Keyed by stage +
+ * ITEM id, never by question index: stage changes and the shuffle button
+ * reshuffle question order, so an index key let a different word inherit
+ * another word's outcome (no stars for a first answer, wrong words never
+ * returning to the review list).
+ */
+export function teachQuestionKey(stage: number, itemId: string): string {
+  return `s${stage}:${itemId}`;
+}
+
+/**
+ * S7-55: stage-3 fallback distractor for a one-item set. It must carry
+ * its OWN id — spreading the target kept the target id, so tapping the
+ * fake "other" option was judged correct (+100, auto-advance) and React
+ * saw duplicate keys.
+ */
+export function makeTeachPlaceholderDistractor(
+  target: LernstudioItem
+): LernstudioItem {
+  return {
+    ...target,
+    id: `${target.id}__placeholder_other`,
+    german: target.german + ' (آخرى)',
+    arabic: 'اختيار آخر'
+  };
+}
+
+/**
+ * S7-56: retry-round distractors with the same dedupe the stages got on
+ * 2026-12-08 — no synonyms of the target (isValidTeachDistractor) and no
+ * repeated German text among the options. Caller shuffles `items` first
+ * for randomness; this picker is deterministic.
+ */
+export function pickTeachRetryDistractors(
+  target: LernstudioItem,
+  items: LernstudioItem[],
+  language: string = 'ar',
+  limit: number = 3
+): LernstudioItem[] {
+  const seenGerman = new Set<string>([normalizeTeachChoiceText(target.german)]);
+  const picked: LernstudioItem[] = [];
+  for (const candidate of items) {
+    if (!isValidTeachDistractor(target, candidate, language)) continue;
+    const germanKey = normalizeTeachChoiceText(candidate.german);
+    if (!germanKey || seenGerman.has(germanKey)) continue;
+    seenGerman.add(germanKey);
+    picked.push(candidate);
+    if (picked.length >= limit) break;
+  }
+  return picked;
 }
 
 interface MissingLetterQuestion {
@@ -476,8 +530,9 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     setWrongItems((prev) => removeTeachWrongItem(prev, itemId));
   };
 
-  // X-P2-12: answered questions per stage, keyed `s<stage>:<index>` (vocab
-  // stages 2–8) or `gram:<exerciseIndex>` (grammar practice). "Previous"
+  // X-P2-12/S7-51: answered questions per stage, keyed `s<stage>:<itemId>`
+  // (vocab stages 2–8) or `gram:<exerciseId>` (grammar practice) — by item,
+  // not by shuffled question index. "Previous"
   // resets the visible answer state but never clears this map, so a
   // re-answer after Previous grants no stars a second time. A correct
   // answer after a wrong one also removes the word from the review list.
@@ -570,11 +625,10 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     }
   };
 
-  const handleResetProgress = () => {
+  const handleResetProgress = async () => {
     // Q23: one tap used to wipe all teach progress — confirm first.
     if (
-      typeof window !== 'undefined' &&
-      !window.confirm('هتمسح كل تقدم الدرس ده وتبدأ من الأول؟ مش هتقدر ترجع التقدم بعد المسح.')
+      !(await inAppConfirm('هتمسح كل تقدم الدرس ده وتبدأ من الأول؟ مش هتقدر ترجع التقدم بعد المسح.'))
     ) {
       return;
     }
@@ -599,6 +653,10 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     setRetryFeedback(null);
     setRetryFinishedClean(false);
     retryRemainingIdsRef.current = new Set();
+    // S7-51: a full reset starts the lesson over — without clearing the
+    // answered map, re-answering granted no stars and wrong words never
+    // returned to the review list.
+    answeredQuestionsRef.current = new Map();
     setGrammarExIndex(0);
     setGrammarUserAnswer('');
     setGrammarOrderTokens([]);
@@ -619,9 +677,9 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     if (!retryItems || retryItems.length === 0) return [] as LernstudioItem[];
     const target = retryItems[retryIndex % retryItems.length];
     if (!target) return [] as LernstudioItem[];
-    const distractors = shuffleArray(items.filter((it) => it.id !== target.id)).slice(0, 3);
+    const distractors = pickTeachRetryDistractors(target, shuffleArray(items), language, 3);
     return shuffleArray([target, ...distractors]);
-  }, [retryItems, retryIndex, items]);
+  }, [retryItems, retryIndex, items, language]);
 
   const startRetryRound = () => {
     if (wrongItems.length === 0) return;
@@ -750,7 +808,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       const distractor: LernstudioItem =
         distractors.length > 0
           ? distractors[Math.floor(Math.random() * distractors.length)]
-          : { ...target, german: target.german + ' (آخرى)', arabic: 'اختيار آخر' };
+          : makeTeachPlaceholderDistractor(target);
 
       const choices = shuffleArray<LernstudioItem>([target, distractor]);
       return { targetItem: target, choices };
@@ -1110,7 +1168,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
 
     // X-P2-12: re-answering after "Previous" grants no stars a second time;
     // a correct answer after a wrong one removes the word from the review list.
-    const decision = applyTeachAnswer(`s2:${stageQuestionIndex}`, correct, currentQ.targetItem);
+    const decision = applyTeachAnswer(teachQuestionKey(2, currentQ.targetItem.id), correct, currentQ.targetItem);
 
     if (correct) {
       if (decision.firstAnswer) setStars((prev) => prev + 100);
@@ -1165,7 +1223,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     setIsCorrectAnswer(correct);
 
     // X-P2-12: re-answering after "Previous" grants no stars a second time.
-    const decision = applyTeachAnswer(`s3:${stageQuestionIndex}`, correct, currentQ.targetItem);
+    const decision = applyTeachAnswer(teachQuestionKey(3, currentQ.targetItem.id), correct, currentQ.targetItem);
 
     if (correct) {
       if (decision.firstAnswer) setStars((prev) => prev + 100);
@@ -1217,7 +1275,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     setIsCorrectAnswer(correct);
 
     // X-P2-12: re-answering after "Previous" grants no stars a second time.
-    const decision = applyTeachAnswer(`s4:${stageQuestionIndex}`, correct, currentQ.targetItem);
+    const decision = applyTeachAnswer(teachQuestionKey(4, currentQ.targetItem.id), correct, currentQ.targetItem);
 
     if (correct) {
       if (decision.firstAnswer) setStars((prev) => prev + 100);
@@ -1284,7 +1342,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
         // Completed all syllables!
         // X-P2-12: re-answering after "Previous" grants no stars a second time;
         // a correct answer after a wrong one removes the word from the review list.
-        const decision = applyTeachAnswer(`s5:${stageQuestionIndex}`, true, currentQ.targetItem);
+        const decision = applyTeachAnswer(teachQuestionKey(5, currentQ.targetItem.id), true, currentQ.targetItem);
         setIsAnswerSubmitted(true);
         setIsCorrectAnswer(true);
         if (decision.firstAnswer) setStars((prev) => prev + 100);
@@ -1302,7 +1360,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     } else {
       // Incorrect choice — first wrong pick locks the question (no full-credit retry)
       // X-P2-12: a re-answer after "Previous" applies no second penalty.
-      const decision = applyTeachAnswer(`s5:${stageQuestionIndex}`, false, currentQ.targetItem);
+      const decision = applyTeachAnswer(teachQuestionKey(5, currentQ.targetItem.id), false, currentQ.targetItem);
       if (decision.firstAnswer) {
         recordWrongItem(currentQ.targetItem);
         setStars((prev) => Math.max(0, prev - 25));
@@ -1346,7 +1404,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     setIsCorrectAnswer(isCorrect);
 
     // X-P2-12: re-answering after "Previous" grants no stars a second time.
-    const decision = applyTeachAnswer(`s6:${stageQuestionIndex}`, isCorrect, currentQ.targetItem);
+    const decision = applyTeachAnswer(teachQuestionKey(6, currentQ.targetItem.id), isCorrect, currentQ.targetItem);
 
     if (isCorrect) {
       if (decision.firstAnswer) setStars((prev) => prev + 100);
@@ -1416,7 +1474,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       if (outcome === 'complete') {
         // Completed sequence!
         // X-P2-12: re-answering after "Previous" grants no stars a second time.
-        const decision = applyTeachAnswer(`s7:${stageQuestionIndex}`, true, currentQ.targetItem);
+        const decision = applyTeachAnswer(teachQuestionKey(7, currentQ.targetItem.id), true, currentQ.targetItem);
         setIsAnswerSubmitted(true);
         setIsCorrectAnswer(true);
         if (decision.firstAnswer) setStars((prev) => prev + 100);
@@ -1434,7 +1492,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     } else {
       // Incorrect choice — first wrong pick locks the question (no full-credit retry)
       // X-P2-12: a re-answer after "Previous" applies no second penalty.
-      const decision = applyTeachAnswer(`s7:${stageQuestionIndex}`, false, currentQ.targetItem);
+      const decision = applyTeachAnswer(teachQuestionKey(7, currentQ.targetItem.id), false, currentQ.targetItem);
       if (decision.firstAnswer) {
         recordWrongItem(currentQ.targetItem);
         setStars((prev) => Math.max(0, prev - 25));
@@ -1493,7 +1551,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       if (outcome === 'complete') {
         // Completed full word!
         // X-P2-12: re-answering after "Previous" grants no stars a second time.
-        const decision = applyTeachAnswer(`s8:${stageQuestionIndex}`, true, currentQ.targetItem);
+        const decision = applyTeachAnswer(teachQuestionKey(8, currentQ.targetItem.id), true, currentQ.targetItem);
         setIsAnswerSubmitted(true);
         setIsCorrectAnswer(true);
         if (decision.firstAnswer) setStars((prev) => prev + 200);
@@ -1511,7 +1569,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     } else {
       // Incorrect choice — first wrong pick locks the question (no full-credit retry)
       // X-P2-12: a re-answer after "Previous" applies no second penalty.
-      const decision = applyTeachAnswer(`s8:${stageQuestionIndex}`, false, currentQ.targetItem);
+      const decision = applyTeachAnswer(teachQuestionKey(8, currentQ.targetItem.id), false, currentQ.targetItem);
       if (decision.firstAnswer) {
         recordWrongItem(currentQ.targetItem);
         setStars((prev) => Math.max(0, prev - 25));
@@ -1611,12 +1669,12 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     // no stars a second time, and a correct re-check removes the item from
     // the review list.
     const gramItem: LernstudioItem = {
-      id: `teach_gram_${grammarExIndex}`,
+      id: `teach_gram_${currentEx.id || grammarExIndex}`,
       german: currentEx.question,
       arabic: currentEx.correctAnswer,
       emoji: '📝'
     };
-    const decision = applyTeachAnswer(`gram:${grammarExIndex}`, ok, gramItem);
+    const decision = applyTeachAnswer(`gram:${currentEx.id || grammarExIndex}`, ok, gramItem);
 
     if (ok) {
       if (decision.firstAnswer) setStars((s) => s + 100);
@@ -1779,13 +1837,12 @@ export const LernstudioTeachPage: React.FC<Props> = ({
             </button>
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 const lessonStarted =
                   currentStage > 1 || stageQuestionIndex > 0 || completedStages.length > 0 || stars > 0;
                 if (
                   lessonStarted &&
-                  typeof window !== 'undefined' &&
-                  !window.confirm('خلط الأسئلة هيعيد ترتيب الأسئلة من الأول. متأكد إنك عايز تخلط؟')
+                  !(await inAppConfirm('خلط الأسئلة هيعيد ترتيب الأسئلة من الأول. متأكد إنك عايز تخلط؟'))
                 ) {
                   return;
                 }

@@ -55,6 +55,22 @@ export function recordWordDetectiveLetterGuess(
   };
 }
 
+/**
+ * S7-61: a hint-revealed letter counts as a NON-correct attempt. Hints
+ * were unlimited and uncounted, so guessing one letter and hinting the
+ * rest of every word reported 100% accuracy and passed the 60% victory
+ * gate. Counting (rather than capping) keeps hints available for stuck
+ * kids while making the accuracy honest.
+ */
+export function recordWordDetectiveHint(
+  tally: WordDetectiveLetterTally
+): WordDetectiveLetterTally {
+  return {
+    correctGuesses: tally.correctGuesses,
+    totalGuesses: tally.totalGuesses + 1
+  };
+}
+
 /** First-attempt letter accuracy (0–100) — the 60% gate input. 0 guesses is 0%. */
 export function computeWordDetectiveAccuracy(tally: WordDetectiveLetterTally): number {
   return computeTemplateGameAccuracy(tally.correctGuesses, tally.totalGuesses);
@@ -158,12 +174,12 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
 
     const isInWord = requiredChars.includes(letter);
 
-    // P11: every player guess counts toward accuracy; a hint-revealed
-    // letter is not a player guess and is not tallied (otherwise hints
-    // could be spammed to inflate accuracy back to 100%).
-    if (!fromHint) {
-      letterTallyRef.current = recordWordDetectiveLetterGuess(letterTallyRef.current, isInWord);
-    }
+    // P11/S7-61: every player guess counts toward accuracy, and a
+    // hint-revealed letter counts as a non-correct attempt — otherwise
+    // hinting every remaining letter still reported 100%.
+    letterTallyRef.current = fromHint
+      ? recordWordDetectiveHint(letterTallyRef.current)
+      : recordWordDetectiveLetterGuess(letterTallyRef.current, isInWord);
 
     if (isInWord) {
       if (enableSoundFx) playLernstudioSound('correct');

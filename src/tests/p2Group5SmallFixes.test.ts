@@ -122,7 +122,7 @@ check('P2-21: backup failure is recorded and surfaced in the health center', () 
 check('P2-22: bottom-nav tabs are 44px targets with labels for assistive tech', () => {
   const src = read('src/components/BottomNav.tsx');
   assert.ok(src.includes('min-h-[44px]'), 'tab buttons must be at least 44px tall');
-  assert.ok(src.includes('min-w-[44px]'), 'tab buttons must be at least 44px wide');
+  assert.ok(src.includes('flex-1') && src.includes('min-w-0'), 'S7-72: tabs flex so all 8 fit 320px (44px at >=~380px)');
   assert.ok(src.includes('aria-label={tab.label}'), 'tabs need an aria-label');
   assert.ok(src.includes("aria-current={isActive ? 'page' : undefined}"), 'the active tab needs aria-current');
   assert.ok(src.includes('focus-visible:ring-2'), 'focus must be visible via a focus-visible ring');

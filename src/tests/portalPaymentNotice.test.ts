@@ -125,7 +125,8 @@ async function runPortalPaymentNoticeTests() {
       openHomework: [],
       attendance: { present: 2, absent: 0, late: 0, cancelled: 0, last: [] },
       nextLesson: null,
-      payment: { status: 'paid', amountDue: 0 },
+      // S7-22: a real amount due — a paid/0 snapshot must NOT file a notice.
+      payment: { status: 'pending', amountDue: 150 },
       feedback: null,
       lastUpdatedAt: '2026-11-28T10:05:00.000Z'
     });
@@ -440,8 +441,8 @@ async function runPortalPaymentNoticeTests() {
       const adam = notices.find((x: any) => x.studentId === 'stu_3');
       assert.ok(adam, 'stu_3 notice must exist');
       assert.equal(adam.studentName, 'Adam Ramy');
-      assert.equal(adam.amountDue, 0, 'stu_3 showed 0 due');
-      assert.equal(adam.paymentStatus, 'paid');
+      assert.equal(adam.amountDue, 150, 'stu_3 showed 150 due');
+      assert.equal(adam.paymentStatus, 'pending');
       console.log('✅ [B6-D3] Family confirm files the notice for the RIGHT child');
     }
 

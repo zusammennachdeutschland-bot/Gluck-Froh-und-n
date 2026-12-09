@@ -546,6 +546,20 @@ export function safeParseLernstudioJsonString(rawText: string): any {
   return JSON.parse(repaired);
 }
 
+/**
+ * S7-57: imported sets are capped at A2 (the prompt only ever asks for
+ * A1/A2). A pasted B1–C2 level clamps down to A2 instead of being kept;
+ * unknown values fall back to A1.
+ */
+export function clampLernstudioLevel(raw: unknown): LernstudioLevel {
+  const level = String(raw || '').trim().toUpperCase();
+  if (level === 'A1') return 'A1';
+  if (level === 'A2' || level === 'B1' || level === 'B2' || level === 'C1' || level === 'C2') {
+    return 'A2';
+  }
+  return 'A1';
+}
+
 export function validateAndParseLernstudioJson(
   jsonText: string
 ): { success: boolean; data?: Partial<LernstudioSet>; error?: string } {
@@ -577,6 +591,9 @@ export function validateAndParseLernstudioJson(
     }
 
     const sanitizedItems: LernstudioItem[] = [];
+    // S7-57: duplicate pasted ids are reminted — shared ids break React
+    // keys, distractor filtering and answered-question tracking.
+    const seenItemIds = new Set<string>();
     if (Array.isArray(itemsRaw)) {
       for (let i = 0; i < itemsRaw.length; i++) {
         const it = itemsRaw[i];
@@ -603,6 +620,17 @@ export function validateAndParseLernstudioJson(
         const validWordTypes = ['noun', 'verb', 'adjective', 'phrase', 'other'];
         if (it.wordType && validWordTypes.includes(String(it.wordType).toLowerCase())) {
           wordType = String(it.wordType).toLowerCase() as LernstudioWordType;
+        }
+
+        // S7-57: article consistency — the article visible in the German
+        // text wins over a contradicting `article` field, and non-nouns
+        // carry no article.
+        const prefixMatch = german.match(/^(der|die|das)\s+/i);
+        if (prefixMatch) {
+          article = prefixMatch[1].toLowerCase() as 'der' | 'die' | 'das';
+          if (wordType === 'verb' || wordType === 'adjective') wordType = 'noun';
+        } else if (wordType && wordType !== 'noun') {
+          article = undefined;
         }
 
         // Conjugation validation
@@ -650,9 +678,24 @@ export function validateAndParseLernstudioJson(
           sentence4 = ['Das', 'Wort', 'heißt', german];
         }
 
-        let missingLetterWord = String(it.missingLetterWord || '').trim();
-        if (!missingLetterWord && german) {
-          const cleanWord = german.replace(/^(der|die|das)\s+/i, '');
+        // S7-57: the mask must actually be a mask of the word (same
+        // length, exactly one '_', every other letter matching). A
+        // contradicting mask is regenerated instead of teaching a wrong
+        // spelling. An article-prefixed mask is normalized to the word.
+        const cleanWord = german.replace(/^(der|die|das)\s+/i, '');
+        let missingLetterWord = String(it.missingLetterWord || '')
+          .trim()
+          .replace(/^(der|die|das)\s+/i, '');
+        const isValidMask =
+          missingLetterWord.length === cleanWord.length &&
+          (missingLetterWord.match(/_/g) || []).length === 1 &&
+          missingLetterWord
+            .split('')
+            .every(
+              (ch, idx) =>
+                ch === '_' || ch.toLowerCase() === cleanWord[idx]?.toLowerCase()
+            );
+        if (!isValidMask) {
           if (cleanWord.length > 2) {
             const midIndex = Math.floor(cleanWord.length / 2);
             missingLetterWord = cleanWord.substring(0, midIndex) + '_' + cleanWord.substring(midIndex + 1);
@@ -665,13 +708,25 @@ export function validateAndParseLernstudioJson(
         const rawSyl = it.syllables || it.syllableParts || it.silben;
         if (Array.isArray(rawSyl) && rawSyl.length >= 2) {
           const cleanedSyl = rawSyl.map((s: any) => String(s).trim()).filter(Boolean);
-          if (cleanedSyl.length >= 2) {
+          // S7-57: syllables that do not join back to the word are
+          // dropped; the teach page regenerates a split instead of
+          // drilling a wrong spelling.
+          if (
+            cleanedSyl.length >= 2 &&
+            cleanedSyl.join('').toLowerCase() === cleanWord.toLowerCase()
+          ) {
             syllables = cleanedSyl;
           }
         }
 
+        let itemId = it.id ? String(it.id).trim() : '';
+        if (!itemId || seenItemIds.has(itemId)) {
+          itemId = `item_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 6)}`;
+        }
+        seenItemIds.add(itemId);
+
         sanitizedItems.push({
-          id: it.id ? String(it.id).trim() : `item_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 6)}`,
+          id: itemId,
           german,
           article,
           arabic,
@@ -696,6 +751,7 @@ export function validateAndParseLernstudioJson(
     }
 
     const sanitizedExercises: LernstudioExercise[] = [];
+    const seenExerciseIds = new Set<string>();
     if (Array.isArray(parsed.customExercises) && parsed.customExercises.length > 0) {
       parsed.customExercises.forEach((ex: any, idx: number) => {
         if (!ex || (!ex.question && !ex.sentenceWithBlank && !ex.faultySentence) || !ex.correctAnswer) return;
@@ -736,9 +792,21 @@ export function validateAndParseLernstudioJson(
       });
     }
 
+    // S7-57: remint duplicate custom-exercise ids as well.
+    for (let exIdx = 0; exIdx < sanitizedExercises.length; exIdx++) {
+      const exId = sanitizedExercises[exIdx].id;
+      if (!exId || seenExerciseIds.has(exId)) {
+        sanitizedExercises[exIdx] = {
+          ...sanitizedExercises[exIdx],
+          id: `ex_${Date.now()}_${exIdx}_${Math.random().toString(36).substring(2, 6)}`
+        };
+      }
+      seenExerciseIds.add(sanitizedExercises[exIdx].id);
+    }
+
     const title = String(parsed.title || parsed.grammarContent?.lessonTitle || parsed.topic || 'مجموعة جديدة').trim();
     const topic = String(parsed.topic || parsed.grammarContent?.grammarTopic || title).trim();
-    const level: LernstudioLevel = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'].includes(parsed.level) ? parsed.level : 'A1';
+    const level: LernstudioLevel = clampLernstudioLevel(parsed.level);
     const difficulty: LernstudioDifficulty = ['easy', 'medium', 'hard'].includes(parsed.difficulty)
       ? parsed.difficulty
       : 'medium';

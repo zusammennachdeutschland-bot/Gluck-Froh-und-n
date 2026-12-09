@@ -218,56 +218,142 @@ export function formatGroupScheduleDisplay(group: Partial<Group>, lang: 'ar' | '
  * Single source of truth for group's next upcoming schedule.
  * Calculates the exact day and time based ONLY on the group's saved settings.
  */
-export function getUpcomingGroupSchedule(group: Partial<Group>): { day: string; time: string; dayDisplay: string } | null {
+export function getUpcomingGroupSchedule(
+  group: Partial<Group>,
+  now: Date = new Date()
+): { day: string; time: string; dayDisplay: string; date: string } | null {
   const slots = getGroupScheduleSlots(group);
   if (slots.length === 0) return null;
 
-  // Find the closest upcoming slot
-  const now = new Date();
-  const currentDayNum = now.getDay();
-  const currentHour = now.getHours();
-  const currentMinute = now.getMinutes();
-  const currentTotalMinutes = currentHour * 60 + currentMinute;
-
-  let nextSlot = slots[0];
-  let minDaysDiff = 999;
-  let nextSlotDayNum = -1;
-
-  for (const slot of slots) {
-    const slotDayNum = getDayNumber(slot.day);
-    if (slotDayNum === -1) continue;
-
-    let daysDiff = slotDayNum - currentDayNum;
-    if (daysDiff < 0) daysDiff += 7;
-
-    const [hStr, mStr] = slot.time.split(':');
-    const slotTotalMinutes = parseInt(hStr || '0', 10) * 60 + parseInt(mStr || '0', 10);
-
-    // If it's today but the time has passed, it will be next week
-    if (daysDiff === 0 && slotTotalMinutes <= currentTotalMinutes) {
-      daysDiff += 7;
-    }
-
-    if (daysDiff < minDaysDiff) {
-      minDaysDiff = daysDiff;
-      nextSlot = slot;
-      nextSlotDayNum = slotDayNum;
-    } else if (daysDiff === minDaysDiff) {
-      // If same day difference, pick the earlier one
-      const [nH, nM] = nextSlot.time.split(':');
-      const nTotal = parseInt(nH || '0', 10) * 60 + parseInt(nM || '0', 10);
-      if (slotTotalMinutes < nTotal) {
-        nextSlot = slot;
-        nextSlotDayNum = slotDayNum;
+  // S7-2: recurrence-aware — a biweekly group in its off week must resolve
+  // to the slot 7 days later, never announce a lesson that does not happen.
+  // Scan the next 21 days (covers a biweekly slot whose time passed today).
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  let best: { day: string; time: string; dayDisplay: string; date: string; sortKey: string } | null = null;
+  for (let offset = 0; offset <= 21; offset++) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+    if (!isDateMatchingGroupRecurrence(group.scheduleRecurrence, d)) continue;
+    for (const slot of slots) {
+      const slotDayNum = getDayNumber(slot.day);
+      if (slotDayNum === -1 || slotDayNum !== d.getDay()) continue;
+      const norm = normalizeTime(slot.time) || slot.time;
+      const [h, m] = norm.split(':').map((x) => parseInt(x || '0', 10));
+      if (offset === 0 && h * 60 + m <= nowMinutes) continue;
+      const dateStr = formatLocalDate(d);
+      const sortKey = `${dateStr}T${norm}`;
+      if (!best || sortKey < best.sortKey) {
+        best = { day: slot.day, time: slot.time, dayDisplay: NUM_TO_ARABIC_DAY[slotDayNum], date: dateStr, sortKey };
       }
     }
+    if (best && offset > 0) break;
   }
+  if (!best) return null;
+  const { sortKey: _ignored, ...result } = best;
+  return result;
+}
 
-  return {
-    day: nextSlot.day,
-    time: nextSlot.time,
-    dayDisplay: nextSlotDayNum !== -1 ? NUM_TO_ARABIC_DAY[nextSlotDayNum] : nextSlot.day
-  };
+/**
+ * S7-4: shift a YYYY-MM-DD date by whole months without day-overflow
+ * (Jan 31 + 1 month = Feb 28/29, never Mar 3).
+ */
+export function addMonthsClamped(dateStr: string, months: number): string {
+  const d = parseLocalDate(dateStr);
+  const day = d.getDate();
+  const target = new Date(d.getFullYear(), d.getMonth() + months, 1);
+  const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  target.setDate(Math.min(day, lastDay));
+  return formatLocalDate(target);
+}
+
+/**
+ * S7-2: the reminder's day/time come from the ACTUAL lesson when one is
+ * known (a moved lesson announces its moved slot); the group's upcoming
+ * slot is only the fallback when there is no lesson.
+ */
+export function resolveReminderSchedule(
+  lesson: Pick<Lesson, 'date' | 'time'> | null | undefined,
+  group: Partial<Group> | null | undefined,
+  now: Date = new Date()
+): { day: string; time: string; dayDisplay: string; date: string } | null {
+  if (lesson?.date) {
+    const d = parseLocalDate(lesson.date);
+    if (!Number.isNaN(d.getTime())) {
+      const dayNum = d.getDay();
+      return {
+        day: NUM_TO_SHORT_DAY[dayNum],
+        time: lesson.time || (group ? getUpcomingGroupSchedule(group, now)?.time : undefined) || '17:00',
+        dayDisplay: NUM_TO_ARABIC_DAY[dayNum],
+        date: lesson.date,
+      };
+    }
+  }
+  return group ? getUpcomingGroupSchedule(group, now) : null;
+}
+
+/**
+ * S7-2: nearest upcoming stored lesson for a group — today or later only,
+ * so a stale past scheduled row is never picked as "the next lesson".
+ */
+export function pickUpcomingGroupLesson(
+  lessons: Lesson[],
+  groupId: string,
+  todayStr: string
+): Lesson | null {
+  const candidates = (lessons || [])
+    .filter(l => l && !l.deleted && l.groupId === groupId
+      && (l.status === 'scheduled' || l.status === 'in_progress')
+      && l.date && l.date >= todayStr)
+    .sort((a, b) => `${a.date}T${normalizeTime(a.time) || a.time || ''}`.localeCompare(`${b.date}T${normalizeTime(b.time) || b.time || ''}`));
+  return candidates[0] || null;
+}
+
+/**
+ * S7-1: deleted tombstone rows for every projected slot of a group in
+ * [fromDateStr, toDateStr], so deleting future/all sessions does not let
+ * the projector resurrect them. Recurrence-aware; ids use the same
+ * deterministic l_auto_ shape the projector would have created.
+ */
+export function buildProjectedSlotTombstones(
+  group: Partial<Group> & { id: string },
+  fromDateStr: string,
+  toDateStr: string
+): Lesson[] {
+  const slots = getGroupScheduleSlots(group);
+  if (slots.length === 0) return [];
+  const tombstones: Lesson[] = [];
+  const cursor = parseLocalDate(fromDateStr);
+  cursor.setHours(12, 0, 0, 0);
+  while (!Number.isNaN(cursor.getTime()) && formatLocalDate(cursor) <= toDateStr) {
+    const dateStr = formatLocalDate(cursor);
+    if (isDateMatchingGroupRecurrence(group.scheduleRecurrence, cursor)) {
+      for (const slot of slots) {
+        if (getDayNumber(slot.day) !== cursor.getDay()) continue;
+        const sessionTime = slot.time || group.scheduleTime || '17:00';
+        tombstones.push({
+          id: `l_auto_${group.id}_${dateStr}_${sessionTime.replace(':', '')}`,
+          groupId: group.id,
+          groupName: group.name || '',
+          title: `${group.name || ''} Lektion`,
+          date: dateStr,
+          time: sessionTime,
+          durationMinutes: group.lessonDurationMinutes || 60,
+          type: group.type || 'online',
+          grade: group.grade,
+          sessionNumber: 1,
+          totalSessionsInPackage: group.sessionCount || 4,
+          status: 'scheduled',
+          paymentStatus: 'pending',
+          amountDue: 0,
+          amountPaid: 0,
+          scheduleRecurrence: group.scheduleRecurrence || 'weekly',
+          isAutoGenerated: true,
+          deleted: true,
+        } as Lesson);
+      }
+    }
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return tombstones;
 }
 
 /**
@@ -317,7 +403,13 @@ export function getProjectedLessonsForRange(
   const deletedKeys = new Set<string>();
   const cancelledKeys = new Set<string>();
 
-  (explicitLessons || []).forEach(l => {
+  // S7-1: deleted/cancelled slot suppression must also see the FULL
+  // storage basis — deleted rows are evicted from the RAM `lessons`
+  // window, so without this a deleted projected slot resurrects.
+  const suppressionSource = Array.isArray(numberingBasisLessons) && numberingBasisLessons.length > 0
+    ? [...(explicitLessons || []), ...numberingBasisLessons]
+    : (explicitLessons || []);
+  suppressionSource.forEach(l => {
     if (l.groupId && l.date && l.time) {
       const normDate = normalizeDateToISO(l.date) || l.date.trim();
       const normTime = normalizeTime(l.time) || l.time.trim();

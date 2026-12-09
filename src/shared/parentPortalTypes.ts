@@ -364,6 +364,15 @@ export interface ParentPortalDto {
    *  private channel, served server-side only. Null until the runner
    *  creates it. */
   telegramInviteLink?: string | null;
+  /** S7-26 (seventh-pass 2026-12-09): stable opaque per-student course
+   * guest key, derived server-side from ownerUid + studentId (SHA-256,
+   * reveals neither, never the token). Same key via solo link, family
+   * link and after token rotation. Absent only from a DTO cached by an
+   * older server — the page then falls back to the legacy key for that
+   * visit. Old course progress under the legacy keys (raw studentId /
+   * token hash) lives in the course origin's storage and cannot be
+   * migrated by the portal; new visits use this key. */
+  courseGuestKey?: string;
 }
 
 export function emptyParentPortalDto(): ParentPortalDto {

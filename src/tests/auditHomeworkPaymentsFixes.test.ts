@@ -102,7 +102,7 @@ async function run(): Promise<void> {
   });
   check('13: Mark all as sent requires confirmation', () => {
     const fn = extractFunction(waQueue, 'const handleMarkAllSent =');
-    assert.ok(fn.includes('window.confirm'), 'mark-all-sent must confirm first');
+    assert.ok(fn.includes('inAppConfirm'), 'S7-71: mark-all-sent must confirm first (in-app)');
     assert.ok(fn.includes('recordStudentReportDispatched'), 'mark-all-sent still records after confirmation');
   });
 

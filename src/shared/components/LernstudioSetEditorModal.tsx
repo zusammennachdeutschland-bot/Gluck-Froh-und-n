@@ -16,6 +16,8 @@ import {
 import { Group } from '../../types';
 import { PROGRAM_GRADES } from '../../utils/lernstudioTranslations';
 import { getVerbByInfinitive } from '../verbEngine';
+import { clampLernstudioLevel } from '../lernstudioAiUtils';
+import { partitionSaveableSetItems } from '../lernstudioVocabularyAdapter';
 import { auth } from '../firebaseCloudSync';
 import {
   inferSetKind,
@@ -26,6 +28,7 @@ import {
 } from '../grammarEngine';
 import { GrammarPageImagesPanel } from './GrammarPageImagesPanel';
 import { SERIES_LIST, SERIES_META, sanitizeSeriesEdition, type SeriesId } from '../seriesMeta';
+import { inAppConfirm } from '../inAppDialog';
 import { AlertCircle, AlertTriangle, BookOpen, Plus, Save, Sparkles, Trash2, Wand2, X } from 'lucide-react';
 
 interface Props {
@@ -70,7 +73,8 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
   const [title, setTitle] = useState(setToEdit?.title || '');
   const [topic, setTopic] = useState(setToEdit?.topic || '');
   const [grade, setGrade] = useState(setToEdit?.grade || '');
-  const [level, setLevel] = useState<LernstudioLevel>(setToEdit?.level || 'A1');
+  // S7-57: sets are capped at A2 — clamp a legacy B1+ level on open.
+  const [level, setLevel] = useState<LernstudioLevel>(clampLernstudioLevel(setToEdit?.level));
   const initialSeriesEdition = sanitizeSeriesEdition(setToEdit?.series, setToEdit?.edition);
   const [series, setSeries] = useState<SeriesId>(initialSeriesEdition.series);
   const [edition, setEdition] = useState(initialSeriesEdition.edition || '');
@@ -239,7 +243,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
     ]);
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setValidationError(null);
     if (!title.trim()) {
@@ -247,7 +251,20 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
       return;
     }
 
-    const validItems = items.filter((i) => i.german.trim() && i.arabic.trim());
+    // S7-58: English-only items are kept (imported sets used to lose
+    // them silently); only items with no German word or no meaning at
+    // all are dropped, and only after a confirm that names the count.
+    const { validItems, droppedCount } = partitionSaveableSetItems(items);
+    if (
+      droppedCount > 0 &&
+      !(await inAppConfirm(
+        isRtl
+          ? `فيه ${droppedCount} عنصر ناقص (بدون كلمة ألمانية أو بدون معنى عربي/إنجليزي) وهيتحذف عند الحفظ. تكمل الحفظ؟`
+          : `${droppedCount} incomplete item(s) (no German word, or no Arabic/English meaning) will be removed on save. Continue?`
+      ))
+    ) {
+      return;
+    }
     const validRules = rules.filter((r) => r.title.trim() || r.summaryAr.trim());
     const validExamples = examples.filter((ex) => ex.german.trim());
     const validGrammarExercises = grammarExercises.filter(

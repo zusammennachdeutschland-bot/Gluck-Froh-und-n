@@ -160,6 +160,64 @@ export function isCompleteRecordingMirror(data: unknown): data is RecordingMirro
   return true;
 }
 
+/** S7-9: true only for an existing doc the teacher retracted
+ * (`removed: true`) — distinct from a missing doc, which parses the
+ * same (null) but must NOT strip a snapshot entry's links. */
+export function isRemovedRecordingMirrorDoc(data: unknown): boolean {
+  return !!data && typeof data === 'object' && (data as Record<string, unknown>).removed === true;
+}
+
+export type RecordingMirrorState =
+  | { kind: 'mirror'; mirror: RecordingMirror }
+  | { kind: 'removed' }
+  | { kind: 'missing' };
+
+/** S7-9: one-shot mirror states distinguishing removed from missing,
+ * for the portal live overlay (a removed recording's stale snapshot
+ * provider links must be withdrawn, a missing doc's must stand). */
+export async function loadRecordingMirrorStates(
+  grainRecordingIds: readonly string[],
+  readDoc: MirrorDocReader
+): Promise<Map<string, RecordingMirrorState>> {
+  const out = new Map<string, RecordingMirrorState>();
+  const ids = Array.from(
+    new Set((grainRecordingIds || []).map((id) => String(id || '').trim()).filter(Boolean))
+  );
+  await Promise.all(
+    ids.map(async (id) => {
+      try {
+        const data = await readDoc(id);
+        if (isRemovedRecordingMirrorDoc(data)) out.set(id, { kind: 'removed' });
+        else {
+          const mirror = parseRecordingMirrorDoc(id, data);
+          out.set(id, mirror ? { kind: 'mirror', mirror } : { kind: 'missing' });
+        }
+      } catch {
+        out.set(id, { kind: 'missing' });
+      }
+    })
+  );
+  return out;
+}
+
+/** S7-9: withdraw every provider link (and the default url) from a
+ * stale snapshot recording entry whose mirror was removed. The entry
+ * then fails the portal's recording-host filter on republish; until
+ * then parents see no dead server buttons. */
+export function stripRemovedRecordingEntry(entry: {
+  url?: string;
+  youtubeUrl?: string;
+  dailymotionUrl?: string;
+  dailymotionEmbedUrl?: string;
+  telegramUrl?: string;
+}): void {
+  entry.youtubeUrl = '';
+  entry.dailymotionUrl = '';
+  entry.dailymotionEmbedUrl = '';
+  entry.telegramUrl = '';
+  entry.url = '';
+}
+
 export function parseRecordingMirrorDoc(
   grainRecordingId: string,
   data: unknown
