@@ -429,15 +429,22 @@ class PresenceRoomService {
   private heartbeatTimer: any = null;
   private announceTimer: any = null;
   private electionTimer: any = null;
+  private joinerWatchdogTimer: any = null;
+  private consecutiveElectionFailures = 0;
   private startSeq = 0;
 
   // Overridable timings for fast deterministic tests
   private failoverJitterMinMs = 2000;
   private failoverJitterMaxMs = 5000;
+  private joinerWatchdogMs = 10000;
 
   public __setFailoverJitterForTests(minMs: number, maxMs: number) {
     this.failoverJitterMinMs = minMs;
     this.failoverJitterMaxMs = maxMs;
+  }
+
+  public __setWatchdogForTests(ms: number) {
+    this.joinerWatchdogMs = ms;
   }
 
   public getState(): PresenceRoomState {
@@ -528,7 +535,13 @@ class PresenceRoomService {
     }
     if (holderAttempt === 'unavailable-id') {
       await this.enterJoinerMode(seq);
+      return;
     }
+    // S7-42: 'failed' (broker error / open timeout) used to fall through
+    // with status stuck at 'connecting' forever — start() early-returns
+    // while connecting, so discovery stayed dead until restart. Schedule
+    // a backed-off re-election instead.
+    this.scheduleFailoverElection();
   }
 
   private tryOpenAsHolder(targetRoomId: string, seq: number): Promise<'opened' | 'unavailable-id' | 'failed'> {
@@ -588,6 +601,7 @@ class PresenceRoomService {
   private enterHolderMode() {
     if (!this.roomPeer || !this.localIdentity) return;
 
+    this.consecutiveElectionFailures = 0;
     this.status = 'hosting';
     const selfRecord: DiscoveredRoomDevice = {
       deviceId: this.localIdentity.deviceId,
@@ -725,6 +739,17 @@ class PresenceRoomService {
       });
       this.roomPeer = joinerPeer;
 
+      // S7-42: joiner watchdog — if the anonymous peer never opens or the
+      // holder connection never completes, re-elect instead of hanging in
+      // 'connecting' (start() early-returns while connecting).
+      if (this.joinerWatchdogTimer) clearTimeout(this.joinerWatchdogTimer);
+      this.joinerWatchdogTimer = setTimeout(() => {
+        this.joinerWatchdogTimer = null;
+        if (seq === this.startSeq && this.localIdentity && this.status === 'connecting') {
+          this.scheduleFailoverElection();
+        }
+      }, this.joinerWatchdogMs);
+
       joinerPeer.on('open', () => {
         if (seq !== this.startSeq || !this.roomId) return;
         const conn = joinerPeer.connect(this.roomId, { reliable: true });
@@ -732,6 +757,11 @@ class PresenceRoomService {
 
         conn.on('open', () => {
           if (seq !== this.startSeq) return;
+          if (this.joinerWatchdogTimer) {
+            clearTimeout(this.joinerWatchdogTimer);
+            this.joinerWatchdogTimer = null;
+          }
+          this.consecutiveElectionFailures = 0;
           this.status = 'joined';
           this.sendAnnounceToHolder();
           this.notify();
@@ -773,7 +803,10 @@ class PresenceRoomService {
 
       joinerPeer.on('error', (err: any) => {
         const errType = String(err?.type || '');
-        if (errType === 'peer-unavailable' && seq === this.startSeq) {
+        // S7-42: any joiner error before 'joined' (network, socket, ...)
+        // re-elects; after joining only peer-unavailable does (conn
+        // close/error handlers cover the rest).
+        if (seq === this.startSeq && (errType === 'peer-unavailable' || this.status === 'connecting')) {
           this.scheduleFailoverElection();
         }
       });
@@ -814,7 +847,13 @@ class PresenceRoomService {
     const seq = this.startSeq;
     const min = this.failoverJitterMinMs;
     const max = Math.max(min, this.failoverJitterMaxMs);
-    const delay = min + Math.floor(Math.random() * (max - min + 1));
+    const jitter = min + Math.floor(Math.random() * (max - min + 1));
+    // S7-42: exponential backoff across consecutive failed elections
+    // (capped), reset once hosting/joined. First retry keeps the plain
+    // jitter so normal holder failover stays fast.
+    const backoffFactor = Math.pow(2, Math.min(this.consecutiveElectionFailures, 4));
+    const delay = Math.min(jitter * backoffFactor, 60000);
+    this.consecutiveElectionFailures += 1;
 
     this.status = 'connecting';
     this.notify();
@@ -828,6 +867,10 @@ class PresenceRoomService {
   }
 
   private teardownPeersOnly() {
+    if (this.joinerWatchdogTimer) {
+      clearTimeout(this.joinerWatchdogTimer);
+      this.joinerWatchdogTimer = null;
+    }
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
@@ -880,5 +923,6 @@ export function __setPresencePeerConstructorForTests(ctor: PeerConstructor | nul
 export function __resetPresenceRoomForTests() {
   presenceRoom.stop('idle');
   presenceRoom.__setFailoverJitterForTests(2000, 5000);
+  presenceRoom.__setWatchdogForTests(10000);
   __resetPresenceSigningForTests();
 }

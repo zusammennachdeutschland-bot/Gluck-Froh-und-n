@@ -29,6 +29,7 @@ import { DEFAULT_OFFLINE_AVATAR } from '../data/avatarPresets';
 import { AvatarImage } from './AvatarImage';
 import { getGroupCycleInfo, isGroupPerLesson } from '../utils/lessonUtils';
 import { Pagination } from './common/Pagination';
+import { inAppConfirm } from '../shared/inAppDialog';
 
 export const StudentsView: React.FC = () => {
   const { 
@@ -785,8 +786,8 @@ export const StudentsView: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => {
-                if (window.confirm(_t(`هل أنت متأكد من حذف ${selectedStudentIds.length} طالب؟`, `Delete ${selectedStudentIds.length} selected students?`, `${selectedStudentIds.length} Schüler löschen?`))) {
+              onClick={async () => {
+                if (await inAppConfirm(_t(`هل أنت متأكد من حذف ${selectedStudentIds.length} طالب؟`, `Delete ${selectedStudentIds.length} selected students?`, `${selectedStudentIds.length} Schüler löschen?`))) {
                   deleteStudentsBulk(selectedStudentIds);
                   setSelectedStudentIds([]);
                 }

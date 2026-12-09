@@ -32,6 +32,8 @@ import {
   groupMorningEntriesByParent,
   recordMorningReminderSent,
   getMorningSentForDate,
+  clearMorningSentForStudents,
+  clearReportDispatchedForStudents,
   buildPaymentReminderMessage,
   recordPaymentReminderSent,
   getPaymentRemindersSentForDate,
@@ -65,6 +67,7 @@ import {
   resolveStudentPersonalOnlineHomeworkResult
 } from '../utils/lessonHomeworkLinkUtils';
 import { buildParentPortalLinkForStudent } from '../shared/parentPortalService';
+import { inAppConfirm } from '../shared/inAppDialog';
 
 interface WhatsAppDispatchQueueModalProps {
   isOpen: boolean;
@@ -1448,9 +1451,40 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   };
 
   // RESET QUEUE HANDLER
-  const handleResetQueue = () => {
-    if (window.confirm(_t('إعادة ضبط الطابور وبدء الإرسال من الصفر؟', 'Reset queue progress?', 'Zurücksetzen?'))) {
+  const handleResetQueue = async () => {
+    if (await inAppConfirm(_t('إعادة ضبط الطابور وبدء الإرسال من الصفر؟', 'Reset queue progress?', 'Zurücksetzen?'))) {
       clearQueueProgress(queueKey);
+      // S7-3: also clear the sent-marker stores the reopened queue
+      // re-derives state from (morning store / dispatch indexes / lesson
+      // whatsAppDispatchedStudents), scoped to this queue's students+date,
+      // or reset evaporates on close/reopen.
+      const resetDate = effectiveDateStr === 'all' ? getLocalDateStr() : effectiveDateStr;
+      if (morningMode) {
+        clearMorningSentForStudents(queueStudents.map(st => st.id), resetDate);
+      } else {
+        clearReportDispatchedForStudents(queueStudents.map(st => {
+          const stLesson = studentLessonMap[st.id] || fallbackSyntheticLesson;
+          return {
+            studentId: st.id,
+            lessonId: stLesson?.id,
+            dateStr: effectiveDateStr === 'all' ? (stLesson?.date || resetDate) : effectiveDateStr,
+          };
+        }));
+        // Lesson-level dispatched map (read back on reopen).
+        const byLesson = new Map<string, { lesson: Lesson; studentIds: string[] }>();
+        queueStudents.forEach(st => {
+          const stLesson = studentLessonMap[st.id];
+          if (!stLesson?.id || !stLesson.whatsAppDispatchedStudents?.[st.id]) return;
+          const entry = byLesson.get(stLesson.id) || { lesson: stLesson, studentIds: [] };
+          entry.studentIds.push(st.id);
+          byLesson.set(stLesson.id, entry);
+        });
+        byLesson.forEach(({ lesson: stLesson, studentIds }) => {
+          const next = { ...(stLesson.whatsAppDispatchedStudents || {}) };
+          studentIds.forEach(id => delete next[id]);
+          updateLesson(stLesson.id, { whatsAppDispatchedStudents: next }, stLesson);
+        });
+      }
       setSentMap({});
       setSkippedSet(new Set<string>());
       setCurrentIndex(0);
@@ -1462,8 +1496,8 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
   // MARK ALL AS SENT — BUG-07/I1 fix: forging a whole queue's dispatch log
   // needs an explicit confirmation (the neighboring Reset button has one).
-  const handleMarkAllSent = () => {
-    if (!window.confirm(_t('وسم كل طلاب الطابور كمرسلين؟ تأكد أنك أرسلت الرسائل فعلاً على واتساب — سيُسجَّل إرسال لكل طالب.', 'Mark every student in the queue as sent? Make sure you actually sent the messages on WhatsApp — a dispatch will be recorded for each student.', 'Alle Schüler der Warteschlange als gesendet markieren? Bitte sicherstellen, dass die Nachrichten wirklich über WhatsApp gesendet wurden – für jeden Schüler wird ein Versand vermerkt.'))) return;
+  const handleMarkAllSent = async () => {
+    if (!(await inAppConfirm(_t('وسم كل طلاب الطابور كمرسلين؟ تأكد أنك أرسلت الرسائل فعلاً على واتساب — سيُسجَّل إرسال لكل طالب.', 'Mark every student in the queue as sent? Make sure you actually sent the messages on WhatsApp — a dispatch will be recorded for each student.', 'Alle Schüler der Warteschlange als gesendet markieren? Bitte sicherstellen, dass die Nachrichten wirklich über WhatsApp gesendet wurden – für jeden Schüler wird ein Versand vermerkt.')))) return;
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const newSent: Record<string, string> = {};
 

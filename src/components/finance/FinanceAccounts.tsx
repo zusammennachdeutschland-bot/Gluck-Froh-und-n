@@ -11,6 +11,7 @@ import { AddFinanceAccountModal } from './modals/AddFinanceAccountModal';
 import { BalanceAdjustmentModal } from './modals/BalanceAdjustmentModal';
 import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal';
 import { calculateAccountPerformance } from '../../services/financeService';
+import { inAppConfirm } from '../../shared/inAppDialog';
 
 export const FinanceAccounts: React.FC = () => {
   const { _t, financeAccounts, financeTransactions, deleteFinanceAccount } = useApp();
@@ -247,8 +248,8 @@ export const FinanceAccounts: React.FC = () => {
                 <span>{_t('تعديل', 'Edit', 'Bearbeiten')}</span>
               </button>
               <button
-                onClick={() => {
-                  if (confirm(_t('هل أنت متأكد من حذف هذا الحساب؟', 'Are you sure you want to delete this account?', 'Möchten Sie dieses Konto löschen?'))) {
+                onClick={async () => {
+                  if (await inAppConfirm(_t('هل أنت متأكد من حذف هذا الحساب؟', 'Are you sure you want to delete this account?', 'Möchten Sie dieses Konto löschen?'))) {
                     deleteFinanceAccount(selectedAccount.id);
                     setSelectedAccountId(null);
                   }

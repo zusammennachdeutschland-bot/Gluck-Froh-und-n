@@ -1773,7 +1773,7 @@ export const FinanceStudentPayments: React.FC = () => {
       {selectedCycleForWhatsApp && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 pb-0">
           <div className="bg-surface rounded-t-[28px] sm:rounded-xl pb-safe-bottom sm:pb-0 mb-0 max-w-md w-full p-4 border border-surface-border shadow-2xl space-y-3.5 animate-scale-up">
-            <div className="w-12 h-1.5 bg-surface-border rounded-full mx-auto mt-2 mb-1 sm:hidden shrink-0" />
+            <div data-sheet-handle className="w-12 h-1.5 bg-surface-border rounded-full mx-auto mt-2 mb-1 sm:hidden shrink-0" />
             
             <div className="flex items-center justify-between">
               <h2 className="text-base font-black text-text-main flex items-center gap-2">
@@ -1877,7 +1877,7 @@ export const FinanceStudentPayments: React.FC = () => {
       {selectedGainPeriod && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 pb-0">
           <div className="bg-surface rounded-t-[28px] sm:rounded-xl pb-safe-bottom sm:pb-0 mb-0 max-w-lg w-full p-4 border border-surface-border shadow-2xl space-y-4 animate-scale-up">
-            <div className="w-12 h-1.5 bg-surface-border rounded-full mx-auto mt-3 mb-1 sm:hidden shrink-0" />
+            <div data-sheet-handle className="w-12 h-1.5 bg-surface-border rounded-full mx-auto mt-3 mb-1 sm:hidden shrink-0" />
             <div className="flex items-center justify-between border-b border-surface-border pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="w-10 h-10 rounded-lg bg-primary-soft text-primary flex items-center justify-center font-bold">
@@ -1961,7 +1961,7 @@ export const FinanceStudentPayments: React.FC = () => {
       {prorateModalItem && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 pb-0">
           <div className="bg-surface rounded-t-[28px] sm:rounded-xl pb-safe-bottom sm:pb-0 mb-0 max-w-md w-full p-4 border border-surface-border shadow-2xl space-y-4 animate-scale-up">
-            <div className="w-12 h-1.5 bg-surface-border rounded-full mx-auto mt-3 mb-1 sm:hidden shrink-0" />
+            <div data-sheet-handle className="w-12 h-1.5 bg-surface-border rounded-full mx-auto mt-3 mb-1 sm:hidden shrink-0" />
             <div className="flex items-center justify-between">
               <h2 className="text-base font-black text-text-main flex items-center gap-2">
                 <Sparkles className="w-5 h-5 text-primary" />

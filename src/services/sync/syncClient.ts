@@ -147,6 +147,37 @@ export async function pairWithPeer(
       const res = await peerNetwork.fetch(candidate.rawTarget, '/api/sync/pair', payload, 12000);
       const latencyMs = Date.now() - startedAt;
 
+      // S7-46: when the expected device is known, the responder must BE
+      // that device — a different holder of the PIN/device ID must not be
+      // paired under the expected identity. On the device-ID candidate we
+      // may still fall through to the PIN candidate (and verify again);
+      // a mismatch there is final.
+      if (
+        res && res.ok && res.deviceId && res.authToken &&
+        cleanTargetId && cleanTargetId !== cleanPin &&
+        String(res.deviceId) !== cleanTargetId
+      ) {
+        recordP2pDiagnosticAttempt({
+          operation: 'pair',
+          targetPeerId: candidate.label,
+          ok: false,
+          errorCode: 'UNAUTHORIZED_DEVICE',
+          message: 'Pairing responder device ID does not match the expected device.',
+          latencyMs
+        });
+        if (!isLast) {
+          lastErrorCode = 'UNAUTHORIZED_DEVICE';
+          lastErrorMessage = 'Pairing responder is not the expected device.';
+          continue;
+        }
+        return {
+          ok: false,
+          errorCode: 'UNAUTHORIZED_DEVICE',
+          message: 'Pairing responder is not the expected device.',
+          latencyMs
+        };
+      }
+
       if (!res || !res.ok || !res.deviceId || !res.authToken) {
         recordP2pDiagnosticAttempt({
           operation: 'pair',

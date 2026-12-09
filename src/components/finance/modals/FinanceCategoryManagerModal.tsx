@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useApp } from '../../../context/AppContext';
 import { X, Save, Plus, Trash2, Edit2, ShieldAlert, ArrowLeftRight, Check, Tag } from 'lucide-react';
 import { FinanceCategory } from '../../../types';
+import { inAppToast } from '../../../shared/inAppDialog';
 
 interface Props {
   onClose: () => void;
@@ -68,7 +69,7 @@ export const FinanceCategoryManagerModal: React.FC<Props> = ({ onClose }) => {
     // Check if used in transactions
     const isUsed = financeTransactions.some(tx => tx.categoryId === id && !tx.deleted);
     if (isUsed) {
-      alert(_t('لا يمكن حذف هذا التصنيف لارتباطه بمعاملات مالية، تم إيقافه بدلاً من ذلك.', 'Cannot delete this category as it is used in transactions. It has been deactivated instead.', 'Kategorie wird in Transaktionen verwendet und deaktiviert.'));
+      inAppToast(_t('لا يمكن حذف هذا التصنيف لارتباطه بمعاملات مالية، تم إيقافه بدلاً من ذلك.', 'Cannot delete this category as it is used in transactions. It has been deactivated instead.', 'Kategorie wird in Transaktionen verwendet und deaktiviert.'));
       updateFinanceCategory(id, { isActive: false });
     } else {
       updateFinanceCategory(id, { deleted: true, isActive: false });

@@ -798,6 +798,38 @@ export function mergeEntities<T extends SyncableRecord>(
         continue;
       }
 
+      // S7-50: unknown-record insert applies the same owner/origin checks
+      // as the update path for Lernstudio sets. Previously a paired peer
+      // could inject a brand-new set claiming another owner / an origin
+      // device nobody paired with, bypassing owner-wins entirely.
+      const insertIsLernstudioSet =
+        (entityTypeName || '').toLowerCase() === 'lernstudiosets' ||
+        (entityTypeName || '').toLowerCase() === 'lernstudioset';
+      if (insertIsLernstudioSet) {
+        if (incomingItem.deleted && (id.startsWith('curric_') || id.startsWith('set_def_'))) {
+          continue;
+        }
+        const claimedOwnerUid = String((incomingItem as any)?.createdByUid || '').trim();
+        const claimedModifierUid = String((incomingItem as any)?.lastModifiedBy || '').trim();
+        if (claimedOwnerUid && claimedModifierUid && claimedModifierUid !== claimedOwnerUid) {
+          continue;
+        }
+        if (options.authenticatedPeerDeviceId) {
+          const claimedOriginDevice = String(
+            (incomingItem as any)?.updatedByDeviceId || (incomingItem as any)?.originDeviceId || ''
+          ).trim();
+          if (claimedOriginDevice) {
+            const trustedDevices = new Set<string>([
+              options.authenticatedPeerDeviceId,
+              ...(options.knownPeerDeviceIds || [])
+            ]);
+            if (!trustedDevices.has(claimedOriginDevice)) {
+              continue;
+            }
+          }
+        }
+      }
+
       // Incoming record does not exist locally and is allowed -> insert it
       entityMap.set(id, incomingItem);
       if (incomingItem.deleted) {
@@ -1485,22 +1517,51 @@ export function mergeEntities<T extends SyncableRecord>(
   };
 }
 
-function mergeArrayById<T extends { id?: string }>(base: T[] = [], fallback: T[] = []): T[] {
-  const map = new Map<string, T>();
+/**
+ * S7-47: winner-takes-all for settings arrays (school arrays, inspiration
+ * messages, Grain learning records). Union merge resurrected every
+ * deletion: an item deleted on the newer side came back from the older
+ * side's copy on the next sync. The newer settings record's array now
+ * stands; the one rescue is a fallback-only item stamped AFTER the
+ * winner's settings timestamp — it was added after the winner's snapshot,
+ * so the winner cannot have deleted it (concurrent addition).
+ */
+function mergeSettingsArrayWinner<T extends { id?: string }>(
+  base: T[] | undefined,
+  fallback: T[] | undefined,
+  baseSettingsTimeMs: number
+): T[] {
+  if (!Array.isArray(base)) {
+    return Array.isArray(fallback) ? [...fallback] : [];
+  }
+  const fallbackById = new Map<string, T>();
   if (Array.isArray(fallback)) {
     for (const item of fallback) {
-      if (item && item.id) map.set(item.id, item);
+      if (item && item.id) fallbackById.set(item.id, item);
     }
   }
-  if (Array.isArray(base)) {
-    for (const item of base) {
-      if (item && item.id) {
-        const existing = map.get(item.id);
-        map.set(item.id, existing ? { ...existing, ...item } : item);
+  const result: T[] = [];
+  const baseIds = new Set<string>();
+  for (const item of base) {
+    if (!item || !item.id) continue;
+    baseIds.add(item.id);
+    const fallbackItem = fallbackById.get(item.id);
+    result.push(fallbackItem ? { ...fallbackItem, ...item } : item);
+  }
+  if (baseSettingsTimeMs > 0 && Array.isArray(fallback)) {
+    for (const item of fallback) {
+      if (!item || !item.id || baseIds.has(item.id)) continue;
+      const itemTime = Math.max(
+        parseTimestampMs((item as any).createdAt),
+        parseTimestampMs((item as any).updatedAt),
+        parseTimestampMs((item as any).confirmedAt)
+      );
+      if (itemTime > baseSettingsTimeMs) {
+        result.push(item);
       }
     }
   }
-  return Array.from(map.values());
+  return result;
 }
 
 export function isAndroidOriginRecord(item: any): boolean {
@@ -1554,6 +1615,7 @@ export function mergeTeacherSettings(
       (incomingTime === localTime && (incomingIsAndroid || !localIsAndroid));
   const baseRecord = isIncomingNewer ? incoming : local;
   const fallbackRecord = isIncomingNewer ? local : incoming;
+  const baseSettingsTimeMs = isIncomingNewer ? incomingTime : localTime;
 
   const mergedProfile = {
     ...fallbackRecord?.profile,
@@ -1592,18 +1654,18 @@ export function mergeTeacherSettings(
         ...fallbackRecord?.profile?.schoolSettings?.teacherSchedules,
         ...baseRecord?.profile?.schoolSettings?.teacherSchedules
       },
-      stageManagers: mergeArrayById(baseRecord?.profile?.schoolSettings?.stageManagers, fallbackRecord?.profile?.schoolSettings?.stageManagers),
-      stageSecretaries: mergeArrayById(baseRecord?.profile?.schoolSettings?.stageSecretaries, fallbackRecord?.profile?.schoolSettings?.stageSecretaries),
-      visitRecords: mergeArrayById(baseRecord?.profile?.schoolSettings?.visitRecords, fallbackRecord?.profile?.schoolSettings?.visitRecords),
-      bookletObservations: mergeArrayById(baseRecord?.profile?.schoolSettings?.bookletObservations, fallbackRecord?.profile?.schoolSettings?.bookletObservations),
-      weeklyPlanStatuses: mergeArrayById(baseRecord?.profile?.schoolSettings?.weeklyPlanStatuses, fallbackRecord?.profile?.schoolSettings?.weeklyPlanStatuses),
-      stageReports: mergeArrayById(baseRecord?.profile?.schoolSettings?.stageReports, fallbackRecord?.profile?.schoolSettings?.stageReports),
-      stageFollowUps: mergeArrayById(baseRecord?.profile?.schoolSettings?.stageFollowUps, fallbackRecord?.profile?.schoolSettings?.stageFollowUps),
-      teachers: mergeArrayById(baseRecord?.profile?.schoolSettings?.teachers, fallbackRecord?.profile?.schoolSettings?.teachers),
-      complaints: mergeArrayById(baseRecord?.profile?.schoolSettings?.complaints, fallbackRecord?.profile?.schoolSettings?.complaints),
-      actionPlans: mergeArrayById(baseRecord?.profile?.schoolSettings?.actionPlans, fallbackRecord?.profile?.schoolSettings?.actionPlans),
-      parentComplaints: mergeArrayById(baseRecord?.profile?.schoolSettings?.parentComplaints, fallbackRecord?.profile?.schoolSettings?.parentComplaints),
-      staffAttendanceRecords: mergeArrayById(baseRecord?.profile?.schoolSettings?.staffAttendanceRecords, fallbackRecord?.profile?.schoolSettings?.staffAttendanceRecords)
+      stageManagers: mergeSettingsArrayWinner(baseRecord?.profile?.schoolSettings?.stageManagers, fallbackRecord?.profile?.schoolSettings?.stageManagers, baseSettingsTimeMs),
+      stageSecretaries: mergeSettingsArrayWinner(baseRecord?.profile?.schoolSettings?.stageSecretaries, fallbackRecord?.profile?.schoolSettings?.stageSecretaries, baseSettingsTimeMs),
+      visitRecords: mergeSettingsArrayWinner(baseRecord?.profile?.schoolSettings?.visitRecords, fallbackRecord?.profile?.schoolSettings?.visitRecords, baseSettingsTimeMs),
+      bookletObservations: mergeSettingsArrayWinner(baseRecord?.profile?.schoolSettings?.bookletObservations, fallbackRecord?.profile?.schoolSettings?.bookletObservations, baseSettingsTimeMs),
+      weeklyPlanStatuses: mergeSettingsArrayWinner(baseRecord?.profile?.schoolSettings?.weeklyPlanStatuses, fallbackRecord?.profile?.schoolSettings?.weeklyPlanStatuses, baseSettingsTimeMs),
+      stageReports: mergeSettingsArrayWinner(baseRecord?.profile?.schoolSettings?.stageReports, fallbackRecord?.profile?.schoolSettings?.stageReports, baseSettingsTimeMs),
+      stageFollowUps: mergeSettingsArrayWinner(baseRecord?.profile?.schoolSettings?.stageFollowUps, fallbackRecord?.profile?.schoolSettings?.stageFollowUps, baseSettingsTimeMs),
+      teachers: mergeSettingsArrayWinner(baseRecord?.profile?.schoolSettings?.teachers, fallbackRecord?.profile?.schoolSettings?.teachers, baseSettingsTimeMs),
+      complaints: mergeSettingsArrayWinner(baseRecord?.profile?.schoolSettings?.complaints, fallbackRecord?.profile?.schoolSettings?.complaints, baseSettingsTimeMs),
+      actionPlans: mergeSettingsArrayWinner(baseRecord?.profile?.schoolSettings?.actionPlans, fallbackRecord?.profile?.schoolSettings?.actionPlans, baseSettingsTimeMs),
+      parentComplaints: mergeSettingsArrayWinner(baseRecord?.profile?.schoolSettings?.parentComplaints, fallbackRecord?.profile?.schoolSettings?.parentComplaints, baseSettingsTimeMs),
+      staffAttendanceRecords: mergeSettingsArrayWinner(baseRecord?.profile?.schoolSettings?.staffAttendanceRecords, fallbackRecord?.profile?.schoolSettings?.staffAttendanceRecords, baseSettingsTimeMs)
     } : undefined
   };
 
@@ -1653,11 +1715,11 @@ export function mergeTeacherSettings(
     ? Array.from(new Set([...(baseRecord?.grainRemovedLibraryIds || []), ...(fallbackRecord?.grainRemovedLibraryIds || [])].filter(Boolean)))
     : undefined;
 
-  // S6: Grain group-learning records — merged by id like any other
-  // collection (winner's fields win per record, loser's records kept).
+  // S6/S7-47: Grain group-learning records — winner-takes-all array
+  // (see mergeSettingsArrayWinner); union merge resurrected deletions.
   const mergedGrainGroupLearningRecords =
     Array.isArray(baseRecord?.grainGroupLearningRecords) || Array.isArray(fallbackRecord?.grainGroupLearningRecords)
-      ? mergeArrayById(baseRecord?.grainGroupLearningRecords, fallbackRecord?.grainGroupLearningRecords)
+      ? mergeSettingsArrayWinner(baseRecord?.grainGroupLearningRecords, fallbackRecord?.grainGroupLearningRecords, baseSettingsTimeMs)
       : undefined;
 
   const localSessionTs = parseTimestampMs(local?.activeLessonSessionState?.updatedAt);
@@ -1695,7 +1757,7 @@ export function mergeTeacherSettings(
         } as any
       : undefined,
     inspirationMessages: Array.isArray(baseRecord?.inspirationMessages) || Array.isArray(fallbackRecord?.inspirationMessages)
-      ? mergeArrayById(baseRecord?.inspirationMessages, fallbackRecord?.inspirationMessages)
+      ? mergeSettingsArrayWinner(baseRecord?.inspirationMessages, fallbackRecord?.inspirationMessages, baseSettingsTimeMs)
       : undefined,
     pickerNames: mergedPickerNames,
     prunedLessonIds: mergedPrunedLessonIds,

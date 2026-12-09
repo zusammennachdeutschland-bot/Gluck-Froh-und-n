@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { Plus, ArrowDownLeft, ArrowUpRight, ArrowLeftRight, Landmark, Search, Filter, Pencil, Trash2 } from 'lucide-react';
 import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal';
 import { FinanceTransaction } from '../../types';
+import { inAppConfirm } from '../../shared/inAppDialog';
 
 // N30 (third-pass 2026-12-07): system transactions carry a real marker
 // field (relatedInstallmentId / relatedRecurringId) instead of being
@@ -169,8 +170,8 @@ export const FinanceTransactions: React.FC = () => {
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
                       <button
-                        onClick={() => {
-                          if (window.confirm(_t('حذف هذه العملية نهائياً؟', 'Delete this transaction permanently?', 'Diese Transaktion endgültig löschen?'))) {
+                        onClick={async () => {
+                          if (await inAppConfirm(_t('حذف هذه العملية نهائياً؟', 'Delete this transaction permanently?', 'Diese Transaktion endgültig löschen?'))) {
                             deleteFinanceTransaction(tx.id);
                           }
                         }}

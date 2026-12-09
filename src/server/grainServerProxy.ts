@@ -430,11 +430,44 @@ export function isStrictLoopbackRequest(req: Request): boolean {
   return true;
 }
 
-function isTrustedPreviewContainerRequest(req: Request): boolean {
-  const clientHeader = String(req.headers['x-grain-local-client'] || '').trim();
+/**
+ * S7-64: the teacher's Firebase uid. Env wins (MCP_TEACHER_UID is already
+ * the server-side teacher identity for MCP; TEACHER_UID accepted too);
+ * the fallback is the same uid the mirror runners hardcode as OWNER_UID
+ * (scripts/grainMirrorCommon.mjs — a uid is an identifier, not a secret,
+ * and it is already in the public repo). Used to gate legacy-vault
+ * migration so only the teacher can claim pre-fix local_* credentials.
+ */
+export function resolveTeacherUid(): string {
+  return (
+    String(process.env.MCP_TEACHER_UID || '').trim() ||
+    String(process.env.TEACHER_UID || '').trim() ||
+    'oGDnAuh9HMYRklNcfTmlGpkyT3r1'
+  );
+}
+
+/** Predictable pre-S7-64 local-session vault keys (fixed client device ids). */
+export const LEGACY_LOCAL_VAULT_UIDS = ['local_web_teacher', 'local_local_teacher'] as const;
+
+/**
+ * S7-64: trusted-preview sessions are OFF by default. The old branch
+ * trusted a constant client header (shipped in the bundle) and treated a
+ * MISSING Origin as trusted, so any curl could mint a session for the
+ * predictable local_web_teacher vault uid in production. Now it needs
+ * ALL of: explicit server opt-in ALLOW_TRUSTED_PREVIEW_SESSIONS=1,
+ * a non-production runtime (never Vercel), the client header, and a
+ * present preview/local Origin. The teacher's real flow is unaffected:
+ * signed-in web/Android use Firebase Bearer (preferred in
+ * grainService/zoomService) or the native bridge; the local session is
+ * only the no-Firebase-sign-in loopback-dev fallback.
+ */
+export function isTrustedPreviewSessionRequest(req: Request, headerName: string): boolean {
+  if (process.env.ALLOW_TRUSTED_PREVIEW_SESSIONS !== '1') return false;
+  if (process.env.NODE_ENV === 'production' || isVercelRuntime()) return false;
+  const clientHeader = String(req.headers[headerName] || '').trim();
   if (clientHeader !== 'glueck-web') return false;
   const originHeader = String(req.headers.origin || req.headers.referer || '').trim();
-  if (!originHeader) return true;
+  if (!originHeader) return false;
   try {
     const parsed = new URL(originHeader);
     const hn = parsed.hostname.toLowerCase();
@@ -447,6 +480,56 @@ function isTrustedPreviewContainerRequest(req: Request): boolean {
   } catch {
     return false;
   }
+}
+
+export function isTrustedPreviewContainerRequest(req: Request): boolean {
+  return isTrustedPreviewSessionRequest(req, 'x-grain-local-client');
+}
+
+/**
+ * S7-64 migration: move a legacy local_* Grain vault entry to the
+ * teacher's Firebase uid, then purge every legacy key. Teacher-only —
+ * any other authenticated user claiming it would be the exact hijack
+ * this fix closes. If the teacher already has an entry under his uid,
+ * the legacy copy is stale and is simply purged. No-op otherwise, so
+ * existing local_* data survives untouched until the teacher next
+ * signs in with Firebase (then it follows him to his uid).
+ */
+export function migrateLegacyLocalGrainVaultEntry(
+  uid: string,
+  options?: { localDevice?: boolean }
+): boolean {
+  // Two trusted callers only: the teacher's Firebase sign-in, or a
+  // verified local session (strict loopback / env-gated preview — a
+  // remote caller can neither mint nor use one in production).
+  const isTeacher = Boolean(uid) && uid === resolveTeacherUid();
+  const isLocalDevice = Boolean(options?.localDevice) && uid.startsWith('local_');
+  if (!isTeacher && !isLocalDevice) return false;
+  const legacy = LEGACY_LOCAL_VAULT_UIDS.filter(
+    (k) => k !== uid && inMemoryEncryptedVault.has(k)
+  );
+  let changed = false;
+  if (!inMemoryEncryptedVault.has(uid)) {
+    // Prefer a legacy predictable key; otherwise, when exactly one
+    // local_* entry exists (e.g. under the new random device id, or
+    // the old fixed id after a device-id change), it is this
+    // machine's entry and follows the caller. Ambiguous multiples
+    // are left alone.
+    const localKeys = [...inMemoryEncryptedVault.keys()].filter(
+      (k) => k.startsWith('local_') && k !== uid
+    );
+    const source = legacy[0] || (localKeys.length === 1 ? localKeys[0] : undefined);
+    if (source) {
+      inMemoryEncryptedVault.set(uid, inMemoryEncryptedVault.get(source)!);
+      inMemoryEncryptedVault.delete(source);
+      changed = true;
+    }
+  }
+  for (const k of legacy) {
+    if (inMemoryEncryptedVault.delete(k)) changed = true;
+  }
+  if (changed) persistVaultToDisk();
+  return changed;
 }
 
 export type VerifyFirebaseIdTokenFn = (
@@ -502,6 +585,7 @@ async function resolveAuthenticatedGrainUser(
         error: 'Forbidden: requested ownerUid does not match authenticated Firebase user'
       };
     }
+    migrateLegacyLocalGrainVaultEntry(verifiedUid);
     return { authenticated: true, uid: verifiedUid };
   }
 
@@ -516,6 +600,7 @@ async function resolveAuthenticatedGrainUser(
     }
     const verifiedLocal = verifyLocalTeacherSessionToken(localSessionToken);
     if (verifiedLocal.valid && verifiedLocal.uid) {
+      migrateLegacyLocalGrainVaultEntry(verifiedLocal.uid, { localDevice: true });
       if (requestedOwnerUid && requestedOwnerUid !== verifiedLocal.uid) {
         return {
           authenticated: false,

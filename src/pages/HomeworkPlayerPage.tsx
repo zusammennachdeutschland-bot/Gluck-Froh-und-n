@@ -97,6 +97,7 @@ import {
   clearFirestoreReadQuotaFlag,
   checkHomeworkAnswerRemotely
 } from '../shared/homeworkStorageSync';
+import { inAppConfirm } from '../shared/inAppDialog';
 import {
   shouldSendProgressCheckpoint,
   sendExitProgressCheckpointKeepalive
@@ -339,6 +340,11 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
   const [retryRoundDone, setRetryRoundDone] = useState(false);
   // Q21: view my last result from the lobby when attempts are exhausted
   const [showLastResult, setShowLastResult] = useState(false);
+  // S7-39: shared-device resume prompt — never auto-resume a previous
+  // student's identity/answers; ask first.
+  const [pendingResumeSession, setPendingResumeSession] = useState<ActiveHomeworkSessionState | null>(null);
+  const [resumeTick, setResumeTick] = useState(0);
+  const resumeConfirmedRef = useRef<string>('');
   // Grammar interactive state (short_answer / sentence_ordering)
   const [grammarTypedInput, setGrammarTypedInput] = useState<string>('');
   const [grammarOrderedTiles, setGrammarOrderedTiles] = useState<HomeworkTileChoice[]>([]);
@@ -867,7 +873,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
   // Active question types ordered as stored on the assignment (or all stages by default)
   const activeQuestionTypes = useMemo<HomeworkQuestionType[]>(() => {
     if (Array.isArray(assignment?.questionTypes) && assignment.questionTypes.length > 0) {
-      return assignment.questionTypes;
+      return Array.from(new Set(assignment.questionTypes)); // S7-40
     }
     if (assignment?.contentSource === 'grammar') {
       return [...GRAMMAR_HOMEWORK_QUESTION_TYPES];
@@ -1632,7 +1638,14 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       });
     });
 
-    return list;
+    // S7-40: duplicate item ids in old data would duplicate question ids
+    // and stall progression; keep the first of each id.
+    const seenQids = new Set<string>();
+    return list.filter((q) => {
+      if (seenQids.has(q.id)) return false;
+      seenQids.add(q.id);
+      return true;
+    });
   }, [studyItems, assignment, assignmentVerbs, assignmentGrammarExercises, activeQuestionTypes]);
 
   // Q25 retry round: when active, the quiz runs over the wrong questions only.
@@ -2010,6 +2023,10 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       clearActiveHomeworkSession(assignmentId);
       return;
     }
+    if (resumeConfirmedRef.current !== assignmentId) {
+      setPendingResumeSession(saved);
+      return;
+    }
 
     const restoredSnap = toGamificationSnapshot(saved.gamification);
     const restoredGamBase = restoreGamificationStateFromSnapshot(
@@ -2097,7 +2114,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         restoredTileProgressRef.current = true;
       }
     }
-  }, [assignmentId, assignment, quizQuestions, totalStudySteps, mergedSubmissionsForAssignment, phase, syncGamificationState]);
+  }, [assignmentId, assignment, quizQuestions, totalStudySteps, mergedSubmissionsForAssignment, phase, syncGamificationState, resumeTick]);
 
   // Q31: the homework timer pauses while a remote grammar check is running,
   // while the child is reading the post-answer explanation (an answer is
@@ -2348,6 +2365,8 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       ...(currentQuestion.subject ? { subject: currentQuestion.subject } : {}),
       ...(currentQuestion.sentence ? { sentence: currentQuestion.sentence } : {}),
       ...(currentQuestion.exerciseId ? { exerciseId: currentQuestion.exerciseId } : {}),
+      ...(Number.isInteger(currentQuestion.missingIndex) ? { missingIndex: currentQuestion.missingIndex } : {}),
+      ...(Array.isArray(currentQuestion.missingIndices) ? { missingIndices: currentQuestion.missingIndices } : {}),
       ...(currentQuestion.grammarType ? { grammarType: currentQuestion.grammarType } : {}),
       ...(currentQuestion.explanation ? { explanation: currentQuestion.explanation } : {})
     };
@@ -3162,6 +3181,45 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
           von Herr Abdul-rahman · Glück Deutsch
         </footer>
 
+        {/* S7-39: shared-device resume prompt */}
+        {pendingResumeSession && (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" dir="rtl">
+            <div className="bg-surface border border-surface-border rounded-3xl p-5 max-w-md w-full space-y-4 shadow-xl text-center">
+              <h3 className="text-base font-black text-text-main">يوجد حل غير مكتمل على هذا الجهاز</h3>
+              <p className="text-xs font-bold text-text-muted">
+                باسم: {pendingResumeSession.studentName || 'طالب'} · أجاب على {(pendingResumeSession.responses || []).length} سؤال
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  resumeConfirmedRef.current = assignmentId;
+                  hasRestoredSessionRef.current = '';
+                  setPendingResumeSession(null);
+                  setResumeTick((t) => t + 1);
+                }}
+                className="w-full py-2.5 px-4 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs sm:text-sm cursor-pointer"
+              >
+                أنا {pendingResumeSession.studentName || 'نفس الطالب'} — أكمل الحل
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearActiveHomeworkSession(assignmentId);
+                  setPendingResumeSession(null);
+                  setStudentName('');
+                  setSelectedStudentId('');
+                  setOpenParticipantId('');
+                  const fresh = createInitialGamificationState(quizQuestions.length, assignment?.timeLimitMinutes);
+                  syncGamificationState(fresh);
+                }}
+                className="w-full py-2.5 px-4 rounded-xl bg-surface-hover border border-surface-border text-text-main font-black text-xs sm:text-sm cursor-pointer"
+              >
+                لست أنا — ابدأ من جديد
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Q21: view my last result when attempts are exhausted */}
         {showLastResult && lastCompletedAttempt && (
           <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" dir="rtl">
@@ -3258,9 +3316,9 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
   // last question or the time-up dialog). Disabled while an answer is
   // being checked or its feedback is showing, so it cannot race the
   // auto-advance.
-  const handleFinishHomeworkEarly = () => {
+  const handleFinishHomeworkEarly = async () => {
     if (checkingRemoteAnswer || selectedChoice !== null) return;
-    if (!window.confirm('إنهاء الواجب الآن وإرسال ما أجبته حتى الآن؟')) return;
+    if (!(await inAppConfirm('إنهاء الواجب الآن وإرسال ما أجبته حتى الآن؟'))) return;
     void handleFinishHomework(
       latestResponsesRef.current,
       gamificationRef.current.points,

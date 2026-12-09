@@ -94,6 +94,114 @@
     animation: scaleUp 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
   }
 
+  /* S7-74: entrance utilities used across modals/sheets but never
+     defined (animate-fade-in x113, animate-in/fade-in/zoom-in-95,
+     animate-shake, animate-slide-up, no-scrollbar). Defined once here.
+     No `forwards` fill on any of them: a retained transform turns the
+     element into a containing block for fixed descendants (the
+     .animate-tab-switch lesson below) — each animation ends exactly at
+     the element's natural styles, so no fill is needed. */
+  @keyframes fadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  .animate-fade-in {
+    animation: fadeIn 0.2s ease-out;
+  }
+
+  /* tailwindcss-animate-style composition: .animate-in runs the enter
+     keyframes, modifier classes only set the starting values. */
+  @keyframes enterIn {
+    from {
+      opacity: var(--enter-opacity, 1);
+      transform: translate(var(--enter-translate-x, 0), var(--enter-translate-y, 0))
+        scale(var(--enter-scale, 1));
+    }
+    to {
+      opacity: 1;
+      transform: translate(0, 0) scale(1);
+    }
+  }
+  .animate-in {
+    animation: enterIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .fade-in { --enter-opacity: 0; }
+  .zoom-in-95 { --enter-scale: 0.95; }
+  .slide-in-from-top-1 { --enter-translate-y: -0.25rem; }
+  .slide-in-from-top-2 { --enter-translate-y: -0.5rem; }
+  .slide-in-from-bottom-10 { --enter-translate-y: 2.5rem; }
+
+  @keyframes slideUpIn {
+    from { opacity: 0; transform: translateY(16px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .animate-slide-up {
+    animation: slideUpIn 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes shakeX {
+    0%, 100% { transform: translateX(0); }
+    20%, 60% { transform: translateX(-6px); }
+    40%, 80% { transform: translateX(6px); }
+  }
+  .animate-shake {
+    animation: shakeX 0.4s ease-in-out;
+  }
+
+  /* Same dead-class family found while fixing S7-74. */
+  .animate-fadeIn { animation: fadeIn 0.2s ease-out; }
+  .animate-scale-in { animation: scaleUp 0.2s cubic-bezier(0.16, 1, 0.3, 1); }
+  @keyframes slideInRight {
+    from { opacity: 0; transform: translateX(24px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+  .animate-slide-in-right { animation: slideInRight 0.25s cubic-bezier(0.16, 1, 0.3, 1); }
+  @keyframes spinSlow { to { transform: rotate(360deg); } }
+  .animate-spin-slow { animation: spinSlow 2.5s linear infinite; }
+  @keyframes pulseSubtle {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.75; }
+  }
+  .animate-pulse-subtle { animation: pulseSubtle 2.4s ease-in-out infinite; }
+
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* S7-76: sheet drag handles — no scroll fight while dragging, and a
+     taller invisible hit area around the thin visual handle. */
+  [data-sheet-handle] {
+    touch-action: none;
+    position: relative;
+  }
+  [data-sheet-handle]::after {
+    content: '';
+    position: absolute;
+    left: -16px;
+    right: -16px;
+    top: -10px;
+    bottom: -10px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .animate-fade-in,
+    .animate-in,
+    .animate-slide-up,
+    .animate-shake,
+    .animate-scale-up,
+    .animate-fadeIn,
+    .animate-scale-in,
+    .animate-slide-in-right,
+    .animate-pulse-subtle,
+    .animate-tab-switch {
+      animation: none;
+    }
+  }
+
   @keyframes tabSwitchIn {
     from {
       opacity: 0;
@@ -182,10 +290,12 @@
   color-scheme: dark;
 }
 
-/* AMOLED Pitch Black background and pristine high-contrast borders */
+/* AMOLED Pitch Black background and pristine high-contrast borders.
+   S7-73: .bg-white is NOT forced black — intentionally white surfaces
+   (certificates, QR/print areas) stay white; themed surfaces use
+   bg-surface / dark: variants of their own. */
 .dark .bg-slate-900,
 .dark .bg-slate-950,
-.dark .bg-white,
 .dark .bg-black {
   background-color: #000000 !important;
 }
@@ -214,14 +324,17 @@
   color: #cbd5e1 !important;
 }
 
-/* Force modern high-contrast borders */
-.dark .border,
-.dark .border-t,
-.dark .border-b,
-.dark .border-l,
-.dark .border-r,
-.dark .border-x,
-.dark .border-y,
+/* Force modern high-contrast borders on NEUTRAL slate borders only.
+   S7-73: the generic .border/.border-t/... selectors used to flatten
+   every coloured border too (selected/error/primary states lost their
+   colour). A colourless border still gets the theme colour via the
+   zero-specificity :where() rule below — any border-<color> utility
+   (specificity 0,1,0 in the utilities layer) wins over it. */
+@layer utilities {
+  :where(.dark) :where(.border, .border-t, .border-b, .border-l, .border-r, .border-x, .border-y) {
+    border-color: #1a1e26;
+  }
+}
 .dark .border-slate-100,
 .dark .border-slate-200,
 .dark .border-slate-300,

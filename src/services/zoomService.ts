@@ -172,6 +172,25 @@ export const GRAIN_RECORDING_MATCHES_STORAGE_KEY = 'glueck_grain_recording_match
 
 // Strictly in-memory session token & test hook (never persisted)
 let cachedZoomLoopbackSessionToken: string | null = null;
+
+/**
+ * S7-64: random per-install device id for the loopback-dev session
+ * fallback (was the predictable constant 'local_teacher'). Persisted
+ * so the same browser keeps its local vault entry; signed-in use
+ * prefers Firebase Bearer and never touches this.
+ */
+function getOrCreateZoomDeviceId(): string {
+  const KEY = 'glueck_zoom_device_id';
+  try {
+    const existing = localStorage.getItem(KEY);
+    if (existing && /^[a-zA-Z0-9_-]{16,48}$/.test(existing)) return existing;
+    const fresh = crypto.randomUUID().replace(/-/g, '').slice(0, 32);
+    localStorage.setItem(KEY, fresh);
+    return fresh;
+  } catch {
+    return crypto.randomUUID().replace(/-/g, '').slice(0, 32);
+  }
+}
 let inMemorySessionsFallback: GroupWeeklySession[] = [];
 let inMemoryRecordsFallback: ZoomMeetingRecord[] = [];
 let inMemoryHistoryFallback: ZoomMeetingHistory[] = [];
@@ -598,7 +617,7 @@ async function buildZoomProxyAuthHeaders(forceRefreshSession = false): Promise<R
           'Content-Type': 'application/json',
           'X-Zoom-Local-Client': 'glueck-web'
         },
-        body: JSON.stringify({ deviceId: 'local_teacher' })
+        body: JSON.stringify({ deviceId: getOrCreateZoomDeviceId() })
       });
       if (sessRes.ok) {
         const parsed = await sessRes.json();

@@ -219,6 +219,47 @@ export function foldPeerWatermarkAck(
 }
 
 /**
+ * S7-45: completion writes re-read the CURRENT sync state and merge only
+ * this cycle's watermark/presence fields into it. Writing
+ * {...snapshotFromCycleStart, pairedPeers} resurrected a peer unpaired
+ * during a long exchange (with its token) and clobbered any other state
+ * change made meanwhile. If the peer is no longer paired, its presence
+ * patch and watermark entry are dropped — never re-added.
+ */
+async function writeSyncStateAfterExchange(
+  dataSource: SyncDataSource,
+  peerId: string,
+  opts: {
+    peerPatch?: Partial<PairedPeer>;
+    watermarks?: PeerWatermarkTable;
+    sanitize?: boolean;
+  }
+): Promise<void> {
+  const fresh = dataSource.getSyncState();
+  const pairedPeers = [...(fresh.pairedPeers || [])];
+  const peerIndex = pairedPeers.findIndex((p) => p.deviceId === peerId);
+  if (peerIndex !== -1 && opts.peerPatch) {
+    pairedPeers[peerIndex] = { ...pairedPeers[peerIndex], ...opts.peerPatch };
+  }
+  let peerWatermarkTable = fresh.peerWatermarkTable || {};
+  if (opts.watermarks) {
+    const merged: PeerWatermarkTable = JSON.parse(JSON.stringify(peerWatermarkTable));
+    for (const [tablePeerId, origins] of Object.entries(opts.watermarks)) {
+      if (tablePeerId === peerId && peerIndex === -1) continue;
+      if (!origins || typeof origins !== 'object') continue;
+      if (!merged[tablePeerId]) merged[tablePeerId] = {};
+      for (const [originId, rev] of Object.entries(origins)) {
+        if (typeof rev !== 'number' || !Number.isFinite(rev)) continue;
+        merged[tablePeerId][originId] = Math.max(merged[tablePeerId][originId] || 0, rev);
+      }
+    }
+    peerWatermarkTable = merged;
+  }
+  const next = { ...fresh, pairedPeers, peerWatermarkTable };
+  await dataSource.updateSyncState(opts.sanitize ? sanitizeSyncStateForStorage(next) : next);
+}
+
+/**
  * Extracts authoritative PurgedRecordTombstones from both local data and an inbound P2P delta,
  * merges them into local `settings[0].recentlyDeleted`, and sweeps all local collections
  * (`groups`, `students`, `lessons`, `schoolNotes`, `notifications`) so incoming tombstones
@@ -449,8 +490,15 @@ export async function runSyncCycle(
       peer.requiresRePairing = true;
       peer.lastErrorCode = 'UNAUTHORIZED_DEVICE';
       peer.lastErrorMessage = 'Legacy LAN pairing requires re-pairing over P2P WebRTC.';
-      pairedPeers[peerIndex] = peer;
-      await dataSource.updateSyncState(sanitizeSyncStateForStorage({ ...syncState, pairedPeers }));
+      await writeSyncStateAfterExchange(dataSource, peerId, {
+        peerPatch: {
+          isOnline: false,
+          requiresRePairing: true,
+          lastErrorCode: 'UNAUTHORIZED_DEVICE',
+          lastErrorMessage: peer.lastErrorMessage
+        },
+        sanitize: true
+      });
       emptyReport.errorMessage = peer.lastErrorMessage;
       await recordSyncHistory(emptyReport, trigger, 0, 0);
       return { success: false, report: emptyReport };
@@ -537,8 +585,15 @@ export async function runSyncCycle(
         if (errCode === 'UNAUTHORIZED_DEVICE') {
           workingPeer.requiresRePairing = true;
         }
-        pairedPeers[peerIndex] = workingPeer;
-        await dataSource.updateSyncState(sanitizeSyncStateForStorage({ ...syncState, pairedPeers }));
+        await writeSyncStateAfterExchange(dataSource, peerId, {
+          peerPatch: {
+            isOnline: workingPeer.isOnline,
+            lastErrorCode: workingPeer.lastErrorCode,
+            lastErrorMessage: workingPeer.lastErrorMessage,
+            ...(workingPeer.requiresRePairing ? { requiresRePairing: true } : {})
+          },
+          sanitize: true
+        });
         emptyReport.errorMessage = errMsg;
         await recordSyncHistory(emptyReport, trigger, sentCount, 0);
         return { success: false, report: emptyReport };
@@ -684,20 +739,28 @@ export async function runSyncCycle(
     newWatermarks = updateWatermarks(newWatermarks, inboundDelta.senderDeviceId || peerId, receivedRecords);
 
     // 8. Update SyncStateMetadata and Peer Presence (strip any legacy plaintext tokens)
+    // S7-45: merge into freshly-read state (see writeSyncStateAfterExchange).
     workingPeer.lastSyncedTimestamp = Date.now();
     workingPeer.isOnline = true;
     workingPeer.lastHeartbeat = Date.now();
     workingPeer.lastErrorCode = undefined;
     workingPeer.lastErrorMessage = undefined;
-    pairedPeers[peerIndex] = workingPeer;
 
-    await dataSource.updateSyncState(
-      sanitizeSyncStateForStorage({
-        ...syncState,
-        peerWatermarkTable: newWatermarks,
-        pairedPeers
-      })
-    );
+    await writeSyncStateAfterExchange(dataSource, peerId, {
+      peerPatch: {
+        lastSyncedTimestamp: workingPeer.lastSyncedTimestamp,
+        isOnline: true,
+        lastHeartbeat: workingPeer.lastHeartbeat,
+        lastErrorCode: undefined,
+        lastErrorMessage: undefined,
+        lastKnownIp: workingPeer.lastKnownIp,
+        port: workingPeer.port,
+        ...(workingPeer.iceCandidateType ? { iceCandidateType: workingPeer.iceCandidateType } : {}),
+        ...(typeof workingPeer.latencyMs === 'number' ? { latencyMs: workingPeer.latencyMs } : {})
+      },
+      watermarks: newWatermarks,
+      sanitize: true
+    });
 
     const finalReport: SyncCycleReport = {
       id: cycleId,
@@ -928,20 +991,15 @@ export async function handleInboundExchange(
   // ack for our previous response); otherwise it keeps its old value and
   // the timeNewer/initial-transfer fallbacks keep re-sending until the
   // peer confirms.
-  const pairedPeers = syncState.pairedPeers || [];
-  const peerIndex = pairedPeers.findIndex(p => p.deviceId === peerId);
-  if (peerIndex !== -1) {
-    if (ackAdvanced) {
-      pairedPeers[peerIndex].lastSyncedTimestamp = Date.now();
-    }
-    pairedPeers[peerIndex].isOnline = true;
-    pairedPeers[peerIndex].lastHeartbeat = Date.now();
-  }
-
-  await dataSource.updateSyncState({
-    ...syncState,
-    peerWatermarkTable: newWatermarks,
-    pairedPeers
+  // S7-45: merge into freshly-read state — an unpair during the inbound
+  // merge must not be resurrected by this completion write.
+  await writeSyncStateAfterExchange(dataSource, peerId, {
+    peerPatch: {
+      ...(ackAdvanced ? { lastSyncedTimestamp: Date.now() } : {}),
+      isOnline: true,
+      lastHeartbeat: Date.now()
+    },
+    watermarks: newWatermarks
   });
 
   return outboundDelta;
@@ -957,9 +1015,9 @@ export async function forceFullSync(
 ): Promise<{ success: boolean; report: SyncCycleReport }> {
   const syncState = dataSource.getSyncState();
   const updatedWatermarks = resetWatermarksForPeer(syncState.peerWatermarkTable, peerId);
-  
+
   await dataSource.updateSyncState({
-    ...syncState,
+    ...dataSource.getSyncState(),
     peerWatermarkTable: updatedWatermarks
   });
 

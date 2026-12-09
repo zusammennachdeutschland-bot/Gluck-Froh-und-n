@@ -12,6 +12,10 @@ class PresenceService {
   private listeners: Set<PresenceListener> = new Set();
   private heartbeatTimer: any = null;
   private isRunning = false;
+  // S7-49: pulse generation — only the newest pulse may apply results.
+  // A slow heartbeat resolving after a newer pulse (or after stop()) used
+  // to overwrite fresher state / mark a peer online after shutdown.
+  private pulseGeneration = 0;
   private currentGetPeers: (() => PairedPeer[]) | null = null;
 
   constructor() {
@@ -46,6 +50,8 @@ class PresenceService {
       this.heartbeatTimer = null;
     }
     this.isRunning = false;
+    // Invalidate any in-flight pulse: its results must not land.
+    this.pulseGeneration += 1;
   }
 
   public subscribe(listener: PresenceListener): () => void {
@@ -88,10 +94,21 @@ class PresenceService {
   }
 
   private async pulse(getPeers: () => PairedPeer[]) {
+    const generation = ++this.pulseGeneration;
+    const isCurrent = () => generation === this.pulseGeneration && this.isRunning;
     const peers = getPeers() || [];
     const now = Date.now();
 
     let changed = false;
+    // S7-49: prune ghosts — presences for peers no longer paired used to
+    // linger forever (and count as discovered/online in consumers).
+    const currentPeerIds = new Set(peers.map((p) => p.deviceId).filter(Boolean));
+    for (const deviceId of Array.from(this.activePresences.keys())) {
+      if (!currentPeerIds.has(deviceId)) {
+        this.activePresences.delete(deviceId);
+        changed = true;
+      }
+    }
     for (const [, state] of this.activePresences.entries()) {
       if (state.isOnline && now - state.lastHeartbeat > PRESENCE_EXPIRATION_MS) {
         state.isOnline = false;
@@ -102,6 +119,7 @@ class PresenceService {
 
     await Promise.all(
       peers.map(async (peer) => {
+        if (!isCurrent()) return;
         if (!peer.deviceId || isLegacyLanOnlyPeer(peer)) {
           const offlineState: DevicePresenceState = {
             deviceId: peer.deviceId,
@@ -118,6 +136,7 @@ class PresenceService {
 
         try {
           const result = await sendHeartbeat(peer);
+          if (!isCurrent()) return;
 
           const presence: DevicePresenceState = this.activePresences.get(peer.deviceId) || {
             deviceId: peer.deviceId,
@@ -141,6 +160,7 @@ class PresenceService {
           this.activePresences.set(peer.deviceId, presence);
           changed = true;
         } catch {
+          if (!isCurrent()) return;
           const presence = this.activePresences.get(peer.deviceId);
           if (presence && presence.isOnline) {
             presence.isOnline = false;
@@ -151,7 +171,7 @@ class PresenceService {
       })
     );
 
-    if (changed) {
+    if (changed && isCurrent()) {
       this.notify();
     }
   }

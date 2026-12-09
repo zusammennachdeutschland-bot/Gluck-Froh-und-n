@@ -5,6 +5,9 @@ import os from 'os';
 import path from 'path';
 import {
   isStrictLoopbackRequest,
+  isTrustedPreviewSessionRequest,
+  LEGACY_LOCAL_VAULT_UIDS,
+  resolveTeacherUid,
   VerifyFirebaseIdTokenFn
 } from './grainServerProxy.js';
 
@@ -286,18 +289,49 @@ function persistZoomVaultToDisk(): void {
 
 loadZoomVaultFromDisk();
 
-function isTrustedZoomPreviewRequest(req: Request): boolean {
-  const clientHeader = String(req.headers['x-zoom-local-client'] || req.headers['x-grain-local-client'] || '').trim();
-  if (clientHeader !== 'glueck-web') return false;
-  const originHeader = String(req.headers.origin || req.headers.referer || '').trim();
-  if (!originHeader) return true;
-  try {
-    const parsed = new URL(originHeader);
-    const hn = parsed.hostname.toLowerCase();
-    return hn === 'localhost' || hn === '127.0.0.1' || hn === '[::1]' || hn.endsWith('.run.app');
-  } catch {
-    return false;
+// S7-64: same env-gated, non-production, Origin-required preview gate as
+// Grain (see isTrustedPreviewSessionRequest). No header-only trust.
+export function isTrustedZoomPreviewRequest(req: Request): boolean {
+  return (
+    isTrustedPreviewSessionRequest(req, 'x-zoom-local-client') ||
+    isTrustedPreviewSessionRequest(req, 'x-grain-local-client')
+  );
+}
+
+/**
+ * S7-64 migration, Zoom twin of migrateLegacyLocalGrainVaultEntry:
+ * teacher-only move of legacy local_* Zoom credentials to his Firebase
+ * uid + purge of the predictable keys; untouched until he signs in.
+ */
+export function migrateLegacyLocalZoomVaultEntry(
+  uid: string,
+  options?: { localDevice?: boolean }
+): boolean {
+  const isTeacher = Boolean(uid) && uid === resolveTeacherUid();
+  const isLocalDevice = Boolean(options?.localDevice) && uid.startsWith('local_');
+  if (!isTeacher && !isLocalDevice) return false;
+  const legacy = LEGACY_LOCAL_VAULT_UIDS.filter(
+    (k) => k !== uid && inMemoryZoomVault.has(k)
+  );
+  let changed = false;
+  if (!inMemoryZoomVault.has(uid)) {
+    const localKeys = [...inMemoryZoomVault.keys()].filter(
+      (k) => k.startsWith('local_') && k !== uid
+    );
+    const source = legacy[0] || (localKeys.length === 1 ? localKeys[0] : undefined);
+    if (source) {
+      inMemoryZoomVault.set(uid, inMemoryZoomVault.get(source)!);
+      inMemoryZoomVault.delete(source);
+      cachedZoomAccessTokens.delete(source);
+      changed = true;
+    }
   }
+  for (const k of legacy) {
+    if (inMemoryZoomVault.delete(k)) changed = true;
+    cachedZoomAccessTokens.delete(k);
+  }
+  if (changed) persistZoomVaultToDisk();
+  return changed;
 }
 
 export function createLocalZoomSessionToken(deviceId: string): string {
@@ -382,6 +416,7 @@ async function resolveAuthenticatedZoomUser(
     if (requestedOwnerUid && requestedOwnerUid !== verifiedUid) {
       return { authenticated: false, status: 403, error: 'Forbidden: UID mismatch' };
     }
+    migrateLegacyLocalZoomVaultEntry(verifiedUid);
     return { authenticated: true, uid: verifiedUid };
   }
 
@@ -394,6 +429,7 @@ async function resolveAuthenticatedZoomUser(
     }
     const verifiedLocal = verifyLocalZoomSessionToken(localSessionToken);
     if (verifiedLocal.valid && verifiedLocal.uid) {
+      migrateLegacyLocalZoomVaultEntry(verifiedLocal.uid, { localDevice: true });
       return { authenticated: true, uid: verifiedLocal.uid };
     }
   }

@@ -412,6 +412,22 @@ export function buildParentPortalSnapshotForStudent(
     (l) => !l.deleted && isLessonForStudent(l, student)
   );
 
+  // S7-23/S7-24 (seventh-pass 2026-12-09): ONE eligibility predicate for
+  // every report-derived section (homework, feedback, grades, level,
+  // skills, taught, homework completion) and, minus the report
+  // requirement, recordings: the lesson actually happened (completed,
+  // not future-dated — a scheduled lesson carrying a report must not
+  // publish grades/notes/homework/a recording today) and it is not from
+  // before the student joined the group (pre-join homework/taught used
+  // to leak; attendance/recordings/payments already had the join guard).
+  const isEligiblePastLesson = (l: Lesson): boolean =>
+    l.status === 'completed' &&
+    !!l.date &&
+    l.date <= todayStr &&
+    !isLessonBeforeStudentJoinedGroup(l, student);
+  const isEligibleReportedLesson = (l: Lesson): boolean =>
+    !!l.report && isEligiblePastLesson(l);
+
   // --- Attendance: past lessons with a report only (future lessons excluded).
   // Cancelled lessons are EXCLUDED from the counts and the last-list
   // (Abdo 2026-11-28 — a cancelled lesson is not an absence). They are
@@ -468,7 +484,7 @@ export function buildParentPortalSnapshotForStudent(
   // not happen must not show its (retained) report homework to parents.
   const openHomework: ParentPortalHomeworkRow[] = [];
   const withHomework = studentLessons
-    .filter((l) => l.report && l.status !== 'cancelled')
+    .filter(isEligibleReportedLesson)
     .sort((a, b) => (lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0));
   // A lesson report's studentHomeworkDone/Grade check the homework due
   // AT that lesson (assigned earlier); its written text is the NEXT
@@ -476,7 +492,7 @@ export function buildParentPortalSnapshotForStudent(
   // Done (Abdo 2026-12-09). Each assignment therefore takes done/grade
   // from the next reported lesson; with none yet it is upcoming.
   const reportedAsc = studentLessons
-    .filter((l) => l.report && l.status !== 'cancelled')
+    .filter(isEligibleReportedLesson)
     .sort((a, b) => (lessonKey(a) < lessonKey(b) ? -1 : lessonKey(a) > lessonKey(b) ? 1 : 0));
   for (const l of withHomework) {
     const writtenText = String(
@@ -487,8 +503,19 @@ export function buildParentPortalSnapshotForStudent(
       l.report?.onlineHomeworkTitle || l.report?.homeworkTitle || l.title || 'Hausaufgabe'
     );
     if (isPlaceholderHomeworkRow(title, writtenText)) continue;
-    const checking = reportedAsc.find((x) => lessonKey(x) > lessonKey(l));
-    const checkedAbsent = checking ? resolveAttendance(checking) === 'absent' : false;
+    // S7-21: the checking lesson is the next eligible lesson the student
+    // did NOT miss AND that actually recorded a done/grade for them.
+    // Absent at the first checking lesson used to freeze the row Pending
+    // forever and swallow the grade recorded at the following lesson;
+    // before such a lesson exists the assignment is still upcoming.
+    const checking = reportedAsc.find(
+      (x) =>
+        lessonKey(x) > lessonKey(l) &&
+        resolveAttendance(x) !== 'absent' &&
+        (x.report?.studentHomeworkDone?.[student.id] === 'yes' ||
+          x.report?.studentHomeworkDone?.[student.id] === 'no' ||
+          validGrade(x.report?.studentHomeworkGrade?.[student.id]) !== null)
+    );
     openHomework.push({
       assignmentId: l.report?.onlineHomeworkAssignmentId
         ? String(l.report.onlineHomeworkAssignmentId)
@@ -500,12 +527,9 @@ export function buildParentPortalSnapshotForStudent(
       shortId: l.report?.onlineHomeworkShortId
         ? String(l.report.onlineHomeworkShortId)
         : null,
-      // F-P2-6: absent at the checking lesson never shows as done.
-      done: !checkedAbsent && checking?.report?.studentHomeworkDone?.[student.id] === 'yes',
+      done: checking?.report?.studentHomeworkDone?.[student.id] === 'yes',
       upcoming: !checking,
-      grade: checkedAbsent
-        ? null
-        : validGrade(checking?.report?.studentHomeworkGrade?.[student.id])
+      grade: validGrade(checking?.report?.studentHomeworkGrade?.[student.id])
     });
     if (openHomework.length >= 5) break;
   }
@@ -556,7 +580,8 @@ export function buildParentPortalSnapshotForStudent(
       const slot = getUpcomingGroupSchedule(group);
       if (slot) {
         nextLesson = {
-          date: nextDateForWeekday(slot.day, slot.time, now),
+          // S7-2: slot.date is recurrence-aware (biweekly off-week = +7d).
+          date: slot.date || nextDateForWeekday(slot.day, slot.time, now),
           time: slot.time,
           // R1-25 (2026-12-06): never emit the pseudo-type 'group' here —
           // the portal used to render nextLesson.type raw, so a parent saw
@@ -768,9 +793,9 @@ export function buildParentPortalSnapshotForStudent(
   let feedback: { text: string } | null = null;
   const feedbackHistory: ParentPortalFeedbackHistoryEntry[] = [];
   for (const l of byDateDesc) {
-    // F-P2-8: a cancelled lesson never supplies feedback — its retained
-    // report praise is about a lesson that did not happen.
-    if (l.status === 'cancelled') continue;
+    // F-P2-8/S7-24: only an eligible reported lesson supplies feedback —
+    // a cancelled/future/pre-join lesson's retained praise is not theirs.
+    if (!isEligibleReportedLesson(l)) continue;
     if (resolveAttendance(l) === 'absent') continue;
     const perf = l.report?.studentPerformance?.[student.id];
     const fb: any = perf?.generatedFeedback;
@@ -840,7 +865,7 @@ export function buildParentPortalSnapshotForStudent(
   // (The taught loop below is guarded by this same list, so
   // resolveTaughtTodayTopic's fallback to lesson.topic can no longer
   // surface a cancelled lesson's topic either.)
-  const reportedDesc = byDateDesc.filter((l) => l.report && l.status !== 'cancelled');
+  const reportedDesc = byDateDesc.filter(isEligibleReportedLesson);
   const dictationGrades: ParentPortalGradeEntry[] = [];
   const examGrades: ParentPortalGradeEntry[] = [];
   const homeworkGrades: ParentPortalGradeEntry[] = [];
@@ -1062,12 +1087,10 @@ export function buildParentPortalSnapshotForStudent(
   }
   const recordings: ParentPortalRecordingEntry[] = [];
   for (const l of byDateDesc) {
-    // P2-10 (re-review 2026-12-01): a cancelled lesson's recording never
-    // reaches parents — same F-P2-8 filter the other loops already have.
-    // X-P1-5: a recording from before the student joined the group never
-    // reaches them either.
-    if (l.status === 'cancelled') continue;
-    if (isLessonBeforeStudentJoinedGroup(l, student)) continue;
+    // P2-10/X-P1-5/S7-24: only an eligible past lesson's recording
+    // reaches parents — cancelled, future/scheduled and pre-join
+    // lessons never publish one.
+    if (!isEligiblePastLesson(l)) continue;
     // N5 (third-pass review 2026-12-07): one entry per recording slot.
     // The old loop picked ONE url per lesson (recordingLink, else
     // recordingLink2 as a fallback), so part 2 — the last ~20 min of
@@ -1285,6 +1308,9 @@ export function collectStudentSnapshotMirrorIds(student: Student, lessons: Lesso
   );
   const candidates: Lesson[] = [];
   for (const l of byDateDesc) {
+    // Prefetch may be a superset of the recordings loop (which applies
+    // the full S7-24 eligibility): extra mirror reads are harmless,
+    // a missing one would flip-flop the snapshot hash (P7).
     if (l.status === 'cancelled') continue;
     if (isLessonBeforeStudentJoinedGroup(l, student)) continue;
     const url = String(

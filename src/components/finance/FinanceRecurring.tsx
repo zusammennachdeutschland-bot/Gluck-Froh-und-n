@@ -5,6 +5,7 @@ import { FinanceRecurring as FinanceRecurringType } from '../../types';
 import { AddFinanceRecurringModal } from './modals/AddFinanceRecurringModal';
 import { parseLocalDate, formatLocalDate } from '../../utils/timeUtils';
 import { resolveFinanceAccountId } from '../../services/financeService';
+import { inAppConfirm } from '../../shared/inAppDialog';
 
 export interface RecurringCatchUpResult {
   /** First due date after today (the schedule's new nextDueDate). */
@@ -345,8 +346,8 @@ export const FinanceRecurring: React.FC = () => {
                     <Edit2 className="w-3.5 h-3.5" />
                   </button>
                   <button 
-                    onClick={() => {
-                      if (confirm(_t('تأكيد حذف هذه المعاملة؟', 'Confirm deletion?', 'Löschen bestätigen?'))) {
+                    onClick={async () => {
+                      if (await inAppConfirm(_t('تأكيد حذف هذه المعاملة؟', 'Confirm deletion?', 'Löschen bestätigen?'))) {
                         deleteFinanceRecurring(rec.id);
                       }
                     }}

@@ -5,6 +5,7 @@ import { FinanceInstallment } from '../../types';
 import { AddFinanceInstallmentModal } from './modals/AddFinanceInstallmentModal';
 import { formatLocalDate, advanceDueDateByFrequency } from '../../utils/timeUtils';
 import { resolveFinanceAccountId, installmentBookAmount } from '../../services/financeService';
+import { inAppConfirm } from '../../shared/inAppDialog';
 
 export const FinanceInstallments: React.FC = () => {
   const { 
@@ -287,8 +288,8 @@ export const FinanceInstallments: React.FC = () => {
                     <Edit2 className="w-3.5 h-3.5" />
                   </button>
                   <button 
-                    onClick={() => {
-                      if (confirm(_t('تأكيد حذف هذا القسط؟', 'Confirm deletion?', 'Löschen bestätigen?'))) {
+                    onClick={async () => {
+                      if (await inAppConfirm(_t('تأكيد حذف هذا القسط؟', 'Confirm deletion?', 'Löschen bestätigen?'))) {
                         deleteFinanceInstallment(inst.id);
                       }
                     }}

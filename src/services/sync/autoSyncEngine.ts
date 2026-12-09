@@ -149,6 +149,19 @@ class AutoSyncEngine {
     return true;
   }
 
+  /**
+   * S7-43: heartbeat renewal by the lock owner. A chunked exchange can
+   * legitimately run far past LOCK_TIMEOUT_MS (one 25 s budget per chunk,
+   * plus page images); without renewal a second cycle broke the "stale"
+   * lock mid-merge and both cycles raced. Only the owner can renew, so a
+   * genuinely dead holder still times out and gets broken as before.
+   */
+  public renewLock(owner: string): boolean {
+    if (!this.syncLock.isLocked || this.syncLock.owner !== owner) return false;
+    this.syncLock.lockedAt = Date.now();
+    return true;
+  }
+
   public releaseLock(owner: string) {
     if (this.syncLock.owner === owner || owner === 'timeout' || owner === 'force') {
       this.syncLock = {
@@ -219,6 +232,10 @@ class AutoSyncEngine {
       return { success: false, report: busyReport };
     }
 
+    // S7-43: renew the lock for as long as this cycle runs.
+    const lockHeartbeat = setInterval(() => {
+      this.renewLock(lockKey);
+    }, Math.max(1000, Math.floor(LOCK_TIMEOUT_MS / 5)));
     try {
       let result: { success: boolean; report: SyncCycleReport };
       if (isForceFull) {
@@ -257,6 +274,7 @@ class AutoSyncEngine {
       connectivityEngine.setSyncError(errorReport.errorMessage || 'Error');
       return { success: false, report: errorReport };
     } finally {
+      clearInterval(lockHeartbeat);
       this.releaseLock(lockKey);
     }
   }
@@ -279,6 +297,37 @@ class AutoSyncEngine {
     }
   }
 
+  private backgroundSyncRunning = false;
+
+  /**
+   * S7-44: one background pass over every online, non-quarantined peer,
+   * SEQUENTIALLY. The old loop fired executeSync for all peers at once:
+   * the first took the lock, the rest got "busy" — the same first peer
+   * won every minute and a third device never background-synced.
+   */
+  public async runBackgroundSyncOnce(): Promise<void> {
+    if (!this.isAutoSyncEnabled || !this.dataSource || this.backgroundSyncRunning) return;
+    this.backgroundSyncRunning = true;
+    try {
+      const syncState = this.dataSource.getSyncState();
+      const livePresences = presenceService.getPresences();
+      const onlinePeers = (syncState.pairedPeers || []).filter(p => {
+        const presence = livePresences.get(p.deviceId);
+        const isOnline = presence ? presence.isOnline : false;
+        return isOnline && !this.isQuarantined(p.deviceId);
+      });
+      for (const peer of onlinePeers) {
+        try {
+          await this.executeSync(peer.deviceId, 'Background Sync', false);
+        } catch (err) {
+          console.warn('[AutoSyncEngine] Background sync notice:', err);
+        }
+      }
+    } finally {
+      this.backgroundSyncRunning = false;
+    }
+  }
+
   private startBackgroundSchedule() {
     if (this.backgroundInterval) {
       clearInterval(this.backgroundInterval);
@@ -287,22 +336,7 @@ class AutoSyncEngine {
     if (typeof window !== 'undefined') {
       this.backgroundInterval = setInterval(() => {
         if (!this.isAutoSyncEnabled || !this.dataSource || this.isLocked()) return;
-        
-        const syncState = this.dataSource.getSyncState();
-        const livePresences = presenceService.getPresences();
-
-        // Only target active, non-quarantined peers
-        const onlinePeers = (syncState.pairedPeers || []).filter(p => {
-          const presence = livePresences.get(p.deviceId);
-          const isOnline = presence ? presence.isOnline : false;
-          return isOnline && !this.isQuarantined(p.deviceId);
-        });
-        
-        for (const peer of onlinePeers) {
-          this.executeSync(peer.deviceId, 'Background Sync', false).catch(err => {
-            console.warn('[AutoSyncEngine] Background sync notice:', err);
-          });
-        }
+        void this.runBackgroundSyncOnce();
       }, BACKGROUND_SYNC_INTERVAL_MS);
     }
   }

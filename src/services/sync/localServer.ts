@@ -238,6 +238,38 @@ async function persistPairingPin(
   }
 }
 
+/**
+ * S7-46: enable a PIN listener, renewing to a fresh PIN when the ID is
+ * held by another session (ID_IN_USE). The shown/persisted PIN is always
+ * the one whose listener actually opened; other failures surface as-is.
+ */
+async function enablePairingPinWithRenewal(
+  pin: string,
+  pinExpiresAt: number,
+  dataSource?: SyncDataSource
+): Promise<{ pin: string; pinExpiresAt: number; enableRes: Awaited<ReturnType<typeof peerNetwork.enablePairingPin>> }> {
+  let currentPin = pin;
+  let currentExpiresAt = pinExpiresAt;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const ttlMs = Math.max(1000, currentExpiresAt - Date.now());
+    const enableRes = await peerNetwork.enablePairingPin(currentPin, ttlMs);
+    if (enableRes.ok || enableRes.errorCode !== 'ID_IN_USE' || attempt === 2) {
+      return { pin: currentPin, pinExpiresAt: currentExpiresAt, enableRes };
+    }
+    let nextPin = generateSixDigitPin();
+    while (nextPin === currentPin) nextPin = generateSixDigitPin();
+    currentPin = nextPin;
+    currentExpiresAt = Date.now() + PAIRING_PIN_TTL_MS;
+    await persistPairingPin(currentPin, currentExpiresAt, dataSource);
+  }
+  // Unreachable: loop returns on attempt 2.
+  return {
+    pin: currentPin,
+    pinExpiresAt: currentExpiresAt,
+    enableRes: { ok: false, errorCode: 'ID_IN_USE', message: 'Pairing code is already in use.' }
+  };
+}
+
 function getCurrentDataSourceState(): SyncStateMetadata | null {
   return activeDataSource ? activeDataSource.getSyncState() : null;
 }
@@ -371,14 +403,15 @@ function attachRouteHandlers(localDeviceName: string, localDeviceId: string) {
 
       // Immediately retire old PIN listener and publish rotated single-use PIN
       peerNetwork.disablePairingPin();
-      const enableRes = await peerNetwork.enablePairingPin(rotatedPin, PAIRING_PIN_TTL_MS);
+      const renewed = await enablePairingPinWithRenewal(rotatedPin, rotatedExpiresAt, activeDataSource || undefined);
+      const enableRes = renewed.enableRes;
       notifyHostListeners({
         listening: peerNetwork.brokerConnected,
         brokerConnected: peerNetwork.brokerConnected,
         peerId: peerNetwork.myId || '',
         deviceId: state.localDeviceId,
-        pin: enableRes.ok ? rotatedPin : '',
-        pinExpiresAt: enableRes.ok ? rotatedExpiresAt : 0,
+        pin: enableRes.ok ? renewed.pin : '',
+        pinExpiresAt: enableRes.ok ? renewed.pinExpiresAt : 0,
         errorCode: enableRes.errorCode,
         errorMessage: enableRes.message
       });
@@ -478,17 +511,17 @@ export async function startLocalServer(
   }
 
   const dsState = syncState || activeDataSource?.getSyncState();
-  const { pin, pinExpiresAt } = await getOrEnsureActivePairingPin(dsState, dataSource);
-  const remainingTtlMs = Math.max(1000, pinExpiresAt - Date.now());
-  const pinRes = await peerNetwork.enablePairingPin(pin, remainingTtlMs);
+  const ensured = await getOrEnsureActivePairingPin(dsState, dataSource);
+  const renewed = await enablePairingPinWithRenewal(ensured.pin, ensured.pinExpiresAt, dataSource);
+  const pinRes = renewed.enableRes;
 
   const result: P2pHostStartResult = {
     listening: pinRes.ok,
     brokerConnected: hostRes.brokerConnected,
     peerId: hostRes.peerId,
     deviceId,
-    pin: pinRes.ok ? pin : '',
-    pinExpiresAt: pinRes.ok ? pinExpiresAt : 0,
+    pin: pinRes.ok ? renewed.pin : '',
+    pinExpiresAt: pinRes.ok ? renewed.pinExpiresAt : 0,
     errorCode: pinRes.errorCode,
     errorMessage: pinRes.message
   };
@@ -534,15 +567,16 @@ export async function regeneratePairingPin(
   // by guessing the old PIN must not block pairing with the new one.
   clearPinLockout();
   peerNetwork.disablePairingPin();
-  const enableRes = await peerNetwork.enablePairingPin(nextPin, Math.max(1000, ttlMs));
+  const renewed = await enablePairingPinWithRenewal(nextPin, nextExpiresAt, ds || undefined);
+  const enableRes = renewed.enableRes;
 
   const status: P2pHostStartResult = {
     listening: enableRes.ok,
     brokerConnected: peerNetwork.brokerConnected,
     peerId: peerNetwork.myId || '',
     deviceId,
-    pin: enableRes.ok ? nextPin : '',
-    pinExpiresAt: enableRes.ok ? nextExpiresAt : 0,
+    pin: enableRes.ok ? renewed.pin : '',
+    pinExpiresAt: enableRes.ok ? renewed.pinExpiresAt : 0,
     errorCode: enableRes.errorCode,
     errorMessage: enableRes.message
   };

@@ -22,6 +22,7 @@ import { hasGrammarContent } from '../grammarEngine';
 import {
   getSetPlayableItems,
   getItemPromptText,
+  isValidMeaningDistractor,
   createSeededRandom,
   seededShuffle
 } from '../lernstudioVocabularyAdapter';
@@ -182,7 +183,30 @@ function extractArticle(germanWord: string): { article: 'der' | 'die' | 'das' | 
   return { article: null, noun: trimmed };
 }
 
-function buildChoicesForItem(
+/**
+ * S7-63: merge a freshly rebuilt team list with the teams already in
+ * play, preserving score/streak (and a teacher-renamed name) by team id.
+ * The team-building effect re-runs when groups/students/gameConfig change
+ * identity (e.g. a P2P sync mid-game); rebuilding with score:0 wiped the
+ * running scores. Starting a game still resets scores explicitly.
+ */
+export function mergeClassroomTeamScores<
+  T extends { id: string; name: string; score: number; streak: number }
+>(previousTeams: T[], rebuiltTeams: T[]): T[] {
+  const previousById = new Map((previousTeams || []).map((t) => [t.id, t]));
+  return (rebuiltTeams || []).map((team) => {
+    const previous = previousById.get(team.id);
+    if (!previous) return team;
+    return {
+      ...team,
+      name: previous.name || team.name,
+      score: previous.score,
+      streak: previous.streak
+    };
+  });
+}
+
+export function buildChoicesForItem(
   targetItem: LernstudioItem,
   allItems: LernstudioItem[],
   promptType: ClassroomPromptMode,
@@ -208,8 +232,10 @@ function buildChoicesForItem(
     ? targetItem.german
     : getItemPromptText(targetItem, activeLanguage);
 
-  const distractorsPool = allItems.filter(
-    (it) => it.id !== targetItem.id && it.german.toLowerCase() !== targetItem.german.toLowerCase()
+  // S7-54: exclude synonyms (same meaning as the target), not just the
+  // same German text — a synonym is a second correct-looking option.
+  const distractorsPool = allItems.filter((it) =>
+    isValidMeaningDistractor(targetItem, it, activeLanguage)
   );
   const shuffledDistractors = seededShuffle(distractorsPool, rng).slice(0, 3);
 
@@ -420,7 +446,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
           streak: 0
         };
       });
-      setTeams(configuredTeams);
+      setTeams((prev) => mergeClassroomTeamScores(prev, configuredTeams));
       return;
     }
 
@@ -440,7 +466,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
           streak: 0
         };
       });
-      setTeams(newTeams);
+      setTeams((prev) => mergeClassroomTeamScores(prev, newTeams));
     } else if (rosterMode === 'split_teams' && groupStudents.length > 0) {
       const newTeams: BaamboozleTeam[] = Array.from({ length: teamCount }).map((_, teamIdx) => {
         const assignedStudents = groupStudents.filter((_, sIdx) => sIdx % teamCount === teamIdx);
@@ -462,7 +488,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
           streak: 0
         };
       });
-      setTeams(newTeams);
+      setTeams((prev) => mergeClassroomTeamScores(prev, newTeams));
     } else {
       const baseColors = COLOR_PALETTES.slice(0, teamCount);
       const newTeams: BaamboozleTeam[] = baseColors.map((c, i) => ({
@@ -475,7 +501,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
         score: 0,
         streak: 0
       }));
-      setTeams(newTeams);
+      setTeams((prev) => mergeClassroomTeamScores(prev, newTeams));
     }
   }, [selectedGroupId, rosterMode, teamCount, groups, students, language, gameConfig]);
 

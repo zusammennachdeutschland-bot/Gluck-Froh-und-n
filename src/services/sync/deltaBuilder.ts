@@ -180,6 +180,13 @@ export function mergeResponseDeltas(deltas: SyncDeltaPayload[]): SyncDeltaPayloa
   } as SyncDeltaPayload;
   const appliedEventIds: string[] = [];
   const deferredRecordIds: string[] = [];
+  // S7-50: tombstones / sync events / watermark acks union across chunks.
+  // Keeping only the first chunk's (via the spread above) dropped
+  // deletions that landed in later chunks until the next cycle.
+  const purgedByKey = new Map<string, any>();
+  const syncEventById = new Map<string, any>();
+  const mergedWatermarks: Record<string, Record<string, number>> = {};
+  let hasAuthoritativeTombstones = false;
   for (const d of deltas) {
     if (!d) continue;
     for (const [key, items] of Object.entries(d.records || {})) {
@@ -195,7 +202,42 @@ export function mergeResponseDeltas(deltas: SyncDeltaPayload[]): SyncDeltaPayloa
     }
     if (Array.isArray(d.appliedEventIds)) appliedEventIds.push(...d.appliedEventIds);
     if (Array.isArray(d.deferredRecordIds)) deferredRecordIds.push(...d.deferredRecordIds);
+    if (Array.isArray(d.purgedRecords)) {
+      for (const tombstone of d.purgedRecords) {
+        if (!tombstone || !tombstone.id) continue;
+        const key = `${tombstone.type || ''}:${String(tombstone.id).trim()}`;
+        const existing = purgedByKey.get(key);
+        const tombstoneTime = Math.max(
+          Date.parse(tombstone.purgedAt || '') || 0,
+          typeof tombstone.updatedAt === 'number' ? tombstone.updatedAt : 0
+        );
+        const existingTime = existing
+          ? Math.max(Date.parse(existing.purgedAt || '') || 0, typeof existing.updatedAt === 'number' ? existing.updatedAt : 0)
+          : -1;
+        if (!existing || tombstoneTime >= existingTime) purgedByKey.set(key, tombstone);
+      }
+    }
+    if (Array.isArray(d.syncEvents)) {
+      for (const evt of d.syncEvents) {
+        if (evt && evt.id && !syncEventById.has(evt.id)) syncEventById.set(evt.id, evt);
+      }
+    }
+    if (d.hasAuthoritativeTombstones === true) hasAuthoritativeTombstones = true;
+    if (d.peerWatermarks && typeof d.peerWatermarks === 'object') {
+      for (const [peerId, origins] of Object.entries(d.peerWatermarks)) {
+        if (!origins || typeof origins !== 'object') continue;
+        if (!mergedWatermarks[peerId]) mergedWatermarks[peerId] = {};
+        for (const [originId, rev] of Object.entries(origins as Record<string, number>)) {
+          if (typeof rev !== 'number' || !Number.isFinite(rev)) continue;
+          mergedWatermarks[peerId][originId] = Math.max(mergedWatermarks[peerId][originId] || 0, rev);
+        }
+      }
+    }
   }
+  if (purgedByKey.size > 0) merged.purgedRecords = Array.from(purgedByKey.values());
+  if (syncEventById.size > 0) merged.syncEvents = Array.from(syncEventById.values());
+  if (hasAuthoritativeTombstones) merged.hasAuthoritativeTombstones = true;
+  if (Object.keys(mergedWatermarks).length > 0) merged.peerWatermarks = mergedWatermarks;
   if (appliedEventIds.length > 0) merged.appliedEventIds = Array.from(new Set(appliedEventIds));
   if (deferredRecordIds.length > 0) merged.deferredRecordIds = Array.from(new Set(deferredRecordIds));
   delete (merged as any).chunk;

@@ -272,10 +272,15 @@ const TEACHER_WHATSAPP_URL = 'https://wa.me/201156435802';
 const COURSE_PORTAL_URL = 'https://herr-abdul-rahman.vercel.app';
 
 /**
- * Stable per-student guest key for the course site (?guest=). The real
- * studentId when known (family pick), else a non-reversible hash of the
- * portal token — NEVER the token itself, or the course link would leak
- * portal access (anyone reading it could open #/parent/<token>).
+ * LEGACY guest key for the course site (?guest=), kept only as a
+ * fallback for a DTO from an older server. S7-26: the server now sends
+ * dto.courseGuestKey — one stable opaque key per student, identical via
+ * solo link, family link and after token rotation. This legacy key
+ * (raw studentId for a family pick, token hash for a solo link) split
+ * one child into two course profiles; progress saved under it on the
+ * course origin cannot be migrated from here (different origin), so it
+ * stays under the old profile and new visits use the server key. NEVER
+ * the token itself, or the course link would leak portal access.
  */
 const courseGuestKey = (studentId: string | null, tok: string | null): string => {
   if (studentId) return studentId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
@@ -868,6 +873,8 @@ export const ParentPortalPage: React.FC = () => {
   >(null);
   // The child currently shown (null = single-student token).
   const currentStudentIdRef = useRef<string | null>(null);
+  // S7-26: server-derived stable course guest key from the DTO.
+  const courseGuestKeyRef = useRef<string | null>(null);
 
   const uiLang: PortalLang = lang || 'ar';
   const t = T[uiLang];
@@ -931,6 +938,7 @@ export const ParentPortalPage: React.FC = () => {
     if (tok !== lastTokenRef.current) {
       setFamilyStudents(null);
       currentStudentIdRef.current = null;
+      courseGuestKeyRef.current = null;
     }
     lastTokenRef.current = tok;
     setToken(tok);
@@ -993,6 +1001,8 @@ export const ParentPortalPage: React.FC = () => {
         return;
       }
       currentStudentIdRef.current = studentId || null;
+      courseGuestKeyRef.current =
+        typeof dto.courseGuestKey === 'string' && dto.courseGuestKey ? dto.courseGuestKey : null;
       if (studentId) {
         try {
           window.sessionStorage.setItem(`${FAMILY_CHOICE_KEY}:${tok}`, studentId);
@@ -1022,6 +1032,7 @@ export const ParentPortalPage: React.FC = () => {
       }
     }
     currentStudentIdRef.current = null;
+    courseGuestKeyRef.current = null;
     if (familyStudents && familyStudents.length > 1) {
       setState({ kind: 'pick_child', students: familyStudents });
     } else {
@@ -1106,7 +1117,10 @@ export const ParentPortalPage: React.FC = () => {
   // and server logs. The guest key alone identifies the profile; the
   // course site must not require `name`.
   const openCourse = () => {
-    const key = courseGuestKey(currentStudentIdRef.current, token);
+    // S7-26: prefer the server's stable per-student key; the legacy
+    // studentId/token-hash key is only for an older server's DTO.
+    const key =
+      courseGuestKeyRef.current || courseGuestKey(currentStudentIdRef.current, token);
     const q = new URLSearchParams();
     if (key) q.set('guest', key);
     const url = q.toString() ? `${COURSE_PORTAL_URL}?${q.toString()}` : COURSE_PORTAL_URL;

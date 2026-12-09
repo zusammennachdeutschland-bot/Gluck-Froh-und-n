@@ -20,6 +20,7 @@ import {
   AlertTriangle, Image as ImageIcon, Plus, Info, RefreshCw, X, Award, 
   ExternalLink, Layers, CheckCircle2, ArrowRight
 } from 'lucide-react';
+import { inAppConfirm } from '../../shared/inAppDialog';
 
 interface AIBackgroundDesignerModalProps {
   onClose: () => void;
@@ -154,7 +155,7 @@ export const AIBackgroundDesignerModal: React.FC<AIBackgroundDesignerModalProps>
   // Handle Delete Background
   const handleDelete = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (window.confirm(_t('هل أنت متأكد من حذف هذه الخلفية من مكتبتك؟', 'Are you sure you want to delete this background?', 'Möchten Sie diesen Hintergrund wirklich löschen?'))) {
+    if (await inAppConfirm(_t('هل أنت متأكد من حذف هذه الخلفية من مكتبتك؟', 'Are you sure you want to delete this background?', 'Möchten Sie diesen Hintergrund wirklich löschen?'))) {
       const updated = await deleteAIBackground(id);
       setSavedBackgrounds(updated);
       if (previewingBg?.id === id) setPreviewingBg(null);

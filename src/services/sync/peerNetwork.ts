@@ -144,7 +144,10 @@ class PeerNetwork {
   private pairingPeer: PeerLike | null = null;
   private connections: Map<string, DataConnection> = new Map();
   private resolvers: Map<string, { resolve: (val: any) => void; reject: (err: any) => void; timeout: any }> = new Map();
-  private pendingConnects: Map<string, { reject: (err: any) => void; timeout: any }> = new Map();
+  // S7-48: a SET per target — one entry per in-flight connect attempt,
+  // each tied to its own connection, so attempts never overwrite or
+  // settle each other.
+  private pendingConnects: Map<string, Set<{ reject: (err: any) => void; timeout: any; conn?: DataConnection }>> = new Map();
 
   public myId: string | null = null;
   public myDeviceId: string | null = null;
@@ -414,7 +417,7 @@ class PeerNetwork {
           if (failedTargetId) {
             this.handlePeerUnavailable(failedTargetId);
           } else {
-            for (const [targetId] of Array.from(this.pendingConnects.entries())) {
+            for (const targetId of Array.from(this.pendingConnects.keys())) {
               this.handlePeerUnavailable(targetId);
             }
           }
@@ -528,19 +531,46 @@ class PeerNetwork {
 
     return new Promise((resolve) => {
       let settled = false;
+      let pPeer: PeerLike | null = null;
       const done = (res: EnablePinResult) => {
         if (settled) return;
         settled = true;
         clearTimeout(pinTimeout);
+        if (!res.ok) {
+          // S7-46: a PIN whose listener never registered must not stay
+          // "current" — validatePairingPin would accept it on the device
+          // ID route while PIN-route requests go to another holder (or
+          // nowhere) and the UI shows a dead code as active.
+          if (pPeer && this.pairingPeer === pPeer) {
+            try {
+              pPeer.destroy();
+            } catch {}
+            this.pairingPeer = null;
+          }
+          if (this.currentPairingPin === cleanPin) {
+            this.currentPairingPin = null;
+            this.currentPairingPinExpiresAt = 0;
+          }
+          if (this.pairingPinTimer) {
+            clearTimeout(this.pairingPinTimer);
+            this.pairingPinTimer = null;
+          }
+        }
         resolve(res);
       };
 
       const pinTimeout = setTimeout(() => {
-        done({ ok: true, peerId: pairingPeerId });
+        // S7-46: no 'open' within the budget = listener not registered.
+        // This used to resolve ok:true and show a dead PIN as active.
+        done({
+          ok: false,
+          errorCode: 'TIMEOUT',
+          message: 'Pairing code listener did not register in time.'
+        });
       }, Math.min(2500, this.brokerConnectTimeoutMs));
 
       try {
-        const pPeer = new activePeerCtor(pairingPeerId, {
+        pPeer = new activePeerCtor(pairingPeerId, {
           debug: 0,
           config: {
             iceServers: DEFAULT_ICE_SERVERS,
@@ -554,13 +584,21 @@ class PeerNetwork {
         });
 
         pPeer.on('connection', (conn: DataConnection) => {
+          if (settled && this.pairingPeer !== pPeer) return;
           this.setupConnection(conn);
         });
 
         pPeer.on('error', (err: any) => {
           const errType = String(err?.type || '');
           if (errType === 'unavailable-id') {
-            done({ ok: true, peerId: pairingPeerId });
+            // S7-46: another holder owns glueck-<PIN>; reporting success
+            // sent pairing requests to that holder. Fail with ID_IN_USE
+            // so the caller renews to a fresh PIN.
+            done({
+              ok: false,
+              errorCode: 'ID_IN_USE',
+              message: 'Pairing code is already in use by another session.'
+            });
             return;
           }
           if (errType === 'network' || errType === 'socket-error' || errType === 'server-error') {
@@ -627,21 +665,37 @@ class PeerNetwork {
 
   private handlePeerUnavailable(targetId: string) {
     const friendly = targetId.replace(/^glueck-dev-|^glueck-/, '');
-    const pending = this.pendingConnects.get(targetId);
-    if (pending) {
-      clearTimeout(pending.timeout);
-      pending.reject(
-        createP2pError('PEER_OFFLINE', `Peer ${friendly} is offline or unreachable on signalling.`)
-      );
+    const pendingSet = this.pendingConnects.get(targetId);
+    if (pendingSet) {
       this.pendingConnects.delete(targetId);
+      for (const pending of Array.from(pendingSet)) {
+        clearTimeout(pending.timeout);
+        pending.reject(
+          createP2pError('PEER_OFFLINE', `Peer ${friendly} is offline or unreachable on signalling.`)
+        );
+      }
     }
+    // S7-48: never evict a live (open) connection on an unavailable
+    // signal that may belong to a superseded attempt.
     const existing = this.connections.get(targetId);
-    if (existing) {
+    if (existing && !existing.open) {
       try {
         existing.close();
       } catch {}
-      this.connections.delete(targetId);
+      if (this.connections.get(targetId) === existing) {
+        this.connections.delete(targetId);
+      }
     }
+  }
+
+  private removePendingConnect(
+    targetId: string,
+    entry: { reject: (err: any) => void; timeout: any; conn?: DataConnection }
+  ) {
+    const set = this.pendingConnects.get(targetId);
+    if (!set) return;
+    set.delete(entry);
+    if (set.size === 0) this.pendingConnects.delete(targetId);
   }
 
   private captureIceCandidateStats(conn: DataConnection) {
@@ -674,24 +728,36 @@ class PeerNetwork {
       this.captureIceCandidateStats(conn);
     });
 
+    // S7-48: identity guards — a late close/error/ICE-failure from a
+    // replaced connection must not evict the live connection registered
+    // under the same target, nor settle another attempt's pending entry.
     conn.on('iceStateChanged', (state: string) => {
       if (state === 'failed') {
-        this.connections.delete(targetId);
-        const pending = this.pendingConnects.get(targetId);
-        if (pending) {
-          clearTimeout(pending.timeout);
-          this.pendingConnects.delete(targetId);
-          pending.reject(createP2pError('ICE_FAILED', 'WebRTC ICE negotiation failed (NAT/firewall blocked).'));
+        if (this.connections.get(targetId) === conn) {
+          this.connections.delete(targetId);
+        }
+        const pendingSet = this.pendingConnects.get(targetId);
+        if (pendingSet) {
+          for (const pending of Array.from(pendingSet)) {
+            if (pending.conn !== conn) continue;
+            clearTimeout(pending.timeout);
+            this.removePendingConnect(targetId, pending);
+            pending.reject(createP2pError('ICE_FAILED', 'WebRTC ICE negotiation failed (NAT/firewall blocked).'));
+          }
         }
       }
     });
 
     conn.on('close', () => {
-      this.connections.delete(targetId);
+      if (this.connections.get(targetId) === conn) {
+        this.connections.delete(targetId);
+      }
     });
 
     conn.on('error', () => {
-      this.connections.delete(targetId);
+      if (this.connections.get(targetId) === conn) {
+        this.connections.delete(targetId);
+      }
     });
 
     conn.on('data', async (payload: any) => {
@@ -804,7 +870,9 @@ class PeerNetwork {
         } catch (sendErr: any) {
           clearTimeout(timeout);
           this.resolvers.delete(reqId);
-          this.connections.delete(targetId);
+          if (this.connections.get(targetId) === connection) {
+            this.connections.delete(targetId);
+          }
           safeReject(
             createP2pError(getP2pErrorCode(sendErr, 'ICE_FAILED'), sendErr?.message || 'Failed sending WebRTC message.')
           );
@@ -821,29 +889,40 @@ class PeerNetwork {
         try {
           existingConn.close();
         } catch {}
-        this.connections.delete(targetId);
+        if (this.connections.get(targetId) === existingConn) {
+          this.connections.delete(targetId);
+        }
       }
 
-      const connectTimeout = setTimeout(() => {
-        this.pendingConnects.delete(targetId);
-        safeReject(createP2pError('TIMEOUT', `Connection to ${friendlyName} timed out (device may be offline).`));
-      }, timeoutMs);
-
-      this.pendingConnects.set(targetId, {
+      // S7-48: this attempt's own pending entry — handlers below remove
+      // only this entry and evict only this connection, never a newer
+      // attempt's registration under the same target.
+      const pendingEntry: { reject: (err: any) => void; timeout: any; conn?: DataConnection } = {
         reject: (err: any) => {
-          clearTimeout(connectTimeout);
+          clearTimeout(pendingEntry.timeout);
           safeReject(err);
         },
-        timeout: connectTimeout
-      });
+        timeout: null
+      };
+      pendingEntry.timeout = setTimeout(() => {
+        this.removePendingConnect(targetId, pendingEntry);
+        safeReject(createP2pError('TIMEOUT', `Connection to ${friendlyName} timed out (device may be offline).`));
+      }, timeoutMs);
+      const connectTimeout = pendingEntry.timeout;
+
+      if (!this.pendingConnects.has(targetId)) {
+        this.pendingConnects.set(targetId, new Set());
+      }
+      this.pendingConnects.get(targetId)!.add(pendingEntry);
 
       try {
         const conn = this.peer!.connect(targetId, { reliable: true });
+        pendingEntry.conn = conn;
         this.setupConnection(conn);
 
         conn.on('open', () => {
           clearTimeout(connectTimeout);
-          this.pendingConnects.delete(targetId);
+          this.removePendingConnect(targetId, pendingEntry);
           this.connections.set(targetId, conn);
           this.captureIceCandidateStats(conn);
           doRequest(conn);
@@ -852,30 +931,36 @@ class PeerNetwork {
         conn.on('iceStateChanged', (state: string) => {
           if (state === 'failed') {
             clearTimeout(connectTimeout);
-            this.pendingConnects.delete(targetId);
-            this.connections.delete(targetId);
+            this.removePendingConnect(targetId, pendingEntry);
+            if (this.connections.get(targetId) === conn) {
+              this.connections.delete(targetId);
+            }
             safeReject(createP2pError('ICE_FAILED', 'WebRTC ICE negotiation failed (NAT/firewall blocked).'));
           }
         });
 
         conn.on('close', () => {
-          this.connections.delete(targetId);
-          if (!isSettled && this.pendingConnects.has(targetId)) {
+          if (this.connections.get(targetId) === conn) {
+            this.connections.delete(targetId);
+          }
+          if (!isSettled) {
             clearTimeout(connectTimeout);
-            this.pendingConnects.delete(targetId);
+            this.removePendingConnect(targetId, pendingEntry);
             safeReject(createP2pError('PEER_OFFLINE', `Connection to ${friendlyName} closed before completing handshake.`));
           }
         });
 
         conn.on('error', (err: any) => {
           clearTimeout(connectTimeout);
-          this.pendingConnects.delete(targetId);
-          this.connections.delete(targetId);
+          this.removePendingConnect(targetId, pendingEntry);
+          if (this.connections.get(targetId) === conn) {
+            this.connections.delete(targetId);
+          }
           safeReject(createP2pError(getP2pErrorCode(err, 'ICE_FAILED'), err?.message || 'WebRTC connection failed.'));
         });
       } catch (e: any) {
         clearTimeout(connectTimeout);
-        this.pendingConnects.delete(targetId);
+        this.removePendingConnect(targetId, pendingEntry);
         safeReject(createP2pError(getP2pErrorCode(e, 'BROKER_DOWN'), e?.message || 'Unable to open P2P channel.'));
       }
     });
@@ -899,9 +984,11 @@ class PeerNetwork {
       res.reject(createP2pError('PEER_OFFLINE', 'Peer network destroyed.'));
     }
     this.resolvers.clear();
-    for (const [, pending] of this.pendingConnects) {
-      clearTimeout(pending.timeout);
-      pending.reject(createP2pError('PEER_OFFLINE', 'Peer network destroyed.'));
+    for (const [, pendingSet] of this.pendingConnects) {
+      for (const pending of Array.from(pendingSet)) {
+        clearTimeout(pending.timeout);
+        pending.reject(createP2pError('PEER_OFFLINE', 'Peer network destroyed.'));
+      }
     }
     this.pendingConnects.clear();
     if (this.peer) {

@@ -68,6 +68,10 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
+import { installSheetDragDismiss } from './shared/sheetDragDismiss';
+
+// S7-76: bottom-sheet handles (data-sheet-handle) drag to dismiss.
+installSheetDragDismiss();
 
 // Global error catcher to prevent Android WebView unexpected termination
 if (typeof window !== 'undefined') {

@@ -834,7 +834,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
       {confirmModalOpen && preview && (
         <div className="fixed inset-0 z-[130] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-surface border-t sm:border border-surface-border rounded-t-3xl sm:rounded-2xl max-w-lg w-full p-4 sm:p-5 pb-safe-bottom sm:pb-5 space-y-3.5 shadow-2xl">
-            <div className="w-10 h-1 bg-surface-border rounded-full mx-auto -mt-1 sm:hidden shrink-0" />
+            <div data-sheet-handle className="w-10 h-1 bg-surface-border rounded-full mx-auto -mt-1 sm:hidden shrink-0" />
             <div className="flex items-center justify-between gap-2">
               <h5 className="text-sm font-bold text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
                 <ShieldAlert className="w-4 h-4 shrink-0" />

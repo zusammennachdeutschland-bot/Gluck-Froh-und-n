@@ -15,6 +15,7 @@ import { isValidParentPortalTokenFormat } from '../shared/parentPortalToken.js';
 import type { ParentPortalTokenDoc } from '../shared/parentPortalToken.js';
 import type { ParentPortalSnapshotDoc } from '../shared/parentPortalTypes.js';
 import { sanitizeShortLinkAssignmentSnapshot } from '../shared/shortLinkSanitizer.js';
+import { isHomeworkClosedByDate } from '../shared/homeworkDeadline.js';
 
 const BUILTIN_CURRICULUM_SET_MAP = new Map<string, any>(
   DEFAULT_LERNSTUDIO_SETS.map((s) => [s.id, s])
@@ -45,6 +46,7 @@ export class InMemoryAdminFirestore {
   private portalSnapshots = new Map<string, any>();
   private teacherCommands = new Map<string, any>();
   private financeSnapshots = new Map<string, any>();
+  private studentDataTombstones = new Map<string, any>();
   private docReadCounts = new Map<string, number>();
   private collectionReadCounts = new Map<string, number>();
   private shouldFailWrites = false;
@@ -59,6 +61,7 @@ export class InMemoryAdminFirestore {
     this.portalSnapshots.clear();
     this.teacherCommands.clear();
     this.financeSnapshots.clear();
+    this.studentDataTombstones.clear();
     this.docReadCounts.clear();
     this.collectionReadCounts.clear();
     this.shouldFailWrites = false;
@@ -124,6 +127,7 @@ export class InMemoryAdminFirestore {
     if (name === 'parent_portal_snapshots') return this.portalSnapshots;
     if (name === 'teacher_commands') return this.teacherCommands;
     if (name === 'finance_snapshots') return this.financeSnapshots;
+    if (name === 'homework_student_data_tombstones') return this.studentDataTombstones;
     return this.submissions;
   }
 
@@ -342,57 +346,8 @@ function isCacheableServerAssignment(assignment: any): boolean {
   if (assignment.deleted === true || assignment.revoked === true) return false;
   if (assignment.isActive === false) return false;
   if (assignment.status === 'closed' || assignment.status === 'deleted') return false;
-  const nowMs = Date.now();
-  const reopenedAt = typeof assignment.manualReopenedAt === 'number' ? assignment.manualReopenedAt : 0;
-
-  if (typeof assignment.dueDate === 'string' && assignment.dueDate.trim()) {
-    const rawDue = assignment.dueDate.trim();
-    const ymdMatch = rawDue.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    let dueEndMs = NaN;
-    if (ymdMatch) {
-      const y = Number(ymdMatch[1]);
-      const m = Number(ymdMatch[2]);
-      const d = Number(ymdMatch[3]);
-      const dt = new Date(y, m - 1, d, 23, 59, 59, 999);
-      if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) {
-        dueEndMs = dt.getTime();
-      }
-    } else {
-      dueEndMs = Date.parse(rawDue);
-    }
-    if (Number.isFinite(dueEndMs)) {
-      const autoCloseAtMs = dueEndMs + 14 * 24 * 60 * 60 * 1000;
-      if (nowMs >= autoCloseAtMs && reopenedAt < autoCloseAtMs) {
-        return false;
-      }
-    }
-  }
-
-  // G3 (sixth-pass 2026-12-07): same date-only end-of-day rule as
-  // isServerAssignmentOpen in expressApp — a `YYYY-MM-DD` deadline closes
-  // at local 23:59:59.999, not at UTC midnight (02:00 Cairo). This copy
-  // only gates cacheability (a miss re-fetches, it never closes anything),
-  // but it must agree with the server or dated assignments stop caching
-  // after 02:00 on their deadline day.
-  if (typeof assignment.deadline === 'string' && assignment.deadline.trim()) {
-    const rawDeadline = assignment.deadline.trim();
-    const ymdMatch = rawDeadline.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    let deadlineMs = NaN;
-    if (ymdMatch) {
-      const y = Number(ymdMatch[1]);
-      const m = Number(ymdMatch[2]);
-      const d = Number(ymdMatch[3]);
-      const dt = new Date(y, m - 1, d, 23, 59, 59, 999);
-      if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) {
-        deadlineMs = dt.getTime();
-      }
-    } else {
-      deadlineMs = Date.parse(rawDeadline);
-    }
-    if (Number.isFinite(deadlineMs) && nowMs > deadlineMs && reopenedAt < deadlineMs) {
-      return false;
-    }
-  }
+  // S7-34: same shared Cairo deadline/dueDate rule as the API + client.
+  if (isHomeworkClosedByDate(assignment)) return false;
   return true;
 }
 
@@ -1536,11 +1491,11 @@ export async function saveAuthoritativeAssignment(assignment: any, verifiedOwner
       }
     }
     if (!existingSnap.exists) {
-      const revokedSnap = await db
-        .collection('homework_short_links')
-        .where('assignmentId', '==', cleanId)
-        .limit(5)
-        .get();
+      // S7-37: every read happens before any write in this transaction
+      // (Firestore requires reads-before-writes).
+      const revokedSnap = await transaction.get(
+        db.collection('homework_short_links').where('assignmentId', '==', cleanId).limit(5)
+      );
       for (const rDoc of revokedSnap.docs || []) {
         const rData = rDoc.data() || {};
         if (rData.deleted === true) {
@@ -1571,15 +1526,19 @@ export async function saveAuthoritativeAssignment(assignment: any, verifiedOwner
         }
       }
     }
+    // S7-37: read the previous short link BEFORE the writes below.
+    const oldShortRef =
+      previousShortId && previousShortId !== cleanShortId && /^[A-Za-z0-9]{6,10}$/.test(previousShortId)
+        ? db.collection('homework_short_links').doc(previousShortId)
+        : null;
+    const oldShortSnap = oldShortRef ? await transaction.get(oldShortRef) : null;
+    const oldShortData = oldShortSnap?.exists ? oldShortSnap.data() || {} : null;
     const encoded = encodeAssignmentDocument(cleaned);
     transaction.set(docRef, encoded);
     if (shortRef) {
       transaction.set(shortRef, encodeShortLinkDocument(cleaned, verifiedOwnerUid));
     }
-    if (previousShortId && previousShortId !== cleanShortId && /^[A-Za-z0-9]{6,10}$/.test(previousShortId)) {
-      const oldShortRef = db.collection('homework_short_links').doc(previousShortId);
-      const oldShortSnap = await transaction.get(oldShortRef);
-      const oldShortData = oldShortSnap.exists ? oldShortSnap.data() || {} : null;
+    if (oldShortRef) {
       if (
         !oldShortData ||
         (String(oldShortData.ownerUid || '').trim() === verifiedOwnerUid &&
@@ -2118,9 +2077,12 @@ export async function listAuthoritativeSubmissionsPage(
   q = q.orderBy('completedAt', 'desc');
   if (options?.cursor) {
     const cursorSnap = await db.collection('homework_submissions').doc(String(options.cursor).trim()).get();
-    if (cursorSnap.exists) {
-      q = q.startAfter(cursorSnap);
+    if (!cursorSnap.exists) {
+      // S7-40: a vanished cursor must terminate pagination, not restart at
+      // page 1 with hasMore=true (load-more loop).
+      return { submissions: [], nextCursor: null, hasMore: false };
     }
+    q = q.startAfter(cursorSnap);
   }
   q = q.limit(safeLimit + 1);
 
@@ -2293,6 +2255,11 @@ export function areCompletedSubmissionsIdentical(existing: any, incoming: any): 
   return true;
 }
 
+// S7-36: erasure tombstone id (hashed; no raw student id in the doc id).
+export function studentDataTombstoneId(ownerUid: string, assignmentId: string, kind: string, value: string): string {
+  return crypto.createHash('sha256').update(`${ownerUid}::${assignmentId}::${kind}::${value}`).digest('hex');
+}
+
 export async function saveAuthoritativeSubmission(
   submission: any,
   parentAssignment: any
@@ -2364,9 +2331,16 @@ export async function saveAuthoritativeSubmission(
     }
   }
   const storedIsCompleted = cleaned.status === 'completed' || (!cleaned.status && Boolean(cleaned.completedAt));
+  // S7-33: completed denominator is the assignment's expected total when
+  // known (early finish 1/40 must not become 100%); client total only as
+  // fallback for assignments without a stored total.
+  const expectedTotalQuestions = Math.max(
+    Math.floor(Number(parentAssignment.targetQuestionCount) || 0),
+    Math.floor(Number(parentAssignment.questionCount) || 0)
+  );
   const derivedTotalQuestions = storedIsCompleted
-    ? storedResponses.length
-    : Math.max(storedResponses.length, Number(cleaned.totalQuestions) || 0);
+    ? Math.max(storedResponses.length, expectedTotalQuestions > 0 ? expectedTotalQuestions : Number(cleaned.totalQuestions) || 0)
+    : Math.max(storedResponses.length, expectedTotalQuestions, Number(cleaned.totalQuestions) || 0);
   const derivedPct =
     derivedTotalQuestions > 0 ? Math.round((derivedCorrectCount / derivedTotalQuestions) * 100) : 0;
   cleaned.totalQuestions = derivedTotalQuestions;
@@ -2392,7 +2366,10 @@ export async function saveAuthoritativeSubmission(
     typeof parentAssignment.maxAttempts === 'number' && Number.isFinite(parentAssignment.maxAttempts)
       ? Math.floor(parentAssignment.maxAttempts)
       : NaN;
-  const maxAttemptsEnforced = Number.isFinite(configuredMaxAttempts) && configuredMaxAttempts >= 1;
+  // S7-29: allowReplay=false means exactly one completed attempt, whatever
+  // maxAttempts says (mirrors the player).
+  const effectiveMaxAttempts = parentAssignment.allowReplay === false ? 1 : configuredMaxAttempts;
+  const maxAttemptsEnforced = Number.isFinite(effectiveMaxAttempts) && effectiveMaxAttempts >= 1;
   const incomingIsCompleted =
     cleaned.status === 'completed' || (!cleaned.status && Boolean(cleaned.completedAt));
   const incomingStudentKey =
@@ -2401,7 +2378,43 @@ export async function saveAuthoritativeSubmission(
 
   await db.runTransaction(async (t: any) => {
     const existingSnap = await t.get(docRef);
-    if (!existingSnap.exists && incomingIsCompleted && incomingStudentKey) {
+    const existingDecoded = existingSnap.exists
+      ? decodeSubmissionDocument(existingSnap.data()) || existingSnap.data()
+      : null;
+    const existingIsCompleted = Boolean(
+      existingDecoded &&
+        (existingDecoded.status === 'completed' || (!existingDecoded.status && Boolean(existingDecoded.completedAt)))
+    );
+    // S7-36: an erased student's old submission (started at/before the
+    // erasure) must not be resurrected by another device re-uploading its
+    // local copy. A genuinely new attempt started after erasure is allowed.
+    const tombstoneRefs: any[] = [];
+    if (String(cleaned.studentId || '').trim()) {
+      tombstoneRefs.push(db.collection('homework_student_data_tombstones').doc(
+        studentDataTombstoneId(assignmentOwnerUid, String(parentAssignment.id).trim(), 'studentId', String(cleaned.studentId).trim())
+      ));
+    }
+    if (String(cleaned.participantId || '').trim()) {
+      tombstoneRefs.push(db.collection('homework_student_data_tombstones').doc(
+        studentDataTombstoneId(assignmentOwnerUid, String(parentAssignment.id).trim(), 'participantId', String(cleaned.participantId).trim())
+      ));
+    }
+    for (const ref of tombstoneRefs) {
+      const tombSnap = await t.get(ref);
+      if (!tombSnap.exists) continue;
+      const deletedAtMs = Number(tombSnap.data()?.deletedAtMs || 0);
+      const startedAtMs = Date.parse(String(cleaned.startedAt || ''));
+      if (!existingIsCompleted && (!Number.isFinite(startedAtMs) || startedAtMs <= deletedAtMs)) {
+        const err: any = new Error('Gone: This student homework data was erased by the teacher');
+        err.status = 410;
+        err.code = 'STUDENT_DATA_ERASED';
+        throw err;
+      }
+    }
+    // S7-29: count completions also when an in-progress checkpoint doc
+    // transitions to completed (the normal player path), not only for a
+    // brand-new completed doc.
+    if (incomingIsCompleted && !existingIsCompleted && incomingStudentKey) {
       const priorSnap = await t.get(
         db
           .collection('homework_submissions')
@@ -2411,7 +2424,7 @@ export async function saveAuthoritativeSubmission(
       let completedCount = 0;
       for (const priorDoc of priorSnap.docs || []) {
         const prior = decodeSubmissionDocument(priorDoc.data());
-        if (!prior) continue;
+        if (!prior || String(prior.id || priorDoc.id) === subId) continue;
         const priorCompleted =
           prior.status === 'completed' || (!prior.status && Boolean(prior.completedAt));
         if (!priorCompleted) continue;
@@ -2432,9 +2445,9 @@ export async function saveAuthoritativeSubmission(
         }
         completedCount += 1;
       }
-      if (maxAttemptsEnforced && completedCount >= configuredMaxAttempts) {
+      if (maxAttemptsEnforced && completedCount >= effectiveMaxAttempts) {
         const limitErr: any = new Error(
-          `Forbidden: Maximum number of attempts (${configuredMaxAttempts}) reached for this homework`
+          `Forbidden: Maximum number of attempts (${effectiveMaxAttempts}) reached for this homework`
         );
         limitErr.status = 403;
         limitErr.code = 'MAX_ATTEMPTS_REACHED';
@@ -2540,6 +2553,24 @@ export async function deleteAuthoritativeSubmissionsForStudent(
   }
 
   const db = getAuthoritativeFirestore();
+  // S7-36: write tombstone(s) FIRST so another teacher/student device
+  // re-uploading its local copy cannot resurrect the erased data.
+  const deletedAtMs = Date.now();
+  const tombstoneKinds: Array<[string, string]> = [];
+  if (cleanStudentId) tombstoneKinds.push(['studentId', cleanStudentId]);
+  if (cleanParticipantId) tombstoneKinds.push(['participantId', cleanParticipantId]);
+  for (const [kind, value] of tombstoneKinds) {
+    await db
+      .collection('homework_student_data_tombstones')
+      .doc(studentDataTombstoneId(cleanOwner, cleanAssignmentId, kind, value))
+      .set({
+        ownerUid: cleanOwner,
+        assignmentId: cleanAssignmentId,
+        kind,
+        deletedAtMs,
+        deletedAt: new Date(deletedAtMs).toISOString()
+      });
+  }
   const snap = await db
     .collection('homework_submissions')
     .where('ownerUid', '==', cleanOwner)

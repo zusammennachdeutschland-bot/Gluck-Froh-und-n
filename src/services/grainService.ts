@@ -36,6 +36,7 @@ import {
   parseStandardizedZoomTopic
 } from './zoomSessionStandardizer';
 import { getGroupMeetingLink } from '../utils/groupPlatformUtils';
+import { isDateMatchingGroupRecurrence } from '../utils/scheduleUtils';
 import {
   loadGrainRecordingMatches,
   loadGroupWeeklySessions,
@@ -178,6 +179,26 @@ export function __setGrainServiceTestAdapter(adapter: GrainServiceTestAdapter | 
 
 // Local web session token cache (in-memory only, for localhost Express proxy auth when Firebase Auth is not signed in)
 let cachedWebLoopbackSessionToken: string | null = null;
+
+/**
+ * S7-64: random per-install device id for the loopback-dev session
+ * fallback (was the predictable constant 'web_teacher', so the vault
+ * uid local_web_teacher was guessable by anyone). Persisted so the
+ * same browser keeps its local vault entry across reloads. Signed-in
+ * use never touches this — Firebase Bearer is preferred above.
+ */
+function getOrCreateGrainDeviceId(): string {
+  const KEY = 'glueck_grain_device_id';
+  try {
+    const existing = localStorage.getItem(KEY);
+    if (existing && /^[a-zA-Z0-9_-]{16,48}$/.test(existing)) return existing;
+    const fresh = crypto.randomUUID().replace(/-/g, '').slice(0, 32);
+    localStorage.setItem(KEY, fresh);
+    return fresh;
+  } catch {
+    return crypto.randomUUID().replace(/-/g, '').slice(0, 32);
+  }
+}
 
 export function detectGrainRuntime(): GrainRuntimeType {
   if (grainServiceTestAdapter?.runtime) {
@@ -592,7 +613,7 @@ async function buildWebProxyAuthHeaders(): Promise<Record<string, string>> {
           'Content-Type': 'application/json',
           'X-Grain-Local-Client': 'glueck-web'
         },
-        body: JSON.stringify({ deviceId: 'web_teacher' })
+        body: JSON.stringify({ deviceId: getOrCreateGrainDeviceId() })
       });
       if (res.ok) {
         const data = await res.json();
@@ -3859,6 +3880,10 @@ export function evaluateRecordingMatchAgainstLessons(
         const [sh, sm] = String(s.startTime || '').split(':').map(Number);
         if (sh * 60 + sm !== topicMinutes) return false;
         if (s.weekday !== parsedStdTopic.weekdayIndex) return false;
+        // S7-18: a biweekly session only meets on its A/B week — an
+        // off-week recording with the standardized title must not
+        // auto-confirm against it.
+        if (!isDateMatchingGroupRecurrence(s.recurrence || grp.scheduleRecurrence, recTime.dateYmd)) return false;
         return (
           normalizeNameForComparison(s.standardizedTitle || '') === topicLabelNorm ||
           normalizeNameForComparison(grp.name) === topicGroupNorm
