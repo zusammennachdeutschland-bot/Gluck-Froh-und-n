@@ -41,7 +41,11 @@ import {
   Palette,
   FolderOpen,
   Cloud,
-  Video
+  Video,
+  Search,
+  RefreshCw,
+  Wrench,
+  Play
 } from 'lucide-react';
 import { NotificationSettingsSection } from './NotificationSettingsSection';
 import { SmartBackupCenter } from './SmartBackupCenter';
@@ -64,8 +68,12 @@ import { BACK_STEP_EVENT } from '../shared/backNavigation';
 import { APP_VERSION, APP_BUILD_NUMBER, formatAppBuildTimestamp, getRuntimeAppInfo } from '../shared/appVersion';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
 import AppUpdateCard from './AppUpdateCard';
+import { matchesSettingsSearch } from '../utils/settingsSearch';
 
 type SettingsCategory =
+  | 'sync'
+  | 'zoom'
+  | 'repair'
   | 'profile'
   | 'school'
   | 'payment'
@@ -82,11 +90,13 @@ type SettingsCategory =
   | 'danger';
 
 type SettingsGroupFilter =
-  | 'teaching'
-  | 'integrations'
-  | 'personalize'
-  | 'data'
-  | 'system';
+  | 'most_used'
+  | 'online'
+  | 'appearance'
+  | 'account_school'
+  | 'repair'
+  | 'about_group'
+  | 'danger_group';
 
 interface SettingsItemConfig {
   id: SettingsCategory;
@@ -134,7 +144,10 @@ export const SettingsView: React.FC = () => {
     notificationSettings,
     triggerToast,
     previewInvalidBiweeklyAutoLessons,
-    cleanupInvalidBiweeklyAutoLessons
+    cleanupInvalidBiweeklyAutoLessons,
+    syncState,
+    devicePresences,
+    lastBackupTime
   } = useApp();
 
   const [activeCategory, setActiveCategory] = useState<SettingsCategory | null>(() => {
@@ -151,6 +164,9 @@ export const SettingsView: React.FC = () => {
     return null;
   });
   const [integrationTab, setIntegrationTab] = useState<'zoom' | 'grain'>('zoom');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [showDataHealthCenterModal, setShowDataHealthCenterModal] = useState(false);
   const [isContactsModalOpen, setIsContactsModalOpen] = useState(false);
   const [biweeklyCleanupPreview, setBiweeklyCleanupPreview] = useState<Lesson[] | null>(null);
   const [isBiweeklyCleanupLoading, setIsBiweeklyCleanupLoading] = useState(false);
@@ -263,6 +279,8 @@ export const SettingsView: React.FC = () => {
     if (typeof window === 'undefined') return;
     const onBackStep = (event: Event) => {
       if (
+        showClearConfirm ||
+        showDataHealthCenterModal ||
         isContactsModalOpen ||
         biweeklyCleanupPreview !== null ||
         isColorPickerModalOpen ||
@@ -274,6 +292,11 @@ export const SettingsView: React.FC = () => {
       ) {
         return;
       }
+      if (activeCategory === null && searchQuery) {
+        event.preventDefault();
+        setSearchQuery('');
+        return;
+      }
       if (activeCategory !== null) {
         event.preventDefault();
         setActiveCategory(null);
@@ -283,7 +306,7 @@ export const SettingsView: React.FC = () => {
     return () => {
       window.removeEventListener(BACK_STEP_EVENT, onBackStep);
     };
-  }, [activeCategory, isContactsModalOpen, biweeklyCleanupPreview, isColorPickerModalOpen, isManagingMessages, isAddMsgModalOpen, editingMsg, deletingMsgId, showRestoreDefaultsConfirm]);
+  }, [activeCategory, searchQuery, showClearConfirm, showDataHealthCenterModal, isContactsModalOpen, biweeklyCleanupPreview, isColorPickerModalOpen, isManagingMessages, isAddMsgModalOpen, editingMsg, deletingMsgId, showRestoreDefaultsConfirm]);
 
   // Payment Profile Fields
   const [phone, setPhone] = useState(profile.phone || '');
@@ -341,11 +364,9 @@ export const SettingsView: React.FC = () => {
   const [copiedPaymentDetails, setCopiedPaymentDetails] = useState(false);
   const [copiedTemplateText, setCopiedTemplateText] = useState(false);
   const [savedSuccessToast, setSavedSuccessToast] = useState(false);
-  const [showClearConfirm, setShowClearConfirm] = useState(false);
   // H2: the wipe is async — disable the buttons while it runs so a second
   // tap cannot start a second wipe, and await it before closing the modal.
   const [isWiping, setIsWiping] = useState(false);
-  const [showDataHealthCenterModal, setShowDataHealthCenterModal] = useState(false);
 
   const isRtl = language === 'ar';
   const BackIcon = isRtl ? ArrowRight : ArrowLeft;
@@ -412,48 +433,78 @@ export const SettingsView: React.FC = () => {
     return [phone, instaPayId, vodafoneCashNumber, bankAccount, paymentLink].filter((v) => v?.trim()).length;
   }, [phone, instaPayId, vodafoneCashNumber, bankAccount, paymentLink]);
 
+  const pairedPeers = syncState?.pairedPeers || [];
+  const onlinePeersCount = pairedPeers.filter((peer: any) => devicePresences?.get(peer.deviceId)?.isOnline).length;
+  const syncStatusText =
+    onlinePeersCount > 0
+      ? _t('متزامن ✓', 'Synced ✓', 'Synchron ✓')
+      : pairedPeers.length > 0
+      ? _t(`${pairedPeers.length} جهاز مرتبط`, `${pairedPeers.length} paired`, `${pairedPeers.length} gekoppelt`)
+      : _t('اربط جهازك', 'Pair a device', 'Gerät koppeln');
+  const lastBackupText = lastBackupTime
+    ? _t(
+        `آخر نسخة ${new Date(lastBackupTime).toLocaleDateString('ar-EG')}`,
+        `Last backup ${new Date(lastBackupTime).toLocaleDateString()}`,
+        `Letztes Backup ${new Date(lastBackupTime).toLocaleDateString()}`
+      )
+    : _t('لا توجد نسخة بعد', 'No backup yet', 'Noch kein Backup');
+
   const settingsGroups: { id: SettingsGroupFilter; label: string }[] = [
-    { id: 'teaching', label: _t('الحساب والتدريس', 'Account & Teaching', 'Konto & Unterricht') },
-    { id: 'integrations', label: _t('التكاملات والتواصل', 'Integrations & Communication', 'Integrationen & Kommunikation') },
-    { id: 'personalize', label: _t('المظهر والتخصيص', 'Appearance & Experience', 'Darstellung & Erlebnis') },
-    { id: 'data', label: _t('الملفات والبيانات', 'Files & Data', 'Dateien & Daten') },
-    { id: 'system', label: _t('النظام وحول التطبيق', 'System & About', 'System & Info') }
+    { id: 'most_used', label: _t('الأكثر استخداماً', 'Most Used', 'Am häufigsten') },
+    { id: 'online', label: _t('الحصص والتسجيلات أونلاين', 'Online Lessons & Recordings', 'Online-Unterricht & Aufnahmen') },
+    { id: 'appearance', label: _t('المظهر واللغة والتنبيهات', 'Appearance, Language & Alerts', 'Design, Sprache & Hinweise') },
+    { id: 'account_school', label: _t('حسابي والمدرسة', 'My Account & School', 'Mein Konto & Schule') },
+    { id: 'repair', label: _t('إصلاح وصيانة', 'Repair & Maintenance', 'Reparatur & Wartung') },
+    { id: 'about_group', label: _t('حول التطبيق', 'About the App', 'Über die App') },
+    { id: 'danger_group', label: _t('منطقة الخطر', 'Danger Zone', 'Gefahrenzone') }
   ];
 
   const settingsItems: SettingsItemConfig[] = [
+    {
+      id: 'sync',
+      group: 'most_used',
+      title: _t('مزامنة أجهزتي', 'Sync My Devices', 'Meine Geräte synchronisieren'),
+      description: _t('ربط أجهزتك ومزامنة البيانات بينها', 'Pair your devices and sync data between them', 'Geräte koppeln und Daten synchronisieren'),
+      icon: RefreshCw,
+      metaText: syncStatusText,
+      keywords: 'sync devices pair pin qr مزامنة أجهزة ربط رمز اقتران'
+    },
     // 1. Account & Teaching
     {
-      id: 'profile',
-      group: 'teaching',
-      title: _t('الملف الشخصي وساعات العمل', 'Profile & Work Schedule', 'Profil & Arbeitszeiten'),
+      id: 'backup',
+      group: 'most_used',
+      title: _t('النسخة الاحتياطية', 'Backup, Restore & Data Health', 'Backup, Wiederherstellung & Daten'),
       description: _t(
-        'الاسم، البريد الإلكتروني، العملة، وأوقات العمل الأسبوعية',
-        'Personal details, currency & weekly availability',
-        'Persönliche Daten, Währung & Verfügbarkeit'
+        'النسخ المشفّر، الاستعادة، فحص صحة البيانات، تنظيف التكرار، وإعادة التعيين',
+        'Encrypted backups, restore, health audit, cleanup & reset',
+        'Verschlüsselte Backups, Datenprüfung & Zurücksetzen'
       ),
-      icon: User,
-      metaText: profile.currency || 'EGP',
-      keywords: 'profile teacher name email schedule hours currency ملف شخصي اسم معلم ساعات عمل عملة'
+      icon: HardDrive,
+      metaText: lastBackupText,
+      keywords: 'backup restore export import data health cleanup reset delete نسخ احتياطي استعادة بيانات حذف تنظيف'
     },
+
+    // 5. System & About
     {
-      id: 'school',
-      group: 'teaching',
-      title: _t('إعدادات المدرسة والقسم', 'School & Department Settings', 'Schul- & Fachbereichseinstellungen'),
+      id: 'downloaded_files',
+      group: 'most_used',
+      title: _t('الملفات المحملة والأرشيف', 'Downloaded Files Archive', 'Heruntergeladene Dateien'),
       description: _t(
-        'الحضور والانصراف، جدول الحصص المتسلسلة، ومديري المراحل',
-        'Arrival, departure, sequential periods & stage managers',
-        'Anwesenheit, Stundenraster & Stufenleitung'
+        'كل الشهادات والتقارير وأوراق العمل المحفوظة والمطبوعة والمرسلة واتساب',
+        'All generated, printed & WhatsApp-shared files and certificates',
+        'Alle erstellten, gedruckten & geteilten Dateien'
       ),
-      icon: BookOpen,
-      metaText: profile.schoolSettings?.schoolName
-        ? profile.schoolSettings.schoolName.slice(0, 14)
-        : _t('المدرسة', 'School', 'Schule'),
-      keywords: 'school hod periods arrival departure schedule مدرسة قسم حصص حضور انصراف جدول'
+      icon: FolderOpen,
+      metaText:
+        downloadedCount > 0
+          ? _t(`${downloadedCount} ملف`, `${downloadedCount} files`, `${downloadedCount} Dateien`)
+          : _t('الأرشيف', 'Archive', 'Archiv'),
+      keywords: 'files downloads pdf certificates worksheets archive folder ملفات محملة شهادات أرشيف طباعة'
     },
     {
       id: 'payment',
-      group: 'teaching',
-      title: _t('المدفوعات وبيانات التحويل', 'Payments & Transfer Info', 'Zahlungen & Überweisungen'),
+      group: 'most_used',
+      title: _t('بيانات التحويل والدفع', 'Payments & Transfer Info', 'Zahlungen & Überweisungen'),
       description: _t(
         'InstaPay، فودافون كاش، الحساب البنكي، ومشاركة بيانات الدفع للأهالي',
         'InstaPay, Vodafone Cash, bank info & quick parent sharing',
@@ -469,9 +520,31 @@ export const SettingsView: React.FC = () => {
 
     // 2. Integrations & Communication
     {
+      id: 'messages',
+      group: 'most_used',
+      title: _t('قوالب رسائل أولياء الأمور', 'Parent Message Templates', 'Eltern-Nachrichtenvorlagen'),
+      description: _t(
+        'تخصيص رسائل واتساب التلقائية للواجب، الحضور، الغياب، والدفع',
+        'Customize WhatsApp templates for homework, attendance & fees',
+        'WhatsApp-Vorlagen für Hausaufgaben & Anwesenheit'
+      ),
+      icon: MessageSquare,
+      metaText: _t('6 قوالب', '6 templates', '6 Vorlagen'),
+      keywords: 'messages whatsapp templates parent homework attendance رسائل قوالب واتساب أولياء أمور'
+    },
+    {
+      id: 'zoom',
+      group: 'online',
+      title: _t('اجتماعات Zoom والتقويم', 'Zoom Meetings & Calendar', 'Zoom-Meetings & Kalender'),
+      description: _t('اجتماعات Zoom الموحدة ومزامنة تقويم Google', 'Standardized Zoom meetings & Google Calendar sync', 'Zoom-Meetings & Google-Kalender'),
+      icon: Video,
+      metaText: zoomMeta?.connected ? _t('متصل', 'Connected', 'Verbunden') : _t('إعداد', 'Setup', 'Einrichten'),
+      keywords: 'zoom calendar meetings google زووم تقويم اجتماعات'
+    },
+    {
       id: 'grain',
-      group: 'integrations',
-      title: _t('Zoom والتقويم وتسجيلات Grain', 'Zoom, Calendar & Grain', 'Zoom, Kalender & Grain'),
+      group: 'online',
+      title: _t('تسجيلات Grain والخوادم', 'Grain Recordings & Servers', 'Grain-Aufnahmen & Server'),
       description: _t(
         'إدارة اجتماعات Zoom الموحدة، مزامنة Google Calendar، وربط Grain تلقائياً',
         'Standardized Zoom meetings, Google Calendar sync & Grain recordings',
@@ -483,8 +556,8 @@ export const SettingsView: React.FC = () => {
     },
     {
       id: 'cloud',
-      group: 'integrations',
-      title: _t('سحابة الواجبات الأونلاين', 'Online Homework Cloud', 'Online-Hausaufgaben-Cloud'),
+      group: 'online',
+      title: _t('واجبات الطلاب أونلاين', 'Online Homework Cloud', 'Online-Hausaufgaben-Cloud'),
       description: _t(
         'حساب Google لنشر روابط الواجبات، دومين الطلاب، ورفع الحلول المعلقة',
         'Google teacher sign-in, student homework domain & cloud sync',
@@ -499,37 +572,9 @@ export const SettingsView: React.FC = () => {
       keywords: 'cloud google firebase homework online domain sync sha1 سحابة واجبات أونلاين جوجل دومين'
     },
     {
-      id: 'messages',
-      group: 'integrations',
-      title: _t('قوالب رسائل أولياء الأمور', 'Parent Message Templates', 'Eltern-Nachrichtenvorlagen'),
-      description: _t(
-        'تخصيص رسائل واتساب التلقائية للواجب، الحضور، الغياب، والدفع',
-        'Customize WhatsApp templates for homework, attendance & fees',
-        'WhatsApp-Vorlagen für Hausaufgaben & Anwesenheit'
-      ),
-      icon: MessageSquare,
-      metaText: _t('6 قوالب', '6 templates', '6 Vorlagen'),
-      keywords: 'messages whatsapp templates parent homework attendance رسائل قوالب واتساب أولياء أمور'
-    },
-    {
-      id: 'contacts',
-      group: 'integrations',
-      title: _t('توحيد جهات الاتصال', 'Contacts Unification', 'Kontakte vereinheitlichen'),
-      description: _t(
-        'توحيد أسماء أولياء الأمور عبر Google Contacts وأندرويد بصيغة Klasse',
-        'Standardize parent contact names across Google Contacts & Android',
-        'Elternkontakte über Google Contacts & Android formatieren'
-      ),
-      icon: Smartphone,
-      metaText: 'Google',
-      keywords: 'contacts google android unify klasse phone mom جهات اتصال أرقام هواتف توحيد'
-    },
-
-    // 3. Appearance & Experience
-    {
       id: 'language',
-      group: 'personalize',
-      title: _t('المظهر، الألوان واللغة', 'Appearance, Colors & Language', 'Design, Farben & Sprache'),
+      group: 'appearance',
+      title: _t('المظهر والألوان واللغة', 'Appearance, Colors & Language', 'Design, Farben & Sprache'),
       description: _t(
         'الوضع الفاتح والملوّن والداكن وAMOLED، لون الثيم المخصص، ولغة الواجهة',
         'Light, Tinted, Dark & AMOLED modes, accent colors & language',
@@ -542,7 +587,7 @@ export const SettingsView: React.FC = () => {
     },
     {
       id: 'notifications',
-      group: 'personalize',
+      group: 'appearance',
       title: _t('الإشعارات والمنبهات', 'Notifications & Alarms', 'Benachrichtigungen & Wecker'),
       description: _t(
         'تذكير ما قبل الحصة، نغمات المنبه، صلاحيات أندرويد، والملخص اليومي',
@@ -557,7 +602,7 @@ export const SettingsView: React.FC = () => {
     },
     {
       id: 'inspiration',
-      group: 'personalize',
+      group: 'appearance',
       title: _t('التحفيز والامتنان اليومي', 'Motivation & Gratitude', 'Motivation & Dankbarkeit'),
       description: _t(
         'تذكيرات التشجيع اليومية وإدارة عباراتك المفضلة',
@@ -578,40 +623,52 @@ export const SettingsView: React.FC = () => {
 
     // 4. Files & Data
     {
-      id: 'downloaded_files',
-      group: 'data',
-      title: _t('الملفات المحملة والأرشيف', 'Downloaded Files Archive', 'Heruntergeladene Dateien'),
+      id: 'profile',
+      group: 'account_school',
+      title: _t('الملف الشخصي وساعات العمل', 'Profile & Work Schedule', 'Profil & Arbeitszeiten'),
       description: _t(
-        'كل الشهادات والتقارير وأوراق العمل المحفوظة والمطبوعة والمرسلة واتساب',
-        'All generated, printed & WhatsApp-shared files and certificates',
-        'Alle erstellten, gedruckten & geteilten Dateien'
+        'الاسم، البريد الإلكتروني، العملة، وأوقات العمل الأسبوعية',
+        'Personal details, currency & weekly availability',
+        'Persönliche Daten, Währung & Verfügbarkeit'
       ),
-      icon: FolderOpen,
-      metaText:
-        downloadedCount > 0
-          ? _t(`${downloadedCount} ملف`, `${downloadedCount} files`, `${downloadedCount} Dateien`)
-          : _t('الأرشيف', 'Archive', 'Archiv'),
-      keywords: 'files downloads pdf certificates worksheets archive folder ملفات محملة شهادات أرشيف طباعة'
+      icon: User,
+      metaText: profile.currency || 'EGP',
+      keywords: 'profile teacher name email schedule hours currency ملف شخصي اسم معلم ساعات عمل عملة'
     },
     {
-      id: 'backup',
-      group: 'data',
-      title: _t('النسخ الاحتياطي وصحة البيانات', 'Backup, Restore & Data Health', 'Backup, Wiederherstellung & Daten'),
+      id: 'school',
+      group: 'account_school',
+      title: _t('إعدادات المدرسة والقسم', 'School & Department Settings', 'Schul- & Fachbereichseinstellungen'),
       description: _t(
-        'النسخ المشفّر، الاستعادة، فحص صحة البيانات، تنظيف التكرار، وإعادة التعيين',
-        'Encrypted backups, restore, health audit, cleanup & reset',
-        'Verschlüsselte Backups, Datenprüfung & Zurücksetzen'
+        'الحضور والانصراف، جدول الحصص المتسلسلة، ومديري المراحل',
+        'Arrival, departure, sequential periods & stage managers',
+        'Anwesenheit, Stundenraster & Stufenleitung'
       ),
-      icon: HardDrive,
-      metaText: 'Backup',
-      keywords: 'backup restore export import data health cleanup reset delete نسخ احتياطي استعادة بيانات حذف تنظيف'
+      icon: BookOpen,
+      metaText: profile.schoolSettings?.schoolName
+        ? profile.schoolSettings.schoolName.slice(0, 14)
+        : _t('المدرسة', 'School', 'Schule'),
+      keywords: 'school hod periods arrival departure schedule مدرسة قسم حصص حضور انصراف جدول'
+    },
+    {
+      id: 'contacts',
+      group: 'repair',
+      title: _t('توحيد جهات الاتصال', 'Contacts Unification', 'Kontakte vereinheitlichen'),
+      description: _t(
+        'توحيد أسماء أولياء الأمور عبر Google Contacts وأندرويد بصيغة Klasse',
+        'Standardize parent contact names across Google Contacts & Android',
+        'Elternkontakte über Google Contacts & Android formatieren'
+      ),
+      icon: Smartphone,
+      metaText: 'Google',
+      keywords: 'contacts google android unify klasse phone mom جهات اتصال أرقام هواتف توحيد'
     },
 
-    // 5. System & About
+    // 3. Appearance & Experience
     {
       id: 'about',
-      group: 'system',
-      title: _t('حول التطبيق والإصدار', 'About & App Version', 'Über die App & Version'),
+      group: 'about_group',
+      title: _t('حول التطبيق · تحديث البرنامج', 'About & App Version', 'Über die App & Version'),
       description: _t(
         'معلومات النسخة، معالج الإعداد الترحيبي، والتواصل مع المطور',
         'Version info, welcome setup wizard & developer contact',
@@ -621,16 +678,32 @@ export const SettingsView: React.FC = () => {
       metaText: `v${appVersionDisplay}`,
       keywords: 'about version build wizard developer update حول التطبيق إصدار نسخة مطور معالج'
     },
+    {
+      id: 'repair',
+      group: 'repair',
+      title: _t('إصلاح وصيانة', 'Repair & Maintenance', 'Reparatur & Wartung'),
+      description: _t('فحص سلامة البيانات وتنظيف الحصص المكررة', 'Data health check & duplicate lesson cleanup', 'Datenprüfung & Bereinigung'),
+      icon: Wrench,
+      keywords: 'repair maintenance health cleanup duplicate إصلاح صيانة فحص سلامة تنظيف مكرر'
+    },
+    {
+      id: 'danger',
+      group: 'danger_group',
+      title: _t('مسح الجهاز · إعادة تعيين البرنامج', 'Erase Device · Reset App', 'Gerät löschen · App zurücksetzen'),
+      description: _t('حذف كل بيانات هذا الجهاز نهائياً', 'Permanently delete all data on this device', 'Alle Daten auf diesem Gerät löschen'),
+      icon: Trash2,
+      keywords: 'danger erase wipe reset delete clear منطقة الخطر مسح حذف إعادة تعيين'
+    },
   ];
 
   const groupedVisibleSections = useMemo(() => {
     return settingsGroups
       .map((grp) => ({
         ...grp,
-        items: settingsItems.filter((item) => item.group === grp.id)
+        items: settingsItems.filter((item) => item.group === grp.id && matchesSettingsSearch(item, searchQuery))
       }))
       .filter((grp) => grp.items.length > 0);
-  }, [settingsGroups, settingsItems]);
+  }, [settingsGroups, settingsItems, searchQuery]);
 
   // Unified Subpage Header
   const renderSubPageHeader = (title: string, subtitle?: string, icon?: React.ElementType) => {
@@ -641,7 +714,7 @@ export const SettingsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setActiveCategory(null)}
-            className="lg:hidden min-h-[40px] min-w-[40px] rounded-xl bg-surface-hover hover:bg-primary-soft text-text-main hover:text-primary transition-colors cursor-pointer flex items-center justify-center shrink-0 border border-surface-border active:scale-95"
+            className="lg:hidden min-h-[44px] min-w-[44px] rounded-xl bg-surface-hover hover:bg-primary-soft text-text-main hover:text-primary transition-colors cursor-pointer flex items-center justify-center shrink-0 border border-surface-border active:scale-95"
             title={t('auto_back_to_settings')}
             aria-label={t('auto_back_to_settings')}
           >
@@ -679,11 +752,41 @@ export const SettingsView: React.FC = () => {
           activeCategory !== null ? 'hidden lg:block' : 'block'
         }`}
       >
+        {/* Pinned search + status strip */}
+        <div className="sticky top-0 z-10 space-y-2 bg-background/95 backdrop-blur pb-1">
+          <label className="flex items-center gap-2 bg-surface border border-surface-border rounded-2xl px-3 min-h-[48px]">
+            <Search className="w-4 h-4 text-primary shrink-0" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={_t('دوّر على إعداد…', 'Search settings…', 'Einstellung suchen…')}
+              className="flex-1 min-w-0 bg-transparent outline-none text-sm font-semibold text-text-main placeholder:text-text-muted"
+            />
+            {searchQuery && (
+              <button type="button" onClick={() => setSearchQuery('')} aria-label={_t('مسح البحث', 'Clear search', 'Suche löschen')} className="min-h-[44px] min-w-[44px] flex items-center justify-center text-text-muted cursor-pointer">
+                <XCircle className="w-4 h-4" />
+              </button>
+            )}
+          </label>
+          <div className="flex items-center justify-between gap-2 bg-primary-soft/70 border border-primary-border/50 rounded-2xl px-2 py-1 text-[11px] font-bold text-primary">
+            <button type="button" onClick={() => setActiveCategory('sync')} className="min-h-[44px] px-2 flex items-center gap-1 cursor-pointer">{syncStatusText}</button>
+            <button type="button" onClick={() => setActiveCategory('backup')} className="min-h-[44px] px-2 flex items-center cursor-pointer">{lastBackupText}</button>
+            <button type="button" onClick={() => setActiveCategory('about')} className="min-h-[44px] px-2 flex items-center cursor-pointer">{_t('تحديث البرنامج', 'App update', 'App-Update')}</button>
+          </div>
+        </div>
+
         {/* Grouped Inset Settings Lists */}
         <div className="space-y-4">
+          {groupedVisibleSections.length === 0 && (
+            <div className="bg-surface border border-surface-border rounded-2xl p-4 text-center space-y-2">
+              <p className="text-xs font-bold text-text-main">{_t('مفيش إعداد بالاسم ده', 'No setting matches', 'Keine Einstellung gefunden')}</p>
+              <p className="text-[11px] text-text-muted">{_t('جرّب: مزامنة، نسخة، يوتيوب، تحديث، مسح', 'Try: sync, backup, YouTube, update, erase', 'Versuch: Sync, Backup, YouTube, Update')}</p>
+            </div>
+          )}
           {groupedVisibleSections.map((group) => (
             <section key={group.id} className="space-y-1.5">
-              <h3 className="text-[11px] font-bold text-text-muted px-1.5">
+              <h3 className={`text-[11px] font-bold px-1.5 ${group.id === 'danger_group' ? 'text-rose-600' : 'text-text-muted'}`}>
                 {group.label}
               </h3>
 
@@ -695,8 +798,8 @@ export const SettingsView: React.FC = () => {
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => setActiveCategory(item.id)}
-                      className={`w-full min-h-[60px] px-3 py-2.5 flex items-center gap-3 text-start transition-colors cursor-pointer group ${
+                      onClick={() => { if (item.id === 'zoom') { setIntegrationTab('zoom'); setActiveCategory('grain'); } else if (item.id === 'grain') { setIntegrationTab('grain'); setActiveCategory('grain'); } else setActiveCategory(item.id); }}
+                      className={`w-full min-h-[56px] px-3 py-2 flex items-center gap-3 text-start transition-colors cursor-pointer group ${
                         isActive
                           ? 'bg-primary-soft/70'
                           : 'hover:bg-surface-hover/70 active:bg-surface-hover'
@@ -716,7 +819,7 @@ export const SettingsView: React.FC = () => {
                         <div className="flex items-center justify-between gap-2">
                           <span
                             className={`text-[13px] font-bold truncate transition-colors ${
-                              isActive ? 'text-primary' : 'text-text-main group-hover:text-primary'
+                              item.id === 'danger' ? 'text-rose-600' : isActive ? 'text-primary' : 'text-text-main group-hover:text-primary'
                             }`}
                           >
                             {item.title}
@@ -733,9 +836,6 @@ export const SettingsView: React.FC = () => {
                             </span>
                           )}
                         </div>
-                        <p className="text-[11px] text-text-muted truncate mt-0.5 leading-snug">
-                          {item.description}
-                        </p>
                       </div>
 
                       <ForwardChevron
@@ -832,7 +932,6 @@ export const SettingsView: React.FC = () => {
               </button>
             </div>
 
-            <GoogleCloudSyncCard />
           </div>
         ) : (
           <div className="animate-fade-in bg-surface rounded-2xl border border-surface-border shadow-2xs p-3.5 sm:p-5 min-h-[55vh]">
@@ -850,28 +949,32 @@ export const SettingsView: React.FC = () => {
                   ),
                   Video
                 )}
-                <div className="flex items-center gap-1 p-1 bg-surface-hover rounded-xl border border-surface-border">
+                <div className="flex items-center gap-1 p-1 bg-surface-hover rounded-xl border border-surface-border w-fit">
                   <button
                     type="button"
                     onClick={() => setIntegrationTab('zoom')}
-                    className={`flex-1 min-h-[38px] py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap border ${
+                    title={_t('مدير Zoom والتقويم', 'Zoom & Calendar', 'Zoom & Kalender')}
+                    aria-label={_t('مدير Zoom والتقويم', 'Zoom & Calendar', 'Zoom & Kalender')}
+                    className={`min-h-[44px] min-w-[44px] rounded-lg transition-all cursor-pointer border flex items-center justify-center ${
                       integrationTab === 'zoom'
                         ? 'bg-surface text-primary border-surface-border shadow-2xs'
                         : 'border-transparent text-text-muted hover:text-text-main'
                     }`}
                   >
-                    {_t('مدير Zoom والتقويم', 'Zoom & Calendar', 'Zoom & Kalender')}
+                    <Video className="w-5 h-5" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setIntegrationTab('grain')}
-                    className={`flex-1 min-h-[38px] py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap border ${
+                    title={_t('تسجيلات Grain', 'Grain Recordings', 'Grain-Aufnahmen')}
+                    aria-label={_t('تسجيلات Grain', 'Grain Recordings', 'Grain-Aufnahmen')}
+                    className={`min-h-[44px] min-w-[44px] rounded-lg transition-all cursor-pointer border flex items-center justify-center ${
                       integrationTab === 'grain'
                         ? 'bg-surface text-primary border-surface-border shadow-2xs'
                         : 'border-transparent text-text-muted hover:text-text-main'
                     }`}
                   >
-                    {_t('تسجيلات Grain', 'Grain Recordings', 'Grain-Aufnahmen')}
+                    <Play className="w-5 h-5" />
                   </button>
                 </div>
 
@@ -1814,7 +1917,7 @@ export const SettingsView: React.FC = () => {
             {/* ==========================================
                 SUBPAGE: DATA & BACKUP (INCLUDES DANGER ZONE)
             ========================================== */}
-            {(activeCategory === 'backup' || activeCategory === 'danger') && (
+            {activeCategory === 'backup' && (
               <div className="space-y-4 animate-scale-up">
                 {renderSubPageHeader(
                   t('auto_backup_data_management_cente'),
@@ -1824,8 +1927,45 @@ export const SettingsView: React.FC = () => {
 
                 <SmartBackupCenter onBack={() => setActiveCategory(null)} />
 
-                {/* Maintenance & Health Tools */}
-                <div className="pt-2 border-t border-surface-border space-y-2.5">
+              </div>
+            )}
+
+            {/* SUBPAGE: SYNC MY DEVICES */}
+            {activeCategory === 'sync' && (
+              <div className="space-y-4 animate-scale-up">
+                {renderSubPageHeader(
+                  _t('مزامنة أجهزتي', 'Sync My Devices', 'Meine Geräte synchronisieren'),
+                  _t('ربط أجهزتك ومزامنة البيانات بينها', 'Pair your devices and sync data between them', 'Geräte koppeln und Daten synchronisieren'),
+                  RefreshCw
+                )}
+                <div className="bg-surface-hover/40 border border-surface-border rounded-xl p-4 space-y-3">
+                  <p className="text-sm font-black text-text-main">{syncStatusText}</p>
+                  <p className="text-xs text-text-muted">
+                    {pairedPeers.length > 0
+                      ? _t(`${pairedPeers.length} جهاز مرتبط · ${onlinePeersCount} متصل دلوقتي`, `${pairedPeers.length} paired · ${onlinePeersCount} online now`, `${pairedPeers.length} gekoppelt · ${onlinePeersCount} online`)
+                      : _t('لسه مفيش جهاز مرتبط', 'No paired device yet', 'Noch kein Gerät gekoppelt')}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => window.dispatchEvent(new CustomEvent('glueck:open-sync-center'))}
+                    className="w-full min-h-[44px] bg-primary hover:bg-primary-hover text-primary-fg font-bold text-xs py-2.5 px-4 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                    <span>{_t('افتح مركز المزامنة', 'Open Sync Center', 'Sync-Center öffnen')}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* SUBPAGE: REPAIR & MAINTENANCE */}
+            {activeCategory === 'repair' && (
+              <div className="space-y-4 animate-scale-up">
+                {renderSubPageHeader(
+                  _t('إصلاح وصيانة', 'Repair & Maintenance', 'Reparatur & Wartung'),
+                  _t('فحص سلامة البيانات وتنظيف الحصص المكررة', 'Data health check & duplicate lesson cleanup', 'Datenprüfung & Bereinigung'),
+                  Wrench
+                )}
+                <div className="space-y-2.5">
                   <h3 className="text-xs font-bold text-text-muted px-0.5">
                     {_t('صيانة وفحص البيانات', 'Data Health & Maintenance', 'Datenprüfung & Wartung')}
                   </h3>
@@ -1854,7 +1994,26 @@ export const SettingsView: React.FC = () => {
                       )}
                     </span>
                   </button>
+                </div>
+              </div>
+            )}
 
+            {/* SUBPAGE: DANGER ZONE */}
+            {activeCategory === 'danger' && (
+              <div className="space-y-4 animate-scale-up">
+                {renderSubPageHeader(
+                  _t('منطقة الخطر', 'Danger Zone', 'Gefahrenzone'),
+                  _t('حذف كل بيانات هذا الجهاز نهائياً', 'Permanently delete all data on this device', 'Alle Daten auf diesem Gerät löschen'),
+                  Trash2
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveCategory('backup')}
+                  className="w-full min-h-[44px] bg-surface-hover/50 hover:bg-primary-soft text-text-main hover:text-primary border border-surface-border font-bold text-xs py-2.5 px-4 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <HardDrive className="w-4 h-4 text-primary" />
+                  <span>{_t('اعمل نسخة احتياطية الأول', 'Make a backup first', 'Zuerst Backup erstellen')}</span>
+                </button>
                   {/* Danger Zone */}
                   <div className="pt-2">
                     <button
@@ -1866,7 +2025,6 @@ export const SettingsView: React.FC = () => {
                       <span>{t('auto_danger_zone_data_reset')}</span>
                     </button>
                   </div>
-                </div>
               </div>
             )}
 
@@ -1880,6 +2038,8 @@ export const SettingsView: React.FC = () => {
                   t('auto_application_details_features'),
                   Info
                 )}
+
+                <AppUpdateCard />
 
                 {/* 1. App Identity Card */}
                 <div className="bg-surface-hover/40 border border-surface-border rounded-xl p-4 space-y-3 text-center sm:text-start">
@@ -1945,8 +2105,6 @@ export const SettingsView: React.FC = () => {
                     </button>
                   </div>
 
-                  {/* In-app updater: check GitHub releases, download + install */}
-                  <AppUpdateCard />
                 </div>
 
                 {/* 2. Core Features Grid (Updated for v3.0) */}

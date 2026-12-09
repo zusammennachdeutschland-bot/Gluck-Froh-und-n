@@ -62,6 +62,11 @@ export const Header: React.FC = () => {
 
   // Sync State UI
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  useEffect(() => {
+    const openSyncCenter = () => setIsSyncModalOpen(true);
+    window.addEventListener('glueck:open-sync-center', openSyncCenter);
+    return () => window.removeEventListener('glueck:open-sync-center', openSyncCenter);
+  }, []);
   const [activityLogs, setActivityLogs] = useState<{ id: string, message: string, time: string }[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isBrowserOnline, setIsBrowserOnline] = useState<boolean>(() =>
