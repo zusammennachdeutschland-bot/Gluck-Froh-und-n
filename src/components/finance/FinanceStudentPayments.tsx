@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PaymentRecord, Student, Group, Lesson } from '../../types';
 import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, getStudentAdvanceLessonCredits, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER } from '../../utils/paymentUtils';
+import { isLessonEffectivelyPaidForStudent } from '../../utils/lessonUtils';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO } from '../../utils/timeUtils';
 import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../../utils/phoneUtils';
 import { getTimeBasedGreeting } from '../../utils/greetingUtils';
@@ -323,14 +324,9 @@ export const FinanceStudentPayments: React.FC = () => {
         // Check if this lesson ID has already been billed
         if (billedIds.has(l.id)) return false;
 
-        // Also exclude if already paid directly on the lesson or in studentPayments
-        const stPaymentObj = l.studentPayments?.[st.id];
-        const repPaymentObj = l.report?.studentPayments?.[st.id] as any;
-        const isStudentPaidInLesson = (stPaymentObj?.paymentStatus === 'paid' || (stPaymentObj as any)?.status === 'paid') || 
-                                      (repPaymentObj?.paymentStatus === 'paid' || repPaymentObj?.status === 'paid');
-        const isLessonDirectlyPaid = !l.groupId && (l.paymentStatus === 'paid' || l.report?.paymentStatus === 'paid') && 
-                                     (l.studentId ? l.studentId === st.id : true);
-        if (isStudentPaidInLesson || isLessonDirectlyPaid) return false;
+        // Exclude effectively paid lessons (offline auto-paid / report-card
+        // paid), same rule as the due-cycles derivation.
+        if (isLessonEffectivelyPaidForStudent(l, st.id, { group: grp, hasPrice: amountDue > 0 })) return false;
 
         return true;
       });
@@ -507,14 +503,15 @@ export const FinanceStudentPayments: React.FC = () => {
       // Check if student is paid by date signature
       if (l.studentId && paidDateSignatures.has(`${l.studentId}_${l.date}`)) return false;
 
-      // Check if student is explicitly marked as paid in lesson object or lesson report
-      if (l.studentId) {
-        const stPaymentObj = l.studentPayments?.[l.studentId];
-        const repPaymentObj = l.report?.studentPayments?.[l.studentId] as any;
-        const isStudentPaid = (stPaymentObj?.paymentStatus === 'paid' || (stPaymentObj as any)?.status === 'paid') ||
-                              (repPaymentObj?.paymentStatus === 'paid' || repPaymentObj?.status === 'paid');
-        if (isStudentPaid) return false;
-      }
+      // Effectively paid (offline auto-paid / report-card paid) never lists
+      // as an unpaid single lesson. Group lessons resolve the student from
+      // the roster when the lesson carries no studentId.
+      const singleStudentId = l.studentId
+        || students.find(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived')?.id;
+      if (singleStudentId && isLessonEffectivelyPaidForStudent(l, singleStudentId, {
+        group: groups.find(g => g.id === l.groupId),
+        hasPrice: Number(l.amountDue) > 0,
+      })) return false;
 
       const isUnpaid = l.paymentStatus === 'pending' || l.paymentStatus === 'not_paid' || l.paymentStatus === 'partial';
       // X-P1-7: a lesson with no recorded price has no known amount due — it
@@ -538,7 +535,7 @@ export const FinanceStudentPayments: React.FC = () => {
       const matchesGroup = selectedGroupId === 'all' || l.groupId === selectedGroupId;
       return matchesSearch && matchesGroup;
     }).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-  }, [lessons, payments, searchTerm, selectedGroupId]);
+  }, [lessons, payments, searchTerm, selectedGroupId, students, groups]);
 
   const filteredPaidHistory = useMemo(() => {
     return paidHistory.filter(p => {

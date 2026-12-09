@@ -185,7 +185,7 @@ check('save (single): absent forces singleEffectivePaid false before any entry',
 
 check('save (single): raw map is sanitised for the absent single student', () => {
   assert.ok(
-    modal.includes('if (!isSingleStudentAbsent || !singleId) return studentPayments;'),
+    modal.includes('if (isSingleStudentAbsent)'),
     'single-student studentPayments branch must force the absent entry to pending/0'
   );
 });

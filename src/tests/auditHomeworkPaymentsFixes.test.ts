@@ -285,7 +285,7 @@ async function run(): Promise<void> {
   check('offline-auto-paid: modal init + per-student map use the effective rule', () => {
     const modal = read('src/components/LessonControlModal.tsx');
     assert.ok(
-      modal.includes('resolveEffectiveLessonPaid(selectedLesson, activeLessonStudents.map((st) => st.id), activeLessonStudents.some((st) => getCollectionFeeForStudent(st) > 0))'),
+      modal.includes('resolveEffectiveLessonPaid(selectedLesson, activeLessonStudents.map((st) => st.id), activeLessonStudents.some((st) => getCollectionFeeForStudent(st) > 0), targetGroup)'),
       'payment-sync effect must derive isLessonPaid from the effective rule (P2-3: price-aware)'
     );
     // extractFunction cannot be used here: the return-type annotation
@@ -299,7 +299,7 @@ async function run(): Promise<void> {
       'per-student map must read both entry shapes (toggle writes paymentStatus)'
     );
     assert.ok(
-      buildWindow.includes("selectedLesson?.type === 'offline' && selectedLesson?.status !== 'cancelled'"),
+      buildWindow.includes("isEffectivelyOfflineLesson(selectedLesson, targetGroup) && selectedLesson?.status !== 'cancelled'"),
       'per-student offline default must skip cancelled lessons'
     );
   });

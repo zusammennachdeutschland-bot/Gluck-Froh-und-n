@@ -4,6 +4,7 @@ import { Student, GradeLevel, CertificateRecord, ScheduleRecurrence, PaymentDueT
 import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
 import { COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
+import { isLessonEffectivelyPaidForStudent } from '../utils/lessonUtils';
 import { buildWhatsAppUrl, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay, resolveStudentWhatsAppContact, cleanPhoneNumberForTel } from '../utils/phoneUtils';
 import { CARTOON_AVATARS, DEFAULT_OFFLINE_AVATAR } from '../data/avatarPresets';
 import { AvatarImage } from './AvatarImage';
@@ -396,6 +397,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     if (!matchesGroup && !matchesStudent) return false;
     const att = l.report?.studentAttendance?.[student.id] || l.report?.attendanceStatus || 'present';
     if (att === 'absent') return false;
+    if (isLessonEffectivelyPaidForStudent(l, student.id, { group: assignedGroup, hasPrice: amountDue > 0 })) return false;
     return !paidLessonIds.has(l.id);
   });
 

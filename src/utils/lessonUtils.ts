@@ -1997,6 +1997,46 @@ export function findStudentsMissingGrades(
  * not know (undefined), the old behaviour is kept so existing callers and
  * tests are unaffected.
  */
+/**
+ * Effective offline-ness for payment: a lesson typed offline, or an
+ * untargeted group lesson of an offline group mistyped 'online' (R1-7).
+ * A genuinely online 1-on-1 (studentId set) stays online.
+ */
+export function isEffectivelyOfflineLesson(lesson: any, targetGroup?: any): boolean {
+  if (!lesson) return false;
+  if (lesson.type === 'offline') return true;
+  return Boolean(lesson.groupId && !lesson.studentId && targetGroup?.type === 'offline');
+}
+
+/**
+ * Per-student effective paid state — the single rule every surface reads
+ * (Finance due cycles, portal snapshot, dispatch reminders, profiles):
+ * an explicit per-student entry wins (paid/exempted = settled,
+ * pending/not_paid/partial = still due, so Abdo's explicit unpaid mark on
+ * an offline lesson sticks); a top-level/report 'paid' is explicit; with
+ * no entry at all an offline lesson is paid by rule when it has a price
+ * (0 = no price, never auto-paid). Cancelled/deleted never paid.
+ */
+export function isLessonEffectivelyPaidForStudent(
+  lesson: any,
+  studentId: string,
+  opts?: { group?: any; hasPrice?: boolean }
+): boolean {
+  if (!lesson || lesson.deleted || lesson.status === 'cancelled') return false;
+  if (lesson.paymentStatus === 'exempted' || lesson.report?.paymentStatus === 'exempted') return true;
+  const entry =
+    (lesson.studentPayments as any)?.[studentId] ??
+    (lesson.report?.studentPayments as any)?.[studentId];
+  const entryStatus = entry ? entry.status || entry.paymentStatus : undefined;
+  if (entryStatus === 'paid' || entryStatus === 'exempted') return true;
+  if (entryStatus) return false;
+  if (lesson.paymentStatus === 'paid' || lesson.report?.paymentStatus === 'paid') return true;
+  const hasPrice =
+    opts?.hasPrice ??
+    (Number(lesson.amountDue) > 0 || Number(entry?.amountDue) > 0);
+  return hasPrice && isEffectivelyOfflineLesson(lesson, opts?.group);
+}
+
 export function resolveEffectiveLessonPaid(
   lesson: {
     type?: string;
@@ -2009,7 +2049,8 @@ export function resolveEffectiveLessonPaid(
     } | null;
   } | null | undefined,
   studentIds: string[],
-  hasPricedStudent?: boolean
+  hasPricedStudent?: boolean,
+  targetGroup?: any
 ): boolean {
   if (!lesson) return false;
   if (lesson.paymentStatus === 'paid' || lesson.report?.paymentStatus === 'paid') return true;
@@ -2025,6 +2066,6 @@ export function resolveEffectiveLessonPaid(
   }
   if (explicit.length > 0) return explicit.every((s) => s === 'paid');
   if (hasPricedStudent === false) return false;
-  return lesson.type === 'offline' && lesson.status !== 'cancelled';
+  return isEffectivelyOfflineLesson(lesson, targetGroup) && lesson.status !== 'cancelled';
 }
 

@@ -30,7 +30,7 @@ import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek } from '../utils/scheduleUtils';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import { getPrunedLessonIds, addPrunedLessonIds, PRUNED_LESSON_IDS_CHANGED_EVENT, executeLessonCleanup, analyzeLessonCleanup, formatLocalDateStr, LAST_CLEANUP_DATE_KEY, PRUNED_LESSONS_BACKUP_KEY, recordLastAutoCleanupSummary, repairFutureAutoLessonTombstones, repairFutureAutoLessonTombstonesFromStorage, isTombstonedLessonStillPrunable } from '../services/lessonCleanupService';
-import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicateLessonsById, detectLostLessonSave, deduplicatePaymentsList, checkOverlap, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, buildGroupCycleAnchorFields, buildPreservedAnchorFieldsForBareStartingChange, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport } from '../utils/lessonUtils';
+import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicateLessonsById, detectLostLessonSave, deduplicatePaymentsList, checkOverlap, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, buildGroupCycleAnchorFields, buildPreservedAnchorFieldsForBareStartingChange, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport, isEffectivelyOfflineLesson } from '../utils/lessonUtils';
 import { filterActiveLessonsList, mergeLessonListsMonotonically, normalizeStudentPaymentsForLesson } from '../services/lessonPersistenceEngine';
 // DIAG-FLIP (temporary): diagnostic logging for the lesson flip-back bug —
 // observation only, zero behavior change. See src/utils/diagFlipLog.ts.
@@ -528,7 +528,7 @@ interface AppContextType {
     bundleSize?: number,
     customBundlePrice?: number
   ) => void;
-  updateLessonPaymentStatus: (lessonId: string, status: PaymentStatus, customAmountPaid?: number, accountId?: string, targetStudentId?: string) => void;
+  updateLessonPaymentStatus: (lessonId: string, status: PaymentStatus, customAmountPaid?: number, accountId?: string, targetStudentId?: string, lessonSnapshot?: Lesson) => void;
 
   // Notifications
   notifications: NotificationItem[];
@@ -6901,9 +6901,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       targetLesson.paymentStatus === 'exempted' ||
       report.paymentStatus === 'exempted';
     const { map: convertedReportPayments } = convertPaidOnZeroEntriesToPending(report.studentPayments as any, isExemptedLesson);
-    const reportPaymentsForSave = convertedReportPayments ?? report.studentPayments;
+    let reportPaymentsForSave = convertedReportPayments ?? report.studentPayments;
     const { map: convertedStoredPayments } = convertPaidOnZeroEntriesToPending(reportToStore.studentPayments as any, isExemptedLesson);
-    const reportToStoreFinal =
+    let reportToStoreFinal =
       convertedStoredPayments !== reportToStore.studentPayments
         ? { ...reportToStore, studentPayments: convertedStoredPayments as any }
         : reportToStore;
@@ -6953,6 +6953,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const groupSts = targetLesson.groupId 
       ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetLesson.groupId)
       : [];
+
+    // Offline auto-paid / report-card paid registers in Finance
+    // (2026-12-09): at this single save choke point, an attended student
+    // with NO explicit entry on an offline lesson (quick-complete, instant
+    // save, parent-report save) gets a paid entry at the per-session fee,
+    // and a report saved paid with money taken fills its paid/0 entry with
+    // that amount instead of flipping to pending. An explicit pending
+    // entry (Abdo marked unpaid) is never overwritten; fee 0 never paid;
+    // absent never paid; cancelled never auto-paid.
+    {
+      const saveTargetStudents = groupSts.length > 0
+        ? groupSts
+        : (targetStudentObj ? [targetStudentObj] : []);
+      const offlineLesson = isEffectivelyOfflineLesson(targetLesson, targetGroup);
+      const reportPaidMoney = report.paymentStatus === 'paid' && Number(report.amountPaid) > 0;
+      if (targetLesson.status !== 'cancelled' && (offlineLesson || reportPaidMoney) && saveTargetStudents.length > 0) {
+        const nextPayments: Record<string, any> = { ...((reportPaymentsForSave as any) || {}) };
+        let changed = false;
+        saveTargetStudents.forEach(st => {
+          const att = report.studentAttendance?.[st.id] || report.attendanceStatus || 'present';
+          if (att === 'absent') return;
+          const fee = getStudentCyclePricing(st, targetGroup).pricePerSession || 0;
+          const entry: any = nextPayments[st.id];
+          const entryStatus = entry ? entry.status || entry.paymentStatus : undefined;
+          const entryAmount = Number(entry?.amount ?? entry?.amountPaid ?? 0) || 0;
+          if (!entry) {
+            const amount = offlineLesson
+              ? fee
+              : (saveTargetStudents.length === 1 ? Number(report.amountPaid) : fee);
+            if (amount > 0) {
+              nextPayments[st.id] = { status: 'paid', amount };
+              changed = true;
+            }
+          } else if (
+            (entryStatus === 'paid' && entryAmount <= 0) ||
+            (reportPaidMoney && entryStatus === 'pending' && entryAmount <= 0)
+          ) {
+            const amount = saveTargetStudents.length === 1 && reportPaidMoney
+              ? Number(report.amountPaid)
+              : fee;
+            if (amount > 0) {
+              nextPayments[st.id] = { ...entry, status: 'paid', amount };
+              changed = true;
+            }
+          }
+        });
+        if (changed) {
+          reportPaymentsForSave = nextPayments as any;
+          reportToStoreFinal = { ...reportToStoreFinal, studentPayments: nextPayments as any };
+        }
+      }
+    }
 
     const reportUpdater = (allLessons: Lesson[]) => {
       let found = false;
@@ -7251,9 +7303,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               && (prevEntry?.paymentStatus === 'paid' || prevEntry?.status === 'paid')
               ? (Number(prevEntry?.amountPaid ?? prevEntry?.amount ?? 0) || 0)
               : 0;
-            const newLessonAmount = stPayChoice?.amount !== undefined
-              ? stPayChoice.amount
-              : prevLessonContribution;
+            const newLessonAmount = stPayChoice?.status === 'paid' && !(stPayChoice.amount > 0)
+              ? (bundlePrice / Math.max(1, bundleSize))
+              : stPayChoice?.amount !== undefined
+                ? stPayChoice.amount
+                : prevLessonContribution;
             const recDue = currentRec.amountDue || bundlePrice;
             const recDiscount = Number(currentRec.discountAmount || 0);
             const curPaid = currentRec.status === 'exempted'
@@ -7294,9 +7348,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               const prevLessonContribution = (prevEntry?.paymentStatus === 'paid' || prevEntry?.status === 'paid')
                 ? (Number(prevEntry?.amountPaid ?? prevEntry?.amount ?? 0) || 0)
                 : 0;
-              const newLessonAmount = stPayChoice?.amount !== undefined
-                ? stPayChoice.amount
-                : prevLessonContribution;
+              const newLessonAmount = stPayChoice?.status === 'paid' && !(stPayChoice.amount > 0)
+                ? (bundlePrice / Math.max(1, bundleSize))
+                : stPayChoice?.amount !== undefined
+                  ? stPayChoice.amount
+                  : prevLessonContribution;
               const billedDue = billedRec.amountDue || bundlePrice;
               const billedDiscount = Number(billedRec.discountAmount || 0);
               const billedPaid = applyLessonPaymentToRecord(billedRec.amountPaid || 0, prevLessonContribution, newLessonAmount);
@@ -9280,9 +9336,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   // OLD-17: memoized so the provider value holds its identity across
   // renders that do not touch this function's inputs.
-  const updateLessonPaymentStatus = useCallback((lessonId: string, status: PaymentStatus, customAmountPaid?: number, accountId?: string, targetStudentId?: string) => {
-    const targetLesson = (fullLessonsRef.current || []).find(l => l.id === lessonId) || lessons.find(l => l.id === lessonId);
+  const updateLessonPaymentStatus = useCallback((lessonId: string, status: PaymentStatus, customAmountPaid?: number, accountId?: string, targetStudentId?: string, lessonSnapshot?: Lesson) => {
+    // Projected lessons (shown from the schedule, no stored row yet) must
+    // still register in Finance when the report card says paid — the
+    // snapshot the modal is showing is the lesson (2026-12-09). Without
+    // it this silently no-opped while the card/toast claimed Bezahlt.
+    const targetLesson = (fullLessonsRef.current || []).find(l => l.id === lessonId)
+      || lessons.find(l => l.id === lessonId)
+      || (lessonSnapshot?.id === lessonId ? lessonSnapshot : undefined);
     if (!targetLesson) return;
+    if (status === 'paid' && targetLesson.status === 'cancelled') return;
 
     // BUG-09 fix (extended P2-3, re-review 2026-12-01): a lesson with no
     // recorded price is NEVER assumed to cost 200 EGP — and a price of 0
@@ -9334,9 +9397,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       ? (Number(prevStudentPayEntry?.amountPaid ?? prevStudentPayEntry?.amount ?? targetLesson.amountPaid) || 0)
       : 0;
 
-    // Update lesson status, studentPayments, and report
-    const lessonUpdater = (allLessons: Lesson[]) => allLessons.map(l => {
-      if (l.id === lessonId) {
+    // Update lesson status, studentPayments, and report. A projected
+    // lesson with no stored row is materialized from the snapshot so the
+    // paid entry persists (same pattern as saveLessonReport/cancel).
+    const applyPaymentToLesson = (l: Lesson): Lesson => {
         const currentStudentPayments = l.studentPayments || {};
         const updatedStudentPayments = effectiveStudentId ? {
           ...currentStudentPayments,
@@ -9383,9 +9447,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             } : l.report.studentPayments
           } : undefined
         } as Lesson);
-      }
-      return l;
-    });
+    };
+    const lessonUpdater = (allLessons: Lesson[]) =>
+      allLessons.some(l => l.id === lessonId)
+        ? allLessons.map(l => (l.id === lessonId ? applyPaymentToLesson(l) : l))
+        : [applyPaymentToLesson(targetLesson), ...allLessons];
 
     updateFullLessonsStorage(lessonUpdater);
     autoSyncEngine.notifyMutation('lessons', lessonId);

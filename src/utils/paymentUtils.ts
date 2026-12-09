@@ -1,5 +1,5 @@
 import { Student, Group, Lesson, PaymentRecord, PaymentStatus, ScheduleRecurrence } from '../types';
-import { areDuplicateLessons, compareLessonsChronologically, doesLessonMatchScope, isGroupPerLesson, resolveLessonCycleNumber } from './lessonUtils';
+import { areDuplicateLessons, compareLessonsChronologically, doesLessonMatchScope, isEffectivelyOfflineLesson, isGroupPerLesson, isLessonEffectivelyPaidForStudent, resolveLessonCycleNumber } from './lessonUtils';
 import type { LessonCycleResolution } from './lessonUtils';
 import { resolveStudentWhatsAppContact } from './phoneUtils';
 import { normalizeDateToISO, formatLocalDate } from './timeUtils';
@@ -823,6 +823,45 @@ export const calculateDuePaymentCycles = (
     return Math.max(0, Math.round((gross - paid - discount) * 100) / 100);
   };
 
+  // Report-card paid / offline auto-paid (2026-12-09): an open record whose
+  // lessons are ALL effectively paid for its student is settled, even when
+  // the record itself was never flipped to 'paid' (the report save created
+  // it pending while the card showed Bezahlt). N2 guard preserved: a
+  // partial record whose lessons merely carry paid stamps still surfaces
+  // unless the paid evidence (or the offline rule) covers the net balance.
+  const isOpenRecordSettledByLessons = (p: PaymentRecord): boolean => {
+    if (!p.studentId) return false;
+    const ids = [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]
+      .filter(id => id && !id.startsWith('virtual_'));
+    if (ids.length === 0) return false;
+    const net = getNetPaymentRecordBalance(p);
+    if (net <= 0) return true;
+    let paidEvidence = 0;
+    for (const id of ids) {
+      const l = activeLessons.find(x => x.id === id);
+      if (!l || l.status !== 'completed') return false;
+      const att = l.report?.studentAttendance?.[p.studentId] || l.report?.attendanceStatus || 'present';
+      if (att === 'absent') return false;
+      const grpForLesson = groups.find(g => g.id === (l.groupId || p.groupId));
+      if (!isLessonEffectivelyPaidForStudent(l, p.studentId, {
+        group: grpForLesson,
+        hasPrice: Number(p.amountDue) > 0 || Number(l.amountDue) > 0,
+      })) return false;
+      if (isEffectivelyOfflineLesson(l, grpForLesson)) {
+        // Cash collected on the spot settles this lesson's share of the
+        // record: its slice of the gross, or the whole net for 1 lesson.
+        paidEvidence += ids.length === 1 ? net : (Number(p.amountDue) || 0) / Math.max(1, p.bundleSize || ids.length);
+      } else {
+        const entry: any = l.studentPayments?.[p.studentId] || l.report?.studentPayments?.[p.studentId];
+        const entryAmount = Number(entry?.amountPaid ?? entry?.amount ?? 0) || 0;
+        paidEvidence += entryAmount > 0
+          ? entryAmount
+          : (ids.length === 1 ? Number(l.amountPaid ?? l.report?.amountPaid ?? 0) || 0 : 0);
+      }
+    }
+    return paidEvidence + 0.005 >= net;
+  };
+
   activeStudents.forEach(st => {
     const grp = activeGroups.find(g => g.id === st.groupId || (st.groupId && g.name && g.name.trim().toLowerCase() === st.groupId.trim().toLowerCase()) || (g.name && st.groupId && st.groupId.trim().toLowerCase().includes(g.name.trim().toLowerCase())))
       || groups.find(g => g.id === st.groupId || (st.groupId && g.name && g.name.trim().toLowerCase() === st.groupId.trim().toLowerCase()));
@@ -857,15 +896,12 @@ export const calculateDuePaymentCycles = (
 
       if (paidIds.has(l.id)) return false;
 
-      const stPaymentObj = l.studentPayments?.[st.id];
-      const repPaymentObj = l.report?.studentPayments?.[st.id] as any;
-      const isStudentPaidInLesson = (stPaymentObj?.paymentStatus === 'paid' || (stPaymentObj as any)?.status === 'paid' || stPaymentObj?.paymentStatus === 'exempted') || 
-                                    (repPaymentObj?.paymentStatus === 'paid' || repPaymentObj?.status === 'paid' || repPaymentObj?.paymentStatus === 'exempted' || repPaymentObj?.status === 'exempted');
-      
-      const isPrivateLessonForStudent = !l.groupId && Boolean(l.studentId && l.studentId === st.id);
-      const isPrivateLessonPaid = isPrivateLessonForStudent && (l.paymentStatus === 'paid' || l.report?.paymentStatus === 'paid');
-
-      if (isStudentPaidInLesson || isPrivateLessonPaid) {
+      // Offline auto-paid + report-card paid (2026-12-09): the effective
+      // per-student rule decides, not only explicit paid entries — an
+      // offline lesson with no entry, or a group lesson whose report was
+      // saved paid at top level, is settled and never due. An explicit
+      // pending entry (Abdo marked unpaid) still counts as due.
+      if (isLessonEffectivelyPaidForStudent(l, st.id, { group: grp, hasPrice: amountDue > 0 })) {
         return false;
       }
 
@@ -886,18 +922,11 @@ export const calculateDuePaymentCycles = (
       const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
       if (att === 'absent') return false;
 
-      const stPaymentObj = l.studentPayments?.[st.id];
-      const repPaymentObj = l.report?.studentPayments?.[st.id] as any;
-      const isStudentPaidOrExemptInLesson =
-        stPaymentObj?.paymentStatus === 'paid' ||
-        (stPaymentObj as any)?.status === 'paid' ||
-        stPaymentObj?.paymentStatus === 'exempted' ||
-        (stPaymentObj as any)?.status === 'exempted' ||
-        repPaymentObj?.paymentStatus === 'paid' ||
-        repPaymentObj?.status === 'paid' ||
-        repPaymentObj?.paymentStatus === 'exempted' ||
-        repPaymentObj?.status === 'exempted';
-      if (isStudentPaidOrExemptInLesson) return false;
+      const oldGrpForLesson = groups.find(g => g.id === l.groupId);
+      if (isLessonEffectivelyPaidForStudent(l, st.id, {
+        group: oldGrpForLesson,
+        hasPrice: Number(l.amountDue) > 0 || getStudentCyclePricing(st, oldGrpForLesson).amountDue > 0,
+      })) return false;
 
       return true;
     });
@@ -1233,7 +1262,7 @@ export const calculateDuePaymentCycles = (
         remaining = remaining.slice(cycleLength);
         chunkIndex++;
       }
-    } else if (unpaidRec && unlinkedAdvanceLessons === 0 && stCompletedLessons.length > 0) {
+    } else if (unpaidRec && unlinkedAdvanceLessons === 0 && stCompletedLessons.length > 0 && !isOpenRecordSettledByLessons(unpaidRec)) {
       const lessonDates = (unpaidRec.lessonDates || []).map((d, idx) => {
         if (d.includes('Session')) return d;
         return `${d} (Session ${idx + 1}/${unpaidRec.bundleSize || cycleLength})`;
@@ -1294,6 +1323,7 @@ export const calculateDuePaymentCycles = (
         return paidSet ? paidSet.has(id) : false;
       });
       if (isIdsCovered) return;
+      if (isOpenRecordSettledByLessons(p)) return;
 
       const studentCoveredSet = p.studentId ? coveredLessonIdsByStudent.get(p.studentId) : null;
       if (pLessonIds.length > 0 && studentCoveredSet && pLessonIds.every(id => studentCoveredSet.has(id))) {

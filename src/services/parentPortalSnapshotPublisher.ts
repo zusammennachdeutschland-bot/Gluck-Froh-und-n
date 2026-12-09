@@ -72,7 +72,7 @@ import {
   getProjectedLessonsForRange,
   getUpcomingGroupSchedule
 } from '../utils/scheduleUtils';
-import { resolveLessonCycleNumber, resolveTaughtTodayTopic, isLessonTopicLeakedFromTeacherNotes } from '../utils/lessonUtils';
+import { isLessonEffectivelyPaidForStudent, resolveLessonCycleNumber, resolveTaughtTodayTopic, isLessonTopicLeakedFromTeacherNotes } from '../utils/lessonUtils';
 import { calculateDuePaymentCycles, expandPaidLessonIdsToCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
 import { publishParentPortalSnapshot } from '../shared/parentPortalService';
 import { recordFirestoreRead } from '../shared/firestoreReadFreshness';
@@ -687,21 +687,12 @@ export function buildParentPortalSnapshotForStudent(
       });
       const isPaidForStudent = (l: Lesson): boolean => {
         if (settledPaidIds.has(l.id)) return true;
-        const sp: any = l.studentPayments?.[student.id];
-        if (
-          sp?.paymentStatus === 'paid' || sp?.status === 'paid' ||
-          sp?.paymentStatus === 'exempted' || sp?.status === 'exempted'
-        ) {
-          return true;
-        }
-        const rsp: any = (l.report as any)?.studentPayments?.[student.id];
-        if (
-          rsp?.paymentStatus === 'paid' || rsp?.status === 'paid' ||
-          rsp?.paymentStatus === 'exempted' || rsp?.status === 'exempted'
-        ) {
-          return true;
-        }
-        return false;
+        // Same effective rule as Finance: offline auto-paid and
+        // report-card paid settle the lesson; explicit unpaid sticks.
+        return isLessonEffectivelyPaidForStudent(l, student.id, {
+          group,
+          hasPrice: perSession > 0 || Number(l.amountDue) > 0,
+        });
       };
       const isAttended = (l: Lesson): boolean => {
         const att =

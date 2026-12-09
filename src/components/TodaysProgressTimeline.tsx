@@ -1,4 +1,5 @@
-import { isPendingStatus, isGroupPerLesson, calculateSequentialSessionNumber, resolveLessonCycleNumber, pickAuthoritativeLesson, normalizeTime, isEffectivelyOnlineLesson } from "../utils/lessonUtils";
+import { isPendingStatus, isGroupPerLesson, calculateSequentialSessionNumber, resolveLessonCycleNumber, pickAuthoritativeLesson, normalizeTime, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from "../utils/lessonUtils";
+import { getStudentCyclePricing } from "../utils/paymentUtils";
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { Lesson, Group, Student, LessonReport, AttendanceStatus, PaymentStatus } from '../types';
@@ -192,10 +193,20 @@ export const TodaysProgressTimeline: React.FC = () => {
         studentNotesMap[st.id] = '';
       }
       const existingPay = (targetLesson.studentPayments as any)?.[st.id] || (targetLesson.report?.studentPayments as any)?.[st.id];
-      studentPaymentsMap[st.id] = {
-        status: existingPay?.paymentStatus || existingPay?.status || 'pending',
-        amount: existingPay?.amountPaid ?? existingPay?.amount ?? 0
-      };
+      if (existingPay) {
+        studentPaymentsMap[st.id] = {
+          status: existingPay?.paymentStatus || existingPay?.status || 'pending',
+          amount: existingPay?.amountPaid ?? existingPay?.amount ?? 0
+        };
+      } else if (
+        isEffectivelyOfflineLesson(targetLesson, targetGroup) &&
+        studentAttendanceMap[st.id] !== 'absent'
+      ) {
+        // Offline auto-paid: quick-complete must not stamp a system
+        // 'pending' entry that blocks the rule in Finance (2026-12-09).
+        const fee = getStudentCyclePricing(st, targetGroup).pricePerSession || 0;
+        if (fee > 0) studentPaymentsMap[st.id] = { status: 'paid', amount: fee };
+      }
     });
 
     const isPerLessonGroup = Boolean(
@@ -232,9 +243,15 @@ export const TodaysProgressTimeline: React.FC = () => {
       studentDictationGrade: studentDictationGradeMap,
       studentExamGrade: studentExamGradeMap,
       studentNotes: studentNotesMap,
-      paymentStatus: targetLesson.paymentStatus || 'pending',
-      amountPaid: targetLesson.amountPaid || 0,
-      ...(activeLessonStudents.length > 1 ? { studentPayments: studentPaymentsMap } : {}),
+      paymentStatus: Object.keys(studentPaymentsMap).length > 0
+        ? (Object.values(studentPaymentsMap).every(sp => sp.status === 'paid')
+            ? 'paid'
+            : Object.values(studentPaymentsMap).some(sp => sp.status === 'paid') ? 'partial' : 'pending')
+        : (targetLesson.paymentStatus || 'pending'),
+      amountPaid: Object.keys(studentPaymentsMap).length > 0
+        ? Object.values(studentPaymentsMap).reduce((sum, sp) => sum + (sp.status === 'paid' ? sp.amount || 0 : 0), 0)
+        : (targetLesson.amountPaid || 0),
+      ...(Object.keys(studentPaymentsMap).length > 0 ? { studentPayments: studentPaymentsMap } : {}),
       savedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
 
