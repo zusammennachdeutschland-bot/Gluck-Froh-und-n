@@ -141,13 +141,19 @@ const privateLesson = (id: string, studentId: string, date: string, sessionNumbe
   totalSessionsInPackage: 4
 } as unknown as Lesson);
 
-// 4 completed group lessons (shared by st_due + st_paid in grp_pkg)
+// 4 completed group lessons (shared by st_due + st_paid in grp_pkg).
+// st_due carries an EXPLICIT unpaid entry per lesson: offline lessons with
+// no entry are auto-paid everywhere (bada63), so a bare offline fixture
+// would correctly produce no reminder. Explicit pending = genuinely unpaid.
 const pkgLessons = [
   groupLesson('les_pkg_1', 'grp_pkg', '2026-11-06', 1),
   groupLesson('les_pkg_2', 'grp_pkg', '2026-11-13', 2),
   groupLesson('les_pkg_3', 'grp_pkg', '2026-11-20', 3),
   groupLesson('les_pkg_4', 'grp_pkg', '2026-11-27', 4)
-];
+].map(lesson => ({
+  ...lesson,
+  studentPayments: { st_due: { status: 'pending', amount: 0 } }
+} as unknown as Lesson));
 
 // 4 completed group lessons for the no-price group
 const noPriceLessons = [
@@ -157,19 +163,27 @@ const noPriceLessons = [
   groupLesson('les_np_4', 'grp_noprice', '2026-11-27', 4)
 ];
 
-// 4 completed 1-on-1 lessons for the partial payer
+// 4 completed 1-on-1 lessons for the partial payer (explicit unpaid entry,
+// same offline auto-paid reason as pkgLessons above)
 const partialLessons = [
   privateLesson('les_part_1', 'st_partial', '2026-11-03', 1),
   privateLesson('les_part_2', 'st_partial', '2026-11-10', 2),
   privateLesson('les_part_3', 'st_partial', '2026-11-17', 3),
   privateLesson('les_part_4', 'st_partial', '2026-11-24', 4)
-];
+].map(lesson => ({
+  ...lesson,
+  studentPayments: { st_partial: { status: 'pending', amount: 0 } }
+} as unknown as Lesson));
 
-// 2 completed 1-on-1 lessons for the mid-cycle student
+// 2 completed 1-on-1 lessons for the mid-cycle student (explicit unpaid, so
+// the not-listed assertion proves the incomplete cycle, not auto-paid)
 const midLessons = [
   privateLesson('les_mid_1', 'st_mid', '2026-11-03', 1),
   privateLesson('les_mid_2', 'st_mid', '2026-11-10', 2)
-];
+].map(lesson => ({
+  ...lesson,
+  studentPayments: { st_mid: { status: 'pending', amount: 0 } }
+} as unknown as Lesson));
 
 const allLessons = [...pkgLessons, ...noPriceLessons, ...partialLessons, ...midLessons];
 
