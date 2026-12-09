@@ -2475,6 +2475,8 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       date: (row as any).date ? String((row as any).date) : null,
       deadline: row.deadline ? String(row.deadline) : null,
       done: row.done === true,
+      upcoming: (row as any).upcoming === true && row.done !== true,
+      grade: typeof (row as any).grade === 'number' && Number.isFinite((row as any).grade) ? (row as any).grade : null,
       scorePercent: null,
       attempts: 0,
       completedAt: null,
@@ -2548,6 +2550,8 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
           date: assignmentDatePart(a?.createdAt),
           deadline,
           done: false,
+          upcoming: true,
+          grade: null,
           scorePercent: null,
           attempts: 0,
           completedAt: null,
@@ -2595,6 +2599,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
           ? Number(sub.score)
           : null;
     row.done = true;
+    row.upcoming = false;
     row.attempts = Math.max(row.attempts, Number(sub?.attemptNumber) || 1);
     const completedAt = sub?.completedAt ? String(sub.completedAt) : null;
     // X-P2-1: submissions arrive newest-first, but scorePercent was

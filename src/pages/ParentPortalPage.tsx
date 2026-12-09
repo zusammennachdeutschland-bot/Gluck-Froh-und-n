@@ -395,6 +395,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     noHw: 'لا يوجد هومورك حالياً',
     done: 'تم',
     pending: 'لسه',
+    upcoming: 'الواجب الجاي',
     attempts: 'المحاولات',
     enterHw: 'ادخل الواجب',
     watchFirst: 'شاهد التسجيل أولاً ثم حل الواجب',
@@ -497,6 +498,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     noHw: 'Keine Hausaufgaben',
     done: 'Erledigt',
     pending: 'Offen',
+    upcoming: 'Nächste Hausaufgabe',
     attempts: 'Versuche',
     enterHw: 'Hausaufgabe öffnen',
     watchFirst: 'Erst Aufnahme ansehen, dann Hausaufgabe lösen',
@@ -599,6 +601,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     noHw: 'No homework right now',
     done: 'Done',
     pending: 'Pending',
+    upcoming: 'Upcoming homework',
     attempts: 'Attempts',
     enterHw: 'Open homework',
     watchFirst: 'Watch the recording first, then solve the homework',
@@ -1468,10 +1471,16 @@ export const ParentPortalPage: React.FC = () => {
           </span>
         ) : (
           <span className="pp-warn">
-            {t.pending}
+            {hw.upcoming ? t.upcoming : t.pending}
             {hw.deadline ? ` · ${t.deadlineUntil} ${formatDate(hw.deadline, uiLang)}` : ''}
           </span>
         )}
+        {hw.grade !== null && hw.grade !== undefined ? (
+          <span className="pp-muted">
+            {' '}
+            · {t.homeworkGrade}: {hw.grade} / 10
+          </span>
+        ) : null}
         {hw.attempts > 0 ? (
           <span className="pp-muted">
             {' '}
@@ -1876,12 +1885,13 @@ export const ParentPortalPage: React.FC = () => {
         <span className="pp-bad">
           {t.absent} {att.absent}
         </span>
+        {(att.cancelled ?? 0) > 0 ? (
+          <span className="pp-muted">
+            {' · '}
+            {CANCELLED_LABEL[uiLang](att.cancelled ?? 0)}
+          </span>
+        ) : null}
       </p>
-      {(att.cancelled ?? 0) > 0 ? (
-        <p className="pp-text pp-muted" style={{ margin: '8px 0 0' }}>
-          {CANCELLED_LABEL[uiLang](att.cancelled ?? 0)}
-        </p>
-      ) : null}
     </>
   );
 

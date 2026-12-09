@@ -470,6 +470,14 @@ export function buildParentPortalSnapshotForStudent(
   const withHomework = studentLessons
     .filter((l) => l.report && l.status !== 'cancelled')
     .sort((a, b) => (lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0));
+  // A lesson report's studentHomeworkDone/Grade check the homework due
+  // AT that lesson (assigned earlier); its written text is the NEXT
+  // assignment. Pairing them on one row showed the newest homework as
+  // Done (Abdo 2026-12-09). Each assignment therefore takes done/grade
+  // from the next reported lesson; with none yet it is upcoming.
+  const reportedAsc = studentLessons
+    .filter((l) => l.report && l.status !== 'cancelled')
+    .sort((a, b) => (lessonKey(a) < lessonKey(b) ? -1 : lessonKey(a) > lessonKey(b) ? 1 : 0));
   for (const l of withHomework) {
     const writtenText = String(
       l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || ''
@@ -479,6 +487,8 @@ export function buildParentPortalSnapshotForStudent(
       l.report?.onlineHomeworkTitle || l.report?.homeworkTitle || l.title || 'Hausaufgabe'
     );
     if (isPlaceholderHomeworkRow(title, writtenText)) continue;
+    const checking = reportedAsc.find((x) => lessonKey(x) > lessonKey(l));
+    const checkedAbsent = checking ? resolveAttendance(checking) === 'absent' : false;
     openHomework.push({
       assignmentId: l.report?.onlineHomeworkAssignmentId
         ? String(l.report.onlineHomeworkAssignmentId)
@@ -490,14 +500,12 @@ export function buildParentPortalSnapshotForStudent(
       shortId: l.report?.onlineHomeworkShortId
         ? String(l.report.onlineHomeworkShortId)
         : null,
-      // F-P2-6 (same stale 'yes' as the completion count): the save-time
-      // strip deletes studentHomeworkDone for absent students, but a
-      // report saved before the strip still carries 'yes' — an absent
-      // student never did that homework, so it must not show as done.
-      done:
-        resolveAttendance(l) === 'absent'
-          ? false
-          : l.report?.studentHomeworkDone?.[student.id] === 'yes'
+      // F-P2-6: absent at the checking lesson never shows as done.
+      done: !checkedAbsent && checking?.report?.studentHomeworkDone?.[student.id] === 'yes',
+      upcoming: !checking,
+      grade: checkedAbsent
+        ? null
+        : validGrade(checking?.report?.studentHomeworkGrade?.[student.id])
     });
     if (openHomework.length >= 5) break;
   }

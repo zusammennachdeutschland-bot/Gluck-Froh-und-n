@@ -24,8 +24,16 @@ export interface ParentPortalHomeworkRow {
   date: string | null;
   deadline: string | null;
   shortId: string | null;
-  /** Done flag from the lesson report (studentHomeworkDone), when known. */
+  /** Done flag: the NEXT reported lesson's studentHomeworkDone checks
+   * THIS assignment (the assigning lesson's flag checks the previous
+   * homework). False while upcoming. */
   done: boolean;
+  /** True when no later reported lesson has checked this homework yet
+   * (the newest assignment — still to do). Optional: old snapshots. */
+  upcoming?: boolean;
+  /** Teacher homework grade (0-10) from the checking lesson, when
+   * graded; null/absent when ungraded — never invented. */
+  grade?: number | null;
 }
 
 export interface ParentPortalAttendanceEntry {
@@ -269,6 +277,10 @@ export interface ParentPortalHomeworkDtoRow {
   date: string | null;
   deadline: string | null;
   done: boolean;
+  /** Newest assignment not yet checked at a later lesson. */
+  upcoming: boolean;
+  /** Teacher homework grade 0-10 when graded, else null. */
+  grade: number | null;
   scorePercent: number | null;
   attempts: number;
   completedAt: string | null;
