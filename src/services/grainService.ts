@@ -3822,6 +3822,134 @@ export function evaluateRecordingMatchAgainstLessons(
       weeklySessions,
       zoomHistory
     );
+    if (!cancelledLesson && parsedStdTopic && recTime.valid && !hasCrossIdentifierConflict) {
+      // Standardized-session auto-confirm (2026-12-09, Abdo): the app
+      // created the Zoom meeting with the standardized title
+      // '{Weekday} - {HH:mm} - {GroupName}' — when that title exactly
+      // names ONE weekly session (exact group + weekday + slot time),
+      // the recording starts within tolerance of the slot, and any
+      // exposed Zoom/Meet/calendar identifier agrees with that
+      // session/group (app-created link is primary evidence), the
+      // recording is confirmed even when no lesson row exists yet for
+      // that date (projected lesson never materialized). Ambiguous
+      // (two sessions/groups share the title), conflicting identifiers,
+      // offline sessions/lessons, and cancelled lessons (handled
+      // above) never auto-confirm.
+      const topicLabel = `${parsedStdTopic.weekdayName} - ${parsedStdTopic.startTime} - ${parsedStdTopic.groupName}`;
+      const topicLabelNorm = normalizeNameForComparison(topicLabel);
+      const topicGroupNorm = normalizeNameForComparison(parsedStdTopic.groupName);
+      const [topicH, topicM] = parsedStdTopic.startTime.split(':').map(Number);
+      const topicMinutes = topicH * 60 + topicM;
+      const signedFromSlot = recTime.minutesOfDay - topicMinutes;
+      const withinSlotTolerance =
+        Math.abs(signedFromSlot) <= 30 ||
+        (signedFromSlot >= part2Config.minGapMinutes && signedFromSlot <= part2Config.maxGapMinutes);
+      const sessionMatches = weeklySessions.filter((s) => {
+        if (s.sessionMode === 'offline') return false;
+        const grp = activeGroups.find((g) => g.id === s.groupId);
+        if (!grp) return false;
+        const [sh, sm] = String(s.startTime || '').split(':').map(Number);
+        if (sh * 60 + sm !== topicMinutes) return false;
+        if (s.weekday !== parsedStdTopic.weekdayIndex) return false;
+        return (
+          normalizeNameForComparison(s.standardizedTitle || '') === topicLabelNorm ||
+          normalizeNameForComparison(grp.name) === topicGroupNorm
+        );
+      });
+      const uniqueSessionIds = Array.from(new Set(sessionMatches.map((s) => s.id)));
+      if (
+        withinSlotTolerance &&
+        parsedStdTopic.weekdayIndex === recTime.dayOfWeek &&
+        uniqueSessionIds.length === 1
+      ) {
+        const sess = sessionMatches[0];
+        const grp = activeGroups.find((g) => g.id === sess.groupId)!;
+        const groupZoomId = normalizeZoomMeetingUrl(grp.zoomLink || '')?.meetingId;
+        const zoomAgrees =
+          !grainZoomMeetingId ||
+          grainZoomMeetingId === sess.zoomMeetingId ||
+          grainZoomMeetingId === groupZoomId ||
+          zoomHistory.some(
+            (h) =>
+              h.groupId === grp.id &&
+              (h.previousZoomMeetingId === grainZoomMeetingId ||
+                h.newZoomMeetingId === grainZoomMeetingId)
+          );
+        const sessionMeetCode =
+          normalizeMeetCode(sess.zoomJoinUrl) || normalizeMeetCode(getGroupMeetingLink(grp));
+        const meetAgrees = !grainMeetCode || grainMeetCode === sessionMeetCode;
+        const uidAgrees =
+          !cleanRecCalendarUid ||
+          sessionMatchesCalendarUid(sess) ||
+          !calendarUidOwner;
+        const offlineLessonSameSlot = (lessons || []).some((l) => {
+          if (!l || l.deleted || l.status === 'cancelled' || l.type !== 'offline') return false;
+          if (l.groupId !== grp.id) return false;
+          const lt = parseLessonDateTimeMinutes(l.date, l.time);
+          return lt.valid && lt.dateYmd === recTime.dateYmd && Math.abs(lt.minutesOfDay - topicMinutes) <= 30;
+        });
+        if (zoomAgrees && meetAgrees && uidAgrees && !offlineLessonSameSlot) {
+          const partSlot: 'part1' | 'part2' =
+            recording.detectedPartSlot ||
+            (signedFromSlot >= part2Config.minGapMinutes && signedFromSlot > 30 ? 'part2' : 'part1');
+          const reasons = [
+            `Standardized Zoom title matched weekly session ("${topicLabel}")`,
+            ...(grainZoomMeetingId
+              ? [`Zoom Meeting ID matched app-created session link (${grainZoomMeetingId})`]
+              : []),
+            'No lesson row for this date yet — confirmed against the weekly session slot'
+          ];
+          return {
+            ...recording,
+            durationMinutes,
+            shareAccessClassification: effectiveShareClassification,
+            matchStatus: 'automatically_matched',
+            cancelledLessonId: undefined,
+            matchedGroupId: grp.id,
+            matchedGroupName: grp.name,
+            matchedSessionId: sess.id,
+            matchedSessionCode: sess.sessionCode,
+            confidenceScore: grainZoomMeetingId ? 96 : 90,
+            matchTier: grainZoomMeetingId ? 'zoom_meeting_id' : 'standardized_topic',
+            confidenceLevel: 'high',
+            matchReasons: reasons,
+            evidence: {
+              lessonDateMatch: true,
+              recordingDateLocal: recTime.dateYmd,
+              recordingStartTimeLocal: recTime.timeHm,
+              timeDeltaMinutes: Math.abs(signedFromSlot),
+              withinTimeWindow: true,
+              zoomLinkStatus: grainZoomMeetingId ? 'verified_match' : 'not_exposed_by_grain',
+              normalizedLessonZoomId: sess.zoomMeetingId || groupZoomId,
+              normalizedGrainZoomId: grainZoomMeetingId || normalizedGrainZoom?.canonicalUrl,
+              meetCodeStatus: grainMeetCode ? 'verified_match' : 'not_exposed',
+              matchedMeetCode: grainMeetCode || undefined,
+              durationMinutesRecording: durationMinutes,
+              durationMinutesLesson: sess.durationMinutes || 60,
+              durationDiffMinutes: hasDuration
+                ? Math.abs(durationMinutes - (sess.durationMinutes || 60))
+                : -1,
+              secondaryTitleMatched: true,
+              secondaryParticipantsMatchedCount: 0,
+              matchedGroupId: grp.id,
+              detectedPartSlot: partSlot,
+              matchTier: grainZoomMeetingId ? 'zoom_meeting_id' : 'standardized_topic',
+              confidenceLevel: 'high',
+              matchedSessionId: sess.id,
+              matchedSessionCode: sess.sessionCode,
+              reasons
+            },
+            candidates: [],
+            detectedPartSlot: partSlot,
+            workflowStatuses: [
+              'automatically_matched',
+              partSlot === 'part2' ? 'part2_detected' : 'part1_detected'
+            ],
+            lastSyncedAt: new Date().toISOString()
+          };
+        }
+      }
+    }
     return {
       ...recording,
       durationMinutes,

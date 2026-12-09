@@ -61,6 +61,7 @@ import { requestPortalRepublish } from '../shared/portalPublishEvents';
 import { MirrorPortalStalenessNote } from './MirrorPortalStalenessNote';
 import { setRecordingMirrorRemoved } from '../shared/parentPortalService';
 import {
+  buildYoutubeEmbedUrl,
   getRecordingDailymotionStatus,
   getRecordingTelegramStatus,
   getRecordingYoutubeStatus,
@@ -214,6 +215,25 @@ function buildCompactPipelineSummary(entry: GrainLibraryEntry, tr: Translator): 
   return parts.join(' · ');
 }
 
+export interface YoutubePlayRequest {
+  title: string;
+  youtubeUrl: string;
+}
+
+/** First segment with a complete, embeddable YouTube mirror, if any. */
+function firstYoutubePlayRequest(
+  entry: GrainLibraryEntry,
+  mirrors: ReadonlyMap<string, RecordingMirror>
+): YoutubePlayRequest | null {
+  for (const seg of entry.segments) {
+    const yt = getRecordingYoutubeStatus(seg.recordingId, mirrors);
+    if (yt.status === 'uploaded' && buildYoutubeEmbedUrl(yt.youtubeUrl)) {
+      return { title: seg.title || entry.title, youtubeUrl: yt.youtubeUrl };
+    }
+  }
+  return null;
+}
+
 /**
  * Mirror status per recording segment (2026-12-05 YouTube, 2026-12-05
  * Dailymotion, 2026-12-06 Telegram). Three compact chips per segment —
@@ -231,11 +251,13 @@ function buildCompactPipelineSummary(entry: GrainLibraryEntry, tr: Translator): 
 function MirrorStatusChips({
   segments,
   mirrors,
-  tr
+  tr,
+  onPlayYoutube
 }: {
   segments: GrainRecordingSegmentItem[];
   mirrors: ReadonlyMap<string, RecordingMirror>;
   tr: Translator;
+  onPlayYoutube: (request: YoutubePlayRequest) => void;
 }) {
   if (!segments || segments.length === 0) return null;
   const multi = segments.length > 1;
@@ -252,25 +274,28 @@ function MirrorStatusChips({
         return (
           <React.Fragment key={seg.recordingId}>
             {ytStatus.status === 'uploaded' ? (
-              <a
+              <button
+                type="button"
                 key={`${seg.recordingId}-yt`}
-                href={ytStatus.youtubeUrl}
-                target="_blank"
-                rel="noreferrer"
+                onClick={() =>
+                  buildYoutubeEmbedUrl(ytStatus.youtubeUrl)
+                    ? onPlayYoutube({ title: seg.title, youtubeUrl: ytStatus.youtubeUrl })
+                    : window.open(ytStatus.youtubeUrl, '_blank', 'noreferrer')
+                }
                 aria-label={tr(
                   `مشاهدة الجزء ${seg.slot === 'part2' ? 'الثاني' : 'الأول'} على يوتيوب`,
                   `Watch Part ${seg.slot === 'part2' ? '2' : '1'} on YouTube`,
                   `Teil ${seg.slot === 'part2' ? '2' : '1'} auf YouTube ansehen`
                 )}
                 title={tr('مرفوع على يوتيوب — اضغط للمشاهدة', 'Uploaded to YouTube — tap to watch', 'Auf YouTube hochgeladen — tippen zum Ansehen')}
-                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap"
+                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap cursor-pointer"
               >
                 <Youtube className="w-3.5 h-3.5 shrink-0" />
                 <span>
                   {partLabel}
                   YouTube
                 </span>
-              </a>
+              </button>
             ) : (
               <span
                 key={`${seg.recordingId}-yt`}
@@ -423,15 +448,17 @@ interface RecordingRowProps {
   onPrimaryAction: (entry: GrainLibraryEntry) => void;
   onOpenOverflow: (entry: GrainLibraryEntry) => void;
   onOpenDetails: (entry: GrainLibraryEntry) => void;
+  onPlayYoutube: (request: YoutubePlayRequest) => void;
 }
 
 const MobileRecordingItem = React.memo<RecordingRowProps>(
-  ({ entry, language, tr, isRetrying, recordingMirrors, onPrimaryAction, onOpenOverflow, onOpenDetails }) => {
+  ({ entry, language, tr, isRetrying, recordingMirrors, onPrimaryAction, onOpenOverflow, onOpenDetails, onPlayYoutube }) => {
     const statusMeta = getStatusMeta(entry.lifecycleStatus, tr);
     const StatusIcon = statusMeta.Icon;
     const primaryLabel = getPrimaryActionLabel(entry.primaryAction, tr);
     const pipelineLine = buildCompactPipelineSummary(entry, tr);
     const formattedDate = formatCompactDate(entry.dateYmd, language);
+    const youtubePlay = firstYoutubePlayRequest(entry, recordingMirrors);
 
     return (
       <article className="px-3.5 py-3.5 space-y-2 transition-colors hover:bg-surface-hover/40">
@@ -441,7 +468,7 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
             shows clearly (a centered button used to cover the crest). */}
         <button
           type="button"
-          onClick={() => onOpenDetails(entry)}
+          onClick={() => (youtubePlay ? onPlayYoutube(youtubePlay) : onOpenDetails(entry))}
           aria-label={entry.title}
           className="relative block w-full aspect-video rounded-xl overflow-hidden bg-[#141c2b] cursor-pointer group"
         >
@@ -497,7 +524,7 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
         {/* Mirror status per segment (2026-12-05 YouTube/Dailymotion,
             2026-12-06 Telegram) */}
         <div className="flex flex-wrap items-center gap-1">
-          <MirrorStatusChips segments={entry.segments} mirrors={recordingMirrors} tr={tr} />
+          <MirrorStatusChips segments={entry.segments} mirrors={recordingMirrors} tr={tr} onPlayYoutube={onPlayYoutube} />
         </div>
 
         {/* Unrecognized: review reason (group name already sits under the video) */}
@@ -550,12 +577,13 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
 MobileRecordingItem.displayName = 'MobileRecordingItem';
 
 const DesktopRecordingRow = React.memo<RecordingRowProps>(
-  ({ entry, language, tr, isRetrying, recordingMirrors, onPrimaryAction, onOpenOverflow, onOpenDetails }) => {
+  ({ entry, language, tr, isRetrying, recordingMirrors, onPrimaryAction, onOpenOverflow, onOpenDetails, onPlayYoutube }) => {
     const statusMeta = getStatusMeta(entry.lifecycleStatus, tr);
     const StatusIcon = statusMeta.Icon;
     const primaryLabel = getPrimaryActionLabel(entry.primaryAction, tr);
     const pipelineLine = buildCompactPipelineSummary(entry, tr);
     const formattedDate = formatCompactDate(entry.dateYmd, language);
+    const youtubePlay = firstYoutubePlayRequest(entry, recordingMirrors);
 
     return (
       <tr className="hover:bg-surface-hover/40 transition-colors">
@@ -563,7 +591,7 @@ const DesktopRecordingRow = React.memo<RecordingRowProps>(
         <td className="py-3 px-4 max-w-[320px] align-top">
           <button
             type="button"
-            onClick={() => onOpenDetails(entry)}
+            onClick={() => (youtubePlay ? onPlayYoutube(youtubePlay) : onOpenDetails(entry))}
             className="text-start group cursor-pointer block w-full"
           >
             {/* Video thumb: teacher logo + play marker (display only).
@@ -589,7 +617,7 @@ const DesktopRecordingRow = React.memo<RecordingRowProps>(
               2026-12-06 Telegram) — outside the details button above: a
               link must never nest inside a button. */}
           <div className="mt-1.5 flex flex-wrap items-center gap-1">
-            <MirrorStatusChips segments={entry.segments} mirrors={recordingMirrors} tr={tr} />
+            <MirrorStatusChips segments={entry.segments} mirrors={recordingMirrors} tr={tr} onPlayYoutube={onPlayYoutube} />
           </div>
         </td>
 
@@ -716,6 +744,16 @@ export const GrainRecordingsLibraryView: React.FC = () => {
   const [recordingMirrors, setRecordingMirrors] = useState<Map<string, RecordingMirror>>(
     () => new Map()
   );
+  // In-app YouTube player (2026-12-09): complete mirror plays embedded
+  // here instead of leaving the app; null = closed.
+  const [playingYoutube, setPlayingYoutube] = useState<{
+    title: string;
+    embedUrl: string;
+  } | null>(null);
+  const handlePlayYoutube = useCallback((request: YoutubePlayRequest) => {
+    const embedUrl = buildYoutubeEmbedUrl(request.youtubeUrl);
+    if (embedUrl) setPlayingYoutube({ title: request.title, embedUrl });
+  }, []);
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -1673,6 +1711,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                   onPrimaryAction={handlePrimaryAction}
                   onOpenOverflow={handleOpenOverflow}
                   onOpenDetails={openDetailsForEntry}
+                  onPlayYoutube={handlePlayYoutube}
                 />
               ))}
             </div>
@@ -1702,6 +1741,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                       onPrimaryAction={handlePrimaryAction}
                       onOpenOverflow={handleOpenOverflow}
                       onOpenDetails={openDetailsForEntry}
+                  onPlayYoutube={handlePlayYoutube}
                     />
                   ))}
                 </tbody>
@@ -1800,6 +1840,46 @@ export const GrainRecordingsLibraryView: React.FC = () => {
         onCancel={() => setDeleteTargetEntryId(null)}
         onConfirm={handleConfirmDelete}
       />
+
+      {/* In-app YouTube player: embedded iframe, icon-only close */}
+      {playingYoutube && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3"
+          role="dialog"
+          aria-modal="true"
+          aria-label={playingYoutube.title}
+          onClick={() => setPlayingYoutube(null)}
+        >
+          <div
+            className="w-full max-w-3xl rounded-2xl bg-surface border border-surface-border overflow-hidden shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2 px-3 py-2">
+              <h3 className="flex-1 min-w-0 text-sm font-semibold text-text-main truncate">
+                {playingYoutube.title}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPlayingYoutube(null)}
+                aria-label={tr('إغلاق', 'Close', 'Schließen')}
+                className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer transition-colors shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="relative w-full aspect-video bg-black">
+              <iframe
+                src={playingYoutube.embedUrl}
+                title={playingYoutube.title}
+                className="absolute inset-0 w-full h-full border-0"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                allowFullScreen
+                referrerPolicy="strict-origin-when-cross-origin"
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Linked Group Profile Modal */}
       {viewingGroup && (

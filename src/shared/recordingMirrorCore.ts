@@ -413,6 +413,40 @@ export function buildDailymotionEmbedUrl(
   return `https://geo.dailymotion.com/player/${player}.html?video=${priv}`;
 }
 
+/**
+ * In-app YouTube player embed URL (2026-12-09) for a complete mirror's
+ * watch URL. Only real YouTube hosts with a well-formed video id
+ * produce an embed; anything else returns '' and the caller falls back
+ * to the external link. youtube-nocookie host, rel=0, autoplay on open
+ * (the player only mounts after the teacher taps play).
+ */
+export function buildYoutubeEmbedUrl(rawUrl?: string | null): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  try {
+    const u = new URL(rawUrl.trim());
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    const host = u.hostname.toLowerCase();
+    const isYoutuBe = host === 'youtu.be' || host.endsWith('.youtu.be');
+    const isYoutube = host === 'youtube.com' || host.endsWith('.youtube.com');
+    if (!isYoutuBe && !isYoutube) return '';
+    let videoId = '';
+    if (isYoutuBe) {
+      videoId = u.pathname.split('/').filter(Boolean)[0] || '';
+    } else if (u.pathname === '/watch') {
+      videoId = u.searchParams.get('v') || '';
+    } else {
+      const parts = u.pathname.split('/').filter(Boolean);
+      if (['embed', 'shorts', 'live', 'v'].includes(parts[0] || '')) {
+        videoId = parts[1] || '';
+      }
+    }
+    if (!/^[A-Za-z0-9_-]{6,20}$/.test(videoId)) return '';
+    return `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&autoplay=1`;
+  } catch {
+    return '';
+  }
+}
+
 /** True for https youtube.com / youtu.be watch URLs (any subdomain). */
 export function isYouTubeWatchUrl(rawUrl?: string | null): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false;

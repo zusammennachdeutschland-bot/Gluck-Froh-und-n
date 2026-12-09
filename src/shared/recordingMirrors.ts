@@ -22,6 +22,7 @@ import type {
 
 export {
   buildDailymotionEmbedUrl,
+  buildYoutubeEmbedUrl,
   collectLessonGrainRecordingIds,
   getCompleteProviderUrls,
   getLessonSnapshotRecordingGrainId,
