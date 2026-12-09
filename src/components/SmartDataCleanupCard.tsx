@@ -23,6 +23,7 @@ import {
   FileText,
   DollarSign
 } from 'lucide-react';
+import { inAppToast } from '../shared/inAppDialog';
 
 interface Props {
   className?: string;
@@ -66,7 +67,7 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
       ...analysis.futureBloatToPrune
     ];
     if (allPrunable.length === 0) {
-      alert(isRtl ? 'لا توجد حصص مرشحة للأرشفة حالياً.' : 'Keine Lektionen zur Archivierung vorhanden.');
+      inAppToast(isRtl ? 'لا توجد حصص مرشحة للأرشفة حالياً.' : 'Keine Lektionen zur Archivierung vorhanden.');
       return;
     }
     exportPrunedLessonsBackupJson(allPrunable);
@@ -78,17 +79,17 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
     try {
       const count = await exportArchiveLessonsBackupJson();
       if (count === 0) {
-        alert(isRtl ? 'لا توجد حصص مؤرشفة بعد.' : 'Keine archivierten Lektionen vorhanden.');
+        inAppToast(isRtl ? 'لا توجد حصص مؤرشفة بعد.' : 'Keine archivierten Lektionen vorhanden.');
       }
     } catch (err) {
       console.error('Archive download error:', err);
-      alert(isRtl ? 'حدث خطأ أثناء تنزيل الأرشيف.' : 'Fehler beim Herunterladen des Archivs.');
+      inAppToast(isRtl ? 'حدث خطأ أثناء تنزيل الأرشيف.' : 'Fehler beim Herunterladen des Archivs.');
     }
   };
 
   const handleExecuteCleanup = async () => {
     if (analysis.totalToPrune === 0) {
-      alert(isRtl ? 'قاعدة البيانات محسنة بالفعل ولا توجد حصص زائدة.' : 'Die Datenbank ist bereits optimal bereinigt.');
+      inAppToast(isRtl ? 'قاعدة البيانات محسنة بالفعل ولا توجد حصص زائدة.' : 'Die Datenbank ist bereits optimal bereinigt.');
       return;
     }
 
@@ -98,7 +99,7 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
     // block, with the reason, instead of asking a question whose "yes"
     // answer always ends in a generic error.
     if (!analysis.financialInvarianceVerified) {
-      alert(
+      inAppToast(
         isRtl
           ? 'التنظيف موقوف: الأرصدة قبل/بعد غير متطابقة — راجع الحسابات أولاً ثم أعد المحاولة.'
           : 'Bereinigung gestoppt: Salden vor/nach stimmen nicht überein — bitte zuerst die Konten prüfen.'
@@ -142,7 +143,7 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
       onCleanupComplete?.();
     } catch (err) {
       console.error('Cleanup execution error:', err);
-      alert(isRtl ? 'حدث خطأ أثناء التنظيف.' : 'Fehler bei der Bereinigung.');
+      inAppToast(isRtl ? 'حدث خطأ أثناء التنظيف.' : 'Fehler bei der Bereinigung.');
     } finally {
       setIsExecuting(false);
     }

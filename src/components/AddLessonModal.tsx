@@ -160,7 +160,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
         onClick={(e) => e.stopPropagation()} 
         className="bg-surface border border-surface-border rounded-t-[20px] sm:rounded-xl pb-safe-bottom sm:pb-0 mb-0 w-full max-w-md shadow-xl overflow-hidden animate-scale-up font-sans"
       >
-        <div className="w-10 h-1 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-2 mb-1 sm:hidden shrink-0" />
+        <div data-sheet-handle className="w-10 h-1 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-2 mb-1 sm:hidden shrink-0" />
         {/* Header */}
         <div className="bg-gradient-to-r from-primary to-primary-hover px-3.5 py-2.5 sm:p-3.5 text-white flex items-center justify-between">
           <div className="flex items-center gap-2">

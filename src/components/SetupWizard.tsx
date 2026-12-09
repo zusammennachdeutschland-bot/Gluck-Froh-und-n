@@ -31,6 +31,7 @@ import {
   enqueueDurablePendingRemoteItem,
   removeDurablePendingRemoteItem
 } from '../hooks/useGoogleCloudWorkspaceSync';
+import { inAppToast } from '../shared/inAppDialog';
 
 const PRESET_AVATARS = [
   { id: 'av_man_teacher', label: 'Herr (Teacher)', icon: '👨‍🏫' },
@@ -441,7 +442,7 @@ export const SetupWizard: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (!isBackupFileSizeValid(file.size)) {
-      alert('حجم الملف أكبر من الحد المسموح (25 ميجابايت).');
+      inAppToast('حجم الملف أكبر من الحد المسموح (25 ميجابايت).');
       e.target.value = '';
       return;
     }
@@ -452,13 +453,13 @@ export const SetupWizard: React.FC = () => {
       if (success) {
         localStorage.setItem('dl_setup_completed', 'true');
         setIsOpen(false);
-        alert('أهلاً بك! تم استعادة بياناتك وجميع طلابك من ملف النسخ الاحتياطي بنجاح 🌟');
+        inAppToast('أهلاً بك! تم استعادة بياناتك وجميع طلابك من ملف النسخ الاحتياطي بنجاح 🌟');
       } else {
-        alert('فشل استعادة الملف. يرجى التأكد من أن ملف النسخ الاحتياطي صالح.');
+        inAppToast('فشل استعادة الملف. يرجى التأكد من أن ملف النسخ الاحتياطي صالح.');
       }
     } catch (err) {
       console.error('Failed to restore backup during setup:', err);
-      alert('حدث خطأ أثناء قراءة ملف النسخ الاحتياطي.');
+      inAppToast('حدث خطأ أثناء قراءة ملف النسخ الاحتياطي.');
     } finally {
       setIsRestoring(false);
       e.target.value = '';

@@ -166,6 +166,7 @@ export const SettingsView: React.FC = () => {
   const [integrationTab, setIntegrationTab] = useState<'zoom' | 'grain'>('zoom');
   const [searchQuery, setSearchQuery] = useState('');
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [isWiping, setIsWiping] = useState(false); // S7-69: before back-step effect (deps TDZ)
   const [showDataHealthCenterModal, setShowDataHealthCenterModal] = useState(false);
   const [isContactsModalOpen, setIsContactsModalOpen] = useState(false);
   const [biweeklyCleanupPreview, setBiweeklyCleanupPreview] = useState<Lesson[] | null>(null);
@@ -278,9 +279,19 @@ export const SettingsView: React.FC = () => {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onBackStep = (event: Event) => {
+      // S7-69: clear-confirm has no X and Data Health floats above the
+      // category — back cancels/closes them directly (mid-wipe: no-op).
+      if (showClearConfirm) {
+        event.preventDefault();
+        if (!isWiping) setShowClearConfirm(false);
+        return;
+      }
+      if (showDataHealthCenterModal) {
+        event.preventDefault();
+        setShowDataHealthCenterModal(false);
+        return;
+      }
       if (
-        showClearConfirm ||
-        showDataHealthCenterModal ||
         isContactsModalOpen ||
         biweeklyCleanupPreview !== null ||
         isColorPickerModalOpen ||
@@ -306,7 +317,7 @@ export const SettingsView: React.FC = () => {
     return () => {
       window.removeEventListener(BACK_STEP_EVENT, onBackStep);
     };
-  }, [activeCategory, searchQuery, showClearConfirm, showDataHealthCenterModal, isContactsModalOpen, biweeklyCleanupPreview, isColorPickerModalOpen, isManagingMessages, isAddMsgModalOpen, editingMsg, deletingMsgId, showRestoreDefaultsConfirm]);
+  }, [activeCategory, searchQuery, showClearConfirm, showDataHealthCenterModal, isContactsModalOpen, biweeklyCleanupPreview, isColorPickerModalOpen, isManagingMessages, isAddMsgModalOpen, editingMsg, deletingMsgId, showRestoreDefaultsConfirm, isWiping]);
 
   // Payment Profile Fields
   const [phone, setPhone] = useState(profile.phone || '');
@@ -364,9 +375,6 @@ export const SettingsView: React.FC = () => {
   const [copiedPaymentDetails, setCopiedPaymentDetails] = useState(false);
   const [copiedTemplateText, setCopiedTemplateText] = useState(false);
   const [savedSuccessToast, setSavedSuccessToast] = useState(false);
-  // H2: the wipe is async — disable the buttons while it runs so a second
-  // tap cannot start a second wipe, and await it before closing the modal.
-  const [isWiping, setIsWiping] = useState(false);
 
   const isRtl = language === 'ar';
   const BackIcon = isRtl ? ArrowRight : ArrowLeft;
@@ -2229,7 +2237,7 @@ export const SettingsView: React.FC = () => {
       {isAddMsgModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overscroll-contain">
           <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-5 w-full max-w-sm border border-surface-border shadow-xl p-5 space-y-4 animate-scale-up">
-            <div className="w-10 h-1.5 bg-surface-border rounded-full mx-auto sm:hidden shrink-0" />
+            <div data-sheet-handle className="w-10 h-1.5 bg-surface-border rounded-full mx-auto sm:hidden shrink-0" />
             <h3 className="text-sm font-black text-text-main">
               {editingMsg ? t('auto_edit_message') : t('auto_add_new_message')}
             </h3>
@@ -2280,7 +2288,7 @@ export const SettingsView: React.FC = () => {
       {showRestoreDefaultsConfirm && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overscroll-contain">
           <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-5 w-full max-w-sm border border-surface-border shadow-xl p-5 space-y-4 animate-scale-up">
-            <div className="w-10 h-1.5 bg-surface-border rounded-full mx-auto sm:hidden shrink-0" />
+            <div data-sheet-handle className="w-10 h-1.5 bg-surface-border rounded-full mx-auto sm:hidden shrink-0" />
             <div className="w-11 h-11 bg-primary-soft text-primary border border-primary-border rounded-xl flex items-center justify-center mx-auto">
               <RotateCcw className="w-5 h-5" />
             </div>
@@ -2315,7 +2323,7 @@ export const SettingsView: React.FC = () => {
       {showClearConfirm && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overscroll-contain">
           <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-5 max-w-sm w-full p-5 border border-surface-border shadow-xl space-y-3.5 animate-scale-up text-center">
-            <div className="w-10 h-1.5 bg-surface-border rounded-full mx-auto sm:hidden shrink-0" />
+            <div data-sheet-handle className="w-10 h-1.5 bg-surface-border rounded-full mx-auto sm:hidden shrink-0" />
             <div className="w-11 h-11 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25 flex items-center justify-center mx-auto">
               <AlertTriangle className="w-5 h-5" />
             </div>

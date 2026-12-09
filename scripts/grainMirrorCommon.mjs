@@ -63,6 +63,14 @@ export const MIRROR_SEED_INTERVAL_MS = 60 * 60_000;
 export const MIRROR_SEED_STATE_DOC = 'seed_state';
 
 export const PART_SUFFIX = { 1: ' — الجزء الأول', 2: ' — الجزء الثاني', 3: ' — الجزء الثالث' };
+/** S7-16: a finished session must be this old before mirroring (Telegram parity). */
+export const SESSION_GRACE_MINUTES = 5;
+/** S7-10: processing-failure re-uploads cap; then status 'failed' is terminal. */
+export const MAX_PROCESSING_ATTEMPTS = 3;
+/** S7-8: explicit upload-request genuine-failure cap before terminal expiry. */
+export const MAX_UPLOAD_REQUEST_ATTEMPTS = 5;
+/** S7-17: an 'uploading' marker younger than this defers (another run may own it). */
+export const UPLOADING_STALE_MS = 30 * 60_000;
 
 // ---------------------------------------------------------------------------
 // Logging (never log provider ids/URLs or secrets — see sanitizeLogText)
@@ -240,8 +248,25 @@ export function detectPart(recording, siblings = []) {
  * title does not follow the pattern (playlist step is then skipped, never
  * guessed).
  */
+/**
+ * S7-7: strip the decorated mirror-title suffix buildVideoTitle adds
+ * (" — YYYY-MM-DD — الجزء …", either dash variant, date and/or part).
+ * Mirror docs store the DECORATED title in `title`, and the seed used
+ * to re-parse it as a raw Grain title — the group name kept the suffix,
+ * so a resumed upload created a playlist named with today's date and
+ * doubled the suffix in the video title. The Telegram parser already
+ * stripped this; now both do. A raw Grain title never carries it.
+ */
+export function stripMirrorTitleSuffix(title) {
+  return String(title ?? '')
+    .trim()
+    .replace(/\s+[—–-]\s+\d{4}-\d{2}-\d{2}(\s+[—–-]\s+الجزء\s+\S+)?$/, '')
+    .replace(/\s+[—–-]\s+الجزء\s+\S+$/, '')
+    .trim();
+}
+
 export function parseGroupNameFromTitle(title) {
-  const parts = String(title ?? '').split(' - ');
+  const parts = stripMirrorTitleSuffix(title).split(' - ');
   if (parts.length < 3) return '';
   return parts.slice(2).join(' - ').trim();
 }
@@ -259,7 +284,9 @@ export function buildPlaylistTitle(groupName) {
 export function buildVideoTitle(recording, part) {
   const date = cairoDateString(recording.startDatetime);
   const suffix = PART_SUFFIX[part] || PART_SUFFIX[1];
-  const baseTitle = recording.title || 'Grain recording';
+  // S7-7: idempotent — a seeded decorated title must not gain a second
+  // date/part suffix (and keeps its ORIGINAL date via startDatetime).
+  const baseTitle = stripMirrorTitleSuffix(recording.grainTitle || recording.title || '') || 'Grain recording';
   const base = date ? `${baseTitle} — ${date}` : baseTitle;
   const maxBase = 100 - [...suffix].length;
   const truncated = [...base].slice(0, Math.max(0, maxBase)).join('');
@@ -270,6 +297,72 @@ export function buildVideoTitle(recording, part) {
  *  the Grain title itself already contains. */
 export function buildVideoDescription(videoTitle, dateStr) {
   return dateStr ? `${videoTitle}\n${dateStr}` : videoTitle;
+}
+
+/**
+ * S7-16: session-ended guard shared by the YT/DM flows (Telegram's
+ * session_ended parity). Evidence, in order: endDatetime + grace;
+ * start + duration + grace; a start at least 2h ago with no duration
+ * (seeded/requested recordings carry no endDatetime and a Zoom segment
+ * never runs 2h — without this, duration-less old recordings would
+ * defer forever). No parseable start = no evidence = not ended.
+ */
+export function isRecordingEnded(recording, nowMs = Date.now()) {
+  const graceMs = SESSION_GRACE_MINUTES * 60_000;
+  const endMs = Date.parse(String(recording?.endDatetime || ''));
+  if (Number.isFinite(endMs)) return nowMs - endMs >= graceMs;
+  const startMs = Date.parse(String(recording?.startDatetime || ''));
+  if (!Number.isFinite(startMs)) return false;
+  const dur = typeof recording?.durationSeconds === 'number' ? recording.durationSeconds : 0;
+  if (dur > 0) return nowMs - (startMs + dur * 1000) >= graceMs;
+  return nowMs - startMs >= 2 * 3600_000;
+}
+
+/** S7-17: fresh 'uploading' marker = another run may still own the upload. */
+export function isFreshUploadingMarker(entry, nowMs = Date.now()) {
+  if (!entry || entry.status !== 'uploading') return false;
+  const startedMs = Date.parse(String(entry.uploadStartedAt || ''));
+  if (!Number.isFinite(startedMs)) return false;
+  const age = nowMs - startedMs;
+  return age >= 0 && age < UPLOADING_STALE_MS;
+}
+
+/**
+ * S7-10: next processing-failure state for a provider entry. The old
+ * resume path deleted the entry and re-uploaded forever, burning the
+ * daily cap on a corrupt file. Attempts now persist on the entry;
+ * at MAX_PROCESSING_ATTEMPTS the entry is status 'failed' (terminal,
+ * visible in the doc) and the flows stop re-uploading it.
+ */
+export function nextProcessingFailureState(entry, nowIso = new Date().toISOString()) {
+  const prev = typeof entry?.processingAttempts === 'number' ? entry.processingAttempts : 0;
+  return {
+    status: 'failed',
+    processingAttempts: prev + 1,
+    lastProcessingFailureAt: nowIso
+  };
+}
+
+export function isTerminalProcessingFailure(entry) {
+  return (
+    !!entry &&
+    entry.status === 'failed' &&
+    typeof entry.processingAttempts === 'number' &&
+    entry.processingAttempts >= MAX_PROCESSING_ATTEMPTS
+  );
+}
+
+/** Parse a Firestore Timestamp-like / ISO / epoch-ms value to ms (NaN if none). */
+export function timestampToMs(value) {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string') return Date.parse(value);
+  if (value && typeof value === 'object') {
+    if (typeof value.toMillis === 'function') return value.toMillis();
+    if (typeof value.toDate === 'function') return value.toDate().getTime();
+    if (typeof value.seconds === 'number') return value.seconds * 1000;
+    if (typeof value._seconds === 'number') return value._seconds * 1000;
+  }
+  return NaN;
 }
 
 // ---------------------------------------------------------------------------
@@ -383,40 +476,48 @@ export async function fetchGrainRecordingDetails(token, recordingId) {
  * are followed MANUALLY and the Authorization header is NEVER forwarded to
  * the redirect target (same rule as the app's proxy).
  */
-export async function downloadRecording(token, recordingId, destPath) {
+export async function downloadRecording(token, recordingId, destPath, { timeoutMs = DOWNLOAD_TIMEOUT_MS, fetchImpl = globalThis.fetch } = {}) {
   let url = `${GRAIN_API_ORIGIN}/_/public-api/v2/recordings/${encodeURIComponent(recordingId)}/download`;
   let headers = grainHeaders(token);
   for (let hop = 0; hop <= 5; hop++) {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
-    let res;
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      res = await fetch(url, {
+      const res = await fetchImpl(url, {
         method: 'GET',
         headers,
         redirect: 'manual',
         signal: controller.signal
       });
+      if ([301, 302, 303, 307, 308].includes(res.status)) {
+        const location = res.headers.get('location');
+        if (!location) throw new Error(`Grain download redirect without Location (recording ${recordingId})`);
+        url = new URL(location, url).toString();
+        headers = {}; // never forward Authorization to the signed-URL host
+        continue;
+      }
+      if (res.status === 401) {
+        throw new Error('Grain API token rejected (HTTP 401) — check GRAIN_API_TOKEN');
+      }
+      if (res.status !== 200 && res.status !== 206) {
+        throw new Error(`Grain download failed: HTTP ${res.status} (recording ${recordingId})`);
+      }
+      if (!res.body) throw new Error(`Grain download returned an empty body (recording ${recordingId})`);
+      // S7-11: the abort timer stays armed through the body pipeline —
+      // clearing it after headers let a stalled body hang the run until
+      // the workflow timeout, blocking the whole queue.
+      const fileStream = fs.createWriteStream(destPath);
+      await pipeline(Readable.fromWeb(res.body), fileStream);
+      const bytes = fs.statSync(destPath).size;
+      if (bytes <= 0) {
+        // S7-11: never upload a zero-byte file (Telegram already refused).
+        try { fs.rmSync(destPath, { force: true }); } catch { /* best effort */ }
+        throw new Error(`Grain download returned an empty file (recording ${recordingId})`);
+      }
+      return bytes;
     } finally {
       clearTimeout(timeoutId);
     }
-    if ([301, 302, 303, 307, 308].includes(res.status)) {
-      const location = res.headers.get('location');
-      if (!location) throw new Error(`Grain download redirect without Location (recording ${recordingId})`);
-      url = new URL(location, url).toString();
-      headers = {}; // never forward Authorization to the signed-URL host
-      continue;
-    }
-    if (res.status === 401) {
-      throw new Error('Grain API token rejected (HTTP 401) — check GRAIN_API_TOKEN');
-    }
-    if (res.status !== 200 && res.status !== 206) {
-      throw new Error(`Grain download failed: HTTP ${res.status} (recording ${recordingId})`);
-    }
-    if (!res.body) throw new Error(`Grain download returned an empty body (recording ${recordingId})`);
-    const fileStream = fs.createWriteStream(destPath);
-    await pipeline(Readable.fromWeb(res.body), fileStream);
-    return fs.statSync(destPath).size;
   }
   throw new Error(`Grain download: too many redirects (recording ${recordingId})`);
 }
@@ -520,9 +621,16 @@ export async function writeSeedState(db, FieldValue, nowIso) {
  * provider/owner filtering happens in selectYoutubeUploadRequests.
  * Returns [{ id, data }] like listRecentMirrorDocs.
  */
-export async function listPendingYoutubeUploadRequests(db, limit = 50) {
+export async function listPendingYoutubeUploadRequests(db, limit = 200, ownerUid = OWNER_UID) {
+  // S7-8: no orderBy (that needs a composite index); the caller sorts
+  // by requestedAt and terminally expires poison requests, so the
+  // unordered window advances instead of refilling with the same dead
+  // requests every run. 200 (was 50) widens the window meanwhile.
+  // S7-65: filter by owner BEFORE the limit so other accounts' pending
+  // docs cannot fill the window (two equality wheres, zigzag merge join).
   const snap = await db
     .collection(MIRROR_UPLOAD_REQUESTS_COLLECTION)
+    .where('ownerUid', '==', ownerUid)
     .where('status', '==', 'pending')
     .limit(limit)
     .get();
@@ -536,14 +644,35 @@ export async function listPendingYoutubeUploadRequests(db, limit = 50) {
 /** Mark one upload request consumed. Merge, so the teacher's request
  * fields stay as the audit trail; only the runner writes these. */
 export async function markYoutubeUploadRequestDone(db, FieldValue, grainId, result) {
+  await markYoutubeUploadRequestTerminal(db, FieldValue, grainId, 'done', result);
+}
+
+/** S7-8: terminal request state ('done' | 'expired') — never re-queued. */
+export async function markYoutubeUploadRequestTerminal(db, FieldValue, grainId, status, result) {
   await db
     .collection(MIRROR_UPLOAD_REQUESTS_COLLECTION)
     .doc(grainId)
     .set(
       {
-        status: 'done',
+        status: String(status || 'done'),
         result: String(result || 'complete'),
         completedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp()
+      },
+      { merge: true }
+    );
+}
+
+/** S7-8: record one genuine failure against a pending request (cap in
+ * partitionYoutubeUploadRequests). Cap/auth deferrals never call this. */
+export async function recordYoutubeUploadRequestAttempt(db, FieldValue, grainId, attempts) {
+  await db
+    .collection(MIRROR_UPLOAD_REQUESTS_COLLECTION)
+    .doc(grainId)
+    .set(
+      {
+        attempts: typeof attempts === 'number' ? attempts : 1,
+        lastAttemptAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp()
       },
       { merge: true }

@@ -3,7 +3,7 @@ import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { Lesson, Group, Student } from '../types';
 import { parseLocalDate, formatLocalDate } from '../utils/timeUtils';
-import { getProjectedLessonsForRange, getCurrentAlternatingWeek, getAlternatingWeek, getRecurrenceLabel } from '../utils/scheduleUtils';
+import { getProjectedLessonsForRange, getCurrentAlternatingWeek, getAlternatingWeek, getRecurrenceLabel, addMonthsClamped } from '../utils/scheduleUtils';
 import { 
   Calendar as CalendarIcon, Clock, ChevronLeft, ChevronRight, ChevronDown,
   Video, MapPin, CheckCircle2, AlertTriangle, Trash2, ArrowLeftRight, 
@@ -188,13 +188,11 @@ export const ScheduleView: React.FC = () => {
   // CONFLICT DETECTION & INFINITE RECURRING CALENDAR PROJECTION
   const activeLessons = useMemo(() => {
     // Project recurring lessons for active groups around the viewed date window (-2 months to +4 months around selectedDate)
-    const current = parseLocalDate(selectedDate);
-    const startRange = new Date(current);
-    startRange.setMonth(startRange.getMonth() - 2);
+    // S7-4: clamp via addMonthsClamped — setMonth on day 31 overflows.
+    const startRange = parseLocalDate(addMonthsClamped(selectedDate, -2));
     startRange.setDate(1);
 
-    const endRange = new Date(current);
-    endRange.setMonth(endRange.getMonth() + 4);
+    const endRange = parseLocalDate(addMonthsClamped(selectedDate, 4));
     endRange.setDate(0);
 
     const startDateStr = formatLocalDate(startRange);
@@ -372,12 +370,23 @@ export const ScheduleView: React.FC = () => {
     const dateChanged = newDate !== lessonBefore.date;
     const timeChanged = newTime !== lessonBefore.time;
 
-    // The local move always happens first: the lesson itself is the source of
-    // truth, and a Zoom failure must never block the teacher's schedule.
-    updateLesson(rescheduleLesson.id, {
-      date: newDate,
-      time: newTime,
-    });
+    // S7-1: pass the shown lesson as snapshot (a projected l_auto lesson
+    // has no stored row) and AWAIT the write — Zoom moves and the success
+    // message happen only after the lesson actually moved.
+    try {
+      await updateLesson(rescheduleLesson.id, {
+        date: newDate,
+        time: newTime,
+      }, lessonBefore);
+    } catch (err) {
+      console.error('Reschedule write failed:', err);
+      setRescheduleZoomWarning(_t(
+        'تعذّر حفظ الموعد الجديد — الحصة لم تتحرك. حاول مجددًا.',
+        'Could not save the new time — the lesson did not move. Please try again.',
+        'Die neue Zeit konnte nicht gespeichert werden – die Lektion wurde nicht verschoben. Bitte erneut versuchen.'
+      ));
+      return;
+    }
 
     // X-P2-6: an online lesson's date/time change must also move the meeting
     // inside Zoom itself — same meeting, same join link, never a new meeting.
@@ -651,18 +660,18 @@ export const ScheduleView: React.FC = () => {
   };
 
   const goToPrevious = () => {
+    if (calendarView === 'month') { setSelectedDate(addMonthsClamped(selectedDate, -1)); return; }
     const current = parseLocalDate(selectedDate);
     if (calendarView === 'day') current.setDate(current.getDate() - 1);
-    else if (calendarView === 'week') current.setDate(current.getDate() - 7);
-    else current.setMonth(current.getMonth() - 1);
+    else current.setDate(current.getDate() - 7);
     setSelectedDate(formatLocalDate(current));
   };
 
   const goToNext = () => {
+    if (calendarView === 'month') { setSelectedDate(addMonthsClamped(selectedDate, 1)); return; }
     const current = parseLocalDate(selectedDate);
     if (calendarView === 'day') current.setDate(current.getDate() + 1);
-    else if (calendarView === 'week') current.setDate(current.getDate() + 7);
-    else current.setMonth(current.getMonth() + 1);
+    else current.setDate(current.getDate() + 7);
     setSelectedDate(formatLocalDate(current));
   };
 
@@ -1666,7 +1675,7 @@ export const ScheduleView: React.FC = () => {
       {rescheduleLesson && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 pb-0">
           <div className="bg-surface border border-surface-border rounded-t-[28px] sm:rounded-xl pb-safe-bottom sm:pb-0 mb-0 p-5 max-w-sm w-full shadow-2xl space-y-4 font-sans">
-        <div className="w-12 h-1.5 bg-surface-border rounded-full mx-auto mt-3 mb-1 sm:hidden shrink-0" />
+        <div data-sheet-handle className="w-12 h-1.5 bg-surface-border rounded-full mx-auto mt-3 mb-1 sm:hidden shrink-0" />
             <div className="flex items-center justify-between border-b border-surface-border pb-3">
               <h3 className="text-sm font-black text-text-main flex items-center gap-2">
                 <ArrowLeftRight className="w-4 h-4 text-primary" />

@@ -36,6 +36,7 @@ import { countStudentAttendanceForCertificate } from '../utils/certificateUtils'
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
 import { isGrainRecordingUrl, isPlaceholderGrainRecordingUrl } from '../services/grainService';
+import { inAppToast } from '../shared/inAppDialog';
 
 // F-P1-1 / F-P1-2 — absent students are NEVER paid. Single source of truth
 // for one student's effective payment entry: attendance beats everything —
@@ -1210,7 +1211,7 @@ export const LessonControlModal: React.FC = () => {
         const url = buildWhatsAppUrl(recipientPhone);
         window.open(url, '_blank');
       } else {
-        alert(
+        inAppToast(
           _t(
             'لا يوجد رقم هاتف مسجل لولي الأمر لإرسال رسالة واتساب',
             'No parent phone number registered to send a WhatsApp message',
@@ -1229,7 +1230,7 @@ export const LessonControlModal: React.FC = () => {
         const url = buildWhatsAppUrl(recipientPhone);
         window.open(url, '_blank');
       } else {
-        alert(
+        inAppToast(
           _t(
             'لا يوجد رقم هاتف مسجل لولي الأمر لإرسال رسالة واتساب',
             'No parent phone number registered to send a WhatsApp message',

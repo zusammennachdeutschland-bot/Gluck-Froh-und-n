@@ -17,17 +17,28 @@ export const DeleteSessionConfirmModal: React.FC<DeleteSessionConfirmModalProps>
 
   const groupNameDisplay = lesson.groupName || lesson.title || _t('المجموعة', 'Group', 'Gruppe');
 
-  const handleConfirm = () => {
+  // S7-5: paid/completed lessons are never deleted (their money lives in
+  // payment records + Finance); cancel reverses payment instead.
+  const isPaidOrCompleted = lesson.status === 'completed'
+    || (Number(lesson.amountPaid) || 0) > 0
+    || Object.values(lesson.studentPayments || {}).some((e: any) =>
+      e && (e.paymentStatus === 'paid' || e.status === 'paid')
+      && (Number(e.amountPaid ?? e.amount ?? 0) || 0) > 0);
+
+  const handleConfirm = async () => {
     if (!selectedOption) return;
+    if (selectedOption === 'single' && isPaidOrCompleted) return;
     setIsProcessing(true);
 
     try {
+      // S7-1: pass the shown lesson as snapshot (projected lessons have no
+      // stored row) and close only after the write is confirmed.
       if (selectedOption === 'single') {
-        deleteLesson(lesson.id);
+        await deleteLesson(lesson.id, lesson);
       } else if (selectedOption === 'future') {
-        deleteFutureGroupLessons(lesson.groupId, lesson.date, lesson.id);
+        await deleteFutureGroupLessons(lesson.groupId, lesson.date, lesson.id, lesson);
       } else if (selectedOption === 'all') {
-        deleteAllGroupLessons(lesson.groupId, false);
+        await deleteAllGroupLessons(lesson.groupId, false, lesson);
       }
       onClose();
     } catch (err) {
@@ -74,6 +85,18 @@ export const DeleteSessionConfirmModal: React.FC<DeleteSessionConfirmModalProps>
                 )}
               </p>
 
+              {isPaidOrCompleted && (
+                <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded-xl flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-normal">
+                    {_t(
+                      'هذه الحصة مدفوعة أو مكتملة — لا يمكن حذفها وحدها حتى لا يضيع سجل الدفع. ألغِ الحصة بدلًا من ذلك لعكس الدفع. حذف المستقبل/الكل يُبقي الحصص المدفوعة والمكتملة.',
+                      'This lesson is paid/completed — it cannot be deleted alone or its payment record would be orphaned. Cancel it instead to reverse the payment. Future/all deletion keeps paid/completed lessons.',
+                      'Diese Lektion ist bezahlt/abgeschlossen – sie kann nicht einzeln gelöscht werden. Bitte stattdessen absagen. Zukünftige/alle löschen behält bezahlte/abgeschlossene Lektionen.'
+                    )}
+                  </p>
+                </div>
+              )}
               <div className="space-y-2.5">
                 {/* Option 1: Delete Single Session */}
                 <button
@@ -212,7 +235,7 @@ export const DeleteSessionConfirmModal: React.FC<DeleteSessionConfirmModalProps>
                 handleConfirm();
               }
             }}
-            disabled={isProcessing || !selectedOption}
+            disabled={isProcessing || !selectedOption || (selectedOption === 'single' && isPaidOrCompleted)}
             className={`px-5 py-2 text-xs font-bold text-white rounded-xl shadow-xs transition-all cursor-pointer flex items-center gap-1.5 ${
               selectedOption === 'single'
                 ? 'bg-primary hover:bg-primary-hover active:scale-95'

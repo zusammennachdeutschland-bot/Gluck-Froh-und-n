@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Trash2, RefreshCw, X, AlertTriangle, Users, BookOpen, Calendar, User, Wallet } from 'lucide-react';
+import { inAppConfirm } from '../shared/inAppDialog';
 
 export const RecentlyDeletedModal: React.FC = () => {
   const { 
@@ -55,8 +56,8 @@ export const RecentlyDeletedModal: React.FC = () => {
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {totalCount > 0 && (
               <button
-                onClick={() => {
-                  if (window.confirm(_t('هل تريد بالتأكيد إفراغ سلة المحذوفات نهائياً؟ لا يمكن التراجع عن هذا الإجراء.', 'Are you sure you want to permanently empty the trash? This cannot be undone.', 'Möchten Sie den Papierkorb wirklich leeren? Dies kann nicht rückgängig gemacht werden.'))) {
+                onClick={async () => {
+                  if (await inAppConfirm(_t('هل تريد بالتأكيد إفراغ سلة المحذوفات نهائياً؟ لا يمكن التراجع عن هذا الإجراء.', 'Are you sure you want to permanently empty the trash? This cannot be undone.', 'Möchten Sie den Papierkorb wirklich leeren? Dies kann nicht rückgängig gemacht werden.'))) {
                     clearRecentlyDeleted();
                   }
                 }}

@@ -167,7 +167,7 @@ export const GrainRecordingDetailsSheet: React.FC<GrainRecordingDetailsSheetProp
         onClick={(e) => e.stopPropagation()}
       >
         {/* Mobile grab handle */}
-        <div className="md:hidden w-10 h-1 bg-surface-border rounded-full mx-auto mt-2.5 mb-1 shrink-0" />
+        <div data-sheet-handle className="md:hidden w-10 h-1 bg-surface-border rounded-full mx-auto mt-2.5 mb-1 shrink-0" />
 
         {/* Sticky Sheet Header */}
         <div className="px-4 sm:px-5 py-3 border-b border-surface-border flex items-start justify-between gap-3 shrink-0">

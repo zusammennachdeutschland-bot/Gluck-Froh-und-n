@@ -993,7 +993,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
       {confirmReplaceSession && (
         <div className="fixed inset-0 z-[120] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-surface border-t sm:border border-surface-border rounded-t-3xl sm:rounded-2xl max-w-md w-full p-4 sm:p-5 pb-safe-bottom sm:pb-5 space-y-3.5 shadow-2xl">
-            <div className="w-10 h-1 bg-surface-border rounded-full mx-auto -mt-1 sm:hidden shrink-0" />
+            <div data-sheet-handle className="w-10 h-1 bg-surface-border rounded-full mx-auto -mt-1 sm:hidden shrink-0" />
             <div className="flex items-center justify-between">
               <h5 className="text-sm font-bold text-text-main">
                 {_t('استبدال الرابط اليدوي باجتماع موحد', 'Replace Manual Link with Standardized Meeting')}
@@ -1039,7 +1039,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
             onSubmit={handleSaveManualUrl}
             className="bg-surface border-t sm:border border-surface-border rounded-t-3xl sm:rounded-2xl max-w-md w-full p-4 sm:p-5 pb-safe-bottom sm:pb-5 space-y-3.5 shadow-2xl"
           >
-            <div className="w-10 h-1 bg-surface-border rounded-full mx-auto -mt-1 sm:hidden shrink-0" />
+            <div data-sheet-handle className="w-10 h-1 bg-surface-border rounded-full mx-auto -mt-1 sm:hidden shrink-0" />
             <div className="flex items-center justify-between">
               <h5 className="text-sm font-bold text-text-main">
                 {_t('تعيين رابط Zoom يدوي', 'Manual Zoom Link Override')}
@@ -1088,7 +1088,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
       {calendarConfirmOpen && (
         <div className="fixed inset-0 z-[120] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-surface border-t sm:border border-surface-border rounded-t-3xl sm:rounded-2xl max-w-lg w-full p-4 sm:p-5 pb-safe-bottom sm:pb-5 space-y-4 shadow-2xl max-h-[88dvh] flex flex-col">
-            <div className="w-10 h-1 bg-surface-border rounded-full mx-auto -mt-1 sm:hidden shrink-0" />
+            <div data-sheet-handle className="w-10 h-1 bg-surface-border rounded-full mx-auto -mt-1 sm:hidden shrink-0" />
             <div className="flex items-start justify-between gap-2">
               <div>
                 <h5 className="text-sm font-bold text-text-main">

@@ -2,8 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Lesson, Group } from '../types';
 import { buildWhatsAppUrl, formatWhatsAppPhone, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
-import { getUpcomingGroupSchedule, isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
-import { getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, compareLessonsChronologically, computeStartingSessionNumberForTargetLesson, isEffectivelyOnlineLesson } from '../utils/lessonUtils';
+import { isStudentMatchingLessonWeek, resolveReminderSchedule, pickUpcomingGroupLesson } from '../utils/scheduleUtils';
+import { getLocalDateStr } from '../utils/timeUtils';
+import { getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, computeStartingSessionNumberForTargetLesson, isEffectivelyOnlineLesson } from '../utils/lessonUtils';
 import { 
   X, Send, Copy, Check, MessageSquare, AlertTriangle, Clock, Link as LinkIcon, 
   MapPin, Video, Sparkles, Phone, Users, CheckCircle2, AtSign, Plus, Hash, BookOpen 
@@ -12,6 +13,7 @@ import { ReportLanguageToggle } from './ReportLanguageToggle';
 import { getTimeBasedGreeting } from '../utils/greetingUtils';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
 import { diagnoseZoomReminderResolution, logZoomReminderPipeline, resolveReminderGroupIdentity, shouldShowZoomSyncWarning } from '../utils/zoomReminderDiagnostics';
+import { inAppToast } from '../shared/inAppDialog';
 
 interface LessonReminderModalProps {
   lesson?: Lesson | null;
@@ -132,10 +134,9 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
   });
   const targetGroup = reminderGroupIdentity.group;
   // Find nearest upcoming lesson chronologically if lesson is not directly passed
+  // S7-2: today-or-later only — a stale past scheduled row is not "next".
   const upcomingLesson = lesson || (targetGroup
-    ? (lessons || [])
-        .filter(l => l.groupId === targetGroup.id && !l.deleted && (l.status === 'scheduled' || l.status === 'in_progress'))
-        .sort(compareLessonsChronologically)[0] || null
+    ? pickUpcomingGroupLesson(lessons || [], targetGroup.id, getLocalDateStr())
     : null);
   
   const lessonDate = lesson?.date || upcomingLesson?.date;
@@ -148,19 +149,11 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
   const isSingleStudentGroup = Boolean(targetGroup && groupStudents.length <= 1);
   const groupWhatsAppLink = targetGroup?.whatsAppGroupLink || '';
   
-  // Single Source of Truth for Schedule
-  const upcomingSchedule = targetGroup ? getUpcomingGroupSchedule(targetGroup) : null;
-  
-  // Strict rule: Always use the group's current schedule time, never calculate independently
+  // S7-2: day/time come from the ACTUAL lesson (moved/biweekly lessons
+  // announce their real slot); group upcoming slot is only the fallback.
+  const upcomingSchedule = resolveReminderSchedule(lesson || upcomingLesson, targetGroup);
   const rawTime = upcomingSchedule?.time || '17:00';
   const displayDay = upcomingSchedule?.dayDisplay || '';
-  
-  // Validation: Detect if lesson time doesn't match group schedule
-  const hasTimeMismatch = lesson?.time && lesson.time !== rawTime;
-  
-  if (hasTimeMismatch) {
-    console.warn(`Time mismatch detected! Lesson time (${lesson.time}) differs from group schedule (${rawTime}). Forced to use group schedule.`);
-  }
 
   // N22 (third pass): R1-7 — effective online-ness from the shared
   // helper. A lesson mistyped 'online' for an offline group is offline,
@@ -544,7 +537,7 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
 
   const handleSendWhatsApp = () => {
     if (isOnline && !resolvedZoomLink.trim()) {
-      alert(_t('برجاء إضافة رابط الزووم أولاً قبل إرسال التذكير.', 'Please add the Zoom link before sending the reminder.', 'Bitte fügen Sie zuerst den Zoom-Link hinzu.'));
+      inAppToast(_t('برجاء إضافة رابط الزووم أولاً قبل إرسال التذكير.', 'Please add the Zoom link before sending the reminder.', 'Bitte fügen Sie zuerst den Zoom-Link hinzu.'));
       return;
     }
 
@@ -554,7 +547,7 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
       // would send to the parent instead of the student.
       const resolvedSt = resolveStudentContact();
       if (!resolvedSt.hasContact || resolvedSt.type !== 'student') {
-        alert(_t('رقم تليفون الطالب غير مسجل.', 'Student phone number is not registered.', 'Telefonnummer des Schülers ist nicht hinterlegt.'));
+        inAppToast(_t('رقم تليفون الطالب غير مسجل.', 'Student phone number is not registered.', 'Telefonnummer des Schülers ist nicht hinterlegt.'));
         return;
       }
       try {
@@ -604,12 +597,12 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
   // sends to the student). Same Zoom-link gate as the main send.
   const handleSendToStudent = () => {
     if (isOnline && !resolvedZoomLink.trim()) {
-      alert(_t('برجاء إضافة رابط الزووم أولاً قبل إرسال التذكير.', 'Please add the Zoom link before sending the reminder.', 'Bitte fügen Sie zuerst den Zoom-Link hinzu.'));
+      inAppToast(_t('برجاء إضافة رابط الزووم أولاً قبل إرسال التذكير.', 'Please add the Zoom link before sending the reminder.', 'Bitte fügen Sie zuerst den Zoom-Link hinzu.'));
       return;
     }
     const resolvedSt = resolveStudentContact();
     if (!resolvedSt.hasContact || resolvedSt.type !== 'student') {
-      alert(_t('رقم تليفون الطالب غير مسجل.', 'Student phone number is not registered.', 'Telefonnummer des Schülers ist nicht hinterlegt.'));
+      inAppToast(_t('رقم تليفون الطالب غير مسجل.', 'Student phone number is not registered.', 'Telefonnummer des Schülers ist nicht hinterlegt.'));
       return;
     }
     try {
@@ -621,16 +614,16 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
 
   const handleSendToFirstParent = (studentToTarget = firstStudent) => {
     if (!studentToTarget) {
-      alert(_t('لا يوجد طالب مسجل.', 'No student found.', 'Kein Schüler gefunden.'));
+      inAppToast(_t('لا يوجد طالب مسجل.', 'No student found.', 'Kein Schüler gefunden.'));
       return;
     }
     const resolved = resolveStudentWhatsAppContact(studentToTarget);
     if (!resolved.hasContact) {
-      alert(_t(`بيانات التواصل (رقم هاتف أو يوزر نيم واتساب) لولي أمر الطالب (${studentToTarget.name}) غير مسجلة في بيانات الطالب.`, `Contact information for parent of (${studentToTarget.name}) is missing.`, `Kontaktdaten für die Eltern von (${studentToTarget.name}) fehlen.`));
+      inAppToast(_t(`بيانات التواصل (رقم هاتف أو يوزر نيم واتساب) لولي أمر الطالب (${studentToTarget.name}) غير مسجلة في بيانات الطالب.`, `Contact information for parent of (${studentToTarget.name}) is missing.`, `Kontaktdaten für die Eltern von (${studentToTarget.name}) fehlen.`));
       return;
     }
     if (isOnline && !resolvedZoomLink.trim()) {
-      alert(_t('برجاء إضافة رابط الزووم أولاً قبل إرسال التذكير.', 'Please add the Zoom link before sending the reminder.', 'Bitte fügen Sie zuerst den Zoom-Link hinzu.'));
+      inAppToast(_t('برجاء إضافة رابط الزووم أولاً قبل إرسال التذكير.', 'Please add the Zoom link before sending the reminder.', 'Bitte fügen Sie zuerst den Zoom-Link hinzu.'));
       return;
     }
 
@@ -657,7 +650,7 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
         onClick={(e) => e.stopPropagation()}
         className="bg-surface border border-surface-border rounded-t-[26px] sm:rounded-2xl pb-safe-bottom sm:pb-0 mb-0 w-full max-w-lg shadow-2xl overflow-hidden animate-scale-up text-text-main flex flex-col max-h-[92dvh] sm:max-h-[85vh]"
       >
-        <div className="w-12 h-1 bg-slate-200 dark:bg-slate-700 rounded-full mx-auto mt-2 sm:hidden shrink-0" />
+        <div data-sheet-handle className="w-12 h-1 bg-slate-200 dark:bg-slate-700 rounded-full mx-auto mt-2 sm:hidden shrink-0" />
 
         {/* 1. Header - Clean & Compact */}
         <div className="bg-surface border-b border-surface-border px-4 py-3 flex items-center justify-between shrink-0">
@@ -698,13 +691,6 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
 
         {/* Scrollable Content Body */}
         <div className="flex-1 overflow-y-auto min-h-0 overscroll-contain flex flex-col">
-          {/* Mismatch Warning (Subtle 1-line badge if applicable) */}
-          {hasTimeMismatch && (
-            <div className="mx-4 mt-2 px-3 py-1.5 bg-amber-500/10 border border-amber-500/25 rounded-xl text-[11px] text-amber-700 dark:text-amber-300 font-bold flex items-center gap-1.5 shrink-0">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span>{_t(`تنبيه: وقت الحصة (${lesson?.time}) يختلف عن موعد الجروب (${rawTime})، وتم اعتماد موعد الجروب.`, `Notice: Lesson time (${lesson?.time}) differs from group time (${rawTime}). Using group time.`, `Hinweis: Lektionszeit weicht vom Gruppenplan ab.`)}</span>
-            </div>
-          )}
 
         {/* 2. Destination Strip - Clean & Expandable */}
         <div className="px-4 py-2 bg-slate-50 dark:bg-slate-900/40 border-b border-surface-border text-xs flex items-center justify-between gap-2 shrink-0">

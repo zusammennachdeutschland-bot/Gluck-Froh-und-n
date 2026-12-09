@@ -41,6 +41,7 @@ import {
   reprintRegisteredFile
 } from '../services/downloadedFilesService';
 import { getLocalDateStr } from '../utils/timeUtils';
+import { inAppConfirm } from '../shared/inAppDialog';
 
 export const DownloadedFilesSection: React.FC = () => {
   const { _t, triggerToast } = useApp();
@@ -182,7 +183,7 @@ export const DownloadedFilesSection: React.FC = () => {
     const res = await redownloadRegisteredFile(rec);
     if (!res.stale) return;
     if (
-      window.confirm(
+      await inAppConfirm(
         _t(
           `الملف «${rec.fileName}» لم يعد موجوداً في هاتفك. هل تريد حذفه من قائمة «الملفات المُنزَّلة»؟`,
           `The file "${rec.fileName}" is no longer on this device. Remove it from the Downloaded Files list?`,

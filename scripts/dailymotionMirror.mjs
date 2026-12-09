@@ -110,6 +110,12 @@ import {
   cairoDateString,
   buildVideoTitle,
   downloadRecording,
+  stripMirrorTitleSuffix,
+  isRecordingEnded,
+  isFreshUploadingMarker,
+  nextProcessingFailureState,
+  isTerminalProcessingFailure,
+  MAX_PROCESSING_ATTEMPTS,
   getMirror,
   writeMirror,
   isRemovedMirrorDoc,
@@ -243,13 +249,14 @@ export function buildDmVideoUrl(privateId) {
  * server-timestamp sentinels at runtime (default: ISO strings, so the
  * shape stays unit-testable).
  */
-export function buildDmMirrorDoc({ ownerUid, recording, dmVideo, part, playlistTitle, status = 'complete', timestamps = undefined }) {
+export function buildDmMirrorDoc({ ownerUid, recording, dmVideo, part, playlistTitle, status = 'complete', timestamps = undefined, processingAttempts = undefined }) {
   const now = new Date().toISOString();
   const url = dmVideo.videoUrl || buildDmVideoUrl(dmVideo.privateId);
   return {
     ownerUid,
     grainRecordingId: recording.id,
     title: buildVideoTitle(recording, part),
+    grainTitle: stripMirrorTitleSuffix(recording.grainTitle || recording.title || ''),
     part,
     startDatetime: recording.startDatetime || '',
     durationSeconds: recording.durationSeconds || 0,
@@ -261,12 +268,40 @@ export function buildDmMirrorDoc({ ownerUid, recording, dmVideo, part, playlistT
         privateId: dmVideo.privateId || '',
         playlistTitle: playlistTitle || '',
         status,
+        ...(typeof processingAttempts === 'number' ? { processingAttempts } : {}),
         createdAt: timestamps?.createdAt ?? now,
         updatedAt: timestamps?.updatedAt ?? now
       }
     },
     createdAt: timestamps?.createdAt ?? now,
     updatedAt: timestamps?.updatedAt ?? now
+  };
+}
+
+/** S7-17: DM 'uploading' marker (see buildYoutubeUploadingMarker). */
+export function buildDmUploadingMarker(recording, nowIso = new Date().toISOString()) {
+  return {
+    ownerUid: OWNER_UID,
+    grainRecordingId: recording.id,
+    title: buildVideoTitle(recording, recording.part || 1),
+    grainTitle: stripMirrorTitleSuffix(recording.grainTitle || recording.title || ''),
+    part: recording.part || 1,
+    startDatetime: recording.startDatetime || '',
+    endDatetime: recording.endDatetime || '',
+    durationSeconds: recording.durationSeconds || 0,
+    mediaType: recording.mediaType || 'video',
+    providers: {
+      dailymotion: {
+        videoId: '',
+        url: '',
+        privateId: '',
+        playlistTitle: recording.groupName || '',
+        status: 'uploading',
+        uploadStartedAt: nowIso,
+        updatedAt: nowIso
+      }
+    },
+    updatedAt: nowIso
   };
 }
 
@@ -665,15 +700,22 @@ export async function waitForDmProcessed(client, videoId, { intervalMs = DM_POLL
 /** Find a playlist by exact name on the profile. Returns id or null. Never log the id. */
 export async function resolveDmPlaylistId(client, profileId, title, cache = new Map()) {
   if (cache.has(title)) return cache.get(title);
-  const res = await dmFetch(client, `${DM_API_ORIGIN}/v2/profiles/${encodeURIComponent(profileId)}/playlists?fields=id,name&limit=100`, {
-    method: 'GET'
-  });
-  const data = await res.json();
-  const items = Array.isArray(data?.list) ? data.list : Array.isArray(data) ? data : [];
-  const hit = items.find((p) => p?.name === title);
-  if (hit?.id) {
-    cache.set(title, hit.id);
-    return hit.id;
+  // S7-15: paginate — a single limit=100 page missed the group's
+  // playlist once the channel passed 100 playlists and created a
+  // duplicate for every recording (YouTube resolver already paged).
+  for (let page = 1; page <= 50; page++) {
+    const res = await dmFetch(client, `${DM_API_ORIGIN}/v2/profiles/${encodeURIComponent(profileId)}/playlists?fields=id,name&page=${page}&limit=100`, {
+      method: 'GET'
+    });
+    const data = await res.json();
+    const items = Array.isArray(data?.list) ? data.list : Array.isArray(data) ? data : [];
+    const hit = items.find((p) => p?.name === title);
+    if (hit?.id) {
+      cache.set(title, hit.id);
+      return hit.id;
+    }
+    const hasMore = data?.has_more === true || (Array.isArray(data?.list) && data.list.length === 100);
+    if (!hasMore) return null;
   }
   return null;
 }
@@ -989,6 +1031,18 @@ export async function runDailymotionFlow({
         skippedMirrored++;
         continue;
       }
+      // S7-10: terminal processing failure — stop burning the daily cap.
+      if (isTerminalProcessingFailure(mirror?.providers?.dailymotion)) {
+        log(`Skipping ${rec.id} ("${rec.title}" part ${rec.part}) — Dailymotion processing failed ${mirror.providers.dailymotion.processingAttempts} time(s), terminal`);
+        failed++;
+        continue;
+      }
+      // S7-17: fresh 'uploading' marker = another run may own it.
+      if (isFreshUploadingMarker(mirror?.providers?.dailymotion)) {
+        log(`Deferring ${rec.id} ("${rec.title}" part ${rec.part}) — Dailymotion upload already in progress (marker)`);
+        deferred++;
+        continue;
+      }
 
       let dmVideo = null;
       const existing = mirror?.providers?.dailymotion;
@@ -1008,12 +1062,29 @@ export async function runDailymotionFlow({
           deferred++;
           continue;
         } else {
-          log(`Stale DM mirror for ${rec.id} (Dailymotion video ${state}) — removing the dailymotion entry and re-uploading`);
-          await deleteDmProviderEntry(db, FieldValue, rec.id);
+          // S7-10: persist the processing-failure attempt count instead
+          // of deleting the entry and re-uploading forever.
+          const failure = nextProcessingFailureState(existing);
+          log(`Stale DM mirror for ${rec.id} (Dailymotion video ${state}) — processing failure ${failure.processingAttempts}/${MAX_PROCESSING_ATTEMPTS}${isTerminalProcessingFailure(failure) ? ' (terminal)' : ', re-uploading'}`);
+          await writeMirror(db, rec.id, {
+            providers: { dailymotion: { ...failure, videoId: '', url: '', privateId: '' } },
+            updatedAt: FieldValue.serverTimestamp()
+          });
+          if (isTerminalProcessingFailure(failure)) {
+            failed++;
+            continue;
+          }
+          rec.processingAttempts = failure.processingAttempts;
         }
       }
 
       if (!dmVideo) {
+        // S7-16: never mirror a session that has not ended (+grace).
+        if (!isRecordingEnded(rec)) {
+          log(`Deferring ${rec.id} ("${rec.title}" part ${rec.part}) — session not ended yet`);
+          deferred++;
+          continue;
+        }
         // Fresh upload: budget check first (oldest-first, multi-day drain).
         if (!dmBudgetFits({
           usedCount: usedCount + uploadedThisRun,
@@ -1028,6 +1099,9 @@ export async function runDailymotionFlow({
           deferred += remainingInQueue;
           break;
         }
+        // S7-17: claim the upload before downloading/creating.
+        dmStep = 'write-uploading-marker';
+        await writeMirror(db, rec.id, buildDmUploadingMarker(rec));
         tmpPath = path.join(os.tmpdir(), `grain-mirror-dm-${rec.id}.mp4`);
         dmStep = 'download-recording';
         const bytes = await downloadRecording(grainToken, rec.id, tmpPath);
@@ -1066,6 +1140,7 @@ export async function runDailymotionFlow({
             part: rec.part,
             playlistTitle: rec.groupName,
             status: 'uploaded',
+            processingAttempts: rec.processingAttempts ?? mirror?.providers?.dailymotion?.processingAttempts,
             timestamps: {
               createdAt: FieldValue.serverTimestamp(),
               updatedAt: FieldValue.serverTimestamp()

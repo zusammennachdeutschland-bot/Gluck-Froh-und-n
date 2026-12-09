@@ -440,7 +440,11 @@ service cloud.firestore {
       allow get: if isSignedIn()
         && existing().ownerUid == request.auth.uid;
 
+      // S7-65: only the teacher may queue an upload — any signed-in
+      // account could otherwise fill the runner's pending window.
+      // (Uid literal = OWNER_UID in scripts/grainMirrorCommon.mjs.)
       allow create: if isSignedIn()
+        && request.auth.uid == 'oGDnAuh9HMYRklNcfTmlGpkyT3r1'
         && isValidId(grainId)
         && incoming().keys().hasOnly(['ownerUid', 'grainRecordingId', 'provider', 'status', 'title', 'startDatetime', 'durationSeconds', 'requestedAt', 'updatedAt'])
         && incoming().ownerUid == request.auth.uid
@@ -452,6 +456,7 @@ service cloud.firestore {
         && incoming().durationSeconds is number;
 
       allow update: if isSignedIn()
+        && request.auth.uid == 'oGDnAuh9HMYRklNcfTmlGpkyT3r1'
         && isValidId(grainId)
         && incoming().keys().hasOnly(['ownerUid', 'grainRecordingId', 'provider', 'status', 'title', 'startDatetime', 'durationSeconds', 'requestedAt', 'updatedAt', 'completedAt', 'result'])
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerUid', 'grainRecordingId', 'provider', 'status', 'title', 'startDatetime', 'durationSeconds', 'requestedAt', 'updatedAt'])
@@ -512,8 +517,13 @@ service cloud.firestore {
       // (runner-owned kill switch, read by telegram-mirror.py) may be
       // present in the post-write doc; the diff guard still forbids
       // the client adding/changing/deleting it.
+      // S7-13: a MISSING doc must read as missing, not denied —
+      // existing() errors when resource is null, so a teacher who
+      // never saved a provider got a denied read on every load and
+      // the mirror staleness warning never cleared.
       allow get: if isSignedIn()
-        && (!('ownerUid' in existing())
+        && (resource == null
+          || !('ownerUid' in existing())
           || existing().ownerUid == request.auth.uid);
 
       allow create: if isSignedIn()

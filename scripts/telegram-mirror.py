@@ -736,6 +736,15 @@ class GroupSchedule:
     # only (those entries carry NO time), so a one-off/rescheduled
     # lesson without a Zoom id can still confirm on its date.
     completed_dates: set = field(default_factory=set)
+    # S7-19: two DIFFERENT groups (distinct groupIds) sharing one
+    # normalized name. Their students/slots must never merge into one
+    # channel/invite set — the entry is flagged ambiguous and every
+    # consumer (confirm, channel sync, summaries) holds/skips it.
+    # Snapshots carry no Zoom id, so ownership cannot be proven from
+    # the recording's Zoom id either; holding is the safe outcome
+    # until one group is renamed.
+    ambiguous: bool = False
+    group_ids: set = field(default_factory=set)
 
 
 def build_schedule_view(snapshots: list[dict]) -> dict[str, GroupSchedule]:
@@ -754,13 +763,24 @@ def build_schedule_view(snapshots: list[dict]) -> dict[str, GroupSchedule]:
         if not group_name:
             continue
         key = normalize_name(group_name)
+        snap_group_id = str(snap.get("groupId") or "").strip()
         entry = view.setdefault(
             key,
             GroupSchedule(
-                group_id=str(snap.get("groupId") or "").strip(),
+                group_id=snap_group_id,
                 group_name=group_name,
             ),
         )
+        if snap_group_id:
+            if entry.group_ids and snap_group_id not in entry.group_ids:
+                # S7-19: same name, different group — do not merge this
+                # snapshot's students/slots into the first group's entry.
+                entry.ambiguous = True
+                entry.group_ids.add(snap_group_id)
+                continue
+            entry.group_ids.add(snap_group_id)
+            if not entry.group_id:
+                entry.group_id = snap_group_id
         student_id = str(snap.get("studentId") or "").strip()
         if student_id and student_id not in entry.student_ids:
             entry.student_ids.append(student_id)
@@ -859,9 +879,13 @@ def confirm_session(
         # carries a date/part suffix is a parser failure, never a real
         # group — confirming it would create a phantom channel.
         return ("held", "bad-group-parse")
+    entry = schedule_view.get(normalize_name(recording.group_name))
+    if entry is not None and entry.ambiguous:
+        # S7-19: two groups share this name; snapshots carry no Zoom
+        # id to prove ownership, so never guess a channel.
+        return ("held", "ambiguous-group-name")
     if recording.zoom_meeting_id or recording.zoom_meeting_url:
         return ("confirmed", "zoom-id")
-    entry = schedule_view.get(normalize_name(recording.group_name))
     if entry is None:
         return ("confirmed", "new-group-title-authoritative")
     weekday, hhmm = cairo_weekday_time(recording.start_datetime)
@@ -1835,6 +1859,10 @@ class TelegramMirrorRunner:
         itself is created lazily on the group's first confirmed recording
         (the runner cannot see a group before its first snapshot/recording)."""
         for key, entry in schedule_view.items():
+            if entry.ambiguous:
+                # S7-19: never create invites for a merged same-name entry.
+                log(f"Skipping channel sync for ambiguous group name \"{entry.group_name}\" (two groups share it)")
+                continue
             group_key = entry.group_id or ("name:" + slugify_group_key(entry.group_name))
             group_key = self._adopt_channel_key(group_key, entry.group_name)
             doc = self.store.get_channel(group_key)
@@ -2213,6 +2241,23 @@ class TelegramMirrorRunner:
                         ckey, int(channel_id), cdoc
                     )
             was_posted = bool(tg.get("summaryPosted"))
+            # S7-19: a same-name ambiguous group's summary could belong
+            # to the other group — never post it into this channel.
+            if schedule_view is not None:
+                sched = schedule_view.get(normalize_name(rec.group_name))
+                if sched is not None and sched.ambiguous:
+                    continue
+            # S7-12: count the attempt only when a summary is actually
+            # available to post (or a flag-only backfill is owed).
+            # Recordings whose report is not saved yet used to consume
+            # the whole retry budget and starve ready summaries.
+            snapshot = (report_view or {}).get(normalize_name(rec.group_name))
+            summary_available = bool(
+                snapshot
+                and find_lesson_summary(snapshot, cairo_date_string(rec.start_datetime))
+            )
+            if not summary_available and not was_posted:
+                continue
             attempts += 1
             if await self._post_lesson_summary(
                 rec, int(channel_id), report_view

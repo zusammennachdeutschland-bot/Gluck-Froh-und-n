@@ -17,6 +17,7 @@ import { buildWhatsAppUrl } from '../utils/phoneUtils';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { transliterateArabicNameToEnglish } from '../utils/nameUtils';
 import { GroupWeeklySessionsPanel } from './GroupWeeklySessionsPanel';
+import { inAppConfirm, inAppToast } from '../shared/inAppDialog';
 
 interface GroupProfileModalProps {
   group: Group;
@@ -60,7 +61,9 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     document.body.style.overflow = 'hidden';
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      // S7-70: while a student profile is stacked on top, Escape belongs
+      // to it alone — closing the group too would lose the context.
+      if (e.key === 'Escape' && !selectedStudentForProfile) {
         onClose();
       }
     };
@@ -70,7 +73,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
       document.body.style.overflow = originalOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [onClose]);
+  }, [onClose, selectedStudentForProfile]);
 
   const groupStudents = students.filter(s => s.groupId === group.id && !s.deleted && s.status !== 'archived');
   const fullLessonsForNumbering = getFullLessonsSnapshot();
@@ -196,13 +199,13 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     e.preventDefault();
     if (!newStudentName.trim()) return;
     if (!newStudentPhone.trim()) {
-      alert(_t('رقم هاتف أو واتساب ولي الأمر مطلوب!', 'Parent phone number is required!', 'Telefonnummer der Eltern ist erforderlich!'));
+      inAppToast(_t('رقم هاتف أو واتساب ولي الأمر مطلوب!', 'Parent phone number is required!', 'Telefonnummer der Eltern ist erforderlich!'));
       return;
     }
 
     const trimmedName = newStudentName.trim();
     if (students.some(s => !s.deleted && (s.name || '').trim().toLowerCase() === trimmedName.toLowerCase())) {
-      alert(_t(
+      inAppToast(_t(
         'يوجد طالب بنفس الاسم بالفعل! لا يمكن إضافة اسم مكرر.',
         'A student with the same name already exists! Duplicate names are blocked.',
         'Ein Schüler mit demselben Namen existiert bereits!'
@@ -254,8 +257,8 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     setTimeout(() => setStudentActionSuccess(null), 3000);
   };
 
-  const handleRemoveStudentFromGroup = (studentId: string, studentName: string) => {
-    if (window.confirm(_t(
+  const handleRemoveStudentFromGroup = async (studentId: string, studentName: string) => {
+    if (await inAppConfirm(_t(
       `هل أنت متأكد من إزالة ${studentName} من هذه المجموعة؟\n(سيبقى الطالب محفوظاً في بيانات البرنامج كطالب بدون مجموعة)`,
       `Are you sure you want to remove ${studentName} from this group? (Student will remain in the app as unassigned)`,
       `Möchten Sie ${studentName} aus dieser Gruppe entfernen?`
@@ -337,7 +340,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
         onTouchEnd={(e) => e.stopPropagation()}
         className="bg-surface border border-surface-border rounded-t-[28px] sm:rounded-2xl pb-safe-bottom sm:pb-0 mb-0 w-full max-w-lg shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[90vh] overscroll-contain"
       >
-        <div className="w-12 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-2.5 mb-1 sm:hidden shrink-0" />
+        <div data-sheet-handle className="w-12 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-2.5 mb-1 sm:hidden shrink-0" />
         
         {/* Chic Modern Header (No harsh blue bar!) */}
         <div className="bg-surface dark:bg-slate-900 border-b border-surface-border px-3.5 pt-2 pb-3 sm:px-5 sm:pt-3 sm:pb-3.5 shrink-0 space-y-2.5">

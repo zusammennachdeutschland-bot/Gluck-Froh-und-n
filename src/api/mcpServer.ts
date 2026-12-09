@@ -281,13 +281,32 @@ function previousMonth(month: string): string {
 // this server share the one definition without pulling the browser
 // Firestore client into the serverless bundle.
 
+/**
+ * S7-67: owner-scoped + bounded. The old whole-collection get() leaked
+ * any future second teacher's students to MCP clients and burned a
+ * full-collection read per call. Owner = MCP_TEACHER_UID (the same env
+ * the finance/command tools already require — Abdo's uid); unset fails
+ * closed by throwing, which callers surface as a read error. The
+ * publisher stamps ownerUid on every snapshot; a pre-ownerUid snapshot
+ * (if any survives) reappears after one republication
+ * ("Alle Daten aktualisieren"). Limit 500 >> the ~29-student roster.
+ */
+const MCP_SNAPSHOT_LIST_LIMIT = 500;
 async function listAllSnapshots(): Promise<ParentPortalSnapshotDoc[]> {
+  const ownerUid = getOwnerUidOrError();
+  if (isErrorResult(ownerUid)) {
+    throw new Error('MCP_TEACHER_UID is not configured');
+  }
   const db = getAuthoritativeFirestore();
-  const snap = await db.collection('parent_portal_snapshots').get();
+  const snap = await db
+    .collection('parent_portal_snapshots')
+    .where('ownerUid', '==', ownerUid)
+    .limit(MCP_SNAPSHOT_LIST_LIMIT)
+    .get();
   const docs: any[] = snap.docs || [];
   return docs
     .map((d: any) => d.data())
-    .filter((s: any) => s && typeof s.studentId === 'string' && s.student && typeof s.student.name === 'string');
+    .filter((s: any) => s && s.ownerUid === ownerUid && typeof s.studentId === 'string' && s.student && typeof s.student.name === 'string');
 }
 
 /**
@@ -340,13 +359,17 @@ function nextLessonsOf(snap: ParentPortalSnapshotDoc): Array<{ date: string; tim
 }
 
 async function loadSnapshotOrError(studentId: string): Promise<ParentPortalSnapshotDoc | ToolTextResult> {
+  // S7-67: same owner scope for single reads — another teacher's
+  // studentId must read as unknown, never as data.
+  const ownerUid = getOwnerUidOrError();
+  if (isErrorResult(ownerUid)) return ownerUid;
   let snap: ParentPortalSnapshotDoc | null;
   try {
     snap = await getParentPortalSnapshot(studentId);
   } catch {
     return errorResult('Could not read student data right now. Try again later.');
   }
-  if (!snap) return errorResult(UNKNOWN_STUDENT_ERROR);
+  if (!snap || snap.ownerUid !== ownerUid) return errorResult(UNKNOWN_STUDENT_ERROR);
   return snap;
 }
 

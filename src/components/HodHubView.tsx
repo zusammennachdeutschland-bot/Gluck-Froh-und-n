@@ -36,6 +36,7 @@ import { TermVisitPlannerView } from './TermVisitPlannerView';
 import { calculateStaffAttendanceMetrics } from '../utils/staffAttendanceUtils';
 import { normalizeClassCode, generateUnifiedScheduleImportPrompt } from '../utils/classNormalizer';
 import { formatLocalDate } from '../utils/timeUtils';
+import { inAppConfirm } from '../shared/inAppDialog';
 
 const QUICK_TEACHER_NOTE_TAGS = [
   { ar: '📝 واجب', en: '📝 Homework', de: '📝 Hausaufgabe', color: 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20' },
@@ -1358,8 +1359,8 @@ export const HodHubView: React.FC = () => {
     persistHodData({ teachers: updated });
   };
 
-  const handleDeleteTeacher = (id: string) => {
-    if (window.confirm(_t('هل أنت متأكد من حذف هذا المعلم؟', 'Are you sure you want to delete this teacher?', 'Möchten Sie diesen Lehrer wirklich löschen?'))) {
+  const handleDeleteTeacher = async (id: string) => {
+    if (await inAppConfirm(_t('هل أنت متأكد من حذف هذا المعلم؟', 'Are you sure you want to delete this teacher?', 'Möchten Sie diesen Lehrer wirklich löschen?'))) {
       const updated = teachers.filter(t => t.id !== id);
       setTeachers(updated);
       persistHodData({ teachers: updated });
@@ -5574,8 +5575,8 @@ export const HodHubView: React.FC = () => {
 
                                       <button
                                         type="button"
-                                        onClick={() => {
-                                          if (confirm(_t('هل أنت متأكد من حذف هذه الملاحظة؟', 'Delete this note?', 'Diese Notiz löschen?'))) {
+                                        onClick={async () => {
+                                          if (await inAppConfirm(_t('هل أنت متأكد من حذف هذه الملاحظة؟', 'Delete this note?', 'Diese Notiz löschen?'))) {
                                             deleteSchoolNote(note.id);
                                             triggerToast(_t('تم حذف الملاحظة', 'Note deleted', 'Notiz gelöscht'));
                                           }
@@ -6041,7 +6042,7 @@ export const HodHubView: React.FC = () => {
             className="bg-surface w-full sm:max-w-sm rounded-t-3xl sm:rounded-xl shadow-xl overflow-hidden border border-surface-border animate-slide-up sm:animate-scale-up"
             onClick={e => e.stopPropagation()}
           >
-            <div className="w-12 h-1.5 bg-surface-border rounded-full mx-auto mt-3 sm:hidden" />
+            <div data-sheet-handle className="w-12 h-1.5 bg-surface-border rounded-full mx-auto mt-3 sm:hidden" />
             <div className="px-5 py-4 border-b border-surface-border flex items-center justify-between">
               <h3 className="text-base font-black text-text-main flex items-center gap-2">
                 <BookOpen className="w-3.5 h-3.5 text-primary" />

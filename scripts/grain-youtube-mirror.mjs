@@ -182,7 +182,19 @@ import {
   readSeedState,
   writeSeedState,
   readDailyUploadState,
-  incrementDailyUploadCount
+  incrementDailyUploadCount,
+  stripMirrorTitleSuffix,
+  isRecordingEnded,
+  isFreshUploadingMarker,
+  nextProcessingFailureState,
+  isTerminalProcessingFailure,
+  timestampToMs,
+  SESSION_GRACE_MINUTES,
+  MAX_PROCESSING_ATTEMPTS,
+  MAX_UPLOAD_REQUEST_ATTEMPTS,
+  UPLOADING_STALE_MS,
+  markYoutubeUploadRequestTerminal,
+  recordYoutubeUploadRequestAttempt
 } from './grainMirrorCommon.mjs';
 
 // Dailymotion provider (plain fetch; no heavy deps at import time).
@@ -243,6 +255,18 @@ export {
   writeSeedState,
   readDailyUploadState,
   incrementDailyUploadCount,
+  stripMirrorTitleSuffix,
+  isRecordingEnded,
+  isFreshUploadingMarker,
+  nextProcessingFailureState,
+  isTerminalProcessingFailure,
+  timestampToMs,
+  SESSION_GRACE_MINUTES,
+  MAX_PROCESSING_ATTEMPTS,
+  MAX_UPLOAD_REQUEST_ATTEMPTS,
+  UPLOADING_STALE_MS,
+  markYoutubeUploadRequestTerminal,
+  recordYoutubeUploadRequestAttempt,
   resolveMirrorProvider
 };
 
@@ -282,7 +306,7 @@ function log(...args) {
  * `timestamps` may carry Firestore server-timestamp sentinels at runtime
  * (default: ISO strings, so the shape stays unit-testable).
  */
-export function buildMirrorDoc({ ownerUid, recording, youtubeVideoId, part, playlistTitle, status = 'complete', timestamps = undefined }) {
+export function buildMirrorDoc({ ownerUid, recording, youtubeVideoId, part, playlistTitle, status = 'complete', timestamps = undefined, processingAttempts = undefined }) {
   const now = new Date().toISOString();
   const url = `https://www.youtube.com/watch?v=${youtubeVideoId}`;
   return {
@@ -291,6 +315,9 @@ export function buildMirrorDoc({ ownerUid, recording, youtubeVideoId, part, play
     youtubeVideoId,
     youtubeUrl: url,
     title: buildVideoTitle(recording, part),
+    // S7-7: raw Grain title stored separately so the seed never has to
+    // re-parse the decorated title above.
+    grainTitle: stripMirrorTitleSuffix(recording.grainTitle || recording.title || ''),
     part,
     playlistTitle: playlistTitle || '',
     startDatetime: recording.startDatetime || '',
@@ -303,6 +330,7 @@ export function buildMirrorDoc({ ownerUid, recording, youtubeVideoId, part, play
         url,
         playlistTitle: playlistTitle || '',
         status,
+        ...(typeof processingAttempts === 'number' ? { processingAttempts } : {}),
         createdAt: timestamps?.createdAt ?? now,
         updatedAt: timestamps?.updatedAt ?? now
       }
@@ -324,6 +352,43 @@ export function buildMirrorCompletionUpdate({ playlistTitle, updatedAt }) {
       }
     },
     updatedAt: updatedAt ?? new Date().toISOString()
+  };
+}
+
+/**
+ * S7-17: 'uploading' marker written BEFORE a fresh upload starts, so a
+ * crash between videos.insert and the 'uploaded' write is visible and
+ * a concurrent run defers instead of double-uploading. Stale provider
+ * ids are blanked (merge would otherwise keep the old videoId). A
+ * stale marker (>UPLOADING_STALE_MS) is retried by the flow — the
+ * video id of a crashed insert is unknowable, so that retry can still
+ * duplicate; the marker bounds it to a logged, visible event.
+ */
+export function buildYoutubeUploadingMarker(recording, nowIso = new Date().toISOString()) {
+  return {
+    ownerUid: OWNER_UID,
+    grainRecordingId: recording.id,
+    youtubeVideoId: '',
+    youtubeUrl: '',
+    title: buildVideoTitle(recording, recording.part || 1),
+    grainTitle: stripMirrorTitleSuffix(recording.grainTitle || recording.title || ''),
+    part: recording.part || 1,
+    startDatetime: recording.startDatetime || '',
+    endDatetime: recording.endDatetime || '',
+    durationSeconds: recording.durationSeconds || 0,
+    mediaType: recording.mediaType || 'video',
+    status: 'uploading',
+    providers: {
+      youtube: {
+        videoId: '',
+        url: '',
+        playlistTitle: recording.groupName || '',
+        status: 'uploading',
+        uploadStartedAt: nowIso,
+        updatedAt: nowIso
+      }
+    },
+    updatedAt: nowIso
   };
 }
 
@@ -381,19 +446,27 @@ export function selectSeededRecordings(
     if (!Number.isFinite(startMs) || startMs < cutoffMs) continue;
     if (isRemovedMirrorDoc(data)) {
       if (!hasMirrorProviderArtifact(data)) continue;
-    } else if (isCompleteMirror(data) && isCompleteDmMirror(data)) {
+    } else if (
+      (isCompleteMirror(data) || isTerminalProcessingFailure(data.providers?.youtube)) &&
+      (isCompleteDmMirror(data) || isTerminalProcessingFailure(data.providers?.dailymotion))
+    ) {
+      // S7-10: done or terminally failed on both providers — never re-seed.
       continue;
     }
     const part = Number.isInteger(data.part) && data.part >= 1 ? data.part : undefined;
     out.push({
       id,
-      title: String(data.title || '').trim(),
+      // S7-7: prefer the stored raw Grain title; strip the decorated
+      // suffix from legacy docs that only carry the decorated title.
+      title: stripMirrorTitleSuffix(String(data.grainTitle || data.title || '')),
+      grainTitle: stripMirrorTitleSuffix(String(data.grainTitle || data.title || '')),
+      endDatetime: String(data.endDatetime || '').trim(),
       startDatetime: String(data.startDatetime || '').trim(),
       durationSeconds: typeof data.durationSeconds === 'number' ? data.durationSeconds : 0,
       mediaType:
         typeof data.mediaType === 'string' && data.mediaType ? data.mediaType : 'video',
       ...(part !== undefined ? { part } : {}),
-      groupName: parseGroupNameFromTitle(String(data.title || ''))
+      groupName: parseGroupNameFromTitle(String(data.grainTitle || data.title || ''))
     });
   }
   return sortOldestFirst(out);
@@ -447,8 +520,9 @@ export async function maybeLoadSeededRecordings(
  * honouring a request needs no extra Grain list call; the download
  * itself still goes through Grain by id.
  */
-export function selectYoutubeUploadRequests(requestDocs, { ownerUid = OWNER_UID } = {}) {
-  const out = [];
+export function partitionYoutubeUploadRequests(requestDocs, { ownerUid = OWNER_UID, nowMs = Date.now() } = {}) {
+  const live = [];
+  const expired = [];
   const seen = new Set();
   for (const entry of requestDocs || []) {
     const id = String(entry?.id || '').trim();
@@ -459,15 +533,44 @@ export function selectYoutubeUploadRequests(requestDocs, { ownerUid = OWNER_UID 
     if (data.ownerUid !== ownerUid) continue;
     if (String(data.grainRecordingId || '').trim() !== id) continue;
     seen.add(id);
-    out.push({
+    const startMs = Date.parse(String(data.startDatetime || ''));
+    const attempts = typeof data.attempts === 'number' ? data.attempts : 0;
+    // S7-8: a request whose recording aged past Grain's 30-day
+    // retention, or that genuinely failed MAX times, is terminal —
+    // the runner marks it 'expired' so it stops poisoning every run.
+    if (Number.isFinite(startMs) && nowMs - startMs > MIRROR_SEED_WINDOW_DAYS * 24 * 3600_000) {
+      expired.push({ id, reason: 'grain-retention-expired' });
+      continue;
+    }
+    if (attempts >= MAX_UPLOAD_REQUEST_ATTEMPTS) {
+      expired.push({ id, reason: 'attempts-exhausted' });
+      continue;
+    }
+    live.push({
       id,
-      title: String(data.title || '').trim(),
+      title: stripMirrorTitleSuffix(String(data.grainTitle || data.title || '')),
+      grainTitle: stripMirrorTitleSuffix(String(data.grainTitle || data.title || '')),
+      endDatetime: String(data.endDatetime || '').trim(),
       startDatetime: String(data.startDatetime || '').trim(),
       durationSeconds: typeof data.durationSeconds === 'number' ? data.durationSeconds : 0,
-      mediaType: 'video'
+      mediaType: 'video',
+      attempts,
+      requestedAtMs: timestampToMs(data.requestedAt)
     });
   }
-  return sortOldestFirst(out);
+  // S7-8: oldest request first (requestedAt), start time as tiebreak —
+  // the unordered Firestore window no longer decides priority.
+  live.sort((a, b) => {
+    const ra = Number.isFinite(a.requestedAtMs) ? a.requestedAtMs : Number.MAX_SAFE_INTEGER;
+    const rb = Number.isFinite(b.requestedAtMs) ? b.requestedAtMs : Number.MAX_SAFE_INTEGER;
+    if (ra !== rb) return ra - rb;
+    return Date.parse(a.startDatetime || '') - Date.parse(b.startDatetime || '');
+  });
+  return { live, expired };
+}
+
+export function selectYoutubeUploadRequests(requestDocs, options = {}) {
+  return partitionYoutubeUploadRequests(requestDocs, options).live;
 }
 
 /**
@@ -479,25 +582,32 @@ export function selectYoutubeUploadRequests(requestDocs, { ownerUid = OWNER_UID 
  * `explicitYoutubeOnly` marks recordings whose ONLY reason to be in
  * this run is the request, so a Dailymotion-provider run does not
  * also upload them to Dailymotion unasked.
+ * S7-14: explicit requests go FIRST (in requestedAt order), ahead of
+ * the oldest-first backlog, so "upload now" is honoured inside the
+ * daily budget instead of waiting days behind a Fri/Sat backlog.
+ * The dispatcher re-sorts the Dailymotion queue oldest-first.
  */
 export function applyYoutubeUploadRequests(withParts, requestedRecordings) {
   const requestedIds = new Set((requestedRecordings || []).map((r) => r.id));
   if (requestedIds.size === 0) return withParts;
-  const queuedIds = new Set(withParts.map((r) => r.id));
-  const merged = withParts.map((rec) =>
-    requestedIds.has(rec.id) ? { ...rec, explicitYoutubeRequest: true } : rec
-  );
+  const queuedById = new Map(withParts.map((rec) => [rec.id, rec]));
+  const explicit = [];
   for (const rec of requestedRecordings || []) {
-    if (queuedIds.has(rec.id)) continue;
-    merged.push({ ...rec, explicitYoutubeRequest: true, explicitYoutubeOnly: true });
+    const queued = queuedById.get(rec.id);
+    explicit.push(
+      queued
+        ? { ...queued, explicitYoutubeRequest: true, attempts: rec.attempts }
+        : { ...rec, explicitYoutubeRequest: true, explicitYoutubeOnly: true }
+    );
   }
-  const sorted = sortOldestFirst(merged);
-  return sorted.map((rec) => ({
+  const rest = sortOldestFirst(withParts.filter((rec) => !requestedIds.has(rec.id)));
+  const merged = [...explicit, ...rest];
+  return merged.map((rec) => ({
     ...rec,
     part:
       Number.isInteger(rec.part) && rec.part >= 1
         ? rec.part
-        : detectPart(rec, findSiblings(rec, sorted)),
+        : detectPart(rec, findSiblings(rec, merged)),
     groupName: rec.groupName || parseGroupNameFromTitle(rec.title)
   }));
 }
@@ -1053,6 +1163,20 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
         outcomes[rec.id] = 'already-complete';
         continue;
       }
+      // S7-10: terminal processing failure — stop burning the daily cap.
+      if (isTerminalProcessingFailure(mirror?.providers?.youtube)) {
+        log(`Skipping ${rec.id} ("${rec.title}" part ${rec.part}) — YouTube processing failed ${mirror.providers.youtube.processingAttempts} time(s), terminal`);
+        failed++;
+        outcomes[rec.id] = 'failed';
+        continue;
+      }
+      // S7-17: a fresh 'uploading' marker means another run may own it.
+      if (isFreshUploadingMarker(mirror?.providers?.youtube)) {
+        log(`Deferring ${rec.id} ("${rec.title}" part ${rec.part}) — upload already in progress (marker)`);
+        deferred++;
+        outcomes[rec.id] = 'deferred';
+        continue;
+      }
 
       let videoId = null;
       if (mirror?.status === 'uploaded' && typeof mirror.youtubeVideoId === 'string' && mirror.youtubeVideoId) {
@@ -1067,11 +1191,25 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
           outcomes[rec.id] = 'deferred';
           continue;
         } else {
-          // H18 (2026-12-06): remove ONLY the stale YouTube entry — a
-          // whole-doc delete would also destroy a complete Dailymotion
-          // entry on the same mirror doc.
-          log(`Stale mirror for ${rec.id} (YouTube video ${state}) — removing YouTube entry and re-uploading`);
-          await deleteYoutubeProviderEntry(db, FieldValue, rec.id);
+          // S7-10: record the processing failure on the entry (attempts
+          // persist; terminal at the cap) instead of deleting it and
+          // re-uploading forever. Other providers' entries survive —
+          // merge write, YouTube fields only (H18).
+          const failure = nextProcessingFailureState(mirror?.providers?.youtube);
+          log(`Stale mirror for ${rec.id} (YouTube video ${state}) — processing failure ${failure.processingAttempts}/${MAX_PROCESSING_ATTEMPTS}${isTerminalProcessingFailure(failure) ? ' (terminal)' : ', re-uploading'}`);
+          await writeMirror(db, rec.id, {
+            status: 'failed',
+            youtubeVideoId: '',
+            youtubeUrl: '',
+            providers: { youtube: { ...failure, videoId: '', url: '' } },
+            updatedAt: FieldValue.serverTimestamp()
+          });
+          if (isTerminalProcessingFailure(failure)) {
+            failed++;
+            outcomes[rec.id] = 'failed';
+            continue;
+          }
+          rec.processingAttempts = failure.processingAttempts;
         }
       } else if (mirror?.providers?.youtube?.status === 'uploaded' && typeof mirror.providers.youtube.videoId === 'string' && mirror.providers.youtube.videoId) {
         // Resume (nested doc v2 shape): same rule as the legacy flat shape.
@@ -1085,15 +1223,37 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
           outcomes[rec.id] = 'deferred';
           continue;
         } else {
-          // H18 (2026-12-06): remove ONLY the stale YouTube entry — a
-          // whole-doc delete would also destroy a complete Dailymotion
-          // entry on the same mirror doc.
-          log(`Stale mirror for ${rec.id} (YouTube video ${state}) — removing YouTube entry and re-uploading`);
-          await deleteYoutubeProviderEntry(db, FieldValue, rec.id);
+          // S7-10: record the processing failure on the entry (attempts
+          // persist; terminal at the cap) instead of deleting it and
+          // re-uploading forever. Other providers' entries survive —
+          // merge write, YouTube fields only (H18).
+          const failure = nextProcessingFailureState(mirror?.providers?.youtube);
+          log(`Stale mirror for ${rec.id} (YouTube video ${state}) — processing failure ${failure.processingAttempts}/${MAX_PROCESSING_ATTEMPTS}${isTerminalProcessingFailure(failure) ? ' (terminal)' : ', re-uploading'}`);
+          await writeMirror(db, rec.id, {
+            status: 'failed',
+            youtubeVideoId: '',
+            youtubeUrl: '',
+            providers: { youtube: { ...failure, videoId: '', url: '' } },
+            updatedAt: FieldValue.serverTimestamp()
+          });
+          if (isTerminalProcessingFailure(failure)) {
+            failed++;
+            outcomes[rec.id] = 'failed';
+            continue;
+          }
+          rec.processingAttempts = failure.processingAttempts;
         }
       }
 
       if (!videoId) {
+        // S7-16: never mirror a session that has not ended (+grace) —
+        // a partial file marked complete would never be re-uploaded.
+        if (!isRecordingEnded(rec)) {
+          log(`Deferring ${rec.id} ("${rec.title}" part ${rec.part}) — session not ended yet`);
+          deferred++;
+          outcomes[rec.id] = 'deferred';
+          continue;
+        }
         // Fresh upload: budget check first (oldest-first, multi-day drain).
         if (remainingToday() <= 0) {
           log(`Daily upload budget reached (${budget}/day${dailyStateOk ? '' : ', per-run fallback'}) — ` +
@@ -1102,6 +1262,8 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
           deferRemaining(idx);
           break;
         }
+        // S7-17: claim the upload before downloading/inserting.
+        await writeMirror(db, rec.id, buildYoutubeUploadingMarker(rec));
         tmpPath = path.join(os.tmpdir(), `grain-mirror-${rec.id}.mp4`);
         const bytes = await downloadRecording(token, rec.id, tmpPath);
         log(`Downloaded ${rec.id} ("${rec.title}" part ${rec.part}): ${(bytes / 1_000_000).toFixed(1)} MB`);
@@ -1132,6 +1294,7 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
             part: rec.part,
             playlistTitle: rec.groupName,
             status: 'uploaded',
+            processingAttempts: rec.processingAttempts ?? mirror?.providers?.youtube?.processingAttempts,
             timestamps: {
               createdAt: FieldValue.serverTimestamp(),
               updatedAt: FieldValue.serverTimestamp()
@@ -1343,9 +1506,22 @@ async function main() {
   // requests simply stay pending for the next one. Single-recording
   // mode honours only a request for the dispatched recording.
   let youtubeRequestIds = [];
+  let requestedRecordings = [];
   try {
     const requestDocs = await listPendingYoutubeUploadRequests(db);
-    let requested = selectYoutubeUploadRequests(requestDocs, { ownerUid: OWNER_UID });
+    const partitioned = partitionYoutubeUploadRequests(requestDocs, { ownerUid: OWNER_UID });
+    // S7-8: terminally expire poison requests (past Grain retention /
+    // attempts exhausted) so they stop filling the pending window.
+    for (const exp of partitioned.expired) {
+      try {
+        await markYoutubeUploadRequestTerminal(db, FieldValue, exp.id, 'expired', exp.reason);
+        log(`Explicit YouTube upload request expired for ${exp.id} (${exp.reason})`);
+      } catch (err) {
+        log(`WARNING: could not expire YouTube upload request for ${exp.id} (${sanitizeLogText(err?.message || String(err))})`);
+      }
+    }
+    let requested = partitioned.live;
+    requestedRecordings = requested;
     if (args.recordingId) {
       requested = requested.filter((r) => r.id === args.recordingId);
     }
@@ -1421,6 +1597,17 @@ async function main() {
         if (consumed.length > 0) {
           log(`Explicit YouTube upload request(s) done: ${consumed.length}`);
         }
+        // S7-8: count genuine failures toward the attempt cap;
+        // cap/auth deferrals stay free.
+        for (const id of keepPending) {
+          if (ytResult.outcomes[id] !== 'failed') continue;
+          const reqRec = requestedRecordings.find((r) => r.id === id);
+          try {
+            await recordYoutubeUploadRequestAttempt(db, FieldValue, id, (reqRec?.attempts || 0) + 1);
+          } catch (err) {
+            log(`WARNING: could not record upload-request attempt for ${id} (${sanitizeLogText(err?.message || String(err))})`);
+          }
+        }
         if (keepPending.length > 0) {
           log(`Explicit YouTube upload request(s) still pending: ${keepPending.length} (deferred/failed — retry next run)`);
         }
@@ -1440,10 +1627,13 @@ async function main() {
         grainToken: token,
         // Recordings queued ONLY by an explicit YouTube request are
         // not uploaded to Dailymotion unasked.
-        recordings:
+        // S7-14: explicit-first ordering is a YouTube priority; the
+        // Dailymotion queue stays oldest-first.
+        recordings: sortOldestFirst(
           provider === 'both'
             ? withParts
-            : withParts.filter((r) => !r.explicitYoutubeOnly),
+            : withParts.filter((r) => !r.explicitYoutubeOnly)
+        ),
         countBudget: dmBudgets.count,
         secondsBudget: dmBudgets.seconds,
         processTimeoutMs: dmProcessTimeoutMs

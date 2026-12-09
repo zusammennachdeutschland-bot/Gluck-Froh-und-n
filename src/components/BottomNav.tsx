@@ -248,12 +248,12 @@ export const BottomNav: React.FC = () => {
 
   return (
     <>
-      <div className="absolute bottom-[calc(1.25rem+env(safe-area-inset-bottom,0px))] left-2 sm:left-4 right-2 sm:right-4 z-40 max-w-lg mx-auto select-none pointer-events-none">
+      <div className="absolute bottom-[calc(1.25rem+env(safe-area-inset-bottom,0px))] left-1 sm:left-4 right-1 sm:right-4 z-40 max-w-lg mx-auto select-none pointer-events-none">
         <div className="relative w-full flex justify-center">
           {/* Floating Dock near-transparent pure glass container */}
           <div
             ref={dockRef}
-            className="w-full bg-white/[0.06] dark:bg-black/[0.12] backdrop-blur-[6px] backdrop-saturate-125 border border-white/30 dark:border-white/10 rounded-[26px] shadow-[0_8px_30px_0_rgba(0,0,0,0.04),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_8px_30px_0_rgba(0,0,0,0.25),inset_0_1px_1px_0_rgba(255,255,255,0.08)] px-1 sm:px-2 py-1.5 sm:py-2 flex items-center justify-center gap-0 sm:gap-0.5 pointer-events-auto relative overflow-hidden transition-colors duration-200"
+            className="w-full bg-white/[0.06] dark:bg-black/[0.12] backdrop-blur-[6px] backdrop-saturate-125 border border-white/30 dark:border-white/10 rounded-[26px] shadow-[0_8px_30px_0_rgba(0,0,0,0.04),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_8px_30px_0_rgba(0,0,0,0.25),inset_0_1px_1px_0_rgba(255,255,255,0.08)] px-0.5 sm:px-2 py-1.5 sm:py-2 flex items-center justify-center gap-0 sm:gap-0.5 pointer-events-auto relative overflow-hidden transition-colors duration-200"
             style={{ WebkitBackdropFilter: 'blur(6px) saturate(125%)' }}
           >
             {/* Liquid-glass pill: ONE shared pill that shifts between tabs */}
@@ -264,7 +264,7 @@ export const BottomNav: React.FC = () => {
             />
 
             {/* LEFT TABS */}
-            <div className="relative z-[2] flex items-center gap-0 sm:gap-0.5">
+            <div className="relative z-[2] flex flex-1 min-w-0 items-center gap-0 sm:gap-0.5">
               {leftTabs.map((tab) => {
                 const IconComponent = tab.icon;
                 const isActive = activeTab === tab.id;
@@ -277,7 +277,7 @@ export const BottomNav: React.FC = () => {
                       else tabButtonRefs.current.delete(tab.id);
                     }}
                     onClick={(e) => handleTabClick(tab.id, e.currentTarget)}
-                    className="relative flex items-center justify-center min-h-[44px] min-w-[44px] py-1.5 sm:py-2 px-1 sm:px-1.5 rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary shrink-0"
+                    className="relative flex flex-1 min-w-0 items-center justify-center min-h-[44px] py-1.5 sm:py-2 px-0 sm:px-1.5 rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                     style={{ WebkitTapHighlightColor: 'transparent' }}
                     title={tab.label}
                     aria-label={tab.label}
@@ -307,7 +307,7 @@ export const BottomNav: React.FC = () => {
             </div>
 
             {/* RIGHT TABS */}
-            <div className="relative z-[2] flex items-center gap-0 sm:gap-0.5">
+            <div className="relative z-[2] flex flex-1 min-w-0 items-center gap-0 sm:gap-0.5">
               {rightTabs.map((tab) => {
                 const IconComponent = tab.icon;
                 const isActive = activeTab === tab.id;
@@ -320,7 +320,7 @@ export const BottomNav: React.FC = () => {
                       else tabButtonRefs.current.delete(tab.id);
                     }}
                     onClick={(e) => handleTabClick(tab.id, e.currentTarget)}
-                    className="relative flex items-center justify-center min-h-[44px] min-w-[44px] py-1.5 sm:py-2 px-1 sm:px-1.5 rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary shrink-0"
+                    className="relative flex flex-1 min-w-0 items-center justify-center min-h-[44px] py-1.5 sm:py-2 px-0 sm:px-1.5 rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                     style={{ WebkitTapHighlightColor: 'transparent' }}
                     title={tab.label}
                     aria-label={tab.label}

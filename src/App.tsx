@@ -85,6 +85,7 @@ import {
   setPendingUpdateAlert,
   shouldRunUpdateCheck
 } from './shared/appUpdateAlert';
+import { inAppConfirm } from './shared/inAppDialog';
 import { LocalNotifications } from '@capacitor/local-notifications';
 
 function MainApp() {
@@ -668,11 +669,9 @@ function MainApp() {
       const backButtonListener = CapacitorApp.addListener('backButton', () => {
         try {
           const now = Date.now();
-          // Safeguard 1: Ignore any backButton events during the first 6 seconds after app mounting (prevents synthetic launch events from closing the app)
-          if (now - appMountTimeRef.current < 6000) {
-            console.log('[Android BackButton] Ignored during startup grace period.');
-            return;
-          }
+          // S7-76: no blanket startup ignore — back must close modals /
+          // step back immediately. Only the exit path below keeps a
+          // short guard against synthetic launch events.
 
           const {
             activeTab: currentActiveTab,
@@ -725,16 +724,19 @@ function MainApp() {
           } else if (backupOpen) {
             cb.setIsBackupModalOpen(false);
           } else {
-            // Inner screens (teach page, game modes, Settings category)
-            // step back inside their own view first — see backNavigation.ts.
-            // If a view handled the press, do nothing more.
-            if (requestBackStep()) {
+            // S7-69: a rendered modal/dialog overlay is topmost — close
+            // it before stepping back inside the view underneath, or the
+            // press navigates under a floating confirm. Overlays with no
+            // dismiss path are excluded by getDismissableOverlays, so
+            // this cannot swallow the press (F-P2-17).
+            if (dismissTopmostOverlay()) {
               return;
             }
 
-            // Check if any generic modal / dialog overlay is currently rendered in the DOM
-            if (dismissTopmostOverlay()) {
-              // Modal dismissal was handled, keep user on current view
+            // Inner screens (teach page, game modes, Settings category)
+            // step back inside their own view — see backNavigation.ts.
+            // If a view handled the press, do nothing more.
+            if (requestBackStep()) {
               return;
             }
 
@@ -742,6 +744,9 @@ function MainApp() {
               cb.setActiveTab('home');
               // Land at the top of Home, not at the previous tab's scroll depth.
               scrollMainToTop();
+            } else if (now - appMountTimeRef.current < 2000) {
+              // Synthetic launch-event guard, exit path only (S7-76).
+              return;
             } else {
               // Double tap within 2500ms (and minimum 400ms apart to filter instantaneous synthetic bursts) to minimize
               const delta = now - lastBackPressRef.current;
@@ -1003,26 +1008,24 @@ function isParentPortalLocation(): boolean {
 }
 
 // Dismiss only the topmost fixed overlay (the last dismissable `.fixed.inset-0`
-// in DOM order): first let component-level Escape handlers run, then click the
-// overlay's own close button if it has one. Returns true when a dismissable
-// overlay was present (Escape was dispatched to it and/or its close button
-// was clicked — the caller keeps the user on the current view either way).
-// Returns false when there is NO dismissable overlay: loading screens
-// (Suspense fallbacks) are NOT counted (2026-11-30 P1-9 — a loading screen
-// has no close button and no Escape handler, so counting it swallowed the
-// press silently instead of falling through to the next back step).
+// in DOM order) by clicking ITS OWN close button. S7-70: the old version
+// also broadcast a synthetic Escape to window/document first — every
+// stacked overlay with an Escape handler (e.g. group profile + student
+// profile on top of it) closed on ONE back press. Escape is now sent
+// only when the topmost overlay has no close button (the data-dismissable
+// opt-in for Escape-only overlays; see backNavigation.ts). Returns true
+// when a dismissable overlay was present. Loading screens are NOT counted
+// (2026-11-30 P1-9 — counting one swallowed the press silently).
 function dismissTopmostOverlay(): boolean {
   try {
     const topModal = getTopmostDismissableOverlay(document);
     if (!topModal) return false;
-    // Dispatch Escape event to trigger component-level escape handlers
-    const escapeEvent = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
-    window.dispatchEvent(escapeEvent);
-    document.dispatchEvent(escapeEvent);
-    // Also attempt to click the modal's close button if present
     const closeBtn = topModal.querySelector('button:has(svg.lucide-x), button[aria-label="Close"], button[title*="Close"], button[title*="Schließen"]') as HTMLButtonElement | null;
     if (closeBtn) {
       closeBtn.click();
+    } else {
+      const escapeEvent = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
+      window.dispatchEvent(escapeEvent);
     }
     return true;
   } catch {
@@ -1151,6 +1154,16 @@ export default function App() {
     }
   }, []);
 
+  // S7-75: portal/homework are Arabic RTL surfaces but never mount
+  // AppProvider (which sets lang/dir for the teacher app), so they kept
+  // index.html's lang="de" and screen readers pronounced Arabic as German.
+  useEffect(() => {
+    if (isHwRoute || isPortalRoute) {
+      document.documentElement.setAttribute('lang', 'ar');
+      document.documentElement.setAttribute('dir', 'rtl');
+    }
+  }, [isHwRoute, isPortalRoute]);
+
   useEffect(() => {
     if (isHwRoute || isPortalRoute) return;
     let isMounted = true;
@@ -1216,8 +1229,8 @@ export default function App() {
           </button>
 
           <button
-            onClick={() => {
-              if (window.confirm('هل تريد تصفير البيانات القديمة التالفة والبدء من جديد مع الاحتفاظ بنسخة طوارئ احتياطية؟')) {
+            onClick={async () => {
+              if (await inAppConfirm('هل تريد تصفير البيانات القديمة التالفة والبدء من جديد مع الاحتفاظ بنسخة طوارئ احتياطية؟')) {
                 clearAllLocalDataAndReset();
               }
             }}

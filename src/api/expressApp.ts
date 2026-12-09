@@ -56,10 +56,12 @@ import {
   getCompleteProviderUrls,
   getProviderMirror,
   isRecordingHostUrl,
-  loadRecordingMirrors,
+  loadRecordingMirrorStates,
+  stripRemovedRecordingEntry,
   resolveRecordingUrlWithMirror
 } from '../shared/recordingMirrorCore.js';
 import { parseMirrorSettings } from '../shared/mirrorSettingsCore.js';
+import { isHomeworkClosedByDate } from '../shared/homeworkDeadline.js';
 
 const app = express();
 // Trust exactly ONE proxy hop (the Vercel edge). With this, Express's req.ip
@@ -68,8 +70,39 @@ const app = express();
 // Never raise this: more trusted hops would let a spoofed XFF entry count
 // as the client again.
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+// S7-68: body size scoped by path. The old global 50mb parser ran
+// before every limiter/auth check, so an unauthenticated 50MB body was
+// fully parsed before any rejection. Public/portal/homework-submit
+// payloads are small (answers, tokens): 2mb is generous. Only the
+// authenticated bulk paths keep a large limit — workspace delta
+// legitimately carries up to 10M chars of chunks, teacher assignments
+// and published sets can embed set snapshots/media.
+const LARGE_BODY_PATHS = [
+  '/api/workspace/delta',
+  '/api/teacher/assignments',
+  '/api/homework/sets',
+  '/api/homework/submissions'
+];
+const smallJsonParser = express.json({ limit: '2mb' });
+const largeJsonParser = express.json({ limit: '25mb' });
+app.use((req, res, next) => {
+  const large = LARGE_BODY_PATHS.some(
+    (path) => req.path === path || req.path.startsWith(`${path}/`)
+  );
+  (large ? largeJsonParser : smallJsonParser)(req, res, next);
+});
+app.use(express.urlencoded({ limit: '1mb', extended: true }));
+// Clean JSON for parser rejections (413 oversize / 400 malformed)
+// instead of Express's default HTML error page.
+app.use((err: any, _req: any, res: any, next: any) => {
+  if (err?.type === 'entity.too.large' || err?.status === 413) {
+    return res.status(413).json({ success: false, error: 'Request body too large' });
+  }
+  if (err?.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+    return res.status(400).json({ success: false, error: 'Malformed JSON body' });
+  }
+  return next(err);
+});
 
 const allowedAppOrigins = new Set<string>(['https://localhost', 'capacitor://localhost', 'ionic://localhost']);
 
@@ -279,6 +312,67 @@ app.use('/api/parent', (req, res, next) => {
   next();
 });
 
+// S7-68: rate limits for /api/tts (per Firebase uid, checked in the
+// handler after verification) and /api/teacher/* (per IP here, before
+// auth work). Generous ceilings: TTS in games can fire per word
+// (240/min/uid), teacher sync/retract bursts stay far under 300/min/IP.
+const ttsRateLimitBuckets = new Map<string, number[]>();
+const teacherRateLimitBuckets = new Map<string, number[]>();
+let ttsRateLimitMaxRequests = 240;
+let teacherRateLimitMaxRequests = 300;
+const TTS_TEACHER_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+
+export function __setTtsRateLimitForTesting(maxRequests: number): void {
+  ttsRateLimitMaxRequests = Math.max(1, maxRequests);
+  ttsRateLimitBuckets.clear();
+}
+export function __setTeacherRateLimitForTesting(maxRequests: number): void {
+  teacherRateLimitMaxRequests = Math.max(1, maxRequests);
+  teacherRateLimitBuckets.clear();
+}
+
+function checkSlidingWindowLimit(
+  buckets: Map<string, number[]>,
+  bucketKey: string,
+  maxRequests: number
+): { allowed: boolean; retryAfterSeconds?: number } {
+  const now = Date.now();
+  const cutoff = now - TTS_TEACHER_RATE_LIMIT_WINDOW_MS;
+  evictStaleRateLimitBuckets(buckets, cutoff);
+  const existing = (buckets.get(bucketKey) || []).filter((ts) => ts > cutoff);
+  if (existing.length >= maxRequests) {
+    const oldest = existing[0] || now;
+    buckets.set(bucketKey, existing);
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(
+        1,
+        Math.ceil((oldest + TTS_TEACHER_RATE_LIMIT_WINDOW_MS - now) / 1000)
+      )
+    };
+  }
+  existing.push(now);
+  buckets.set(bucketKey, existing);
+  return { allowed: true };
+}
+
+app.use('/api/teacher', (req, res, next) => {
+  try {
+    const check = checkSlidingWindowLimit(
+      teacherRateLimitBuckets,
+      getHomeworkClientIp(req),
+      teacherRateLimitMaxRequests
+    );
+    if (!check.allowed) {
+      res.setHeader('Retry-After', String(check.retryAfterSeconds || 60));
+      return res.status(429).json({ success: false, error: 'Too many requests. Please wait a minute.' });
+    }
+  } catch (err) {
+    console.warn('Teacher rate limit check failed (failing open):', err);
+  }
+  next();
+});
+
 // MCP server for Muse / Gemini / Instinct (POST /api/mcp only; Bearer
 // token auth + its own 60/min/IP rate limit inside the handler).
 app.use('/api/mcp', handleMcpRequest);
@@ -387,6 +481,18 @@ app.get('/api/tts', async (req, res) => {
     });
   }
 
+  // S7-68: per-uid TTS cap (after auth, so the bucket is the account,
+  // not a shared NAT IP; 240/min keeps game pronunciation bursts fine).
+  const ttsRate = checkSlidingWindowLimit(
+    ttsRateLimitBuckets,
+    `tts:${verification.payload.sub}`,
+    ttsRateLimitMaxRequests
+  );
+  if (!ttsRate.allowed) {
+    res.setHeader('Retry-After', String(ttsRate.retryAfterSeconds || 60));
+    return res.status(429).json({ error: 'Too many TTS requests. Please wait a minute.' });
+  }
+
   try {
     const text = ((req.query.text as string) || '').trim();
     const lang = ((req.query.lang as string) || 'de').trim();
@@ -481,56 +587,9 @@ function isServerAssignmentOpen(hw: any): boolean {
   if (hw.deleted === true || hw.revoked === true) return false;
   if (hw.isActive === false) return false;
   if (hw.status === 'closed' || hw.status === 'deleted') return false;
-  const nowMs = Date.now();
-  const reopenedAt = typeof hw.manualReopenedAt === 'number' ? hw.manualReopenedAt : 0;
-
-  if (typeof hw.dueDate === 'string' && hw.dueDate.trim()) {
-    const rawDue = hw.dueDate.trim();
-    const ymdMatch = rawDue.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    let dueEndMs = NaN;
-    if (ymdMatch) {
-      const y = Number(ymdMatch[1]);
-      const m = Number(ymdMatch[2]);
-      const d = Number(ymdMatch[3]);
-      const dt = new Date(y, m - 1, d, 23, 59, 59, 999);
-      if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) {
-        dueEndMs = dt.getTime();
-      }
-    } else {
-      dueEndMs = Date.parse(rawDue);
-    }
-    if (Number.isFinite(dueEndMs)) {
-      const autoCloseAtMs = dueEndMs + 14 * 24 * 60 * 60 * 1000;
-      if (nowMs >= autoCloseAtMs && reopenedAt < autoCloseAtMs) {
-        return false;
-      }
-    }
-  }
-
-  // G3 (sixth-pass 2026-12-07): a date-only `YYYY-MM-DD` deadline is the
-  // WHOLE day — it closes at local end-of-day (23:59:59.999), exactly like
-  // the dueDate branch above. `Date.parse('YYYY-MM-DD')` is UTC midnight
-  // (02:00 Cairo), which used to lose the entire deadline day. Full ISO
-  // instants (legacy stored deadlines) still parse as-is.
-  if (typeof hw.deadline === 'string' && hw.deadline.trim()) {
-    const rawDeadline = hw.deadline.trim();
-    const ymdMatch = rawDeadline.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    let deadlineMs = NaN;
-    if (ymdMatch) {
-      const y = Number(ymdMatch[1]);
-      const m = Number(ymdMatch[2]);
-      const d = Number(ymdMatch[3]);
-      const dt = new Date(y, m - 1, d, 23, 59, 59, 999);
-      if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) {
-        deadlineMs = dt.getTime();
-      }
-    } else {
-      deadlineMs = Date.parse(rawDeadline);
-    }
-    if (Number.isFinite(deadlineMs) && nowMs > deadlineMs && reopenedAt < deadlineMs) {
-      return false;
-    }
-  }
+  // S7-34: shared rule — deadline is a hard close at Africa/Cairo
+  // end-of-day; dueDate keeps its 14-day grace. Client uses the same helper.
+  if (isHomeworkClosedByDate(hw)) return false;
   return true;
 }
 
@@ -1373,9 +1432,13 @@ app.all('/api/homework/submissions', async (req, res) => {
     // Score and rewards are computed ONLY from the server-verified responses:
     // the client's score / goldEarned / xpEarned / maxStreak are never trusted.
     const serverRewards = computeServerRewards(graded.verifiedResponses);
+    const routeIsInProgress = body.status === 'in_progress' && !body.completedAt;
+    const serverTotalQ = resolveHomeworkScoreDenominator(
+      targetHw, graded.verifiedResponses.length, body.totalQuestions, routeIsInProgress
+    );
     const serverPct =
-      graded.verifiedResponses.length > 0
-        ? Math.round((serverRewards.correctCount / graded.verifiedResponses.length) * 100)
+      serverTotalQ > 0
+        ? Math.round((serverRewards.correctCount / serverTotalQ) * 100)
         : 0;
     const cleanSub = {
       ...body,
@@ -1386,7 +1449,7 @@ app.all('/api/homework/submissions', async (req, res) => {
       groupId: check.normalizedGroupId,
       studentName: check.normalizedStudentName,
       responses: graded.verifiedResponses,
-      totalQuestions: graded.verifiedResponses.length,
+      totalQuestions: serverTotalQ,
       correctAnswersCount: serverRewards.correctCount,
       scorePercentage: serverPct,
       accuracyPercent: serverPct,
@@ -1897,8 +1960,8 @@ app.post('/api/parent/confirm-payment', async (req, res) => {
   }
   const targetStudentId = requestedStudentId || familyIds[0];
   // The snapshot is the source of the student name + the amount the parent
-  // saw. A missing snapshot still confirms (the link is valid) — the notice
-  // just carries an empty name and a 0 amount.
+  // saw. S7-22: no snapshot / nothing due now = no notice (the guard
+  // below) — a 0-amount notice must never be filed.
   let snapshot: Awaited<ReturnType<typeof getParentPortalSnapshot>> = null;
   try {
     snapshot = await getParentPortalSnapshot(targetStudentId);
@@ -1909,6 +1972,12 @@ app.post('/api/parent/confirm-payment', async (req, res) => {
   const studentName = String(snapshot?.student?.name || '');
   const amountDue = Number(snapshot?.payment?.amountDue) || 0;
   const paymentStatus = String(snapshot?.payment?.status || 'pending');
+  if (!canParentConfirmPayment(snapshot?.payment)) {
+    return res.status(409).json({
+      success: false,
+      error: 'لا يوجد مبلغ مستحق الآن — التأكيد لم يُرسَل.'
+    });
+  }
   try {
     const db = getAuthoritativeFirestore();
     // Idempotent: one unhandled notice per student. A repeat tap (or a
@@ -2069,6 +2138,30 @@ app.post('/api/teacher/recordings/:grainId/retract', async (req, res) => {
     });
   }
   const ownerUid = verification.payload.sub;
+  // S7-66: retract is teacher-only. Any signed-in Firebase account
+  // could otherwise pre-create a `removed` mirror doc under its own
+  // uid, permanently blocking the teacher's upload (runner honours
+  // removed; teacher's own retract then 403s on the foreign owner).
+  // Teacher uid = MCP_TEACHER_UID/TEACHER_UID env, else the uid the
+  // mirror runners hardcode as OWNER_UID. Enforced whenever the env
+  // is set and always in production/Vercel; a bare local dev server
+  // without the env keeps the old any-authenticated behaviour so
+  // local testing is not silently broken.
+  const teacherUid =
+    String(process.env.MCP_TEACHER_UID || '').trim() ||
+    String(process.env.TEACHER_UID || '').trim() ||
+    'oGDnAuh9HMYRklNcfTmlGpkyT3r1';
+  const enforceTeacherOnly =
+    Boolean(String(process.env.MCP_TEACHER_UID || process.env.TEACHER_UID || '').trim()) ||
+    process.env.NODE_ENV === 'production' ||
+    process.env.VERCEL === '1' ||
+    Boolean(process.env.VERCEL_ENV);
+  if (enforceTeacherOnly && ownerUid !== teacherUid) {
+    return res.status(403).json({
+      success: false,
+      error: 'Forbidden: only the teacher account can retract recording mirrors'
+    });
+  }
   const grainId = String(req.params.grainId || '').trim();
   if (!grainId || grainId.length > 256) {
     return res.status(400).json({ success: false, error: 'Recording id is required' });
@@ -2159,6 +2252,109 @@ export function sanitizePortalLinkedRecording(raw: unknown): HomeworkLinkedRecor
   return out;
 }
 
+/**
+ * S7-22 (seventh-pass 2026-12-09): server-side "I paid" guard. The page
+ * hides the button when nothing is due, but a stale page / direct POST
+ * with a valid token filed notices for 0-amount, paid, exempted and
+ * not-yet-due cycles. A notice is allowed ONLY for a real amount due
+ * NOW: amountDue > 0, status neither paid nor exempted, and cycleDue
+ * not false (absent cycleDue = old snapshot, derived like the DTO).
+ * No snapshot at all = nothing due = reject.
+ */
+export function canParentConfirmPayment(
+  payment: { status?: unknown; amountDue?: unknown; cycleDue?: unknown } | null | undefined
+): boolean {
+  if (!payment) return false;
+  const amountDue = Number(payment.amountDue);
+  if (!Number.isFinite(amountDue) || amountDue <= 0) return false;
+  const status = String(payment.status || 'pending');
+  if (status === 'paid' || status === 'exempted') return false;
+  if (payment.cycleDue === false) return false;
+  return true;
+}
+
+/**
+ * S7-26 (seventh-pass 2026-12-09): stable opaque course guest key.
+ * The course profile key used to be the raw studentId (family link) or
+ * a hash of the portal token (solo link), so one child had two course
+ * profiles and rotating the token orphaned the solo one. The server now
+ * derives ONE key per student from ownerUid + studentId: identical via
+ * solo link, family link and after token rotation, and a SHA-256 digest
+ * reveals neither id (reversing it needs guessing both random ids) and
+ * never the token. Migration: course progress saved locally on the
+ * course origin under the OLD keys (studentId / token-hash) cannot be
+ * moved by the portal (different origin storage) — it stays under the
+ * old profile; every visit from now on lands on this one stable key.
+ */
+export function derivePortalCourseGuestKey(ownerUid: string, studentId: string): string {
+  const digest = crypto
+    .createHash('sha256')
+    .update(`gluck-course-guest-v1:${String(ownerUid || '')}:${String(studentId || '')}`, 'utf8')
+    .digest('hex');
+  return `s${digest.slice(0, 32)}`;
+}
+
+/**
+ * S7-20 (seventh-pass 2026-12-09): a live group assignment with a
+ * recorded roster is visible ONLY to rostered students — matching
+ * groupId alone leaked a 2-of-6 assignment to the other parents (who
+ * then hit the submission 403). An empty/absent roster is a legacy
+ * whole-group assignment and stays visible to the group.
+ */
+export function isLiveAssignmentVisibleToPortalStudent(a: any, studentId: string): boolean {
+  const roster = Array.isArray(a?.assignedStudents) ? a.assignedStudents : [];
+  const ids = roster.map((st: any) => String(st?.id || '').trim()).filter(Boolean);
+  if (ids.length === 0) return true;
+  return ids.includes(String(studentId || '').trim());
+}
+
+/**
+ * S7-25 (seventh-pass 2026-12-09): a live unlinked assignment reads
+ * "upcoming" only while it is recent or its deadline is still ahead;
+ * a months-old undone assignment is pending, not upcoming.
+ */
+export function isLiveHomeworkUpcoming(a: any, now: Date = new Date()): boolean {
+  const deadlineRaw = a?.deadline ? String(a.deadline) : a?.dueDate ? String(a.dueDate) : '';
+  const deadlineMs = deadlineRaw ? Date.parse(deadlineRaw) : Number.NaN;
+  if (Number.isFinite(deadlineMs) && deadlineMs >= now.getTime() - 24 * 60 * 60 * 1000) return true;
+  const createdMs = a?.createdAt ? Date.parse(String(a.createdAt)) : Number.NaN;
+  if (!Number.isFinite(createdMs)) return true;
+  return now.getTime() - createdMs <= 30 * 24 * 60 * 60 * 1000;
+}
+
+/** S7-25: newest-first homework rows, capped — the header done/total
+ * ratio is computed from this same capped set on the page. */
+export function capPortalHomeworkRows<T extends { date: string | null }>(rows: T[]): T[] {
+  return [...rows]
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
+    .slice(0, 10);
+}
+
+/** S7-27: non-negative integer counter from a possibly corrupt snapshot. */
+export function clampPortalCount(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+/** S7-27: teacher grade is 0-10 or nothing (99/10 never renders). */
+export function sanitizePortalGrade(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 10
+    ? value
+    : null;
+}
+
+/** S7-27: score percent clamped to 0-100; unusable values stay null. */
+export function clampPortalPercent(value: unknown): number | null {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : null;
+}
+
+/** S7-27: provider/recording URLs leave the server only as http(s). */
+export function sanitizePortalHttpUrl(value: unknown): string {
+  const url = typeof value === 'string' ? value.trim() : '';
+  return /^https?:\/\//i.test(url) ? url : '';
+}
+
 async function buildParentPortalDto(studentId: string, ownerUid: string): Promise<ParentPortalDto> {
   const snapshot = await getParentPortalSnapshot(studentId);
   // snapshot == null returns a DTO with empty fields, NOT a 404: the link is
@@ -2168,6 +2364,9 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
   // report, and stamping "now" here would show today's date for data
   // that was never published. The page treats the empty stamp as stale.
   dto.lastUpdatedAt = '';
+  // S7-26: one stable opaque course guest key per student (see
+  // derivePortalCourseGuestKey) — solo/family/rotated links agree.
+  dto.courseGuestKey = derivePortalCourseGuestKey(ownerUid, studentId);
 
   if (snapshot) {
     // A6/A10 (sixth-pass 2026-12-07): grade was already published in the
@@ -2184,10 +2383,10 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     };
     const att = snapshot.attendance || ({} as any);
     dto.attendance = {
-      present: Number(att.present) || 0,
-      absent: Number(att.absent) || 0,
-      late: Number(att.late) || 0,
-      cancelled: Number(att.cancelled) || 0,
+      present: clampPortalCount(att.present),
+      absent: clampPortalCount(att.absent),
+      late: clampPortalCount(att.late),
+      cancelled: clampPortalCount(att.cancelled),
       // A7 (sixth-pass 2026-12-07): attendance cap 10 → 20, matching the
       // publisher and the rules (attendance.last ≤ 20).
       last: Array.isArray(att.last)
@@ -2216,7 +2415,9 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     // cycleDue is trusted verbatim (the publisher is the source of
     // truth); only its absence falls back to the derivation above.
     const dtoPaymentStatus = String(snapshot.payment?.status || 'pending');
-    const dtoPaymentAmountDue = Number(snapshot.payment?.amountDue) || 0;
+    const rawAmountDue = Number(snapshot.payment?.amountDue);
+    const dtoPaymentAmountDue =
+      Number.isFinite(rawAmountDue) && rawAmountDue > 0 ? rawAmountDue : 0;
     const dtoPaymentDueTiming =
       snapshot.payment?.dueTiming === 'upfront' ? 'upfront' : 'on_completion';
     const dtoPaymentCycleDue =
@@ -2259,7 +2460,10 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     const snapAny: any = snapshot as any;
     dto.cycle =
       snapAny.cycle && Number.isFinite(Number(snapAny.cycle.current)) && Number.isFinite(Number(snapAny.cycle.total)) && Number(snapAny.cycle.current) >= 1 && Number(snapAny.cycle.total) >= 1
-        ? { current: Number(snapAny.cycle.current), total: Number(snapAny.cycle.total) }
+        ? {
+            current: clampPortalCount(snapAny.cycle.current),
+            total: clampPortalCount(snapAny.cycle.total)
+          }
         : null;
     const cleanGrades = (rows: any, cap: number) =>
       (Array.isArray(rows) ? rows : [])
@@ -2370,12 +2574,12 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       .map((r: any) => ({
         date: String(r?.date || ''),
         title: String(r?.title || ''),
-        url: String(r?.url || ''),
-        grainUrl: String(r?.grainUrl || ''),
-        youtubeUrl: String(r?.youtubeUrl || ''),
-        dailymotionUrl: String(r?.dailymotionUrl || ''),
-        dailymotionEmbedUrl: String(r?.dailymotionEmbedUrl || ''),
-        telegramUrl: String(r?.telegramUrl || ''),
+        url: sanitizePortalHttpUrl(r?.url),
+        grainUrl: sanitizePortalHttpUrl(r?.grainUrl),
+        youtubeUrl: sanitizePortalHttpUrl(r?.youtubeUrl),
+        dailymotionUrl: sanitizePortalHttpUrl(r?.dailymotionUrl),
+        dailymotionEmbedUrl: sanitizePortalHttpUrl(r?.dailymotionEmbedUrl),
+        telegramUrl: sanitizePortalHttpUrl(r?.telegramUrl),
         grainRecordingId: String(r?.grainRecordingId || '')
       }))
       // A legacy snapshot may carry a homework/material link as the
@@ -2412,10 +2616,18 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     if (liveMirrorIds.length > 0) {
       try {
         const liveDb = getAuthoritativeFirestore();
-        const liveMirrors = await loadRecordingMirrors(liveMirrorIds, async (id) => {
+        // S7-9: distinguish removed from missing — a removed
+        // recording's stale snapshot provider links are withdrawn
+        // below instead of standing until the next republish.
+        const liveStates = await loadRecordingMirrorStates(liveMirrorIds, async (id) => {
           const mSnap = await liveDb.collection('recording_mirrors').doc(id).get();
           return mSnap.exists ? mSnap.data() : null;
         });
+        const liveMirrors = new Map(
+          [...liveStates.entries()]
+            .filter(([, st]) => st.kind === 'mirror')
+            .map(([id, st]) => [id, (st as { kind: 'mirror'; mirror: any }).mirror])
+        );
         // YouTube is the portal primary/default server (2026-12-09),
         // whatever mirror_settings says; other servers stay options.
         const livePrimary: 'youtube' | 'dailymotion' = 'youtube';
@@ -2429,6 +2641,10 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
         }
         for (const rec of dto.recordings as any[]) {
           const gid = String(rec.grainRecordingId || '');
+          if (gid && liveStates.get(gid)?.kind === 'removed') {
+            stripRemovedRecordingEntry(rec);
+            continue;
+          }
           const mirror = gid ? liveMirrors.get(gid) : undefined;
           if (!mirror) continue;
           const urls = getCompleteProviderUrls(mirror);
@@ -2454,6 +2670,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
           rec.dailymotionEmbedUrl =
             dm && livePlayerId ? buildDailymotionEmbedUrl(livePlayerId, dmPrivateId) : '';
         }
+        dto.recordings = (dto.recordings as any[]).filter((r) => r.url);
       } catch (err) {
         console.warn('Parent portal live-mirror overlay failed:', err);
       }
@@ -2476,7 +2693,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       deadline: row.deadline ? String(row.deadline) : null,
       done: row.done === true,
       upcoming: (row as any).upcoming === true && row.done !== true,
-      grade: typeof (row as any).grade === 'number' && Number.isFinite((row as any).grade) ? (row as any).grade : null,
+      grade: sanitizePortalGrade((row as any).grade),
       scorePercent: null,
       attempts: 0,
       completedAt: null,
@@ -2507,7 +2724,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       const tgSnap = await getAuthoritativeFirestore().collection('telegram_channels').doc(tgKey).get();
       if (!tgSnap.exists) continue;
       const tgData: any = tgSnap.data() || {};
-      const tgLink = String(tgData?.families?.[tgStudentId]?.inviteLink || '');
+      const tgLink = sanitizePortalHttpUrl(tgData?.families?.[tgStudentId]?.inviteLink);
       if (tgLink) { dto.telegramInviteLink = tgLink; break; }
     }
   } catch (err) {
@@ -2525,6 +2742,12 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     for (const a of groupAssignments) {
       const assignmentId = String(a?.id || '');
       if (!assignmentId) continue;
+      // S7-20: rostered assignment for other students only — skip it and
+      // drop any snapshot row linked to it (its entry link would 403).
+      if (!isLiveAssignmentVisibleToPortalStudent(a, studentId)) {
+        rowsByAssignmentId.delete(assignmentId);
+        continue;
+      }
       const existing = rowsByAssignmentId.get(assignmentId);
       const title = String(a?.title || existing?.title || 'Hausaufgabe');
       const deadline = a?.deadline
@@ -2550,7 +2773,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
           date: assignmentDatePart(a?.createdAt),
           deadline,
           done: false,
-          upcoming: true,
+          upcoming: isLiveHomeworkUpcoming(a),
           grade: null,
           scorePercent: null,
           attempts: 0,
@@ -2600,7 +2823,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
           : null;
     row.done = true;
     row.upcoming = false;
-    row.attempts = Math.max(row.attempts, Number(sub?.attemptNumber) || 1);
+    row.attempts = Math.max(row.attempts, clampPortalCount(sub?.attemptNumber) || 1);
     const completedAt = sub?.completedAt ? String(sub.completedAt) : null;
     // X-P2-1: submissions arrive newest-first, but scorePercent was
     // overwritten on every iteration, so it ended up as the OLDEST attempt's
@@ -2612,12 +2835,12 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     if (completedAt && (!row.completedAt || completedAt > row.completedAt)) {
       if (rawScore !== null && Number.isFinite(rawScore)) {
         row.completedAt = completedAt;
-        row.scorePercent = rawScore;
+        row.scorePercent = clampPortalPercent(rawScore);
       }
     } else if (!row.completedAt && !completedAt && row.scorePercent === null) {
       // Legacy completed submission with no completedAt: keep the first one
       // seen (newest-first order) so a score is shown at all.
-      row.scorePercent = rawScore !== null && Number.isFinite(rawScore) ? rawScore : null;
+      row.scorePercent = rawScore !== null ? clampPortalPercent(rawScore) : null;
     }
   }
 
@@ -2626,9 +2849,9 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
   // them — so the newest homework (a live assignment not yet in any
   // snapshot) sat last, hidden behind "show all" until the next publish
   // moved it into the snapshot. Date desc, undated rows last.
-  dto.homework = [...rowsByAssignmentId.values(), ...openRows].sort((a, b) =>
-    String(b.date || '').localeCompare(String(a.date || ''))
-  );
+  // S7-25: cap at the newest 10 — months of live assignments used to
+  // pile up under "show all" and inflate the header done/total ratio.
+  dto.homework = capPortalHomeworkRows([...rowsByAssignmentId.values(), ...openRows]);
 
   return dto;
 }
@@ -2883,6 +3106,57 @@ function computeServerRewards(verifiedResponses: any[]): {
   return { goldEarned: correctCount * 10, xpEarned: correctCount * 10, maxStreak, correctCount };
 }
 
+// S7-33: a completed (incl. early-finish/time-up) submission is scored
+// against the assignment's expected question total, never just the answered
+// count (1 correct of 40 answered-1 used to read 100%). The client's
+// declared total is only a fallback when the assignment carries no total;
+// it can lower the percentage, never raise it above the expected total.
+export function resolveHomeworkScoreDenominator(
+  targetHw: any,
+  answeredCount: number,
+  clientTotalQuestions: unknown,
+  isInProgress: boolean
+): number {
+  const answered = Math.max(0, Math.floor(Number(answeredCount) || 0));
+  const expected = Math.max(
+    Math.floor(Number(targetHw?.targetQuestionCount) || 0),
+    Math.floor(Number(targetHw?.questionCount) || 0)
+  );
+  const clientTotal = Math.max(0, Math.floor(Number(clientTotalQuestions) || 0));
+  if (isInProgress) return Math.max(answered, expected, clientTotal);
+  if (expected > 0) return Math.max(answered, expected);
+  return Math.max(answered, clientTotal);
+}
+export const __resolveHomeworkScoreDenominatorForTesting = resolveHomeworkScoreDenominator;
+
+// S7-28: derive the missing letter(s) from the set item + the indices the
+// player now records. Legacy in-flight checkpoints have no missingIndex for
+// missing_letter: that answer is unverifiable (client value kept, flagged
+// serverVerified:false) rather than systematically marked wrong.
+// missing_two_letters legacy correct answers record the full word, so the
+// full word / word-only / derived letters are all accepted there.
+function deriveMissingLetterAcceptedAnswers(
+  itemMatch: any,
+  r: any,
+  type: string
+): { verifiable: boolean; accepted: string[] } {
+  const german = String(itemMatch?.german || '').trim();
+  const wordOnly = german.replace(/^(der|die|das)\s+/i, '').trim();
+  const norm = (v: string) => v.trim().toLowerCase();
+  if (type.includes('missing_two')) {
+    const indices = Array.isArray(r?.missingIndices)
+      ? r.missingIndices.filter((i: any) => Number.isInteger(i) && i >= 0 && i < wordOnly.length)
+      : [];
+    const letters = indices.map((i: number) => wordOnly[i]).join('');
+    return { verifiable: Boolean(german), accepted: [letters, german, wordOnly].filter(Boolean).map(norm) };
+  }
+  const idx = r?.missingIndex;
+  if (Number.isInteger(idx) && idx >= 0 && idx < wordOnly.length) {
+    return { verifiable: true, accepted: [norm(wordOnly[idx])] };
+  }
+  return { verifiable: false, accepted: [] };
+}
+
 async function gradeServerHomeworkResponses(
   targetHw: any,
   responses: any[],
@@ -2943,8 +3217,32 @@ async function gradeServerHomeworkResponses(
     });
   };
 
+  // S7-31: duplicate questionIds in one submission count once (first wins);
+  // repeating a known-correct answer must not inflate score/points. A
+  // generous plausible cap (items x stages + verb slots + exercises) also
+  // bounds fabricated distinct ids without truncating legitimate quizzes
+  // whose stored questionCount is stale.
+  const seenQuestionIds = new Set<string>();
+  const dedupedResponses = (Array.isArray(responses) ? responses : []).filter((r: any) => {
+    const qid = r && typeof r === 'object' ? String(r.questionId || '').trim() : '';
+    if (!qid) return true;
+    if (seenQuestionIds.has(qid)) return false;
+    seenQuestionIds.add(qid);
+    return true;
+  });
+  const stageCount = Array.isArray(targetHw?.questionTypes) && targetHw.questionTypes.length > 0
+    ? new Set(targetHw.questionTypes).size : 7;
+  const plausibleCap = Math.max(
+    Math.floor(Number(targetHw?.targetQuestionCount) || 0),
+    Math.floor(Number(targetHw?.questionCount) || 0),
+    serverItems.length * (Math.max(1, stageCount) + 6) +
+      (Array.isArray(targetHw?.verbSnapshot) ? targetHw.verbSnapshot.length * 6 : 0) +
+      allExercises.length
+  );
+  const cappedResponses = plausibleCap > 0 ? dedupedResponses.slice(0, plausibleCap) : dedupedResponses;
+
   const verifiedResponses: any[] = [];
-  for (const r of responses) {
+  for (const r of cappedResponses) {
     if (!r || typeof r !== 'object') {
       verifiedResponses.push(r);
       continue;
@@ -3076,6 +3374,21 @@ async function gradeServerHomeworkResponses(
           verifiedResponses: []
         };
       }
+      if (type.includes('missing') || r.expectedField === 'missingLetterWord') {
+        const missing = deriveMissingLetterAcceptedAnswers(itemMatch, r, type || 'missing_letter');
+        if (missing.verifiable) {
+          const cleanedR = {
+            ...r,
+            isCorrect: missing.accepted.includes(studentAns.trim().toLowerCase()),
+            serverVerified: true
+          };
+          delete cleanedR.pendingServerGrading;
+          verifiedResponses.push(cleanedR);
+          continue;
+        }
+        // Legacy missing_letter without missingIndex: fall through to the
+        // unverified path (allowed under requireKnownQuestion below).
+      } else {
       const expected = deriveExpectedVocabAnswer(itemMatch, type, r.expectedField);
       if (expected !== undefined && expected !== null) {
         const isActuallyCorrect = studentAns.toLowerCase() === String(expected).trim().toLowerCase();
@@ -3086,6 +3399,7 @@ async function gradeServerHomeworkResponses(
       }
       // Item resolved but the question type is not verifiable from set data
       // (true_false, syllables): fall through to the unverified path below.
+      }
     }
 
     if (options?.requireKnownQuestion) {
@@ -3095,7 +3409,7 @@ async function gradeServerHomeworkResponses(
       // those would break legitimate homework that contains them, so they keep
       // the client's value flagged serverVerified: false below. Everything
       // else must resolve against the assignment snapshot.
-      const unverifiableType = type === 'true_false' || type === 'syllables';
+      const unverifiableType = type === 'true_false' || type === 'syllables' || type.includes('missing');
       const matchedExerciseWithoutKey = Boolean(matchedExercise);
       if (!unverifiableType && !matchedExerciseWithoutKey) {
         return {
@@ -3118,6 +3432,8 @@ async function gradeServerHomeworkResponses(
 
   return { valid: true, verifiedResponses };
 }
+
+export const __gradeServerHomeworkResponsesForTesting = gradeServerHomeworkResponses;
 
 app.post('/api/homework/check-answer', async (req, res) => {
   const body = req.body || {};
@@ -3213,6 +3529,8 @@ app.post('/api/homework/check-answer', async (req, res) => {
         questionType: body.questionType || body.type || 'grammar_exercise',
         grammarType: body.grammarType,
         expectedField: body.expectedField,
+        missingIndex: body.missingIndex,
+        missingIndices: body.missingIndices,
         selectedAnswer: studentAnswer
       }
     ],
@@ -3322,9 +3640,9 @@ app.post('/api/homework/submit', async (req, res) => {
 
   const isInProgress = body.status === 'in_progress' && !body.completedAt;
   const correctCount = verifiedResponses.filter((r: any) => r && r.isCorrect).length;
-  const totalQ = isInProgress
-    ? Math.max(verifiedResponses.length, Number(body.totalQuestions) || 0)
-    : verifiedResponses.length;
+  const totalQ = resolveHomeworkScoreDenominator(
+    targetHw, verifiedResponses.length, body.totalQuestions, isInProgress
+  );
   const pct = totalQ > 0 ? Math.round((correctCount / totalQ) * 100) : 0;
   const nowIso = new Date().toISOString();
   const hasExplicitStartedAt = typeof body.startedAt === 'string' && body.startedAt.trim().length > 0;

@@ -25,6 +25,7 @@ import {
   CLASS_UNIFICATION_RULES_AR, 
   CLASS_UNIFICATION_RULES_EN 
 } from '../utils/classNormalizer';
+import { inAppToast } from '../shared/inAppDialog';
 
 export const SchoolScheduleView: React.FC = () => {
   const { 
@@ -214,7 +215,7 @@ export const SchoolScheduleView: React.FC = () => {
   const handleSaveCustomSession = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!customClassName.trim()) {
-      alert(_t('يرجى إدخال اسم الفصل أو المجموعة', 'Please enter class or group name', 'Bitte Klassen-/Gruppennamen eingeben'));
+      inAppToast(_t('يرجى إدخال اسم الفصل أو المجموعة', 'Please enter class or group name', 'Bitte Klassen-/Gruppennamen eingeben'));
       return;
     }
 
@@ -347,7 +348,7 @@ export const SchoolScheduleView: React.FC = () => {
       setIsImportModalOpen(false);
     } catch (error: any) {
       console.error('[School Schedule Reset Error]:', error);
-      alert(_t(
+      inAppToast(_t(
         'تعذر إكمال مسح جدول المدرسة بالكامل. لم يتم تأكيد نجاح العملية، يرجى المحاولة مرة أخرى.',
         'Could not complete the full school schedule reset. Operation success not confirmed, please try again.',
         'Der Schulplan konnte nicht vollständig gelöscht werden. Erfolg der Aktion nicht bestätigt, bitte erneut versuchen.'

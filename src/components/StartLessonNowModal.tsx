@@ -363,7 +363,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
         onClick={(e) => e.stopPropagation()} 
         className="bg-surface border border-surface-border rounded-t-[28px] sm:rounded-2xl pb-safe-bottom sm:pb-0 mb-0 w-full max-w-xl shadow-2xl overflow-hidden animate-scale-up space-y-0"
       >
-        <div className="w-10 h-1 bg-surface-border rounded-full mx-auto mt-2.5 mb-1 sm:hidden shrink-0" />
+        <div data-sheet-handle className="w-10 h-1 bg-surface-border rounded-full mx-auto mt-2.5 mb-1 sm:hidden shrink-0" />
         
         {/* Header */}
         <div className="bg-surface border-b border-surface-border px-4 py-3 sm:px-5 sm:py-3.5 flex items-center justify-between text-text-main shrink-0">

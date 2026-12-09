@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw, Home, Wrench, Trash2 } from 'lucide-react';
 import { clearAllLocalDataAndReset, saveEmergencyBackup } from '../services/dataSanitizer';
+import { inAppConfirm } from '../shared/inAppDialog';
 
 interface Props {
   children: React.ReactNode;
@@ -48,7 +49,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
     const message = backup.saved
       ? 'هل تود تفريغ البيانات القديمة التالفة وإعادة تشغيل التطبيق بحالة نظيفة؟ (تم حفظ نسخة طوارئ — يمكن استعادتها من مركز النسخ الاحتياطي)'
       : 'هل تود تفريغ البيانات القديمة التالفة وإعادة تشغيل التطبيق بحالة نظيفة؟ (تعذّر حفظ نسخة الطوارئ — سيتم مسح البيانات نهائياً بلا نسخة)';
-    if (window.confirm(message)) {
+    if (await inAppConfirm(message)) {
       clearAllLocalDataAndReset();
     }
   };
