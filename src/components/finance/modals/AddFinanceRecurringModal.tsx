@@ -25,13 +25,16 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
   const [notificationsEnabled, setNotificationsEnabled] = useState(existingRecurring?.notificationsEnabled !== false);
 
   const handleSave = () => {
-    if (!name.trim() || !amount || !categoryId || !accountId) return;
+    // S8-134: amount must be a positive number — a negative recurring
+    // expense/income inverts every balance it touches.
+    const parsedAmount = parseFloat(amount);
+    if (!name.trim() || !(parsedAmount > 0) || !categoryId || !accountId) return;
 
     if (existingRecurring) {
       updateFinanceRecurring(existingRecurring.id, {
         name,
         type,
-        amount: parseFloat(amount),
+        amount: parsedAmount,
         categoryId,
         accountId,
         frequency,
@@ -45,7 +48,7 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
       addFinanceRecurring({
         name,
         type,
-        amount: parseFloat(amount),
+        amount: parsedAmount,
         categoryId,
         accountId,
         frequency,
@@ -224,7 +227,7 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
         <div className="p-4 border-t border-surface-border">
           <button 
             onClick={handleSave}
-            disabled={!name.trim() || !amount || !categoryId || !accountId}
+            disabled={!name.trim() || !(parseFloat(amount) > 0) || !categoryId || !accountId}
             className="w-full py-3 bg-primary hover:bg-primary-hover text-white rounded-xl font-bold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
           >
             <Save className="w-5 h-5" />

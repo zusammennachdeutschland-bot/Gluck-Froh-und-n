@@ -29,7 +29,7 @@ import { DEFAULT_OFFLINE_AVATAR } from '../data/avatarPresets';
 import { AvatarImage } from './AvatarImage';
 import { getGroupCycleInfo, isGroupPerLesson } from '../utils/lessonUtils';
 import { Pagination } from './common/Pagination';
-import { inAppConfirm } from '../shared/inAppDialog';
+import { inAppConfirm, inAppToast } from '../shared/inAppDialog';
 
 export const StudentsView: React.FC = () => {
   const { 
@@ -118,6 +118,29 @@ export const StudentsView: React.FC = () => {
 
   const activeGroups = useMemo(() => groups.filter(g => !g.deleted && g.status !== 'archived'), [groups]);
   const archivedGroups = useMemo(() => groups.filter(g => !g.deleted && g.status === 'archived'), [groups]);
+
+  // S8-79: restore re-links what archiving severed (archivedGroupId),
+  // or warns when the link cannot be restored.
+  const handleRestoreStudent = (student: Student) => {
+    const target = student.archivedGroupId
+      ? groups.find(g => g.id === student.archivedGroupId && !g.deleted && g.status !== 'archived')
+      : undefined;
+    updateStudent(student.id, {
+      status: 'active',
+      groupId: target ? target.id : '',
+      archivedGroupId: ''
+    });
+    if (student.archivedGroupId && !target) {
+      inAppToast(_t('تمت استعادة الطالب بدون مجموعة — مجموعته السابقة غير متاحة', 'Student restored without a group — previous group unavailable', 'Schüler ohne Gruppe wiederhergestellt'));
+    }
+  };
+  const handleRestoreGroup = (group: Group) => {
+    updateGroup(group.id, { status: 'active' });
+    const linked = students.filter(s => !s.deleted && s.status === 'archived' && s.archivedGroupId === group.id);
+    linked.forEach(s => updateStudent(s.id, { status: 'active', groupId: group.id, archivedGroupId: '' }));
+    // Future lessons were soft-deleted on archive and are NOT revived.
+    inAppToast(_t(`تمت استعادة المجموعة و${linked.length} طالب — الحصص القادمة المحذوفة عند الأرشفة لم تُستعد`, `Group and ${linked.length} student(s) restored — lessons deleted on archive were not revived`, 'Gruppe wiederhergestellt — gelöschte Stunden nicht wiederhergestellt'));
+  };
 
   const groupMap = useMemo(() => {
     const map = new Map<string, Group>();
@@ -1646,7 +1669,7 @@ export const StudentsView: React.FC = () => {
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => updateStudent(student.id, { status: 'active' })}
+                        onClick={() => handleRestoreStudent(student)}
                         className="px-2.5 py-1.5 bg-primary-soft hover:bg-primary-soft/80 text-primary rounded-xl text-xs font-bold transition-all flex items-center gap-1 cursor-pointer"
                         title={t('students_restore')}
                       >
@@ -1725,7 +1748,7 @@ export const StudentsView: React.FC = () => {
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => updateGroup(group.id, { status: 'active' })}
+                      onClick={() => handleRestoreGroup(group)}
                       className="px-2.5 py-1.5 bg-primary-soft hover:bg-primary-soft/80 text-primary rounded-xl text-xs font-bold transition-all flex items-center gap-1 cursor-pointer"
                       title={t('students_restore')}
                     >
@@ -1886,7 +1909,7 @@ export const StudentsView: React.FC = () => {
                   className="w-full px-3 py-2.5 bg-surface border border-surface-border rounded-xl text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
                 >
                   <option value="">{_t('-- بدون مجموعة --', '-- No Group --', '-- Keine Gruppe --')}</option>
-                  {groups.map(g => (
+                  {activeGroups.map(g => (
                     <option key={g.id} value={g.id}>
                       {g.name} ({g.level}) - {groupStudentCountMap.get(g.id) || 0} {_t('طلاب', 'students', 'Schüler')}
                     </option>
@@ -1915,7 +1938,7 @@ export const StudentsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  moveStudent(studentToMove.id, targetGroupIdForMove || null);
+                  moveStudent(studentToMove.id, targetGroupIdForMove || ''); // S8-78 explicit no-group
                   setStudentToMove(null);
                 }}
                 className="px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 transition-transform active:scale-95 cursor-pointer"
@@ -1964,7 +1987,7 @@ export const StudentsView: React.FC = () => {
                   className="w-full px-3 py-2.5 bg-surface border border-surface-border rounded-xl text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
                 >
                   <option value="">{_t('-- بدون مجموعة --', '-- No Group --', '-- Keine Gruppe --')}</option>
-                  {groups.map(g => (
+                  {activeGroups.map(g => (
                     <option key={g.id} value={g.id}>
                       {g.name} ({g.level}) - {groupStudentCountMap.get(g.id) || 0} {_t('طلاب', 'students', 'Schüler')}
                     </option>
@@ -1998,7 +2021,7 @@ export const StudentsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  moveStudentsBulk(selectedStudentIds, bulkMoveTargetGroupId || null);
+                  moveStudentsBulk(selectedStudentIds, bulkMoveTargetGroupId || ''); // S8-78 explicit no-group
                   setSelectedStudentIds([]);
                   setIsBulkMoveModalOpen(false);
                 }}

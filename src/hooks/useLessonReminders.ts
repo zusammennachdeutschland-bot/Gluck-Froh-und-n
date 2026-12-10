@@ -1,14 +1,15 @@
 import { isPendingStatus } from "../utils/lessonUtils";
 import { useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
-import { sendSystemNotification, getNotificationPermission, requestNotificationPermission } from '../services/notificationService';
+import { sendSystemNotification, getNotificationPermission, requestNotificationPermission, lessonReminderNotificationId } from '../services/notificationService';
 import { formatLocalDate } from '../utils/timeUtils';
+import { getLessonsForDate } from '../utils/dailyLessonUtils';
 
 export const useLessonReminders = () => {
-  const { 
-    lessons, profile, notificationSettings, 
+  const {
+    lessons, profile, notificationSettings,
     triggerLessonAlarm, activeAlarmLesson, snoozedLessonAlarmMap,
-    language, _t 
+    language, _t, groups, groupWeeklySessions, getFullLessonsSnapshot
   } = useApp();
 
   const lastTriggeredLessonIdRef = useRef<string | null>(null);
@@ -16,6 +17,11 @@ export const useLessonReminders = () => {
   useEffect(() => {
     try {
       if (!profile || (profile.enableLessonAlerts === false && profile.enableBrowserPush === false && !notificationSettings.masterEnabled)) return;
+      // S8-29: respect the notification switches — this immediate
+      // reminder used to fire even with master/lessonReminder off.
+      const lessonReminderEnabled =
+        notificationSettings.masterEnabled !== false &&
+        notificationSettings.lessonReminder?.enabled !== false;
 
       const checkReminders = async () => {
         if (typeof document !== 'undefined' && document.hidden) return;
@@ -23,20 +29,28 @@ export const useLessonReminders = () => {
           const now = new Date();
           const todayStr = formatLocalDate(now);
           const nowMins = now.getHours() * 60 + now.getMinutes();
-          const minutesBefore = notificationSettings.lessonReminderMinutesBefore || 15;
+          const minutesBefore = notificationSettings.lessonReminderMinutesBefore ?? 15;
 
           // 1. All upcoming lessons starting soon (e.g. within minutesBefore)
-          const upcomingLessons = lessons?.filter(l => {
-            if (!l || !l.time || typeof l.time !== 'string') return false;
+          // S8-71: projected weekly lessons remind too, deleted never do.
+          const todaysLessons = getLessonsForDate(
+            todayStr,
+            getFullLessonsSnapshot(),
+            groups,
+            groupWeeklySessions,
+            { defaultZoomLink: profile.defaultZoomLink }
+          );
+          const upcomingLessons = todaysLessons.filter(l => {
+            if (!l || l.deleted || !l.time || typeof l.time !== 'string') return false;
             if (l.date !== todayStr || l.status !== 'scheduled') return false;
             const parts = l.time.split(':').map(n => parseInt(n, 10));
             if (parts.length < 2 || isNaN(parts[0]) || isNaN(parts[1])) return false;
             const lMins = parts[0] * 60 + parts[1];
             const diff = lMins - nowMins;
             return diff >= 0 && diff <= minutesBefore;
-          }) || [];
+          });
 
-          for (const upcoming of upcomingLessons) {
+          for (const upcoming of lessonReminderEnabled ? upcomingLessons : []) {
             const notifKey = `rem_upcoming_${upcoming.id}_${todayStr}`;
             const isNotified = sessionStorage.getItem(notifKey);
 
@@ -64,7 +78,9 @@ export const useLessonReminders = () => {
                   title,
                   body,
                   `upcoming-${upcoming.id}`,
-                  { lessonId: upcoming.id, groupName: displayName, isAlarm: true },
+                  // S8-29: same id as the scheduled T-15 reminder, so
+                  // this catch-up replaces it instead of duplicating.
+                  { lessonId: upcoming.id, groupName: displayName, isAlarm: true, notificationId: lessonReminderNotificationId(upcoming.id) },
                   'LESSON_ALARM_ACTIONS'
                 );
                 if (sent) {
@@ -122,6 +138,6 @@ export const useLessonReminders = () => {
     } catch (err) {
       console.warn('useLessonReminders effect error:', err);
     }
-  }, [lessons, profile, notificationSettings, triggerLessonAlarm, activeAlarmLesson, snoozedLessonAlarmMap, language]);
+  }, [lessons, profile, notificationSettings, triggerLessonAlarm, activeAlarmLesson, snoozedLessonAlarmMap, language, groups, groupWeeklySessions, getFullLessonsSnapshot]);
 };
 

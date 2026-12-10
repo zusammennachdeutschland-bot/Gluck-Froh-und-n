@@ -29,9 +29,12 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
 
   const [selectedGroupId, setSelectedGroupId] = useState<string>(initialGroupId || (groups[0]?.id || 'all'));
   const [selectedStudentIds, setSelectedStudentIds] = useState<Set<string>>(() => {
+    // S8-93: exclude deleted too, and select only the initially shown
+    // group's students so the issue count matches what will be issued.
+    const effectiveGroupId = initialGroupId || (groups[0]?.id || 'all');
     const active = students.filter(s => {
-      if (s.status === 'archived') return false;
-      if (initialGroupId && initialGroupId !== 'all') return s.groupId === initialGroupId;
+      if (s.deleted || s.status === 'archived') return false;
+      if (effectiveGroupId !== 'all') return s.groupId === effectiveGroupId;
       return true;
     });
     return new Set(active.map(s => s.id));
@@ -65,14 +68,14 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
   const [issuedCount, setIssuedCount] = useState<number | null>(null);
 
   const groupStudents = students.filter(s => {
-    if (s.status === 'archived') return false;
+    if (s.deleted || s.status === 'archived') return false;
     if (selectedGroupId === 'all') return true;
     return s.groupId === selectedGroupId;
   });
 
   const handleGroupChange = (newGid: string) => {
     setSelectedGroupId(newGid);
-    const filtered = students.filter(s => s.status !== 'archived' && (newGid === 'all' || s.groupId === newGid));
+    const filtered = students.filter(s => !s.deleted && s.status !== 'archived' && (newGid === 'all' || s.groupId === newGid));
     setSelectedStudentIds(new Set(filtered.map(s => s.id)));
     setValidationError(null);
   };
@@ -90,8 +93,10 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
     setValidationError(null);
   };
 
+  const selectedInGroupCount = groupStudents.filter(s => selectedStudentIds.has(s.id)).length;
+
   const toggleSelectAll = () => {
-    if (selectedStudentIds.size === groupStudents.length) {
+    if (selectedInGroupCount === groupStudents.length && groupStudents.length > 0) {
       setSelectedStudentIds(new Set());
     } else {
       setSelectedStudentIds(new Set(groupStudents.map(s => s.id)));
@@ -281,14 +286,14 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-black text-text-main">
-                  {_t(`الطلاب المشمولين بالتكريم (${selectedStudentIds.size}/${groupStudents.length}):`, `Included Students (${selectedStudentIds.size}/${groupStudents.length}):`, `Schüler (${selectedStudentIds.size}/${groupStudents.length}):`)}
+                  {_t(`الطلاب المشمولين بالتكريم (${selectedInGroupCount}/${groupStudents.length}):`, `Included Students (${selectedInGroupCount}/${groupStudents.length}):`, `Schüler (${selectedInGroupCount}/${groupStudents.length}):`)}
                 </label>
                 <button
                   type="button"
                   onClick={toggleSelectAll}
                   className="text-xs font-bold text-primary hover:underline cursor-pointer"
                 >
-                  {selectedStudentIds.size === groupStudents.length ? _t('إلغاء تحديد الكل', 'Deselect All', 'Alle abwählen') : _t('تحديد الكل', 'Select All', 'Alle auswählen')}
+                  {selectedInGroupCount === groupStudents.length && groupStudents.length > 0 ? _t('إلغاء تحديد الكل', 'Deselect All', 'Alle abwählen') : _t('تحديد الكل', 'Select All', 'Alle auswählen')}
                 </button>
               </div>
 
@@ -552,11 +557,11 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
               <button
                 type="button"
                 onClick={handleGenerateBulk}
-                disabled={selectedStudentIds.size === 0}
+                disabled={selectedInGroupCount === 0}
                 className="px-6 py-2.5 bg-primary hover:bg-primary-hover disabled:opacity-50 text-white font-black rounded-xl text-xs flex items-center gap-2 shadow-sm transition-all cursor-pointer"
               >
                 <Sparkles className="w-4 h-4" />
-                <span>{_t(`إصدار ${selectedStudentIds.size} شهادة للمجموعة`, `Generate ${selectedStudentIds.size} Certificates`, `${selectedStudentIds.size} Zertifikate generieren`)}</span>
+                <span>{_t(`إصدار ${selectedInGroupCount} شهادة للمجموعة`, `Generate ${selectedInGroupCount} Certificates`, `${selectedInGroupCount} Zertifikate generieren`)}</span>
               </button>
             </div>
 

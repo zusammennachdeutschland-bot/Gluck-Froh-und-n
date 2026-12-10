@@ -39,6 +39,7 @@
 import { doc, setDoc } from 'firebase/firestore';
 import { db, executeSafeFirestoreWrite } from '../shared/firebaseCloudSync';
 import type { FinanceAccount, FinanceTransaction } from '../types';
+import { getSignedTransactionAmount } from './financeService';
 import {
   FINANCE_SNAPSHOTS_COLLECTION,
   type FinanceAccountSnapshot,
@@ -84,30 +85,12 @@ export function checkBalanceAgainstTrueOpening(
 }
 
 /**
- * Signed effect of one transaction on one account — same sign rules as
- * computeAccountBalance in financeService.ts. 0 when the transaction
- * does not touch the account. Deleted transactions never count.
+ * Signed effect of one transaction on one account — S8-57: the shared
+ * getSignedTransactionAmount, WITH the account type, so a credit
+ * account's snapshot mirrors movements exactly like
+ * computeAccountBalance (the old local copy had no type and computed
+ * credit debt with the opposite sign).
  */
-function signedAmountForAccount(tx: FinanceTransaction, accountId: string): number {
-  if (!tx || tx.deleted) return 0;
-  const amount = tx.amount || 0;
-  if (tx.type === 'income' || tx.type === 'investment_return') {
-    return tx.accountId === accountId ? amount : 0;
-  }
-  if (tx.type === 'expense') {
-    return tx.accountId === accountId ? -amount : 0;
-  }
-  if (tx.type === 'adjustment') {
-    return tx.accountId === accountId ? amount : 0;
-  }
-  if (tx.type === 'transfer') {
-    let effect = 0;
-    if (tx.accountId === accountId) effect -= amount;
-    if (tx.toAccountId === accountId) effect += amount;
-    return effect;
-  }
-  return 0;
-}
 
 function touchesAccount(tx: FinanceTransaction, accountId: string): boolean {
   if (!tx || tx.deleted) return false;
@@ -148,7 +131,7 @@ export function buildFinanceSnapshot(
         for (const tx of safeTxs) {
           if (!touchesAccount(tx, acc.id)) continue;
           transactionCount += 1;
-          transactionSum += signedAmountForAccount(tx, acc.id);
+          transactionSum += getSignedTransactionAmount(tx, acc.id, acc.type);
         }
         transactionSum = round2(transactionSum);
         const computedBalance = round2(initialBalance + transactionSum);

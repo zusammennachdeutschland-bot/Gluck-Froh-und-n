@@ -90,6 +90,7 @@ export function useParentPortalSnapshotPublisher(): void {
     let passTimer: ReturnType<typeof setTimeout> | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let passActive = false;
+    let passQueued = false;
     let cancelAfterPass = false;
 
     // F33: restore the persisted published-hashes map into the ref so
@@ -124,6 +125,13 @@ export function useParentPortalSnapshotPublisher(): void {
 
     const runPublishPass = async () => {
       if (cancelled) return;
+      // S8-16: one pass at a time — schedulePass / retry / flush used to
+      // start parallel passes over the same students. A request during
+      // a pass queues exactly one follow-up pass.
+      if (passActive) {
+        passQueued = true;
+        return;
+      }
       passActive = true;
       try {
         const uid = auth?.currentUser?.uid || '';
@@ -303,7 +311,13 @@ export function useParentPortalSnapshotPublisher(): void {
         if (retryAfterRef.current.size === 0) clearRetryTimer();
       } finally {
         passActive = false;
-        if (cancelAfterPass) cancelled = true;
+        if (cancelAfterPass) {
+          cancelled = true;
+          passQueued = false;
+        } else if (passQueued && !cancelled) {
+          passQueued = false;
+          void runPublishPass();
+        }
       }
     };
 

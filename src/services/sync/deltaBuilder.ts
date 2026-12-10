@@ -37,6 +37,8 @@ export function buildOutboundDelta(
     forceFull?: boolean;
     peerLastSynced?: number;
     peerLastHeartbeat?: number;
+    /** S8-34: explicit completed-exchange proof (pairing stamps don't count). */
+    peerHasCompletedExchange?: boolean;
     /**
      * M1: record ids the peer deferred in a previous exchange. They are
      * always included, even when the per-origin watermark already passed
@@ -103,9 +105,11 @@ export function buildOutboundDelta(
   // heartbeat proves we heard from them; the watermark/last-sync prove we
   // exchanged records). The receiver defers unknown records for at most
   // one cycle: the background sync re-sends them once the exchange exists.
+  // S8-34: only an explicit completed exchange (or a watermark table,
+  // which only a completed exchange can produce) proves authority.
+  // Pairing/heartbeat stamps are set before any exchange and must not.
   const hasPriorExchangeWithPeer =
-    peerLastSynced > 0 ||
-    (options?.peerLastHeartbeat || 0) > 0 ||
+    options?.peerHasCompletedExchange === true ||
     Object.keys(watermarkTable[targetPeerId] || {}).length > 0;
   const hasAuthoritativeTombstones = purgedRecords.length > 0 || hasPriorExchangeWithPeer;
 
@@ -134,6 +138,9 @@ export function buildOutboundDelta(
  * on the FIRST chunk only — the peer folds the watermark ack and clears
  * the events once, and later chunks carry no duplicates.
  */
+export const SYNC_CHUNK_MAX_RECORDS = 250;
+export const SYNC_CHUNK_MAX_BYTES = 512 * 1024;
+
 export function splitDeltaByEntityType(delta: SyncDeltaPayload): SyncDeltaPayload[] {
   const keys = Object.keys(delta.records || {}).filter(
     (key) => Array.isArray((delta.records as any)[key]) && (delta.records as any)[key].length > 0
@@ -143,25 +150,48 @@ export function splitDeltaByEntityType(delta: SyncDeltaPayload): SyncDeltaPayloa
     if (b === 'settings') return 1;
     return 0;
   });
-  const total = keys.length;
-  return keys.map((key, index) => {
+  // S8-38: cap WITHIN a type too — one huge collection (lessons) used
+  // to ride as a single request under one 25 s budget. Slice by record
+  // count and approximate JSON bytes; a single oversized record still
+  // travels alone rather than being dropped.
+  const slices: Array<{ key: string; items: any[] }> = [];
+  for (const key of keys) {
+    const items = (delta.records as any)[key] as any[];
+    let current: any[] = [];
+    let currentBytes = 0;
+    for (const item of items) {
+      let itemBytes = 0;
+      try { itemBytes = JSON.stringify(item)?.length || 0; } catch { itemBytes = 0; }
+      if (
+        current.length > 0 &&
+        (current.length >= SYNC_CHUNK_MAX_RECORDS || currentBytes + itemBytes > SYNC_CHUNK_MAX_BYTES)
+      ) {
+        slices.push({ key, items: current });
+        current = [];
+        currentBytes = 0;
+      }
+      current.push(item);
+      currentBytes += itemBytes;
+    }
+    if (current.length > 0) slices.push({ key, items: current });
+  }
+  const total = slices.length;
+  return slices.map(({ key, items }, index) => {
     const chunk: SyncDeltaPayload = {
       ...delta,
-      records: { [key]: (delta.records as any)[key] } as SyncDeltaPayload['records'],
+      records: { [key]: items } as SyncDeltaPayload['records'],
       chunk: { index, total },
       metadata: {
         ...(delta.metadata || {}),
-        totalEntitiesCount: (delta.records as any)[key].length,
+        totalEntitiesCount: items.length,
       },
     };
     if (index > 0) {
-      // H15 extras travel once, on the first chunk: the peer clears the
-      // events and folds the deferral list exactly once. peerWatermarks
-      // stays on every chunk (folding the same ack twice is a max-merge,
-      // so it is idempotent) and keeps each chunk a valid delta.
       delete (chunk as any).syncEvents;
       delete (chunk as any).appliedEventIds;
       delete (chunk as any).deferredRecordIds;
+      // S8-37: full-response request rides the first chunk only.
+      delete (chunk as any).requestFullSync;
     }
     return chunk;
   });

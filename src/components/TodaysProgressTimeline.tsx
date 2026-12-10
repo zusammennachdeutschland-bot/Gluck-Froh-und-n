@@ -17,6 +17,7 @@ import { SelectParentCallModal } from './SelectParentCallModal';
 import { LessonReminderModal } from './LessonReminderModal';
 import { MorningConfirmButton } from './MorningConfirmButton';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
+import { buildOfflineMapsUrl } from '../utils/timelineCardUtils';
 
 const getLessonEndTime = (timeStr: string, durationMinutes: number = 60): string => {
   if (!timeStr) return '';
@@ -425,8 +426,11 @@ export const TodaysProgressTimeline: React.FC = () => {
       ? (groups.find(g => g.id === targetLesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupId.trim().toLowerCase()))
       : (targetLesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupName!.trim().toLowerCase()) : undefined);
 
-    if (targetGroup?.coordinates?.lat && targetGroup?.coordinates?.lng) {
-      window.open(`https://www.google.com/maps?q=${targetGroup.coordinates.lat},${targetGroup.coordinates.lng}`, '_blank');
+    // S8-75: shared builder prefers the address and ignores the old
+    // hardcoded central-Cairo placeholder coordinates.
+    const mapsUrl = buildOfflineMapsUrl(targetLesson, targetGroup);
+    if (mapsUrl !== 'https://www.google.com/maps') {
+      window.open(mapsUrl, '_blank');
       return;
     }
 

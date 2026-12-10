@@ -134,9 +134,10 @@ export const TermVisitPlannerView: React.FC = () => {
           (Date.UTC(curr.getFullYear(), curr.getMonth(), curr.getDate()) - Date.UTC(curr.getFullYear(), 0, 1)) / 86400000
         );
         const weekNum = Math.ceil((dayOfYear + jan1.getDay() + 1) / 7);
-        const weekKey = `${_t('الأسبوع', 'Week', 'Woche')} ${weekNum}`;
-
         const firstDateStr = formatLocalDate(weekStartDate);
+        // S8-161: week identity includes its start date — week number
+        // alone collides across years in a term spanning New Year.
+        const weekKey = `${_t('الأسبوع', 'Week', 'Woche')} ${weekNum} (${firstDateStr})`;
         const lastDateStr = formatLocalDate(weekEndDate);
 
         // Find visits falling in this calendar week
@@ -220,18 +221,22 @@ export const TermVisitPlannerView: React.FC = () => {
 
   // Manual visit toggle
   const handleToggleManualVisit = (slot: { teacherId: string; teacherName: string; gradeClass: string; periodNumber: number }) => {
-    const isAlready = planResult.plannedVisits.some(v => 
-      v.date === manualTargetDayDateStr && 
-      Number(v.periodNumber) === slot.periodNumber && 
-      v.teacherId === slot.teacherId
+    // S8-161: match the class too — same teacher/period/date for another
+    // class is a different visit and must not be cancelled.
+    const isAlready = planResult.plannedVisits.some(v =>
+      v.date === manualTargetDayDateStr &&
+      Number(v.periodNumber) === slot.periodNumber &&
+      v.teacherId === slot.teacherId &&
+      v.gradeClass === slot.gradeClass
     );
 
     let updatedVisits: PlannedVisitRecord[] = [];
     if (isAlready) {
       updatedVisits = planResult.plannedVisits.filter(v => !(
-        v.date === manualTargetDayDateStr && 
-        Number(v.periodNumber) === slot.periodNumber && 
-        v.teacherId === slot.teacherId
+        v.date === manualTargetDayDateStr &&
+        Number(v.periodNumber) === slot.periodNumber &&
+        v.teacherId === slot.teacherId &&
+        v.gradeClass === slot.gradeClass
       ));
       triggerToast(_t('تم إلغاء تحديد هذه الزيارة بنجاح', 'Visit deselected', 'Besuch entfernt'));
     } else {
@@ -241,7 +246,7 @@ export const TermVisitPlannerView: React.FC = () => {
       const WEEKDAY_NAMES_EN: Record<string, string> = { '0': 'Sunday', '1': 'Monday', '2': 'Tuesday', '3': 'Wednesday', '4': 'Thursday', '5': 'Friday', '6': 'Saturday' };
 
       const newVisit: PlannedVisitRecord = {
-        id: `manual_${slot.teacherId}_${manualTargetDayDateStr}_${slot.periodNumber}`,
+        id: `manual_${slot.teacherId}_${manualTargetDayDateStr}_${slot.periodNumber}_${slot.gradeClass}`,
         term: selectedTerm,
         teacherId: slot.teacherId,
         teacherName: slot.teacherName,
@@ -387,11 +392,13 @@ export const TermVisitPlannerView: React.FC = () => {
   const weeklyVisitsMap = useMemo(() => {
     const map = new Map<string, PlannedVisitRecord[]>();
     filteredVisits.forEach(v => {
-      const dateObj = new Date(v.date);
+      const dateObj = parseLocalDate(v.date);
       if (isNaN(dateObj.getTime())) return;
       const startOfYear = new Date(dateObj.getFullYear(), 0, 1);
       const weekNum = Math.ceil((((dateObj.getTime() - startOfYear.getTime()) / 86400000) + startOfYear.getDay() + 1) / 7);
-      const weekKey = `${_t('الأسبوع', 'Week', 'Woche')} ${weekNum}`;
+      const weekStart = new Date(dateObj);
+      weekStart.setDate(weekStart.getDate() - weekStart.getDay());
+      const weekKey = `${_t('الأسبوع', 'Week', 'Woche')} ${weekNum} (${formatLocalDate(weekStart)})`; // S8-161
       if (!map.has(weekKey)) map.set(weekKey, []);
       map.get(weekKey)!.push(v);
     });

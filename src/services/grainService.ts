@@ -3026,11 +3026,21 @@ export function findCancelledLessonForRecording(
     // identifier alone cannot tell two same-day lessons apart — a
     // recording of an ACTIVE lesson later that day would be flagged as
     // the cancelled one's and hidden. Require the recording to start
-    // near the cancelled lesson's scheduled start too (±30 min, the
-    // same window the matcher uses for slot matching). A recording far
+    // near the cancelled lesson's scheduled start too. A recording far
     // from the scheduled start is never hidden: at worst it shows in
     // review as unmatched instead of disappearing.
-    if (Math.abs(recTime.minutesOfDay - lessonTime.minutesOfDay) > 30) continue;
+    // S8-66: the window must also cover the Part-2 offset (+32..+52 by
+    // default): a cancelled lesson's second part starts there, outside
+    // the old ±30 window, so it escaped cancelled detection and the
+    // standardized-session path could auto-confirm it. The active-closer
+    // guard below still protects a nearer active lesson's recording.
+    const signedFromCancelledStart = recTime.minutesOfDay - lessonTime.minutesOfDay;
+    const part2Window = normalizePart2DetectionConfig(undefined);
+    const withinCancelledWindow =
+      Math.abs(signedFromCancelledStart) <= 30 ||
+      (signedFromCancelledStart >= part2Window.minGapMinutes &&
+        signedFromCancelledStart <= part2Window.maxGapMinutes);
+    if (!withinCancelledWindow) continue;
     const group = activeGroups.find((g) => g.id === lesson.groupId);
     const groupSessions = sessions.filter((s) => s.groupId === lesson.groupId);
     const slotSession = groupSessions.find(
@@ -3578,7 +3588,20 @@ export function evaluateRecordingMatchAgainstLessons(
         );
       if (exactGroupMatch) {
         const topicWeekday = normalizeWeekdayIndex(parsedStdTopic.weekdayName);
-        if (topicWeekday === lessonTime.weekday) {
+        // S8-67: the title's slot time must be THIS lesson's time (or its
+        // matched weekly slot's start, for a rescheduled lesson). Name +
+        // weekday alone let another same-day slot's recording earn the
+        // standardized-topic evidence (+26 / identifier gate) here.
+        const [topicH, topicM] = parsedStdTopic.startTime.split(':').map(Number);
+        const topicMinutes = topicH * 60 + topicM;
+        const slotMinutes = matchedActiveSessionBySlot
+          ? Number(matchedActiveSessionBySlot.startTime.slice(0, 2)) * 60 +
+            Number(matchedActiveSessionBySlot.startTime.slice(3, 5))
+          : -1;
+        if (
+          topicWeekday === lessonTime.weekday &&
+          (topicMinutes === lessonTime.minutesOfDay || topicMinutes === slotMinutes)
+        ) {
           standardizedTopicMatched = true;
         }
       }

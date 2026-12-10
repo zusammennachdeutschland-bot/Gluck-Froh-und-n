@@ -873,6 +873,10 @@ export const ParentPortalPage: React.FC = () => {
   >(null);
   // The child currently shown (null = single-student token).
   const currentStudentIdRef = useRef<string | null>(null);
+  // S8-25: monotonic resolve sequence — superseded by a newer link/child
+  // (switching children keeps the same token)
+  // must invalidate an in-flight resolve for the previous child.
+  const resolveSeqRef = useRef(0);
   // S7-26: server-derived stable course guest key from the DTO.
   const courseGuestKeyRef = useRef<string | null>(null);
 
@@ -920,6 +924,7 @@ export const ParentPortalPage: React.FC = () => {
   );
 
   const resolve = useCallback(async (studentId?: string) => {
+    const seq = ++resolveSeqRef.current;
     const tok = extractParentPortalTokenFromLocation(
       window.location.pathname,
       window.location.hash
@@ -952,7 +957,7 @@ export const ParentPortalPage: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(studentId ? { token: tok, studentId } : { token: tok })
       });
-      if (lastTokenRef.current !== tok) return; // superseded by a newer link
+      if (lastTokenRef.current !== tok || resolveSeqRef.current !== seq) return; // superseded
       if (res.status === 404) {
         setState({ kind: 'not_found' });
         return;
@@ -972,7 +977,7 @@ export const ParentPortalPage: React.FC = () => {
         return;
       }
       const data = (await res.json()) as any;
-      if (lastTokenRef.current !== tok) return; // superseded while parsing
+      if (lastTokenRef.current !== tok || resolveSeqRef.current !== seq) return; // superseded while parsing
       // Family token: the server returns the children list first — the
       // parent picks one child, then we resolve again with that studentId.
       if (Array.isArray(data?.students)) {
@@ -1012,6 +1017,7 @@ export const ParentPortalPage: React.FC = () => {
       }
       setState({ kind: 'ready', dto });
     } catch (err) {
+      if (resolveSeqRef.current !== seq) return; // superseded child/link
       setState({
         kind: 'error',
         message:
@@ -1023,6 +1029,8 @@ export const ParentPortalPage: React.FC = () => {
   }, []);
 
   const switchChild = useCallback(() => {
+    resolveSeqRef.current += 1; // invalidate any in-flight resolve
+    setPaidState('idle');
     const tok = lastTokenRef.current;
     if (tok) {
       try {
@@ -1047,6 +1055,9 @@ export const ParentPortalPage: React.FC = () => {
   // notice lands on the right child.
   const confirmPayment = useCallback(async () => {
     const tok = token || lastTokenRef.current;
+    // S8-25: pin the child at tap time; a switch mid-flight must not
+    // file (or display) the confirmation under the other child.
+    const pinnedStudentId = currentStudentIdRef.current;
     if (!tok || paidState === 'sending' || paidState === 'sent') return;
     setPaidState('sending');
     try {
@@ -1054,19 +1065,21 @@ export const ParentPortalPage: React.FC = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
-          currentStudentIdRef.current
-            ? { token: tok, studentId: currentStudentIdRef.current }
-            : { token: tok }
+          pinnedStudentId ? { token: tok, studentId: pinnedStudentId } : { token: tok }
         )
       });
+      if (currentStudentIdRef.current !== pinnedStudentId || lastTokenRef.current !== tok) return;
       if (!res.ok) {
         setPaidState('error');
         return;
       }
       const data = (await res.json()) as any;
+      if (currentStudentIdRef.current !== pinnedStudentId || lastTokenRef.current !== tok) return;
       setPaidState(data?.success === true ? 'sent' : 'error');
     } catch {
-      setPaidState('error');
+      if (currentStudentIdRef.current === pinnedStudentId && lastTokenRef.current === tok) {
+        setPaidState('error');
+      }
     }
   }, [token, paidState]);
 

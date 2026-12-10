@@ -49,6 +49,23 @@ export interface ContactsAuditResult {
 // Register Capacitor plugin
 const ContactsManager = registerPlugin<any>('ContactsManager');
 
+/**
+ * S8-6: Capacitor's built-in checkPermissions/requestPermissions
+ * resolve with the permission ALIAS as key — { contacts: 'granted' |
+ * 'denied' | 'prompt' } — not { granted, read, write }. Reading the
+ * latter made the permission look permanently denied on Android.
+ * Legacy boolean fields are still honoured if a plugin ever sends them.
+ */
+export function parseContactsPermissionResult(res: any): { granted: boolean; read: boolean; write: boolean } {
+  const granted =
+    res?.contacts === 'granted' || res?.granted === true;
+  return {
+    granted,
+    read: granted || res?.read === true,
+    write: granted || res?.write === true
+  };
+}
+
 // In-memory web simulation storage to allow live updates during browser testing
 let simulatedWebContacts: RawDeviceContact[] | null = null;
 
@@ -69,11 +86,7 @@ export const contactsSyncService = {
     }
     try {
       const res = await ContactsManager.checkPermissions();
-      return {
-        granted: Boolean(res?.granted),
-        read: Boolean(res?.read),
-        write: Boolean(res?.write)
-      };
+      return parseContactsPermissionResult(res);
     } catch (e) {
       console.warn('Error checking contacts permissions:', e);
       return { granted: false, read: false, write: false };
@@ -89,11 +102,7 @@ export const contactsSyncService = {
     }
     try {
       const res = await ContactsManager.requestPermissions();
-      return {
-        granted: Boolean(res?.granted),
-        read: Boolean(res?.read),
-        write: Boolean(res?.write)
-      };
+      return parseContactsPermissionResult(res);
     } catch (e) {
       console.warn('Error requesting contacts permissions:', e);
       return { granted: false, read: false, write: false };

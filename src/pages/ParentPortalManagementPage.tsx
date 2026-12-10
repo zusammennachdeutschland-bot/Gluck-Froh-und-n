@@ -85,6 +85,7 @@ export const ParentPortalManagementPage: React.FC = () => {
     groupWeeklySessions,
     payments,
     certificates,
+    getFullLessonsSnapshot,
     financeAccounts,
     markCyclePaymentPaid,
     t,
@@ -409,7 +410,7 @@ export const ParentPortalManagementPage: React.FC = () => {
       const ok = await publishParentPortalSnapshotForStudentNow(
         student,
         groupsById.get(student.groupId),
-        lessons || [],
+        getFullLessonsSnapshot ? getFullLessonsSnapshot() : lessons || [],
         groups || [],
         groupWeeklySessions || [],
         uid,
@@ -480,7 +481,7 @@ export const ParentPortalManagementPage: React.FC = () => {
         return await publishParentPortalSnapshotForStudentNow(
           s,
           groupsById.get(s.groupId),
-          lessons || [],
+          getFullLessonsSnapshot ? getFullLessonsSnapshot() : lessons || [],
           groups || [],
           groupWeeklySessions || [],
           uid,
@@ -557,7 +558,7 @@ export const ParentPortalManagementPage: React.FC = () => {
             await publishParentPortalSnapshotForStudentNow(
               student,
               groupsById.get(student.groupId),
-              lessons || [],
+              getFullLessonsSnapshot ? getFullLessonsSnapshot() : lessons || [],
               groups || [],
               groupWeeklySessions || [],
               uid,

@@ -15,6 +15,9 @@ import { storage } from '../services/storageService';
 // snapshots are dropped oldest first until both the count and the size cap
 // hold. Sizes are UTF-8 byte estimates (TextEncoder), not string lengths.
 export const AUTO_BACKUP_EXPORT_REMINDER_DAYS = 30;
+/** Mirrors MAX_BACKUP_FILE_SIZE_BYTES in utils/backupEngine (import cap);
+ * duplicated to keep this hook out of the backupEngine import chain. */
+export const AUTO_BACKUP_MAX_SNAPSHOT_BYTES = 25 * 1024 * 1024;
 export const AUTO_BACKUP_LAST_FAILURE_KEY = 'dl_auto_backup_last_failure';
 export const AUTO_BACKUP_LAST_EXTERNAL_EXPORT_KEY = 'dl_last_external_backup_export';
 export const AUTO_BACKUP_EXPORT_REMINDER_DUE_KEY = 'dl_backup_export_reminder_due';
@@ -115,11 +118,17 @@ export const useAutomatedDailyBackup = () => {
   const { performBackup, profile } = useApp();
   const performBackupRef = useRef(performBackup);
   performBackupRef.current = performBackup;
+  const backupInFlightRef = useRef(false);
 
   useEffect(() => {
     if (!profile) return;
+    let cancelled = false;
 
     const runAutomatedBackupCheck = async () => {
+      // S8-107: never two backup runs at once (timer + interval +
+      // profile-change effects used to overlap and race the index).
+      if (backupInFlightRef.current) return;
+      backupInFlightRef.current = true;
       try {
         const todayStr = formatLocalDate();
         const lastAutoBackupDate = await storage.getItem<string>('dl_last_auto_backup_date');
@@ -141,10 +150,20 @@ export const useAutomatedDailyBackup = () => {
           
           // 1. Perform latest state snapshot and await JSON string
           const snapshotJson = await performBackupRef.current();
+          if (cancelled) return;
 
           if (snapshotJson) {
             const retentionCount = Number(localStorage.getItem('dl_backup_retention')) || 10;
             const dataStr = typeof snapshotJson === 'string' ? snapshotJson : JSON.stringify(snapshotJson);
+            // S8-114: never store a snapshot restore would refuse
+            // (>25MB import cap). Fail loudly via the failure flag
+            // instead of keeping an unrestorable "backup".
+            const snapshotBytes = autoBackupSnapshotByteSize({ date: todayStr, timestamp: '', data: dataStr });
+            if (snapshotBytes > AUTO_BACKUP_MAX_SNAPSHOT_BYTES) {
+              throw new Error(
+                `Auto-backup snapshot is ${(snapshotBytes / (1024 * 1024)).toFixed(1)}MB, over the 25MB restore limit — snapshot not saved. Export a partial backup and trim large data.`
+              );
+            }
 
             // H1: one IndexedDB key per snapshot (dl_auto_backup_snapshot_<date>);
             // the history key is only the metadata index. Write the data key
@@ -187,6 +206,7 @@ export const useAutomatedDailyBackup = () => {
           console.log('[Auto Daily Backup] Backup completed and saved to in-storage retention queue.');
         }
       } catch (err) {
+        if (cancelled) return;
         console.warn('[Auto Daily Backup] Failed to execute background backup:', err);
         // P2-21: a failed backup used to fail silently (console.warn
         // only) — record it so the Data Health Center can show it.
@@ -199,6 +219,8 @@ export const useAutomatedDailyBackup = () => {
             })
           );
         } catch {}
+      } finally {
+        backupInFlightRef.current = false;
       }
     };
 
@@ -211,6 +233,7 @@ export const useAutomatedDailyBackup = () => {
     const interval = setInterval(runAutomatedBackupCheck, 4 * 60 * 60 * 1000);
 
     return () => {
+      cancelled = true;
       clearTimeout(initialTimer);
       clearInterval(interval);
     };

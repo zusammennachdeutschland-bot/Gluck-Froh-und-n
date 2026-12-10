@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PaymentRecord, Student, Group, Lesson } from '../../types';
-import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, getStudentAdvanceLessonCredits, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER } from '../../utils/paymentUtils';
+import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, getStudentAdvanceLessonCredits, applyAdvanceCreditCoverage, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER } from '../../utils/paymentUtils';
 import { isLessonEffectivelyPaidForStudent } from '../../utils/lessonUtils';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO } from '../../utils/timeUtils';
 import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../../utils/phoneUtils';
@@ -260,10 +260,16 @@ export const FinanceStudentPayments: React.FC = () => {
   // CALCULATE IN PROGRESS CYCLES FOR FLEXIBLE & PRORATED BILLING
   const inProgressCycles = useMemo(() => {
     const list: DuePaymentCycle[] = [];
+    // S8-58 (eighth review): same live-record filters as the due cycles
+    // (calculateDuePaymentCycles) — archived/deleted students, deleted
+    // lessons and deleted payments never enter an in-progress cycle.
+    const activeStudents = students.filter(st => !st.deleted && st.status !== 'archived');
+    const activeLessons = lessons.filter(l => !l.deleted);
+    const activePayments = payments.filter(p => !p.deleted);
 
     // Map studentId -> Set of billed lesson IDs for fast lookup
     const studentBilledLessons = new Map<string, Set<string>>();
-    payments.forEach(p => {
+    activePayments.forEach(p => {
       const ids: string[] = [];
       if (p.lessonIds && p.lessonIds.length > 0) ids.push(...p.lessonIds);
       if (p.lessonId && !ids.includes(p.lessonId)) ids.push(p.lessonId);
@@ -275,7 +281,7 @@ export const FinanceStudentPayments: React.FC = () => {
           const match = dStr.match(/(\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2})/);
           if (match) {
             const dateNormalized = normalizeDateToISO(match[1]);
-            const matchedLessons = lessons.filter(l => 
+            const matchedLessons = activeLessons.filter(l => 
               l.date === dateNormalized && 
               ((p.studentId && (l.studentId === p.studentId || l.studentName === p.studentName)) || (p.groupId && l.groupId === p.groupId))
             );
@@ -297,7 +303,7 @@ export const FinanceStudentPayments: React.FC = () => {
       }
     });
 
-    students.forEach(st => {
+    activeStudents.forEach(st => {
       // Find assigned group
       const grp = groups.find(g => g.id === st.groupId || (st.groupId && g.name && g.name.trim().toLowerCase() === st.groupId.trim().toLowerCase()));
 
@@ -306,12 +312,18 @@ export const FinanceStudentPayments: React.FC = () => {
       const billedIds = studentBilledLessons.get(st.id) || new Set<string>();
 
       // Collect all completed attended lessons for this student that have NOT been billed yet (neither paid nor unpaid)
-      const stCompletedLessons = lessons.filter(l => {
+      const stCompletedLessons = activeLessons.filter(l => {
         if (l.status !== 'completed') return false;
         if (l.paymentStatus === 'exempted') return false;
-        const matchesGroup = grp ? l.groupId === grp.id : false;
-        const matchesStudent = l.studentId === st.id || l.studentName === st.name;
-        if (!matchesGroup && !matchesStudent) return false;
+        // S8-58: due-cycle matching — a group lesson belongs via its
+        // group (or an explicit studentId inside that group); the NAME
+        // only identifies a groupless 1:1 lesson with no studentId.
+        // The old name match pulled other groups' lessons (a same-named
+        // student elsewhere) into this student's cycle.
+        const matchesGroup = grp ? l.groupId === grp.id : (Boolean(st.groupId) && l.groupId === st.groupId);
+        const matchesStudent = !l.groupId && (l.studentId ? l.studentId === st.id : (!!l.studentName && l.studentName === st.name));
+        const matchesStudentInCurrentGroup = matchesGroup || matchesStudent || (Boolean(l.studentId && l.studentId === st.id) && (!l.groupId || l.groupId === (grp?.id || st.groupId)));
+        if (!matchesStudentInCurrentGroup) return false;
 
         // X-P1-5: a group lesson completed before the student joined the group
         // is not theirs — it must not count toward (or be billed in) a cycle.
@@ -334,21 +346,18 @@ export const FinanceStudentPayments: React.FC = () => {
       // Sort chronologically
       stCompletedLessons.sort((a, b) => a.date.localeCompare(b.date));
 
-      const hasUnpaidRec = payments.some(p => p.studentId === st.id && p.status !== 'paid');
+      const hasUnpaidRec = activePayments.some(p => p.studentId === st.id && p.status !== 'paid');
 
       // Determine if we need to apply starting session number offset
-      const hasPaidPayments = payments.some(p => p.studentId === st.id && p.status === 'paid');
+      const hasPaidPayments = activePayments.some(p => p.studentId === st.id && p.status === 'paid');
       const startSess = grp?.startingSessionNumber || 1;
       const virtualOffset = !hasPaidPayments && startSess > 1 ? (startSess - 1) : 0;
 
-      // Advance prepaid lessons check
-      const studentAdvance = getStudentAdvanceLessonCredits(st.id, payments, lessons, st.name);
-      const remainingPrepaid = studentAdvance.remainingAdvanceLessons;
-
-      // Slice out the lessons covered by prepaid credit
-      const billableLessons = remainingPrepaid > 0
-        ? stCompletedLessons.slice(remainingPrepaid)
-        : stCompletedLessons;
+      // S8-59 (eighth review): prepaid credit covers only lessons
+      // dated on/after its purchase (applyAdvanceCreditCoverage, the
+      // due-cycle H7/N11 rule) — never slice the oldest lessons off
+      // regardless of date, which swallowed pre-purchase lessons.
+      const billableLessons = applyAdvanceCreditCoverage(st.id, activePayments, activeLessons, stCompletedLessons);
 
       const totalCompletedCount = billableLessons.length + virtualOffset;
       const maxCompletedSessionNum = Math.max(0, ...billableLessons.map(l => l.sessionNumber || 0));
@@ -359,7 +368,7 @@ export const FinanceStudentPayments: React.FC = () => {
       if (totalCompletedCount > 0 && !isCycleFinished) {
         const lessonDates: string[] = [];
         for (let i = 1; i <= virtualOffset; i++) {
-          const matched = lessons.find(l =>
+          const matched = activeLessons.find(l =>
             ((st.groupId && l.groupId === st.groupId) || (l.studentId && l.studentId === st.id)) &&
             l.sessionNumber === i &&
             // X-P1-5: a pre-join lesson must not lend its date to this cycle
@@ -383,7 +392,7 @@ export const FinanceStudentPayments: React.FC = () => {
           });
           for (let i = 1; i <= maxCompletedSessionNum; i++) {
             if (!existingNums.has(i)) {
-              const matched = lessons.find(l =>
+              const matched = activeLessons.find(l =>
                 ((st.groupId && l.groupId === st.groupId) || (l.studentId && l.studentId === st.id)) &&
                 l.sessionNumber === i &&
                 // X-P1-5: a pre-join lesson must not lend its date to this cycle
@@ -495,6 +504,11 @@ export const FinanceStudentPayments: React.FC = () => {
 
     return lessons.filter(l => {
       if (l.deleted) return false;
+      // S8-64 (eighth review): this is the SINGLE-lesson list — a group
+      // lesson is billed per student through the cycle lists, and its
+      // effectively-paid check here resolved the FIRST roster student,
+      // so the row appeared/vanished by that one student's state.
+      if (l.groupId) return false;
       if (paidLessonIds.has(l.id)) return false;
       if (l.paymentStatus === 'exempted') return false;
       // 1-on-1 private lesson that is paid
@@ -504,10 +518,9 @@ export const FinanceStudentPayments: React.FC = () => {
       if (l.studentId && paidDateSignatures.has(`${l.studentId}_${l.date}`)) return false;
 
       // Effectively paid (offline auto-paid / report-card paid) never lists
-      // as an unpaid single lesson. Group lessons resolve the student from
-      // the roster when the lesson carries no studentId.
-      const singleStudentId = l.studentId
-        || students.find(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived')?.id;
+      // as an unpaid single lesson (S8-64: groupless lessons only, so
+      // the lesson's own studentId is the only student it can belong to).
+      const singleStudentId = l.studentId;
       if (singleStudentId && isLessonEffectivelyPaidForStudent(l, singleStudentId, {
         group: groups.find(g => g.id === l.groupId),
         hasPrice: Number(l.amountDue) > 0,
@@ -736,6 +749,8 @@ export const FinanceStudentPayments: React.FC = () => {
   };
 
   const handleConfirmAdvancePayment = () => {
+    // S8-60: a zero/negative advance is not a payment — never confirm it.
+    if (!(advanceCustomAmount > 0)) return;
     const targetStudent = students.find(s => s.id === advanceStudentId);
     if (!targetStudent) return;
     const grp = groups.find(g => g.id === targetStudent.groupId);
@@ -2305,7 +2320,7 @@ export const FinanceStudentPayments: React.FC = () => {
               <button
                 type="button"
                 onClick={handleConfirmAdvancePayment}
-                disabled={!advanceStudentId || advanceLessonsCount <= 0 || advanceCustomAmount < 0}
+                disabled={!advanceStudentId || advanceLessonsCount <= 0 || !(advanceCustomAmount > 0)}
                 className="w-full py-2.5 bg-primary hover:bg-primary-hover active:scale-95 text-white rounded-xl font-black text-xs cursor-pointer shadow-xs flex items-center justify-center gap-1.5 transition-all disabled:opacity-50"
               >
                 <Coins className="w-4 h-4" />

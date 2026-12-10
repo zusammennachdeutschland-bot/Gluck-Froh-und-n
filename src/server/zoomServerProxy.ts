@@ -270,7 +270,13 @@ function loadZoomVaultFromDisk(): void {
   }
 }
 
-function persistZoomVaultToDisk(): void {
+/**
+ * S8-140: returns whether the vault is DURABLY stored. On Vercel the
+ * vault file lives in os.tmpdir() (gone on instance recycle), so it is
+ * never durable there; a failed write is not durable anywhere. Callers
+ * reporting "saved" must check this.
+ */
+function persistZoomVaultToDisk(): boolean {
   try {
     const filePath = getZoomVaultFilePath();
     const dir = path.dirname(filePath);
@@ -282,9 +288,14 @@ function persistZoomVaultToDisk(): void {
       obj[uid] = entry;
     }
     fs.writeFileSync(filePath, JSON.stringify(obj, null, 2), { encoding: 'utf8', mode: 0o600 });
+    return !isZoomVercelRuntime();
   } catch {
-    // Ignore read-only filesystem errors; inMemoryZoomVault keeps running
+    return false;
   }
+}
+
+export function isZoomVaultStorageDurable(): boolean {
+  return !isZoomVercelRuntime();
 }
 
 loadZoomVaultFromDisk();
@@ -457,8 +468,17 @@ async function performZoomFetch(
   url: string,
   init: { method: string; headers: Record<string, string>; body?: string },
   retriesLeft = 3,
-  attempt = 0
+  attempt = 0,
+  opts: { allowAmbiguousRetry?: boolean } = {}
 ): Promise<{ status: number; bodyText: string; retryAfter?: string }> {
+  // S8-141 (Electron F26, ported): after a NETWORK exception the
+  // outcome is unknown — the request may have succeeded server-side
+  // while the response was lost. Retrying a POST then mints a duplicate
+  // Zoom meeting, so POSTs are never retried after an ambiguous failure
+  // unless the caller opts in (OAuth token mint creates nothing).
+  // Retries after a 429/5xx RESPONSE stay safe: that attempt failed.
+  const method = String(init.method || 'GET').toUpperCase();
+  const allowAmbiguousRetry = opts.allowAmbiguousRetry === true || method !== 'POST';
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15000);
   try {
@@ -483,15 +503,15 @@ async function performZoomFetch(
         : Math.min(4000, 350 * Math.pow(2, attempt));
       const effectiveWaitMs = customZoomUpstreamFetch ? Math.min(25, backoffMs) : backoffMs;
       await new Promise((r) => setTimeout(r, effectiveWaitMs));
-      return performZoomFetch(url, init, retriesLeft - 1, attempt + 1);
+      return performZoomFetch(url, init, retriesLeft - 1, attempt + 1, opts);
     }
 
     return { status: resp.status, bodyText: text, retryAfter };
   } catch (err: any) {
-    if (retriesLeft > 0) {
+    if (retriesLeft > 0 && allowAmbiguousRetry) {
       const backoffMs = customZoomUpstreamFetch ? 15 : Math.min(3000, 400 * Math.pow(2, attempt));
       await new Promise((r) => setTimeout(r, backoffMs));
-      return performZoomFetch(url, init, retriesLeft - 1, attempt + 1);
+      return performZoomFetch(url, init, retriesLeft - 1, attempt + 1, opts);
     }
     return {
       status: 502,
@@ -523,7 +543,8 @@ async function getZoomAccessTokenForUid(
       Accept: 'application/json'
     },
     body: formBody
-  });
+    // S8-141: minting a token creates no duplicate resource.
+  }, 3, 0, { allowAmbiguousRetry: true });
 
   if (res.status < 200 || res.status >= 300) {
     let zoomReason = 'Zoom Server-to-Server OAuth authentication failed.';
@@ -644,9 +665,12 @@ export function registerZoomServerRoutes(
     }
     const keyMissingOnVercel = isZoomVercelMissingEnvKey();
     const vaultReady = isZoomVaultEncryptionAvailable();
+    // S8-140: Vercel tmpdir vault storage is ephemeral — declare it.
+    const durableStorage = isZoomVaultStorageDurable();
     if (!vaultReady) {
       return res.status(200).json({
         secureStorageAvailable: false,
+        durableStorage,
         keyConfigured: !keyMissingOnVercel,
         hasCredentials: false,
         defaultTimezone: 'Africa/Cairo',
@@ -664,7 +688,9 @@ export function registerZoomServerRoutes(
     const decrypted = entry ? decryptZoomPayloadFromVault(entry) : null;
     if (!entry || !decrypted) {
       return res.status(200).json({
-        secureStorageAvailable: vaultReady,
+        secureStorageAvailable: vaultReady && durableStorage,
+        durableStorage,
+        ...(durableStorage ? {} : { code: 'VAULT_STORAGE_EPHEMERAL' }),
         keyConfigured: true,
         hasCredentials: false,
         credentialsUnreadable: Boolean(entry && !decrypted),
@@ -676,7 +702,9 @@ export function registerZoomServerRoutes(
     }
 
     return res.status(200).json({
-      secureStorageAvailable: vaultReady,
+      secureStorageAvailable: vaultReady && durableStorage,
+      durableStorage,
+      ...(durableStorage ? {} : { code: 'VAULT_STORAGE_EPHEMERAL' }),
       keyConfigured: true,
       hasCredentials: true,
       maskedAccountId: entry.maskedAccountId,
@@ -750,8 +778,19 @@ export function registerZoomServerRoutes(
     };
 
     const encrypted = encryptZoomPayloadForVault(finalCreds);
+    const previousEntry = inMemoryZoomVault.get(authResult.uid);
     inMemoryZoomVault.set(authResult.uid, encrypted);
-    persistZoomVaultToDisk();
+    if (!persistZoomVaultToDisk()) {
+      // S8-140: never saved:true from memory/ephemeral tmpdir alone.
+      if (previousEntry) inMemoryZoomVault.set(authResult.uid, previousEntry);
+      else inMemoryZoomVault.delete(authResult.uid);
+      return res.status(503).json({
+        saved: false,
+        connected: false,
+        error: 'Server vault storage is not durable on this host; connect Zoom from the Android or desktop app instead.',
+        code: 'VAULT_STORAGE_EPHEMERAL'
+      });
+    }
 
     return res.status(200).json({
       saved: true,
@@ -844,7 +883,13 @@ export function registerZoomServerRoutes(
     const defaultTimezone = String(req.body?.defaultTimezone || 'Africa/Cairo').trim() || 'Africa/Cairo';
     const entry = inMemoryZoomVault.get(authResult.uid);
     if (!entry) {
-      return res.status(200).json({ saved: true, defaultTimezone });
+      // S8-140: nothing was stored — do not report saved:true.
+      return res.status(404).json({
+        saved: false,
+        defaultTimezone,
+        error: 'Zoom credentials are not configured.',
+        code: 'CREDENTIALS_MISSING'
+      });
     }
     const creds = decryptZoomPayloadFromVault(entry);
     if (!creds) {
@@ -856,7 +901,15 @@ export function registerZoomServerRoutes(
       updatedAt: new Date().toISOString()
     };
     inMemoryZoomVault.set(authResult.uid, encryptZoomPayloadForVault(nextCreds));
-    persistZoomVaultToDisk();
+    if (!persistZoomVaultToDisk()) {
+      inMemoryZoomVault.set(authResult.uid, entry);
+      return res.status(503).json({
+        saved: false,
+        defaultTimezone: creds.defaultTimezone || 'Africa/Cairo',
+        error: 'Server vault storage is not durable on this host.',
+        code: 'VAULT_STORAGE_EPHEMERAL'
+      });
+    }
     return res.status(200).json({ saved: true, defaultTimezone });
   });
 

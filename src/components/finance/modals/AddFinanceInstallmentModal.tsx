@@ -49,6 +49,9 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
     const down = parseFloat(downPayment) || 0;
     const count = parseInt(totalInstallments);
     const instAmt = parseFloat(installmentAmount);
+    // S8-134: reject non-positive amounts/count and a negative down
+    // payment — they invert balances and remaining-amount math.
+    if (!(orig > 0) || !(instAmt > 0) || !(count >= 1) || !(down >= 0)) return;
     const remaining = Math.max(0, orig - down);
     const expectedTotal = Math.round(instAmt * count * 100) / 100;
     // F16 (fourth-pass 2026-12-07): warn when the typed installment does
@@ -62,6 +65,8 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
   };
 
   const doSave = (orig: number, down: number, count: number, instAmt: number, remaining: number) => {
+    // S8-134: same guard on the save-anyway path.
+    if (!(orig > 0) || !(instAmt > 0) || !(count >= 1) || !(down >= 0)) return;
     if (existingInstallment) {
       updateFinanceInstallment(existingInstallment.id, {
         name,
@@ -286,7 +291,7 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
           )}
           <button 
             onClick={handleSave}
-            disabled={!name.trim() || !originalAmount || !totalInstallments || !installmentAmount || !categoryId || !accountId}
+            disabled={!name.trim() || !(parseFloat(originalAmount) > 0) || !(parseInt(totalInstallments) >= 1) || !(parseFloat(installmentAmount) > 0) || !((parseFloat(downPayment) || 0) >= 0) || !categoryId || !accountId}
             className="w-full py-3 bg-primary hover:bg-primary-hover text-white rounded-xl font-bold flex items-center justify-center gap-2 transition-colors disabled:opacity-50 shadow-xs"
           >
             <Save className="w-5 h-5" />

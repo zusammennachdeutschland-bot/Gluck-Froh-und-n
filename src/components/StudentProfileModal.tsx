@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { Student, GradeLevel, CertificateRecord, ScheduleRecurrence, PaymentDueTiming } from '../types';
 import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
@@ -41,7 +41,7 @@ interface StudentProfileModalProps {
 }
 
 export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ student, onClose, initialTab = 'overview' }) => {
-  const { students, groups, lessons, groupWeeklySessions, payments, certificates, profile, uploadStudentDocument, deleteStudentDocument, updateStudent, updateStudentCertificateName, deleteStudent, archiveStudent, t, _t } = useApp();
+  const { students, groups, lessons, getFullLessonsSnapshot, groupWeeklySessions, payments, certificates, profile, uploadStudentDocument, deleteStudentDocument, updateStudent, moveStudent, updateStudentCertificateName, deleteStudent, archiveStudent, t, _t } = useApp();
 
   // Always resolve the live, updated student record from AppContext
   const currentStudent = (students || []).find(s => s.id === student.id) || student;
@@ -88,7 +88,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     const ok = await publishParentPortalSnapshotForStudentNow(
       currentStudent,
       assignedGroup,
-      lessons || [],
+      getFullLessonsSnapshot ? getFullLessonsSnapshot() : lessons || [],
       groups || [],
       groupWeeklySessions || [],
       uid,
@@ -234,8 +234,13 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const [editStatus, setEditStatus] = useState<'active' | 'archived'>(currentStudent.status || 'active');
   const [saveSuccessToast, setSaveSuccessToast] = useState(false);
 
-  // Synchronize form states whenever currentStudent updates in AppContext
+  // S8-81: synchronize the edit form only when a DIFFERENT student is
+  // opened — an external update to the same student must not wipe
+  // in-progress edits.
+  const formSyncedStudentIdRef = useRef(currentStudent.id);
   useEffect(() => {
+    if (formSyncedStudentIdRef.current === currentStudent.id) return;
+    formSyncedStudentIdRef.current = currentStudent.id;
     const parentIsUser = isWhatsAppUsername(currentStudent.parentPhone) || currentStudent.parentContactType === 'username';
     const studentIsUser = isWhatsAppUsername(currentStudent.studentPhone) || currentStudent.studentContactType === 'username';
 
@@ -254,22 +259,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     setEditPaymentDueTiming(resolvePaymentDueTiming(currentStudent));
     setEditStatus(currentStudent.status || 'active');
     setLatinNameInput(currentStudent.certificateName || '');
-  }, [
-    currentStudent.id,
-    currentStudent.updatedAt,
-    currentStudent.name,
-    currentStudent.certificateName,
-    currentStudent.gender,
-    currentStudent.groupId,
-    currentStudent.grade,
-    currentStudent.parentName,
-    currentStudent.parentPhone,
-    currentStudent.studentPhone,
-    currentStudent.notes,
-    currentStudent.scheduleRecurrence,
-    currentStudent.paymentDueTiming,
-    currentStudent.status
-  ]);
+  }, [currentStudent.id]); // eslint-disable-line react-hooks/exhaustive-deps -- S8-81 identity only
 
   // Track modified fields compared against current student state
   const initialGender = currentStudent.gender || (isLikelyFemaleStudent(currentStudent.name) ? 'female' : 'male');
@@ -439,7 +429,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     const normalizedEditName = editName.trim().toLowerCase();
     if (
       normalizedEditName &&
-      students.some(s => s.id !== currentStudent.id && !s.deleted && (s.name || '').trim().toLowerCase() === normalizedEditName)
+      students.some(s => s.id !== currentStudent.id && !s.deleted && (s.groupId || '') === (editStatus === 'archived' ? '' : (editGroupId || '')) && (s.name || '').trim().toLowerCase() === normalizedEditName) // S8-80 target-group scope
     ) {
       inAppToast(_t(
         'يوجد طالب آخر بنفس الاسم بالفعل! لا يمكن تكرار اسم الطالب.',
@@ -461,12 +451,15 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       ? (isStudentUser ? (cleanStudentUser ? `@${cleanStudentUser}` : '') : normalizeEgyptianPhone(editStudentPhone.trim())) 
       : '';
 
+    const groupChanged = editStatus !== 'archived' && (editGroupId || '') !== (currentStudent.groupId || '');
     updateStudent(currentStudent.id, {
       name: editName.trim(),
       certificateName: editCertificateName.trim(),
       gender: editGender,
-      groupId: editStatus === 'archived' ? '' : editGroupId,
-      archivedGroupId: editStatus === 'archived' ? (editGroupId || currentStudent.groupId || currentStudent.archivedGroupId || '') : currentStudent.archivedGroupId,
+      // S8-77: an active group change goes through moveStudent below
+      // (history/pricing/portal), not a raw groupId write.
+      ...(editStatus === 'archived' ? { groupId: '' } : groupChanged ? {} : { groupId: editGroupId }),
+      archivedGroupId: editStatus === 'archived' ? (editGroupId || currentStudent.groupId || currentStudent.archivedGroupId || '') : '',
       scheduleRecurrence: editScheduleRecurrence,
       paymentDueTiming: editPaymentDueTiming,
       grade: editGrade,
@@ -481,6 +474,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       status: editStatus,
       updatedAt: Date.now()
     });
+    if (groupChanged) moveStudent(currentStudent.id, editGroupId || '');
 
     setSaveSuccessToast(true);
     setTimeout(() => {

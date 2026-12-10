@@ -574,6 +574,7 @@ export function createSerializedSyncCoordinator(
     ? loadDurablePendingRemoteQueue(uid)
     : [];
   let pendingLocalPush = uid ? hasPendingLocalPushFlag(uid) : false;
+  let localPushAttemptCount = 0;
   let activeDrainPromise: Promise<boolean> | null = null;
   let retryTimerId: any = null;
 
@@ -602,7 +603,8 @@ export function createSerializedSyncCoordinator(
     );
     retryTimerId = setTimeout(() => {
       retryTimerId = null;
-      if (!isDisposed && pendingRemoteQueue.length > 0) {
+      // S8-108: retry also covers a pending local push.
+      if (!isDisposed && (pendingRemoteQueue.length > 0 || pendingLocalPush)) {
         drain().catch(() => {});
       }
     }, delay);
@@ -663,10 +665,18 @@ export function createSerializedSyncCoordinator(
                   const pushOk = await options.onExecuteLocalPush();
                   if (!pushOk) {
                     lastOutcome = false;
+                    // S8-108: restore in-memory flag too (only persisted
+                    // flag was set; hasPendingLocal() lied, no retry).
+                    pendingLocalPush = true;
+                    localPushAttemptCount += 1;
                     if (uid) setPendingLocalPushFlag(uid, true);
+                  } else {
+                    localPushAttemptCount = 0;
                   }
                 } catch (pushErr) {
                   lastOutcome = false;
+                  pendingLocalPush = true;
+                  localPushAttemptCount += 1;
                   if (uid) setPendingLocalPushFlag(uid, true);
                   options.onError?.(pushErr, 'local_push');
                 }
@@ -684,12 +694,23 @@ export function createSerializedSyncCoordinator(
               const ok = await options.onExecuteLocalPush();
               if (!ok) {
                 lastOutcome = false;
+                // S8-108: restore flag + bounded retry; break so the
+                // while loop does not spin on the restored flag.
+                pendingLocalPush = true;
+                localPushAttemptCount += 1;
                 if (uid) setPendingLocalPushFlag(uid, true);
+                scheduleBoundedRetry(localPushAttemptCount);
+                break;
               }
+              localPushAttemptCount = 0;
             } catch (err) {
               lastOutcome = false;
+              pendingLocalPush = true;
+              localPushAttemptCount += 1;
               if (uid) setPendingLocalPushFlag(uid, true);
               options.onError?.(err, 'local_push');
+              scheduleBoundedRetry(localPushAttemptCount);
+              break;
             }
           }
         }

@@ -207,7 +207,14 @@ function loadVaultFromDisk(): void {
   }
 }
 
-function persistVaultToDisk(): void {
+/**
+ * S8-140: returns whether the vault is DURABLY stored. On Vercel the
+ * vault file lives in os.tmpdir() — it vanishes on instance recycle —
+ * so a write there is never durable, and a failed write anywhere is
+ * not durable either. Callers that report "saved" must check this
+ * instead of claiming success from the in-memory copy alone.
+ */
+function persistVaultToDisk(): boolean {
   try {
     const filePath = getVaultFilePath();
     const dir = path.dirname(filePath);
@@ -219,9 +226,14 @@ function persistVaultToDisk(): void {
       obj[uid] = entry;
     }
     fs.writeFileSync(filePath, JSON.stringify(obj, null, 2), { encoding: 'utf8', mode: 0o600 });
+    return !isVercelRuntime();
   } catch {
-    // Ignore disk write failure in read-only containers; inMemoryEncryptedVault remains active
+    return false;
   }
+}
+
+export function isGrainVaultStorageDurable(): boolean {
+  return !isVercelRuntime();
 }
 
 loadVaultFromDisk();
@@ -1087,12 +1099,17 @@ export function registerGrainServerRoutes(
 
     const keyMissingOnVercel = isGrainVercelMissingEnvKey();
     const encryptionReady = isServerVaultEncryptionAvailable();
+    // S8-140: on Vercel the vault file is ephemeral tmpdir storage, so
+    // secure storage is declared unavailable rather than pretending a
+    // save would survive an instance recycle.
+    const durableStorage = isGrainVaultStorageDurable();
     const { token, maskedToken } = encryptionReady
       ? getDecryptedTokenForUser(authResult.uid)
       : { token: null, maskedToken: null };
     return res.status(200).json({
-      supported: encryptionReady,
-      secureStorageAvailable: encryptionReady,
+      supported: encryptionReady && durableStorage,
+      secureStorageAvailable: encryptionReady && durableStorage,
+      durableStorage,
       keyConfigured: !keyMissingOnVercel,
       runtime: isVercelRuntime() ? 'vercel' : 'web',
       hasToken: Boolean(token),
@@ -1102,7 +1119,12 @@ export function registerGrainServerRoutes(
             code: 'VAULT_KEY_NOT_CONFIGURED',
             error: getGrainVaultUnavailableError()
           }
-        : {})
+        : !durableStorage
+          ? {
+              code: 'VAULT_STORAGE_EPHEMERAL',
+              error: 'Server vault storage is ephemeral on this host; connect Grain from the Android or desktop app instead.'
+            }
+          : {})
     });
   });
 
@@ -1148,8 +1170,19 @@ export function registerGrainServerRoutes(
     }
 
     const encrypted = encryptGrainTokenForVault(rawToken);
+    const previousEntry = inMemoryEncryptedVault.get(authResult.uid);
     inMemoryEncryptedVault.set(authResult.uid, encrypted);
-    persistVaultToDisk();
+    if (!persistVaultToDisk()) {
+      // S8-140: never report saved:true for a vault that only lives in
+      // memory / ephemeral tmpdir. Roll back to the previous entry.
+      if (previousEntry) inMemoryEncryptedVault.set(authResult.uid, previousEntry);
+      else inMemoryEncryptedVault.delete(authResult.uid);
+      return res.status(503).json({
+        saved: false,
+        error: 'Server vault storage is not durable on this host; connect Grain from the Android or desktop app instead.',
+        code: 'VAULT_STORAGE_EPHEMERAL'
+      });
+    }
 
     return res.status(200).json({
       saved: true,

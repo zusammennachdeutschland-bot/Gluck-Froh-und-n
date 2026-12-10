@@ -133,7 +133,7 @@ export function verifyWorkspaceOwnership(
 const AUTO_SYNC_KEY = 'gluck_google_auto_sync_enabled';
 const LAST_SYNC_TIME_KEY = 'gluck_google_last_sync_time';
 const DEVICE_ID_KEY = 'gluck_cloud_device_id';
-const CHUNK_MAX_CHARS = 550000; // Safe margin below 750KB rule & 1MB Firestore limit
+const CHUNK_MAX_BYTES = 550000; // S8-45: UTF-8 bytes, safe margin below 750KB rule & 1MB Firestore limit
 const DELTA_MAX_COMPACT_CHARS = 180000; // Compact delta threshold before folding into category
 
 export const SYNC_CONTROL_DOC_ID = 'sync_control_chunk_0';
@@ -369,9 +369,11 @@ export async function executeGenerationGuardedWrite(
   const targetDocRef = doc(db, 'user_workspaces', workspaceId, 'categories', chunkDocId);
 
   await executeSafeFirestoreWrite(async () => {
+    // S8-46: never write blind when the generation guard cannot be read —
+    // a cleared/paused workspace would be resurrected. Defer instead; the
+    // caller keeps the data locally and retries after quota recovery.
     if (isFirestoreReadQuotaExhausted()) {
-      await setDoc(targetDocRef, chunkObj);
-      return;
+      throw new Error('SYNC_DEFERRED_READ_QUOTA: Generation guard unreadable; write deferred.');
     }
     try {
       await runTransaction(db, async (transaction) => {
@@ -399,10 +401,9 @@ export async function executeGenerationGuardedWrite(
         transaction.set(targetDocRef, chunkObj);
       });
     } catch (txErr: any) {
-      if (isQuotaErrorLike(txErr) && !isFirestoreWriteQuotaExhaustedToday()) {
+      if (isQuotaErrorLike(txErr)) {
         markFirestoreReadQuotaExhausted();
-        await setDoc(targetDocRef, chunkObj);
-        return;
+        throw new Error('SYNC_DEFERRED_READ_QUOTA: Generation guard unreadable; write deferred.');
       }
       throw txErr;
     }
@@ -1259,12 +1260,39 @@ export function setLastCloudSyncTime(iso: string): void {
   }
 }
 
-function splitStringIntoChunks(str: string, maxChars: number): string[] {
-  if (!str || str.length <= maxChars) return [str || '{}'];
-  const chunks: string[] = [];
-  for (let i = 0; i < str.length; i += maxChars) {
-    chunks.push(str.slice(i, i + maxChars));
+export function utf8ByteLength(str: string): number {
+  let bytes = 0;
+  for (const ch of str) {
+    const cp = ch.codePointAt(0) || 0;
+    bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
   }
+  return bytes;
+}
+
+/**
+ * S8-45: split by UTF-8 byte length, not character count. A 550k-character
+ * Arabic chunk is ~1.1MB of UTF-8 and broke both the Firestore 1MiB document
+ * limit and the rules cap. Code points are never split across chunks, so
+ * joining the chunks reproduces the original string exactly.
+ */
+export function splitStringIntoChunks(str: string, maxBytes: number): string[] {
+  if (!str) return ['{}'];
+  if (utf8ByteLength(str) <= maxBytes) return [str];
+  const chunks: string[] = [];
+  let current = '';
+  let currentBytes = 0;
+  for (const ch of str) {
+    const cp = ch.codePointAt(0) || 0;
+    const chBytes = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    if (currentBytes + chBytes > maxBytes && current) {
+      chunks.push(current);
+      current = '';
+      currentBytes = 0;
+    }
+    current += ch;
+    currentBytes += chBytes;
+  }
+  if (current) chunks.push(current);
   return chunks;
 }
 
@@ -1527,37 +1555,12 @@ export async function executeTransactionalDeltaWrite(
   let committedChunkObj: any = null;
   let committedMergedDelta: any = localDeltaObj;
 
-  const buildDirectDeltaChunk = (deltaToWrite: any) => {
-    const mergedDelta = mergeDeltaPayloads({}, deltaToWrite);
-    const mergedPayloadStr = JSON.stringify(mergedDelta);
-    if (mergedPayloadStr.length > CHUNK_MAX_CHARS) {
-      throw new Error('DELTA_COMPACTION_REQUIRED: Merged delta exceeds single-chunk threshold.');
-    }
-    const nowMs = Number(mergedDelta.updatedAtMs) || Date.now();
-    const nowIso = mergedDelta.updatedAtIso || new Date(nowMs).toISOString();
-    const chunkObj = {
-      id: deltaDocId,
-      categoryKey: 'delta_log',
-      chunkIndex: 0,
-      totalChunks: 1,
-      updatedAtMs: nowMs,
-      updatedAtIso: nowIso,
-      deviceId: String(localDeltaObj.deviceId || mergedDelta.deviceId || 'default_dev'),
-      payloadChunk: mergedPayloadStr,
-      ...ownerFields
-    };
-    return { chunkObj, mergedDelta };
-  };
 
   await executeSafeFirestoreWrite(async () => {
-    // Since deltaDocId (`delta_log_<deviceId>_chunk_0`) is already strictly per-device,
-    // if Firestore read quota is on cooldown we can safely commit with a 0-read `setDoc`!
+    // S8-46: per-device delta docs are not exempt from the generation
+    // guard — writing blind after a workspace clear resurrects erased data.
     if (isFirestoreReadQuotaExhausted()) {
-      const { chunkObj, mergedDelta } = buildDirectDeltaChunk(localDeltaObj);
-      await setDoc(targetDocRef, chunkObj);
-      committedChunkObj = chunkObj;
-      committedMergedDelta = mergedDelta;
-      return;
+      throw new Error('SYNC_DEFERRED_READ_QUOTA: Generation guard unreadable; write deferred.');
     }
 
     try {
@@ -1602,7 +1605,7 @@ export async function executeTransactionalDeltaWrite(
           : mergeDeltaPayloads({}, localDeltaObj);
 
         const mergedPayloadStr = JSON.stringify(mergedDelta);
-        if (mergedPayloadStr.length > CHUNK_MAX_CHARS) {
+        if (utf8ByteLength(mergedPayloadStr) > CHUNK_MAX_BYTES) {
           throw new Error('DELTA_COMPACTION_REQUIRED: Merged delta exceeds single-chunk threshold.');
         }
 
@@ -1625,13 +1628,9 @@ export async function executeTransactionalDeltaWrite(
         committedMergedDelta = mergedDelta;
       });
     } catch (txErr: any) {
-      if (isQuotaErrorLike(txErr) && !isFirestoreWriteQuotaExhaustedToday()) {
+      if (isQuotaErrorLike(txErr)) {
         markFirestoreReadQuotaExhausted();
-        const { chunkObj, mergedDelta } = buildDirectDeltaChunk(localDeltaObj);
-        await setDoc(targetDocRef, chunkObj);
-        committedChunkObj = chunkObj;
-        committedMergedDelta = mergedDelta;
-        return;
+        throw new Error('SYNC_DEFERRED_READ_QUOTA: Generation guard unreadable; write deferred.');
       }
       throw txErr;
     }
@@ -1858,7 +1857,7 @@ export async function uploadWorkspaceToGoogleCloud(
 
     for (const categoryKey of WORKSPACE_CATEGORY_KEYS) {
       const catPayloadStr = JSON.stringify(categories[categoryKey] || {});
-      const chunks = splitStringIntoChunks(catPayloadStr, CHUNK_MAX_CHARS);
+      const chunks = splitStringIntoChunks(catPayloadStr, CHUNK_MAX_BYTES);
       const countKey = `${uid}:${categoryKey}`;
       const previousChunkCount = lastUploadedChunkCount.get(countKey) || 0;
 

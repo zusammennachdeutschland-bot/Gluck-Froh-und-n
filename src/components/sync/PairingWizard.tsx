@@ -222,11 +222,27 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
         }
         setIsScanningCamera(true);
 
+        // S8-95: guard against overlapping async scans and stop at the
+        // first decoded code so the same QR cannot launch parallel
+        // pairing attempts.
+        let scanInFlight = false;
+        let scanHandled = false;
         scanTimerRef.current = setInterval(async () => {
+          if (scanInFlight || scanHandled || cancelled) return;
           if (!videoRef.current || videoRef.current.readyState < 2) return;
-          const decoded = await scanQrFromSource(videoRef.current);
-          if (decoded) {
-            await handleParsedQrString(decoded);
+          scanInFlight = true;
+          try {
+            const decoded = await scanQrFromSource(videoRef.current);
+            if (decoded && !scanHandled && !cancelled) {
+              scanHandled = true;
+              if (scanTimerRef.current) {
+                clearInterval(scanTimerRef.current);
+                scanTimerRef.current = null;
+              }
+              await handleParsedQrString(decoded);
+            }
+          } finally {
+            scanInFlight = false;
           }
         }, 450);
       } catch (err: any) {

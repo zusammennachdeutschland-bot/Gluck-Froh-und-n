@@ -418,7 +418,14 @@ export const sendSystemNotification = async (
   extra?: Record<string, any>,
   actionTypeId?: string
 ): Promise<boolean> => {
-  const { notifId, uniqueTag } = computeSystemNotificationIdentity(tag, title, body, extra);
+  const identity = computeSystemNotificationIdentity(tag, title, body, extra);
+  // S8-29: callers may pin the SAME id the scheduled reminder uses, so
+  // an immediate catch-up replaces it instead of duplicating it.
+  const notifId =
+    typeof extra?.notificationId === 'number' && extra.notificationId > 0
+      ? extra.notificationId
+      : identity.notifId;
+  const uniqueTag = identity.uniqueTag;
 
   if (Capacitor.isNativePlatform()) {
     try {
@@ -586,6 +593,88 @@ const generateDeterministicId = (str: string, offset: number = 0): number => {
   return Math.abs(hash % 800000) + 100000 + offset;
 };
 
+/** S8-29: the one id for a lesson's reminder, scheduled or immediate. */
+export const lessonReminderNotificationId = (lessonId: string): number =>
+  generateDeterministicId(`rem_${lessonId}`, 10000);
+
+/**
+ * S8-28: remove already-delivered lesson alarm notifications (the
+ * scheduled ones previously had no autoCancel, so Snooze/Dismiss left
+ * them sitting in the shade). Matches by lessonId when given.
+ */
+export const cancelDeliveredLessonNotifications = async (lessonId?: string): Promise<void> => {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    const delivered = await LocalNotifications.getDeliveredNotifications();
+    const matches = (delivered.notifications || []).filter((n: any) => {
+      const extra = n?.extra || {};
+      const isLessonAlarm =
+        extra.category === 'lessonReminder' ||
+        extra.category === 'lessonStart' ||
+        extra.isAlarm === true ||
+        n?.actionTypeId === 'LESSON_ALARM_ACTIONS';
+      if (!isLessonAlarm) return false;
+      return !lessonId || String(extra.lessonId || '') === String(lessonId);
+    });
+    if (matches.length > 0) {
+      await LocalNotifications.removeDeliveredNotifications({ notifications: matches as any });
+    }
+  } catch (err) {
+    console.warn('cancelDeliveredLessonNotifications failed:', err);
+  }
+};
+
+/**
+ * S8-28: actually reschedule a snoozed lesson alarm. Previously snooze
+ * only wrote an in-memory map nothing read, so it never re-fired.
+ */
+export const scheduleSnoozedLessonAlarm = async (params: {
+  lessonId: string;
+  title: string;
+  body: string;
+  minutes: number;
+}): Promise<boolean> => {
+  const delayMs = Math.max(1, params.minutes) * 60 * 1000;
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await initNotificationChannels();
+      await LocalNotifications.schedule({
+        notifications: [
+          {
+            // Distinct from the original reminder id so the rebuild
+            // cancelling scheduled reminders does not eat the snooze…
+            // (rebuild cancels by pending list; see note in AppContext).
+            id: generateDeterministicId(`snooze_${params.lessonId}`, 60000),
+            title: params.title,
+            body: params.body,
+            channelId: resolveNotificationChannelId('lesson_alarm'),
+            smallIcon: 'ic_stat_glueck',
+            largeIcon: 'ic_notif_large',
+            iconColor: '#D4AF37',
+            schedule: { at: new Date(Date.now() + delayMs) },
+            actionTypeId: 'LESSON_ALARM_ACTIONS',
+            extra: { lessonId: params.lessonId, isAlarm: true, category: 'lessonReminder', snoozed: true },
+            autoCancel: true,
+            ongoing: false
+          }
+        ]
+      });
+      return true;
+    } catch (err) {
+      console.warn('scheduleSnoozedLessonAlarm failed:', err);
+      return false;
+    }
+  }
+  // Web: no scheduled-notification API — re-fire while the page lives.
+  setTimeout(() => {
+    void sendSystemNotification(params.title, params.body, `upcoming-${params.lessonId}`, {
+      lessonId: params.lessonId,
+      isAlarm: true
+    }, 'LESSON_ALARM_ACTIONS');
+  }, delayMs);
+  return true;
+};
+
 // Key for web fallback scheduled notifications
 const WEB_SCHEDULED_NOTIFS_KEY = 'dl_web_scheduled_notifications';
 
@@ -666,11 +755,18 @@ export const cancelScheduledNotification = async (id: number): Promise<boolean> 
 /**
  * Cancel all pending scheduled notifications (excluding running active timer #9999)
  */
-export const cancelAllScheduledNotifications = async (): Promise<boolean> => {
+export const cancelAllScheduledNotifications = async (
+  options?: { includeSnoozed?: boolean }
+): Promise<boolean> => {
   if (Capacitor.isNativePlatform()) {
     try {
       const pending = await LocalNotifications.getPending();
-      const toCancel = pending.notifications.filter(n => n.id !== 9999).map(n => ({ id: n.id }));
+      // S8-28: a pending snooze survives schedule rebuilds (which run
+      // on app open / foreground / data change); only an explicit
+      // cancel-all from settings includes it.
+      const toCancel = pending.notifications
+        .filter(n => n.id !== 9999 && (options?.includeSnoozed === true || !(n as any).extra?.snoozed))
+        .map(n => ({ id: n.id }));
       if (toCancel.length > 0) {
         await LocalNotifications.cancel({ notifications: toCancel });
       }
@@ -824,7 +920,10 @@ const rebuildAllNotificationSchedulesInternal = async (
       iconColor: '#D4AF37',
       schedule: { at: scheduleDate },
       actionTypeId,
-      extra: { ...extraData, category, atEpoch }
+      extra: { ...extraData, category, atEpoch },
+      // S8-28: tapping / acting on the notification dismisses it.
+      autoCancel: true,
+      ongoing: false
     });
 
     const notifLocale = language === 'ar' ? 'ar-EG' : language === 'de' ? 'de-DE' : 'en-US';
@@ -968,10 +1067,15 @@ const rebuildAllNotificationSchedulesInternal = async (
 
     // Schedule a bulk or individual payment reminder
     if (pendingStudents.length > 0) {
-      // Schedule for tomorrow 10:00 AM
-      const tomorrow10AM = new Date();
-      tomorrow10AM.setDate(tomorrow10AM.getDate() + 1);
-      tomorrow10AM.setHours(10, 0, 0, 0);
+      // S8-31: fixed 10:00 slot — today if it is still ahead, else
+      // tomorrow. Always-tomorrow meant every rebuild (app open,
+      // foreground, data change) pushed the reminder a day further,
+      // so it could escape forever.
+      const paymentSlot = new Date();
+      paymentSlot.setHours(10, 0, 0, 0);
+      if (paymentSlot.getTime() <= now) {
+        paymentSlot.setDate(paymentSlot.getDate() + 1);
+      }
 
       const payTitle = isAr
         ? `💰 تذكير بالمدفوعات المستحقة (${pendingStudents.length} طلاب)`
@@ -988,7 +1092,7 @@ const rebuildAllNotificationSchedulesInternal = async (
         40001,
         payTitle,
         payBody,
-        tomorrow10AM,
+        paymentSlot,
         'payment_due',
         'paymentDue',
         { studentCount: pendingStudents.length }
@@ -1013,14 +1117,26 @@ const rebuildAllNotificationSchedulesInternal = async (
       summaryDate.setDate(summaryDate.getDate() + 1);
     }
 
-    const todayStr = formatLocalDate();
-    const todayLessons = lessons.filter(l => l.date === todayStr);
+    // S8-31: describe the day the summary is SCHEDULED for — when the
+    // time already passed today it fires tomorrow, and the text used
+    // to still count today's lessons.
+    const summaryDateStr = formatLocalDate(summaryDate);
+    const isTomorrowSummary = summaryDateStr !== formatLocalDate();
+    const summaryLessons = lessons.filter(
+      l => l.date === summaryDateStr && !l.deleted && l.status !== 'cancelled'
+    );
 
     let summaryText = isAr ? 'ملخص اليوم: ' : isDe ? 'Tagesübersicht: ' : 'Daily Summary: ';
     const parts: string[] = [];
 
     if (settings.dailySummaryIncludeLessons) {
-      parts.push(isAr ? `${todayLessons.length} حصص اليوم` : isDe ? `${todayLessons.length} Lektionen heute` : `${todayLessons.length} lessons today`);
+      parts.push(
+        isAr
+          ? `${summaryLessons.length} حصص ${isTomorrowSummary ? 'غداً' : 'اليوم'}`
+          : isDe
+            ? `${summaryLessons.length} Lektionen ${isTomorrowSummary ? 'morgen' : 'heute'}`
+            : `${summaryLessons.length} lessons ${isTomorrowSummary ? 'tomorrow' : 'today'}`
+      );
     }
     if (settings.dailySummaryIncludePendingPayments) {
       const pendingCount = students.filter(s => s.paymentStatus === 'pending').length;

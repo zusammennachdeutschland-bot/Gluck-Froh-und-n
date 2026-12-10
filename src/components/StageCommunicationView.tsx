@@ -405,48 +405,33 @@ export const StageCommunicationView: React.FC = () => {
   // =========================================================================
   // DISPATCH REPORT ACTION (After Dispatch Lifecycle Updates)
   // =========================================================================
+  // S8-96: approving/archiving a report is NOT sending it. Included
+  // visits/complaints/plans are marked sent only when the report is
+  // actually shared/printed/downloaded (markReportItemsSent below).
+  const markReportItemsSent = (record: StageFollowUpRecord) => {
+    const nowIso = new Date().toISOString();
+    const visitIds = new Set((record.includedVisits || []).map((v: any) => v.id));
+    const complaintIds = new Set((record.includedComplaints || []).map((c: any) => c.id));
+    const resolvedPlanIds = new Set(
+      (record.includedActionPlans || []).filter((pl: any) => pl.status === 'RESOLVED').map((pl: any) => pl.id)
+    );
+    if (visitIds.size === 0 && complaintIds.size === 0 && resolvedPlanIds.size === 0) return;
+    updateProfile({
+      schoolSettings: {
+        ...schoolSettings,
+        visitRecords: visitRecords.map(v => visitIds.has(v.id)
+          ? { ...v, weeklyReportSent: true, weeklyReportDate: nowIso } : v),
+        complaints: complaints.map(c => complaintIds.has(c.id)
+          ? { ...c, weeklyReportSent: true, weeklyReportDate: nowIso } : c),
+        actionPlans: actionPlans.map(plan => resolvedPlanIds.has(plan.id)
+          ? { ...plan, reportedAsResolved: true } : plan),
+      }
+    });
+  };
+
   const handleDispatchReport = () => {
     if (!selectedManager) return;
     setActiveLoadingAction({ id: selectedManager.id, type: 'dispatch' });
-
-    const nowIso = new Date().toISOString();
-
-    const includedVisitIdsSet = new Set(includedVisitsList.map(v => v.id));
-    const updatedVisitRecords = visitRecords.map(v => {
-      if (includedVisitIdsSet.has(v.id)) {
-        return {
-          ...v,
-          weeklyReportSent: true,
-          weeklyReportDate: nowIso
-        };
-      }
-      return v;
-    });
-
-    const includedComplaintIdsSet = new Set(includedComplaintsList.map(c => c.id));
-    const updatedComplaints = complaints.map(c => {
-      if (includedComplaintIdsSet.has(c.id)) {
-        return {
-          ...c,
-          weeklyReportSent: true,
-          weeklyReportDate: nowIso
-        };
-      }
-      return c;
-    });
-
-    const includedResolvedPlanIdsSet = new Set(
-      includedActionPlansList.filter(p => p.status === 'RESOLVED').map(p => p.id)
-    );
-    const updatedActionPlans = actionPlans.map(plan => {
-      if (includedResolvedPlanIdsSet.has(plan.id)) {
-        return {
-          ...plan,
-          reportedAsResolved: true
-        };
-      }
-      return plan;
-    });
 
     const draftRecord = buildCurrentDraftRecord();
     if (!draftRecord) {
@@ -463,15 +448,12 @@ export const StageCommunicationView: React.FC = () => {
 
     const updatedSettings = {
       ...schoolSettings,
-      visitRecords: updatedVisitRecords,
-      complaints: updatedComplaints,
-      actionPlans: updatedActionPlans,
       stageFollowUps: updatedFollowUps
     };
 
     updateProfile({ schoolSettings: updatedSettings });
 
-    triggerToast(_t('تمت أرشفة واعتِماد التقرير وإرساله لمدير المرحلة بنجاح 📑', 'Report dispatched & archived successfully 📑', 'Erfolgreich gesendet'));
+    triggerToast(_t('تم اعتماد وأرشفة التقرير 📑 — لم يُرسل بعد؛ شاركه أو اطبعه للإرسال الفعلي', 'Report approved & archived 📑 — not sent yet; share or print it to actually send', 'Bericht genehmigt & archiviert 📑 — noch nicht gesendet'));
     setActiveLoadingAction(null);
     setIsPreviewModalOpen(false);
   };
@@ -482,6 +464,7 @@ export const StageCommunicationView: React.FC = () => {
     setActiveLoadingAction({ id: record.id, type: 'download' });
     try {
       await downloadStageFollowUpPdf(record, schoolSettings, (effectiveReportLang === 'ar'), effectiveReportLang);
+      markReportItemsSent(record); // S8-96 actual dispatch
     } catch (err) {
       console.error('Download PDF error:', err);
     } finally {
@@ -494,6 +477,7 @@ export const StageCommunicationView: React.FC = () => {
     setActiveLoadingAction({ id: record.id, type: 'share' });
     try {
       await shareStageFollowUpViaWhatsApp(record, schoolSettings, (effectiveReportLang === 'ar'), effectiveReportLang);
+      markReportItemsSent(record); // S8-96 actual dispatch
     } catch (err) {
       console.error('Share WhatsApp error:', err);
     } finally {
@@ -503,6 +487,7 @@ export const StageCommunicationView: React.FC = () => {
 
   const handlePrintReport = (record: StageFollowUpRecord) => {
     printStageFollowUpReport(record, schoolSettings, (effectiveReportLang === 'ar'), effectiveReportLang);
+    markReportItemsSent(record); // S8-96 actual dispatch
   };
 
   const handleDownloadDraftPdf = async () => {
@@ -1100,7 +1085,7 @@ export const StageCommunicationView: React.FC = () => {
                   ) : (
                     <Send className="w-4 h-4" />
                   )}
-                  <span>اعتماد وإرسال التقرير</span>
+                  <span>اعتماد وأرشفة التقرير</span>
                 </button>
 
                 <button

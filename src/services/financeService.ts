@@ -2,6 +2,57 @@ import { FinanceAccount, FinanceTransaction, PaymentRecord } from '../types';
 import { v4 as uuidv4 } from 'uuid';
 
 /**
+ * S8-57/S8-134 (eighth review): THE signed effect of one transaction on
+ * one account — the single sign rule every balance/display must share.
+ * Credit accounts mirror money movements (their balance is debt owed);
+ * `adjustment` is never mirrored (it corrects the balance in the
+ * account's own units, so its own sign stands). 0 when the transaction
+ * does not touch the account or is deleted.
+ */
+export const getSignedTransactionAmount = (
+  tx: FinanceTransaction,
+  accountId: string,
+  accountType?: string
+): number => {
+  if (!tx || tx.deleted) return 0;
+  const amount = tx.amount || 0;
+  const mirror = accountType === 'credit' ? -1 : 1;
+  if (tx.type === 'income' || tx.type === 'investment_return') {
+    return tx.accountId === accountId ? mirror * amount : 0;
+  }
+  if (tx.type === 'expense') {
+    return tx.accountId === accountId ? -mirror * amount : 0;
+  }
+  if (tx.type === 'adjustment') {
+    return tx.accountId === accountId ? amount : 0;
+  }
+  if (tx.type === 'transfer') {
+    let effect = 0;
+    if (tx.accountId === accountId) effect -= mirror * amount;
+    if (tx.toAccountId === accountId) effect += mirror * amount;
+    return effect;
+  }
+  return 0;
+};
+
+/**
+ * S8-62 (eighth review): contributions actually paid on/before a
+ * historical day. Investment returns for a past day must be computed
+ * on the capital that existed THAT day — the old base used today's
+ * totalContributions for every historical day, crediting returns on
+ * contributions not yet made.
+ */
+export const cumulativeContributionsAsOf = (
+  contributions: { date: string; amount: number }[],
+  asOfDateStr: string
+): number => (contributions || []).reduce(
+  (sum, c) => (c && c.date && c.date.substring(0, 10) <= asOfDateStr
+    ? sum + (Number(c.amount) || 0)
+    : sum),
+  0
+);
+
+/**
  * Pure, deterministic calculation of an account's financial balance based on the ledger.
  * Single Source of Truth: FinanceTransactions
  *
@@ -40,34 +91,10 @@ export const computeAccountBalance = (
     return Math.round(balance * 100) / 100;
   }
 
-  // Credit accounts mirror every money movement: their balance is debt.
-  const mirror = account.type === 'credit' ? -1 : 1;
-
-  // Iterate deterministically through all non-deleted transactions
+  // Iterate deterministically through all non-deleted transactions.
+  // Credit mirroring lives in getSignedTransactionAmount (S8-57).
   for (const tx of transactions) {
-    if (!tx || tx.deleted) continue;
-
-    if (tx.type === 'income' || tx.type === 'investment_return') {
-      if (tx.accountId === account.id) {
-        balance += mirror * (tx.amount || 0);
-      }
-    } else if (tx.type === 'expense') {
-      if (tx.accountId === account.id) {
-        balance -= mirror * (tx.amount || 0);
-      }
-    } else if (tx.type === 'adjustment') {
-      if (tx.accountId === account.id) {
-        // Positive adjustment increases balance, negative adjustment decreases balance
-        balance += tx.amount || 0;
-      }
-    } else if (tx.type === 'transfer') {
-      if (tx.accountId === account.id) {
-        balance -= mirror * (tx.amount || 0);
-      }
-      if (tx.toAccountId === account.id) {
-        balance += mirror * (tx.amount || 0);
-      }
-    }
+    balance += getSignedTransactionAmount(tx, account.id, account.type);
   }
 
   return Math.round(balance * 100) / 100;

@@ -13,7 +13,7 @@ import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal'
 import { BalanceAdjustmentModal } from './modals/BalanceAdjustmentModal';
 import { FinanceAccount } from '../../types';
 import { FinanceCategoryManagerModal } from './modals/FinanceCategoryManagerModal';
-import { calculateTodaysIncome, calculateStudentDueBannerTotals } from '../../services/financeService';
+import { calculateTodaysIncome, calculateStudentDueBannerTotals, getSignedTransactionAmount } from '../../services/financeService';
 import { calculateDuePaymentCycles, calculateMonthlyIncomeForecast } from '../../utils/paymentUtils';
 import { BankCard } from './BankCard';
 
@@ -309,17 +309,24 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
           </button>
         </div>
         <div className="bg-surface border border-surface-border rounded-2xl divide-y divide-surface-border overflow-hidden shadow-2xs">
-          {accountTxs.length > 0 ? accountTxs.map(tx => (
+          {accountTxs.length > 0 ? accountTxs.map(tx => {
+            // S8-134: one signed-amount rule (investment_return and
+            // adjustments included, credit mirrored) — the old
+            // income/transfer-in-only check showed returns as negative
+            // and a negative adjustment as '--x'.
+            const signed = getSignedTransactionAmount(tx, viewingTxsAccountId, account?.type);
+            return (
             <div key={tx.id} className="p-3.5 flex justify-between items-center hover:bg-surface-hover/50 transition-colors">
               <div>
                 <p className="text-sm font-bold text-text-main">{tx.note || tx.type}</p>
                 <p className="text-xs text-text-muted">{new Date(tx.date).toLocaleDateString()}</p>
               </div>
-              <span className={`text-sm font-black font-sans ${tx.type === 'income' || (tx.type === 'transfer' && tx.toAccountId === viewingTxsAccountId) ? 'text-emerald-500' : 'text-rose-500'}`}>
-                {tx.type === 'income' || (tx.type === 'transfer' && tx.toAccountId === viewingTxsAccountId) ? '+' : '-'}{tx.amount.toLocaleString()} EGP
+              <span className={`text-sm font-black font-sans ${signed >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                {signed > 0 ? '+' : ''}{signed.toLocaleString()} EGP
               </span>
             </div>
-          )) : (
+            );
+          }) : (
             <div className="p-8 text-center text-xs text-text-muted">{_t('لا توجد معاملات مسجلة', 'No transactions found', 'Keine Transaktionen')}</div>
           )}
         </div>

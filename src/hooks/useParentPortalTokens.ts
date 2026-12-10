@@ -7,7 +7,7 @@
  * local-only token map (so report sends find tokens created on any device
  * once this page has loaded).
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../shared/firebaseCloudSync';
 import {
@@ -38,7 +38,12 @@ export function useParentPortalTokens(): UseParentPortalTokensResult {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const refreshSeqRef = useRef(0);
   const refresh = useCallback(async () => {
+    // S8-107: only the latest refresh may apply — overlapping refreshes
+    // (auth change + manual) used to race and an older result could
+    // overwrite newer tokens.
+    const seq = ++refreshSeqRef.current;
     const uid = auth?.currentUser?.uid || '';
     if (!uid) {
       setTokens([]);
@@ -49,12 +54,14 @@ export function useParentPortalTokens(): UseParentPortalTokensResult {
     setError(null);
     try {
       const docs = await listParentPortalTokens(uid);
+      if (seq !== refreshSeqRef.current) return;
       setTokens(docs);
       syncLocalParentPortalTokens(docs);
     } catch (err: any) {
+      if (seq !== refreshSeqRef.current) return;
       setError(err?.message || 'تعذر تحميل روابط البوابة.');
     } finally {
-      setLoading(false);
+      if (seq === refreshSeqRef.current) setLoading(false);
     }
   }, []);
 

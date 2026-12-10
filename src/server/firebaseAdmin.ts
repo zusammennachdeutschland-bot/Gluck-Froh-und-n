@@ -271,6 +271,16 @@ export class InMemoryAdminFirestore {
               invalidateServerAssignmentCache(String(merged.assignmentId));
             }
           },
+          // S8-26: atomic create (Admin SDK semantics) for notice dedupe.
+          create: async (data: any) => {
+            if (parent.shouldFailWrites) {
+              throw new Error(parent.failureErrorMessage);
+            }
+            if (store.has(id)) {
+              throw Object.assign(new Error('Document already exists'), { code: 6 });
+            }
+            store.set(id, JSON.parse(JSON.stringify({ ...data })));
+          },
           delete: async () => {
             if (parent.shouldFailWrites) {
               throw new Error(parent.failureErrorMessage);
@@ -611,6 +621,23 @@ function decodeAssignmentDocument(raw: any): any {
   return decoded;
 }
 
+// S8-143: server (Admin SDK) writes bypass the firestore.rules
+// payloadJson cap, so an oversized payload used to sail through until
+// it hit Firestore's 1 MiB document limit as an opaque failure. Check
+// the serialized size up front and fail with a clear 413 instead. The
+// cap sits safely below 1 MiB (other doc fields are small) while still
+// allowing the >500k payloads the server path legitimately stores.
+export const MAX_SERVER_PAYLOAD_JSON_BYTES = 900_000;
+export function assertServerPayloadJsonSize(payloadJson: string, label: string): string {
+  if (Buffer.byteLength(payloadJson, 'utf8') > MAX_SERVER_PAYLOAD_JSON_BYTES) {
+    const err: any = new Error(`${label} payload is too large to store (over ${MAX_SERVER_PAYLOAD_JSON_BYTES} bytes)`);
+    err.status = 413;
+    err.code = 'PAYLOAD_TOO_LARGE';
+    throw err;
+  }
+  return payloadJson;
+}
+
 function encodeAssignmentDocument(assignment: any): Record<string, any> {
   return cleanForFirestore({
     id: assignment.id,
@@ -619,7 +646,7 @@ function encodeAssignmentDocument(assignment: any): Record<string, any> {
     createdAt: String(assignment.createdAt || new Date().toISOString()).slice(0, 60),
     isActive: assignment.isActive !== false && assignment.deleted !== true,
     ...(assignment.deleted === true ? { deleted: true, deletedAt: assignment.deletedAt || new Date().toISOString() } : {}),
-    payloadJson: JSON.stringify(assignment)
+    payloadJson: assertServerPayloadJsonSize(JSON.stringify(assignment), 'Assignment')
   });
 }
 
@@ -648,7 +675,7 @@ function encodeSubmissionDocument(submission: any): Record<string, any> {
     completedAt: String(submission.completedAt || ''),
     status: String(submission.status || 'in_progress'),
     ...(submission.attemptSecret ? { attemptSecret: String(submission.attemptSecret).slice(0, 120) } : {}),
-    payloadJson: JSON.stringify(submission)
+    payloadJson: assertServerPayloadJsonSize(JSON.stringify(submission), 'Submission')
   });
 }
 
@@ -680,7 +707,7 @@ function encodeShortLinkDocument(assignment: any, verifiedOwnerUid: string): Rec
     createdAt: String(assignment.createdAt || nowIso).slice(0, 60),
     updatedAt: nowIso.slice(0, 60),
     payloadJson: isActive
-      ? JSON.stringify(publicSafeCopy)
+      ? assertServerPayloadJsonSize(JSON.stringify(publicSafeCopy), 'Short link')
       : JSON.stringify({ revoked: true, deleted: Boolean(assignment.deleted) })
   });
 }
@@ -868,10 +895,10 @@ export async function saveAuthoritativePublishedSet(
   const clean = sanitizeSetForStorage(setItem, verifiedOwnerUid);
   clean.createdByUid = verifiedOwnerUid;
   const contentHash = computePublishedSetHash(clean);
-  const cached = serverPublishedSetCache.get(clean.id);
-  if (cached && cached.hash === contentHash && cached.set?.published === clean.published) {
-    return { set: JSON.parse(JSON.stringify(cached.set)), deduplicated: true, wrote: false };
-  }
+  // S8-116: no cache-only dedup here — a set deleted from Firestore (e.g.
+  // from the teacher's device) must be rewritten on republish even when this
+  // warm instance still caches the identical content. The transaction below
+  // dedups against the actual document.
 
   const db = getAuthoritativeFirestore();
   const docRef = db.collection('lernstudio_sets').doc(clean.id);
@@ -891,7 +918,7 @@ export async function saveAuthoritativePublishedSet(
     ...(clean.createdByTeacherName
       ? { createdByTeacherName: String(clean.createdByTeacherName).slice(0, 140) }
       : {}),
-    payloadJson: JSON.stringify(clean),
+    payloadJson: assertServerPayloadJsonSize(JSON.stringify(clean), 'Learning set'),
     updatedAtIso: nowIso
   });
 
@@ -1063,21 +1090,32 @@ export async function getAuthoritativeShortLink(shortId: string): Promise<{
         return { status: 'revoked', shortId: cleanShortId, assignmentId: revokedTargetId };
       }
       if (parsed && parsed.id && parsed.setSnapshot) {
-        let parentShareToken = '';
-        if (targetAssignmentId) {
-          try {
-            const parentHw = await getAuthoritativeAssignment(targetAssignmentId);
-            if (parentHw) {
-              parentShareToken =
-                parentHw.shareToken !== undefined && parentHw.shareToken !== null
-                  ? String(parentHw.shareToken).trim()
-                  : '';
-            }
-          } catch {
-            // Fall through to the parent lookup below on read errors.
-            parentShareToken = '';
-          }
+        // S8-120: the snapshot alone must not resolve the link — verify the
+        // parent assignment still exists, is open, and still owns this
+        // shortId. A deleted/closed parent revokes the link even when the
+        // short-link snapshot was never updated.
+        const parentId = targetAssignmentId || String(parsed.id).trim();
+        if (String(parsed.id).trim() !== parentId) {
+          return { status: 'revoked', shortId: cleanShortId, assignmentId: parentId };
         }
+        const parentHw = await getAuthoritativeAssignment(parentId, { bypassCache: true });
+        if (
+          !parentHw ||
+          parentHw.deleted === true ||
+          parentHw.isActive === false ||
+          parentHw.status === 'closed' ||
+          (parentHw.shortId && String(parentHw.shortId).trim() !== cleanShortId) ||
+          (rawShort.ownerUid &&
+            parentHw.ownerUid &&
+            String(rawShort.ownerUid).trim() !== String(parentHw.ownerUid).trim())
+        ) {
+          invalidateServerAssignmentCache(parentId);
+          return { status: 'revoked', shortId: cleanShortId, assignmentId: parentId };
+        }
+        const parentShareToken =
+          parentHw.shareToken !== undefined && parentHw.shareToken !== null
+            ? String(parentHw.shareToken).trim()
+            : '';
         return {
           status: 'resolved',
           shortId: cleanShortId,
@@ -1186,7 +1224,8 @@ export async function listPortalTokensByOwner(ownerUid: string): Promise<
 > {
   if (!ownerUid || typeof ownerUid !== 'string') return [];
   const db = getAuthoritativeFirestore();
-  const snap = await db.collection('parent_portal_tokens').where('ownerUid', '==', ownerUid.trim()).get();
+  // S8-110: bounded read (roster is ~29; 500 is far above it).
+  const snap = await db.collection('parent_portal_tokens').where('ownerUid', '==', ownerUid.trim()).limit(500).get();
   return ((snap.docs || []) as any[])
     .map((d: any) => d.data() || {})
     .filter((raw: any) => typeof raw.studentId === 'string' && raw.studentId.trim())
@@ -1208,7 +1247,8 @@ export async function listPortalTokensByOwner(ownerUid: string): Promise<
 
 /** Read the teacher-published snapshot for one student (null when none). */
 export async function getParentPortalSnapshot(
-  studentId: string
+  studentId: string,
+  ownerUid?: string
 ): Promise<ParentPortalSnapshotDoc | null> {
   const cleanId = String(studentId || '').trim();
   if (!cleanId) return null;
@@ -1217,6 +1257,12 @@ export async function getParentPortalSnapshot(
   if (!snap.exists) return null;
   const raw = snap.data() || {};
   if (String(raw.studentId || '') !== cleanId) return null;
+  // S8-5: the snapshot doc id is just the studentId, so any signed-in
+  // account could squat/read another teacher's student id. When the
+  // caller knows the token owner, a snapshot owned by anyone else is
+  // treated as absent — never served in a DTO/picker/payment notice.
+  const cleanOwner = String(ownerUid || '').trim();
+  if (cleanOwner && String(raw.ownerUid || '').trim() !== cleanOwner) return null;
   return raw as ParentPortalSnapshotDoc;
 }
 
@@ -1421,13 +1467,21 @@ export async function listAuthoritativeAssignmentsPage(
   };
 }
 
-export async function listAuthoritativeAssignments(ownerUid: string): Promise<any[]> {
+export async function listAuthoritativeAssignments(
+  ownerUid: string,
+  options?: { limit?: number }
+): Promise<any[]> {
   if (!ownerUid || typeof ownerUid !== 'string') return [];
   const db = getAuthoritativeFirestore();
-  const snap = await db
+  let q: any = db
     .collection('homework_assignments')
-    .where('ownerUid', '==', ownerUid.trim())
-    .get();
+    .where('ownerUid', '==', ownerUid.trim());
+  // S8-110: MCP callers pass a cap so an export/status read is bounded;
+  // the teacher API path keeps the full list it has always returned.
+  if (options?.limit && Number.isFinite(options.limit)) {
+    q = q.limit(Math.max(1, Math.floor(options.limit)));
+  }
+  const snap = await q.get();
   return snap.docs
     .map((d: any) => decodeAssignmentDocument(d.data()))
     .filter((assignment: any) => assignment && assignment.deleted !== true);
@@ -2414,7 +2468,11 @@ export async function saveAuthoritativeSubmission(
     // S7-29: count completions also when an in-progress checkpoint doc
     // transitions to completed (the normal player path), not only for a
     // brand-new completed doc.
-    if (incomingIsCompleted && !existingIsCompleted && incomingStudentKey) {
+    // S8-43: without an enforced attempt limit there is nothing to count —
+    // scanning every submission of the assignment on each completion only
+    // burned Firestore reads. Duplicate-attempt rejection below therefore
+    // applies when a limit is enforced (allowReplay=false counts as 1).
+    if (incomingIsCompleted && !existingIsCompleted && incomingStudentKey && maxAttemptsEnforced) {
       const priorSnap = await t.get(
         db
           .collection('homework_submissions')
@@ -2464,6 +2522,27 @@ export async function saveAuthoritativeSubmission(
         const err: any = new Error('Forbidden: Cannot overwrite submission belonging to another teacher account');
         err.status = 403;
         throw err;
+      }
+
+      // S8-119: an in-progress doc must not be moved to another assignment
+      // or re-attributed to another student under the same submission id.
+      const existingAssignmentId = String(existing.assignmentId || '').trim();
+      if (
+        existingAssignmentId &&
+        existingAssignmentId !== String(parentAssignment.id).trim()
+      ) {
+        const err: any = new Error('Forbidden: Cannot move a submission to another assignment');
+        err.status = 403;
+        throw err;
+      }
+      for (const identityField of ['studentId', 'participantId'] as const) {
+        const existingIdentity = String(existing[identityField] || '').trim();
+        const incomingIdentity = String(cleaned[identityField] || '').trim();
+        if (existingIdentity && incomingIdentity !== existingIdentity) {
+          const err: any = new Error(`Forbidden: Cannot change ${identityField} on an existing submission`);
+          err.status = 403;
+          throw err;
+        }
       }
 
       // 2. Verify studentName

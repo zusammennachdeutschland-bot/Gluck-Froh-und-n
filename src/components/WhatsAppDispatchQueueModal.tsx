@@ -163,14 +163,12 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       sessionNumber: 1,
       totalSessionsInPackage: 4,
       grade: 'Klasse 5',
-      paymentStatus: 'paid',
+      // S8-65: a synthetic fallback lesson carries NO report — the old
+      // seeded topic/homework were invented content sent to parents as
+      // if taught/assigned. Amount 0 is never 'paid' either.
+      paymentStatus: 'pending',
       amountDue: 0,
       amountPaid: 0,
-      report: {
-        attendanceStatus: 'present',
-        topicCovered: 'مراجعة شاملة وتدريبات',
-        homeworkRequired: 'حل تدريبات الملزمة',
-      }
     };
   }, [lesson, targetGroup, title, effectiveDateStr]);
 
@@ -230,11 +228,8 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
           amountDue: 0,
           amountPaid: 0,
           scheduleRecurrence: group.scheduleRecurrence || 'weekly',
-          report: {
-            attendanceStatus: 'present',
-            topicCovered: 'مراجعة شاملة وتدريبات',
-            homeworkRequired: 'حل تدريبات الملزمة',
-          }
+          // S8-65: projected (not yet held) lesson — NO report. Seeded
+          // topic/homework would be sent as a fabricated report.
         } as Lesson);
       });
     });
@@ -895,16 +890,26 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
   // Counts & Progress
   const totalCount = queueStudents.length;
-  const sentCount = Object.keys(sentMap).length;
-  const skippedCount = skippedSet.size;
-  const pendingCount = Math.max(0, totalCount - sentCount - skippedCount);
+  // S8-132 (eighth review): sent/skipped counters intersect the QUEUE.
+  // sentMap can hold every morning recipient of the day (or saved
+  // progress from another queue), so the raw size could exceed the
+  // queue total and the all-sent state never showed.
+  const queueStudentIds = new Set(queueStudents.map(st => st.id));
+  const sentCount = Object.keys(sentMap).filter(id => queueStudentIds.has(id)).length;
+  const skippedCount = [...skippedSet].filter(id => queueStudentIds.has(id)).length;
+  const resolvedCount = queueStudents.filter(st => sentMap[st.id] || skippedSet.has(st.id)).length;
+  const pendingCount = Math.max(0, totalCount - resolvedCount);
   const noNumberCount = queueStudents.filter(st => !getQueueStudentContact(st).hasContact).length;
   const percentComplete = totalCount > 0 ? Math.round((sentCount / totalCount) * 100) : 0;
   // Success-card truth (2026-12-02, Abdo's screenshot): "Alle Berichte
   // gesendet!" must only claim a full SEND. Skipped students used to count
   // as done, so an all-skipped queue showed "all sent" with 0 sent.
   const isAllSent = totalCount > 0 && sentCount === totalCount;
-  const isAllResolved = totalCount > 0 && sentCount + skippedCount === totalCount;
+  // S8-65: warn when the active report would be built from a projected
+  // or synthetic lesson (no stored lesson/report exists for it).
+  const activeLessonIsProjected = !morningMode && Boolean(activeStudent) &&
+    (activeStudentLesson.id.startsWith('proj_') || activeStudentLesson.id.startsWith('queue_synthetic_'));
+  const isAllResolved = totalCount > 0 && resolvedCount === totalCount;
 
   // Count how many were already dispatched outside
   const alreadyDispatchedCount = useMemo(() => {
@@ -2000,6 +2005,14 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 <div className="space-y-1.5 pt-0.5">
                   {/* Morning mode: online lesson without a synced Zoom/Meet link —
                       same warning as the single-lesson reminder modal. */}
+                  {activeLessonIsProjected && (
+                    <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl px-2.5 py-2 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                      <span className="text-xs font-bold text-amber-800 dark:text-amber-200">
+                        {_t('هذه حصة متوقعة من الجدول وليس لها تقرير محفوظ — الرسالة بلا شرح أو واجب. راجع النص قبل الإرسال.', 'This is a projected lesson with no saved report — the message carries no taught topic or homework. Review the text before sending.', 'Dies ist eine projizierte Stunde ohne gespeicherten Bericht – die Nachricht enthält kein Thema und keine Hausaufgabe. Bitte vor dem Senden prüfen.')}
+                      </span>
+                    </div>
+                  )}
                   {morningZoomBlocked && (
                     <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl px-2.5 py-2 flex items-start gap-2">
                       <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />

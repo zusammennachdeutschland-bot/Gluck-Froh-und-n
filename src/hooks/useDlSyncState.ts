@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { storage } from '../services/storageService';
 import { SyncStateMetadata } from '../types';
 
@@ -8,12 +8,16 @@ export function useDlSyncState() {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
 
+  const reloadSeqRef = useRef(0);
   const reloadSyncState = useCallback(async () => {
+    // S8-107: sequence guard (a slow older read must not overwrite a
+    // newer one) and clear on missing state (a deleted dl_sync_state
+    // used to leave the stale state on screen forever).
+    const seq = ++reloadSeqRef.current;
     try {
       const state = await storage.getItem<SyncStateMetadata>('dl_sync_state');
-      if (state) {
-        setSyncState(state);
-      }
+      if (seq !== reloadSeqRef.current) return;
+      setSyncState(state || null);
     } catch (e) {
       console.warn('Failed to load dl_sync_state from storage:', e);
     }

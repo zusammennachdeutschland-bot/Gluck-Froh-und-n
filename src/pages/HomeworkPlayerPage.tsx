@@ -47,6 +47,8 @@ import {
   restoreGamificationStateFromSnapshot,
   applyAnswerGamification,
   applyBonusCardSelection,
+  dismissPendingBonusRound,
+  computeHomeworkContentFingerprint,
   tickGamificationTimer,
   formatHudTimer,
   saveActiveHomeworkSession,
@@ -214,6 +216,44 @@ function deterministicShuffle<T>(arr: T[], seedOffset: number): T[] {
   return copy;
 }
 
+// S8-124: two different German words can share one Arabic meaning; such an
+// item must never appear as a distractor for its synonym. Compare meanings
+// after Arabic normalization (diacritics, tatweel, alef/ya/ta-marbuta forms).
+function normalizeArabicMeaning(value: string | undefined): string {
+  return String(value || '')
+    .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+    .replace(/[إأآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[^\u0600-\u06FFa-zA-Z0-9]+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function normalizeGermanOption(value: string | undefined): string {
+  return String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+// Known meanings of the generic fallback distractors, so a fallback that is
+// itself a correct translation of the target is never offered (S8-124).
+const FALLBACK_OPTION_MEANINGS: Record<string, string> = {
+  'das buch': 'الكتاب',
+  'der apfel': 'التفاحة',
+  'die schule': 'المدرسة',
+  'das haus': 'المنزل',
+  'die katze': 'القطة',
+  machen: 'يفعل',
+  gehen: 'يذهب',
+  kommen: 'يأتي',
+  lernen: 'يتعلم'
+};
+
+function isFallbackDistractorSafe(option: string, targetArabic: string | undefined): boolean {
+  const meaning = FALLBACK_OPTION_MEANINGS[normalizeGermanOption(option)];
+  if (!meaning) return true;
+  return normalizeArabicMeaning(meaning) !== normalizeArabicMeaning(targetArabic);
+}
+
 /**
  * Map a permanent cloud rejection (server English error + HTTP status) to a
  * clear Arabic message for the student/parent (Q18). Local validation errors
@@ -298,7 +338,6 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
   );
 
   const [currentAttemptNumber, setCurrentAttemptNumber] = useState<number>(1);
-  const [allSubmissions, setAllSubmissions] = useState<HomeworkSubmission[]>([]);
   const [phase, setPhase] = useState<'lobby' | 'teacher_study' | 'quiz' | 'completed'>('lobby');
   const [studyIndex, setStudyIndex] = useState(0);
   const [completedStudyPhase, setCompletedStudyPhase] = useState(false);
@@ -1146,8 +1185,14 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       stageItems.forEach((item, itemIdx) => {
         const qId = `${item.id}_${qType}_${itemIdx}`;
         const isVerbStageItem = isItemVerb(item) || contentSource === 'verb';
+        const targetMeaning = normalizeArabicMeaning(item.arabic);
         const rawOtherItems = (vocabPoolForDistractors.length > 1 ? vocabPoolForDistractors : allSetItems).filter(
-          (x) => x.id !== item.id && x.german !== item.german
+          (x) =>
+            x.id !== item.id &&
+            normalizeGermanOption(x.german) !== normalizeGermanOption(item.german) &&
+            // S8-124: a synonym sharing the target's Arabic meaning is also
+            // a correct answer, never a distractor.
+            (!targetMeaning || normalizeArabicMeaning(x.arabic) !== targetMeaning)
         );
         const seed = stageIdx * 97 + itemIdx * 31 + (item.german?.length || 5);
         const otherItems =
@@ -1158,6 +1203,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                   .filter(
                     (v) =>
                       v.infinitive !== item.german &&
+                      normalizeArabicMeaning(v.arabic) !== targetMeaning &&
                       !rawOtherItems.some((o) => o.german === v.infinitive)
                   )
                   .slice(0, 6)
@@ -1168,7 +1214,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         // 1. Stage: true_false (صح أم خطأ — Richtig / Falsch)
         if (qType === 'true_false') {
           const isTrue = (itemIdx + stageIdx) % 2 === 0 || otherItems.length === 0;
-          const distinctMeaningOthers = otherItems.filter((o) => o.arabic !== item.arabic);
+          const distinctMeaningOthers = otherItems.filter((o) => normalizeArabicMeaning(o.arabic) !== targetMeaning);
           const distractorPool = distinctMeaningOthers.length > 0 ? distinctMeaningOthers : otherItems;
           const wrongItem = distractorPool[(itemIdx + 1) % Math.max(1, distractorPool.length)];
           const fallbackWrongGerman = isVerbStageItem
@@ -1215,10 +1261,16 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
             : correctOpt === 'das Buch'
             ? 'die Schule'
             : 'das Buch';
+          const safeFallback =
+            [fallbackDistractor, 'das Haus', 'die Schule', 'gehen', 'machen'].find(
+              (fb) =>
+                normalizeGermanOption(fb) !== normalizeGermanOption(correctOpt) &&
+                isFallbackDistractorSafe(fb, item.arabic)
+            ) || fallbackDistractor;
           const distractorOpt =
             distractorItem && distractorItem.german !== correctOpt
               ? distractorItem.german
-              : fallbackDistractor;
+              : safeFallback;
           const options = deterministicShuffle([correctOpt, distractorOpt], seed);
 
           list.push({
@@ -1245,20 +1297,27 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         // 3. Stage: choice_all (الاختيار من الكل — Alle Wörter)
         if (qType === 'choice_all') {
           const correctOpt = item.german;
-          const uniqueGermanWords: string[] = [];
+          const uniqueGermanWords: string[] = [correctOpt];
+          const seenGermanOptions = new Set([normalizeGermanOption(correctOpt)]);
           for (const stItem of allSetItems) {
-            if (stItem?.german && !uniqueGermanWords.includes(stItem.german)) {
-              uniqueGermanWords.push(stItem.german);
-            }
-          }
-          if (!uniqueGermanWords.includes(correctOpt)) {
-            uniqueGermanWords.unshift(correctOpt);
+            if (!stItem?.german) continue;
+            // S8-124: skip synonyms of the target and normalized duplicates.
+            if (targetMeaning && normalizeArabicMeaning(stItem.arabic) === targetMeaning) continue;
+            const key = normalizeGermanOption(stItem.german);
+            if (seenGermanOptions.has(key)) continue;
+            seenGermanOptions.add(key);
+            uniqueGermanWords.push(stItem.german);
           }
           const fallbacks = isVerbStageItem
             ? ['machen', 'gehen', 'kommen', 'lernen']
             : ['das Buch', 'der Apfel', 'die Schule', 'das Haus'];
           for (const fb of fallbacks) {
-            if (uniqueGermanWords.length < 3 && !uniqueGermanWords.includes(fb)) {
+            if (
+              uniqueGermanWords.length < 3 &&
+              !seenGermanOptions.has(normalizeGermanOption(fb)) &&
+              isFallbackDistractorSafe(fb, item.arabic)
+            ) {
+              seenGermanOptions.add(normalizeGermanOption(fb));
               uniqueGermanWords.push(fb);
             }
           }
@@ -1544,16 +1603,26 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         // Legacy: mc_ar_de
         if (qType === 'mc_ar_de') {
           const correctOpt = item.german;
-          const distractors = deterministicShuffle(
-            otherItems.filter((d) => d.german !== correctOpt),
+          const seenMcOptions = new Set([normalizeGermanOption(correctOpt)]);
+          const distractors: string[] = [];
+          for (const d of deterministicShuffle(
+            otherItems.filter((x) => normalizeGermanOption(x.german) !== normalizeGermanOption(correctOpt)),
             seed
-          )
-            .slice(0, 3)
-            .map((d) => d.german);
+          )) {
+            const key = normalizeGermanOption(d.german);
+            if (seenMcOptions.has(key)) continue;
+            seenMcOptions.add(key);
+            distractors.push(d.german);
+            if (distractors.length >= 3) break;
+          }
           const fallbacks = ['das Buch', 'der Apfel', 'die Schule', 'das Haus', 'die Katze'];
           let f = 0;
           while (distractors.length < 3 && f < fallbacks.length) {
-            if (fallbacks[f] !== correctOpt && !distractors.includes(fallbacks[f])) {
+            if (
+              !seenMcOptions.has(normalizeGermanOption(fallbacks[f])) &&
+              isFallbackDistractorSafe(fallbacks[f], item.arabic)
+            ) {
+              seenMcOptions.add(normalizeGermanOption(fallbacks[f]));
               distractors.push(fallbacks[f]);
             }
             f++;
@@ -1605,12 +1674,18 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
 
         // Legacy fallback: mc_de_ar (German -> Arabic)
         const correctOpt = item.arabic;
-        const distractors = deterministicShuffle(
-          otherItems.filter((d) => d.arabic !== correctOpt),
+        const seenArabicOptions = new Set([normalizeArabicMeaning(correctOpt)]);
+        const distractors: string[] = [];
+        for (const d of deterministicShuffle(
+          otherItems.filter((x) => normalizeArabicMeaning(x.arabic) !== targetMeaning),
           seed
-        )
-          .slice(0, 3)
-          .map((d) => d.arabic);
+        )) {
+          const key = normalizeArabicMeaning(d.arabic);
+          if (!key || seenArabicOptions.has(key)) continue;
+          seenArabicOptions.add(key);
+          distractors.push(d.arabic);
+          if (distractors.length >= 3) break;
+        }
         const fallbacks = ['الكتاب', 'التفاحة', 'المدرسة', 'المنزل', 'القطة'];
         let f = 0;
         while (distractors.length < 3 && f < fallbacks.length) {
@@ -1715,18 +1790,17 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     }
   }, [phase, currentIdx, currentQuestion?.id]);
 
-  // Merged submissions (Cloud + Local student scope) for accurate attempt tracking and enforcement
+  // S8-121: lobby attempt tracking is THIS DEVICE ONLY (local submissions).
+  // It is advisory — the server enforces maxAttempts authoritatively at
+  // submit time, so attempts made on another device still count there.
   const mergedSubmissionsForAssignment = useMemo(() => {
     const map = new Map<string, HomeworkSubmission>();
     const localSubs = getStudentLocalSubmissions(assignmentId, assignment?.ownerUid);
     for (const s of localSubs) {
       if (s && s.id) map.set(s.id, s);
     }
-    for (const s of allSubmissions) {
-      if (s && s.id) map.set(s.id, s);
-    }
     return Array.from(map.values());
-  }, [allSubmissions, assignmentId, assignment?.ownerUid, phase, finalScore]);
+  }, [assignmentId, assignment?.ownerUid, phase, finalScore]);
 
   const resolvedOpenPid = useMemo(() => {
     if (audienceMode !== 'open') return '';
@@ -1915,7 +1989,10 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       startTime: nowIso,
       responses: [],
       gamification: initialGam,
-      updatedAtMs: Date.now()
+      updatedAtMs: Date.now(),
+      untimedMode: false,
+      timerRunning: false,
+      contentFingerprint: computeHomeworkContentFingerprint(quizQuestions)
     });
 
     if (totalStudySteps > 0) {
@@ -1975,6 +2052,17 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         responses: overrides?.responses ?? latestResponsesRef.current,
         gamification: overrides?.gamification ?? gamificationRef.current,
         updatedAtMs: Date.now(),
+        // S8-49: remember whether the countdown was actually running.
+        untimedMode,
+        timerRunning:
+          targetPhase === 'quiz' &&
+          !untimedMode &&
+          !checkingRemoteAnswer &&
+          selectedChoice === null &&
+          !retryQuestions &&
+          !activeOverlayRound &&
+          !(overrides?.gamification ?? gamificationRef.current).pendingBonusRound,
+        contentFingerprint: computeHomeworkContentFingerprint(quizQuestions),
         ...(tileProgress ? { tileProgress } : {})
       };
       saveActiveHomeworkSession(session);
@@ -1995,7 +2083,13 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       multiStepIdx,
       filledSlots,
       usedTileIds,
-      wrongStepsCount
+      wrongStepsCount,
+      untimedMode,
+      checkingRemoteAnswer,
+      selectedChoice,
+      retryQuestions,
+      activeOverlayRound,
+      quizQuestions
     ]
   );
 
@@ -2023,18 +2117,82 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       clearActiveHomeworkSession(assignmentId);
       return;
     }
+    // S8-50: revalidate the saved identity and the CURRENT attempt limit
+    // before offering resume — the roster/limit may have changed since the
+    // session was saved.
+    const identityCheck = validateHomeworkSubmissionIdentity(assignment, {
+      assignmentId,
+      audienceMode,
+      studentId: saved.selectedStudentId || undefined,
+      participantId: saved.openParticipantId || undefined,
+      groupId: audienceMode === 'group' ? assignment?.groupId : undefined,
+      studentName: saved.studentName
+    });
+    if (!identityCheck.valid) {
+      clearActiveHomeworkSession(assignmentId);
+      setIdentityError(
+        identityCheck.error || 'تعذر استئناف الحل السابق لأن بيانات الطالب لم تعد مطابقة لهذا الواجب.'
+      );
+      return;
+    }
+    const savedCompletedCount = mergedSubmissionsForAssignment.filter((sub) => {
+      if (sub.id === saved.submissionId) return false;
+      const completed = sub.status === 'completed' || (!sub.status && Boolean(sub.completedAt));
+      if (!completed) return false;
+      if (audienceMode === 'group') return sub.studentId === saved.selectedStudentId;
+      return Boolean(
+        (saved.openParticipantId && sub.participantId === saved.openParticipantId) ||
+          (!sub.participantId &&
+            !sub.studentId &&
+            (sub.studentName || '').trim().toLowerCase() ===
+              (saved.studentName || '').trim().toLowerCase())
+      );
+    }).length;
+    const currentMaxAttempts =
+      assignment?.allowReplay === false
+        ? 1
+        : typeof assignment?.maxAttempts === 'number' && assignment.maxAttempts > 0
+        ? assignment.maxAttempts
+        : 0;
+    if (currentMaxAttempts > 0 && savedCompletedCount >= currentMaxAttempts) {
+      clearActiveHomeworkSession(assignmentId);
+      setIdentityError('لقد أتممت المحاولات المسموحة لهذا الواجب، فلا يمكن استئناف الحل السابق.');
+      return;
+    }
+    // S8-51: a session saved against an older version of the questions must
+    // not merge its answers into the edited list.
+    const currentFingerprint = computeHomeworkContentFingerprint(quizQuestions);
+    const currentQuestionIds = new Set(quizQuestions.map((q) => q.id));
+    const savedResponses = Array.isArray(saved.responses) ? saved.responses : [];
+    const hasStaleResponses = savedResponses.some((r) => !currentQuestionIds.has(r.questionId));
+    if (
+      (saved.contentFingerprint && saved.contentFingerprint !== currentFingerprint && hasStaleResponses) ||
+      (!saved.contentFingerprint && hasStaleResponses)
+    ) {
+      clearActiveHomeworkSession(assignmentId);
+      setIdentityError('تم تحديث أسئلة هذا الواجب منذ آخر حل، فابدأ الحل من جديد على النسخة الحالية.');
+      return;
+    }
     if (resumeConfirmedRef.current !== assignmentId) {
       setPendingResumeSession(saved);
       return;
     }
 
     const restoredSnap = toGamificationSnapshot(saved.gamification);
+    // S8-49: deduct closed-app time only if the countdown was running when
+    // saved (not in study phase, not paused, not untimed). Legacy sessions
+    // without the flag keep the old behavior in quiz phase only.
+    const timerWasRunning =
+      saved.timerRunning !== undefined
+        ? saved.timerRunning && !saved.untimedMode
+        : saved.phase === 'quiz' && !saved.untimedMode;
     const restoredGamBase = restoreGamificationStateFromSnapshot(
       restoredSnap,
       quizQuestions.length,
       assignment?.timeLimitMinutes,
-      saved.updatedAtMs
+      timerWasRunning ? saved.updatedAtMs : undefined
     );
+    setUntimedMode(Boolean(saved.untimedMode));
 
     const savedPending = saved.gamification?.pendingBonusRound || null;
     const unappliedPendingRound =
@@ -2044,11 +2202,19 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
 
     const restoredGam: HomeworkGamificationState = {
       ...restoredGamBase,
-      pendingBonusRound: unappliedPendingRound
+      processedQuestionIds: restoredGamBase.processedQuestionIds.filter((qid) =>
+        currentQuestionIds.has(qid)
+      ),
+      pendingBonusRound:
+        unappliedPendingRound && currentQuestionIds.has(unappliedPendingRound.triggerQuestionId)
+          ? unappliedPendingRound
+          : null
     };
 
-    processedQuestionIdsRef.current = new Set(restoredGam.processedQuestionIds);
-    latestResponsesRef.current = Array.isArray(saved.responses) ? saved.responses : [];
+    processedQuestionIdsRef.current = new Set(
+      restoredGam.processedQuestionIds.filter((qid) => currentQuestionIds.has(qid))
+    );
+    latestResponsesRef.current = savedResponses.filter((r) => currentQuestionIds.has(r.questionId));
     activeSubmissionIdRef.current = saved.submissionId;
     hasSentStartRef.current = saved.submissionId;
     lastSyncedAnsweredCountRef.current = latestResponsesRef.current.length;
@@ -2070,11 +2236,11 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     }
 
     const clampedIdx = Math.max(0, Math.min(saved.currentIdx || 0, quizQuestions.length - 1));
-    if (unappliedPendingRound) {
+    if (restoredGam.pendingBonusRound) {
       setCurrentIdx(clampedIdx);
       setPhase('quiz');
       pendingPostBonusRef.current = { nextResponses: latestResponsesRef.current };
-      setActiveOverlayRound(unappliedPendingRound);
+      setActiveOverlayRound(restoredGam.pendingBonusRound);
       return;
     }
 
@@ -2114,7 +2280,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         restoredTileProgressRef.current = true;
       }
     }
-  }, [assignmentId, assignment, quizQuestions, totalStudySteps, mergedSubmissionsForAssignment, phase, syncGamificationState, resumeTick]);
+  }, [assignmentId, assignment, quizQuestions, totalStudySteps, mergedSubmissionsForAssignment, phase, syncGamificationState, resumeTick, audienceMode]);
 
   // Q31: the homework timer pauses while a remote grammar check is running,
   // while the child is reading the post-answer explanation (an answer is
@@ -2256,10 +2422,19 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     setActiveOverlayRound(null);
     const pending = pendingPostBonusRef.current;
     pendingPostBonusRef.current = null;
-    const latestGam = gamificationRef.current;
+    // S8-47: skipping (or the choosing timeout) ends the round with no card.
+    // A picked card already cleared pendingBonusRound in
+    // applyBonusCardSelection; a still-pending round here means no pick, so
+    // dismiss it — otherwise it freezes the timer for the rest of the quiz.
+    let latestGam = gamificationRef.current;
+    if (latestGam.pendingBonusRound) {
+      latestGam = dismissPendingBonusRound(latestGam);
+      syncGamificationState(latestGam);
+      persistCurrentActiveSession({ gamification: latestGam });
+    }
     const targetResponses = pending ? pending.nextResponses : latestResponsesRef.current;
     advanceToNextQuestion(targetResponses, latestGam.points, latestGam.maxStreak);
-  }, [currentIdx, quizQuestions.length]);
+  }, [currentIdx, quizQuestions.length, syncGamificationState, persistCurrentActiveSession]);
 
   const recordQuestionCompletion = (
     studentAnswerStr: string,
@@ -2285,13 +2460,17 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       if (advanceTimeoutRef.current) {
         clearTimeout(advanceTimeoutRef.current);
       }
+      // S8-122: give the student time to read the explanation/correct answer.
+      const explanationDelayMs = currentQuestion.explanation
+        ? Math.min(8000, Math.max(2500, 1200 + currentQuestion.explanation.length * 45))
+        : 950;
       advanceTimeoutRef.current = setTimeout(() => {
         advanceToNextQuestion(
           latestResponsesRef.current,
           gamificationRef.current.points,
           gamificationRef.current.maxStreak
         );
-      }, 950);
+      }, explanationDelayMs);
       return;
     }
 
@@ -2403,16 +2582,20 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     const isFinalQuestion =
       currentIdx + 1 >= quizQuestions.length || nextResponses.length >= quizQuestions.length;
 
+    // S8-122: explanation/correct-answer reading time before advancing.
+    const explanationDelayMs = currentQuestion.explanation
+      ? Math.min(8000, Math.max(2500, 1200 + currentQuestion.explanation.length * 45))
+      : 950;
     if (!isFinalQuestion && transition.triggeredBonusRound && nextGam.pendingBonusRound) {
       const triggeredRound = nextGam.pendingBonusRound;
       pendingPostBonusRef.current = { nextResponses };
       advanceTimeoutRef.current = setTimeout(() => {
         setActiveOverlayRound(triggeredRound);
-      }, 650);
+      }, Math.max(650, explanationDelayMs));
     } else {
       advanceTimeoutRef.current = setTimeout(() => {
         advanceToNextQuestion(nextResponses, nextGam.points, nextGam.maxStreak);
-      }, 950);
+      }, explanationDelayMs);
     }
   };
 
@@ -2734,6 +2917,9 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       return;
     }
     isSubmittingRef.current = true;
+    // S8-48: bind this save to its attempt; if a new attempt somehow starts
+    // before it lands, its side effects must not clobber the new attempt.
+    const finishingSubmissionId = activeSubmissionIdRef.current;
     setActiveOverlayRound(null);
     pendingPostBonusRef.current = null;
     setSubmissionConflictError(null);
@@ -2786,6 +2972,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     // Single authoritative final submission path (POST /api/homework/submit once + Firestore fallback if transient)
     try {
       const confirmRes = await saveSubmissionWithConfirmation(localSubmissionObj, assignment);
+      if (activeSubmissionIdRef.current !== finishingSubmissionId) return;
       // B9: only clear the active session AFTER the save succeeds — a
       // refresh mid-submit used to wipe the session and lock the student out
       // of their last attempt (maxAttempts: 1).
@@ -2798,6 +2985,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       setFinalScore(syncedSubmissionObj);
       playLernstudioSound('fanfare_victory');
     } catch (err: any) {
+      if (activeSubmissionIdRef.current !== finishingSubmissionId) return;
       if (isTerminalSubmissionRejection(err)) {
         setCloudSyncState('rejected');
         setSubmissionConflictError(formatSubmissionRejectionMessage(err));
@@ -2808,8 +2996,10 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         playLernstudioSound('fanfare_victory');
       }
     } finally {
-      setSubmitting(false);
-      isSubmittingRef.current = false;
+      if (activeSubmissionIdRef.current === finishingSubmissionId) {
+        setSubmitting(false);
+        isSubmittingRef.current = false;
+      }
     }
   };
 
@@ -3877,6 +4067,15 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     return (
       <div className="min-h-screen bg-background text-text-main p-4 sm:p-6 font-sans" dir="rtl">
         <div className="max-w-2xl mx-auto space-y-4 py-4">
+          {error && (
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs font-bold text-center flex items-center justify-center gap-2">
+              <XCircle className="w-4 h-4 shrink-0" />
+              <span>{error}</span>
+              <button type="button" onClick={() => setError(null)} aria-label="إغلاق التنبيه" className="shrink-0 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
           <motion.div
             initial={{ scale: 0.98, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
@@ -4051,7 +4250,12 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
               ) && (
               <div className="pt-2">
                 <button
+                  type="button"
+                  disabled={submitting}
                   onClick={() => {
+                    // S8-48: never start a new attempt while the previous
+                    // result is still being saved.
+                    if (submitting || isSubmittingRef.current) return;
                     // B8: the replay button used to skip the open-check, so a
                     // closed/deleted homework could be replayed in full and
                     // only fail at submit time.
@@ -4148,7 +4352,10 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                       startTime: nowIso,
                       responses: [],
                       gamification: freshGam,
-                      updatedAtMs: Date.now()
+                      updatedAtMs: Date.now(),
+                      untimedMode: false,
+                      timerRunning: true,
+                      contentFingerprint: computeHomeworkContentFingerprint(quizQuestions)
                     });
                     setCompletedStudyPhase(true);
                     setRetryQuestions(null);
@@ -4157,7 +4364,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                     setUntimedMode(false);
                     setPhase(replayPhase);
                   }}
-                  className="w-full py-2.5 px-4 rounded-xl bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-2xs"
+                  className="w-full py-2.5 px-4 rounded-xl bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <RotateCcw className="w-3.5 h-3.5 text-primary" />
                   <span>إعادة المحاولة لتحسين النتيجة</span>
@@ -4231,6 +4438,17 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
 
       {/* Compact, Always-Visible Top HUD (Timer, Points, Streak/10, Effects & Mute) */}
       {renderCompactGamificationHud(false)}
+
+      {/* S8-126: closed-homework errors must be visible outside the lobby */}
+      {error && (
+        <div className="max-w-3xl w-full mx-auto mb-2.5 p-3 rounded-2xl bg-rose-500/10 border border-rose-500/40 text-rose-600 dark:text-rose-400 text-xs font-black text-center flex items-center justify-center gap-2">
+          <XCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)} aria-label="إغلاق التنبيه" className="shrink-0 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Q20: visible low-time warning (beyond the red HUD pulse under 20s) */}
       {!retryQuestions && !untimedMode && gamification.timeRemainingSeconds <= 30 && gamification.timeRemainingSeconds > 0 && (
@@ -4833,7 +5051,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                     dir="auto"
                     className={`p-3.5 rounded-xl border font-bold text-sm sm:text-base text-center transition-all flex items-center justify-between gap-2.5 cursor-pointer active:scale-95 shadow-2xs ${btnStyle}`}
                   >
-                    <span className="flex-1 text-center truncate">{choice}</span>
+                    <span className="flex-1 text-center whitespace-normal break-words leading-snug" title={choice}>{choice}</span>
                     {selectedChoice !== null && isRightOption && <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />}
                     {selectedChoice !== null && isSelected && feedback === 'wrong' && !isRightOption && (
                       <XCircle className="w-4 h-4 text-rose-600 shrink-0" />

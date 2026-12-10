@@ -4,11 +4,12 @@ import { PieChart, ArrowRightLeft, Landmark, Repeat, CreditCard, Bell, ChevronLe
 import { motion, AnimatePresence } from 'motion/react';
 import { calculateDuePaymentCycles } from '../../utils/paymentUtils';
 import { formatLocalDate } from '../../utils/timeUtils';
+import { cumulativeContributionsAsOf } from '../../services/financeService';
 
 import { FinanceDashboard } from './FinanceDashboard';
 import { FinanceAccounts } from './FinanceAccounts';
 import { FinanceTransactions } from './FinanceTransactions';
-import { FinanceRecurring } from './FinanceRecurring';
+import { FinanceRecurring, isRecurringDue } from './FinanceRecurring';
 import { FinanceInstallments } from './FinanceInstallments';
 import { FinanceStudentPayments } from './FinanceStudentPayments';
 import { FinanceInvestmentsView } from './investments/FinanceInvestmentsView';
@@ -20,7 +21,7 @@ import { FinanceInvestmentsView } from './investments/FinanceInvestmentsView';
 const MAX_INVESTMENT_CATCHUP_PER_MOUNT = 100;
 
 export const FinanceView: React.FC = () => {
-  const { _t, payments, financeRecurring, financeInstallments, financeNotifications, addFinanceNotification, markAllFinanceNotificationsAsRead, updateFinanceAccount, addFinanceTransaction, financeAccounts, students, groups, lessons } = useApp();
+  const { _t, payments, financeRecurring, financeInstallments, financeNotifications, addFinanceNotification, markAllFinanceNotificationsAsRead, updateFinanceAccount, addFinanceTransaction, financeAccounts, financeTransactions, students, groups, lessons } = useApp();
   const [activeTab, setActiveTab] = useState<'dashboard' | 'accounts' | 'investments' | 'transactions' | 'student-payments' | 'recurring' | 'installments'>('dashboard');
 
   const pendingPayments = payments.filter(p => p.status === 'not_paid' || p.status === 'partial');
@@ -28,15 +29,9 @@ export const FinanceView: React.FC = () => {
   const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
   const dueCount = dueCycles.length;
 
-  const currentMonth = new Date().getMonth();
-  const currentYear = new Date().getFullYear();
-  
-  const dueRecurring = financeRecurring.filter(r => !r.deleted).filter(rec => {
-    if (rec.frequency !== 'monthly') return false;
-    if (!rec.lastPaidDate) return true;
-    const lastPaid = new Date(rec.lastPaidDate);
-    return lastPaid.getMonth() !== currentMonth || lastPaid.getFullYear() !== currentYear;
-  });
+  // S8-133: active bills of EVERY frequency whose nextDueDate has
+  // arrived (isRecurringDue) — not monthly-only by lastPaidDate.
+  const dueRecurring = financeRecurring.filter(rec => isRecurringDue(rec, formatLocalDate()));
 
   const dueInstallments = financeInstallments.filter(inst => !inst.deleted).filter(inst => {
     if (inst.status !== 'active') return false;
@@ -65,7 +60,15 @@ export const FinanceView: React.FC = () => {
     financeAccounts.filter(a => !a.deleted && a.type === 'investment').forEach(acc => {
       let needsUpdate = false;
       const updates: any = {};
-      
+      // S8-62: dated contribution evidence for the return base —
+      // past contribution transactions plus any minted in this mount
+      // (state has not caught up with those yet).
+      const contributionEvents: { date: string; amount: number }[] =
+        (financeTransactions || [])
+          .filter(tx => tx && !tx.deleted && tx.accountId === acc.id &&
+            tx.type === 'adjustment' && tx.note === 'Recurring Contribution')
+          .map(tx => ({ date: formatLocalDate(new Date(tx.date)), amount: tx.amount || 0 }));
+
       // Process recurring contributions
       if (acc.recurringContributionAmount && acc.nextContributionDate) {
         let nextDate = new Date(acc.nextContributionDate);
@@ -86,7 +89,8 @@ export const FinanceView: React.FC = () => {
             date: nextDate.toISOString()
           });
           catchupMinted++;
-          
+          contributionEvents.push({ date: formatLocalDate(nextDate), amount: acc.recurringContributionAmount });
+
           newContributions += acc.recurringContributionAmount;
           newBalance += acc.recurringContributionAmount;
           
@@ -150,9 +154,15 @@ export const FinanceView: React.FC = () => {
             }
 
             if (shouldCalculate) {
-              const baseCapital = acc.reinvestReturns 
-                ? (acc.initialCapital || acc.initialBalance || 0) + (updates.totalContributions ?? (acc.totalContributions || 0)) + newReturns
-                : (acc.initialCapital || acc.initialBalance || 0) + (updates.totalContributions ?? (acc.totalContributions || 0));
+              // S8-62: capital as of THIS historical day — initial
+              // capital plus contributions paid on/before it (never
+              // today's total), plus returns so far when reinvesting.
+              const contributionsAsOf = cumulativeContributionsAsOf(
+                contributionEvents, formatLocalDate(lastDate)
+              );
+              const baseCapital = acc.reinvestReturns
+                ? (acc.initialCapital || acc.initialBalance || 0) + contributionsAsOf + newReturns
+                : (acc.initialCapital || acc.initialBalance || 0) + contributionsAsOf;
                 
               const dailyProfit = baseCapital * returnRate;
               
@@ -209,7 +219,14 @@ export const FinanceView: React.FC = () => {
     
     // Check due recurring
     dueRecurring.forEach(rec => {
-      const existing = financeNotifications.find(n => n.relatedId === rec.id && !n.deleted && n.dueDate?.startsWith(today.substring(0,7))); // match year-month
+      // S8-133: one notification per DUE PERIOD. Monthly bills keep
+      // the year-month dedupe; daily/weekly/yearly bills dedupe on
+      // their exact due date, so each period can notify once.
+      const recDueStr = (rec.nextDueDate || rec.startDate || today).substring(0, 10);
+      const existing = financeNotifications.find(n => n.relatedId === rec.id && !n.deleted &&
+        (rec.frequency === 'monthly'
+          ? n.dueDate?.startsWith(today.substring(0, 7))
+          : n.dueDate === recDueStr));
       if (!existing) {
         addFinanceNotification({
           title: 'Payment Due Today',
@@ -219,7 +236,7 @@ export const FinanceView: React.FC = () => {
           read: false,
           relatedId: rec.id,
           type: 'recurring',
-          dueDate: today
+          dueDate: rec.frequency === 'monthly' ? today : recDueStr
         });
       }
     });

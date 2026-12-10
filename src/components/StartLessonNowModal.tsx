@@ -10,6 +10,8 @@ import {
   CheckCircle2, Sparkles, BookOpen, Award, FileText, Zap, ChevronRight, ArrowLeft
 } from 'lucide-react';
 import { resolveActiveMeetingLinkForLesson } from '../services/zoomSessionStandardizer';
+import { getLessonsForDate } from '../utils/dailyLessonUtils';
+import { Lesson } from '../types';
 
 interface StartLessonNowModalProps {
   onClose: () => void;
@@ -45,6 +47,46 @@ export function resolveStartLessonTypeForTarget(args: {
   fallback?: LessonType;
 }): LessonType {
   return args.group?.type || args.studentGroup?.type || args.fallback || 'online';
+}
+
+/**
+ * S8-70: the lesson "start now" should open — a stored duplicate, or
+ * today's projected weekly slot for the group when starting near it
+ * (within one lesson length of its start). The old stored-only search
+ * with a "now" start time never matched the projected slot (and
+ * areDuplicateLessons' same-group overlap exemption hid stored ones a
+ * few minutes off), so a second lesson was created beside the slot.
+ * A far-off extra lesson the same day still creates its own row.
+ */
+export function findExistingLessonForStart(args: {
+  lessonsForDate: Lesson[];
+  candidate: { groupId?: string; studentId?: string; studentName?: string; title?: string; date: string; time: string; durationMinutes?: number };
+  students: Student[];
+  isGroupTarget: boolean;
+}): Lesson | undefined {
+  const { lessonsForDate, candidate, students, isGroupTarget } = args;
+  const live = (lessonsForDate || []).filter(
+    (l) => l && !l.deleted && l.status !== 'cancelled' && l.date === candidate.date
+  );
+  const duplicate = live.find((l) => areDuplicateLessons(l, candidate, students));
+  if (duplicate) return duplicate;
+  if (!isGroupTarget || !candidate.groupId) return undefined;
+  const toMins = (t?: string) => {
+    const [h, m] = String(t || '').split(':').map(Number);
+    return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : -1;
+  };
+  const candMins = toMins(candidate.time);
+  if (candMins < 0) return undefined;
+  const slot = live
+    .filter(
+      (l) =>
+        l.groupId === candidate.groupId &&
+        (l.status === 'scheduled' || l.status === 'in_progress')
+    )
+    .sort((a, b) => Math.abs(toMins(a.time) - candMins) - Math.abs(toMins(b.time) - candMins))[0];
+  if (!slot) return undefined;
+  const window = Math.max(candidate.durationMinutes || 60, slot.durationMinutes || 60);
+  return Math.abs(toMins(slot.time) - candMins) <= window ? slot : undefined;
 }
 
 export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClose }) => {
@@ -192,7 +234,14 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
       durationMinutes: Number(durationMinutes)
     };
 
-    const existingLesson = lessons.find(l => !l.deleted && l.status !== 'cancelled' && areDuplicateLessons(l, candidateProbe, students));
+    const existingLesson = findExistingLessonForStart({
+      lessonsForDate: getLessonsForDate(lessonDate, getFullLessonsSnapshot(), groups, groupWeeklySessions, {
+        defaultZoomLink: profile.defaultZoomLink,
+      }),
+      candidate: candidateProbe,
+      students,
+      isGroupTarget: targetType === 'group',
+    });
 
     // P1-5: an offline lesson is paid by rule (cash collected on the spot).
     // The instant save must carry paid studentPayments entries — without
@@ -239,7 +288,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
     if (existingLesson) {
       if (mode === 'start_live') {
         /* confetti removed */
-        updateLesson(existingLesson.id, { status: 'in_progress' });
+        updateLesson(existingLesson.id, { status: 'in_progress' }, existingLesson);
         // G8: a second live timer is refused while another lesson's timer
         // runs — the lesson still opens (in_progress, 0:00 timer) but the
         // teacher must be told why its timer did not start.
@@ -266,8 +315,8 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
           studentPayments: instantStudentPayments,
           teacherNotes,
           savedAt: new Date().toISOString()
-        });
-        updateLesson(existingLesson.id, { status: 'completed' });
+        }, undefined, undefined, existingLesson);
+        updateLesson(existingLesson.id, { status: 'completed' }, existingLesson);
         /* confetti removed */
         onClose();
         return;

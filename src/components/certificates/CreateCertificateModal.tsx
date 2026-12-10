@@ -351,8 +351,11 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
       return;
     }
 
-    // Also update student's certificateName on student entity if changed
-    if (trimmedCertName && trimmedCertName !== selectedStudent.certificateName) {
+    // Also update student's certificateName on student entity if changed.
+    // S8-92: only for en/de certificates — an Arabic certificate's name
+    // field holds the Arabic name and must not overwrite the saved Latin
+    // certificateName.
+    if ((language === 'en' || language === 'de') && trimmedCertName && trimmedCertName !== selectedStudent.certificateName) {
       updateStudentCertificateName(selectedStudent.id, trimmedCertName);
     }
 

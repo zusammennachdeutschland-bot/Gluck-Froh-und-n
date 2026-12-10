@@ -56,6 +56,15 @@ export const computeRecurringCatchUp = (
     return next;
   };
 
+  // S8-61 (eighth review): paying EARLY (base due date still in the
+  // future) settles that upcoming period — advance one period from
+  // the base date. The old loop only stepped past today, so an early
+  // payment left nextDueDate unchanged and the bill came due again
+  // on the same date as if never paid.
+  if (baseDate > todayMidnight) {
+    return { nextDueDate: formatLocalDate(advanceOnce(baseDate)), skippedPeriods: [] };
+  }
+
   const overdueDates: string[] = [];
   let nextDue = new Date(baseDate);
   let steps = 0;
@@ -72,6 +81,24 @@ export const computeRecurringCatchUp = (
     nextDueDate: formatLocalDate(nextDue),
     skippedPeriods: overdueDates.slice(0, -1).map(dueDate => ({ dueDate, amount }))
   };
+};
+
+/**
+ * S8-133 (eighth review): is a recurring bill due for a finance
+ * notification today? Active bills only, EVERY frequency, judged by
+ * nextDueDate (falling back to startDate) — the old check was
+ * monthly-only and lastPaidDate-based, so inactive bills notified,
+ * weekly/daily/yearly bills never did, and a monthly bill paid early
+ * for next month still notified.
+ */
+export const isRecurringDue = (
+  rec: Pick<FinanceRecurringType, 'isActive' | 'nextDueDate' | 'startDate' | 'deleted'>,
+  todayStr: string
+): boolean => {
+  if (!rec || rec.deleted || !rec.isActive) return false;
+  const dueStr = (rec.nextDueDate || rec.startDate || '').substring(0, 10);
+  if (!dueStr) return false;
+  return dueStr <= todayStr;
 };
 
 export const FinanceRecurring: React.FC = () => {

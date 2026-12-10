@@ -11,6 +11,26 @@ export interface HlcState {
   nodeId: string; // Unique node/device identifier for tie-breaking
 }
 
+export const HLC_STORAGE_KEY = 'dl_hlc_state_v1';
+
+function readPersistedHlc(): { pt: number; c: number } | null {
+  try {
+    const raw = (globalThis as any)?.localStorage?.getItem?.(HLC_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.pt === 'number' && typeof parsed?.c === 'number') return parsed;
+  } catch {}
+  return null;
+}
+function persistHlc(state: HlcState): void {
+  try {
+    (globalThis as any)?.localStorage?.setItem?.(
+      HLC_STORAGE_KEY,
+      JSON.stringify({ pt: state.pt, c: state.c })
+    );
+  } catch {}
+}
+
 export class HybridLogicalClock {
   private state: HlcState;
   private maxDriftMs: number;
@@ -23,6 +43,14 @@ export class HybridLogicalClock {
       c: 0,
       nodeId: cleanNodeId
     };
+    // S8-35: restore the persisted clock — a restart must never rewind
+    // below stamps this device already issued (wall clock alone loses
+    // the logical counter and any adopted future pt).
+    const saved = readPersistedHlc();
+    if (saved) {
+      this.state.pt = Math.max(this.state.pt, saved.pt);
+      if (saved.pt >= this.state.pt) this.state.c = Math.max(this.state.c, Math.max(0, saved.c));
+    }
   }
 
   get nodeId(): string {
@@ -52,6 +80,7 @@ export class HybridLogicalClock {
     if (saved && typeof saved.nodeId === 'string' && saved.nodeId.trim()) {
       this.state.nodeId = saved.nodeId.trim();
     }
+    persistHlc(this.state);
   }
 
   /**
@@ -68,7 +97,7 @@ export class HybridLogicalClock {
     } else {
       this.state.c = cOld + 1;
     }
-
+    persistHlc(this.state);
     return { ...this.state };
   }
 
@@ -111,6 +140,7 @@ export class HybridLogicalClock {
     }
 
     this.state.pt = maxPt;
+    persistHlc(this.state);
     return { ...this.state };
   }
 

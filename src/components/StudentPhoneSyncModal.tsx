@@ -13,6 +13,7 @@ import {
   getPhoneMatchKey
 } from '../utils/contactsStandardizer';
 import { normalizeSearchText } from '../utils/nameUtils';
+import { isWhatsAppUsername } from '../utils/phoneUtils';
 import { storage } from '../services/storageService';
 
 interface StudentPhoneSyncModalProps {
@@ -59,6 +60,17 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
       setToastMessage((prev) => (prev === msg ? null : prev));
     }, 3800);
   }, []);
+
+  // S8-85: this modal is phone-only — a WhatsApp username (or input
+  // that does not normalize to a plausible number) is rejected, never
+  // stored raw; writes clear username/contactType atomically.
+  const validatedPhone = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed || isWhatsAppUsername(trimmed)) return null;
+    const formatted = normalizeEgyptianPhone(trimmed);
+    return /^\+\d{10,15}$/.test(formatted) ? formatted : null;
+  };
+  const clearedPhoneFields = { studentPhone: '', phone: '', studentUsername: '', username: '', studentContactType: 'phone' as const };
 
   // Scan device contacts & persisted synced student phone keys
   const scanDeviceContacts = useCallback(async () => {
@@ -199,10 +211,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
 
     setDeletingStudentId(student.id);
     try {
-      await updateStudent(student.id, {
-        studentPhone: '',
-        phone: '',
-      });
+      await updateStudent(student.id, { ...clearedPhoneFields });
 
       setPhoneInputs((prev) => {
         const next = { ...prev };
@@ -236,10 +245,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
 
     let deletedCount = 0;
     for (const student of duplicates) {
-      await updateStudent(student.id, {
-        studentPhone: '',
-        phone: '',
-      });
+      await updateStudent(student.id, { ...clearedPhoneFields });
       setPhoneInputs((prev) => {
         const next = { ...prev };
         delete next[student.id];
@@ -264,21 +270,28 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
       showToast('⚠️ هذا الرقم مطابق لرقم ولي الأمر! يرجى إدخال رقم الطالب الشخصي أو حذفه');
       return;
     }
+    const formattedPhone = validatedPhone(rawInput);
+    if (!formattedPhone) {
+      showToast('⚠️ الرقم غير صالح كرقم هاتف (اسم المستخدم لا يُحفظ هنا)');
+      return;
+    }
 
     setSavingStudentId(student.id);
 
     try {
-      const formattedPhone = normalizeEgyptianPhone(rawInput);
       const proposal = buildStudentContactProposal({
         ...student,
-        studentPhone: rawInput,
+        studentPhone: formattedPhone,
       });
       const phoneKey = getPhoneMatchKey(rawInput);
 
       // 1. Update Student in Glück Database
       await updateStudent(student.id, {
-        studentPhone: rawInput,
-        phone: rawInput,
+        studentPhone: formattedPhone,
+        phone: formattedPhone,
+        studentUsername: '',
+        username: '',
+        studentContactType: 'phone',
       });
 
       // 2. Sync / Add to Device Contacts
@@ -329,18 +342,23 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
     }
 
     let successCount = 0;
+    let skippedCount = 0;
     for (const student of studentsToSave) {
       const rawInput = getRawPhone(student).trim();
-      const formattedPhone = normalizeEgyptianPhone(rawInput);
+      const formattedPhone = validatedPhone(rawInput);
+      if (!formattedPhone) { skippedCount++; continue; } // S8-85
       const proposal = buildStudentContactProposal({
         ...student,
-        studentPhone: rawInput,
+        studentPhone: formattedPhone,
       });
       const phoneKey = getPhoneMatchKey(rawInput);
 
       await updateStudent(student.id, {
-        studentPhone: rawInput,
-        phone: rawInput,
+        studentPhone: formattedPhone,
+        phone: formattedPhone,
+        studentUsername: '',
+        username: '',
+        studentContactType: 'phone',
       });
 
       const res = await contactsSyncService.createContact({
@@ -362,7 +380,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
       }
     }
 
-    showToast(`✅ تم حفظ وتسجيل أرقام ${successCount} طالب في جهات اتصال التليفون بنجاح!`);
+    showToast(`✅ تم حفظ وتسجيل أرقام ${successCount} طالب في جهات اتصال التليفون بنجاح!${skippedCount ? ` (تم تخطي ${skippedCount} رقم غير صالح)` : ''}`);
   };
 
   return (
