@@ -5,7 +5,7 @@
  * 1. Asset verification for all 36 WebP assets (magic bytes, dimensions, non-empty).
  * 2. 34-Game Registry completeness (11 Team + 23 Solo).
  * 3. Audio synthesis keys and German voice feedback dictionary, read from the
- *    real sound library (src/utils/lernstudioAudioUtils.ts) — the old version
+ *    real sound library (src/shared/lernstudioAudioUtils.ts) — the old version
  *    asserted the length of its own hardcoded list, which proved nothing.
  * 4. Settings persistence (localStorage mock test for Full/Reduced/Off & sound toggle).
  * 5. Game effects intensity scaling (Full -> 100%, Reduced -> 35%, Off -> 0%).
@@ -119,11 +119,11 @@ async function run() {
   assert(validWebpCount === 36, 'All 36 asset files exist with valid WebP RIFF headers', `${validWebpCount}/36 valid`);
 
   // 3. Verify Audio Synthesizer Keys — read from the REAL sound library
-  // (src/utils/lernstudioAudioUtils.ts), not from a hardcoded list: the old
+  // (src/shared/lernstudioAudioUtils.ts), not from a hardcoded list: the old
   // check asserted its own array's length and passed even if the library
   // defined none of those keys.
   console.log('\n--- 2. Audio & German Voice Engine Keys ---');
-  const audioSrc = await fs.readFile(path.resolve(process.cwd(), 'src/utils/lernstudioAudioUtils.ts'), 'utf8');
+  const audioSrc = await fs.readFile(path.resolve(process.cwd(), 'src/shared/lernstudioAudioUtils.ts'), 'utf8');
   const soundTypeBlock = audioSrc.match(/export type LernstudioSoundType =([\s\S]*?);/)?.[1] || '';
   const realSoundKeys = [...soundTypeBlock.matchAll(/'([^']+)'/g)].map((m) => m[1]);
   assert(realSoundKeys.length >= 20, 'Synthesized sound library contains at least 20 educational sound effects', `${realSoundKeys.length} sound effects`);
