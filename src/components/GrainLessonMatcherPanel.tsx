@@ -27,7 +27,8 @@ import {
   applyExtractedLessonContentToLesson,
   saveTeacherEditedGrainLessonContent,
   acceptPendingUpdatedLessonExtraction,
-  detectGrainTwoPartRecordingPairs
+  detectGrainTwoPartRecordingPairs,
+  cleanGrainTitleLine
 } from '../services/grainService';
 import { storage } from '../services/storageService';
 import { detectMeetingLinkPlatform } from '../utils/groupPlatformUtils';
@@ -122,21 +123,20 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
   const summaryOptions = useMemo(() => {
     if (!activeDraft) return [];
     const opts: string[] = [];
-    const mainTitle = selectedLesson.title || activeDraft.mainLearningObjectives[0] || 'درس اللغة الألمانية';
-    opts.push(mainTitle);
+    const push = (raw?: string) => { const c = cleanGrainTitleLine(raw); if (c && !opts.includes(c) && !/[„“”"]/.test(c)) opts.push(c); };
+    push(activeDraft.mainLearningObjectives[0]);
+    push(selectedLesson.title);
     if (activeDraft.grammar[0]) {
-      opts.push(`شرح وتطبيق قاعدة: ${activeDraft.grammar[0].topic}`);
+      push(`شرح وتطبيق قاعدة: ${activeDraft.grammar[0].topic}`);
     }
     if (activeDraft.vocabulary.length > 0) {
-      opts.push(`شرح المفردات والتطبيقات اللغوية الجديدة (${activeDraft.vocabulary.length} كلمات)`);
+      push(`شرح المفردات والتطبيقات اللغوية الجديدة (${activeDraft.vocabulary.length} كلمات)`);
     }
     const rawClean = activeDraft.whatWasCoveredAr
       .replace(/^ملخص مقترح من Grain.*?[:\-]\s*/i, '')
       .split(/[.!?\n]/)[0]
       ?.trim();
-    if (rawClean && rawClean.length > 5 && !opts.includes(rawClean)) {
-      opts.push(rawClean);
-    }
+    if (rawClean && rawClean.length > 5) push(rawClean);
     return opts.slice(0, 4);
   }, [activeDraft, selectedLesson.title]);
 
@@ -457,7 +457,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
         return;
       }
       setActiveDraft(res.draft);
-      const defaultTitle = res.draft.mainLearningObjectives[0] || selectedLesson.title || rec.title || 'درس اللغة الألمانية';
+      const defaultTitle = cleanGrainTitleLine(res.draft.mainLearningObjectives[0]) || cleanGrainTitleLine(selectedLesson.title) || 'درس اللغة الألمانية';
       setEditableSummaryAr(defaultTitle);
       setEditableParentSummaryAr(defaultTitle);
       const firstHw = res.draft.homework[0]?.description || '';

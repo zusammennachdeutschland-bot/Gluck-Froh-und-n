@@ -36,7 +36,7 @@ import { countStudentAttendanceForCertificate } from '../utils/certificateUtils'
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
 import { detectMeetingLinkPlatform } from '../utils/groupPlatformUtils';
-import { isGrainRecordingUrl, isPlaceholderGrainRecordingUrl } from '../services/grainService';
+import { isGrainRecordingUrl, isPlaceholderGrainRecordingUrl, cleanGrainTitleLine, isGrainContentDump } from '../services/grainService';
 import { inAppToast } from '../shared/inAppDialog';
 
 // F-P1-1 / F-P1-2 — absent students are NEVER paid. Single source of truth
@@ -616,7 +616,9 @@ export const LessonControlModal: React.FC = () => {
 
     if (selectedLesson.report) {
       setAttendance(selectedLesson.report.attendanceStatus || 'present');
-      setLessonWhatWasTaught(selectedLesson.report.teacherNotes || '');
+      setLessonWhatWasTaught(isGrainContentDump(selectedLesson.report.teacherNotes)
+        ? cleanGrainTitleLine(selectedLesson.report.grainMeta?.approvedSummary || selectedLesson.grainMeta?.approvedSummary || selectedLesson.report.grainMeta?.extractedLessonContent?.themaDerStunde || selectedLesson.grainMeta?.extractedLessonContent?.themaDerStunde)
+        : (selectedLesson.report.teacherNotes || ''));
       setLessonNextHomework(selectedLesson.report.homeworkDescription || '');
       setOnlineHomeworkAssignmentId(selectedLesson.report.onlineHomeworkAssignmentId || '');
       setOnlineHomeworkShortId(selectedLesson.report.onlineHomeworkShortId || '');
@@ -1364,8 +1366,10 @@ export const LessonControlModal: React.FC = () => {
   // Also sets the lesson title from the extracted thema — but ONLY when the
   // current title is empty or the auto-generated "{Group} Lektion": a
   // hand-written title is never overwritten.
-  const handleApplyApprovedEducationalSummary = ({ summaryTextAr, updatedGrainMeta, previousSummaryTextAr }: { summaryTextAr: string; updatedGrainMeta: GrainLessonMetadata; previousSummaryTextAr?: string }) => {
+  const handleApplyApprovedEducationalSummary = ({ summaryTextAr: rawSummary, updatedGrainMeta, previousSummaryTextAr }: { summaryTextAr: string; updatedGrainMeta: GrainLessonMetadata; previousSummaryTextAr?: string }) => {
+    const summaryTextAr = cleanGrainTitleLine(rawSummary) || rawSummary.trim().slice(0, 80);
     setLessonWhatWasTaught((prev) => {
+      if (isGrainContentDump(prev)) return summaryTextAr; // replace old dump, never append
       // Changing the auto-applied Grain title replaces its line instead of
       // stacking another one; teacher text around it is untouched.
       if (previousSummaryTextAr && prev.includes(previousSummaryTextAr)) {
@@ -2051,7 +2055,9 @@ export const LessonControlModal: React.FC = () => {
                             setLessonGrainMeta(patch.grainMeta);
                           }
                           if (typeof patch.whatWasTaught === 'string' && patch.whatWasTaught.trim()) {
-                            setLessonWhatWasTaught(patch.whatWasTaught);
+                            setLessonWhatWasTaught(isGrainContentDump(patch.whatWasTaught)
+                              ? cleanGrainTitleLine(patch.grainMeta?.extractedLessonContent?.themaDerStunde || patch.whatWasTaught)
+                              : patch.whatWasTaught);
                           }
                         }
                       }}

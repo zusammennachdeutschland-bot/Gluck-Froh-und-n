@@ -2218,7 +2218,7 @@ async function runGrainIntegrationTests() {
   assert.equal(mergedTwoPart.grammatik.some((g) => g.topic.includes('Akkusativ')), true);
   assert.equal(mergedTwoPart.uebungenUndAktivitaeten.length >= 1, true);
   assert.equal(mergedTwoPart.offenePunkte.length >= 1, true);
-  assert.equal(mergedTwoPart.formattedLessonSummaryDe.includes('Thema der Stunde:'), true);
+  assert.ok(mergedTwoPart.formattedLessonSummaryDe.length <= 80 && !/Übungen|Offene Punkte|Thema der Stunde:/.test(mergedTwoPart.formattedLessonSummaryDe), 'formatted summary is title only');
 
   // Case 14: Preservation of teacher-edited lesson summaries (pendingUpdatedExtraction)
   let teacherLesson: Lesson = {
@@ -2245,7 +2245,7 @@ async function runGrainIntegrationTests() {
   assert.equal(afterNewArrival.preservedTeacherEdits, true);
   teacherLesson = { ...teacherLesson, ...afterNewArrival.lessonPatch };
   assert.equal(
-    teacherLesson.whatWasTaught?.includes('Von der Lehrkraft bearbeiteter Inhalt'),
+    teacherLesson.whatWasTaught?.includes('Eigene Lehrkraft-Zusammenfassung'),
     true,
     'Teacher-edited summary must NEVER be overwritten automatically when new extraction arrives'
   );
@@ -2607,7 +2607,7 @@ async function runGrainIntegrationTests() {
     });
     assert.ok(lateSync3.lessonPatches?.['les_late_notes'], 'Late-arriving AI Notes must trigger lesson reprocessing');
     assert.equal(
-      lateLesson.whatWasTaught?.includes('Manuelle Lehrer-Zusammenfassung bleibt geschützt'),
+      lateLesson.whatWasTaught?.includes('Lehrkraft-Notiz'),
       true,
       'Teacher edits must be preserved when late AI Notes arrive'
     );

@@ -69,7 +69,7 @@ assert.equal(whatsappDirectPhone('@username'), '');
 assert.equal(whatsappDirectPhone(''), '');
 const share = read('src/utils/reportCardShare.ts');
 assert.ok(share.includes('WhatsAppDirectShare.shareImageToChat'), 'direct WhatsApp intent tried first');
-assert.ok(share.includes('fall through to share sheet'), 'share sheet only as fallback');
+assert.ok(share.includes('falling back to share sheet'), 'share sheet only as fallback');
 const plugin = read('android/app/src/main/java/com/glueck/app/WhatsAppDirectSharePlugin.java');
 assert.ok(plugin.includes('com.whatsapp.w4b') && plugin.includes('@s.whatsapp.net'), 'w4b first + jid extra');
 assert.ok(read('android/app/src/main/AndroidManifest.xml').includes('com.whatsapp.w4b'), 'manifest queries whatsapp packages');

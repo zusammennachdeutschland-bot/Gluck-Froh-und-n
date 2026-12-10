@@ -222,17 +222,18 @@ export async function shareLessonReportCard(input: {
       // Group reports have no phone jid (invite link only) and any
       // direct-share failure falls back to the generic share sheet.
       const directPhone = whatsappDirectPhone(input.recipientPhone);
-      if (directPhone) {
-        try {
-          await WhatsAppDirectShare.shareImageToChat({
-            fileUri: reg.nativeUri,
-            phone: directPhone,
-            ...(caption ? { caption } : {})
-          });
-          return caption ? 'shared-caption' : 'shared';
-        } catch {
-          // fall through to share sheet
-        }
+      try {
+        // Phone -> direct parent/student chat via jid. No phone
+        // (group report): still WhatsApp-targeted, WhatsApp picker
+        // opens to choose the group — never the random app sheet.
+        await WhatsAppDirectShare.shareImageToChat({
+          fileUri: reg.nativeUri,
+          phone: directPhone,
+          ...(caption ? { caption } : {})
+        });
+        return caption ? 'shared-caption' : 'shared';
+      } catch (err) {
+        console.warn('WhatsApp direct share failed, falling back to share sheet:', err);
       }
       const r = await shareFileNative(reg.nativeUri, fileName, 'مشاركة صورة التقرير', caption);
       return r === 'shared' && caption ? 'shared-caption' : r;

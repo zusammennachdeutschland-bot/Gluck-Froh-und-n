@@ -5,4 +5,5 @@
     <cache-path name="my_cache_images" path="shared_images" />
     <external-path name="public_documents" path="Documents/" />
     <cache-path name="app_cache" path="." />
+    <files-path name="app_files" path="." />
 </paths>

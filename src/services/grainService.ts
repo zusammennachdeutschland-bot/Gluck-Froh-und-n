@@ -4543,6 +4543,29 @@ export function computeGrainLessonSourceFingerprint(
   return `gfp_${items.map((x) => x.recordingId).join('_')}_${(h1 >>> 0).toString(16)}${(h2 >>> 0).toString(16)}`;
 }
 
+
+/** Abdo 2026-12-10: title ONLY — one short line, no transcript dump. */
+export function cleanGrainTitleLine(raw?: string | null, maxLen = 80): string {
+  let s = redactGrainSecrets(String(raw || ''))
+    .replace(/\*\*/g, '').replace(/__/g, '').replace(/`/g, '')
+    .split(/\n+/).map((l) => l.trim()).filter(Boolean)[0] || '';
+  s = s.replace(/^#{1,6}\s+/, '').replace(/^[-*•]\s+/, '')
+    .replace(/^(thema(?:\s+der\s+stunde)?|topic|subject|summary|zusammenfassung|behandelte\s+inhalte?)\s*[:\-]\s*/i, '')
+    .replace(/^[„"«']+|[“"»']+$/g, '').replace(/\s+/g, ' ').trim();
+  s = s.split(/(?<=[.!?؟])\s+/)[0].trim().replace(/[.!?؟:]+$/, '');
+  if (/^(summary|ملخص|zusammenfassung|overview|übungen(?:\s+und\s+aktivitäten)?|offene\s+punkte|beispiele|grammatik|neue\s+wörter.*)$/i.test(s)) return '';
+  if (s.length > maxLen) {
+    const cut = s.slice(0, maxLen);
+    s = (cut.includes(' ') ? cut.slice(0, cut.lastIndexOf(' ')) : cut).trim();
+  }
+  return s;
+}
+export function isGrainContentDump(text?: string | null): boolean {
+  const s = String(text || '');
+  return /(übungen und aktivitäten|offene punkte|behandelte inhalte|neue wörter und redemittel)\s*:/i.test(s)
+    || (s.split('\n').filter(Boolean).length >= 6 && s.length > 400);
+}
+
 /**
  * Deduplicates all 7 German lesson summary sections when merging Part 1 and Part 2.
  */
@@ -4608,7 +4631,7 @@ export function deduplicateGermanExtractedContent(
   }
 
   const cleanedCore: Omit<GrainExtractedLessonContentCore, 'formattedLessonSummaryDe'> = {
-    themaDerStunde: redactGrainSecrets(String(core.themaDerStunde || '').trim()).slice(0, 220),
+    themaDerStunde: cleanGrainTitleLine(core.themaDerStunde),
     behandelteInhalte: dedupStrings(core.behandelteInhalte || [], 12),
     neueWoerterUndRedemittel: dedupVocab,
     grammatik: dedupGrammar,
@@ -4629,40 +4652,12 @@ export function deduplicateGermanExtractedContent(
 export function formatExtractedLessonContentSummary(
   core: Omit<GrainExtractedLessonContentCore, 'formattedLessonSummaryDe'>
 ): string {
-  if (!core.themaDerStunde && core.behandelteInhalte.length === 0 && core.neueWoerterUndRedemittel.length === 0 && core.grammatik.length === 0) {
-    return '';
-  }
-
-  const sections: string[] = [];
-  if (core.themaDerStunde) {
-    sections.push(`Thema der Stunde: ${core.themaDerStunde}`);
-  }
-  if (core.behandelteInhalte.length > 0) {
-    sections.push(`Behandelte Inhalte:\n${core.behandelteInhalte.map((i) => `• ${i}`).join('\n')}`);
-  }
-  if (core.neueWoerterUndRedemittel.length > 0) {
-    const vocabLines = core.neueWoerterUndRedemittel.map((v) => {
-      const term = v.article ? `${v.article} ${v.german}` : v.german;
-      const ar = v.arabic ? ` (${v.arabic})` : '';
-      const ex = v.example ? ` — z.B. „${v.example}“` : '';
-      return `• ${term}${ar}${ex}`;
-    });
-    sections.push(`Neue Wörter und Redemittel:\n${vocabLines.join('\n')}`);
-  }
-  if (core.grammatik.length > 0) {
-    const gramLines = core.grammatik.map((g) => `• ${g.topic}: ${g.explanationDe}`);
-    sections.push(`Grammatik:\n${gramLines.join('\n')}`);
-  }
-  if (core.beispiele.length > 0) {
-    sections.push(`Beispiele:\n${core.beispiele.map((b) => `• „${b}“`).join('\n')}`);
-  }
-  if (core.uebungenUndAktivitaeten.length > 0) {
-    sections.push(`Übungen und Aktivitäten:\n${core.uebungenUndAktivitaeten.map((u) => `• ${u}`).join('\n')}`);
-  }
-  if (core.offenePunkte.length > 0) {
-    sections.push(`Offene Punkte:\n${core.offenePunkte.map((o) => `• ${o}`).join('\n')}`);
-  }
-  return sections.join('\n\n');
+  // Title only (Abdo 2026-12-10): never dump sections/transcript into
+  // lesson.whatWasTaught ("Behandelter Stoff"). Structured arrays stay
+  // internal in extractedLessonContent for vocab/card use.
+  return cleanGrainTitleLine(core.themaDerStunde)
+    || cleanGrainTitleLine(core.grammatik[0]?.topic)
+    || '';
 }
 
 /**
@@ -5283,6 +5278,42 @@ export function applyExtractedLessonContentToLesson(
     };
   }
 
+  // Migration: old auto dump in whatWasTaught/formatted -> title only,
+  // even when fingerprint unchanged. Teacher-edited text untouched.
+  {
+    const existingTitle = cleanGrainTitleLine(extracted.themaDerStunde || existingExtracted?.themaDerStunde);
+    const dumpInField = isGrainContentDump(lesson.whatWasTaught);
+    const dumpInFormatted = isGrainContentDump(existingExtracted?.formattedLessonSummaryDe);
+    if ((dumpInField || dumpInFormatted) && !existingExtracted?.teacherEdited && existingTitle) {
+      const cleanedExtracted = { ...(existingExtracted || extracted), themaDerStunde: existingTitle, formattedLessonSummaryDe: existingTitle };
+      const { realRecordingUrl, hasRealRecording } = resolveExtractedRecordingEvidence(lesson, extracted.sourceRecordingIds);
+      const nextMeta: GrainLessonMetadata = {
+        ...(existingMeta || {
+          recordingId: extracted.sourceRecordingIds[0] || 'unlinked',
+          recordingTitle: lesson.title || 'Grain Recording',
+          startTimestamp: new Date().toISOString(),
+          durationMinutes: lesson.duration || 60,
+          recordingUrl: realRecordingUrl,
+          source: 'zoom',
+          matchingStatus: hasRealRecording ? 'confirmed' : 'unconfirmed',
+          confirmedLessonId: lesson.id,
+          lastSyncedAt: new Date().toISOString()
+        }),
+        extractedLessonContent: cleanedExtracted,
+        workflowStatuses: Array.from(currentStatuses)
+      };
+      return {
+        updated: true,
+        preservedTeacherEdits: false,
+        lessonPatch: {
+          whatWasTaught: existingTitle,
+          grainMeta: nextMeta,
+          ...(lesson.report ? { report: { ...lesson.report, grainMeta: nextMeta } } : {})
+        }
+      };
+    }
+  }
+
   // Idempotency guard: if identical source fingerprint was already processed (or already queued in pendingUpdatedExtraction), do not duplicate
   if (
     existingExtracted &&
@@ -5306,7 +5337,7 @@ export function applyExtractedLessonContentToLesson(
   const hasTeacherEditedSummary =
     Boolean(existingExtracted?.teacherEdited) ||
     existingExtracted?.origin === 'teacher_edited' ||
-    Boolean(existingWhatWasTaught && existingWhatWasTaught !== previousAutoFormatted);
+    Boolean(existingWhatWasTaught && existingWhatWasTaught !== previousAutoFormatted && !isGrainContentDump(existingWhatWasTaught));
 
   if (hasTeacherEditedSummary) {
     // Preserve teacher's edited summary and store the newly arrived extraction in `pendingUpdatedExtraction`
@@ -5464,8 +5495,8 @@ export function saveTeacherEditedGrainLessonContent(
 
   const deduped = deduplicateGermanExtractedContent(baseCore);
   const finalFormatted =
-    typeof edited.customFormattedSummary === 'string' && edited.customFormattedSummary.trim()
-      ? redactGrainSecrets(edited.customFormattedSummary.trim())
+    typeof edited.customFormattedSummary === 'string' && edited.customFormattedSummary.trim() && !isGrainContentDump(edited.customFormattedSummary)
+      ? redactGrainSecrets(edited.customFormattedSummary.trim()).slice(0, 300)
       : deduped.formattedLessonSummaryDe;
 
   const nowIso = new Date().toISOString();
@@ -5541,7 +5572,7 @@ export function acceptPendingUpdatedLessonExtraction(lesson: Lesson): Partial<Le
   };
 
   const patch: Partial<Lesson> = {
-    whatWasTaught: pending.formattedLessonSummaryDe,
+    whatWasTaught: cleanGrainTitleLine(pending.themaDerStunde) || cleanGrainTitleLine(pending.formattedLessonSummaryDe),
     ...(pending.themaDerStunde ? { topic: pending.themaDerStunde } : {}),
     grainMeta: nextMeta,
     ...(lesson.report ? { report: { ...lesson.report, grainMeta: nextMeta } } : {})
@@ -7431,10 +7462,7 @@ function sanitizeExtractedLessonContent(raw: any): GrainExtractedLessonContent |
     formattedLessonSummaryDe: ''
   });
 
-  const formatted =
-    typeof raw.formattedLessonSummaryDe === 'string' && raw.formattedLessonSummaryDe.trim()
-      ? redactGrainSecrets(raw.formattedLessonSummaryDe.trim()).slice(0, 3500)
-      : core.formattedLessonSummaryDe;
+  const formatted = core.formattedLessonSummaryDe; // title only; stored dumps dropped
 
   let cleanPending: GrainExtractedLessonContent['pendingUpdatedExtraction'] | undefined;
   if (raw.pendingUpdatedExtraction && typeof raw.pendingUpdatedExtraction === 'object') {
