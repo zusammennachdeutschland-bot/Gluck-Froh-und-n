@@ -3417,6 +3417,20 @@ function loadPublishedSetHashesMap(): Record<string, string> {
   }
 }
 
+function clearPublishedSetHash(safeId: string): void {
+  lastPublishedSetHashById.delete(safeId);
+  if (typeof window === 'undefined') return;
+  try {
+    const current = loadPublishedSetHashesMap();
+    if (safeId in current) {
+      delete current[safeId];
+      localStorage.setItem(PUBLISHED_SET_HASHES_STORAGE_KEY, JSON.stringify(current));
+    }
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
 function savePublishedSetHash(safeId: string, hash: string): void {
   lastPublishedSetHashById.set(safeId, hash);
   if (typeof window === 'undefined') return;
@@ -3480,8 +3494,22 @@ export async function publishCustomLernstudioSetOnce(
     lastPublishedSetHashById.get(safeId) === contentHash ||
     persistedHashes[safeId] === contentHash
   ) {
-    lastPublishedSetHashById.set(safeId, contentHash);
-    return { synced: true, deduplicated: true, wrote: false };
+    // S8-116: a matching hash only proves we wrote this content once — the
+    // document may have been deleted since (possibly from another device).
+    // Verify it still exists before deduplicating; on a read error keep the
+    // dedup (offline) rather than forcing a rewrite.
+    let confirmedMissing = false;
+    try {
+      const snap = await withFirestoreReadTimeout(getDoc(doc(db, 'lernstudio_sets', safeId)), 4000);
+      confirmedMissing = !snap.exists() && !(snap as any).metadata?.fromCache;
+    } catch {
+      confirmedMissing = false;
+    }
+    if (!confirmedMissing) {
+      lastPublishedSetHashById.set(safeId, contentHash);
+      return { synced: true, deduplicated: true, wrote: false };
+    }
+    clearPublishedSetHash(safeId);
   }
 
   const nowIso = new Date().toISOString();
@@ -3551,7 +3579,9 @@ export async function deleteLernstudioSetFromFirestore(setId: string): Promise<b
   if (!ownerUid) return false;
   const safeId = sanitizeDocId(setId);
   const path = `lernstudio_sets/${safeId}`;
-  lastPublishedSetHashById.delete(safeId);
+  // S8-116: clear the persisted hash too, or republishing the identical
+  // content later is wrongly deduplicated against a deleted document.
+  clearPublishedSetHash(safeId);
   try {
     await executeConfirmedFirestoreWrite(() => deleteDoc(doc(db, 'lernstudio_sets', safeId)));
     return true;

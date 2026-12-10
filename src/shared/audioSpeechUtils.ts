@@ -9,6 +9,11 @@ import { Toast } from '@capacitor/toast';
 let isAudioUnlocked = false;
 let cachedGermanVoice: SpeechSynthesisVoice | null = null;
 let activeAudio: HTMLAudioElement | null = null;
+// S8-156: generation token — every stop/new utterance invalidates the
+// previous one, so a late error/end from a stopped utterance can never
+// restart speech (HTML5 fallback) over the new one.
+let speechGeneration = 0;
+let activeFallbackResolve: ((value: boolean) => void) | null = null;
 
 // Audio unlocker for mobile WebViews restricted media autoplay
 if (typeof window !== 'undefined') {
@@ -67,29 +72,42 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
 /**
  * HTML5 Audio Fallback via Backend Proxy (/api/tts) for 100% reliable web pronunciation
  */
-const playAudioFallback = (cleanText: string, rate: number = 0.85): Promise<boolean> => {
+const playAudioFallback = (
+  cleanText: string,
+  rate: number = 0.85,
+  generation: number = speechGeneration
+): Promise<boolean> => {
   return new Promise((resolve) => {
+    if (generation !== speechGeneration) {
+      resolve(false);
+      return;
+    }
     try {
       if (activeAudio) {
         activeAudio.pause();
         activeAudio = null;
       }
+      // A previous fallback promise must settle, not hang, when replaced.
+      if (activeFallbackResolve) {
+        const prevResolve = activeFallbackResolve;
+        activeFallbackResolve = null;
+        prevResolve(false);
+      }
       const ttsUrl = `/api/tts?text=${encodeURIComponent(cleanText)}&lang=de`;
       const audio = new Audio(ttsUrl);
       activeAudio = audio;
+      activeFallbackResolve = resolve;
+      const settle = (value: boolean) => {
+        if (activeAudio === audio) activeAudio = null;
+        if (activeFallbackResolve === resolve) activeFallbackResolve = null;
+        resolve(value);
+      };
       audio.playbackRate = Math.min(Math.max(rate, 0.5), 1.5);
-      audio.onended = () => {
-        activeAudio = null;
-        resolve(true);
-      };
-      audio.onerror = () => {
-        activeAudio = null;
-        resolve(false);
-      };
+      audio.onended = () => settle(true);
+      audio.onerror = () => settle(false);
       audio.play().catch((err) => {
         console.warn('HTML5 Audio fallback play error:', err);
-        activeAudio = null;
-        resolve(false);
+        settle(false);
       });
     } catch {
       resolve(false);
@@ -101,6 +119,14 @@ const playAudioFallback = (cleanText: string, rate: number = 0.85): Promise<bool
  * Immediately stop any active speech to prevent voice overlap
  */
 export const stopGermanSpeech = async () => {
+  // S8-156: invalidate any in-flight utterance and settle its fallback
+  // promise (pause() fires neither onended nor onerror, so it hung).
+  speechGeneration += 1;
+  if (activeFallbackResolve) {
+    const settleFallback = activeFallbackResolve;
+    activeFallbackResolve = null;
+    settleFallback(false);
+  }
   if (typeof window === 'undefined') return;
 
   if (activeAudio) {
@@ -141,6 +167,7 @@ export const speakGermanText = async (text: string, rate: number = 0.85) => {
 
   // Prevent overlapping speech
   await stopGermanSpeech();
+  const generation = speechGeneration;
 
   const isCapacitorNative =
     (window as any).Capacitor?.isNativePlatform?.() ||
@@ -160,9 +187,11 @@ export const speakGermanText = async (text: string, rate: number = 0.85) => {
       });
       return;
     } catch (err: any) {
+      if (generation !== speechGeneration) return; // superseded/stopped
       console.warn('Native Capacitor TextToSpeech failed, attempting Web speech:', err);
     }
   }
+  if (generation !== speechGeneration) return;
 
   // 2. Web Speech API (for modern Web browsers)
   if ('speechSynthesis' in window) {
@@ -195,8 +224,9 @@ export const speakGermanText = async (text: string, rate: number = 0.85) => {
   }
 
   // 3. Robust HTML5 Cloud Audio Fallback (Vercel & Mobile Web)
-  const fallbackSuccess = await playAudioFallback(cleanText, rate);
-  if (!fallbackSuccess) {
+  if (generation !== speechGeneration) return;
+  const fallbackSuccess = await playAudioFallback(cleanText, rate, generation);
+  if (!fallbackSuccess && generation === speechGeneration) {
     showTtsMissingWarning();
   }
 };
@@ -231,6 +261,7 @@ export const speakGermanTextAndWait = (text: string, rate: number = 0.85): Promi
     }, timeoutMs);
 
     await stopGermanSpeech();
+    const generation = speechGeneration;
 
     const isCapacitorNative =
       (window as any).Capacitor?.isNativePlatform?.() ||
@@ -252,8 +283,18 @@ export const speakGermanTextAndWait = (text: string, rate: number = 0.85): Promi
         finish();
         return;
       } catch (err: any) {
+        if (generation !== speechGeneration) {
+          clearTimeout(safetyTimer);
+          finish();
+          return;
+        }
         console.warn('Native Capacitor TextToSpeech attempt failed, trying Web Speech API:', err);
       }
+    }
+    if (generation !== speechGeneration) {
+      clearTimeout(safetyTimer);
+      finish();
+      return;
     }
 
     // 2. Web Speech API
@@ -286,8 +327,13 @@ export const speakGermanTextAndWait = (text: string, rate: number = 0.85): Promi
 
         utterance.onerror = () => {
           clearTimeout(safetyTimer);
-          // try HTML5 audio fallback if utterance errored
-          playAudioFallback(cleanText, rate).then(() => finish());
+          // S8-156: a cancelled utterance errors too — if this generation
+          // was stopped/superseded, never restart via the fallback.
+          if (generation !== speechGeneration) {
+            finish();
+            return;
+          }
+          playAudioFallback(cleanText, rate, generation).then(() => finish());
         };
 
         window.speechSynthesis.speak(utterance);
@@ -298,7 +344,7 @@ export const speakGermanTextAndWait = (text: string, rate: number = 0.85): Promi
     }
 
     // 3. HTML5 Audio Fallback
-    await playAudioFallback(cleanText, rate);
+    await playAudioFallback(cleanText, rate, generation);
     clearTimeout(safetyTimer);
     finish();
   });

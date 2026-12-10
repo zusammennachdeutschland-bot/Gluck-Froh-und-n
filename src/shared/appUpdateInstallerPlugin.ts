@@ -38,7 +38,7 @@ import { APK_ASSET_NAME, GITHUB_RELEASES_API_URL } from './appUpdate';
 export const APK_FILE_NAME = 'app-release.apk';
 
 export interface AppUpdateInstallerPlugin {
-  downloadApk(options: { url: string; fileName: string }): Promise<{
+  downloadApk(options: { url: string; fileName: string; expectedBytes?: number }): Promise<{
     fileName: string;
     bytes: number;
   }>;
@@ -78,8 +78,17 @@ const NativeAppUpdateInstaller =
   registerPlugin<AppUpdateInstallerPlugin>('AppUpdateInstaller');
 
 /** Download the release APK (URL already validated by appUpdate.ts) to cache. */
-export async function downloadApkFile(url: string): Promise<{ fileName: string; bytes: number }> {
-  return NativeAppUpdateInstaller.downloadApk({ url, fileName: APK_FILE_NAME });
+export async function downloadApkFile(
+  url: string,
+  expectedBytes?: number | null
+): Promise<{ fileName: string; bytes: number }> {
+  // S8-30: pass the release asset size so native can reject a
+  // truncated download instead of installing it.
+  return NativeAppUpdateInstaller.downloadApk({
+    url,
+    fileName: APK_FILE_NAME,
+    ...(typeof expectedBytes === 'number' && expectedBytes > 0 ? { expectedBytes } : {})
+  });
 }
 
 /**

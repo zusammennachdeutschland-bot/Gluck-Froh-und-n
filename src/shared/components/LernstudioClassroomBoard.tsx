@@ -130,6 +130,39 @@ export interface BaamboozleTile {
   answeredByTeamId?: string;
 }
 
+/**
+ * S8-135: comprehensive score cap — tile points + streak bonuses +
+ * power-card gains (gift/steal/give/rocket), with each double_score
+ * tile able to double the accumulated pool. The old tiles*45 cap
+ * ignored power cards, so a team's score could exceed maxScore.
+ * bestScore is the final floor so score <= maxScore always holds.
+ */
+export function computeClassroomMaxScore(
+  tiles: Pick<BaamboozleTile, 'points' | 'isPowerCard' | 'powerType'>[],
+  bestScore: number = 0
+): number {
+  const list = tiles || [];
+  const questionTiles = list.filter((t) => !t.isPowerCard);
+  let cap =
+    questionTiles.reduce((sum, t) => sum + (t.points || 0), 0) +
+    Math.max(0, questionTiles.length - 1) * 5; // streak bonuses
+  let doubles = 0;
+  for (const t of list) {
+    if (!t.isPowerCard) continue;
+    if (t.powerType === 'gift_25') cap += 25;
+    else if (t.powerType === 'steal_15' || t.powerType === 'give_15') cap += 15;
+    else if (t.powerType === 'rocket_boost') cap += 10;
+    else if (t.powerType === 'double_score') doubles += 1;
+  }
+  cap *= Math.pow(2, doubles);
+  return Math.max(1, cap, bestScore || 0);
+}
+
+/** S8-135: victory/pass only at >=60% correct (all-games rule). */
+export function classroomPassed(correct: number, total: number): boolean {
+  return total > 0 && correct / total >= 0.6;
+}
+
 const COLOR_PALETTES = [
   { name: 'Red', labelAr: 'الأحمر', bg: 'bg-gradient-to-br from-rose-500 via-red-600 to-red-700', text: 'text-red-500', border: 'border-red-400', emoji: '🦁', badge: '🔴' },
   { name: 'Blue', labelAr: 'الأزرق', bg: 'bg-gradient-to-br from-blue-500 via-indigo-600 to-cyan-700', text: 'text-blue-500', border: 'border-blue-400', emoji: '🦅', badge: '🔵' },
@@ -898,9 +931,9 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
         onGameComplete({
           gameMode: 'classroom',
           score: bestScore,
-          maxScore: Math.max(1, tiles.length) * 45,
+          maxScore: computeClassroomMaxScore(tiles, bestScore),
           accuracy: totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 100,
-          passed: true,
+          passed: classroomPassed(correctRef.current, totalRef.current),
           durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
           teamScores,
           difficulty: gameConfig?.difficulty || set.difficulty

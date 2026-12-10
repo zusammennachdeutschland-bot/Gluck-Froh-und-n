@@ -1086,6 +1086,8 @@ export interface TeacherCommandContext {
   ) => void | Promise<void>;
   /** Authoritative lesson list (full storage, incl. deleted) for verification. Falls back to `lessons` when absent. */
   getFullLessonsSnapshot?: () => Lesson[];
+  /** S8-23: earned certificates for portal snapshot publishing. */
+  certificates?: CertificateRecord[];
   recordPayment: (
     paymentId: string,
     paidAmount: number,

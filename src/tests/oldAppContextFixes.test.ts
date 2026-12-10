@@ -229,7 +229,8 @@ check('M42: provider exposes active-only sets, trash state initialises sets', ()
 check('M42: RecentlyDeletedModal has a sets tab with restore / permanent delete', () => {
   assert.ok(recentlyDeletedModal.includes("'sets'"), 'modal filter must include sets');
   assert.ok(recentlyDeletedModal.includes("restoreItem('set', item.id)"), 'modal must restore sets');
-  assert.ok(recentlyDeletedModal.includes("permanentlyDeleteItem('set', item.id)"), 'modal must permanently delete sets');
+  // S8-162: permanent delete now goes through the confirm wrapper.
+  assert.ok(recentlyDeletedModal.includes("confirmPermanentDelete('set', item.id"), 'modal must permanently delete sets (after confirm)');
   assert.ok(recentlyDeletedModal.includes('(recentlyDeleted.sets || []).length'), 'modal count must include sets');
 });
 

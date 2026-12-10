@@ -1659,11 +1659,6 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       playLernstudioSound(ok ? 'correct' : 'wrong');
     }
 
-    setGrammarScore((prev) => ({
-      correct: prev.correct + (ok ? 1 : 0),
-      totalAttempted: prev.totalAttempted + 1
-    }));
-
     // X-P2-12: grammar prev/next resets the exercise state, so the same
     // "Previous" bypass applies here — re-checking after navigation grants
     // no stars a second time, and a correct re-check removes the item from
@@ -1675,6 +1670,15 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       emoji: '📝'
     };
     const decision = applyTeachAnswer(`gram:${currentEx.id || grammarExIndex}`, ok, gramItem);
+
+    // S8-136: score counts the FIRST answer only — navigating away and
+    // back resets grammarSubmitted, so re-checking used to recount.
+    if (decision.firstAnswer) {
+      setGrammarScore((prev) => ({
+        correct: prev.correct + (ok ? 1 : 0),
+        totalAttempted: prev.totalAttempted + 1
+      }));
+    }
 
     if (ok) {
       if (decision.firstAnswer) setStars((s) => s + 100);

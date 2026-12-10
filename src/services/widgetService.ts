@@ -133,10 +133,13 @@ export const syncTodayLessonsToWidget = async (lessons: Lesson[]) => {
   try {
     const todayStr = formatLocalDate();
     const todaysLessons = lessons
-      .filter(l => l.date === todayStr)
+      .filter(l => l.date === todayStr && !l.deleted && l.status !== 'cancelled')
       .sort((a, b) => a.time.localeCompare(b.time))
       .map(l => ({
         id: l.id,
+        // S8-33: date stamp lets the native widget drop yesterday's
+        // lessons on its periodic update without the app opening.
+        date: todayStr,
         time: formatTime12h(l.time),
         title: l.title || l.studentName || l.groupName || 'Lesson',
         status: l.status
@@ -274,7 +277,7 @@ export const syncUpcomingLessonsToWidget = async (lessons: Lesson[], students: S
   try {
     const todayStr = formatLocalDate();
     const upcoming = lessons
-      .filter(l => l.date >= todayStr && l.status === 'scheduled')
+      .filter(l => l.date >= todayStr && l.status === 'scheduled' && !l.deleted)
       .sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time))
       .slice(0, 5)
       .map(l => ({
@@ -305,11 +308,12 @@ export const syncContactRemindersToWidget = async (
   try {
     const todayStr = formatLocalDate();
     const todayLessons = lessons
-      .filter(l => l.date === todayStr)
+      .filter(l => l.date === todayStr && !l.deleted && l.status !== 'cancelled')
       .sort((a, b) => a.time.localeCompare(b.time));
 
     const contactItems: Array<{
       id: string;
+      date: string;
       studentId: string;
       studentName: string;
       groupName: string;
@@ -326,6 +330,7 @@ export const syncContactRemindersToWidget = async (
         const whatsappUrl = rawPhone ? buildWhatsAppUrl(rawPhone, `مرحباً، أذكرك بحصتك اليوم في الساعة ${formattedTime}`) : '';
         contactItems.push({
           id: l.id,
+          date: todayStr,
           studentId: l.studentId,
           studentName: student?.name || l.studentName || 'طالب',
           groupName: l.groupName || '',
@@ -342,6 +347,7 @@ export const syncContactRemindersToWidget = async (
             const whatsappUrl = rawPhone ? buildWhatsAppUrl(rawPhone, `مرحباً ${s.name}، أذكرك بحصة ${group?.name || 'المجموعة'} اليوم في الساعة ${formattedTime}`) : '';
             contactItems.push({
               id: l.id,
+              date: todayStr,
               studentId: s.id,
               studentName: s.name,
               groupName: group?.name || l.groupName || 'مجموعة',
@@ -353,6 +359,7 @@ export const syncContactRemindersToWidget = async (
         } else {
           contactItems.push({
             id: l.id,
+            date: todayStr,
             studentId: '',
             studentName: group?.name || l.groupName || 'مجموعة',
             groupName: '',
@@ -400,7 +407,7 @@ export const syncInteractiveScheduleToWidget = async (
     const startStr = formatLocalDate(start);
     const endStr = formatLocalDate(end);
     const scheduleItems = lessons
-      .filter((l) => l.date >= startStr && l.date <= endStr)
+      .filter((l) => l.date >= startStr && l.date <= endStr && !l.deleted && l.status !== 'cancelled')
       .sort((a, b) => a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || ''))
       .slice(0, WIDGET_SCHEDULE_MAX_ENTRIES)
       .map(l => {
@@ -511,7 +518,7 @@ export const syncAllWidgetsToNative = async (data: {
       financeRecurring = []
     } = data;
     const todayStr = formatLocalDate();
-    const todayLessons = lessons.filter(l => l.date === todayStr);
+    const todayLessons = lessons.filter(l => l.date === todayStr && !l.deleted && l.status !== 'cancelled');
 
     const monthlyRev = getMonthlyRevenue(payments);
     const attendanceRate = getAttendanceRate(lessons, students);

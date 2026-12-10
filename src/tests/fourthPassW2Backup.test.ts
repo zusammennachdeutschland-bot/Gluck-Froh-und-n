@@ -129,8 +129,8 @@ async function runTests() {
   const partialHomework = { students: [], homeworkAssignments: [{ id: 'a1' }] };
   assert.equal(
     isBackupPayloadCompleteForCategories(partialHomework, ['homework']),
-    true,
-    'F1: homework category counts as covered when at least one of its keys is present'
+    false,
+    'S8-39: a category is complete only when EVERY section key is present'
   );
   assert.equal(
     isBackupPayloadCompleteForCategories({ students: [] }, ['homework']),

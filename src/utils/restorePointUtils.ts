@@ -25,19 +25,35 @@ import { HomeworkAssignment, HomeworkSubmission } from '../shared/homeworkTypes'
  * IndexedDB first; localStorage is only a fallback for restore points
  * written before this fix.
  */
+/** S8-74: pick the NEWER restore point; IndexedDB wins ties/unknowns. */
+export function pickNewerRestorePoint(
+  fromStorage: RestorePointSnapshot | null | undefined,
+  fromLocal: RestorePointSnapshot | null | undefined
+): RestorePointSnapshot | null {
+  const a = fromStorage && typeof fromStorage === 'object' ? fromStorage : null;
+  const b = fromLocal && typeof fromLocal === 'object' ? fromLocal : null;
+  if (!a) return b;
+  if (!b) return a;
+  const ta = Date.parse(a.timestamp || '');
+  const tb = Date.parse(b.timestamp || '');
+  if (Number.isFinite(tb) && (!Number.isFinite(ta) || tb > ta)) return b;
+  return a;
+}
+
 export async function loadRestorePointSnapshot(): Promise<RestorePointSnapshot | null> {
+  let fromStorage: RestorePointSnapshot | null = null;
   try {
-    const fromStorage = await storage.getItem<RestorePointSnapshot>('dl_restore_point_snapshot');
-    if (fromStorage && typeof fromStorage === 'object') return fromStorage;
+    fromStorage = await storage.getItem<RestorePointSnapshot>('dl_restore_point_snapshot');
   } catch {}
+  let fromLocal: RestorePointSnapshot | null = null;
   try {
     const raw = localStorage.getItem('dl_restore_point_snapshot');
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as RestorePointSnapshot) : null;
-  } catch {
-    return null;
-  }
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      fromLocal = parsed && typeof parsed === 'object' ? (parsed as RestorePointSnapshot) : null;
+    }
+  } catch {}
+  return pickNewerRestorePoint(fromStorage, fromLocal);
 }
 
 export interface RestorePointSnapshotInput {

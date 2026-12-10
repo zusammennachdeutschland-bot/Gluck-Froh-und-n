@@ -43,6 +43,15 @@ export function normalizeClassCode(rawClass: string, defaultGrade?: string): str
   // Remove common prefix noise like "الفصل", "فصل", "Class", "Section", "Room", "الصف", "سنة"
   s = s.replace(/^(?:الفصل|فصل|مجموعة|صف|الصف|سنة|قاعة|class|section|room|sec|grade|g)\s*[:\-\/]?\s*/i, '').trim();
 
+  // S8-150: KG before the number+letter patterns — 'KG1'/'KG1A' used to
+  // fall through to the embedded-number branch and become '1A'.
+  const kgMatch = s.match(/(?:kg|كي\s*جي)\s*([12])\s*([a-zA-Z\u0621-\u064A])?/i);
+  if (kgMatch) {
+    let kgLetter = (kgMatch[2] || 'A').toUpperCase();
+    kgLetter = ARABIC_SECTION_MAP[kgLetter] || kgLetter;
+    return `KG${kgMatch[1]}${kgLetter}`;
+  }
+
   // 1. Direct standard patterns like "1A", "10A", "11B", "11-B", "10 A", "1 a", "11ب", "10 أ"
   const directMatch = s.match(/^(\d{1,2})\s*[\-_/.\s]*([a-zA-Z\u0621-\u064A])$/i);
   if (directMatch) {
@@ -83,12 +92,8 @@ export function normalizeClassCode(rawClass: string, defaultGrade?: string): str
     secLetter = ARABIC_SECTION_MAP[rawLetter] || rawLetter;
   }
 
-  // Check if an explicit number exists anywhere (e.g., "10", "11", "12", "7", "8", "9", "5", "1")
-  const embeddedNumMatch = s.match(/\b(\d{1,2})\b/);
-  if (embeddedNumMatch) {
-    return `${embeddedNumMatch[1]}${secLetter}`;
-  }
-
+  // S8-150: descriptive stage before the embedded number — the '1' in
+  // '1st Secondary B' is the stage ordinal (grade 10), not grade 1.
   if (isFirstSec) return `10${secLetter}`;
   if (isSecondSec) return `11${secLetter}`;
   if (isThirdSec) return `12${secLetter}`;
@@ -97,9 +102,11 @@ export function normalizeClassCode(rawClass: string, defaultGrade?: string): str
   if (isSecondPrep) return `8${secLetter}`;
   if (isThirdPrep) return `9${secLetter}`;
 
-  // Check for Kindergarten
-  if (/kg\s*1/i.test(s) || /كي\s*جي\s*1/i.test(s)) return `KG1${secLetter}`;
-  if (/kg\s*2/i.test(s) || /كي\s*جي\s*2/i.test(s)) return `KG2${secLetter}`;
+  // Check if an explicit number exists anywhere (e.g., "10", "11", "12", "7", "8", "9", "5", "1")
+  const embeddedNumMatch = s.match(/\b(\d{1,2})\b/);
+  if (embeddedNumMatch) {
+    return `${embeddedNumMatch[1]}${secLetter}`;
+  }
 
   // If we have a single letter and a defaultGrade was supplied
   if (/^[A-Za-z\u0621-\u064A]$/.test(s) && defaultGrade) {

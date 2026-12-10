@@ -204,7 +204,9 @@ export async function pairWithPeer(
         pairingToken: String(res.authToken),
         hasStoredAuthToken: true,
         requiresRePairing: false,
-        lastSyncedTimestamp: now,
+        // S8-34: pairing is not an exchange — no sync stamp yet.
+        lastSyncedTimestamp: 0,
+        hasCompletedExchange: false,
         isOnline: true,
         lastHeartbeat: now,
         protocolVersion: Number(res.protocolVersion) || CURRENT_SYNC_PROTOCOL_VERSION,

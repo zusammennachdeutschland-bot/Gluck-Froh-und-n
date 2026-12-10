@@ -525,6 +525,20 @@ export function normalizeHomeworkAssignment(hw: HomeworkAssignment): HomeworkAss
  * Ensures two different people who enter the same name on different devices/sessions
  * remain separate participants while allowing the same person to replay on their device.
  */
+// S8-125: when localStorage is blocked, generated participant/device/secret
+// values must stay stable for the life of the page — regenerating per call
+// made every save look like a different attempt to the server.
+const inMemoryStudentIdentityCache = new Map<string, string>();
+const storageBlockedIdentityKeys = new Set<string>();
+function rememberStudentIdentity(key: string, value: string): string {
+  if (inMemoryStudentIdentityCache.size >= 500) {
+    const oldest = inMemoryStudentIdentityCache.keys().next().value;
+    if (oldest !== undefined) inMemoryStudentIdentityCache.delete(oldest);
+  }
+  inMemoryStudentIdentityCache.set(key, value);
+  return value;
+}
+
 export function getOrCreateOpenParticipantId(
   assignmentId: string,
   participantName: string
@@ -532,26 +546,29 @@ export function getOrCreateOpenParticipantId(
   const safeHw = sanitizeDocId(assignmentId || 'hw').slice(0, 40);
   const nameHash = simpleStringHash((participantName || 'participant').trim().toLowerCase());
   const storageKey = `${OPEN_PARTICIPANT_PREFIX}${safeHw}_${nameHash}`;
-
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
       const existing = window.localStorage.getItem(storageKey);
       if (existing && existing.trim()) {
-        return existing.trim();
+        return rememberStudentIdentity(storageKey, existing.trim());
       }
       const generated = `pid_${safeHw.slice(0, 16)}_${nameHash}_${Date.now().toString(36)}_${Math.random()
         .toString(36)
         .slice(2, 7)}`;
       window.localStorage.setItem(storageKey, generated);
-      return generated;
+      return rememberStudentIdentity(storageKey, generated);
     } catch {
-      // Fall through to ephemeral ID if storage is blocked
+      const cached = inMemoryStudentIdentityCache.get(storageKey);
+      if (cached) return cached;
     }
   }
 
-  return `pid_${safeHw.slice(0, 16)}_${nameHash}_${Date.now().toString(36)}_${Math.random()
-    .toString(36)
-    .slice(2, 7)}`;
+  return rememberStudentIdentity(
+    storageKey,
+    `pid_${safeHw.slice(0, 16)}_${nameHash}_${Date.now().toString(36)}_${Math.random()
+      .toString(36)
+      .slice(2, 7)}`
+  );
 }
 
 export interface SubmissionIdentityValidationResult {
@@ -688,23 +705,23 @@ export function getOrCreateStudentDeviceToken(
   const safeHw = sanitizeDocId(assignmentId || 'hw').slice(0, 32);
   const safeSt = sanitizeDocId(studentToken || 'st').slice(0, 32);
   const storageKey = `${STUDENT_DEVICE_TOKEN_PREFIX}${safeHw}_${safeSt}`;
-
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
       const existing = window.localStorage.getItem(storageKey);
       if (existing && existing.trim()) {
-        return existing.trim();
+        return rememberStudentIdentity(storageKey, existing.trim());
       }
       const generated = `dt${Date.now().toString(36).slice(-4)}${Math.random()
         .toString(36)
         .slice(2, 7)}`;
       window.localStorage.setItem(storageKey, generated);
-      return generated;
+      return rememberStudentIdentity(storageKey, generated);
     } catch {
-      // Fall through if localStorage is unavailable
+      const cached = inMemoryStudentIdentityCache.get(storageKey);
+      if (cached) return cached;
     }
   }
-  return `dt${ simpleStringHash(`${safeHw}_${safeSt}`) }`;
+  return rememberStudentIdentity(storageKey, `dt${simpleStringHash(`${safeHw}_${safeSt}`)}`);
 }
 
 /**
@@ -717,15 +734,20 @@ export function getOrCreateStudentDeviceToken(
 export function getOrCreateStudentAttemptSecret(submissionId: string): string {
   const safeSubId = sanitizeDocId(submissionId || 'sub').slice(0, 80);
   const storageKey = `${STUDENT_ATTEMPT_SECRET_PREFIX}${safeSubId}`;
-
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
       const existing = window.localStorage.getItem(storageKey);
       if (existing && existing.trim()) {
-        return existing.trim();
+        return rememberStudentIdentity(storageKey, existing.trim());
       }
     } catch {
-      // Fall through if localStorage is unavailable
+      storageBlockedIdentityKeys.add(storageKey);
+      const cached = inMemoryStudentIdentityCache.get(storageKey);
+      if (cached) return cached;
+    }
+    if (storageBlockedIdentityKeys.has(storageKey)) {
+      const cached = inMemoryStudentIdentityCache.get(storageKey);
+      if (cached) return cached;
     }
     // Cryptographically random (Web Crypto). Math.random() is NOT a
     // credential generator: its output is predictable from a short seed.
@@ -737,15 +759,16 @@ export function getOrCreateStudentAttemptSecret(submissionId: string): string {
       try {
         window.localStorage.setItem(storageKey, generated);
       } catch {
-        // Storage unavailable; the secret is still returned for this session.
+        storageBlockedIdentityKeys.add(storageKey);
+        // Storage unavailable; the in-memory copy keeps it stable this page.
       }
-      return generated;
+      return rememberStudentIdentity(storageKey, generated);
     }
     // No secure randomness available (very old WebView): fall through to the
     // deterministic placeholder below. It is NOT a credential — it only keeps
     // offline flows from crashing — and must not be relied on for security.
   }
-  return `sec_${simpleStringHash(safeSubId)}_fallback`;
+  return rememberStudentIdentity(storageKey, `sec_${simpleStringHash(safeSubId)}_fallback`);
 }
 
 /**
@@ -4033,14 +4056,19 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
           const retryKey = `hw::${assignment.id}`;
           if (shouldSkipDueToBackoff(retryKey)) continue;
 
-          const { cloudCreatePending: _cloudCreatePending, ...assignmentForCloud } = assignment as any;
-          const ok = await activeSaveAssignmentToCloud(assignmentForCloud as HomeworkAssignment);
-          if (getActiveHomeworkScopeUid() !== scopeAtStart || getCurrentHomeworkOwnerUid() !== authUidAtStart) break;
-          if (ok) {
-            clearRetryBackoff(retryKey);
-            syncedAssignments++;
-            saveLocalAssignment({ ...assignment, cloudSynced: true, cloudCreatePending: false } as HomeworkAssignment, false);
-          } else {
+          // S8-44: one throwing assignment must not freeze the rest of the queue.
+          try {
+            const { cloudCreatePending: _cloudCreatePending, ...assignmentForCloud } = assignment as any;
+            const ok = await activeSaveAssignmentToCloud(assignmentForCloud as HomeworkAssignment);
+            if (getActiveHomeworkScopeUid() !== scopeAtStart || getCurrentHomeworkOwnerUid() !== authUidAtStart) break;
+            if (ok) {
+              clearRetryBackoff(retryKey);
+              syncedAssignments++;
+              saveLocalAssignment({ ...assignment, cloudSynced: true, cloudCreatePending: false } as HomeworkAssignment, false);
+            } else {
+              recordTransientRetryFailure(retryKey);
+            }
+          } catch {
             recordTransientRetryFailure(retryKey);
           }
         }
@@ -4062,6 +4090,50 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
             const retryKey = `sub::${sub.id}`;
             if (shouldSkipDueToBackoff(retryKey)) continue;
 
+            // S8-44: isolate a throwing submission from the rest of the queue.
+            try {
+              if (testCloudTransport?.saveSubmission) {
+                const ok = await testCloudTransport.saveSubmission(sub);
+                if (ok) {
+                  clearRetryBackoff(retryKey);
+                  syncedSubmissions++;
+                  saveLocalSubmission({ ...sub, cloudSynced: true }, false);
+                } else {
+                  recordTransientRetryFailure(retryKey);
+                }
+              } else {
+                const res = await saveSubmissionToFirestoreWithDetails(sub);
+                if (getActiveHomeworkScopeUid() !== scopeAtStart || getCurrentHomeworkOwnerUid() !== authUidAtStart) {
+                  break;
+                }
+                if (res.synced) {
+                  clearRetryBackoff(retryKey);
+                  syncedSubmissions++;
+                  saveLocalSubmission({ ...sub, ...(res.authoritativeSubmission || {}), cloudSynced: true }, false);
+                } else if (res.rejected && (res.status === 403 || res.status === 404 || res.status === 409)) {
+                  retryBackoffMap.set(retryKey, { attempts: 99, nextRetryAtMs: Number.MAX_SAFE_INTEGER, dropped: true });
+                } else {
+                  recordTransientRetryFailure(retryKey);
+                }
+              }
+            } catch {
+              recordTransientRetryFailure(retryKey);
+            }
+          }
+        }
+      } else {
+        const studentPendingSubs = getLocalSubmissions(UNAUTHENTICATED_HOMEWORK_SCOPE).filter(
+          (s) => s.cloudSynced === false
+        );
+        for (const sub of studentPendingSubs) {
+          if (getActiveHomeworkScopeUid() !== scopeAtStart || getCurrentHomeworkOwnerUid() !== authUidAtStart) {
+            break;
+          }
+          const retryKey = `sub::${sub.id}`;
+          if (shouldSkipDueToBackoff(retryKey)) continue;
+
+          // S8-44: isolate a throwing submission from the rest of the queue.
+          try {
             if (testCloudTransport?.saveSubmission) {
               const ok = await testCloudTransport.saveSubmission(sub);
               if (ok) {
@@ -4086,42 +4158,8 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
                 recordTransientRetryFailure(retryKey);
               }
             }
-          }
-        }
-      } else {
-        const studentPendingSubs = getLocalSubmissions(UNAUTHENTICATED_HOMEWORK_SCOPE).filter(
-          (s) => s.cloudSynced === false
-        );
-        for (const sub of studentPendingSubs) {
-          if (getActiveHomeworkScopeUid() !== scopeAtStart || getCurrentHomeworkOwnerUid() !== authUidAtStart) {
-            break;
-          }
-          const retryKey = `sub::${sub.id}`;
-          if (shouldSkipDueToBackoff(retryKey)) continue;
-
-          if (testCloudTransport?.saveSubmission) {
-            const ok = await testCloudTransport.saveSubmission(sub);
-            if (ok) {
-              clearRetryBackoff(retryKey);
-              syncedSubmissions++;
-              saveLocalSubmission({ ...sub, cloudSynced: true }, false);
-            } else {
-              recordTransientRetryFailure(retryKey);
-            }
-          } else {
-            const res = await saveSubmissionToFirestoreWithDetails(sub);
-            if (getActiveHomeworkScopeUid() !== scopeAtStart || getCurrentHomeworkOwnerUid() !== authUidAtStart) {
-              break;
-            }
-            if (res.synced) {
-              clearRetryBackoff(retryKey);
-              syncedSubmissions++;
-              saveLocalSubmission({ ...sub, ...(res.authoritativeSubmission || {}), cloudSynced: true }, false);
-            } else if (res.rejected && (res.status === 403 || res.status === 404 || res.status === 409)) {
-              retryBackoffMap.set(retryKey, { attempts: 99, nextRetryAtMs: Number.MAX_SAFE_INTEGER, dropped: true });
-            } else {
-              recordTransientRetryFailure(retryKey);
-            }
+          } catch {
+            recordTransientRetryFailure(retryKey);
           }
         }
       }
@@ -4712,13 +4750,10 @@ export async function resolveHomeworkShortLink(
     };
   }
 
-  if (isShortIdRevokedLocally(cleanShortId)) {
-    return {
-      status: 'revoked',
-      shortId: cleanShortId,
-      error: 'تم حذف هذا الواجب أو إيقاف الرابط من قِبل المعلم.'
-    };
-  }
+  // S8-41: a locally-revoked mark is only a fallback. The teacher may have
+  // reopened the homework after this device visited it while closed, so the
+  // server is asked first and a successful resolution clears the mark.
+  const locallyRevoked = isShortIdRevokedLocally(cleanShortId);
 
   let encounteredNetworkFailure = false;
   let encounteredQuotaError = false;
@@ -4741,6 +4776,7 @@ export async function resolveHomeworkShortLink(
         if (overrideDoc.status === 'network_error') {
           encounteredNetworkFailure = true;
         } else if (overrideDoc.status === 'resolved' && overrideDoc.assignment) {
+          clearShortIdRevokedLocally(cleanShortId);
           return {
             status: 'resolved',
             shortId: cleanShortId,
@@ -4783,6 +4819,7 @@ export async function resolveHomeworkShortLink(
             shortId: cleanShortId,
             ...(overrideDoc.ownerUid ? { ownerUid: overrideDoc.ownerUid } : {})
           });
+          clearShortIdRevokedLocally(cleanShortId);
           return {
             status: 'resolved',
             shortId: cleanShortId,
@@ -4846,6 +4883,7 @@ export async function resolveHomeworkShortLink(
           shortId: cleanShortId,
           ...(localMatch?.ownerUid && !hwData.ownerUid ? { ownerUid: localMatch.ownerUid } : {})
         });
+        clearShortIdRevokedLocally(cleanShortId);
         return {
           status: 'resolved',
           shortId: cleanShortId,
@@ -4877,7 +4915,10 @@ export async function resolveHomeworkShortLink(
         error: 'تم حذف هذا الواجب أو إيقاف الرابط من قِبل المعلم.'
       };
     }
-    if (localMatch.setSnapshot) {
+    // S8-41: a stale local copy must not override the revoked mark when the
+    // server could not be reached to confirm a reopening.
+    if (localMatch.setSnapshot && !(locallyRevoked && encounteredNetworkFailure)) {
+      clearShortIdRevokedLocally(cleanShortId);
       return {
         status: 'resolved',
         shortId: cleanShortId,
@@ -4926,6 +4967,7 @@ export async function resolveHomeworkShortLink(
               error: 'تم حذف هذا الواجب أو إيقاف الرابط من قِبل المعلم.'
             };
           }
+          clearShortIdRevokedLocally(cleanShortId);
           return {
             status: 'resolved',
             shortId: cleanShortId,
@@ -4970,6 +5012,7 @@ export async function resolveHomeworkShortLink(
             shortId: cleanShortId,
             ...(cloudShortDoc.ownerUid ? { ownerUid: cloudShortDoc.ownerUid } : {})
           });
+          clearShortIdRevokedLocally(cleanShortId);
           return {
             status: 'resolved',
             shortId: cleanShortId,
@@ -5028,6 +5071,14 @@ export async function resolveHomeworkShortLink(
         'تم الوصول للحد اليومي المجاني لقراءة البيانات في السحابة مؤقتاً. يرجى المحاولة بعد قليل أو فتح الرابط من جهاز المعلم.'
     };
   }
+  if (locallyRevoked) {
+    return {
+      status: 'revoked',
+      shortId: cleanShortId,
+      error: 'تم حذف هذا الواجب أو إيقاف الرابط من قِبل المعلم.'
+    };
+  }
+
   if (isBrowserOffline || encounteredNetworkFailure) {
     return {
       status: 'network_error',

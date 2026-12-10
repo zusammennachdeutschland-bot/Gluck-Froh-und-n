@@ -136,7 +136,9 @@ export function getStageSecretary(
     if (found) return found;
   }
 
-  return secretaries[0] || null;
+  // S8-154: no stage match -> null. Returning the first secretary sent
+  // the notification to the wrong stage's secretary.
+  return null;
 }
 
 export interface ReplacementAssignment {

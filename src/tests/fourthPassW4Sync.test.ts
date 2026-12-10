@@ -106,11 +106,13 @@ await check('F24: exchangeDeltas sends a large delta as one exchange per entity 
   try {
     const res = await exchangeDeltas(peer, outbound);
     assert.equal(res.ok, true);
-    assert.equal(calls.length, 2, 'two entity-type chunks = two requests');
+    // S8-38: 300 lessons exceed the 250-record chunk cap -> 2 lesson
+    // chunks + 1 student chunk.
+    assert.equal(calls.length, 3, 'capped chunks within a type = three requests');
     assert.deepEqual(Object.keys(calls[0].data.delta.records), ['lessons']);
-    assert.deepEqual(Object.keys(calls[1].data.delta.records), ['students']);
-    assert.deepEqual(calls[0].data.delta.chunk, { index: 0, total: 2 });
-    assert.deepEqual(calls[1].data.delta.chunk, { index: 1, total: 2 });
+    assert.deepEqual(Object.keys(calls[2].data.delta.records), ['students']);
+    assert.deepEqual(calls[0].data.delta.chunk, { index: 0, total: 3 });
+    assert.deepEqual(calls[2].data.delta.chunk, { index: 2, total: 3 });
     // Both per-chunk responses merged into one delta.
     assert.equal((res.delta!.records as any).lessons.length, 1);
     assert.equal((res.delta!.records as any).lessons[0].id, 'peer_lessons_1');
@@ -160,12 +162,12 @@ await check('F24: exchangeDeltas retries a failed chunk once and resumes from th
   try {
     const res = await exchangeDeltas(peer, outbound);
     assert.equal(res.ok, true);
-    // lessons once + students twice (failed, retried) — the acked lessons
-    // chunk is NOT re-sent.
-    assert.equal(calls.length, 3);
+    // S8-38: lessons in 2 capped chunks + students twice (failed,
+    // retried) — acked chunks are NOT re-sent.
+    assert.equal(calls.length, 4);
     assert.deepEqual(Object.keys(calls[0].data.delta.records), ['lessons']);
-    assert.deepEqual(Object.keys(calls[1].data.delta.records), ['students']);
     assert.deepEqual(Object.keys(calls[2].data.delta.records), ['students']);
+    assert.deepEqual(Object.keys(calls[3].data.delta.records), ['students']);
     assert.equal((res.delta!.records as any).lessons[0].id, 'peer_lessons_1');
     assert.equal((res.delta!.records as any).students[0].id, 'peer_students_1');
   } finally {
@@ -188,8 +190,8 @@ await check('F24: exchangeDeltas reports failure naming the failed chunk when th
   try {
     const res = await exchangeDeltas(peer, outbound);
     assert.equal(res.ok, false);
-    assert.match(res.message || '', /chunk 2\/2/);
-    assert.equal(calls.length, 3, 'lessons once + students twice (attempt + retry)');
+    assert.match(res.message || '', /chunk 3\/3/); // S8-38 capped lesson chunks
+    assert.equal(calls.length, 4, 'lessons in 2 capped chunks + students twice (attempt + retry)');
   } finally {
     (peerNetwork as any).fetch = origFetch;
   }

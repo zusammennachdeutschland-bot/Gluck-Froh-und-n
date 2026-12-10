@@ -208,6 +208,7 @@ export interface TeacherCommandServiceOverrides {
     payments?: PaymentRecord[],
     onError?: (err: unknown) => void,
     tokenOverride?: string | null,
+    certificates?: CertificateRecord[],
   ) => Promise<boolean>;
   /**
    * Coverage expansion 2 (publish all): the paced bulk runner
@@ -3546,11 +3547,15 @@ async function execPublishPortalSnapshot(
     }
   };
   const publishOne = await resolveSnapshotPublisher(ctx);
-  const getToken = (studentId: string): string | null => {
-    const overrides = getOverrides(ctx);
-    if (overrides.getLocalParentPortalToken) return overrides.getLocalParentPortalToken(studentId);
-    return null;
-  };
+  // S8-22: production fallback to the real local token map — the old
+  // override-only getter returned null in production, so publish-all
+  // always found zero attemptable students and failed.
+  const tokenOverrideFn = getOverrides(ctx).getLocalParentPortalToken;
+  const realGetToken = tokenOverrideFn
+    ? null
+    : (await import('../shared/parentPortalService')).getLocalParentPortalToken;
+  const getToken = (studentId: string): string | null =>
+    tokenOverrideFn ? tokenOverrideFn(studentId) : realGetToken!(studentId);
   const publishStudent = async (student: Student): Promise<boolean> => {
     const group = student.groupId ? findGroup(ctx, student.groupId) : undefined;
     let failReason: string | null = null;
@@ -3558,7 +3563,9 @@ async function execPublishPortalSnapshot(
       return await publishOne(
         student,
         group,
-        ctx.lessons,
+        // S8-23: full history, not the 60-day RAM window — attendance /
+        // grades / recordings must not shrink on an MCP publish.
+        ctx.getFullLessonsSnapshot?.() ?? ctx.lessons,
         ctx.groups,
         getGroupWeeklySessions(ctx),
         ownerUid,
@@ -3567,6 +3574,8 @@ async function execPublishPortalSnapshot(
           if (failReason === null) failReason = err instanceof Error ? err.message : String(err);
         },
         getToken(student.id),
+        // S8-23: certificates ride the snapshot like every other path.
+        ctx.certificates ?? (ctx.app as any)?.certificates ?? [],
       );
     } catch (err) {
       if (failReason === null) failReason = err instanceof Error ? err.message : String(err);

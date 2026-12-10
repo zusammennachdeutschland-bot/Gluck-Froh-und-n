@@ -489,18 +489,19 @@ export function generateBackupFilename(isFull: boolean): string {
 export const BACKUP_CATEGORY_PAYLOAD_KEYS: Partial<Record<BackupCategory, string[]>> = {
   students: ['students'],
   groups: ['groups'],
-  schedule: ['lessons'],
-  financial: ['payments', 'financeAccounts', 'financeCategories', 'financeTransactions', 'financeRecurring', 'financeInstallments'],
+  schedule: ['lessons', 'prunedLessonIds', 'activeLessonSessionState', 'recentlyDeleted'],
+  financial: ['payments', 'financeAccounts', 'financeCategories', 'financeTransactions', 'financeRecurring', 'financeInstallments', 'financeNotifications'],
   notifications: ['notifications', 'notificationSettings'],
   certificates: ['certificates'],
   school_notes: ['schoolNotes'],
   lernstudio: ['lernstudioSets'],
-  settings: ['profile', 'schoolSettings', 'notificationSettings', 'inspirationSettings', 'inspirationMessages', 'todos', 'lernstudioSets'],
+  settings: ['profile', 'schoolSettings', 'notificationSettings', 'inspirationSettings', 'inspirationMessages', 'todos', 'lernstudioSets', 'theme', 'accentColor', 'reportLanguage', 'mobileBottomNavOrder', 'sidebarNavOrder', 'customAiBackgrounds', 'pickerNames', 'dispatchedSentState'],
   availability: ['workingHours'],
   templates: ['parentMessageTemplates'],
   meeting_links: ['meetingLinks', 'zoomMeetingRecords', 'zoomMeetingHistory', 'grainRecordingMatches', 'groupWeeklySessions', 'grainGroupLearningRecords'],
   school_hod: ['schoolSettings', 'hodStudents', 'hodComplaints', 'hodActionPlans', 'hodVisits'],
-  homework: ['homeworkAssignments', 'homeworkSubmissions']
+  homework: ['homeworkAssignments', 'homeworkSubmissions'],
+  dashboard: ['dismissedDashboardLessons']
 };
 
 /**
@@ -517,7 +518,9 @@ export function isBackupPayloadCompleteForCategories(
   for (const category of selectedCategories) {
     const keys = BACKUP_CATEGORY_PAYLOAD_KEYS[category];
     if (!keys || keys.length === 0) continue;
-    const contributed = keys.some(
+    // S8-39: EVERY key must be present — one key used to mask a whole
+    // missing section (e.g. meetingLinks without zoom records).
+    const contributed = keys.every(
       (key) => Object.prototype.hasOwnProperty.call(payloadData, key) && payloadData[key] !== undefined
     );
     if (!contributed) return false;
@@ -1306,13 +1309,18 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       'hodComplaints',
       'hodActionPlans',
       'hodVisits',
-      'customAiBackgrounds'
+      'customAiBackgrounds',
+      // S8-40: same type set as mergeEngine/types — these used to fall
+      // back to 'student' and cascade against the wrong entity.
+      'lernstudioSet',
+      'lernstudioSets',
+      'payment'
     ]);
     for (const p of rawPurged) {
       if (!p || typeof p !== 'object' || typeof p.id !== 'string' || !p.id.trim()) continue;
-      const validType: PurgedRecordTombstone['type'] = validTombstoneTypes.has(p.type)
-        ? p.type
-        : 'student';
+      // S8-40: unknown types keep their raw type (purge by id, no
+      // cascade) — never silently re-typed as 'student'.
+      const validType: PurgedRecordTombstone['type'] = p.type;
       const updatedAt = sanitizeNumber(p.updatedAt, Date.now());
       sanitizedPurged.push({
         id: p.id.trim(),
@@ -1339,6 +1347,9 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
         students: sanitizeDeletedEntries<Student>(rawRec.students),
         groups: sanitizeDeletedEntries<Group>(rawRec.groups),
         lessons: sanitizeDeletedEntries<Lesson>(rawRec.lessons),
+        // S8-40: trashed sets/payments were dropped by sanitization.
+        sets: sanitizeDeletedEntries<any>(rawRec.sets),
+        payments: sanitizeDeletedEntries<any>(rawRec.payments),
         purgedRecords: mergePurgedTombstones([], sanitizedPurged)
       }
     );

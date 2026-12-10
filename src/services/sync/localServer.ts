@@ -374,7 +374,9 @@ function attachRouteHandlers(localDeviceName: string, localDeviceId: string) {
         pairingToken: newAuthToken,
         hasStoredAuthToken: true,
         requiresRePairing: false,
-        lastSyncedTimestamp: prevPeer?.lastSyncedTimestamp || now,
+        // S8-34: pairing is not an exchange — keep only a real prior stamp.
+        lastSyncedTimestamp: prevPeer?.lastSyncedTimestamp || 0,
+        hasCompletedExchange: prevPeer?.hasCompletedExchange === true,
         isOnline: true,
         lastHeartbeat: now,
         protocolVersion: data?.header?.protocolVersion || CURRENT_SYNC_PROTOCOL_VERSION,

@@ -39,7 +39,9 @@ export function extractWeeksFromVisits(
   termStartDate?: string,
   termEndDate?: string
 ): WeekItemData[] {
-  const map = new Map<number, { weekNum: number; visits: any[]; dates: string[] }>();
+  // S8-161: key weeks by their Sunday start date, not week number alone
+  // (week numbers repeat across years).
+  const map = new Map<string, { weekNum: number; weekStart: string; visits: any[]; dates: string[] }>();
   
   // 1. Populate map from term range if provided so all calendar weeks exist
   if (termStartDate && termEndDate) {
@@ -60,12 +62,12 @@ export function extractWeeksFromVisits(
           (Date.UTC(curr.getFullYear(), curr.getMonth(), curr.getDate()) - Date.UTC(curr.getFullYear(), 0, 1)) / 86400000
         );
         const wNum = Math.ceil((dayOfYear + startOfYear.getDay() + 1) / 7);
-        if (!map.has(wNum)) {
+        const firstStr = formatLocalDate(curr);
+        if (!map.has(firstStr)) {
           const wEnd = new Date(curr);
           wEnd.setDate(wEnd.getDate() + 6);
-          const firstStr = formatLocalDate(curr);
           const lastStr = formatLocalDate(wEnd);
-          map.set(wNum, { weekNum: wNum, visits: [], dates: [firstStr, lastStr] });
+          map.set(firstStr, { weekNum: wNum, weekStart: firstStr, visits: [], dates: [firstStr, lastStr] });
         }
         curr.setDate(curr.getDate() + 7);
       }
@@ -74,25 +76,28 @@ export function extractWeeksFromVisits(
 
   // 2. Add visits
   visits.forEach(v => {
-    const d = new Date(v.date);
+    const d = parseLocalDate(v.date);
     if (isNaN(d.getTime())) return;
     const startOfYear = new Date(d.getFullYear(), 0, 1);
     const weekNum = Math.ceil((((d.getTime() - startOfYear.getTime()) / 86400000) + startOfYear.getDay() + 1) / 7);
-    if (!map.has(weekNum)) {
-      map.set(weekNum, { weekNum, visits: [], dates: [] });
+    const weekStartDate = new Date(d);
+    weekStartDate.setDate(weekStartDate.getDate() - weekStartDate.getDay());
+    const weekStart = formatLocalDate(weekStartDate);
+    if (!map.has(weekStart)) {
+      map.set(weekStart, { weekNum, weekStart, visits: [], dates: [] });
     }
-    const item = map.get(weekNum)!;
+    const item = map.get(weekStart)!;
     item.visits.push(v);
     if (!item.dates.includes(v.date)) {
       item.dates.push(v.date);
     }
   });
 
-  return Array.from(map.values()).sort((a, b) => a.weekNum - b.weekNum).map(w => {
+  return Array.from(map.values()).sort((a, b) => a.weekStart.localeCompare(b.weekStart)).map(w => {
     const sortedDates = [...w.dates].sort();
     const firstDate = sortedDates[0] || '';
     const lastDate = sortedDates[sortedDates.length - 1] || '';
-    const weekKey = isRtl ? `الأسبوع ${w.weekNum}` : `Week ${w.weekNum}`;
+    const weekKey = isRtl ? `الأسبوع ${w.weekNum} (${w.weekStart})` : `Week ${w.weekNum} (${w.weekStart})`;
     const dateRangeStr = firstDate && lastDate && firstDate !== lastDate ? `${firstDate} - ${lastDate}` : firstDate;
     return {
       weekKey,
@@ -156,16 +161,19 @@ export function buildTermVisitReportHtmlContainer(
   const targetWNum = parseWeekNumFromKey(targetWeek);
 
   // Filter visits by week if requested
+  const targetWeekStart = (targetWeek.match(/\d{4}-\d{2}-\d{2}/) || [])[0] || '';
   const visitsToRender = isWeeklyScope
     ? plannedVisits.filter(v => {
-        const d = new Date(v.date);
+        const d = parseLocalDate(v.date);
         if (isNaN(d.getTime())) return false;
+        if (targetWeekStart) {
+          const ws = new Date(d);
+          ws.setDate(ws.getDate() - ws.getDay());
+          return formatLocalDate(ws) === targetWeekStart;
+        }
         const startOfYear = new Date(d.getFullYear(), 0, 1);
         const wNum = Math.ceil((((d.getTime() - startOfYear.getTime()) / 86400000) + startOfYear.getDay() + 1) / 7);
-        const wKeyAr = `الأسبوع ${wNum}`;
-        const wKeyEn = `Week ${wNum}`;
-        const wKeyDe = `Woche ${wNum}`;
-        return targetWeek === wKeyAr || targetWeek === wKeyEn || targetWeek === wKeyDe || (targetWNum !== null && wNum === targetWNum);
+        return targetWNum !== null && wNum === targetWNum;
       })
     : plannedVisits;
 
@@ -870,7 +878,7 @@ export async function generateTermVisitPlanPdfInstance(
   if (isSingleWeek) {
     const weeksList = extractWeeksFromVisits(result.plannedVisits, isRtl, result.settings.startDate, result.settings.endDate);
     const targetWNum = parseWeekNumFromKey(options?.weekFilter || '');
-    const targetW = weeksList.find(w => w.weekKey === options?.weekFilter || (targetWNum !== null && w.weekNum === targetWNum)) || weeksList.find(w => w.visits.length > 0) || weeksList[0];
+    const targetW = weeksList.find(w => w.weekKey === options?.weekFilter || w.weekKey.endsWith(`(${(options?.weekFilter || '').match(/\d{4}-\d{2}-\d{2}/)?.[0] || ''})`) && /\d{4}-\d{2}-\d{2}/.test(options?.weekFilter || '') || (!/\d{4}-\d{2}-\d{2}/.test(options?.weekFilter || '') && targetWNum !== null && w.weekNum === targetWNum)) || weeksList.find(w => w.visits.length > 0) || weeksList[0];
 
     if (targetW) {
       const singleContainer = buildSingleWeekSheetHtmlContainer(targetW, result, settings, isRtl, lang);
@@ -1105,7 +1113,7 @@ export async function printTermVisitPlanReport(
   } else if (isSingleWeek) {
     const weeksList = extractWeeksFromVisits(result.plannedVisits, isRtl, result.settings.startDate, result.settings.endDate);
     const targetWNum = parseWeekNumFromKey(options?.weekFilter || '');
-    const targetW = weeksList.find(w => w.weekKey === options?.weekFilter || (targetWNum !== null && w.weekNum === targetWNum)) || weeksList.find(w => w.visits.length > 0) || weeksList[0];
+    const targetW = weeksList.find(w => w.weekKey === options?.weekFilter || w.weekKey.endsWith(`(${(options?.weekFilter || '').match(/\d{4}-\d{2}-\d{2}/)?.[0] || ''})`) && /\d{4}-\d{2}-\d{2}/.test(options?.weekFilter || '') || (!/\d{4}-\d{2}-\d{2}/.test(options?.weekFilter || '') && targetWNum !== null && w.weekNum === targetWNum)) || weeksList.find(w => w.visits.length > 0) || weeksList[0];
     if (targetW) {
       const c = buildSingleWeekSheetHtmlContainer(targetW, result, settings, isRtl, lang);
       c.style.position = 'relative';

@@ -118,7 +118,8 @@ export function mergePurgedTombstones(
     'hodVisits',
     'customAiBackgrounds',
     'lernstudioSet',
-    'lernstudioSets'
+    'lernstudioSets',
+    'payment'
   ]);
   const map = new Map<string, PurgedRecordTombstone>();
   for (const t of [...localArr, ...incomingArr]) {
@@ -576,6 +577,29 @@ export function mergeConcurrentEntityFields<T extends SyncableRecord>(
       }
     }
     result._fieldUpdatedAt = mergedFieldTimes;
+  }
+
+  if (usedFieldMerge) {
+    // S8-36: a hybrid record (fields from both sides) is a NEW state
+    // neither peer holds. Without a fresh stamp deltaBuilder excludes
+    // it (watermark/time already passed) and the hybrid never
+    // propagates. Stamp updatedAt/version/hlc as a mutation; keep the
+    // origin/revision namespace untouched (never forge a revision).
+    const stampMs = Math.max(
+      Date.now(),
+      parseTimestampMs((localItem as any).updatedAt),
+      parseTimestampMs((incomingItem as any).updatedAt)
+    );
+    result.updatedAt = stampMs;
+    result.version =
+      Math.max(Number((localItem as any).version) || 0, Number((incomingItem as any).version) || 0) + 1;
+    try {
+      const localHlc = (localItem as any).hlc;
+      const incomingHlc = (incomingItem as any).hlc;
+      if (incomingHlc) globalHlc.update(incomingHlc);
+      if (localHlc) globalHlc.update(localHlc);
+      result.hlc = globalHlc.now();
+    } catch {}
   }
 
   return { merged: result as T, usedFieldMerge };
@@ -1803,6 +1827,17 @@ export function mergeTeacherSettings(
     originRevision:
       Number(isIncomingNewer ? incoming?.originRevision : local?.originRevision) ||
       Number(isIncomingNewer ? local?.originRevision : incoming?.originRevision) ||
+      1,
+    // S8-35: carry the winner's HLC/version stamps — dropping them made
+    // the merged settings order by wall clock next cycle and could
+    // re-lose to the stale side.
+    ...(((isIncomingNewer ? (incoming as any)?.hlc : (local as any)?.hlc) ||
+      (isIncomingNewer ? (local as any)?.hlc : (incoming as any)?.hlc))
+      ? { hlc: (isIncomingNewer ? (incoming as any)?.hlc : (local as any)?.hlc) || (isIncomingNewer ? (local as any)?.hlc : (incoming as any)?.hlc) }
+      : {}),
+    version:
+      Number(isIncomingNewer ? (incoming as any)?.version : (local as any)?.version) ||
+      Number(isIncomingNewer ? (local as any)?.version : (incoming as any)?.version) ||
       1,
     deleted: false,
     syncedAt: Date.now()

@@ -613,6 +613,11 @@ async function runP2pRebuildRegressionTests() {
 
     const cycleRes = await runSyncCycle('pc_host_01', androidDataSource, 'Manual Sync');
     assert.equal(cycleRes.success, true);
+    // S8-34: pairing stamps no longer prove tombstone authority, so the
+    // first completed exchange defers unknown records; the next cycle
+    // (completed-exchange marker set) transfers them.
+    const cycle2Res = await runSyncCycle('pc_host_01', androidDataSource, 'Manual Sync');
+    assert.equal(cycle2Res.success, true);
     assert.ok(androidDataSource.getLocalData()['students']?.some((s) => s.id === 'stu_pc_1'));
     assert.ok(pcDataSource.getLocalData()['students']?.some((s) => s.id === 'stu_android_1'));
     console.log('[PASS] Bidirectional P2P WebRTC delta sync exchanged records and captured srflx ICE path');

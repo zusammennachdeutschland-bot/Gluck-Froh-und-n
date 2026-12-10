@@ -1878,10 +1878,16 @@ export async function runCloudSyncReliabilityTests(): Promise<{ passed: boolean;
     assert.equal(recordedErrorPhase, 'local_push');
     assert.equal(errorRecoveryCoord.isBusy(), false);
 
-    // Subsequent task on the coordinator MUST execute normally without being blocked
+    // Subsequent task on the coordinator MUST execute normally without being blocked.
+    // S8-108: the failed local push is NOT dropped — the recovery drain
+    // applies the remote snapshot, then retries the still-pending push
+    // (which fails again here), so the outcome is false and the push
+    // remains pending for the bounded retry.
     const recoveryOutcome = await errorRecoveryCoord.enqueueRemoteSnapshot('subsequent_recovery_snap');
-    assert.equal(recoveryOutcome, true);
-    assert.equal(attemptCount, 2);
+    assert.equal(recoveryOutcome, false);
+    assert.equal(attemptCount, 3);
+    assert.equal(errorRecoveryCoord.hasPendingLocal(), true);
+    errorRecoveryCoord.dispose();
     log.push('[PASS] [Unit Test] AV-18. Error recovery: transient sync failure does not deadlock the serialized sync queue');
 
     // -------------------------------------------------------------------------

@@ -129,6 +129,7 @@ export function adaptOutboundPayloadForPeer(
     ...(payload.appliedEventIds ? { appliedEventIds: payload.appliedEventIds } : {}),
     ...(payload.deferredRecordIds ? { deferredRecordIds: payload.deferredRecordIds } : {}),
     ...(payload.syncEvents ? { syncEvents: payload.syncEvents } : {}),
+    ...(payload.requestFullSync ? { requestFullSync: true } : {}),
     metadata: {
       totalEntitiesCount: Object.values(payload.records).reduce((acc, curr) => acc + (curr ? curr.length : 0), 0)
     }

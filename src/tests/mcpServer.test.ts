@@ -1253,7 +1253,7 @@ async function runMcpServerTests() {
         commands: { count: 7, reads: 7 },
         sets: { count: 3, reads: 3 }
       });
-      assert.deepEqual(data.truncated, { submissions: false, commands: false, sets: false });
+      assert.deepEqual(data.truncated, { submissions: false, commands: false, sets: false, assignments: false }); // S8-110 assignments now capped+reported
       assert.deepEqual(data.reads, {
         parent_portal_snapshots: 3,
         parent_portal_tokens: 4,

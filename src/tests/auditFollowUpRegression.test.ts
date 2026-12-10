@@ -406,7 +406,9 @@ function runVercelVaultSubprocessAssertions(rootDir: string): void {
     });
     assert.ok(outMissing.includes('VERCEL_MISSING_KEY_OK'), outMissing);
 
-    // 2. Configured env keys on Vercel work normally without creating key files or leaking secrets
+    // 2. S8-140 (eighth review): configured env keys on Vercel still do NOT make
+    // tmpdir vault storage durable — status declares it unsupported and
+    // connect refuses instead of reporting saved:true from ephemeral storage.
     const testGrainKeyHex = crypto.randomBytes(32).toString('hex');
     const testZoomKeyHex = crypto.randomBytes(32).toString('hex');
     const validKeyProbe = `
@@ -436,22 +438,26 @@ function runVercelVaultSubprocessAssertions(rootDir: string): void {
           const gStatusRes = await fetch(base + '/api/grain/status', { headers });
           const gStatus = await gStatusRes.json();
           assert.equal(gStatusRes.status, 200);
-          assert.equal(gStatus.supported, true);
+          assert.equal(gStatus.supported, false);
+          assert.equal(gStatus.durableStorage, false);
+          assert.equal(gStatus.code, 'VAULT_STORAGE_EPHEMERAL');
           assert.equal(gStatus.keyConfigured, true);
 
           const gConnRes = await fetch(base + '/api/grain/connect', {
             method: 'POST', headers, body: JSON.stringify({ token: pat })
           });
           const gConn = await gConnRes.json();
-          assert.equal(gConnRes.status, 200);
-          assert.equal(gConn.saved, true);
-          assert.equal(gConn.hasToken, true);
+          assert.equal(gConnRes.status, 503);
+          assert.equal(gConn.saved, false);
+          assert.equal(gConn.code, 'VAULT_STORAGE_EPHEMERAL');
           assert.equal(JSON.stringify(gConn).includes(pat), false);
 
           const zStatusRes = await fetch(base + '/api/zoom/status', { headers });
           const zStatus = await zStatusRes.json();
           assert.equal(zStatusRes.status, 200);
-          assert.equal(zStatus.secureStorageAvailable, true);
+          assert.equal(zStatus.secureStorageAvailable, false);
+          assert.equal(zStatus.durableStorage, false);
+          assert.equal(zStatus.code, 'VAULT_STORAGE_EPHEMERAL');
           assert.equal(zStatus.keyConfigured, true);
 
           const vaultSubdir = path.join(os.tmpdir(), 'glueck-aistudio');

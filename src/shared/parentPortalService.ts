@@ -154,17 +154,25 @@ export function syncLocalParentPortalTokens(docs: ParentPortalTokenDoc[]): numbe
     const map = listLocalParentPortalTokens();
     let restored = 0;
     const wanted = new Set<string>();
-    for (const d of docs || []) {
-      if (d && !d.revoked && isValidParentPortalTokenFormat(d.token) && d.studentId) {
-        // Family token: every covered student maps to the same link, so
-        // reports and snapshot publishing find it for each child.
-        for (const id of getFamilyStudentIds(d)) {
-          if (!id) continue;
-          wanted.add(id);
-          if (map[id] !== d.token) restored += 1;
-          map[id] = d.token;
-        }
-      }
+    // S8-109: docs arrive in arbitrary order — an older duplicate must
+    // not overwrite the newest/family token, and entries the server no
+    // longer covers (revoked / removed from family) must be dropped,
+    // not kept forever pointing at a dead link. `docs` is the owner's
+    // full token list at every call site (management load, refresh).
+    const active = (docs || []).filter(
+      (d) => d && !d.revoked && isValidParentPortalTokenFormat(d.token) && d.studentId
+    );
+    const coveredIds = new Set<string>();
+    for (const d of active) for (const id of getFamilyStudentIds(d)) if (id) coveredIds.add(id);
+    for (const id of coveredIds) {
+      const pick = pickReusableParentPortalToken(active, id);
+      if (!pick) continue;
+      wanted.add(id);
+      if (map[id] !== pick.reuse.token) restored += 1;
+      map[id] = pick.reuse.token;
+    }
+    for (const id of Object.keys(map)) {
+      if (!wanted.has(id)) delete map[id];
     }
     if (!safeLocalStorageSetItem(PARENT_PORTAL_TOKEN_MAP_KEY, JSON.stringify(map))) {
       console.warn(
@@ -297,13 +305,21 @@ async function createTokenDoc(
 /** Create a fixed portal link for a student (on demand, per student). */
 export async function createParentPortalToken(studentId: string): Promise<string> {
   const ownerUid = requireTeacherUid();
-  const existing = getLocalParentPortalToken(studentId);
-  if (existing) return existing;
-  // OLD-C1: the local map is only a cache — it may have been cleared (or
-  // this is a new device) while the server doc is still valid. Minting a
-  // new token here would leave TWO valid links, so check the server first
-  // and reuse the token that is already valid for this student.
-  const serverDocs = await findActiveServerTokensForStudent(ownerUid, studentId);
+  // S8-109: the local map is only a cache — returning its token
+  // unverified handed back a revoked/rotated (dead) link. The server
+  // list decides: reuse the active token covering this student
+  // (family first, then newest), mint only when none is active. A
+  // failed server read fails closed instead of minting a duplicate.
+  let serverDocs: ParentPortalTokenDoc[];
+  try {
+    const docs = await listParentPortalTokens(ownerUid);
+    serverDocs = docs.filter(
+      (d) => d && !d.revoked && getFamilyStudentIds(d).includes(studentId)
+    );
+  } catch (err) {
+    console.warn('Parent portal: could not verify server tokens:', err);
+    throw new Error('تعذر التحقق من الرابط الحالي — حاول مرة أخرى.');
+  }
   const reusable = pickReusableParentPortalToken(serverDocs, studentId);
   if (reusable) {
     for (const extra of reusable.revoke) {
@@ -318,66 +334,67 @@ export async function createParentPortalToken(studentId: string): Promise<string
     setLocalParentPortalToken(studentId, reusable.reuse.token);
     return reusable.reuse.token;
   }
+  removeLocalParentPortalToken(studentId);
   const token = await createTokenDoc(studentId, ownerUid);
   setLocalParentPortalToken(studentId, token);
   return token;
 }
 
 /**
- * OLD-C1 — active server token docs covering one student. The local map
- * is only a cache, so the server is the source of truth for "does this
- * student already have a valid link". A failed lookup returns [] and the
- * caller falls back to creating (the create itself fails if truly
- * offline), preserving the old behaviour when the server can't be read.
+ * S8-21: detach ONE student from every active token doc covering them
+ * without killing siblings: a solo doc is revoked, a family doc only
+ * loses this student from studentIds (primary re-points to the first
+ * remaining sibling). Throws on any failed write — callers must not
+ * mint/claim success over a half-detached state. Server list is the
+ * source of truth; an unreadable list throws (never guess solo vs
+ * family from the local map).
  */
-async function findActiveServerTokensForStudent(
+async function detachStudentFromPortalTokens(
   ownerUid: string,
   studentId: string
-): Promise<ParentPortalTokenDoc[]> {
+): Promise<void> {
+  let serverDocs: ParentPortalTokenDoc[];
   try {
     const docs = await listParentPortalTokens(ownerUid);
-    return docs.filter(
+    serverDocs = docs.filter(
       (d) => d && !d.revoked && getFamilyStudentIds(d).includes(studentId)
     );
   } catch (err) {
     console.warn('Parent portal: could not list server tokens:', err);
-    return [];
+    throw new Error('تعذر إيقاف الرابط القديم — لم يتم إنشاء رابط جديد');
+  }
+  for (const tokenDoc of serverDocs) {
+    const plan = planArchivedStudentTokenCleanup(tokenDoc, studentId);
+    try {
+      if (plan.action === 'revoke') {
+        await executeSafeFirestoreWrite(() =>
+          updateDoc(doc(db, 'parent_portal_tokens', tokenDoc.token), { revoked: true })
+        );
+      } else if (plan.action === 'remove-from-family') {
+        await executeSafeFirestoreWrite(() =>
+          updateDoc(doc(db, 'parent_portal_tokens', tokenDoc.token), {
+            studentIds: plan.remainingIds,
+            studentId: plan.remainingIds[0]
+          })
+        );
+      }
+    } catch (err) {
+      console.warn('Parent portal: could not detach student from token doc:', err);
+      throw new Error('تعذر إيقاف الرابط القديم — لم يتم إنشاء رابط جديد');
+    }
   }
 }
 
-/** Regenerate: revoke the old token doc, create a new one. */
+/** Regenerate: detach this student from their old link (siblings keep
+ * theirs — S8-21), then create a new solo one. */
 export async function regenerateParentPortalToken(studentId: string): Promise<string> {
   const ownerUid = requireTeacherUid();
-  const oldToken = getLocalParentPortalToken(studentId);
-  if (oldToken) {
-    try {
-      await executeSafeFirestoreWrite(() =>
-        updateDoc(doc(db, 'parent_portal_tokens', oldToken), { revoked: true })
-      );
-    } catch (err) {
-      // Honest failure (2026-12-03): swallowing this left the OLD link
-      // live next to the new one while the UI claimed it had stopped.
-      // Abort before minting anything — the old link stays, nothing changes.
-      console.warn('Parent portal: could not revoke old token doc:', err);
-      throw new Error('تعذر إيقاف الرابط القديم — لم يتم إنشاء رابط جديد');
-    }
-  } else {
-    // OLD-C1: with a cleared local map the old server token would survive
-    // next to the new one — revoke every active server token for this
-    // student first, exactly as regenerating with the map intact does.
-    const serverDocs = await findActiveServerTokensForStudent(ownerUid, studentId);
-    for (const d of serverDocs) {
-      try {
-        await executeSafeFirestoreWrite(() =>
-          updateDoc(doc(db, 'parent_portal_tokens', d.token), { revoked: true })
-        );
-      } catch (err) {
-        // Same honesty rule as above: a half-revoked set plus a fresh
-        // token would leave two live links.
-        console.warn('Parent portal: could not revoke old token doc:', err);
-        throw new Error('تعذر إيقاف الرابط القديم — لم يتم إنشاء رابط جديد');
-      }
-    }
+  // Honest failure (2026-12-03): a failed detach throws before minting,
+  // so the old link never stays live next to a new one.
+  try {
+    await detachStudentFromPortalTokens(ownerUid, studentId);
+  } catch {
+    throw new Error('تعذر إيقاف الرابط القديم — لم يتم إنشاء رابط جديد');
   }
   const token = await createTokenDoc(studentId, ownerUid);
   setLocalParentPortalToken(studentId, token);
@@ -385,25 +402,18 @@ export async function regenerateParentPortalToken(studentId: string): Promise<st
 }
 
 /**
- * Revoke a student's portal link: token doc marked revoked, snapshot deleted,
- * local map entry removed. The old link resolves to a uniform 404 afterwards.
- * Returns true ONLY when the server revoke write actually landed. The
- * snapshot delete is best-effort (it must not turn a successful revoke
- * into a failure), and on a failed revoke the local token is KEPT — the
- * link is still live, so dropping it locally would lie to the teacher
- * (2026-12-03: revoke toasted "Link revoked" while the link stayed).
+ * Revoke a student's portal link (S8-21: siblings on a family link keep
+ * theirs — only this student is detached), snapshot deleted, local map
+ * entry removed. Returns true ONLY when the server writes landed; on
+ * failure the local token is KEPT (the link is still live).
  */
 export async function revokeParentPortalToken(studentId: string): Promise<boolean> {
-  const token = getLocalParentPortalToken(studentId);
-  if (token) {
-    try {
-      await executeSafeFirestoreWrite(() =>
-        updateDoc(doc(db, 'parent_portal_tokens', token), { revoked: true })
-      );
-    } catch (err) {
-      console.warn('Parent portal: could not revoke token doc:', err);
-      return false;
-    }
+  const ownerUid = auth?.currentUser?.uid || '';
+  if (!ownerUid) return false;
+  try {
+    await detachStudentFromPortalTokens(ownerUid, studentId);
+  } catch {
+    return false;
   }
   removeLocalParentPortalToken(studentId);
   await deleteParentPortalSnapshot(studentId);

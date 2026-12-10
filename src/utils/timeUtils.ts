@@ -257,10 +257,14 @@ export const getFreePeriodsForDate = (
   let currentMin = workStartMin;
   
   for (const b of booked) {
-    if (b.startMin > currentMin) {
-      free.push({ start: formatTime(currentMin), end: formatTime(b.startMin), startMin: currentMin, endMin: b.startMin });
+    // S8-147: clip every free period at workEndMin — a later lesson must
+    // not stretch free time past the end of working hours.
+    const clippedStart = Math.min(b.startMin, workEndMin);
+    if (clippedStart > currentMin && currentMin < workEndMin) {
+      free.push({ start: formatTime(currentMin), end: formatTime(clippedStart), startMin: currentMin, endMin: clippedStart });
     }
     currentMin = Math.max(currentMin, b.endMin);
+    if (currentMin >= workEndMin) break;
   }
   
   if (currentMin < workEndMin) {

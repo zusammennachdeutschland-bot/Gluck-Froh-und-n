@@ -164,10 +164,11 @@ async function main() {
   );
   fs.rmSync(tmp, { force: true });
 
-  // S7-13: rules allow get on a missing mirror_settings doc.
+  // S7-13 + S8-53: the teacher may get mirror_settings in every state
+  // (missing doc reads as missing); nobody else may.
   const rules = read('firestore.rules');
   const settingsBlock = rules.slice(rules.indexOf('match /mirror_settings/'));
-  assert.match(settingsBlock.slice(0, 2000), /allow get: if isSignedIn\(\)\s*&& \(resource == null/);
+  assert.match(settingsBlock.slice(0, 2500), /allow get: if isSignedIn\(\)\s*&& request\.auth\.uid == 'oGDnAuh9HMYRklNcfTmlGpkyT3r1';/);
 
   // S7-15: DM playlist resolution paginates past 100.
   const pages: string[] = [];

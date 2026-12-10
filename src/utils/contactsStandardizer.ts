@@ -124,11 +124,10 @@ export function getPhoneMatchKey(phone?: string | null): string {
     return digits.substring(1); // returns "10xxxxxxxx" (10 digits)
   }
 
-  // General fallback: return last 9 or 10 digits
-  if (digits.length >= 9) {
-    return digits.slice(-9);
-  }
-
+  // S8-152: outside the Egyptian-mobile shapes above, the FULL
+  // international number is the key. The old last-9 fallback merged
+  // different parents (different country codes, same last 9 digits)
+  // into one sibling/contact match.
   return digits;
 }
 

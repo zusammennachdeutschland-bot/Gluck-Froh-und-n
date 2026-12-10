@@ -54,7 +54,8 @@ function testCspBaseline(): void {
   assert.ok(csp.length > 0, 'vercel.json must define a Content-Security-Policy');
 
   // The removed course hosts must not come back.
-  for (const host of ['dme-course.pages.dev', 'youtube-nocookie.com', 'learningapps.org']) {
+  // youtube-nocookie re-added S8-138 for in-app recording player
+  for (const host of ['dme-course.pages.dev', 'learningapps.org']) {
     assert.ok(!csp.includes(host), `CSP must not contain the removed course host ${host}`);
   }
 

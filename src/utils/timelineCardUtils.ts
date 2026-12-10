@@ -114,15 +114,6 @@ export const buildOfflineMapsUrl = (
   lesson: Partial<Lesson>,
   group?: Group | null
 ): string => {
-  if (
-    group?.coordinates?.lat !== undefined &&
-    group?.coordinates?.lng !== undefined &&
-    Number.isFinite(group.coordinates.lat) &&
-    Number.isFinite(group.coordinates.lng)
-  ) {
-    return `https://www.google.com/maps?q=${group.coordinates.lat},${group.coordinates.lng}`;
-  }
-
   const rawLessonLocation = String(lesson.location || '').trim();
   const rawGroupAddress = String(group?.address || '').trim();
 
@@ -133,8 +124,25 @@ export const buildOfflineMapsUrl = (
     resolvedAddress = rawGroupAddress;
   }
 
+  // S8-75: a real address beats coordinates — AddGroupModal used to stamp
+  // every offline group with hardcoded central-Cairo coordinates, so the
+  // maps link always opened there instead of the group's address. That
+  // exact placeholder pair (never user-entered; no UI sets coordinates)
+  // is ignored even when no address exists.
   if (resolvedAddress) {
     return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(resolvedAddress)}`;
+  }
+
+  const lat = group?.coordinates?.lat;
+  const lng = group?.coordinates?.lng;
+  if (
+    lat !== undefined &&
+    lng !== undefined &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    !(lat === 30.0444 && lng === 31.2357)
+  ) {
+    return `https://www.google.com/maps?q=${lat},${lng}`;
   }
 
   const fallbackName = String(group?.name || lesson.studentName || lesson.title || '').trim();
@@ -290,6 +298,13 @@ export const resolveLessonCommunicationTargets = (params: {
   const scheduledStudents = groupStudents.filter(
     s => !lesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, lesson.date)
   );
+  // S8-153: an empty scheduledStudents is only "no data" when the group
+  // itself has no students (or no date to judge the week by). When the
+  // group HAS students but none match this lesson's week, nobody is
+  // scheduled — falling back to all groupStudents messaged every parent
+  // in their off week.
+  const nobodyScheduledThisWeek =
+    Boolean(targetGroup) && Boolean(lesson.date) && !lesson.studentId && groupStudents.length > 0 && scheduledStudents.length === 0;
 
   const targetStudent =
     activeStudents.find(
@@ -299,12 +314,17 @@ export const resolveLessonCommunicationTargets = (params: {
           s.name.trim().toLowerCase() === lesson.studentName.trim().toLowerCase())
     ) || null;
 
-  const effectiveGroupStudents =
-    scheduledStudents.length > 0 ? scheduledStudents : groupStudents;
+  const effectiveGroupStudents = nobodyScheduledThisWeek
+    ? []
+    : scheduledStudents.length > 0
+    ? scheduledStudents
+    : groupStudents;
 
   const effectiveStudents: Student[] =
     effectiveGroupStudents.length > 0
       ? effectiveGroupStudents
+      : nobodyScheduledThisWeek
+      ? []
       : targetStudent
       ? [targetStudent]
       : [];
@@ -323,7 +343,7 @@ export const resolveLessonCommunicationTargets = (params: {
       students: effectiveStudents,
     };
   } else {
-    const singleStudent = effectiveStudents[0] || targetStudent;
+    const singleStudent = effectiveStudents[0] || (nobodyScheduledThisWeek ? null : targetStudent);
     const rawCallPhone =
       (isMeaningfulValue(singleStudent?.parentPhone) ? singleStudent!.parentPhone.trim() : '') ||
       (isMeaningfulValue(singleStudent?.phone) ? singleStudent!.phone!.trim() : '') ||
@@ -376,7 +396,7 @@ export const resolveLessonCommunicationTargets = (params: {
       };
     }
   } else {
-    const singleStudent = effectiveStudents[0] || targetStudent;
+    const singleStudent = effectiveStudents[0] || (nobodyScheduledThisWeek ? null : targetStudent);
     const directParent = resolveParentWhatsAppDirectTarget(singleStudent, lesson);
     if (directParent) {
       parentWhatsApp = {
@@ -399,7 +419,7 @@ export const resolveLessonCommunicationTargets = (params: {
 
   // 3. Dedicated Student WhatsApp (only for single-student with valid registered student contact)
   const studentWhatsApp = !isMultiStudentGroup
-    ? resolveRegisteredStudentWhatsAppTarget(effectiveStudents[0] || targetStudent, lesson)
+    ? resolveRegisteredStudentWhatsAppTarget(effectiveStudents[0] || (nobodyScheduledThisWeek ? null : targetStudent), lesson)
     : {
         canMessageStudent: false,
         contact: '',

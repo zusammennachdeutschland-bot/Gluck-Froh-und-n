@@ -338,9 +338,12 @@ async function main(): Promise<void> {
     const block = rulesSrc.match(/match \/mirror_settings\/\{docId\} \{([\s\S]*?)\n    \}/);
     assert.ok(block, 'firestore.rules must have a mirror_settings block');
     const rule = block![1];
+    // S8-53 supersedes the any-signed-in claim: get/create/update are
+    // pinned to the teacher uid, who may read/reclaim the doc in every
+    // state (missing, ownerless orphan, own, or occupied).
     assert.ok(
-      rule.includes("!('ownerUid' in existing())"),
-      'get/update must handle an existing doc with no ownerUid (runner-created orphan)'
+      rule.includes("request.auth.uid == 'oGDnAuh9HMYRklNcfTmlGpkyT3r1'"),
+      'mirror_settings must be pinned to the teacher uid (S8-53)'
     );
     assert.ok(
       rule.includes("incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt', 'dailymotionPlayerId', 'telegramEnabled'])"),

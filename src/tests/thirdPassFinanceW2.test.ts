@@ -280,8 +280,10 @@ check('N32: monthly step clamps Jan 31 to Feb 28, and a current bill skips nothi
   const res = computeRecurringCatchUp('2026-01-31', '2026-03-15', 'monthly', 500);
   assert.equal(res.nextDueDate, '2026-03-31');
   assert.deepEqual(res.skippedPeriods, [{ dueDate: '2026-01-31', amount: 500 }]);
+  // S8-61 (eighth review): paying a not-yet-due bill early settles
+  // that period and advances one period (was pinned unchanged).
   const current = computeRecurringCatchUp('2026-04-20', '2026-04-15', 'monthly', 500);
-  assert.equal(current.nextDueDate, '2026-04-20');
+  assert.equal(current.nextDueDate, '2026-05-20');
   assert.deepEqual(current.skippedPeriods, []);
 });
 

@@ -140,6 +140,9 @@ export interface PairedPeer {
   requiresRePairing?: boolean;
   legacyMigratedFrom?: string;
   lastSyncedTimestamp: number;
+  /** S8-34: explicit proof a delta exchange completed with this peer.
+   * Pairing/heartbeat stamps must never substitute for it. */
+  hasCompletedExchange?: boolean;
   isOnline: boolean;
   protocolVersion?: number;
   capabilities?: SyncCapability[];
@@ -390,6 +393,8 @@ export interface SyncDeltaPayload {
    * valid standalone exchange.
    */
   chunk?: { index: number; total: number };
+  /** S8-37: sender requests a FULL delta back (force-full both ways). */
+  requestFullSync?: boolean;
 }
 
 // ==========================================

@@ -37,6 +37,31 @@ import {
   splitPageImageIntoChunks
 } from '../../shared/lernstudioPageImageStore';
 
+/**
+ * S8-8: ONE merge queue for both directions. The outbound lock in
+ * autoSyncEngine never covered inbound exchanges, so an inbound merge
+ * could race an outbound merge (both read-modify-write the same
+ * collections). The queue wraps only the merge/persist phase — never
+ * the network wait — so two devices syncing to each other cannot
+ * deadlock: each inbound handler runs while the other's outbound is
+ * still waiting for its response.
+ */
+let syncMergeQueue: Promise<unknown> = Promise.resolve();
+export function runSyncMergeExclusive<T>(fn: () => Promise<T>): Promise<T> {
+  const run = syncMergeQueue.then(fn, fn);
+  syncMergeQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+async function acquireSyncMergeLock(): Promise<() => void> {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const prev = syncMergeQueue;
+  syncMergeQueue = prev.then(() => held, () => held);
+  await prev.catch(() => undefined);
+  let released = false;
+  return () => { if (!released) { released = true; release(); } };
+}
+
 export interface SyncDataSource {
   getLocalData: () => Record<string, SyncableRecord[]>;
   getSyncState: () => SyncStateMetadata & { pairedPeers?: PairedPeer[] };
@@ -305,9 +330,11 @@ async function ingestAndSweepPurgedTombstonesOnDataSource(
   try {
     const receiverState = dataSource.getSyncState();
     const senderPeer = (receiverState.pairedPeers || []).find(p => p.deviceId === inboundDelta.senderDeviceId);
+    // S8-34: explicit completed-exchange marker (or watermarks, which
+    // only a completed exchange produces) — pairing/heartbeat stamps
+    // are set before any exchange and prove nothing.
     hasPriorSyncWithSender =
-      (senderPeer?.lastSyncedTimestamp || 0) > 0 ||
-      (senderPeer?.lastHeartbeat || 0) > 0 ||
+      senderPeer?.hasCompletedExchange === true ||
       Object.keys(receiverState.peerWatermarkTable?.[inboundDelta.senderDeviceId] || {}).length > 0;
   } catch {
     // No prior-sync evidence: the claim stays untrusted.
@@ -433,10 +460,11 @@ async function ingestAndSweepPurgedTombstonesOnDataSource(
 }
 
 export async function runSyncCycle(
-  peerId: string, 
+  peerId: string,
   dataSource: SyncDataSource,
   trigger: SyncTriggerSource = 'Manual Sync',
-  customExchangeDeltasFn?: (outboundDelta: SyncDeltaPayload) => Promise<SyncDeltaPayload | null>
+  customExchangeDeltasFn?: (outboundDelta: SyncDeltaPayload) => Promise<SyncDeltaPayload | null>,
+  options?: { forceFull?: boolean }
 ): Promise<{ success: boolean; report: SyncCycleReport }> {
   const startTime = Date.now();
   const cycleId = 'sync_' + startTime + '_' + Math.random().toString(36).slice(2, 7);
@@ -464,6 +492,7 @@ export async function runSyncCycle(
   // them, so a failure anywhere after the exchange can never silently
   // drop what the peer is owed.
   let pendingExtrasOwed: PendingPeerExtras | null = null;
+  let releaseMergeLock: (() => void) | null = null;
 
   try {
     // G9: restore any extras persisted by an earlier cycle (or before an
@@ -535,13 +564,17 @@ export async function runSyncCycle(
       localData,
       localDevice,
       {
+        // S8-37: force-full sends everything AND asks for everything back.
+        ...(options?.forceFull ? { forceFull: true } : {}),
         peerLastSynced: workingPeer.lastSyncedTimestamp,
         peerLastHeartbeat: workingPeer.lastHeartbeat,
+        peerHasCompletedExchange: workingPeer.hasCompletedExchange === true,
         ...(pendingExtras.deferredByPeer.length > 0
           ? { forceIncludeIds: new Set(pendingExtras.deferredByPeer) }
           : {})
       }
     );
+    if (options?.forceFull) rawOutboundDelta.requestFullSync = true;
     if (pendingEvents.length > 0) {
       rawOutboundDelta.syncEvents = pendingEvents;
     }
@@ -611,6 +644,8 @@ export async function runSyncCycle(
     // tombstone ingest / event handling / merge, lost them whenever any
     // of those steps threw, with no new extras remembered to replace them.
 
+    // S8-8: merge phase under the shared queue (network wait is over).
+    releaseMergeLock = await acquireSyncMergeLock();
     // 5. Ingest and sweep authoritative tombstones FIRST (before session events or entity merges)
     const { activePurgedRecords, hasAuthoritativeTombstones } = await ingestAndSweepPurgedTombstonesOnDataSource(
       localData,
@@ -748,6 +783,7 @@ export async function runSyncCycle(
 
     await writeSyncStateAfterExchange(dataSource, peerId, {
       peerPatch: {
+        hasCompletedExchange: true,
         lastSyncedTimestamp: workingPeer.lastSyncedTimestamp,
         isOnline: true,
         lastHeartbeat: workingPeer.lastHeartbeat,
@@ -783,8 +819,12 @@ export async function runSyncCycle(
       void syncMissingPageImagesWithPeer({ peer: workingPeer, dataSource }).catch(() => {});
     }
 
+    releaseMergeLock?.();
+    releaseMergeLock = null;
     return { success: true, report: finalReport };
   } catch (error: any) {
+    releaseMergeLock?.();
+    releaseMergeLock = null;
     console.error(`Sync cycle failed for peer ${peerId}:`, error);
     // G9: a failure after the exchange must not lose the acks/deferrals
     // this cycle's outbound already delivered. The map still holds them
@@ -803,6 +843,15 @@ export async function runSyncCycle(
 }
 
 export async function handleInboundExchange(
+  inboundDelta: SyncDeltaPayload,
+  dataSource: SyncDataSource,
+  options?: { authenticatedPeerDeviceId?: string }
+): Promise<SyncDeltaPayload> {
+  // S8-8: inbound merges serialize with outbound merges (see queue note).
+  return runSyncMergeExclusive(() => handleInboundExchangeLocked(inboundDelta, dataSource, options));
+}
+
+async function handleInboundExchangeLocked(
   inboundDelta: SyncDeltaPayload,
   dataSource: SyncDataSource,
   options?: { authenticatedPeerDeviceId?: string }
@@ -946,8 +995,11 @@ export async function handleInboundExchange(
     localData,
     localDevice,
     {
+      // S8-37: answer a force-full request with a full delta.
+      ...(inboundDelta.requestFullSync ? { forceFull: true } : {}),
       peerLastSynced: pairedPeer?.lastSyncedTimestamp,
       peerLastHeartbeat: pairedPeer?.lastHeartbeat,
+      peerHasCompletedExchange: pairedPeer?.hasCompletedExchange === true,
       // M1: records the peer deferred in a previous exchange are
       // force-included even when the watermark already passed them.
       ...(Array.isArray(inboundDelta.deferredRecordIds) && inboundDelta.deferredRecordIds.length > 0
@@ -995,6 +1047,7 @@ export async function handleInboundExchange(
   // merge must not be resurrected by this completion write.
   await writeSyncStateAfterExchange(dataSource, peerId, {
     peerPatch: {
+      hasCompletedExchange: true,
       ...(ackAdvanced ? { lastSyncedTimestamp: Date.now() } : {}),
       isOnline: true,
       lastHeartbeat: Date.now()
@@ -1021,7 +1074,7 @@ export async function forceFullSync(
     peerWatermarkTable: updatedWatermarks
   });
 
-  return runSyncCycle(peerId, dataSource, trigger);
+  return runSyncCycle(peerId, dataSource, trigger, undefined, { forceFull: true });
 }
 
 export interface PageImageManifestEntry {

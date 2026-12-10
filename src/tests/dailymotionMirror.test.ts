@@ -631,8 +631,8 @@ async function runDailymotionMirrorTests(): Promise<void> {
   // --- Provider resolution (same rules as the dispatcher) ---
   assert.equal(resolveMirrorProvider(null, { dmEnvPresent: true }), 'dailymotion');
   assert.equal(resolveMirrorProvider(null, { dmEnvPresent: false }), 'youtube');
-  assert.equal(resolveMirrorProvider({ provider: 'both' }), 'both');
-  assert.throws(() => resolveMirrorProvider({ provider: 'vimeo' }), /Unknown mirror provider/);
+  assert.equal(resolveMirrorProvider({ provider: 'both', ownerUid: 'oGDnAuh9HMYRklNcfTmlGpkyT3r1' }), 'both');
+  assert.throws(() => resolveMirrorProvider({ provider: 'vimeo', ownerUid: 'oGDnAuh9HMYRklNcfTmlGpkyT3r1' }), /Unknown mirror provider/);
 
   // --- Error helpers ---
   {

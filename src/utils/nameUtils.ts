@@ -168,10 +168,19 @@ export function transliterateArabicNameToEnglish(fullName: string): string {
   }
 
   const words = twoPart.split(/\s+/);
-  const englishTrans = words
-    .map(w => transliterateArabicWord(w))
-    .filter(Boolean)
-    .join(' ');
+  // S8-149: two-word map keys ('عبد الرحمن' -> Abdelrahman) must be checked
+  // before splitting word-by-word, which produced 'Abdalrhmn'.
+  const parts: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const pair = i + 1 < words.length ? `${words[i]} ${words[i + 1]}` : '';
+    if (pair && COMMON_ARABIC_NAME_MAP[pair]) {
+      parts.push(COMMON_ARABIC_NAME_MAP[pair]);
+      i++;
+    } else {
+      parts.push(transliterateArabicWord(words[i]));
+    }
+  }
+  const englishTrans = parts.filter(Boolean).join(' ');
 
   return ensureTwoPartName(englishTrans);
 }

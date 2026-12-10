@@ -231,48 +231,52 @@ export class TeacherCommandInbox {
     const cmd = this.queue[0];
     if (!cmd || this.busy) return;
     if (this.executedIds.has(cmd.id)) return;
-    // G10 (push 19): re-read the doc BEFORE executing. A second device
-    // may already have applied/rejected it while the card was on screen,
-    // and the in-memory executedIds set cannot see that — the status
-    // write-back is what moves a doc out of the 'pending' query, so a
-    // doc applied elsewhere still arrives here as pending. If the doc is
-    // gone or no longer pending, drop it from the queue WITHOUT executing
-    // and without marking it executed. A re-read failure (offline) also
-    // skips execution: the doc stays pending in Firestore and the next
-    // snapshot re-delivers it, where it is re-validated.
-    // Residual: if the status write-back itself fails while OFFLINE, the
-    // doc stays pending and a later run re-validates it — the re-read
-    // closes the landed-write case; the offline case is mitigated by the
-    // executors' own idempotency guards (record_payment same-day guard, etc.).
-    if (this.opts.store.getCommand) {
-      let live: TeacherCommandDoc | null;
-      try {
-        live = await this.opts.store.getCommand(cmd.id);
-      } catch (err) {
-        console.warn('[teacherCommands] could not re-read command before approve, skipping execution:', cmd.id, err);
-        this.queue = this.queue.filter((d) => d.id !== cmd.id);
-        this.emit();
-        return;
-      }
-      if (!live || live.status !== 'pending') {
-        this.queue = this.queue.filter((d) => d.id !== cmd.id);
-        this.emit();
-        return;
-      }
-    }
+    // S8-24: claim busy BEFORE any await — the old code set it after the
+    // re-read, so a reject (or second approve) tapped during the re-read
+    // raced the execution, and an expired command could still execute
+    // from the stale in-memory copy.
     this.busy = true;
     this.executedIds.add(cmd.id);
+    let toExecute: TeacherCommandDoc = cmd;
     try {
+      // G10 (push 19): re-read the doc BEFORE executing. A second device
+      // may already have applied/rejected it while the card was on screen.
+      if (this.opts.store.getCommand) {
+        let live: TeacherCommandDoc | null;
+        try {
+          live = await this.opts.store.getCommand(cmd.id);
+        } catch (err) {
+          console.warn('[teacherCommands] could not re-read command before approve, skipping execution:', cmd.id, err);
+          // Not executed: allow a later snapshot to re-deliver it.
+          this.executedIds.delete(cmd.id);
+          return;
+        }
+        if (!live || live.status !== 'pending') return;
+        // S8-24: re-validate the LIVE doc (expiry included) and execute
+        // the live copy, never the stale card copy.
+        const v = validateTeacherCommand(live);
+        if (!v.ok) {
+          const message = v.reason === 'expired' ? 'expired' : `invalid command: ${v.reason}`;
+          try {
+            await this.opts.store.updateStatus(cmd.id, 'failed', { ok: false, message });
+          } catch {}
+          return;
+        }
+        toExecute = live;
+      } else {
+        const v = validateTeacherCommand(cmd);
+        if (!v.ok) {
+          const message = v.reason === 'expired' ? 'expired' : `invalid command: ${v.reason}`;
+          try {
+            await this.opts.store.updateStatus(cmd.id, 'failed', { ok: false, message });
+          } catch {}
+          return;
+        }
+      }
       const executor = this.opts.executor ?? (await loadExecutor());
-      const result = await executor(cmd, this.ctx);
-      // M2: re-read BEFORE writing back. A second device may have applied
-      // this same command while we were executing it; its 'applied'
-      // write-back is the one that counts, and ours must not clobber it
-      // with a duplicate result. (The double execution itself is made
-      // harmless by the executors' idempotency guards.) If the doc is no
-      // longer pending, skip the write-back entirely. A re-read failure
-      // (offline) falls through to the write-back attempt — a failed
-      // write keeps the doc pending and a later re-run is still guarded.
+      const result = await executor(toExecute, this.ctx);
+      // M2: re-read BEFORE writing back (see git history): if another
+      // device already moved it out of pending, skip the write-back.
       let stillPending = true;
       if (this.opts.store.getCommand) {
         try {
@@ -286,15 +290,10 @@ export class TeacherCommandInbox {
         await this.opts.store.updateStatus(cmd.id, result.ok ? 'applied' : 'failed', result);
       }
     } catch (err) {
-      // Executor threw or the executor module failed to load: failed, never applied.
       const message = err instanceof Error ? err.message : 'execution failed';
       try {
         await this.opts.store.updateStatus(cmd.id, 'failed', { ok: false, message });
-      } catch {
-        // The status write itself failed (offline) — the doc stays pending
-        // in Firestore, but executedIds still guards this run against a
-        // second execution; the next app run re-validates it.
-      }
+      } catch {}
     } finally {
       this.queue = this.queue.filter((d) => d.id !== cmd.id);
       this.busy = false;

@@ -409,11 +409,11 @@ async function runGrainYoutubeMirrorTests(): Promise<void> {
   assert.equal(resolveMirrorProvider(null, { dmEnvPresent: true }), 'dailymotion', 'missing doc + DM env → dailymotion');
   assert.equal(resolveMirrorProvider(null, { dmEnvPresent: false }), 'youtube', 'missing doc + no DM env → youtube');
   assert.equal(resolveMirrorProvider({}, { dmEnvPresent: true }), 'dailymotion');
-  assert.equal(resolveMirrorProvider({ provider: 'youtube' }), 'youtube');
-  assert.equal(resolveMirrorProvider({ provider: 'dailymotion' }), 'dailymotion');
-  assert.equal(resolveMirrorProvider({ provider: 'both' }), 'both');
-  assert.equal(resolveMirrorProvider({ provider: ' YouTube ' }), 'youtube', 'stored value is trimmed + lowercased');
-  assert.throws(() => resolveMirrorProvider({ provider: 'vimeo' }), /Unknown mirror provider/);
+  assert.equal(resolveMirrorProvider({ provider: 'youtube', ownerUid: 'oGDnAuh9HMYRklNcfTmlGpkyT3r1' }), 'youtube');
+  assert.equal(resolveMirrorProvider({ provider: 'dailymotion', ownerUid: 'oGDnAuh9HMYRklNcfTmlGpkyT3r1' }), 'dailymotion');
+  assert.equal(resolveMirrorProvider({ provider: 'both', ownerUid: 'oGDnAuh9HMYRklNcfTmlGpkyT3r1' }), 'both');
+  assert.equal(resolveMirrorProvider({ provider: ' YouTube ', ownerUid: 'oGDnAuh9HMYRklNcfTmlGpkyT3r1' }), 'youtube', 'stored value is trimmed + lowercased');
+  assert.throws(() => resolveMirrorProvider({ provider: 'vimeo', ownerUid: 'oGDnAuh9HMYRklNcfTmlGpkyT3r1' }), /Unknown mirror provider/);
 
   // --- H18: stale-YouTube removal is surgical — a complete DM entry survives ---
   const deletedFields: string[] = [];

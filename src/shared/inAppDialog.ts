@@ -36,6 +36,7 @@ const TEXT = 'var(--text-main, #0f172a)';
 const BORDER = 'var(--surface-border, #e2e8f0)';
 const HOVER = 'var(--surface-hover, #f1f5f9)';
 const PRIMARY = 'var(--primary, #0f172a)';
+const PRIMARY_FG = 'var(--primary-fg, #ffffff)';
 
 /** Promise-based in-app replacement for window.confirm(message). */
 export function inAppConfirm(message: string): Promise<boolean> {
@@ -74,7 +75,7 @@ export function inAppConfirm(message: string): Promise<boolean> {
         'flex:1;min-height:44px;padding:10px 12px;border-radius:12px;' +
         'font-size:12px;font-weight:700;cursor:pointer;' +
         (primary
-          ? `background:${PRIMARY};color:#ffffff;border:1px solid transparent;`
+          ? `background:${PRIMARY};color:${PRIMARY_FG};border:1px solid transparent;`
           : `background:${HOVER};color:${TEXT};border:1px solid ${BORDER};`);
       return b;
     };

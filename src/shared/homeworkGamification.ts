@@ -501,6 +501,45 @@ export function applyBonusCardSelection(
 }
 
 /**
+ * S8-47: ends a pending bonus round without a card (skip button or the 30s
+ * choosing timeout). The round is recorded as applied so it cannot retrigger
+ * on the next answer, the streak resets like after a pick, and — critically —
+ * pendingBonusRound clears so the quiz timer resumes.
+ */
+export function dismissPendingBonusRound(
+  state: HomeworkGamificationState
+): HomeworkGamificationState {
+  const round = state.pendingBonusRound;
+  if (!round) return state;
+  return {
+    ...state,
+    streak: 0,
+    pendingBonusRound: null,
+    appliedBonusRoundIds: state.appliedBonusRoundIds.includes(round.roundId)
+      ? state.appliedBonusRoundIds
+      : [...state.appliedBonusRoundIds, round.roundId]
+  };
+}
+
+/**
+ * S8-51: fingerprint of the generated question list (ordered ids + answers),
+ * stored in the active session so a session saved against an older version
+ * of the assignment is detected instead of merged into edited questions.
+ */
+export function computeHomeworkContentFingerprint(
+  questions: Array<{ id: string; correctAnswer?: string; options?: string[] }>
+): string {
+  const material = (questions || [])
+    .map((q) => `${q.id}=${q.correctAnswer || ''}[${(q.options || []).join('|')}]`)
+    .join(';');
+  let hash = 5381;
+  for (let i = 0; i < material.length; i++) {
+    hash = ((hash << 5) + hash + material.charCodeAt(i)) >>> 0;
+  }
+  return `fp_${material.length}_${hash.toString(36)}`;
+}
+
+/**
  * Advances the homework countdown timer by 1 real second, respecting:
  * - Overlay pause (Bonus Card Round open) -> paused completely
  * - Time Freeze -> decrements freeze counter without deducting quiz time
@@ -567,6 +606,12 @@ export interface ActiveHomeworkSessionState {
   responses: HomeworkQuestionResponse[];
   gamification: HomeworkGamificationState;
   updatedAtMs: number;
+  // S8-49: timer state at save time — closed-app time is only deducted when
+  // the countdown was actually running.
+  untimedMode?: boolean;
+  timerRunning?: boolean;
+  // S8-51: fingerprint of the question list this session was saved against.
+  contentFingerprint?: string;
 }
 
 const ACTIVE_HW_SESSION_PREFIX = 'gluck_hw_active_session_v1_';

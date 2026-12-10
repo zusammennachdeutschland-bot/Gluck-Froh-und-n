@@ -100,13 +100,14 @@ const runTimelineCardTests = () => {
   assert.equal(missingBothLoc.hasSpecificLocation, false);
   assert.equal(missingBothLoc.displayLocation, '');
 
-  // Maps URL prioritizes coordinates, then resolved address, never crashes when empty
+  // S8-75: maps URL prioritizes the resolved address; the old hardcoded
+  // central-Cairo placeholder coordinates never win (or appear at all).
   assert.equal(
     buildOfflineMapsUrl(
       makeLesson({ location: 'home' }),
       makeGroup({ coordinates: { lat: 30.0444, lng: 31.2357 }, address: 'Downtown' })
     ),
-    'https://www.google.com/maps?q=30.0444,31.2357'
+    'https://www.google.com/maps/search/?api=1&query=Downtown'
   );
   assert.equal(
     buildOfflineMapsUrl(

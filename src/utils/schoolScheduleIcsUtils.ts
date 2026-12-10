@@ -202,6 +202,36 @@ export function generateMonthlySchoolScheduleIcsEvents(
         dateStr
       });
     });
+
+    // S8-151: custom-timed sessions were only in the recurring export;
+    // the monthly expansion dropped them entirely.
+    const customSessions = (settings.customTimedSessions || []).filter(cs => cs.dayKey === dayKey);
+    customSessions.forEach((cs) => {
+      totalPeriodsCount++;
+      const cleanStartTime = cs.startTime.replace(':', '') + '00';
+      const cleanEndTime = cs.endTime.replace(':', '') + '00';
+      const subject = cs.subjectName || (lang === 'ar' ? 'حصة بتوقيت مخصص' : 'Custom Timed Session');
+      const cls = cs.className ? `(${cs.className})` : '';
+      const descLines = [
+        `Custom Timed Session (${cs.startTime} - ${cs.endTime})`,
+        cs.className ? `Class / Group: ${cs.className}` : '',
+        cs.subjectName ? `Subject / Activity: ${cs.subjectName}` : '',
+        cs.sessionType ? `Type: ${cs.sessionType}` : '',
+        cs.room ? `Room: ${cs.room}` : '',
+        cs.notes ? `Notes: ${cs.notes}` : ''
+      ].filter(Boolean);
+      events.push({
+        uid: `school_custom_session_${dateStr}_${cs.id}@teacherassistant`,
+        summary: `⏱️ ${subject} ${cls}`.trim(),
+        description: descLines.join('\n'),
+        location: cs.room ? `School - ${cs.room}` : 'School',
+        startDT: `${cleanDate}T${cleanStartTime}`,
+        endDT: `${cleanDate}T${cleanEndTime}`,
+        type: 'period',
+        dayKey,
+        dateStr
+      });
+    });
   }
 
   const icsLines: string[] = [];

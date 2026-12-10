@@ -205,8 +205,11 @@ assert.ok(
   'success requires ALL sent (sentCount === totalCount)'
 );
 assert.ok(
-  dqModalSrc.includes('const isAllResolved = totalCount > 0 && sentCount + skippedCount === totalCount'),
-  'resolved state must track sent + skipped'
+  // S8-132 (eighth review): resolved counts queue students sent OR
+  // skipped (counters intersect the queue; raw sentMap size could
+  // exceed the queue total and hide completion).
+  dqModalSrc.includes('const isAllResolved = totalCount > 0 && resolvedCount === totalCount'),
+  'resolved state must track sent + skipped within the queue'
 );
 assert.ok(!dqModalSrc.includes('isAllDone'), 'the old sent+skipped "done" flag must be gone');
 // The "gesendet" copy lives inside the isAllSent block only — the resolved

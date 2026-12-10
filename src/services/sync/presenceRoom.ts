@@ -457,8 +457,10 @@ class PresenceRoomService {
 
   public getDiscoveredDevices(): DiscoveredRoomDevice[] {
     const selfId = this.localIdentity?.deviceId;
+    const now = Date.now();
     return Array.from(this.membersMap.values())
-      .filter((d) => d.deviceId && d.deviceId !== selfId)
+      .filter((d) => d.deviceId && d.deviceId !== selfId &&
+        !(d.lastSeen > 0 && now - d.lastSeen > ROOM_STALE_TIMEOUT_MS))
       .sort((a, b) => b.lastSeen - a.lastSeen);
   }
 
@@ -674,6 +676,9 @@ class PresenceRoomService {
 
     conn.on('close', () => {
       if (connDeviceId) {
+        // S8-113: identity guard — a stale connection closing must not
+        // evict the live connection/member registered under this id.
+        if (this.holderConnections.get(connDeviceId) !== conn) return;
         this.holderConnections.delete(connDeviceId);
         if (connDeviceId !== this.localIdentity?.deviceId) {
           this.membersMap.delete(connDeviceId);
@@ -701,7 +706,7 @@ class PresenceRoomService {
     };
     for (const [devId, conn] of this.holderConnections.entries()) {
       if (!conn || !(conn as any).open) {
-        this.holderConnections.delete(devId);
+        if (this.holderConnections.get(devId) === conn) this.holderConnections.delete(devId);
         continue;
       }
       try {
@@ -775,6 +780,10 @@ class PresenceRoomService {
             const nextMap = new Map<string, DiscoveredRoomDevice>();
             for (const rawDev of msg.devices) {
               if (!rawDev?.deviceId) continue;
+              // S8-113: drop ghost members the holder stopped refreshing.
+              const seenMs = Number(rawDev.lastSeen) || 0;
+              if (seenMs > 0 && Date.now() - seenMs > ROOM_STALE_TIMEOUT_MS &&
+                  String(rawDev.deviceId) !== this.localIdentity?.deviceId) continue;
               nextMap.set(String(rawDev.deviceId), {
                 deviceId: String(rawDev.deviceId),
                 deviceName: String(rawDev.deviceName || 'Companion Device'),
@@ -844,6 +853,9 @@ class PresenceRoomService {
 
   public scheduleFailoverElection() {
     if (!this.localIdentity || !this.roomId || this.electionTimer) return;
+    // S8-113: a joiner never pruned its member list — ghosts survived
+    // failover. Drop stale members before re-electing.
+    this.pruneStaleMembers();
     const seq = this.startSeq;
     const min = this.failoverJitterMinMs;
     const max = Math.max(min, this.failoverJitterMaxMs);

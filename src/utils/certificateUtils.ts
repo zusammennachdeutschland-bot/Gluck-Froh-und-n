@@ -105,7 +105,9 @@ export function countStudentAttendanceForCertificate(
   const bump = (a: string | undefined | null) => {
     if (a === 'late') counts.lateCount += 1;
     else if (a === 'absent') counts.absentCount += 1;
-    else counts.presentCount += 1;
+    // S8-155: only an explicit 'present' counts — an unknown/missing
+    // status is not attendance.
+    else if (a === 'present') counts.presentCount += 1;
   };
   (lessons || []).forEach(l => {
     if (!l || l.deleted || l.status === 'cancelled') return;
@@ -116,10 +118,13 @@ export function countStudentAttendanceForCertificate(
     // group later) and must not be counted. The group fallback applies
     // only to old-format reports with no map at all.
     const hasMap = Boolean(l.report.studentAttendance) && Object.keys(l.report.studentAttendance || {}).length > 0;
-    const inScope =
-      l.studentId === studentId ||
-      l.report.studentAttendance?.[studentId] !== undefined ||
-      (Boolean(groupId) && l.groupId === groupId && !hasMap);
+    // S8-155: with an attendance map, ONLY map membership counts — the
+    // old studentId clause counted the student present (via the report's
+    // overall status) in a lesson whose map never listed them.
+    const inScope = hasMap
+      ? l.report.studentAttendance?.[studentId] !== undefined
+      : l.studentId === studentId ||
+        (Boolean(groupId) && l.groupId === groupId);
     if (!inScope) return;
     bump(l.report.studentAttendance?.[studentId] || l.report.attendanceStatus);
   });

@@ -1039,6 +1039,11 @@ async function runAll16GapFixTests() {
       createdAt: '2025-10-01T10:00:00.000Z',
       createdBy: 'Herr Abdul-Rahman'
     };
+    // S8-120: snapshot resolution verifies the parent assignment exists/open/owns link
+    await adminDb.collection('homework_assignments').doc('hw_legacy_old').set({
+      ...legacyAssignmentPayload, ownerUid: teacherUid, isActive: true,
+      payloadJson: JSON.stringify(legacyAssignmentPayload)
+    });
     await adminDb.collection('homework_short_links').doc('LegOld1').set({
       shortId: 'LegOld1',
       assignmentId: 'hw_legacy_old',

@@ -1141,7 +1141,8 @@ check('firestore.rules has owner-only get + guarded create/update for mirror_set
   const end = rules.indexOf('match /', start + 1);
   const block = rules.slice(start, end >= 0 ? end : undefined);
   assert.ok(block.includes('allow get'), 'owner-only get must be allowed');
-  assert.ok(block.includes('existing().ownerUid == request.auth.uid'), 'get/update must be owner-only');
+  // S8-53: pinned to the teacher uid (reclaim allowed), not any owner.
+  assert.ok(block.includes("request.auth.uid == 'oGDnAuh9HMYRklNcfTmlGpkyT3r1'"), 'get/create/update must be teacher-pinned');
   assert.ok(block.includes('allow create'), 'owner create must be allowed');
   assert.ok(block.includes('allow update'), 'owner update must be allowed');
   assert.ok(
