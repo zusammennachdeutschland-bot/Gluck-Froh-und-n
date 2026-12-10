@@ -95,6 +95,7 @@ import {
   type HomeworkReviewWord
 } from '../../utils/homeworkIdeas';
 import { isArticleGameSupported } from '../lernstudioQuestionAdapter';
+import { isHomeworkAssignmentWithinFollowUpWindow } from '../../utils/homeworkFollowUpUtils';
 import {
   hasGrammarContent,
   isGrammarSet,
@@ -1654,10 +1655,22 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     }
   };
 
+  // Follow-up list hides assignments older than 8 days (Abdo
+  // 2026-12-10; display only, data untouched). Tab count uses the
+  // same visible set so counts stay consistent.
+  const followUpAssignments = useMemo(
+    () =>
+      assignmentsList.filter(
+        (a) =>
+          a?.deleted !== true &&
+          a?.status !== 'deleted' &&
+          isHomeworkAssignmentWithinFollowUpWindow(a)
+      ),
+    [assignmentsList]
+  );
+
   const filteredAssignments = useMemo(() => {
-    const visibleAssignments = assignmentsList.filter((a) =>
-      a?.deleted !== true && a?.status !== 'deleted'
-    );
+    const visibleAssignments = followUpAssignments;
     if (filterGroup === 'all') return visibleAssignments;
     if (filterGroup === 'open_only') {
       return visibleAssignments.filter((a) => resolveAssignmentAudienceMode(a) === 'open');
@@ -1665,7 +1678,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     return visibleAssignments.filter(
       (a) => resolveAssignmentAudienceMode(a) === 'group' && a.groupId === filterGroup
     );
-  }, [assignmentsList, filterGroup]);
+  }, [followUpAssignments, filterGroup]);
 
   const filteredStudentRows = useMemo(() => {
     const rows: any[] = selectedDetails?.studentStatusSummary || [];
@@ -1736,7 +1749,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                 }`}
               >
                 <BarChart3 className="w-3.5 h-3.5" />
-                <span className="truncate">متابعة الواجبات ({assignmentsList.length})</span>
+                <span className="truncate">متابعة الواجبات ({followUpAssignments.length})</span>
               </button>
             </div>
 

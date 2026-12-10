@@ -170,6 +170,10 @@ export interface ParentPortalSnapshotDoc {
   groupId: string;
   student: {
     name: string;
+    /** Arabic / Latin display names (Abdo 2026-12-10): portal name
+     * follows the chosen language. Optional — old snapshots lack them. */
+    nameAr?: string;
+    nameEn?: string;
     groupName: string;
     /**
      * Student.grade (GradeLevel) as published by the teacher-side snapshot
@@ -293,7 +297,7 @@ export interface ParentPortalHomeworkDtoRow {
 
 /** The ONLY data a parent ever receives (POST /api/parent/resolve). */
 export interface ParentPortalDto {
-  student: { name: string; groupName: string; grade?: string; avatarUrl?: string };
+  student: { name: string; nameAr?: string; nameEn?: string; groupName: string; grade?: string; avatarUrl?: string };
   homework: ParentPortalHomeworkDtoRow[];
   attendance: {
     present: number;
@@ -385,4 +389,16 @@ export function emptyParentPortalDto(): ParentPortalDto {
     feedback: null,
     lastUpdatedAt: new Date().toISOString()
   };
+}
+
+/** Portal display name follows language (Abdo 2026-12-10):
+ * ar → Arabic name, en/de → Latin name, fallback to whatever exists. */
+export function portalStudentDisplayName(
+  student: { name?: string; nameAr?: string; nameEn?: string } | null | undefined,
+  lang: string
+): string {
+  const ar = String(student?.nameAr || '').trim();
+  const en = String(student?.nameEn || '').trim();
+  const base = String(student?.name || '').trim();
+  return lang === 'ar' ? ar || base || en : en || base || ar;
 }

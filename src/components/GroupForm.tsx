@@ -5,6 +5,7 @@ import { useApp } from '../context/AppContext';
 import { Video, MapPin, DollarSign, Calendar, Sparkles, Repeat, Check, Info } from 'lucide-react';
 import { isGroupPerLesson, resolveDefaultGrade } from '../utils/lessonUtils';
 import { getCurrentAlternatingWeek } from '../utils/scheduleUtils';
+import { detectMeetingLinkPlatform, getGroupOnlinePlatform } from '../utils/groupPlatformUtils';
 
 export interface GroupFormData {
   name: string;
@@ -62,10 +63,20 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
   const [scheduleDays, setScheduleDays] = useState<string[]>(initialData?.scheduleDays || []);
   const [scheduleTime, setScheduleTime] = useState(initialData?.scheduleTime || '17:00');
   const [dayTimes, setDayTimes] = useState<Record<string, string>>(initialData?.scheduleDayTimes || {});
-  const [zoomLink, setZoomLink] = useState(initialData?.zoomLink || profile.defaultZoomLink || '');
-  const [meetLink, setMeetLink] = useState(initialData?.meetLink || profile.defaultMeetLink || '');
+  // Mismatch (2026-12-10): a Meet link stored in the Zoom field opens as
+  // Google Meet with that link shown, not as Zoom ignoring it.
+  const [zoomLink, setZoomLink] = useState(
+    detectMeetingLinkPlatform(initialData?.meetLink) === 'zoom' && !initialData?.zoomLink
+      ? initialData?.meetLink || ''
+      : initialData?.zoomLink || profile.defaultZoomLink || ''
+  );
+  const [meetLink, setMeetLink] = useState(
+    detectMeetingLinkPlatform(initialData?.zoomLink) === 'meet' && !initialData?.meetLink
+      ? initialData?.zoomLink || ''
+      : initialData?.meetLink || profile.defaultMeetLink || ''
+  );
   const [onlinePlatform, setOnlinePlatform] = useState<'zoom' | 'meet'>(
-    initialData?.onlinePlatform || (initialData?.meetLink && !initialData?.zoomLink ? 'meet' : 'zoom')
+    initialData ? getGroupOnlinePlatform(initialData) : 'zoom'
   );
   const [formError, setFormError] = useState<string | null>(null);
   const [noDaysAck, setNoDaysAck] = useState(false);
@@ -133,8 +144,9 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
       scheduleDays,
       scheduleTime,
       dayTimes,
-      zoomLink,
-      meetLink,
+      // Store the permanent link in its own platform's field only.
+      zoomLink: onlinePlatform === 'meet' && detectMeetingLinkPlatform(zoomLink) === 'meet' ? '' : zoomLink,
+      meetLink: onlinePlatform === 'zoom' && detectMeetingLinkPlatform(meetLink) === 'zoom' ? '' : meetLink,
       onlinePlatform,
       address,
       color,
@@ -574,7 +586,18 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
             <input
               type="url"
               value={onlinePlatform === 'meet' ? meetLink : zoomLink}
-              onChange={(e) => (onlinePlatform === 'meet' ? setMeetLink(e.target.value) : setZoomLink(e.target.value))}
+              onChange={(e) => {
+                const value = e.target.value;
+                const detected = detectMeetingLinkPlatform(value);
+                // Pasting a Meet link switches the platform (label follows),
+                // and vice versa — the link domain is the truth.
+                if (detected && detected !== onlinePlatform) {
+                  setOnlinePlatform(detected);
+                  if (detected === 'meet') setMeetLink(value); else setZoomLink(value);
+                  return;
+                }
+                if (onlinePlatform === 'meet') setMeetLink(value); else setZoomLink(value);
+              }}
               placeholder={onlinePlatform === 'meet' ? 'https://meet.google.com/...' : 'https://zoom.us/j/...'}
               className="w-full px-3 py-2 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-mono"
             />

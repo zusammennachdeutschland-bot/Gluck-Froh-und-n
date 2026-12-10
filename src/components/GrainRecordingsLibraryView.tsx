@@ -1066,7 +1066,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
           weeklySessions: groupWeeklySessions || [],
           zoomMeetingHistory: zoomMeetingHistory || [],
           ...(afterDatetime ? { afterDatetime } : {}),
-          maxPages: forceFull ? 5 : 2,
+          maxPages: 5,
           onUpdateLesson: updateLesson
         });
         if (!result.success) {

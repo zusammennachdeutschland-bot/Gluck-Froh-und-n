@@ -1058,7 +1058,37 @@ async function runTests() {
     console.log('✓ Test 9: Cancelled lessons are never matched, searched, or listed (matcher flag + library drop + panel guard + corner play badge)');
   }
 
-  console.log(`\nALL ${passed}/9 GRAIN RECORDINGS MODERNIZATION ACCEPTANCE TESTS PASSED!`);
+  // Test 10 (Abdo 2026-12-10): newest first by instant across timezone
+  // offsets; sync window is a server-side after_datetime filter.
+  {
+    const mk = (id: string, startDatetime: string): any => ({
+      id, title: id, startDatetime, durationSeconds: 2400,
+      recordingUrl: `https://grain.com/share/recording/${id}`,
+      matchStatus: 'unmatched', candidates: [], workflowStatuses: []
+    });
+    const entries = buildGrainLibraryEntries({
+      recordings: [
+        mk('dec6', '2026-12-06T20:00:00+02:00'),
+        mk('dec9', '2026-12-09T15:00:00.000Z'),
+        mk('dec8', '2026-12-08T23:30:00-05:00')
+      ],
+      lessons: [], groups: []
+    });
+    assert.deepEqual(entries.map((e) => e.id), ['dec9', 'dec8', 'dec6'], 'newest recording first');
+    assert.equal(computeGrainLibraryStats(entries).total, entries.length, 'Alle count = entries');
+    assert.equal(
+      filterGrainLibraryEntries(entries, { statusFilter: 'all' }).length,
+      entries.length,
+      'Alle filter hides nothing'
+    );
+    const svc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/grainService.ts'), 'utf8');
+    assert.ok(svc.includes('filter.after_datetime = formattedAfter;'), 'incremental sync filters server-side');
+    assert.ok(svc.includes('7 * 24 * 60 * 60 * 1000'), '7-day overlap window');
+    passed++;
+    console.log('✓ Test 10: newest-first sort + server-side sync window (Dec 9 visible)');
+  }
+
+  console.log(`\nALL ${passed}/10 GRAIN RECORDINGS MODERNIZATION ACCEPTANCE TESTS PASSED!`);
 }
 
 runTests().catch((err) => {

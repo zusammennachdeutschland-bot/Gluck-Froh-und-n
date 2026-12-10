@@ -68,6 +68,7 @@ import type {
   ParentPortalHomeworkDtoRow,
   ParentPortalRecordingEntry
 } from '../shared/parentPortalTypes';
+import { portalStudentDisplayName } from '../shared/parentPortalTypes';
 import { isGrainHostUrl, isRecordingHostUrl } from '../shared/recordingMirrors';
 
 type PortalLang = 'ar' | 'de' | 'en';
@@ -76,7 +77,7 @@ type PortalState =
   | { kind: 'not_found' }
   | { kind: 'no_snapshot' }
   | { kind: 'error'; message: string }
-  | { kind: 'pick_child'; students: { studentId: string; name: string; groupName: string; avatarUrl?: string }[] }
+  | { kind: 'pick_child'; students: { studentId: string; name: string; nameAr?: string; nameEn?: string; groupName: string; avatarUrl?: string }[] }
   | { kind: 'ready'; dto: ParentPortalDto };
 
 const LANG_STORAGE_KEY = 'parent-portal-lang';
@@ -419,7 +420,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     joinTelegram: 'انضم لقناة المجموعة (تيليجرام)',
     serverGrain: 'سيرفر Grain',
     noRecordings: 'لا توجد تسجيلات بعد',
-    nextLessons: 'الحصص الجاية',
+    nextLessons: 'الحصة الجاية',
     noNext: 'لا توجد حصة قادمة مجدولة',
     online: 'أونلاين',
     offline: 'حضوري',
@@ -522,7 +523,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     joinTelegram: 'Gruppenkanal beitreten (Telegram)',
     serverGrain: 'Grain-Server',
     noRecordings: 'Keine Aufzeichnungen',
-    nextLessons: 'Nächste Stunden',
+    nextLessons: 'Nächste Stunde',
     noNext: 'Keine Stunde geplant',
     online: 'Online',
     offline: 'Präsenz',
@@ -625,7 +626,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     joinTelegram: 'Join the group channel (Telegram)',
     serverGrain: 'Grain server',
     noRecordings: 'No recordings yet',
-    nextLessons: 'Next Lessons',
+    nextLessons: 'Next Lesson',
     noNext: 'No lesson scheduled',
     online: 'Online',
     offline: 'In-Person',
@@ -869,7 +870,7 @@ export const ParentPortalPage: React.FC = () => {
   const lastTokenRef = useRef<string | null>(null);
   // Family token: the children list from the picker step (for "switch child").
   const [familyStudents, setFamilyStudents] = useState<
-    { studentId: string; name: string; groupName: string; avatarUrl?: string }[] | null
+    { studentId: string; name: string; nameAr?: string; nameEn?: string; groupName: string; avatarUrl?: string }[] | null
   >(null);
   // The child currently shown (null = single-student token).
   const currentStudentIdRef = useRef<string | null>(null);
@@ -981,7 +982,7 @@ export const ParentPortalPage: React.FC = () => {
       // Family token: the server returns the children list first — the
       // parent picks one child, then we resolve again with that studentId.
       if (Array.isArray(data?.students)) {
-        const list = data.students as { studentId: string; name: string; groupName: string; avatarUrl?: string }[];
+        const list = data.students as { studentId: string; name: string; nameAr?: string; nameEn?: string; groupName: string; avatarUrl?: string }[];
         setFamilyStudents(list);
         if (!studentId) {
           // Remembered choice (this browser): skip the picker.
@@ -1151,13 +1152,18 @@ export const ParentPortalPage: React.FC = () => {
         .pp-root { --pp-page:#f8fafc; --pp-card:#ffffff; --pp-text:#0f172a; --pp-secondary:#334155; --pp-muted:#64748b; --pp-border:#e2e8f0; --pp-accent:var(--pp-acc-l); --pp-on-accent:var(--pp-acc-on-l); --pp-accent-soft:var(--pp-acc-soft-l); --pp-accent-border:var(--pp-acc-bord-l); --pp-accent-text:var(--pp-acc-text-l); --pp-good:#059669; --pp-warn:#d97706; --pp-bad:#ef4444; min-height:100dvh; background:var(--pp-page); color:var(--pp-text); font-family:'Plus Jakarta Sans','Alexandria',system-ui,sans-serif; letter-spacing:0; }
         @media (prefers-color-scheme: dark) { .pp-root { --pp-page:#000000; --pp-card:#0a0c10; --pp-text:#f8fafc; --pp-secondary:#e2e8f0; --pp-muted:#94a3b8; --pp-border:rgba(255,255,255,.08); --pp-accent:var(--pp-acc-d); --pp-on-accent:var(--pp-acc-on-d); --pp-accent-soft:var(--pp-acc-soft-d); --pp-accent-border:var(--pp-acc-bord-d); --pp-accent-text:var(--pp-acc-text-d); --pp-good:#4cc38a; --pp-warn:#fbbf24; --pp-bad:#f87171; } }
         .pp-wrap { max-width:640px; margin:0 auto; padding:24px 16px calc(96px + env(safe-area-inset-bottom, 0px)); animation:pp-fade .35s cubic-bezier(0.22,1,0.36,1); }
-        .pp-head { position:sticky; top:0; z-index:30; display:flex; align-items:center; gap:12px; margin:0 -16px; padding:10px 16px; background:var(--pp-card); border-bottom:1px solid var(--pp-border); box-shadow:0 1px 2px rgba(15,23,42,.04); }
-        .pp-head h1 { font-size:17px; font-weight:900; letter-spacing:-.01em; line-height:1.3; margin:0; }
-        .pp-head p { font-size:12px; font-weight:500; color:var(--pp-muted); margin:1px 0 0; }
-        .pp-lswitch { margin-inline-start:auto; display:flex; gap:4px; flex:none; }
-        .pp-lswitch button { border:1px solid var(--pp-border); background:var(--pp-card); color:var(--pp-text); border-radius:999px; padding:5px 10px; font-size:12px; font-weight:700; cursor:pointer; font-family:inherit; }
-        .pp-lswitch button.on { background:var(--pp-accent); color:var(--pp-on-accent); border-color:var(--pp-accent); }
-        .pp-palbtn { width:28px; height:28px; flex:none; border-radius:50%; border:2px solid var(--pp-card); box-shadow:0 0 0 1px var(--pp-border); cursor:pointer; padding:0; }
+        /* Header (Abdo 2026-12-10): logo + one-line title/subtitle, clean
+           segmented language control, tidy accent dot. No wrapping —
+           title block flexes and ellipsizes instead of breaking lines. */
+        .pp-head { position:sticky; top:0; z-index:30; display:flex; align-items:center; gap:8px; margin:0 -16px; padding:8px 12px; background:var(--pp-card); border-bottom:1px solid var(--pp-border); box-shadow:0 1px 2px rgba(15,23,42,.04); }
+        .pp-head-title { flex:1 1 auto; min-width:0; }
+        .pp-head h1 { font-size:15px; font-weight:900; letter-spacing:0; line-height:1.25; margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .pp-head p { font-size:11.5px; font-weight:600; color:var(--pp-muted); margin:1px 0 0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .pp-lswitch { margin-inline-start:auto; display:flex; gap:2px; flex:none; padding:2px; border:1px solid var(--pp-border); border-radius:999px; background:var(--pp-page); }
+        .pp-lswitch button { min-width:40px; min-height:44px; border:none; background:transparent; color:var(--pp-muted); border-radius:999px; padding:0 8px; font-size:12.5px; font-weight:800; cursor:pointer; font-family:inherit; }
+        .pp-lswitch button.on { background:var(--pp-accent); color:var(--pp-on-accent); }
+        .pp-palbtn { width:44px; height:44px; flex:none; border-radius:50%; border:none; background:transparent; cursor:pointer; padding:0; display:flex; align-items:center; justify-content:center; }
+        .pp-palbtn .pp-paldot { width:24px; height:24px; border-radius:50%; border:2px solid var(--pp-card); box-shadow:0 0 0 1px var(--pp-border); }
         .pp-palpanel { position:absolute; top:calc(100% + 8px); inset-inline-end:0; width:min(280px, calc(100vw - 32px)); background:var(--pp-card); border:1px solid var(--pp-border); border-radius:16px; box-shadow:0 8px 30px rgba(0,0,0,.12); padding:12px; z-index:40; }
         .pp-palpanel p { font-size:13px; font-weight:700; color:var(--pp-text); margin:0 0 8px; }
         .pp-palpanel .pp-dots { margin-top:0; }
@@ -1325,7 +1331,7 @@ export const ParentPortalPage: React.FC = () => {
             {s.avatarUrl ? (
               <img className="pp-picker-avatar" src={s.avatarUrl} alt="" />
             ) : null}
-            {s.name || t.studentFallback}
+            {portalStudentDisplayName(s, uiLang) || t.studentFallback}
             {s.groupName ? (
               <small>
                 <bdi>{s.groupName}</bdi>
@@ -1416,20 +1422,23 @@ export const ParentPortalPage: React.FC = () => {
   const scoredHw = homework
     .filter((h) => h.scorePercent !== null && h.scorePercent !== undefined)
     .slice(0, 3);
+  // Abdo (2026-12-10): exactly ONE upcoming lesson in the portal —
+  // slice here so even old snapshots carrying 3 render only the next.
   const nextLessons =
     dto.nextLessons && dto.nextLessons.length > 0
-      ? dto.nextLessons
+      ? dto.nextLessons.slice(0, 1)
       : dto.nextLesson
         ? [dto.nextLesson]
         : [];
   const ringCirc = 2 * Math.PI * 30;
   const ringOff = attPct === null ? ringCirc : ringCirc * (1 - attPct / 100);
-  const firstName = firstNameOf(dto.student.name);
+  const displayName = portalStudentDisplayName(dto.student, uiLang);
+  const firstName = firstNameOf(displayName);
 
   const header = (
     <header className="pp-head">
-      <TeacherCrestLogo size="sm" />
-      <div>
+      <TeacherCrestLogo size="xs" />
+      <div className="pp-head-title">
         <h1>{t.portal}</h1>
         <p>
           <bdi>{t.teacher}</bdi>
@@ -1449,11 +1458,12 @@ export const ParentPortalPage: React.FC = () => {
       <button
         type="button"
         className="pp-palbtn"
-        style={{ background: currentAccentHex }}
         aria-label={t.pickColor}
         aria-expanded={paletteOpen}
         onClick={() => setPaletteOpen((v) => !v)}
-      />
+      >
+        <span className="pp-paldot" style={{ background: currentAccentHex }} />
+      </button>
       {paletteOpen ? (
         <div className="pp-palpanel">
           <p>{t.pickColor}</p>
@@ -1641,7 +1651,7 @@ export const ParentPortalPage: React.FC = () => {
         {dto.student.avatarUrl ? (
           <img className="pp-avatar" src={dto.student.avatarUrl} alt="" />
         ) : null}
-        <h2 className="pp-child">{dto.student.name}</h2>
+        <h2 className="pp-child">{displayName}</h2>
       </div>
       <p className="pp-stats">
         {dto.student.groupName ? (

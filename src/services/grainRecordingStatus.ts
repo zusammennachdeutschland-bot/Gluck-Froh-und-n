@@ -372,8 +372,8 @@ export function buildGrainLibraryEntries(options: {
   }> = [];
 
   // Sort deterministically chronologically (oldest first within pairs, then we sort entries newest first at end)
-  const orderedRecordings = Array.from(recById.values()).sort((a, b) =>
-    (a.startDatetime || '').localeCompare(b.startDatetime || '')
+  const orderedRecordings = Array.from(recById.values()).sort(
+    (a, b) => (Date.parse(a.startDatetime || '') || 0) - (Date.parse(b.startDatetime || '') || 0)
   );
 
   for (const rec of orderedRecordings) {
@@ -732,8 +732,11 @@ export function buildGrainLibraryEntries(options: {
     };
   });
 
-  // Sort newest first
-  return entries.sort((a, b) => (b.startDatetime || '').localeCompare(a.startDatetime || ''));
+  // Sort newest first by instant (string sort breaks across timezone
+  // offsets — a Dec 9 lesson could sort below Dec 6).
+  return entries.sort(
+    (a, b) => (Date.parse(b.startDatetime || '') || 0) - (Date.parse(a.startDatetime || '') || 0)
+  );
 }
 
 export function computeGrainLibraryStats(entries: GrainLibraryEntry[]): GrainLibraryStats {

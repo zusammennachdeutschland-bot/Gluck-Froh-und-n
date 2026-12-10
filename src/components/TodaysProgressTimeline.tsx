@@ -54,7 +54,7 @@ export function resolveOfflineLessonDisplayLocation(
   return fallbackText;
 }
 
-export function getValidStudentContactsForLesson(
+export function getEffectiveStudentsForLesson(
   targetLesson: Partial<Lesson>,
   groups: Group[],
   students: Student[]
@@ -74,9 +74,15 @@ export function getValidStudentContactsForLesson(
     )
   );
 
-  const effectiveStudents = groupSts.length > 0 ? groupSts : (targetStudent ? [targetStudent] : []);
+  return groupSts.length > 0 ? groupSts : (targetStudent ? [targetStudent] : []);
+}
 
-  return effectiveStudents.filter(st => {
+export function getValidStudentContactsForLesson(
+  targetLesson: Partial<Lesson>,
+  groups: Group[],
+  students: Student[]
+): Student[] {
+  return getEffectiveStudentsForLesson(targetLesson, groups, students).filter(st => {
     const raw = (st.studentPhone || st.studentUsername || '').trim();
     if (!raw || raw === '-' || raw === '—') return false;
     return Boolean(formatWhatsAppPhone(raw));
@@ -388,11 +394,16 @@ export const TodaysProgressTimeline: React.FC = () => {
 
   const handleOpenStudentWhatsApp = (e: React.MouseEvent, targetLesson: Lesson) => {
     e.stopPropagation();
-    const validStudents = getValidStudentContactsForLesson(targetLesson, groups, students);
-    if (validStudents.length === 0) return;
+    // Abdo (2026-12-10): group lesson must ask who to message. Decide
+    // by ALL group students, not only those with a valid student
+    // phone — otherwise a group where one student has a number opened
+    // that student directly. Picker lists everyone; missing numbers
+    // show disabled in SelectParentCallModal.
+    const effectiveStudents = getEffectiveStudentsForLesson(targetLesson, groups, students);
+    if (effectiveStudents.length === 0) return;
 
-    if (validStudents.length === 1) {
-      const st = validStudents[0];
+    if (effectiveStudents.length === 1) {
+      const st = effectiveStudents[0];
       const rawPhone = (st.studentPhone || st.studentUsername || '').trim();
       if (rawPhone && formatWhatsAppPhone(rawPhone)) {
         const url = buildWhatsAppUrl(rawPhone);
@@ -410,7 +421,7 @@ export const TodaysProgressTimeline: React.FC = () => {
     setSelectParentModalData({
       isOpen: true,
       title: `${targetGroup?.name || targetLesson.title || ''} - ${_t('مراسلة الطالب', 'Message Student', 'Schüler schreiben')}`,
-      students: validStudents,
+      students: effectiveStudents,
       contactMode: 'student',
     });
   };

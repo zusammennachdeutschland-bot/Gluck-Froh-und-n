@@ -127,7 +127,7 @@ export const SelectParentCallModal: React.FC<SelectParentCallModalProps> = ({
                       type="button"
                       disabled={!primaryPhone}
                       onClick={() => handleCall(primaryPhone)}
-                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-primary text-white hover:bg-primary-hover disabled:opacity-40 text-xs font-bold transition-all shadow-2xs cursor-pointer active:scale-95"
+                      className="flex items-center gap-1 px-2.5 min-h-[44px] rounded-lg bg-primary text-white hover:bg-primary-hover disabled:opacity-40 text-xs font-bold transition-all shadow-2xs cursor-pointer active:scale-95"
                       title={contactMode === 'student' ? _t('اتصال بالطالب', 'Call Student', 'Schüler anrufen') : _t('اتصال بولي الأمر', 'Call Parent', 'Anrufen')}
                     >
                       <Phone className="w-3.5 h-3.5" />
@@ -137,7 +137,7 @@ export const SelectParentCallModal: React.FC<SelectParentCallModalProps> = ({
                       type="button"
                       disabled={!primaryPhone}
                       onClick={() => handleWhatsApp(primaryPhone)}
-                      className="p-1.5 rounded-lg bg-surface hover:bg-primary-soft text-text-muted hover:text-primary border border-surface-border hover:border-primary-border disabled:opacity-40 transition-all cursor-pointer active:scale-95"
+                      className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg bg-surface hover:bg-primary-soft text-text-muted hover:text-primary border border-surface-border hover:border-primary-border disabled:opacity-40 transition-all cursor-pointer active:scale-95"
                       title={_t('واتساب', 'WhatsApp', 'WhatsApp')}
                     >
                       <MessageCircle className="w-4 h-4" />
@@ -154,7 +154,7 @@ export const SelectParentCallModal: React.FC<SelectParentCallModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 text-xs font-bold rounded-xl border border-surface-border text-text-muted hover:text-text-main transition-colors cursor-pointer"
+            className="px-4 min-h-[44px] text-xs font-bold rounded-xl border border-surface-border text-text-muted hover:text-text-main transition-colors cursor-pointer"
           >
             {_t('إغلاق', 'Close', 'Schließen')}
           </button>

@@ -20,6 +20,7 @@ import {
   isPublishableAvatarUrl
 } from '../services/parentPortalSnapshotPublisher';
 import { groupPaymentHistoryRows } from '../shared/parentPortalService';
+import { portalStudentDisplayName } from '../shared/parentPortalTypes';
 import type { CertificateRecord, Group, Lesson, PaymentRecord, Student } from '../types';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -88,7 +89,7 @@ const makeCert = (overrides: Partial<CertificateRecord> & { id: string }): Certi
     ...overrides
   }) as CertificateRecord;
 
-// --- A1: snapshot carries 3 upcoming lessons; the page renders all 3 ---
+// --- A1: snapshot carries 3 upcoming lessons (MCP); portal renders ONE (Abdo 2026-12-10) ---
 check('A1: snapshot publishes up to 3 next lessons', () => {
   const future = [1, 2, 3].map((n) => {
     const d = new Date();
@@ -104,10 +105,33 @@ check('A1: snapshot publishes up to 3 next lessons', () => {
   const snap = buildParentPortalSnapshotForStudent(makeStudent(), makeGroup(), future, [makeGroup()], []);
   assert.equal((snap.nextLessons || []).length, 3);
 });
-check('A1: page no longer slices nextLessons to 1', () => {
+check('A1: portal renders exactly one next lesson (Abdo 2026-12-10)', () => {
   const page = read('src/pages/ParentPortalPage.tsx');
-  assert.ok(!page.includes('dto.nextLessons.slice(0, 1)'), 'page must not slice nextLessons to 1');
-  assert.ok(page.includes('nextLessons.map((nl, idx)'), 'page must map over all next lessons');
+  assert.ok(page.includes('dto.nextLessons.slice(0, 1)'), 'page slices nextLessons to 1');
+  const express = read('src/api/expressApp.ts');
+  assert.ok(
+    express.includes('dto.nextLessons = (Array.isArray(snapAny.nextLessons) ? snapAny.nextLessons : [])\n      .slice(0, 1)'),
+    'portal DTO trims nextLessons to 1'
+  );
+});
+
+check('NAME: portal name follows language en/de Latin, ar Arabic (Abdo 2026-12-10)', () => {
+  const snap = buildParentPortalSnapshotForStudent(
+    makeStudent({ name: 'طارق محمد', nameAr: 'طارق محمد', certificateName: 'Tarek Mohamed' }),
+    makeGroup(), [], [makeGroup()], []
+  );
+  assert.equal(snap.student.nameAr, 'طارق محمد');
+  assert.equal(snap.student.nameEn, 'Tarek Mohamed');
+  assert.equal(portalStudentDisplayName(snap.student, 'en'), 'Tarek Mohamed');
+  assert.equal(portalStudentDisplayName(snap.student, 'de'), 'Tarek Mohamed');
+  assert.equal(portalStudentDisplayName(snap.student, 'ar'), 'طارق محمد');
+  // Old snapshot fallback: only base name exists.
+  assert.equal(portalStudentDisplayName({ name: 'طارق محمد' }, 'en'), 'طارق محمد');
+  const page = read('src/pages/ParentPortalPage.tsx');
+  assert.ok(page.includes('portalStudentDisplayName(dto.student, uiLang)'), 'child card uses display name');
+  assert.ok(page.includes('portalStudentDisplayName(s, uiLang)'), 'picker uses display name');
+  const rules = read('firestore.rules');
+  assert.ok(rules.includes("!('nameEn' in data.student)"), 'rules allow optional nameEn');
 });
 
 // --- A2: earned certificates list (no download link) ----------------------

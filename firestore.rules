@@ -135,6 +135,8 @@ service cloud.firestore {
         && data.groupId is string && data.groupId.size() >= 1 && data.groupId.size() <= 128
         && data.student is map
         && data.student.name is string && data.student.name.size() >= 1 && data.student.name.size() <= 200
+        && (!('nameAr' in data.student) || (data.student.nameAr is string && data.student.nameAr.size() <= 200))
+        && (!('nameEn' in data.student) || (data.student.nameEn is string && data.student.nameEn.size() <= 200))
         && data.student.groupName is string && data.student.groupName.size() <= 200
         && data.openHomework is list && data.openHomework.size() <= 50
         && data.attendance is map

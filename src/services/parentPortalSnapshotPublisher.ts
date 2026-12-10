@@ -1245,6 +1245,18 @@ export function buildParentPortalSnapshotForStudent(
     groupId: student.groupId || 'ungrouped',
     student: {
       name: student.name || '',
+      // Abdo 2026-12-10: carry both names so the portal name follows
+      // the parent's language (en/de → Latin, ar → Arabic).
+      ...((student.displayNameAr || student.nameAr || '').trim()
+        ? { nameAr: (student.displayNameAr || student.nameAr || '').trim().slice(0, 200) }
+        : {}),
+      ...((student.displayNameEn || student.nameEn || student.certificateName || '').trim()
+        ? {
+            nameEn: (student.displayNameEn || student.nameEn || student.certificateName || '')
+              .trim()
+              .slice(0, 200)
+          }
+        : {}),
       groupName: group?.name || '',
       // Phase 1 (course identity): the student's grade (GradeLevel) travels
       // in the snapshot so the course-identity endpoint can return it

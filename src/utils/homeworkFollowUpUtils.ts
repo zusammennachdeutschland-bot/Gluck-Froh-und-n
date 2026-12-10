@@ -514,3 +514,20 @@ export function getHomeworkTrackingItemsByMode(
   const { normalFollowUps, onlineFollowUps } = buildSeparatedHomeworkTrackingLists(params);
   return mode === 'online' ? onlineFollowUps : normalFollowUps;
 }
+
+// Abdo (2026-12-10): homework follow-up list hides assignments older
+// than 8 days (display only — data is never deleted/deactivated).
+// Exactly 8 days old stays visible; missing/invalid createdAt stays
+// visible too (never hide on bad data).
+export const HOMEWORK_FOLLOWUP_MAX_AGE_DAYS = 8;
+
+export function isHomeworkAssignmentWithinFollowUpWindow(
+  assignment: { createdAt?: unknown } | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  const createdAt = assignment?.createdAt;
+  if (typeof createdAt !== 'string' || !createdAt) return true;
+  const createdMs = Date.parse(createdAt);
+  if (!Number.isFinite(createdMs)) return true;
+  return nowMs - createdMs <= HOMEWORK_FOLLOWUP_MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
+}

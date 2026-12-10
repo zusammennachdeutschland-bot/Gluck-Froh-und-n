@@ -1049,15 +1049,29 @@ check('PP-F4: a fully-paid cycle shows paid with no amount due', () => {
   assert.equal(snap.payment.amountDue, 0, 'a paid student never shows an amount due');
 });
 
-check('PP-F5: home shows all upcoming lessons (A1, sixth-pass W3 2026-12-07)', () => {
+check('PP-F5: home shows exactly ONE upcoming lesson (Abdo 2026-12-10)', () => {
   assert.ok(
-    !PAGE_SRC.includes('dto.nextLessons.slice(0, 1)'),
-    'home no longer slices nextLessons to the first lesson only'
+    PAGE_SRC.includes('dto.nextLessons.slice(0, 1)'),
+    'home slices nextLessons to the first lesson only'
   );
+  assert.ok(PAGE_SRC.includes("nextLessons: 'الحصة الجاية'"), 'Arabic heading is singular');
+  assert.ok(PAGE_SRC.includes("nextLessons: 'Nächste Stunde'"), 'German heading is singular');
+  assert.ok(PAGE_SRC.includes("nextLessons: 'Next Lesson'"), 'English heading is singular');
+});
+
+check('PP-HEAD: compact one-line header + segmented language (Abdo 2026-12-10)', () => {
+  assert.ok(PAGE_SRC.includes('className="pp-head-title"'), 'title block class exists');
+  assert.ok(PAGE_SRC.includes('.pp-head-title { flex:1 1 auto; min-width:0; }'), 'title block flexes');
   assert.ok(
-    PAGE_SRC.includes('? dto.nextLessons'),
-    'home renders the full nextLessons list (up to 3, as the DTO carries)'
+    PAGE_SRC.includes('.pp-head h1 { font-size:15px;') &&
+      PAGE_SRC.includes('white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }'),
+    'title is one line, no wrap'
   );
+  assert.ok(PAGE_SRC.includes('border-radius:999px; background:var(--pp-page); }'), 'segmented control shell');
+  assert.ok(PAGE_SRC.includes('min-width:40px; min-height:44px;'), 'language targets are 44px tall');
+  assert.ok(PAGE_SRC.includes('.pp-palbtn { width:44px; height:44px;'), 'accent button is a 44px target');
+  assert.ok(PAGE_SRC.includes('className="pp-paldot"'), 'accent dot inside the button');
+  assert.ok(PAGE_SRC.includes('<TeacherCrestLogo size="xs" />'), 'compact logo in header');
 });
 
 check('PP-F6: home order is level first and payment last', () => {

@@ -182,7 +182,10 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
       return { url: '', session: null, slotSession: null, status: 'missing' as const, shouldWarn: false, warningKey: null };
     }
     return resolveCanonicalZoomLinkStatus({
-      group: targetGroup?.id === effectiveGroupId ? targetGroup : null,
+      // Pass the actual group (by effective id) — passing null when ids
+      // differed hid onlinePlatform/meetLink from the resolver, so a Meet
+      // group fell through to its auto-created Zoom session (2026-12-10).
+      group: groups.find(g => g.id === effectiveGroupId) || targetGroup || null,
       groupId: effectiveGroupId,
       lesson: effectiveTargetLesson,
       groupWeeklySessions,
@@ -191,6 +194,7 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
     });
   }, [
     isOnline,
+    groups,
     targetGroup,
     effectiveGroupId,
     effectiveTargetLesson,

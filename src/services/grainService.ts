@@ -5882,11 +5882,22 @@ export async function syncGrainRecordingsIncrementally(options: {
     filter.title_search = options.titleSearch.trim().slice(0, 200);
   }
 
-  // Incremental cutoff timestamp (12h overlap before lastSuccessfulSyncAt) checked client-side on newest-first results
+  // Incremental window (Abdo 2026-12-10: yesterday's online lessons
+  // missing from the library): 7-day overlap before lastSuccessfulSyncAt,
+  // sent to Grain as after_datetime. The old code fetched the UNFILTERED
+  // list capped at 2 pages and only used the cutoff to stop paging —
+  // assuming newest-first order — so recent recordings could never be
+  // fetched at all, yet lastSuccessfulSyncAt still advanced. A server
+  // filter makes the window order-independent; dedupe by id makes the
+  // overlap harmless, and 7 days covers Grain processing delays.
   const incrementalCutoffMs =
     !options.afterDatetime && !options.beforeDatetime && !options.titleSearch && meta.lastSuccessfulSyncAt
-      ? Date.parse(meta.lastSuccessfulSyncAt) - 12 * 60 * 60 * 1000
+      ? Date.parse(meta.lastSuccessfulSyncAt) - 7 * 24 * 60 * 60 * 1000
       : NaN;
+  if (Number.isFinite(incrementalCutoffMs)) {
+    const formattedAfter = formatGrainIso8601Timestamp(new Date(incrementalCutoffMs).toISOString());
+    if (formattedAfter) filter.after_datetime = formattedAfter;
+  }
 
   const maxPages = Math.min(5, Math.max(1, options.maxPages || 3));
   let cursor: string | undefined = undefined;
@@ -5949,9 +5960,19 @@ export async function syncGrainRecordingsIncrementally(options: {
     fetchedRaw.push(...pageItems);
 
     if (Number.isFinite(incrementalCutoffMs) && pageItems.length > 0) {
-      const lastItem = pageItems[pageItems.length - 1];
-      const lastStartMs = Date.parse(String(lastItem?.start_datetime || ''));
-      if (Number.isFinite(lastStartMs) && lastStartMs < incrementalCutoffMs) {
+      // Order-safe stop: only when the page is newest-first AND its last
+      // (oldest) item is already before the cutoff. An oldest-first page
+      // must never stop paging before reaching the newest recordings.
+      const firstStartMs = Date.parse(String(pageItems[0]?.start_datetime || ''));
+      const lastStartMs = Date.parse(
+        String(pageItems[pageItems.length - 1]?.start_datetime || '')
+      );
+      if (
+        Number.isFinite(firstStartMs) &&
+        Number.isFinite(lastStartMs) &&
+        firstStartMs >= lastStartMs &&
+        lastStartMs < incrementalCutoffMs
+      ) {
         break;
       }
     }
@@ -6178,8 +6199,8 @@ export async function syncGrainRecordingsIncrementally(options: {
     // Non-fatal match trace persistence
   }
 
-  const mergedList = autoApplied.recordings.sort((a, b) =>
-    (b.startDatetime || '').localeCompare(a.startDatetime || '')
+  const mergedList = autoApplied.recordings.sort(
+    (a, b) => (Date.parse(b.startDatetime || '') || 0) - (Date.parse(a.startDatetime || '') || 0)
   );
 
   saveDiscoveredGrainRecordings(mergedList);

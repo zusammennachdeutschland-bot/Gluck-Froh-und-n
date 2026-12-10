@@ -1739,6 +1739,12 @@ app.post('/api/parent/resolve', async (req, res) => {
         students.push({
           studentId: id,
           name: String(snap?.student?.name || ''),
+          ...(String((snap as any)?.student?.nameAr || '').trim()
+            ? { nameAr: String((snap as any).student.nameAr).trim().slice(0, 200) }
+            : {}),
+          ...(String((snap as any)?.student?.nameEn || '').trim()
+            ? { nameEn: String((snap as any).student.nameEn).trim().slice(0, 200) }
+            : {}),
           groupName: String(snap?.student?.groupName || ''),
           // A10 (sixth-pass 2026-12-07): avatar for the child picker —
           // http(s) only, re-checked here (the snapshot already filters,
@@ -2442,6 +2448,12 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     const snapAvatar = String((snapshot as any).student?.avatarUrl || '').trim();
     dto.student = {
       name: String(snapshot.student?.name || ''),
+      ...(String((snapshot as any).student?.nameAr || '').trim()
+        ? { nameAr: String((snapshot as any).student.nameAr).trim().slice(0, 200) }
+        : {}),
+      ...(String((snapshot as any).student?.nameEn || '').trim()
+        ? { nameEn: String((snapshot as any).student.nameEn).trim().slice(0, 200) }
+        : {}),
       groupName: String(snapshot.student?.groupName || ''),
       ...(snapGrade ? { grade: snapGrade } : {}),
       ...(snapAvatar && /^https?:\/\//i.test(snapAvatar) ? { avatarUrl: snapAvatar } : {})
@@ -2571,8 +2583,10 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
             title: String(l.title || '')
           }
         : null;
+    // Abdo (2026-12-10): portal shows exactly one upcoming lesson.
+    // (Snapshot keeps up to 3 for MCP; the portal DTO trims to 1.)
     dto.nextLessons = (Array.isArray(snapAny.nextLessons) ? snapAny.nextLessons : [])
-      .slice(0, 3)
+      .slice(0, 1)
       .map(cleanLesson)
       .filter(Boolean) as ParentPortalDto['nextLessons'];
     if ((!dto.nextLessons || dto.nextLessons.length === 0) && dto.nextLesson) {
