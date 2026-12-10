@@ -89,6 +89,9 @@ export interface ProviderMirror {
   /** Dailymotion only: the k-prefixed private id (also the id in url). */
   privateId?: string;
   playlistTitle?: string;
+  /** YouTube only: the group's playlist id (runner-written since
+   * 2026-12-10) so the parent report can link the playlist. */
+  playlistId?: string;
   status?: string;
 }
 
@@ -279,6 +282,9 @@ export function parseRecordingMirrorDoc(
       ...(typeof d.playlistTitle === 'string' && d.playlistTitle.trim()
         ? { playlistTitle: d.playlistTitle.trim() }
         : {}),
+      ...(typeof d.playlistId === 'string' && d.playlistId.trim()
+        ? { playlistId: d.playlistId.trim() }
+        : {}),
       status: 'complete'
     };
   }
@@ -400,6 +406,9 @@ function toProviderMirror(raw: Record<string, unknown>): ProviderMirror {
       : {}),
     ...(typeof raw.playlistTitle === 'string' && raw.playlistTitle.trim()
       ? { playlistTitle: raw.playlistTitle.trim() }
+      : {}),
+    ...(typeof raw.playlistId === 'string' && raw.playlistId.trim()
+      ? { playlistId: raw.playlistId.trim() }
       : {}),
     ...(typeof raw.status === 'string' && raw.status.trim()
       ? { status: raw.status.trim() }
@@ -734,6 +743,61 @@ export function resolveMirrorPrimaryProvider(
  * non-empty input. Default primary is 'youtube' (mirror_settings
  * default — see DEFAULT_MIRROR_PROVIDER in mirrorSettings.ts).
  */
+/** True for a Zoom meeting JOIN url (never a recording link). */
+export function isZoomJoinUrl(url: string): boolean {
+  return /^https:\/\/([\w-]+\.)?zoom(gov)?\.us\/(j|my|w)\//i.test(String(url || '').trim());
+}
+
+/** Group YouTube playlist URL from the first mirror carrying a
+ * runner-written playlistId; '' when none is stored (never invented). */
+export function resolveYoutubePlaylistUrl(
+  mirrors: ReadonlyMap<string, RecordingMirror> | null | undefined,
+  grainRecordingIds: readonly (string | null | undefined)[]
+): string {
+  if (!mirrors) return '';
+  for (const id of grainRecordingIds || []) {
+    const key = String(id || '').trim();
+    if (!key) continue;
+    const pid = mirrors.get(key)?.providers?.youtube?.playlistId?.trim() || '';
+    if (/^[A-Za-z0-9_-]{10,}$/.test(pid)) {
+      return `https://www.youtube.com/playlist?list=${pid}`;
+    }
+  }
+  return '';
+}
+
+/** Emoji channel lines for the parent report (Abdo 2026-12-10:
+ * Telegram + YouTube in the report, with emojis). Only validated
+ * t.me / youtube URLs are emitted; missing links are omitted. */
+export function formatReportChannelLinks(args: {
+  telegramUrl?: string | null;
+  youtubeUrl?: string | null;
+  lang: 'ar' | 'en' | 'de';
+}): string {
+  const tg = String(args.telegramUrl || '').trim();
+  const yt = String(args.youtubeUrl || '').trim();
+  const lines: string[] = [];
+  if (/^https:\/\/t\.me\//i.test(tg)) {
+    lines.push(
+      args.lang === 'en'
+        ? `✈️ Telegram channel: ${tg}`
+        : args.lang === 'de'
+          ? `✈️ Telegram-Kanal: ${tg}`
+          : `✈️ قناة التيليجرام: ${tg}`
+    );
+  }
+  if (/^https:\/\/(www\.)?youtube\.com\//i.test(yt)) {
+    lines.push(
+      args.lang === 'en'
+        ? `▶️ YouTube channel: ${yt}`
+        : args.lang === 'de'
+          ? `▶️ YouTube-Kanal: ${yt}`
+          : `▶️ قناة اليوتيوب: ${yt}`
+    );
+  }
+  return lines.length ? `\n\n${lines.join('\n')}` : '';
+}
+
 export function resolveRecordingUrlWithMirror(args: {
   currentUrl: string;
   grainRecordingUrl?: string | null;
@@ -741,8 +805,25 @@ export function resolveRecordingUrlWithMirror(args: {
   mirrors?: ReadonlyMap<string, RecordingMirror> | null;
   primaryProvider?: 'youtube' | 'dailymotion';
 }): string {
-  const current = String(args.currentUrl || '').trim();
-  if (!current) return '';
+  let current = String(args.currentUrl || '').trim();
+  // 2026-12-10 (Abdo: recognized Grain recording missing from the sent
+  // report): an empty field — or a Zoom JOIN url sitting in the
+  // recording field — must not hide the recognized Grain recording.
+  // Fall back to this slot's stored Grain URL; the mirror swap below
+  // then applies as usual. A teacher-typed recording link is untouched.
+  const storedGrain = String(args.grainRecordingUrl || '').trim();
+  if ((!current || isZoomJoinUrl(current)) && storedGrain) current = storedGrain;
+  if (!current) {
+    // No field value and no stored Grain URL: a complete mirror for
+    // this recording id is still the recording — surface it.
+    const gid = String(args.grainRecordingId || '').trim();
+    const m = gid && args.mirrors ? args.mirrors.get(gid) : undefined;
+    if (m) {
+      const urls = getCompleteProviderUrls(m);
+      return urls.youtube || urls.dailymotion || urls.telegram || '';
+    }
+    return '';
+  }
   const grainId = String(args.grainRecordingId || '').trim();
   if (!grainId || !args.mirrors) return current;
   const mirror = args.mirrors.get(grainId);

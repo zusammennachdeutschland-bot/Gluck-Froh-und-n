@@ -270,6 +270,9 @@ check('missing grain id / empty URL fall back safely', () => {
     }),
     GRAIN_P1
   );
+  // 2026-12-10: empty field + recognized Grain recording must surface
+  // the recording (its complete mirror) in the sent report — the old
+  // '' pin was exactly Abdo's "recognized but not in the report" bug.
   assert.equal(
     resolveRecordingUrlWithMirror({
       currentUrl: '',
@@ -277,7 +280,7 @@ check('missing grain id / empty URL fall back safely', () => {
       grainRecordingId: 'rec_p1',
       mirrors: mirrorsP1
     }),
-    ''
+    'https://www.youtube.com/watch?v=AAAAAAAAAAA'
   );
 });
 

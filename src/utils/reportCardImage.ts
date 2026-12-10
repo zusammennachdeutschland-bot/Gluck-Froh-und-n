@@ -1,0 +1,279 @@
+/**
+ * Report summary-card image (Abdo 2026-12-10, v2 dark navy + gold).
+ * Pure data mapping + SVG builder (unit-tested); PNG rendering uses
+ * the platform Image/canvas only — no new dependencies. The text
+ * report is unchanged; the image is shared as a file alongside it.
+ */
+export interface ReportCardWord { article: string; word: string }
+export interface ReportCardData {
+  title: string;
+  dateLabel: string;
+  gradeLabel: string;
+  modeLabel: string;
+  topic: string;
+  words: ReportCardWord[];
+  homework: string;
+  attendanceLabel: string;
+  homeworkPctLabel: string;
+  stars: number; // 0..5, 0 = hide
+  ratingLabel: string;
+}
+
+const clean = (v: unknown): string => String(v ?? '').replace(/\s+/g, ' ').trim();
+
+export function buildReportCardData(input: {
+  title: string;
+  dateLabel?: string;
+  grade?: string | number | null;
+  isOnline: boolean;
+  topic?: string;
+  words?: Array<{ article?: string; german?: string; word?: string }>;
+  homework?: string;
+  presentCount?: number;
+  totalCount?: number;
+  homeworkDoneCount?: number;
+  homeworkTotalCount?: number;
+  /** Average skill score 0..10 when available. */
+  averageScore10?: number | null;
+}): ReportCardData {
+  const words = (input.words || [])
+    .map((w) => ({ article: clean(w.article).toLowerCase(), word: clean(w.german || w.word) }))
+    .filter((w) => w.word)
+    .slice(0, 6);
+  const total = input.totalCount ?? 0;
+  const hwTotal = input.homeworkTotalCount ?? 0;
+  const score = typeof input.averageScore10 === 'number' && Number.isFinite(input.averageScore10)
+    ? Math.max(0, Math.min(10, input.averageScore10))
+    : null;
+  const stars = score === null ? 0 : Math.max(1, Math.min(5, Math.round(score / 2)));
+  return {
+    title: clean(input.title) || 'مجموعة اللغة الألمانية',
+    dateLabel: clean(input.dateLabel),
+    gradeLabel: input.grade === null || input.grade === undefined || clean(input.grade) === ''
+      ? ''
+      : `Grade ${clean(input.grade).replace(/^grade\s*/i, '')}`,
+    modeLabel: input.isOnline ? 'أونلاين' : 'حضوري',
+    topic: clean(input.topic),
+    words,
+    homework: clean(input.homework),
+    attendanceLabel: total > 0 ? `${input.presentCount ?? 0} / ${total}` : '',
+    homeworkPctLabel: hwTotal > 0
+      ? `${Math.round(((input.homeworkDoneCount ?? 0) / hwTotal) * 100)}%`
+      : '',
+    stars,
+    ratingLabel: stars >= 5 ? 'ممتاز' : stars === 4 ? 'جيد جداً' : stars === 3 ? 'جيد' : stars > 0 ? 'يحتاج متابعة' : ''
+  };
+}
+
+const esc = (s: string): string =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/** Naive word wrap by character budget (mixed ar/de text). */
+export function wrapCardText(text: string, maxChars: number, maxLines: number): string[] {
+  const words = clean(text).split(' ').filter(Boolean);
+  const lines: string[] = [];
+  let line = '';
+  for (const w of words) {
+    if (line && (line + ' ' + w).length > maxChars) {
+      lines.push(line);
+      line = w;
+      if (lines.length === maxLines) break;
+    } else {
+      line = line ? `${line} ${w}` : w;
+    }
+  }
+  if (line && lines.length < maxLines) lines.push(line);
+  if (lines.length === maxLines && words.join(' ').length > lines.join(' ').length) {
+    lines[maxLines - 1] = `${lines[maxLines - 1].replace(/…?$/, '')}…`;
+  }
+  return lines;
+}
+
+const ARTICLE_COLOR: Record<string, string> = { der: '#2563eb', die: '#e11d48', das: '#059669' };
+
+export const REPORT_CARD_FONT_FAMILY = "'Cairo', 'Alexandria', 'Noto Sans Arabic', system-ui, 'Segoe UI', Tahoma, Arial, sans-serif";
+
+export function buildReportCardSvg(data: ReportCardData, logoDataUrl?: string, fontCss?: string): string {
+  const W = 1080;
+  const H = 1350;
+  const chips = [data.dateLabel, data.gradeLabel, data.modeLabel].filter(Boolean);
+  let chipX = W - 70;
+  const chipSvg = chips.map((c) => {
+    const w = Math.max(140, c.length * 23 + 44);
+    chipX -= w;
+    const x = chipX;
+    chipX -= 18;
+    return `<g><rect x="${x}" y="292" width="${w}" height="58" rx="31" fill="none" stroke="#c9a227" stroke-width="2"/><text x="${x + w / 2}" y="331" text-anchor="middle" font-size="27" fill="#f5f0e1">${esc(c)}</text></g>`;
+  }).join('');
+  const titleLines = wrapCardText(data.title, 40, 2);
+  const topicLines = data.topic ? wrapCardText(data.topic, 30, 3) : [];
+  const hwLines = data.homework ? wrapCardText(data.homework, 38, 3) : [];
+  let y = 438;
+  const titleSvg = titleLines.map((l) => {
+    const t = `<text x="${W / 2}" y="${y}" text-anchor="middle" font-size="42" font-weight="700" fill="#ffffff">${esc(l)}</text>`;
+    y += 52;
+    return t;
+  }).join('');
+  const cardY = y + 6;
+  let cy = cardY + 72;
+  let body = '';
+  if (topicLines.length) {
+    body += `<circle cx="930" cy="${cy - 16}" r="34" fill="#7c3aed"/><text x="880" y="${cy}" text-anchor="end" font-size="42" font-weight="700" fill="#141b34">اللي اتشرح النهاردة</text>`;
+    cy += 58;
+    for (const l of topicLines) {
+      body += `<text x="880" y="${cy}" text-anchor="end" font-size="44" font-weight="700" fill="#141b34">${esc(l)}</text>`;
+      cy += 50;
+    }
+  }
+  if (data.words.length) {
+    cy += 8;
+    let wx = 880;
+    for (const w of data.words.slice(0, 3)) {
+      const label = `${w.article ? `${w.article} ` : ''}${w.word}`;
+      const wdt = label.length * 22 + 84;
+      wx -= wdt;
+      const color = ARTICLE_COLOR[w.article] || '#64748b';
+      body += `<g><rect x="${wx}" y="${cy - 44}" width="${wdt}" height="62" rx="31" fill="#ffffff" stroke="${color}" stroke-width="2"/><circle cx="${wx + wdt - 34}" cy="${cy - 13}" r="13" fill="${color}"/><text x="${wx + (wdt - 56) / 2}" y="${cy}" text-anchor="middle" font-size="32" font-weight="700" fill="#141b34">${esc(label)}</text></g>`;
+      wx -= 18;
+      if (wx < 260) break;
+    }
+    cy += 52;
+  }
+  if (hwLines.length) {
+    body += `<line x1="150" y1="${cy}" x2="930" y2="${cy}" stroke="#e2d9c4" stroke-width="2"/>`;
+    cy += 64;
+    body += `<circle cx="930" cy="${cy - 16}" r="34" fill="#0d9488"/><text x="880" y="${cy}" text-anchor="end" font-size="42" font-weight="700" fill="#141b34">الواجب</text>`;
+    cy += 54;
+    for (const l of hwLines) {
+      body += `<text x="880" y="${cy}" text-anchor="end" font-size="38" fill="#141b34">${esc(l)}</text>`;
+      cy += 46;
+    }
+  }
+  const stats: Array<[string, string, string]> = [];
+  if (data.stars > 0) {
+    stats.push(['تقييم الحصة', '★★★★★'.slice(0, data.stars) + '☆☆☆☆☆'.slice(0, 5 - data.stars), data.ratingLabel]);
+  }
+  if (data.attendanceLabel) stats.push(['الحضور', data.attendanceLabel, 'حاضر']);
+  if (data.homeworkPctLabel) stats.push(['إنجاز الواجب', data.homeworkPctLabel, 'مكتمل']);
+  let statsSvg = '';
+  if (stats.length) {
+    cy += 20;
+    body += `<line x1="150" y1="${cy}" x2="930" y2="${cy}" stroke="#e2d9c4" stroke-width="2"/>`;
+    cy += 50;
+    const colW = 780 / stats.length;
+    statsSvg = stats.map(([label, value, sub], i) => {
+      const cx = 930 - colW * i - colW / 2;
+      const color = label === 'الحضور' ? '#059669' : label === 'إنجاز الواجب' ? '#2563eb' : '#d97706';
+      return `<text x="${cx}" y="${cy}" text-anchor="middle" font-size="30" fill="#64748b">${esc(label)}</text>` +
+        `<text x="${cx}" y="${cy + 58}" text-anchor="middle" font-size="46" font-weight="800" fill="${color}">${esc(value)}</text>` +
+        (sub ? `<text x="${cx}" y="${cy + 104}" text-anchor="middle" font-size="30" fill="#059669">${esc(sub)}</text>` : '');
+    }).join('');
+    cy += 112;
+  }
+  const cardH = Math.max(320, cy - cardY + 30);
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="${REPORT_CARD_FONT_FAMILY}">${fontCss ? `<style>${fontCss}</style>` : ''}
+<rect width="${W}" height="${H}" fill="#0b1026"/>
+<rect x="26" y="26" width="${W - 52}" height="${H - 52}" rx="44" fill="none" stroke="#c9a227" stroke-width="3"/>
+${logoDataUrl ? `<clipPath id="logoClip"><circle cx="880" cy="170" r="108"/></clipPath><image href="${logoDataUrl}" x="772" y="62" width="216" height="216" clip-path="url(#logoClip)"/><circle cx="880" cy="170" r="108" fill="none" stroke="#c9a227" stroke-width="4"/>` : ''}
+<text x="730" y="168" text-anchor="end" font-size="88" font-weight="800" fill="#ffffff">تقرير الحصة</text>
+<text x="730" y="228" text-anchor="end" font-size="34" letter-spacing="4" fill="#e7c65a">HERR ABDUL-RAHMAN</text>
+<line x1="330" y1="256" x2="730" y2="256" stroke="#c9a227" stroke-width="3"/><circle cx="330" cy="256" r="8" fill="#e11d48"/>
+${chipSvg}
+${titleSvg}
+<rect x="70" y="${cardY}" width="940" height="${cardH}" rx="40" fill="#faf7ef"/>
+<rect x="70" y="${cardY}" width="940" height="12" rx="6" fill="#c9a227"/>
+${body}${statsSvg}
+<text x="1010" y="${H - 150}" text-anchor="end" font-size="32" fill="#f5f0e1">التسجيل واللينكات في رسالة التقرير</text>
+<g font-size="30" font-weight="700"><rect x="70" y="${H - 122}" width="250" height="64" rx="32" fill="none" stroke="#38bdf8" stroke-width="2"/><text x="195" y="${H - 80}" text-anchor="middle" fill="#ffffff">✈ Telegram</text><rect x="340" y="${H - 122}" width="250" height="64" rx="32" fill="none" stroke="#ef4444" stroke-width="2"/><text x="465" y="${H - 80}" text-anchor="middle" fill="#ffffff">▶ YouTube</text><rect x="610" y="${H - 122}" width="220" height="64" rx="32" fill="none" stroke="#a78bfa" stroke-width="2"/><text x="720" y="${H - 80}" text-anchor="middle" fill="#ffffff">🎥 Grain</text></g>
+</svg>`;
+}
+
+let fontCssPromise: Promise<string> | null = null;
+
+/**
+ * Cairo is already loaded by the app (index.html), but an SVG drawn
+ * through <img> is isolated from document fonts, so embed the arabic
+ * subsets as data URLs. Best-effort with a short timeout: offline
+ * falls back to the system Arabic font, never blocks the report.
+ */
+export function loadReportCardFontCss(): Promise<string> {
+  if (!fontCssPromise) {
+    fontCssPromise = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      try {
+        const cssRes = await fetch(
+          'https://fonts.googleapis.com/css2?family=Cairo:wght@400;700;800&display=swap',
+          { signal: controller.signal }
+        );
+        if (!cssRes.ok) return '';
+        const css = await cssRes.text();
+        const blocks = css.match(/\/\* arabic \*\/\s*@font-face \{[^}]+\}/g)
+          || css.match(/@font-face \{[^}]+\}/g) || [];
+        const embedded: string[] = [];
+        for (const block of blocks.slice(0, 3)) {
+          const url = block.match(/url\((https:[^)]+)\)/)?.[1];
+          const weight = block.match(/font-weight:\s*(\d+)/)?.[1] || '400';
+          if (!url) continue;
+          const fontRes = await fetch(url, { signal: controller.signal });
+          if (!fontRes.ok) continue;
+          const buf = new Uint8Array(await fontRes.arrayBuffer());
+          let binary = '';
+          for (let i = 0; i < buf.length; i += 0x8000) {
+            binary += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+          }
+          const format = url.endsWith('.woff2') ? 'woff2' : 'truetype';
+          embedded.push(
+            `@font-face{font-family:'Cairo';font-style:normal;font-weight:${weight};` +
+            `src:url(data:font/${format};base64,${btoa(binary)}) format('${format}');}`
+          );
+        }
+        return embedded.join('');
+      } catch {
+        return '';
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+  }
+  return fontCssPromise;
+}
+
+/** Render the card to a PNG data URL (browser/Android WebView). */
+export async function renderReportCardPng(data: ReportCardData): Promise<string> {
+  let logoDataUrl = '';
+  try {
+    const base = (import.meta as any).env?.BASE_URL || '/';
+    const res = await fetch(`${base}assets/brand/teacher-crest-logo.png`);
+    if (res.ok) {
+      const blob = await res.blob();
+      logoDataUrl = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(blob);
+      });
+    }
+  } catch { /* logo optional */ }
+  try { await document.fonts?.load("700 40px Cairo"); } catch { /* embedded css below */ }
+  const fontCss = await loadReportCardFontCss();
+  const svg = buildReportCardSvg(data, logoDataUrl || undefined, fontCss || undefined);
+  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = url;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = 1080;
+    canvas.height = 1350;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('canvas unavailable');
+    ctx.drawImage(img, 0, 0, 1080, 1350);
+    return canvas.toDataURL('image/png');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}

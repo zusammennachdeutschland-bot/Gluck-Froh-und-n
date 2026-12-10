@@ -1066,7 +1066,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
           weeklySessions: groupWeeklySessions || [],
           zoomMeetingHistory: zoomMeetingHistory || [],
           ...(afterDatetime ? { afterDatetime } : {}),
-          maxPages: 5,
+          maxPages: 20,
           onUpdateLesson: updateLesson
         });
         if (!result.success) {
@@ -1126,7 +1126,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
   );
 
   // Idea 1 — "Import from date": re-fetch recordings from the chosen date
-  // onward (afterDatetime filter, full 5-page sweep) to recover recordings
+  // onward (afterDatetime filter, full 20-page sweep) to recover recordings
   // missed by paging / the incremental since-last-sync cutoff.
   const handleImportFromDate = useCallback(() => {
     if (!importFromDate) return;

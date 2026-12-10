@@ -312,7 +312,7 @@ function log(...args) {
  * `timestamps` may carry Firestore server-timestamp sentinels at runtime
  * (default: ISO strings, so the shape stays unit-testable).
  */
-export function buildMirrorDoc({ ownerUid, recording, youtubeVideoId, part, playlistTitle, status = 'complete', timestamps = undefined, processingAttempts = undefined }) {
+export function buildMirrorDoc({ ownerUid, recording, youtubeVideoId, part, playlistTitle, playlistId = undefined, status = 'complete', timestamps = undefined, processingAttempts = undefined }) {
   const now = new Date().toISOString();
   const url = `https://www.youtube.com/watch?v=${youtubeVideoId}`;
   return {
@@ -326,6 +326,7 @@ export function buildMirrorDoc({ ownerUid, recording, youtubeVideoId, part, play
     grainTitle: stripMirrorTitleSuffix(recording.grainTitle || recording.title || ''),
     part,
     playlistTitle: playlistTitle || '',
+    ...(playlistId ? { playlistId } : {}),
     startDatetime: recording.startDatetime || '',
     durationSeconds: recording.durationSeconds || 0,
     mediaType: recording.mediaType || 'video',
@@ -335,6 +336,7 @@ export function buildMirrorDoc({ ownerUid, recording, youtubeVideoId, part, play
         videoId: youtubeVideoId,
         url,
         playlistTitle: playlistTitle || '',
+        ...(playlistId ? { playlistId } : {}),
         status,
         ...(typeof processingAttempts === 'number' ? { processingAttempts } : {}),
         createdAt: timestamps?.createdAt ?? now,
@@ -347,14 +349,16 @@ export function buildMirrorDoc({ ownerUid, recording, youtubeVideoId, part, play
 }
 
 /** Partial update that promotes an 'uploaded' mirror to 'complete' (nested + legacy flat). */
-export function buildMirrorCompletionUpdate({ playlistTitle, updatedAt }) {
+export function buildMirrorCompletionUpdate({ playlistTitle, playlistId = undefined, updatedAt }) {
   return {
     status: 'complete',
     playlistTitle: playlistTitle || '',
+    ...(playlistId ? { playlistId } : {}),
     providers: {
       youtube: {
         status: 'complete',
-        playlistTitle: playlistTitle || ''
+        playlistTitle: playlistTitle || '',
+        ...(playlistId ? { playlistId } : {})
       }
     },
     updatedAt: updatedAt ?? new Date().toISOString()
@@ -1055,12 +1059,14 @@ export async function addVideoToPlaylist(youtube, playlistId, videoId) {
 /**
  * Ensure a processed video sits in its group's playlist. Creates the
  * playlist when missing; skips when the video is already there.
- * Returns { added, alreadyPresent, skipped } — never any ids.
+ * Returns { added, alreadyPresent, skipped, playlistId } — the
+ * playlistId is stored on the mirror doc so the parent report can
+ * link the group's YouTube playlist (2026-12-10); never logged.
  */
 export async function ensureVideoInPlaylist(youtube, groupName, videoId, cache = new Map()) {
   if (!groupName) {
     log('No group name parsed from Grain title — skipping playlist step');
-    return { added: false, alreadyPresent: false, skipped: true };
+    return { added: false, alreadyPresent: false, skipped: true, playlistId: '' };
   }
   let playlistId = await resolvePlaylistId(youtube, groupName, cache);
   let justCreated = false;
@@ -1075,10 +1081,10 @@ export async function ensureVideoInPlaylist(youtube, groupName, videoId, cache =
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
       if (await isVideoInPlaylist(youtube, playlistId, videoId)) {
-        return { added: false, alreadyPresent: true, skipped: false };
+        return { added: false, alreadyPresent: true, skipped: false, playlistId };
       }
       await addVideoToPlaylist(youtube, playlistId, videoId);
-      return { added: true, alreadyPresent: false, skipped: false };
+      return { added: true, alreadyPresent: false, skipped: false, playlistId };
     } catch (err) {
       if (justCreated && isPlaylistNotFoundError(err) && attempt < attempts) {
         log(
@@ -1195,6 +1201,22 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
         continue;
       }
       if (isCompleteMirror(mirror)) {
+        // Backfill playlistId (2026-12-10) so the parent report can
+        // link the group's YouTube playlist for older mirrors too.
+        if (!mirror?.providers?.youtube?.playlistId && !mirror?.playlistId && rec.groupName) {
+          try {
+            const pid = await resolvePlaylistId(youtube, rec.groupName, playlistCache);
+            if (pid) {
+              await writeMirror(db, rec.id, buildMirrorCompletionUpdate({
+                playlistTitle: rec.groupName,
+                playlistId: pid,
+                updatedAt: FieldValue.serverTimestamp()
+              }));
+            }
+          } catch (err) {
+            log(`WARNING: playlistId backfill failed for ${rec.id}: ${sanitizeLogText(err.message)}`);
+          }
+        }
         log(`Skipping ${rec.id} ("${rec.title}" part ${rec.part}) — mirror already complete`);
         skippedMirrored++;
         outcomes[rec.id] = 'already-complete';
@@ -1361,6 +1383,7 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
         rec.id,
         buildMirrorCompletionUpdate({
           playlistTitle: rec.groupName,
+          playlistId: pl.playlistId,
           updatedAt: FieldValue.serverTimestamp()
         })
       );

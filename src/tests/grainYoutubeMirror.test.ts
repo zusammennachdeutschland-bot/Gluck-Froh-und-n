@@ -304,7 +304,7 @@ async function runGrainYoutubeMirrorTests(): Promise<void> {
   // Proven by test #10: create succeeds, the very next playlistItems call 404s.
   const raceYoutube = makeFakeYoutube([Object.assign(new Error('playlist not found'), notFoundErr)]);
   const raceResult = await ensureVideoInPlaylist(raceYoutube as never, 'Nour und Linda', 'VID-TEST');
-  assert.deepEqual(raceResult, { added: true, alreadyPresent: false, skipped: false });
+  assert.deepEqual(raceResult, { added: true, alreadyPresent: false, skipped: false, playlistId: 'PL-TEST' });
   assert.equal(raceYoutube.calls.list(), 2, 'the 404 must be retried once, then succeed');
   // A non-404 error must throw immediately, with no retry wait.
   const forbiddenYoutube = makeFakeYoutube([Object.assign(new Error('forbidden'), { code: 403 })]);

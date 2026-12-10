@@ -5899,7 +5899,12 @@ export async function syncGrainRecordingsIncrementally(options: {
     if (formattedAfter) filter.after_datetime = formattedAfter;
   }
 
-  const maxPages = Math.min(5, Math.max(1, options.maxPages || 3));
+  // Grain lists oldest-first within the filtered window, so the newest
+  // recording sits on the LAST page. The old 3-page default (5 cap) could
+  // stop before reaching today once the 7-day window held more than
+  // 3 pages of recordings — the report then never saw its link. Page
+  // until the cursor is exhausted, bounded at 20 pages.
+  const maxPages = Math.min(20, Math.max(1, options.maxPages || 20));
   let cursor: string | undefined = undefined;
   let useMinimalPayloadFallback = false;
   const fetchedRaw: any[] = [];
@@ -7121,8 +7126,14 @@ export function buildMultiLessonParentReportData(options: {
         ''
     ).trim() || undefined;
 
-    const rawLink1 = (lesson.recordingLink || lesson.report?.recordingLink || lesson.grainMeta?.recordingUrl || '').trim();
-    const rawLink2 = (lesson.recordingLink2 || lesson.report?.recordingLink2 || lesson.grainMeta?.recordingUrlPart2 || '').trim();
+    // A Zoom JOIN url in the recording field must not hide the
+    // recognized Grain recording (2026-12-10).
+    const pickRecordingCandidate = (candidates: (string | undefined)[]): string => {
+      const cleaned = candidates.map((c) => String(c || '').trim()).filter(Boolean);
+      return cleaned.find((c) => !normalizeZoomMeetingUrl(c)) || cleaned[0] || '';
+    };
+    const rawLink1 = pickRecordingCandidate([lesson.recordingLink, lesson.report?.recordingLink, lesson.grainMeta?.recordingUrl, lesson.report?.grainMeta?.recordingUrl]);
+    const rawLink2 = pickRecordingCandidate([lesson.recordingLink2, lesson.report?.recordingLink2, lesson.grainMeta?.recordingUrlPart2, lesson.report?.grainMeta?.recordingUrlPart2]);
 
     let verifiedUrl1: string | undefined;
     let verifiedUrl2: string | undefined;

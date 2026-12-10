@@ -219,6 +219,26 @@ export function sanitizeStoredZoomMeetingLink(
   return { zoomLink: '', recordingLink: recording, recordingLink2: recording2, overflowGrainUrl: zoom };
 }
 
+// Grain link adoption (Abdo 2026-12-10: lesson recognized Teil 1+2 with
+// extracted content, but the report showed no Grain link): when matching
+// lands on the lesson while the report form is already open (background
+// fetch / panel sync), the form state must adopt the matched Grain URL.
+// Adopt only into an empty field, a placeholder, or a Zoom JOIN url sitting
+// in the recording field (not a recording link) — a teacher-typed recording
+// link (Grain/YouTube/Drive) is never overwritten.
+export function resolveReportRecordingLinkAdoption(
+  current: string | undefined | null,
+  external: string | undefined | null
+): string | null {
+  const ext = (external || '').trim();
+  if (!ext || !isGrainRecordingUrl(ext) || isPlaceholderGrainRecordingUrl(ext)) return null;
+  const cur = (current || '').trim();
+  if (cur === ext) return null;
+  const curIsZoomJoin = /^https?:\/\/([a-z0-9-]+\.)?zoom\.us\/j\//i.test(cur);
+  if (!cur || curIsZoomJoin || isPlaceholderGrainRecordingUrl(cur)) return ext;
+  return null;
+}
+
 // X-P2-15 — what saving the "previous homework" field stores. An explicitly
 // cleared field saves empty (undefined): it must NOT fall back to the
 // auto-detected value, or clearing a wrong fill can never stick. A field the
@@ -805,6 +825,44 @@ export const LessonControlModal: React.FC = () => {
       checkDraft();
     }
   }, [selectedLesson?.id]);
+
+  // Adopt matched Grain links into the open form (2026-12-10): matching can
+  // land on the lesson after the form initialized (background fetch, panel
+  // sync, picker retry) — grainMeta/recordingLink then carry Teil 1+2 while
+  // the form fields stayed empty or held the Zoom join URL.
+  useEffect(() => {
+    if (!selectedLesson || initializedLessonId !== selectedLesson.id) return;
+    const ext1 =
+      selectedLesson.recordingLink ||
+      selectedLesson.report?.recordingLink ||
+      selectedLesson.grainMeta?.recordingUrl ||
+      selectedLesson.report?.grainMeta?.recordingUrl;
+    const adopt1 = resolveReportRecordingLinkAdoption(lessonRecordingLink, ext1);
+    if (adopt1) setLessonRecordingLink(adopt1);
+    const ext2 =
+      selectedLesson.recordingLink2 ||
+      selectedLesson.report?.recordingLink2 ||
+      selectedLesson.grainMeta?.recordingUrlPart2 ||
+      selectedLesson.report?.grainMeta?.recordingUrlPart2;
+    const adopt2 = resolveReportRecordingLinkAdoption(lessonRecordingLink2, ext2);
+    if (adopt2) {
+      setLessonRecordingLink2(adopt2);
+      setShowRecordingLink2(true);
+    }
+  }, [
+    selectedLesson?.id,
+    selectedLesson?.recordingLink,
+    selectedLesson?.recordingLink2,
+    selectedLesson?.report?.recordingLink,
+    selectedLesson?.report?.recordingLink2,
+    selectedLesson?.grainMeta?.recordingUrl,
+    selectedLesson?.grainMeta?.recordingUrlPart2,
+    selectedLesson?.report?.grainMeta?.recordingUrl,
+    selectedLesson?.report?.grainMeta?.recordingUrlPart2,
+    initializedLessonId,
+    lessonRecordingLink,
+    lessonRecordingLink2
+  ]);
 
   // Auto-save report draft as teacher types
   // R1-8: the gate is hasReportDraftContent — attendance, grades and

@@ -17,7 +17,9 @@ import { GroupProfileModal } from './GroupProfileModal';
 import { ReportLanguageToggle } from './ReportLanguageToggle';
 import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
 import { recordStudentReportDispatched, isStudentReportDispatched } from '../utils/whatsappQueueUtils';
-import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
+import { saveToPhoneSubfolderAndRegister, shareFileNative } from '../services/downloadedFilesService';
+import { buildReportCardData, renderReportCardPng } from '../utils/reportCardImage';
+import { Capacitor } from '@capacitor/core';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
 import { insertParentPortalLinkLineAtStudentData, buildParentPortalLinkForStudent, createParentPortalToken, PARENT_PORTAL_TOKEN_MAP_KEY, refreshLocalParentPortalTokensFromFirestore } from '../shared/parentPortalService';
 import { buildParentPortalLink, getFamilyStudentIds, type ParentPortalTokenDoc } from '../shared/parentPortalToken';
@@ -43,9 +45,12 @@ import {
   loadRecordingMirrors,
   resolveMirrorPrimaryProvider,
   resolveRecordingUrlWithMirror,
+  resolveYoutubePlaylistUrl,
+  formatReportChannelLinks,
   type RecordingMirror
 } from '../shared/recordingMirrors';
 import { loadMirrorProvider } from '../shared/mirrorSettings';
+import { loadTelegramInviteLinks, type TelegramInviteLinks } from '../shared/telegramChannelLink';
 import { createPendingPersistQueue, getMissingGradesGapsForReport, stableStringify, type ReportGradesGap } from '../utils/gradesNudge';
 import { pickRecordingLinkFromMessageText } from '../utils/recordingLinkUtils';
 import { CreateCertificateModal, buildOneTapCertificatePrefill } from './certificates/CreateCertificateModal';
@@ -573,10 +578,10 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     setIsManualEdited(false);
   };
   const [recordingLink, setRecordingLink] = useState<string>(
-    lesson.report?.recordingLink || lesson.recordingLink || ''
+    lesson.report?.recordingLink || lesson.recordingLink || lesson.grainMeta?.recordingUrl || ''
   );
   const [recordingLink2, setRecordingLink2] = useState<string>(
-    lesson.report?.recordingLink2 || lesson.recordingLink2 || ''
+    lesson.report?.recordingLink2 || lesson.recordingLink2 || lesson.grainMeta?.recordingUrlPart2 || ''
   );
   // Grain -> YouTube / Dailymotion mirrors (2026-12-05): complete
   // mirrors for this lesson (and the selected multi-lesson lessons),
@@ -595,6 +600,51 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   const [mirrorPrimaryProvider, setMirrorPrimaryProvider] = useState<'youtube' | 'dailymotion'>(
     'youtube'
   );
+  // Channel links in the report (Abdo 2026-12-10): Telegram group
+  // channel + YouTube playlist, with emojis, after the recording
+  // links. Telegram invite is per family (individual = own link,
+  // bulk = only when identical for everyone); YouTube = the group's
+  // playlist from mirror data. Missing links are omitted silently.
+  const [telegramInvites, setTelegramInvites] = useState<TelegramInviteLinks>({
+    byStudent: {},
+    unanimous: ''
+  });
+  const telegramStudentIdsKey = (groupStudents.length ? groupStudents : activeStudent ? [activeStudent] : [])
+    .map((st) => st.id)
+    .join(',');
+  useEffect(() => {
+    let cancelled = false;
+    const ids = telegramStudentIdsKey ? telegramStudentIdsKey.split(',') : [];
+    if (!ids.length) return;
+    void loadTelegramInviteLinks({
+      groupId: lesson.groupId,
+      groupName: associatedGroup?.name || lesson.title,
+      studentIds: ids
+    }).then((links) => {
+      if (!cancelled) setTelegramInvites(links);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lesson.groupId, telegramStudentIdsKey]);
+  const youtubePlaylistUrl = useMemo(
+    () =>
+      resolveYoutubePlaylistUrl(recordingMirrors, [
+        lesson.grainMeta?.recordingId,
+        lesson.grainMeta?.recordingIdPart2
+      ]),
+    [recordingMirrors, lesson.grainMeta]
+  );
+  const channelLinksSection = (lang: 'ar' | 'en' | 'de', bulk: boolean): string =>
+    formatReportChannelLinks({
+      telegramUrl: bulk
+        ? telegramInvites.unanimous
+        : (activeStudent?.id ? telegramInvites.byStudent[activeStudent.id] : '') ||
+          telegramInvites.unanimous,
+      youtubeUrl: youtubePlaylistUrl,
+      lang
+    });
   useEffect(() => {
     let cancelled = false;
     void loadMirrorProvider()
@@ -635,7 +685,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     [recordingLink2, lesson.grainMeta, recordingMirrors, mirrorPrimaryProvider]
   );
   const [showRecordingLink2, setShowRecordingLink2] = useState<boolean>(
-    Boolean(lesson.report?.recordingLink2 || lesson.recordingLink2)
+    Boolean(lesson.report?.recordingLink2 || lesson.recordingLink2 || lesson.grainMeta?.recordingUrlPart2)
   );
   // Offline lessons show a "no recording" placeholder instead of the link
   // input; the teacher can still reveal the input to paste a link if one
@@ -1304,7 +1354,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     const timeLine = timeFormatted ? `⏰ الساعة: ${timeFormatted}` : '';
     const cycleLine = hasCycle ? `🔢 رقم الحصة: الحصة (${currentSessionNumber} من ${totalCycleSessions})` : '';
 
-    const recordingSection = formatRecordingsArabic(resolvedRecordingLink, resolvedRecordingLink2);
+    const recordingSection = formatRecordingsArabic(resolvedRecordingLink, resolvedRecordingLink2) + channelLinksSection('ar', true);
 
     const teacherArName = getTeacherArabicName(profile, 'المعلم');
     const hasPrefix = /^(أ\.|أ\/|أستاذ|الأستاذ|د\.|د\/|دكتور|م\.|م\/|مهندس)/.test(teacherArName);
@@ -1331,6 +1381,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       if (nextHomework) text += `\n\n📝 Homework for all students:\n${nextHomework}`;
       if (previousHomework.trim()) text += `\n\n📋 Previous Homework:\n• ${previousHomework.trim()}`;
       text += formatRecordingsByLang(resolvedRecordingLink, resolvedRecordingLink2, 'en');
+      text += channelLinksSection('en', true);
       if (absentsOrLates.length > 0) {
         text += `\n----------------------------------\n⚠️ Attendance Notes:\n`;
         if (showAbsentNamesInGroupReport) {
@@ -1363,6 +1414,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       if (nextHomework) text += `\n\n📝 Hausaufgabe:\n${nextHomework}`;
       if (previousHomework.trim()) text += `\n\n📋 Vorherige Hausaufgabe:\n• ${previousHomework.trim()}`;
       text += formatRecordingsByLang(resolvedRecordingLink, resolvedRecordingLink2, 'de');
+      text += channelLinksSection('de', true);
       if (absentsOrLates.length > 0) {
         text += `\n----------------------------------\n⚠️ Anwesenheitshinweise:\n`;
         if (showAbsentNamesInGroupReport) {
@@ -1488,6 +1540,8 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
         'en'
       ).trim();
       if (recordingSection) parts.push(recordingSection);
+      const channelSection = channelLinksSection('en', false).trim();
+      if (channelSection) parts.push(channelSection);
       return parts.join('\n\n');
     }
 
@@ -1502,6 +1556,8 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
         'de'
       ).trim();
       if (recordingSection) parts.push(recordingSection);
+      const channelSection = channelLinksSection('de', false).trim();
+      if (channelSection) parts.push(channelSection);
       return parts.join('\n\n');
     }
 
@@ -1524,6 +1580,8 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
       'ar'
     ).trim();
     if (recordingSection) parts.push(recordingSection);
+    const channelSection = channelLinksSection('ar', false).trim();
+    if (channelSection) parts.push(channelSection);
 
     return parts.join('\n\n');
   };
@@ -1712,7 +1770,7 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
     const teacherSig = hasPrefix ? teacherArName : `أ. ${teacherArName}`;
 
     const notesSection = cleanStudentNote ? `\n\n📌 ملاحظات المعلم:\n• ${cleanStudentNote}` : '';
-    const recordingSection = formatRecordingsArabic(resolvedRecordingLink, resolvedRecordingLink2);
+    const recordingSection = formatRecordingsArabic(resolvedRecordingLink, resolvedRecordingLink2) + channelLinksSection('ar', false);
     const alertSection = attendanceAlert ? `\n\n${attendanceAlert}` : '';
 
     const isMorning = getCairoHour() < 12;
@@ -1750,6 +1808,7 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
       if (taughtToday) body += `\n\n📖 ${isLessonToday ? "Today's Topic" : 'Lesson Topic'}:\n${taughtToday}`;
       if (nextHomework) body += `\n\n📝 Homework:\n${nextHomework}`;
       body += formatRecordingsByLang(resolvedRecordingLink, resolvedRecordingLink2, 'en');
+      body += channelLinksSection('en', false);
       if (cleanStudentNote) body += `\n\n📌 Teacher Notes:\n${cleanStudentNote}`;
       if (perfFeedback) body += `\n\n🌟 Performance Feedback:\n${perfFeedback}`;
       body += `\n\nThank you,\n${profile.displayName || teacherSig} - German Language Teacher 🇩🇪`;
@@ -1790,6 +1849,7 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
       if (taughtToday) body += `\n\n📖 ${isLessonToday ? 'Heute durchgenommen' : 'Im Unterricht durchgenommen'}:\n${taughtToday}`;
       if (nextHomework) body += `\n\n📝 Hausaufgabe:\n${nextHomework}`;
       body += formatRecordingsByLang(resolvedRecordingLink, resolvedRecordingLink2, 'de');
+      body += channelLinksSection('de', false);
       if (cleanStudentNote) body += `\n\n📌 Anmerkung der Lehrkraft:\n${cleanStudentNote}`;
       if (perfFeedback) body += `\n\n🌟 Unterrichtsbeteiligung:\n${perfFeedback}`;
       body += `\n\nVielen Dank,\n${profile.displayName || teacherSig} - Deutschlehrer 🇩🇪`;
@@ -2054,7 +2114,9 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     teacherVerifiedPublicSlot1,
     teacherVerifiedPublicSlot2,
     multiLessonReportResult,
-    recordingMirrors
+    recordingMirrors,
+    telegramInvites,
+    youtubePlaylistUrl
   ]);
 
   const handleCopyText = () => {
@@ -2063,6 +2125,83 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     setCopied(true);
     /* confetti removed */
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  // Report summary-card image (Abdo 2026-12-10, v2 navy+gold): PNG
+  // from real report data, shared as a FILE (shareFileNative never
+  // mixes text — Android/WhatsApp root cause); text report unchanged.
+  const [isSharingCard, setIsSharingCard] = useState(false);
+  const handleShareReportCard = async () => {
+    if (isSharingCard) return;
+    setIsSharingCard(true);
+    try {
+      const bulk = activeTab === 'bulk';
+      const studentsForCard = bulk ? groupStudents : activeStudent ? [activeStudent] : groupStudents;
+      const present = studentsForCard.filter((st) =>
+        ['present', 'late'].includes(
+          resolveStudentReportAttendance(st.id, lesson, localAttendance, localReport, bulk)
+        )
+      ).length;
+      const hwMap = (localReport?.studentHomeworkDone || lesson.report?.studentHomeworkDone || {}) as Record<string, string>;
+      const hwEntries = studentsForCard.map((st) => hwMap[st.id]).filter((v) => v === 'yes' || v === 'no');
+      const perfMap = (localReport?.studentPerformance || lesson.report?.studentPerformance || {}) as Record<string, any>;
+      const scores: number[] = [];
+      for (const st of studentsForCard) {
+        const perf = perfMap[st.id];
+        if (!perf) continue;
+        for (const k of ['participationScore','understandingScore','speakingScore','readingScore','writingScore','focusScore','memorizationScore','listeningScore']) {
+          if (typeof perf[k] === 'number') scores.push(perf[k]);
+        }
+      }
+      const grainWords =
+        lesson.grainMeta?.approvedVocabulary ||
+        lesson.grainMeta?.extractedLessonContent?.neueWoerterUndRedemittel ||
+        [];
+      const card = buildReportCardData({
+        title: bulk
+          ? associatedGroup?.name || lesson.groupName || lesson.title
+          : activeStudent?.name || lesson.studentName || associatedGroup?.name || lesson.title,
+        dateLabel: [getLessonArabicDay(lesson.date, lesson.dayOfWeek), formatArabicDate(lesson.date)].filter(Boolean).join(' '),
+        grade: associatedGroup?.grade ?? lesson.grade,
+        isOnline: !isOfflineLesson,
+        topic: taughtTodayInfo.text,
+        words: grainWords as any,
+        homework: homeworkInfo.text,
+        presentCount: present,
+        totalCount: studentsForCard.length,
+        homeworkDoneCount: hwEntries.filter((v) => v === 'yes').length,
+        homeworkTotalCount: hwEntries.length,
+        averageScore10: scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : null
+      });
+      const png = await renderReportCardPng(card);
+      const fileName = `Report_Card_${lesson.date || 'lesson'}_${formatLocalTimeCompact()}.png`;
+      const reg = await saveToPhoneSubfolderAndRegister({
+        title: `صورة تقرير الحصة: ${card.title}`,
+        fileName,
+        category: 'parent_reports',
+        actionType: 'whatsapp',
+        format: 'png',
+        base64OrDataUrl: png,
+        groupId: lesson.groupId,
+        groupName: associatedGroup?.name || lesson.groupName,
+        showNativeToast: false
+      });
+      if (Capacitor.isNativePlatform() && reg.nativeUri) {
+        await shareFileNative(reg.nativeUri, fileName, 'مشاركة صورة التقرير');
+      } else {
+        const a = document.createElement('a');
+        a.href = png;
+        a.download = fileName;
+        a.click();
+      }
+    } catch (err) {
+      console.warn('Report card image failed:', err);
+      try {
+        await Toast.show({ text: 'تعذّر إنشاء صورة التقرير — التقرير النصي كما هو.', duration: 'long' });
+      } catch {}
+    } finally {
+      setIsSharingCard(false);
+    }
   };
 
   // X-P1-9: opening WhatsApp is NOT a send. Nothing is recorded as
@@ -3344,6 +3483,19 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                   title={copied ? t('auto_copied') : t('auto_copy_text')}
                 >
                   {copied ? <Check className="w-4 h-4 text-primary" /> : <Copy className="w-4 h-4" />}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isSharingCard}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleShareReportCard();
+                  }}
+                  className="w-11 h-11 rounded-xl text-primary hover:bg-primary-soft border border-surface-border flex items-center justify-center cursor-pointer shrink-0 disabled:opacity-60"
+                  title={_t('صورة التقرير', 'Report image', 'Berichtsbild')}
+                >
+                  {isSharingCard ? <Loader2 className="w-4 h-4 animate-spin" /> : <span className="text-base leading-none">🖼️</span>}
                 </button>
               </div>
             </div>

@@ -41,7 +41,10 @@ export {
   isYouTubeWatchUrl,
   parseRecordingMirrorDoc,
   resolveMirrorPrimaryProvider,
-  resolveRecordingUrlWithMirror
+  resolveRecordingUrlWithMirror,
+  isZoomJoinUrl,
+  resolveYoutubePlaylistUrl,
+  formatReportChannelLinks
 } from './recordingMirrorCore.js';
 
 export type {
