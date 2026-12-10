@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Package visibility for direct WhatsApp report-card share -->
+    <queries>
+        <package android:name="com.whatsapp.w4b" />
+        <package android:name="com.whatsapp" />
+    </queries>
     <!-- 2026-11-30 P1-7: auto backup is OFF. Student data (students /
          lessons / reports / payments) lives in localStorage/IndexedDB
          inside the app's WebView data, and the old backup rules shipped

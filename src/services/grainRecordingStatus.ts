@@ -799,7 +799,9 @@ export function filterGrainLibraryEntries(
   const targetStudent =
     studentFilter !== 'all' ? (filters.students || []).find((s) => s.id === studentFilter) : undefined;
 
-  return entries.filter((entry) => {
+  return [...entries]
+    .sort((a, b) => (Date.parse(b.startDatetime || '') || 0) - (Date.parse(a.startDatetime || '') || 0))
+    .filter((entry) => {
     if (statusFilter !== 'all') {
       if (
         statusFilter === 'processing' &&

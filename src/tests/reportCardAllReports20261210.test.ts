@@ -99,9 +99,9 @@ assert.equal(reportTextFitsCaption(undefined), false);
 // Wiring pins per send path.
 const read = (p: string) => fs.readFileSync(path.resolve(process.cwd(), p), 'utf8');
 const modal = read('src/components/ArabicParentReportModal.tsx');
-assert.ok(modal.includes("shareCardForSend('student', studentTextToSend)"), 'student send carries card+caption text');
+assert.ok(modal.includes("shareCardForSend('student', studentTextToSend,"), 'student send carries card+caption text+phone');
 assert.ok(modal.includes("shareCardForSend('group', groupText)"), 'group report carries group card+caption text');
-assert.ok(modal.includes("shareCardForSend('parent', parentTextToSend)"), 'parent send carries card+caption text');
+assert.ok(modal.includes("shareCardForSend('parent', parentTextToSend, parentPhone)"), 'parent send carries card+caption text+phone');
 assert.equal((modal.match(/accompanyReportSend/g) || []).length, 4, 'import + 3 sends, no duplicates');
 
 const queue = read('src/components/WhatsAppDispatchQueueModal.tsx');

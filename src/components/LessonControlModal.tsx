@@ -35,6 +35,7 @@ import { getStudentCyclePricing } from '../utils/paymentUtils';
 import { countStudentAttendanceForCertificate } from '../utils/certificateUtils';
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
+import { detectMeetingLinkPlatform } from '../utils/groupPlatformUtils';
 import { isGrainRecordingUrl, isPlaceholderGrainRecordingUrl } from '../services/grainService';
 import { inAppToast } from '../shared/inAppDialog';
 
@@ -1363,10 +1364,16 @@ export const LessonControlModal: React.FC = () => {
   // Also sets the lesson title from the extracted thema — but ONLY when the
   // current title is empty or the auto-generated "{Group} Lektion": a
   // hand-written title is never overwritten.
-  const handleApplyApprovedEducationalSummary = ({ summaryTextAr, updatedGrainMeta }: { summaryTextAr: string; updatedGrainMeta: GrainLessonMetadata }) => {
-    setLessonWhatWasTaught((prev) =>
-      prev.trim() ? `${prev.trim()}\n${summaryTextAr}` : summaryTextAr
-    );
+  const handleApplyApprovedEducationalSummary = ({ summaryTextAr, updatedGrainMeta, previousSummaryTextAr }: { summaryTextAr: string; updatedGrainMeta: GrainLessonMetadata; previousSummaryTextAr?: string }) => {
+    setLessonWhatWasTaught((prev) => {
+      // Changing the auto-applied Grain title replaces its line instead of
+      // stacking another one; teacher text around it is untouched.
+      if (previousSummaryTextAr && prev.includes(previousSummaryTextAr)) {
+        return prev.replace(previousSummaryTextAr, summaryTextAr);
+      }
+      if (prev.split('\n').map((l) => l.trim()).includes(summaryTextAr.trim())) return prev;
+      return prev.trim() ? `${prev.trim()}\n${summaryTextAr}` : summaryTextAr;
+    });
     setLessonGrainMeta(updatedGrainMeta);
     const patch: Partial<Lesson> = { grainMeta: updatedGrainMeta };
     const thema = updatedGrainMeta.extractedLessonContent?.themaDerStunde?.trim();
@@ -1877,7 +1884,7 @@ export const LessonControlModal: React.FC = () => {
                     className="bg-primary hover:bg-primary-hover text-white font-bold text-xs py-2 px-2.5 rounded-lg transition-all flex items-center justify-center gap-1 shadow-2xs active:scale-95 min-w-0"
                   >
                     <Video className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{t('auto_open_zoom_link')}</span>
+                    <span className="truncate">{detectMeetingLinkPlatform(canonicalZoomStatus.url) === 'meet' ? _t('فتح رابط Google Meet', 'Open Google Meet link', 'Google Meet-Link öffnen') : t('auto_open_zoom_link')}</span>
                     <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
                   </a>
                 ) : isEffectivelyOnline ? (

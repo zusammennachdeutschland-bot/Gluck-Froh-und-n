@@ -15,7 +15,8 @@
  * Morning reminders and payment reminders are NOT reports and get
  * no card.
  */
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import { formatWhatsAppPhone, isWhatsAppUsername } from './phoneUtils';
 import type { Group, Lesson, LessonReport, Student } from '../types';
 import {
   resolveReportHomework,
@@ -161,6 +162,18 @@ export function buildLessonReportCardData(input: {
 
 export type ReportCardShareOutcome = 'shared' | 'shared-caption' | 'cancelled' | 'downloaded' | 'failed';
 
+interface WhatsAppDirectSharePlugin {
+  shareImageToChat(options: { fileUri: string; phone: string; caption?: string }): Promise<{ package: string }>;
+}
+const WhatsAppDirectShare = registerPlugin<WhatsAppDirectSharePlugin>('WhatsAppDirectShare');
+
+/** Phone usable as a WhatsApp chat jid, or '' (username/group/none). Pure. */
+export function whatsappDirectPhone(recipientPhone?: string | null): string {
+  if (!recipientPhone || isWhatsAppUsername(recipientPhone)) return '';
+  const digits = formatWhatsAppPhone(recipientPhone).replace(/[^0-9]/g, '');
+  return digits.length >= 7 ? digits : '';
+}
+
 /** WhatsApp caption limit 1024 chars; JS length counts emoji as 2, so <=1024 is safe. */
 export const REPORT_CAPTION_SAFE_LIMIT = 1024;
 export function reportTextFitsCaption(text?: string | null): boolean {
@@ -204,6 +217,23 @@ export async function shareLessonReportCard(input: {
     });
     const caption = reportTextFitsCaption(input.captionText) ? input.captionText : undefined;
     if (Capacitor.isNativePlatform() && reg.nativeUri) {
+      // Direct to the parent/student WhatsApp chat when we have a phone
+      // (Abdo 2026-12-10: random share sheet instead of the chat).
+      // Group reports have no phone jid (invite link only) and any
+      // direct-share failure falls back to the generic share sheet.
+      const directPhone = whatsappDirectPhone(input.recipientPhone);
+      if (directPhone) {
+        try {
+          await WhatsAppDirectShare.shareImageToChat({
+            fileUri: reg.nativeUri,
+            phone: directPhone,
+            ...(caption ? { caption } : {})
+          });
+          return caption ? 'shared-caption' : 'shared';
+        } catch {
+          // fall through to share sheet
+        }
+      }
       const r = await shareFileNative(reg.nativeUri, fileName, 'مشاركة صورة التقرير', caption);
       return r === 'shared' && caption ? 'shared-caption' : r;
     }

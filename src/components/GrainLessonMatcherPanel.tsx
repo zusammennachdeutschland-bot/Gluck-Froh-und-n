@@ -30,6 +30,7 @@ import {
   detectGrainTwoPartRecordingPairs
 } from '../services/grainService';
 import { storage } from '../services/storageService';
+import { detectMeetingLinkPlatform } from '../utils/groupPlatformUtils';
 
 interface GrainLessonMatcherPanelProps {
   selectedLesson: Lesson;
@@ -691,6 +692,11 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
   // old warning text.
   const zoomLinkIsGrainUrl =
     isGrainRecordingUrl(lessonZoomMeetingLink) || isPlaceholderGrainRecordingUrl(lessonZoomMeetingLink);
+  // Label follows the link itself (Abdo 2026-12-10: Asser's Meet link was
+  // still labelled Zoom-Link). Platform is detected from the URL, never
+  // from the stored group platform field.
+  const meetingPlatform = detectMeetingLinkPlatform(lessonZoomMeetingLink);
+  const meetingPlatformName = meetingPlatform === 'meet' ? 'Google Meet' : 'Zoom';
 
   // Offline (in-person) lessons have no recording: never show the Zoom-link
   // input or attempt any Grain linking/sync for them.
@@ -708,9 +714,9 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
             <Link2 className="w-3.5 h-3.5 text-primary" />
             <span>
               {_t(
-                'رابط Zoom — من البرنامج، مش منك',
-                'Zoom link — from the program, not from you',
-                'Zoom-Link — vom Programm, nicht von dir'
+                `رابط ${meetingPlatformName} — من البرنامج، مش منك`,
+                `${meetingPlatformName} link — from the program, not from you`,
+                `${meetingPlatformName}-Link — vom Programm, nicht von dir`
               )}
             </span>
           </span>
@@ -744,7 +750,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
               href={lessonZoomMeetingLink}
               target="_blank"
               rel="noreferrer"
-              aria-label={_t('فتح رابط Zoom', 'Open Zoom link', 'Zoom-Link öffnen')}
+              aria-label={_t(`فتح رابط ${meetingPlatformName}`, `Open ${meetingPlatformName} link`, `${meetingPlatformName}-Link öffnen`)}
               className="text-primary hover:text-primary-hover shrink-0 cursor-pointer"
             >
               <ExternalLink className="w-4 h-4" />
@@ -752,7 +758,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
             <button
               type="button"
               onClick={handleCopyZoomLink}
-              aria-label={_t('نسخ رابط Zoom', 'Copy Zoom link', 'Zoom-Link kopieren')}
+              aria-label={_t(`نسخ رابط ${meetingPlatformName}`, `Copy ${meetingPlatformName} link`, `${meetingPlatformName}-Link kopieren`)}
               className="text-primary hover:text-primary-hover shrink-0 cursor-pointer"
             >
               {zoomLinkCopied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
@@ -763,9 +769,9 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span>
               {_t(
-                'رابط Zoom لسه متزامنش — زامن الجلسة من إدارة Zoom أولاً',
-                'Zoom link not synced yet — sync the session in Zoom Manager first',
-                'Zoom-Link noch nicht synchronisiert — bitte zuerst in der Zoom-Verwaltung synchronisieren'
+                'رابط الاجتماع لسه متزامنش — زامن الجلسة أولاً',
+                'Meeting link not synced yet — sync the session first',
+                'Meeting-Link noch nicht synchronisiert — bitte zuerst synchronisieren'
               )}
             </span>
           </div>

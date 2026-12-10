@@ -56,6 +56,10 @@ public class MainActivity extends BridgeActivity {
             registerPlugin(AppUpdateInstallerPlugin.class);
         } catch (Throwable ignored) {}
 
+        try {
+            registerPlugin(WhatsAppDirectSharePlugin.class);
+        } catch (Throwable ignored) {}
+
         super.onCreate(savedInstanceState);
     }
 }

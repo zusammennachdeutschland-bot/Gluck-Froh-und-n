@@ -560,9 +560,15 @@ export function saveDiscoveredGrainRecordings(recordings: GrainDiscoveredRecordi
     !r.confirmedLessonId &&
     r.matchStatus !== 'automatically_matched' &&
     r.matchStatus !== 'already_linked';
-  const first200 = recordings.slice(0, 200);
+  // Newest first BEFORE the cap: callers do not all pass sorted input, and
+  // slicing unsorted input could drop today's recording while keeping old
+  // ones (library top stuck on an old date, Abdo 2026-12-10).
+  const sortedNewestFirst = [...recordings].sort(
+    (a, b) => (Date.parse(b.startDatetime || '') || 0) - (Date.parse(a.startDatetime || '') || 0)
+  );
+  const first200 = sortedNewestFirst.slice(0, 200);
   const keptIds = new Set(first200.map((r) => r.id));
-  const extraUnlinked = recordings
+  const extraUnlinked = sortedNewestFirst
     .slice(200)
     .filter((r) => isUnlinked(r) && !keptIds.has(r.id));
   const trimmed = [...first200, ...extraUnlinked].map((r) => ({

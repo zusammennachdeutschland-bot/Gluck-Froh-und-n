@@ -515,7 +515,7 @@ check('LRC-2: Zoom-link field never shown for offline lessons', () => {
   // a warning row when unsynced — no typing field anywhere.
   assert.ok(!panelSrc.includes('onChangeZoomMeetingLink'), 'no Zoom-link typing callback in the panel');
   assert.ok(panelSrc.includes('handleCopyZoomLink'), 'canonical link copyable from the panel');
-  assert.ok(panelSrc.includes('Zoom-Link — vom Programm, nicht von dir'), 'read-only Zoom row labelled as program-provided');
+  assert.ok(panelSrc.includes('-Link — vom Programm, nicht von dir') && panelSrc.includes('meetingPlatformName'), 'read-only meeting row labelled as program-provided, platform from link');
 });
 
 // --- 12b. Lesson-report redesign v2: compact grades + one session edit ---

@@ -2132,7 +2132,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
   const [isSharingCard, setIsSharingCard] = useState(false);
   // Card for a send target: group report = group card (no per-student
   // evaluation); parent/student = that student's own card only.
-  const shareCardForSend = (target: 'parent' | 'group' | 'student', captionText?: string) =>
+  const shareCardForSend = (target: 'parent' | 'group' | 'student', captionText?: string, recipientPhone?: string) =>
     shareLessonReportCard({
       lesson,
       group: associatedGroup,
@@ -2143,6 +2143,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       homeworkOverride: homeworkInfo.text,
       localAttendance,
       localReport,
+      recipientPhone,
       captionText
     });
   const handleShareReportCard = async () => {
@@ -2365,7 +2366,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
         studentContact.hasContact ? studentContact.contact : '',
         studentTextToSend
       );
-      await accompanyReportSend(() => shareCardForSend('student', studentTextToSend), () => window.open(url, '_blank'));
+      await accompanyReportSend(() => shareCardForSend('student', studentTextToSend, studentContact.hasContact ? studentContact.contact : undefined), () => window.open(url, '_blank'));
       setPendingSendConfirms((prev) => ({
         ...prev,
         [pendingConfirmKey('student', activeStudent?.id)]: {
@@ -2496,7 +2497,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       activeStudent ? portalTokenForStudent(activeStudent.id) : null
     );
     const fallbackUrl = buildWhatsAppUrl(parentPhone, parentTextToSend);
-    await accompanyReportSend(() => shareCardForSend('parent', parentTextToSend), () => window.open(fallbackUrl, '_blank'));
+    await accompanyReportSend(() => shareCardForSend('parent', parentTextToSend, parentPhone), () => window.open(fallbackUrl, '_blank'));
     setPendingSendConfirms((prev) => ({
       ...prev,
       [pendingConfirmKey('parent', activeStudent?.id)]: {

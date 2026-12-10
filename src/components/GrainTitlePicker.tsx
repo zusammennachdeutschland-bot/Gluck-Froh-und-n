@@ -65,7 +65,7 @@ interface GrainTitlePickerProps {
   groups: Group[];
   students: Student[];
   grainMeta?: GrainLessonMetadata;
-  onApplyTitle: (params: { summaryTextAr: string; updatedGrainMeta: GrainLessonMetadata }) => void;
+  onApplyTitle: (params: { summaryTextAr: string; updatedGrainMeta: GrainLessonMetadata; previousSummaryTextAr?: string }) => void;
   onUpdateLesson?: (lessonId: string, patch: Partial<Lesson>) => void;
   // Called when the matched Grain recording is found, with the recording
   // URL(s) to write into the report's link field automatically. The modal
@@ -122,6 +122,10 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   const ranForLessonRef = useRef<string | null>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryCountRef = useRef(0);
+  // Auto-apply (Abdo 2026-12-10: 'ليه أول مرة لازم اختار أنا'): top option
+  // applies itself once recognized; picker is only to CHANGE it.
+  const autoAppliedOptionRef = useRef<string | null>(null);
+  const manualPickRef = useRef(false);
   // Latest report link-field values, kept in a ref so the async fetch loop
   // always sees the current value — even if the teacher typed a link into
   // the field while the picker was still waiting for the recording.
@@ -259,6 +263,8 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
     if (ranForLessonRef.current === selectedLesson.id) return;
     ranForLessonRef.current = selectedLesson.id;
     retryCountRef.current = 0;
+    autoAppliedOptionRef.current = null;
+    manualPickRef.current = false;
     setDraft(null);
     setAppliedTitle(null);
     setFallbackThema(null);
@@ -294,7 +300,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       return true;
     };
 
-    type AttemptOutcome = 'found' | 'not-found' | 'draft-not-ready' | 'sync-error' | 'error';
+    type AttemptOutcome = 'found' | 'not-found' | 'draft-not-ready' | 'sync-error' | 'part2-pending' | 'error';
     const runAttempt = async (forceFresh: boolean): Promise<AttemptOutcome> => {
       setStatus('loading');
       setErrorMessage(null);
@@ -311,10 +317,17 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         const lastSyncMs = Date.parse(meta.lastSuccessfulSyncAt || '');
         const syncIsRecent =
           !forceFresh && Number.isFinite(lastSyncMs) && Date.now() - lastSyncMs < 5 * 60 * 1000;
-        const result = syncIsRecent
+        const cachedRecordings = syncIsRecent ? loadDiscoveredGrainRecordings() : null;
+        // A recent sync that does NOT contain this lesson must not delay
+        // recognition by a retry cycle (sync during the lesson, report
+        // opened right after): fetch fresh immediately in that case.
+        const useCache =
+          cachedRecordings !== null &&
+          Boolean(findTrustedGrainRecordingForLesson(cachedRecordings, selectedLesson));
+        const result = useCache
           ? {
               success: true as const,
-              recordings: loadDiscoveredGrainRecordings(),
+              recordings: cachedRecordings,
               newCount: 0,
               lessonPatches: undefined as Record<string, Partial<Lesson>> | undefined
             }
@@ -358,6 +371,19 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         // Fill the recording link now, before draft generation — so the link
         // lands in the report even if generating the draft fails.
         fillRecordingLink(matched, result.lessonPatches?.[selectedLesson.id]);
+        // Part 2 may land minutes after Part 1: if this is a long lesson
+        // and no Part 2 link is known yet, keep re-checking (bounded)
+        // instead of stopping at the first recognition.
+        const part2Known = Boolean(
+          result.lessonPatches?.[selectedLesson.id]?.recordingLink2 ||
+            currentLinksRef.current.link2?.trim() ||
+            selectedLesson.recordingLink2 ||
+            selectedLesson.grainMeta?.recordingUrlPart2 ||
+            matched.pairedRecordingId ||
+            matched.detectedPartSlot === 'part2'
+        );
+        const part2Pending =
+          !part2Known && (selectedLesson.durationMinutes || 0) > 45;
         const res = await generateEducationalDraftForRecording(matched, {
           lesson: selectedLesson,
           students,
@@ -374,7 +400,8 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
               )
           );
           setStatus('error');
-          return 'error';
+          // Transient draft failure: keep retrying while report is open.
+          return 'sync-error';
         }
         // The recording matched but Grain's AI summary may not be ready yet:
         // the draft then collapses to bare metadata (objectives = recording
@@ -393,14 +420,14 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
             setFallbackThema(thema);
             setDraft(res.draft);
             setStatus('ready');
-            return 'found';
+            return part2Pending ? 'part2-pending' : 'found';
           }
           if (!cancelled) setStatus('summary-not-ready');
           return 'draft-not-ready';
         }
         setDraft(res.draft);
         setStatus('ready');
-        return 'found';
+        return part2Pending ? 'part2-pending' : 'found';
       } catch (err: any) {
         if (!cancelled) {
           setErrorMessage(
@@ -417,7 +444,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       }
     };
 
-    const scheduleRetry = (lastOutcome: 'not-found' | 'draft-not-ready' | 'sync-error') => {
+    const scheduleRetry = (lastOutcome: 'not-found' | 'draft-not-ready' | 'sync-error' | 'part2-pending') => {
       if (cancelled) return;
       if (retryCountRef.current >= MAX_RETRIES) {
         if (lastOutcome === 'draft-not-ready') {
@@ -429,7 +456,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         return;
       }
       retryCountRef.current += 1;
-      if (!cancelled && lastOutcome !== 'sync-error') {
+      if (!cancelled && lastOutcome !== 'sync-error' && lastOutcome !== 'part2-pending') {
         setStatus(lastOutcome === 'draft-not-ready' ? 'summary-not-ready' : 'waiting');
       }
       retryTimerRef.current = setTimeout(async () => {
@@ -437,7 +464,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         const outcome = await runAttempt(true);
         if (
           !cancelled &&
-          (outcome === 'not-found' || outcome === 'draft-not-ready' || outcome === 'sync-error')
+          (outcome === 'not-found' || outcome === 'draft-not-ready' || outcome === 'sync-error' || outcome === 'part2-pending')
         ) {
           scheduleRetry(outcome);
         }
@@ -448,7 +475,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       const outcome = await runAttempt(false);
       if (
         !cancelled &&
-        (outcome === 'not-found' || outcome === 'draft-not-ready' || outcome === 'sync-error')
+        (outcome === 'not-found' || outcome === 'draft-not-ready' || outcome === 'sync-error' || outcome === 'part2-pending')
       ) {
         scheduleRetry(outcome);
       }
@@ -462,7 +489,13 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedLesson.id]);
 
-  const handlePick = (opt: string) => {
+  const handlePick = (opt: string, opts?: { auto?: boolean }) => {
+    if (!opts?.auto) manualPickRef.current = true;
+    const previousSummaryTextAr =
+      autoAppliedOptionRef.current && autoAppliedOptionRef.current !== opt
+        ? autoAppliedOptionRef.current
+        : undefined;
+    if (opts?.auto) autoAppliedOptionRef.current = opt;
     // X-P2-4: never stamp a bare https://grain.com link as a confirmed
     // match. This fallback only runs when grainMeta is undefined, i.e. there
     // is no recording evidence at all — so the match stays unconfirmed and
@@ -481,7 +514,8 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
     };
     onApplyTitle({
       summaryTextAr: opt,
-      updatedGrainMeta: { ...baseMeta, approvedSummary: opt, approvedParentReportSummaryAr: opt }
+      updatedGrainMeta: { ...baseMeta, approvedSummary: opt, approvedParentReportSummaryAr: opt },
+      previousSummaryTextAr
     });
     // The picked option IS the lesson title — but ONLY when the current
     // title is empty or the auto-generated "{Group} Lektion": a hand-written
@@ -494,7 +528,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       onUpdateLesson?.(selectedLesson.id, { title: opt });
     }
     setAppliedTitle(opt);
-    if (triggerToast) {
+    if (triggerToast && !opts?.auto) {
       triggerToast(
         titleWasSet
           ? _t('تم تعيين عنوان الحصة وإضافته إلى "ما تم شرحه" ✓', 'Lesson title set and added to "What was taught" ✓')
@@ -503,12 +537,29 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
     }
   };
 
+  // Auto-apply the top option as soon as it is recognized — no manual
+  // first pick. Skips when a summary was already approved for this lesson
+  // (reopening the report) or the teacher already picked manually; a
+  // better top option arriving later replaces the auto-applied one.
+  useEffect(() => {
+    if (status !== 'ready' || summaryOptions.length === 0) return;
+    if (manualPickRef.current) return;
+    const top = summaryOptions[0];
+    if (autoAppliedOptionRef.current === top) return;
+    if (!autoAppliedOptionRef.current && grainMeta?.approvedSummary?.trim()) {
+      setAppliedTitle(grainMeta.approvedSummary.trim());
+      return;
+    }
+    handlePick(top, { auto: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status, summaryOptions]);
+
   return (
     <div className="rounded-xl border border-primary/30 bg-primary-soft p-2.5 space-y-1.5">
       <div className="flex items-center gap-1.5">
         <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
         <span className="text-[11px] font-black text-text-main">
-          {_t('عنوان الحصة من Grain — دوس على واحد يتعيّن عنوان للحصة ويتحط في "ما تم شرحه"', 'Lesson title from Grain — tap one to set it as the lesson title and fill "What was taught"', 'Stundentitel von Grain — antippen, um ihn als Titel zu übernehmen')}
+          {_t('عنوان الحصة من Grain — بيتحط لوحده، دوس على غيره لو عايز تغيّره', 'Lesson title from Grain — applied automatically, tap another to change it', 'Stundentitel von Grain — wird automatisch übernommen, antippen zum Ändern')}
         </span>
       </div>
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   RefreshCw,
   Search,
@@ -773,6 +773,21 @@ export const GrainRecordingsLibraryView: React.FC = () => {
   const [isSyncing, setIsSyncing] = useState(false);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [feedbackNotice, setFeedbackNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  // Auto-sync on open when stale (Abdo 2026-12-10: page showed Zuletzt
+  // 20:13 with an old top item — it only ever loaded the local cache).
+  const autoSyncOnOpenRef = useRef(false);
+  useEffect(() => {
+    if (autoSyncOnOpenRef.current) return;
+    autoSyncOnOpenRef.current = true;
+    const meta = loadGrainIntegrationMeta();
+    if (!meta.hasToken) return;
+    const lastMs = Date.parse(meta.lastSuccessfulSyncAt || '');
+    if (!Number.isFinite(lastMs) || Date.now() - lastMs > 5 * 60 * 1000) {
+      void handleSyncFromGrain(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Idea 1 — "Import from date": re-fetch recordings from a chosen date
   // (uses the existing afterDatetime filter in syncGrainRecordingsIncrementally).
   const [importFromDate, setImportFromDate] = useState('');
@@ -892,6 +907,9 @@ export const GrainRecordingsLibraryView: React.FC = () => {
 
   useEffect(() => {
     refreshLocalLibrary();
+    const onFocus = () => refreshLocalLibrary();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, [refreshLocalLibrary]);
 
   // Automatic recognition using standardized Zoom sessions & immutable Zoom history (preserving historical compatibility)
