@@ -1,0 +1,252 @@
+/**
+ * Report-card image accompanying EVERY lesson-report send
+ * (Abdo 2026-12-10: "الكارت دا يبقى مع كل التقارير").
+ *
+ * WhatsApp image captions hold up to 1024 characters. When the
+ * report text fits safely under that, ONE share carries PNG +
+ * text as its caption (files+text intent). Longer reports keep
+ * the two-step flow: (1) native share sheet with the card PNG
+ * file only, then (2) wa.me opens the same recipient with the
+ * report text. On web, navigator.share files+text when available,
+ * else the PNG downloads and the text opens in WhatsApp.
+ *
+ * Failure/cancel of the image step NEVER blocks or duplicates the
+ * text send: the text opens exactly once, text-only as fallback.
+ * Morning reminders and payment reminders are NOT reports and get
+ * no card.
+ */
+import { Capacitor } from '@capacitor/core';
+import type { Group, Lesson, LessonReport, Student } from '../types';
+import {
+  resolveReportHomework,
+  resolveStudentReportAttendance,
+  resolveTaughtTodayTopic
+} from './lessonUtils';
+import { formatLocalTimeCompact, parseLocalDate } from './timeUtils';
+import {
+  buildReportCardData,
+  renderReportCardPng,
+  type ReportCardData
+} from './reportCardImage';
+import {
+  saveToPhoneSubfolderAndRegister,
+  shareFileNative
+} from '../services/downloadedFilesService';
+
+export type ReportCardMode = 'individual' | 'group';
+
+export type ReportSendPath =
+  | 'individual-parent'
+  | 'individual-student'
+  | 'group-report'
+  | 'dispatch-queue'
+  | 'dispatch-pending-report'
+  | 'parent-summary'
+  | 'morning-reminder'
+  | 'group-reminder'
+  | 'payment-reminder';
+
+/** Which card (if any) accompanies a send path. Pure — unit-tested. */
+export function reportCardModeForPath(path: ReportSendPath): ReportCardMode | null {
+  switch (path) {
+    case 'individual-parent':
+    case 'individual-student':
+    case 'dispatch-queue':
+    case 'dispatch-pending-report':
+    case 'parent-summary':
+      return 'individual';
+    case 'group-report':
+      return 'group';
+    case 'morning-reminder':
+    case 'group-reminder':
+    case 'payment-reminder':
+      return null;
+  }
+}
+
+const ARABIC_DAYS = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+
+export function reportCardDateLabel(lesson: Partial<Lesson>): string {
+  const dateStr = lesson.date || '';
+  let day = '';
+  if (dateStr) {
+    try {
+      const idx = parseLocalDate(dateStr).getDay();
+      if (idx >= 0 && idx < 7) day = ARABIC_DAYS[idx];
+    } catch { /* date label stays numeric */ }
+  }
+  const parts = dateStr.split('-');
+  const numeric = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : dateStr;
+  return [day, numeric].filter(Boolean).join(' ');
+}
+
+const SKILL_KEYS = [
+  'participationScore', 'understandingScore', 'speakingScore', 'readingScore',
+  'writingScore', 'focusScore', 'memorizationScore', 'listeningScore'
+] as const;
+
+/**
+ * Card data from a lesson + its saved/local report.
+ * - individual: ONLY that student's attendance/homework/scores.
+ * - group: group title + aggregate attendance count only — NO stars,
+ *   NO homework %, NO per-student evaluation (group-report privacy:
+ *   every parent in the chat sees this card).
+ */
+export function buildLessonReportCardData(input: {
+  lesson: Lesson;
+  group?: Group | null;
+  students: Student[];
+  student?: Student | null;
+  mode: ReportCardMode;
+  topicOverride?: string;
+  homeworkOverride?: string;
+  localAttendance?: Record<string, 'present' | 'late' | 'absent'>;
+  localReport?: Partial<LessonReport> | null;
+}): ReportCardData {
+  const { lesson, group, mode } = input;
+  const localReport = input.localReport || null;
+  const isGroup = mode === 'group';
+  const studentsForCard = isGroup
+    ? input.students
+    : input.student
+      ? [input.student]
+      : input.students.slice(0, 1);
+  const present = studentsForCard.filter((st) =>
+    ['present', 'late'].includes(
+      resolveStudentReportAttendance(st.id, lesson, input.localAttendance, localReport, isGroup)
+    )
+  ).length;
+  const hwMap = (localReport?.studentHomeworkDone
+    || lesson.report?.studentHomeworkDone || {}) as Record<string, string>;
+  const hwEntries = isGroup
+    ? []
+    : studentsForCard.map((st) => hwMap[st.id]).filter((v) => v === 'yes' || v === 'no');
+  const perfMap = (localReport?.studentPerformance
+    || lesson.report?.studentPerformance || {}) as Record<string, any>;
+  const scores: number[] = [];
+  if (!isGroup) {
+    for (const st of studentsForCard) {
+      const perf = perfMap[st.id];
+      if (!perf) continue;
+      for (const k of SKILL_KEYS) {
+        if (typeof perf[k] === 'number') scores.push(perf[k]);
+      }
+    }
+  }
+  const grainWords =
+    lesson.grainMeta?.approvedVocabulary
+    || lesson.grainMeta?.extractedLessonContent?.neueWoerterUndRedemittel
+    || lesson.report?.grainMeta?.approvedVocabulary
+    || lesson.report?.grainMeta?.extractedLessonContent?.neueWoerterUndRedemittel
+    || [];
+  const isOffline = lesson.type === 'offline' || (!lesson.type && group?.type === 'offline');
+  return buildReportCardData({
+    title: isGroup
+      ? group?.name || lesson.groupName || lesson.title
+      : input.student?.name || lesson.studentName || group?.name || lesson.title,
+    dateLabel: reportCardDateLabel(lesson),
+    grade: group?.grade ?? lesson.grade,
+    isOnline: !isOffline,
+    topic: input.topicOverride ?? resolveTaughtTodayTopic(lesson, localReport).text,
+    words: grainWords as any,
+    homework: input.homeworkOverride
+      ?? resolveReportHomework(lesson.report, localReport, 'ar').text,
+    presentCount: present,
+    totalCount: studentsForCard.length,
+    homeworkDoneCount: hwEntries.filter((v) => v === 'yes').length,
+    homeworkTotalCount: hwEntries.length,
+    averageScore10: scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : null
+  });
+}
+
+export type ReportCardShareOutcome = 'shared' | 'shared-caption' | 'cancelled' | 'downloaded' | 'failed';
+
+/** WhatsApp caption limit 1024 chars; JS length counts emoji as 2, so <=1024 is safe. */
+export const REPORT_CAPTION_SAFE_LIMIT = 1024;
+export function reportTextFitsCaption(text?: string | null): boolean {
+  return !!text && text.length > 0 && text.length <= REPORT_CAPTION_SAFE_LIMIT;
+}
+
+/**
+ * Generate + save + share/download the card PNG. Never throws:
+ * any failure returns 'failed' so the caller still sends the text.
+ */
+export async function shareLessonReportCard(input: {
+  lesson: Lesson;
+  group?: Group | null;
+  students: Student[];
+  student?: Student | null;
+  mode: ReportCardMode;
+  topicOverride?: string;
+  homeworkOverride?: string;
+  localAttendance?: Record<string, 'present' | 'late' | 'absent'>;
+  localReport?: Partial<LessonReport> | null;
+  recipientPhone?: string;
+  captionText?: string;
+}): Promise<ReportCardShareOutcome> {
+  try {
+    const card = buildLessonReportCardData(input);
+    const png = await renderReportCardPng(card);
+    const fileName = `Report_Card_${input.lesson.date || 'lesson'}_${formatLocalTimeCompact()}.png`;
+    const reg = await saveToPhoneSubfolderAndRegister({
+      title: `صورة تقرير الحصة: ${card.title}`,
+      fileName,
+      category: 'parent_reports',
+      actionType: 'whatsapp',
+      format: 'png',
+      base64OrDataUrl: png,
+      studentId: input.mode === 'individual' ? input.student?.id : undefined,
+      studentName: input.mode === 'individual' ? input.student?.name : undefined,
+      groupId: input.lesson.groupId,
+      groupName: input.group?.name || input.lesson.groupName,
+      recipientPhone: input.recipientPhone || '',
+      showNativeToast: false
+    });
+    const caption = reportTextFitsCaption(input.captionText) ? input.captionText : undefined;
+    if (Capacitor.isNativePlatform() && reg.nativeUri) {
+      const r = await shareFileNative(reg.nativeUri, fileName, 'مشاركة صورة التقرير', caption);
+      return r === 'shared' && caption ? 'shared-caption' : r;
+    }
+    if (caption && typeof navigator !== 'undefined' && 'share' in navigator) {
+      try {
+        const blob = await (await fetch(png)).blob();
+        const file = new File([blob], fileName, { type: 'image/png' });
+        if (!('canShare' in navigator) || (navigator as any).canShare({ files: [file], text: caption })) {
+          await (navigator as any).share({ files: [file], text: caption });
+          return 'shared-caption';
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return 'cancelled';
+        // fall through to download + separate text
+      }
+    }
+    const a = document.createElement('a');
+    a.href = png;
+    a.download = fileName;
+    a.click();
+    return 'downloaded';
+  } catch (err) {
+    console.warn('Report card image failed (text report still sends):', err);
+    return 'failed';
+  }
+}
+
+/**
+ * Send orchestration: card image first; report text opens exactly
+ * once UNLESS it already rode as the image caption
+ * ('shared-caption' = one message). Cancel/failure/download still
+ * open the text — no duplicates, graceful fallback. Unit-tested.
+ */
+export async function accompanyReportSend(
+  shareCard: () => Promise<ReportCardShareOutcome>,
+  openText: () => void
+): Promise<ReportCardShareOutcome> {
+  let outcome: ReportCardShareOutcome;
+  try {
+    outcome = await shareCard();
+  } catch {
+    outcome = 'failed';
+  }
+  if (outcome !== 'shared-caption') openText();
+  return outcome;
+}

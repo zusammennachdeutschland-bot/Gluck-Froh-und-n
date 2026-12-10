@@ -5,6 +5,7 @@ import { X, Copy, Check, MessageSquare, Phone, Send, Share2, Sparkles, Home, AtS
 import { ArabicParentReportModal } from './ArabicParentReportModal';
 import { ReportLanguageToggle } from './ReportLanguageToggle';
 import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
+import { accompanyReportSend, shareLessonReportCard } from '../utils/reportCardShare';
 import { getTeacherEnglishName, getTeacherArabicName } from '../utils/teacherUtils';
 import { calculateSequentialSessionNumber, resolveLessonCycleNumber, resolveTaughtTodayTopic } from '../utils/lessonUtils';
 import { getTimeBasedGreeting } from '../utils/greetingUtils';
@@ -277,10 +278,22 @@ Glück fröhlich und froh 🇩🇪`;
     setTimeout(() => setCopied(false), 2500);
   };
 
-  const handleWhatsAppSend = () => {
+  const handleWhatsAppSend = async () => {
     const url = buildWhatsAppUrl(resolvedParentContact.contact, summaryText);
-    window.open(url, '_blank');
-    /* confetti removed */
+    // Card image accompanies the report (image share first, then
+    // the wa.me text exactly once; failure = text-only fallback).
+    await accompanyReportSend(
+      () => shareLessonReportCard({
+        lesson,
+        group: associatedGroup,
+        students: allGroupStudents,
+        student: activeStudent,
+        mode: 'individual',
+        recipientPhone: resolvedParentContact.contact,
+        captionText: summaryText
+      }),
+      () => window.open(url, '_blank')
+    );
   };
 
   return (

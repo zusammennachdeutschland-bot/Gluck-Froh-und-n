@@ -68,6 +68,7 @@ import {
 } from '../utils/lessonHomeworkLinkUtils';
 import { buildParentPortalLinkForStudent } from '../shared/parentPortalService';
 import { inAppConfirm } from '../shared/inAppDialog';
+import { accompanyReportSend, shareLessonReportCard } from '../utils/reportCardShare';
 
 interface WhatsAppDispatchQueueModalProps {
   isOpen: boolean;
@@ -1080,9 +1081,26 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       setSaveError(_t('تعذّر حفظ نسخة التقرير على الهاتف — يمكنك إرسال الرسالة، لكن النسخة المحفوظة غير مضمونة.', 'Could not save a copy of the report on the phone — you can still send the message, but the saved copy is not guaranteed.', 'Kopie des Berichts konnte nicht auf dem Handy gespeichert werden – du kannst die Nachricht trotzdem senden.'));
     }
 
-    // 3. Open WhatsApp wa.me link
+    // 3. Report card image accompanies every report send (Abdo
+    // 2026-12-10); morning reminders are not reports — no card.
+    // Image first (share sheet), then wa.me text exactly once.
     const url = buildWhatsAppUrl(phoneToUse, textToSend);
-    window.open(url, '_blank');
+    if (morningMode) {
+      window.open(url, '_blank');
+    } else {
+      await accompanyReportSend(
+        () => shareLessonReportCard({
+          lesson: activeStudentLesson,
+          group: activeLessonGroup,
+          students: queueStudents.filter(st => studentLessonMap[st.id]?.id === activeStudentLesson.id),
+          student: activeStudent,
+          mode: 'individual',
+          recipientPhone: phoneToUse,
+          captionText: textToSend
+        }),
+        () => window.open(url, '_blank')
+      );
+    }
 
     // BUG-07 fix: opening WhatsApp is NOT a send. Record nothing yet —
     // the teacher confirms the actual send in the banner below, and only
@@ -1288,9 +1306,29 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
         setSaveError(_t('تعذّر حفظ نسخة التقرير على الهاتف — يمكنك إرسال الرسالة، لكن النسخة المحفوظة غير مضمونة.', 'Could not save a copy of the report on the phone — you can still send the message, but the saved copy is not guaranteed.', 'Kopie des Berichts konnte nicht auf dem Handy gespeichert werden – du kannst die Nachricht trotzdem senden.'));
       }
 
-      // 3. Open WhatsApp wa.me link
+      // 3. Card image with parent reports only (payment reminders
+      // are not reports); then wa.me text exactly once.
       const url = buildWhatsAppUrl(phoneToUse, textToSend);
-      window.open(url, '_blank');
+      if (entry.kind === 'parent_report') {
+        const entryStudent = (students || []).find(st => st.id === entry.studentId);
+        const entryLesson = lessons.find(l => l.id === entry.lessonId)
+          || (entryStudent ? studentLessonMap[entryStudent.id] : undefined)
+          || fallbackSyntheticLesson;
+        await accompanyReportSend(
+          () => shareLessonReportCard({
+            lesson: entryLesson,
+            group: (groups || []).find(g => g.id === entryLesson.groupId) || targetGroup,
+            students: entryStudent ? [entryStudent] : [],
+            student: entryStudent,
+            mode: 'individual',
+            recipientPhone: phoneToUse,
+            captionText: textToSend
+          }),
+          () => window.open(url, '_blank')
+        );
+      } else {
+        window.open(url, '_blank');
+      }
 
       // BUG-07: record nothing yet — the teacher confirms the actual
       // send, and only then is the outbox entry cleared (see

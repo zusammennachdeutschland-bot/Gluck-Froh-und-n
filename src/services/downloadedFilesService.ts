@@ -589,13 +589,22 @@ function isNativeShareCancelled(err: unknown): boolean {
 export async function shareFileNative(
   uri: string | undefined | null,
   fileName: string,
-  dialogTitle?: string
+  dialogTitle?: string,
+  captionText?: string
 ): Promise<NativeShareResult> {
   if (!uri) {
     return 'failed';
   }
   try {
-    await Share.share(dialogTitle ? { files: [uri], dialogTitle } : { files: [uri] });
+    // files+text: Android puts text in EXTRA_TEXT, which WhatsApp
+    // uses as the image caption (<=1024 chars). Never url+text
+    // (that was the old text-only bug). Callers pass captionText
+    // only when it fits the caption limit.
+    await Share.share({
+      files: [uri],
+      ...(captionText ? { text: captionText } : {}),
+      ...(dialogTitle ? { dialogTitle } : {})
+    });
     return 'shared';
   } catch (err) {
     if (isNativeShareCancelled(err)) {

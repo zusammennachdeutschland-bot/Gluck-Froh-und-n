@@ -17,9 +17,8 @@ import { GroupProfileModal } from './GroupProfileModal';
 import { ReportLanguageToggle } from './ReportLanguageToggle';
 import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
 import { recordStudentReportDispatched, isStudentReportDispatched } from '../utils/whatsappQueueUtils';
-import { saveToPhoneSubfolderAndRegister, shareFileNative } from '../services/downloadedFilesService';
-import { buildReportCardData, renderReportCardPng } from '../utils/reportCardImage';
-import { Capacitor } from '@capacitor/core';
+import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
+import { accompanyReportSend, shareLessonReportCard } from '../utils/reportCardShare';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
 import { insertParentPortalLinkLineAtStudentData, buildParentPortalLinkForStudent, createParentPortalToken, PARENT_PORTAL_TOKEN_MAP_KEY, refreshLocalParentPortalTokensFromFirestore } from '../shared/parentPortalService';
 import { buildParentPortalLink, getFamilyStudentIds, type ParentPortalTokenDoc } from '../shared/parentPortalToken';
@@ -2131,74 +2130,29 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
   // from real report data, shared as a FILE (shareFileNative never
   // mixes text — Android/WhatsApp root cause); text report unchanged.
   const [isSharingCard, setIsSharingCard] = useState(false);
+  // Card for a send target: group report = group card (no per-student
+  // evaluation); parent/student = that student's own card only.
+  const shareCardForSend = (target: 'parent' | 'group' | 'student', captionText?: string) =>
+    shareLessonReportCard({
+      lesson,
+      group: associatedGroup,
+      students: groupStudents,
+      student: activeStudent,
+      mode: target === 'group' ? 'group' : 'individual',
+      topicOverride: taughtTodayInfo.text,
+      homeworkOverride: homeworkInfo.text,
+      localAttendance,
+      localReport,
+      captionText
+    });
   const handleShareReportCard = async () => {
     if (isSharingCard) return;
     setIsSharingCard(true);
     try {
-      const bulk = activeTab === 'bulk';
-      const studentsForCard = bulk ? groupStudents : activeStudent ? [activeStudent] : groupStudents;
-      const present = studentsForCard.filter((st) =>
-        ['present', 'late'].includes(
-          resolveStudentReportAttendance(st.id, lesson, localAttendance, localReport, bulk)
-        )
-      ).length;
-      const hwMap = (localReport?.studentHomeworkDone || lesson.report?.studentHomeworkDone || {}) as Record<string, string>;
-      const hwEntries = studentsForCard.map((st) => hwMap[st.id]).filter((v) => v === 'yes' || v === 'no');
-      const perfMap = (localReport?.studentPerformance || lesson.report?.studentPerformance || {}) as Record<string, any>;
-      const scores: number[] = [];
-      for (const st of studentsForCard) {
-        const perf = perfMap[st.id];
-        if (!perf) continue;
-        for (const k of ['participationScore','understandingScore','speakingScore','readingScore','writingScore','focusScore','memorizationScore','listeningScore']) {
-          if (typeof perf[k] === 'number') scores.push(perf[k]);
-        }
+      const outcome = await shareCardForSend(activeTab === 'bulk' ? 'group' : 'parent');
+      if (outcome === 'failed') {
+        await Toast.show({ text: 'تعذّر إنشاء صورة التقرير — التقرير النصي كما هو.', duration: 'long' }).catch(() => {});
       }
-      const grainWords =
-        lesson.grainMeta?.approvedVocabulary ||
-        lesson.grainMeta?.extractedLessonContent?.neueWoerterUndRedemittel ||
-        [];
-      const card = buildReportCardData({
-        title: bulk
-          ? associatedGroup?.name || lesson.groupName || lesson.title
-          : activeStudent?.name || lesson.studentName || associatedGroup?.name || lesson.title,
-        dateLabel: [getLessonArabicDay(lesson.date, lesson.dayOfWeek), formatArabicDate(lesson.date)].filter(Boolean).join(' '),
-        grade: associatedGroup?.grade ?? lesson.grade,
-        isOnline: !isOfflineLesson,
-        topic: taughtTodayInfo.text,
-        words: grainWords as any,
-        homework: homeworkInfo.text,
-        presentCount: present,
-        totalCount: studentsForCard.length,
-        homeworkDoneCount: hwEntries.filter((v) => v === 'yes').length,
-        homeworkTotalCount: hwEntries.length,
-        averageScore10: scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : null
-      });
-      const png = await renderReportCardPng(card);
-      const fileName = `Report_Card_${lesson.date || 'lesson'}_${formatLocalTimeCompact()}.png`;
-      const reg = await saveToPhoneSubfolderAndRegister({
-        title: `صورة تقرير الحصة: ${card.title}`,
-        fileName,
-        category: 'parent_reports',
-        actionType: 'whatsapp',
-        format: 'png',
-        base64OrDataUrl: png,
-        groupId: lesson.groupId,
-        groupName: associatedGroup?.name || lesson.groupName,
-        showNativeToast: false
-      });
-      if (Capacitor.isNativePlatform() && reg.nativeUri) {
-        await shareFileNative(reg.nativeUri, fileName, 'مشاركة صورة التقرير');
-      } else {
-        const a = document.createElement('a');
-        a.href = png;
-        a.download = fileName;
-        a.click();
-      }
-    } catch (err) {
-      console.warn('Report card image failed:', err);
-      try {
-        await Toast.show({ text: 'تعذّر إنشاء صورة التقرير — التقرير النصي كما هو.', duration: 'long' });
-      } catch {}
     } finally {
       setIsSharingCard(false);
     }
@@ -2411,7 +2365,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
         studentContact.hasContact ? studentContact.contact : '',
         studentTextToSend
       );
-      window.open(url, '_blank');
+      await accompanyReportSend(() => shareCardForSend('student', studentTextToSend), () => window.open(url, '_blank'));
       setPendingSendConfirms((prev) => ({
         ...prev,
         [pendingConfirmKey('student', activeStudent?.id)]: {
@@ -2469,17 +2423,18 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
         }).catch(() => {});
       }
 
+      let groupOpenUrl: string;
       if (groupWhatsAppLink) {
         let link = groupWhatsAppLink.trim();
         if (!link.startsWith('http://') && !link.startsWith('https://')) {
           link = `https://${link}`;
         }
-        window.open(link, '_blank');
+        groupOpenUrl = link;
       } else {
         // Even if no group link registered: copy text and open WhatsApp so user can pick chat
-        const url = buildWhatsAppUrl('', groupText);
-        window.open(url, '_blank');
+        groupOpenUrl = buildWhatsAppUrl('', groupText);
       }
+      await accompanyReportSend(() => shareCardForSend('group', groupText), () => window.open(groupOpenUrl, '_blank'));
       setPendingSendConfirms((prev) => ({
         ...prev,
         group: {
@@ -2541,7 +2496,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       activeStudent ? portalTokenForStudent(activeStudent.id) : null
     );
     const fallbackUrl = buildWhatsAppUrl(parentPhone, parentTextToSend);
-    window.open(fallbackUrl, '_blank');
+    await accompanyReportSend(() => shareCardForSend('parent', parentTextToSend), () => window.open(fallbackUrl, '_blank'));
     setPendingSendConfirms((prev) => ({
       ...prev,
       [pendingConfirmKey('parent', activeStudent?.id)]: {

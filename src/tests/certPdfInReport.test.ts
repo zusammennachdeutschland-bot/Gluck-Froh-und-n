@@ -170,13 +170,13 @@ check('individual parent + student sends insert the portal link at the student-d
   assert.ok(parentSend.includes('finalGeneratedText'), 'Parent send appends to the parent text');
 });
 check('link-appended text goes ONLY to the wa.me URL, never to the saved copy or clipboard', () => {
-  // parentTextToSend / studentTextToSend must each appear exactly twice:
-  // definition + buildWhatsAppUrl use. If either leaked into a save or a
-  // clipboard write, the count would be higher.
+  // parentTextToSend / studentTextToSend must each appear exactly 3x:
+  // definition + buildWhatsAppUrl + report-card caption (same recipient
+  // message). If either leaked into a save/clipboard, count higher.
   const parentUses = reportSrc.split('parentTextToSend').length - 1;
   const studentUses = reportSrc.split('studentTextToSend').length - 1;
-  assert.equal(parentUses, 2, `parentTextToSend must appear exactly twice (define + wa.me), found ${parentUses}`);
-  assert.equal(studentUses, 2, `studentTextToSend must appear exactly twice (define + wa.me), found ${studentUses}`);
+  assert.equal(parentUses, 3, `parentTextToSend must appear exactly 3x (define + wa.me + caption), found ${parentUses}`);
+  assert.equal(studentUses, 3, `studentTextToSend must appear exactly 3x (define + wa.me + caption), found ${studentUses}`);
 });
 check('combined group message carries NO per-student portal links (privacy)', () => {
   const groupStart = reportSrc.indexOf("if (target === 'group'");
