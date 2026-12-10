@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { storage } from '../services/storageService';
 import { PREDEFINED_GRADES, COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
@@ -25,6 +25,10 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
   const [gender, setGender] = useState<'male' | 'female'>('male');
   const [hasManualGender, setHasManualGender] = useState(false);
   const [certificateName, setCertificateName] = useState('');
+  // S8-159: last auto-generated Latin suggestion; Arabic-name edits only
+  // overwrite certificateName while it still equals that suggestion (or
+  // is empty), never a manual correction.
+  const lastAutoCertNameRef = useRef('');
   const [groupId, setGroupId] = useState(initialGroupId || groups[0]?.id || '');
   const [grade, setGrade] = useState<GradeLevel>(() => {
     if (initialGroupId) {
@@ -74,6 +78,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
   const handleClearForm = async () => {
     setName('');
     setCertificateName('');
+    lastAutoCertNameRef.current = '';
     setGender('male');
     setHasManualGender(false);
     setParentName('');
@@ -94,10 +99,12 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
       if (draft) {
         if (draft.name) setName(draft.name);
         if (draft.certificateName) setCertificateName(draft.certificateName);
-        if (draft.groupId) setGroupId(draft.groupId);
+        // S8-158: the group this modal was opened for wins over a stale
+        // draft's group; also ignore a draft group that no longer exists.
+        if (!initialGroupId && draft.groupId && groups.some(g => g.id === draft.groupId)) setGroupId(draft.groupId);
         if (draft.scheduleRecurrence) setScheduleRecurrence(draft.scheduleRecurrence);
         if (draft.paymentDueTiming === 'upfront' || draft.paymentDueTiming === 'on_completion') setPaymentDueTiming(draft.paymentDueTiming);
-        if (draft.grade) setGrade(draft.grade);
+        if (!initialGroupId && draft.grade) setGrade(draft.grade); // S8-158 keep opening group's grade
         if (draft.parentName) setParentName(draft.parentName);
         if (draft.parentRelation === 'father' || draft.parentRelation === 'mother') setParentRelation(draft.parentRelation);
         if (draft.parentContactType) setParentContactType(draft.parentContactType);
@@ -166,7 +173,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
       return;
     }
     const normalizedName = (name || '').trim().toLowerCase();
-    const isDuplicate = students.some(s => !s.deleted && (s.name || '').trim().toLowerCase() === normalizedName);
+    const isDuplicate = students.some(s => !s.deleted && (s.groupId || '') === (groupId || '') && (s.name || '').trim().toLowerCase() === normalizedName); // S8-80: same name allowed in other groups
     if (isDuplicate) {
       setFormError(_t(
         'يوجد طالب بنفس الاسم بالفعل! لا يمكن إضافة اسم مكرر.',
@@ -300,7 +307,9 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
                     const formatted = ensureTwoPartName(name);
                     setName(formatted);
                     if (!certificateName.trim() || certificateName === transliterateArabicNameToEnglish(name)) {
-                      setCertificateName(transliterateArabicNameToEnglish(formatted));
+                      const autoEn = transliterateArabicNameToEnglish(formatted);
+                      lastAutoCertNameRef.current = autoEn;
+                      setCertificateName(autoEn);
                     }
                   }}
                   className="text-[10px] font-bold text-primary hover:underline flex items-center gap-1 cursor-pointer"
@@ -323,9 +332,11 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
                   const predicted = isLikelyFemaleStudent(val) ? 'female' : 'male';
                   setGender(predicted);
                 }
-                // Auto-suggest 2-part English name if certificateName is empty or matching previous auto-gen
-                if (val.trim()) {
+                // S8-159: auto-suggest only while certificateName is empty
+                // or still equals the previous auto suggestion.
+                if (val.trim() && (!certificateName.trim() || certificateName === lastAutoCertNameRef.current)) {
                   const autoEn = transliterateArabicNameToEnglish(val);
+                  lastAutoCertNameRef.current = autoEn;
                   setCertificateName(autoEn);
                 }
               }}

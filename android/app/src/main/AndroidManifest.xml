@@ -204,6 +204,13 @@
         </service>
     </application>
 
+    <!-- S8-7: QR camera scanning (PairingWizard getUserMedia) needs
+         CAMERA declared; Capacitor requests it at runtime when the
+         WebView asks for video capture. required=false so devices
+         without a camera can still install the app. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
     <!-- Contacts Permissions for Smart Contacts Unification -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.WRITE_CONTACTS" />

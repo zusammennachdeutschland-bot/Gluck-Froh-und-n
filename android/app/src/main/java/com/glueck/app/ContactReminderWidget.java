@@ -9,6 +9,10 @@ import android.content.SharedPreferences;
 import android.net.Uri;
 import android.widget.RemoteViews;
 import org.json.JSONArray;
+import org.json.JSONObject;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 public class ContactReminderWidget extends AppWidgetProvider {
 
@@ -20,7 +24,11 @@ public class ContactReminderWidget extends AppWidgetProvider {
         int count = 0;
         try {
             JSONArray array = new JSONArray(data);
-            count = array.length();
+            String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject obj = array.optJSONObject(i);
+                if (obj != null && today.equals(obj.optString("date"))) count++;
+            }
         } catch (Exception ignored) {}
 
         views.setTextViewText(R.id.tv_contacts_count, count + " طلاب");

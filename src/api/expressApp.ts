@@ -1270,18 +1270,19 @@ app.all('/api/teacher/assignments', async (req, res) => {
       }
     }
 
-    if (normalized.id) {
-      try {
-        const saved = await saveServerAssignment(normalized, effectiveOwnerUid);
-        return res.json({ success: true, assignment: saved });
-      } catch (err: any) {
-        return res.status(err?.status || 500).json({
-          success: false,
-          error: err?.message || 'Failed to persist assignment to database'
-        });
-      }
+    // S8-117: never report success for an assignment that was not saved.
+    if (!normalized.id || !String(normalized.id).trim()) {
+      return res.status(400).json({ success: false, error: 'Assignment id is required' });
     }
-    return res.json({ success: true, assignment: normalized });
+    try {
+      const saved = await saveServerAssignment(normalized, effectiveOwnerUid);
+      return res.json({ success: true, assignment: saved });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        success: false,
+        error: err?.message || 'Failed to persist assignment to database'
+      });
+    }
   }
   return res.status(405).json({ success: false, error: 'Method not allowed' });
 });
@@ -1465,22 +1466,23 @@ app.all('/api/homework/submissions', async (req, res) => {
     };
     delete cleanSub.assignmentFallback;
 
-    if (cleanSub.id) {
-      try {
-        const result = await saveServerSubmission(cleanSub, targetHw);
-        return res.json({
-          success: true,
-          submission: result.submission,
-          ...(result.isIdempotentRetry ? { isIdempotentRetry: true } : {})
-        });
-      } catch (err: any) {
-        return res.status(err?.status || 500).json({
-          success: false,
-          error: err?.message || 'Failed to persist submission to database'
-        });
-      }
+    // S8-117: never report success for a submission that was not saved.
+    if (!cleanSub.id || !String(cleanSub.id).trim()) {
+      return res.status(400).json({ success: false, error: 'Submission id is required' });
     }
-    return res.json({ success: true, submission: cleanSub });
+    try {
+      const result = await saveServerSubmission(cleanSub, targetHw);
+      return res.json({
+        success: true,
+        submission: result.submission,
+        ...(result.isIdempotentRetry ? { isIdempotentRetry: true } : {})
+      });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        success: false,
+        error: err?.message || 'Failed to persist submission to database'
+      });
+    }
   }
   return res.status(405).json({ success: false, error: 'Method not allowed' });
 });
@@ -1730,7 +1732,7 @@ app.post('/api/parent/resolve', async (req, res) => {
       for (const id of familyIds) {
         let snap = null;
         try {
-          snap = await getParentPortalSnapshot(id);
+          snap = await getParentPortalSnapshot(id, resolved.doc.ownerUid);
         } catch {
           snap = null;
         }
@@ -1795,6 +1797,9 @@ export interface ParentPaymentNotice {
   amountDue: number;
   /** Snapshot payment.status at confirm time — informational only. */
   paymentStatus: string;
+  /** S8-26: cycle identity at confirm time (dedupe scope). */
+  cycleCurrent?: number | null;
+  cycleTotal?: number | null;
   createdAt: string;
   handled: boolean;
   handledAt: string | null;
@@ -1810,6 +1815,8 @@ export function buildParentPaymentNotice(input: {
   parentName?: string | null;
   amountDue: number;
   paymentStatus: string;
+  cycleCurrent?: number | null;
+  cycleTotal?: number | null;
   createdAt?: string;
 }): ParentPaymentNotice {
   return {
@@ -1827,6 +1834,8 @@ export function buildParentPaymentNotice(input: {
         ? Number(input.amountDue)
         : 0,
     paymentStatus: String(input.paymentStatus || 'pending'),
+    cycleCurrent: typeof input.cycleCurrent === 'number' ? input.cycleCurrent : null,
+    cycleTotal: typeof input.cycleTotal === 'number' ? input.cycleTotal : null,
     createdAt: input.createdAt || new Date().toISOString(),
     handled: false,
     handledAt: null
@@ -1855,6 +1864,8 @@ export function normalizeParentPaymentNotice(raw: any): ParentPaymentNotice | nu
         ? Number(raw.amountDue)
         : 0,
     paymentStatus: String(raw.paymentStatus || 'pending'),
+    cycleCurrent: typeof raw.cycleCurrent === 'number' ? raw.cycleCurrent : null,
+    cycleTotal: typeof raw.cycleTotal === 'number' ? raw.cycleTotal : null,
     createdAt: String(raw.createdAt || ''),
     handled: raw.handled === true,
     handledAt: typeof raw.handledAt === 'string' ? raw.handledAt : null
@@ -1903,6 +1914,34 @@ export async function listAllParentPaymentNoticesForOwner(
     cursor = docs[docs.length - 1];
   }
   return out;
+}
+
+/**
+ * S8-26: an "I paid" notice dedupes only against the SAME amount +
+ * status + cycle. The old any-unhandled-notice rule swallowed a later
+ * cycle's confirmation while an older notice sat unhandled. Legacy
+ * notices without cycle fields match on amount+status only.
+ */
+export function isSameParentPaymentNoticeScope(
+  notice: Pick<ParentPaymentNotice, 'amountDue' | 'paymentStatus' | 'cycleCurrent' | 'cycleTotal'>,
+  scope: { amountDue: number; paymentStatus: string; cycleCurrent?: number | null; cycleTotal?: number | null }
+): boolean {
+  if (Number(notice.amountDue) !== Number(scope.amountDue)) return false;
+  if (String(notice.paymentStatus || '') !== String(scope.paymentStatus || '')) return false;
+  if (typeof notice.cycleCurrent === 'number' && typeof scope.cycleCurrent === 'number' && notice.cycleCurrent !== scope.cycleCurrent) return false;
+  if (typeof notice.cycleTotal === 'number' && typeof scope.cycleTotal === 'number' && notice.cycleTotal !== scope.cycleTotal) return false;
+  return true;
+}
+
+/** Deterministic notice id for one scope+snapshot: concurrent taps race
+ * on create() and exactly one wins (atomic), instead of check-then-set. */
+export function parentPaymentNoticeId(scope: {
+  ownerUid: string; studentId: string; amountDue: number; paymentStatus: string;
+  cycleCurrent?: number | null; cycleTotal?: number | null; snapshotUpdatedAt?: string;
+}): string {
+  const raw = [scope.ownerUid, scope.studentId, scope.amountDue, scope.paymentStatus,
+    scope.cycleCurrent ?? '', scope.cycleTotal ?? '', scope.snapshotUpdatedAt || ''].join('|');
+  return `ppn_${crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 40)}`;
 }
 
 /** Unhandled notices of ONE student (dedupe check for confirm-payment). */
@@ -1964,7 +2003,7 @@ app.post('/api/parent/confirm-payment', async (req, res) => {
   // below) — a 0-amount notice must never be filed.
   let snapshot: Awaited<ReturnType<typeof getParentPortalSnapshot>> = null;
   try {
-    snapshot = await getParentPortalSnapshot(targetStudentId);
+    snapshot = await getParentPortalSnapshot(targetStudentId, resolved.doc.ownerUid);
   } catch (err) {
     console.warn('Parent portal confirm-payment snapshot lookup failed:', err);
     snapshot = null;
@@ -1980,24 +2019,50 @@ app.post('/api/parent/confirm-payment', async (req, res) => {
   }
   try {
     const db = getAuthoritativeFirestore();
-    // Idempotent: one unhandled notice per student. A repeat tap (or a
-    // double-submit) returns success without filing a second notice.
+    // S8-26: idempotent per amount+status+cycle (not per student): a
+    // repeat tap for the same due amount dedupes, a later cycle (or a
+    // changed amount) files its own notice even while an older one is
+    // still unhandled.
+    const cycleCurrent = typeof (snapshot as any)?.cycle?.current === 'number' ? (snapshot as any).cycle.current : null;
+    const cycleTotal = typeof (snapshot as any)?.cycle?.total === 'number' ? (snapshot as any).cycle.total : null;
+    const scope = { amountDue, paymentStatus, cycleCurrent, cycleTotal };
     const existing = await listUnhandledParentPaymentNotices(
       resolved.doc.ownerUid,
       targetStudentId
     );
-    if (existing.length === 0) {
+    if (!existing.some((n) => isSameParentPaymentNoticeScope(n, scope))) {
       const notice = buildParentPaymentNotice({
-        id: `ppn_${crypto.randomUUID()}`,
+        id: parentPaymentNoticeId({
+          ownerUid: resolved.doc.ownerUid,
+          studentId: targetStudentId,
+          ...scope,
+          snapshotUpdatedAt: String(snapshot?.lastUpdatedAt || '')
+        }),
         token,
         ownerUid: resolved.doc.ownerUid,
         studentId: targetStudentId,
         studentName,
         parentName: null,
         amountDue,
-        paymentStatus
+        paymentStatus,
+        cycleCurrent,
+        cycleTotal
       });
-      await db.collection(PARENT_PAYMENT_NOTICES_COLLECTION).doc(notice.id).set(notice);
+      try {
+        // Atomic create: two concurrent taps cannot both file.
+        await db.collection(PARENT_PAYMENT_NOTICES_COLLECTION).doc(notice.id).create(notice);
+      } catch (err: any) {
+        const code = String(err?.code ?? '');
+        if (code !== '6' && !/already.?exists/i.test(String(err?.message || ''))) throw err;
+        // Same deterministic id exists: if it was already handled, this
+        // is a fresh confirmation for a still-due amount — file a new
+        // notice under a random id; if unhandled, it is the dedupe hit.
+        const prior = await db.collection(PARENT_PAYMENT_NOTICES_COLLECTION).doc(notice.id).get();
+        if (prior.exists && (prior.data() || {}).handled === true) {
+          const again = { ...notice, id: `ppn_${crypto.randomUUID()}` };
+          await db.collection(PARENT_PAYMENT_NOTICES_COLLECTION).doc(again.id).create(again);
+        }
+      }
     }
     // Deliberately minimal: no student data, no finance data — just the
     // confirmation. The button changes nothing on the portal itself.
@@ -2356,7 +2421,7 @@ export function sanitizePortalHttpUrl(value: unknown): string {
 }
 
 async function buildParentPortalDto(studentId: string, ownerUid: string): Promise<ParentPortalDto> {
-  const snapshot = await getParentPortalSnapshot(studentId);
+  const snapshot = await getParentPortalSnapshot(studentId, ownerUid);
   // snapshot == null returns a DTO with empty fields, NOT a 404: the link is
   // valid, the teacher simply has not published data for this student yet.
   const dto = emptyParentPortalDto();
@@ -3496,9 +3561,16 @@ app.post('/api/homework/check-answer', async (req, res) => {
       error: 'تم تجاوز عدد محاولات التحقق المسموح به لهذا الرابط — يرجى المحاولة لاحقاً.'
     });
   }
-  const probeQuestionKey = String(
-    body.questionId || body.exerciseId || body.itemId || ''
-  ).trim();
+  // S8-115: key the per-question cap on the identity grading actually uses
+  // (exerciseId/itemId), not the client-chosen questionId — rotating
+  // questionId with a fixed itemId must not mint fresh probe buckets.
+  const probeQuestionKey = [
+    String(body.exerciseId || body.itemId || body.questionId || '').trim(),
+    String(body.questionType || body.type || '').trim(),
+    String(body.expectedField || '').trim(),
+    body.missingIndex !== undefined ? String(body.missingIndex) : '',
+    Array.isArray(body.missingIndices) ? body.missingIndices.join(',') : ''
+  ].join(':');
   if (probeQuestionKey) {
     const perQuestionCheck = checkCheckAnswerPerQuestionCap(
       `${linkBucketKey}:${probeQuestionKey}`
@@ -3716,7 +3788,67 @@ app.post('/api/homework/submit', async (req, res) => {
 });
 
 // 6. P2P-Style Workspace Delta Relay Store (per workspaceId) with Mandatory Firebase ID Token Cryptographic Verification
-const workspaceChunksRelayStore = new Map<string, Map<string, any>>();
+// S8-118: bounded in every dimension — per-entry TTL, per-workspace and
+// global byte caps with oldest-first eviction, a workspace-count cap, and a
+// per-uid POST rate limit. Previously only per-request caps existed, so the
+// store grew without bound for the life of the server process.
+interface WorkspaceRelayEntry { chunk: any; storedAtMs: number; bytes: number }
+const workspaceChunksRelayStore = new Map<string, Map<string, WorkspaceRelayEntry>>();
+const WORKSPACE_RELAY_TTL_MS = 24 * 60 * 60 * 1000;
+const WORKSPACE_RELAY_MAX_WORKSPACES = 100;
+const WORKSPACE_RELAY_MAX_BYTES_PER_WORKSPACE = 32 * 1024 * 1024;
+const WORKSPACE_RELAY_MAX_TOTAL_BYTES = 96 * 1024 * 1024;
+const workspaceRelayRateLimitBuckets = new Map<string, number[]>();
+const WORKSPACE_RELAY_MAX_POSTS_PER_MINUTE = 120;
+
+function pruneWorkspaceRelayStore(nowMs: number = Date.now()): void {
+  for (const [wsId, docsMap] of workspaceChunksRelayStore) {
+    for (const [chunkId, entry] of docsMap) {
+      if (nowMs - entry.storedAtMs > WORKSPACE_RELAY_TTL_MS) docsMap.delete(chunkId);
+    }
+    if (docsMap.size === 0) workspaceChunksRelayStore.delete(wsId);
+  }
+  // Global byte cap: evict oldest entries across all workspaces.
+  let totalBytes = 0;
+  for (const docsMap of workspaceChunksRelayStore.values()) {
+    for (const entry of docsMap.values()) totalBytes += entry.bytes;
+  }
+  while (totalBytes > WORKSPACE_RELAY_MAX_TOTAL_BYTES) {
+    let oldestWs: string | null = null;
+    let oldestChunk: string | null = null;
+    let oldestAt = Infinity;
+    for (const [wsId, docsMap] of workspaceChunksRelayStore) {
+      for (const [chunkId, entry] of docsMap) {
+        if (entry.storedAtMs < oldestAt) {
+          oldestAt = entry.storedAtMs;
+          oldestWs = wsId;
+          oldestChunk = chunkId;
+        }
+      }
+    }
+    if (!oldestWs || !oldestChunk) break;
+    const docsMap = workspaceChunksRelayStore.get(oldestWs)!;
+    totalBytes -= docsMap.get(oldestChunk)?.bytes || 0;
+    docsMap.delete(oldestChunk);
+    if (docsMap.size === 0) workspaceChunksRelayStore.delete(oldestWs);
+  }
+  while (workspaceChunksRelayStore.size > WORKSPACE_RELAY_MAX_WORKSPACES) {
+    const oldestWs = workspaceChunksRelayStore.keys().next().value;
+    if (oldestWs === undefined) break;
+    workspaceChunksRelayStore.delete(oldestWs);
+  }
+}
+
+export function __getWorkspaceRelayStatsForTesting(): { workspaces: number; chunks: number; totalBytes: number } {
+  pruneWorkspaceRelayStore();
+  let chunks = 0;
+  let totalBytes = 0;
+  for (const docsMap of workspaceChunksRelayStore.values()) {
+    chunks += docsMap.size;
+    for (const entry of docsMap.values()) totalBytes += entry.bytes;
+  }
+  return { workspaces: workspaceChunksRelayStore.size, chunks, totalBytes };
+}
 
 export interface FirebaseTokenPayload {
   iss: string;
@@ -3732,10 +3864,19 @@ export interface FirebaseTokenPayload {
 
 let cachedGoogleCerts: Record<string, string> | null = null;
 let cachedGoogleCertsExpiry = 0;
+// S8-139: an unknown kid in a forged JWT must not force a Google cert
+// fetch on every request. Unknown-kid refreshes are cooled down, all
+// fetches are time-boxed, and concurrent fetches share one flight.
+const GOOGLE_CERTS_UNKNOWN_KID_COOLDOWN_MS = 60_000;
+const GOOGLE_CERTS_FETCH_TIMEOUT_MS = 5_000;
+let lastUnknownKidRefreshAtMs = 0;
+let googleCertsFetchInFlight: Promise<Record<string, string> | null> | null = null;
 
 export function resetGooglePublicCertsCacheForTesting(): void {
   cachedGoogleCerts = null;
   cachedGoogleCertsExpiry = 0;
+  lastUnknownKidRefreshAtMs = 0;
+  googleCertsFetchInFlight = null;
 }
 
 export function setGooglePublicCertsCacheForTesting(certs: Record<string, string> | null, expiryMs: number): void {
@@ -3744,9 +3885,18 @@ export function setGooglePublicCertsCacheForTesting(certs: Record<string, string
 }
 
 export async function fetchGooglePublicCerts(): Promise<Record<string, string> | null> {
+  if (googleCertsFetchInFlight) return googleCertsFetchInFlight;
+  googleCertsFetchInFlight = fetchGooglePublicCertsOnce().finally(() => {
+    googleCertsFetchInFlight = null;
+  });
+  return googleCertsFetchInFlight;
+}
+
+async function fetchGooglePublicCertsOnce(): Promise<Record<string, string> | null> {
   try {
     const res = await fetch(
-      'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+      'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+      { signal: AbortSignal.timeout(GOOGLE_CERTS_FETCH_TIMEOUT_MS) }
     );
     if (!res.ok) {
       console.warn(`Failed to fetch Google public certs: HTTP ${res.status}`);
@@ -3779,7 +3929,15 @@ export async function getGooglePublicCerts(kid?: string): Promise<Record<string,
       return {};
     }
   } else if (kid && !cachedGoogleCerts[kid]) {
-    // Certificate rotation: if requested kid is missing, attempt to refresh
+    // Certificate rotation: if requested kid is missing, attempt to
+    // refresh — but at most once per cooldown window (S8-139), so a
+    // stream of forged tokens with random kids cannot amplify into a
+    // cert fetch per request. A genuinely rotated kid is picked up
+    // within the cooldown (or at cache expiry, whichever is first).
+    if (now - lastUnknownKidRefreshAtMs < GOOGLE_CERTS_UNKNOWN_KID_COOLDOWN_MS) {
+      return cachedGoogleCerts || {};
+    }
+    lastUnknownKidRefreshAtMs = now;
     const freshCerts = await fetchGooglePublicCerts();
     if (!freshCerts && now >= cachedGoogleCertsExpiry) {
       cachedGoogleCerts = null;
@@ -3819,6 +3977,11 @@ export async function verifyFirebaseIdToken(
   if (!token || typeof token !== 'string') {
     return { isValid: false, payload: null, error: 'Token is missing or empty' };
   }
+  // S8-139: bound token size before any parsing/crypto work. Real
+  // Firebase ID tokens are ~1-2 KB even with custom claims.
+  if (token.length > 16384) {
+    return { isValid: false, payload: null, error: 'Token is too large' };
+  }
 
   const parts = token.split('.');
   if (parts.length !== 3) {
@@ -3842,7 +4005,7 @@ export async function verifyFirebaseIdToken(
     return { isValid: false, payload: null, error: `Invalid signing algorithm: Expected RS256, got ${header.alg}` };
   }
 
-  if (!header.kid || typeof header.kid !== 'string' || header.kid.trim() === '') {
+  if (!header.kid || typeof header.kid !== 'string' || header.kid.trim() === '' || header.kid.length > 128) {
     return { isValid: false, payload: null, error: 'Missing or empty kid in JWT header' };
   }
 
@@ -3977,13 +4140,23 @@ app.all('/api/workspace/delta', async (req, res) => {
     if (!allowedWorkspaceIds.has(workspaceId)) {
       return res.status(403).json({ error: 'Forbidden: You do not have permission to read this workspace relay.' });
     }
+    pruneWorkspaceRelayStore();
     const docsMap = workspaceChunksRelayStore.get(workspaceId);
-    const docs = docsMap ? Array.from(docsMap.values()) : [];
+    const docs = docsMap ? Array.from(docsMap.values()).map((entry) => entry.chunk) : [];
     return res.json({ success: true, docs });
   }
 
   // 4. Handle POST
   if (req.method === 'POST') {
+    const relayCheck = checkSlidingWindowLimit(
+      workspaceRelayRateLimitBuckets,
+      authenticatedUid,
+      WORKSPACE_RELAY_MAX_POSTS_PER_MINUTE
+    );
+    if (!relayCheck.allowed) {
+      res.setHeader('Retry-After', String(relayCheck.retryAfterSeconds || 60));
+      return res.status(429).json({ error: 'Too many workspace relay posts. Please wait a minute.' });
+    }
     const { workspaceId, chunks } = req.body || {};
     if (!workspaceId || !Array.isArray(chunks)) {
       return res.status(400).json({ error: 'Invalid delta payload' });
@@ -4041,16 +4214,40 @@ app.all('/api/workspace/delta', async (req, res) => {
       }
     }
 
+    pruneWorkspaceRelayStore();
     let docsMap = workspaceChunksRelayStore.get(workspaceId);
     if (!docsMap) {
-      docsMap = new Map<string, any>();
+      docsMap = new Map<string, WorkspaceRelayEntry>();
       workspaceChunksRelayStore.set(workspaceId, docsMap);
     }
+    const nowMs = Date.now();
     for (const chunk of chunks) {
       if (chunk && chunk.id) {
-        docsMap.set(chunk.id, chunk);
+        docsMap.set(chunk.id, {
+          chunk,
+          storedAtMs: nowMs,
+          bytes: Buffer.byteLength(String(chunk.payloadChunk || ''), 'utf8')
+        });
       }
     }
+    // Per-workspace byte cap: evict this workspace's oldest chunks first.
+    let workspaceBytes = 0;
+    for (const entry of docsMap.values()) workspaceBytes += entry.bytes;
+    while (workspaceBytes > WORKSPACE_RELAY_MAX_BYTES_PER_WORKSPACE && docsMap.size > 0) {
+      let oldestChunk: string | null = null;
+      let oldestAt = Infinity;
+      for (const [chunkId, entry] of docsMap) {
+        if (entry.storedAtMs < oldestAt) {
+          oldestAt = entry.storedAtMs;
+          oldestChunk = chunkId;
+        }
+      }
+      if (!oldestChunk) break;
+      workspaceBytes -= docsMap.get(oldestChunk)?.bytes || 0;
+      docsMap.delete(oldestChunk);
+    }
+    if (docsMap.size === 0) workspaceChunksRelayStore.delete(workspaceId);
+    pruneWorkspaceRelayStore(nowMs);
     return res.json({ success: true, storedCount: chunks.length });
   }
 

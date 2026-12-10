@@ -89,6 +89,8 @@ public class AppUpdateInstallerPlugin extends Plugin {
     public void downloadApk(PluginCall call) {
         String url = call.getString("url");
         String fileName = call.getString("fileName");
+        // S8-30: expected size from the release metadata (0 = unknown).
+        long expectedBytes = call.getData().optLong("expectedBytes", 0L);
         if (url == null || !url.startsWith(ALLOWED_URL_PREFIX)
                 || !url.endsWith("/" + APK_FILE_NAME)) {
             call.reject("INVALID_URL",
@@ -180,6 +182,17 @@ public class AppUpdateInstallerPlugin extends Plugin {
                 // must NOT delete the finished APK: it is ignored and the
                 // download reports success. (The old code deleted the
                 // complete file and reported "cancelled" for that race.)
+                // S8-30: a truncated stream must never reach the
+                // installer — byte count must match Content-Length
+                // (when sent) and the release asset size (when known).
+                if ((total > 0 && bytes != total)
+                        || (expectedBytes > 0 && bytes != expectedBytes)) {
+                    outFile.delete();
+                    call.reject("DOWNLOAD_INCOMPLETE",
+                            "Downloaded " + bytes + " bytes, expected "
+                                    + (expectedBytes > 0 ? expectedBytes : total) + ".");
+                    return;
+                }
                 downloadCompleted = true;
                 if (downloadCancelled) {
                     Log.i(TAG, "Download finished before late cancel; ignoring cancel.");

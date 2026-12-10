@@ -38,6 +38,8 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
     return names || [];
   });
   const [customNameInput, setCustomNameInput] = useState<string>('');
+  // S8-86: stored manual names join the pool only when opted in
+  const [includeCustomNames, setIncludeCustomNames] = useState<boolean>(false);
   const [showCustomNamesPanel, setShowCustomNamesPanel] = useState<boolean>(() => {
     const { names } = readMergedPickerNames();
     return Boolean(names && names.length > 0);
@@ -73,6 +75,17 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
   const [awardedStudents, setAwardedStudents] = useState<Record<string, number>>({});
 
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const spinTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null); // S8-86
+  const cancelSpin = () => {
+    if (spinTimeoutRef.current) clearTimeout(spinTimeoutRef.current);
+    spinTimeoutRef.current = null;
+    setIsSpinning(false);
+  };
+  useEffect(() => {
+    if (!isOpen) cancelSpin();
+    return () => { if (spinTimeoutRef.current) clearTimeout(spinTimeoutRef.current); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
   // Initialize Web Audio synth for clicks & fanfare
   const playClickSound = () => {
@@ -131,7 +144,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
   // Count active students per group
   const groupCounts = useMemo(() => {
     const map: Record<string, number> = {};
-    students.filter(s => s.status !== 'archived').forEach(s => {
+    students.filter(s => s.status !== 'archived' && !s.deleted).forEach(s => { // S8-86
       if (s.groupId) {
         map[s.groupId] = (map[s.groupId] || 0) + 1;
       }
@@ -141,13 +154,14 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
 
   // Available groups depending on excludeSingleStudentGroups setting
   const availableGroups = useMemo(() => {
-    if (!excludeSingleStudentGroups) return groups;
-    return groups.filter(g => (groupCounts[g.id] || 0) > 1);
+    const live = groups.filter(g => !g.deleted && g.status !== 'archived'); // S8-86
+    if (!excludeSingleStudentGroups) return live;
+    return live.filter(g => (groupCounts[g.id] || 0) > 1);
   }, [groups, groupCounts, excludeSingleStudentGroups]);
 
   // Base list of active registered students considering group size exclusion
   const baseActiveStudents = useMemo(() => {
-    let list = students.filter(s => s.status !== 'archived');
+    let list = students.filter(s => s.status !== 'archived' && !s.deleted); // S8-86
     if (excludeSingleStudentGroups) {
       list = list.filter(s => s.groupId && (groupCounts[s.groupId] || 0) > 1);
     }
@@ -185,8 +199,8 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
 
   // Combined pool of students (registered groups + custom names)
   const allPoolStudents = useMemo(() => {
-    return [...groupStudents, ...customStudents];
-  }, [groupStudents, customStudents]);
+    return includeCustomNames ? [...groupStudents, ...customStudents] : groupStudents; // S8-86
+  }, [groupStudents, customStudents, includeCustomNames]);
 
   // Filter eligible students taking round exclusion into account
   const eligibleStudents = useMemo(() => {
@@ -220,6 +234,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
       return updated;
     });
     setCustomNameInput('');
+    setIncludeCustomNames(true); // freshly added names are meant to join
     handleResetRound();
   };
 
@@ -307,14 +322,15 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
         } else if (counter > totalTicks - 15) {
           currentInterval += 20;
         }
-        setTimeout(step, currentInterval);
+        spinTimeoutRef.current = setTimeout(step, currentInterval);
       }
     };
 
-    setTimeout(step, currentInterval);
+    spinTimeoutRef.current = setTimeout(step, currentInterval);
   };
 
   const handleResetRound = () => {
+    cancelSpin(); // S8-86
     setExcludedStudentIds([]);
     setWinnerStudent(null);
     setDisplayStudent(null);
@@ -450,6 +466,10 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
               )}
             </div>
 
+            <label className="flex items-center gap-1.5 font-bold cursor-pointer">
+              <input type="checkbox" checked={includeCustomNames} onChange={(e) => { setIncludeCustomNames(e.target.checked); handleResetRound(); }} />
+              <span>إشراك الأسماء اليدوية في السحب</span>
+            </label>
             <div className="flex items-center gap-1.5">
               <input
                 type="text"

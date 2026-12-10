@@ -21,6 +21,13 @@ public class CurrentLessonWidget extends AppWidgetProvider {
         try {
             JSONObject obj = new JSONObject(activeData);
             boolean isActive = obj.optBoolean("isActive", false);
+            // S8-33: a session "started" over 12h ago is stale data
+            // from a previous day, not a live lesson.
+            long sessionStart = obj.optLong("startTime", 0);
+            if (isActive && (sessionStart <= 0
+                    || System.currentTimeMillis() - sessionStart > 12L * 60 * 60 * 1000)) {
+                isActive = false;
+            }
 
             if (isActive) {
                 String groupName = obj.optString("groupName", "Live Lektion");

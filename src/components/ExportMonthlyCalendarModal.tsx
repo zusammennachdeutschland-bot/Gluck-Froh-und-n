@@ -40,10 +40,13 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
   
   const weeklySchoolLessonsCount = useMemo(() => {
     const days = Object.values(schoolSettings.schedule || {});
-    return days.reduce<number>(
+    const scheduled = days.reduce<number>(
       (acc: number, day: any) => acc + (Array.isArray(day) ? day.filter((r: any) => r && (r.subjectName || r.className)).length : 0),
       0
     );
+    // S8-151: custom-timed sessions count too — a schedule with ONLY
+    // custom sessions must not disable the school-schedule export.
+    return scheduled + (schoolSettings.customTimedSessions?.length || 0);
   }, [schoolSettings]);
 
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
@@ -81,7 +84,7 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
 
   const handleExecuteExport = () => {
     // 1. Filter active groups (non-archived)
-    const activeGroupIds = new Set(groups.filter(g => g.status !== 'archived').map(g => g.id));
+    const activeGroupIds = new Set(groups.filter(g => !g.deleted && g.status !== 'archived').map(g => g.id));
 
     // 2. Filter lessons for selected month & year (including indefinitely projected active group schedules)
     const monthStr = String(selectedMonth + 1).padStart(2, '0');
@@ -95,6 +98,7 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
     const isCurrentMonthSelection = (selectedYear === currentYear && selectedMonth === currentMonthIndex);
 
     const filteredLessons = monthAllLessons.filter(l => {
+      if (l.deleted || l.status === 'cancelled') return false; // S8-98
       if (!l.date || !l.date.startsWith(yearMonthPrefix)) return false;
       if (l.groupId && !activeGroupIds.has(l.groupId)) return false;
 

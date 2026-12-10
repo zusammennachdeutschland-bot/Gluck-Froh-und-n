@@ -9,10 +9,13 @@ import {
   SchoolSettings, 
   StaffAttendanceRecord 
 } from '../types';
-import { 
+import {
   calculateStaffAttendanceMetrics,
-  SYSTEM_STAGES 
+  isDateInCurrentWeek,
+  isDateInCurrentMonth,
+  SYSTEM_STAGES
 } from '../utils/staffAttendanceUtils';
+import { escapeHtml } from '../utils/securityUtils';
 import { useApp } from '../context/AppContext';
 
 interface DetailedStaffAttendanceModalProps {
@@ -100,13 +103,87 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
     return attendanceRecords.filter(r => {
       if (r.deleted) return false;
       if (selectedStage !== 'all' && r.stageName && r.stageName !== selectedStage) return false;
+      // S8-163: detailed logs must honour the selected period too.
+      if (activeRange === 'this_week' && !isDateInCurrentWeek(r.date)) return false;
+      if (activeRange === 'this_month' && !isDateInCurrentMonth(r.date)) return false;
       return true;
     }).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [attendanceRecords, selectedStage]);
+  }, [attendanceRecords, selectedStage, activeRange]);
 
-  // Print function
+  // S8-163: print a standalone document. Bare window.print() produced a
+  // blank page because the global print CSS only reveals
+  // #report-export-area, which this modal does not contain.
   const handlePrint = () => {
-    window.print();
+    const rangeLabel = activeRange === 'this_week'
+      ? _t('هذا الأسبوع', 'This Week', 'Diese Woche')
+      : activeRange === 'this_month'
+        ? _t('هذا الشهر', 'This Month', 'Diesen Monat')
+        : _t('كل السجلات', 'All Time', 'Gesamt');
+    const teacherRows = metrics.teacherStats.map((t, i) => `<tr>
+      <td>${i + 1}</td><td>${escapeHtml(t.teacherName)}</td><td>${escapeHtml(t.stageName || '')}</td>
+      <td>${t.absences}</td><td>${t.lateArrivals}</td><td>${t.earlyLeaves}</td>
+      <td>${t.delayMinutes}</td><td>${t.totalViolations}</td><td>${t.disciplineScore}%</td></tr>`).join('');
+    const logRows = filteredRecords.map(r => `<tr>
+      <td>${escapeHtml(r.date)}</td><td>${escapeHtml(r.teacherName)}</td>
+      <td>${escapeHtml(r.type)}</td><td>${escapeHtml(r.stageName || '')}</td></tr>`).join('');
+    const htmlStr = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+      <title>${escapeHtml(_t('تقرير حضور وانضباط المعلمين', 'Staff Attendance Report', 'Anwesenheitsbericht'))}</title>
+      <style>body{font-family:sans-serif;color:#111827;padding:24px}table{width:100%;border-collapse:collapse;margin:12px 0}
+      th,td{border:1px solid #d1d5db;padding:6px 8px;font-size:12px;text-align:right}th{background:#f3f4f6}</style></head>
+      <body>
+      <h2>${escapeHtml(schoolSettings.schoolName || '')} — ${escapeHtml(_t('تقرير حضور وانضباط المعلمين', 'Staff Attendance Report', 'Anwesenheitsbericht'))}</h2>
+      <p>${escapeHtml(rangeLabel)} · ${escapeHtml(new Date().toLocaleDateString('ar-EG'))}</p>
+      <p>${escapeHtml(_t('الغياب', 'Absences', 'Fehltage'))}: ${metrics.totalAbsences} ·
+         ${escapeHtml(_t('التأخير', 'Late', 'Verspätungen'))}: ${metrics.totalLateArrivals} ·
+         ${escapeHtml(_t('انصراف مبكر', 'Early Leaves', 'Früher Feierabend'))}: ${metrics.totalEarlyLeaves} ·
+         ${escapeHtml(_t('دقائق التأخير', 'Delay Minutes', 'Verzögerungsmin.'))}: ${metrics.totalDelayMinutes} ·
+         ${escapeHtml(_t('معدل الحضور', 'Attendance Rate', 'Anwesenheitsrate'))}: ${metrics.averageAttendanceRate}%</p>
+      <table><thead><tr><th>#</th><th>${escapeHtml(_t('المعلم', 'Teacher', 'Lehrer'))}</th>
+      <th>${escapeHtml(_t('المرحلة', 'Stage', 'Stufe'))}</th><th>${escapeHtml(_t('غياب', 'Absences', 'Fehltage'))}</th>
+      <th>${escapeHtml(_t('تأخير', 'Late', 'Verspätungen'))}</th><th>${escapeHtml(_t('انصراف مبكر', 'Early', 'Früh'))}</th>
+      <th>${escapeHtml(_t('دقائق', 'Minutes', 'Min.'))}</th><th>${escapeHtml(_t('مخالفات', 'Violations', 'Verstöße'))}</th>
+      <th>${escapeHtml(_t('الانضباط', 'Discipline', 'Disziplin'))}</th></tr></thead>
+      <tbody>${teacherRows}</tbody></table>
+      <h3>${escapeHtml(_t('سجل الوقائع', 'Event Logs', 'Ereignisprotokoll'))} (${filteredRecords.length})</h3>
+      <table><thead><tr><th>${escapeHtml(_t('التاريخ', 'Date', 'Datum'))}</th>
+      <th>${escapeHtml(_t('المعلم', 'Teacher', 'Lehrer'))}</th><th>${escapeHtml(_t('النوع', 'Type', 'Typ'))}</th>
+      <th>${escapeHtml(_t('المرحلة', 'Stage', 'Stufe'))}</th></tr></thead>
+      <tbody>${logRows}</tbody></table>
+      <script>window.onload=function(){window.print();};</script>
+      </body></html>`;
+    const printWindow = window.open('', '_blank');
+    if (printWindow) {
+      printWindow.document.open();
+      printWindow.document.write(htmlStr);
+      printWindow.document.close();
+    } else {
+      const iframe = document.createElement('iframe');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      document.body.appendChild(iframe);
+      const doc = iframe.contentWindow?.document;
+      if (doc) {
+        doc.open();
+        doc.write(htmlStr);
+        doc.close();
+        setTimeout(() => {
+          try {
+            iframe.contentWindow?.focus();
+            iframe.contentWindow?.print();
+          } catch (e) {
+            console.warn('Iframe print error:', e);
+          } finally {
+            setTimeout(() => {
+              if (document.body.contains(iframe)) document.body.removeChild(iframe);
+            }, 3000);
+          }
+        }, 400);
+      }
+    }
   };
 
   // WhatsApp summary share

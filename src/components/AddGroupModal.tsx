@@ -92,7 +92,6 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
       meetLink: data.type === 'online' ? data.meetLink : undefined,
       onlinePlatform: data.type === 'online' ? data.onlinePlatform : undefined,
       address: data.type === 'offline' ? data.address : undefined,
-      coordinates: data.type === 'offline' ? { lat: 30.0444, lng: 31.2357 } : undefined,
       color: data.color,
       lessonDurationMinutes: Number(data.lessonDurationMinutes),
       whatsAppGroupLink: data.whatsAppGroupLink.trim()

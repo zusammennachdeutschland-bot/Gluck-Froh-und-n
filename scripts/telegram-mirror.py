@@ -98,7 +98,7 @@ SLOT_TOLERANCE_MINUTES = 15     # a recording may start this far off its publish
 MIRROR_SINCE_ENV = "TELEGRAM_MIRROR_SINCE"  # optional ISO pilot floor (see docstring)
 UPLOADING_STALE_MINUTES = 30    # 'uploading' older than this is retried
 MAX_UPLOADS_PER_RUN = 10        # hourly runs: ~40 lessons/week, 10 covers Fri+Sat catch-up
-PART_1_MIN_SECONDS = 1800       # lone recording >= 30 min is part 1, else part 2
+PART_1_MIN_SECONDS = 1800       # retained for compatibility; part detection uses the offset rule (S8-56), not duration
 PART_2_START_OFFSET_MINUTES = 25  # part 2 starts this far after the scheduled time in its title (YT mirror loneRecordingPart)
 CAPTION_MAX_CHARS = 1024
 CHANNEL_TITLE_PREFIX = "🎓 Deutsch · "
@@ -250,12 +250,30 @@ def _normalize_dashes(title: str) -> str:
     return str(title or "").replace(" — ", " – ")
 
 
+_PART_ORDINALS = {"الأول": 1, "الثاني": 2, "الثالث": 3}
+_ARABIC_INDIC = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+
+def _positive_part(value) -> int | None:
+    """Any positive part number (int or numeric string), else None.
+    S8-129: part 4+ must survive round-trips, not collapse to 1/2."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 1 else None
+    text = str(value or "").strip().translate(_ARABIC_INDIC)
+    if text.isdigit() and int(text) >= 1:
+        return int(text)
+    return None
+
+
 def parse_part_marker(title: str) -> int | None:
-    """1 / 2 when the title carries the part suffix
-    " – {date} – الجزء الأول/الثاني" (either dash variant — see
-    _normalize_dashes). The suffix is NEVER on a bare Grain title: it is
-    appended by the YouTube/Dailymotion mirrors to their video titles
-    (grainMirrorCommon PART_SUFFIX, em-dash), and only reaches this
+    """The part number when the title carries the part suffix
+    " – {date} – الجزء الأول/الثاني/الثالث/N" (either dash variant —
+    see _normalize_dashes; S8-129: any positive N). The suffix is
+    NEVER on a bare Grain title: it is appended by the
+    YouTube/Dailymotion mirrors to their video titles
+    (grainMirrorCommon partSuffix, em-dash), and only reaches this
     script through seeded mirror docs. None when the title carries no
     part marker (every bare Grain title, e.g. the Adam Ramy pilot
     title)."""
@@ -263,11 +281,12 @@ def parse_part_marker(title: str) -> int | None:
     if len(parts) < 2:
         return None
     tail = parts[-1].strip()
-    if tail in ("الجزء الأول", "الجزء 1", "الجزء ١"):
-        return 1
-    if tail in ("الجزء الثاني", "الجزء 2", "الجزء ٢"):
-        return 2
-    return None
+    if not tail.startswith("الجزء "):
+        return None
+    word = tail[len("الجزء "):].strip()
+    if word in _PART_ORDINALS:
+        return _PART_ORDINALS[word]
+    return _positive_part(word)
 
 
 def base_title(title: str) -> str:
@@ -396,7 +415,7 @@ def part_by_marker_or_offset(recording: Recording) -> int:
     part 2 of one lesson share the identical title and differ only in
     startDatetime."""
     marker = parse_part_marker(recording.title)
-    if marker in (1, 2):
+    if marker is not None:
         return marker
     m = re.search(r" - (\d{1,2}):(\d{2}) - ", str(recording.title or ""))
     if not m:
@@ -409,17 +428,20 @@ def part_by_marker_or_offset(recording: Recording) -> int:
 
 
 def _mirror_doc_part(doc: dict) -> int | None:
-    """Stored part (1/2) of a mirror doc, from the top-level `part` field
-    the YouTube/Dailymotion/Telegram writers store, else the provider
-    entries. None when the doc carries no part anywhere."""
+    """Stored part (any positive number, S8-129) of a mirror doc, from
+    the top-level `part` field the YouTube/Dailymotion/Telegram writers
+    store, else the provider entries. None when the doc carries no
+    part anywhere."""
     if not isinstance(doc, dict):
         return None
-    part = doc.get("part")
-    if part in (1, 2, "1", "2"):
-        return int(part)
+    part = _positive_part(doc.get("part"))
+    if part is not None:
+        return part
     for provider in (doc.get("providers") or {}).values():
-        if isinstance(provider, dict) and provider.get("part") in (1, 2, "1", "2"):
-            return int(provider["part"])
+        if isinstance(provider, dict):
+            part = _positive_part(provider.get("part"))
+            if part is not None:
+                return part
     return None
 
 
@@ -449,8 +471,9 @@ def build_caption(recording: "Recording", part: int) -> str:
         lines.append(f"🗓 {date} · {hhmm}")
     elif date:
         lines.append(f"🗓 {date}")
-    if part in (1, 2):
-        lines.append(f"Teil {part} von 2")
+    if _positive_part(part) is not None:
+        # S8-129: "von 2" is only true for the usual two-part lesson.
+        lines.append(f"Teil {part} von 2" if part in (1, 2) else f"Teil {part}")
     minutes = round((recording.duration_seconds or 0) / 60)
     if minutes > 0:
         lines.append(f"⏱ {minutes} Min")
@@ -503,51 +526,97 @@ def build_report_view(snapshots: list[dict]) -> dict[str, dict]:
     return view
 
 
-def find_lesson_summary(snapshot: dict | None, recording_date: str) -> tuple[str, str] | None:
-    """(what-was-explained, homework) for the lesson on `recording_date`
-    (YYYY-MM-DD, Cairo), from one published parent-portal snapshot — or
-    None when the report is not there yet / incomplete. Never invents
-    text: BOTH fields must be present and non-empty, and the homework row
-    must match the recording's date exactly.
+def find_lesson_summary(snapshot: dict | None, recording_date: str,
+                        recording_id: str = "") -> tuple[str, str] | None:
+    """(what-was-explained, homework) for THIS recording's lesson, from
+    one published parent-portal snapshot — or None when the report is
+    not there yet / incomplete / cannot be bound to this lesson.
+    Never invents text: BOTH fields must be present and non-empty, and
+    the homework row must match the recording's date exactly.
 
     Source fields (see parentPortalSnapshotPublisher.ts):
       - explained = snapshot `taught` — resolveTaughtTodayTopic, i.e.
         report.arabicTopicsExplained else lesson.topic; NEVER teacherNotes
         (teacher-private notes are leak-guarded out of snapshots).
-      - homework = `openHomework` row whose `date` is the recording date,
-        `writtenText` = report.arabicHomeworkRequired ||
-        report.homeworkDescription (placeholders are already skipped by
-        the publisher).
-    `taught` is the NEWEST reported lesson's topic and carries no date of
-    its own, so it is only trusted when the snapshot's newest lesson with
-    a recording link is this recording's lesson (recordings[0].date ==
-    recording date). Otherwise it may belong to a newer lesson whose
-    report was saved first — and the summary stays unposted until a later
-    run can prove the match (the retry pass re-checks every run)."""
+      - homework = newest `openHomework` row whose `date` is the
+        recording date, `writtenText` = report.arabicHomeworkRequired
+        || report.homeworkDescription (placeholders are already
+        skipped by the publisher).
+    `taught` and the first homework row belong to the NEWEST reported
+    lesson and carry no lesson id/time of their own, so they are only
+    trusted for a recording of that newest lesson:
+      - recordings[0] (newest lesson, part 1) must be on the recording
+        date, as before;
+      - S8-130: two lessons of one group on the SAME day used to mix
+        (date-only matching posted the newer lesson's summary under
+        the older video). When the snapshot's recordings carry this
+        recording's Grain id, it must belong to the newest lesson's
+        slot set (recordings[0], plus recordings[1] when that entry
+        is its part-2 slot) — an older same-day lesson gets no
+        summary from this snapshot. When the id is absent (legacy
+        snapshot / slot without a Grain id), any same-day ambiguity
+        signal — 2+ taughtHistory entries or 2+ homework rows on the
+        date — also blocks the summary rather than guessing.
+    The summary stays unposted until a later run can prove the match
+    (the retry pass re-checks every run); only what-was-explained +
+    homework are ever returned, never attendance/grades/payment."""
     if not isinstance(snapshot, dict) or not recording_date:
         return None
     taught = str(snapshot.get("taught") or "").strip()
     if not taught:
         return None
-    homework = ""
-    for row in snapshot.get("openHomework") or []:
-        if not isinstance(row, dict):
-            continue
-        if str(row.get("date") or "") != recording_date:
-            continue
-        text = str(row.get("writtenText") or "").strip()
-        if text:
-            homework = text
-            break
-    if not homework:
+    homework_rows = [
+        row for row in (snapshot.get("openHomework") or [])
+        if isinstance(row, dict)
+        and str(row.get("date") or "") == recording_date
+        and str(row.get("writtenText") or "").strip()
+    ]
+    if not homework_rows:
         return None
-    recordings = snapshot.get("recordings") or []
-    if not recordings or not isinstance(recordings[0], dict):
+    homework = str(homework_rows[0].get("writtenText") or "").strip()
+    recordings = [
+        r for r in (snapshot.get("recordings") or []) if isinstance(r, dict)
+    ]
+    if not recordings:
         return None
     if str(recordings[0].get("date") or "") != recording_date:
         return None
+    # Newest lesson's slot set: part 1, plus its part-2 entry (the
+    # publisher appends part 2 right after part 1, title-suffixed).
+    newest_ids = set()
+    first_id = str(recordings[0].get("grainRecordingId") or "").strip()
+    if first_id:
+        newest_ids.add(first_id)
+    if len(recordings) > 1:
+        second = recordings[1]
+        second_id = str(second.get("grainRecordingId") or "").strip()
+        if (
+            second_id
+            and str(second.get("date") or "") == recording_date
+            and str(second.get("title") or "").strip().endswith("الجزء الثاني")
+        ):
+            newest_ids.add(second_id)
+    rid = str(recording_id or "").strip()
+    known_ids = {
+        str(r.get("grainRecordingId") or "").strip()
+        for r in recordings
+    } - {""}
+    if rid and rid in known_ids:
+        # Bound by Grain id: only the newest lesson may use `taught`.
+        if rid not in newest_ids:
+            return None
+    else:
+        # Unbound: refuse when the day is ambiguous (two reported
+        # lessons / two homework rows on the same date).
+        taught_same_day = [
+            e for e in (snapshot.get("taughtHistory") or [])
+            if isinstance(e, dict)
+            and str(e.get("date") or "") == recording_date
+            and str(e.get("text") or "").strip()
+        ]
+        if len(taught_same_day) > 1 or len(homework_rows) > 1:
+            return None
     return (taught, homework)
-
 
 def build_summary_message(group_name: str, recording_date: str,
                           taught: str, homework: str) -> str:
@@ -669,16 +738,19 @@ def detect_part(recording: Recording, siblings: list[Recording]) -> int:
     plus the Grain title's own part marker, which is authoritative when
     present (the marker survives even when a part 2 runs longer than
     30 min, which would fool the duration fallback).
-    Marker present: it decides (except with 3+ siblings — see N44).
-    Siblings present: numbered 1..n by start order. No siblings:
-    duration >= 30 min = part 1, < 30 min = part 2."""
+    Marker present: it decides (except a 1/2 marker with 3+ siblings
+    — see N44; a 3+ marker, S8-129, always decides). Siblings
+    present: numbered 1..n by start order. No siblings: the shared
+    loneRecordingPart offset rule (S8-56) — starting >25 min after
+    the scheduled time in the title is part 2, else part 1; a lone
+    SHORT lesson at its slot is part 1, never part 2 by duration."""
     marker = parse_part_marker(recording.title)
     group = [r for r in [recording, *siblings] if r]
     # N44 (third-pass review 2026-12-07): the marker only expresses
     # part 1/2, so with 3+ siblings start order decides — a third
     # segment seeded from a video titled "— الجزء الثاني" by the old
     # 2-only rule would otherwise stay mislabelled part 2.
-    if marker in (1, 2) and len(group) < 3:
+    if marker is not None and (marker >= 3 or len(group) < 3):
         return marker
     if len(group) >= 2:
         def start_ms(r: Recording) -> float:
@@ -690,7 +762,7 @@ def detect_part(recording: Recording, siblings: list[Recording]) -> int:
                 return 0.0
         ordered = sorted(group, key=start_ms)
         return next(i + 1 for i, r in enumerate(ordered) if r.id == recording.id)
-    return 1 if (recording.duration_seconds or 0) >= PART_1_MIN_SECONDS else 2
+    return part_by_marker_or_offset(recording)
 
 
 def find_siblings(recording: Recording, all_recordings: list[Recording]) -> list[Recording]:
@@ -989,9 +1061,12 @@ class MirrorStore:
         return snap.to_dict() if snap.exists else None
 
     def write_mirror(self, grain_id: str, doc: dict) -> None:
+        # S8-55: never write an ownerless mirror doc (app reads are
+        # owner-only; an ownerless intermediate state is invisible).
+        doc = {"ownerUid": OWNER_UID, **(doc or {})}
         self.db.collection(MIRRORS_COLLECTION).document(grain_id).set(doc, merge=True)
 
-    def list_recent_mirrors(self, limit: int = 200) -> list[dict]:
+    def list_recent_mirrors(self, limit: int = 1000) -> list[dict]:
         """Newest mirror docs first (for the 30-day seed: recordings that
         aged out of the 48h Grain list window before their Telegram turn)."""
         docs = (
@@ -1088,8 +1163,8 @@ def telegram_provider_doc(
     if message_link:
         doc["messageLink"] = message_link
         doc["url"] = message_link
-    if part in (1, 2):
-        doc["part"] = part
+    if _positive_part(part) is not None:
+        doc["part"] = _positive_part(part)
     if reason:
         doc["reason"] = reason
     if blocked_until:
@@ -1130,15 +1205,20 @@ def _mirror_seed_fields(rec: Recording, part: int | None = None) -> dict:
     title + startDatetime (+ part when known) and skips docs without
     them. Only non-empty values are included, so a write never clobbers
     a field with an empty string."""
-    fields: dict = {}
+    # S8-55: ownerUid on EVERY intermediate write — recording_mirrors
+    # reads are owner-only, so a held/uploading/failed doc written
+    # before any complete mirror existed was invisible to the app.
+    fields: dict = {"ownerUid": OWNER_UID}
+    if rec.id:
+        fields["grainRecordingId"] = rec.id
     if rec.title:
         fields["title"] = rec.title
     if rec.start_datetime:
         fields["startDatetime"] = rec.start_datetime
     if rec.duration_seconds:
         fields["durationSeconds"] = rec.duration_seconds
-    if part in (1, 2):
-        fields["part"] = part
+    if _positive_part(part) is not None:
+        fields["part"] = _positive_part(part)
     return fields
 
 
@@ -2134,7 +2214,7 @@ class TelegramMirrorRunner:
                 return True
             snapshot = (report_view or {}).get(normalize_name(rec.group_name))
             date = cairo_date_string(rec.start_datetime)
-            found = find_lesson_summary(snapshot, date) if snapshot else None
+            found = find_lesson_summary(snapshot, date, rec.id) if snapshot else None
             if not found:
                 if already_posted:
                     return True
@@ -2254,7 +2334,7 @@ class TelegramMirrorRunner:
             snapshot = (report_view or {}).get(normalize_name(rec.group_name))
             summary_available = bool(
                 snapshot
-                and find_lesson_summary(snapshot, cairo_date_string(rec.start_datetime))
+                and find_lesson_summary(snapshot, cairo_date_string(rec.start_datetime), rec.id)
             )
             if not summary_available and not was_posted:
                 continue
@@ -2271,7 +2351,9 @@ class TelegramMirrorRunner:
         and the sibling check both need them; one Firestore query)."""
         if self._recent_mirrors_cache is None:
             try:
-                self._recent_mirrors_cache = self.store.list_recent_mirrors(limit=200)
+                # S8-127: 1000 like the seed — at 200 the part-1 sibling
+                # fell out of the window inside Grain's 30-day retention.
+                self._recent_mirrors_cache = self.store.list_recent_mirrors(limit=1000)
             except Exception:
                 self._recent_mirrors_cache = []
         return self._recent_mirrors_cache
@@ -2502,7 +2584,7 @@ class TelegramMirrorRunner:
                         updated_at=self.store.server_timestamp(),
                     ), old_tg)
                 self.store.write_mirror(rec.id, {
-                    **_mirror_seed_fields(rec, part if part in (1, 2) else None),
+                    **_mirror_seed_fields(rec, _positive_part(part)),
                     "providers": providers,
                 })
             except Exception:
@@ -2543,7 +2625,7 @@ class TelegramMirrorRunner:
                     log(f"DRY RUN: would finalize {rec.id} (already uploaded; no re-upload)")
                     self.counts["skipped"] += 1
                     return
-                part = tg.get("part") if tg.get("part") in (1, 2) else mirror.get("part")
+                part = _positive_part(tg.get("part")) or _positive_part(mirror.get("part"))
                 key = group_key_for(rec, schedule_view)
                 key = self._adopt_channel_key(key, rec.group_name)
                 channel_doc = self.store.get_channel(key) or {}

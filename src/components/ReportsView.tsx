@@ -8,6 +8,7 @@ import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart as 
 import { Lesson, PaymentRecord } from '../types';
 import { calculateOverallAttendance, filterBillableReportLessons, filterBillableReportPayments } from '../utils/lessonUtils';
 import { formatLocalDate } from '../utils/timeUtils';
+import { getPaymentRecordNetRemaining } from '../utils/paymentUtils';
 import { Pagination } from './common/Pagination';
 
 export const ReportsView: React.FC = () => {
@@ -158,12 +159,15 @@ export const ReportsView: React.FC = () => {
         if (p.status === 'paid') {
           const d = (p.paidDate || p.dueDate || '').substring(0, 10);
           if (d >= wStartStr && d <= wEndStr) {
-            rev += (p.amountPaid || p.amountDue || 0);
+            // Recorded amountPaid wins even when 0 (fully discounted);
+            // only a legacy record with none falls back to net due.
+            rev += (p.amountPaid ?? Math.max(0, (p.amountDue || 0) - (p.discountAmount || 0)));
           }
         } else {
           const d = (p.dueDate || '').substring(0, 10);
           if (d >= wStartStr && d <= wEndStr) {
-            unp += p.amountDue;
+            // S8-63: net remaining, not the gross amountDue.
+            unp += getPaymentRecordNetRemaining(p);
           }
         }
       }
@@ -174,11 +178,12 @@ export const ReportsView: React.FC = () => {
 
   // Overall Financial & Session Metrics (memoized)
   const totalCollectedRevenue = useMemo(() => {
-    return validPayments.filter(p => p.status === 'paid').reduce((sum, p) => sum + (p.amountPaid || p.amountDue || 0), 0);
+    return validPayments.filter(p => p.status === 'paid').reduce((sum, p) => sum + (p.amountPaid ?? Math.max(0, (p.amountDue || 0) - (p.discountAmount || 0))), 0);
   }, [validPayments]);
 
   const totalUnpaidAmount = useMemo(() => {
-    return validPayments.filter(p => p.status !== 'paid').reduce((sum, p) => sum + p.amountDue, 0);
+    // S8-63: net remaining (gross − paid − discount), not gross.
+    return validPayments.filter(p => p.status !== 'paid').reduce((sum, p) => sum + getPaymentRecordNetRemaining(p), 0);
   }, [validPayments]);
 
   const completedSessionsCount = useMemo(() => validLessons.filter(l => l.status === 'completed').length, [validLessons]);

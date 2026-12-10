@@ -223,11 +223,18 @@ service cloud.firestore {
 
     // Shared Lernstudio library: every authenticated teacher account reads published or legacy sets; unpublished drafts are strictly owner-only.
     match /lernstudio_sets/{setId} {
-      allow get, list: if isSignedIn() && isValidId(setId) && (
+      // S8-72: get/list split. A list rule mentioning isValidId(setId)
+      // (or the legacy missing-'published' branch) can never be proved
+      // from a collection query's filters, so Firestore rejected EVERY
+      // list. Each list branch below is provable from one query shape:
+      // where('published','==',true), or where('createdByUid','==',uid).
+      allow get: if isSignedIn() && isValidId(setId) && (
         (resource.data.published == true) ||
         (resource.data.createdByUid == request.auth.uid) ||
         (!('published' in resource.data))
       );
+      allow list: if isSignedIn() && resource.data.published == true;
+      allow list: if isSignedIn() && resource.data.createdByUid == request.auth.uid;
       allow create: if isSignedIn()
         && isValidId(setId)
         && isValidLernstudioSet(incoming())
@@ -455,10 +462,16 @@ service cloud.firestore {
         && incoming().startDatetime is string && incoming().startDatetime.size() <= 64
         && incoming().durationSeconds is number;
 
+      // S8-52: attempts/lastAttemptAt are runner-owned (recorded after
+      // a genuine failure) — they must be allowed to EXIST in the
+      // post-write doc or every re-tap after a failure was denied, but
+      // the diff guard below still forbids the client changing them.
+      // A re-tap refreshes requestedAt past lastAttemptAt, which the
+      // runner reads as a new request generation (attempts reset).
       allow update: if isSignedIn()
         && request.auth.uid == 'oGDnAuh9HMYRklNcfTmlGpkyT3r1'
         && isValidId(grainId)
-        && incoming().keys().hasOnly(['ownerUid', 'grainRecordingId', 'provider', 'status', 'title', 'startDatetime', 'durationSeconds', 'requestedAt', 'updatedAt', 'completedAt', 'result'])
+        && incoming().keys().hasOnly(['ownerUid', 'grainRecordingId', 'provider', 'status', 'title', 'startDatetime', 'durationSeconds', 'requestedAt', 'updatedAt', 'completedAt', 'result', 'attempts', 'lastAttemptAt'])
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerUid', 'grainRecordingId', 'provider', 'status', 'title', 'startDatetime', 'durationSeconds', 'requestedAt', 'updatedAt'])
         && existing().ownerUid == request.auth.uid
         && incoming().ownerUid == existing().ownerUid
@@ -521,25 +534,28 @@ service cloud.firestore {
       // existing() errors when resource is null, so a teacher who
       // never saved a provider got a denied read on every load and
       // the mirror staleness warning never cleared.
+      // S8-53: pin the teacher uid (same literal as
+      // mirror_upload_requests). Any signed-in account could otherwise
+      // create/claim this doc before the teacher and pin the runner's
+      // provider. The teacher may read it in every state (missing,
+      // ownerless orphan, own, or occupied by another account) and
+      // reclaim it by writing their own uid; nobody else may touch it.
       allow get: if isSignedIn()
-        && (resource == null
-          || !('ownerUid' in existing())
-          || existing().ownerUid == request.auth.uid);
+        && request.auth.uid == 'oGDnAuh9HMYRklNcfTmlGpkyT3r1';
 
       allow create: if isSignedIn()
+        && request.auth.uid == 'oGDnAuh9HMYRklNcfTmlGpkyT3r1'
         && isValidId(docId)
         && incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt'])
         && incoming().ownerUid == request.auth.uid
         && incoming().provider in ['youtube', 'dailymotion', 'both'];
 
       allow update: if isSignedIn()
+        && request.auth.uid == 'oGDnAuh9HMYRklNcfTmlGpkyT3r1'
         && isValidId(docId)
         && incoming().keys().hasOnly(['provider', 'ownerUid', 'updatedAt', 'dailymotionPlayerId', 'telegramEnabled'])
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['provider', 'ownerUid', 'updatedAt'])
-        && ((!('ownerUid' in existing())
-              && incoming().ownerUid == request.auth.uid)
-          || (existing().ownerUid == request.auth.uid
-              && incoming().ownerUid == existing().ownerUid))
+        && incoming().ownerUid == request.auth.uid
         && incoming().provider in ['youtube', 'dailymotion', 'both'];
     }
 
@@ -633,9 +649,15 @@ service cloud.firestore {
     // path is usable; legacy-path data can no longer be restored or deleted
     // through these rules.
     match /user_workspaces/{uid}/categories/{docId} {
-      allow get, list: if isOwner(uid)
+      allow get: if isOwner(uid)
         && isValidId(docId)
         && existing().ownerUid == uid;
+      // S8-72: list is the unfiltered collection read under the owner's
+      // own path; isOwner(uid) is proved by the query path itself, while
+      // isValidId(docId)/ownerUid conditions made every list fail. Writes
+      // below still require ownerUid == uid, so no foreign doc can be
+      // planted under this path.
+      allow list: if isOwner(uid);
 
       allow create: if isOwner(uid)
         && isValidId(docId)

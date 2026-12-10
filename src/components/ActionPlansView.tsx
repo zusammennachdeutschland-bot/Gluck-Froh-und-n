@@ -67,7 +67,7 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
   embeddedStudentId,
   embeddedTeacherId
 }) => {
-  const { profile, _t, t, reportLanguage } = useApp();
+  const { profile, updateProfile, hodActionPlans, setHodActionPlans, _t, t, reportLanguage } = useApp();
   const effectiveReportLang = reportLanguage || 'ar';
   const schoolSettings = profile?.schoolSettings || ({} as any);
 
@@ -140,14 +140,22 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
     return currentHod ? [{ id: 'hod', name: currentHod, isActive: true, isHod: true }] : [];
   }, [schoolSettings.teachers, schoolSettings.hodName, profile?.displayName]);
 
-  // Load Data
+  // Load Data — S8-76: hodActionPlans (AppContext) is the single
+  // source of truth; legacy schoolSettings.actionPlans are migrated
+  // in (by id, context wins) so stage reports/counters see them.
   useEffect(() => {
     async function loadData() {
       setIsLoading(true);
       try {
         const storedPlans = await storage.getItem<StudentActionPlan[]>('hod_student_action_plans');
-        if (storedPlans && Array.isArray(storedPlans)) {
-          setActionPlans(storedPlans);
+        const map = new Map<string, StudentActionPlan>();
+        (schoolSettings.actionPlans || []).forEach((p: any) => p?.id && map.set(p.id, p));
+        (storedPlans || []).forEach((p: any) => p?.id && map.set(p.id, p));
+        (hodActionPlans || []).forEach((p: any) => p?.id && map.set(p.id, p));
+        const merged = Array.from(map.values()).filter((p: any) => !p.deleted);
+        setActionPlans(merged);
+        if (merged.length !== (hodActionPlans || []).filter((p: any) => !p.deleted).length) {
+          setHodActionPlans(merged);
         }
 
         const storedStudents = await storage.getItem<HodGermanStudent[]>('hod_german_students');
@@ -161,11 +169,19 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
       }
     }
     loadData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- S8-76 load/migrate once
   }, []);
 
   // Save Plans
   const savePlansToStorage = async (updated: StudentActionPlan[]) => {
     setActionPlans(updated);
+    // S8-76: write the single source (context, which persists+syncs)
+    // and mirror into schoolSettings.actionPlans for stage-report
+    // readers that still read from there.
+    setHodActionPlans(updated);
+    updateProfile({
+      schoolSettings: { ...schoolSettings, actionPlans: updated }
+    });
     try {
       await storage.setItem('hod_student_action_plans', updated);
     } catch (err) {

@@ -45,7 +45,8 @@ public class ScheduleDayWidgetFactory implements RemoteViewsService.RemoteViewsF
             for (int i = 0; i < array.length(); i++) {
                 JSONObject obj = array.getJSONObject(i);
                 String lessonDate = obj.optString("date");
-                if (targetDate.equals(lessonDate)) {
+                // S8-33: cancelled lessons never show on the widget.
+                if (targetDate.equals(lessonDate) && !"cancelled".equals(obj.optString("status"))) {
                     LessonItem item = new LessonItem();
                     item.id = obj.optString("id");
                     item.time = obj.optString("time");

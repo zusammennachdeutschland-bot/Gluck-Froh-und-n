@@ -61,6 +61,7 @@ export const HodHubView: React.FC = () => {
     hodStudents, 
     hodVisits,
     setHodVisits,
+    hodActionPlans,
     language, 
     _t, 
     t, 
@@ -180,7 +181,7 @@ export const HodHubView: React.FC = () => {
       // Calculate true KPIs
       const kpiData = {
         visitsCount: allVisitMap.size,
-        activePlansCount: storedPlans ? storedPlans.length : activePlans.length,
+        activePlansCount: (hodActionPlans && hodActionPlans.length > 0 ? hodActionPlans : (storedPlans || schoolSettings.actionPlans || [])).filter((p: any) => p && !p.deleted && p.status === 'ACTIVE').length, // S8-76
         pendingComplaintsCount: storedComplaints ? storedComplaints.filter(c => c.status !== 'resolved').length : parentComplaints.filter(c => c.status !== 'resolved').length
       };
 
@@ -295,7 +296,12 @@ export const HodHubView: React.FC = () => {
   const [teacherSearch, setTeacherSearch] = useState('');
   const [selectedTeacherDetails, setSelectedTeacherDetails] = useState<any | null>(null);
   const [parentComplaints, setParentComplaints] = useState<any[]>(schoolSettings.parentComplaints || []);
-  const [activePlans, setActivePlans] = useState<any[]>(schoolSettings.actionPlans || []);
+  const [activePlans, setActivePlans] = useState<any[]>(() => {
+    const map = new Map<string, any>();
+    (schoolSettings.actionPlans || []).forEach((p: any) => p?.id && map.set(p.id, p));
+    (hodActionPlans || []).forEach((p: any) => p?.id && !p.deleted && map.set(p.id, p));
+    return Array.from(map.values()).filter((p: any) => p.status === 'ACTIVE');
+  });
 
   useEffect(() => {
     if (!externalDataVersion) return;
@@ -305,8 +311,20 @@ export const HodHubView: React.FC = () => {
       : (nextHodName ? [{ id: 'hod', name: nextHodName, phone: profile?.phone || '', isActive: true, isHod: true }] : []);
     setTeachers(nextTeachers);
     setParentComplaints(schoolSettings.parentComplaints || []);
-    setActivePlans(schoolSettings.actionPlans || []);
+    setActivePlans((() => {
+      const map = new Map<string, any>();
+      (schoolSettings.actionPlans || []).forEach((p: any) => p?.id && map.set(p.id, p));
+      (hodActionPlans || []).forEach((p: any) => p?.id && !p.deleted && map.set(p.id, p));
+      return Array.from(map.values()).filter((p: any) => p.status === 'ACTIVE');
+    })());
   }, [externalDataVersion]);
+  useEffect(() => {
+    const map = new Map<string, any>();
+    (schoolSettings.actionPlans || []).forEach((p: any) => p?.id && map.set(p.id, p));
+    (hodActionPlans || []).forEach((p: any) => p?.id && !p.deleted && map.set(p.id, p));
+    setActivePlans(Array.from(map.values()).filter((p: any) => p.status === 'ACTIVE'));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- S8-76 single source
+  }, [hodActionPlans]);
   const [isComplaintModalOpen, setIsComplaintModalOpen] = useState(false);
   const [complaintForm, setComplaintForm] = useState({
     teacherId: '',
@@ -1221,13 +1239,15 @@ export const HodHubView: React.FC = () => {
         errors.push(_t('حقل teachersSchedules مفقود', 'Missing teachersSchedules object', 'Fehlendes teachersSchedules-Objekt'));
       } else {
         Object.keys(parsed.teachersSchedules).forEach(teacherName => {
-          const matchedTeacher = teachers.find(t => 
-            t.name.trim() === teacherName.trim() || 
-            t.name.includes(teacherName) || 
-            teacherName.includes(t.name)
-          );
-          if (matchedTeacher) {
-            finalTeacherSchedules[matchedTeacher.id] = parsed.teachersSchedules[teacherName];
+          // S8-90: exact (trimmed, case-insensitive) name match only — a
+          // substring match could silently assign a schedule to the wrong
+          // teacher. Ambiguous or duplicate matches are skipped + warned.
+          const norm = (n: string) => String(n || '').trim().replace(/\s+/g, ' ').toLowerCase();
+          const exactMatches = teachers.filter(t => norm(t.name) === norm(teacherName));
+          if (exactMatches.length === 1 && !finalTeacherSchedules[exactMatches[0].id]) {
+            finalTeacherSchedules[exactMatches[0].id] = parsed.teachersSchedules[teacherName];
+          } else if (exactMatches.length > 1 || (exactMatches.length === 1 && finalTeacherSchedules[exactMatches[0].id])) {
+            warnings.push(_t(`اسم معلم مكرر/غامض تم تخطيه: ${teacherName}`, `Ambiguous/duplicate teacher skipped: ${teacherName}`, `Mehrdeutiger/doppelter Lehrer übersprungen: ${teacherName}`));
           } else {
             warnings.push(_t(`لم يتم التعرف على المعلم: ${teacherName}`, `Unrecognized teacher: ${teacherName}`, `Unbekannter Lehrer: ${teacherName}`));
           }
@@ -1837,6 +1857,21 @@ export const HodHubView: React.FC = () => {
   const stageManagers: any[] = schoolSettings.stageManagers || [];
 
   const [stageFollowUps, setStageFollowUps] = useState<StageFollowUpRecord[]>(schoolSettings.stageFollowUps || []);
+  // S8-10: refresh local HOD collections when external data lands, so
+  // the next edit builds on the newest source, not a stale copy.
+  useEffect(() => {
+    if (!externalDataVersion) return;
+    setBookletObservations(schoolSettings.bookletObservations || []);
+    setStageReports(schoolSettings.stageReports || []);
+    setStageFollowUps(schoolSettings.stageFollowUps || []);
+    if (Array.isArray(schoolSettings.weeklyPlanStatuses) && schoolSettings.weeklyPlanStatuses.length > 0) {
+      setWeeklyPlans(schoolSettings.weeklyPlanStatuses);
+    }
+    if (Array.isArray(schoolSettings.visitRecords)) {
+      setVisitRecords(schoolSettings.visitRecords);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalDataVersion]);
   const [isFollowUpModalOpen, setIsFollowUpModalOpen] = useState(false);
   const [selectedStageManager, setSelectedStageManager] = useState<any | null>(null);
   const [followUpPeriodType, setFollowUpPeriodType] = useState<'weekly' | 'monthly' | 'termly'>('weekly');
@@ -2053,13 +2088,11 @@ export const HodHubView: React.FC = () => {
 
   // Save changes to profile
   const persistHodData = (updates: any) => {
+    // S8-10: write ONLY the edited field(s) over the latest
+    // schoolSettings — stale local copies of the other collections
+    // must not overwrite newer data.
     const updatedSettings = {
       ...schoolSettings,
-      visitRecords,
-      bookletObservations,
-      weeklyPlanStatuses: weeklyPlans,
-      stageReports,
-      stageFollowUps,
       ...updates
     };
     updateProfile({ schoolSettings: updatedSettings });

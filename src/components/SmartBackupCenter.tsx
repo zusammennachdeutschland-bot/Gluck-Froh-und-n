@@ -59,6 +59,8 @@ import {
 // schedule categories.
 import { loadGrainGroupLearningRecords, saveGrainGroupLearningRecords } from '../services/grainService';
 import { getPrunedLessonIds, setPrunedLessonIds, addPrunedLessonIds } from '../services/lessonCleanupService';
+import { readMergedPickerNames } from '../utils/pickerNamesUtils';
+import { collectDispatchedSentState } from '../utils/whatsappQueueUtils';
 import { 
   Download, Upload, ShieldCheck, Database, Lock, Unlock, 
   RefreshCw, RotateCcw, CheckSquare, Square, Users, User, 
@@ -527,6 +529,21 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
   const isFullBackup = selectedCategories.length === ALL_BACKUP_CATEGORIES.length;
 
+  // S8-39: ONE full-export source — performBackup's payload (full
+  // lessons/payments, tombstones, pruned ids, session, dispatched
+  // state, …) plus the three profile-derived sections it nests inside
+  // `profile`. The hand-built payloads omitted whole sections while
+  // still labelling the file Full.
+  const buildFullExportPayload = async (): Promise<any> => {
+    const parsed = JSON.parse(await performBackup());
+    return {
+      ...parsed,
+      workingHours: profile.workingHours,
+      parentMessageTemplates: profile.parentMessageTemplates,
+      meetingLinks: { defaultZoomLink: profile.defaultZoomLink, defaultMeetLink: profile.defaultMeetLink }
+    };
+  };
+
   // Execute Backup Export
   const handleCreateAndDownloadBackup = async () => {
     if (selectedCategories.length === 0) {
@@ -542,8 +559,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       try {
         setExportProgress(40);
         
-        // Assemble payload
-        const payloadData: any = {};
+        // Assemble payload (S8-39: all categories = performBackup source)
+        const payloadData: any = isFullBackup ? await buildFullExportPayload() : {};
+        if (!isFullBackup) {
         if (selectedCategories.includes('students')) payloadData.students = students;
         if (selectedCategories.includes('groups')) payloadData.groups = groups;
         if (selectedCategories.includes('schedule')) payloadData.lessons = lessons;
@@ -588,6 +606,49 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           // submissions. Same sources performBackup uses.
           payloadData.homeworkAssignments = getLocalAssignments();
           payloadData.homeworkSubmissions = getLocalSubmissions();
+        }
+
+        }
+        if (!isFullBackup) {
+          // S8-39: sections the partial assembly omitted.
+          if (selectedCategories.includes('schedule')) {
+            payloadData.lessons = (await storage.getItem<Lesson[]>('dl_lessons')) || lessons;
+            payloadData.prunedLessonIds = Array.from(getPrunedLessonIds());
+            payloadData.activeLessonSessionState = {
+              session: activeLessonSession || null,
+              updatedAt: (await storage.getItem<number>('dl_active_lesson_session_updated_at')) || 0
+            };
+            payloadData.recentlyDeleted = recentlyDeleted;
+          }
+          if (selectedCategories.includes('financial')) {
+            payloadData.payments = (await storage.getItem<PaymentRecord[]>('dl_payments')) || payments;
+            payloadData.financeNotifications = financeNotifications;
+          }
+          if (selectedCategories.includes('settings')) {
+            let sidebarOrder: string[] = [];
+            try {
+              const rawSidebar = localStorage.getItem('dl_sidebar_nav_order');
+              if (rawSidebar) sidebarOrder = JSON.parse(rawSidebar);
+            } catch {}
+            payloadData.theme = theme;
+            payloadData.accentColor = accentColor;
+            payloadData.reportLanguage = reportLanguage;
+            payloadData.mobileBottomNavOrder = bottomNavOrder;
+            payloadData.sidebarNavOrder = sidebarOrder;
+            payloadData.customAiBackgrounds = customAiBackgrounds;
+            payloadData.pickerNames = readMergedPickerNames().names || [];
+            payloadData.dispatchedSentState = collectDispatchedSentState();
+          }
+          if (selectedCategories.includes('meeting_links')) {
+            payloadData.zoomMeetingRecords = zoomMeetingRecords;
+            payloadData.zoomMeetingHistory = zoomMeetingHistory;
+            payloadData.grainRecordingMatches = grainRecordingMatches;
+            payloadData.groupWeeklySessions = groupWeeklySessions;
+            payloadData.grainGroupLearningRecords = await loadGrainGroupLearningRecords();
+          }
+          if (selectedCategories.includes('dashboard')) {
+            payloadData.dismissedDashboardLessons = dismissedDashboardLessonIds;
+          }
         }
 
         setExportProgress(70);
@@ -752,38 +813,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
     
     setTimeout(async () => {
       try {
-        const payloadData: any = {
-          students,
-          groups,
-          lessons,
-          payments,
-          notifications,
-          certificates,
-          profile,
-          schoolSettings: profile.schoolSettings,
-          workingHours: profile.workingHours,
-          parentMessageTemplates: profile.parentMessageTemplates,
-          meetingLinks: { defaultZoomLink: profile.defaultZoomLink, defaultMeetLink: profile.defaultMeetLink },
-          todos,
-          notificationSettings,
-          inspirationSettings,
-          inspirationMessages,
-          hodStudents,
-          hodComplaints,
-          hodActionPlans,
-          hodVisits,
-          schoolNotes,
-          lernstudioSets,
-          financeAccounts,
-          financeCategories,
-          financeTransactions,
-          financeRecurring,
-          financeInstallments,
-          // F1 (fourth-pass review 2026-12-07): the "Quick Full Backup"
-          // omitted ALL homework data — same sources performBackup uses.
-          homeworkAssignments: getLocalAssignments(),
-          homeworkSubmissions: getLocalSubmissions()
-        };
+        const payloadData: any = await buildFullExportPayload();
 
         const backupPayload = {
           app: 'TeacherAssistant' as const,

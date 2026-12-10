@@ -30,7 +30,7 @@ export const ObservationFormModal: React.FC<ObservationFormModalProps> = ({
   _t,
   initialTeacherId
 }) => {
-  const [form, setForm] = useState<Partial<VisitRecord>>({
+  const emptyForm = (): Partial<VisitRecord> => ({
     teacherId: '',
     className: '',
     visitedDate: formatLocalDate(),
@@ -57,14 +57,19 @@ export const ObservationFormModal: React.FC<ObservationFormModalProps> = ({
     bc_quality: 0 as ObservationRating,
     bc_compliance: 0 as ObservationRating,
   });
+  const [form, setForm] = useState<Partial<VisitRecord>>(emptyForm);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isManualClass, setIsManualClass] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
-      setForm(prev => ({ ...prev, teacherId: initialTeacherId || '' }));
+      // S8-87: full reset on every open — no previous visit's data.
+      setForm({ ...emptyForm(), teacherId: initialTeacherId || '' });
+      setIsManualClass(false);
+      setFormError(null);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialTeacherId]);
-
-  const [isManualClass, setIsManualClass] = useState(false);
 
   // Filter out HOD
   const validTeachers = teachers.filter(
@@ -161,9 +166,26 @@ export const ObservationFormModal: React.FC<ObservationFormModalProps> = ({
 
   const overallCategoryStr = getOverallCategory(totalScore);
 
+  const RATING_FIELDS = [
+    'cm_organization', 'cm_control', 'cm_time', 'cm_respect',
+    'ts_objectives', 'ts_aids', 'ts_participation', 'ts_questions', 'ts_clarity',
+    'se_participation', 'se_interaction', 'se_rules',
+    'bc_regularity', 'bc_quality', 'bc_compliance'
+  ] as const;
+  const ratedCount = RATING_FIELDS.filter(f => ((form[f] as number) || 0) > 0).length;
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.teacherId || !form.className) return;
+    if (!form.teacherId || !form.className?.trim() || !form.visitedDate) {
+      setFormError(_t('اختر المعلم والفصل والتاريخ أولاً', 'Select teacher, class and date first', 'Lehrer, Klasse und Datum wählen'));
+      return;
+    }
+    // S8-87: an all-zero / partial rating is not a completed observation.
+    if (ratedCount < RATING_FIELDS.length) {
+      setFormError(_t(`قيّم كل البنود قبل الحفظ (${ratedCount}/${RATING_FIELDS.length})`, `Rate every item before saving (${ratedCount}/${RATING_FIELDS.length})`, `Alle Punkte bewerten (${ratedCount}/${RATING_FIELDS.length})`));
+      return;
+    }
+    setFormError(null);
     onSave({
       ...form,
       overallScore: totalScore,
@@ -372,6 +394,7 @@ export const ObservationFormModal: React.FC<ObservationFormModalProps> = ({
 
         {/* Footer */}
         <div className="px-3.5 py-2.5 sm:px-4 sm:py-3 border-t border-surface-border flex items-center justify-end gap-2 bg-surface-hover/40 shrink-0">
+          {formError && <span className="text-[11px] font-bold text-rose-600 me-auto">{formError}</span>}
           <button
             type="button"
             onClick={onClose}

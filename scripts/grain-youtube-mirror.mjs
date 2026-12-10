@@ -149,6 +149,9 @@ import {
   DAILY_STATE_DOC,
   PART_1_MIN_SECONDS,
   PART_SUFFIX,
+  partSuffix,
+  GRAIN_API_TIMEOUT_MS,
+  rolloverDailyBudget,
   LIST_WINDOW_HOURS,
   MIRROR_SEED_WINDOW_DAYS,
   MIRROR_SEED_LIMIT,
@@ -221,6 +224,9 @@ export {
   DAILY_STATE_DOC,
   PART_1_MIN_SECONDS,
   PART_SUFFIX,
+  partSuffix,
+  GRAIN_API_TIMEOUT_MS,
+  rolloverDailyBudget,
   LIST_WINDOW_HOURS,
   MIRROR_SEED_WINDOW_DAYS,
   MIRROR_SEED_LIMIT,
@@ -534,7 +540,17 @@ export function partitionYoutubeUploadRequests(requestDocs, { ownerUid = OWNER_U
     if (String(data.grainRecordingId || '').trim() !== id) continue;
     seen.add(id);
     const startMs = Date.parse(String(data.startDatetime || ''));
-    const attempts = typeof data.attempts === 'number' ? data.attempts : 0;
+    // S8-52: a re-tap after a recorded failure refreshes requestedAt
+    // past lastAttemptAt — that is a NEW request generation, so the
+    // old attempt count must not instantly expire it. (The client
+    // cannot write attempts itself; the rules diff guard forbids it.)
+    const requestedMs = timestampToMs(data.requestedAt);
+    const lastAttemptMs = timestampToMs(data.lastAttemptAt);
+    const attempts =
+      typeof data.attempts === 'number' &&
+      !(Number.isFinite(requestedMs) && Number.isFinite(lastAttemptMs) && requestedMs > lastAttemptMs)
+        ? data.attempts
+        : 0;
     // S7-8: a request whose recording aged past Grain's 30-day
     // retention, or that genuinely failed MAX times, is terminal —
     // the runner marks it 'expired' so it stops poisoning every run.
@@ -1102,18 +1118,39 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
   // Daily budget state (PT day). On a Firestore hiccup, fall back to
   // per-run counting only — error detection on uploadLimitExceeded is the
   // backstop, so a failed state read must not kill the whole run.
-  const todayPt = ptDateString(new Date());
+  // S8-128: the budget day is recomputed at every upload, so a long
+  // run crossing PT midnight gets the new day's budget (and counts
+  // into the new day) instead of staying capped by yesterday.
+  let budgetDay = ptDateString(new Date());
   let usedToday = 0;
   let dailyStateOk = false;
   try {
     const state = await readDailyUploadState(db);
-    usedToday = state.ptDate === todayPt ? state.uploadedCount : 0;
+    usedToday = state.ptDate === budgetDay ? state.uploadedCount : 0;
     dailyStateOk = true;
   } catch (err) {
     log(`WARNING: could not read daily upload state (${sanitizeLogText(err.message)}) — falling back to per-run budget`);
   }
   let uploadedThisRun = 0;
-  const remainingToday = () => dailyBudgetRemaining({ usedToday: usedToday + uploadedThisRun, budget });
+  const remainingToday = () => dailyBudgetRemaining({ usedToday, budget });
+  const refreshBudgetDay = async () => {
+    const today = ptDateString(new Date());
+    if (today === budgetDay) return;
+    let stored = { ptDate: '', uploadedCount: 0 };
+    try {
+      stored = await readDailyUploadState(db);
+      dailyStateOk = true;
+    } catch (err) {
+      log(`WARNING: could not re-read daily upload state on day rollover (${sanitizeLogText(err.message)}) — assuming a fresh day`);
+    }
+    const rolled = rolloverDailyBudget({
+      budgetDay, used: usedToday, today,
+      storedDay: stored.ptDate, storedUsed: stored.uploadedCount
+    });
+    budgetDay = rolled.budgetDay;
+    usedToday = rolled.used;
+    log(`Daily upload budget rolled over to ${budgetDay} (used ${usedToday}/${budget})`);
+  };
 
   let done = 0;
   let skippedMirrored = 0;
@@ -1255,6 +1292,7 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
           continue;
         }
         // Fresh upload: budget check first (oldest-first, multi-day drain).
+        await refreshBudgetDay();
         if (remainingToday() <= 0) {
           log(`Daily upload budget reached (${budget}/day${dailyStateOk ? '' : ', per-run fallback'}) — ` +
             `${remainingInQueue} recording(s) deferred to the next run`);
@@ -1277,9 +1315,12 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
         uploadedThisRun++;
         // Count the successful insert toward today immediately, even if
         // processing later times out — the video exists and counts toward
-        // the channel cap either way.
+        // the channel cap either way. Recompute the day first: an upload
+        // that crossed midnight counts into the new day.
+        await refreshBudgetDay();
+        usedToday++;
         try {
-          await incrementDailyUploadCount(db, FieldValue, todayPt);
+          await incrementDailyUploadCount(db, FieldValue, budgetDay);
         } catch (err) {
           log(`WARNING: could not update daily upload state (${sanitizeLogText(err.message)})`);
         }
@@ -1366,7 +1407,7 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
   const waiting = withParts.length - done - skippedMirrored;
   log(`YouTube summary: ${done} uploaded, ${skippedMirrored} already mirrored, ` +
     `${deferred} deferred, ${failed} failed, ${retracted} retracted. Queue depth: ${waiting} recording(s) still waiting. ` +
-    `Daily uploads used: ${usedToday + uploadedThisRun}/${budget}.`);
+    `Daily uploads used: ${usedToday}/${budget} (${budgetDay}).`);
   return { done, skippedMirrored, deferred, failed, uploadedThisRun, stoppedByCap, retracted, outcomes };
 }
 
@@ -1470,11 +1511,15 @@ async function main() {
   // an hour via mirror_state/seed_state — the job polls every 15 min,
   // so an unthrottled seed would cost ~96k Firestore reads/day. A
   // failed seed never kills the run: the 48h list still processes.
+  // S8-54: single-recording mode must process ONLY that recording —
+  // the seed backlog (and its seed-state write) is skipped entirely.
   try {
-    const { seeded, throttled } = await maybeLoadSeededRecordings(db, FieldValue, {
-      nowMs: Date.now(),
-      alreadyQueuedIds: new Set(withParts.map((r) => r.id))
-    });
+    const { seeded, throttled } = args.recordingId
+      ? { seeded: [], throttled: true }
+      : await maybeLoadSeededRecordings(db, FieldValue, {
+          nowMs: Date.now(),
+          alreadyQueuedIds: new Set(withParts.map((r) => r.id))
+        });
     if (seeded.length > 0) {
       const merged = [...withParts, ...seeded];
       withParts = sortOldestFirst(merged).map((rec) => ({

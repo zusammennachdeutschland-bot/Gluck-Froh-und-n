@@ -9,6 +9,10 @@ import android.content.SharedPreferences;
 import android.net.Uri;
 import android.widget.RemoteViews;
 import org.json.JSONArray;
+import org.json.JSONObject;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 public class UpcomingLessonsWidget extends AppWidgetProvider {
 
@@ -27,7 +31,11 @@ public class UpcomingLessonsWidget extends AppWidgetProvider {
         int count = 0;
         try {
             JSONArray arr = new JSONArray(upcomingData);
-            count = arr.length();
+            String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj != null && obj.optString("date").compareTo(today) >= 0) count++;
+            }
         } catch (Exception ignored) {}
 
         views.setTextViewText(R.id.upcoming_count_badge, count + " Lektionen");

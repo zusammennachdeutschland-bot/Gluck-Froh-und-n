@@ -8,8 +8,11 @@ import android.widget.RemoteViews;
 import android.widget.RemoteViewsService;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 
 public class ContactReminderWidgetFactory implements RemoteViewsService.RemoteViewsFactory {
     private Context context;
@@ -34,9 +37,12 @@ public class ContactReminderWidgetFactory implements RemoteViewsService.RemoteVi
         SharedPreferences prefs = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
         String data = prefs.getString("widget_contact_reminders", "[]");
         try {
+            String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
             JSONArray array = new JSONArray(data);
             for (int i = 0; i < array.length(); i++) {
                 JSONObject obj = array.getJSONObject(i);
+                // S8-33: yesterday's contacts must not linger.
+                if (!today.equals(obj.optString("date"))) continue;
                 ContactItem item = new ContactItem();
                 item.id = obj.optString("id");
                 item.studentId = obj.optString("studentId");

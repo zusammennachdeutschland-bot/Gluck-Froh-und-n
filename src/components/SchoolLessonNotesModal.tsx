@@ -77,7 +77,7 @@ export const SchoolLessonNotesModal: React.FC<SchoolLessonNotesModalProps> = ({
     hodStudents.filter(h => {
       if (h.deleted) return false;
       if (!normalizedClass) return true;
-      const hClass = (h.className || '').trim().toLowerCase().replace(/\s+/g, '');
+      const hClass = (h.gradeClass || h.className || '').trim().toLowerCase().replace(/\s+/g, ''); // S8-97 canonical gradeClass, legacy className fallback
       return hClass === normalizedClass;
     }).forEach(h => {
       const name = h.nameAr || h.nameEn || h.name || 'Student';

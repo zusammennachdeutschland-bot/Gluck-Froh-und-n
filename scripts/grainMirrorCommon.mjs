@@ -63,6 +63,14 @@ export const MIRROR_SEED_INTERVAL_MS = 60 * 60_000;
 export const MIRROR_SEED_STATE_DOC = 'seed_state';
 
 export const PART_SUFFIX = { 1: ' — الجزء الأول', 2: ' — الجزء الثاني', 3: ' — الجزء الثالث' };
+/** S8-129: suffix for ANY positive part (4+ numeric — the old map
+ * silently relabelled part 4 as part 1). Invalid part keeps part 1. */
+export function partSuffix(part) {
+  if (PART_SUFFIX[part]) return PART_SUFFIX[part];
+  return Number.isInteger(part) && part > 3 ? ` — الجزء ${part}` : PART_SUFFIX[1];
+}
+/** S8-131: every Grain/DM API call gets a deadline (download has its own). */
+export const GRAIN_API_TIMEOUT_MS = 60_000;
 /** S7-16: a finished session must be this old before mirroring (Telegram parity). */
 export const SESSION_GRACE_MINUTES = 5;
 /** S7-10: processing-failure re-uploads cap; then status 'failed' is terminal. */
@@ -130,6 +138,22 @@ export function ptDateString(date = new Date()) {
     month: '2-digit',
     day: '2-digit'
   }).format(date);
+}
+
+/**
+ * S8-128: daily-budget day rollover for a long run crossing midnight.
+ * Same day → keep the in-memory used count. New day → adopt the stored
+ * count only when the stored state is already for the new day (another
+ * run may have uploaded after midnight), else 0. Pure for tests; the
+ * flows re-read Firestore state and pass it in on rollover.
+ */
+export function rolloverDailyBudget({ budgetDay, used, today, storedDay = '', storedUsed = 0 }) {
+  if (!today || today === budgetDay) return { budgetDay, used, rolledOver: false };
+  return {
+    budgetDay: today,
+    used: storedDay === today && typeof storedUsed === 'number' ? storedUsed : 0,
+    rolledOver: true
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -283,7 +307,7 @@ export function buildPlaylistTitle(groupName) {
 /** Video title = Grain title + Cairo date + part suffix, capped at 100 chars. */
 export function buildVideoTitle(recording, part) {
   const date = cairoDateString(recording.startDatetime);
-  const suffix = PART_SUFFIX[part] || PART_SUFFIX[1];
+  const suffix = partSuffix(part);
   // S7-7: idempotent — a seeded decorated title must not gain a second
   // date/part suffix (and keeps its ORIGINAL date via startDatetime).
   const baseTitle = stripMirrorTitleSuffix(recording.grainTitle || recording.title || '') || 'Grain recording';
@@ -399,11 +423,13 @@ function grainHeaders(token, extra = {}) {
   };
 }
 
-async function grainFetchJson(url, { token, method = 'POST', body }) {
-  const res = await fetch(url, {
+async function grainFetchJson(url, { token, method = 'POST', body, fetchImpl = globalThis.fetch, timeoutMs = GRAIN_API_TIMEOUT_MS }) {
+  const res = await fetchImpl(url, {
     method,
     headers: grainHeaders(token, method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
-    body: body === undefined ? undefined : JSON.stringify(body)
+    body: body === undefined ? undefined : JSON.stringify(body),
+    // S8-131: a hung Grain API call must not hang the whole run.
+    signal: AbortSignal.timeout(timeoutMs)
   });
   if (res.status === 401) {
     throw new Error('Grain API token rejected (HTTP 401) — check GRAIN_API_TOKEN');
@@ -419,7 +445,7 @@ async function grainFetchJson(url, { token, method = 'POST', body }) {
  * Response shape (as the app reads it): data.recordings (fallback data.data),
  * next page in data.cursor (fallback data.next_cursor).
  */
-export async function listGrainRecordings(token, { afterDatetime }) {
+export async function listGrainRecordings(token, { afterDatetime, fetchImpl, timeoutMs }) {
   const all = [];
   let cursor = '';
   for (let page = 0; page < 50; page++) {
@@ -428,7 +454,9 @@ export async function listGrainRecordings(token, { afterDatetime }) {
     const data = await grainFetchJson(`${GRAIN_API_ORIGIN}/_/public-api/v2/recordings`, {
       token,
       method: 'POST',
-      body
+      body,
+      ...(fetchImpl ? { fetchImpl } : {}),
+      ...(timeoutMs ? { timeoutMs } : {})
     });
     const items = Array.isArray(data.recordings)
       ? data.recordings

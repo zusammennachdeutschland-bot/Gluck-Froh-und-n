@@ -745,8 +745,16 @@ export const SchoolScheduleView: React.FC = () => {
       normalizedData.schedule = newSchedule;
     }
 
+    // S8-9: import ONLY the schedule fields the prompt defines, merged
+    // over current settings — teachers/visits/complaints/plans/etc.
+    // in schoolSettings must survive a schedule import.
     updateProfile({
-      schoolSettings: normalizedData
+      schoolSettings: {
+        ...currentSettings,
+        presence: normalizedData.presence,
+        periodSettings: normalizedData.periodSettings,
+        schedule: normalizedData.schedule
+      }
     });
 
     setImportText('');

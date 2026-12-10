@@ -8,8 +8,11 @@ import android.widget.RemoteViewsService;
 import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 
 public class TodayLessonsWidgetFactory implements RemoteViewsService.RemoteViewsFactory {
     private Context context;
@@ -35,9 +38,15 @@ public class TodayLessonsWidgetFactory implements RemoteViewsService.RemoteViews
         String data = prefs.getString("widget_today_lessons", "[]");
         Log.d("Widget", "Loaded widget data: " + data);
         try {
+            // S8-33: drop stale (not-today) and cancelled lessons on
+            // the widget's periodic update, without the app opening.
+            // Legacy entries without a date cannot be proved current.
+            String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
             JSONArray array = new JSONArray(data);
             for (int i = 0; i < array.length(); i++) {
                 JSONObject obj = array.getJSONObject(i);
+                if (!today.equals(obj.optString("date"))) continue;
+                if ("cancelled".equals(obj.optString("status"))) continue;
                 LessonItem item = new LessonItem();
                 item.id = obj.optString("id");
                 item.time = obj.optString("time");

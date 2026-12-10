@@ -21,6 +21,7 @@ public class LiveTimerService extends Service {
     public static final String ACTION_START = "ACTION_START";
     public static final String ACTION_STOP = "ACTION_STOP";
     public static final String ACTION_PAUSE = "ACTION_PAUSE";
+    public static final String ACTION_RESUME = "ACTION_RESUME";
     
     public static final String EXTRA_TITLE = "EXTRA_TITLE";
     public static final String EXTRA_START_TIME = "EXTRA_START_TIME";
@@ -34,6 +35,11 @@ public class LiveTimerService extends Service {
     private long startTime;
     private int durationMins = 60;
     private String title;
+    // S8-27: pause state. ACTION_PAUSE used to fall through to the
+    // start path with no extras, resetting startTime to now.
+    private boolean running = false;
+    private boolean paused = false;
+    private long pausedElapsedMillis = 0;
 
     @Override
     public void onCreate() {
@@ -49,6 +55,31 @@ public class LiveTimerService extends Service {
                 stopForegroundAndSelf();
                 return START_NOT_STICKY;
             }
+            if (ACTION_PAUSE.equals(action)) {
+                if (!running) {
+                    stopSelf();
+                    return START_NOT_STICKY;
+                }
+                if (!paused) {
+                    paused = true;
+                    pausedElapsedMillis = Math.max(0, System.currentTimeMillis() - startTime);
+                }
+                startTicker();
+                return START_STICKY;
+            }
+            if (ACTION_RESUME.equals(action)) {
+                if (!running) {
+                    stopSelf();
+                    return START_NOT_STICKY;
+                }
+                if (paused) {
+                    // Shift the start so elapsed time excludes the pause.
+                    startTime = System.currentTimeMillis() - pausedElapsedMillis;
+                    paused = false;
+                }
+                startTicker();
+                return START_STICKY;
+            }
 
             title = intent.getStringExtra(EXTRA_TITLE);
             if (title == null || title.trim().isEmpty()) {
@@ -57,6 +88,9 @@ public class LiveTimerService extends Service {
             startTime = intent.getLongExtra(EXTRA_START_TIME, System.currentTimeMillis());
             int rawDuration = intent.getIntExtra(EXTRA_DURATION_MINS, 60);
             durationMins = rawDuration > 0 ? rawDuration : 60;
+            running = true;
+            paused = false;
+            pausedElapsedMillis = 0;
 
             startTicker();
         }
@@ -71,7 +105,7 @@ public class LiveTimerService extends Service {
         timerRunnable = new Runnable() {
             @Override
             public void run() {
-                long elapsedMillis = System.currentTimeMillis() - startTime;
+                long elapsedMillis = paused ? pausedElapsedMillis : System.currentTimeMillis() - startTime;
                 int elapsedMins = (int) (elapsedMillis / (1000 * 60));
                 int remainingMins = Math.max(0, durationMins - elapsedMins);
 
@@ -112,9 +146,9 @@ public class LiveTimerService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | (android.os.Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0)
         );
 
-        // Pause Action
+        // Pause / Resume Action (S8-27: label + action follow state)
         Intent pauseIntent = new Intent(this, LiveTimerService.class);
-        pauseIntent.setAction(ACTION_PAUSE);
+        pauseIntent.setAction(paused ? ACTION_RESUME : ACTION_PAUSE);
         PendingIntent pausePendingIntent = PendingIntent.getService(
                 this,
                 1,
@@ -153,8 +187,8 @@ public class LiveTimerService extends Service {
                 .setContentTitle(title)
                 .setContentText(statusText)
                 .setSubText(progressText)
-                .setWhen(startTime)
-                .setUsesChronometer(true)
+                .setWhen(paused ? System.currentTimeMillis() - pausedElapsedMillis : startTime)
+                .setUsesChronometer(!paused)
                 .setProgress(durationMins, elapsedMins > durationMins ? durationMins : elapsedMins, false)
                 .setCategory(NotificationCompat.CATEGORY_EVENT)
                 .setOngoing(true)
@@ -162,7 +196,7 @@ public class LiveTimerService extends Service {
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setContentIntent(contentIntent)
-                .addAction(android.R.drawable.ic_media_pause, "Pause", pausePendingIntent)
+                .addAction(paused ? android.R.drawable.ic_media_play : android.R.drawable.ic_media_pause, paused ? "Resume" : "Pause", pausePendingIntent)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Beenden", endPendingIntent);
 
         return builder.build();
@@ -184,6 +218,8 @@ public class LiveTimerService extends Service {
     }
 
     private void stopForegroundAndSelf() {
+        running = false;
+        paused = false;
         if (handler != null && timerRunnable != null) {
             handler.removeCallbacks(timerRunnable);
         }

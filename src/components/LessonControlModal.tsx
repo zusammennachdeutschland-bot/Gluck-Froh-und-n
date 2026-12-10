@@ -497,6 +497,11 @@ export const LessonControlModal: React.FC = () => {
     : [];
 
   const lastInitializedLessonIdRef = useRef<string | null>(null);
+  // S8-68: which lesson the form STATE currently belongs to. State (not
+  // the ref above, which the init effect flips before the auto-save
+  // effect runs in the same commit) so auto-save can tell stale form
+  // state from the newly selected lesson's.
+  const [initializedLessonId, setInitializedLessonId] = useState<string | null>(null);
 
   // Offline (in-person) lessons are paid on the spot, so the group student
   // payment map defaults to 'paid' for them. A SAVED status always wins: if
@@ -571,6 +576,7 @@ export const LessonControlModal: React.FC = () => {
   useEffect(() => {
     if (!selectedLesson) {
       lastInitializedLessonIdRef.current = null;
+      setInitializedLessonId(null);
       return;
     }
 
@@ -581,6 +587,7 @@ export const LessonControlModal: React.FC = () => {
       return;
     }
     lastInitializedLessonIdRef.current = selectedLesson.id;
+    setInitializedLessonId(selectedLesson.id);
 
     // X-P2-15: fresh lesson, fresh clear-state — a clear from the previous
     // lesson must not leak into this one.
@@ -753,8 +760,11 @@ export const LessonControlModal: React.FC = () => {
       // Check for report draft if no finalized report yet
       async function checkDraft() {
         if (selectedLesson) {
-          const draft = await storage.getItem<any>(`dl_draft_report_${selectedLesson.id}`);
-          if (draft) {
+          const draftLessonId = selectedLesson.id;
+          const draft = await storage.getItem<any>(`dl_draft_report_${draftLessonId}`);
+          // S8-68: the teacher may have switched lessons while the draft
+          // loaded — never apply one lesson's draft to another's form.
+          if (draft && lastInitializedLessonIdRef.current === draftLessonId) {
             if (draft.attendance) setAttendance(draft.attendance);
             if (draft.studentAttendance) setStudentAttendance(draft.studentAttendance);
             if (draft.homeworkStatus) setHomeworkStatus(draft.homeworkStatus);
@@ -800,7 +810,11 @@ export const LessonControlModal: React.FC = () => {
   // R1-8: the gate is hasReportDraftContent — attendance, grades and
   // scores count as content too, not just written text.
   useEffect(() => {
-    if (selectedLesson && hasReportDraftContent({
+    // S8-68: only auto-save when the form state was initialized FOR this
+    // lesson. On a lesson switch this effect fires with the previous
+    // lesson's state and the new id — writing that draft under the new
+    // lesson's key.
+    if (selectedLesson && initializedLessonId === selectedLesson.id && hasReportDraftContent({
       attendance, studentAttendance, homeworkStatus, homeworkTitle, homeworkDescription,
       quizScore, examScore, participationScore, teacherNotes,
       lessonWhatWasTaught, lessonNextHomework, onlineHomeworkAssignmentId, onlineHomeworkShortId, onlineHomeworkTitle,
@@ -814,7 +828,7 @@ export const LessonControlModal: React.FC = () => {
         lessonPreviousHomework, previousHomeworkCleared, lessonRecordingLink, lessonRecordingLink2, studentHomeworkDone, studentDictationGrade, studentExamGrade, studentHomeworkGrade, studentNotes, studentPerformance
       });
     }
-  }, [selectedLesson?.id, attendance, studentAttendance, homeworkStatus, homeworkTitle, homeworkDescription, quizScore, examScore, participationScore, teacherNotes, lessonWhatWasTaught, lessonNextHomework, onlineHomeworkAssignmentId, onlineHomeworkShortId, onlineHomeworkTitle, lessonPreviousHomework, previousHomeworkCleared, lessonRecordingLink, lessonRecordingLink2, studentHomeworkDone, studentDictationGrade, studentExamGrade, studentHomeworkGrade, studentNotes, studentPerformance]);
+  }, [selectedLesson?.id, initializedLessonId, attendance, studentAttendance, homeworkStatus, homeworkTitle, homeworkDescription, quizScore, examScore, participationScore, teacherNotes, lessonWhatWasTaught, lessonNextHomework, onlineHomeworkAssignmentId, onlineHomeworkShortId, onlineHomeworkTitle, lessonPreviousHomework, previousHomeworkCleared, lessonRecordingLink, lessonRecordingLink2, studentHomeworkDone, studentDictationGrade, studentExamGrade, studentHomeworkGrade, studentNotes, studentPerformance]);
 
   const handleSendPaymentReminder = () => {
     const teacherAr = getTeacherArabicName(profile, 'المعلم');

@@ -34,6 +34,7 @@ export const GlobalSearchModal: React.FC = () => {
   const q = normalizeSearchText(query);
 
   const matchedStudents = q ? students.filter(s => {
+    if (s.deleted || s.status === 'archived') return false; // S8-83
     return (
       normalizeSearchText(s.name).includes(q) || 
       normalizeSearchText(s.certificateName).includes(q) || 
@@ -43,22 +44,25 @@ export const GlobalSearchModal: React.FC = () => {
     );
   }).slice(0, 5) : [];
 
-  const matchedGroups = q ? groups.filter(g => 
+  const matchedGroups = q ? groups.filter(g =>
+    !g.deleted && g.status !== 'archived' && ( // S8-83
     normalizeSearchText(g.name).includes(q) || 
-    normalizeSearchText(g.grade).includes(q)
+    normalizeSearchText(g.grade).includes(q))
   ).slice(0, 5) : [];
 
-  const matchedLessons = q ? lessons.filter(l => 
+  const matchedLessons = q ? lessons.filter(l =>
+    !l.deleted && ( // S8-83: never open a deleted lesson
     normalizeSearchText(l.title).includes(q) || 
     normalizeSearchText(l.groupName).includes(q) || 
     normalizeSearchText(l.studentName).includes(q) || 
-    normalizeSearchText(l.date).includes(q)
+    normalizeSearchText(l.date).includes(q))
   ).slice(0, 5) : [];
 
-  const matchedPayments = q ? payments.filter(p => 
+  const matchedPayments = q ? payments.filter(p =>
+    !p.deleted && ( // S8-83
     normalizeSearchText(p.studentName).includes(q) || 
     normalizeSearchText(p.groupName).includes(q) || 
-    normalizeSearchText(p.notes).includes(q)
+    normalizeSearchText(p.notes).includes(q))
   ).slice(0, 5) : [];
 
   const totalResults = matchedStudents.length + matchedGroups.length + matchedLessons.length + matchedPayments.length;

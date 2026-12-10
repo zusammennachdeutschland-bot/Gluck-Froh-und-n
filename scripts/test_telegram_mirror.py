@@ -539,7 +539,9 @@ class TestPureHelpers(unittest.TestCase):
         lone_long = make_recording("c", "Friday - 15:00 - G", "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400)
         lone_short = make_recording("d", "Friday - 15:00 - G", "2026-12-04T13:00:00Z", "2026-12-04T13:12:00Z", 720)
         self.assertEqual(tm.detect_part(lone_long, []), 1)
-        self.assertEqual(tm.detect_part(lone_short, []), 2)
+        # S8-56: a lone SHORT lesson starting at its slot is part 1
+        # (shared offset rule), never part 2 by duration.
+        self.assertEqual(tm.detect_part(lone_short, []), 1)
 
     def test_detect_part_numbers_three_siblings(self):
         # N44: siblings are numbered 1..n by start order — the old code
@@ -3031,6 +3033,70 @@ class TestUploadCrashWindows(unittest.IsolatedAsyncioTestCase):
             part2, tm.build_schedule_view(nour_snapshots()),
             datetime.now(timezone.utc), [part1, part2])
         self.assertTrue(ok, evidence)
+
+
+class TestEighthW9(unittest.TestCase):
+    """Eighth-review W9 Telegram items S8-55/56/127/129/130."""
+
+    def test_s8_55_seed_fields_carry_owner(self):
+        rec = make_recording("h1", "Friday - 15:00 - G",
+                             "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400)
+        fields = tm._mirror_seed_fields(rec, 1)
+        self.assertEqual(fields["ownerUid"], tm.OWNER_UID)
+        self.assertEqual(fields["grainRecordingId"], "h1")
+
+    def test_s8_56_lone_short_at_slot_is_part1_late_is_part2(self):
+        short = make_recording("a", "Friday - 15:00 - G",
+                               "2026-12-04T13:00:00Z", "2026-12-04T13:12:00Z", 720)
+        self.assertEqual(tm.detect_part(short, []), 1)
+        late = make_recording("b", "Friday - 15:00 - G",
+                              "2026-12-04T13:45:00Z", "2026-12-04T14:05:00Z", 1200)
+        self.assertEqual(tm.detect_part(late, []), 2)
+
+    def test_s8_129_part_four_survives(self):
+        title = "Friday - 15:00 - G \u2014 2026-12-04 \u2014 \u0627\u0644\u062c\u0632\u0621 4"
+        self.assertEqual(tm.parse_part_marker(title), 4)
+        rec = make_recording("a", title, "2026-12-04T14:20:00Z",
+                             "2026-12-04T14:40:00Z", 1200)
+        self.assertEqual(tm.detect_part(rec, []), 4)
+        self.assertIn("Teil 4", tm.build_caption(rec, 4))
+        self.assertNotIn("von 2", tm.build_caption(rec, 4))
+        self.assertEqual(tm.telegram_provider_doc("held", part=4)["part"], 4)
+        self.assertEqual(tm._mirror_doc_part({"part": "4"}), 4)
+        self.assertEqual(tm._mirror_seed_fields(rec, 4)["part"], 4)
+
+    def _two_lessons_snapshot(self):
+        snap = nour_snapshots_with_report()[0]
+        snap["taughtHistory"] = [
+            {"date": "2026-12-04", "title": "newer", "text": snap["taught"]},
+            {"date": "2026-12-04", "title": "older", "text": "older topic"},
+        ]
+        snap["openHomework"] = [
+            dict(snap["openHomework"][0]),
+            dict(snap["openHomework"][0], writtenText="older homework"),
+        ]
+        snap["recordings"] = [
+            {"date": "2026-12-04", "title": "Lektion",
+             "url": "https://grain.com/share/recording/new1/x",
+             "grainRecordingId": "new1"},
+            {"date": "2026-12-04", "title": "Lektion \u2014 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u062b\u0627\u0646\u064a",
+             "url": "https://grain.com/share/recording/new2/x",
+             "grainRecordingId": "new2"},
+            {"date": "2026-12-04", "title": "Lektion",
+             "url": "https://grain.com/share/recording/old1/x",
+             "grainRecordingId": "old1"},
+        ]
+        return snap
+
+    def test_s8_130_summary_bound_to_newest_lesson(self):
+        snap = self._two_lessons_snapshot()
+        self.assertIsNotNone(tm.find_lesson_summary(snap, "2026-12-04", "new1"))
+        self.assertIsNotNone(tm.find_lesson_summary(snap, "2026-12-04", "new2"))
+        # Older same-day lesson must not get the newer summary.
+        self.assertIsNone(tm.find_lesson_summary(snap, "2026-12-04", "old1"))
+        # Unbound id + same-day ambiguity: refuse rather than guess.
+        self.assertIsNone(tm.find_lesson_summary(snap, "2026-12-04", "unknown"))
+        self.assertIsNone(tm.find_lesson_summary(snap, "2026-12-04"))
 
 
 if __name__ == "__main__":

@@ -315,7 +315,7 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
       return false;
     });
 
-    return matched.length > 0 ? matched : allVisits;
+    return matched; // S8-89: no silent fallback to all stages
   }, [schoolSettings.visitRecords, filterOnlyStageVisits, currentTargetManager]);
 
   // Initialize selected visits whenever modal opens or target manager changes
@@ -509,87 +509,117 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
     teacherFilter, classFilter, termFilter, monthFilter, searchQuery
   ]);
 
+  // S8-89: does a class/grade belong to this stage manager?
+  const belongsToStage = (gradeClass: string, manager: any): boolean => {
+    if (!manager) return true;
+    const assigned: string[] = manager.assignedGradeGroups || [];
+    const bandStr: string = manager.gradeBand || '';
+    if (assigned.length === 0 && !bandStr) return true;
+    const cls = (gradeClass || '').trim();
+    if (!cls) return false;
+    if (assigned.some((g: string) => g.trim().toLowerCase() === cls.toLowerCase())) return true;
+    const num = cls.match(/\d+/)?.[0];
+    if (num) {
+      if (assigned.some((g: string) => ((g.match(/\d+/g) || []) as string[]).includes(num))) return true;
+      const bandNums: string[] = bandStr.match(/\d+/g) || [];
+      if (bandNums.length >= 2) {
+        const lo = Math.min(...bandNums.map(Number));
+        const hi = Math.max(...bandNums.map(Number));
+        if (Number(num) >= lo && Number(num) <= hi) return true;
+      } else if (bandNums.includes(num)) return true;
+    }
+    return false;
+  };
+
   // Stage Manager Dispatch & Print Handler (Single-Cycle Reporting Rule)
   const handleConfirmAndDispatchReport = () => {
-    const targetManager = stageManagers.find(m => m.id === selectedStageManagerId) || {
+    const targetManager = stageManagers.find(m => m.id === selectedStageManagerId) || stageManagers[0] || {
       name: schoolSettings.hodName || 'مدير المرحلة'
     };
 
     let targetComplaintsToPrint: Complaint[] = [];
 
-    // Selected visits to attach
     const allVisits: VisitRecord[] = schoolSettings.visitRecords || [];
+    const availableIds = new Set(availableVisitsForReport.map(v => v.id));
     const selectedVisits = includeVisitsInReport
-      ? allVisits.filter(v => selectedVisitIdsForReport.includes(v.id))
+      ? allVisits.filter(v => selectedVisitIdsForReport.includes(v.id) && availableIds.has(v.id))
       : [];
 
     if (dispatchReportType === 'weekly') {
-      // Weekly Report includes ONLY unsent complaints (weeklyReportSent === false)
-      targetComplaintsToPrint = complaints.filter(c => !c.weeklyReportSent);
+      // S8-89: weekly = unsent AND this manager's stage AND the
+      // current filters — never every stage at once.
+      targetComplaintsToPrint = complaints.filter(c =>
+        !c.weeklyReportSent &&
+        belongsToStage(c.gradeClass, targetManager) &&
+        (!embeddedTeacherId || c.teacherId === embeddedTeacherId) &&
+        (directionFilter === 'all' || c.direction === directionFilter) &&
+        (embeddedTeacherId || teacherFilter === 'all' || c.teacherId === teacherFilter) &&
+        (classFilter === 'all' || c.gradeClass.toUpperCase() === classFilter.toUpperCase()) &&
+        (termFilter === 'all' || c.term === termFilter) &&
+        (monthFilter === 'all' || c.month === monthFilter)
+      );
       if (targetComplaintsToPrint.length === 0 && selectedVisits.length === 0) {
         showToast(_t('لا توجد أي شكاوى أو زيارات جديدة غير مدرجة بالتقرير الأسبوعي', 'No new unsent complaints or visits found for weekly report', 'Keine neuen Beschwerden oder Besuche'));
         return;
       }
-
-      // Mark all dispatched complaints as sent
-      if (targetComplaintsToPrint.length > 0) {
-        const dispatchedIds = new Set(targetComplaintsToPrint.map(c => c.id));
-        const nowIso = new Date().toISOString();
-        const updatedComplaints = complaints.map(c => 
-          dispatchedIds.has(c.id) 
-            ? { ...c, weeklyReportSent: true, weeklyReportDate: nowIso }
-            : c
-        );
-
-        persistComplaints(updatedComplaints);
-      }
-
-      // Mark weeklyReportSent on selected visits if weekly report
-      if (selectedVisits.length > 0) {
-        const nowIso = new Date().toISOString();
-        const selectedSet = new Set(selectedVisits.map(v => v.id));
-        const updatedVisits = allVisits.map(v => 
-          selectedSet.has(v.id)
-            ? { ...v, weeklyReportSent: true, weeklyReportDate: nowIso }
-            : v
-        );
-        if (profile && profile.schoolSettings) {
-          updateProfile({
-            schoolSettings: {
-              ...profile.schoolSettings,
-              visitRecords: updatedVisits
-            }
-          });
-        }
-      }
-
-      showToast(_t(`تم اعتماد وإرسال تقرير مدير المرحلة بنجاح`, `Dispatched report to Stage Manager successfully`, `Bericht gesendet`));
     } else if (dispatchReportType === 'monthly') {
-      // Monthly Report pulls ALL matching complaints for selected month
-      targetComplaintsToPrint = monthFilter !== 'all'
-        ? complaints.filter(c => c.month === monthFilter)
-        : complaints;
+      targetComplaintsToPrint = complaints.filter(c =>
+        belongsToStage(c.gradeClass, targetManager) &&
+        (monthFilter === 'all' || c.month === monthFilter)
+      );
     } else {
-      // Term Report pulls ALL complaints for selected term
-      targetComplaintsToPrint = termFilter !== 'all'
-        ? complaints.filter(c => c.term === termFilter)
-        : complaints;
+      targetComplaintsToPrint = complaints.filter(c =>
+        belongsToStage(c.gradeClass, targetManager) &&
+        (termFilter === 'all' || c.term === termFilter)
+      );
     }
 
-    // Generate & Print A4 Layout
-    generateStageManagerReportPrint({
-      stageManagerName: targetManager.name,
-      stageName: (targetManager as any).gradeBand || 'قسم اللغة الألمانية',
-      term: formTerm || 'Term 1',
-      month: monthFilter !== 'all' ? monthFilter : 'أكتوبر',
-      reportDate: new Date().toLocaleDateString('ar-EG', { year: 'numeric', month: 'long', day: 'numeric' }),
-      hodName: schoolSettings.hodName || profile?.displayName || '',
-      complaints: targetComplaintsToPrint,
-      reportType: dispatchReportType,
-      settings: schoolSettings as SchoolSettings,
-      visits: selectedVisits,
-      includeVisits: includeVisitsInReport,
-    });
+    // S8-89: generate/print FIRST; mark sent only after it succeeds.
+    try {
+      generateStageManagerReportPrint({
+        stageManagerName: targetManager.name,
+        stageName: (targetManager as any).gradeBand || 'قسم اللغة الألمانية',
+        term: formTerm || 'Term 1',
+        month: monthFilter !== 'all' ? monthFilter : 'أكتوبر',
+        reportDate: new Date().toLocaleDateString('ar-EG', { year: 'numeric', month: 'long', day: 'numeric' }),
+        hodName: schoolSettings.hodName || profile?.displayName || '',
+        complaints: targetComplaintsToPrint,
+        reportType: dispatchReportType,
+        settings: schoolSettings as SchoolSettings,
+        visits: selectedVisits,
+        includeVisits: includeVisitsInReport,
+      });
+    } catch (err) {
+      console.error('Stage report generation failed:', err);
+      showToast(_t('تعذر إنشاء التقرير — لم تُعلَّم الشكاوى كمرسلة', 'Report generation failed — complaints not marked sent', 'Bericht fehlgeschlagen'));
+      return;
+    }
+
+    if (dispatchReportType === 'weekly') {
+      const nowIso = new Date().toISOString();
+      if (targetComplaintsToPrint.length > 0) {
+        const dispatchedIds = new Set(targetComplaintsToPrint.map(c => c.id));
+        persistComplaints(complaints.map(c =>
+          dispatchedIds.has(c.id)
+            ? { ...c, weeklyReportSent: true, weeklyReportDate: nowIso }
+            : c
+        ));
+      }
+      if (selectedVisits.length > 0 && profile?.schoolSettings) {
+        const selectedSet = new Set(selectedVisits.map(v => v.id));
+        updateProfile({
+          schoolSettings: {
+            ...profile.schoolSettings,
+            visitRecords: allVisits.map(v =>
+              selectedSet.has(v.id)
+                ? { ...v, weeklyReportSent: true, weeklyReportDate: nowIso }
+                : v
+            )
+          }
+        });
+      }
+      showToast(_t('تم اعتماد وإرسال تقرير مدير المرحلة بنجاح', 'Dispatched report to Stage Manager successfully', 'Bericht gesendet'));
+    }
 
     setIsDispatchReportModalOpen(false);
   };

@@ -89,6 +89,22 @@ import { inAppConfirm } from './shared/inAppDialog';
 import { LocalNotifications } from '@capacitor/local-notifications';
 
 function MainApp() {
+  // S8-15: mount ONE layout tree chosen by matchMedia — both trees used
+  // to mount (CSS hid one), doubling effects and letting the hidden
+  // SettingsView consume the deep-link category.
+  const [isDesktopLayout, setIsDesktopLayout] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 768px)').matches
+      : false
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktopLayout(e.matches);
+    setIsDesktopLayout(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
   useLessonReminders();
   useAutomatedDailyBackup();
   useDesktopShortcuts();
@@ -120,7 +136,9 @@ function MainApp() {
     deleteLernstudioSet,
     groups,
     profile,
-    triggerToast
+    triggerToast,
+    todos,
+    updateTodo
   } = useApp();
 
   // Teacher command inbox (MCP write path): subscribes to the teacher's
@@ -143,6 +161,7 @@ function MainApp() {
     cancelLesson: appContextValue.cancelLesson,
     deleteLesson: appContextValue.deleteLesson,
     getFullLessonsSnapshot: appContextValue.getFullLessonsSnapshot,
+    certificates: appContextValue.certificates,
     deleteFutureGroupLessons: appContextValue.deleteFutureGroupLessons,
     generateGroupScheduleLessons: appContextValue.generateGroupScheduleLessons,
     recordPayment: appContextValue.recordPayment,
@@ -338,6 +357,13 @@ function MainApp() {
   }, [openSettingsIntegrations, triggerToast]);
 
   // Deep Link handler
+  // S8-112: glueck:// / ags19:// are BROWSABLE (the calendar OAuth
+  // callback needs it), so ANY app/site can invoke them. The handler
+  // therefore only (a) parses URLs anchored to our schemes — a foreign
+  // URL merely containing "glueck://lesson/…" no longer matches —
+  // (b) navigates / opens modals the teacher still has to act in, and
+  // (c) asks for confirmation before the one state-changing action
+  // (completing a todo from the widget).
   const handleDeepLink = useCallback((url: string) => {
     if (!url) return;
     // Never log query strings or fragments that could contain OAuth codes or tokens
@@ -356,24 +382,32 @@ function MainApp() {
       return;
     }
 
-    // 0. Handle Homework Short Links (/Herr-Abdul-rahman/{SHORT_ID}) and Long Links (/homework/{id})
-    const shortMatch = url.match(/(\/Herr-Abdul-rahman\/[^/?#]+(?:\?[^#]*)?)/i);
-    if (shortMatch && shortMatch[1]) {
-      window.location.href = shortMatch[1];
-      return;
-    }
-    const longHwMatch = url.match(/(\/homework\/[^/?#]+(?:\?[^#]*)?)/i);
-    if (longHwMatch && longHwMatch[1]) {
-      window.location.href = longHwMatch[1];
+    // 0. Homework links only from real http(s) URLs, never embedded in
+    // a foreign scheme's payload.
+    if (/^https?:\/\//i.test(url)) {
+      const shortMatch = url.match(/(\/Herr-Abdul-rahman\/[^/?#]+(?:\?[^#]*)?)/i);
+      if (shortMatch && shortMatch[1]) {
+        window.location.href = shortMatch[1];
+        return;
+      }
+      const longHwMatch = url.match(/(\/homework\/[^/?#]+(?:\?[^#]*)?)/i);
+      if (longHwMatch && longHwMatch[1]) {
+        window.location.href = longHwMatch[1];
+        return;
+      }
       return;
     }
 
-    // 1. Handle Lesson Deep Links: ags19://lesson/{id} or glueck://lesson/{id}
-    if (url.includes('ags19://lesson/') || url.includes('glueck://lesson/')) {
-      const rawId = url.includes('ags19://lesson/')
-        ? url.split('ags19://lesson/')[1]
-        : url.split('glueck://lesson/')[1];
-      const lessonId = rawId ? rawId.split('?')[0].split('/')[0] : '';
+    const schemeMatch = url.match(/^(?:glueck|ags19):\/\/([^?#]*)/i);
+    if (!schemeMatch) return;
+    const segments = schemeMatch[1].split('/').filter(Boolean).map((seg) => {
+      try { return decodeURIComponent(seg); } catch { return seg; }
+    });
+    if (segments.length === 0) return;
+
+    // 1. Lesson: glueck://lesson/{id}
+    if (segments[0].toLowerCase() === 'lesson') {
+      const lessonId = segments[1] || '';
       if (lessonId && lessonId !== 'null') {
         const targetLesson = lessons.find(l => l.id === lessonId);
         if (targetLesson) {
@@ -382,87 +416,114 @@ function MainApp() {
           setPendingLessonId(lessonId);
         }
       }
-    } 
-    // 2. Handle Action Deep Links: ags19://action/{action}, glueck://action/{action}, ags19://{action}, or glueck://{action}
-    else {
-      let action = '';
-      if (url.includes('ags19://action/')) {
-        action = url.split('ags19://action/')[1]?.split('?')[0]?.split('/')[0]?.toLowerCase();
-      } else if (url.includes('glueck://action/')) {
-        action = url.split('glueck://action/')[1]?.split('?')[0]?.split('/')[0]?.toLowerCase();
-      } else if (url.includes('ags19://')) {
-        action = url.split('ags19://')[1]?.split('?')[0]?.split('/')[0]?.toLowerCase();
-      } else if (url.includes('glueck://')) {
-        action = url.split('glueck://')[1]?.split('?')[0]?.split('/')[0]?.toLowerCase();
-      }
-
-      if (action) {
-        switch (action) {
-          case 'payments':
-          case 'quick_payment':
-          case 'quick_student_payment':
-            setActiveTab('payments');
-            break;
-          case 'quick_income':
-            setQuickTransactionType('income');
-            break;
-          case 'quick_expense':
-            setQuickTransactionType('expense');
-            break;
-          case 'quick_transfer':
-            setQuickTransactionType('transfer');
-            break;
-          case 'schedule':
-            setActiveTab('schedule');
-            break;
-          case 'students':
-            setActiveTab('students');
-            break;
-          case 'history':
-            setActiveTab('history');
-            break;
-          case 'reports':
-            setActiveTab('reports');
-            break;
-          case 'settings':
-            setActiveTab('settings');
-            break;
-          case 'integrations':
-            openSettingsIntegrations();
-            break;
-          case 'freetime':
-          case 'free_time':
-            setActiveTab('freeTime');
-            break;
-          case 'home':
-          case 'dashboard':
-            setActiveTab('home');
-            break;
-          case 'todos':
-          case 'todo':
-          case 'tasks':
-            setActiveTab('home');
-            break;
-          case 'quick_lesson':
-          case 'add_quick_lesson':
-            setIsAddQuickLessonModalOpen(true);
-            break;
-          case 'add_lesson':
-            setIsAddLessonModalOpen(true);
-            break;
-          case 'add_student':
-            setIsAddStudentModalOpen(true);
-            break;
-          case 'add_group':
-            setIsAddGroupModalOpen(true);
-            break;
-          case 'start_lesson':
-            setIsStartLessonNowModalOpen(true);
-            break;
-        }
-      }
+      return;
     }
-  }, [lessons, openLessonControl, openSettingsIntegrations, triggerToast, setActiveTab, setIsAddLessonModalOpen, setIsAddQuickLessonModalOpen, setIsAddStudentModalOpen, setIsAddGroupModalOpen, setIsStartLessonNowModalOpen]);
+
+    // 2. Actions: glueck://action/{action}[/...] or glueck://{action}
+    const actionSegments =
+      segments[0].toLowerCase() === 'action' ? segments.slice(1) : segments;
+    const action = (actionSegments[0] || '').toLowerCase();
+    if (!action) return;
+
+    switch (action) {
+      case 'payments':
+      case 'quick_payment':
+      case 'quick_student_payment':
+        setActiveTab('payments');
+        break;
+      case 'quick_income':
+        setQuickTransactionType('income');
+        break;
+      case 'quick_expense':
+        setQuickTransactionType('expense');
+        break;
+      case 'quick_transfer':
+        setQuickTransactionType('transfer');
+        break;
+      case 'schedule':
+        setActiveTab('schedule');
+        break;
+      case 'students':
+      // S8-32: QuickActions widget "Nachricht" button.
+      case 'message':
+      case 'messages':
+        setActiveTab('students');
+        break;
+      case 'history':
+        setActiveTab('history');
+        break;
+      case 'reports':
+        setActiveTab('reports');
+        break;
+      case 'settings':
+        setActiveTab('settings');
+        break;
+      case 'integrations':
+        openSettingsIntegrations();
+        break;
+      case 'freetime':
+      case 'free_time':
+        setActiveTab('freeTime');
+        break;
+      case 'home':
+      case 'dashboard':
+        setActiveTab('home');
+        break;
+      // S8-32: CurrentLesson widget — open the running lesson, else
+      // the schedule so the teacher can start one.
+      case 'active_lesson': {
+        const running = lessons.find(l => l.status === 'in_progress' && !l.deleted);
+        if (running) {
+          openLessonControl(running);
+        } else {
+          setActiveTab('schedule');
+        }
+        break;
+      }
+      case 'todos':
+      case 'todo':
+      case 'tasks': {
+        // S8-32: Todo widget row = todos/complete/{id}. Completing is
+        // state-changing and the link is externally invocable
+        // (S8-112), so confirm first; plain todos just navigates.
+        const todoId =
+          actionSegments[1]?.toLowerCase() === 'complete' ? actionSegments[2] : '';
+        const todo = todoId ? (todos || []).find(td => td.id === todoId && !td.deleted) : null;
+        setActiveTab('home');
+        if (todo && !todo.completed) {
+          void inAppConfirm(
+            language === 'ar'
+              ? `إكمال المهمة «${todo.text}»؟`
+              : language === 'de'
+                ? `Aufgabe „${todo.text}“ erledigen?`
+                : `Complete task "${todo.text}"?`
+          ).then((ok) => {
+            if (ok) updateTodo(todo.id, { completed: true });
+          });
+        }
+        break;
+      }
+      case 'quick_lesson':
+      case 'add_quick_lesson':
+        setIsAddQuickLessonModalOpen(true);
+        break;
+      case 'add_lesson':
+        setIsAddLessonModalOpen(true);
+        break;
+      case 'add_student':
+        setIsAddStudentModalOpen(true);
+        break;
+      case 'add_group':
+        setIsAddGroupModalOpen(true);
+        break;
+      case 'start_lesson':
+        setIsStartLessonNowModalOpen(true);
+        break;
+      default:
+        // Unknown action: ignore (allowlist, S8-112).
+        break;
+    }
+  }, [lessons, todos, updateTodo, language, openLessonControl, openSettingsIntegrations, triggerToast, setActiveTab, setIsAddLessonModalOpen, setIsAddQuickLessonModalOpen, setIsAddStudentModalOpen, setIsAddGroupModalOpen, setIsStartLessonNowModalOpen]);
 
   const handleDeepLinkRef = useRef(handleDeepLink);
   useEffect(() => {
@@ -484,7 +545,7 @@ function MainApp() {
   useEffect(() => {
     const unsub = setupNotificationActionListener(({ actionId, lessonId }) => {
       if (actionId === 'START_LESSON' || actionId === 'tap') {
-        dismissLessonAlarm();
+        dismissLessonAlarm(lessonId);
         if (lessonId) {
           const target = lessons.find(l => l.id === lessonId);
           if (target) {
@@ -492,9 +553,9 @@ function MainApp() {
           }
         }
       } else if (actionId === 'SNOOZE_ALARM') {
-        snoozeLessonAlarm(5);
+        snoozeLessonAlarm(5, lessonId);
       } else if (actionId === 'DISMISS_ALARM') {
-        dismissLessonAlarm();
+        dismissLessonAlarm(lessonId);
       }
     });
 
@@ -779,7 +840,8 @@ function MainApp() {
   return (
     <div className="min-h-[100dvh] bg-background text-text-main font-sans antialiased overflow-hidden">
       {/* ================= MOBILE EXPERIENCE (Preserved 100%) ================= */}
-      <div className="md:hidden max-w-lg mx-auto bg-background h-[100dvh] shadow-2xl relative flex flex-col border-x border-surface-border/80 dark:border-surface-border">
+      {!isDesktopLayout && (
+      <div className="max-w-lg mx-auto bg-background h-[100dvh] shadow-2xl relative flex flex-col border-x border-surface-border/80 dark:border-surface-border">
         <Header />
 
         {/* Tab View Content Area with Pull-to-Refresh & Full Multi-Device Sync */}
@@ -874,9 +936,11 @@ function MainApp() {
         {/* Bottom Navigation */}
         <BottomNav />
       </div>
+      )}
 
       {/* ================= DESKTOP WORKSPACE (Professional & Full Space) ================= */}
-      <div className="hidden md:flex h-[100dvh] w-full bg-background overflow-hidden">
+      {isDesktopLayout && (
+      <div className="flex h-[100dvh] w-full bg-background overflow-hidden">
         {/* Desktop Sidebar (Left in LTR, Right in RTL) */}
         <DesktopSidebar />
 
@@ -928,6 +992,7 @@ function MainApp() {
           </main>
         </div>
       </div>
+      )}
 
       {/* ================= SHARED GLOBAL MODALS & DIALOGS ================= */}
       <React.Suspense fallback={null}>
@@ -1210,7 +1275,12 @@ export default function App() {
               // localStorage blob routinely exceeded quota and was lost).
               const backup = await saveEmergencyBackup();
               if (!backup.saved) {
+                // S8-14: no emergency snapshot = no repair. Continuing on
+                // empty data would let the first save overwrite the real
+                // stored data with nothing to recover from.
                 console.error('Failed to write emergency backup snapshot before repair.');
+                setErrorDetails('تعذّر حفظ نسخة الطوارئ الاحتياطية — تم إيقاف الإصلاح حتى لا تضيع البيانات. حاول مرة أخرى.');
+                return;
               }
               setLoadError(false);
               const fallback = sanitizeInitialData({});

@@ -16,6 +16,17 @@ export const RecentlyDeletedModal: React.FC = () => {
 
   const [activeType, setActiveType] = useState<'all' | 'students' | 'groups' | 'lessons' | 'payments' | 'sets'>('all');
 
+  // S8-162: every individual permanent delete needs confirmation.
+  const confirmPermanentDelete = async (type: 'student' | 'group' | 'lesson' | 'payment' | 'set', id: string, label: string) => {
+    if (await inAppConfirm(_t(
+      `حذف «${label}» نهائياً؟ لا يمكن التراجع عن هذا الإجراء.`,
+      `Permanently delete "${label}"? This cannot be undone.`,
+      `"${label}" endgültig löschen? Dies kann nicht rückgängig gemacht werden.`
+    ))) {
+      permanentlyDeleteItem(type, id);
+    }
+  };
+
   // Handle Escape key
   useEffect(() => {
     if (!isRecentlyDeletedModalOpen) return;
@@ -178,7 +189,7 @@ export const RecentlyDeletedModal: React.FC = () => {
                       {_t('استعادة', 'Restore', 'Wiederherstellen')}
                     </button>
                     <button
-                      onClick={() => permanentlyDeleteItem('student', item.id)}
+                      onClick={() => confirmPermanentDelete('student', item.id, item.name)}
                       className="p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
                       title={_t('حذف نهائي', 'Delete permanently', 'Endgültig löschen')}
                     >
@@ -216,7 +227,7 @@ export const RecentlyDeletedModal: React.FC = () => {
                       {_t('استعادة', 'Restore', 'Wiederherstellen')}
                     </button>
                     <button
-                      onClick={() => permanentlyDeleteItem('group', item.id)}
+                      onClick={() => confirmPermanentDelete('group', item.id, item.name)}
                       className="p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
                       title={_t('حذف نهائي', 'Delete permanently', 'Endgültig löschen')}
                     >
@@ -254,7 +265,7 @@ export const RecentlyDeletedModal: React.FC = () => {
                       {_t('استعادة', 'Restore', 'Wiederherstellen')}
                     </button>
                     <button
-                      onClick={() => permanentlyDeleteItem('lesson', item.id)}
+                      onClick={() => confirmPermanentDelete('lesson', item.id, item.title)}
                       className="p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
                       title={_t('حذف نهائي', 'Delete permanently', 'Endgültig löschen')}
                     >
@@ -293,7 +304,7 @@ export const RecentlyDeletedModal: React.FC = () => {
                       {_t('استعادة', 'Restore', 'Wiederherstellen')}
                     </button>
                     <button
-                      onClick={() => permanentlyDeleteItem('payment', item.id)}
+                      onClick={() => confirmPermanentDelete('payment', item.id, item.studentName)}
                       className="p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
                       title={_t('حذف نهائي', 'Delete permanently', 'Endgültig löschen')}
                     >
@@ -331,7 +342,7 @@ export const RecentlyDeletedModal: React.FC = () => {
                       {_t('استعادة', 'Restore', 'Wiederherstellen')}
                     </button>
                     <button
-                      onClick={() => permanentlyDeleteItem('set', item.id)}
+                      onClick={() => confirmPermanentDelete('set', item.id, item.title)}
                       className="p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
                       title={_t('حذف نهائي', 'Delete permanently', 'Endgültig löschen')}
                     >

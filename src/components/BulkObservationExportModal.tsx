@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   X,
   Download,
@@ -59,6 +59,10 @@ export const BulkObservationExportModal: React.FC<BulkObservationExportModalProp
   };
 
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>(initialTeacherId || 'all');
+  // S8-88: re-sync teacher filter on every open
+  useEffect(() => {
+    if (isOpen) setSelectedTeacherId(initialTeacherId || 'all');
+  }, [isOpen, initialTeacherId]);
   const [selectedTerm, setSelectedTerm] = useState<string>('all');
   const [downloadFilter, setDownloadFilter] = useState<'all' | 'unprinted' | 'printed'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -90,7 +94,7 @@ export const BulkObservationExportModal: React.FC<BulkObservationExportModalProp
 
       // Term filter
       if (selectedTerm !== 'all') {
-        if (v.term && v.term !== selectedTerm) return false;
+        if (v.term !== selectedTerm) return false; // S8-88 no-term leak
       }
 
       // Downloaded status filter
@@ -158,7 +162,7 @@ export const BulkObservationExportModal: React.FC<BulkObservationExportModalProp
       setIsExportingPdf(true);
       setExportProgress({ current: 1, total: selectedVisitsList.length });
 
-      await downloadCombinedObservationReportsPdf(
+      const res = await downloadCombinedObservationReportsPdf(
         selectedVisitsList,
         schoolSettings,
         isRtl,
@@ -168,8 +172,8 @@ export const BulkObservationExportModal: React.FC<BulkObservationExportModalProp
         }
       );
 
-      // Automatically mark selected visits as downloaded
-      if (onMarkVisitsDownloaded) {
+      // S8-88: mark only on proven success
+      if (res?.success && onMarkVisitsDownloaded) {
         onMarkVisitsDownloaded(selectedVisitsList.map(v => v.id), true);
       }
     } catch (err) {
@@ -204,9 +208,7 @@ export const BulkObservationExportModal: React.FC<BulkObservationExportModalProp
     try {
       setActiveRowAction({ id: visit.id, type: 'share' });
       await shareObservationReportViaWhatsApp(visit, schoolSettings, isRtl, effectiveReportLang);
-      if (onMarkVisitsDownloaded) {
-        onMarkVisitsDownloaded([visit.id], true);
-      }
+      // S8-88: share has no success signal - do not mark downloaded
     } catch (err) {
       console.error('Share single visit error:', err);
     } finally {
@@ -231,9 +233,7 @@ export const BulkObservationExportModal: React.FC<BulkObservationExportModalProp
         }
       );
 
-      if (onMarkVisitsDownloaded) {
-        onMarkVisitsDownloaded(selectedVisitsList.map(v => v.id), true);
-      }
+      // S8-88: share has no success signal - do not mark downloaded
     } catch (err) {
       console.error('Failed to share via WhatsApp:', err);
     } finally {

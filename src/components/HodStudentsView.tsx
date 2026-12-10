@@ -120,9 +120,11 @@ export const HodStudentsView: React.FC = () => {
   const sanitizeStudentData = (rawList: any[]): HodGermanStudent[] => {
     return rawList.map((s, idx) => ({
       id: s.id || `gs-loaded-${Date.now()}-${idx}`,
-      nameAr: s.nameAr || s.name || 'طالب جديد',
-      nameEn: s.nameEn || (s.name ? 'Student ' + (idx + 1) : 'New Student'),
-      gradeClass: normalizeClassCode(s.gradeClass || '10A'),
+      // S8-91: never invent a name/class for a stored record — keep the
+      // missing field empty so it is visible instead of fabricated.
+      nameAr: s.nameAr || s.name || '',
+      nameEn: s.nameEn || '',
+      gradeClass: s.gradeClass ? normalizeClassCode(s.gradeClass) : '',
       gender: s.gender === 'Girl' ? 'Girl' : 'Boy',
       secondLanguage: 'German',
       busLine: s.busLine || 'N/A',
@@ -803,30 +805,67 @@ export const HodStudentsView: React.FC = () => {
         throw new Error(_t('مصفوفة الـ JSON فارغة ولا تحتوي على طلاب', 'JSON array is empty', 'JSON-Array ist leer'));
       }
 
-      const newStudents: HodGermanStudent[] = parsed.map((item: any, idx: number) => {
-        const ar = item.nameAr || item.name_ar || item.arabicName || item.name || 'طالب جديد';
-        const en = item.nameEn || item.name_en || item.englishName || (item.name ? item.name : 'New Student');
-        const gender = (item.gender === 'Girl' || item.gender === 'girl' || item.gender === 'أنثى' || item.gender === 'بنت') ? 'Girl' : 'Boy';
-        const rawClass = (item.gradeClass || item.class || item.grade || promptTargetClass || (promptTargetGrade ? `${promptTargetGrade}A` : '10A')).toString();
+      // S8-91: reject rows with missing name/class/gender instead of
+      // inventing 'طالب جديد'/10A/Boy, and dedupe against the existing
+      // roster and within the batch (same normalized name + class).
+      const dedupeKey = (nameAr: string, nameEn: string, gradeClass: string) =>
+        `${String(nameAr || nameEn || '').trim().replace(/\s+/g, ' ').toLowerCase()}|${String(gradeClass || '').trim().toUpperCase()}`;
+      const seenKeys = new Set(students.map(s => dedupeKey(s.nameAr, s.nameEn, s.gradeClass)));
+      let skippedIncomplete = 0;
+      let skippedDuplicates = 0;
+      const newStudents: HodGermanStudent[] = [];
+      parsed.forEach((item: any, idx: number) => {
+        const ar = String(item.nameAr || item.name_ar || item.arabicName || '').trim();
+        const en = String(item.nameEn || item.name_en || item.englishName || '').trim();
+        const genericName = String(item.name || '').trim();
+        const nameAr = ar || genericName;
+        const nameEn = en || genericName;
+        const rawGender = String(item.gender || '').trim();
+        const gender: 'Boy' | 'Girl' | null =
+          (rawGender === 'Girl' || rawGender === 'girl' || rawGender === 'أنثى' || rawGender === 'بنت' || rawGender === 'female') ? 'Girl'
+          : (rawGender === 'Boy' || rawGender === 'boy' || rawGender === 'ذكر' || rawGender === 'ولد' || rawGender === 'male') ? 'Boy'
+          : null;
+        // Class may come from the row or from the explicit prompt target
+        // the teacher selected — never from a fabricated default.
+        const rawClass = String(item.gradeClass || item.class || promptTargetClass || (item.grade && /[a-zA-Z\u0621-\u064A]/.test(String(item.grade)) ? item.grade : '') || '').trim();
+        if (!nameAr && !nameEn || !rawClass || !gender) {
+          skippedIncomplete++;
+          return;
+        }
         const gradeClass = normalizeClassCode(rawClass, promptTargetGrade || undefined);
+        const key = dedupeKey(nameAr, nameEn, gradeClass);
+        if (seenKeys.has(key)) {
+          skippedDuplicates++;
+          return;
+        }
+        seenKeys.add(key);
         const busLine = item.busLine || item.bus || item.bus_line || 'N/A';
-
-        return {
+        newStudents.push({
           id: `gs-ext-${Date.now()}-${idx}`,
-          nameAr: ar,
-          nameEn: en,
+          nameAr,
+          nameEn,
           gradeClass,
           gender,
           secondLanguage: 'German',
           busLine: busLine.toString(),
           createdAt: new Date().toISOString(),
-        };
+        });
       });
 
+      if (newStudents.length === 0) {
+        throw new Error(_t(
+          `لم يُستورد أي طالب: ${skippedDuplicates} مكرر، ${skippedIncomplete} ناقص البيانات (اسم/فصل/جنس).`,
+          `No students imported: ${skippedDuplicates} duplicate(s), ${skippedIncomplete} incomplete (name/class/gender).`,
+          `Keine Schüler importiert: ${skippedDuplicates} doppelt, ${skippedIncomplete} unvollständig.`
+        ));
+      }
       const updated = [...newStudents, ...students];
       persistStudents(updated);
       setPasteSuccessCount(newStudents.length);
-      showToast(_t(`تم استيراد ${newStudents.length} طالب بنجاح وتوحيد فصولهم بدقة!`, `Successfully imported ${newStudents.length} students with unified classes!`, `${newStudents.length} Schüler importiert!`));
+      const skippedNote = (skippedDuplicates + skippedIncomplete) > 0
+        ? _t(` (تم تخطي ${skippedDuplicates} مكرر و${skippedIncomplete} ناقص)`, ` (skipped ${skippedDuplicates} duplicate, ${skippedIncomplete} incomplete)`, ` (${skippedDuplicates} doppelt, ${skippedIncomplete} unvollständig übersprungen)`)
+        : '';
+      showToast(_t(`تم استيراد ${newStudents.length} طالب بنجاح وتوحيد فصولهم بدقة!`, `Successfully imported ${newStudents.length} students with unified classes!`, `${newStudents.length} Schüler importiert!`) + skippedNote);
       setPastedAiJsonText('');
     } catch (err: any) {
       console.error('Failed parsing pasted AI JSON:', err);

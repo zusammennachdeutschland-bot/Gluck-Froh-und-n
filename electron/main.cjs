@@ -36,7 +36,58 @@ function maskGrainToken(token) {
 
 function isEncryptionSupported() {
   try {
-    return Boolean(safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable());
+    if (!safeStorage || typeof safeStorage.isEncryptionAvailable !== 'function' || !safeStorage.isEncryptionAvailable()) {
+      return false;
+    }
+    // S8-142: on Linux, safeStorage can report available while the
+    // selected backend is 'basic_text' — a hardcoded password, i.e. no
+    // real encryption. Refuse to store vault secrets under it.
+    if (typeof safeStorage.getSelectedStorageBackend === 'function') {
+      const backend = safeStorage.getSelectedStorageBackend();
+      if (backend === 'basic_text') return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// S8-73: the only local file the app window may ever show / send IPC
+// from is the bundled dist/index.html (hash/query allowed for routing).
+function getAppIndexPath() {
+  return path.resolve(__dirname, '../dist/index.html');
+}
+function isAppFileUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || ''));
+    if (parsed.protocol !== 'file:') return false;
+    const { fileURLToPath } = require('url');
+    return path.resolve(fileURLToPath(parsed)) === getAppIndexPath();
+  } catch {
+    return false;
+  }
+}
+function isLocalDevUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || ''));
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    );
+  } catch {
+    return false;
+  }
+}
+// S8-73: external opens are limited to web/mail/phone schemes the app
+// actually uses (WhatsApp/Zoom/maps links, tel:). file:, javascript:,
+// and arbitrary OS protocol handlers are never handed to the shell.
+const ALLOWED_EXTERNAL_SCHEMES = new Set(['https:', 'http:', 'mailto:', 'tel:']);
+function openExternalSafely(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || ''));
+    if (!ALLOWED_EXTERNAL_SCHEMES.has(parsed.protocol)) return false;
+    shell.openExternal(parsed.toString());
+    return true;
   } catch {
     return false;
   }
@@ -117,12 +168,9 @@ function validateIpcSender(event) {
     throw new Error('Unauthorized IPC sender: webContents mismatch');
   }
   const frameUrl = String(event.senderFrame?.url || '');
-  if (
-    frameUrl &&
-    !frameUrl.startsWith('file://') &&
-    !frameUrl.startsWith('http://localhost:') &&
-    !frameUrl.startsWith('http://127.0.0.1:')
-  ) {
+  // S8-73: any file:// used to pass; only the bundled index.html (or a
+  // localhost dev server) may talk to the vault IPC handlers.
+  if (!isAppFileUrl(frameUrl) && !isLocalDevUrl(frameUrl)) {
     throw new Error('Unauthorized IPC sender frame URL');
   }
 }
@@ -484,12 +532,10 @@ function createWindow() {
   // webPreferences — i.e. WITHOUT sandbox: true. External URLs open in
   // the system browser instead; in-app navigation stays on file:// (and
   // dev localhost). IPC token theft stays blocked either way
-  // (validateIpcSender rejects non-file:///non-localhost frames), so
+  // (validateIpcSender accepts only dist/index.html / localhost), so
   // this closes the spoofing / unsandboxed-child surface.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    try {
-      shell.openExternal(url);
-    } catch {}
+    openExternalSafely(url);
     return { action: 'deny' };
   });
   mainWindow.webContents.on('will-navigate', (event, url) => {
@@ -500,15 +546,13 @@ function createWindow() {
       event.preventDefault();
       return;
     }
-    const isAppUrl =
-      parsed.protocol === 'file:' ||
-      ((parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'));
+    // S8-73: file: navigation is pinned to dist/index.html, not any
+    // local file; everything else goes to the system browser only if
+    // its scheme is allowlisted.
+    const isAppUrl = isAppFileUrl(url) || isLocalDevUrl(url);
     if (!isAppUrl) {
       event.preventDefault();
-      try {
-        shell.openExternal(url);
-      } catch {}
+      openExternalSafely(url);
     }
   });
 

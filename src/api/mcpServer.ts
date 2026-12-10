@@ -365,7 +365,7 @@ async function loadSnapshotOrError(studentId: string): Promise<ParentPortalSnaps
   if (isErrorResult(ownerUid)) return ownerUid;
   let snap: ParentPortalSnapshotDoc | null;
   try {
-    snap = await getParentPortalSnapshot(studentId);
+    snap = await getParentPortalSnapshot(studentId, ownerUid);
   } catch {
     return errorResult('Could not read student data right now. Try again later.');
   }
@@ -1592,7 +1592,9 @@ export function createMcpServer(clientId: McpClientId): McpServer {
       const ownerUid = getOwnerUidOrError();
       if (isErrorResult(ownerUid)) return ownerUid;
       try {
-        const assignments = await listAuthoritativeAssignments(ownerUid);
+        const assignmentsRaw = await listAuthoritativeAssignments(ownerUid, { limit: 501 });
+        const assignmentsTruncated = assignmentsRaw.length > 500;
+        const assignments = assignmentsRaw.slice(0, 500);
         const { submissions, truncated, docsRead } = await listAllSubmissionsByOwner(ownerUid, 500);
         let filtered = assignments;
         if (assignmentId) filtered = filtered.filter((a: any) => String(a.id) === assignmentId);
@@ -1653,7 +1655,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         return textResult({
           assignments: out,
           unmatchedSubmissions,
-          truncated,
+          truncated: truncated || assignmentsTruncated,
           reads: { homework_assignments: assignments.length, homework_submissions: docsRead },
           scope:
             'Assignments and submissions as stored in Firestore; a student counts as submitted only with a completed submission. Students are listed only when the assignment carries an assigned-students snapshot (group mode). unmatchedSubmissions counts submissions that could not be attributed to a listed student (open-mode submissions without a studentId, submissions for assignments outside the filter, or students no longer on the assignment roster).' +
@@ -1826,10 +1828,12 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         // when the section filter excludes them from the output.
         const allSnaps = want('snapshots') || groupId ? await listAllSnapshots() : [];
         const allTokens = want('tokens') ? await listPortalTokensByOwner(ownerUid) : [];
-        const allAssignments =
+        const assignmentsRaw =
           want('assignments') || (section === 'submissions' && !!groupId)
-            ? await listAuthoritativeAssignments(ownerUid)
+            ? await listAuthoritativeAssignments(ownerUid, { limit: 501 })
             : [];
+        const assignmentsTruncated = assignmentsRaw.length > 500;
+        const allAssignments = assignmentsRaw.slice(0, 500);
         const {
           submissions: allSubmissions,
           truncated: submissionsTruncated,
@@ -1841,6 +1845,10 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           ? (((await db
               .collection(TEACHER_COMMANDS_COLLECTION)
               .where('ownerUid', '==', ownerUid)
+              // S8-111: newest first — the old unordered limit+slice
+              // dropped an arbitrary 200. Needs the composite index in
+              // firestore.indexes.json (publish it).
+              .orderBy('createdAt', 'desc')
               .limit(201)
               .get()).docs || []) as any[])
           : [];
@@ -1958,7 +1966,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           mode,
           filter,
           collections: counts,
-          truncated: { submissions: submissionsTruncated, commands: commandsTruncated, sets: setsTruncated },
+          truncated: { submissions: submissionsTruncated, commands: commandsTruncated, sets: setsTruncated, assignments: assignmentsTruncated },
           data: outData,
           reads: {
             parent_portal_snapshots: allSnaps.length,
@@ -2057,9 +2065,13 @@ export function createMcpServer(clientId: McpClientId): McpServer {
       }
       try {
         const db = getAuthoritativeFirestore();
+        // S8-110: owner-scoped + bounded in the query itself (the old
+        // status-only read scanned every teacher's pending commands).
         const snap = await db
           .collection(TEACHER_COMMANDS_COLLECTION)
+          .where('ownerUid', '==', ownerUid.trim())
           .where('status', '==', 'pending')
+          .limit(200)
           .get();
         const now = Date.now();
         const live = ((snap.docs || []) as any[])

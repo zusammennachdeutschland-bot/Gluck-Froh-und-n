@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { getFreePeriodsForDate, getBookableSlots, formatTimeDisplay, formatLocalDate } from '../utils/timeUtils';
 import { checkOverlap } from '../utils/lessonUtils';
+import { getLessonsForDate } from '../utils/dailyLessonUtils';
 import { useApp } from '../context/AppContext';
 import { storage } from '../services/storageService';
 import { PREDEFINED_GRADES } from '../data/initialData';
@@ -13,7 +14,7 @@ interface AddLessonModalProps {
 }
 
 export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
-  const { groups, students, lessons, profile, addLesson, t, _t } = useApp();
+  const { groups, students, lessons, profile, addLesson, t, _t, groupWeeklySessions, getFullLessonsSnapshot } = useApp();
 
   const todayStr = formatLocalDate();
 
@@ -39,6 +40,13 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
   // CONFLICT DETECTION ALGORITHM:
   // Check if chosen date + time overlaps with any existing lesson
   const findConflict = (checkTime: string): { conflictingLesson: typeof lessons[0]; conflictDate: string } | null => {
+    // S8-69: stored lessons PLUS the projected weekly-schedule lessons
+    // for that date — a slot that only exists as a projection still
+    // conflicts. getLessonsForDate already drops deleted/cancelled.
+    const lessonsOn = (dateStr: string) =>
+      getLessonsForDate(dateStr, getFullLessonsSnapshot(), groups, groupWeeklySessions, {
+        defaultZoomLink: profile.defaultZoomLink,
+      });
     const rec = selectedGroup?.scheduleRecurrence || 'weekly';
     const weekStep = rec === 'weekly' ? 1 : 2;
     if (isWeeklyRecurring) {
@@ -54,7 +62,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
           groupId,
           scheduleRecurrence: rec
         };
-        const found = lessons.find(l => l.status !== 'cancelled' && checkOverlap(dummyLesson, l));
+        const found = lessonsOn(dateStr).find(l => l.status !== 'cancelled' && !l.deleted && checkOverlap(dummyLesson, l));
         if (found) return { conflictingLesson: found, conflictDate: dateStr };
       }
       return null;
@@ -67,7 +75,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
         groupId,
         scheduleRecurrence: rec
       };
-      const found = lessons.find(l => l.status !== 'cancelled' && checkOverlap(dummyLesson, l));
+      const found = lessonsOn(date).find(l => l.status !== 'cancelled' && !l.deleted && checkOverlap(dummyLesson, l));
       return found ? { conflictingLesson: found, conflictDate: date } : null;
     }
   };

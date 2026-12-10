@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { Student } from '../types';
 import { 
@@ -55,40 +55,53 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
   const [copiedPhoneId, setCopiedPhoneId] = useState<string | null>(null);
   const [isPickingWebContacts, setIsPickingWebContacts] = useState(false);
 
-  // Initial audit scan
+  // S8-84: scan on open / explicit request only — a students change
+  // must not rescan and wipe selections. Sequence guard drops stale
+  // scan results when scans overlap.
+  const scanSeqRef = useRef(0);
+  const hasScannedRef = useRef(false);
   const executeScan = async () => {
+    const seq = ++scanSeqRef.current;
     setLoading(true);
     setExecutionReport(null);
     try {
       const perms = await contactsSyncService.checkPermissions();
+      if (seq !== scanSeqRef.current) return;
       setPermissionGranted(perms.granted);
 
       const res = await contactsSyncService.runAudit(students);
+      if (seq !== scanSeqRef.current) return;
       setAuditResult(res);
 
-      // Pre-select items needing update and duplicates
-      const preselected = new Set<string>();
-      res.items.forEach(item => {
-        if (item.selectedForUpdate) {
-          preselected.add(item.id);
-        }
-      });
-      setSelectedIds(preselected);
-
-      // Pre-select missing students so user can 1-click save
-      const missingPhones = new Set<string>();
-      res.missingStudents.forEach(m => missingPhones.add(m.phone));
-      setSelectedMissingPhones(missingPhones);
+      if (!hasScannedRef.current) {
+        hasScannedRef.current = true;
+        const preselected = new Set<string>();
+        res.items.forEach(item => {
+          if (item.selectedForUpdate) preselected.add(item.id);
+        });
+        setSelectedIds(preselected);
+        const missingPhones = new Set<string>();
+        res.missingStudents.forEach(m => missingPhones.add(m.phone));
+        setSelectedMissingPhones(missingPhones);
+      } else {
+        // Explicit rescan: keep the user's selections that still exist.
+        const itemIds = new Set(res.items.map(i => i.id));
+        setSelectedIds(prev => new Set([...prev].filter(id => itemIds.has(id))));
+        const phones = new Set(res.missingStudents.map(m => m.phone));
+        setSelectedMissingPhones(prev => new Set([...prev].filter(ph => phones.has(ph))));
+      }
     } catch (e) {
-      console.error('Scan error:', e);
+      if (seq === scanSeqRef.current) console.error('Scan error:', e);
     } finally {
-      setLoading(false);
+      if (seq === scanSeqRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     executeScan();
-  }, [students]);
+    return () => { scanSeqRef.current++; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- S8-84 open only
+  }, []);
 
   const handleRequestPermissions = async () => {
     const res = await contactsSyncService.requestPermissions();
@@ -360,9 +373,14 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
         setCurrentUpdatingName(name);
       });
 
-      const newSaved = new Set(savedMissingPhones);
-      itemsToCreate.forEach(m => newSaved.add(m.phone));
-      setSavedMissingPhones(newSaved);
+      // S8-160: batchCreateContacts reports counts only, not which items
+      // succeeded — mark phones saved only when the whole batch succeeded.
+      // On partial failure the rescan below shows what is still missing.
+      if (res.failedCount === 0 && res.createdCount >= itemsToCreate.length) {
+        const newSaved = new Set(savedMissingPhones);
+        itemsToCreate.forEach(m => newSaved.add(m.phone));
+        setSavedMissingPhones(newSaved);
+      }
 
       setExecutionReport({
         updatedCount: res.createdCount,

@@ -24,7 +24,7 @@ export const QuickGenderAssignModal: React.FC<QuickGenderAssignModalProps> = ({
   const [history, setHistory] = useState<{ studentId: string; previousGender?: 'male' | 'female' }[]>([]);
 
   // Calculate pending students
-  const activeStudents = students.filter(s => s.status !== 'archived');
+  const activeStudents = students.filter(s => !s.deleted && s.status !== 'archived'); // S8-93
   const pendingStudents = filterMode === 'unassigned'
     ? activeStudents.filter(s => !s.gender)
     : activeStudents;

@@ -65,7 +65,9 @@ export default function AppUpdateCard() {
   const [build, setBuild] = useState(APP_BUILD_NUMBER);
   const [phase, setPhase] = useState<Phase>('idle');
   const [latest, setLatest] = useState<ApkReleaseInfo | null>(null);
-  const [downloaded, setDownloaded] = useState(false);
+  // S8-30: the downloaded APK is bound to its release tag — a bare
+  // boolean let a later check install the previous version's file.
+  const [downloadedTag, setDownloadedTag] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
   // X-P2-10: real APK size (bytes) from the release metadata; null = unknown.
   const [downloadSizeBytes, setDownloadSizeBytes] = useState<number | null>(null);
@@ -206,11 +208,13 @@ export default function AppUpdateCard() {
       Number.isFinite(currentBuildNumber) ? currentBuildNumber : 0
     );
     if (result.status === 'update-available') {
+      if (downloadedTag !== result.latest.tag) setDownloadedTag(null);
       setLatest(result.latest);
       setPhase('update-available');
       // X-P2-10: fetch the APK size from the release metadata (never throws).
       fetchApkAssetSize(result.latest.tag).then(setDownloadSizeBytes);
     } else if (result.status === 'up-to-date') {
+      setDownloadedTag(null);
       setLatest(result.latest);
       setPhase('up-to-date');
     } else {
@@ -256,7 +260,7 @@ export default function AppUpdateCard() {
 
   const handleDownloadAndInstall = async (allowCellular = false) => {
     if (!latest) return;
-    if (downloaded) {
+    if (downloadedTag === latest.tag) {
       await handleInstall();
       return;
     }
@@ -274,18 +278,20 @@ export default function AppUpdateCard() {
     setDownloadCancelledNote(false);
     // X-P2-10: if the size lookup at check time failed, try once more so the
     // downloading line can still show it; never blocks the download itself.
-    if (downloadSizeBytes === null) {
-      fetchApkAssetSize(latest.tag).then(setDownloadSizeBytes);
+    let expectedBytes = downloadSizeBytes;
+    if (expectedBytes === null) {
+      expectedBytes = await fetchApkAssetSize(latest.tag);
+      setDownloadSizeBytes(expectedBytes);
     }
     try {
-      await downloadApkFile(latest.downloadUrl);
-      setDownloaded(true);
+      await downloadApkFile(latest.downloadUrl, expectedBytes);
+      setDownloadedTag(latest.tag);
       await handleInstall();
     } catch (err) {
       // X-P2-10: a user cancel is not a failure — back to update-available
       // with a short note, ready to retry. Anything else is a real error.
       if (isDownloadCancelledError(err)) {
-        setDownloaded(false);
+        setDownloadedTag(null);
         setDownloadProgress(null);
         setDownloadCancelledNote(true);
         setPhase('update-available');
@@ -533,7 +539,7 @@ export default function AppUpdateCard() {
           </button>
         )}
 
-        {(phase === 'update-available' || (phase === 'needs-permission' && downloaded)) && (
+        {(phase === 'update-available' || (phase === 'needs-permission' && downloadedTag !== null && downloadedTag === latest?.tag)) && (
           <button
             type="button"
             // Arrow wrapper on purpose: passing handleDownloadAndInstall
@@ -544,7 +550,7 @@ export default function AppUpdateCard() {
           >
             <Download className="w-3.5 h-3.5" />
             <span>
-              {downloaded
+              {downloadedTag !== null && downloadedTag === latest?.tag
                 ? _t('تثبيت التحديث', 'Install the Update', 'Update installieren')
                 : _t('تنزيل وتثبيت', 'Download & Install', 'Herunterladen & installieren')}
             </span>

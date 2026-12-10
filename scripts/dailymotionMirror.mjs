@@ -115,6 +115,7 @@ import {
   isFreshUploadingMarker,
   nextProcessingFailureState,
   isTerminalProcessingFailure,
+  rolloverDailyBudget,
   MAX_PROCESSING_ATTEMPTS,
   getMirror,
   writeMirror,
@@ -138,6 +139,9 @@ export const DM_DAILY_STATE_DOC = 'daily_uploads_dm';
 export const DM_PLAYLIST_PROPAGATION_ATTEMPTS = 3;
 export const DM_PLAYLIST_PROPAGATION_RETRY_MS = 15_000;
 export const DM_FAILED_PROCESSING_STATUSES = ['failed', 'rejected', 'error'];
+/** S8-131: deadlines for every DM network call (file upload is larger). */
+export const DM_API_TIMEOUT_MS = 60_000;
+export const DM_UPLOAD_TIMEOUT_MS = 10 * 60_000;
 
 function log(...args) {
   console.log('[mirror-dm]', ...args);
@@ -155,7 +159,12 @@ function log(...args) {
  * never silently mirror to the wrong provider).
  */
 export function resolveMirrorProvider(settingsDoc, { dmEnvPresent = false } = {}) {
-  const raw = settingsDoc && typeof settingsDoc.provider === 'string'
+  // S8-53: only the teacher's own doc may pin the provider. A doc
+  // claimed by another account (or ownerless with a provider — the
+  // runner only ever merges playerId/telegramEnabled, never provider)
+  // is ignored and the missing-doc default applies.
+  const owned = settingsDoc && settingsDoc.ownerUid === OWNER_UID;
+  const raw = owned && typeof settingsDoc.provider === 'string'
     ? settingsDoc.provider.trim().toLowerCase()
     : '';
   if (!raw) return dmEnvPresent ? 'dailymotion' : 'youtube';
@@ -438,7 +447,8 @@ export async function getDmToken({ clientId, clientSecret, fetchImpl = globalThi
       client_id: clientId,
       client_secret: clientSecret,
       scope: DM_SCOPE
-    }).toString()
+    }).toString(),
+    signal: AbortSignal.timeout(DM_API_TIMEOUT_MS)
   });
   if (!res.ok) {
     let detail = '';
@@ -523,6 +533,8 @@ export async function dmFetch(client, url, options = {}) {
   const doFetch = async (token) =>
     client.fetchImpl(url, {
       ...options,
+      // S8-131: fresh deadline per attempt (incl. the 401 retry).
+      signal: options.signal || AbortSignal.timeout(DM_API_TIMEOUT_MS),
       headers: { ...(options.headers || {}), 'User-Agent': 'Glueck-Recording-Mirror/1.0', Authorization: `Bearer ${token}` }
     });
   let res = await doFetch(await client.getToken());
@@ -585,7 +597,7 @@ export async function uploadFileToSession(client, uploadUrl, filePath) {
   const buf = fs.readFileSync(filePath);
   const form = new FormData();
   form.append('file', new Blob([buf], { type: 'video/mp4' }), path.basename(filePath));
-  const res = await client.fetchImpl(uploadUrl, { method: 'POST', body: form });
+  const res = await client.fetchImpl(uploadUrl, { method: 'POST', body: form, signal: AbortSignal.timeout(DM_UPLOAD_TIMEOUT_MS) });
   if (!res.ok) {
     const bodyText = await res.text().catch(() => '');
     throw dmErrorFromResponse(res, bodyText);
@@ -953,13 +965,15 @@ export async function runDailymotionFlow({
   // Daily budget state (Cairo day). On a Firestore hiccup, fall back to
   // per-run counting only — rate-limit detection on 429 is the backstop,
   // so a failed state read must not kill the whole run.
-  const todayCairo = cairoDateString(new Date().toISOString());
+  // S8-128: recompute the Cairo budget day at every upload so a long
+  // run crossing midnight gets (and counts into) the new day.
+  let budgetDay = cairoDateString(new Date().toISOString());
   let usedCount = 0;
   let usedSeconds = 0;
   let dailyStateOk = false;
   try {
     const state = await readDmDailyUploadState(db);
-    if (state.cairoDate === todayCairo) {
+    if (state.cairoDate === budgetDay) {
       usedCount = state.uploadedCount;
       usedSeconds = state.uploadedSeconds;
     }
@@ -970,12 +984,30 @@ export async function runDailymotionFlow({
   let uploadedThisRun = 0;
   let uploadedSecondsThisRun = 0;
   const remaining = () =>
-    dmBudgetRemaining({
-      usedCount: usedCount + uploadedThisRun,
-      usedSeconds: usedSeconds + uploadedSecondsThisRun,
-      countBudget,
-      secondsBudget
+    dmBudgetRemaining({ usedCount, usedSeconds, countBudget, secondsBudget });
+  const refreshBudgetDay = async () => {
+    const today = cairoDateString(new Date().toISOString());
+    if (today === budgetDay) return;
+    let stored = { cairoDate: '', uploadedCount: 0, uploadedSeconds: 0 };
+    try {
+      stored = await readDmDailyUploadState(db);
+      dailyStateOk = true;
+    } catch (err) {
+      log(`WARNING: could not re-read DM daily upload state on day rollover (${sanitizeLogText(err.message)}) — assuming a fresh day`);
+    }
+    const rolledCount = rolloverDailyBudget({
+      budgetDay, used: usedCount, today,
+      storedDay: stored.cairoDate, storedUsed: stored.uploadedCount
     });
+    const rolledSeconds = rolloverDailyBudget({
+      budgetDay, used: usedSeconds, today,
+      storedDay: stored.cairoDate, storedUsed: stored.uploadedSeconds
+    });
+    budgetDay = rolledCount.budgetDay;
+    usedCount = rolledCount.used;
+    usedSeconds = rolledSeconds.used;
+    log(`Dailymotion daily budget rolled over to ${budgetDay} (used ${usedCount}/${countBudget} videos, ${usedSeconds}/${secondsBudget}s)`);
+  };
 
   // F14: ONE preflight BEFORE the loop (before any download) — a dead or
   // denied API must defer the whole queue once, not fail every recording
@@ -1086,9 +1118,10 @@ export async function runDailymotionFlow({
           continue;
         }
         // Fresh upload: budget check first (oldest-first, multi-day drain).
+        await refreshBudgetDay();
         if (!dmBudgetFits({
-          usedCount: usedCount + uploadedThisRun,
-          usedSeconds: usedSeconds + uploadedSecondsThisRun,
+          usedCount,
+          usedSeconds,
           durationSeconds: rec.durationSeconds,
           countBudget,
           secondsBudget
@@ -1122,9 +1155,12 @@ export async function runDailymotionFlow({
         uploadedSecondsThisRun += rec.durationSeconds || 0;
         // Count the successful create toward today immediately, even if
         // processing later times out — the video exists and counts toward
-        // the daily cap either way.
+        // the daily cap either way. Recompute the day first (midnight).
+        await refreshBudgetDay();
+        usedCount++;
+        usedSeconds += rec.durationSeconds || 0;
         try {
-          await incrementDmDailyUploadCount(db, FieldValue, todayCairo, rec.durationSeconds || 0);
+          await incrementDmDailyUploadCount(db, FieldValue, budgetDay, rec.durationSeconds || 0);
         } catch (err) {
           log(`WARNING: could not update DM daily upload state (${sanitizeLogText(err.message)})`);
         }
@@ -1213,7 +1249,7 @@ export async function runDailymotionFlow({
 
   log(`Dailymotion summary: ${done} uploaded, ${skippedMirrored} already mirrored, ` +
     `${deferred} deferred, ${failed} failed, ${retracted} retracted. ` +
-    `Daily uploads used: ${usedCount + uploadedThisRun}/${countBudget} videos, ` +
-    `${usedSeconds + uploadedSecondsThisRun}/${secondsBudget}s.`);
+    `Daily uploads used: ${usedCount}/${countBudget} videos, ` +
+    `${usedSeconds}/${secondsBudget}s (${budgetDay}).`);
   return { done, skippedMirrored, deferred, failed, uploadedThisRun, uploadedSecondsThisRun, stoppedByCap, retracted };
 }

@@ -15,14 +15,17 @@ export const GroupAnalyticsModal: React.FC<GroupAnalyticsModalProps> = ({ onClos
 
   const [selectedGroupId, setSelectedGroupId] = useState<string>('all');
 
-  // Active non-archived students
+  // Active non-archived, non-deleted students/groups (S8-94)
   const activeStudents = useMemo(() => {
-    return students.filter(s => s.status !== 'archived');
+    return students.filter(s => !s.deleted && s.status !== 'archived');
   }, [students]);
+  const activeGroups = useMemo(() => {
+    return groups.filter(g => !g.deleted && g.status !== 'archived');
+  }, [groups]);
 
   // Overall metrics
   const totalStudentsCount = activeStudents.length;
-  const totalGroupsCount = groups.length;
+  const totalGroupsCount = activeGroups.length;
 
   // Gender stats
   const maleCount = useMemo(() => {
@@ -33,64 +36,80 @@ export const GroupAnalyticsModal: React.FC<GroupAnalyticsModalProps> = ({ onClos
     return activeStudents.filter(s => s.gender === 'female' || (s.gender !== 'male' && isLikelyFemaleStudent(s.name))).length;
   }, [activeStudents]);
 
-  // Mode stats
+  // Mode stats — canonical field is group.type (mode is legacy fallback)
   const onlineCount = useMemo(() => {
     return activeStudents.filter(s => {
-      const g = groups.find(group => group.id === s.groupId);
-      return g?.mode === 'online';
+      const g = activeGroups.find(group => group.id === s.groupId);
+      return (g?.type || g?.mode) === 'online';
     }).length;
-  }, [activeStudents, groups]);
+  }, [activeStudents, activeGroups]);
 
   const offlineCount = useMemo(() => {
     return activeStudents.filter(s => {
-      const g = groups.find(group => group.id === s.groupId);
-      return g?.mode === 'offline';
+      const g = activeGroups.find(group => group.id === s.groupId);
+      return (g?.type || g?.mode) === 'offline';
     }).length;
-  }, [activeStudents, groups]);
+  }, [activeStudents, activeGroups]);
 
   // Detailed group stats list
   const groupStats = useMemo(() => {
-    return groups.map(group => {
+    return activeGroups.map(group => {
       const groupStudents = activeStudents.filter(s => s.groupId === group.id);
       const studentCount = groupStudents.length;
 
       // Lessons for this group
-      const groupLessons = lessons.filter(l => l.groupId === group.id && l.status === 'completed');
+      const groupLessons = lessons.filter(l => !l.deleted && l.groupId === group.id && l.status === 'completed');
       
       // Calculate attendance rate
       let totalPresent = 0;
       let totalExpected = 0;
 
       groupLessons.forEach(lesson => {
-        if (lesson.attendance) {
+        // Canonical attendance: report.studentAttendance (per student),
+        // else report.attendanceStatus (whole lesson); legacy
+        // lesson.attendance only as a last fallback (S8-94).
+        const perStudent = lesson.report?.studentAttendance;
+        if (perStudent && Object.keys(perStudent).length > 0) {
+          Object.values(perStudent).forEach((status: any) => {
+            totalExpected++;
+            if (status === 'present' || status === 'late') totalPresent++;
+          });
+        } else if (lesson.report?.attendanceStatus) {
+          totalExpected++;
+          if (lesson.report.attendanceStatus === 'present' || lesson.report.attendanceStatus === 'late') totalPresent++;
+        } else if (lesson.attendance) {
           Object.values(lesson.attendance).forEach((record: any) => {
             totalExpected++;
-            if (record?.status === 'present' || record?.status === 'late') {
-              totalPresent++;
-            }
+            const status = typeof record === 'string' ? record : record?.status;
+            if (status === 'present' || status === 'late') totalPresent++;
           });
         }
       });
 
-      const attendanceRate = totalExpected > 0 ? Math.round((totalPresent / totalExpected) * 100) : 100;
+      const hasAttendanceData = totalExpected > 0;
+      const attendanceRate = hasAttendanceData ? Math.round((totalPresent / totalExpected) * 100) : 0;
 
       // Group revenue / expected payments
       const groupPayments = payments.filter(p => {
+        if (p.deleted) return false;
         const student = activeStudents.find(s => s.id === p.studentId);
         return student && student.groupId === group.id;
       });
 
-      const totalPaidAmount = groupPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
+      // Canonical collected amount is amountPaid (amount is legacy).
+      const totalPaidAmount = groupPayments.reduce(
+        (sum, p) => sum + (typeof p.amountPaid === 'number' ? p.amountPaid : (p.amount || 0)), 0);
 
       return {
         group,
         studentCount,
         completedLessonsCount: groupLessons.length,
         attendanceRate,
+        hasAttendanceData,
         totalPaidAmount
       };
     }).sort((a, b) => b.studentCount - a.studentCount);
-  }, [groups, activeStudents, lessons, payments]);
+  }, [activeGroups, activeStudents, lessons, payments]);
 
   // Filtered stats if a specific group is chosen
   const filteredGroupStats = useMemo(() => {
@@ -134,8 +153,8 @@ export const GroupAnalyticsModal: React.FC<GroupAnalyticsModalProps> = ({ onClos
               onChange={(e) => setSelectedGroupId(e.target.value)}
               className="px-3 py-1.5 bg-surface-hover border border-surface-border rounded-xl text-xs font-bold text-text-main outline-none focus:ring-2 focus:ring-primary/20 cursor-pointer"
             >
-              <option value="all">{_t('جميع المجموعات', 'All Groups', 'Alle Gruppen')} ({groups.length})</option>
-              {groups.map(g => (
+              <option value="all">{_t('جميع المجموعات', 'All Groups', 'Alle Gruppen')} ({activeGroups.length})</option>
+              {activeGroups.map(g => (
                 <option key={g.id} value={g.id}>{g.name}</option>
               ))}
             </select>
@@ -189,9 +208,9 @@ export const GroupAnalyticsModal: React.FC<GroupAnalyticsModalProps> = ({ onClos
                 <TrendingUp className="w-4 h-4" />
               </div>
               <div className="text-xl font-black text-text-main">
-                {groupStats.length > 0 
-                  ? `${Math.round(groupStats.reduce((acc, curr) => acc + curr.attendanceRate, 0) / groupStats.length)}%` 
-                  : '100%'}
+                {groupStats.some(g => g.hasAttendanceData)
+                  ? `${Math.round(groupStats.filter(g => g.hasAttendanceData).reduce((acc, curr) => acc + curr.attendanceRate, 0) / groupStats.filter(g => g.hasAttendanceData).length)}%`
+                  : '—'}
               </div>
               <div className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 mt-1">{_t('معدل ممتاز', 'Excellent', 'Ausgezeichnet')}</div>
             </div>
@@ -210,7 +229,7 @@ export const GroupAnalyticsModal: React.FC<GroupAnalyticsModalProps> = ({ onClos
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {filteredGroupStats.map(({ group, studentCount, completedLessonsCount, attendanceRate, totalPaidAmount }) => (
+                {filteredGroupStats.map(({ group, studentCount, completedLessonsCount, attendanceRate, hasAttendanceData, totalPaidAmount }) => (
                   <div 
                     key={group.id} 
                     className="p-3.5 bg-surface-hover/60 border border-surface-border rounded-xl hover:border-primary/30 transition-all flex flex-col justify-between gap-3"
@@ -220,15 +239,19 @@ export const GroupAnalyticsModal: React.FC<GroupAnalyticsModalProps> = ({ onClos
                         <h5 className="text-xs font-black text-text-main flex items-center gap-1.5">
                           <span>{group.name}</span>
                           <span className={`px-1.5 py-0.2 text-[9.5px] font-bold rounded-md ${
-                            group.mode === 'online' 
+                            (group.type || group.mode) === 'online' 
                               ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20'
                               : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
                           }`}>
-                            {group.mode === 'online' ? _t('أونلاين', 'Online', 'Online') : _t('سنتر', 'Center', 'Präsenz')}
+                            {(group.type || group.mode) === 'online' ? _t('أونلاين', 'Online', 'Online') : _t('سنتر', 'Center', 'Präsenz')}
                           </span>
                         </h5>
                         <p className="text-[11px] text-text-muted mt-0.5">
-                          {group.grade || _t('بدون صف محدد', 'No grade set', 'Keine Klasse')} • {group.schedule || _t('بدون موعد', 'No schedule', 'Kein Zeitplan')}
+                          {group.grade || _t('بدون صف محدد', 'No grade set', 'Keine Klasse')} • {(group.schedules && group.schedules.length > 0
+                            ? group.schedules.map(s => `${s.day} ${s.time}`).join('، ')
+                            : (group.scheduleDays && group.scheduleDays.length > 0
+                              ? `${group.scheduleDays.join('، ')}${group.scheduleTime ? ' ' + group.scheduleTime : ''}`
+                              : (group.schedule || _t('بدون موعد', 'No schedule', 'Kein Zeitplan'))))}
                         </p>
                       </div>
 
@@ -243,7 +266,7 @@ export const GroupAnalyticsModal: React.FC<GroupAnalyticsModalProps> = ({ onClos
                       <div className="flex items-center justify-between text-[10.5px] font-bold">
                         <span className="text-text-muted">{_t('نسبة الالتزام والحضور', 'Attendance Rate', 'Anwesenheitsrate')}</span>
                         <span className={attendanceRate >= 80 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
-                          {attendanceRate}%
+                          {hasAttendanceData ? `${attendanceRate}%` : '—'}
                         </span>
                       </div>
                       <div className="w-full bg-surface-border rounded-full h-1.5 overflow-hidden">

@@ -126,6 +126,13 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     }
 
     if (group.whatsAppGroupLink) {
+      // S8-82: a WhatsApp group invite link cannot prefill text — copy
+      // the message first so it can be pasted into the group.
+      void navigator.clipboard?.writeText(msg).then(() => {
+        inAppToast(_t('تم نسخ نص التسجيل — الصقه في مجموعة واتساب', 'Recording message copied — paste it into the WhatsApp group', 'Nachricht kopiert — in der WhatsApp-Gruppe einfügen'));
+      }).catch(() => {
+        inAppToast(_t('تعذر نسخ النص — انسخه يدوياً قبل الإرسال', 'Could not copy the message — copy it manually before sending', 'Nachricht konnte nicht kopiert werden'));
+      });
       window.open(group.whatsAppGroupLink, '_blank');
     } else {
       window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
@@ -204,7 +211,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     }
 
     const trimmedName = newStudentName.trim();
-    if (students.some(s => !s.deleted && (s.name || '').trim().toLowerCase() === trimmedName.toLowerCase())) {
+    if (students.some(s => !s.deleted && s.groupId === group.id && (s.name || '').trim().toLowerCase() === trimmedName.toLowerCase())) { // S8-80: duplicate scope = target group
       inAppToast(_t(
         'يوجد طالب بنفس الاسم بالفعل! لا يمكن إضافة اسم مكرر.',
         'A student with the same name already exists! Duplicate names are blocked.',
@@ -251,7 +258,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     const student = students.find(s => s.id === studentId);
     if (!student) return;
 
-    updateStudent(studentId, { groupId: group.id });
+    moveStudent(studentId, group.id); // S8-77: official move logic (history/pricing/portal)
     setStudentActionSuccess(_t(`تم ضم الطالب ${student.name} إلى المجموعة!`, `Student ${student.name} assigned to group!`, `Schüler ${student.name} zugewiesen!`));
     /* confetti removed */
     setTimeout(() => setStudentActionSuccess(null), 3000);
@@ -263,7 +270,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
       `Are you sure you want to remove ${studentName} from this group? (Student will remain in the app as unassigned)`,
       `Möchten Sie ${studentName} aus dieser Gruppe entfernen?`
     ))) {
-      updateStudent(studentId, { groupId: '' });
+      moveStudent(studentId, ''); // S8-77/S8-78: explicit no-group via move logic
       setStudentActionSuccess(_t(`تمت إزالة ${studentName} من المجموعة.`, `${studentName} removed from group.`, `${studentName} entfernt.`));
       setTimeout(() => setStudentActionSuccess(null), 2500);
     }
