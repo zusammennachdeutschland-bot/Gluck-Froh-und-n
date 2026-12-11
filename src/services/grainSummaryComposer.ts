@@ -1,60 +1,99 @@
 /**
- * FREE Grain summary composer (2026-12-11).
+ * AI lecture summary for the lesson report — REBUILT 2026-12-11.
  *
- * When a Grain AI summary arrives, compose a short, clean summary for the
- * lesson report — a title + 2–3 Arabic sentences "what was explained" +
- * homework — from Grain's OWN material only (AI summary / transcript
- * fragments / explicitly assigned homework). Never invents content: no
- * examples, grades, numbers or details that are not in the source text.
+ * Abdo re-scoped the lesson report (screenshot 2026-12-11 14:56 EET,
+ * Akkusativ Grade 8): the shown explanation/homework text was WRONG —
+ * regex-extracted fragments and preset chips, not what was taught.
+ * His order: wipe everything related to what-was-explained (الشرح) and
+ * homework in the lesson report — title-picker choices, the composed-
+ * summary merge, preset chips, any auto-fill — and rebuild from scratch.
  *
- * Two paths, same output shape:
- *  1. AI (primary): one free-tier Gemini call through Firebase AI Logic
- *     (Flash-Lite, ~500 req/day, no billing card) via generateAiText().
- *  2. Deterministic (fallback): Arabic template sentences built ONLY from
- *     the topic / vocabulary / grammar / explicit-homework fragments the
- *     deterministic extractor already found. Used when AI is unavailable,
- *     quota-exhausted, offline, or its output fails validation — never
- *     blocks the report.
+ * The ONLY way explanation/homework get filled now is this module:
+ * one free-tier Gemini call (Firebase AI Logic, via generateAiText())
+ * that reads the WHOLE Grain lecture — the full AI summary, the full
+ * transcript and the template sections — and writes, in Arabic:
+ *   (1) what was actually explained in the lesson, grounded in the
+ *       lecture material only, and
+ *   (2) the homework underneath it ONLY if the AI can find an explicitly
+ *       assigned homework in the lecture — otherwise homeworkAr is null
+ *       and the card shows the honest "لم يُذكر واجب في المحاضرة".
+ * Never invented: no examples, grades, numbers or details that are not
+ * in the lecture material or the teacher's own evaluation (below).
  *
- * If Grain has no usable summary yet (no AI summary, no transcript, no
- * fragments), both paths return `null` and the caller keeps the existing
- * rule-based title-only behaviour.
+ * Personalization (Abdo 2026-12-11): the summary is smart about the
+ * group and about the teacher's own judgement —
+ *   - participants: a GROUP lesson says "الطلاب"; a SOLO lesson uses
+ *     the boy's name. The participant list/count goes into the prompt.
+ *   - teacher's per-student evaluation: the rating/assessment he gives
+ *     in the report (level + skill scores + his note) goes into the
+ *     prompt too, so the wording fits how that student performed —
+ *     solo: woven into the summary with his name; group: one short
+ *     sentence per evaluated student. Only the evaluation he actually
+ *     entered is used; nothing is inferred about a student he did not
+ *     evaluate.
  *
- * This module is pure except for the injected `generateText` function, so
- * it is unit-testable without Firebase.
+ * AI-only. There is NO deterministic/template fallback any more: the
+ * old template sentences ("تم شرح X…") were exactly the kind of
+ * synthesised text Abdo rejected. Any AI failure — quota, App Check,
+ * offline, timeout, invalid JSON, thin output — returns null, and the
+ * report stays manual-only. Nothing is ever auto-applied: Abdo reviews
+ * the summary card and applies it with one tap, or writes manually.
+ *
+ * This module is pure except for the injected `generateText` function,
+ * so it is unit-testable without Firebase.
  */
-import type { GrainComposedSummary } from '../types';
-import { cleanGrainTitleLine } from './grainService';
+import type { GrainComposedSummary, Lesson, Student, StudentSessionPerformance } from '../types';
 import { generateAiText } from './aiLogicService';
 
-export interface GrainComposerInput {
-  /** Lesson/recording title (often "{Group} Lektion" — used only as a last resort). */
-  title?: string;
-  /** Grain AI summary text (English/German prose) — the primary source. */
-  aiSummary?: string;
-  /** Transcript excerpt (used only when there is no AI summary yet). */
-  transcriptExcerpt?: string;
-  /** Deterministic "what was covered" fragments (German sentences). */
-  behandelteInhalte?: string[];
-  /** New words with articles, e.g. "die Tafel". */
-  vocabulary?: string[];
-  /** Grammar topics named by Grain (explicit ones first). */
-  grammarTopics?: string[];
-  /** Activities/exercises mentioned in the lesson. */
-  activities?: string[];
-  /**
-   * Homework text ONLY when the lesson explicitly assigned it
-   * (assignmentKind 'explicitly_assigned_in_lesson'). Generic practice
-   * suggestions must NOT be passed here — they would invent homework.
-   */
-  explicitHomework?: string | null;
+export interface LectureTemplateSection {
+  title: string;
+  content: string;
 }
 
-export type GrainComposerGenerateText = (prompt: string) => Promise<string>;
+/** One student's evaluation, exactly as the teacher entered it in the report. */
+export interface LectureStudentEvaluation {
+  /** Student's name, as shown in the report. */
+  name: string;
+  /** Short Arabic evaluation text (level + skill scores + teacher note). */
+  evaluationAr: string;
+}
+
+export interface LectureSummaryInput {
+  /** Lesson/recording title (context only — never presented as content). */
+  title?: string;
+  /** Grain AI summary text, FULL (English/German prose) — a primary source. */
+  aiSummary?: string;
+  /** FULL lecture transcript (may be long — capped only by a safety bound). */
+  transcript?: string;
+  /** Grain AI template sections (objectives / key points / etc.). */
+  templateSections?: LectureTemplateSection[];
+  /**
+   * Lesson participants, in report order. 1 name = solo lesson (the
+   * summary uses his name); 2+ = group lesson (the summary says
+   * "الطلاب"); empty = unknown (the summary says "الطلاب").
+   */
+  participants?: string[];
+  /**
+   * The teacher's own per-student evaluations from the report, if he
+   * has entered any yet. Only these are used for personalization —
+   * never an inferred judgement.
+   */
+  studentEvaluations?: LectureStudentEvaluation[];
+}
+
+export type LectureSummaryGenerateText = (prompt: string) => Promise<string>;
 
 const MAX_TITLE_CHARS = 80;
 const MAX_EXPLAINED_CHARS = 600;
 const MAX_HOMEWORK_CHARS = 200;
+/**
+ * Safety bound for the transcript in the prompt (chars). A 60-minute
+ * lesson transcript is far below this; the bound only guards against a
+ * pathological payload. The WHOLE lecture is sent up to this bound —
+ * never a 4000-char excerpt.
+ */
+const MAX_TRANSCRIPT_CHARS = 60000;
+const MAX_AI_SUMMARY_CHARS = 12000;
 
 function cleanSentence(text: string): string {
   return String(text || '')
@@ -63,93 +102,75 @@ function cleanSentence(text: string): string {
     .trim();
 }
 
-function hasUsableSource(input: GrainComposerInput): boolean {
+function hasUsableSource(input: LectureSummaryInput): boolean {
   return Boolean(
     (input.aiSummary || '').trim() ||
-      (input.transcriptExcerpt || '').trim() ||
-      (input.behandelteInhalte || []).some((s) => s.trim()) ||
-      (input.vocabulary || []).length > 0 ||
-      (input.grammarTopics || []).length > 0
+      (input.transcript || '').trim() ||
+      (input.templateSections || []).some((s) => (s.content || '').trim())
   );
 }
 
-/**
- * Deterministic composer — no AI, no invention. Arabic template sentences
- * name ONLY the topic / words / grammar / activities actually present in
- * the source, plus the explicitly assigned homework (if any).
- */
-export function composeGrainSummaryDeterministic(
-  input: GrainComposerInput
-): GrainComposedSummary | null {
-  if (!hasUsableSource(input)) return null;
-
-  const title =
-    cleanGrainTitleLine(input.title || '') ||
-    (input.grammarTopics || [])[0] ||
-    '';
-  const sentences: string[] = [];
-
-  if (title) {
-    sentences.push(`تم شرح ${title} في هذه الحصة.`);
-  }
-  const vocab = (input.vocabulary || []).filter(Boolean).slice(0, 3);
-  if (vocab.length > 0) {
-    sentences.push(`تعلّم الطلاب مفردات جديدة منها: ${vocab.join('، ')}.`);
-  }
-  const grammar = (input.grammarTopics || []).filter(Boolean).slice(0, 2);
-  if (grammar.length > 0) {
-    sentences.push(`تم شرح قاعدة ${grammar.join(' و')} وتطبيقها في أمثلة من الحصة.`);
-  }
-  const activities = (input.activities || []).filter(Boolean).slice(0, 2);
-  if (activities.length > 0) {
-    sentences.push(`وتدرّب الطلاب عليها من خلال: ${activities.map(cleanSentence).join('؛ ')}.`);
-  }
-  // Last resort when only a bare AI-summary/transcript exists and no
-  // structured fragment could be named: one honest generic sentence that
-  // names the topic only — never a fabricated detail.
-  if (sentences.length === 0) {
-    return null;
-  }
-
-  const explainedAr = sentences.slice(0, 3).join(' ');
-  const homeworkAr = (input.explicitHomework || '').trim()
-    ? cleanSentence(input.explicitHomework || '').slice(0, MAX_HOMEWORK_CHARS)
-    : null;
-
-  return {
-    title: title.slice(0, MAX_TITLE_CHARS) || 'درس اللغة الألمانية',
-    explainedAr: explainedAr.slice(0, MAX_EXPLAINED_CHARS),
-    homeworkAr
-  };
+function cleanGrainTitleLineLocal(text: string): string {
+  return cleanSentence(text).slice(0, MAX_TITLE_CHARS);
 }
 
-export function buildGrainSummaryPrompt(input: GrainComposerInput): string {
-  const vocab = (input.vocabulary || []).filter(Boolean).slice(0, 12);
-  const grammar = (input.grammarTopics || []).filter(Boolean).slice(0, 5);
-  const covered = (input.behandelteInhalte || []).filter(Boolean).slice(0, 8);
+/**
+ * Participant instruction for the prompt: solo → the boy's name,
+ * group/unknown → "الطلاب". The names themselves are passed so the model
+ * uses the real name, never a placeholder.
+ */
+export function buildParticipantInstruction(participants: string[]): string {
+  const names = (participants || []).map((n) => String(n || '').trim()).filter(Boolean);
+  if (names.length === 1) {
+    return `الحصة فردية لطالب واحد اسمه «${names[0]}» — اكتب الملخص باسمه (مثال: «شرح ${names[0]}…» أو «تدرّب ${names[0]} على…») ولا تستخدم كلمة «الطلاب» أبداً.`;
+  }
+  if (names.length > 1) {
+    return `حصة جماعية فيها ${names.length} طلاب (${names.join('، ')}) — استخدم كلمة «الطلاب» في الملخص ولا تذكر أسماء فردية في جمل الشرح.`;
+  }
+  return 'استخدم كلمة «الطلاب» في الملخص.';
+}
+
+/** Prompt section for the teacher's per-student evaluations (if any). */
+function buildEvaluationSection(evaluations: LectureStudentEvaluation[]): string[] {
+  const list = (evaluations || []).filter((e) => e && e.name?.trim() && e.evaluationAr?.trim());
+  if (list.length === 0) return [];
+  const lines = list.map((e) => `- ${e.name.trim()}: ${e.evaluationAr.trim()}`);
+  const solo = list.length === 1;
   return [
-    'أنت مساعد معلم لغة ألمانية. أمامك ملخص Grain لحصة ألمانية (قد يكون بالإنجليزية أو الألمانية) وبعض المقتطفات المستخرجة منها.',
-    'اكتب ملخصاً قصيراً بالعربية من المادة التالية فقط — لا تضف أي مثال أو رقم أو درجة أو تفصيلة غير مذكورة فيها.',
+    '--- تقييم المعلم للطالب (من التقرير نفسه، وهو رأي المعلم لا استنتاج) ---',
+    ...lines,
+    solo
+      ? 'صِغ جمل الشرح بما يناسب أداء هذا الطالب كما ورد في تقييم المعلم أعلاه، باسمه — مثلاً لو كان ممتازاً وضّح أنه أتقن ما شُرح، ولو كان يحتاج دعماً وضّح ما يحتاج تقويته — دون أن تخترع درجة أو تفصيلة غير مذكورة في التقييم.'
+      : 'أضف بعد جمل الشرح جملة قصيرة واحدة لكل طالب مذكور أعلاه، باسمه، توضح كيف كان أداؤه حسب تقييم المعلم — دون أن تخترع درجة أو تفصيلة غير مذكورة في التقييم.'
+  ];
+}
+
+export function buildLectureSummaryPrompt(input: LectureSummaryInput): string {
+  const transcript = (input.transcript || '').trim().slice(0, MAX_TRANSCRIPT_CHARS);
+  const aiSummary = (input.aiSummary || '').trim().slice(0, MAX_AI_SUMMARY_CHARS);
+  const sections = (input.templateSections || []).filter((s) => (s.content || '').trim());
+  return [
+    'أنت مساعد معلم لغة ألمانية. أمامك محاضرة ألمانية كاملة من Grain: ملخصها، ونصّها الكامل، وأقسامها.',
+    'اكتب ملخصاً قصيراً بالعربية مما شُرح فعلاً في المحاضرة — من المادة التالية فقط، لا تضف أي مثال أو رقم أو درجة أو تفصيلة غير مذكورة فيها.',
     'أخرج JSON فقط بهذا الشكل بالضبط، بدون أي نص خارجه:',
-    '{"title": "عنوان قصير للحصة (80 حرفاً كحد أقصى، بالعربية أو الألمانية)", "explainedAr": "جملتان أو ثلاث جمل قصيرة بالعربية تشرح ما تم شرحه في الحصة", "homeworkAr": "نص الواجب بالعربية إذا ذُكر واجب صراحةً في المادة، وإلا null"}',
+    '{"title": "عنوان قصير للحصة (80 حرفاً كحد أقصى، بالعربية أو الألمانية)", "explainedAr": "جملتان أو ثلاث جمل قصيرة بالعربية تشرح ما تم شرحه في الحصة", "homeworkAr": "نص الواجب بالعربية إذا ذُكر واجب صراحةً في المحاضرة، وإلا null"}',
     'قواعد صارمة:',
-    '- استخدم فقط ما ورد في المادة أدناه. لا تخترع أمثلة أو كلمات أو قواعد أو أرقاماً.',
-    '- الواجب: اكتبه فقط إذا ذُكر واجب صراحةً (Hausaufgabe / homework / واجب). إذا لم يُذكر، ضع null — لا تقترح واجباً من عندك.',
+    '- استخدم فقط ما ورد في المحاضرة أدناه. لا تخترع أمثلة أو كلمات أو قواعد أو أرقاماً.',
+    '- الواجب: اكتبه فقط إذا ذُكر واجب صراحةً في المحاضرة (Hausaufgabe / homework / واجب / حل صفحة …). إذا لم يُذكر، ضع null — لا تقترح واجباً من عندك.',
     '- إذا كانت المادة ضعيفة جداً ولا تكفي لجملتين، اكتب جملة واحدة صادقة بما هو موجود فقط.',
-    '--- المادة ---',
+    `- ${buildParticipantInstruction(input.participants || [])}`,
+    '--- المحاضرة ---',
     `العنوان: ${input.title || ''}`,
-    `ملخص Grain: ${(input.aiSummary || '').trim() || '(لا يوجد ملخص بعد)'}`,
-    ...(input.transcriptExcerpt?.trim()
-      ? [`مقتطف من نص الحصة: ${input.transcriptExcerpt.trim().slice(0, 2000)}`]
+    `ملخص Grain: ${aiSummary || '(لا يوجد ملخص بعد)'}`,
+    ...(sections.length > 0
+      ? sections.map((s) => `قسم «${s.title}»: ${s.content.trim()}`)
       : []),
-    ...(covered.length > 0 ? [`ما تم تناوله: ${covered.join(' | ')}`] : []),
-    ...(vocab.length > 0 ? [`مفردات جديدة: ${vocab.join('، ')}`] : []),
-    ...(grammar.length > 0 ? [`قواعد: ${grammar.join('، ')}`] : []),
-    ...(input.explicitHomework?.trim() ? [`واجب مذكور صراحةً: ${input.explicitHomework.trim()}`] : [])
+    ...(transcript ? [`نص المحاضرة الكامل:\n${transcript}`] : []),
+    ...buildEvaluationSection(input.studentEvaluations || [])
   ].join('\n');
 }
 
-function parseAiSummaryJson(raw: string): GrainComposedSummary | null {
+function parseLectureSummaryJson(raw: string): GrainComposedSummary | null {
   const cleaned = String(raw || '')
     .replace(/^```[a-zA-Z]*\s*$/gm, '')
     .replace(/```$/gm, '')
@@ -162,7 +183,7 @@ function parseAiSummaryJson(raw: string): GrainComposedSummary | null {
   }
   if (!parsed || typeof parsed !== 'object') return null;
   const obj = parsed as Record<string, unknown>;
-  const title = cleanGrainTitleLine(String(obj.title || ''));
+  const title = cleanGrainTitleLineLocal(String(obj.title || ''));
   const explainedAr = cleanSentence(String(obj.explainedAr || ''));
   if (!title || !explainedAr) return null;
   if (explainedAr.length < 20 || explainedAr.length > MAX_EXPLAINED_CHARS) return null;
@@ -175,59 +196,185 @@ function parseAiSummaryJson(raw: string): GrainComposedSummary | null {
 }
 
 /**
- * AI composer (primary). One free-tier Gemini call; any failure — quota,
- * App Check, offline, timeout, invalid JSON, thin/empty output — falls
- * back to the deterministic composer. Returns `null` only when Grain has
- * no usable source material at all.
+ * Compose the lecture summary with the AI (the ONLY composer now).
+ * One free-tier Gemini call; any failure — quota, App Check, offline,
+ * timeout, invalid JSON, thin/empty output — returns null, never a
+ * synthesised fallback. Returns null without calling the model when
+ * Grain has no usable lecture material at all.
  */
-export async function composeGrainSummaryWithAi(
-  input: GrainComposerInput,
-  opts: { generateText?: GrainComposerGenerateText } = {}
-): Promise<{ summary: GrainComposedSummary | null; source: 'ai' | 'deterministic' | null }> {
+export async function composeLectureSummary(
+  input: LectureSummaryInput,
+  opts: { generateText?: LectureSummaryGenerateText } = {}
+): Promise<{ summary: GrainComposedSummary | null; source: 'ai' | null }> {
   if (!hasUsableSource(input)) {
     return { summary: null, source: null };
   }
   const generateText = opts.generateText ?? generateAiText;
   try {
-    const raw = await generateText(buildGrainSummaryPrompt(input));
-    const parsed = parseAiSummaryJson(raw);
+    const raw = await generateText(buildLectureSummaryPrompt(input));
+    const parsed = parseLectureSummaryJson(raw);
     if (parsed) {
       return { summary: parsed, source: 'ai' };
     }
   } catch {
-    // Any AI failure falls through to the deterministic composer below —
-    // the report is never blocked.
+    // Any AI failure → honest null. The report stays manual-only;
+    // the caller retries on its own cadence. Never a fallback text.
   }
-  const fallback = composeGrainSummaryDeterministic(input);
-  return { summary: fallback, source: fallback ? 'deterministic' : null };
+  return { summary: null, source: null };
 }
 
 /**
- * Compose with AI first, deterministic fallback — the single entry point
- * for callers. Never throws: on any unexpected error it returns the
- * deterministic result (or null when there is nothing to compose from).
- */
-export async function composeGrainSummary(
-  input: GrainComposerInput,
-  opts: { generateText?: GrainComposerGenerateText } = {}
-): Promise<{ summary: GrainComposedSummary | null; source: 'ai' | 'deterministic' | null }> {
-  try {
-    return await composeGrainSummaryWithAi(input, opts);
-  } catch {
-    const fallback = composeGrainSummaryDeterministic(input);
-    return { summary: fallback, source: fallback ? 'deterministic' : null };
-  }
-}
-
-/**
- * Render a composed summary into the lesson report field ("ما تم شرحه"):
+ * Render a lecture summary into the lesson report field ("ما تم شرحه"):
  * title line, blank line, the Arabic sentences, and — only when homework
- * was explicitly assigned — a homework line. Short, clean, no dump.
+ * was explicitly assigned in the lecture — a homework line. Short, clean,
+ * no dump. The "no homework found" note is shown on the review card
+ * only, never written into the field.
  */
-export function formatComposedSummaryForReport(summary: GrainComposedSummary): string {
+export function formatLectureSummaryForReport(summary: GrainComposedSummary): string {
   const parts = [summary.title.trim(), summary.explainedAr.trim()];
   if (summary.homeworkAr?.trim()) {
     parts.push(`الواجب: ${summary.homeworkAr.trim()}`);
   }
   return parts.filter(Boolean).join('\n\n');
+}
+
+export interface LectureSummaryApplyResult {
+  /** Explanation field after applying (the formatted summary, replacing). */
+  explanation: string;
+  /** Homework field after applying. */
+  homework: string;
+  /** True when the explanation field changed. */
+  explanationChanged: boolean;
+  /** True when the homework field changed. */
+  homeworkChanged: boolean;
+}
+
+/**
+ * One-tap apply of a reviewed lecture summary — the ONLY fill path.
+ * No merge, no append: applying the card REPLACES the explanation field
+ * with the exact summary text shown on the card (the teacher reviewed
+ * it first), and replaces the homework field with the AI-found homework
+ * only when the lecture actually assigned one. When no homework was
+ * found in the lecture the homework field is left exactly as it was —
+ * an empty field stays empty (honest "no homework"), never a "not
+ * found" sentence stored as content.
+ */
+export function applyLectureSummaryToReport(
+  currentExplanation: string,
+  currentHomework: string,
+  summary: GrainComposedSummary
+): LectureSummaryApplyResult {
+  const formatted = formatLectureSummaryForReport(summary);
+  const explanation = formatted;
+  const homework = summary.homeworkAr?.trim()
+    ? summary.homeworkAr.trim()
+    : (currentHomework || '');
+  return {
+    explanation,
+    homework,
+    explanationChanged: explanation !== (currentExplanation || ''),
+    homeworkChanged: homework !== (currentHomework || '')
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Participants + teacher evaluations (pure helpers, unit-tested)
+// ---------------------------------------------------------------------------
+
+/**
+ * Resolve the lesson's participants for the prompt: the group's
+ * students (not deleted/archived) when the lesson belongs to a group,
+ * else the single named student. Returns [] when nothing is known —
+ * the prompt then defaults to "الطلاب".
+ */
+export function resolveLectureParticipantNames(
+  lesson: Pick<Lesson, 'groupId' | 'studentName'> | undefined | null,
+  students: Student[] | undefined | null
+): string[] {
+  if (!lesson) return [];
+  if (lesson.groupId) {
+    const groupStudents = (students || []).filter(
+      (s) => s && !s.deleted && s.status !== 'archived' && s.groupId === lesson.groupId
+    );
+    const names = groupStudents.map((s) => String(s.name || '').trim()).filter(Boolean);
+    if (names.length > 0) return names;
+  }
+  const solo = String(lesson.studentName || '').trim();
+  return solo ? [solo] : [];
+}
+
+/** Arabic label for a performance level, matching the report selector. */
+export const LECTURE_PERFORMANCE_LEVEL_AR: Record<string, string> = {
+  excellent: 'ممتاز',
+  very_good: 'جيد جدًا',
+  good: 'جيد',
+  developing: 'في تطور',
+  needs_support: 'يحتاج دعم'
+};
+
+/** Arabic labels for the eight skill sliders, matching the report selector. */
+export const LECTURE_SKILL_LABELS_AR: Array<{ key: keyof StudentSessionPerformance; label: string }> = [
+  { key: 'participationScore', label: 'المشاركة' },
+  { key: 'understandingScore', label: 'الفهم' },
+  { key: 'speakingScore', label: 'التحدث' },
+  { key: 'readingScore', label: 'القراءة' },
+  { key: 'writingScore', label: 'الكتابة' },
+  { key: 'focusScore', label: 'التركيز' },
+  { key: 'memorizationScore', label: 'الحفظ' },
+  { key: 'listeningScore', label: 'الاستماع' }
+];
+
+/**
+ * Format one student's evaluation exactly as the teacher entered it in
+ * the report: level label + non-zero skill scores + his note. Returns
+ * null when the teacher entered nothing for this student — never an
+ * inferred judgement.
+ */
+export function formatStudentEvaluationAr(
+  performance: StudentSessionPerformance | undefined | null,
+  note: string | undefined | null,
+  homeworkDone?: 'yes' | 'no' | 'none' | string | undefined | null
+): string | null {
+  const parts: string[] = [];
+  const levelLabel = performance?.level ? LECTURE_PERFORMANCE_LEVEL_AR[performance.level] : '';
+  if (levelLabel) parts.push(`المستوى: ${levelLabel}`);
+  const scores: string[] = [];
+  for (const { key, label } of LECTURE_SKILL_LABELS_AR) {
+    const v = performance?.[key];
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      scores.push(`${label} ${v}/10`);
+    }
+  }
+  if (scores.length > 0) parts.push(scores.join('، '));
+  if (homeworkDone === 'yes') parts.push('الواجب السابق: تم');
+  else if (homeworkDone === 'no') parts.push('الواجب السابق: لم يتم');
+  const cleanNote = String(note || '').trim();
+  if (cleanNote) parts.push(`ملاحظة المعلم: ${cleanNote}`);
+  return parts.length > 0 ? parts.join('؛ ') : null;
+}
+
+/**
+ * Build the evaluations list for the prompt from the report form state:
+ * only students the teacher actually evaluated (level, a score, a note,
+ * or a homework-done mark) are included, in report order.
+ */
+export function buildStudentEvaluationTexts(
+  lessonStudents: Array<Pick<Student, 'id' | 'name'>>,
+  performance: Record<string, StudentSessionPerformance> | undefined | null,
+  notes: Record<string, string> | undefined | null,
+  homeworkDone?: Record<string, 'yes' | 'no' | 'none'> | undefined | null
+): LectureStudentEvaluation[] {
+  const out: LectureStudentEvaluation[] = [];
+  for (const st of lessonStudents || []) {
+    const evaluationAr = formatStudentEvaluationAr(
+      performance?.[st.id],
+      notes?.[st.id],
+      homeworkDone?.[st.id]
+    );
+    if (!evaluationAr) continue;
+    const name = String(st.name || '').trim();
+    if (!name) continue;
+    out.push({ name, evaluationAr });
+  }
+  return out;
 }

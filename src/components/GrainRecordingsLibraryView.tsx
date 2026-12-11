@@ -893,8 +893,6 @@ export const GrainRecordingsLibraryView: React.FC = () => {
   const [isGeneratingDraft, setIsGeneratingDraft] = useState(false);
   const [draftError, setDraftError] = useState<string | null>(null);
   const [activeDraft, setActiveDraft] = useState<GrainEducationalDraft | null>(null);
-  const [editedSummaryAr, setEditedSummaryAr] = useState('');
-  const [editedHomeworkText, setEditedHomeworkText] = useState('');
   const [draftApprovedMessage, setDraftApprovedMessage] = useState<string | null>(null);
 
   const refreshLocalLibrary = useCallback(() => {
@@ -1423,7 +1421,11 @@ export const GrainRecordingsLibraryView: React.FC = () => {
         const res = await generateEducationalDraftForRecording(entry.primaryRecording, {
           lesson: entry.recognition.lesson,
           students,
-          includeTranscriptAnalysis: true
+          includeTranscriptAnalysis: true,
+          // The library draft feeds the Lernstudio set only — it never
+          // composes a lecture summary (that lives in the report card),
+          // so no free AI call is spent here.
+          composeSummary: false
         });
         if (!res.success || !res.draft) {
           setDraftError(
@@ -1437,8 +1439,6 @@ export const GrainRecordingsLibraryView: React.FC = () => {
           return;
         }
         setActiveDraft(res.draft);
-        setEditedSummaryAr(res.draft.whatWasCoveredAr || '');
-        setEditedHomeworkText(res.draft.homework.map((h) => h.description).join('\n'));
       } catch (err: any) {
         setDraftError(err?.message || 'Draft generation error');
       } finally {
@@ -1446,53 +1446,6 @@ export const GrainRecordingsLibraryView: React.FC = () => {
       }
     },
     [students, tr]
-  );
-
-  const handleApproveDraftToLesson = useCallback(
-    (entry: GrainLibraryEntry) => {
-      if (!activeDraft || !entry.recognition.lesson) return;
-      const linkedLesson = entry.recognition.lesson;
-      const rec = entry.primaryRecording;
-      const existingReport = linkedLesson.report || {
-        attendanceStatus: 'present' as const,
-        homeworkStatus: 'assigned' as const,
-        completedAt: new Date().toISOString()
-      };
-
-      updateLesson(linkedLesson.id, {
-        grainMeta: {
-          ...(linkedLesson.grainMeta || {
-            recordingId: rec.id,
-            recordingTitle: rec.title,
-            startTimestamp: rec.startDatetime,
-            durationMinutes: rec.durationMinutes,
-            recordingUrl: rec.recordingUrl,
-            shareAccessClassification: entry.grain.shareAccess,
-            source: rec.sourcePlatform || 'zoom',
-            matchingStatus: 'confirmed',
-            confirmedLessonId: linkedLesson.id,
-            lastSyncedAt: new Date().toISOString()
-          }),
-          approvedSummary: editedSummaryAr.trim(),
-          approvedParentReportSummaryAr: editedSummaryAr.trim()
-        },
-        report: {
-          ...existingReport,
-          arabicTopicsExplained: editedSummaryAr.trim() || (existingReport as any).arabicTopicsExplained,
-          arabicHomeworkRequired: editedHomeworkText.trim() || (existingReport as any).arabicHomeworkRequired,
-          homeworkTitle: editedHomeworkText.trim() || (existingReport as any).homeworkTitle
-        }
-      });
-
-      setDraftApprovedMessage(
-        tr(
-          'تم حفظ الملخص والواجب في سجل الحصة.',
-          'Approved summary and homework saved to lesson record.',
-          'Zusammenfassung und Hausaufgaben gespeichert.'
-        )
-      );
-    },
-    [activeDraft, editedHomeworkText, editedSummaryAr, tr, updateLesson]
   );
 
   const handleApproveLernstudioSet = useCallback(
@@ -1934,10 +1887,6 @@ export const GrainRecordingsLibraryView: React.FC = () => {
         draftError={draftError}
         draftApprovedMessage={draftApprovedMessage}
         activeDraft={activeDraft}
-        editedSummaryAr={editedSummaryAr}
-        editedHomeworkText={editedHomeworkText}
-        onEditedSummaryChange={setEditedSummaryAr}
-        onEditedHomeworkChange={setEditedHomeworkText}
         onClose={() => setDetailsEntryId(null)}
         onOpenGroup={(grp) => setViewingGroup(grp)}
         onRetryProcessing={handleRetryProcessing}
@@ -1948,7 +1897,6 @@ export const GrainRecordingsLibraryView: React.FC = () => {
         onAcceptPendingExtraction={handleAcceptPendingExtraction}
         onDismissPendingExtraction={handleDismissPendingExtraction}
         onGenerateDraft={handleGenerateDraft}
-        onApproveDraftToLesson={handleApproveDraftToLesson}
         onApproveLernstudioSet={handleApproveLernstudioSet}
         onRequestDelete={(entry) => setDeleteTargetEntryId(entry.id)}
       />

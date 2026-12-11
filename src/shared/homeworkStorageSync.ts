@@ -1517,13 +1517,122 @@ export function capLocalRecordsKeepingPending<T extends { cloudSynced?: boolean 
   return result;
 }
 
-function writeLocalAssignmentsList(list: HomeworkAssignment[], explicitUid?: string | null): boolean {
-  if (typeof window === 'undefined') return false;
+// 2026-12-11 (homework local-save failure): the old code returned a bare
+// boolean from the list write and saveLocalAssignment IGNORED it, then threw
+// a guessed "(مساحة التخزين ممتلئة؟)" whenever the read-back missed — so a
+// corrupt stored list, a circular payload, a scope/owner filter mismatch and
+// a genuinely full store all showed the user the SAME storage-full banner.
+// The write now reports its real outcome, and the error message names it.
+export type HomeworkLocalSaveFailureReason =
+  | 'quota'
+  | 'record-too-large'
+  | 'stringify'
+  | 'prepare'
+  | 'unavailable'
+  | 'readback-mismatch';
+
+export interface LocalAssignmentsWriteResult {
+  ok: boolean;
+  reason?: HomeworkLocalSaveFailureReason;
+  droppedCount: number;
+  /** Approx bytes of the last serialized attempt (UTF-16 code units x2). */
+  bytesAttempted: number;
+}
+
+export interface HomeworkLocalSaveDiagnosis {
+  reason: HomeworkLocalSaveFailureReason;
+  /** Approx bytes used by the whole localStorage origin. */
+  totalBytes: number;
+  assignmentsBytes: number;
+  recordBytes: number;
+  assignmentsCount: number;
+  droppedCount: number;
+}
+
+export function formatHomeworkStorageSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 بايت';
+  if (bytes < 1024) return `${bytes} بايت`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} ك.ب`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} م.ب`;
+}
+
+function isQuotaError(err: unknown): boolean {
+  const e = err as { name?: unknown; code?: unknown; message?: unknown } | null;
+  if (!e || typeof e !== 'object') return false;
+  const name = String((e as any).name || '');
+  const code = (e as any).code;
+  return (
+    name === 'QuotaExceededError' ||
+    name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    code === 22 ||
+    code === 1014 ||
+    /quota/i.test(String((e as any).message || ''))
+  );
+}
+
+export function measureHomeworkLocalStorageUsage(): {
+  totalBytes: number;
+  assignmentsBytes: number;
+  assignmentsCount: number;
+} {
+  let totalBytes = 0;
+  let assignmentsBytes = 0;
+  let assignmentsCount = 0;
+  try {
+    if (typeof localStorage === 'undefined') return { totalBytes: 0, assignmentsBytes: 0, assignmentsCount: 0 };
+    const assignmentsKey = getAssignmentsStorageKey();
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      const value = localStorage.getItem(key) || '';
+      const bytes = (key.length + value.length) * 2;
+      totalBytes += bytes;
+      if (key === assignmentsKey) {
+        assignmentsBytes = bytes;
+        try {
+          const parsed = JSON.parse(value);
+          assignmentsCount = Array.isArray(parsed) ? parsed.length : 0;
+        } catch {
+          assignmentsCount = 0;
+        }
+      }
+    }
+  } catch {
+    // Best-effort diagnostics must never break the save path.
+  }
+  return { totalBytes, assignmentsBytes, assignmentsCount };
+}
+
+export function describeHomeworkLocalSaveFailure(d: HomeworkLocalSaveDiagnosis): string {
+  const head = 'تعذر حفظ الواجب محلياً على الجهاز.';
+  const sizes = `(المستخدم ${formatHomeworkStorageSize(d.totalBytes)}، قائمة الواجبات ${formatHomeworkStorageSize(d.assignmentsBytes)}، وهذا الواجب ${formatHomeworkStorageSize(d.recordBytes)})`;
+  switch (d.reason) {
+    case 'quota':
+      return `${head} مساحة التخزين المحلية ممتلئة فعلاً ${sizes} — وحُذف أقدم الواجبات المتزامنة تلقائياً ولم تكفِ المساحة. احذف بيانات قديمة من الجهاز ثم أعد المحاولة.`;
+    case 'record-too-large':
+      return `${head} هذا الواجب وحده حجمه ${formatHomeworkStorageSize(d.recordBytes)} وهو أكبر من المساحة المتاحة على الجهاز حتى بعد حذف القديم. قلّل عدد التمارين أو الكلمات في الواجب ثم أعد المحاولة.`;
+    case 'stringify':
+      return `${head} تعذّر تجهيز بيانات الواجب للحفظ (بيانات غير صالحة داخل الواجب) — وليست مشكلة مساحة تخزين.`;
+    case 'prepare':
+      return `${head} تعذّر تجهيز قائمة الواجبات للحفظ قبل الكتابة — وليست مشكلة مساحة تخزين.`;
+    case 'readback-mismatch':
+      return `${head} تمت الكتابة لكن لم يُعثر على الواجب عند إعادة القراءة — غالباً نطاق حساب مختلف أو بيانات مخزنة تالفة، وليست مشكلة مساحة. أغلق النافذة وأعد فتحها، وإن تكررت المشكلة امسح بيانات الواجبات المحلية القديمة.`;
+    case 'unavailable':
+    default:
+      return `${head} التخزين المحلي غير متاح على هذا الجهاز أو المتصفح.`;
+  }
+}
+
+function writeLocalAssignmentsList(list: HomeworkAssignment[], explicitUid?: string | null): LocalAssignmentsWriteResult {
+  if (typeof window === 'undefined') {
+    return { ok: false, reason: 'unavailable', droppedCount: 0, bytesAttempted: 0 };
+  }
+  let normalized: HomeworkAssignment[];
   try {
     const scopeUid = getActiveHomeworkScopeUid(explicitUid);
     const isAuthenticatedScope = scopeUid !== UNAUTHENTICATED_HOMEWORK_SCOPE;
     const deletedSet = getDeletedAssignmentIds(scopeUid);
-    const normalized = list
+    normalized = list
       .filter((hw) => {
         if (!hw || !hw.id || (hw as any).deleted) return false;
         if (deletedSet.has(hw.id) || deletedSet.has(sanitizeDocId(hw.id))) return false;
@@ -1539,31 +1648,51 @@ function writeLocalAssignmentsList(list: HomeworkAssignment[], explicitUid?: str
           ...(isAuthenticatedScope ? { ownerUid: scopeUid } : {})
         })
       );
-    const cappedNormalized = capLocalRecordsKeepingPending(normalized, 150, 'الواجبات');
-    const storageKey = getAssignmentsStorageKey(scopeUid);
-    // P2 (2026-12-08): a quota failure used to be swallowed whole, so a
-    // just-created assignment silently never landed in the local list —
-    // the lesson report linked its id, then showed "not found" and the
-    // homework appeared never to have been created. The local list is a
-    // cache (cloud stays authoritative for synced records), so on quota
-    // pressure drop the tail (oldest entries; saveLocalAssignment
-    // unshifts the newest first) and retry instead of losing the write.
-    let attempt = cappedNormalized;
-    for (;;) {
-      try {
-        localStorage.setItem(storageKey, JSON.stringify(attempt));
-        return true;
-      } catch {
-        if (attempt.length <= 1) return false;
-        // S7-38: quota shrink drops synced tail first, pending last.
-        const pendingOnly = attempt.filter((a) => a.cloudSynced === false);
-        attempt = pendingOnly.length > 0 && pendingOnly.length < attempt.length
-          ? pendingOnly
-          : attempt.slice(0, Math.max(1, Math.floor(attempt.length / 2)));
-      }
-    }
   } catch {
-    return false;
+    return { ok: false, reason: 'prepare', droppedCount: 0, bytesAttempted: 0 };
+  }
+  const scopeUid = getActiveHomeworkScopeUid(explicitUid);
+  const cappedNormalized = capLocalRecordsKeepingPending(normalized, 150, 'الواجبات');
+  const droppedCount = normalized.length - cappedNormalized.length;
+  const storageKey = getAssignmentsStorageKey(scopeUid);
+  // P2 (2026-12-08): a quota failure used to be swallowed whole, so a
+  // just-created assignment silently never landed in the local list —
+  // the lesson report linked its id, then showed "not found" and the
+  // homework appeared never to have been created. The local list is a
+  // cache (cloud stays authoritative for synced records), so on quota
+  // pressure drop the tail (oldest entries; saveLocalAssignment
+  // unshifts the newest first) and retry instead of losing the write.
+  let attempt = cappedNormalized;
+  for (;;) {
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(attempt);
+    } catch {
+      return { ok: false, reason: 'stringify', droppedCount, bytesAttempted: 0 };
+    }
+    const bytesAttempted = serialized.length * 2;
+    try {
+      localStorage.setItem(storageKey, serialized);
+      return { ok: true, droppedCount, bytesAttempted };
+    } catch (err) {
+      if (!isQuotaError(err)) {
+        return { ok: false, reason: 'unavailable', droppedCount, bytesAttempted };
+      }
+      if (attempt.length <= 1) {
+        // A single record that cannot fit even alone: name it, don't
+        // blame the whole store when the record itself is the problem.
+        // Android WebView localStorage is ~5MB; a record above ~1MB
+        // alone is effectively unpersistable.
+        const reason: HomeworkLocalSaveFailureReason =
+          bytesAttempted > 1024 * 1024 ? 'record-too-large' : 'quota';
+        return { ok: false, reason, droppedCount, bytesAttempted };
+      }
+      // S7-38: quota shrink drops synced tail first, pending last.
+      const pendingOnly = attempt.filter((a) => a.cloudSynced === false);
+      attempt = pendingOnly.length > 0 && pendingOnly.length < attempt.length
+        ? pendingOnly
+        : attempt.slice(0, Math.max(1, Math.floor(attempt.length / 2)));
+    }
   }
 }
 
@@ -1970,18 +2099,47 @@ export function saveLocalAssignment(
     existing.cloudSynced !== initialRecord.cloudSynced ||
     Boolean((existing as any).cloudCreatePending) !== Boolean((initialRecord as any).cloudCreatePending);
 
+  // 2026-12-11: the write result used to be discarded and the read-back
+  // check below threw a GUESSED "(مساحة التخزين ممتلئة؟)" for every
+  // failure kind. Keep the result and name the real cause instead.
+  let writeResult: LocalAssignmentsWriteResult | null = null;
   if (contentChanged || metadataChanged) {
     const current = currentList.filter((a) => a.id !== hw.id);
     current.unshift(initialRecord);
-    writeLocalAssignmentsList(current, scopeUid);
+    writeResult = writeLocalAssignmentsList(current, scopeUid);
   }
 
   if (options?.throwOnError) {
     const persisted = getLocalAssignments(scopeUid).some(
       (a) => a.id === hw.id || sanitizeDocId(a.id) === sanitizeDocId(hw.id)
     );
-    if (!persisted) {
-      throw new Error('تعذر حفظ الواجب محلياً على الجهاز (مساحة التخزين ممتلئة؟).');
+    if (!persisted || (writeResult && !writeResult.ok)) {
+      const usage = measureHomeworkLocalStorageUsage();
+      let recordBytes = 0;
+      try {
+        recordBytes = JSON.stringify(initialRecord).length * 2;
+      } catch {
+        recordBytes = 0;
+      }
+      // A failed write with a stale copy still on disk passes the
+      // read-back above, but the NEW content never landed — that is a
+      // write failure, not a read-back mismatch.
+      const reason: HomeworkLocalSaveFailureReason =
+        writeResult && !writeResult.ok
+          ? writeResult.reason || 'unavailable'
+          : recordBytes === 0
+            ? 'stringify'
+            : 'readback-mismatch';
+      throw new Error(
+        describeHomeworkLocalSaveFailure({
+          reason,
+          totalBytes: usage.totalBytes,
+          assignmentsBytes: usage.assignmentsBytes,
+          recordBytes,
+          assignmentsCount: usage.assignmentsCount,
+          droppedCount: writeResult?.droppedCount ?? 0
+        })
+      );
     }
   }
 

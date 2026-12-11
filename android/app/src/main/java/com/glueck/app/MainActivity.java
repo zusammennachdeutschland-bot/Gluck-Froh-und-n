@@ -60,6 +60,16 @@ public class MainActivity extends BridgeActivity {
             registerPlugin(WhatsAppDirectSharePlugin.class);
         } catch (Throwable ignored) {}
 
+        try {
+            // Auto Payment Detection (2026-12-11): SmsReaderPlugin is a
+            // LOCAL plugin, not an npm package, so Capacitor's
+            // capacitor.plugins.json auto-load never sees it — without
+            // this line the plugin is never instantiated and every JS
+            // call throws Unimplemented, which the TS side swallows as
+            // "permission not granted" and no system dialog ever appears.
+            registerPlugin(SmsReaderPlugin.class);
+        } catch (Throwable ignored) {}
+
         super.onCreate(savedInstanceState);
     }
 }

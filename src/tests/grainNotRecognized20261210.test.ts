@@ -16,12 +16,15 @@ const matcher = read('src/components/GrainLessonMatcherPanel.tsx');
 const modal = read('src/components/LessonControlModal.tsx');
 const svc = read('src/services/grainService.ts');
 
-// Auto-apply top title, picker only to change; no re-apply over approved.
-assert.ok(picker.includes('handlePick(top, { auto: true })'), 'top Grain title auto-applies');
-assert.ok(picker.includes('manualPickRef.current'), 'manual pick stops auto-apply');
-assert.ok(picker.includes('grainMeta?.approvedSummary'), 'already-approved summary not re-applied');
-assert.ok(picker.includes('previousSummaryTextAr'), 'changing title replaces auto line');
-assert.ok(modal.includes('prev.replace(previousSummaryTextAr, summaryTextAr)'), 'parent replaces previous auto title line');
+// 2026-12-11 rebuild: NO title auto-apply at all — nothing from Grain is
+// ever written into the report without Abdo's tap on the lecture-summary
+// card. The picker only fetches the recording + shows the card.
+assert.ok(!picker.includes('handlePick(top, { auto: true })'), 'no title auto-apply');
+assert.ok(!picker.includes('manualPickRef'), 'no manual-pick tracking for titles');
+assert.ok(!picker.includes('previousSummaryTextAr'), 'no title-line replacement logic');
+assert.ok(picker.includes('onApplyLectureSummary'), 'lecture-summary card apply');
+assert.ok(picker.includes('composedEvalKeyRef'), 'personalize tracks what the summary was built with');
+assert.ok(!modal.includes('prev.replace(previousSummaryTextAr, summaryTextAr)'), 'no title-line replacement in the modal');
 
 // Recent-sync cache without this lesson must not delay recognition.
 assert.ok(picker.includes('findTrustedGrainRecordingForLesson(cachedRecordings, selectedLesson)'), 'cache miss forces fresh sync');

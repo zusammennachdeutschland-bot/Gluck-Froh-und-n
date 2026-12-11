@@ -9,7 +9,6 @@ import {
   CheckCircle2,
   Clock,
   FileText,
-  BookOpen,
   Gamepad2,
   ShieldCheck,
   Layers,
@@ -30,10 +29,6 @@ interface GrainRecordingDetailsSheetProps {
   draftError: string | null;
   draftApprovedMessage: string | null;
   activeDraft: GrainEducationalDraft | null;
-  editedSummaryAr: string;
-  editedHomeworkText: string;
-  onEditedSummaryChange: (v: string) => void;
-  onEditedHomeworkChange: (v: string) => void;
   onClose: () => void;
   onOpenGroup: (group: Group) => void;
   onRetryProcessing: (entry: GrainLibraryEntry) => void;
@@ -41,7 +36,6 @@ interface GrainRecordingDetailsSheetProps {
   onAcceptPendingExtraction: (entry: GrainLibraryEntry) => void;
   onDismissPendingExtraction: (entry: GrainLibraryEntry) => void;
   onGenerateDraft: (entry: GrainLibraryEntry) => void;
-  onApproveDraftToLesson: (entry: GrainLibraryEntry) => void;
   onApproveLernstudioSet: (entry: GrainLibraryEntry) => void;
   onRequestDelete: (entry: GrainLibraryEntry) => void;
 }
@@ -54,10 +48,6 @@ export const GrainRecordingDetailsSheet: React.FC<GrainRecordingDetailsSheetProp
   draftError,
   draftApprovedMessage,
   activeDraft,
-  editedSummaryAr,
-  editedHomeworkText,
-  onEditedSummaryChange,
-  onEditedHomeworkChange,
   onClose,
   onOpenGroup,
   onRetryProcessing,
@@ -65,7 +55,6 @@ export const GrainRecordingDetailsSheet: React.FC<GrainRecordingDetailsSheetProp
   onAcceptPendingExtraction,
   onDismissPendingExtraction,
   onGenerateDraft,
-  onApproveDraftToLesson,
   onApproveLernstudioSet,
   onRequestDelete
 }) => {
@@ -644,9 +633,9 @@ export const GrainRecordingDetailsSheet: React.FC<GrainRecordingDetailsSheetProp
                     <Sparkles className="w-3.5 h-3.5 text-primary" />
                     <span>
                       {tr(
-                        'مسودة الملخص والواجب ومجموعة Lernstudio',
-                        'Educational Summary, Homework & Lernstudio Draft',
-                        'Zusammenfassung, Hausaufgaben & Lernstudio-Entwurf'
+                        'مسودة مجموعة Lernstudio',
+                        'Lernstudio Set Draft',
+                        'Lernstudio-Set-Entwurf'
                       )}
                     </span>
                   </span>
@@ -680,39 +669,7 @@ export const GrainRecordingDetailsSheet: React.FC<GrainRecordingDetailsSheetProp
 
                     {activeDraft && (
                       <div className="space-y-2.5">
-                        <div>
-                          <label className="block text-xs font-medium text-text-muted mb-1">
-                            {tr('ملخص الحصة (قابل للتعديل)', 'Lesson Summary (Editable)', 'Zusammenfassung (bearbeitbar)')}
-                          </label>
-                          <textarea
-                            rows={2}
-                            value={editedSummaryAr}
-                            onChange={(e) => onEditedSummaryChange(e.target.value)}
-                            className="w-full rounded-xl border border-surface-border bg-surface px-3 py-2 text-xs text-text-main"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-medium text-text-muted mb-1">
-                            {tr('الواجب المقترح', 'Suggested Homework', 'Vorgeschlagene Hausaufgaben')}
-                          </label>
-                          <textarea
-                            rows={2}
-                            value={editedHomeworkText}
-                            onChange={(e) => onEditedHomeworkChange(e.target.value)}
-                            className="w-full rounded-xl border border-surface-border bg-surface px-3 py-2 text-xs text-text-main"
-                          />
-                        </div>
                         <div className="flex flex-wrap gap-2">
-                          {recognition.lesson && (
-                            <button
-                              type="button"
-                              onClick={() => onApproveDraftToLesson(entry)}
-                              className="min-h-[44px] px-3.5 rounded-xl border border-primary-border bg-primary-soft hover:bg-primary/15 text-primary text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
-                            >
-                              <BookOpen className="w-3.5 h-3.5" />
-                              <span>{tr('حفظ في سجل الحصة', 'Save to Lesson', 'Im Unterricht speichern')}</span>
-                            </button>
-                          )}
                           <button
                             type="button"
                             onClick={() => onApproveLernstudioSet(entry)}

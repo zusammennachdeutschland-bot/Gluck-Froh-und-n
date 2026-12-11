@@ -1,30 +1,57 @@
 /**
- * Tests for the FREE Grain summary composer (2026-12-11).
+ * Tests for the AI lecture summary (REBUILT 2026-12-11).
+ *
+ * Abdo re-scoped the lesson report: the old title choices / composed-
+ * summary merge / preset chips / deterministic template fallback are
+ * GONE. The only fill path is one free Gemini call reading the WHOLE
+ * Grain lecture (full AI summary + full transcript + template sections),
+ * personalized with the lesson's participants (solo: the boy's name;
+ * group: "الطلاب") and the teacher's own per-student evaluations.
  *
  * Covers:
- *  1. Deterministic composer: title + Arabic sentences from source fragments
- *     only; homework ONLY when explicitly assigned (never a generic practice
- *     suggestion); null when Grain has no usable summary yet.
- *  2. AI composer (mocked generateText): valid JSON -> source 'ai'; garbage
- *     JSON / thrown quota error / too-thin output -> deterministic fallback;
- *     no source at all -> null WITHOUT calling the model (no wasted quota).
- *  3. Prompt rules: compose-only-from-source + homework-only-if-explicit.
- *  4. Report formatter: title + sentences + homework line (only when set).
- *  5. Draft integration (test adapter): generateEducationalDraftForRecording
+ *  1. Prompt: full transcript (never a 4000-char excerpt), full AI
+ *     summary, template sections, participant rule (solo name vs group
+ *     "الطلاب"), evaluation section (solo woven in / group one sentence
+ *     per student), homework-only-if-explicit.
+ *  2. AI composer (mocked generateText): valid JSON -> source 'ai';
+ *     garbage JSON / thrown quota error / too-thin output -> NULL
+ *     (no deterministic fallback any more); no source at all -> null
+ *     WITHOUT calling the model (no wasted quota).
+ *  3. Participants resolver: group students / solo studentName / none.
+ *  4. Evaluation formatter: level label + skill scores + note + previous
+ *     homework mark; null when the teacher entered nothing (never
+ *     inferred); buildStudentEvaluationTexts includes evaluated students
+ *     only.
+ *  5. Apply helper: explanation replaced with the reviewed summary;
+ *     homework replaced only when the lecture assigned one, otherwise
+ *     the field is left exactly as it was (never a "not found" sentence).
+ *  6. Report formatter: title + sentences + homework line (only when set).
+ *  7. Draft integration (test adapter): generateEducationalDraftForRecording
  *     attaches composedSummary (source 'ai') when the AI summary is ready,
- *     caches it across retries (one AI call for the same summary), leaves it
- *     null for a metadata-only draft, and honours composeSummary: false.
+ *     caches it across retries (one AI call for the same summary),
+ *     leaves it null for a metadata-only draft, honours
+ *     composeSummary: false, passes participants + evaluations into the
+ *     prompt, and does NOT cache a null (a retry after an AI failure
+ *     really re-runs the AI).
+ *  8. Wiring: picker shows the lecture-summary card + one-tap apply +
+ *     honest "no homework" line + personalize re-run; modal applies via
+ *     applyLectureSummaryToReport; no title options, no auto-apply, no
+ *     presets, no merge, no dedupe anywhere in the report.
  *
  * The real Gemini model is NEVER called here.
  * Run with: tsx src/tests/grainFreeSummaryComposer.test.ts
  */
 
 import {
-  composeGrainSummaryDeterministic,
-  composeGrainSummaryWithAi,
-  buildGrainSummaryPrompt,
-  formatComposedSummaryForReport,
-  type GrainComposerInput
+  composeLectureSummary,
+  buildLectureSummaryPrompt,
+  buildParticipantInstruction,
+  resolveLectureParticipantNames,
+  formatStudentEvaluationAr,
+  buildStudentEvaluationTexts,
+  applyLectureSummaryToReport,
+  formatLectureSummaryForReport,
+  type LectureSummaryInput
 } from '../services/grainSummaryComposer';
 import {
   __setGrainServiceTestAdapter,
@@ -50,123 +77,231 @@ export async function runGrainFreeSummaryComposerTests(): Promise<{
     }
   }
 
-  const fullInput: GrainComposerInput = {
+  const longTranscript = `Lehrer: Heute lernen wir die Zahlen von 1 bis 100. `.repeat(400);
+  const fullInput: LectureSummaryInput = {
     title: 'Die Zahlen von 1 bis 100',
     aiSummary:
       'The lesson covered numbers from 1 to 100, compound numbers like einundzwanzig, and the -zig endings. Homework: workbook page 12 exercises 1-3.',
-    vocabulary: ['die Zahl', 'einundzwanzig'],
-    grammarTopics: ['Zahlen'],
-    explicitHomework: 'Workbook page 12 exercises 1-3'
+    transcript: longTranscript,
+    templateSections: [{ title: 'Key points', content: 'compound numbers, -zig endings' }],
+    participants: ['Abdullah', 'Yemna'],
+    studentEvaluations: [{ name: 'Abdullah', evaluationAr: 'المستوى: ممتاز؛ المشاركة 10/10' }]
   };
 
-  // 1a. Deterministic composer: names only source material.
+  // 1a. Prompt carries the WHOLE transcript (not a 4000-char excerpt).
   {
-    const det = composeGrainSummaryDeterministic(fullInput);
-    assert(det !== null, 'Deterministic composer returns a summary for full input');
-    assert(det!.title === 'Die Zahlen von 1 bis 100', `Title from source (got ${det!.title})`);
-    assert(det!.explainedAr.includes('Die Zahlen von 1 bis 100'), 'Explained names the topic');
-    assert(det!.explainedAr.includes('die Zahl'), 'Explained names the source vocabulary');
-    assert(det!.explainedAr.includes('Zahlen'), 'Explained names the source grammar topic');
-    assert(det!.homeworkAr === 'Workbook page 12 exercises 1-3', 'Explicit homework carried through');
-    assert(!/71%|94%|grade|درجة/.test(det!.explainedAr), 'No invented grades/numbers in explained text');
+    const prompt = buildLectureSummaryPrompt(fullInput);
+    assert(prompt.includes(longTranscript.slice(0, 5000)), 'Prompt carries the full transcript, not an excerpt');
+    assert(prompt.includes('compound numbers, -zig endings'), 'Prompt carries the template sections');
+    assert(prompt.includes('The lesson covered numbers from 1 to 100'), 'Prompt carries the full Grain AI summary');
+    assert(prompt.includes('لا تضف'), 'Prompt forbids adding invented content');
+    assert(prompt.includes('لا تقترح واجباً من عندك'), 'Prompt forbids inventing homework');
   }
 
-  // 1b. No explicit homework -> homeworkAr null (never a generic suggestion).
+  // 1b. Participants: solo -> the boy's name; group -> "الطلاب" + count.
   {
-    const det = composeGrainSummaryDeterministic({ ...fullInput, explicitHomework: null });
-    assert(det !== null, 'Deterministic composer still returns a summary without homework');
-    assert(det!.homeworkAr === null, 'Homework is null when not explicitly assigned');
+    const solo = buildParticipantInstruction(['Abdullah']);
+    assert(solo.includes('Abdullah'), 'Solo instruction uses the boy’s name');
+    assert(solo.includes('فردية'), 'Solo instruction says the lesson is one-to-one');
+    assert(solo.includes('لا تستخدم كلمة «الطلاب»'), 'Solo instruction forbids saying "الطلاب"');
+    const group = buildParticipantInstruction(['Adam', 'Saif', 'Jahia', 'Farida']);
+    assert(group.includes('الطلاب'), 'Group instruction uses "الطلاب"');
+    assert(group.includes('4 طلاب'), 'Group instruction carries the student count');
+    const unknown = buildParticipantInstruction([]);
+    assert(unknown.includes('الطلاب'), 'Unknown participants default to "الطلاب"');
+    const prompt = buildLectureSummaryPrompt({ ...fullInput, participants: ['Abdullah'], studentEvaluations: [] });
+    assert(prompt.includes('Abdullah'), 'Solo prompt names the boy');
   }
 
-  // 1c. No usable source at all -> null (caller keeps title-only).
+  // 1c. Evaluations in the prompt: solo woven in, group one sentence each.
   {
-    assert(composeGrainSummaryDeterministic({}) === null, 'Empty input -> null');
-    assert(
-      composeGrainSummaryDeterministic({ title: 'Some Group Lektion' }) === null,
-      'Bare title alone -> null (a title is not lesson content)'
-    );
-  }
-
-  // 1d. AI-summary-only input still composes one honest sentence (topic only).
-  {
-    const det = composeGrainSummaryDeterministic({
-      title: 'Akkusativ',
-      aiSummary: 'The lesson introduced the accusative case.'
+    const soloPrompt = buildLectureSummaryPrompt({
+      ...fullInput,
+      participants: ['Abdullah'],
+      studentEvaluations: [{ name: 'Abdullah', evaluationAr: 'المستوى: ممتاز؛ المشاركة 10/10' }]
     });
-    assert(det !== null, 'AI-summary-only input composes');
-    assert(det!.explainedAr.includes('Akkusativ'), 'Topic-only sentence names the topic');
+    assert(soloPrompt.includes('تقييم المعلم للطالب'), 'Prompt carries the teacher evaluation section');
+    assert(soloPrompt.includes('المستوى: ممتاز'), 'Prompt carries the evaluation itself');
+    assert(soloPrompt.includes('باسمه'), 'Solo personalization uses his name');
+    const groupPrompt = buildLectureSummaryPrompt({
+      ...fullInput,
+      participants: ['Adam', 'Saif'],
+      studentEvaluations: [
+        { name: 'Adam', evaluationAr: 'المستوى: جيد؛ الفهم 7/10' },
+        { name: 'Saif', evaluationAr: 'المستوى: يحتاج دعم؛ الفهم 4/10' }
+      ]
+    });
+    assert(groupPrompt.includes('جملة قصيرة واحدة لكل طالب'), 'Group personalization asks one sentence per student');
+    assert(groupPrompt.includes('يحتاج دعم'), 'Group prompt carries each student’s evaluation');
+    const noEvalPrompt = buildLectureSummaryPrompt({ ...fullInput, studentEvaluations: [] });
+    assert(!noEvalPrompt.includes('تقييم المعلم للطالب'), 'No evaluation section when the teacher evaluated nobody');
   }
 
   // 2a. AI composer: valid JSON -> source 'ai', fields from the model.
   {
     let calls = 0;
-    const mockGenerate = async (_prompt: string) => {
+    let seenPrompt = '';
+    const mockGenerate = async (prompt: string) => {
       calls++;
+      seenPrompt = prompt;
       return JSON.stringify({
         title: 'Die Schulfächer',
         explainedAr: 'تعلّم الطلاب أسماء المواد الدراسية بالألمانية وتدرّبوا على استخدامها في جمل. كما راجعوا الأعداد من خلال اختبار سريع.',
         homeworkAr: 'حل تمارين الكتاب صفحة 20'
       });
     };
-    const { summary, source } = await composeGrainSummaryWithAi(fullInput, { generateText: mockGenerate });
+    const { summary, source } = await composeLectureSummary(fullInput, { generateText: mockGenerate });
     assert(calls === 1, 'AI composer calls the model exactly once');
     assert(source === 'ai', `Valid AI JSON -> source 'ai' (got ${source})`);
     assert(summary?.title === 'Die Schulfächer', 'AI title used');
     assert(summary?.homeworkAr === 'حل تمارين الكتاب صفحة 20', 'AI homework used');
+    assert(seenPrompt.includes('Abdullah'), 'Model prompt saw the participants');
   }
 
-  // 2b. Garbage JSON from the model -> deterministic fallback, never a crash.
+  // 2b. Garbage JSON from the model -> NULL now (no deterministic fallback).
   {
     const mockGenerate = async () => 'not json at all {{{';
-    const { summary, source } = await composeGrainSummaryWithAi(fullInput, { generateText: mockGenerate });
-    assert(source === 'deterministic', `Garbage AI JSON -> deterministic fallback (got ${source})`);
-    assert(summary?.title === 'Die Zahlen von 1 bis 100', 'Fallback title from source');
+    const { summary, source } = await composeLectureSummary(fullInput, { generateText: mockGenerate });
+    assert(summary === null && source === null, 'Garbage AI JSON -> null, never a synthesised fallback');
   }
 
-  // 2c. Model throws (quota/offline) -> deterministic fallback, report never blocked.
+  // 2c. Model throws (quota/offline) -> null, report never blocked.
   {
     const quotaErr = Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
     const mockGenerate = async () => {
       throw quotaErr;
     };
-    const { summary, source } = await composeGrainSummaryWithAi(fullInput, { generateText: mockGenerate });
-    assert(source === 'deterministic', `Thrown model error -> deterministic fallback (got ${source})`);
-    assert(summary !== null, 'Fallback still produces a summary after a model failure');
+    const { summary, source } = await composeLectureSummary(fullInput, { generateText: mockGenerate });
+    assert(summary === null && source === null, 'Thrown model error -> null, never a synthesised fallback');
   }
 
-  // 2d. Too-thin AI output (empty explained) -> deterministic fallback.
+  // 2d. Too-thin AI output (empty explained) -> null.
   {
     const mockGenerate = async () =>
       JSON.stringify({ title: 'X', explainedAr: '', homeworkAr: null });
-    const { summary, source } = await composeGrainSummaryWithAi(fullInput, { generateText: mockGenerate });
-    assert(source === 'deterministic', 'Empty explainedAr -> deterministic fallback');
-    assert(summary !== null, 'Fallback produces a summary');
+    const { summary, source } = await composeLectureSummary(fullInput, { generateText: mockGenerate });
+    assert(summary === null && source === null, 'Empty explainedAr -> null');
   }
 
-  // 2e. No source -> model never called (no wasted quota), null result.
+  // 2e. AI says no homework -> homeworkAr null (honest "not found").
+  {
+    const mockGenerate = async () =>
+      JSON.stringify({
+        title: 'Akkusativ',
+        explainedAr: 'شرح المعلم حالة Akkusativ وتدرّب الطلاب على تحويل der إلى den في جمل من الحصة.',
+        homeworkAr: null
+      });
+    const { summary, source } = await composeLectureSummary(fullInput, { generateText: mockGenerate });
+    assert(source === 'ai', 'No-homework answer is still a valid AI summary');
+    assert(summary?.homeworkAr === null, 'Homework is null when the lecture assigned none');
+  }
+
+  // 2f. No source -> model never called (no wasted quota), null result.
   {
     let calls = 0;
     const mockGenerate = async () => {
       calls++;
       return '{}';
     };
-    const { summary, source } = await composeGrainSummaryWithAi({}, { generateText: mockGenerate });
-    assert(calls === 0, 'Model is NOT called when Grain has no summary yet');
+    const { summary, source } = await composeLectureSummary({}, { generateText: mockGenerate });
+    assert(calls === 0, 'Model is NOT called when Grain has no lecture material yet');
     assert(summary === null && source === null, 'No source -> null summary');
   }
 
-  // 3. Prompt rules: compose-only + homework-only-if-explicit.
+  // 3. Participants resolver.
   {
-    const prompt = buildGrainSummaryPrompt(fullInput);
-    assert(prompt.includes('لا تضف'), 'Prompt forbids adding invented content');
-    assert(prompt.includes('لا تقترح واجباً من عندك'), 'Prompt forbids inventing homework');
-    assert(prompt.includes('Die Zahlen von 1 bis 100'), 'Prompt carries the Grain summary material');
-    assert(prompt.includes('Workbook page 12'), 'Prompt carries the explicit homework');
+    const students: any[] = [
+      { id: 's1', name: 'Adam', groupId: 'g1', status: 'active' },
+      { id: 's2', name: 'Saif', groupId: 'g1', status: 'active' },
+      { id: 's3', name: 'Old', groupId: 'g1', status: 'archived' },
+      { id: 's4', name: 'Other', groupId: 'g2', status: 'active' }
+    ];
+    assert(
+      JSON.stringify(resolveLectureParticipantNames({ groupId: 'g1' } as any, students)) === JSON.stringify(['Adam', 'Saif']),
+      'Group participants are the active group students only'
+    );
+    assert(
+      JSON.stringify(resolveLectureParticipantNames({ groupId: 'g1', studentName: 'Taleen' } as any, students)) === JSON.stringify(['Adam', 'Saif']),
+      'Group students win over a stray studentName'
+    );
+    assert(
+      JSON.stringify(resolveLectureParticipantNames({ studentName: 'Taleen' } as any, students)) === JSON.stringify(['Taleen']),
+      'Solo lesson uses the named student'
+    );
+    assert(
+      JSON.stringify(resolveLectureParticipantNames({} as any, students)) === JSON.stringify([]),
+      'No group and no name -> unknown participants'
+    );
   }
 
-  // 4. Report formatter.
+  // 4a. Evaluation formatter: level + scores + note + previous homework.
   {
-    const withHw = formatComposedSummaryForReport({
+    const text = formatStudentEvaluationAr(
+      { level: 'excellent', participationScore: 10, understandingScore: 9, memorizationScore: 0 } as any,
+      'شارك بحماس',
+      'yes'
+    );
+    assert(text !== null, 'Evaluation formats when the teacher entered data');
+    assert(text!.includes('المستوى: ممتاز'), 'Level label in Arabic');
+    assert(text!.includes('المشاركة 10/10'), 'Skill score included');
+    assert(text!.includes('الفهم 9/10'), 'Second skill score included');
+    assert(!text!.includes('الحفظ'), 'Zero scores are not listed');
+    assert(text!.includes('ملاحظة المعلم: شارك بحماس'), 'Teacher note included');
+    assert(text!.includes('الواجب السابق: تم'), 'Previous-homework mark included');
+    const noMark = formatStudentEvaluationAr({ level: 'needs_support' } as any, '', 'no');
+    assert(noMark === 'المستوى: يحتاج دعم؛ الواجب السابق: لم يتم', `Needs-support formats (got ${noMark})`);
+  }
+
+  // 4b. Nothing entered -> null (never an inferred judgement).
+  {
+    assert(formatStudentEvaluationAr(undefined, '', undefined) === null, 'No performance and no note -> null');
+    assert(formatStudentEvaluationAr({} as any, '   ', undefined) === null, 'Empty performance object -> null');
+    assert(
+      formatStudentEvaluationAr({ participationScore: 0 } as any, '', undefined) === null,
+      'A zero score alone is not an evaluation'
+    );
+  }
+
+  // 4c. buildStudentEvaluationTexts includes evaluated students only.
+  {
+    const list = buildStudentEvaluationTexts(
+      [
+        { id: 's1', name: 'Adam' },
+        { id: 's2', name: 'Saif' },
+        { id: 's3', name: 'Jahia' }
+      ] as any,
+      { s1: { level: 'good', understandingScore: 8 } as any, s3: {} as any } as any,
+      { s2: 'انتبه جيداً' } as any,
+      { s1: 'yes' } as any
+    );
+    assert(list.length === 2, `Only evaluated students are included (got ${list.length})`);
+    assert(list[0].name === 'Adam' && list[0].evaluationAr.includes('المستوى: جيد'), 'Adam evaluation kept');
+    assert(list[1].name === 'Saif' && list[1].evaluationAr.includes('انتبه جيداً'), 'Note-only evaluation kept');
+  }
+
+  // 5. Apply helper: replace explanation, homework only when assigned.
+  {
+    const summary = {
+      title: 'Akkusativ',
+      explainedAr: 'شرح المعلم حالة Akkusativ وتدرّب الطلاب على تحويل der إلى den.',
+      homeworkAr: 'حل تمارين صفحة 12'
+    };
+    const applied = applyLectureSummaryToReport('نص قديم كتبه المعلم', '', summary);
+    assert(applied.explanation.startsWith('Akkusativ'), 'Apply replaces the explanation with the reviewed summary');
+    assert(!applied.explanation.includes('نص قديم'), 'Apply does not merge/append old text');
+    assert(applied.homework === 'حل تمارين صفحة 12', 'Apply fills the homework the lecture assigned');
+    assert(applied.explanationChanged && applied.homeworkChanged, 'Apply reports both fields changed');
+    const noHw = applyLectureSummaryToReport('', 'واجب كتبه المعلم', { ...summary, homeworkAr: null });
+    assert(noHw.homework === 'واجب كتبه المعلم', 'No lecture homework -> homework field left exactly as it was');
+    assert(!noHw.homeworkChanged, 'No-homework apply reports the homework unchanged');
+    assert(!formatLectureSummaryForReport({ ...summary, homeworkAr: null }).includes('لم يُذكر'), 'The "not found" note is card-only, never stored in the field');
+    const same = applyLectureSummaryToReport(applied.explanation, applied.homework, summary);
+    assert(!same.explanationChanged && !same.homeworkChanged, 'Re-applying the same summary is a no-op');
+  }
+
+  // 6. Report formatter.
+  {
+    const withHw = formatLectureSummaryForReport({
       title: 'Die Zahlen von 1 bis 100',
       explainedAr: 'تم شرح الأعداد من 1 إلى 100 في هذه الحصة.',
       homeworkAr: 'حل تمارين صفحة 12'
@@ -174,7 +309,7 @@ export async function runGrainFreeSummaryComposerTests(): Promise<{
     assert(withHw.startsWith('Die Zahlen von 1 bis 100'), 'Formatter starts with the title');
     assert(withHw.includes('الواجب: حل تمارين صفحة 12'), 'Formatter adds the homework line');
     assert(!/Behandelte Inhalte|Übungen und Aktivitäten/.test(withHw), 'Formatter never dumps sections');
-    const withoutHw = formatComposedSummaryForReport({
+    const withoutHw = formatLectureSummaryForReport({
       title: 'Akkusativ',
       explainedAr: 'تم شرح قاعدة Akkusativ في هذه الحصة.',
       homeworkAr: null
@@ -182,19 +317,26 @@ export async function runGrainFreeSummaryComposerTests(): Promise<{
     assert(!withoutHw.includes('الواجب'), 'No homework line when homework is null');
   }
 
-  // 5. Draft integration via the Grain test adapter.
+  // 7. Draft integration via the Grain test adapter.
   {
     const mockDetails: Record<string, any> = {
-      rec_compose_1: {
-        id: 'rec_compose_1',
+      rec_lecture_1: {
+        id: 'rec_lecture_1',
+        ai_summary: {
+          text: 'The lesson covered numbers from 1 to 100 and compound numbers like einundzwanzig. Homework: workbook page 12.'
+        },
+        ai_template_sections: [{ title: 'Key points', content: 'compound numbers' }]
+      },
+      rec_lecture_empty: { id: 'rec_lecture_empty', ai_template_sections: [] },
+      rec_lecture_1b: {
+        id: 'rec_lecture_1b',
         ai_summary: {
           text: 'The lesson covered numbers from 1 to 100 and compound numbers like einundzwanzig. Homework: workbook page 12.'
         },
         ai_template_sections: []
       },
-      rec_compose_empty: { id: 'rec_compose_empty', ai_template_sections: [] },
-      rec_compose_1b: {
-        id: 'rec_compose_1b',
+      rec_lecture_1c: {
+        id: 'rec_lecture_1c',
         ai_summary: {
           text: 'The lesson covered numbers from 1 to 100 and compound numbers like einundzwanzig. Homework: workbook page 12.'
         },
@@ -212,29 +354,46 @@ export async function runGrainFreeSummaryComposerTests(): Promise<{
           };
         }
         if (operation === 'recording_transcript') {
-          return { httpStatus: 404, bodyText: JSON.stringify({ error: 'not_found' }) };
+          if (recordingId === 'rec_lecture_empty') {
+            return { httpStatus: 404, bodyText: JSON.stringify({ error: 'not_found' }) };
+          }
+          return {
+            httpStatus: 200,
+            bodyText: JSON.stringify({
+              rawText: 'Lehrer: Heute lernen wir die Zahlen von 1 bis 100 und die Hausaufgabe ist Seite 12. '.repeat(50)
+            })
+          };
         }
         return { httpStatus: 200, bodyText: JSON.stringify({}) };
       }
     } as any);
 
     let aiCalls = 0;
-    const mockGenerate = async (_prompt: string) => {
+    const seenPrompts: string[] = [];
+    const mockGenerate = async (prompt: string) => {
       aiCalls++;
+      seenPrompts.push(prompt);
       return JSON.stringify({
         title: 'Die Zahlen von 1 bis 100',
         explainedAr: 'شرح المعلم الأعداد من 1 إلى 100 والأعداد المركبة مثل einundzwanzig. وتدرّب الطلاب على نطقها وكتابتها.',
         homeworkAr: 'حل تمارين الكتاب صفحة 12'
       });
     };
+    const lesson: any = { id: 'les_1', groupId: 'g1', title: 'Adam Lektion', durationMinutes: 60 };
+    const groupStudents: any[] = [
+      { id: 's1', name: 'Adam', groupId: 'g1', status: 'active' },
+      { id: 's2', name: 'Saif', groupId: 'g1', status: 'active' }
+    ];
     const recording: any = {
-      id: 'rec_compose_1',
-      title: 'Abdullah Lektion',
-      recordingUrl: 'https://grain.com/share/recording/rec_compose_1',
+      id: 'rec_lecture_1',
+      title: 'Adam Lektion',
+      recordingUrl: 'https://grain.com/share/recording/rec_lecture_1',
       durationMinutes: 60,
       startTimestamp: '2026-12-11T07:30:00Z'
     };
     const res = await generateEducationalDraftForRecording(recording, {
+      lesson,
+      students: groupStudents,
       includeTranscriptAnalysis: true,
       generateText: mockGenerate
     });
@@ -251,20 +410,67 @@ export async function runGrainFreeSummaryComposerTests(): Promise<{
     );
     assert(res.draft?.composedSummarySource === 'ai', `Composed source is 'ai' (got ${res.draft?.composedSummarySource})`);
     assert(aiCalls === 1, 'One AI call for the draft');
+    assert(
+      seenPrompts[0].includes('الطلاب') && seenPrompts[0].includes('2 طلاب'),
+      'Draft prompt knew it was a group lesson (count + "الطلاب")'
+    );
+    assert(
+      seenPrompts[0].includes('Heute lernen wir die Zahlen'),
+      'Draft prompt carried the full transcript, not just title fragments'
+    );
 
     // Same recording + same summary again -> cache, no second AI call.
     const res2 = await generateEducationalDraftForRecording(recording, {
+      lesson,
+      students: groupStudents,
       includeTranscriptAnalysis: true,
       generateText: mockGenerate
     });
     assert(aiCalls === 1, 'Retry reuses the cached composed summary (no second AI call)');
     assert(res2.draft?.composedSummary?.title === 'Die Zahlen von 1 bis 100', 'Cached summary still attached');
 
+    // Same recording but now WITH an evaluation -> a fresh AI call (new key).
+    const resEval = await generateEducationalDraftForRecording(recording, {
+      lesson,
+      students: groupStudents,
+      includeTranscriptAnalysis: true,
+      studentEvaluations: [{ name: 'Adam', evaluationAr: 'المستوى: ممتاز؛ المشاركة 10/10' }],
+      generateText: mockGenerate
+    });
+    assert(aiCalls === 2, 'Evaluations change the cache key — the personalize re-run really re-runs the AI');
+    assert(
+      seenPrompts[1].includes('المستوى: ممتاز'),
+      'Personalized draft prompt carried the teacher evaluation'
+    );
+
+    // AI failure -> null AND not cached: the next retry really retries.
+    let failCalls = 0;
+    const failingGenerate = async () => {
+      failCalls++;
+      throw new Error('429 RESOURCE_EXHAUSTED');
+    };
+    const failRecording: any = { ...recording, id: 'rec_lecture_1c', title: 'Adam Lektion' };
+    const failRes = await generateEducationalDraftForRecording(failRecording, {
+      lesson,
+      students: groupStudents,
+      includeTranscriptAnalysis: true,
+      generateText: failingGenerate
+    });
+    assert(failRes.draft?.composedSummary === null, 'AI failure leaves composedSummary null (no fallback text)');
+    assert(failCalls === 1, 'One failed AI call');
+    const failRes2 = await generateEducationalDraftForRecording(failRecording, {
+      lesson,
+      students: groupStudents,
+      includeTranscriptAnalysis: true,
+      generateText: failingGenerate
+    });
+    assert(failCalls === 2, 'A null result is NOT cached — the retry really retries the AI');
+
     // Metadata-only recording -> composedSummary null, draft still succeeds.
     const emptyRecording: any = {
-      id: 'rec_compose_empty',
+      id: 'rec_lecture_empty',
       title: 'Kinda und Judy Lektion',
-      recordingUrl: 'https://grain.com/share/recording/rec_compose_empty',
+      recordingUrl: 'https://grain.com/share/recording/rec_lecture_empty',
       durationMinutes: 60,
       startTimestamp: '2026-12-11T16:00:00Z'
     };
@@ -275,11 +481,10 @@ export async function runGrainFreeSummaryComposerTests(): Promise<{
     assert(emptyRes.success === true, 'Metadata-only draft still succeeds');
     assert(emptyRes.draft?.source === 'recording_metadata', 'Metadata-only draft source');
     assert(emptyRes.draft?.composedSummary === null, 'No composed summary when Grain has no summary yet');
-    assert(aiCalls === 1, 'No AI call spent on a metadata-only draft');
 
     // composeSummary: false -> no composition even with a ready summary.
     const skippedRes = await generateEducationalDraftForRecording(
-      { ...recording, id: 'rec_compose_1b', title: 'Abdullah Lektion' } as any,
+      { ...recording, id: 'rec_lecture_1b', title: 'Adam Lektion' } as any,
       { includeTranscriptAnalysis: true, composeSummary: false, generateText: mockGenerate }
     );
     assert(skippedRes.draft?.composedSummary === null, 'composeSummary:false leaves composedSummary null');
@@ -287,27 +492,51 @@ export async function runGrainFreeSummaryComposerTests(): Promise<{
     __setGrainServiceTestAdapter(null);
   }
 
-  // 6. Wiring: picker shows the composed card + one-tap apply; modal merges it.
+  // 8. Wiring: picker shows the lecture card + one-tap apply + honest
+  //    no-homework line + personalize; modal applies via the pure helper.
+  //    No title options, no auto-apply, no presets, no merge, no dedupe.
   {
     const fs = await import('node:fs');
     const path = await import('node:path');
     const read = (p: string) => fs.readFileSync(path.resolve(process.cwd(), p), 'utf8');
     const picker = read('src/components/GrainTitlePicker.tsx');
-    assert(picker.includes('onApplyComposedSummary'), 'Picker accepts onApplyComposedSummary');
+    assert(picker.includes('onApplyLectureSummary'), 'Picker accepts onApplyLectureSummary');
     assert(picker.includes('draft?.composedSummary'), 'Picker reads draft.composedSummary');
     assert(picker.includes('إضافة الملخص إلى التقرير'), 'Picker has the one-tap apply button');
     assert(picker.includes('appliedComposedKey'), 'Picker guards double-apply of the same draft');
+    assert(picker.includes('لم يُذكر واجب في المحاضرة'), 'Picker shows the honest no-homework line on the card');
+    assert(picker.includes('handlePersonalize'), 'Picker offers the personalize re-run for evaluations');
+    assert(picker.includes('studentEvaluations'), 'Picker receives the teacher evaluations');
+    assert(!picker.includes('summaryOptions'), 'No title-choice list remains in the picker');
+    assert(!picker.includes('handlePick'), 'No title-pick handler remains');
+    assert(!picker.includes('auto: true'), 'No auto-apply of any Grain title');
+    assert(!picker.includes('onApplyTitle'), 'No title-apply prop remains');
     const modal = read('src/components/LessonControlModal.tsx');
-    assert(modal.includes('handleApplyComposedSummary'), 'Modal has the composed-summary apply handler');
-    assert(modal.includes('mergeGrainSummaryIntoExplanation(prev, formatted)'), 'Modal merges without overwriting teacher text');
-    assert(modal.includes('onApplyComposedSummary={handleApplyComposedSummary}'), 'Modal wires the handler into the picker');
-    assert(
-      modal.includes("if (composed.homeworkAr?.trim() && !lessonNextHomework.trim())"),
-      'Homework fills only when the homework field is still empty'
-    );
+    assert(modal.includes('handleApplyLectureSummary'), 'Modal has the lecture-summary apply handler');
+    assert(modal.includes('applyLectureSummaryToReport(lessonWhatWasTaught, lessonNextHomework, composed)'), 'Modal applies via the pure helper — no merge');
+    assert(modal.includes('onApplyLectureSummary={handleApplyLectureSummary}'), 'Modal wires the handler into the picker');
+    assert(modal.includes('lectureStudentEvaluations'), 'Modal passes the teacher evaluations to the picker');
+    assert(!modal.includes('ReportPresetPicker'), 'No preset picker remains in the report');
+    assert(!modal.includes('mergeGrainSummaryIntoExplanation'), 'No composed-summary merge remains');
+    assert(!modal.includes('dedupeReportText'), 'No dedupe cleanup path remains');
+    assert(!modal.includes('explanationSource'), 'No manual-vs-AI toggle remains');
+    assert(!modal.includes('nextHomeworkCleared'), 'No clear-all state remains');
+    // Recordings library: the draft there feeds the Lernstudio set only.
+    // No approve-to-lesson path may write explanation/homework into the
+    // report from a Grain draft, and no AI call is spent composing a
+    // lecture summary for the library draft.
+    const library = read('src/components/GrainRecordingsLibraryView.tsx');
+    assert(!library.includes('handleApproveDraftToLesson'), 'Library has no approve-to-lesson handler');
+    assert(!library.includes('editedSummaryAr'), 'Library has no editable summary state');
+    assert(library.includes('composeSummary: false'), 'Library draft generation skips lecture-summary composition');
+    const sheet = read('src/components/GrainRecordingDetailsSheet.tsx');
+    assert(!sheet.includes('onApproveDraftToLesson'), 'Details sheet has no save-to-lesson button');
+    assert(!sheet.includes('editedSummaryAr'), 'Details sheet has no editable summary field');
+    assert(!sheet.includes('editedHomeworkText'), 'Details sheet has no editable homework field');
+    assert(sheet.includes('onApproveLernstudioSet'), 'Details sheet keeps the Lernstudio set button');
   }
 
-  console.log(`\nGrain Free Summary Composer Tests Summary: ${passed} passed, ${failed} failed.`);
+  console.log(`\nAI Lecture Summary Tests Summary: ${passed} passed, ${failed} failed.`);
   return { passed, failed, errors };
 }
 

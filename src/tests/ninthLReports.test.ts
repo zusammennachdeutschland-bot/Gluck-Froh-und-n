@@ -173,7 +173,10 @@ assert.equal(
   'L12: the same card with 3 rated skills shows 5 stars'
 );
 
-// --- N9-L13: no fabricated grainMeta on title auto-apply. ---
+// --- N9-L13: no fabricated grainMeta (2026-12-11 rebuild: the title
+// auto-apply path that needed this guard is gone entirely — the picker
+// never writes grainMeta or a lesson title from Grain any more, so there
+// is no meta at all to fabricate). ---
 assert.ok(
   !grainTitlePicker.includes('startTimestamp: new Date().toISOString()'),
   'L13: the picker never fabricates a recording start time'
@@ -183,12 +186,12 @@ assert.ok(
   'L13: the picker never fabricates a 60-minute duration'
 );
 assert.ok(
-  grainTitlePicker.includes('approvedSummary: opt, approvedParentReportSummaryAr: opt } as GrainLessonMetadata'),
-  'L13: with no recording meta the picker persists only the approved summary fields'
+  !grainTitlePicker.includes('approvedSummary: opt'),
+  'L13: the picker never writes an approved summary from a title pick'
 );
 assert.ok(
-  lessonControlModal.includes('...(selectedLesson.grainMeta || lessonGrainMeta || {}),'),
-  'L13: the modal merges the approved summary into existing meta instead of replacing it'
+  !lessonControlModal.includes('...(selectedLesson.grainMeta || lessonGrainMeta || {}),'),
+  'L13: the modal no longer merges an approved summary into grainMeta'
 );
 
 // --- N9-L16: ReportsView KPIs cannot go stale after mark-as-paid. ---

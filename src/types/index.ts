@@ -2013,23 +2013,32 @@ export interface GrainEducationalDraft {
   homework: GrainHomeworkSuggestion[];
   studentFollowUps?: Record<string, GrainStudentFollowUpSuggestion>;
   /**
-   * FREE Grain summary composer (2026-12-11): a short composed summary —
-   * clean title + 2–3 Arabic sentences "what was explained" + homework —
-   * built ONLY from Grain's own summary/transcript material, never invented.
-   * `null` when Grain has no usable summary yet (caller keeps title-only).
-   * `source` records whether Gemini (AI Logic, free tier) composed it or the
-   * deterministic template fallback did.
+   * AI lecture summary (2026-12-11 rebuild): one free Gemini call reads
+   * the WHOLE Grain lecture (full AI summary + full transcript + template
+   * sections) and composes title + Arabic explanation + homework-only-if-
+   * explicitly-assigned. AI-only — no deterministic fallback; any failure
+   * leaves composedSummary null. The teacher reviews the summary card
+   * and applies it with one tap; nothing is ever auto-applied.
+   * `studentEvaluations` (the teacher's own per-student ratings from the
+   * report, when he has entered any) personalizes the wording per
+   * student; participants (solo name vs group "الطلاب") come from the
+   * lesson itself. Only non-null summaries are cached, keyed by
+   * recording + material + participants + evaluations, so a retry after
+   * an AI failure — or after he enters an evaluation — really retries.
    */
   composedSummary?: GrainComposedSummary | null;
-  composedSummarySource?: 'ai' | 'deterministic' | null;
+  composedSummarySource?: 'ai' | null;
 }
 
 /**
- * Short composed lesson summary from a Grain recording (2026-12-11).
+ * AI lecture summary from a Grain recording (2026-12-11 rebuild).
  * Title ≤80 chars; explainedAr is 2–3 short Arabic sentences composed ONLY
- * from Grain's AI summary / transcript fragments; homeworkAr is set ONLY
- * when the lesson explicitly assigned homework, otherwise null (never
- * invented, never a generic "revise the words" suggestion).
+ * from the WHOLE Grain lecture (full AI summary + full transcript +
+ * template sections) plus, when the teacher entered them, his own
+ * per-student evaluations — personalized per student (solo: his name;
+ * group: "الطلاب" + one sentence per evaluated student). homeworkAr is
+ * set ONLY when the lecture explicitly assigned homework, otherwise null
+ * (never invented, never a generic "revise the words" suggestion).
  */
 export interface GrainComposedSummary {
   title: string;

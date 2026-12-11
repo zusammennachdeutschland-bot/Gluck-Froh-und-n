@@ -16,7 +16,9 @@
  *     RETURNS a draft; it never calls any import callback and never writes
  *     a set anywhere. Import happens only via the modal's
  *     handleSaveExtractedDraft after the teacher reviews/edits the draft.
- *  6. Missing App Check config fails gracefully (Arabic, no crash).
+ *  6. Missing App Check config no longer blocks the call (2026-12-11):
+ *     App Check is optional; without a site key the call goes out
+ *     without App Check tokens instead of throwing before the network.
  *  7. General set creation (not grammar-only): a vocab photo with
  *     context { setKind: 'vocab' } yields a vocab draft with items and
  *     NO grammarContent; auto-detect (no setKind) infers vocab from a
@@ -34,9 +36,13 @@ import {
   AiLogicParseError,
   AiLogicQuotaError,
   classifyAiLogicError,
+  ensureAppCheck,
   extractLernstudioSetFromImages,
   getAiModel,
+  getAiTextModel,
   getTodayAiExtractionCount,
+  isAiLogicConfigured,
+  isAppCheckActive,
   type AiExtractionPageInput
 } from '../services/aiLogicService';
 import { validateAndParseLernstudioJson } from '../shared/lernstudioAiUtils';
@@ -294,21 +300,29 @@ export async function runPhotoToSetAiLogicTests(): Promise<{
     assert(caughtEmpty instanceof AiLogicParseError, 'Empty model JSON throws AiLogicParseError');
   }
 
-  // 6. Missing App Check config fails gracefully (Arabic, no crash).
+  // 6. Missing App Check config no longer blocks the call (2026-12-11).
   // In this Node test env no VITE_RECAPTCHA_ENTERPRISE_SITE_KEY exists, so
-  // getAiModel() must throw the typed not-configured error, not crash.
+  // ensureAppCheck() must SKIP App Check instead of throwing: getAiModel()
+  // proceeds past the gate (in this env it then fails only because no
+  // Firebase app was initialised — a test-env artefact, never the
+  // not-configured error the apk-588 modal showed).
   {
+    ensureAppCheck();
+    assert(isAppCheckActive() === false, 'No site key -> App Check skipped, not active');
+    assert(isAiLogicConfigured() === true, 'AI path attemptable without a site key');
     let caught: unknown;
     try {
       getAiModel();
     } catch (e) {
       caught = e;
     }
-    assert(caught instanceof AiLogicNotConfiguredError, 'No site key -> AiLogicNotConfiguredError');
     assert(
-      typeof (caught as Error)?.message === 'string' &&
-        (caught as Error).message.includes('غير مفعّلة'),
-      'Not-configured message is Arabic and explains setup is missing'
+      !(caught instanceof AiLogicNotConfiguredError),
+      'No site key must NOT throw AiLogicNotConfiguredError anymore'
+    );
+    assert(
+      caught !== undefined,
+      'Without a Firebase app initialised getAiModel still throws (test env only)'
     );
   }
 

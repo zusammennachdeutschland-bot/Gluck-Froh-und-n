@@ -63,13 +63,20 @@ const res = applyExtractedLessonContentToLesson(lesson, {
 } as any);
 assert.equal(res.lessonPatch.whatWasTaught, 'Akkusativ und Wortschatz');
 
-// Picker: few short options; existing content shows ready, not waiting.
+// Picker (2026-12-11 rebuild): NO title options any more — the AI lecture
+// summary card is the only Grain text in the report, applied by one tap,
+// never auto-applied. The picker only fetches the recording, fills the
+// recording link, and shows the reviewed summary card.
 const picker = read('src/components/GrainTitlePicker.tsx');
-assert.ok(picker.includes('opts.slice(0, 5)'), 'max 5 title options');
-assert.ok(picker.includes('cleanGrainTitleLine'), 'options cleaned/capped');
-assert.ok(picker.includes("if (existingTitle) setStatus('ready')"), 'existing content not "not ready"');
+assert.ok(!picker.includes('summaryOptions'), 'no title-choice list remains');
+assert.ok(!picker.includes('handlePick'), 'no title-pick handler remains');
+assert.ok(picker.includes('onApplyLectureSummary'), 'one-tap lecture-summary apply');
+assert.ok(picker.includes('لم يُذكر واجب في المحاضرة'), 'honest no-homework line on the card');
+assert.ok(picker.includes('handlePersonalize'), 'personalize re-run for evaluations');
 const modal = read('src/components/LessonControlModal.tsx');
-assert.ok(modal.includes('if (isGrainContentDump(prev)) return summaryTextAr'), 'dump replaced, not appended');
+assert.ok(modal.includes('handleApplyLectureSummary'), 'modal applies the lecture summary');
+assert.ok(!modal.includes('isGrainContentDump'), 'no Grain-dump rewriting on load');
+assert.ok(!modal.includes('ReportPresetPicker'), 'no preset chips in the report');
 
 // WhatsApp direct: file:// -> content:// via FileProvider + grant.
 const plugin = read('android/app/src/main/java/com/glueck/app/WhatsAppDirectSharePlugin.java');

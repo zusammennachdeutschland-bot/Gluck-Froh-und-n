@@ -285,6 +285,11 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   const [audienceMode, setAudienceMode] = useState<HomeworkAudienceMode>('open');
   const [selectedGroupId, setSelectedGroupId] = useState<string>(() => groups[0]?.id || '');
   const [createError, setCreateError] = useState<string | null>(null);
+  // 2026-12-11: local-save failure AFTER the cloud copy exists is not a
+  // lost homework — the share link still works and the record reloads
+  // from the cloud. Show an amber warning and keep the created
+  // assignment visible instead of the blocking red error.
+  const [createWarning, setCreateWarning] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const flowMode: HomeworkFlowMode = 'teacher_then_quiz';
   const [questionTypes, setQuestionTypes] = useState<HomeworkQuestionType[]>(() =>
@@ -502,6 +507,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       setIncludeGrammarStudy(true);
       setVocabSetSearchQuery('');
       setCreateError(null);
+      setCreateWarning(null);
       setVerbGroupSaveSuccess(null);
       setPendingSyncCount(getPendingHomeworkSyncCount());
     }
@@ -1078,6 +1084,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       return;
     }
     setCreateError(null);
+    setCreateWarning(null);
 
     const isGroupMode = audienceMode === 'group';
     const targetGroup = isGroupMode ? groups.find((g) => g.id === selectedGroupId) : undefined;
@@ -1339,7 +1346,20 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         cloudCreatePending: !isCloudSynced
       };
 
-      saveLocalAssignment(finalAssignment, false, { throwOnError: true });
+      try {
+        saveLocalAssignment(finalAssignment, false, { throwOnError: true });
+      } catch (localErr: any) {
+        if (isCloudSynced) {
+          // The homework exists in the cloud and the share link works —
+          // only the on-device cache missed. Warn, don't lose the
+          // creation: the record reloads from the cloud on next open.
+          setCreateWarning(
+            `تم إنشاء الواجب وحفظه في السحابة، لكن لم يُحفظ محلياً على الجهاز: ${String(localErr?.message || 'سبب غير معروف')} الرابط يعمل، وسيظهر الواجب بعد إعادة التحميل من السحابة.`
+          );
+        } else {
+          throw localErr;
+        }
+      }
       window.dispatchEvent(new CustomEvent('glueck-homework-sync-updated'));
       setAssignmentsList((prev) => [
         {
@@ -1828,6 +1848,18 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                       type="button"
                       onClick={() => setCreateError(null)}
                       className="text-rose-500 hover:underline text-[11px] cursor-pointer shrink-0"
+                    >
+                      إغلاق
+                    </button>
+                  </div>
+                )}
+                {createWarning && (
+                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-400 text-xs font-bold flex items-center justify-between gap-2">
+                    <span>⚠️ {createWarning}</span>
+                    <button
+                      type="button"
+                      onClick={() => setCreateWarning(null)}
+                      className="text-amber-600 hover:underline text-[11px] cursor-pointer shrink-0"
                     >
                       إغلاق
                     </button>

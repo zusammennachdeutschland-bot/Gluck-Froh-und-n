@@ -764,4 +764,39 @@ function makeSubmission(overrides: Partial<HomeworkSubmission> = {}): HomeworkSu
   );
 }
 
+// 2026-12-11 (lesson-report AI lecture-summary rebuild): the save stores
+// the fields EXACTLY as written — trimmed, verbatim, no rewrite. The
+// 2026-12-11 homework-mess batch's dedupe-on-save is CANCELLED with that
+// batch: duplication could only be produced by the auto-fill / merge paths,
+// and every one of them is wiped by this rebuild (no auto-fill, no merge,
+// no presets, no library approve-to-lesson), so the save no longer rewrites
+// the teacher's own text. A field that already contains a repeated sentence
+// saves as written — it is his text, and only he edits it.
+{
+  const garbled = resolveSavedReportHomework({
+    nextHomework:
+      'سيتم إرسال ملفه عبر المجموعة، ويتضمن حل تمارين بصيغة PDF. ' +
+      'سيتم إرسال ملفه عبر المجموعة، ويتضمن حل تمارين بصيغة PDF.',
+    whatWasTaught: 'Die Schulfächer\n\nDie Schulfächer',
+    hasAttachedOnlineHomework: false
+  });
+  assert.equal(
+    garbled.homeworkText,
+    'سيتم إرسال ملفه عبر المجموعة، ويتضمن حل تمارين بصيغة PDF. ' +
+      'سيتم إرسال ملفه عبر المجموعة، ويتضمن حل تمارين بصيغة PDF.',
+    'Save stores the homework field verbatim — no dedupe rewrite'
+  );
+  assert.equal(garbled.taughtText, 'Die Schulfächer\n\nDie Schulfächer', 'Save stores the explanation verbatim');
+  assert.equal(garbled.homeworkStatus, 'assigned', 'Non-empty homework still saves as assigned');
+
+  // Clearing the field saves empty — no invented text, status 'none'.
+  const cleared = resolveSavedReportHomework({
+    nextHomework: '',
+    whatWasTaught: 'Die Schulfächer',
+    hasAttachedOnlineHomework: false
+  });
+  assert.equal(cleared.homeworkText, '', 'Cleared homework must save empty');
+  assert.equal(cleared.homeworkStatus, 'none', 'Cleared homework saves as none, not assigned');
+}
+
 console.log('✅ All Lesson-Homework & Reports Integration Tests PASSED!');

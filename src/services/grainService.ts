@@ -47,8 +47,10 @@ import {
 import { LernstudioSet, LernstudioItem, GrammarExercise } from '../types/lernstudio';
 import { normalizeLernstudioSet } from '../shared/grammarEngine';
 import {
-  composeGrainSummary,
-  type GrainComposerGenerateText
+  composeLectureSummary,
+  resolveLectureParticipantNames,
+  type LectureStudentEvaluation,
+  type LectureSummaryGenerateText
 } from './grainSummaryComposer';
 import { auth } from '../shared/firebaseCloudSync';
 import { isAndroidNativePlatform } from '../shared/googleCredentialAuthPlugin';
@@ -6381,20 +6383,52 @@ export function prepareConfirmedGrainLessonAttachment(options: {
   }
 
   const nextGrainMeta: GrainLessonMetadata = {
-    ...(lesson.grainMeta || {
-      recordingId: recording.id,
-      recordingTitle: recording.title,
-      startTimestamp: recording.startDatetime,
-      endTimestamp: recording.endDatetime,
-      durationMinutes: recording.durationMinutes,
-      recordingUrl: newUrl,
-      shareAccessClassification: shareClass,
-      groupId: lesson.groupId || undefined,
-      source: recording.sourcePlatform || 'zoom',
-      matchingStatus: 'confirmed',
-      confirmedLessonId: lesson.id,
-      lastSyncedAt: new Date().toISOString()
-    }),
+    ...(lesson.grainMeta ||
+      (targetSlot === 'recordingLink2'
+        ? {
+            // 2026-12-11 (Teil 1 missing): the old default stamped the
+            // Part-1 fields (recordingId/recordingUrl/...) with the new
+            // recording even for a lone Part 2, so grainMeta.recordingUrl
+            // held the Part-2 URL while recordingLink stayed empty — and
+            // the modal adoption (ext1 = grainMeta.recordingUrl) could
+            // duplicate the Part-2 URL into the Teil-1 input. A lone
+            // Part 2 now seeds only the Part-2 fields; the required
+            // Part-1 fields stay empty (''/0, the codebase's cleared
+            // convention — see the part-1 clearing in
+            // correctGrainRecordingAssignment), never the Part-2 URL.
+            recordingId: '',
+            recordingTitle: '',
+            startTimestamp: '',
+            endTimestamp: '',
+            durationMinutes: 0,
+            recordingUrl: '',
+            recordingIdPart2: recording.id,
+            recordingTitlePart2: recording.title,
+            startTimestampPart2: recording.startDatetime,
+            endTimestampPart2: recording.endDatetime,
+            durationMinutesPart2: recording.durationMinutes,
+            recordingUrlPart2: newUrl,
+            shareAccessClassificationPart2: shareClass,
+            groupId: lesson.groupId || undefined,
+            source: recording.sourcePlatform || 'zoom',
+            matchingStatus: 'confirmed',
+            confirmedLessonId: lesson.id,
+            lastSyncedAt: new Date().toISOString()
+          }
+        : {
+            recordingId: recording.id,
+            recordingTitle: recording.title,
+            startTimestamp: recording.startDatetime,
+            endTimestamp: recording.endDatetime,
+            durationMinutes: recording.durationMinutes,
+            recordingUrl: newUrl,
+            shareAccessClassification: shareClass,
+            groupId: lesson.groupId || undefined,
+            source: recording.sourcePlatform || 'zoom',
+            matchingStatus: 'confirmed',
+            confirmedLessonId: lesson.id,
+            lastSyncedAt: new Date().toISOString()
+          })),
     ...(targetSlot === 'recordingLink'
       ? {
           recordingId: recording.id,
@@ -6782,14 +6816,20 @@ export async function generateEducationalDraftForRecording(
     students?: Student[];
     includeTranscriptAnalysis?: boolean;
     /**
-     * Compose the short free Grain summary (title + Arabic sentences +
-     * homework) into draft.composedSummary. Default true. The composer
-     * never blocks draft generation: any failure leaves composedSummary
-     * null and the caller keeps title-only.
+     * Compose the AI lecture summary into draft.composedSummary. Default
+     * true. The composer never blocks draft generation: any failure
+     * leaves composedSummary null. See the compose block below.
      */
     composeSummary?: boolean;
+    /**
+     * The teacher's own per-student evaluations from the report (when he
+     * has entered any) — they personalize the summary wording per
+     * student. Omitted on a fresh report; the picker re-runs the draft
+     * with them when he taps "personalize" after evaluating.
+     */
+    studentEvaluations?: LectureStudentEvaluation[];
     /** Injected text generator (tests); defaults to the AI Logic call. */
-    generateText?: GrainComposerGenerateText;
+    generateText?: LectureSummaryGenerateText;
   }
 ): Promise<{
   success: boolean;
@@ -6971,44 +7011,54 @@ export async function generateEducationalDraftForRecording(
     studentFollowUps
   };
 
-  // FREE Grain summary composer (2026-12-11): when the draft is backed by
-  // a real AI summary / transcript, compose title + 2–3 Arabic sentences +
-  // homework into draft.composedSummary (AI first, deterministic fallback).
-  // Cached per recording + summary hash — the picker retries this draft
-  // every 2 minutes, and each retry must NOT spend another free AI call.
-  // Any failure leaves composedSummary null; the draft itself still returns
-  // and the caller keeps the title-only behaviour. Never throws.
+  // AI lecture summary (2026-12-11 rebuild): when the draft is backed by
+  // a real AI summary / transcript, ONE free Gemini call reads the WHOLE
+  // lecture — full AI summary + full transcript + template sections —
+  // plus the lesson's participants (solo name vs group "الطلاب") and, when
+  // given, the teacher's own per-student evaluations, and composes title +
+  // Arabic explanation + homework-only-if-explicitly-assigned into
+  // draft.composedSummary. AI-only: any failure leaves composedSummary
+  // null (no synthesised fallback) and the caller retries on its cadence.
+  // Cached per recording + material + participants + evaluations — the
+  // picker retries this draft every 2 minutes, and a cached summary must
+  // NOT spend another free AI call. Null results are NOT cached, so a
+  // retry after an AI failure — or after the teacher enters an evaluation
+  // — really re-runs the AI. Never throws.
   if (options?.composeSummary !== false && isDraftSummaryReady(draft, recording.title)) {
     try {
-      const summaryKey = `${recording.id}::${hashGrainSummarySource(rawAiSummary || transcriptText)}`;
+      const participants = resolveLectureParticipantNames(options?.lesson, options?.students);
+      const evaluations = options?.studentEvaluations || [];
+      const summaryKey = [
+        recording.id,
+        hashGrainSummarySource(rawAiSummary || transcriptText),
+        hashGrainSummarySource(participants.join('|')),
+        hashGrainSummarySource(evaluations.map((e) => `${e.name}:${e.evaluationAr}`).join('|'))
+      ].join('::');
       const cached = composedSummaryCache.get(summaryKey);
       if (cached !== undefined) {
         draft.composedSummary = cached.summary;
         draft.composedSummarySource = cached.source;
       } else {
-        const explicitHomework = homeworkSuggestions.find(
-          (h) => h.assignmentKind === 'explicitly_assigned_in_lesson'
-        );
-        const { summary, source } = await composeGrainSummary(
+        const { summary, source } = await composeLectureSummary(
           {
             title: recording.title,
             aiSummary: rawAiSummary || undefined,
-            transcriptExcerpt: rawAiSummary ? undefined : transcriptText.slice(0, 4000) || undefined,
-            vocabulary: Array.from(vocabMap.values())
-              .map((v) => `${v.article ? `${v.article} ` : ''}${v.german}`.trim())
-              .filter(Boolean),
-            grammarTopics: grammarSuggestions.map((g) => g.topic),
-            explicitHomework: explicitHomework?.description || null
+            transcript: transcriptText || undefined,
+            templateSections,
+            participants,
+            studentEvaluations: evaluations
           },
           { generateText: options?.generateText }
         );
         draft.composedSummary = summary;
         draft.composedSummarySource = source;
-        if (composedSummaryCache.size >= 20) {
-          const oldest = composedSummaryCache.keys().next().value;
-          if (oldest !== undefined) composedSummaryCache.delete(oldest);
+        if (summary) {
+          if (composedSummaryCache.size >= 20) {
+            const oldest = composedSummaryCache.keys().next().value;
+            if (oldest !== undefined) composedSummaryCache.delete(oldest);
+          }
+          composedSummaryCache.set(summaryKey, { summary, source });
         }
-        composedSummaryCache.set(summaryKey, { summary, source });
       }
     } catch {
       draft.composedSummary = null;
@@ -7035,10 +7085,10 @@ function hashGrainSummarySource(text: string): string {
   return `${s.length}:${hash}`;
 }
 
-/** Cache of composed summaries by recording + summary hash (max 20). */
+/** Cache of AI lecture summaries by recording + material + participants + evaluations (max 20). Only non-null summaries are cached. */
 const composedSummaryCache = new Map<
   string,
-  { summary: import('../types').GrainComposedSummary | null; source: 'ai' | 'deterministic' | null }
+  { summary: import('../types').GrainComposedSummary; source: 'ai' }
 >();
 
 /**

@@ -17,12 +17,23 @@
  * Console setup the USER must still do (cannot be done in code):
  *  1. Firebase Console -> project glueck-c8621 -> AI Services -> AI Logic
  *     -> Get started -> provider "Gemini Developer API" (NOT Agent Platform).
- *  2. Enable App Check with a reCAPTCHA Enterprise site key restricted to
+ *  2. (Recommended, NOT required for the call to be attempted) Enable
+ *     App Check with a reCAPTCHA Enterprise site key restricted to
  *     the Vercel domain, and put it in VITE_RECAPTCHA_ENTERPRISE_SITE_KEY.
+ *     For the Android APK that key must come from a GitHub Secret of the
+ *     same name wired into the `vite build` step of build-apk.yml —
+ *     Vercel env vars never reach the APK, so without that wiring the
+ *     APK bundle has no key at all (this was the 2026-12-11 apk-588
+ *     failure: the modal showed "not configured" before any network
+ *     call). App Check is OPTIONAL in code since 2026-12-11: with no
+ *     key the call goes out without App Check tokens and works whenever
+ *     enforcement is off in the console; if enforcement is on, the
+ *     server answers 403 and the modal shows the honest App Check
+ *     error + manual fallback instead of a pre-flight block.
  *  3. Check the project's actual rate limits in AI Studio -> Rate limits.
- * Without step 2 every call fails with 403; without step 1 it fails outright.
- * In both cases the modal shows an honest Arabic message + manual fallback,
- * never a silent failure and never an endless spinner.
+ * Without step 1 calls fail outright. In both failure cases the modal
+ * shows an honest Arabic message + manual fallback, never a silent
+ * failure and never an endless spinner.
  */
 import { getApp } from 'firebase/app';
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
@@ -219,26 +230,58 @@ export function isAiLogicNotConfiguredError(error: unknown): boolean {
 // App Check + AI client
 // ---------------------------------------------------------------------------
 
-let appCheckState: 'idle' | 'done' = 'idle';
+let appCheckState: 'idle' | 'done' | 'skipped' = 'idle';
 
 /** True when a reCAPTCHA Enterprise site key is configured (no throw). */
-export function isAiLogicConfigured(): boolean {
+export function isAppCheckConfigured(): boolean {
   return Boolean(readRecaptchaSiteKey());
+}
+
+/**
+ * True when App Check was actually initialised in this session (a site
+ * key was present and initializeAppCheck succeeded). AI calls attach
+ * limited-use App Check tokens only in this case.
+ */
+export function isAppCheckActive(): boolean {
+  return appCheckState === 'done';
+}
+
+/**
+ * True when the free-tier AI path can be attempted. Since 2026-12-11
+ * App Check is optional: the AI call works without a site key whenever
+ * enforcement is off in the Firebase Console, so this is true even
+ * with no key configured. (Kept name/signature: the payment-detection
+ * service and others gate their AI attempt on it.)
+ */
+export function isAiLogicConfigured(): boolean {
+  return true;
 }
 
 /**
  * Initialise App Check once, lazily, before the first AI call.
  * The site key comes ONLY from env (VITE_RECAPTCHA_ENTERPRISE_SITE_KEY) —
- * never hardcoded. Without a key we throw AiLogicNotConfiguredError so the
- * UI can show a clear Arabic message instead of crashing.
+ * never hardcoded.
+ *
+ * Since 2026-12-11 a missing key is NOT an error: App Check is skipped
+ * (state 'skipped') and the AI call goes out without App Check tokens.
+ * The old behaviour threw AiLogicNotConfiguredError here, which made
+ * every APK build fail before any network call — because the APK build
+ * never injects the Vercel-only env var, so the key was always absent
+ * in the APK even though it exists in Vercel. If the console enforces
+ * App Check, the server answers 403 and the caller surfaces the honest
+ * App Check error + manual fallback; if enforcement is off, the call
+ * just works.
  * In DEV, a VITE_APPCHECK_DEBUG_TOKEN (if set) is registered as the
  * Firebase App Check debug token — localhost only, never in production.
  */
 export function ensureAppCheck(): void {
-  if (appCheckState === 'done') return;
+  if (appCheckState === 'done' || appCheckState === 'skipped') return;
   const siteKey = readRecaptchaSiteKey();
   if (!siteKey) {
-    throw new AiLogicNotConfiguredError();
+    // No key (e.g. APK build without the GitHub Secret wired in):
+    // proceed without App Check instead of failing before the call.
+    appCheckState = 'skipped';
+    return;
   }
   try {
     if (isDevMode()) {
@@ -339,13 +382,14 @@ const LERNSTUDIO_SET_RESPONSE_SCHEMA = Schema.object({
 
 /**
  * Returns a GenerativeModel backed by Firebase AI Logic (Gemini Developer
- * API backend, limited-use App Check tokens). No API key is involved.
+ * API backend, limited-use App Check tokens when App Check was
+ * initialised, plain call otherwise). No API key is involved.
  */
 export function getAiModel(modelId: string = resolveAiLogicModelId()): GenerativeModel {
   ensureAppCheck();
   const ai = getAI(getApp(), {
     backend: new GoogleAIBackend(),
-    useLimitedUseAppCheckTokens: true
+    ...(isAppCheckActive() ? { useLimitedUseAppCheckTokens: true } : {})
   });
   return getGenerativeModel(ai, {
     model: modelId,
@@ -367,7 +411,7 @@ export function getAiTextModel(modelId: string = resolveAiLogicModelId()): Gener
   ensureAppCheck();
   const ai = getAI(getApp(), {
     backend: new GoogleAIBackend(),
-    useLimitedUseAppCheckTokens: true
+    ...(isAppCheckActive() ? { useLimitedUseAppCheckTokens: true } : {})
   });
   return getGenerativeModel(ai, {
     model: modelId,

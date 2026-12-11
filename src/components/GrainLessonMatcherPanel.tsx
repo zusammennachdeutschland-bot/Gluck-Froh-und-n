@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  RefreshCw, CheckCircle2, AlertTriangle, ExternalLink, Sparkles,
+  RefreshCw, AlertTriangle, ExternalLink, Sparkles,
   Check, X, BookOpen, ShieldCheck, Link2, Layers, ChevronDown, ChevronUp, Edit3, Copy
 } from 'lucide-react';
 import {
@@ -27,8 +27,7 @@ import {
   applyExtractedLessonContentToLesson,
   saveTeacherEditedGrainLessonContent,
   acceptPendingUpdatedLessonExtraction,
-  detectGrainTwoPartRecordingPairs,
-  cleanGrainTitleLine
+  detectGrainTwoPartRecordingPairs
 } from '../services/grainService';
 import { storage } from '../services/storageService';
 import { detectMeetingLinkPlatform } from '../utils/groupPlatformUtils';
@@ -48,11 +47,6 @@ interface GrainLessonMatcherPanelProps {
     updatedGrainMeta: GrainLessonMetadata;
     targetLessonId: string;
   }) => void;
-  onApplyApprovedEducationalSummary: (params: {
-    summaryTextAr: string;
-    updatedGrainMeta: GrainLessonMetadata;
-  }) => void;
-  onApplyApprovedHomework: (homeworkText: string) => void;
   onUpdateLesson?: (lessonId: string, patch: Partial<Lesson>) => void;
   _t: (ar: string, en: string, de?: string) => string;
   triggerToast?: (msg: string) => void;
@@ -68,8 +62,6 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
   lessonZoomMeetingLink,
   grainMeta,
   onApplyConfirmedMatch,
-  onApplyApprovedEducationalSummary,
-  onApplyApprovedHomework,
   onUpdateLesson,
   _t,
   triggerToast
@@ -111,34 +103,15 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
   const [editUebungenText, setEditUebungenText] = useState('');
   const [editOffenePunkteText, setEditOffenePunkteText] = useState('');
 
-  // Educational Draft Review state (Sections 10 & 12)
+  // Educational Draft Review state (Sections 10 & 12) — Lernstudio draft
+  // only. The summary/homework approve paths into the lesson report were
+  // removed 2026-12-11 (Abdo re-scope): the draft's regex-derived text was
+  // the wrong text in the report. Explanation/homework now come only from
+  // the AI lecture summary card in the report, or from Abdo writing them.
   const [analyzingRecordingId, setAnalyzingRecordingId] = useState<string | null>(null);
   const [activeDraft, setActiveDraft] = useState<GrainEducationalDraft | null>(null);
-  const [editableSummaryAr, setEditableSummaryAr] = useState('');
-  const [editableParentSummaryAr, setEditableParentSummaryAr] = useState('');
-  const [editableHomeworkText, setEditableHomeworkText] = useState('');
   const [editableLernstudioTitle, setEditableLernstudioTitle] = useState('');
   const [lernstudioSavedIds, setLernstudioSavedIds] = useState<Record<string, boolean>>({});
-
-  const summaryOptions = useMemo(() => {
-    if (!activeDraft) return [];
-    const opts: string[] = [];
-    const push = (raw?: string) => { const c = cleanGrainTitleLine(raw); if (c && !opts.includes(c) && !/[„“”"]/.test(c)) opts.push(c); };
-    push(activeDraft.mainLearningObjectives[0]);
-    push(selectedLesson.title);
-    if (activeDraft.grammar[0]) {
-      push(`شرح وتطبيق قاعدة: ${activeDraft.grammar[0].topic}`);
-    }
-    if (activeDraft.vocabulary.length > 0) {
-      push(`شرح المفردات والتطبيقات اللغوية الجديدة (${activeDraft.vocabulary.length} كلمات)`);
-    }
-    const rawClean = activeDraft.whatWasCoveredAr
-      .replace(/^ملخص مقترح من Grain.*?[:\-]\s*/i, '')
-      .split(/[.!?\n]/)[0]
-      ?.trim();
-    if (rawClean && rawClean.length > 5) push(rawClean);
-    return opts.slice(0, 4);
-  }, [activeDraft, selectedLesson.title]);
 
   // Hydrate cached recordings & connection status
   useEffect(() => {
@@ -443,7 +416,11 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
       const res = await generateEducationalDraftForRecording(rec, {
         lesson: selectedLesson,
         students,
-        includeTranscriptAnalysis: true
+        includeTranscriptAnalysis: true,
+        // The panel's draft feeds the Lernstudio set only — it never
+        // composes a lecture summary (that lives in the report card),
+        // so no free AI call is spent here.
+        composeSummary: false
       });
       if (!res.success || !res.draft) {
         setErrorMessage(
@@ -457,11 +434,6 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
         return;
       }
       setActiveDraft(res.draft);
-      const defaultTitle = cleanGrainTitleLine(res.draft.mainLearningObjectives[0]) || cleanGrainTitleLine(selectedLesson.title) || 'درس اللغة الألمانية';
-      setEditableSummaryAr(defaultTitle);
-      setEditableParentSummaryAr(defaultTitle);
-      const firstHw = res.draft.homework[0]?.description || '';
-      setEditableHomeworkText(firstHw);
       setEditableLernstudioTitle(
         `Grain Draft: ${selectedLesson.title || rec.title} (${selectedLesson.date})`
       );
@@ -476,59 +448,6 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
       );
     } finally {
       setAnalyzingRecordingId(null);
-    }
-  };
-
-  const handleApproveSummaryToLesson = () => {
-    if (!activeDraft) return;
-    // X-P2-4: a bare https://grain.com link is not evidence. Only a real
-    // Grain recording URL counts as a confirmed match; with no real link the
-    // match stays unconfirmed and recordingUrl stays empty.
-    const realRecordingUrl = isGrainRecordingUrl(lessonRecordingLink)
-      ? lessonRecordingLink.trim()
-      : '';
-    const baseMeta: GrainLessonMetadata = grainMeta || {
-      recordingId: activeDraft.recordingId,
-      recordingTitle: selectedLesson.title || 'Grain Recording',
-      startTimestamp: new Date().toISOString(),
-      durationMinutes: selectedLesson.durationMinutes || 60,
-      recordingUrl: realRecordingUrl,
-      source: 'zoom',
-      matchingStatus: realRecordingUrl ? 'confirmed' : 'unconfirmed',
-      confirmedLessonId: selectedLesson.id,
-      lastSyncedAt: new Date().toISOString()
-    };
-    const updatedMeta: GrainLessonMetadata = {
-      ...baseMeta,
-      approvedSummary: editableSummaryAr.trim(),
-      approvedParentReportSummaryAr: editableParentSummaryAr.trim()
-    };
-    onApplyApprovedEducationalSummary({
-      summaryTextAr: editableSummaryAr.trim(),
-      updatedGrainMeta: updatedMeta
-    });
-    if (triggerToast) {
-      triggerToast(
-        _t(
-          'تم اعتماد الملخص وإضافته إلى ملاحظات الحصة',
-          'Approved summary and applied to lesson notes',
-          'Zusammenfassung bestätigt und übernommen'
-        )
-      );
-    }
-  };
-
-  const handleApproveHomeworkToLesson = () => {
-    if (!editableHomeworkText.trim()) return;
-    onApplyApprovedHomework(editableHomeworkText.trim());
-    if (triggerToast) {
-      triggerToast(
-        _t(
-          'تم اعتماد الواجب المقترح وإضافته إلى الحصة',
-          'Approved homework suggestion and applied to lesson',
-          'Hausaufgabe bestätigt und übernommen'
-        )
-      );
     }
   };
 
@@ -1335,9 +1254,9 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
                   <Sparkles className="w-4 h-4 text-primary" />
                   <h5 className="text-xs font-bold text-text-main">
                     {_t(
-                      'مراجعة واعتماد مسودة Grain لتقرير ولي الأمر والواجب و Lernstudio (بإشراف المعلم فقط)',
-                      'Teacher Review & Approval: Parent Report, Homework & Lernstudio Draft',
-                      'Lehrkraft-Prüfung: Elternbericht, Hausaufgabe & Lernstudio-Entwurf'
+                      'مراجعة مسودة Grain لمجموعة Lernstudio (بإشراف المعلم فقط)',
+                      'Teacher Review: Grain Draft for Lernstudio Set',
+                      'Lehrkraft-Prüfung: Grain-Entwurf für Lernstudio'
                     )}
                   </h5>
                 </div>
@@ -1350,117 +1269,16 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
                 </button>
               </div>
 
-              {/* 1. Lesson Summary & Parent Report Draft (Single sentence / title with options) */}
-              <div className="space-y-2">
-                <label className="text-xs font-bold text-text-main flex items-center justify-between">
-                  <span>
-                    {_t(
-                      '1. عنوان أو جملة واحدة مختصرة لتقرير ولي الأمر (اختر أو اكتب):',
-                      '1. Concise Title or Single Sentence for Parent Report (Select or type):',
-                      '1. Kurzer Titel / Einzelsatz für Elternbericht:'
-                    )}
-                  </span>
-                </label>
-
-                {summaryOptions.length > 0 && (
-                  <div className="space-y-1">
-                    <span className="text-[11px] text-text-muted">
-                      {_t('اختر أحد العناوين/الجمل المقترحة:', 'Choose from suggested title/sentence options:')}
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {summaryOptions.map((opt, idx) => (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => {
-                            setEditableSummaryAr(opt);
-                            setEditableParentSummaryAr(opt);
-                          }}
-                          className={`text-[11px] px-2.5 py-1.5 rounded-xl border transition-all cursor-pointer font-medium text-start ${
-                            editableSummaryAr === opt
-                              ? 'bg-primary text-primary-fg border-primary shadow-xs'
-                              : 'bg-surface hover:bg-surface-hover text-text-main border-surface-border'
-                          }`}
-                        >
-                          {opt}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <input
-                  type="text"
-                  value={editableSummaryAr}
-                  onChange={(e) => {
-                    setEditableSummaryAr(e.target.value);
-                    setEditableParentSummaryAr(e.target.value);
-                  }}
-                  placeholder={_t('اكتب جملة واحدة أو عنواناً مختصراً...', 'Type a single sentence or concise title...')}
-                  className="w-full min-h-[38px] px-3 py-2 rounded-xl border border-surface-border bg-surface-hover text-xs text-text-main font-medium"
-                />
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={handleApproveSummaryToLesson}
-                    className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-[11px] font-bold cursor-pointer transition-colors"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>
-                      {_t(
-                        'اعتماد الملخص لتقرير ولي الأمر',
-                        'Approve Summary for Parent Report',
-                        'Für Elternbericht bestätigen'
-                      )}
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              {/* 2. Homework Suggestions */}
-              <div className="space-y-1.5 pt-2.5 border-t border-surface-border">
-                <div className="flex items-center justify-between flex-wrap gap-1">
-                  <span className="text-xs font-bold text-text-main">
-                    {_t('2. الواجب المقترح:', '2. Suggested Homework:', '2. Vorgeschlagene Hausaufgabe:')}
-                  </span>
-                  {activeDraft.homework[0] && (
-                    <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                      {activeDraft.homework[0].assignmentKind === 'explicitly_assigned_in_lesson'
-                        ? _t('تم ذكره صراحة في الحصة', 'Explicitly assigned in lesson', 'Im Unterricht erwähnt')
-                        : _t('تدريب مقترح من الذكاء الاصطناعي', 'AI-suggested practice', 'KI-Übungsvorschlag')}
-                    </span>
-                  )}
-                </div>
-                <input
-                  type="text"
-                  value={editableHomeworkText}
-                  onChange={(e) => setEditableHomeworkText(e.target.value)}
-                  className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-surface-border bg-surface-hover text-xs text-text-main"
-                />
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={handleApproveHomeworkToLesson}
-                    className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-[11px] font-bold cursor-pointer transition-colors"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>
-                      {_t('اعتماد كواجب للحصة', 'Approve as Lesson Homework', 'Als Hausaufgabe übernehmen')}
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              {/* 3. Extracted German Vocabulary & Grammar Preview + Lernstudio Draft Save */}
+              {/* Extracted German Vocabulary & Grammar Preview + Lernstudio Draft Save */}
               <div className="space-y-1.5 pt-2.5 border-t border-surface-border">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-text-main flex items-center gap-1.5">
                     <BookOpen className="w-3.5 h-3.5 text-primary" />
                     <span>
                       {_t(
-                        `3. مسودة Lernstudio (${activeDraft.vocabulary.length} كلمات · ${activeDraft.grammar.length} قواعد)`,
-                        `3. Lernstudio Draft (${activeDraft.vocabulary.length} Vocab · ${activeDraft.grammar.length} Grammar)`,
-                        `3. Lernstudio-Entwurf (${activeDraft.vocabulary.length} Vokabeln · ${activeDraft.grammar.length} Grammatik)`
+                        `مسودة Lernstudio (${activeDraft.vocabulary.length} كلمات · ${activeDraft.grammar.length} قواعد)`,
+                        `Lernstudio Draft (${activeDraft.vocabulary.length} Vocab · ${activeDraft.grammar.length} Grammar)`,
+                        `Lernstudio-Entwurf (${activeDraft.vocabulary.length} Vokabeln · ${activeDraft.grammar.length} Grammatik)`
                       )}
                     </span>
                   </span>

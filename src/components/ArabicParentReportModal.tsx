@@ -31,7 +31,6 @@ import {
   resolveStudentPersonalOnlineHomeworkResult
 } from '../utils/lessonHomeworkLinkUtils';
 import {
-  sanitizeGrainSummaryForParentReport,
   isGrainRecordingUrl,
   normalizeZoomMeetingUrl,
   classifyGrainRecordingShareAccess,
@@ -39,7 +38,6 @@ import {
   sortLessonsNewestFirst,
   buildMultiLessonParentReportData
 } from '../services/grainService';
-import { mergeGrainSummaryIntoExplanation } from '../utils/grainSummaryInsert';
 import {
   loadRecordingMirrors,
   resolveMirrorPrimaryProvider,
@@ -482,59 +480,13 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   const [reportStyle, setReportStyle] = useState<'egyptian' | 'standard' | 'concise' | 'student'>('egyptian');
   const [styleSeed, setStyleSeed] = useState<number>(0);
 
-  // Rule 4: Teacher review & approval for Grain summary before including in parent report
-  const rawGrainCandidateSummary =
-    lesson.grainMeta?.approvedParentReportSummaryAr ||
-    lesson.grainMeta?.approvedSummary ||
-    lesson.report?.grainMeta?.approvedParentReportSummaryAr ||
-    lesson.report?.grainMeta?.approvedSummary ||
-    '';
-
-  const sanitizedGrainSummaryCandidate = useMemo(() => {
-    if (!rawGrainCandidateSummary) return '';
-    return sanitizeGrainSummaryForParentReport({
-      rawSummaryText: rawGrainCandidateSummary,
-      targetStudent: activeStudent,
-      allGroupStudents,
-      language: reportLanguage === 'de' ? 'de' : reportLanguage === 'en' ? 'en' : 'ar'
-    });
-  }, [rawGrainCandidateSummary, activeStudent, allGroupStudents, reportLanguage]);
-
-  const [grainDraftSummaryText, setGrainDraftSummaryText] = useState<string>(sanitizedGrainSummaryCandidate);
-  const [grainSummaryApprovedForReport, setGrainSummaryApprovedForReport] = useState<boolean>(false);
-  const [grainSummaryDismissed, setGrainSummaryDismissed] = useState<boolean>(false);
-
-  useEffect(() => {
-    setGrainDraftSummaryText(sanitizedGrainSummaryCandidate);
-    setGrainSummaryApprovedForReport(false);
-  }, [sanitizedGrainSummaryCandidate, activeStudent?.id]);
-
-  // A4 (= B5): Grain AI summary → 'what was explained' field.
-  // The Grain summary for THIS lesson comes from the existing Grain plumbing on
-  // the lesson itself — no new fetching: the teacher-approved summary first
-  // (already sanitized above), then the AI-extracted summary of the recording
-  // (Arabic, else German). The one-tap button below only shows when one exists.
-  const rawGrainExtractedSummary = useMemo(() => {
-    const meta = lesson.grainMeta || lesson.report?.grainMeta;
-    const extracted = meta?.extractedLessonContent;
-    return (
-      extracted?.formattedSummaryAr ||
-      extracted?.formattedLessonSummaryDe ||
-      ''
-    ).trim();
-  }, [lesson.grainMeta, lesson.report?.grainMeta]);
-
-  const sanitizedGrainExtractedSummary = useMemo(() => {
-    if (!rawGrainExtractedSummary) return '';
-    return sanitizeGrainSummaryForParentReport({
-      rawSummaryText: rawGrainExtractedSummary,
-      targetStudent: activeStudent,
-      allGroupStudents,
-      language: reportLanguage === 'de' ? 'de' : reportLanguage === 'en' ? 'en' : 'ar'
-    });
-  }, [rawGrainExtractedSummary, activeStudent, allGroupStudents, reportLanguage]);
-
-  const grainExplanationSummary = sanitizedGrainSummaryCandidate || sanitizedGrainExtractedSummary;
+  // 2026-12-11 rebuild: no Grain text is injected into the parent report
+  // any more. The old suggestion row inserted the teacher-approved Grain
+  // summary (written by the removed title picker) or the regex-extracted
+  // lesson summary into the message and into "ما تم شرحه" — the same
+  // wrong-text source Abdo re-scoped away. The parent message now uses
+  // only what is in the lesson report: his own text, or the reviewed AI
+  // lecture summary he applied there.
 
   // Local editable copy of the report — declared before first use (TS2448:
   // explanationFieldText below reads it during render).
@@ -567,15 +519,6 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     }
   };
 
-  const handleInsertGrainSummaryIntoExplanation = () => {
-    if (!grainExplanationSummary) return;
-    const merged = mergeGrainSummaryIntoExplanation(explanationFieldText, grainExplanationSummary);
-    if (merged.action === 'unchanged') return;
-    persistExplanationField(merged.text);
-    // Let the preview regenerate from the updated field (same as switching
-    // report style / re-rolling the phrasing, which also reset manual edits).
-    setIsManualEdited(false);
-  };
   const [recordingLink, setRecordingLink] = useState<string>(
     lesson.report?.recordingLink || lesson.recordingLink || lesson.grainMeta?.recordingUrl || ''
   );
@@ -3268,69 +3211,13 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
             )}
           </div>
 
-          {/* Rule 4: Grain summary draft — one row only (redesign removal
-              #10): summary text + confirm ✓ / dismiss ✕. Editing happens in
-              the "what was explained" field below. Once approved it is
-              inserted into the message and the row disappears. */}
-          {sanitizedGrainSummaryCandidate && !grainSummaryDismissed && !grainSummaryApprovedForReport && (
-            <div className="p-2.5 sm:p-3 rounded-xl bg-purple-50/50 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-800/60 flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-purple-600 shrink-0" />
-              <span className="text-xs font-bold text-text-main flex-1 min-w-0 truncate" title={grainDraftSummaryText}>
-                {grainDraftSummaryText}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  const cleanApproved = sanitizeGrainSummaryForParentReport({
-                    rawSummaryText: grainDraftSummaryText,
-                    targetStudent: activeStudent,
-                    allGroupStudents,
-                    language: reportLanguage === 'de' ? 'de' : reportLanguage === 'en' ? 'en' : 'ar'
-                  });
-                  setGrainDraftSummaryText(cleanApproved);
-                  setGrainSummaryApprovedForReport(true);
-                  setFinalGeneratedText((prev) =>
-                    prev.includes(cleanApproved) ? prev : `${prev.trim()}\n\n📌 ${cleanApproved}`
-                  );
-                  setIsManualEdited(true);
-                }}
-                className="w-11 h-11 rounded-xl bg-purple-600 hover:bg-purple-700 text-white flex items-center justify-center cursor-pointer shrink-0"
-                title={_t('اعتماد وإدراج في التقرير', 'Approve & Insert into Report', 'Bestätigen & einfügen')}
-              >
-                <Check className="w-5 h-5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setGrainSummaryDismissed(true)}
-                className="w-11 h-11 rounded-xl bg-surface hover:bg-rose-50 text-slate-600 hover:text-rose-600 border border-surface-border flex items-center justify-center cursor-pointer shrink-0"
-                title={_t('تجاهل', 'Dismiss', 'Verwerfen')}
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-          )}
-
-          {/* A4 (= B5): 'What was explained' field + one-tap Grain summary insert */}
+          {/* 'What was explained' field — manual text from the lesson report only (2026-12-11 rebuild: no Grain insert). */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between flex-wrap gap-1.5">
               <label className="text-xs font-black text-text-main flex items-center gap-1.5">
                 <BookOpen className="w-4 h-4 text-primary" />
                 <span>{_t('ما تم شرحه', 'What was explained', 'Was durchgenommen wurde')}</span>
               </label>
-              {grainExplanationSummary && (
-                <button
-                  type="button"
-                  onClick={handleInsertGrainSummaryIntoExplanation}
-                  className="w-11 h-11 rounded-xl bg-surface border border-surface-border text-primary hover:bg-primary-soft flex items-center justify-center cursor-pointer shrink-0"
-                  title={_t(
-                    'إدراج ملخص Grain للتسجيل في حقل "ما تم شرحه" (يملأ الحقل إن كان فارغاً، أو يُلحق الملخص بنصه الحالي دون مسح ما كتبته)',
-                    'Insert the Grain recording summary into "What was explained" (fills the field when empty, appends to your text otherwise)',
-                    'Grain-Zusammenfassung in „Was durchgenommen wurde“ einfügen (füllt das Feld oder hängt an)'
-                  )}
-                >
-                  <Sparkles className="w-5 h-5" />
-                </button>
-              )}
             </div>
             <textarea
               value={explanationFieldText}

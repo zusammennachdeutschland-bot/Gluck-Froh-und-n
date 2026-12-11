@@ -477,6 +477,17 @@ export interface SmsReader {
 
 const SmsReaderPlugin = registerPlugin<any>('SmsReader');
 
+// Native wiring (2026-12-11, apk-590 bug): SmsReaderPlugin is a LOCAL
+// plugin, not an npm package, so Capacitor's capacitor.plugins.json
+// auto-load never sees it — it MUST be registered in MainActivity
+// (registerPlugin(SmsReaderPlugin.class)). Without that line the plugin
+// is never instantiated and every call below throws Unimplemented,
+// which these catch blocks turn into { granted: false } — so the scan
+// reports "permission not granted" and the Android dialog never
+// appears, exactly the apk-590 symptom. See
+// src/tests/paymentSmsPermission20261211.test.ts, which pins the
+// registration so this can never silently regress again.
+
 function parseSmsPermissionResult(res: any): { granted: boolean } {
   const granted = res?.sms === 'granted' || res?.granted === true;
   return { granted };

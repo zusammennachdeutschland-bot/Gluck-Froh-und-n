@@ -59,9 +59,10 @@ async function runGrainMatchEvidenceTests(): Promise<void> {
     'a real Grain recording page URL must still be accepted'
   );
 
-  // 2. GrainTitlePicker: picking a title with undefined grainMeta must never
-  //    store 'https://grain.com' as recordingUrl — the fallback meta must
-  //    leave the URL empty and the match unconfirmed.
+  // 2. GrainTitlePicker (2026-12-11 rebuild): the title-pick path is gone
+  //    entirely — the picker never writes grainMeta or a lesson title from
+  //    Grain any more, so there is no meta at all to mis-mark as confirmed
+  //    or unconfirmed, and no fabricated start time anywhere.
   const pickerSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'src/components/GrainTitlePicker.tsx'),
     'utf8'
@@ -70,22 +71,24 @@ async function runGrainMatchEvidenceTests(): Promise<void> {
     !pickerSrc.includes("'https://grain.com'"),
     "GrainTitlePicker must not contain a 'https://grain.com' fallback URL anywhere"
   );
-  // N9-L13: the fabricated fallback meta is gone entirely — with no
-  // recording evidence the picker persists ONLY the approved summary
-  // fields (merged into existing meta by the caller), so there is no
-  // meta at all to mis-mark as confirmed or unconfirmed.
   assert.ok(
     !pickerSrc.includes('startTimestamp: new Date().toISOString()'),
     'GrainTitlePicker must never fabricate a recording start time'
   );
   assert.ok(
-    pickerSrc.includes('approvedSummary: opt, approvedParentReportSummaryAr: opt } as GrainLessonMetadata'),
-    'GrainTitlePicker persists only the approved summary fields when no recording meta exists'
+    !pickerSrc.includes('approvedSummary: opt'),
+    'GrainTitlePicker never writes an approved summary from a title pick'
+  );
+  assert.ok(
+    pickerSrc.includes('onApplyLectureSummary'),
+    'GrainTitlePicker only applies the reviewed lecture summary, on tap'
   );
 
-  // 3. GrainLessonMatcherPanel: approving a summary with no real recording
-  //    link must never store 'https://grain.com' either — only a validated
-  //    Grain recording URL may be stored, and only then as confirmed.
+  // 3. GrainLessonMatcherPanel (2026-12-11 rebuild): the summary/homework
+  //    approve paths into the lesson report are gone — the panel never
+  //    writes an approved summary or a recording URL from a draft approval
+  //    any more, so the no-evidence fabrication risk in that path is gone
+  //    with it. It still validates recording links where it stores them.
   const panelSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'src/components/GrainLessonMatcherPanel.tsx'),
     'utf8'
@@ -95,12 +98,16 @@ async function runGrainMatchEvidenceTests(): Promise<void> {
     "GrainLessonMatcherPanel must not fall back to 'https://grain.com' for recordingUrl"
   );
   assert.ok(
-    panelSrc.includes("matchingStatus: realRecordingUrl ? 'confirmed' : 'unconfirmed'"),
-    'GrainLessonMatcherPanel must confirm only when a real recording URL exists'
+    !panelSrc.includes('onApplyApprovedEducationalSummary'),
+    'GrainLessonMatcherPanel no longer approves summaries into the report'
   );
   assert.ok(
-    panelSrc.includes('isGrainRecordingUrl(lessonRecordingLink)'),
-    'GrainLessonMatcherPanel must validate the recording link before storing it'
+    !panelSrc.includes('onApplyApprovedHomework'),
+    'GrainLessonMatcherPanel no longer approves homework into the report'
+  );
+  assert.ok(
+    panelSrc.includes('isGrainRecordingUrl(lessonZoomMeetingLink)'),
+    'GrainLessonMatcherPanel must validate the meeting link before displaying it as a Zoom link (P2-16 guard)'
   );
 
   // 4. Sanitizer round-trip: an unconfirmed meta with a real recording URL
