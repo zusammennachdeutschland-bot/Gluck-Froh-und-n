@@ -599,16 +599,17 @@ service cloud.firestore {
     // Student Submissions (Strictly readable/deletable only by owning teacher.
     // Direct client create is DENIED entirely: submissions are written ONLY by the
     // server (Admin SDK) through POST /api/homework/submit, which re-grades every
-    // response server-side. Any direct client write is a grade-forgery attempt.)
+    // response server-side. Any direct client write is a grade-forgery attempt.
+    // N9-C7: the client `allow update` rule is REMOVED as well — no live client
+    // code updates submissions (writes go through POST /api/homework/submit,
+    // including in-progress updates and the legacy backfill; deletes go via
+    // REST). The old update rule only required isValidHomeworkSubmission +
+    // owner match, so it still let a client rewrite score / assignmentId on
+    // an existing submission. Server-only writes now match the comment above.
+    // NOTE: this file is NOT pushed by agents — publish it via the Firebase
+    // console (or give Abdo the whole rules to paste) after merging.
     match /homework_submissions/{submissionId} {
       allow get, list: if isSignedIn() && existing().ownerUid == request.auth.uid;
-
-      allow update: if isSignedIn()
-        && isValidId(submissionId)
-        && isValidHomeworkSubmission(incoming())
-        && incoming().id == submissionId
-        && existing().ownerUid == request.auth.uid
-        && incoming().ownerUid == existing().ownerUid;
 
       allow delete: if isSignedIn()
         && isValidId(submissionId)

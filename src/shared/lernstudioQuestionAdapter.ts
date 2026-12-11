@@ -591,6 +591,11 @@ export function buildDynamicQuestionPool(
     if (set.customExercises && set.customExercises.length > 0 && modeFilter !== 'grammar') {
       set.customExercises.forEach((ex, idx) => {
         if (grammarIdsSeen.has(ex.id)) return;
+        // N9-S8: an exercise with options but an empty correct answer is
+        // unwinnable — every choice maps to `isCorrect: false`. Grammar
+        // exercises are already filtered by getGrammarLessonExercises, but
+        // these non-grammar custom exercises were not.
+        if (String(ex.correctAnswer || '').trim() === '') return;
         let options = ex.options;
         if ((!options || options.length === 0) && ex.correctAnswer) {
           const words = ex.correctAnswer.split(' ').filter(Boolean);
@@ -612,6 +617,9 @@ export function buildDynamicQuestionPool(
   } else if (set.customExercises && set.customExercises.length > 0 && modeFilter !== 'article') {
     // Legacy customExercises handling for vocab/verb sets
     set.customExercises.forEach((ex, idx) => {
+      // N9-S8: see above — an answer-less exercise can never be answered
+      // correctly, so it must not enter the pool.
+      if (String(ex.correctAnswer || '').trim() === '') return;
       let options = ex.options;
       if ((!options || options.length === 0) && ex.correctAnswer) {
         const words = ex.correctAnswer.split(' ').filter(Boolean);

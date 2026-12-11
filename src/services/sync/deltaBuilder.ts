@@ -28,6 +28,72 @@ function isUnmodifiedBuiltinCurriculumSet(entityKey: string, record: any): boole
   return !record.originRevision && !record.updatedByDeviceId && !record.createdByTeacherName && !record.deleted;
 }
 
+export interface RecordSendabilityInput {
+  /** Entity collection key (for the unmodified-builtin-curriculum skip). */
+  entityKey?: string;
+  watermarkTable: PeerWatermarkTable;
+  targetPeerId: string;
+  /** Falls back to 'unknown' when the record has no originDeviceId. */
+  localDeviceId?: string;
+  peerLastSynced?: number;
+  forceFull?: boolean;
+  forceIncludeIds?: Set<string>;
+}
+
+/**
+ * N9-S9: the SINGLE sendability predicate shared by buildOutboundDelta and
+ * calculatePendingOutbox, so the two can never disagree about a record.
+ * Before this, the outbox used its own rule — and `parseRecordTimestampMs
+ * (record) || Date.now()` made a record with no originRevision and no
+ * timestamp look newly-updated forever (`originRev === 0 && timeNewer`
+ * always true), so it showed as permanently "pending" after every
+ * successful sync while the delta builder never sent it (it matched none
+ * of revHigher / timeNewer / initialPeerTransfer / isRecentTombstone).
+ *
+ * Two changes close the trap:
+ * 1. First contact sends every record (not just stamped ones), so a legacy
+ *    record that lost all stamps still reaches a new peer once.
+ * 2. The outbox below uses this same predicate, so an unsendable record is
+ *    never listed as pending.
+ * Write-time stamping already exists (trackLocalMutation stamps updatedAt
+ * + originRevision on every mutation), so a fully unstamped record can only
+ * come from a legacy import — this is defense-in-depth for those.
+ */
+export function isRecordSendableToPeer(
+  record: any,
+  input: RecordSendabilityInput
+): boolean {
+  if (!record || !record.id) return false;
+  if (input.entityKey && isUnmodifiedBuiltinCurriculumSet(input.entityKey, record)) {
+    return false;
+  }
+  // M1: a record the peer explicitly deferred must be re-sent even when the
+  // per-origin watermark already passed its revision.
+  if (input.forceIncludeIds?.has(record.id)) return true;
+  if (input.forceFull) return true;
+
+  const originId = record.originDeviceId || input.localDeviceId || 'unknown';
+  const recordTimeMs = parseRecordTimestampMs(record);
+  const originRev = record.originRevision || (recordTimeMs > 0 ? 1 : 0);
+  const peerLastSynced = input.peerLastSynced || 0;
+  const seenRevision = input.watermarkTable[input.targetPeerId]?.[originId] || 0;
+
+  // Multi-layer change detection to prevent missed sync:
+  // 1. Revision is higher than last seen watermark for origin
+  const revHigher = originRev > seenRevision;
+  // 2. Or record was updated after peer's last known sync timestamp (with 3-sec clock skew tolerance)
+  const timeNewer = peerLastSynced > 0 && recordTimeMs > (peerLastSynced - 3000);
+  // 3. Or peer has never synced yet — first contact sends everything,
+  //    including legacy records that lost all stamps (N9-S9).
+  const initialPeerTransfer = peerLastSynced === 0;
+  // 4. Or tombstone / cancellation modified recently
+  const isRecentTombstone =
+    (record.deleted || (record as any).status === 'cancelled') &&
+    (peerLastSynced === 0 || recordTimeMs > (peerLastSynced - 60000));
+
+  return revHigher || timeNewer || initialPeerTransfer || isRecentTombstone;
+}
+
 export function buildOutboundDelta(
   targetPeerId: string,
   watermarkTable: PeerWatermarkTable,
@@ -58,29 +124,17 @@ export function buildOutboundDelta(
 
     const filteredItems = items.filter((record) => {
       if (!record || !record.id) return false;
-      if (isUnmodifiedBuiltinCurriculumSet(key, record)) return false;
-      // M1: a record the peer explicitly deferred must be re-sent even
-      // when the per-origin watermark already passed its revision.
-      if (options?.forceIncludeIds?.has(record.id)) return true;
-      if (isForceFull) return true;
-
-      const originId = record.originDeviceId || localDevice.id || 'unknown';
-      const recordTimeMs = parseRecordTimestampMs(record);
-      const originRev = record.originRevision || (recordTimeMs > 0 ? 1 : 0);
-      const seenRevision = watermarkTable[targetPeerId]?.[originId] || 0;
-      
-      // Multi-layer change detection to prevent missed sync:
-      // 1. Revision is higher than last seen watermark for origin
-      const revHigher = originRev > seenRevision;
-      // 2. Or record was updated after peer's last known sync timestamp (with 3-sec clock skew tolerance)
-      const timeNewer = peerLastSynced > 0 && recordTimeMs > (peerLastSynced - 3000);
-      // 3. Or peer has never synced yet and record has valid content/timestamp
-      const initialPeerTransfer = peerLastSynced === 0 && (originRev > 0 || recordTimeMs > 0);
-      // 4. Or tombstone / cancellation modified recently
-      const isRecentTombstone = (record.deleted || (record as any).status === 'cancelled') && 
-        (peerLastSynced === 0 || recordTimeMs > (peerLastSynced - 60000));
-
-      return revHigher || timeNewer || initialPeerTransfer || isRecentTombstone;
+      // N9-S9: sendability is decided by the shared predicate (same rule
+      // the outbox uses), not a local copy of it.
+      return isRecordSendableToPeer(record, {
+        entityKey: key,
+        watermarkTable,
+        targetPeerId,
+        localDeviceId: localDevice.id,
+        peerLastSynced,
+        forceFull: isForceFull,
+        forceIncludeIds: options?.forceIncludeIds
+      });
     });
 
     if (filteredItems.length > 0) {
@@ -350,21 +404,28 @@ export function calculatePendingOutbox(
       if (!record || !record.id) continue;
       if (isUnmodifiedBuiltinCurriculumSet(entityType, record)) continue;
 
-      const originId = record.originDeviceId || 'unknown';
       const originRev = record.originRevision || 0;
       const updatedAt = parseRecordTimestampMs(record) || Date.now();
 
-      // Check if ANY paired peer has not seen this revision
+      // Check if ANY paired peer has not seen this revision.
+      // N9-S9: use the SAME sendability predicate as buildOutboundDelta —
+      // the old local rule (`originRev === 0 && timeNewer` with the
+      // Date.now() fallback above) listed a fully unstamped record as
+      // pending forever even though the delta builder never sent it.
       let isUnsynced = false;
       if (activePeers.length === 0) {
         // If no paired peers yet, any local change with revision > 0 is pending
         isUnsynced = originRev > 0;
       } else {
-        isUnsynced = activePeers.some(peer => {
-          const peerSeen = watermarkTable[peer.deviceId]?.[originId] || 0;
-          const timeNewer = (peer.lastSyncedTimestamp || 0) > 0 && updatedAt > ((peer.lastSyncedTimestamp || 0) - 3000);
-          return originRev > peerSeen || (originRev === 0 && timeNewer);
-        });
+        isUnsynced = activePeers.some((peer) =>
+          isRecordSendableToPeer(record, {
+            entityKey: entityType,
+            watermarkTable,
+            targetPeerId: peer.deviceId,
+            localDeviceId: 'unknown',
+            peerLastSynced: peer.lastSyncedTimestamp || 0
+          })
+        );
       }
 
       if (isUnsynced) {

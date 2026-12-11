@@ -107,6 +107,65 @@ export interface TemplateQuestion {
   choices: TemplateChoice[];
 }
 
+/**
+ * N9-S1: pure vocab-question builder for the 'de_to_ar' / 'audio' / fallback
+ * path. A question whose choice list has fewer than 2 entries is dropped:
+ * with a 1-item pool `getDistractorChoices` returns only the target, so the
+ * single choice is always correct and the question is a free point towards
+ * the >=60% victory rule. Dropping it here (instead of counting it) keeps
+ * accuracy / `passed` honest no matter which entry point built the session.
+ * Exported so the rule is unit-testable without a React harness.
+ */
+export function buildVocabTemplateQuestions(
+  set: LernstudioSet,
+  language: string,
+  questionType: string,
+  targetCount: number,
+  sessionSeed: number | string
+): TemplateQuestion[] {
+  // Items with no real meaning are excluded: their adapted `translation`
+  // falls back to the German word, so the correct choice would repeat the
+  // German prompt verbatim (2026-12-08 audit, TicTacToe giveaway class).
+  const deck = getSetVocabularyItems(set, language, targetCount, sessionSeed).filter(
+    (item) => getVocabPromptText(item, language)
+  );
+  const distractorPool = getSetVocabularyItems(set, language, undefined, sessionSeed).filter(
+    (item) => getVocabPromptText(item, language)
+  );
+
+  return deck
+    .map((item, idx) => {
+      // S7-59: target + 3 distractors = 4 options, matching the dynamic
+      // pool questions (was 5 options here, 4 there).
+      const choiceItems = getDistractorChoices(
+        item,
+        distractorPool.length >= deck.length ? distractorPool : deck,
+        3,
+        createSeededRandom(`${sessionSeed}-q${idx}`)
+      );
+      return {
+        id: item.id,
+        prompt: item.german,
+        subPrompt:
+          questionType === 'audio'
+            ? language === 'ar'
+              ? 'استمع ثم اختر الترجمة الصحيحة'
+              : 'Listen & choose'
+            : undefined,
+        speakText: item.german,
+        emoji: item.emoji,
+        article: item.article,
+        choices: choiceItems.map((c) => ({
+          id: c.id,
+          label: getVocabPromptText(c, language),
+          emoji: c.emoji,
+          isCorrect: c.id === item.id
+        }))
+      };
+    })
+    .filter((q) => q.choices.length >= 2);
+}
+
 export function useTemplateGameSession(
   gameMode: LernstudioGameMode,
   set: LernstudioSet,
@@ -150,7 +209,15 @@ export function useTemplateGameSession(
       const pool = buildDynamicQuestionPool(set, language, {
         questionModeFilter: questionType as GameQuestionModeFilter,
         seed: `${sessionSeed}-${questionType}`
-      }).filter((q) => Array.isArray(q.options) && q.options.length >= 2);
+        // N9-S8: drop questions with no correct answer — with
+        // `correctAnswer === ''` every choice maps to `isCorrect: false`
+        // and the question can never be answered correctly.
+      }).filter(
+        (q) =>
+          Array.isArray(q.options) &&
+          q.options.length >= 2 &&
+          String(q.correctAnswer || '').trim() !== ''
+      );
 
       if (pool.length > 0) {
         const rng = createSeededRandom(`${sessionSeed}-select`);
@@ -203,41 +270,10 @@ export function useTemplateGameSession(
       }
     }
 
-    // Default vocab mode ('de_to_ar' / 'audio' / fallback). Items with no
-    // real meaning are excluded: their adapted `translation` falls back
-    // to the German word, so the correct choice would repeat the German
-    // prompt verbatim (2026-12-08 audit, TicTacToe giveaway class).
-    const deck = getSetVocabularyItems(set, language, targetCount, sessionSeed).filter(
-      (item) => getVocabPromptText(item, language)
-    );
-    const distractorPool = getSetVocabularyItems(set, language, undefined, sessionSeed).filter(
-      (item) => getVocabPromptText(item, language)
-    );
-
-    return deck.map((item, idx) => {
-      // S7-59: target + 3 distractors = 4 options, matching the dynamic
-      // pool questions (was 5 options here, 4 there).
-      const choiceItems = getDistractorChoices(
-        item,
-        distractorPool.length >= deck.length ? distractorPool : deck,
-        3,
-        createSeededRandom(`${sessionSeed}-q${idx}`)
-      );
-      return {
-        id: item.id,
-        prompt: item.german,
-        subPrompt: questionType === 'audio' ? (language === 'ar' ? 'استمع ثم اختر الترجمة الصحيحة' : 'Listen & choose') : undefined,
-        speakText: item.german,
-        emoji: item.emoji,
-        article: item.article,
-        choices: choiceItems.map((c) => ({
-          id: c.id,
-          label: getVocabPromptText(c, language),
-          emoji: c.emoji,
-          isCorrect: c.id === item.id
-        }))
-      };
-    });
+    // Default vocab mode ('de_to_ar' / 'audio' / fallback) — see
+    // buildVocabTemplateQuestions below (N9-S1: 1-choice questions are
+    // dropped so they can never feed accuracy / `passed`).
+    return buildVocabTemplateQuestions(set, language, questionType, targetCount, sessionSeed);
   }, [set, language, gameConfig?.questionType, gameConfig?.questionCount, sessionSeed]);
 
   const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);

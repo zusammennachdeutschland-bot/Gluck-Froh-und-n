@@ -33,6 +33,7 @@ import {
   listAuthoritativeSubmissions,
   listAuthoritativeSubmissionsPage,
   saveAuthoritativeSubmission,
+  recordDuplicateAttemptConflict,
   deleteAuthoritativeSubmissionsForStudent,
   getAuthoritativePublishedSet,
   listAuthoritativePublishedSets,
@@ -457,7 +458,30 @@ async function listServerSubmissions(ownerUid: string, assignmentId?: string | n
 }
 
 async function saveServerSubmission(sub: any, targetHw: any): Promise<{ submission: any; isIdempotentRetry?: boolean }> {
-  return await saveAuthoritativeSubmission(sub, targetHw);
+  try {
+    return await saveAuthoritativeSubmission(sub, targetHw);
+  } catch (err: any) {
+    // N9-F4: a duplicate-attempt rejection is teacher-visible evidence —
+    // someone may have filed a completed homework under this child's name
+    // and locked the real child out of that attempt. Record the conflict
+    // (fire-and-forget; logging never fails the submission response) so
+    // get_homework_status can surface it with the conflicting id.
+    if (err?.code === 'DUPLICATE_ATTEMPT') {
+      recordDuplicateAttemptConflict({
+        ownerUid: String(targetHw?.ownerUid || sub?.ownerUid || ''),
+        assignmentId: String(targetHw?.id || sub?.assignmentId || ''),
+        assignmentTitle: String(targetHw?.title || sub?.assignmentTitle || ''),
+        studentId: sub?.studentId ? String(sub.studentId) : undefined,
+        participantId: sub?.participantId ? String(sub.participantId) : undefined,
+        studentName: String(sub?.studentName || ''),
+        attemptNumber: Number(sub?.attemptNumber || 1),
+        conflictingSubmissionId: String(err?.conflictingSubmissionId || ''),
+        conflictingCompletedAt: String(err?.conflictingCompletedAt || ''),
+        rejectedScore: typeof sub?.scorePercentage === 'number' ? sub.scorePercentage : undefined
+      }).catch(() => {});
+    }
+    throw err;
+  }
 }
 
 // 1. Health check
@@ -1480,7 +1504,13 @@ app.all('/api/homework/submissions', async (req, res) => {
     } catch (err: any) {
       return res.status(err?.status || 500).json({
         success: false,
-        error: err?.message || 'Failed to persist submission to database'
+        error: err?.message || 'Failed to persist submission to database',
+        // N9-F4: name the submission that already holds this attempt, so
+        // the caller (and the teacher, via the conflict record) can tell
+        // the child which submission blocks them instead of a bare 409.
+        ...(err?.code === 'DUPLICATE_ATTEMPT' && err?.conflictingSubmissionId
+          ? { code: 'DUPLICATE_ATTEMPT', conflictingSubmissionId: err.conflictingSubmissionId }
+          : {})
       });
     }
   }
@@ -2802,9 +2832,17 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       if (!tgKey || tgKey === 'name:') continue;
       const tgSnap = await getAuthoritativeFirestore().collection('telegram_channels').doc(tgKey).get();
       if (!tgSnap.exists) continue;
+      // N9-F13: the slug key is a legacy fallback for channels created
+      // before groupId docs existed. Once the groupId doc is FOUND, never
+      // fall through to the slug — two groups can share a slug
+      // (case/punctuation), and the slug doc could serve another group's
+      // private channel link. The slug is tried only when no groupId is
+      // known, or when the groupId doc is missing entirely.
+      const isGroupIdDoc = groupId !== '' && tgKey === groupId;
       const tgData: any = tgSnap.data() || {};
       const tgLink = sanitizePortalHttpUrl(tgData?.families?.[tgStudentId]?.inviteLink);
       if (tgLink) { dto.telegramInviteLink = tgLink; break; }
+      if (isGroupIdDoc) break;
     }
   } catch (err) {
     console.warn('Parent portal telegram invite lookup failed:', err);
@@ -3636,6 +3674,53 @@ app.post('/api/homework/check-answer', async (req, res) => {
   });
 });
 
+/**
+ * N9-F14: server-side time spent for a homework submission. The client's
+ * timeSpentSeconds is never taken on trust — a student could claim 1s for
+ * a full homework. The value is DERIVED from the startedAt→completedAt
+ * window (bounded below by the 1s/5s floor and above by a 4h sanity
+ * maximum); the client value is ignored whenever the window is usable.
+ * Only when the window itself is unusable (garbage/missing times) does
+ * the client value survive, capped at the same 4h maximum — and without
+ * either, the per-question estimate (4s/question) is the fallback.
+ * Floors: 1s in-progress, 5s completed. Pure — unit-tested in
+ * src/tests/ninthFHomeworkCloud.test.ts.
+ */
+export function computeServerSubmissionTimeSpent(args: {
+  isInProgress: boolean;
+  hasExplicitTimeSpent: boolean;
+  clientTimeSpentSeconds: number;
+  startMs: number;
+  endMs: number;
+  totalQuestions: number;
+}): { timeSpentSeconds: number; wasClamped: boolean } {
+  const MAX_ATTEMPT_SECONDS = 4 * 60 * 60;
+  const minSeconds = args.isInProgress ? 1 : 5;
+  const windowSeconds =
+    Number.isFinite(args.startMs) && Number.isFinite(args.endMs) && args.endMs >= args.startMs
+      ? Math.round((args.endMs - args.startMs) / 1000)
+      : NaN;
+  const clientSeconds =
+    args.hasExplicitTimeSpent && Number.isFinite(args.clientTimeSpentSeconds)
+      ? Math.round(args.clientTimeSpentSeconds)
+      : NaN;
+  if (Number.isFinite(windowSeconds) && windowSeconds >= 0) {
+    const derived = Math.max(minSeconds, Math.min(windowSeconds, MAX_ATTEMPT_SECONDS));
+    return { timeSpentSeconds: derived, wasClamped: Number.isFinite(clientSeconds) && clientSeconds !== derived };
+  }
+  // No usable window: fall back to the client value capped at the sane
+  // maximum, else the per-question estimate.
+  const fallbackWindowSeconds = Math.max(0, Math.round((args.totalQuestions || 0) * 4));
+  if (Number.isFinite(clientSeconds)) {
+    const capped = Math.max(minSeconds, Math.min(clientSeconds, MAX_ATTEMPT_SECONDS));
+    return { timeSpentSeconds: capped, wasClamped: capped !== clientSeconds };
+  }
+  return {
+    timeSpentSeconds: Math.max(minSeconds, Math.min(fallbackWindowSeconds, MAX_ATTEMPT_SECONDS)),
+    wasClamped: false
+  };
+}
+
 app.post('/api/homework/submit', async (req, res) => {
   const rawBody = req.body || {};
   const body =
@@ -3740,9 +3825,16 @@ app.post('/api/homework/submit', async (req, res) => {
   const effectiveCompletedAt = isInProgress ? '' : (hasExplicitCompletedAt ? String(body.completedAt).trim() : nowIso);
   const startMs = hasExplicitStartedAt ? new Date(body.startedAt).getTime() : Date.now() - totalQ * 4000;
   const endMs = !isInProgress && hasExplicitCompletedAt ? new Date(effectiveCompletedAt).getTime() : Date.now();
-  const timeSpentSeconds = hasExplicitTimeSpent
-    ? Math.max(isInProgress ? 1 : 5, Math.round(body.timeSpentSeconds))
-    : Math.max(isInProgress ? 1 : 5, Math.round((endMs - startMs) / 1000));
+  // N9-F14: never trust the client's timeSpentSeconds on its own — see
+  // computeServerSubmissionTimeSpent (window-bounded, 4h-capped).
+  const { timeSpentSeconds, wasClamped: timeSpentWasClamped } = computeServerSubmissionTimeSpent({
+    isInProgress,
+    hasExplicitTimeSpent,
+    clientTimeSpentSeconds: hasExplicitTimeSpent ? Math.round(body.timeSpentSeconds) : NaN,
+    startMs,
+    endMs,
+    totalQuestions: totalQ
+  });
   const resolvedOwnerUid = hwOwnerUid || bodyOwnerUid || undefined;
 
   // Rewards are computed ONLY from the server-verified responses: the client's
@@ -3783,7 +3875,7 @@ app.post('/api/homework/submit', async (req, res) => {
     responses: verifiedResponses,
     _serverDefaultedStartedAt: !hasExplicitStartedAt,
     _serverDefaultedCompletedAt: !isInProgress && !hasExplicitCompletedAt,
-    _serverComputedTimeSpent: !hasExplicitTimeSpent
+    _serverComputedTimeSpent: !hasExplicitTimeSpent || timeSpentWasClamped
   };
 
   try {
@@ -3796,7 +3888,13 @@ app.post('/api/homework/submit', async (req, res) => {
   } catch (err: any) {
     return res.status(err?.status || 500).json({
       success: false,
-      error: err?.message || 'Failed to persist submission to database'
+      error: err?.message || 'Failed to persist submission to database',
+      // N9-F4: name the submission that already holds this attempt, so
+      // the player (and the teacher, via the conflict record) can tell
+      // the child which submission blocks them instead of a bare 409.
+      ...(err?.code === 'DUPLICATE_ATTEMPT' && err?.conflictingSubmissionId
+        ? { code: 'DUPLICATE_ATTEMPT', conflictingSubmissionId: err.conflictingSubmissionId }
+        : {})
     });
   }
 });

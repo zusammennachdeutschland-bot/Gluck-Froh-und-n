@@ -658,7 +658,15 @@ export function buildParentPortalSnapshotForStudent(
       ).filter((c) => c.studentId === student.id);
       if (dueCycles.length > 0) {
         hasDueCycle = true;
-        dueCyclePaidSum = dueCycles.reduce((sum, c) => sum + (Number(c.amountPaid) || 0), 0);
+        // N9-F10: sum paid amounts only over the CURRENT group's due
+        // cycles — old-group historical cycles (due_hist_*) priced the
+        // old group, not this cycle, while cycleTotal below is the
+        // current cycle's price. With no current group known, keep the
+        // old (unfiltered) sum.
+        const currentGroupId = group?.id || student.groupId || '';
+        dueCyclePaidSum = dueCycles
+          .filter((c) => !currentGroupId || c.groupId === currentGroupId)
+          .reduce((sum, c) => sum + (Number(c.amountPaid) || 0), 0);
         cycleAmount = dueCycles.reduce((sum, c) => sum + (c.amountDue || 0), 0);
         paymentStatus = dueCycles.some((c) => (c.amountPaid || 0) > 0)
           ? 'partial'
@@ -775,7 +783,10 @@ export function buildParentPortalSnapshotForStudent(
   if (cyclePricing && cyclePricing.cycleLength > 1 && (cyclePricing.amountDue || 0) > 0) {
     cycleTotal = cyclePricing.amountDue;
     cyclePaid = hasDueCycle
-      ? Math.max(0, dueCyclePaidSum)
+      // N9-F10: never show more paid than the current cycle costs — the
+      // paid amounts of several due cycles can otherwise exceed one
+      // cycle's total and read as nonsense to a parent.
+      ? Math.min(cycleTotal, Math.max(0, dueCyclePaidSum))
       : currentCycleFullyPaid
         ? cycleTotal
         : 0;
@@ -978,14 +989,19 @@ export function buildParentPortalSnapshotForStudent(
   // no last payment (or a stale one). The two sources are deduped per
   // lesson: a lesson covered by a Finance payment record is represented
   // once, by that record (whole amount, payment date); report details are
-  // used only for lessons no record covers. lastPayment stays history[0]
-  // so history and lastPayment always agree (Idea 4 consistency).
+  // used only for lessons no record covers. lastPayment is the newest
+  // FULLY-paid entry of the whole merged list (A8 + N9-F9) — it can sit
+  // beyond the 5 shown history entries when those are all partials.
   // A8 (sixth-pass 2026-12-07): partial records join the history, but
   // they are NOT "last payment" entries — lastPayment is the newest
   // FULLY-paid entry (a partial's own date/amount must never read as
   // "last payment"). Report-derived entries carry no status and count
   // as paid, as before.
   const paymentHistory: ParentPortalPaymentHistoryEntry[] = [];
+  // N9-F9: the newest FULLY-paid entry from the PRE-CAP merged list —
+  // the newest 5 history entries can all be partials while an older
+  // fully-paid entry exists, and lastPayment must still find it.
+  let newestFullyPaidEntry: { date: string; amount: number } | null = null;
   {
     const coveredLessonIds = new Set<string>();
     const recordEntries: ParentPortalPaymentHistoryEntry[] = [];
@@ -1040,16 +1056,21 @@ export function buildParentPortalSnapshotForStudent(
     const merged = [...recordEntries, ...reportEntries].sort((a, b) =>
       a.date < b.date ? 1 : a.date > b.date ? -1 : 0
     );
+    // N9-F9: capture the newest fully-paid entry BEFORE the 5-entry cap
+    // below — paymentHistory alone can no longer answer this.
+    if (!newestFullyPaidEntry) {
+      const full = merged.find((e) => e.status !== 'partial');
+      if (full) newestFullyPaidEntry = { date: full.date, amount: full.amount };
+    }
     paymentHistory.push(...merged.slice(0, 5));
   }
   // lastPayment stays {date, amount} only — the record ids live on the
   // history entries, not on lastPayment (the parent DTO copies it as-is).
   // A8: the newest FULLY-paid entry, not history[0] — history[0] may
   // now be a partial record, which must never read as "last payment".
-  const lastPayment: { date: string; amount: number } | null = (() => {
-    const full = paymentHistory.find((e) => e.status !== 'partial');
-    return full ? { date: full.date, amount: full.amount } : null;
-  })();
+  // N9-F9: from the pre-cap merged list (newestFullyPaidEntry above) —
+  // the capped 5-entry history can be all partials.
+  const lastPayment: { date: string; amount: number } | null = newestFullyPaidEntry;
 
   // --- Homework completion: last 10 countable reported lessons.
   // F-P2-6: a lesson the student was ABSENT from is not countable at

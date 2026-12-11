@@ -38,6 +38,11 @@ assert.equal(
 assert.equal(isGameStartDisabled(0), true, 'start button disabled at exactly 0');
 
 // --- non-empty sets still start ---
+// N9-S1 (2026-12-11): the old pin `isGameStartDisabled(1) === false` was the
+// bug — a 1-word vocab set started with a single (always-correct) choice
+// and auto-won. Vocab sets now need >= 4 playable items (target + 3
+// distractors); grammar/verb question types keep a 1-item minimum because
+// their questions carry their own option lists.
 const wordSet = makeSet({
   id: 'custom_tiere',
   title: 'الحيوانات',
@@ -49,11 +54,18 @@ const wordSet = makeSet({
 assert.equal(playablePoolCountFor(wordSet), 2, 'two-word set has playablePoolCount 2');
 assert.equal(
   isGameStartDisabled(playablePoolCountFor(wordSet)),
-  false,
-  'start button enabled when the set has playable items'
+  true,
+  'N9-S1: start button disabled for a 2-word vocab set (needs 4 for real choices)'
 );
-assert.equal(isGameStartDisabled(1), false, 'start button enabled at 1 playable item');
+assert.equal(isGameStartDisabled(1), true, 'N9-S1: start button disabled at 1 playable item');
+assert.equal(isGameStartDisabled(3), true, 'N9-S1: start button disabled at 3 playable items');
+assert.equal(isGameStartDisabled(4), false, 'N9-S1: start button enabled at 4 playable items');
 assert.equal(isGameStartDisabled(40), false, 'start button enabled at 40 playable items');
+assert.equal(
+  isGameStartDisabled(1, 1),
+  false,
+  'N9-S1: 1-item minimum still allows grammar/verb question types'
+);
 
 // --- grammar-only set with exercises is playable, not blocked ---
 const grammarSet = makeSet({

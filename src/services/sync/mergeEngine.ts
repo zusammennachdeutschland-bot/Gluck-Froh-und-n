@@ -378,6 +378,104 @@ export function stampFieldTimestamps<T extends Record<string, any>>(
   };
 }
 
+function isIdKeyedArray(val: unknown): val is Array<Record<string, any> & { id: string }> {
+  return (
+    Array.isArray(val) &&
+    val.every((it) => isPlainObject(it) && typeof it.id === 'string' && it.id.length > 0)
+  );
+}
+
+/**
+ * N9-S4: per-item merge for two versions of the same id-keyed array item
+ * (e.g. one word of a Lernstudio set). The winner's values stand, except a
+ * field the winner left empty is rescued from the loser, and — when a base
+ * is available — a field only the loser changed is taken from the loser.
+ */
+function mergeIdKeyedArrayItem(
+  primary: Record<string, any>,
+  secondary: Record<string, any>,
+  base: Record<string, any> | undefined
+): Record<string, any> {
+  if (isDeepValueEqual(primary, secondary)) return primary;
+  const merged: Record<string, any> = { ...secondary, ...primary };
+  const keys = new Set<string>([...Object.keys(primary), ...Object.keys(secondary)]);
+  for (const key of keys) {
+    if (METADATA_KEYS.has(key)) continue;
+    if (base && isPlainObject(base)) {
+      const baseVal = base[key];
+      const primaryChanged = !isDeepValueEqual(primary[key], baseVal);
+      const secondaryChanged = !isDeepValueEqual(secondary[key], baseVal);
+      if (secondaryChanged && !primaryChanged) merged[key] = secondary[key];
+    } else {
+      const pVal = primary[key];
+      const sVal = secondary[key];
+      if (
+        (pVal === undefined || pVal === null || pVal === '') &&
+        sVal !== undefined &&
+        sVal !== null &&
+        sVal !== ''
+      ) {
+        merged[key] = sVal;
+      }
+    }
+  }
+  return merged;
+}
+
+/**
+ * N9-S4: union merge for id-keyed arrays (a Lernstudio set's `items`, its
+ * `customExercises`, ...). The winner's order stands; an item present on
+ * only one side is kept (appended), so adding a word on the phone while
+ * fixing a word on the tablet no longer discards one device's whole word
+ * list — the old whole-array last-write-wins. When a base is available, an
+ * item the winner deleted (in base, absent from the winner, unchanged on
+ * the loser) stays deleted instead of resurrecting. Without a base the
+ * union keeps the loser's items: a silent drop is worse than a possible
+ * resurrected delete, mirroring the settings array-union precedent (S7-47).
+ * Exported for tests.
+ */
+export function mergeIdKeyedArrays<T extends { id: string }>(
+  localArr: T[],
+  incomingArr: T[],
+  winner: 'local' | 'remote',
+  baseArr?: T[]
+): { merged: T[]; changed: boolean } {
+  const primary = (winner === 'remote' ? incomingArr : localArr) as Record<string, any>[];
+  const secondary = (winner === 'remote' ? localArr : incomingArr) as Record<string, any>[];
+  const baseById = new Map<string, Record<string, any>>();
+  for (const it of Array.isArray(baseArr) ? baseArr : []) {
+    if (it && typeof it.id === 'string') baseById.set(it.id, it as Record<string, any>);
+  }
+  const secondaryById = new Map<string, Record<string, any>>();
+  for (const it of secondary) {
+    if (it && typeof it.id === 'string') secondaryById.set(it.id, it);
+  }
+
+  const result: Record<string, any>[] = [];
+  const seen = new Set<string>();
+  for (const item of primary) {
+    if (!item || typeof item.id !== 'string') {
+      result.push(item);
+      continue;
+    }
+    seen.add(item.id);
+    const other = secondaryById.get(item.id);
+    result.push(
+      other ? mergeIdKeyedArrayItem(item, other, baseById.get(item.id)) : item
+    );
+  }
+  for (const item of secondary) {
+    if (!item || typeof item.id !== 'string' || seen.has(item.id)) continue;
+    const base = baseById.get(item.id);
+    // Winner deleted it (in base, absent from winner, unchanged on loser).
+    if (base && !primary.some((p) => p && p.id === item.id) && isDeepValueEqual(item, base)) {
+      continue;
+    }
+    result.push(item);
+  }
+  return { merged: result as T[], changed: !isDeepValueEqual(result, primary) };
+}
+
 export function mergeConcurrentEntityFields<T extends SyncableRecord>(
   localItem: T,
   incomingItem: T,
@@ -418,6 +516,21 @@ export function mergeConcurrentEntityFields<T extends SyncableRecord>(
 
     if (isDeepValueEqual(localVal, incomingVal)) {
       result[key] = primary[key] !== undefined ? primary[key] : secondary[key];
+      continue;
+    }
+
+    // N9-S4: id-keyed arrays merge by item id BEFORE the per-field
+    // timestamp shortcut — `items` is stamped as a single key, so the
+    // shortcut would otherwise let the newer whole array win and silently
+    // drop the other device's words.
+    if (isIdKeyedArray(localVal) && isIdKeyedArray(incomingVal)) {
+      const baseArr =
+        effectiveBase && Array.isArray(effectiveBase[key])
+          ? (effectiveBase[key] as { id: string }[])
+          : undefined;
+      const arrMerge = mergeIdKeyedArrays(localVal, incomingVal, winner, baseArr);
+      result[key] = arrMerge.merged;
+      if (arrMerge.changed) usedFieldMerge = true;
       continue;
     }
 

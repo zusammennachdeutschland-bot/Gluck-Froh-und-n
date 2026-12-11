@@ -1582,7 +1582,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                               ? _t('محفوظ — أدخل للاستبدال', 'Saved — enter to replace')
                               : 'Zoom Account ID'
                           }
-                          className="w-full min-h-[40px] px-3 rounded-xl bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
+                          className="w-full min-h-[44px] px-3 rounded-xl bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
                       <div>
@@ -1600,7 +1600,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                               ? _t('محفوظ — أدخل للاستبدال', 'Saved — enter to replace')
                               : 'Zoom Client ID'
                           }
-                          className="w-full min-h-[40px] px-3 rounded-xl bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
+                          className="w-full min-h-[44px] px-3 rounded-xl bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
                       <div>
@@ -1618,7 +1618,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                               ? _t('محفوظ مشفر — أدخل للاستبدال', 'Encrypted in vault — enter to replace')
                               : 'Zoom Client Secret'
                           }
-                          className="w-full min-h-[40px] px-3 rounded-xl bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
+                          className="w-full min-h-[44px] px-3 rounded-xl bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
                     </div>
@@ -1632,7 +1632,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                           !clientIdInput.trim() ||
                           !clientSecretInput.trim()
                         }
-                        className="min-h-[40px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        className="min-h-[44px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
                         <ShieldCheck className="w-3.5 h-3.5" />
                         <span>
@@ -1648,7 +1648,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                             type="button"
                             onClick={handleTestConnection}
                             disabled={isTesting}
-                            className="min-h-[40px] px-3 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            className="min-h-[44px] px-3 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                           >
                             <RefreshCw className={`w-3.5 h-3.5 ${isTesting ? 'animate-spin' : ''}`} />
                             <span>{_t('اختبار', 'Test')}</span>
@@ -1658,7 +1658,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                             type="button"
                             onClick={handleDisconnect}
                             disabled={isDisconnecting}
-                            className="min-h-[40px] px-3 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            className="min-h-[44px] px-3 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span>{_t('فصل', 'Disconnect')}</span>
@@ -1699,7 +1699,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     type="button"
                     disabled={!meta.connected || isDisablingWaitingRoom}
                     onClick={handleDisableWaitingRoomAll}
-                    className="w-full min-h-[40px] px-3 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-muted hover:text-text-main text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    className="w-full min-h-[44px] px-3 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-muted hover:text-text-main text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     <ShieldOff className={`w-3.5 h-3.5 shrink-0 ${isDisablingWaitingRoom ? 'animate-pulse' : ''}`} />
                     <span>
@@ -1916,7 +1916,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
               type="button"
               data-testid="copy-all-meetings-ai-btn"
               onClick={handleOpenAiExportModal}
-              className="min-h-[42px] px-4 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[44px] px-4 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Copy className="w-3.5 h-3.5 shrink-0 text-primary" />
               <span>{_t('نسخ كل بيانات الاجتماعات للـ AI', 'Copy All Meeting Data for AI')}</span>
@@ -1943,7 +1943,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={_t('ابحث باسم المجموعة أو الموعد...', 'Search group or session...')}
-                className={`w-full min-h-[40px] rounded-xl bg-surface border border-surface-border text-xs font-medium text-text-main placeholder:text-text-muted/70 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors ${
+                className={`w-full min-h-[44px] rounded-xl bg-surface border border-surface-border text-xs font-medium text-text-main placeholder:text-text-muted/70 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors ${
                   isRtl ? 'pr-8.5 pl-3' : 'pl-8.5 pr-3'
                 }`}
               />
@@ -2173,7 +2173,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 type="button"
                 disabled={isMigrating}
                 onClick={() => setPreviewMode(null)}
-                className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer disabled:opacity-40"
+                className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer disabled:opacity-40"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2364,7 +2364,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 type="button"
                 disabled={isMigrating}
                 onClick={() => setPreviewMode(null)}
-                className="min-h-[42px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer disabled:opacity-40"
+                className="min-h-[44px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer disabled:opacity-40"
               >
                 {_t('إغلاق', 'Close')}
               </button>
@@ -2373,7 +2373,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => runMigration(true)}
-                  className="min-h-[42px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                 >
                   <Play className="w-3.5 h-3.5" />
                   <span>{_t('استكمال الباقي', 'Resume Remaining')}</span>
@@ -2384,7 +2384,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 type="button"
                 disabled={isMigrating}
                 onClick={() => runMigration(false)}
-                className="min-h-[42px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="min-h-[44px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>{isMigrating ? _t('جاري التنفيذ...', 'Running...') : _t('تنفيذ الآن', 'Run Now')}</span>
@@ -2422,7 +2422,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                   setCalendarConfirmOpen(false);
                   setCalendarTargetSession(null);
                 }}
-                className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer disabled:opacity-40"
+                className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer disabled:opacity-40"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2587,7 +2587,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                   setCalendarConfirmOpen(false);
                   setCalendarTargetSession(null);
                 }}
-                className="min-h-[42px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer disabled:opacity-40"
+                className="min-h-[44px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer disabled:opacity-40"
               >
                 {_t('إلغاء', 'Cancel')}
               </button>
@@ -2599,7 +2599,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                   type="button"
                   disabled={isSyncingCalendar}
                   onClick={() => handleConfirmGoogleCalendarSync(true)}
-                  className="min-h-[42px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>{_t('إعادة الربط والمزامنة', 'Reconnect & Sync')}</span>
@@ -2610,7 +2610,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 type="button"
                 disabled={isSyncingCalendar || (totalPendingCalendarOps === 0 && !forceResyncAllCalendar)}
                 onClick={() => handleConfirmGoogleCalendarSync(false)}
-                className="min-h-[42px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="min-h-[44px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <Calendar className="w-3.5 h-3.5" />
                 <span>
@@ -2658,20 +2658,20 @@ export const ZoomIntegrationsManager: React.FC = () => {
               value={manualUrlInput}
               onChange={(e) => setManualUrlInput(e.target.value)}
               placeholder="https://zoom.us/j/1234567890?pwd=..."
-              className="w-full min-h-[42px] px-3 rounded-xl bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
+              className="w-full min-h-[44px] px-3 rounded-xl bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
             />
             {manualUrlError && <p className="text-xs text-rose-600 font-semibold">{manualUrlError}</p>}
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => setManualModalSession(null)}
-                className="min-h-[40px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer"
               >
                 {_t('إلغاء', 'Cancel')}
               </button>
               <button
                 type="submit"
-                className="min-h-[40px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold cursor-pointer"
               >
                 {_t('حفظ الرابط', 'Save Link')}
               </button>
@@ -2807,7 +2807,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setAiExportModalOpen(false)}
-                className="min-h-[42px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer"
               >
                 {_t('إغلاق', 'Close')}
               </button>
@@ -2815,7 +2815,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
               <button
                 type="button"
                 onClick={handleDownloadAiMeetingData}
-                className="min-h-[42px] px-4 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>
@@ -2828,7 +2828,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
               <button
                 type="button"
                 onClick={handleCopyAiMeetingData}
-                className="min-h-[42px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 {aiExportCopyStatus === 'copied' ? (
                   <Check className="w-3.5 h-3.5" />

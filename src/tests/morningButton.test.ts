@@ -129,7 +129,7 @@ const reminderWithLink = buildQueueMessageForStudent(mockStudentA, mockOnlineLes
 });
 assert.ok(reminderWithLink.includes('🔗 لينك الحصة:'), 'Online reminder should include the meeting link line');
 assert.ok(reminderWithLink.includes('https://zoom.us/j/123456789'), 'Online reminder should include the link URL');
-assert.ok(reminderWithLink.includes('🔔 عند حضرتك حصة ألماني النهاردة الإثنين 30 نوفمبر:'), 'Single reminder must carry the one-line count+day header');
+assert.ok(reminderWithLink.includes('🔔 عند حضرتك حصة ألماني يوم الإثنين 30 نوفمبر:'), 'Single reminder must carry the one-line count+day header (N9-L9: 2026-11-30 is not today, so it says "يوم", not "النهاردة")');
 assert.ok(!reminderWithLink.includes('تذكير بموعد حصة الألماني'), 'Old per-child reminder label must be gone');
 
 // Test 2: Offline reminder has NO link line
@@ -139,7 +139,7 @@ const reminderOffline = buildQueueMessageForStudent(mockStudentB, mockOfflineLes
   meetingLink: ''
 });
 assert.ok(!reminderOffline.includes('لينك الحصة'), 'Offline reminder must not include a link line');
-assert.ok(reminderOffline.includes('🔔 عند حضرتك حصة ألماني النهاردة الإثنين 30 نوفمبر:'), 'Offline reminder keeps the same header');
+assert.ok(reminderOffline.includes('🔔 عند حضرتك حصة ألماني يوم الإثنين 30 نوفمبر:'), 'Offline reminder keeps the same header (N9-L9: 2026-11-30 is not today)');
 assert.ok(reminderOffline.includes('👥 المجموعة: Adam Ramy'), 'Group line is kept when the group is a real named group, not the child');
 
 // Test 3: Reminder template for an online lesson with no link must say so
@@ -164,7 +164,7 @@ const merged = buildMorningReminderMessage([
   { student: mockStudentA, lesson: mockOnlineLesson, group: mockGroupA, meetingLink: 'https://zoom.us/j/123456789' },
   { student: mockStudentB, lesson: mockOfflineLesson, group: mockGroupB, meetingLink: '' }
 ], mockProfile, { language: 'ar' });
-assert.ok(merged.includes('🔔 عند حضرتك حصتين ألماني النهاردة الإثنين 30 نوفمبر:'), 'Merged message must carry the one-line count+day header');
+assert.ok(merged.includes('🔔 عند حضرتك حصتين ألماني يوم الإثنين 30 نوفمبر:'), 'Merged message must carry the one-line count+day header (N9-L9: 2026-11-30 is not today)');
 assert.ok(merged.includes('🇩🇪 سارة — 5:00 م'), 'Merged message must list the earlier lesson first (time order)');
 assert.ok(merged.includes('🇩🇪 أحمد — 6:00 م'), 'Merged message must list the later lesson second');
 assert.ok(merged.indexOf('سارة') < merged.indexOf('أحمد'), 'Children must read in time order, not entry order');
@@ -367,7 +367,7 @@ const siblingsMsg = buildMorningReminderMessage([
 const expectedGreeting = `السلام عليكم ورحمة الله وبركاته، ${getCairoHour() < 12 ? 'صباح الخير يا فندم 👋' : 'مساء الخير يا فندم 👋'}`;
 assert.equal(siblingsMsg, [
   expectedGreeting,
-  '🔔 عند حضرتك حصتين ألماني النهاردة الجمعة 4 ديسمبر:',
+  '🔔 عند حضرتك حصتين ألماني يوم الجمعة 4 ديسمبر:',
   '',
   '🇩🇪 Yomna Mourad Hamed — 1:00 م',
   '🔗 لينك الحصة: https://zoom.us/j/111111111',
@@ -417,7 +417,7 @@ const threeMsg = buildMorningReminderMessage([
   { student: mockKarim, lesson: mockKarimLesson, group: mockKarimGroup, meetingLink: 'https://zoom.us/j/333333333' },
   { student: mockYomna, lesson: mockYomnaLesson, group: mockYomnaGroup, meetingLink: 'https://zoom.us/j/111111111' }
 ], mockProfile, { language: 'ar' });
-assert.ok(threeMsg.includes('🔔 عند حضرتك 3 حصص ألماني النهاردة الجمعة 4 ديسمبر:'), 'Three children must read "3 حصص" in the header');
+assert.ok(threeMsg.includes('🔔 عند حضرتك 3 حصص ألماني يوم الجمعة 4 ديسمبر:'), 'Three children must read "3 حصص" in the header (N9-L9: 2026-12-04 is not today)');
 assert.ok(
   threeMsg.indexOf('Yomna Mourad Hamed') < threeMsg.indexOf('Abdelrahman Mourad Hamed') &&
   threeMsg.indexOf('Abdelrahman Mourad Hamed') < threeMsg.indexOf('Karim Mourad Hamed'),

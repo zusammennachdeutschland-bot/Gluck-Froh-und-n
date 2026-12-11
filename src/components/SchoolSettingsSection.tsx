@@ -10,6 +10,11 @@ import {
   getSchoolSettings, 
   calculatePeriodsTimings 
 } from '../utils/schoolUtils';
+import {
+  validateSchoolLogoFile,
+  downscaleSchoolLogoDataUrl,
+  SCHOOL_LOGO_MAX_BYTES
+} from '../utils/schoolLogoUpload';
 
 interface Props {
   onBack?: () => void;
@@ -103,6 +108,8 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
   };
   
   const [showToast, setShowToast] = useState(false);
+  // N9-C6: rejection feedback for the logo upload (type/size validation).
+  const [logoError, setLogoError] = useState('');
   const isRtl = language === 'ar';
   const BackIcon = isRtl ? ArrowRight : ArrowLeft;
 
@@ -124,15 +131,34 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
   };
   const generatedPeriods = calculatePeriodsTimings(periodSettingsObj);
 
-  // Logo file upload handler with robust base64 persistence
+  // Logo file upload handler with robust base64 persistence.
+  // N9-C6: reject non-images and files over 1MB (a multi-MB photo used
+  // to bloat the settings blob + sync chunks with no feedback), and
+  // downscale large-but-accepted logos before storing.
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const check = validateSchoolLogoFile(file);
+    if (!check.ok) {
+      const reason = check.reason;
+      setLogoError(
+        reason === 'type'
+          ? _t('الملف لازم يكون صورة', 'The file must be an image', 'Die Datei muss ein Bild sein')
+          : _t(
+              `حجم الصورة كبير — الحد الأقصى ${Math.round(SCHOOL_LOGO_MAX_BYTES / 1024 / 1024)}MB`,
+              `Image too large — max ${Math.round(SCHOOL_LOGO_MAX_BYTES / 1024 / 1024)}MB`,
+              `Bild zu groß — max. ${Math.round(SCHOOL_LOGO_MAX_BYTES / 1024 / 1024)}MB`
+            )
+      );
+      e.target.value = '';
+      return;
+    }
+    setLogoError('');
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       if (event.target?.result) {
         const base64Data = event.target.result as string;
-        setSchoolLogoUrl(base64Data);
+        setSchoolLogoUrl(await downscaleSchoolLogoDataUrl(base64Data, file.type));
       }
     };
     reader.readAsDataURL(file);
@@ -161,11 +187,16 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
     setStageSecretaries(stageSecretaries.filter(s => s.stageManagerId !== id));
   };
 
-  // Add Secretary mapped to Stage Manager
+  // Add Secretary mapped to Stage Manager.
+  // N9-C9: never fall back to the phantom manager id 'm1' — a secretary
+  // saved before any manager exists was silently linked to a manager
+  // that does not exist, so manager-filtered views never matched it.
+  // Adding is blocked until a manager exists (button disabled below).
   const handleAddSecretary = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newSecName) return;
-    const targetManagerId = newSecManagerId || stageManagers[0]?.id || 'm1';
+    const targetManagerId = newSecManagerId || stageManagers[0]?.id;
+    if (!targetManagerId) return;
     const item: StageSecretary = {
       id: Date.now().toString(),
       name: newSecName,
@@ -356,6 +387,9 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
                 </label>
               )}
             </div>
+            {logoError && (
+              <p className="text-[11px] font-bold text-rose-600">{logoError}</p>
+            )}
           </div>
         </div>
       </div>
@@ -474,13 +508,18 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
             </select>
             <button
               type="submit"
-              className="w-full sm:w-auto px-4 py-2.5 sm:py-2 bg-primary text-white text-xs font-bold rounded-xl hover:bg-primary-hover transition-all cursor-pointer flex items-center justify-center gap-1 shadow-2xs shrink-0"
+              disabled={stageManagers.length === 0}
+              title={stageManagers.length === 0 ? _t('أضف مدير مرحلة أولاً', 'Add a stage manager first', 'Zuerst einen Stufenleiter hinzufügen') : undefined}
+              className="w-full sm:w-auto px-4 py-2.5 sm:py-2 bg-primary text-white text-xs font-bold rounded-xl hover:bg-primary-hover transition-all cursor-pointer flex items-center justify-center gap-1 shadow-2xs shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Plus className="w-4 h-4" />
               <span>{_t('إضافة', 'Add', 'Hinzufügen')}</span>
             </button>
           </div>
         </form>
+        {stageManagers.length === 0 && (
+          <p className="text-[11px] font-bold text-text-muted">{_t('أضف مدير مرحلة أولاً عشان تقدر تضيف سكرتيرة', 'Add a stage manager first — a secretary must belong to a manager', 'Zuerst einen Stufenleiter hinzufügen — eine Sekretärin braucht einen Stufenleiter')}</p>
+        )}
 
         <div className="space-y-2 pt-2">
           {stageSecretaries.length === 0 ? (

@@ -769,6 +769,7 @@ export const SettingsView: React.FC = () => {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={_t('دوّر على إعداد…', 'Search settings…', 'Einstellung suchen…')}
+              aria-label={_t('دوّر على إعداد…', 'Search settings…', 'Einstellung suchen…')}
               className="flex-1 min-w-0 bg-transparent outline-none text-sm font-semibold text-text-main placeholder:text-text-muted"
             />
             {searchQuery && (
@@ -1076,7 +1077,7 @@ export const SettingsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setIsContactsModalOpen(true)}
-                      className="min-h-[42px] px-4 py-2 bg-primary hover:bg-primary-hover active:scale-95 text-primary-fg text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer"
+                      className="min-h-[44px] px-4 py-2 bg-primary hover:bg-primary-hover active:scale-95 text-primary-fg text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       <span>{_t('فتح أداة توحيد جهات الاتصال', 'Open Contacts Unifier', 'Werkzeug jetzt öffnen')}</span>
@@ -1123,7 +1124,7 @@ export const SettingsView: React.FC = () => {
                               setLanguage(langItem.id);
                             }
                           }}
-                          className={`min-h-[42px] py-2 px-2 rounded-xl font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer border text-center ${
+                          className={`min-h-[44px] py-2 px-2 rounded-xl font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer border text-center ${
                             isSelected
                               ? 'bg-primary text-primary-fg border-primary shadow-2xs'
                               : 'bg-surface text-text-main border-surface-border hover:border-primary-border'
@@ -1443,7 +1444,7 @@ export const SettingsView: React.FC = () => {
                           value={phone}
                           onChange={(e) => setPhone(e.target.value)}
                           placeholder="01012345678"
-                          className="w-full min-h-[40px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono font-bold text-text-main focus:outline-none focus:border-primary"
+                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono font-bold text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
 
@@ -1455,7 +1456,7 @@ export const SettingsView: React.FC = () => {
                           value={instaPayId}
                           onChange={(e) => setInstaPayId(e.target.value)}
                           placeholder="name@instapay"
-                          className="w-full min-h-[40px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono font-bold text-text-main focus:outline-none focus:border-primary"
+                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono font-bold text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
 
@@ -1467,7 +1468,7 @@ export const SettingsView: React.FC = () => {
                           value={vodafoneCashNumber}
                           onChange={(e) => setVodafoneCashNumber(e.target.value)}
                           placeholder="01012345678"
-                          className="w-full min-h-[40px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono font-bold text-text-main focus:outline-none focus:border-primary"
+                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono font-bold text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
 
@@ -1479,7 +1480,7 @@ export const SettingsView: React.FC = () => {
                           value={bankAccount}
                           onChange={(e) => setBankAccount(e.target.value)}
                           placeholder="EG1234567890..."
-                          className="w-full min-h-[40px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono text-text-main focus:outline-none focus:border-primary"
+                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
 
@@ -1491,7 +1492,7 @@ export const SettingsView: React.FC = () => {
                           value={paymentLink}
                           onChange={(e) => setPaymentLink(e.target.value)}
                           placeholder="https://pay.link/..."
-                          className="w-full min-h-[40px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono text-text-main focus:outline-none focus:border-primary"
+                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
 
@@ -1503,7 +1504,7 @@ export const SettingsView: React.FC = () => {
                           value={whatsappNumber}
                           onChange={(e) => setWhatsappNumber(e.target.value)}
                           placeholder="+201012345678"
-                          className="w-full min-h-[40px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono text-text-main focus:outline-none focus:border-primary"
+                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
                     </div>
@@ -1519,7 +1520,7 @@ export const SettingsView: React.FC = () => {
                       <button
                         type="button"
                         onClick={handleSharePaymentInfo}
-                        className="flex-1 min-h-[42px] bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs py-2 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                        className="flex-1 min-h-[44px] bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs py-2 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <Copy className="w-3.5 h-3.5 text-primary" />
                         <span>{t('auto_copy_payment_info')}</span>
@@ -1527,7 +1528,7 @@ export const SettingsView: React.FC = () => {
 
                       <button
                         type="submit"
-                        className="flex-1 min-h-[42px] bg-primary hover:bg-primary-hover text-primary-fg font-bold text-xs py-2 rounded-xl shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                        className="flex-1 min-h-[44px] bg-primary hover:bg-primary-hover text-primary-fg font-bold text-xs py-2 rounded-xl shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <Save className="w-3.5 h-3.5" />
                         <span>{t('save')}</span>
@@ -1649,7 +1650,7 @@ export const SettingsView: React.FC = () => {
                             [activeMessageTab]: DEFAULT_PARENT_TEMPLATES[activeMessageTab]
                           }))
                         }
-                        className="min-h-[42px] px-3.5 py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs rounded-xl transition-all cursor-pointer"
+                        className="min-h-[44px] px-3.5 py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs rounded-xl transition-all cursor-pointer"
                       >
                         {t('auto_reset_to_default')}
                       </button>
@@ -1657,7 +1658,7 @@ export const SettingsView: React.FC = () => {
                       <button
                         type="button"
                         onClick={handleSaveMessageTemplates}
-                        className="flex-1 min-h-[42px] bg-primary hover:bg-primary-hover text-primary-fg font-bold text-xs py-2 rounded-xl shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                        className="flex-1 min-h-[44px] bg-primary hover:bg-primary-hover text-primary-fg font-bold text-xs py-2 rounded-xl shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <Save className="w-3.5 h-3.5" />
                         <span>{t('auto_save_templates')}</span>
@@ -1695,7 +1696,7 @@ export const SettingsView: React.FC = () => {
                           <select
                             value={inspirationSettings.frequency}
                             onChange={(e) => updateInspirationSettings({ frequency: e.target.value as any })}
-                            className="w-full min-h-[40px] p-2 bg-surface border border-surface-border rounded-xl focus:outline-none focus:border-primary font-medium text-xs text-text-main transition-all"
+                            className="w-full min-h-[44px] p-2 bg-surface border border-surface-border rounded-xl focus:outline-none focus:border-primary font-medium text-xs text-text-main transition-all"
                           >
                             <option value="disabled">{t('auto_disabled')}</option>
                             <option value="daily">{t('auto_once_daily')}</option>
@@ -1711,7 +1712,7 @@ export const SettingsView: React.FC = () => {
                           <select
                             value={inspirationSettings.displayMethod}
                             onChange={(e) => updateInspirationSettings({ displayMethod: e.target.value as any })}
-                            className="w-full min-h-[40px] p-2 bg-surface border border-surface-border rounded-xl focus:outline-none focus:border-primary font-medium text-xs text-text-main transition-all disabled:opacity-50"
+                            className="w-full min-h-[44px] p-2 bg-surface border border-surface-border rounded-xl focus:outline-none focus:border-primary font-medium text-xs text-text-main transition-all disabled:opacity-50"
                             disabled={inspirationSettings.frequency === 'disabled'}
                           >
                             <option value="in_app">{t('auto_in_app_only_card')}</option>
@@ -1727,7 +1728,7 @@ export const SettingsView: React.FC = () => {
                           <select
                             value={inspirationSettings.source}
                             onChange={(e) => updateInspirationSettings({ source: e.target.value as any })}
-                            className="w-full min-h-[40px] p-2 bg-surface border border-surface-border rounded-xl focus:outline-none focus:border-primary font-medium text-xs text-text-main transition-all disabled:opacity-50"
+                            className="w-full min-h-[44px] p-2 bg-surface border border-surface-border rounded-xl focus:outline-none focus:border-primary font-medium text-xs text-text-main transition-all disabled:opacity-50"
                             disabled={inspirationSettings.frequency === 'disabled'}
                           >
                             <option value="all">{t('auto_all_messages')}</option>
@@ -1739,7 +1740,7 @@ export const SettingsView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => checkAndTriggerInspirationReminder('manual')}
-                        className="w-full min-h-[40px] p-2 bg-primary-soft text-primary font-bold rounded-xl flex items-center justify-center gap-1.5 hover:bg-primary/20 border border-primary-border transition-colors cursor-pointer text-xs"
+                        className="w-full min-h-[44px] p-2 bg-primary-soft text-primary font-bold rounded-xl flex items-center justify-center gap-1.5 hover:bg-primary/20 border border-primary-border transition-colors cursor-pointer text-xs"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
                         <span>{t('auto_test_reminder_now')}</span>
@@ -1764,7 +1765,7 @@ export const SettingsView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setIsManagingMessages(true)}
-                        className="w-full min-h-[40px] p-2 bg-surface hover:bg-primary-soft border border-surface-border hover:border-primary-border text-text-main hover:text-primary font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        className="w-full min-h-[44px] p-2 bg-surface hover:bg-primary-soft border border-surface-border hover:border-primary-border text-text-main hover:text-primary font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                         <span>{t('auto_manage_messages')}</span>
@@ -1817,7 +1818,7 @@ export const SettingsView: React.FC = () => {
                           setNewMsgText('');
                           setIsAddMsgModalOpen(true);
                         }}
-                        className="flex-1 min-h-[40px] bg-primary hover:bg-primary-hover text-primary-fg font-bold text-xs py-2 rounded-xl shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                        className="flex-1 min-h-[44px] bg-primary hover:bg-primary-hover text-primary-fg font-bold text-xs py-2 rounded-xl shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>{t('auto_add_message')}</span>
@@ -1826,7 +1827,7 @@ export const SettingsView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setShowRestoreDefaultsConfirm(true)}
-                        className="min-h-[40px] px-3.5 py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                        className="min-h-[44px] px-3.5 py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5"
                         title={t('auto_restore_default_messages')}
                       >
                         <RotateCcw className="w-3.5 h-3.5 text-primary" />
@@ -2083,7 +2084,7 @@ export const SettingsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => window.dispatchEvent(new CustomEvent('open-setup-wizard'))}
-                      className="w-full min-h-[42px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+                      className="w-full min-h-[44px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       <span>{_t('تشغيل معالج الإعداد الترحيبي', 'Rerun Welcome Setup Wizard', 'Setup-Assistenten ausführen')}</span>
@@ -2097,7 +2098,7 @@ export const SettingsView: React.FC = () => {
                         setCopiedBuildInfo(true);
                         setTimeout(() => setCopiedBuildInfo(false), 2000);
                       }}
-                      className="w-full min-h-[42px] py-2.5 px-3 bg-surface hover:bg-surface-hover text-text-main border border-surface-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+                      className="w-full min-h-[44px] py-2.5 px-3 bg-surface hover:bg-surface-hover text-text-main border border-surface-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
                     >
                       {copiedBuildInfo ? (
                         <>
@@ -2258,7 +2259,7 @@ export const SettingsView: React.FC = () => {
                   setEditingMsg(null);
                   setNewMsgText('');
                 }}
-                className="flex-1 min-h-[42px] py-2.5 bg-surface-hover hover:bg-surface border border-surface-border text-text-main rounded-xl font-bold text-xs transition-colors cursor-pointer"
+                className="flex-1 min-h-[44px] py-2.5 bg-surface-hover hover:bg-surface border border-surface-border text-text-main rounded-xl font-bold text-xs transition-colors cursor-pointer"
               >
                 {t('auto_cancel')}
               </button>
@@ -2275,7 +2276,7 @@ export const SettingsView: React.FC = () => {
                   setNewMsgText('');
                 }}
                 disabled={editingMsg ? !editingMsg.text.trim() : !newMsgText.trim()}
-                className="flex-1 min-h-[42px] py-2.5 bg-primary hover:bg-primary-hover text-primary-fg rounded-xl font-bold text-xs transition-colors disabled:opacity-50 cursor-pointer"
+                className="flex-1 min-h-[44px] py-2.5 bg-primary hover:bg-primary-hover text-primary-fg rounded-xl font-bold text-xs transition-colors disabled:opacity-50 cursor-pointer"
               >
                 {t('save')}
               </button>
@@ -2300,7 +2301,7 @@ export const SettingsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowRestoreDefaultsConfirm(false)}
-                className="flex-1 min-h-[42px] py-2.5 bg-surface-hover border border-surface-border text-text-main rounded-xl font-bold text-xs transition-colors cursor-pointer"
+                className="flex-1 min-h-[44px] py-2.5 bg-surface-hover border border-surface-border text-text-main rounded-xl font-bold text-xs transition-colors cursor-pointer"
               >
                 {t('auto_cancel')}
               </button>
@@ -2310,7 +2311,7 @@ export const SettingsView: React.FC = () => {
                   restoreDefaultInspirationMessages();
                   setShowRestoreDefaultsConfirm(false);
                 }}
-                className="flex-1 min-h-[42px] py-2.5 bg-primary hover:bg-primary-hover text-primary-fg rounded-xl font-bold text-xs transition-colors cursor-pointer"
+                className="flex-1 min-h-[44px] py-2.5 bg-primary hover:bg-primary-hover text-primary-fg rounded-xl font-bold text-xs transition-colors cursor-pointer"
               >
                 {t('auto_restore')}
               </button>
@@ -2361,7 +2362,7 @@ export const SettingsView: React.FC = () => {
                   triggerToast(_t('تعذّر تصدير النسخة الاحتياطية — أعد المحاولة.', 'Backup export failed — please retry.', 'Export fehlgeschlagen — bitte erneut versuchen.'));
                 }
               }}
-              className="w-full min-h-[42px] py-2 bg-surface-hover border border-surface-border text-text-main rounded-xl font-bold text-xs cursor-pointer"
+              className="w-full min-h-[44px] py-2 bg-surface-hover border border-surface-border text-text-main rounded-xl font-bold text-xs cursor-pointer"
             >
               {_t('تصدير نسخة احتياطية أولاً', 'Export a backup first', 'Zuerst Sicherung exportieren')}
             </button>
@@ -2371,7 +2372,7 @@ export const SettingsView: React.FC = () => {
                 type="button"
                 onClick={() => setShowClearConfirm(false)}
                 disabled={isWiping}
-                className="flex-1 min-h-[42px] py-2 bg-surface-hover border border-surface-border text-text-main rounded-xl font-bold text-xs cursor-pointer disabled:opacity-50"
+                className="flex-1 min-h-[44px] py-2 bg-surface-hover border border-surface-border text-text-main rounded-xl font-bold text-xs cursor-pointer disabled:opacity-50"
               >
                 {t('cancel')}
               </button>
@@ -2391,7 +2392,7 @@ export const SettingsView: React.FC = () => {
                   setShowClearConfirm(false);
                   setActiveCategory(null);
                 }}
-                className="flex-1 min-h-[42px] py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs cursor-pointer shadow-2xs disabled:opacity-50"
+                className="flex-1 min-h-[44px] py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs cursor-pointer shadow-2xs disabled:opacity-50"
               >
                 {isWiping ? _t('جارٍ المسح…', 'Wiping…', 'Wird gelöscht…') : t('confirm')}
               </button>
@@ -2496,7 +2497,7 @@ export const SettingsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setBiweeklyCleanupPreview(null)}
-                className="flex-1 min-h-[42px] py-2 bg-surface-hover border border-surface-border text-text-main rounded-xl font-bold text-xs cursor-pointer"
+                className="flex-1 min-h-[44px] py-2 bg-surface-hover border border-surface-border text-text-main rounded-xl font-bold text-xs cursor-pointer"
               >
                 {_t('إلغاء', 'Cancel', 'Abbrechen')}
               </button>
@@ -2505,7 +2506,7 @@ export const SettingsView: React.FC = () => {
                   type="button"
                   onClick={handleConfirmBiweeklyCleanup}
                   disabled={isBiweeklyCleanupLoading}
-                  className="flex-1 min-h-[42px] py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl font-bold text-xs cursor-pointer shadow-2xs disabled:opacity-60"
+                  className="flex-1 min-h-[44px] py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl font-bold text-xs cursor-pointer shadow-2xs disabled:opacity-60"
                 >
                   {_t('تأكيد', 'Confirm', 'Bestätigen')}
                 </button>

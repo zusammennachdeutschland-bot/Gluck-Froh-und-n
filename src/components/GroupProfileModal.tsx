@@ -532,7 +532,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                         key={num}
                         type="button"
                         onClick={() => setSelectedUpcomingCycleNumber(num)}
-                        className={`min-w-[42px] h-8 px-2.5 text-xs font-black rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                        className={`min-w-[44px] h-8 px-2.5 text-xs font-black rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1 ${
                           selectedUpcomingCycleNumber === num
                             ? 'bg-primary text-white shadow-2xs scale-105 ring-2 ring-primary/30'
                             : 'bg-surface hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main border border-surface-border'

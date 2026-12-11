@@ -18,7 +18,28 @@ export const ReportsView: React.FC = () => {
   const [payments, setPayments] = useState<PaymentRecord[]>(activePayments);
   const [loadingHistory, setLoadingHistory] = useState(true);
 
+  // N9-L16: merge fresh context rows over a local list by id — fresh rows
+  // replace stale ones, history-only rows are kept.
+  const mergeById = <T extends { id: string }>(prev: T[], fresh: T[]): T[] => {
+    if (fresh.length === 0) return prev;
+    const freshById = new Map(fresh.map(item => [item.id, item]));
+    const merged = prev.map(item => freshById.get(item.id) ?? item);
+    const prevIds = new Set(prev.map(item => item.id));
+    for (const item of fresh) {
+      if (!prevIds.has(item.id)) merged.push(item);
+    }
+    return merged;
+  };
+
+  const historyLoadedRef = React.useRef(false);
   React.useEffect(() => {
+    // N9-L16: load history exactly once. The getters' identities change
+    // whenever context lessons/payments change, so an unguarded effect
+    // re-read storage — which can land BEFORE the async storage write
+    // of the change that triggered it — and overwrite fresh state with
+    // stale rows.
+    if (historyLoadedRef.current) return;
+    historyLoadedRef.current = true;
     let isMounted = true;
     Promise.all([getHistoricalLessons(), getHistoricalPayments()]).then(([histLessons, histPayments]) => {
       if (isMounted) {
@@ -29,6 +50,15 @@ export const ReportsView: React.FC = () => {
     });
     return () => { isMounted = false; };
   }, [getHistoricalLessons, getHistoricalPayments]);
+
+  // N9-L16: after the history load, keep the KPIs fresh from context
+  // state directly — context updates in the same queued op as the storage
+  // write, so it can never lag behind it the way a storage re-read can.
+  React.useEffect(() => {
+    if (loadingHistory) return;
+    setLessons(prev => mergeById(prev, activeLessons));
+    setPayments(prev => mergeById(prev, activePayments));
+  }, [activeLessons, activePayments, loadingHistory]);
   const [showDebugModal, setShowDebugModal] = useState(false);
 
   const [activeFilter, setActiveFilter] = useState<'all' | 'this_week' | 'paid' | 'unpaid'>('all');
@@ -206,6 +236,24 @@ export const ReportsView: React.FC = () => {
       return;
     }
     const due = lesson.amountDue;
+    // N9-L1: a group lesson has one share per student — marking it paid
+    // must settle EVERY student's per-student entry (and mint one payment
+    // record per student), never a single unattributed top-level 'paid'
+    // while the per-student dues stay open and reminders keep firing.
+    // The per-student calls derive the top-level status themselves, so
+    // no direct updateLesson paid write happens here for groups.
+    if (lesson.groupId) {
+      const groupStudentIds = students
+        .filter(s => s.groupId === lesson.groupId && !s.deleted && s.status !== 'archived')
+        .map(s => s.id);
+      if (groupStudentIds.length === 0) {
+        triggerToast(reportT('لا يوجد طلاب نشطون في هذه المجموعة — لا يمكن تعليم الحصة مدفوعة', 'This group has no active students — the lesson cannot be marked paid', 'Diese Gruppe hat keine aktiven Schüler – die Stunde kann nicht als bezahlt markiert werden.'));
+        return;
+      }
+      groupStudentIds.forEach(id => updateLessonPaymentStatus(lesson.id, 'paid', due, undefined, id));
+      setLessons(prev => prev.map(l => l.id === lesson.id ? { ...l, paymentStatus: 'paid', amountPaid: due * groupStudentIds.length } : l));
+      return;
+    }
     updateLessonPaymentStatus(lesson.id, 'paid', due);
     updateLesson(lesson.id, {
       paymentStatus: 'paid',

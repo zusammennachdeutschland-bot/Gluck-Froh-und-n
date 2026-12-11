@@ -708,6 +708,32 @@ export function expandPaidLessonIdsToCycles(args: {
   return out;
 }
 
+/**
+ * N9-F2: which due cycle the one-tap "اتدفع" settles for a student with no
+ * payment record yet. Pure helper — unit-tested in
+ * src/tests/ninthFFinance.test.ts. Only a cycle with a real (non-virtual)
+ * lesson and a positive net amount counts: a cycle of estimated/virtual
+ * lessons only is not billable, and with no billable cycle there is
+ * nothing to pay for. The student's CURRENT group wins over historical
+ * (due_hist_*) cycles, which are listed first; a 'due' cycle wins over a
+ * 'not_yet' one.
+ */
+export const selectDueCycleForQuickPay = (
+  cycles: DuePaymentCycle[],
+  currentGroupId: string
+): DuePaymentCycle | undefined => {
+  const billable = (cycles || []).filter(c =>
+    c && (Number(c.amountDue) || 0) > 0 &&
+    (c.lessonIds || []).some(id => id && !String(id).startsWith('virtual_'))
+  );
+  if (billable.length === 0) return undefined;
+  const currentGroup = currentGroupId
+    ? billable.filter(c => c.groupId === currentGroupId)
+    : [];
+  const pool = currentGroup.length > 0 ? currentGroup : billable;
+  return pool.find(c => c.status === 'due') || pool[0];
+};
+
 export const calculateDuePaymentCycles = (
   students: Student[],
   groups: Group[],
@@ -1858,6 +1884,16 @@ export const getStudentAdvanceLessonCredits = (
     });
   });
 
+  // N9-F8: group lessons carry no studentId, so they never counted as
+  // used credit — the badge overstated the remaining credit. A group
+  // lesson counts when it belongs to a group the advance was bought for
+  // (the advance record's groupId), with the same attendance + date gates
+  // calculateDuePaymentCycles applies. The advance group ids are hoisted
+  // out of the per-lesson filter.
+  const advanceGroupIds = new Set(
+    advancePayments.map(p => p.groupId).filter((g): g is string => Boolean(g))
+  );
+
   // Count attended completed UNPAID lessons strictly for THIS student on or after the advance payment date
   const completedLessons = lessons.filter(l => {
     if (l.deleted) return false;
@@ -1875,8 +1911,9 @@ export const getStudentAdvanceLessonCredits = (
     ) {
       return false;
     }
-    const matchesStudent = l.studentId === studentId || (!!studentName && l.studentName === studentName);
-    if (!matchesStudent) return false;
+    const isOwnSoloLesson = l.studentId === studentId || (!!studentName && l.studentName === studentName);
+    const isOwnGroupLesson = Boolean(l.groupId) && advanceGroupIds.has(l.groupId);
+    if (!isOwnSoloLesson && !isOwnGroupLesson) return false;
     const att = l.report?.studentAttendance?.[studentId] || l.report?.attendanceStatus || 'present';
     if (att === 'absent') return false;
     if (earliestAdvancePayment && l.date && normalizeDateToISO(l.date) < earliestAdvancePayment.substring(0, 10)) {

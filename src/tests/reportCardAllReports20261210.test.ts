@@ -33,7 +33,9 @@ const lesson: any = {
     studentAttendance: { s1: 'present', s2: 'absent' },
     studentHomeworkDone: { s1: 'yes', s2: 'no' },
     studentPerformance: {
-      s1: { participationScore: 8, understandingScore: 10 },
+      // N9-L12: three rated skills, so stars may show (fewer than 3 hides
+      // them — see ninthLReports.test.ts). Avg (8+10+9)/3 = 9 → 5★.
+      s1: { participationScore: 8, understandingScore: 10, speakingScore: 9 },
       s2: { participationScore: 2, understandingScore: 2 }
     }
   }

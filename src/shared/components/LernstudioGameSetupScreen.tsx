@@ -65,11 +65,41 @@ interface Props {
   onBack: () => void;
 }
 
-// X-P2-14 — the "Start game" button must be disabled when the set has zero
-// playable items, exactly like the question-type options already are.
-// Exported for tests.
-export function isGameStartDisabled(playablePoolCount: number): boolean {
-  return playablePoolCount === 0;
+// N9-S1 — a 1-word vocab set is an automatic victory: every question has
+// exactly one (correct) choice, so first-attempt accuracy is 100% for free
+// and the >=60% victory rule is meaningless. A game may only start when the
+// set can produce real multi-choice questions: at least 4 playable items
+// (target + 3 distractors) for vocabulary question types. Grammar exercises
+// and verb conjugation/sentence questions carry their own option lists, so
+// one exercise / one verb is already a genuine multi-choice question.
+export const MIN_PLAYABLE_ITEMS_FOR_GAME = 4;
+
+// Minimum playable items before Start, by question type. `mixed` on a set
+// with grammar/verb content can draw self-contained questions, so it shares
+// the 1-item minimum; `mixed` on a pure vocab set needs the full 4.
+export function getMinPlayableItemsForGame(
+  questionType: GameSetupConfig['questionType'],
+  hasSelfContainedContent: boolean
+): number {
+  if (
+    questionType === 'grammar' ||
+    questionType === 'verb_conjugation' ||
+    questionType === 'verb_sentence'
+  ) {
+    return 1;
+  }
+  if (questionType === 'mixed' && hasSelfContainedContent) return 1;
+  return MIN_PLAYABLE_ITEMS_FOR_GAME;
+}
+
+// X-P2-14 — the "Start game" button must be disabled when the set has too
+// few playable items to build real multi-choice questions. Exported for tests.
+// (N9-S1: the old 0-only check let 1–3 item vocab sets start and auto-win.)
+export function isGameStartDisabled(
+  playablePoolCount: number,
+  minPlayable: number = MIN_PLAYABLE_ITEMS_FOR_GAME
+): boolean {
+  return playablePoolCount < minPlayable;
 }
 
 export const LernstudioGameSetupScreen: React.FC<Props> = ({
@@ -265,11 +295,19 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
     );
   };
 
+  // N9-S1: the minimum depends on the question type — vocab questions draw
+  // their choices from the item pool (need 4), grammar/verb questions carry
+  // their own options (1 exercise/verb is already a real question).
+  const minPlayableForStart = useMemo(
+    () => getMinPlayableItemsForGame(questionType, hasGrammar || hasVerbContent),
+    [questionType, hasGrammar, hasVerbContent]
+  );
+
   const handleStartGame = () => {
     // X-P2-14: never start a game with zero playable items — the runner
     // would open a dead-end "no groups" screen. The Start button is also
-    // disabled at playablePoolCount === 0; this is the backstop.
-    if (isGameStartDisabled(playablePoolCount)) return;
+    // disabled below the N9-S1 minimum; this is the backstop.
+    if (isGameStartDisabled(playablePoolCount, minPlayableForStart)) return;
     onStart({
       questionCount,
       questionType,
@@ -1026,8 +1064,14 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
         <button
           type="button"
           onClick={handleStartGame}
-          disabled={isGameStartDisabled(playablePoolCount)}
-          title={playablePoolCount === 0 ? (isRtl ? 'المجموعة فارغة — لا توجد عناصر قابلة للعب' : 'Set is empty — no playable items') : undefined}
+          disabled={isGameStartDisabled(playablePoolCount, minPlayableForStart)}
+          title={
+            isGameStartDisabled(playablePoolCount, minPlayableForStart)
+              ? isRtl
+                ? `المجموعة صغيرة جداً — يلزم ${minPlayableForStart} عناصر على الأقل لأسئلة اختيار من متعدد حقيقية`
+                : `Set is too small — at least ${minPlayableForStart} playable items are needed for real multiple-choice questions`
+              : undefined
+          }
           className="flex-1 max-w-md py-2.5 px-6 bg-primary hover:bg-primary-hover text-white rounded-xl font-bold text-sm shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-primary"
         >
           <Play className="w-4 h-4 fill-current" />

@@ -1602,7 +1602,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                 type="button"
                 onClick={() => handleSyncFromGrain(false)}
                 disabled={isSyncing}
-                className="min-h-[40px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover disabled:opacity-50 text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-2xs"
+                className="min-h-[44px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover disabled:opacity-50 text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-2xs"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
                 <span>{tr('مزامنة', 'Sync', 'Sync')}</span>
@@ -1616,7 +1616,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                 disabled={isSyncing}
                 title={tr('استيراد جميع الصفحات', 'Import All Pages', 'Alle Seiten importieren')}
                 aria-label={tr('استيراد جميع الصفحات', 'Import All Pages', 'Alle Seiten importieren')}
-                className="min-h-[40px] min-w-[40px] rounded-xl border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main flex items-center justify-center disabled:opacity-50 cursor-pointer transition-colors shrink-0"
+                className="min-h-[44px] min-w-[44px] rounded-xl border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main flex items-center justify-center disabled:opacity-50 cursor-pointer transition-colors shrink-0"
               >
                 <Download className="w-4 h-4" />
               </button>
@@ -1625,7 +1625,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             <button
               type="button"
               onClick={openGrainSettings}
-              className="min-h-[40px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-2xs"
+              className="min-h-[44px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-2xs"
             >
               <Settings className="w-3.5 h-3.5" />
               <span>{tr('إعداد Grain', 'Configure Grain', 'Grain einrichten')}</span>
@@ -1637,7 +1637,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             onClick={() => setShowHeaderMenu((prev) => !prev)}
             aria-label={tr('خيارات المكتبة', 'Library options', 'Bibliotheksoptionen')}
             aria-expanded={showHeaderMenu}
-            className="min-h-[40px] min-w-[40px] rounded-xl border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main flex items-center justify-center cursor-pointer transition-colors"
+            className="min-h-[44px] min-w-[44px] rounded-xl border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main flex items-center justify-center cursor-pointer transition-colors"
           >
             <MoreVertical className="w-4 h-4" />
           </button>
@@ -1652,7 +1652,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleRestoreRemoved}
-                  className="w-full min-h-[42px] px-3 rounded-xl flex items-center gap-2.5 text-start text-xs font-medium text-text-main hover:bg-surface-hover cursor-pointer"
+                  className="w-full min-h-[44px] px-3 rounded-xl flex items-center gap-2.5 text-start text-xs font-medium text-text-main hover:bg-surface-hover cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4 text-text-muted shrink-0" />
                   <span>{tr('استعادة المخفي محلياً', 'Restore Hidden Entries', 'Ausgeblendete wiederherstellen')}</span>
@@ -1660,7 +1660,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                 <button
                   type="button"
                   onClick={openGrainSettings}
-                  className="w-full min-h-[42px] px-3 rounded-xl flex items-center gap-2.5 text-start text-xs font-semibold text-primary hover:bg-primary-soft cursor-pointer"
+                  className="w-full min-h-[44px] px-3 rounded-xl flex items-center gap-2.5 text-start text-xs font-semibold text-primary hover:bg-primary-soft cursor-pointer"
                 >
                   <Settings className="w-4 h-4 shrink-0" />
                   <span>{tr('إعدادات Grain و Zoom', 'Grain & Zoom Settings', 'Grain & Zoom Einstellungen')}</span>
@@ -1690,7 +1690,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             onChange={(e) => setImportFromDate(e.target.value)}
             disabled={isSyncing}
             aria-label={tr('استيراد التسجيلات من هذا التاريخ', 'Import recordings from this date', 'Aufzeichnungen ab diesem Datum importieren')}
-            className="min-h-[40px] min-w-0 flex-1 sm:flex-none rounded-xl border border-surface-border bg-surface px-2.5 text-xs font-medium text-text-main focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors disabled:opacity-50"
+            className="min-h-[44px] min-w-0 flex-1 sm:flex-none rounded-xl border border-surface-border bg-surface px-2.5 text-xs font-medium text-text-main focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors disabled:opacity-50"
           />
           <button
             type="button"
@@ -1698,7 +1698,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             disabled={isSyncing || !importFromDate}
             title={tr('استيراد التسجيلات من هذا التاريخ', 'Import recordings from this date', 'Aufzeichnungen ab diesem Datum importieren')}
             aria-label={tr('استيراد التسجيلات من هذا التاريخ', 'Import recordings from this date', 'Aufzeichnungen ab diesem Datum importieren')}
-            className="min-h-[40px] min-w-[40px] rounded-xl bg-primary hover:bg-primary-hover disabled:opacity-50 text-primary-fg flex items-center justify-center cursor-pointer transition-colors shrink-0"
+            className="min-h-[44px] min-w-[44px] rounded-xl bg-primary hover:bg-primary-hover disabled:opacity-50 text-primary-fg flex items-center justify-center cursor-pointer transition-colors shrink-0"
           >
             <Download className="w-4 h-4" />
           </button>
@@ -1741,7 +1741,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                 'Search recordings or groups...',
                 'Aufzeichnungen oder Gruppen suchen...'
               )}
-              className="w-full min-h-[40px] ps-8.5 pe-8.5 rounded-xl border border-surface-border bg-surface text-xs font-medium text-text-main placeholder:text-text-muted/70 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors"
+              className="w-full min-h-[44px] ps-8.5 pe-8.5 rounded-xl border border-surface-border bg-surface text-xs font-medium text-text-main placeholder:text-text-muted/70 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors"
             />
             {searchQuery && (
               <button
@@ -1759,7 +1759,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             type="button"
             onClick={() => setShowAdvancedFilters(true)}
             aria-label={tr('فلاتر متقدمة', 'Advanced filters', 'Erweiterte Filter')}
-            className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+            className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
               advancedFilterCount > 0
                 ? 'border-primary bg-primary-soft text-primary'
                 : 'border-surface-border bg-surface text-text-main hover:bg-surface-hover'

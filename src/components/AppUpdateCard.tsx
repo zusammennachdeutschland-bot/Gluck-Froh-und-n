@@ -432,7 +432,7 @@ export default function AppUpdateCard() {
           <button
             type="button"
             onClick={() => void handleCancelDownload()}
-            className="w-full min-h-[42px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full min-h-[44px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
             <span>{_t('إلغاء التنزيل', 'Cancel Download', 'Download abbrechen')}</span>
@@ -456,7 +456,7 @@ export default function AppUpdateCard() {
             <button
               type="button"
               onClick={() => void handleDownloadAndInstall()}
-              className="w-full min-h-[42px] py-2.5 px-3 bg-primary hover:bg-primary-dark text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full min-h-[44px] py-2.5 px-3 bg-primary hover:bg-primary-dark text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>{_t('إعادة التحقق من الشبكة', 'Check Network Again', 'Netzwerk erneut prüfen')}</span>
@@ -464,7 +464,7 @@ export default function AppUpdateCard() {
             <button
               type="button"
               onClick={() => void handleDownloadAndInstall(true)}
-              className="w-full min-h-[42px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full min-h-[44px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>{_t('تنزيل على بيانات الهاتف', 'Download on Mobile Data', 'Über Mobilfunkdaten laden')}</span>
@@ -501,7 +501,7 @@ export default function AppUpdateCard() {
           <button
             type="button"
             onClick={handleOpenSettings}
-            className="w-full min-h-[42px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full min-h-[44px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
             <Smartphone className="w-3.5 h-3.5" />
             <span>{_t('فتح إعدادات التثبيت', 'Open Install Settings', 'Installationseinstellungen öffnen')}</span>
@@ -522,7 +522,7 @@ export default function AppUpdateCard() {
             type="button"
             onClick={handleCheck}
             disabled={phase === 'checking'}
-            className="w-full min-h-[42px] py-2.5 px-3 bg-primary hover:bg-primary-dark text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            className="w-full min-h-[44px] py-2.5 px-3 bg-primary hover:bg-primary-dark text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
           >
             {phase === 'checking' ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -546,7 +546,7 @@ export default function AppUpdateCard() {
             // directly would feed the click event in as `allowCellular`
             // and silently bypass the Wi-Fi-only gate.
             onClick={() => void handleDownloadAndInstall()}
-            className="w-full min-h-[42px] py-2.5 px-3 bg-primary hover:bg-primary-dark text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full min-h-[44px] py-2.5 px-3 bg-primary hover:bg-primary-dark text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>
@@ -564,7 +564,7 @@ export default function AppUpdateCard() {
           type="button"
           onClick={() => void handleDiagExport()}
           disabled={diagExporting}
-          className="w-full min-h-[42px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+          className="w-full min-h-[44px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
         >
           {diagExporting ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />

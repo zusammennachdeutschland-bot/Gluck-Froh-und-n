@@ -163,7 +163,17 @@ export function buildMorningReminderMessage(
   const first = sorted[0];
   const dayMonth = formatArabicDayMonth(first.lesson.date, (first.lesson as any).dayOfWeek);
   const countWord = sorted.length === 1 ? 'حصة' : sorted.length === 2 ? 'حصتين' : `${sorted.length} حصص`;
-  const header = `🔔 عند حضرتك ${countWord} ألماني النهاردة${dayMonth ? ` ${dayMonth}` : ''}:`;
+  // N9-L9: the header used to hardcode "النهاردة" even for lessons booked
+  // tomorrow or later (ScheduleView → future lesson → reminder template).
+  const lessonDate = first.lesson.date || '';
+  const tomorrowDate = new Date();
+  tomorrowDate.setDate(tomorrowDate.getDate() + 1);
+  const dayWord = lessonDate === getLocalDateStr()
+    ? 'النهاردة'
+    : lessonDate === formatLocalDate(tomorrowDate)
+      ? 'بكرة'
+      : 'يوم';
+  const header = `🔔 عند حضرتك ${countWord} ألماني ${dayWord}${dayMonth ? ` ${dayMonth}` : ''}:`;
 
   const blocks = sorted.map((entry) => {
     const { student, lesson, group, meetingLink } = entry;
@@ -267,6 +277,12 @@ export function buildGroupReminderMessage(
   options?: { language?: 'ar' | 'en' | 'de'; previousHomework?: string }
 ): string {
   if (entries.length === 0) return '';
+  // N9-L11: the group reminder is intentionally Arabic-only — the group
+  // chat holds Egyptian parents and Abdo's own reference message is
+  // Arabic, so options.language (the teacher's UI language) is
+  // deliberately NOT applied here. Pinned by queueGroupSend.test.ts
+  // (a German UI still gets the Arabic group greeting).
+  void options?.language;
   const greeting = getTimeBasedGreeting('ar', { style: 'egyptian', isGroup: true });
 
   const first = entries[0];
@@ -373,7 +389,14 @@ function buildQueueMessageBodyForStudent(
   const nextHomework = [baseNextHomework.trim(), onlineHwPart].filter(Boolean).join('\n');
 
   // Attendance & grades
-  const attStatus = resolveStudentReportAttendance(student.id, lesson, lesson.report?.studentAttendance || {}, lesson.report || {}, true);
+  // N9-L18: pass whether THIS lesson is actually a group lesson — the old
+  // unconditional `true` disabled the 'single'/overall attendance
+  // fallbacks, so a 1:1 lesson whose absence was recorded only there
+  // showed no absence warning (and kept grades visible). A lesson
+  // addressed to a group (groupId, no studentId) is a group lesson; a
+  // lesson addressed to one student is 1:1 even inside a private group.
+  const isGroupLesson = Boolean(lesson.groupId && lesson.groupId !== 'quick_group' && !lesson.studentId);
+  const attStatus = resolveStudentReportAttendance(student.id, lesson, lesson.report?.studentAttendance || {}, lesson.report || {}, isGroupLesson);
   const isAbsent = attStatus === 'absent';
   const isLate = attStatus === 'late';
 
@@ -453,7 +476,7 @@ function buildQueueMessageBodyForStudent(
       body += `\n❌ تنبيه: غياب عن الحصة اليوم.`;
     } else {
       if (isLate) body += `\n⚠️ ملاحظة: حضور متأخر.`;
-      if (hwDone) body += `\n📝 الواجب السابق: ${resolvePreviousHomeworkStatusText(hwDone, 'ar')}`;
+      if (hwDone) body += `\n📝 الواجب السابق: ${resolvePreviousHomeworkStatusText(hwDone, language)}`;
       if (previousOnlineResultLines.length > 0) body += `\n${previousOnlineResultLines.join('\n')}`;
       if (dictationGrade !== undefined && dictationGrade !== null && dictationGrade !== -1) body += `\n✍️ درجة التسميع / الكويز: ${dictationGrade}/10`;
       if (examGrade !== undefined && examGrade !== null && examGrade !== -1) body += `\n🏆 درجة الامتحان: ${examGrade}/10`;
@@ -483,7 +506,9 @@ function buildQueueMessageBodyForStudent(
   } else {
     if (isLate) body += `\n⚠️ تنبيه: حضور متأخر للحصة.`;
     if (hwDone) {
-      const hwText = resolvePreviousHomeworkStatusText(hwDone, 'ar');
+      // N9-L10: the status line follows the message language, like the
+      // rest of the builder — it was hardcoded Arabic in en/de reports.
+      const hwText = resolvePreviousHomeworkStatusText(hwDone, language);
       body += `\n📝 الهومورك السابق: ${hwText}`;
     }
     if (previousOnlineResultLines.length > 0) {
@@ -1375,15 +1400,19 @@ export function getLessonStartMs(lesson: Pick<Lesson, 'date' | 'time'>): number 
 }
 
 /**
- * Morning queue: a lesson still counts when it is in progress, or when its
- * start time has not passed yet. Lessons without a parseable start time are
- * kept (better to show than to silently hide).
+ * Morning queue: a lesson still counts when it is in progress, when its
+ * start time has not passed yet — or up to 60 minutes after its start
+ * (N9-L15: a teacher running a few minutes late, lesson still
+ * 'scheduled', used to find it vanished from the morning queue the
+ * instant its start time passed). Lessons without a parseable start time
+ * are kept (better to show than to silently hide).
  */
+const MORNING_QUEUE_GRACE_MS = 60 * 60 * 1000;
 export function isLessonUpcoming(lesson: Lesson, nowMs: number = Date.now()): boolean {
   if (lesson.status === 'in_progress') return true;
   const startMs = getLessonStartMs(lesson);
   if (startMs === null) return true;
-  return startMs >= nowMs;
+  return startMs + MORNING_QUEUE_GRACE_MS >= nowMs;
 }
 
 /**

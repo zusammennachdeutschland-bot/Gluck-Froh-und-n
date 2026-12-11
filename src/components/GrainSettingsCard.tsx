@@ -357,12 +357,12 @@ export const GrainSettingsCard: React.FC = () => {
             }
             dir="ltr"
             autoComplete="off"
-            className="flex-1 min-h-[40px] px-3 py-1.5 bg-surface-hover border border-surface-border rounded-xl text-xs font-mono text-text-main focus:outline-none focus:border-primary disabled:opacity-60"
+            className="flex-1 min-h-[44px] px-3 py-1.5 bg-surface-hover border border-surface-border rounded-xl text-xs font-mono text-text-main focus:outline-none focus:border-primary disabled:opacity-60"
           />
           <button
             type="submit"
             disabled={!meta.enabled || !meta.secureStorageAvailable || !tokenInput.trim() || isSaving}
-            className="min-h-[40px] px-4 bg-primary hover:bg-primary-hover text-primary-fg rounded-xl text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer shrink-0 shadow-2xs"
+            className="min-h-[44px] px-4 bg-primary hover:bg-primary-hover text-primary-fg rounded-xl text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer shrink-0 shadow-2xs"
           >
             {isSaving
               ? _t('جاري الحفظ...', 'Saving...', 'Speichern...')
@@ -376,7 +376,7 @@ export const GrainSettingsCard: React.FC = () => {
             type="button"
             onClick={handleTestConnection}
             disabled={!meta.enabled || !meta.hasToken || isTesting}
-            className="min-h-[40px] px-3.5 bg-surface-hover hover:bg-surface text-text-main border border-surface-border rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+            className="min-h-[44px] px-3.5 bg-surface-hover hover:bg-surface text-text-main border border-surface-border rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
           >
             <ShieldCheck className="w-3.5 h-3.5 text-primary" />
             <span>
@@ -390,7 +390,7 @@ export const GrainSettingsCard: React.FC = () => {
             type="button"
             onClick={handleSyncRecordings}
             disabled={!meta.enabled || !meta.hasToken || isSyncing}
-            className="min-h-[40px] px-3.5 bg-surface-hover hover:bg-surface text-text-main border border-surface-border rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+            className="min-h-[44px] px-3.5 bg-surface-hover hover:bg-surface text-text-main border border-surface-border rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-primary ${isSyncing ? 'animate-spin' : ''}`} />
             <span>
@@ -403,7 +403,7 @@ export const GrainSettingsCard: React.FC = () => {
           <button
             type="button"
             onClick={() => setActiveTab('grainRecordings')}
-            className="min-h-[40px] px-3.5 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+            className="min-h-[44px] px-3.5 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <Video className="w-3.5 h-3.5" />
             <span>
@@ -416,7 +416,7 @@ export const GrainSettingsCard: React.FC = () => {
               type="button"
               onClick={handleDisconnect}
               disabled={isDisconnecting}
-              className="min-h-[40px] px-3.5 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/30 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ms-auto transition-colors"
+              className="min-h-[44px] px-3.5 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/30 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ms-auto transition-colors"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>
@@ -465,7 +465,7 @@ export const GrainSettingsCard: React.FC = () => {
                 role="radio"
                 aria-checked={selected}
                 onClick={() => handleMirrorProviderChange(option.value)}
-                className={`min-h-[40px] px-3 py-2 rounded-xl border text-start transition-colors cursor-pointer ${
+                className={`min-h-[44px] px-3 py-2 rounded-xl border text-start transition-colors cursor-pointer ${
                   selected
                     ? 'bg-primary-soft border-primary-border text-text-main'
                     : 'bg-surface-hover/50 border-surface-border text-text-main hover:bg-surface-hover'

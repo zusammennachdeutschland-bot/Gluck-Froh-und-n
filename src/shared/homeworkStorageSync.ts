@@ -520,6 +520,62 @@ export function normalizeHomeworkAssignment(hw: HomeworkAssignment): HomeworkAss
   return grouped;
 }
 
+export interface FallbackAttemptLimits {
+  maxAttempts: number;
+  allowReplay: boolean;
+}
+
+/**
+ * N9-S11: attempt/replay limits for the URL-fallback assignment (player
+ * page step 4, reached when the server responds OK but without a
+ * setSnapshot). The old code hardcoded `maxAttempts: 3, allowReplay: true`,
+ * silently granting more attempts than the teacher set. Inherit the
+ * server's limits when present; when they are unknown, fail closed to the
+ * strictest values (1 attempt, no replay) instead of inventing a generous
+ * default. Note the app's own unset default is maxAttempts 0 (unlimited,
+ * LernstudioHomeworkModal) — that default lives on the teacher side; here
+ * the server is authoritative, and an absent value means "unknown", not
+ * "unlimited".
+ */
+export function resolveFallbackAttemptLimits(serverInfo: {
+  maxAttempts?: unknown;
+  allowReplay?: unknown;
+}): FallbackAttemptLimits {
+  const rawMax = (serverInfo as any)?.maxAttempts;
+  const maxAttempts =
+    typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 0
+      ? Math.floor(rawMax)
+      : 1;
+  const rawReplay = (serverInfo as any)?.allowReplay;
+  const allowReplay =
+    typeof rawReplay === 'boolean' ? rawReplay : maxAttempts !== 1;
+  return {
+    maxAttempts,
+    // A single-attempt assignment never replays, even if the server's
+    // allowReplay flag says otherwise.
+    allowReplay: maxAttempts === 1 ? false : allowReplay
+  };
+}
+
+/**
+ * N9-S10: resolve a set id for the URL-fallback loader (player page step
+ * 4), searching the built-in sets first, then the device-local sets. A
+ * soft-deleted set (`deleted === true`) is skipped in BOTH lists — a set
+ * the teacher trashed must not render as a full homework set from an old
+ * link. Returns null when only a deleted record matches ("no longer
+ * available"). Pure, so the rule is unit-testable.
+ */
+export function resolveUrlFallbackSet<T extends { id?: string; deleted?: boolean }>(
+  setId: string,
+  defaultSets: readonly T[],
+  storedSets: readonly T[]
+): T | null {
+  if (!setId) return null;
+  const live = (list: readonly T[]) =>
+    list.find((st) => st && st.id === setId && st.deleted !== true) || null;
+  return live(defaultSets) || live(storedSets);
+}
+
 /**
  * Generates or retrieves a per-device participant ID for an Open Homework participant.
  * Ensures two different people who enter the same name on different devices/sessions
@@ -890,6 +946,8 @@ export function deduplicateSubmissions(submissions: HomeworkSubmission[]): Homew
 function notifyHomeworkSyncStateChanged(detail?: {
   assignmentsChanged?: boolean;
   submissionsChanged?: boolean;
+  // N9-F14: authoritatively rejected submissions that will never retry.
+  droppedSubmissions?: DroppedHomeworkSubmission[];
 }): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
@@ -3960,7 +4018,18 @@ export async function saveSubmissionWithConfirmation(
  * or to unauthenticated student submissions in student mode (V-02).
  * Applies exponential backoff and drops non-retryable 403/404/409 server rejections.
  */
-const retryBackoffMap = new Map<string, { attempts: number; nextRetryAtMs: number; dropped?: boolean }>();
+// N9-F14: a dropped submission keeps its rejection receipt — the server
+// status, the drop time, and (for a 409 duplicate) the conflicting
+// submission id — so the sync state can surface it instead of silently
+// forgetting it. Read via getDroppedHomeworkSubmissions().
+const retryBackoffMap = new Map<string, {
+  attempts: number;
+  nextRetryAtMs: number;
+  dropped?: boolean;
+  droppedAtMs?: number;
+  droppedStatus?: number;
+  conflictingSubmissionId?: string;
+}>();
 
 function shouldSkipDueToBackoff(id: string): boolean {
   const entry = retryBackoffMap.get(id);
@@ -3980,19 +4049,65 @@ function clearRetryBackoff(id: string): void {
   retryBackoffMap.delete(id);
 }
 
+/**
+ * N9-F14: submissions the server authoritatively rejected (403/404/409)
+ * and the retry loop will never send again. Previously these vanished
+ * into the in-memory backoff map with no trace — no retry until app
+ * restart, no teacher-visible failure. The list feeds the flush result
+ * and the `glueck-homework-sync-updated` event detail, so a sync-status
+ * surface can show them (with the conflicting submission id for a 409
+ * duplicate-attempt rejection) instead of silently dropping them.
+ */
+export interface DroppedHomeworkSubmission {
+  submissionId: string;
+  status?: number;
+  droppedAtMs: number;
+  conflictingSubmissionId?: string;
+}
+
+export function getDroppedHomeworkSubmissions(): DroppedHomeworkSubmission[] {
+  const out: DroppedHomeworkSubmission[] = [];
+  for (const [key, entry] of retryBackoffMap) {
+    if (!entry.dropped) continue;
+    out.push({
+      submissionId: key.startsWith('sub::') ? key.slice(5) : key,
+      status: entry.droppedStatus,
+      droppedAtMs: entry.droppedAtMs || 0,
+      ...(entry.conflictingSubmissionId ? { conflictingSubmissionId: entry.conflictingSubmissionId } : {})
+    });
+  }
+  return out.sort((a, b) => b.droppedAtMs - a.droppedAtMs);
+}
+
+/** N9-F14: mark one retry entry as authoritatively dropped, with its receipt. */
+function markSubmissionDropped(retryKey: string, status: number, conflictingSubmissionId?: string): void {
+  retryBackoffMap.set(retryKey, {
+    attempts: 99,
+    nextRetryAtMs: Number.MAX_SAFE_INTEGER,
+    dropped: true,
+    droppedAtMs: Date.now(),
+    droppedStatus: status,
+    ...(conflictingSubmissionId ? { conflictingSubmissionId } : {})
+  });
+}
+
 let isFlushingPendingHw = false;
 export async function flushPendingHomeworkCloudWrites(): Promise<{
   syncedAssignments: number;
   syncedSubmissions: number;
   syncedDeletes: number;
   remainingPending: number;
+  // N9-F14: submissions authoritatively rejected this flush (or earlier)
+  // that will never retry — surfaced here instead of silently dropped.
+  droppedSubmissions: DroppedHomeworkSubmission[];
 }> {
   if (isFlushingPendingHw) {
     return {
       syncedAssignments: 0,
       syncedSubmissions: 0,
       syncedDeletes: 0,
-      remainingPending: getPendingHomeworkSyncCount()
+      remainingPending: getPendingHomeworkSyncCount(),
+      droppedSubmissions: getDroppedHomeworkSubmissions()
     };
   }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -4000,7 +4115,8 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
       syncedAssignments: 0,
       syncedSubmissions: 0,
       syncedDeletes: 0,
-      remainingPending: getPendingHomeworkSyncCount()
+      remainingPending: getPendingHomeworkSyncCount(),
+      droppedSubmissions: getDroppedHomeworkSubmissions()
     };
   }
 
@@ -4111,7 +4227,7 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
                   syncedSubmissions++;
                   saveLocalSubmission({ ...sub, ...(res.authoritativeSubmission || {}), cloudSynced: true }, false);
                 } else if (res.rejected && (res.status === 403 || res.status === 404 || res.status === 409)) {
-                  retryBackoffMap.set(retryKey, { attempts: 99, nextRetryAtMs: Number.MAX_SAFE_INTEGER, dropped: true });
+                  markSubmissionDropped(retryKey, res.status, res.conflictingSubmissionId);
                 } else {
                   recordTransientRetryFailure(retryKey);
                 }
@@ -4153,7 +4269,7 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
                 syncedSubmissions++;
                 saveLocalSubmission({ ...sub, ...(res.authoritativeSubmission || {}), cloudSynced: true }, false);
               } else if (res.rejected && (res.status === 403 || res.status === 404 || res.status === 409)) {
-                retryBackoffMap.set(retryKey, { attempts: 99, nextRetryAtMs: Number.MAX_SAFE_INTEGER, dropped: true });
+                markSubmissionDropped(retryKey, res.status, res.conflictingSubmissionId);
               } else {
                 recordTransientRetryFailure(retryKey);
               }
@@ -4166,8 +4282,15 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
     }
   } finally {
     isFlushingPendingHw = false;
-    if (syncedAssignments > 0 || syncedSubmissions > 0 || syncedDeletes > 0) {
-      notifyHomeworkSyncStateChanged({ assignmentsChanged: false, submissionsChanged: false });
+    const droppedNow = getDroppedHomeworkSubmissions();
+    if (syncedAssignments > 0 || syncedSubmissions > 0 || syncedDeletes > 0 || droppedNow.length > 0) {
+      // N9-F14: the event detail carries the dropped list so a sync-status
+      // surface can show the rejected submissions (not just the counts).
+      notifyHomeworkSyncStateChanged({
+        assignmentsChanged: false,
+        submissionsChanged: false,
+        ...(droppedNow.length > 0 ? { droppedSubmissions: droppedNow } : {})
+      });
     }
   }
 
@@ -4175,7 +4298,8 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
     syncedAssignments,
     syncedSubmissions,
     syncedDeletes,
-    remainingPending: getPendingHomeworkSyncCount()
+    remainingPending: getPendingHomeworkSyncCount(),
+    droppedSubmissions: getDroppedHomeworkSubmissions()
   };
 }
 

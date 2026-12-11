@@ -167,7 +167,11 @@ check('save (group): final map goes through resolveAbsentSafeStudentPayment', ()
 
 check('save (group): header status/total derive from the final map, not the raw map', () => {
   assert.ok(
-    modal.includes("finalStudentPaymentsMap?.[st.id]?.status === 'paid'"),
+    // N9-L5: the derivation moved into multiStudentPaymentStatus, still
+    // reading every entry from finalStudentPaymentsMap (exempted counts
+    // as settled now).
+    modal.includes('finalStudentPaymentsMap?.[st.id]?.status') &&
+    modal.includes('multiStudentPaymentStatus'),
     'paymentStatus must be derived from finalStudentPaymentsMap'
   );
   assert.ok(

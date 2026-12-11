@@ -157,7 +157,8 @@ export const resolveFinanceAccountId = (
 
 export const calculateAccountPerformance = (
   accountId: string,
-  transactions: FinanceTransaction[]
+  transactions: FinanceTransaction[],
+  accountType?: string
 ) => {
   const now = new Date();
   
@@ -180,27 +181,11 @@ export const calculateAccountPerformance = (
     const isToday = tx.date.startsWith(todayPrefix);
     const isThisMonth = tx.date.startsWith(monthPrefix);
     
-    // Calculate effective amount for THIS account
-    let effectiveAmount = 0;
-    
-    if (tx.type === 'income' || tx.type === 'investment_return' || (tx.type === 'adjustment' && tx.amount > 0)) {
-        if (tx.accountId === accountId) effectiveAmount = tx.amount;
-    } else if (tx.type === 'expense' || (tx.type === 'adjustment' && tx.amount < 0)) {
-        if (tx.accountId === accountId) effectiveAmount = -Math.abs(tx.amount);
-    } else if (tx.type === 'transfer') {
-        // P16 (fifth-pass 2026-12-07, N33 residual): a legacy self-transfer
-        // (accountId === toAccountId) moves no money — it is a no-op for
-        // this account's flow figures. The old code assigned -amount then
-        // overwrote it with +amount, so a self-transfer reported +amount
-        // of today/month change. (The balance itself was always correct:
-        // computeAccountBalance nets the two legs to 0.)
-        if (tx.accountId === accountId && tx.toAccountId === accountId) {
-            effectiveAmount = 0;
-        } else {
-            if (tx.accountId === accountId) effectiveAmount = -tx.amount;
-            if (tx.toAccountId === accountId) effectiveAmount = tx.amount;
-        }
-    }
+    // N9-F12: one sign rule — route the per-account effect through
+    // getSignedTransactionAmount (G5 credit mirroring). A transfer TO a
+    // credit account (paying the bill) reduces the owed balance; an
+    // expense on the card grows it. The old inline signs ignored that.
+    const effectiveAmount = getSignedTransactionAmount(tx, accountId, accountType);
 
     if (isToday) todayChange += effectiveAmount;
     if (isThisMonth) monthChange += effectiveAmount;

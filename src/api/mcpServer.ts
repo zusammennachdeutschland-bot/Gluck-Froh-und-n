@@ -48,6 +48,7 @@ import {
   listAllSubmissionsByOwner,
   listAuthoritativeAssignments,
   listAuthoritativePublishedSets,
+  listHomeworkSubmissionConflicts,
   listPortalTokensByOwner
 } from '../server/firebaseAdmin.js';
 import type { ParentPortalSnapshotDoc } from '../shared/parentPortalTypes.js';
@@ -383,6 +384,53 @@ function isToolError(value: ParentPortalSnapshotDoc | ToolTextResult): value is 
 // Write path: one queue handler shared by all 26 command tools
 // ============================================================================
 
+/**
+ * N9-C2: canonical JSON for idempotency-key derivation — object keys
+ * sorted recursively, so two payloads that differ only in key order
+ * hash the same. (firebaseAdmin has its own copy; this one stays local
+ * to the MCP server.)
+ */
+function stableStringifyForIdempotency(value: unknown): string {
+  if (value === null || value === undefined) return 'null';
+  if (typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableStringifyForIdempotency(item)).join(',')}]`;
+  }
+  const keys = Object.keys(value as Record<string, unknown>)
+    .filter((k) => (value as Record<string, unknown>)[k] !== undefined)
+    .sort();
+  return `{${keys
+    .map((k) => `${JSON.stringify(k)}:${stableStringifyForIdempotency((value as Record<string, unknown>)[k])}`)
+    .join(',')}}`;
+}
+
+/** 10-minute bucket: identical retries inside one bucket dedupe; the
+ * same logical action issued later is a genuinely new command. */
+const IDEMPOTENCY_BUCKET_MS = 10 * 60 * 1000;
+
+/**
+ * N9-C2: derive the idempotency key for a queued command. A client may
+ * pass its own `idempotencyKey` string in the payload (a future schema
+ * addition; zod strips unknown keys today, so clients cannot send one
+ * yet — the derived key covers retries until then). Otherwise the key
+ * is a hash of type + 10-minute bucket + canonical payload, so an MCP
+ * client retry after a timeout — or the AI re-issuing the same call —
+ * lands on the same doc instead of a second pending card.
+ */
+function deriveCommandIdempotencyKey(
+  type: TeacherCommandType,
+  payload: Record<string, unknown>
+): string {
+  const clientKey =
+    typeof payload.idempotencyKey === 'string' && payload.idempotencyKey.trim()
+      ? payload.idempotencyKey.trim()
+      : null;
+  if (clientKey) return `client:${clientKey}`;
+  const bucket = Math.floor(Date.now() / IDEMPOTENCY_BUCKET_MS);
+  const material = `${type}\n${bucket}\n${stableStringifyForIdempotency(payload)}`;
+  return `auto:${crypto.createHash('sha256').update(material, 'utf8').digest('hex')}`;
+}
+
 async function queueTeacherCommand(
   clientId: McpClientId,
   type: TeacherCommandType,
@@ -396,20 +444,47 @@ async function queueTeacherCommand(
       'MCP_TEACHER_UID is not configured on the server, so the command was not queued. Ask the teacher to set it and try again.'
     );
   }
+  const idempotencyKey = deriveCommandIdempotencyKey(type, payload);
+  // Deterministic doc id from the key: create() is atomic, so two
+  // concurrent retries cannot both write — the loser reads the first
+  // doc and reports it as a duplicate instead of queueing a second card.
+  const commandId = `cmd_${crypto.createHash('sha256').update(idempotencyKey, 'utf8').digest('hex').slice(0, 32)}`;
   const now = new Date();
   const doc: TeacherCommandDoc = {
-    id: crypto.randomUUID(),
+    id: commandId,
     type,
     payload,
     status: 'pending',
     createdAt: now.toISOString(),
     expiresAt: new Date(now.getTime() + TEACHER_COMMAND_TTL_MS).toISOString(),
     createdBy: clientId,
-    ownerUid: ownerUid.trim()
+    ownerUid: ownerUid.trim(),
+    idempotencyKey
   };
   try {
     const db = getAuthoritativeFirestore();
-    await db.collection(TEACHER_COMMANDS_COLLECTION).doc(doc.id).set(doc);
+    const ref = db.collection(TEACHER_COMMANDS_COLLECTION).doc(doc.id);
+    try {
+      // Atomic create: throws ALREADY_EXISTS (code 6) when the same
+      // logical command was already queued.
+      await (ref as any).create(doc);
+    } catch (createErr: any) {
+      if (createErr?.code !== 6) throw createErr;
+      const existingSnap = await ref.get();
+      const existing: any = existingSnap?.exists ? existingSnap.data() : null;
+      if (existing && existing.ownerUid === ownerUid.trim()) {
+        return textResult({
+          commandId: existing.id,
+          status: existing.status,
+          duplicate: true,
+          note:
+            existing.status === 'pending'
+              ? 'already queued — this is the same command as an earlier call, so no second confirmation card was created'
+              : `already queued earlier (now ${existing.status}) — no second confirmation card was created`
+        });
+      }
+      throw createErr;
+    }
   } catch {
     return errorResult('Could not queue the command right now — nothing was written. Try again later.');
   }
@@ -927,6 +1002,54 @@ const EXPORT_SUMMARY_STRIPPED_KEYS = new Set([
   'note',
   'responses'
 ]);
+
+/**
+ * N9-C1: credential / answer-key fields that must NEVER leave the server
+ * in export_backup, in EITHER mode. `shareToken` is the credential that
+ * submits homework as any student, `attemptSecret` the credential that
+ * overwrites an in-progress submission, `ownerEmail` owner PII, and the
+ * answer-key fields are the homework answers themselves (the public
+ * short-link DTO strips exactly these — see
+ * src/shared/shortLinkSanitizer.ts — and export_backup must not leak
+ * what the public link deliberately hides). Applied to the whole export
+ * (all six sections), after the summary/phone strips, so a credential
+ * nested anywhere — assignment, submission, set payload, command payload
+ * — is dropped. `responses` (student answers) is deliberately NOT in
+ * this list: it is the student's own work, not the answer key.
+ */
+const EXPORT_CREDENTIAL_STRIPPED_KEYS = new Set([
+  'shareToken',
+  'attemptSecret',
+  'ownerEmail',
+  'correctAnswer',
+  'acceptedAnswers',
+  'explanation',
+  'explanationAr',
+  'explanationDe',
+  'explanationEn',
+  'answerKey',
+  'teacherNotes'
+]);
+
+/** True for a credential/answer-key field name (exact match, or any `explanation*` variant). */
+function isCredentialExportKey(key: string): boolean {
+  if (EXPORT_CREDENTIAL_STRIPPED_KEYS.has(key)) return true;
+  return key.toLowerCase().startsWith('explanation');
+}
+
+/** Recursively drop credential/answer-key fields (arrays walked too). */
+function stripCredentialKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripCredentialKeys);
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (isCredentialExportKey(key)) continue;
+      out[key] = stripCredentialKeys(val);
+    }
+    return out;
+  }
+  return value;
+}
 
 /** Recursively drop the summary-stripped keys (arrays walked too). */
 function summarizeExportValue(value: unknown): unknown {
@@ -1652,13 +1775,41 @@ export function createMcpServer(clientId: McpClientId): McpServer {
             pendingCount: assigned.length - submittedCount
           };
         });
+        // N9-F4: duplicate-attempt rejections, surfaced to the teacher with
+        // the conflicting submission id — a child locked out of an attempt
+        // by a submission filed under their name shows up here (and only
+        // deleting the conflicting submission recovers the attempt).
+        let duplicateAttemptConflicts: any[] = [];
+        try {
+          const conflicts = await listHomeworkSubmissionConflicts(ownerUid, 50);
+          duplicateAttemptConflicts = conflicts
+            .filter((c: any) => {
+              if (assignmentId) return String(c.assignmentId || '') === assignmentId;
+              if (groupId) return filteredIds.has(String(c.assignmentId || ''));
+              return true;
+            })
+            .map((c: any) => ({
+              assignmentId: String(c.assignmentId || ''),
+              assignmentTitle: c.assignmentTitle ? String(c.assignmentTitle) : null,
+              studentId: String(c.studentId || c.participantId || ''),
+              studentName: String(c.studentName || ''),
+              attemptNumber: Number(c.attemptNumber || 1),
+              conflictingSubmissionId: String(c.conflictingSubmissionId || ''),
+              conflictingCompletedAt: c.conflictingCompletedAt ? String(c.conflictingCompletedAt) : null,
+              rejectedAt: c.rejectedAt ? String(c.rejectedAt) : null,
+              rejectionCount: Number(c.rejectionCount || 1)
+            }));
+        } catch {
+          duplicateAttemptConflicts = [];
+        }
         return textResult({
           assignments: out,
           unmatchedSubmissions,
+          duplicateAttemptConflicts,
           truncated: truncated || assignmentsTruncated,
           reads: { homework_assignments: assignments.length, homework_submissions: docsRead },
           scope:
-            'Assignments and submissions as stored in Firestore; a student counts as submitted only with a completed submission. Students are listed only when the assignment carries an assigned-students snapshot (group mode). unmatchedSubmissions counts submissions that could not be attributed to a listed student (open-mode submissions without a studentId, submissions for assignments outside the filter, or students no longer on the assignment roster).' +
+            'Assignments and submissions as stored in Firestore; a student counts as submitted only with a completed submission. Students are listed only when the assignment carries an assigned-students snapshot (group mode). unmatchedSubmissions counts submissions that could not be attributed to a listed student (open-mode submissions without a studentId, submissions for assignments outside the filter, or students no longer on the assignment roster). duplicateAttemptConflicts lists students whose completed submission was rejected because another completed submission already holds that attempt number — the conflictingSubmissionId names the submission to inspect or delete.' +
             (truncated ? ' The submissions list was capped at 500 — counts may be partial.' : '')
         });
       } catch {
@@ -1794,7 +1945,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     {
       title: 'Export Backup',
       description:
-        'Export the Firestore-visible data (snapshots, portal-link metadata, homework assignments + submissions, teacher commands, published sets) as one JSON backup. Filters narrow the export: studentId (one student), groupId (one group), section (one of snapshots/tokens/assignments/submissions/commands/sets). Default is SUMMARY mode: teacher note texts (snapshot feedback and taught text, assignment written text, submission answers, command notes) and recording links are removed; pass full: true for the complete data. Every call is logged (caller, time, filter, mode). Token VALUES are redacted (metadata only) and phone numbers are stripped. Full Finance transactions/accounts and raw lessons are device-local and are NOT in this export.',
+        'Export the Firestore-visible data (snapshots, portal-link metadata, homework assignments + submissions, teacher commands, published sets) as one JSON backup. Filters narrow the export: studentId (one student), groupId (one group), section (one of snapshots/tokens/assignments/submissions/commands/sets). Default is SUMMARY mode: teacher note texts (snapshot feedback and taught text, assignment written text, submission answers, command notes) and recording links are removed; pass full: true for the complete data. Every call is logged (caller, time, filter, mode). Token VALUES are redacted (metadata only) and phone numbers are stripped. Homework submit credentials (shareToken, attemptSecret), ownerEmail and answer-key fields are stripped in BOTH modes — full mode never restores them. Full Finance transactions/accounts and raw lessons are device-local and are NOT in this export.',
       inputSchema: z.object({
         studentId: z.string().min(1).optional().describe('Only data for this student.'),
         groupId: z.string().min(1).optional().describe('Only data for this group.'),
@@ -1914,7 +2065,10 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           lastSnapshotAt: t.lastSnapshotAt
         }));
         const outSnaps = mode === 'summary' ? snaps.map(summarizeSnapshot) : snaps;
-        const outData = {
+        // N9-C1: credentials + answer keys are stripped in BOTH modes —
+        // stripCredentialKeys runs over the assembled export last, after
+        // the summary/phone strips, so no mode can leak them.
+        const outData = stripCredentialKeys({
           snapshots: stripPhoneKeys(outSnaps),
           tokens: tokenMeta,
           assignments: stripPhoneKeys(
@@ -1927,6 +2081,13 @@ export function createMcpServer(clientId: McpClientId): McpServer {
             mode === 'summary' ? commands.map((c: any) => summarizeExportValue(c)) : commands
           ),
           sets: stripPhoneKeys(sets)
+        }) as {
+          snapshots: unknown;
+          tokens: unknown;
+          assignments: unknown;
+          submissions: unknown;
+          commands: unknown;
+          sets: unknown;
         };
         const counts = {
           snapshots: { count: outSnaps.length, reads: allSnaps.length },
@@ -1939,7 +2100,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         const scopedMatched =
           snaps.length + tokens.length + assignments.length + submissions.length + commands.length;
         const scopeParts = [
-          'Firestore-visible data only. Full Finance transactions/accounts and raw lessons are device-local and are NOT in this export; groups appear only as snapshot groupId/groupName (no groups collection exists). Token values are redacted.',
+          'Firestore-visible data only. Full Finance transactions/accounts and raw lessons are device-local and are NOT in this export; groups appear only as snapshot groupId/groupName (no groups collection exists). Token values are redacted. Homework credentials (shareToken, attemptSecret), ownerEmail and answer-key fields are stripped in both modes.',
           mode === 'summary'
             ? 'Summary mode (default): teacher note texts and recording links are removed; pass full: true for the complete export.'
             : 'Full mode: note texts and recording links are included.',

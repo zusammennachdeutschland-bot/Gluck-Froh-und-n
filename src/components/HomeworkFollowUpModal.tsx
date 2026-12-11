@@ -709,7 +709,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                             expectedGroupId: !isPrivateScope ? selectedGroup.groupId : null
                           })
                         }
-                        className="flex-1 bg-primary hover:bg-primary-hover text-white font-black text-xs py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 min-h-[40px]"
+                        className="flex-1 bg-primary hover:bg-primary-hover text-white font-black text-xs py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 min-h-[44px]"
                       >
                         <Check className="w-3.5 h-3.5" />
                         <span>
@@ -724,7 +724,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                           setShowManualLinkInput(false);
                           setManualLinkInput('');
                         }}
-                        className="px-3 py-2 rounded-lg border border-surface-border text-xs font-bold text-text-muted hover:text-text-main cursor-pointer min-h-[40px]"
+                        className="px-3 py-2 rounded-lg border border-surface-border text-xs font-bold text-text-muted hover:text-text-main cursor-pointer min-h-[44px]"
                       >
                         {_t('إلغاء', 'Cancel', 'Abbrechen')}
                       </button>
@@ -824,7 +824,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                           type="button"
                           disabled={linkActionLoading !== null}
                           onClick={() => handleRestoreLink(activeOnlineValidation.assignmentId)}
-                          className="flex-1 bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 min-h-[40px]"
+                          className="flex-1 bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 min-h-[44px]"
                         >
                           <LinkIcon className="w-3.5 h-3.5 text-primary shrink-0" />
                           <span>{_t('استعادة الرابط الأصلي', 'Restore Original Link', 'Originalen Link wiederherstellen')}</span>
@@ -834,7 +834,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                           type="button"
                           disabled={linkActionLoading !== null}
                           onClick={() => handleRegenerateLink(activeOnlineValidation.assignmentId)}
-                          className="flex-1 bg-primary hover:bg-primary-hover text-white font-black text-xs py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-2xs disabled:opacity-50 min-h-[40px]"
+                          className="flex-1 bg-primary hover:bg-primary-hover text-white font-black text-xs py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-2xs disabled:opacity-50 min-h-[44px]"
                         >
                           <Sparkles className="w-3.5 h-3.5 shrink-0" />
                           <span>{_t('توليد رابط جديد', 'Generate New Link', 'Neuen Link generieren')}</span>
@@ -851,7 +851,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                           setShowManualLinkInput(true);
                           setLinkActionMessage(null);
                         }}
-                        className="w-full bg-surface-hover/80 hover:bg-surface-hover border border-dashed border-primary/50 text-primary font-bold text-xs py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 min-h-[40px]"
+                        className="w-full bg-surface-hover/80 hover:bg-surface-hover border border-dashed border-primary/50 text-primary font-bold text-xs py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 min-h-[44px]"
                       >
                         <LinkIcon className="w-3.5 h-3.5 shrink-0" />
                         <span>
@@ -893,7 +893,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                                 expectedGroupId: !isPrivateScope ? selectedGroup.groupId : null
                               })
                             }
-                            className="flex-1 bg-primary hover:bg-primary-hover text-white font-black text-xs py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 min-h-[40px]"
+                            className="flex-1 bg-primary hover:bg-primary-hover text-white font-black text-xs py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 min-h-[44px]"
                           >
                             <Check className="w-3.5 h-3.5 shrink-0" />
                             <span>
@@ -909,7 +909,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                               setShowManualLinkInput(false);
                               setManualLinkInput('');
                             }}
-                            className="px-3 py-2 rounded-lg border border-surface-border bg-surface text-xs font-bold text-text-muted hover:text-text-main cursor-pointer min-h-[40px]"
+                            className="px-3 py-2 rounded-lg border border-surface-border bg-surface text-xs font-bold text-text-muted hover:text-text-main cursor-pointer min-h-[44px]"
                           >
                             {_t('إلغاء', 'Cancel', 'Abbrechen')}
                           </button>

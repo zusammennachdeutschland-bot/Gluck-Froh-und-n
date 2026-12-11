@@ -738,6 +738,14 @@ export interface TeacherCommandDoc {
   expiresAt: string;
   createdBy: string;
   ownerUid: string;
+  /**
+   * N9-C2: idempotency key for the queued command. A retried tool call
+   * (same type + payload within the same 10-minute bucket, or the same
+   * client-supplied key) reuses the first command doc instead of
+   * queueing a second pending card. Derived by the MCP server; the
+   * doc id is `cmd_<sha256(key)>`, created atomically.
+   */
+  idempotencyKey?: string;
   result?: TeacherCommandResult;
 }
 

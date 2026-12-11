@@ -70,6 +70,51 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
 }
 
 /**
+ * N9-S5: find a German voice in a Web Speech voice list. Pure, so the
+ * "no German voice installed" rule is unit-testable without a browser.
+ */
+export function findGermanVoice(
+  voices: readonly SpeechSynthesisVoice[]
+): SpeechSynthesisVoice | null {
+  if (!Array.isArray(voices)) return null;
+  return (
+    voices.find((v) => v.lang === 'de-DE' || v.lang === 'de_DE') ||
+    voices.find((v) => typeof v.lang === 'string' && v.lang.startsWith('de')) ||
+    null
+  );
+}
+
+export interface WebSpeechVoiceDecision {
+  /** True only when a German voice is actually available to speak with. */
+  useWebSpeech: boolean;
+  voice: SpeechSynthesisVoice | null;
+  /** True when voices loaded and none is German — warn about the pack. */
+  warnNoGermanVoice: boolean;
+}
+
+/**
+ * N9-S5: decide the web path for one utterance. Speaking German with no
+ * German voice installed reads the words in an English/Arabic voice — wrong
+ * pronunciation taught as correct, with no warning. So: German voice
+ * present → Web Speech; voices not loaded yet (empty list) → fall through
+ * to the /api/tts cloud fallback silently (a German pack may exist and
+ * simply not be listed yet); voices loaded with no German voice → cloud
+ * fallback + the voice-pack warning.
+ */
+export function decideWebSpeechVoice(
+  voices: readonly SpeechSynthesisVoice[],
+  cachedVoice?: SpeechSynthesisVoice | null
+): WebSpeechVoiceDecision {
+  if (cachedVoice) return { useWebSpeech: true, voice: cachedVoice, warnNoGermanVoice: false };
+  const voice = findGermanVoice(voices);
+  if (voice) return { useWebSpeech: true, voice, warnNoGermanVoice: false };
+  if (!voices || voices.length === 0) {
+    return { useWebSpeech: false, voice: null, warnNoGermanVoice: false };
+  }
+  return { useWebSpeech: false, voice: null, warnNoGermanVoice: true };
+}
+
+/**
  * HTML5 Audio Fallback via Backend Proxy (/api/tts) for 100% reliable web pronunciation
  */
 const playAudioFallback = (
@@ -198,26 +243,41 @@ export const speakGermanText = async (text: string, rate: number = 0.85) => {
     try {
       window.speechSynthesis.resume();
 
-      const voices = window.speechSynthesis.getVoices();
-      const germanVoice =
-        cachedGermanVoice ||
-        voices.find((v) => v.lang === 'de-DE' || v.lang === 'de_DE') ||
-        voices.find((v) => v.lang.startsWith('de')) ||
-        null;
-
-      if (germanVoice) {
-        cachedGermanVoice = germanVoice;
+      // N9-S5: never read German in a non-German voice. If no German voice
+      // is available, fall through to the /api/tts HTML5 fallback below
+      // (correct pronunciation) and warn about the missing voice pack.
+      const decision = decideWebSpeechVoice(
+        window.speechSynthesis.getVoices(),
+        cachedGermanVoice
+      );
+      if (decision.warnNoGermanVoice) {
+        showTtsMissingWarning();
       }
+      if (!decision.useWebSpeech) {
+        // Skip Web Speech entirely — the fallback after this block speaks.
+      } else {
+        if (decision.voice) {
+          cachedGermanVoice = decision.voice;
+        }
 
-      const utterance = new SpeechSynthesisUtterance(cleanText);
-      utterance.lang = 'de-DE';
-      utterance.rate = Math.min(Math.max(rate, 0.4), 1.5);
-      utterance.volume = 1.0;
-      if (germanVoice) {
-        utterance.voice = germanVoice;
+        const utterance = new SpeechSynthesisUtterance(cleanText);
+        utterance.lang = 'de-DE';
+        utterance.rate = Math.min(Math.max(rate, 0.4), 1.5);
+        utterance.volume = 1.0;
+        if (decision.voice) {
+          utterance.voice = decision.voice;
+        }
+        // N9-S5: a failed utterance used to fail silently — fall back to
+        // cloud audio instead of leaving the child with nothing.
+        utterance.onerror = () => {
+          if (generation !== speechGeneration) return;
+          playAudioFallback(cleanText, rate, generation).then((ok) => {
+            if (!ok && generation === speechGeneration) showTtsMissingWarning();
+          });
+        };
+        window.speechSynthesis.speak(utterance);
+        return;
       }
-      window.speechSynthesis.speak(utterance);
-      return;
     } catch (err) {
       console.warn('Web SpeechSynthesis invocation failed, falling back to HTML5 Audio:', err);
     }
@@ -301,43 +361,49 @@ export const speakGermanTextAndWait = (text: string, rate: number = 0.85): Promi
     if ('speechSynthesis' in window) {
       try {
         window.speechSynthesis.resume();
-        const voices = window.speechSynthesis.getVoices();
-        const germanVoice =
-          cachedGermanVoice ||
-          voices.find((v) => v.lang === 'de-DE' || v.lang === 'de_DE') ||
-          voices.find((v) => v.lang.startsWith('de')) ||
-          null;
-
-        if (germanVoice) {
-          cachedGermanVoice = germanVoice;
+        // N9-S5: same rule as speakGermanText — no German voice means no
+        // Web Speech at all; fall through to the /api/tts fallback below.
+        const decision = decideWebSpeechVoice(
+          window.speechSynthesis.getVoices(),
+          cachedGermanVoice
+        );
+        if (decision.warnNoGermanVoice) {
+          showTtsMissingWarning();
         }
-
-        const utterance = new SpeechSynthesisUtterance(cleanText);
-        utterance.lang = 'de-DE';
-        utterance.rate = Math.min(Math.max(rate, 0.4), 1.5);
-        utterance.volume = 1.0;
-        if (germanVoice) {
-          utterance.voice = germanVoice;
-        }
-
-        utterance.onend = () => {
-          clearTimeout(safetyTimer);
-          finish();
-        };
-
-        utterance.onerror = () => {
-          clearTimeout(safetyTimer);
-          // S8-156: a cancelled utterance errors too — if this generation
-          // was stopped/superseded, never restart via the fallback.
-          if (generation !== speechGeneration) {
-            finish();
-            return;
+        if (!decision.useWebSpeech) {
+          // Fall through to the HTML5 Audio Fallback (section 3).
+        } else {
+          if (decision.voice) {
+            cachedGermanVoice = decision.voice;
           }
-          playAudioFallback(cleanText, rate, generation).then(() => finish());
-        };
 
-        window.speechSynthesis.speak(utterance);
-        return;
+          const utterance = new SpeechSynthesisUtterance(cleanText);
+          utterance.lang = 'de-DE';
+          utterance.rate = Math.min(Math.max(rate, 0.4), 1.5);
+          utterance.volume = 1.0;
+          if (decision.voice) {
+            utterance.voice = decision.voice;
+          }
+
+          utterance.onend = () => {
+            clearTimeout(safetyTimer);
+            finish();
+          };
+
+          utterance.onerror = () => {
+            clearTimeout(safetyTimer);
+            // S8-156: a cancelled utterance errors too — if this generation
+            // was stopped/superseded, never restart via the fallback.
+            if (generation !== speechGeneration) {
+              finish();
+              return;
+            }
+            playAudioFallback(cleanText, rate, generation).then(() => finish());
+          };
+
+          window.speechSynthesis.speak(utterance);
+          return;
+        }
       } catch (err) {
         console.warn('Web SpeechSynthesis invocation failed:', err);
       }

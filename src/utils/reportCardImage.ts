@@ -35,6 +35,13 @@ export function buildReportCardData(input: {
   homeworkTotalCount?: number;
   /** Average skill score 0..10 when available. */
   averageScore10?: number | null;
+  /**
+   * N9-L12: how many distinct skills the average covers. Stars are hidden
+   * when fewer than MIN_RATED_SKILLS_FOR_STARS were rated — one 10/10
+   * skill must never read as a 5★ "ممتاز". Null = unknown (legacy callers
+   * keep the old stars-from-average behaviour).
+   */
+  ratedSkillCount?: number | null;
 }): ReportCardData {
   const words = (input.words || [])
     .map((w) => ({ article: clean(w.article).toLowerCase(), word: clean(w.german || w.word) }))
@@ -45,7 +52,10 @@ export function buildReportCardData(input: {
   const score = typeof input.averageScore10 === 'number' && Number.isFinite(input.averageScore10)
     ? Math.max(0, Math.min(10, input.averageScore10))
     : null;
-  const stars = score === null ? 0 : Math.max(1, Math.min(5, Math.round(score / 2)));
+  const ratedCount = typeof input.ratedSkillCount === 'number' ? input.ratedSkillCount : null;
+  const stars = score === null || (ratedCount !== null && ratedCount < MIN_RATED_SKILLS_FOR_STARS)
+    ? 0
+    : Math.max(1, Math.min(5, Math.round(score / 2)));
   return {
     title: clean(input.title) || 'مجموعة اللغة الألمانية',
     dateLabel: clean(input.dateLabel),
@@ -68,9 +78,16 @@ export function buildReportCardData(input: {
 const esc = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+/** N9-L12: stars need coverage — fewer rated skills than this hides them. */
+export const MIN_RATED_SKILLS_FOR_STARS = 3;
+
 /** Naive word wrap by character budget (mixed ar/de text). */
 export function wrapCardText(text: string, maxChars: number, maxLines: number): string[] {
-  const words = clean(text).split(' ').filter(Boolean);
+  // N9-L6: a single word longer than the budget is chunked — wrapping on
+  // spaces only let it overflow the card horizontally.
+  const words = clean(text).split(' ').filter(Boolean).flatMap((w) =>
+    w.length > maxChars ? (w.match(new RegExp(`.{1,${maxChars}}`, 'g')) || [w]) : [w]
+  );
   const lines: string[] = [];
   let line = '';
   for (const w of words) {
@@ -84,7 +101,10 @@ export function wrapCardText(text: string, maxChars: number, maxLines: number): 
   }
   if (line && lines.length < maxLines) lines.push(line);
   if (lines.length === maxLines && words.join(' ').length > lines.join(' ').length) {
-    lines[maxLines - 1] = `${lines[maxLines - 1].replace(/…?$/, '')}…`;
+    // N9-L6: the ellipsis fits INSIDE the budget — appending it used to
+    // push the last line one char past the card edge.
+    const last = lines[maxLines - 1].replace(/…?$/, '');
+    lines[maxLines - 1] = `${last.slice(0, Math.max(0, maxChars - 1))}…`;
   }
   return lines;
 }
@@ -95,7 +115,9 @@ export const REPORT_CARD_FONT_FAMILY = "'Cairo', 'Alexandria', 'Noto Sans Arabic
 
 export function buildReportCardSvg(data: ReportCardData, logoDataUrl?: string, fontCss?: string): string {
   const W = 1080;
-  const H = 1350;
+  // N9-L6: H is computed from the laid-out content below (was a fixed
+  // 1350) — a full card overflowed it and collided with the footer.
+  let H = 1350;
   const chips = [data.dateLabel, data.gradeLabel, data.modeLabel].filter(Boolean);
   let chipX = W - 70;
   const chipSvg = chips.map((c) => {
@@ -171,6 +193,10 @@ export function buildReportCardSvg(data: ReportCardData, logoDataUrl?: string, f
     cy += 112;
   }
   const cardH = Math.max(320, cy - cardY + 30);
+  // N9-L6: the canvas grows with the content so the white card bottom
+  // (cardY + cardH) always clears the footer band by 170px — the footer
+  // text (H-150) and buttons (H-122..H-80) are positioned from H.
+  H = Math.max(1350, cardY + cardH + 170);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="${REPORT_CARD_FONT_FAMILY}">${fontCss ? `<style>${fontCss}</style>` : ''}
 <rect width="${W}" height="${H}" fill="#0b1026"/>
 <rect x="26" y="26" width="${W - 52}" height="${H - 52}" rx="44" fill="none" stroke="#c9a227" stroke-width="3"/>
@@ -258,6 +284,9 @@ export async function renderReportCardPng(data: ReportCardData): Promise<string>
   try { await document.fonts?.load("700 40px Cairo"); } catch { /* embedded css below */ }
   const fontCss = await loadReportCardFontCss();
   const svg = buildReportCardSvg(data, logoDataUrl || undefined, fontCss || undefined);
+  // N9-L6: the SVG height is dynamic now — size the canvas from it.
+  const heightMatch = svg.match(/height="(\d+)"/);
+  const canvasHeight = heightMatch ? parseInt(heightMatch[1], 10) : 1350;
   const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -268,10 +297,10 @@ export async function renderReportCardPng(data: ReportCardData): Promise<string>
     });
     const canvas = document.createElement('canvas');
     canvas.width = 1080;
-    canvas.height = 1350;
+    canvas.height = canvasHeight;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('canvas unavailable');
-    ctx.drawImage(img, 0, 0, 1080, 1350);
+    ctx.drawImage(img, 0, 0, 1080, canvasHeight);
     return canvas.toDataURL('image/png');
   } finally {
     URL.revokeObjectURL(url);

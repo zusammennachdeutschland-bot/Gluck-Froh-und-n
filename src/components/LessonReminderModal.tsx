@@ -3,8 +3,8 @@ import { useApp } from '../context/AppContext';
 import { Lesson, Group } from '../types';
 import { buildWhatsAppUrl, formatWhatsAppPhone, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
 import { isStudentMatchingLessonWeek, resolveReminderSchedule, pickUpcomingGroupLesson } from '../utils/scheduleUtils';
-import { getLocalDateStr } from '../utils/timeUtils';
-import { getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, computeStartingSessionNumberForTargetLesson, isEffectivelyOnlineLesson } from '../utils/lessonUtils';
+import { getLocalDateStr, parseLocalDate } from '../utils/timeUtils';
+import { getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, computeStartingSessionNumberForTargetLesson, isEffectivelyOnlineLesson, normalizeTime } from '../utils/lessonUtils';
 import { 
   X, Send, Copy, Check, MessageSquare, AlertTriangle, Clock, Link as LinkIcon, 
   MapPin, Video, Sparkles, Phone, Users, CheckCircle2, AtSign, Plus, Hash, BookOpen 
@@ -73,31 +73,69 @@ export function findReminderPreviousHomework(
 
   if (candidates.length === 0) return '';
 
+  // N9-L14: parse lesson starts the way getLessonStartMs does —
+  // normalizeTime handles range times ('17:00 - 18:00') and Arabic
+  // markers ('5:00 م'). The old `new Date(`${date}T${time}`)` was NaN
+  // for those and isPrior defaulted to true, so a FUTURE lesson could
+  // supply the "previous" homework. An unparseable time is "prior" only
+  // when the DATE alone proves it (strictly earlier date).
+  const reminderLessonStartMs = (l: Lesson): number | null => {
+    if (!l.date) return null;
+    try {
+      const d = parseLocalDate(l.date);
+      if (Number.isNaN(d.getTime())) return null;
+      const token = normalizeTime((l.time || '').split('-')[0].trim());
+      const m = token.match(/^(\d{1,2}):(\d{2})/);
+      if (!m) return null;
+      d.setHours(parseInt(m[1], 10), parseInt(m[2], 10), 0, 0);
+      return d.getTime();
+    } catch {
+      return null;
+    }
+  };
+  const reminderLessonDateMs = (l: Lesson): number | null => {
+    if (!l.date) return null;
+    try {
+      const d = parseLocalDate(l.date);
+      return Number.isNaN(d.getTime()) ? null : d.getTime();
+    } catch {
+      return null;
+    }
+  };
+  const isPriorLesson = (l: Lesson, currentMs: number | null, currentDateMs: number | null): boolean => {
+    const lMs = reminderLessonStartMs(l);
+    if (lMs !== null && currentMs !== null) return lMs <= currentMs;
+    const lDateMs = reminderLessonDateMs(l);
+    if (lDateMs !== null && currentDateMs !== null) return lDateMs < currentDateMs;
+    return false;
+  };
+
   // Sort descending by date/time
   candidates.sort((a, b) => {
-    const timeA = new Date(`${a.date}T${a.time || '00:00'}`).getTime();
-    const timeB = new Date(`${b.date}T${b.time || '00:00'}`).getTime();
-    if (!isNaN(timeA) && !isNaN(timeB) && timeA !== timeB) {
+    const timeA = reminderLessonStartMs(a);
+    const timeB = reminderLessonStartMs(b);
+    if (timeA !== null && timeB !== null && timeA !== timeB) {
       return timeB - timeA;
     }
+    if (timeA !== null && timeB === null) return -1;
+    if (timeA === null && timeB !== null) return 1;
     return (b.sessionNumber || 0) - (a.sessionNumber || 0);
   });
 
-  const currentLessonTime = currentLesson
-    ? new Date(`${currentLesson.date}T${currentLesson.time || '00:00'}`).getTime()
-    : Date.now();
+  const currentLessonTime = currentLesson ? reminderLessonStartMs(currentLesson) : Date.now();
+  const currentLessonDateMs = currentLesson
+    ? reminderLessonDateMs(currentLesson)
+    : reminderLessonDateMs({ date: getLocalDateStr() } as Lesson);
 
   const earlier = candidates.find(l => {
-    const lTime = new Date(`${l.date}T${l.time || '00:00'}`).getTime();
-    const isPrior = !isNaN(currentLessonTime) && !isNaN(lTime) ? lTime <= currentLessonTime : true;
+    const isPrior = isPriorLesson(l, currentLessonTime, currentLessonDateMs);
     const hw = l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || l.report?.homeworkTitle;
     return isPrior && Boolean(hw && hw.trim());
   });
 
   // X-P2-16: the fallback used to have NO time condition — same fix as above.
   const fallback = earlier || candidates.find(l => {
-    const lTime = new Date(`${l.date}T${l.time || '00:00'}`).getTime();
-    const isPrior = !isNaN(currentLessonTime) && !isNaN(lTime) ? lTime <= currentLessonTime : true;
+    const isPrior = isPriorLesson(l, currentLessonTime, currentLessonDateMs);
     const hw = l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || l.report?.homeworkTitle;
     return isPrior && Boolean(hw && hw.trim());
   });

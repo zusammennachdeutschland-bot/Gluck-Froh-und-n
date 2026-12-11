@@ -1449,6 +1449,94 @@ async function runMcpServerTests() {
       }
     }
 
+    // Test 24c (N9-C1): export_backup strips homework credentials and
+    // answer keys in BOTH modes. A leaked shareToken lets anyone submit
+    // as any student; a leaked attemptSecret lets anyone overwrite an
+    // in-progress submission; answer keys must never reach an MCP client
+    // (the public short-link DTO strips exactly these).
+    console.log('Testing [MCP-24c] export_backup strips shareToken/attemptSecret/answer keys in both modes...');
+    {
+      __resetMcpRateLimitForTesting();
+      inMemDb.getAssignmentsMap().set('hw_n9c1', {
+        id: 'hw_n9c1',
+        ownerUid: TEACHER_UID,
+        title: 'N9C1-Hausaufgabe',
+        groupId: 'grp_1',
+        groupName: 'Kinda and Judy',
+        shareToken: 'SECRET-SHARETOKEN-N9C1',
+        ownerEmail: 'owner-n9c1@example.com',
+        setSnapshot: {
+          id: 'set_n9c1',
+          title: 'N9C1 Set',
+          customExercises: [
+            {
+              id: 'ex1',
+              question: 'Was ist das?',
+              correctAnswer: 'ANSWER-CORRECT-N9C1',
+              acceptedAnswers: ['ANSWER-ACCEPTED-N9C1'],
+              explanationAr: 'ANSWER-EXPL-N9C1',
+              answerKey: 'ANSWER-KEY-N9C1',
+              teacherNotes: 'ANSWER-NOTES-N9C1'
+            }
+          ]
+        },
+        assignedStudents: [{ id: 'stu_1', name: 'Judy Hossam', groupId: 'grp_1' }],
+        createdAt: '2026-12-03T10:00:00.000Z',
+        isActive: true
+      });
+      inMemDb.getSubmissionsMap().set('sub_n9c1', {
+        id: 'sub_n9c1',
+        assignmentId: 'hw_n9c1',
+        ownerUid: TEACHER_UID,
+        studentId: 'stu_1',
+        studentName: 'Judy Hossam',
+        status: 'in_progress',
+        attemptSecret: 'SECRET-ATTEMPT-N9C1',
+        ownerEmail: 'owner-n9c1@example.com',
+        completedAt: '',
+        scorePercentage: 0
+      });
+      const forbidden = [
+        'SECRET-SHARETOKEN-N9C1',
+        'SECRET-ATTEMPT-N9C1',
+        'owner-n9c1@example.com',
+        'ANSWER-CORRECT-N9C1',
+        'ANSWER-ACCEPTED-N9C1',
+        'ANSWER-EXPL-N9C1',
+        'ANSWER-KEY-N9C1',
+        'ANSWER-NOTES-N9C1'
+      ];
+      try {
+        for (const mode of ['summary', 'full'] as const) {
+          const data = toolJson(
+            await callTool('export_backup', mode === 'full' ? { full: true } : {})
+          );
+          assert.equal(data.mode, mode);
+          // The docs themselves are exported (title present) — only the
+          // credential/answer-key fields are stripped.
+          const raw = JSON.stringify(data);
+          assert.ok(raw.includes('N9C1-Hausaufgabe'), `${mode} export must still contain the assignment`);
+          for (const secret of forbidden) {
+            assert.equal(raw.includes(secret), false, `${mode} export must not contain ${secret}`);
+          }
+          const hw = data.data.assignments.find((a: any) => a.id === 'hw_n9c1');
+          assert.ok(hw, `${mode} export must include hw_n9c1`);
+          assert.equal('shareToken' in hw, false, `${mode}: assignment must not carry shareToken`);
+          assert.equal('ownerEmail' in hw, false, `${mode}: assignment must not carry ownerEmail`);
+          const ex = hw.setSnapshot?.customExercises?.[0] ?? {};
+          assert.equal('correctAnswer' in ex, false, `${mode}: exercise must not carry correctAnswer`);
+          assert.equal('answerKey' in ex, false, `${mode}: exercise must not carry answerKey`);
+          const sub = data.data.submissions.find((s: any) => s.id === 'sub_n9c1');
+          assert.ok(sub, `${mode} export must include sub_n9c1`);
+          assert.equal('attemptSecret' in sub, false, `${mode}: submission must not carry attemptSecret`);
+        }
+        console.log('✅ [MCP-24c] export_backup strips shareToken/attemptSecret/answer keys in both modes');
+      } finally {
+        inMemDb.getAssignmentsMap().delete('hw_n9c1');
+        inMemDb.getSubmissionsMap().delete('sub_n9c1');
+      }
+    }
+
     // Test 25: list_portal_links — metadata only, family token = one row
     // per child, revoked/ghost handling, fail-closed, lazy snapshot read.
     console.log('Testing [MCP-25] list_portal_links metadata only + family rows...');
@@ -1893,6 +1981,38 @@ async function runMcpServerTests() {
         wordId: 'w_1'
       });
       console.log('✅ [MCP-30] New set write tools queue + schema refines');
+    }
+
+    // Test 31 (N9-C2): queued commands are idempotent — a retried tool
+    // call (same type + payload) reuses the first command doc instead
+    // of queueing a second pending card the teacher could approve twice.
+    console.log('Testing [MCP-31] Retried write tool call dedupes to one pending command...');
+    {
+      __resetMcpRateLimitForTesting();
+      const before = inMemDb.getTeacherCommandsMap().size;
+      const first = toolJson(await callTool('record_payment', { studentId: 'stu_2', amount: 300, method: 'cash' }));
+      assert.equal(first.status, 'pending');
+      assert.equal(first.duplicate, undefined);
+      assert.equal(typeof first.commandId, 'string');
+      assert.equal(inMemDb.getTeacherCommandsMap().size, before + 1);
+      const doc = inMemDb.getTeacherCommandsMap().get(first.commandId);
+      assert.equal(doc.type, 'record_payment');
+      assert.equal(typeof doc.idempotencyKey, 'string');
+      assert.ok(doc.id.startsWith('cmd_'), 'idempotent doc id is deterministic (cmd_<hash>)');
+
+      // Same call again: same commandId, flagged duplicate, no new doc.
+      const retry = toolJson(await callTool('record_payment', { studentId: 'stu_2', amount: 300, method: 'cash' }));
+      assert.equal(retry.commandId, first.commandId);
+      assert.equal(retry.status, 'pending');
+      assert.equal(retry.duplicate, true);
+      assert.equal(inMemDb.getTeacherCommandsMap().size, before + 1, 'retry must not queue a second command');
+
+      // A different payload is a different command.
+      const other = toolJson(await callTool('record_payment', { studentId: 'stu_2', amount: 301, method: 'cash' }));
+      assert.notEqual(other.commandId, first.commandId);
+      assert.equal(other.duplicate, undefined);
+      assert.equal(inMemDb.getTeacherCommandsMap().size, before + 2);
+      console.log('✅ [MCP-31] Retried write tool call dedupes to one pending command');
     }
 
 

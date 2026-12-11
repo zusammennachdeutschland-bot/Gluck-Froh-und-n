@@ -1236,7 +1236,7 @@ export const SchoolScheduleView: React.FC = () => {
                                         setSelectedDay(dayKey);
                                         startEditPeriod(dayKey, period.periodNumber);
                                       }}
-                                      className={`p-1 sm:p-2 rounded-lg text-center flex flex-col justify-center items-center min-h-[40px] sm:min-h-[46px] transition-all group/card overflow-hidden shadow-2xs ${
+                                      className={`p-1 sm:p-2 rounded-lg text-center flex flex-col justify-center items-center min-h-[44px] sm:min-h-[46px] transition-all group/card overflow-hidden shadow-2xs ${
                                         isClassMatch 
                                           ? 'bg-amber-100 dark:bg-amber-950/80 border-2 border-amber-500 shadow-md ring-2 ring-amber-400/50 scale-[1.03]'
                                           : isDimmed 
@@ -1277,7 +1277,7 @@ export const SchoolScheduleView: React.FC = () => {
                                         setSelectedDay(dayKey);
                                         handleOpenEditCustomSession(cs);
                                       }}
-                                      className={`p-0.5 sm:p-1.5 rounded-lg text-center flex flex-col justify-center items-center min-h-[36px] sm:min-h-[40px] transition-all group/card overflow-hidden shadow-2xs ${
+                                      className={`p-0.5 sm:p-1.5 rounded-lg text-center flex flex-col justify-center items-center min-h-[36px] sm:min-h-[44px] transition-all group/card overflow-hidden shadow-2xs ${
                                         isClassMatch 
                                           ? 'bg-amber-100 dark:bg-amber-950/80 border-2 border-amber-500 shadow-md ring-2 ring-amber-400/50 scale-[1.03]'
                                           : isDimmed 

@@ -146,7 +146,7 @@ export const Pagination: React.FC<PaginationProps> = ({
           type="button"
           onClick={handleFirst}
           disabled={safePage <= 1}
-          className="w-8 h-8 rounded-lg hidden sm:flex items-center justify-center border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main disabled:opacity-30 disabled:pointer-events-none transition-all cursor-pointer active:scale-95"
+          className="w-11 h-11 rounded-lg hidden sm:flex items-center justify-center border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main disabled:opacity-30 disabled:pointer-events-none transition-all cursor-pointer active:scale-95"
           title={_t('الصفحة الأولى', 'First Page', 'Erste Seite')}
           aria-label={_t('الصفحة الأولى', 'First Page', 'Erste Seite')}
         >
@@ -158,7 +158,7 @@ export const Pagination: React.FC<PaginationProps> = ({
           type="button"
           onClick={handlePrev}
           disabled={safePage <= 1}
-          className="w-8 h-8 rounded-lg flex items-center justify-center border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main disabled:opacity-30 disabled:pointer-events-none transition-all cursor-pointer active:scale-95"
+          className="w-11 h-11 rounded-lg flex items-center justify-center border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main disabled:opacity-30 disabled:pointer-events-none transition-all cursor-pointer active:scale-95"
           title={_t('الصفحة السابقة', 'Previous Page', 'Vorherige Seite')}
           aria-label={_t('الصفحة السابقة', 'Previous Page', 'Vorherige Seite')}
         >
@@ -187,7 +187,7 @@ export const Pagination: React.FC<PaginationProps> = ({
                 key={pageNum}
                 type="button"
                 onClick={() => onPageChange(pageNum)}
-                className={`min-w-8 h-8 px-2 rounded-lg text-xs font-mono font-black transition-all cursor-pointer active:scale-95 ${
+                className={`min-w-11 h-11 px-2 rounded-lg text-xs font-mono font-black transition-all cursor-pointer active:scale-95 ${
                   isCurrent
                     ? 'bg-primary text-white border border-primary shadow-xs'
                     : 'bg-surface hover:bg-surface-hover text-text-main border border-surface-border'
@@ -205,7 +205,7 @@ export const Pagination: React.FC<PaginationProps> = ({
           type="button"
           onClick={handleNext}
           disabled={safePage >= totalPages}
-          className="w-8 h-8 rounded-lg flex items-center justify-center border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main disabled:opacity-30 disabled:pointer-events-none transition-all cursor-pointer active:scale-95"
+          className="w-11 h-11 rounded-lg flex items-center justify-center border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main disabled:opacity-30 disabled:pointer-events-none transition-all cursor-pointer active:scale-95"
           title={_t('الصفحة التالية', 'Next Page', 'Nächste Seite')}
           aria-label={_t('الصفحة التالية', 'Next Page', 'Nächste Seite')}
         >
@@ -217,7 +217,7 @@ export const Pagination: React.FC<PaginationProps> = ({
           type="button"
           onClick={handleLast}
           disabled={safePage >= totalPages}
-          className="w-8 h-8 rounded-lg hidden sm:flex items-center justify-center border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main disabled:opacity-30 disabled:pointer-events-none transition-all cursor-pointer active:scale-95"
+          className="w-11 h-11 rounded-lg hidden sm:flex items-center justify-center border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main disabled:opacity-30 disabled:pointer-events-none transition-all cursor-pointer active:scale-95"
           title={_t('الصفحة الأخيرة', 'Last Page', 'Letzte Seite')}
           aria-label={_t('الصفحة الأخيرة', 'Last Page', 'Letzte Seite')}
         >

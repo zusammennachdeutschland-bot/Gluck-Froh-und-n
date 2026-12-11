@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PaymentRecord, Student, Group, Lesson } from '../../types';
 import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, getStudentAdvanceLessonCredits, applyAdvanceCreditCoverage, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER } from '../../utils/paymentUtils';
+import { resolveFinanceAccountId } from '../../services/financeService';
 import { isLessonEffectivelyPaidForStudent } from '../../utils/lessonUtils';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO } from '../../utils/timeUtils';
 import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../../utils/phoneUtils';
@@ -86,9 +87,11 @@ export const FinanceStudentPayments: React.FC = () => {
   // Set default account ID
   React.useEffect(() => {
     if (financeAccounts.length > 0 && !selectedAccountId) {
-      const defaultAcc = financeAccounts.find(a => !a.deleted);
-      if (defaultAcc) {
-        setSelectedAccountId(defaultAcc.id);
+      // N9-F3: default to the DEFAULT cash account (M22), never the first
+      // account in the list — the first live account may be a bank or
+      // investment account, and cycle payments would land there.
+      if (financeAccounts.some(a => !a.deleted)) {
+        setSelectedAccountId(resolveFinanceAccountId(undefined, financeAccounts));
       }
     }
   }, [financeAccounts, selectedAccountId]);
@@ -102,7 +105,9 @@ export const FinanceStudentPayments: React.FC = () => {
         return grp.defaultFinanceAccountId;
       }
     }
-    return selectedAccountId || financeAccounts.find(a => !a.deleted)?.id || 'acc_main_cash';
+    // N9-F3: no explicit selection/group default → the DEFAULT cash
+    // account (M22), never the first account in the list.
+    return selectedAccountId || resolveFinanceAccountId(undefined, financeAccounts);
   };
 
   // Gains Summary Modal State

@@ -100,7 +100,7 @@ const reminderMsg = buildQueueMessageForStudent(mockStudent, mockLesson, mockPro
   templateType: 'reminder',
   group: mockGroup
 });
-assert.ok(reminderMsg.includes('🔔 عند حضرتك حصة ألماني النهاردة الأحد 1 نوفمبر:'), 'Reminder must carry the one-line count+day header');
+assert.ok(reminderMsg.includes('🔔 عند حضرتك حصة ألماني يوم الأحد 1 نوفمبر:'), 'Reminder must carry the one-line count+day header (N9-L9: 2026-11-01 is not today, so it says "يوم", not "النهاردة")');
 assert.ok(reminderMsg.includes('محمد خالد'), 'Should mention student');
 assert.ok(!reminderMsg.includes('تذكير بموعد حصة الألماني'), 'Old per-child reminder label must be gone');
 assert.ok(!reminderMsg.includes('📅'), 'Reminder must have no per-child date line');

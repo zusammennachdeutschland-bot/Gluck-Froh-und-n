@@ -70,9 +70,17 @@ async function runGrainMatchEvidenceTests(): Promise<void> {
     !pickerSrc.includes("'https://grain.com'"),
     "GrainTitlePicker must not contain a 'https://grain.com' fallback URL anywhere"
   );
+  // N9-L13: the fabricated fallback meta is gone entirely — with no
+  // recording evidence the picker persists ONLY the approved summary
+  // fields (merged into existing meta by the caller), so there is no
+  // meta at all to mis-mark as confirmed or unconfirmed.
   assert.ok(
-    pickerSrc.includes("matchingStatus: 'unconfirmed'"),
-    'GrainTitlePicker fallback meta must mark the match unconfirmed when there is no recording evidence'
+    !pickerSrc.includes('startTimestamp: new Date().toISOString()'),
+    'GrainTitlePicker must never fabricate a recording start time'
+  );
+  assert.ok(
+    pickerSrc.includes('approvedSummary: opt, approvedParentReportSummaryAr: opt } as GrainLessonMetadata'),
+    'GrainTitlePicker persists only the approved summary fields when no recording meta exists'
   );
 
   // 3. GrainLessonMatcherPanel: approving a summary with no real recording

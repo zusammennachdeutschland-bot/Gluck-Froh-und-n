@@ -420,43 +420,19 @@ class FirestoreHomeworkRulesEvaluator {
     return incoming.ownerUid === `legacy_unclaimed_${incoming.assignmentId}`;
   }
 
+  // N9-C7: firestore.rules NO LONGER allows any client update on
+  // homework_submissions (the allow update rule was removed — every
+  // submission write goes through POST /api/homework/submit on the
+  // server, Admin SDK). All client updates are denied, including the
+  // old Tier-1 teacher backfill and Tier-2 student in-progress
+  // completion paths modelled here before: those flows now write via
+  // the server API (proven live by the V-01/V-02/V-03 transport
+  // assertions in this file), never via the client rule.
   canUpdateSubmission(auth: { uid: string } | null, submissionId: string, incoming: Record<string, any>): boolean {
-    const existing = this.submissions.get(submissionId);
-    if (!existing) return false;
-    if (
-      !this.isValidId(submissionId) ||
-      !this.isValidHomeworkSubmission(incoming) ||
-      incoming.id !== submissionId ||
-      incoming.assignmentId !== existing.assignmentId
-    ) {
-      return false;
-    }
-    // Tier 1: Owning teacher can update or backfill ownerUid on legacy/unclaimed submissions
-    if (auth !== null) {
-      if (existing.ownerUid === auth.uid && incoming.ownerUid === existing.ownerUid) {
-        return true;
-      }
-      if (
-        (!('ownerUid' in existing) ||
-          existing.ownerUid === '' ||
-          existing.ownerUid === `legacy_unclaimed_${existing.assignmentId}`) &&
-        incoming.ownerUid === auth.uid &&
-        this.assignments.get(existing.assignmentId)?.ownerUid === auth.uid
-      ) {
-        return true;
-      }
-    }
-    // Tier 2: Student updating an active in-progress attempt before completion
-    const parentHw = this.assignments.get(existing.assignmentId);
-    if (!parentHw || parentHw.isActive !== true) return false;
-    if (incoming.ownerUid !== existing.ownerUid) return false;
-    if (incoming.studentName !== existing.studentName) return false;
-    if ('attemptSecret' in existing && existing.attemptSecret !== '' && incoming.attemptSecret !== existing.attemptSecret) {
-      return false;
-    }
-    if (existing.completedAt !== '' && incoming.completedAt === '') return false;
-    if ('status' in existing && existing.status === 'completed') return false;
-    return true;
+    void auth;
+    void submissionId;
+    void incoming;
+    return false;
   }
 
   canDeleteSubmission(auth: { uid: string } | null, submissionId: string): boolean {
@@ -694,9 +670,13 @@ async function runAllIsolationTests() {
       accuracyPercent: 100,
       completedAt: '2026-03-01T10:15:00.000Z'
     };
+    // N9-C7: completing the attempt is a SERVER write (POST
+    // /api/homework/submit) — the client Firestore rule no longer allows
+    // any update, so even the in-progress → completed move is denied
+    // here; the server-side completion + lock is covered by V-01/V-02.
     assert.equal(
       rules.canUpdateSubmission(null, 'sub_student_1', completedSub),
-      true
+      false
     );
     rules.submissions.set('sub_student_1', completedSub);
     // Once completed, further student overwrites are blocked (V-01)
@@ -1495,14 +1475,18 @@ async function runAllIsolationTests() {
         'Teacher A must be allowed to backfill ownerUid on their legacy assignment'
       );
       rules.assignments.set(legacyCloudHw.id, { ...legacyRuleDoc, ownerUid: UID_TEACHER_A });
+      // N9-C7: the backfill itself writes via the server API
+      // (activeSaveSubmissionToCloud → POST /api/homework/submit), never
+      // via the client rule — so the rules evaluator denies the direct
+      // update while the transport assertions below prove the backfill.
       assert.equal(
         rules.canUpdateSubmission(
           { uid: UID_TEACHER_A },
           legacyStudentSub.id,
           { ...legacyStudentSub, ownerUid: UID_TEACHER_A }
         ),
-        true,
-        'Teacher A must be allowed to backfill ownerUid on legacy_unclaimed_ submission'
+        false,
+        'N9-C7: no client update on homework_submissions is allowed anymore — backfill writes via the server API'
       );
 
       __setHomeworkAuthUserForTests({ uid: UID_TEACHER_A, email: EMAIL_TEACHER_A });
@@ -1564,6 +1548,9 @@ async function runAllIsolationTests() {
       );
       rules.submissions.set(studentSubWhileSignedInB.id, studentSubWhileSignedInB);
 
+      // N9-C7: the student completion is a SERVER write (POST
+      // /api/homework/submit) — the client rule denies every update, so
+      // even a same-student in-progress → completed move is denied here.
       assert.equal(
         rules.canUpdateSubmission(
           { uid: UID_TEACHER_B },
@@ -1576,8 +1563,8 @@ async function runAllIsolationTests() {
             completedAt: '2026-03-02T15:00:00.000Z'
           }
         ),
-        true,
-        'Student must be able to complete their active in-progress submission with matching attemptSecret'
+        false,
+        'N9-C7: student completion via the client rule is denied — it goes through POST /api/homework/submit on the server'
       );
 
       // Meanwhile, Account B still cannot list Teacher A's assignments or read Teacher A's submissions

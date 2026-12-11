@@ -25,7 +25,7 @@ import {
 import { App as CapacitorApp } from '@capacitor/app';
 import { storage, recordStoragePersistenceFailure } from '../services/storageService';
 import { captureWipePreservedBackups, restoreWipePreservedBackups } from '../services/dataSanitizer';
-import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId, cleanInvented200FeesForLesson, convertPaidOnZeroEntriesToPending, formatPaymentLessonDateLabel, linkPaidLessonsToAdvanceCredit, shouldSkipFallbackPaymentMatch, removeStudentPaymentFromLessons } from '../utils/paymentUtils';
+import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId, cleanInvented200FeesForLesson, convertPaidOnZeroEntriesToPending, formatPaymentLessonDateLabel, linkPaidLessonsToAdvanceCredit, shouldSkipFallbackPaymentMatch, removeStudentPaymentFromLessons, calculateDuePaymentCycles, selectDueCycleForQuickPay } from '../utils/paymentUtils';
 import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek, buildProjectedSlotTombstones } from '../utils/scheduleUtils';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
@@ -303,6 +303,70 @@ export const deriveGroupLessonPaymentStatus = (
   if (paidCount === groupStudentIds.length) return 'paid';
   if (paidCount > 0) return 'partial';
   return 'pending';
+};
+
+/**
+ * N9-F1: exempt ONE student from ONE lesson of a cycle. Pure helper —
+ * unit-tested in src/tests/ninthFFinance.test.ts. For a SHARED group
+ * lesson (more than one active student in the group) only that student's
+ * entries are exempted and the overall status is re-derived via
+ * deriveGroupLessonPaymentStatus — the lesson-level amountDue/amountPaid
+ * are NEVER zeroed, or every other student's fee is wiped with them
+ * (S8-18 fixed exactly this spillover for exemptSingleLesson only).
+ * A solo lesson (or a group with no other active student) is exempted
+ * wholesale, as before.
+ */
+export const applyCycleExemptionToLesson = (
+  lesson: Lesson,
+  studentId: string,
+  groupStudentIds: string[]
+): Lesson => {
+  const clearStudentEntry = (entries: Record<string, any> | undefined) => {
+    if (!entries || !studentId || !entries[studentId]) return entries;
+    return {
+      ...entries,
+      [studentId]: {
+        ...entries[studentId],
+        paymentStatus: 'exempted' as const,
+        amountPaid: 0,
+        amountDue: 0
+      }
+    };
+  };
+  const updatedStudentPayments = clearStudentEntry(lesson.studentPayments as any);
+  const updatedReportStudentPayments = clearStudentEntry(lesson.report?.studentPayments as any);
+  const anyReportEntryStillPaid = updatedReportStudentPayments
+    ? Object.values(updatedReportStudentPayments).some((sp: any) => sp?.paymentStatus === 'paid' || sp?.status === 'paid')
+    : false;
+  const reportTotalPaid = updatedReportStudentPayments
+    ? Object.values(updatedReportStudentPayments).reduce((sum: number, sp: any) => sum + (Number(sp?.amountPaid ?? sp?.amount ?? 0) || 0), 0)
+    : 0;
+  if (lesson.groupId && groupStudentIds.length > 1) {
+    return {
+      ...lesson,
+      paymentStatus: deriveGroupLessonPaymentStatus(updatedStudentPayments as any, groupStudentIds),
+      studentPayments: updatedStudentPayments,
+      report: lesson.report ? {
+        ...lesson.report,
+        paymentStatus: deriveGroupLessonPaymentStatus((updatedReportStudentPayments || {}) as any, groupStudentIds),
+        amountPaid: anyReportEntryStillPaid ? reportTotalPaid : 0,
+        studentPayments: updatedReportStudentPayments
+      } : undefined
+    } as Lesson;
+  }
+  return {
+    ...lesson,
+    paymentStatus: 'exempted' as PaymentStatus,
+    amountDue: 0,
+    amountPaid: 0,
+    studentPayments: updatedStudentPayments,
+    report: lesson.report ? {
+      ...lesson.report,
+      paymentStatus: anyReportEntryStillPaid ? lesson.report.paymentStatus : 'exempted',
+      amountPaid: anyReportEntryStillPaid ? reportTotalPaid : 0,
+      studentPayments: updatedReportStudentPayments
+    } : undefined
+  } as Lesson;
 };
 
 /**
@@ -7155,8 +7219,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               changed = true;
             }
           } else if (
-            (entryStatus === 'paid' && entryAmount <= 0) ||
-            (reportPaidMoney && entryStatus === 'pending' && entryAmount <= 0)
+            // N9-L17: an explicit 'pending' entry (Abdo marked unpaid) is
+            // NEVER flipped back to 'paid' by this block — only fill
+            // entries that are missing or paid-on-0. The old
+            // reportPaidMoney clause re-paid it whenever a stale
+            // top-level 'paid' rode along with the save.
+            (entryStatus === 'paid' && entryAmount <= 0)
           ) {
             const amount = saveTargetStudents.length === 1 && reportPaidMoney
               ? Number(report.amountPaid)
@@ -8359,8 +8427,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       }
       if (refundUnmarksLessonIds.length > 0) {
         const idsSet = new Set(refundUnmarksLessonIds);
-        updateFullLessonsStorage(allLessons => allLessons.map(l => {
-          if (idsSet.has(l.id)) {
+        updateFullLessonsStorage(allLessons => {
+          // N9-F6: clear the refunded student's per-student entries too —
+          // the old top-level-only flip left isLessonEffectivelyPaidForStudent
+          // true, so the refunded debt stayed invisible in due cycles,
+          // dispatch reminders and the standalone-record loop. The helper
+          // recomputes each lesson from the entries that remain (another
+          // student's paid entry keeps the lesson 'partial', not 'pending').
+          const cleared = removeStudentPaymentFromLessons(allLessons, {
+            studentId: linkStudentId,
+            lessonIds: refundUnmarksLessonIds,
+            lessonDates: []
+          });
+          return cleared.map((l, i) => {
+            if (!idsSet.has(l.id)) return l;
+            if (cleared[i] !== allLessons[i]) return wrapMutation(cleared[i]);
+            // No settled entry existed (legacy top-level-only paid flag) —
+            // fall back to the old top-level flip so the refund still shows.
             return wrapMutation({
               ...l,
               paymentStatus: 'pending',
@@ -8374,9 +8457,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                 amountPaid: refundRemainingPaid === 0 ? 0 : (l.report.amountPaid || l.amountPaid || 0)
               } : undefined
             } as Lesson);
-          }
-          return l;
-        }));
+          });
+        });
       }
       if (refundedAmount > 0) {
         // F-P2-12: reverse the refunded money out of Finance — the linked
@@ -8816,7 +8898,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (!resolvedExistingId) {
       const today = formatLocalDate();
       const newRecord: PaymentRecord = wrapMutation({
-        id: `pay_due_${data.studentId}_${Date.now()}`,
+        // N9-F11: random suffix (as addPaymentRecord does) — two taps in
+        // the same millisecond used to mint the same id twice.
+        id: `pay_due_${data.studentId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         studentId: data.studentId,
         studentName: data.studentName,
         groupId: data.groupId,
@@ -8831,7 +8915,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         notes: 'Noch offen (In Erwartung)',
         createdAt: new Date().toISOString()
       } as PaymentRecord);
-      updateFullPaymentsStorage(prev => [newRecord, ...prev]);
+      updateFullPaymentsStorage(prev => {
+        // N9-F11: the N28 pre-check above reads a snapshot — two taps
+        // before the first write lands both see no existing record and
+        // both mint. Re-check inside the queued updater (which sees the
+        // first write) and skip the mint when a live open record already
+        // covers one of these lessons.
+        const targetIds = new Set((data.lessonIds || []).filter(id => id && !id.startsWith('virtual_')));
+        if (targetIds.size > 0) {
+          const dup = prev.find(p => {
+            if (!p || p.deleted || p.studentId !== data.studentId) return false;
+            if (p.status === 'paid' || p.status === 'exempted') return false;
+            const recIds = [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])].filter(id => id && !id.startsWith('virtual_'));
+            return recIds.some(id => targetIds.has(id));
+          });
+          if (dup) return prev;
+        }
+        return [newRecord, ...prev];
+      });
       return;
     }
     // M25 (2026-12-06): with an existing record the old code did nothing
@@ -9013,42 +9114,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // state in `studentPayments` and the lesson report (N29, third-pass
     // 2026-12-07: the old code left the report still reading 'paid' with
     // the old amounts while the lesson itself read 'exempted').
+    // N9-F1: a shared group lesson exempts ONLY this student — see
+    // applyCycleExemptionToLesson (S8-18 mirror). The old inline code
+    // zeroed paymentStatus/amountDue/amountPaid on the whole lesson.
     if (data.lessonIds && data.lessonIds.length > 0) {
       updateFullLessonsStorage(prev => prev.map(l => {
         if (data.lessonIds.includes(l.id)) {
-          const clearStudentEntry = (entries: Record<string, any> | undefined) => {
-            if (!entries || !data.studentId || !entries[data.studentId]) return entries;
-            return {
-              ...entries,
-              [data.studentId]: {
-                ...entries[data.studentId],
-                paymentStatus: 'exempted' as const,
-                amountPaid: 0,
-                amountDue: 0
-              }
-            };
-          };
-          const updatedStudentPayments = clearStudentEntry(l.studentPayments);
-          const updatedReportStudentPayments = clearStudentEntry(l.report?.studentPayments);
-          const anyReportEntryStillPaid = updatedReportStudentPayments
-            ? Object.values(updatedReportStudentPayments).some((sp: any) => sp?.paymentStatus === 'paid' || sp?.status === 'paid')
-            : false;
-          const reportTotalPaid = updatedReportStudentPayments
-            ? Object.values(updatedReportStudentPayments).reduce((sum: number, sp: any) => sum + (Number(sp?.amountPaid ?? sp?.amount ?? 0) || 0), 0)
-            : 0;
-          return wrapMutation({
-            ...l,
-            paymentStatus: 'exempted' as PaymentStatus,
-            amountDue: 0,
-            amountPaid: 0,
-            studentPayments: updatedStudentPayments,
-            report: l.report ? {
-              ...l.report,
-              paymentStatus: anyReportEntryStillPaid ? l.report.paymentStatus : 'exempted',
-              amountPaid: anyReportEntryStillPaid ? reportTotalPaid : 0,
-              studentPayments: updatedReportStudentPayments
-            } : undefined
-          } as Lesson);
+          const groupStudentIds = l.groupId
+            ? students
+              .filter(st => !st.deleted && st.status !== 'archived' && st.groupId === l.groupId)
+              .map(st => st.id)
+            : [];
+          return wrapMutation(applyCycleExemptionToLesson(l, data.studentId, groupStudentIds));
         }
         return l;
       }));
@@ -9154,7 +9231,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     autoSyncEngine.notifyMutation('payments', `exempt_${data.studentId}`);
     autoSyncEngine.notifyMutation('lessons', data.studentId);
-  }, [fullPaymentsRef, payments, reverseRecordIncomeTransactions, updateFullLessonsStorage, updateFullPaymentsStorage, wrapDeletion, wrapMutation]);
+  }, [fullPaymentsRef, payments, reverseRecordIncomeTransactions, students, updateFullLessonsStorage, updateFullPaymentsStorage, wrapDeletion, wrapMutation]);
 
   const exemptSingleLesson = useCallback((lessonId: string, notes?: string) => {
     const today = formatLocalDate();
@@ -9354,7 +9431,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           return wrapMutation({
             ...p,
             amountPaid: 0,
-            remainingBalance: p.amountDue,
+            // N9-F5: the remainder is due − paid − discount — writing
+            // amountDue alone re-adds the discount to the reopened debt.
+            remainingBalance: computePaymentRemainingBalance(p.amountDue, 0, p.discountAmount),
             status: 'pending',
             paidDate: undefined
           } as PaymentRecord);
@@ -9456,8 +9535,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // Create payment record and mark as paid
       // No-fee rule (Abdo 2026-12-01): never invent 200 EGP. A student with
       // no monthly fee gets amount 0; the record stays visible in Finance so
-      // he can type the real price himself. The finance transaction below is
-      // already guarded by `fee > 0`, so no invented income is recorded.
+      // he can type the real price himself. N9-F2: the paid path below
+      // routes through markCyclePaymentPaid (which refuses a <= 0 cycle)
+      // and only runs when the due cycle's amountDue > 0, so no invented
+      // income is recorded for a 0 fee.
       const fee = targetSt.monthlyFee || 0;
       const grp = groups.find(g => g.id === targetSt.groupId);
       // M22 (2026-12-06): no explicit account → the DEFAULT cash account.
@@ -9489,49 +9570,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         return;
       }
 
-      const newRec: PaymentRecord = wrapMutation({
-        id: newPayId,
+      // N9-F2: never mint a paid record attached to no lesson — the
+      // student's completed lessons stay due in Finance and the dispatch
+      // queue while the student reads 'paid', and the booked income
+      // (monthlyFee) need not equal the group cycle price at all. Settle
+      // the student's current due cycle through markCyclePaymentPaid
+      // instead (record + per-student lesson entries + Finance income,
+      // all from the cycle price). With no due cycle there is nothing to
+      // pay for, so refuse instead of inventing a payment.
+      const lessonSource = (fullLessonsRef.current && fullLessonsRef.current.length > 0)
+        ? fullLessonsRef.current
+        : lessons;
+      const dueCycle = selectDueCycleForQuickPay(
+        calculateDuePaymentCycles([targetSt], groups, lessonSource, payments),
+        targetSt.groupId || ''
+      );
+      if (!dueCycle || !(dueCycle.amountDue > 0)) {
+        triggerToast(_t('لا توجد حصص مستحقة لهذا الطالب بعد — لا يمكن تعليمه مدفوعاً بدون حصة مستحقة.', 'This student has no due lessons yet — they cannot be marked paid without a due lesson.', 'Für diesen Schüler sind noch keine Stunden fällig – er kann ohne fällige Stunde nicht als bezahlt markiert werden.'));
+        return;
+      }
+      void markCyclePaymentPaid({
         studentId: targetSt.id,
         studentName: targetSt.name,
-        groupId: targetSt.groupId,
-        groupName: grp?.name || 'Einzelunterricht',
-        amountDue: fee,
-        amountPaid: fee,
-        remainingBalance: 0,
-        dueDate: today,
-        paidDate: today,
-        status: 'paid',
-        financeAccountId: targetAccountId,
+        groupId: dueCycle.groupId || targetSt.groupId || '',
+        groupName: dueCycle.groupName || grp?.name || 'Einzelunterricht',
+        amountDue: dueCycle.amountDue,
+        amountPaid: dueCycle.amountDue,
+        lessonDates: dueCycle.lessonDates || [],
+        lessonIds: dueCycle.lessonIds || [],
         notes: 'Schnell-Buchung (1-Klick Status)'
-      } as PaymentRecord);
-
-      // N31 (third-pass 2026-12-07): mint the income only after the new
-      // record's write resolves — a failed write must leave no orphan
-      // income in Finance.
-      const newRecPromise = updateFullPaymentsStorage(prev => [newRec, ...prev]);
-      setStudents(prev => prev.map(s => s.id === studentId ? wrapMutation({ ...s, paymentStatus: 'paid' } as Student) : s));
-
-      if (fee > 0) {
-        newRecPromise.then(() => {
-          addFinanceTransaction({
-            type: 'income',
-            amount: fee,
-            accountId: targetAccountId,
-            categoryId: 'cat_student_fees',
-            date: today,
-            note: `سداد اشتراك: ${targetSt.name} (${grp?.name || 'فردي'})`,
-            relatedStudentId: targetSt.id,
-            relatedPaymentId: newPayId
-          });
-        }).catch(() => {
-          // The payment write failed — no income is minted for it (N31).
-        });
-      }
+      });
     }
   }, [
-    addFinanceTransaction,
-    financeAccounts,
+    fullLessonsRef,
     groups,
+    lessons,
+    markCyclePaymentPaid,
     payments,
     students,
     toggleQuickPaymentStatus,
@@ -9698,6 +9772,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const existingPaymentSources = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) ? fullPaymentsRef.current : payments;
     const preMatchedPayment = existingPaymentSources.find(p => {
       if (!p || p.deleted) return false;
+      // N9-F7: an exempted record is never a match here — matching it
+      // suppressed the fresh record AND booked Finance income against the
+      // exemption record's id (see the updater below).
+      if (p.status === 'exempted' || p.paymentType === 'exemption') return false;
       if (effectiveStudentId && p.studentId && p.studentId !== effectiveStudentId) return false;
       const matchesId = p.lessonId === lessonId || (p.lessonIds && p.lessonIds.includes(lessonId));
       return Boolean(matchesId);
@@ -9713,10 +9791,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         }
         const matchesId = p.lessonId === lessonId || (p.lessonIds && p.lessonIds.includes(lessonId));
         if (matchesId) {
+          // N9-F7: an exempted record is never re-billed here AND never
+          // counts as matched — counting it suppressed the fresh
+          // single-lesson record, so the lesson read paid with no payment
+          // record and Finance booked income against the exemption id.
+          if (p.status === 'exempted' || p.paymentType === 'exemption') return p;
           matchedAny = true;
           paymentRecordId = p.id;
-          // F-P1-4/F-P1-5: an exempted record is never re-billed here.
-          if (p.status === 'exempted') return p;
           const discount = Number(p.discountAmount || 0);
           // ADD, don't replace: paying swaps this lesson's previous share
           // for the new amount on top of what the cycle already collected;

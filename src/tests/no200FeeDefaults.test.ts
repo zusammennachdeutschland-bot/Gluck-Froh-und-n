@@ -39,14 +39,21 @@ check('toggle: no monthlyFee || 200 — a fee-less student gets amount 0', () =>
 });
 
 check('toggle: a 0 fee records no Finance income transaction', () => {
-  // The record creation is followed by the `fee > 0` guard on the income
-  // transaction — a 0 fee must never create invented income.
+  // N9-F2: the no-record branch no longer mints its own paid record +
+  // income at all — a 0 fee creates a PENDING record above, and the paid
+  // path routes through markCyclePaymentPaid, which refuses a cycle with
+  // amountDue <= 0 (and the caller here requires dueCycle.amountDue > 0).
+  // So a 0 fee must never create invented income: assert the branch
+  // contains no direct income mint and gates on a positive due cycle.
   const idx = appContext.indexOf('const fee = targetSt.monthlyFee || 0;');
   assert.ok(idx >= 0);
   const after = appContext.slice(idx, idx + 2500);
-  assert.ok(after.includes('if (fee > 0)'), 'fee > 0 guard must still gate the income transaction');
-  assert.ok(after.includes("amountDue: fee"), 'record amountDue must be the (0) fee');
-  assert.ok(after.includes("amountPaid: fee"), 'record amountPaid must be the (0) fee');
+  assert.ok(after.includes('amountDue: 0,'), '0-fee record must be amountDue 0, never an invented fee');
+  assert.ok(after.includes('amountPaid: 0,'), '0-fee record must be amountPaid 0');
+  assert.ok(after.includes("status: 'pending'"), '0-fee record must stay pending, never paid');
+  assert.ok(after.includes('dueCycle.amountDue > 0'), 'paid path must require a positive due-cycle amount');
+  assert.ok(after.includes('markCyclePaymentPaid'), 'paid path must settle through markCyclePaymentPaid');
+  assert.ok(!after.includes('addFinanceTransaction'), 'toggle no-record branch must not mint Finance income directly');
 });
 
 // --------------------------------------------------------------- migration

@@ -253,8 +253,9 @@ export interface ParentPortalSnapshotDoc {
   /** Newest lesson where this student paid. */
   lastPayment?: { date: string; amount: number } | null;
   /** Last 5 payments (date + amount), newest first, max 5.
-   * lastPayment is always paymentHistory[0] when present. Record-derived
-   * entries also carry id / lessonIds / createdAt (see
+   * lastPayment is the newest FULLY-paid entry of the whole merged list
+   * (A8 + N9-F9) — it can sit beyond these 5 when they are all partials.
+   * Record-derived entries also carry id / lessonIds / createdAt (see
    * ParentPortalPaymentHistoryEntry); old snapshots have date+amount only. */
   paymentHistory?: ParentPortalPaymentHistoryEntry[];
   /** Homework completion over the last 10 countable lessons. */

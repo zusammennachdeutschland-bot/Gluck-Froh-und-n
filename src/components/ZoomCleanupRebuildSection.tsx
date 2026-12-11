@@ -323,7 +323,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
           type="button"
           disabled={!zoomConnected || isLoadingPreview || isExecuting}
           onClick={handlePreviewCleanup}
-          className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors ${
+          className={`min-h-[44px] px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors ${
             preview
               ? 'bg-surface-hover hover:bg-surface border border-surface-border text-text-main'
               : 'bg-primary hover:bg-primary-hover text-primary-fg shadow-2xs'
@@ -347,7 +347,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
             setConfirmChecked(false);
             setConfirmModalOpen(true);
           }}
-          className="min-h-[40px] px-3.5 rounded-xl bg-surface hover:bg-rose-500/10 border border-rose-500/40 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors"
+          className="min-h-[44px] px-3.5 rounded-xl bg-surface hover:bg-rose-500/10 border border-rose-500/40 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors"
         >
           <Trash2 className="w-3.5 h-3.5" />
           <span>{_t('مسح فقط (بدون بناء)', 'Clean Only (No Rebuild)')}</span>
@@ -361,7 +361,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
             setConfirmChecked(false);
             setConfirmModalOpen(true);
           }}
-          className="min-h-[40px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors shadow-2xs"
+          className="min-h-[44px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors shadow-2xs"
         >
           <RefreshCw className="w-3.5 h-3.5" />
           <span>{_t('تنظيف وإعادة بناء', 'Clean & Rebuild')}</span>
@@ -556,7 +556,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
             <button
               type="button"
               onClick={() => setShowZoomDetails((v) => !v)}
-              className="w-full min-h-[40px] px-3 py-2 bg-surface-hover/50 hover:bg-surface-hover flex items-center justify-between text-xs font-bold text-text-main cursor-pointer transition-colors"
+              className="w-full min-h-[44px] px-3 py-2 bg-surface-hover/50 hover:bg-surface-hover flex items-center justify-between text-xs font-bold text-text-main cursor-pointer transition-colors"
             >
               <span>
                 {_t(
@@ -635,7 +635,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
             <button
               type="button"
               onClick={() => setShowCalendarDetails((v) => !v)}
-              className="w-full min-h-[40px] px-3 py-2 bg-surface-hover/50 hover:bg-surface-hover flex items-center justify-between text-xs font-bold text-text-main cursor-pointer transition-colors"
+              className="w-full min-h-[44px] px-3 py-2 bg-surface-hover/50 hover:bg-surface-hover flex items-center justify-between text-xs font-bold text-text-main cursor-pointer transition-colors"
             >
               <span>
                 {_t(
@@ -680,7 +680,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
             <button
               type="button"
               onClick={() => setShowRebuildDetails((v) => !v)}
-              className="w-full min-h-[40px] px-3 py-2 bg-surface-hover/50 hover:bg-surface-hover flex items-center justify-between text-xs font-bold text-text-main cursor-pointer transition-colors"
+              className="w-full min-h-[44px] px-3 py-2 bg-surface-hover/50 hover:bg-surface-hover flex items-center justify-between text-xs font-bold text-text-main cursor-pointer transition-colors"
             >
               <span>
                 {_t(
@@ -912,7 +912,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
               <button
                 type="button"
                 onClick={() => setConfirmModalOpen(false)}
-                className="min-h-[42px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main hover:bg-surface-hover cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main hover:bg-surface-hover cursor-pointer"
               >
                 {_t('إلغاء', 'Cancel')}
               </button>
@@ -920,7 +920,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                 type="button"
                 disabled={!confirmChecked || isExecuting}
                 onClick={() => runOperation('start')}
-                className="min-h-[42px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                className="min-h-[44px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
               >
                 {confirmMode === 'clean_only' ? (
                   <>

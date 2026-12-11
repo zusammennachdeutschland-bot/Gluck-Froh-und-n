@@ -467,7 +467,7 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
                 type="button"
                 onClick={() => handleConnect()}
                 disabled={isPairing || pinInput.replace(/\D/g, '').length !== 6}
-                className="min-h-[42px] px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer"
               >
                 {isPairing ? <RefreshCw className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
                 <span>{isPairing ? _t('جاري الاتصال...', 'Connecting...', 'Verbinde...') : _t('ربط وحفظ', 'Connect & Pair', 'Koppeln & Speichern')}</span>

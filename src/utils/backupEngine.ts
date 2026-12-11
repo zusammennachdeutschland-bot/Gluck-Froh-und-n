@@ -8,7 +8,8 @@ import {
   RecentlyDeletedData, PurgedRecordTombstone, GrainGroupLearningRecord
 } from '../types';
 import { LernstudioSet } from '../types/lernstudio';
-import { normalizeLernstudioSet, stripHeavyGrammarMediaForSync } from '../shared/grammarEngine';
+import { normalizeLernstudioSet } from '../shared/grammarEngine';
+import { stableStringify } from './gradesNudge';
 import { formatLocalDate } from './timeUtils';
 import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets';
 import {
@@ -1257,20 +1258,24 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
     const set = rawLernstudioSets[i];
     if (!set || typeof set !== 'object' || Array.isArray(set)) continue;
     const id = typeof set.id === 'string' && set.id.trim() ? set.id.trim() : `set_${Date.now()}_${i}`;
-    const normalized = normalizeLernstudioSet(
-      stripHeavyGrammarMediaForSync({
-        ...set,
-        id,
-        title: typeof set.title === 'string' ? set.title : 'Untitled Set',
-        level: set.level || 'A1',
-        topic: typeof set.topic === 'string' ? set.topic : 'General',
-        difficulty: set.difficulty || 'easy',
-        items: Array.isArray(set.items) ? set.items : [],
-        customExercises: Array.isArray(set.customExercises) ? set.customExercises : [],
-        createdAt: typeof set.createdAt === 'string' ? set.createdAt : new Date().toISOString(),
-        updatedAt: typeof set.updatedAt === 'number' ? set.updatedAt : Date.now()
-      })
-    );
+    // N9-S2: a restore must reproduce the backup, not mutate it — do NOT
+    // apply stripHeavyGrammarMediaForSync here. That strip is a P2P/sync
+    // payload concern; on the restore path it permanently deleted data-URL
+    // item images/audio from the teacher's own sets (including sets the
+    // backup never contained, via the merge below). Media is preserved
+    // verbatim; normalizeLernstudioSet only fixes shape.
+    const normalized = normalizeLernstudioSet({
+      ...set,
+      id,
+      title: typeof set.title === 'string' ? set.title : 'Untitled Set',
+      level: set.level || 'A1',
+      topic: typeof set.topic === 'string' ? set.topic : 'General',
+      difficulty: set.difficulty || 'easy',
+      items: Array.isArray(set.items) ? set.items : [],
+      customExercises: Array.isArray(set.customExercises) ? set.customExercises : [],
+      createdAt: typeof set.createdAt === 'string' ? set.createdAt : new Date().toISOString(),
+      updatedAt: typeof set.updatedAt === 'number' ? set.updatedAt : Date.now()
+    });
     sanitizedLernstudioSets.push(normalized);
   }
 
@@ -1972,6 +1977,52 @@ export function sweepPurgedIdsFromReplace<T extends { id: string }>(
   return incoming.filter((it) => it && it.id && !purgedIds.has(String(it.id).trim()));
 }
 
+// N9-S3: volatile metadata that must NOT make a built-in set look edited
+// on its own (a plain re-save bumps updatedAt/version without changing
+// content, and sync stamps travel with the record).
+const LERNSTUDIO_SET_VOLATILE_KEYS = new Set([
+  'updatedAt',
+  'createdAt',
+  'originRevision',
+  'originDeviceId',
+  'updatedByDeviceId',
+  'createdByTeacherName',
+  'createdByUid',
+  'lastModifiedBy',
+  'version',
+  '_fieldUpdatedAt',
+  '_baseSnapshot',
+  'hlc'
+]);
+
+function omitVolatileSetKeys(value: any): any {
+  if (Array.isArray(value)) return value.map(omitVolatileSetKeys);
+  if (!value || typeof value !== 'object') return value;
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (LERNSTUDIO_SET_VOLATILE_KEYS.has(k)) continue;
+    out[k] = omitVolatileSetKeys(v);
+  }
+  return out;
+}
+
+/**
+ * N9-S3: true when a set with a built-in id still matches its pristine
+ * default content-for-content (ignoring volatile metadata). A teacher edit
+ * to a built-in set — fixed typo, reworded item — returns false, so the
+ * restore merge keeps it as an override instead of reverting to default.
+ * Exported for tests.
+ */
+export function isLernstudioSetPristine(set: any): boolean {
+  if (!set || typeof set.id !== 'string') return false;
+  const pristine = DEFAULT_LERNSTUDIO_SETS.find((d) => d.id === set.id);
+  if (!pristine) return false;
+  return (
+    stableStringify(omitVolatileSetKeys(normalizeLernstudioSet(set))) ===
+    stableStringify(omitVolatileSetKeys(normalizeLernstudioSet(pristine)))
+  );
+}
+
 /**
  * Production backup import merge boundary.
  * Validates and sanitizes a raw backup payload (JSON string or parsed object),
@@ -2074,17 +2125,43 @@ export function mergeBackupPayloadIntoWorkspace(
     }
 
     if (hasBackupSection(parsed, 'lernstudioSets') && Array.isArray(data.lernstudioSets)) {
+      const defaultIds = new Set(DEFAULT_LERNSTUDIO_SETS.map((d) => d.id));
+      const isDefaultId = (s: any) => Boolean(s && s.id && defaultIds.has(s.id));
+      // N9-S2: restore reproduces the backup — normalize shape only, never
+      // strip media here (no stripHeavyGrammarMediaForSync). The old code
+      // mapped BOTH local and incoming sets through the sync strip, so a
+      // restore permanently deleted data-URL images/audio from the teacher's
+      // own live sets, including sets the backup never contained.
       const incomingCustomOnly = (data.lernstudioSets as any[])
-        .filter((s: any) => s && s.id && !DEFAULT_LERNSTUDIO_SETS.some(d => d.id === s.id))
-        .map((s: any) => normalizeLernstudioSet(stripHeavyGrammarMediaForSync(s)));
+        .filter((s: any) => s && s.id && !isDefaultId(s))
+        .map((s: any) => normalizeLernstudioSet(s));
       const localCustomOnly = ((localWorkspace.lernstudioSets as any[]) || [])
-        .filter((s: any) => s && s.id && !DEFAULT_LERNSTUDIO_SETS.some(d => d.id === s.id))
-        .map((s: any) => normalizeLernstudioSet(stripHeavyGrammarMediaForSync(s)));
+        .filter((s: any) => s && s.id && !isDefaultId(s))
+        .map((s: any) => normalizeLernstudioSet(s));
       const mergedCustom = mergeEntities(localCustomOnly, incomingCustomOnly, 'lernstudioSets').merged;
       const customActive = mergedCustom
         .filter((s: any) => s && !s.deleted)
-        .map((s: any) => normalizeLernstudioSet(stripHeavyGrammarMediaForSync(s)));
-      nextWorkspace.lernstudioSets = [...customActive, ...DEFAULT_LERNSTUDIO_SETS];
+        .map((s: any) => normalizeLernstudioSet(s));
+      // N9-S3: a teacher CAN edit a built-in set in place (LernstudioView
+      // shows the edit button for built-ins and saves under the original
+      // id). The old code dropped every default-id record and re-appended
+      // the pristine defaults, silently reverting those edits on restore.
+      // Keep a local/incoming built-in record as an override when its
+      // content differs from the pristine default; only untouched built-ins
+      // fall back to DEFAULT_LERNSTUDIO_SETS.
+      const incomingBuiltins = (data.lernstudioSets as any[])
+        .filter(isDefaultId)
+        .map((s: any) => normalizeLernstudioSet(s));
+      const localBuiltins = ((localWorkspace.lernstudioSets as any[]) || [])
+        .filter(isDefaultId)
+        .map((s: any) => normalizeLernstudioSet(s));
+      const mergedBuiltins = mergeEntities(localBuiltins, incomingBuiltins, 'lernstudioSets').merged;
+      const builtinOverrides = mergedBuiltins.filter(
+        (s: any) => s && !s.deleted && !isLernstudioSetPristine(s)
+      );
+      const overrideIds = new Set(builtinOverrides.map((s: any) => s.id));
+      const pristineDefaults = DEFAULT_LERNSTUDIO_SETS.filter((d) => !overrideIds.has(d.id));
+      nextWorkspace.lernstudioSets = [...customActive, ...builtinOverrides, ...pristineDefaults];
     }
 
     if (hasBackupSection(parsed, 'dismissedDashboardLessons') && Array.isArray(data.dismissedDashboardLessons)) {

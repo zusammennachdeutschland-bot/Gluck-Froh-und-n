@@ -67,7 +67,7 @@ import {
   resolveStudentPersonalOnlineHomeworkResult
 } from '../utils/lessonHomeworkLinkUtils';
 import { buildParentPortalLinkForStudent } from '../shared/parentPortalService';
-import { inAppConfirm } from '../shared/inAppDialog';
+import { inAppConfirm, inAppToast } from '../shared/inAppDialog';
 import { accompanyReportSend, shareLessonReportCard } from '../utils/reportCardShare';
 
 interface WhatsAppDispatchQueueModalProps {
@@ -261,7 +261,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   );
 
   // 5. Resolve Students & Map each student to their exact lesson
-  const { queueStudents, studentLessonMap, studentLessonsMap } = useMemo(() => {
+  const { queueStudents, studentLessonMap, studentLessonsMap, skippedNoReportStudents = [] } = useMemo(() => {
     const sMap: Record<string, Lesson> = {};
     // R1-9: EVERY lesson of the day per student. studentLessonMap keeps
     // only the LAST one — a student with two lessons a day lost the first
@@ -279,18 +279,39 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
         ? initialStudents
         : (students || []).filter(s => !s.deleted && s.status !== 'archived');
 
+      // N9-L3: 'all' mode builds each student's report from the group's
+      // latest COMPLETED-or-reported lesson (the
+      // findLatestEligiblePreviousLesson rule) — never the newest stored
+      // lesson, which is often a future scheduled one (no report → a
+      // near-empty message) or a cancelled one (stale report text sent
+      // as if current). The end-of-today probe includes lessons completed
+      // today. Students with no such lesson have no report to send and
+      // are left out of the queue (counted below).
+      const skippedNoReport: Student[] = [];
+      const resolvedBaseList: Student[] = [];
       baseList.forEach(st => {
         if (lesson) {
           addLessonForStudent(st.id, lesson);
+          resolvedBaseList.push(st);
         } else if (st.groupId) {
-          const grpLesson = (lessons || []).find(l => !l.deleted && l.groupId === st.groupId);
-          addLessonForStudent(st.id, grpLesson || fallbackSyntheticLesson);
+          const grpLesson = findLatestEligiblePreviousLesson(
+            { groupId: st.groupId, date: getLocalDateStr(), time: '23:59' } as Lesson,
+            lessons || [],
+            { requireCompletedOrReported: true }
+          );
+          if (grpLesson) {
+            addLessonForStudent(st.id, grpLesson);
+            resolvedBaseList.push(st);
+          } else {
+            skippedNoReport.push(st);
+          }
         } else {
           addLessonForStudent(st.id, fallbackSyntheticLesson);
+          resolvedBaseList.push(st);
         }
       });
 
-      return { queueStudents: baseList, studentLessonMap: sMap, studentLessonsMap: sLessonsMap };
+      return { queueStudents: resolvedBaseList, studentLessonMap: sMap, studentLessonsMap: sLessonsMap, skippedNoReportStudents: skippedNoReport };
     }
 
     // Mode: SPECIFIC DAY SELECTED
@@ -799,13 +820,22 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
         : null;
     const previousOnlineResultLines =
       prevPersonal && !prevPersonal.wasAbsent
-        ? formatStudentPersonalPreviousHwLines(prevPersonal, 'ar')
+        // N9-L10: the previous-homework lines follow the message
+        // language (were hardcoded Arabic in en/de reports).
+        ? formatStudentPersonalPreviousHwLines(prevPersonal, language)
         : [];
 
     return buildQueueMessageForStudent(st, lesson, profile, {
       templateType,
       customTemplate: customTemplateText,
-      group: targetGroup,
+      // N9-L19: {المجموعة} must be THIS student's own group, not the
+      // modal-level group (wrong group — or none — in multi-group day
+      // queues and 'all' mode).
+      group: (groups || []).find(g => g.id === lesson.groupId) || targetGroup,
+      // N9-L10: pass the message language through (it defaulted to 'ar'
+      // here, so the previous-homework status line stayed Arabic in
+      // en/de reports).
+      language,
       targetRecipient: recipientTarget,
       onlineHomeworkTitle: currentHw?.title,
       onlineHomeworkShareUrl: currentHw?.isValid ? currentHw.shareUrl : null,
@@ -1059,9 +1089,12 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
         title: morningMode
           ? `تذكير حصة (صباحي) ${effectiveRecipientTarget === 'student' ? 'طالب' : 'ولي أمر'}: ${activeStudent.name}`
           : `تقرير ${recipientTarget === 'student' ? 'طالب' : 'ولي أمر'} (طابور واتساب): ${activeStudent.name}`,
+        // N9-L8: key the saved copy by student id — two students with the
+        // same name on the same date used to overwrite each other's file
+        // (two Judys on the roster).
         fileName: morningMode
-          ? `Morning_Reminder_${activeStudent.name}_${reportDate || getLocalDateStr()}.txt`
-          : `Queue_Report_${activeStudent.name}_${reportDate || getLocalDateStr()}.txt`,
+          ? `Morning_Reminder_${activeStudent.id}_${activeStudent.name}_${reportDate || getLocalDateStr()}.txt`
+          : `Queue_Report_${activeStudent.id}_${activeStudent.name}_${reportDate || getLocalDateStr()}.txt`,
         category: 'parent_reports',
         actionType: 'whatsapp',
         format: 'txt',
@@ -1196,6 +1229,21 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   const handleConfirmGroupSent = () => {
     if (!pendingGroupSendConfirm) return;
     const { studentIds, dateStr, timeStr } = pendingGroupSendConfirm;
+
+    // N9-L2: in report (non-morning) mode the group message is only a
+    // time reminder — confirming it must NOT mark every member's REPORT
+    // as sent (sentCount / the "all sent" success card would lie, and
+    // those students would never be re-offered as individuals). Only
+    // morning mode marks the covered students sent.
+    if (!morningMode) {
+      try {
+        playLernstudioSound('combo_ding');
+      } catch {}
+
+      setPendingGroupSendConfirm(null);
+      return;
+    }
+
     const newSent = { ...sentMap };
     studentIds.forEach(id => { newSent[id] = timeStr; });
     const newSkipped = new Set<string>(skippedSet);
@@ -1205,17 +1253,15 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     setSkippedSet(newSkipped);
     syncToStorage(newSent, newSkipped);
 
-    if (morningMode) {
-      const groupStudents = studentIds
-        .map(id => queueStudents.find(s => s.id === id))
-        .filter((s): s is Student => Boolean(s));
-      groupMorningEntriesByParent(
-        groupStudents.map(student => ({ student })),
-        effectiveRecipientTarget
-      ).forEach(({ parentKey, entries }) => {
-        recordMorningReminderSent(parentKey, entries.map(e => e.student.id), dateStr, timeStr);
-      });
-    }
+    const groupStudents = studentIds
+      .map(id => queueStudents.find(s => s.id === id))
+      .filter((s): s is Student => Boolean(s));
+    groupMorningEntriesByParent(
+      groupStudents.map(student => ({ student })),
+      effectiveRecipientTarget
+    ).forEach(({ parentKey, entries }) => {
+      recordMorningReminderSent(parentKey, entries.map(e => e.student.id), dateStr, timeStr);
+    });
 
     try {
       playLernstudioSound('combo_ding');
@@ -1287,9 +1333,10 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
           title: entry.kind === 'payment_reminder'
             ? `تذكير دفع (MCP): ${entry.studentName}`
             : `تقرير (MCP): ${entry.studentName}`,
+          // N9-L8: key the saved copy by student id (same-name collision).
           fileName: entry.kind === 'payment_reminder'
-            ? `Queue_PaymentReminder_MCP_${entry.studentName}_${entry.dateStr}.txt`
-            : `Queue_Report_MCP_${entry.studentName}_${entry.dateStr}.txt`,
+            ? `Queue_PaymentReminder_MCP_${entry.studentId}_${entry.studentName}_${entry.dateStr}.txt`
+            : `Queue_Report_MCP_${entry.studentId}_${entry.studentName}_${entry.dateStr}.txt`,
           category: 'parent_reports',
           actionType: 'whatsapp',
           format: 'txt',
@@ -1418,20 +1465,29 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       else clearPendingDispatchMessage(pendingSendConfirm.pendingDispatchId);
       setPendingDispatchEntries(prev => prev.filter(m => m.id !== pendingSendConfirm.pendingDispatchId));
     } else {
-      // Two-way Cross-Modal Dispatch Record
-      recordStudentReportDispatched(
-        lessonId,
-        studentId,
-        dateStr,
-        recipient,
-        'queue',
-        timeStr
-      );
+      // N9-L4: a projected/synthetic lesson has no report by design —
+      // never record it as "report dispatched" under a fake id (the
+      // queue-progress mark above still stands: the teacher confirmed
+      // they sent the message itself).
+      const isProjectedLesson = lessonId.startsWith('proj_') || lessonId.startsWith('queue_synthetic_');
+      if (!isProjectedLesson) {
+        // Two-way Cross-Modal Dispatch Record
+        recordStudentReportDispatched(
+          lessonId,
+          studentId,
+          dateStr,
+          recipient,
+          'queue',
+          timeStr
+        );
+      }
     }
 
     // A pending payment reminder must never touch the lesson's dispatch
     // record; a pending parent report records like a normal queue send.
-    if (lessonId && updateLesson && lessonForDispatch &&
+    // N9-L4: never under a projected/synthetic id either.
+    const isProjectedDispatchLesson = lessonId.startsWith('proj_') || lessonId.startsWith('queue_synthetic_');
+    if (!isProjectedDispatchLesson && lessonId && updateLesson && lessonForDispatch &&
       (!pendingSendConfirm.pendingDispatchId || pendingSendConfirm.pendingDispatchKind === 'parent_report')) {
       updateLesson(lessonId, {
         whatsAppDispatchedStudents: {
@@ -1572,9 +1628,20 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       return;
     }
 
+    // N9-L4: a projected/synthetic lesson has no report by design — it
+    // must never be recorded as "report dispatched" under a fake id, and
+    // mark-all must not claim it sent either. Skipped students stay
+    // pending in the queue (a previous sent mark is preserved, not
+    // re-claimed).
+    let skippedProjected = 0;
     queueStudents.forEach(st => {
-      newSent[st.id] = sentMap[st.id] || timeStr;
       const stLesson = studentLessonMap[st.id] || fallbackSyntheticLesson;
+      if (stLesson.id.startsWith('proj_') || stLesson.id.startsWith('queue_synthetic_')) {
+        skippedProjected += 1;
+        if (sentMap[st.id]) newSent[st.id] = sentMap[st.id];
+        return;
+      }
+      newSent[st.id] = sentMap[st.id] || timeStr;
       recordStudentReportDispatched(
         stLesson.id,
         st.id,
@@ -1587,6 +1654,13 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     setSentMap(newSent);
     setSkippedSet(new Set<string>());
     syncToStorage(newSent, new Set<string>());
+    if (skippedProjected > 0) {
+      inAppToast(_t(
+        `تم تخطي ${skippedProjected} ${skippedProjected === 1 ? 'طالب' : 'طلاب'} — لا يوجد تقرير جاهز لهم (حصة متوقعة/افتراضية) فلم تُسجَّل كمرسلة.`,
+        `${skippedProjected} ${skippedProjected === 1 ? 'student' : 'students'} skipped — no report ready for them (projected/synthetic lesson), so nothing was recorded as sent.`,
+        `${skippedProjected} ${skippedProjected === 1 ? 'Schüler' : 'Schüler'} übersprungen – kein fertiger Bericht (projizierte/synthetische Stunde), daher wurde nichts als gesendet vermerkt.`
+      ));
+    }
     try {
       playLernstudioSound('victory');
     } catch {}
@@ -1669,6 +1743,18 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
               </span>
             )}
           </div>
+
+          {/* N9-L3: students left out of the 'all' queue because their group
+              has no completed/reported lesson yet — nothing to send them. */}
+          {skippedNoReportStudents.length > 0 && (
+            <p className="text-[11px] font-bold text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-400/50 rounded-lg px-2 py-1">
+              {_t(
+                `لا يوجد تقرير جاهز لـ ${skippedNoReportStudents.length} ${skippedNoReportStudents.length === 1 ? 'طالب' : 'طلاب'} بعد (لا توجد حصة مكتملة/مُبلَّغ عنها لمجموعتهم) — لم يظهروا في الطابور.`,
+                `${skippedNoReportStudents.length} ${skippedNoReportStudents.length === 1 ? 'student has' : 'students have'} no report ready yet (no completed/reported lesson for their group) — left out of the queue.`,
+                `${skippedNoReportStudents.length} ${skippedNoReportStudents.length === 1 ? 'Schüler hat' : 'Schüler haben'} noch keinen fertigen Bericht (keine abgeschlossene/gemeldete Stunde für die Gruppe) – nicht in der Warteschlange.`
+              )}
+            </p>
+          )}
 
           {/* STREAMLINED CONTROL STRIP: Date + Session + Template + Recipient (Single Row) */}
           <div className="flex items-center justify-between gap-1.5 flex-wrap pt-0.5">
@@ -2188,10 +2274,16 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                   {pendingGroupSendConfirm && (
                     <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl p-2.5 space-y-2">
                       <p className="text-xs font-bold text-amber-800 dark:text-amber-200">
-                        {_t(
+                        {morningMode ? _t(
                           `هل أرسلت رسالة الجروب لـ ${pendingGroupSendConfirm.groupName} على واتساب فعلاً؟ (سيُسجَّل إرسال لكل طلاب الجروب — ${pendingGroupSendConfirm.studentIds.length} طلاب)`,
                           `Did you actually send the group message to ${pendingGroupSendConfirm.groupName} on WhatsApp? (All ${pendingGroupSendConfirm.studentIds.length} group students will be marked as sent)`,
                           `Hast du die Gruppennachricht an ${pendingGroupSendConfirm.groupName} wirklich über WhatsApp gesendet? (Alle ${pendingGroupSendConfirm.studentIds.length} Gruppenschüler werden als gesendet markiert)`
+                        ) : _t(
+                          // N9-L2: a report-mode group send is a time
+                          // reminder only — it never marks reports sent.
+                          `هل أرسلت تذكير الموعد لجروب ${pendingGroupSendConfirm.groupName} على واتساب فعلاً؟ (تذكير فقط — تقارير الطلاب لن تُسجَّل كمرسلة)`,
+                          `Did you actually send the time reminder to the ${pendingGroupSendConfirm.groupName} group on WhatsApp? (Reminder only — student reports will NOT be marked as sent)`,
+                          `Hast du die Terminerinnerung an die Gruppe ${pendingGroupSendConfirm.groupName} wirklich über WhatsApp gesendet? (Nur Erinnerung – die Berichte werden NICHT als gesendet markiert)`
                         )}
                       </p>
                       <div className="flex items-center gap-2">

@@ -1261,7 +1261,7 @@ export const TodaysProgressTimeline: React.FC = () => {
                 >
                   {/* 1. Time Column */}
                   <div
-                    className="flex flex-col justify-center shrink-0 min-w-[42px] sm:min-w-[46px] text-start tabular-nums select-none p-1 rounded-md"
+                    className="flex flex-col justify-center shrink-0 min-w-[44px] sm:min-w-[46px] text-start tabular-nums select-none p-1 rounded-md"
                   >
                     <span className={`text-[11px] sm:text-xs font-bold tracking-tight leading-none ${
                       isCompletedState 

@@ -97,7 +97,9 @@ import {
   extractShortIdFromPathname,
   resolveHomeworkShortLink,
   clearFirestoreReadQuotaFlag,
-  checkHomeworkAnswerRemotely
+  checkHomeworkAnswerRemotely,
+  resolveUrlFallbackSet,
+  resolveFallbackAttemptLimits
 } from '../shared/homeworkStorageSync';
 import { inAppConfirm } from '../shared/inAppDialog';
 import {
@@ -661,14 +663,17 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
           const idsParam = searchParams.get('ids');
           const selectedIds = idsParam ? idsParam.split(',') : [];
 
-          let foundSet: any = setId ? DEFAULT_LERNSTUDIO_SETS.find((st) => st.id === setId) || null : null;
+          // N9-S10: a soft-deleted set must not render from an old link —
+          // resolveUrlFallbackSet skips `deleted === true` in both lists
+          // (a deleted-only match resolves to null → "no longer available").
+          let foundSet: any = setId ? resolveUrlFallbackSet(setId, DEFAULT_LERNSTUDIO_SETS, []) : null;
           if (!foundSet && setId) {
             try {
               const rawSets = localStorage.getItem('dl_lernstudio_sets');
               if (rawSets) {
                 const parsedSets = JSON.parse(rawSets);
                 if (Array.isArray(parsedSets)) {
-                  foundSet = parsedSets.find((st: any) => st && st.id === setId) || null;
+                  foundSet = resolveUrlFallbackSet(setId, [], parsedSets);
                 }
               }
             } catch {
@@ -772,8 +777,10 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
               allowedGameModes: ['classic_quiz'],
               questionCount: resolvedTotalQ,
               targetQuestionCount: resolvedTotalQ,
-              maxAttempts: 3,
-              allowReplay: true,
+              // N9-S11: inherit the server's attempt/replay limits when the
+              // server payload carries them; fail closed (1 attempt, no
+              // replay) when they are unknown — never fabricate 3/true.
+              ...resolveFallbackAttemptLimits(data),
               isActive: true,
               status: 'active',
               createdAt: new Date().toISOString(),

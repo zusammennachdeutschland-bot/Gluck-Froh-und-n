@@ -1,5 +1,25 @@
 @import "tailwindcss";
 
+/* N9-C4: the `xs:` variant is used in production (Pagination, finance
+ * pickers, RandomStudentPickerModal, ReportLanguageToggle, Lernstudio
+ * homework modal) but Tailwind v4 defines no `xs` breakpoint, so none
+ * of those classes ever applied. 30rem ≈ 480px, below `sm` (40rem). */
+@custom-variant xs (@media (min-width: 30rem));
+
+/* N9-C3: keyboard focus must always be visible. ~120 controls carry
+ * `focus:outline-none` (often with only a 1px border-colour change as
+ * "replacement") and index.css had no :focus rule at all, so keyboard
+ * focus was invisible (WCAG 2.4.7 / 2.4.13). This rule is deliberately
+ * UNLAYERED: unlayered author CSS beats Tailwind's layered utilities,
+ * so it restores a visible outline even where `focus:outline-none`
+ * suppresses the UA default. It only fires for keyboard-style focus
+ * (:focus-visible), so mouse/touch users see no change. The dock's
+ * focus-visible:ring-2 keeps working alongside it. */
+:focus-visible {
+  outline: 2px solid var(--primary, #2563eb);
+  outline-offset: 2px;
+}
+
 :root {
   --sat: env(safe-area-inset-top, 24px);
   --sab: env(safe-area-inset-bottom, 16px);

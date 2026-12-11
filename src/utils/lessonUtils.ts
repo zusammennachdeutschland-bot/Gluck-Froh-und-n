@@ -1964,8 +1964,10 @@ export function findStudentsMissingGrades(
   for (const st of students || []) {
     if (!st || !st.id) continue;
     if (attendance[st.id] === 'absent') continue;
-    const hasDictation = typeof dictationGrades[st.id] === 'number';
-    const hasExam = typeof examGrades[st.id] === 'number';
+    // N9-L7: -1 is the "no dictation / no exam" sentinel, not a grade —
+    // counting it hid the missing-grades nudge exactly when it should fire.
+    const hasDictation = typeof dictationGrades[st.id] === 'number' && dictationGrades[st.id] !== -1;
+    const hasExam = typeof examGrades[st.id] === 'number' && examGrades[st.id] !== -1;
     const hasRating = Boolean(performance[st.id]?.level);
     if (!hasDictation && !hasExam && !hasRating) {
       gaps.push({ studentId: st.id, studentName: st.name || '' });
@@ -2064,7 +2066,9 @@ export function resolveEffectiveLessonPaid(
     const s = entry.status || entry.paymentStatus;
     if (typeof s === 'string') explicit.push(s);
   }
-  if (explicit.length > 0) return explicit.every((s) => s === 'paid');
+  // N9-L5: an 'exempted' entry is settled (S8-99) — it must not make a
+  // fully exempted lesson read pending.
+  if (explicit.length > 0) return explicit.every((s) => s === 'paid' || s === 'exempted');
   if (hasPricedStudent === false) return false;
   return isEffectivelyOfflineLesson(lesson, targetGroup) && lesson.status !== 'cancelled';
 }

@@ -156,7 +156,10 @@ export function buildLessonReportCardData(input: {
     totalCount: studentsForCard.length,
     homeworkDoneCount: hwEntries.filter((v) => v === 'yes').length,
     homeworkTotalCount: hwEntries.length,
-    averageScore10: scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : null
+    averageScore10: scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : null,
+    // N9-L12: stars need coverage — pass how many skills the average
+    // covers so one rated skill can never read as 5★.
+    ratedSkillCount: scores.length
   });
 }
 
@@ -200,7 +203,11 @@ export async function shareLessonReportCard(input: {
   try {
     const card = buildLessonReportCardData(input);
     const png = await renderReportCardPng(card);
-    const fileName = `Report_Card_${input.lesson.date || 'lesson'}_${formatLocalTimeCompact()}.png`;
+    // N9-L8: same-second sends for two students collided on this name —
+    // key the card file by student id in individual mode.
+    const fileName = input.mode === 'individual' && input.student?.id
+      ? `Report_Card_${input.student.id}_${input.lesson.date || 'lesson'}_${formatLocalTimeCompact()}.png`
+      : `Report_Card_${input.lesson.date || 'lesson'}_${formatLocalTimeCompact()}.png`;
     const reg = await saveToPhoneSubfolderAndRegister({
       title: `صورة تقرير الحصة: ${card.title}`,
       fileName,

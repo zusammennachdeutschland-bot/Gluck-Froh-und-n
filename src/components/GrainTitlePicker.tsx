@@ -510,25 +510,17 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         ? autoAppliedOptionRef.current
         : undefined;
     if (opts?.auto) autoAppliedOptionRef.current = opt;
-    // X-P2-4: never stamp a bare https://grain.com link as a confirmed
-    // match. This fallback only runs when grainMeta is undefined, i.e. there
-    // is no recording evidence at all — so the match stays unconfirmed and
-    // recordingUrl stays empty (the parent-side rejection in grainService
-    // already refuses a bare grain.com URL for parents).
-    const baseMeta: GrainLessonMetadata = grainMeta || {
-      recordingId: draft?.recordingId || '',
-      recordingTitle: selectedLesson.title || 'Grain Recording',
-      startTimestamp: new Date().toISOString(),
-      durationMinutes: selectedLesson.durationMinutes || 60,
-      recordingUrl: '',
-      source: 'zoom',
-      matchingStatus: 'unconfirmed',
-      confirmedLessonId: selectedLesson.id,
-      lastSyncedAt: new Date().toISOString()
-    };
+    // N9-L13: never synthesize grainMeta. When no recording meta exists,
+    // persist ONLY the approved summary fields (the caller merges them
+    // into whatever meta exists) — the old fallback stamped a fabricated
+    // startTimestamp (report-open time) and a 60-minute duration, against
+    // the no-fake-Grain-data rule.
+    const updatedGrainMeta: GrainLessonMetadata = grainMeta
+      ? { ...grainMeta, approvedSummary: opt, approvedParentReportSummaryAr: opt }
+      : { approvedSummary: opt, approvedParentReportSummaryAr: opt } as GrainLessonMetadata;
     onApplyTitle({
       summaryTextAr: opt,
-      updatedGrainMeta: { ...baseMeta, approvedSummary: opt, approvedParentReportSummaryAr: opt },
+      updatedGrainMeta,
       previousSummaryTextAr
     });
     // The picked option IS the lesson title — but ONLY when the current

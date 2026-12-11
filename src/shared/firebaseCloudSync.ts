@@ -2932,6 +2932,9 @@ export interface SubmissionSaveResult {
   rejected?: boolean;
   status?: number;
   error?: string;
+  // N9-F4: the submission that already holds this attempt, when the
+  // server rejected with 409 DUPLICATE_ATTEMPT.
+  conflictingSubmissionId?: string;
 }
 
 export async function saveSubmissionToFirestoreWithDetails(
@@ -3021,7 +3024,10 @@ export async function saveSubmissionToFirestoreWithDetails(
             synced: false,
             rejected: true,
             status: res.status,
-            error: data?.error || `Submission rejected (${res.status})`
+            error: data?.error || `Submission rejected (${res.status})`,
+            // N9-F4: pass the conflicting submission id through so the
+            // retry loop's dropped-submission receipt can name it.
+            ...(data?.conflictingSubmissionId ? { conflictingSubmissionId: String(data.conflictingSubmissionId) } : {})
           };
         }
       }

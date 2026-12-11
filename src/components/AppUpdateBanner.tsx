@@ -51,7 +51,7 @@ export const AppUpdateBanner: React.FC = () => {
       <button
         type="button"
         onClick={handleUpdate}
-        className="shrink-0 min-h-[40px] px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+        className="shrink-0 min-h-[44px] px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
       >
         <Download className="w-3.5 h-3.5" />
         <span>{_t('تحديث', 'Update', 'Aktualisieren')}</span>
@@ -61,7 +61,7 @@ export const AppUpdateBanner: React.FC = () => {
         onClick={handleDismiss}
         aria-label={_t('لاحقاً', 'Later', 'Später')}
         title={_t('لاحقاً', 'Later', 'Später')}
-        className="shrink-0 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 transition-all cursor-pointer"
+        className="shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 transition-all cursor-pointer"
       >
         <X className="w-4 h-4" />
       </button>

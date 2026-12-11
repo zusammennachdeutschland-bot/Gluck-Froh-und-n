@@ -1016,14 +1016,14 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
               <button
                 type="button"
                 onClick={() => setConfirmReplaceSession(null)}
-                className="min-h-[40px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer"
               >
                 {_t('إلغاء', 'Cancel')}
               </button>
               <button
                 type="button"
                 onClick={() => handleCreateOrSyncZoom(confirmReplaceSession, true)}
-                className="min-h-[40px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold cursor-pointer"
               >
                 {_t('تأكيد الإنشاء والأرشفة', 'Archive & Create')}
               </button>
@@ -1062,20 +1062,20 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
               value={manualUrlInput}
               onChange={(e) => setManualUrlInput(e.target.value)}
               placeholder="https://zoom.us/j/1234567890?pwd=..."
-              className="w-full min-h-[42px] px-3 rounded-xl bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
+              className="w-full min-h-[44px] px-3 rounded-xl bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
             />
             {manualError && <p className="text-xs text-rose-600 font-semibold">{manualError}</p>}
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setManualModalSession(null)}
-                className="min-h-[40px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer"
               >
                 {_t('إلغاء', 'Cancel')}
               </button>
               <button
                 type="submit"
-                className="min-h-[40px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold cursor-pointer"
               >
                 {_t('حفظ الرابط', 'Save Link')}
               </button>
@@ -1232,7 +1232,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
                   setCalendarConfirmOpen(false);
                   setCalendarTargetSession(null);
                 }}
-                className="min-h-[40px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer disabled:opacity-40"
+                className="min-h-[44px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer disabled:opacity-40"
               >
                 {_t('إلغاء', 'Cancel')}
               </button>
@@ -1242,7 +1242,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
                   type="button"
                   disabled={isSyncingCalendar}
                   onClick={() => handleConfirmGoogleCalendarSync(true)}
-                  className="min-h-[40px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>{_t('إعادة الربط والمزامنة', 'Reconnect & Sync')}</span>
@@ -1253,7 +1253,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
                 type="button"
                 disabled={isSyncingCalendar || (totalPendingCalendarOps === 0 && !forceResyncAllCalendar)}
                 onClick={() => handleConfirmGoogleCalendarSync(false)}
-                className="min-h-[40px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="min-h-[44px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <Calendar className="w-3.5 h-3.5" />
                 <span>

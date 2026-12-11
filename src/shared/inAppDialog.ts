@@ -83,11 +83,20 @@ export function inAppConfirm(message: string): Promise<boolean> {
     const confirmBtn = mkBtn(confirm, true);
 
     let settled = false;
+    // N9-C8: focus trap + focus return. Remember the element that had
+    // focus before the dialog opened so it can be restored on close.
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const done = (value: boolean) => {
       if (settled) return;
       settled = true;
       document.removeEventListener('keydown', onKey, true);
       overlay.remove();
+      // Return focus where it was — a keyboard user must not be left
+      // stranded on <body> after dismissing a confirm.
+      if (previouslyFocused && document.contains(previouslyFocused)) {
+        previouslyFocused.focus();
+      }
       resolve(value);
     };
     const onKey = (e: KeyboardEvent) => {
@@ -95,6 +104,21 @@ export function inAppConfirm(message: string): Promise<boolean> {
         e.preventDefault();
         e.stopPropagation();
         done(false);
+        return;
+      }
+      // N9-C8: trap Tab inside the dialog — without this, Tab leaves
+      // the modal into the background page and a keyboard user can
+      // activate background controls (including destructive actions)
+      // while the confirm is open. Only two buttons exist, so Tab
+      // cycles between them in either direction.
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.shiftKey) {
+          (document.activeElement === cancelBtn ? confirmBtn : cancelBtn).focus();
+        } else {
+          (document.activeElement === confirmBtn ? cancelBtn : confirmBtn).focus();
+        }
       }
     };
     document.addEventListener('keydown', onKey, true);

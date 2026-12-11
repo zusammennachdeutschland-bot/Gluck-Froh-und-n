@@ -47,8 +47,17 @@ export class InMemoryAdminFirestore {
   private teacherCommands = new Map<string, any>();
   private financeSnapshots = new Map<string, any>();
   private studentDataTombstones = new Map<string, any>();
+  // N9-F4: duplicate-attempt conflict records (collection
+  // `homework_submission_conflicts`) — its own store, never the
+  // submissions store (resolveStore used to fall unknown collections back
+  // to submissions, which would have polluted submission reads).
+  private submissionConflicts = new Map<string, any>();
   private docReadCounts = new Map<string, number>();
   private collectionReadCounts = new Map<string, number>();
+  // N9-F15: docs returned by collection queries (query .get()), counted
+  // separately from doc .get()s so the bounded max-attempts scan is
+  // observable in tests without disturbing the existing doc counters.
+  private queryDocReadCounts = new Map<string, number>();
   private shouldFailWrites = false;
   private failureErrorMessage = 'Simulated Firestore persistence failure';
 
@@ -62,8 +71,10 @@ export class InMemoryAdminFirestore {
     this.teacherCommands.clear();
     this.financeSnapshots.clear();
     this.studentDataTombstones.clear();
+    this.submissionConflicts.clear();
     this.docReadCounts.clear();
     this.collectionReadCounts.clear();
+    this.queryDocReadCounts.clear();
     this.shouldFailWrites = false;
     invalidateServerAssignmentCache();
   }
@@ -75,9 +86,15 @@ export class InMemoryAdminFirestore {
     return this.collectionReadCounts.get(collectionName) || 0;
   }
 
+  /** N9-F15: docs returned by collection-query .get()s for one collection. */
+  public getQueryReadCount(collectionName: string): number {
+    return this.queryDocReadCounts.get(collectionName) || 0;
+  }
+
   public resetReadCounts(): void {
     this.docReadCounts.clear();
     this.collectionReadCounts.clear();
+    this.queryDocReadCounts.clear();
   }
 
   public setSimulateFailure(fail: boolean, message?: string): void {
@@ -119,6 +136,11 @@ export class InMemoryAdminFirestore {
     return this.financeSnapshots;
   }
 
+  /** Duplicate-attempt conflict docs (collection `homework_submission_conflicts`, N9-F4). */
+  public getSubmissionConflictsMap(): Map<string, any> {
+    return this.submissionConflicts;
+  }
+
   private resolveStore(name: string): Map<string, any> {
     if (name === 'homework_assignments') return this.assignments;
     if (name === 'homework_short_links') return this.shortLinks;
@@ -128,11 +150,13 @@ export class InMemoryAdminFirestore {
     if (name === 'teacher_commands') return this.teacherCommands;
     if (name === 'finance_snapshots') return this.financeSnapshots;
     if (name === 'homework_student_data_tombstones') return this.studentDataTombstones;
+    if (name === 'homework_submission_conflicts') return this.submissionConflicts;
     return this.submissions;
   }
 
   private createQueryChain(
     store: Map<string, any>,
+    collectionName: string,
     filters: QueryFilter[] = [],
     orders: QueryOrder[] = [],
     cursorVal: any = undefined,
@@ -142,6 +166,7 @@ export class InMemoryAdminFirestore {
       where: (field: string, op: string, value: any) =>
         this.createQueryChain(
           store,
+          collectionName,
           [...filters, { field, op, value }],
           orders,
           cursorVal,
@@ -150,15 +175,16 @@ export class InMemoryAdminFirestore {
       orderBy: (field: string, dir: 'asc' | 'desc' = 'asc') =>
         this.createQueryChain(
           store,
+          collectionName,
           filters,
           [...orders, { field, dir }],
           cursorVal,
           limitCount
         ),
       startAfter: (cursor: any) =>
-        this.createQueryChain(store, filters, orders, cursor, limitCount),
+        this.createQueryChain(store, collectionName, filters, orders, cursor, limitCount),
       limit: (n: number) =>
-        this.createQueryChain(store, filters, orders, cursorVal, n),
+        this.createQueryChain(store, collectionName, filters, orders, cursorVal, n),
       get: async () => {
         let rows: { id: string; raw: any }[] = [];
         for (const [id, data] of store.entries()) {
@@ -219,6 +245,12 @@ export class InMemoryAdminFirestore {
           ref: { id: r.id },
           data: () => JSON.parse(JSON.stringify(r.raw))
         }));
+        // N9-F15: count docs a query actually returns (the max-attempts
+        // scan's read bound is observable through getQueryReadCount).
+        this.queryDocReadCounts.set(
+          collectionName,
+          (this.queryDocReadCounts.get(collectionName) || 0) + docs.length
+        );
         return { docs, empty: docs.length === 0, size: docs.length };
       }
     };
@@ -237,7 +269,7 @@ export class InMemoryAdminFirestore {
    */
   private buildCollection(store: Map<string, any>, name: string) {
     const parent = this;
-    const baseChain = this.createQueryChain(store);
+    const baseChain = this.createQueryChain(store, name);
 
     return {
       doc: (id: string) => {
@@ -674,6 +706,22 @@ function encodeSubmissionDocument(submission: any): Record<string, any> {
     accuracyPercent: Math.max(0, Math.min(100, Number(submission.accuracyPercent ?? submission.scorePercentage ?? submission.accuracy) || 0)),
     completedAt: String(submission.completedAt || ''),
     status: String(submission.status || 'in_progress'),
+    // N9-F15: denormalize the student key + attempt number to top-level
+    // fields. The max-attempts / duplicate-attempt query filters on
+    // (ownerUid, assignmentId, studentId) — before this, studentId lived
+    // only inside payloadJson, so the filtered query could never match a
+    // stored doc and every duplicate sailed through with 0 priors found.
+    // decodeSubmissionDocument merges {...payload, ...raw}, so these fields
+    // (same values as the payload) change nothing for readers.
+    ...(String(submission.studentId || '').trim()
+      ? { studentId: String(submission.studentId).trim().slice(0, 128) }
+      : {}),
+    ...(String(submission.participantId || '').trim()
+      ? { participantId: String(submission.participantId).trim().slice(0, 128) }
+      : {}),
+    ...(Number.isFinite(Number(submission.attemptNumber))
+      ? { attemptNumber: Math.max(1, Math.floor(Number(submission.attemptNumber))) }
+      : {}),
     ...(submission.attemptSecret ? { attemptSecret: String(submission.attemptSecret).slice(0, 120) } : {}),
     payloadJson: assertServerPayloadJsonSize(JSON.stringify(submission), 'Submission')
   });
@@ -2473,37 +2521,103 @@ export async function saveAuthoritativeSubmission(
     // burned Firestore reads. Duplicate-attempt rejection below therefore
     // applies when a limit is enforced (allowReplay=false counts as 1).
     if (incomingIsCompleted && !existingIsCompleted && incomingStudentKey && maxAttemptsEnforced) {
-      const priorSnap = await t.get(
-        db
+      // N9-F15: bound the scan to THIS student (and to maxAttempts+1 docs)
+      // — the old query read EVERY submission of the assignment on each
+      // completion. The student filter needs the
+      // (ownerUid, assignmentId, studentId) / (ownerUid, assignmentId,
+      // participantId) composite indexes (firestore.indexes.json); while
+      // an index is still building, the filtered query fails with
+      // FAILED_PRECONDITION — fall back to the unfiltered scan rather
+      // than failing the submission.
+      const studentFilterField = cleaned.studentId
+        ? 'studentId'
+        : (cleaned.participantId ? 'participantId' : null);
+      const studentFilterValue = studentFilterField === 'studentId'
+        ? String(cleaned.studentId).trim()
+        : (studentFilterField === 'participantId' ? String(cleaned.participantId).trim() : '');
+      const priorLimit = effectiveMaxAttempts + 1;
+      const buildPriorQuery = (filtered: boolean, limit?: number) => {
+        let q: any = db
           .collection('homework_submissions')
           .where('ownerUid', '==', assignmentOwnerUid)
-          .where('assignmentId', '==', String(parentAssignment.id).trim())
-      );
-      let completedCount = 0;
-      for (const priorDoc of priorSnap.docs || []) {
-        const prior = decodeSubmissionDocument(priorDoc.data());
-        if (!prior || String(prior.id || priorDoc.id) === subId) continue;
-        const priorCompleted =
-          prior.status === 'completed' || (!prior.status && Boolean(prior.completedAt));
-        if (!priorCompleted) continue;
-        const priorStudentKey =
-          String(prior.studentId || '').trim() || String(prior.participantId || '').trim();
-        const sameStudent =
-          (cleaned.studentId && prior.studentId === cleaned.studentId) ||
-          (cleaned.participantId && prior.participantId === cleaned.participantId) ||
-          (priorStudentKey && priorStudentKey === incomingStudentKey);
-        if (!sameStudent) continue;
-        if (Number(prior.attemptNumber || 1) === incomingAttemptNumber) {
-          const dupErr: any = new Error(
-            'Conflict: A completed submission already exists for this student and attempt number'
-          );
-          dupErr.status = 409;
-          dupErr.code = 'DUPLICATE_ATTEMPT';
-          throw dupErr;
+          .where('assignmentId', '==', String(parentAssignment.id).trim());
+        if (filtered && studentFilterField && studentFilterValue) {
+          q = q.where(studentFilterField, '==', studentFilterValue);
         }
-        completedCount += 1;
+        // No limit = exact full scan (only the rare re-scan below uses it).
+        return typeof limit === 'number' ? q.limit(limit) : q;
+      };
+      // Count this student's completions in one snapshot; returns the
+      // conflicting doc when this attempt number is already completed.
+      const countPriorCompletions = (snap: any): {
+        completedCount: number;
+        sawInProgress: boolean;
+        conflictingDoc: any | null;
+      } => {
+        let completedCount = 0;
+        let sawInProgress = false;
+        let conflictingDoc: any | null = null;
+        for (const priorDoc of snap?.docs || []) {
+          const prior = decodeSubmissionDocument(priorDoc.data());
+          if (!prior || String(prior.id || priorDoc.id) === subId) continue;
+          const priorCompleted =
+            prior.status === 'completed' || (!prior.status && Boolean(prior.completedAt));
+          if (!priorCompleted) {
+            sawInProgress = true;
+            continue;
+          }
+          const priorStudentKey =
+            String(prior.studentId || '').trim() || String(prior.participantId || '').trim();
+          const sameStudent =
+            (cleaned.studentId && prior.studentId === cleaned.studentId) ||
+            (cleaned.participantId && prior.participantId === cleaned.participantId) ||
+            (priorStudentKey && priorStudentKey === incomingStudentKey);
+          if (!sameStudent) continue;
+          if (Number(prior.attemptNumber || 1) === incomingAttemptNumber) {
+            conflictingDoc = { id: String(prior.id || priorDoc.id), completedAt: String(prior.completedAt || '') };
+            continue;
+          }
+          completedCount += 1;
+        }
+        return { completedCount, sawInProgress, conflictingDoc };
+      };
+      let priorSnap: any;
+      try {
+        priorSnap = await t.get(buildPriorQuery(true, priorLimit));
+      } catch (err: any) {
+        const missingIndex = err?.code === 9 || /index/i.test(String(err?.message || ''));
+        if (!missingIndex) throw err;
+        priorSnap = await t.get(buildPriorQuery(false, priorLimit));
       }
-      if (maxAttemptsEnforced && completedCount >= effectiveMaxAttempts) {
+      let outcome = countPriorCompletions(priorSnap);
+      // The limit can hide a completed duplicate behind in-progress docs
+      // (a full window with an in-progress doc in it): re-scan unfiltered
+      // for exactness in that rare case rather than letting a duplicate
+      // attempt through.
+      if (
+        !outcome.conflictingDoc &&
+        (priorSnap?.docs?.length || 0) >= priorLimit &&
+        outcome.sawInProgress &&
+        outcome.completedCount < effectiveMaxAttempts
+      ) {
+        priorSnap = await t.get(buildPriorQuery(false));
+        outcome = countPriorCompletions(priorSnap);
+      }
+      if (outcome.conflictingDoc) {
+        const dupErr: any = new Error(
+          'Conflict: A completed submission already exists for this student and attempt number'
+        );
+        dupErr.status = 409;
+        dupErr.code = 'DUPLICATE_ATTEMPT';
+        // N9-F4: name the submission that already holds this attempt, so
+        // the teacher can find (and, if it was filed under the wrong
+        // name, delete) the conflicting record instead of only knowing
+        // the child is locked out.
+        dupErr.conflictingSubmissionId = outcome.conflictingDoc.id;
+        dupErr.conflictingCompletedAt = outcome.conflictingDoc.completedAt;
+        throw dupErr;
+      }
+      if (maxAttemptsEnforced && outcome.completedCount >= effectiveMaxAttempts) {
         const limitErr: any = new Error(
           `Forbidden: Maximum number of attempts (${effectiveMaxAttempts}) reached for this homework`
         );
@@ -2592,6 +2706,96 @@ export async function saveAuthoritativeSubmission(
   });
 
   return { submission: storedResult, isIdempotentRetry };
+}
+
+// ============================================================================
+// DUPLICATE-ATTEMPT CONFLICTS (N9-F4)
+// ============================================================================
+
+/**
+ * N9-F4: persist a duplicate-attempt rejection as a teacher-visible
+ * conflict record. A classmate (or anyone forwarded the link) can file a
+ * completed homework under another child's name — the roster is public
+ * and group-mode validation is only studentId + name — and the real
+ * child is then locked out of that attempt (409 DUPLICATE_ATTEMPT).
+ * Full prevention needs per-student secret links (out-of-band
+ * distribution — a product change, not this fix): until then the
+ * rejection is recorded here with the conflicting submission id, and
+ * get_homework_status surfaces it to the teacher. One doc per
+ * (assignment, student, attempt); repeat rejections bump rejectionCount.
+ * Server-side only (Admin SDK) — no Firestore rules change. Never throws:
+ * conflict logging must never fail the submission response.
+ */
+export async function recordDuplicateAttemptConflict(conflict: {
+  ownerUid: string;
+  assignmentId: string;
+  assignmentTitle?: string;
+  studentId?: string;
+  participantId?: string;
+  studentName?: string;
+  attemptNumber?: number;
+  conflictingSubmissionId: string;
+  conflictingCompletedAt?: string;
+  rejectedScore?: number;
+}): Promise<void> {
+  const ownerUid = String(conflict.ownerUid || '').trim();
+  const assignmentId = String(conflict.assignmentId || '').trim();
+  const studentKey = String(conflict.studentId || conflict.participantId || '').trim();
+  if (!ownerUid || !assignmentId || !studentKey || !conflict.conflictingSubmissionId) return;
+  const nowIso = new Date().toISOString();
+  const attemptNumber = Math.max(1, Math.floor(Number(conflict.attemptNumber) || 1));
+  const safe = (v: string): string =>
+    String(v || '').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 120) || 'unknown';
+  const docId = `${safe(assignmentId)}__${safe(studentKey)}__attempt${attemptNumber}`;
+  try {
+    const db = getAuthoritativeFirestore();
+    const ref = db.collection('homework_submission_conflicts').doc(docId);
+    const existing = await ref.get().catch(() => null);
+    const prevCount = Number(existing?.exists ? (existing.data()?.rejectionCount || 0) : 0);
+    await ref.set({
+      ownerUid,
+      assignmentId,
+      ...(conflict.assignmentTitle ? { assignmentTitle: String(conflict.assignmentTitle).slice(0, 200) } : {}),
+      studentId: conflict.studentId ? String(conflict.studentId) : '',
+      ...(conflict.participantId ? { participantId: String(conflict.participantId) } : {}),
+      studentName: String(conflict.studentName || ''),
+      attemptNumber,
+      conflictingSubmissionId: String(conflict.conflictingSubmissionId),
+      ...(conflict.conflictingCompletedAt ? { conflictingCompletedAt: String(conflict.conflictingCompletedAt) } : {}),
+      ...(typeof conflict.rejectedScore === 'number' ? { rejectedScore: conflict.rejectedScore } : {}),
+      rejectedAt: nowIso,
+      ...(prevCount === 0 ? { firstRejectedAt: nowIso } : {}),
+      updatedAt: nowIso,
+      rejectionCount: prevCount + 1
+    }, { merge: true });
+  } catch {
+    // Conflict logging must never fail the submission response.
+  }
+}
+
+/**
+ * N9-F4: list duplicate-attempt conflicts for one teacher, newest first.
+ * Single equality filter only (no composite index needed); sorted and
+ * capped in memory.
+ */
+export async function listHomeworkSubmissionConflicts(ownerUid: string, limit = 50): Promise<any[]> {
+  const cleanOwner = String(ownerUid || '').trim();
+  if (!cleanOwner) return [];
+  const db = getAuthoritativeFirestore();
+  const snap = await db
+    .collection('homework_submission_conflicts')
+    .where('ownerUid', '==', cleanOwner)
+    .limit(100)
+    .get();
+  const rows = (snap.docs || []).map((d: any) => ({ id: d.id, ...(d.data() || {}) }));
+  rows.sort((a: any, b: any) => {
+    const av = String(a.rejectedAt || a.updatedAt || '');
+    const bv = String(b.rejectedAt || b.updatedAt || '');
+    if (av < bv) return 1;
+    if (av > bv) return -1;
+    return 0;
+  });
+  return rows.slice(0, Math.max(0, limit));
 }
 
 // ============================================================================
