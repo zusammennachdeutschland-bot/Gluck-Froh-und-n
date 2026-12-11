@@ -3234,6 +3234,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     try {
       localStorage.setItem('dl_mobile_bottom_nav_order', JSON.stringify(sanitizedOrder));
     } catch {}
+    // Dock-order reset (2026-12-11): the order used to live in localStorage
+    // ONLY, so any loss of that mirror (sanitizer purge, quota eviction)
+    // reset the dock on the next cold boot / app update. Dual-write to
+    // storage (IndexedDB) — the boot loader reads it into initialData, so
+    // the custom order now survives even if the localStorage copy is gone.
+    try {
+      void storage.setItem('dl_mobile_bottom_nav_order', sanitizedOrder);
+    } catch {}
     bumpSettingsTimestamp();
     bumpSyncRevision();
   }, [bumpSettingsTimestamp, bumpSyncRevision]);
@@ -3252,6 +3260,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     try {
       localStorage.setItem('dl_sidebar_nav_order', JSON.stringify(sanitizedOrder));
       window.dispatchEvent(new CustomEvent('gluck-sidebar-nav-synced', { detail: { order: sanitizedOrder } }));
+    } catch {}
+    // Same dual-write as setBottomNavOrder (dock-order reset 2026-12-11):
+    // the sidebar order had the same localStorage-only fragility.
+    try {
+      void storage.setItem('dl_sidebar_nav_order', sanitizedOrder);
     } catch {}
     bumpSettingsTimestamp();
     bumpSyncRevision();
@@ -10703,12 +10716,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         try {
           localStorage.setItem('dl_mobile_bottom_nav_order', JSON.stringify(nextOrder));
         } catch {}
+        try {
+          void storage.setItem('dl_mobile_bottom_nav_order', nextOrder);
+        } catch {}
       }
       if (hasBackupSection(parsed, 'sidebarNavOrder') && Array.isArray(data.sidebarNavOrder) && applySettings) {
         setSidebarNavOrderState(data.sidebarNavOrder);
         try {
           localStorage.setItem('dl_sidebar_nav_order', JSON.stringify(data.sidebarNavOrder));
           window.dispatchEvent(new CustomEvent('gluck-sidebar-nav-synced', { detail: { order: data.sidebarNavOrder } }));
+        } catch {}
+        try {
+          void storage.setItem('dl_sidebar_nav_order', data.sidebarNavOrder);
         } catch {}
       }
       if (hasBackupSection(parsed, 'notificationSettings') && data.notificationSettings && applySettings) {
@@ -12393,12 +12412,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               try {
                 localStorage.setItem('dl_mobile_bottom_nav_order', JSON.stringify(nextOrder));
               } catch {}
+              try {
+                void storage.setItem('dl_mobile_bottom_nav_order', nextOrder);
+              } catch {}
             }
             if (Array.isArray(incoming?.sidebarNavOrder) && incoming.sidebarNavOrder.length > 0) {
               setSidebarNavOrderState(incoming.sidebarNavOrder);
               try {
                 localStorage.setItem('dl_sidebar_nav_order', JSON.stringify(incoming.sidebarNavOrder));
                 window.dispatchEvent(new CustomEvent('gluck-sidebar-nav-synced', { detail: { order: incoming.sidebarNavOrder } }));
+              } catch {}
+              try {
+                void storage.setItem('dl_sidebar_nav_order', incoming.sidebarNavOrder);
               } catch {}
             }
             if (Array.isArray(incoming?.pickerNames)) {

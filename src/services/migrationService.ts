@@ -37,6 +37,11 @@ const STORAGE_KEYS = [
   'hod_student_action_plans',
   'hod_visit_records',
   'dl_lernstudio_sets',
+  // Dock-order reset (2026-12-11): the bottom-dock / sidebar orders lived in
+  // localStorage only and were never migrated, so a lost localStorage mirror
+  // meant a reset to default. Migrate them like the other settings keys.
+  'dl_mobile_bottom_nav_order',
+  'dl_sidebar_nav_order',
   // N26/N27 (review 2026-12-07): the pruned-lesson tombstones and the
   // downloaded-files registry used to live in localStorage only — migrate
   // any legacy localStorage copy into IndexedDB like the other keys.

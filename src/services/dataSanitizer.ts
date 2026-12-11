@@ -121,20 +121,17 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
       }
       keysToRemove.forEach(k => window.localStorage.removeItem(k));
 
-      const navOrderRaw = window.localStorage.getItem('dl_mobile_bottom_nav_order');
-      if (navOrderRaw && navOrderRaw.toLowerCase().includes('portal')) {
-        window.localStorage.removeItem('dl_mobile_bottom_nav_order');
-      }
-
-      const sidebarNavOrderRaw = window.localStorage.getItem('dl_sidebar_nav_order');
-      if (sidebarNavOrderRaw && sidebarNavOrderRaw.toLowerCase().includes('portal')) {
-        window.localStorage.removeItem('dl_sidebar_nav_order');
-      }
-
-      const activeTabRaw = window.localStorage.getItem('dl_active_tab');
-      if (activeTabRaw && activeTabRaw.toLowerCase().includes('portal')) {
-        window.localStorage.removeItem('dl_active_tab');
-      }
+      // Dock-order reset (2026-12-11): the nav-order / sidebar-order /
+      // active-tab values were ALSO deleted here whenever their stored string
+      // contained the substring "portal" — but the value ALWAYS contains it,
+      // because 'parentPortal' is a legitimate nav id (one of the 14 default
+      // dock entries). Deleting the key on every boot meant the custom order
+      // survived exactly one cold restart (via the pre-sanitize initialData
+      // snapshot) and then fell back to default — which is exactly the reset
+      // Abdo sees on every app update (an update forces a cold restart).
+      // The key-NAME purge above already removes actual portal/student-code
+      // keys; a value merely naming the parentPortal tab is not a leak, so
+      // these three values are never touched here.
     } catch {}
   }
 
