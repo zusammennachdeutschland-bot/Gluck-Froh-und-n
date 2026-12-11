@@ -55,6 +55,28 @@
  * field is never touched by a title tap — Abdo said the homework part
  * is fine as-is.
  *
+ * HOMEWORK PICKER + CARD DECLUTTER (Abdo 2026-12-11 19:40 EET,
+ * screenshot Jungen 5C Grade 5): the title picker works, but the long
+ * summary paragraph was STILL displayed at the top of the Grain card
+ * (Arabic explanation + "Hausaufgabe: ..." paragraph above the title
+ * options) — he wants that paragraph GONE. The card now shows ONLY
+ * the pickers: German title options + homework options. And the SAME
+ * single Gemini call now also returns `homeworkOptionsAr` — short
+ * Arabic homework options, one per homework actually assigned in the
+ * lecture (same style as the title options). Tapping one writes ONLY
+ * that homework into "Nächste Hausaufgabe". If the lecture assigned
+ * no homework the AI returns [] and the picker shows the honest
+ * "لم يُذكر واجب في المحاضرة" line — never an invented homework.
+ * `homeworkAr` on the summary is now DERIVED from the options
+ * (joined with '؛ '), so the retained pure helpers
+ * (formatLectureSummaryForReport / applyLectureSummaryToReport) keep
+ * working unchanged — but they still have NO UI caller: the long text
+ * is never displayed on the card and never written into any report
+ * field. The title/explainedAr fields are still composed (the parser
+ * still validates them) but are no longer rendered anywhere in the
+ * report UI. The "personalize" re-run button is gone with the
+ * paragraph it re-worded — evaluations still feed the initial compose.
+ *
  * This module is pure except for the injected `generateText` function,
  * so it is unit-testable without Firebase.
  */
@@ -101,12 +123,28 @@ export type LectureSummaryGenerateText = (prompt: string) => Promise<string>;
 
 const MAX_TITLE_CHARS = 80;
 const MAX_EXPLAINED_CHARS = 600;
-const MAX_HOMEWORK_CHARS = 200;
 /** German title options for "Behandelter Stoff": 3–6 titles, 2–8 words each. */
 const MIN_TITLE_OPTIONS = 3;
 const MAX_TITLE_OPTIONS = 6;
 const MAX_TITLE_OPTION_WORDS = 8;
 const TITLE_OPTION_HOMEWORK_WORDS = ['hausaufgabe', 'homework', 'واجب', 'aufgabe:'];
+/**
+ * Arabic homework options for "Nächste Hausaufgabe": 1–4 options, each
+ * one specific homework actually assigned in the lecture, max 150 chars.
+ * A lecture usually assigns one homework — several options only when the
+ * lecture assigned several distinct ones.
+ */
+const MAX_HOMEWORK_OPTIONS = 4;
+const MAX_HOMEWORK_OPTION_CHARS = 150;
+/** "No homework" statements the model might put in the options list — a
+ *  non-homework line must never become a tappable homework option. */
+const HOMEWORK_OPTION_NO_HOMEWORK_WORDS = [
+  'لم يُذكر',
+  'لا يوجد واجب',
+  'لا واجب',
+  'no homework',
+  'keine hausaufgabe'
+];
 /**
  * Safety bound for the transcript in the prompt (chars). A 60-minute
  * lesson transcript is far below this; the bound only guards against a
@@ -174,11 +212,11 @@ export function buildLectureSummaryPrompt(input: LectureSummaryInput): string {
     'أنت مساعد معلم لغة ألمانية. أمامك محاضرة ألمانية كاملة من Grain: ملخصها، ونصّها الكامل، وأقسامها.',
     'اكتب ملخصاً قصيراً بالعربية مما شُرح فعلاً في المحاضرة — من المادة التالية فقط، لا تضف أي مثال أو رقم أو درجة أو تفصيلة غير مذكورة فيها.',
     'أخرج JSON فقط بهذا الشكل بالضبط، بدون أي نص خارجه:',
-    '{"title": "عنوان قصير للحصة (80 حرفاً كحد أقصى، بالعربية أو الألمانية)", "explainedAr": "جملتان أو ثلاث جمل قصيرة بالعربية تشرح ما تم شرحه في الحصة", "homeworkAr": "نص الواجب بالعربية إذا ذُكر واجب صراحةً في المحاضرة، وإلا null", "titlesDe": ["5 عناوين قصيرة بالألمانية لما شُرح في الحصة، كل عنوان من كلمتين إلى 8 كلمات، مختلفة عن بعضها، محددة بمحتوى الحصة فعلاً"]}',
+    '{"title": "عنوان قصير للحصة (80 حرفاً كحد أقصى، بالعربية أو الألمانية)", "explainedAr": "جملتان أو ثلاث جمل قصيرة بالعربية تشرح ما تم شرحه في الحصة", "homeworkOptionsAr": ["خيارات قصيرة بالعربية للواجب الذي ذُكر فعلاً في المحاضرة — كل خيار واجب واحد محدد (مثال: «حل تمارين صفحة 12») — وإذا لم يُذكر واجب ضع []"], "titlesDe": ["5 عناوين قصيرة بالألمانية لما شُرح في الحصة، كل عنوان من كلمتين إلى 8 كلمات، مختلفة عن بعضها، محددة بمحتوى الحصة فعلاً"]}',
     'قواعد صارمة:',
     '- استخدم فقط ما ورد في المحاضرة أدناه. لا تخترع أمثلة أو كلمات أو قواعد أو أرقاماً.',
     '- عناوين titlesDe: بالألمانية فقط، قصيرة (2–8 كلمات لكل عنوان)، كل عنوان يسمّي ما شُرح فعلاً في الحصة — موضوع الدرس أو القاعدة أو المهارة — بدون ذكر الواجب أو كلمة Hausaufgabe أو أسماء الطلاب، وبدون جمل كاملة. مثال: "Die Schulfächer und die Verben".',
-    '- الواجب: اكتبه فقط إذا ذُكر واجب صراحةً في المحاضرة (Hausaufgabe / homework / واجب / حل صفحة …). إذا لم يُذكر، ضع null — لا تقترح واجباً من عندك.',
+    '- الواجب (homeworkOptionsAr): كل خيار واجب واحد محدد ذُكر صراحةً في المحاضرة (Hausaufgabe / homework / واجب / حل صفحة …) — جملة قصيرة واحدة بالعربية لكل واجب. إذا ذُكر أكثر من واجب، ضع كل واحد في خيار مستقل. إذا لم يُذكر أي واجب، ضع [] — لا تقترح واجباً من عندك أبداً.',
     '- إذا كانت المادة ضعيفة جداً ولا تكفي لجملتين، اكتب جملة واحدة صادقة بما هو موجود فقط.',
     `- ${buildParticipantInstruction(input.participants || [])}`,
     '--- المحاضرة ---',
@@ -210,15 +248,25 @@ function parseLectureSummaryJson(raw: string): GrainComposedSummary | null {
   if (!title || !explainedAr) return null;
   if (explainedAr.length < 20 || explainedAr.length > MAX_EXPLAINED_CHARS) return null;
   const homeworkRaw = obj.homeworkAr;
+  // Homework options for "Nächste Hausaufgabe" (Abdo 2026-12-11 19:40
+  // EET): the same call now returns `homeworkOptionsAr` — one short
+  // Arabic option per homework actually assigned in the lecture. The
+  // legacy `homeworkAr` single string is still accepted as one option,
+  // so an older-shaped model answer keeps working. `homeworkAr` is
+  // DERIVED from the options (joined), never a second source of truth:
+  // null when the lecture assigned no homework. Invalid/missing
+  // options never fail the summary — the picker then shows the honest
+  // "no homework" line and the homework field stays untouched.
+  const homeworkOptionsAr = parseLectureHomeworkOptions(
+    obj.homeworkOptionsAr !== undefined ? obj.homeworkOptionsAr : homeworkRaw
+  );
   const homeworkAr =
-    typeof homeworkRaw === 'string' && homeworkRaw.trim()
-      ? cleanSentence(homeworkRaw).slice(0, MAX_HOMEWORK_CHARS)
-      : null;
+    homeworkOptionsAr.length > 0 ? homeworkOptionsAr.join('؛ ') : null;
   // German title options for the report field (same AI call, no extra
   // quota). Invalid/missing options never fail the summary — the picker
   // then shows no options and the report stays manual for the title.
   const titlesDe = parseLectureTitleOptions(obj.titlesDe);
-  return { title: title.slice(0, MAX_TITLE_CHARS), explainedAr, homeworkAr, titlesDe };
+  return { title: title.slice(0, MAX_TITLE_CHARS), explainedAr, homeworkAr, homeworkOptionsAr, titlesDe };
 }
 
 /**
@@ -347,6 +395,53 @@ export function applyLectureTitleToReport(
   return {
     explanation,
     explanationChanged: explanation !== (currentExplanation || '')
+  };
+}
+
+/**
+ * Validate the AI's Arabic homework options for "Nächste Hausaufgabe"
+ * (Abdo 2026-12-11 19:40 EET): short Arabic options, one per homework
+ * actually assigned in the lecture, in the same style as the German
+ * title options. Returns 1–4 distinct options, or [] when the lecture
+ * assigned no homework or the model returned nothing usable — never a
+ * synthesised fallback. An option is rejected when it is too short/long,
+ * says "no homework", or duplicates another option. A single string is
+ * accepted as one option (tolerant of a model that returns plain text
+ * instead of an array).
+ */
+export function parseLectureHomeworkOptions(raw: unknown): string[] {
+  const items = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    const option = cleanSentence(String(item || '')).slice(0, MAX_HOMEWORK_OPTION_CHARS);
+    if (option.length < 3) continue;
+    const lowered = option.toLowerCase();
+    if (HOMEWORK_OPTION_NO_HOMEWORK_WORDS.some((w) => lowered.includes(w))) continue;
+    if (seen.has(lowered)) continue;
+    seen.add(lowered);
+    out.push(option);
+    if (out.length >= MAX_HOMEWORK_OPTIONS) break;
+  }
+  return out;
+}
+
+/**
+ * One-tap apply of a chosen homework option (Abdo 2026-12-11 19:40 EET)
+ * — the ONLY fill path for "Nächste Hausaufgabe" from the AI now. The
+ * homework field is REPLACED with the single chosen option and nothing
+ * else: no long summary text, no invented homework. The explanation
+ * field is NEVER touched by a homework tap. Re-tapping the same option
+ * is a no-op.
+ */
+export function applyLectureHomeworkToReport(
+  currentHomework: string,
+  homework: string
+): { homework: string; homeworkChanged: boolean } {
+  const next = cleanSentence(homework);
+  return {
+    homework: next,
+    homeworkChanged: next !== (currentHomework || '')
   };
 }
 

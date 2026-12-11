@@ -85,17 +85,20 @@ check('parser: anonymised real-format InstaPay SMS parses every field', () => {
   assert.equal(res.transfer.senderNameNormalized, 'احمد محمد علي حسن');
 });
 
-check('parser: sender whitelist — InstaPay/IPAY accepted, phone numbers and banks rejected', () => {
+check('parser: content-based — CIB / any bank / numeric sender parses, sender ID is not a gate', () => {
   assert.equal(isKnownInstaPaySender('InstaPay'), true);
   assert.equal(isKnownInstaPaySender('INSTAPAY'), true);
   assert.equal(isKnownInstaPaySender('IPAY'), true);
-  assert.equal(isKnownInstaPaySender('01001234567'), false);
-  assert.equal(isKnownInstaPaySender('NBE'), false);
   assert.equal(isKnownInstaPaySender(''), false);
   assert.equal(isKnownInstaPaySender(null), false);
-  assert.equal(parseInstaPaySms('01001234567', sms(), NOW).ok, false);
-  const rejected: any = parseInstaPaySms('01001234567', sms(), NOW);
-  assert.equal(rejected.reason, 'unknown_sender');
+  // No "InstaPay" sender exists on the teacher's phone: notices arrive
+  // from his bank (CIB). The body decides, whatever the sender is.
+  assert.equal(parseInstaPaySms('CIB', sms(), NOW).ok, true);
+  assert.equal(parseInstaPaySms('NBE', sms(), NOW).ok, true);
+  assert.equal(parseInstaPaySms('01001234567', sms(), NOW).ok, true);
+  assert.equal(parseInstaPaySms('InstaPay', sms(), NOW).ok, true);
+  const cib: any = parseInstaPaySms('CIB', sms(), NOW);
+  assert.equal(cib.transfer.senderId, 'CIB');
 });
 
 check('parser: Arabic-Indic digits — ١٢٠٠ جم parses as 1200', () => {
@@ -145,10 +148,14 @@ check('parser: missing reference / missing amount / OTP text are rejected', () =
   assert.equal((parseInstaPaySms('InstaPay', noDirection, NOW) as any).reason, 'unknown_direction');
 });
 
-check('parser: web paste fallback parses the same text, rejects unknown senders', () => {
+check('parser: web paste fallback parses the same text from any sender, rejects non-transfer text', () => {
   const res = parsePastedSmsText(sms());
   assert.equal(res.ok, true);
-  const bad = parsePastedSmsText(sms(), '01001234567');
+  // CIB fix: paste is content-based too — a valid transfer body parses
+  // even from a phone-number sender; only non-transfer text fails.
+  const fromPhone = parsePastedSmsText(sms(), '01001234567');
+  assert.equal(fromPhone.ok, true);
+  const bad = parsePastedSmsText('رمز التحقق الخاص بك هو 123456', '01001234567');
   assert.equal(bad.ok, false);
 });
 
@@ -276,22 +283,24 @@ const fakeReader = (messages: Array<{ sender: string; body: string; receivedAtMs
   listMessages: async (sinceMs: number) => messages.filter((m) => m.receivedAtMs >= sinceMs),
 });
 
-await check('scan: last 7 days, whitelisted senders only, unknown senders ignored', async () => {
+await check('scan: last 7 days, content-based — bank/phone sender with a transfer body parses, OTP ignored', async () => {
   const store = createMemoryDetectionStore();
   const recent = NOW - 2 * 24 * 60 * 60 * 1000;
   const old = NOW - (SCAN_WINDOW_DAYS + 1) * 24 * 60 * 60 * 1000;
   const reader = fakeReader([
     { sender: 'InstaPay', body: sms(), receivedAtMs: recent },
     { sender: 'InstaPay', body: sms({ ref: 'oldref999' }), receivedAtMs: old },
+    // CIB fix: same transfer body from a phone-number sender parses —
+    // the sender ID is not a gate for InstaPay, the body decides.
     { sender: '01001234567', body: sms({ ref: 'phoneref1' }), receivedAtMs: recent },
     { sender: 'InstaPay', body: 'رمز التحقق الخاص بك هو 123456', receivedAtMs: recent },
   ]);
   const summary = await scanTransferMessages(reader, store, students, [], { nowMs: NOW });
   assert.equal(summary.scanned, 3); // the >7-day message never reaches the scan
-  assert.equal(summary.ignoredSenders, 1);
-  assert.equal(summary.parsed, 1);
-  assert.equal(summary.added, 1);
-  assert.equal((await store.loadDetected()).length, 1);
+  assert.equal(summary.ignoredSenders, 1); // the OTP only
+  assert.equal(summary.parsed, 2);
+  assert.equal(summary.added, 2);
+  assert.equal((await store.loadDetected()).length, 2);
 });
 
 await check('scan: permission denied records nothing', async () => {

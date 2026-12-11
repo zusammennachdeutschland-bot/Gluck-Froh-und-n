@@ -7045,6 +7045,7 @@ export async function generateEducationalDraftForRecording(
         draft.composedSummary = cached.summary;
         draft.composedSummarySource = cached.source;
         draft.lectureTitleOptionsDe = cached.summary.titlesDe ?? null;
+        draft.lectureHomeworkOptionsAr = cached.summary.homeworkOptionsAr ?? null;
       } else {
         const { summary, source } = await composeLectureSummary(
           {
@@ -7059,11 +7060,14 @@ export async function generateEducationalDraftForRecording(
         );
         draft.composedSummary = summary;
         draft.composedSummarySource = source;
-        // Title picker (Abdo 2026-12-11 17:02 EET): the German title
-        // options ride in the SAME Gemini call (titlesDe on the summary),
-        // so no extra AI call is spent — the picker offers them as tap
-        // options and only the tapped title goes into the report field.
+        // Title picker (Abdo 2026-12-11 17:02 EET) + homework picker
+        // (Abdo 2026-12-11 19:40 EET): the German title options AND the
+        // Arabic homework options ride in the SAME Gemini call (titlesDe
+        // + homeworkOptionsAr on the summary), so no extra AI call is
+        // spent — the picker offers them as tap options and only the
+        // tapped option goes into its report field.
         draft.lectureTitleOptionsDe = summary?.titlesDe ?? null;
+        draft.lectureHomeworkOptionsAr = summary?.homeworkOptionsAr ?? null;
         if (summary) {
           if (composedSummaryCache.size >= 20) {
             const oldest = composedSummaryCache.keys().next().value;
@@ -7076,11 +7080,13 @@ export async function generateEducationalDraftForRecording(
       draft.composedSummary = null;
       draft.composedSummarySource = null;
       draft.lectureTitleOptionsDe = null;
+      draft.lectureHomeworkOptionsAr = null;
     }
   } else {
     draft.composedSummary = null;
     draft.composedSummarySource = null;
     draft.lectureTitleOptionsDe = null;
+    draft.lectureHomeworkOptionsAr = null;
   }
 
   return {

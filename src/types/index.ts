@@ -2031,6 +2031,13 @@ export interface GrainEducationalDraft {
    * as tap options; tapping one writes ONLY that German title into
    * "Behandelter Stoff" — the long summary text never goes into the
    * report, and the homework field is never touched by a title tap.
+   * Homework picker + card declutter (Abdo 2026-12-11 19:40 EET): the
+   * same call also returns short Arabic homework options
+   * (`homeworkOptionsAr`, surfaced here as `lectureHomeworkOptionsAr`);
+   * tapping one writes ONLY that homework into "Nächste Hausaufgabe".
+   * The long summary paragraph is NO LONGER RENDERED on the card — the
+   * card shows only the title options and the homework options (or the
+   * honest "no homework in the lecture" line).
    */
   composedSummary?: GrainComposedSummary | null;
   composedSummarySource?: 'ai' | null;
@@ -2041,6 +2048,15 @@ export interface GrainEducationalDraft {
    * the title stays manual).
    */
   lectureTitleOptionsDe?: string[] | null;
+  /**
+   * Arabic homework options for "Nächste Hausaufgabe" (Abdo 2026-12-11
+   * 19:40 EET), copied from `composedSummary.homeworkOptionsAr` when
+   * the draft has one (null when the AI returned no usable options —
+   * the picker then shows the honest "no homework in the lecture" line
+   * and the homework field stays untouched). Same single Gemini call
+   * as the titles — no extra quota.
+   */
+  lectureHomeworkOptionsAr?: string[] | null;
 }
 
 /**
@@ -2049,14 +2065,32 @@ export interface GrainEducationalDraft {
  * from the WHOLE Grain lecture (full AI summary + full transcript +
  * template sections) plus, when the teacher entered them, his own
  * per-student evaluations — personalized per student (solo: his name;
- * group: "الطلاب" + one sentence per evaluated student). homeworkAr is
- * set ONLY when the lecture explicitly assigned homework, otherwise null
- * (never invented, never a generic "revise the words" suggestion).
+ * group: "الطلاب" + one sentence per evaluated student). homeworkOptionsAr
+ * holds one short Arabic option per homework actually assigned in the
+ * lecture (same call as the titles); homeworkAr is derived from those
+ * options, and is null when the lecture assigned no homework (never
+ * invented, never a generic "revise the words" suggestion).
  */
 export interface GrainComposedSummary {
   title: string;
   explainedAr: string;
+  /**
+   * Derived from `homeworkOptionsAr` (the options joined with '؛ ') —
+   * never a second source of truth. Set ONLY when the lecture
+   * explicitly assigned homework, otherwise null (never invented,
+   * never a generic "revise the words" suggestion).
+   */
   homeworkAr?: string | null;
+  /**
+   * Arabic homework options for "Nächste Hausaufgabe" (Abdo 2026-12-11
+   * 19:40 EET): 1–4 short Arabic options, one per homework actually
+   * assigned in the lecture, from the same single Gemini call as the
+   * summary and the German titles (no extra quota). The picker offers
+   * them as tap options; tapping one writes ONLY that homework into
+   * the homework field. [] when the lecture assigned no homework —
+   * the picker then shows the honest "no homework" line instead.
+   */
+  homeworkOptionsAr?: string[];
   /**
    * German title options for "Behandelter Stoff" (Abdo 2026-12-11):
    * 3–6 short German titles for what was taught, from the same single

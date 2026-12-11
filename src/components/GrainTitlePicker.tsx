@@ -72,16 +72,28 @@ interface GrainTitlePickerProps {
    * Tapping one writes ONLY that title into the report's "Behandelter
    * Stoff" field — no long text, no homework line. The homework field
    * is never touched. Optional so older callers keep working; without
-   * it the title options are hidden (the summary card still previews).
+   * it the title options are hidden.
    */
   onApplyLectureTitle?: (title: string) => void;
+  /**
+   * Homework picker (Abdo 2026-12-11 19:40 EET): the AI proposes short
+   * Arabic homework options — one per homework actually assigned in
+   * the lecture (same single call as the titles). Tapping one writes
+   * ONLY that homework into the report's "Nächste Hausaufgabe" field.
+   * When the lecture assigned no homework there are NO options and the
+   * picker shows the honest "no homework in the lecture" line — the
+   * field is left exactly as it was, never an invented homework.
+   * Optional so older callers keep working; without it the homework
+   * options are hidden.
+   */
+  onApplyLectureHomework?: (homework: string) => void;
   onUpdateLesson?: (lessonId: string, patch: Partial<Lesson>) => void;
   /**
    * The teacher's own per-student evaluations from the report (when he
    * has entered any). They are passed into the lecture-summary AI call
-   * so the wording fits how each student performed. When they change
-   * after the summary was composed, the card offers a one-tap
-   * "personalize" re-run instead of silently re-composing.
+   * so the wording fits how each student performed. They feed the
+   * initial compose only — there is no re-run button any more (the
+   * summary paragraph it re-worded is no longer displayed).
    */
   studentEvaluations?: LectureStudentEvaluation[];
   // Called when the matched Grain recording is found, with the recording
@@ -98,25 +110,31 @@ interface GrainTitlePickerProps {
 
 /**
  * Q14 — AI lecture-summary card + German title picker (REBUILT
- * 2026-12-11; title picker 2026-12-11 17:02 EET; file/component name
- * kept so existing callers and tests keep working). It used to offer
- * Grain title choices that auto-filled "ما تم شرحه" — Abdo re-scoped
+ * 2026-12-11; title picker 2026-12-11 17:02 EET; homework picker +
+ * card declutter 2026-12-11 19:40 EET; file/component name kept so
+ * existing callers and tests keep working). It used to offer Grain
+ * title choices that auto-filled "ما تم شرحه" — Abdo re-scoped
  * that away: the shown text was wrong, not what was taught. Now it only:
  *  (1) finds the lesson's matched Grain recording and fills the report's
  *      recording-link field (only when still empty), re-checking every
  *      2 minutes while the report stays open when Grain has no recording
  *      for the lesson yet; and
- *  (2) generates the educational draft and shows the AI lecture summary
- *      card as a PREVIEW ONLY — one free Gemini call reading the WHOLE
- *      lecture (full AI summary + full transcript + template sections),
- *      personalized with the lesson's participants (solo: the boy's name;
- *      group: "الطلاب") and the teacher's own per-student evaluations
- *      when given — plus, from the SAME call, several short German title
- *      options for what was explained. Abdo taps one title and ONLY that
- *      title goes into "Behandelter Stoff". The long summary text NEVER
- *      goes into the report any more (the old one-tap "add the whole
- *      summary" button is gone), and the homework field is never touched
- *      by a title tap. Nothing is ever auto-applied.
+ *  (2) generates the educational draft and shows, from the SAME single
+ *      free Gemini call reading the WHOLE lecture (full AI summary +
+ *      full transcript + template sections), personalized with the
+ *      lesson's participants (solo: the boy's name; group: "الطلاب")
+ *      and the teacher's own per-student evaluations when given:
+ *      several short German title options for what was explained, and
+ *      short Arabic homework options — one per homework actually
+ *      assigned in the lecture. Abdo taps one title and ONLY that
+ *      title goes into "Behandelter Stoff"; he taps one homework and
+ *      ONLY that homework goes into "Nächste Hausaufgabe". When the
+ *      lecture assigned no homework there are NO homework options, just
+ *      the honest "لم يُذكر واجب في المحاضرة" line — never an invented
+ *      homework. The long summary paragraph (Arabic explanation +
+ *      "Hausaufgabe: ..." line) is NO LONGER RENDERED on the card at
+ *      all — the card shows ONLY the two option lists. Nothing is ever
+ *      auto-applied.
  * The full panel below stays untouched for matching / drafts.
  */
 export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
@@ -125,6 +143,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   groups,
   students,
   onApplyLectureTitle,
+  onApplyLectureHomework,
   studentEvaluations,
   onUpdateLesson,
   onRecordingLinkFound,
@@ -140,10 +159,10 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   // ("{recordingId}:{generatedAt}:{title}") — re-tapping the same title
   // is a no-op; a fresh draft (new recording/summary) gets a fresh key.
   const [appliedTitleKey, setAppliedTitleKey] = useState<string | null>(null);
-  // Matched recording, kept so the "personalize" re-run can regenerate
-  // the draft with the teacher's evaluations without a full re-sync.
-  const [matchedRec, setMatchedRec] = useState<GrainDiscoveredRecording | null>(null);
-  const [personalizing, setPersonalizing] = useState(false);
+  // Key of the homework option already applied to this report
+  // ("{recordingId}:{generatedAt}:{homework}") — same no-op rule as
+  // the title key above.
+  const [appliedHomeworkKey, setAppliedHomeworkKey] = useState<string | null>(null);
   // True once the draft retry gave up after ~30 min, so the "not ready yet"
   // message stops promising another automatic retry.
   const [summaryRetryDone, setSummaryRetryDone] = useState(false);
@@ -155,24 +174,13 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   // the field while the picker was still waiting for the recording.
   const currentLinksRef = useRef({ link: '', link2: '' });
   currentLinksRef.current = { link: currentRecordingLink || '', link2: currentRecordingLink2 || '' };
-  // Latest evaluations + the evaluations signature the current composed
-  // summary was built with. When they differ and evaluations exist, the
-  // card offers a one-tap personalize re-run (never a silent re-compose).
+  // Latest evaluations, kept in a ref so the async fetch loop always
+  // passes the evaluations as they stand when the draft is composed.
+  // (The old one-tap "personalize" re-run is gone with the summary
+  // paragraph it re-worded — the card shows only the option lists now,
+  // and the options are grounded in the lecture, not the evaluations.)
   const evaluationsRef = useRef<LectureStudentEvaluation[] | undefined>(undefined);
   evaluationsRef.current = studentEvaluations;
-  const composedEvalKeyRef = useRef<string | null>(null);
-  const evaluationsSignature = (evals: LectureStudentEvaluation[] | undefined): string =>
-    (evals || []).map((e) => `${e.name}:${e.evaluationAr}`).join('|');
-  const composedIsPersonalized =
-    (studentEvaluations || []).length > 0 &&
-    composedEvalKeyRef.current !== null &&
-    composedEvalKeyRef.current === evaluationsSignature(studentEvaluations);
-  const personalizeAvailable =
-    status === 'ready' &&
-    draft?.composedSummary != null &&
-    (studentEvaluations || []).length > 0 &&
-    !composedIsPersonalized &&
-    !personalizing;
 
   // Retry cadence while the report stays open and Grain has no recording
   // for this lesson yet (e.g. Grain is still processing it). Stops after
@@ -191,8 +199,6 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
     ranForLessonRef.current = selectedLesson.id;
     retryCountRef.current = 0;
     setDraft(null);
-    setMatchedRec(null);
-    composedEvalKeyRef.current = null;
     setSummaryRetryDone(false);
     let cancelled = false;
     // P1-N1: abort the in-flight Grain sync/draft when the report closes or
@@ -291,7 +297,6 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         if (!matched) {
           return 'not-found';
         }
-        setMatchedRec(matched);
         // Fill the recording link now, before draft generation — so the link
         // lands in the report even if generating the draft fails.
         fillRecordingLink(matched, result.lessonPatches?.[selectedLesson.id]);
@@ -313,8 +318,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
           students,
           includeTranscriptAnalysis: true,
           // The teacher's evaluations as they stand right now (usually
-          // none on a fresh report — the card offers a one-tap
-          // personalize re-run once he has evaluated).
+          // none on a fresh report).
           studentEvaluations: evaluationsRef.current
         });
         if (cancelled) return 'error';
@@ -340,7 +344,6 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
           return 'draft-not-ready';
         }
         setDraft(res.draft);
-        composedEvalKeyRef.current = evaluationsSignature(evaluationsRef.current);
         // The draft is backed by a real lecture, but the AI summary call
         // itself failed (quota / App Check / offline / invalid output):
         // the composer returns null instead of a synthesised text, so
@@ -432,42 +435,22 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
     }
   };
 
-  // Personalize: the teacher entered (or changed) his per-student
-  // evaluation after the summary was composed — re-run the draft with
-  // the evaluations so the wording fits how each student performed.
-  // One explicit tap, one fresh AI call; the cached summary for the old
-  // evaluations is untouched.
-  const handlePersonalize = async () => {
-    if (!matchedRec || personalizing) return;
-    setPersonalizing(true);
-    try {
-      const res = await generateEducationalDraftForRecording(matchedRec, {
-        lesson: selectedLesson,
-        students,
-        includeTranscriptAnalysis: true,
-        studentEvaluations: evaluationsRef.current
-      });
-      if (res.success && res.draft?.composedSummary) {
-        setDraft(res.draft);
-        composedEvalKeyRef.current = evaluationsSignature(evaluationsRef.current);
-        if (triggerToast) {
-          triggerToast(
-            _t('تم تحديث الملخص حسب تقييمك ✓', 'Summary updated to match your evaluation ✓')
-          );
-        }
-      } else if (triggerToast) {
-        triggerToast(
-          _t('تعذر تحديث الملخص — جرّب تاني بعد شوية.', 'Could not update the summary — try again in a bit.')
-        );
-      }
-    } catch {
-      if (triggerToast) {
-        triggerToast(
-          _t('تعذر تحديث الملخص — جرّب تاني بعد شوية.', 'Could not update the summary — try again in a bit.')
-        );
-      }
-    } finally {
-      setPersonalizing(false);
+  // Homework picker (Abdo 2026-12-11 19:40 EET): tapping a homework
+  // option writes ONLY that short Arabic homework into "Nächste
+  // Hausaufgabe" — no long summary text, no invented homework, the
+  // explanation field untouched. Re-tapping the same option is a no-op.
+  // Nothing is ever applied without this tap. When the lecture assigned
+  // no homework there are no options at all — the honest line below
+  // says so and the field stays exactly as it was.
+  const homeworkOptions = draft?.lectureHomeworkOptionsAr ?? [];
+  const handleApplyLectureHomework = (homework: string) => {
+    if (!composedKey || !onApplyLectureHomework) return;
+    const key = `${composedKey}:${homework}`;
+    if (appliedHomeworkKey === key) return;
+    onApplyLectureHomework(homework);
+    setAppliedHomeworkKey(key);
+    if (triggerToast) {
+      triggerToast(_t('تم وضع الواجب في التقرير ✓', 'Homework added to the report ✓'));
     }
   };
 
@@ -476,7 +459,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       <div className="flex items-center gap-1.5">
         <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
         <span className="text-[11px] font-black text-text-main">
-          {_t('ملخص المحاضرة من Grain — للمعاينة فقط. اختر عنواناً بالألمانية من الأسفل لوضعه في التقرير، أو اكتب الشرح بنفسك', 'Lecture summary from Grain — preview only. Pick a German title below to put it in the report, or write the explanation yourself', 'Zusammenfassung der Stunde von Grain — nur zur Vorschau. Unten einen deutschen Titel antippen, um ihn in den Bericht zu übernehmen, oder selbst schreiben')}
+          {_t('عناوين وواجب الحصة من Grain — اختر عنواناً بالألمانية لوضعه في التقرير، واختر الواجب لوضعه في خانة الواجب التالي، أو اكتب بنفسك', 'Lesson titles & homework from Grain — pick a German title for the report and a homework option for the next-homework field, or write them yourself', 'Titel und Hausaufgabe der Stunde von Grain — einen deutschen Titel für den Bericht und eine Hausaufgabe für das Feld „Nächste Hausaufgabe“ antippen, oder selbst schreiben')}
         </span>
       </div>
 
@@ -530,60 +513,26 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         </p>
       )}
 
-      {/* AI lecture summary (2026-12-11 rebuild): title + Arabic explanation
-          + homework, read from the WHOLE Grain lecture only, personalized
-          with the participants and the teacher's own evaluations. PREVIEW
-          ONLY — the long text never goes into the report any more. Below
-          it, the German title options from the same AI call: tapping one
-          writes ONLY that short German title into "Behandelter Stoff"
-          (homework field untouched). The honest "no homework found" line
-          is shown on the card only — it is never written into the report. */}
+      {/* AI lecture options (2026-12-11 rebuild; homework picker +
+          card declutter 2026-12-11 19:40 EET): the card shows ONLY the
+          tap options from the SAME single Gemini call that read the
+          WHOLE Grain lecture — German title options for "Behandelter
+          Stoff" and Arabic homework options for "Nächste Hausaufgabe".
+          The long summary paragraph (title + Arabic explanation +
+          "Hausaufgabe: ..." line) is NO LONGER RENDERED here at all —
+          Abdo wants the card clean. Tapping a title writes ONLY that
+          title into the explanation field; tapping a homework writes
+          ONLY that homework into the homework field. When the lecture
+          assigned no homework there are NO homework options — the
+          honest line below says so and the field stays untouched. */}
       {status === 'ready' && composed && (
         <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-2.5 space-y-1.5">
-          <div className="text-[11px] font-black text-emerald-700 dark:text-emerald-300">
-            {composed.title}
-          </div>
-          <p className="text-[11px] text-text-main leading-relaxed">{composed.explainedAr}</p>
-          {composed.homeworkAr?.trim() ? (
-            <p className="text-[11px] text-text-muted leading-relaxed">
-              <span className="font-black text-text-main">{_t('الواجب: ', 'Homework: ', 'Hausaufgabe: ')}</span>
-              {composed.homeworkAr}
-            </p>
-          ) : (
-            <p className="text-[11px] text-text-muted leading-relaxed">
-              {_t('لم يُذكر واجب في المحاضرة.', 'No homework was assigned in the lecture.', 'In der Stunde wurde keine Hausaufgabe gestellt.')}
-            </p>
-          )}
-          {composedIsPersonalized && (
-            <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
-              {_t('مخصّص حسب تقييمك للطالب ✓', 'Personalized to your student evaluation ✓')}
-            </p>
-          )}
-          {personalizeAvailable && (
-            <button
-              type="button"
-              onClick={handlePersonalize}
-              disabled={personalizing}
-              className="w-full px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-[11px] font-black transition-all cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5"
-            >
-              {personalizing ? (
-                <RefreshCw className="w-3.5 h-3.5 shrink-0 animate-spin" />
-              ) : (
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              )}
-              <span>
-                {personalizing
-                  ? _t('جاري تحديث الملخص...', 'Updating the summary...')
-                  : _t('حدّث الملخص حسب تقييمي للطالب', 'Update the summary to match my student evaluation', 'Zusammenfassung an meine Bewertung anpassen')}
-              </span>
-            </button>
-          )}
           {/* German title options (Abdo 2026-12-11 17:02 EET): short
               German titles for what was explained — tap one and ONLY that
               title goes into "Behandelter Stoff". No options when the AI
               returned none usable; the title then stays manual. */}
           {onApplyLectureTitle && titleOptions.length > 0 && (
-            <div className="space-y-1 pt-1">
+            <div className="space-y-1">
               <p className="text-[11px] font-black text-emerald-700 dark:text-emerald-300">
                 {_t('عنوان ما تم شرحه — اختر واحداً:', 'Title for what was explained — pick one:', 'Titel des behandelten Stoffs — einen auswählen:')}
               </p>
@@ -606,6 +555,43 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
                   </button>
                 );
               })}
+            </div>
+          )}
+          {/* Arabic homework options (Abdo 2026-12-11 19:40 EET): one
+              short option per homework actually assigned in the lecture
+              — tap one and ONLY that homework goes into "Nächste
+              Hausaufgabe". No options when the lecture assigned none:
+              the honest line below, field untouched, never invented. */}
+          {onApplyLectureHomework && (
+            <div className="space-y-1">
+              <p className="text-[11px] font-black text-emerald-700 dark:text-emerald-300">
+                {_t('الواجب التالي — اختر واحداً:', 'Next homework — pick one:', 'Nächste Hausaufgabe — eine auswählen:')}
+              </p>
+              {homeworkOptions.length > 0 ? (
+                homeworkOptions.map((homework) => {
+                  const applied = composedKey !== null && appliedHomeworkKey === `${composedKey}:${homework}`;
+                  return (
+                    <button
+                      key={homework}
+                      type="button"
+                      onClick={() => handleApplyLectureHomework(homework)}
+                      disabled={applied}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-emerald-500/40 text-text-main text-[11px] font-bold transition-all cursor-pointer disabled:opacity-60 flex items-center justify-start gap-1.5 text-left"
+                    >
+                      {applied ? (
+                        <Check className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                      )}
+                      <span>{homework}</span>
+                    </button>
+                  );
+                })
+              ) : (
+                <p className="text-[11px] text-text-muted leading-relaxed">
+                  {_t('لم يُذكر واجب في المحاضرة.', 'No homework was assigned in the lecture.', 'In der Stunde wurde keine Hausaufgabe gestellt.')}
+                </p>
+              )}
             </div>
           )}
         </div>

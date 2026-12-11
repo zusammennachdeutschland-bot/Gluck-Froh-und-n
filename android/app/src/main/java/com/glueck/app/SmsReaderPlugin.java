@@ -33,6 +33,16 @@ import com.getcapacitor.annotation.Permission;
  * The bare "vodafone" entry is kept because it is documented, but the
  * parsers still require the exact VF Cash message shape, so a generic
  * Vodafone promo from that sender can never parse as a transfer.
+ *
+ * Content-based InstaPay (2026-12-11, CIB fix): there is NO sender
+ * named "InstaPay" on the teacher's phone — every InstaPay notice
+ * arrives from his bank (CIB), so a sender-ID whitelist can never
+ * match InstaPay. The bridge gate is therefore content-based too: a
+ * message crosses when its sender is a known bank/wallet sender OR
+ * its body matches the strict instant-transfer wording («تحويل لحظي»
+ * + «إلى حسابك», or the English equivalent). The JS parsers still
+ * require the full strict shape (amount + sender name + reference),
+ * so a bank OTP/ad/promo can never parse as a transfer.
  */
 @CapacitorPlugin(
     name = "SmsReader",
@@ -55,10 +65,40 @@ public class SmsReaderPlugin extends Plugin {
         if (normalized.contains("instapay") || normalized.contains("ipay")) return true;
         // Vodafone Cash (Phase 1.5): VODAFONECASH / VFCASH / VF-CASH /
         // VODAFONE — see the class comment; on-device verification owed.
-        return normalized.contains("vodafonecash")
+        if (normalized.contains("vodafonecash")
                 || normalized.contains("vfcash")
                 || normalized.contains("vf cash")
-                || normalized.contains("vodafone");
+                || normalized.contains("vodafone")) return true;
+        // Bank senders (CIB fix): InstaPay notices arrive from the bank,
+        // not from an InstaPay sender — Egyptian bank sender IDs.
+        return normalized.contains("cib")
+                || normalized.contains("nbe")
+                || normalized.contains("banque misr")
+                || normalized.contains("qnb")
+                || normalized.contains("hsbc")
+                || normalized.contains("aaib")
+                || normalized.contains("fab")
+                || normalized.contains("adib")
+                || normalized.contains("egbank")
+                || normalized.contains("saib");
+    }
+
+    /**
+     * Content gate for InstaPay: a message from ANY sender (a bank, a
+     * short code, a number) crosses the bridge when its body carries the
+     * strict instant-transfer wording — Arabic «تحويل لحظي» + «إلى حسابك»
+     * or the English equivalent. This is what lets CIB-sent InstaPay
+     * notices through; the JS layer still requires the full shape
+     * (amount + sender name + reference), so non-transfer bank mail
+     * (OTP, ads) can never parse as a transfer.
+     */
+    private static boolean isInstaPayTransferBody(String body) {
+        if (body == null) return false;
+        String text = body.toLowerCase();
+        if (text.contains("تحويل لحظي") && text.contains("إلى حسابك")) return true;
+        return text.contains("instant transfer")
+                && text.contains("to your account")
+                && text.contains("reference");
     }
 
     /**
@@ -91,10 +131,13 @@ public class SmsReaderPlugin extends Plugin {
                 int dateIdx = cursor.getColumnIndex(Telephony.Sms.DATE);
                 while (cursor.moveToNext()) {
                     String address = addressIdx >= 0 ? cursor.getString(addressIdx) : null;
-                    // Whitelist enforced here, before anything crosses the bridge.
-                    if (!isWhitelistedSender(address)) continue;
                     String body = bodyIdx >= 0 ? cursor.getString(bodyIdx) : null;
                     if (body == null || body.trim().isEmpty()) continue;
+                    // Bridge gate: known transfer sender OR strict
+                    // InstaPay transfer wording in the body (CIB fix —
+                    // InstaPay notices arrive from the bank). Everything
+                    // else is dropped here and never reaches the WebView.
+                    if (!isWhitelistedSender(address) && !isInstaPayTransferBody(body)) continue;
                     JSObject msg = new JSObject();
                     msg.put("sender", address);
                     msg.put("body", body);

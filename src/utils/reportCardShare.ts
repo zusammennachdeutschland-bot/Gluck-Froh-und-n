@@ -162,7 +162,7 @@ export function buildLessonReportCardData(input: {
 export type ReportCardShareOutcome = 'shared' | 'shared-caption' | 'cancelled' | 'downloaded' | 'failed';
 
 interface WhatsAppDirectSharePlugin {
-  shareImageToChat(options: { fileUri: string; phone: string; caption?: string }): Promise<{ package: string }>;
+  shareImageToChat(options: { fileUri: string; phone: string; caption?: string; inviteLink?: string }): Promise<{ package: string }>;
 }
 const WhatsAppDirectShare = registerPlugin<WhatsAppDirectSharePlugin>('WhatsAppDirectShare');
 
@@ -177,6 +177,28 @@ export function whatsappDirectPhone(recipientPhone?: string | null): string {
 export const REPORT_CAPTION_SAFE_LIMIT = 1024;
 export function reportTextFitsCaption(text?: string | null): boolean {
   return !!text && text.length > 0 && text.length <= REPORT_CAPTION_SAFE_LIMIT;
+}
+
+/**
+ * Group WhatsApp invite link usable as a direct deep-link into the
+ * group's chat (Abdo 2026-12-11: tapping "An WhatsApp-Gruppe senden"
+ * made him search for the group instead of opening it). A group has
+ * no phone, so no `jid` / wa.me URL can ever name its chat — the
+ * invite link (https://chat.whatsapp.com/…) is the ONLY address that
+ * opens the group directly. Anything else (a wa.me link, a bare code,
+ * a non-WhatsApp URL) is rejected so the send never silently falls
+ * back to the contact picker. Pure — unit-tested.
+ */
+export function resolveGroupInviteLink(link?: string | null): string {
+  if (!link) return '';
+  let l = link.trim();
+  if (!l) return '';
+  if (!/^https?:\/\//i.test(l)) l = `https://${l}`;
+  try {
+    const u = new URL(l);
+    if (u.hostname.toLowerCase() === 'chat.whatsapp.com') return l;
+  } catch { /* not a URL */ }
+  return '';
 }
 
 /**
@@ -195,6 +217,15 @@ export async function shareLessonReportCard(input: {
   localReport?: Partial<LessonReport> | null;
   recipientPhone?: string;
   captionText?: string;
+  /**
+   * Group invite link (chat.whatsapp.com/…). A group has no phone, so
+   * the image share cannot name its chat with a `jid` — the native
+   * plugin uses this link to route the share to the WhatsApp app that
+   * actually handles the group's invite (i.e. where the group lives),
+   * instead of blindly opening the picker in the first installed app.
+   * Individual sends ignore it (their phone jid already names the chat).
+   */
+  groupInviteLink?: string;
 }): Promise<ReportCardShareOutcome> {
   try {
     const card = buildLessonReportCardData(input);
@@ -222,17 +253,23 @@ export async function shareLessonReportCard(input: {
     if (Capacitor.isNativePlatform() && reg.nativeUri) {
       // Direct to the parent/student WhatsApp chat when we have a phone
       // (Abdo 2026-12-10: random share sheet instead of the chat).
-      // Group reports have no phone jid (invite link only) and any
-      // direct-share failure falls back to the generic share sheet.
+      // Group reports have no phone jid (invite link only): the native
+      // plugin routes the image to the WhatsApp app that handles the
+      // group's invite link, so the picker opens where the group
+      // actually lives instead of the other installed WhatsApp app
+      // (Abdo 2026-12-11: the picker made him search for the group).
+      // Any direct-share failure still falls back to the generic sheet.
       const directPhone = whatsappDirectPhone(input.recipientPhone);
+      const inviteLink = resolveGroupInviteLink(input.groupInviteLink);
       try {
         // Phone -> direct parent/student chat via jid. No phone
-        // (group report): still WhatsApp-targeted, WhatsApp picker
-        // opens to choose the group — never the random app sheet.
+        // (group report): still WhatsApp-targeted, and the invite
+        // link tells the plugin which WhatsApp app holds the group.
         await WhatsAppDirectShare.shareImageToChat({
           fileUri: reg.nativeUri,
           phone: directPhone,
-          ...(caption ? { caption } : {})
+          ...(caption ? { caption } : {}),
+          ...(inviteLink ? { inviteLink } : {})
         });
         return caption ? 'shared-caption' : 'shared';
       } catch (err) {

@@ -18,7 +18,7 @@ import { ReportLanguageToggle } from './ReportLanguageToggle';
 import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
 import { recordStudentReportDispatched, isStudentReportDispatched } from '../utils/whatsappQueueUtils';
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
-import { accompanyReportSend, shareLessonReportCard } from '../utils/reportCardShare';
+import { accompanyReportSend, resolveGroupInviteLink, shareLessonReportCard } from '../utils/reportCardShare';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
 import { insertParentPortalLinkLineAtStudentData, buildParentPortalLinkForStudent, createParentPortalToken, PARENT_PORTAL_TOKEN_MAP_KEY, refreshLocalParentPortalTokensFromFirestore } from '../shared/parentPortalService';
 import { buildParentPortalLink, getFamilyStudentIds, type ParentPortalTokenDoc } from '../shared/parentPortalToken';
@@ -156,7 +156,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   onSaveReport,
   onBackToReport
 }) => {
-  const { students, groups, lessons, certificates, getFullLessonsSnapshot, updateLesson, saveLessonReport, _t, language, t, reportLanguage, reportT, showAbsentNamesInGroupReport, setShowAbsentNamesInGroupReport } = useApp();
+  const { students, groups, lessons, certificates, getFullLessonsSnapshot, updateLesson, updateGroup, saveLessonReport, _t, language, t, reportLanguage, reportT, showAbsentNamesInGroupReport, setShowAbsentNamesInGroupReport } = useApp();
   const { assignments: syncedAssignments, submissions: syncedSubmissions, currentOwnerUid, refresh: refreshHomeworkAssignments } = useSyncedHomeworkData({ pollWhileOpen: true });
   const [copied, setCopied] = useState(false);
   const [showGroupProfile, setShowGroupProfile] = useState(false);
@@ -172,6 +172,42 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     || (lesson.groupName ? groups.find(g => typeof g.name === 'string' && g.name.trim().toLowerCase() === lesson.groupName.trim().toLowerCase()) : undefined)
     || (safeLessonTitleLower ? groups.find(g => typeof g.name === 'string' && g.name.trim() && safeLessonTitleLower.includes(g.name.toLowerCase())) : undefined);
   const groupWhatsAppLink = associatedGroup?.whatsAppGroupLink || '';
+
+  // Group WhatsApp invite link (Abdo 2026-12-11): a group has no
+  // phone, so the invite link is the ONLY address that opens its chat
+  // directly — no wa.me URL or jid can name a group. The link is
+  // pasted once here (same one-time pattern as LessonControlModal)
+  // and saved on the group; the override makes this very send use it
+  // immediately, before the context round-trip lands.
+  const [groupLinkInput, setGroupLinkInput] = useState('');
+  const [groupLinkOverride, setGroupLinkOverride] = useState('');
+  const effectiveGroupWhatsAppLink = resolveGroupInviteLink(groupLinkOverride || groupWhatsAppLink);
+  const handleSaveGroupWhatsAppLink = () => {
+    const link = resolveGroupInviteLink(groupLinkInput);
+    if (!link) {
+      void Toast.show({
+        text: _t(
+          'رابط غير صالح — الصق رابط دعوة واتساب (chat.whatsapp.com/…)',
+          'Invalid link — paste a WhatsApp invite link (chat.whatsapp.com/…)',
+          'Ungültiger Link — WhatsApp-Einladungslink einfügen (chat.whatsapp.com/…)'
+        ),
+        duration: 'long'
+      }).catch(() => {});
+      return;
+    }
+    const groupId = associatedGroup?.id || lesson.groupId;
+    if (groupId) updateGroup(groupId, { whatsAppGroupLink: link });
+    setGroupLinkOverride(link);
+    setGroupLinkInput('');
+    void Toast.show({
+      text: _t(
+        '✅ رابط الجروب اتحفظ — الإرسال دلوقتي هيفتح الجروب على طول',
+        '✅ Group link saved — sends will now open the group directly',
+        '✅ Gruppen-Link gespeichert — das Senden öffnet die Gruppe jetzt direkt'
+      ),
+      duration: 'long'
+    }).catch(() => {});
+  };
 
   // Offline (in-person) lesson: lesson.type wins, group type is the
   // fallback for legacy lessons without a type (same rule as
@@ -2080,7 +2116,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
   const [isSharingCard, setIsSharingCard] = useState(false);
   // Card for a send target: group report = group card (no per-student
   // evaluation); parent/student = that student's own card only.
-  const shareCardForSend = (target: 'parent' | 'group' | 'student', captionText?: string, recipientPhone?: string) =>
+  const shareCardForSend = (target: 'parent' | 'group' | 'student', captionText?: string, recipientPhone?: string, groupInviteLink?: string) =>
     shareLessonReportCard({
       lesson,
       group: associatedGroup,
@@ -2092,7 +2128,8 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       localAttendance,
       localReport,
       recipientPhone,
-      captionText
+      captionText,
+      groupInviteLink
     });
   const handleShareReportCard = async () => {
     if (isSharingCard) return;
@@ -2372,18 +2409,21 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
         }).catch(() => {});
       }
 
-      let groupOpenUrl: string;
-      if (groupWhatsAppLink) {
-        let link = groupWhatsAppLink.trim();
-        if (!link.startsWith('http://') && !link.startsWith('https://')) {
-          link = `https://${link}`;
-        }
-        groupOpenUrl = link;
-      } else {
-        // Even if no group link registered: copy text and open WhatsApp so user can pick chat
-        groupOpenUrl = buildWhatsAppUrl('', groupText);
-      }
-      await accompanyReportSend(() => shareCardForSend('group', groupText), () => window.open(groupOpenUrl, '_blank'));
+      // Group chat opens DIRECTLY through its invite link (Abdo
+      // 2026-12-11: the send made him search for the group). The link
+      // is the only address that names a group chat — a group has no
+      // phone, so wa.me can never deep-link it. The image share runs
+      // first (foreground) and is routed to the WhatsApp app that
+      // handles this link; the text step then opens the group itself.
+      // Only when NO link is saved at all does the send fall back to
+      // wa.me with no phone (WhatsApp contact picker) — and the modal
+      // now offers pasting the link once, so that fallback is a
+      // one-time state, not the permanent behaviour.
+      const effectiveGroupLink = effectiveGroupWhatsAppLink;
+      const groupOpenUrl = effectiveGroupLink
+        ? effectiveGroupLink
+        : buildWhatsAppUrl('', groupText);
+      await accompanyReportSend(() => shareCardForSend('group', groupText, undefined, effectiveGroupLink || undefined), () => window.open(groupOpenUrl, '_blank'));
       setPendingSendConfirms((prev) => ({
         ...prev,
         group: {
@@ -3402,15 +3442,64 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                 </div>
               )
             ) : (
-              <div className="mt-2 bg-surface border border-surface-border rounded-xl px-2.5 py-2">
-                <p className="text-[11px] font-bold text-text-main">
-                  {_t(
-                    `🔗 روابط المتابعة: ${bulkPortalCoverage.withLink} من ${bulkPortalCoverage.total} طالب لديهم رابط — كل رابط يُضاف لرسالة ولي أمر صاحبه فقط، ولا تُضاف روابط خاصة للرسالة الجماعية.`,
-                    `🔗 Follow-up links: ${bulkPortalCoverage.withLink} of ${bulkPortalCoverage.total} students have one — each link goes only into its own parent's message, never into the shared group message.`,
-                    `🔗 Folge-Links: ${bulkPortalCoverage.withLink} von ${bulkPortalCoverage.total} Schülern haben einen – jeder Link geht nur in die Nachricht seiner eigenen Eltern, nie in die gemeinsame Gruppennachricht.`
-                  )}
-                </p>
-              </div>
+              <>
+                <div className="mt-2 bg-surface border border-surface-border rounded-xl px-2.5 py-2">
+                  <p className="text-[11px] font-bold text-text-main">
+                    {_t(
+                      `🔗 روابط المتابعة: ${bulkPortalCoverage.withLink} من ${bulkPortalCoverage.total} طالب لديهم رابط — كل رابط يُضاف لرسالة ولي أمر صاحبه فقط، ولا تُضاف روابط خاصة للرسالة الجماعية.`,
+                      `🔗 Follow-up links: ${bulkPortalCoverage.withLink} of ${bulkPortalCoverage.total} students have one — each link goes only into its own parent's message, never into the shared group message.`,
+                      `🔗 Folge-Links: ${bulkPortalCoverage.withLink} von ${bulkPortalCoverage.total} Schülern haben einen – jeder Link geht nur in die Nachricht seiner eigenen Eltern, nie in die gemeinsame Gruppennachricht.`
+                    )}
+                  </p>
+                </div>
+                {/* Group WhatsApp invite link (Abdo 2026-12-11): the group
+                    chat can only be opened directly through its invite
+                    link — a group has no phone, so no wa.me URL can
+                    name it. Paste it once; it is saved on the group
+                    and every group send opens the chat directly. */}
+                {effectiveGroupWhatsAppLink ? (
+                  <div className="mt-2 flex items-center gap-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300/60 dark:border-emerald-700/60 rounded-xl px-2.5 py-2">
+                    <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-200 shrink-0">🔗 {_t('رابط الجروب محفوظ — الإرسال هيفتح الجروب على طول', 'Group link saved — sends open the group directly', 'Gruppen-Link gespeichert — Senden öffnet die Gruppe direkt')}</span>
+                    <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 truncate flex-1" dir="ltr" title={effectiveGroupWhatsAppLink}>{effectiveGroupWhatsAppLink}</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        window.open(effectiveGroupWhatsAppLink, '_blank');
+                      }}
+                      className="shrink-0 w-7 h-7 rounded-lg bg-surface hover:bg-surface-hover text-primary border border-surface-border flex items-center justify-center cursor-pointer"
+                      title={_t('فتح الجروب', 'Open group', 'Gruppe öffnen')}
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mt-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl px-2.5 py-2 space-y-1.5">
+                    <p className="text-[11px] font-bold text-amber-800 dark:text-amber-200">
+                      {_t('⚠️ مفيش رابط جروب واتساب محفوظ — الإرسال هيفتح شاشة اختيار الشات. الصق رابط الدعوة مرة واحدة وهيتحفظ.', '⚠️ No WhatsApp group link saved — sending opens the chat picker. Paste the invite link once and it will be saved.', '⚠️ Kein WhatsApp-Gruppen-Link gespeichert – das Senden öffnet die Chat-Auswahl. Einladungslink einmal einfügen, er wird gespeichert.')}
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        value={groupLinkInput}
+                        onChange={(e) => setGroupLinkInput(e.target.value)}
+                        placeholder="https://chat.whatsapp.com/…"
+                        dir="ltr"
+                        className="flex-1 min-w-0 bg-surface border border-surface-border rounded-lg px-2 py-1.5 text-[11px] font-semibold text-text-main focus:outline-none focus:ring-2 focus:ring-primary/10"
+                      />
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSaveGroupWhatsAppLink();
+                        }}
+                        className="shrink-0 px-2.5 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg text-[11px] font-black cursor-pointer"
+                      >
+                        {_t('حفظ الرابط', 'Save link', 'Link speichern')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
 

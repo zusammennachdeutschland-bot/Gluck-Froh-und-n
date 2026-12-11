@@ -17,13 +17,13 @@ const modal = read('src/components/LessonControlModal.tsx');
 const svc = read('src/services/grainService.ts');
 
 // 2026-12-11 rebuild: NO title auto-apply at all — nothing from Grain is
-// ever written into the report without Abdo's tap on the lecture-summary
-// card. The picker only fetches the recording + shows the card.
+// ever written into the report without Abdo's tap on the lecture-option
+// lists. The picker only fetches the recording + shows the options.
 assert.ok(!picker.includes('handlePick(top, { auto: true })'), 'no title auto-apply');
 assert.ok(!picker.includes('manualPickRef'), 'no manual-pick tracking for titles');
 assert.ok(!picker.includes('previousSummaryTextAr'), 'no title-line replacement logic');
 assert.ok(picker.includes('onApplyLectureTitle'), 'German title-picker tap applies the chosen title');
-assert.ok(picker.includes('composedEvalKeyRef'), 'personalize tracks what the summary was built with');
+assert.ok(!picker.includes('composedEvalKeyRef'), 'no personalize tracking — the summary paragraph is gone');
 assert.ok(!modal.includes('prev.replace(previousSummaryTextAr, summaryTextAr)'), 'no title-line replacement in the modal');
 
 // Recent-sync cache without this lesson must not delay recognition.

@@ -28,6 +28,8 @@ import { storage } from './storageService';
 import {
   isKnownInstaPaySender,
   parseInstaPaySms,
+  hasInstaPayArabicMarkers,
+  hasInstaPayEnglishMarkers,
 } from '../utils/instapaySmsParser';
 import {
   isKnownVodafoneCashSender,
@@ -86,7 +88,10 @@ export function transferChannelLabel(source: TransferSource): string {
   return 'InstaPay';
 }
 
-/** True when the SMS sender ID is a known transfer sender (either channel). */
+/** Sender-ID check (legacy for InstaPay + Vodafone Cash). NOTE: this
+ * is NO LONGER sufficient for InstaPay — InstaPay notices arrive from
+ * the bank (CIB), so the scan never pre-filters on it; content decides
+ * (see parseTransferMessage). Kept for callers that only have a sender. */
 export function isKnownTransferSender(senderId?: string | null): boolean {
   return isKnownInstaPaySender(senderId) || isKnownVodafoneCashSender(senderId);
 }
@@ -555,12 +560,24 @@ export interface AiScanOptions {
 
 /**
  * Parses ONE message, AI first when the free Gemini path is available,
- * regex fallback otherwise. The sender whitelist is enforced BEFORE any
- * AI call: a message from an unknown sender never reaches the AI layer
- * and is never stored. An AI answer whose channel disagrees with the
- * whitelisted sender is rejected and falls through to regex. Any AI
- * failure (offline, quota, invalid answer) falls through to regex —
- * the scan never blocks on AI.
+ * regex fallback otherwise.
+ *
+ * Content-based InstaPay (2026-12-11, CIB fix): there is NO sender
+ * named "InstaPay" on the teacher's phone — InstaPay notices arrive
+ * from his bank (CIB). So the sender ID is never a gate for InstaPay.
+ * As agreed with the teacher, the AI is the PRIMARY path: the message
+ * is understood by the free Gemini path (which also LEARNS — a
+ * confirmed sender→student link auto-fills the student next time).
+ * The regex is only the offline FALLBACK when the AI is unavailable
+ * or its answer is invalid. A lightweight marker gate runs before any
+ * AI call — only a body carrying the instant-transfer wording may
+ * reach Gemini; an unknown sender's OTP/ad never reaches it and is
+ * never stored. English wording (no regex shape collected yet) may
+ * reach the AI only when it carries the strict English markers; the
+ * AI answer is still fully validated and any failure means null.
+ * An AI answer whose channel disagrees with the content is rejected
+ * and falls through to regex. Any AI failure (offline, quota, invalid
+ * answer) falls through to regex — the scan never blocks on AI.
  */
 export async function parseTransferMessage(
   sender: string,
@@ -568,10 +585,41 @@ export async function parseTransferMessage(
   receivedAtMs: number = Date.now(),
   aiOpts?: AiScanOptions | null
 ): Promise<ParsedTransfer | null> {
-  const isInstapay = isKnownInstaPaySender(sender);
-  const isVfCash = !isInstapay && isKnownVodafoneCashSender(sender);
-  if (!isInstapay && !isVfCash) return null;
-  const expected: TransferSource = isInstapay ? 'instapay' : 'vodafonecash';
+  const isVfCash = isKnownVodafoneCashSender(sender);
+  if (isVfCash) {
+    const expected: TransferSource = 'vodafonecash';
+    const aiEnabled = aiOpts !== null && aiOpts?.enabled !== false;
+    if (aiEnabled) {
+      let ai: AiParsedTransfer | null = null;
+      try {
+        if (aiOpts?.generateText) {
+          ai = await parseTransferMessageWithAi(body, {
+            generateText: aiOpts.generateText,
+            senderId: sender,
+            receivedAtMs,
+          });
+        } else if (isAiLogicConfigured()) {
+          ai = await parseTransferMessageWithAi(body, {
+            senderId: sender,
+            receivedAtMs,
+          });
+        }
+      } catch {
+        ai = null;
+      }
+      if (ai && ai.source === expected) {
+        return { ...ai, parsedBy: 'ai' as const };
+      }
+    }
+    const result = parseVodafoneCashSms(sender, body, receivedAtMs);
+    return result.ok ? { ...result.transfer, parsedBy: 'regex' as const } : null;
+  }
+
+  // InstaPay, content-based, AI FIRST (as agreed): the marker gate is
+  // the only offline check before Gemini — OTP/ads never reach the AI.
+  // The strict regex is only the fallback when the AI is unavailable
+  // or its answer is invalid.
+  if (!hasInstaPayArabicMarkers(body) && !hasInstaPayEnglishMarkers(body)) return null;
 
   const aiEnabled = aiOpts !== null && aiOpts?.enabled !== false;
   if (aiEnabled) {
@@ -592,25 +640,27 @@ export async function parseTransferMessage(
     } catch {
       ai = null;
     }
-    // The AI channel must agree with the whitelisted sender; a mismatch
-    // (e.g. an InstaPay SMS the model calls a bank transfer) is rejected.
-    if (ai && ai.source === expected) {
+    // The AI channel must agree with the content; a mismatch (e.g. an
+    // InstaPay SMS the model calls a bank transfer) is rejected.
+    if (ai && ai.source === 'instapay') {
       return { ...ai, parsedBy: 'ai' as const };
     }
   }
 
-  if (isInstapay) {
-    const result = parseInstaPaySms(sender, body, receivedAtMs);
-    return result.ok ? { ...result.transfer, parsedBy: 'regex' as const } : null;
-  }
-  const result = parseVodafoneCashSms(sender, body, receivedAtMs);
-  return result.ok ? { ...result.transfer, parsedBy: 'regex' as const } : null;
+  // Regex fallback (Arabic only) when the AI is unavailable/invalid.
+  // English has no regex shape yet — without a valid AI answer it is null.
+  const regexResult = parseInstaPaySms(sender, body, receivedAtMs);
+  if (!regexResult.ok) return null;
+  return { ...regexResult.transfer, parsedBy: 'regex' as const };
 }
 
 /**
- * Manual scan (Phase 1 + 1.5): last 7 days, whitelisted transfer
- * senders only (InstaPay + Vodafone Cash). Requests the SMS permission
- * in context when needed; never at install.
+ * Manual scan (Phase 1 + 1.5, content-based InstaPay since 2026-12-11):
+ * last 7 days. No sender pre-filter for InstaPay — InstaPay notices
+ * arrive from the bank (CIB), so every message is content-checked by
+ * parseTransferMessage (strict regex gate before any AI call); only
+ * messages that parse as transfers are counted, the rest are ignored.
+ * Requests the SMS permission in context when needed; never at install.
  */
 export async function scanTransferMessages(
   reader: SmsReader,
@@ -643,10 +693,9 @@ export async function scanTransferMessages(
   let aiParsed = 0;
   const parsed: ParsedTransfer[] = [];
   for (const msg of messages) {
-    if (!isKnownTransferSender(msg.sender)) {
-      ignoredSenders += 1;
-      continue;
-    }
+    // No sender pre-filter: InstaPay is content-based (CIB fix) — the
+    // content check inside parseTransferMessage decides, and only a
+    // strict transfer shape may reach the AI layer.
     const transfer = await parseTransferMessage(
       msg.sender,
       msg.body,
@@ -656,6 +705,8 @@ export async function scanTransferMessages(
     if (transfer) {
       if (transfer.parsedBy === 'ai') aiParsed += 1;
       parsed.push(transfer);
+    } else {
+      ignoredSenders += 1;
     }
   }
   const ingest = await ingestParsedTransfers(store, parsed, students, cycles, nowMs);
@@ -672,9 +723,10 @@ export async function scanTransferMessages(
 
 /**
  * Web fallback: paste one SMS text manually (also the testing path).
- * STRICT sender rule, exactly like a real scan: the parser must match
- * the given sender ID — an InstaPay sender never parses a Vodafone
- * Cash text and vice versa, and an unknown sender is always rejected.
+ * Content-based for InstaPay (CIB fix): the InstaPay shape is tried
+ * first whatever the sender ID is — an InstaPay sender never parses a
+ * Vodafone Cash text and vice versa. Vodafone Cash still gates on its
+ * sender IDs (the wallet identity is the sender).
  * (The async paste path below is the lenient one: the teacher pasted
  * the text himself, so it tries both formats when the AI is off.)
  */
@@ -683,14 +735,12 @@ export function parsePastedSmsText(
   senderId: string = 'InstaPay',
   receivedAtMs: number = Date.now()
 ): { ok: true; transfer: ParsedTransfer } | { ok: false; reason: string } {
-  if (isKnownInstaPaySender(senderId)) {
-    const result = parseInstaPaySms(senderId, text, receivedAtMs);
-    // NOTE: this tsconfig sets strictNullChecks:false, which defeats
-    // discriminated-union narrowing on `ok` — hence the cast for the
-    // failure reason (same pattern the Phase 1 tests use).
-    return result.ok
-      ? { ok: true, transfer: { ...result.transfer, parsedBy: 'regex' as const } }
-      : { ok: false, reason: (result as { ok: false; reason: string }).reason };
+  // NOTE: this tsconfig sets strictNullChecks:false, which defeats
+  // discriminated-union narrowing on `ok` — hence the cast for the
+  // failure reason (same pattern the Phase 1 tests use).
+  const asInstapay = parseInstaPaySms(senderId, text, receivedAtMs);
+  if (asInstapay.ok) {
+    return { ok: true, transfer: { ...asInstapay.transfer, parsedBy: 'regex' as const } };
   }
   if (isKnownVodafoneCashSender(senderId)) {
     const result = parseVodafoneCashSms(senderId, text, receivedAtMs);
@@ -698,7 +748,7 @@ export function parsePastedSmsText(
       ? { ok: true, transfer: { ...result.transfer, parsedBy: 'regex' as const } }
       : { ok: false, reason: (result as { ok: false; reason: string }).reason };
   }
-  return { ok: false, reason: 'unknown_sender' };
+  return { ok: false, reason: (asInstapay as { ok: false; reason: string }).reason };
 }
 
 /**

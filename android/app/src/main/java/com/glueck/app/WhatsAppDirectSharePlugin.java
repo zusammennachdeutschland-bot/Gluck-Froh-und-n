@@ -3,6 +3,7 @@ package com.glueck.app;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
@@ -25,8 +26,12 @@ import java.io.File;
  *
  * With a phone: "jid" extra names the recipient chat. Without one
  * (group report — invite link cannot yield a group jid xxx@g.us):
- * intent is still targeted at WhatsApp only, so WhatsApp's own chat
- * picker opens (choose the group) instead of the random app sheet.
+ * the image share is routed to the WhatsApp app that handles the
+ * group's invite link (Abdo 2026-12-11: the picker opened in the
+ * wrong WhatsApp app and made him search for the group). The fixed
+ * w4b-first order is only the fallback when the link does not
+ * resolve to a WhatsApp app. The report TEXT still opens the group
+ * directly through the invite link itself (see the callers).
  */
 @CapacitorPlugin(name = "WhatsAppDirectShare")
 public class WhatsAppDirectSharePlugin extends Plugin {
@@ -47,11 +52,37 @@ public class WhatsAppDirectSharePlugin extends Plugin {
         );
     }
 
+    /**
+     * Which WhatsApp app handles this group's invite link, if any.
+     * A group lives in exactly one of the teacher's WhatsApp apps, and
+     * the system resolves chat.whatsapp.com links to the app where the
+     * user opens them — so the link's handler is the app where the
+     * group lives. Returns null when the link is absent, invalid, or
+     * resolves to a browser / no default handler, in which case the
+     * caller falls back to the fixed package order.
+     */
+    private String resolveInviteLinkPackage(String inviteLink) {
+        if (inviteLink == null || inviteLink.trim().isEmpty()) return null;
+        try {
+            Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(inviteLink.trim()));
+            ResolveInfo ri = getContext().getPackageManager().resolveActivity(
+                view, PackageManager.MATCH_DEFAULT_ONLY);
+            if (ri != null && ri.activityInfo != null) {
+                String pkg = ri.activityInfo.packageName;
+                if ("com.whatsapp".equals(pkg) || "com.whatsapp.w4b".equals(pkg)) return pkg;
+            }
+        } catch (Exception e) {
+            // fall through to the fixed order
+        }
+        return null;
+    }
+
     @PluginMethod
     public void shareImageToChat(PluginCall call) {
         String fileUri = call.getString("fileUri", "");
         String phone = call.getString("phone", "");
         String caption = call.getString("caption", "");
+        String inviteLink = call.getString("inviteLink", "");
         if (fileUri == null || fileUri.trim().isEmpty()) {
             call.reject("fileUri is required");
             return;
@@ -67,7 +98,17 @@ public class WhatsAppDirectSharePlugin extends Plugin {
         }
         PackageManager pm = getContext().getPackageManager();
         String lastError = "WhatsApp not installed";
+        // Group send (no jid): try the WhatsApp app that handles the
+        // group's invite link first — that is where the group lives.
+        // Individual sends keep the fixed order (the jid names the
+        // chat in either app).
+        java.util.List<String> orderedPackages = new java.util.ArrayList<>();
+        String linkPackage = resolveInviteLinkPackage(inviteLink);
+        if (linkPackage != null) orderedPackages.add(linkPackage);
         for (String pkg : PACKAGES) {
+            if (!orderedPackages.contains(pkg)) orderedPackages.add(pkg);
+        }
+        for (String pkg : orderedPackages) {
             Intent intent = new Intent(Intent.ACTION_SEND);
             intent.setType("image/png");
             intent.setPackage(pkg);

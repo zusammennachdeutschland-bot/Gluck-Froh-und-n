@@ -102,7 +102,7 @@ assert.equal(reportTextFitsCaption(undefined), false);
 const read = (p: string) => fs.readFileSync(path.resolve(process.cwd(), p), 'utf8');
 const modal = read('src/components/ArabicParentReportModal.tsx');
 assert.ok(modal.includes("shareCardForSend('student', studentTextToSend,"), 'student send carries card+caption text+phone');
-assert.ok(modal.includes("shareCardForSend('group', groupText)"), 'group report carries group card+caption text');
+assert.ok(modal.includes("shareCardForSend('group', groupText, undefined, effectiveGroupLink"), 'group report carries group card+caption text+invite link');
 assert.ok(modal.includes("shareCardForSend('parent', parentTextToSend, parentPhone)"), 'parent send carries card+caption text+phone');
 assert.equal((modal.match(/accompanyReportSend/g) || []).length, 4, 'import + 3 sends, no duplicates');
 

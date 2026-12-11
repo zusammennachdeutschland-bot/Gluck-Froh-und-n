@@ -35,6 +35,7 @@ import { detectMeetingLinkPlatform } from '../utils/groupPlatformUtils';
 import { isGrainRecordingUrl, isPlaceholderGrainRecordingUrl } from '../services/grainService';
 import {
   applyLectureTitleToReport,
+  applyLectureHomeworkToReport,
   buildStudentEvaluationTexts,
   type LectureStudentEvaluation
 } from '../services/grainSummaryComposer';
@@ -1378,12 +1379,25 @@ export const LessonControlModal: React.FC = () => {
     setLessonWhatWasTaught(applied.explanation);
   };
 
+  // Homework picker (Abdo 2026-12-11 19:40 EET): the ONLY fill path for
+  // "Nächste Hausaufgabe" from the AI now, mirroring the title picker.
+  // Tapping a homework option in the Grain picker writes ONLY that
+  // short Arabic homework into the homework field — no long summary
+  // text, no invented homework. The explanation field is NEVER touched
+  // by a homework tap. When the lecture assigned no homework there are
+  // no options at all and the field stays exactly as it was.
+  const handleApplyLectureHomework = (homework: string) => {
+    const applied = applyLectureHomeworkToReport(lessonNextHomework, homework);
+    if (!applied.homeworkChanged) return;
+    setLessonNextHomework(applied.homework);
+  };
+
   // The teacher's own per-student evaluations for the lecture-summary
   // prompt (level + skill scores + note + previous-homework mark), in
   // report order. Only students he actually evaluated are included, so
   // the AI personalizes the wording per student — solo: woven in with
   // his name; group: one short sentence per evaluated student. Memoized
-  // so the picker's personalize button sees a stable identity.
+  // so the picker sees a stable identity for the draft compose.
   const lectureStudentEvaluations: LectureStudentEvaluation[] = useMemo(
     () =>
       buildStudentEvaluationTexts(
@@ -2072,11 +2086,12 @@ export const LessonControlModal: React.FC = () => {
                         className="w-full px-3 py-1.5 bg-surface-hover hover:bg-slate-50 focus:bg-white border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/60 resize-y min-h-[76px]"
                         placeholder={t('auto_enter_topics_taught_new_gramm')}
                       />
-                      {/* AI lecture summary — fetches the matched recording
+                      {/* AI lecture options — fetches the matched recording
                           when the report opens (online lessons only, never
-                          cancelled lessons) and shows the reviewed summary
-                          card. R1-7: isEffectivelyOnline, like the Grain
-                          panel above. */}
+                          cancelled lessons) and shows the German title
+                          options + Arabic homework options to tap. No long
+                          summary paragraph is shown. R1-7: isEffectivelyOnline,
+                          like the Grain panel above. */}
                       {isEffectivelyOnline && selectedLesson.status !== 'cancelled' && (
                         <GrainTitlePicker
                           selectedLesson={selectedLesson}
@@ -2085,6 +2100,7 @@ export const LessonControlModal: React.FC = () => {
                           students={students}
                           grainMeta={lessonGrainMeta}
                           onApplyLectureTitle={handleApplyLectureTitle}
+                          onApplyLectureHomework={handleApplyLectureHomework}
                           studentEvaluations={lectureStudentEvaluations}
                           onUpdateLesson={(lessonId, patch) => updateLesson(lessonId, patch)}
                           onRecordingLinkFound={({ recordingLink, recordingLink2 }) => {
@@ -2140,9 +2156,10 @@ export const LessonControlModal: React.FC = () => {
                     </div>
 
                     {/* Next Homework Description — manual by default. The
-                        ONLY other fill is the AI lecture-summary card
-                        above (one tap after review, homework only when
-                        the lecture actually assigned one). */}
+                        ONLY other fill is the AI homework-options picker
+                        in the Grain card above (one tap on a homework the
+                        lecture actually assigned; no options at all when
+                        the lecture assigned none — never invented). */}
                     <div className="space-y-1">
                       <label className="text-xs font-black text-text-main flex items-center gap-1">
                         <span className="text-primary">*</span>

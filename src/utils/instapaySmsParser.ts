@@ -1,5 +1,6 @@
 /**
- * InstaPay SMS parser — Auto Payment Detection, Phase 1 (2026-12-11).
+ * InstaPay SMS parser — Auto Payment Detection, Phase 1 (2026-12-11),
+ * content-based since 2026-12-11 (CIB fix).
  *
  * Parses inbound InstaPay transfer SMS on-device only. Pure functions, no
  * storage, no network, no AI. Only extracted fields ever leave this module
@@ -17,8 +18,17 @@
  * - Amount accepts 100 / 100.00 / 1,200.00 and Arabic-Indic digits (١٢٠٠).
  * - Reference is alphanumeric (not digits-only) — the dedup key.
  * - Amount 0 never matches / never parses as a transfer.
- * - Sender must be a whitelisted InstaPay sender ID; anything else is
- *   ignored entirely (never stored).
+ *
+ * Content-based detection (2026-12-11, CIB fix): there is NO sender
+ * named "InstaPay" on the teacher's phone — every InstaPay notification
+ * arrives from his bank (CIB, sender ID "CIB"). The old sender-ID
+ * whitelist dropped all of them before the parser ever ran, so InstaPay
+ * scans returned zero while Vodafone Cash (whose sender IDs do exist)
+ * worked. Detection is now purely content-based: a message is an
+ * InstaPay transfer when its BODY matches the strict instant-transfer
+ * shape below (amount + inbound + sender name + reference), whatever
+ * the sender ID is. The sender-ID list below is kept only as a legacy
+ * helper and is no longer a gate anywhere.
  */
 
 import { normalizeSearchText } from './nameUtils';
@@ -44,7 +54,6 @@ export interface ParsedInstaPayTransfer {
 }
 
 export type InstaPayParseFailureReason =
-  | 'unknown_sender'
   | 'not_a_transfer'
   | 'outbound'
   | 'unknown_direction'
@@ -58,10 +67,11 @@ export type InstaPayParseResult =
   | { ok: false; reason: InstaPayParseFailureReason };
 
 /**
- * Whitelisted InstaPay sender IDs (Phase 1). The SMS sender ID is the
- * bank/InstaPay short name, NOT a phone number. Bank-specific sender IDs
- * are added in Phase 2 only after a real example is collected (plan §0) —
- * never guessed here.
+ * Legacy InstaPay sender IDs (Phase 1). No sender named "InstaPay" exists
+ * on the teacher's phone — InstaPay notifications arrive from his bank
+ * (CIB) — so this list is NO LONGER A GATE anywhere. It is kept only so
+ * old callers/tests can still recognise the historical IDs; detection is
+ * content-based (see parseInstaPaySmsBody).
  */
 export const KNOWN_INSTAPAY_SENDER_IDS: readonly string[] = [
   'instapay',
@@ -69,7 +79,7 @@ export const KNOWN_INSTAPAY_SENDER_IDS: readonly string[] = [
   'insta pay',
 ];
 
-/** True when the SMS sender ID is a known InstaPay sender. */
+/** Legacy helper: true when the SMS sender ID is a historical InstaPay sender. Not a gate. */
 export function isKnownInstaPaySender(senderId?: string | null): boolean {
   if (!senderId) return false;
   const normalized = senderId.trim().toLowerCase().replace(/[\s_-]+/g, ' ');
@@ -141,18 +151,20 @@ function messageDateToIso(match: RegExpMatchArray | null, fallbackMs: number): s
 }
 
 /**
- * Parses one SMS. `receivedAtMs` is the phone's receive time, used only
- * as a fallback when the message carries no date.
+ * Parses one SMS by CONTENT only — the sender ID is never a gate (the
+ * teacher's InstaPay notices arrive from his bank, sender "CIB", and no
+ * "InstaPay" sender exists on his phone). `receivedAtMs` is the phone's
+ * receive time, used only as a fallback when the message carries no date.
+ * A message parses only when it matches the strict instant-transfer
+ * shape: «تحويل لحظي» + «إلى حسابك» + amount + sender name + reference.
+ * This is the OFFLINE FALLBACK for the AI-first path (see
+ * parseTransferMessage in autoPaymentDetectionService) — never primary.
  */
-export function parseInstaPaySms(
-  senderId: string | undefined | null,
+export function parseInstaPaySmsBody(
   body: string | undefined | null,
   receivedAtMs: number = Date.now()
 ): InstaPayParseResult {
   const text = (body || '').trim();
-  if (!isKnownInstaPaySender(senderId)) {
-    return { ok: false, reason: 'unknown_sender' };
-  }
   if (!text || !/تحويل/.test(text)) {
     return { ok: false, reason: 'not_a_transfer' };
   }
@@ -191,8 +203,62 @@ export function parseInstaPaySms(
       reference,
       transferDateIso,
       ...(accountLast4 ? { accountLast4 } : {}),
-      senderId: (senderId || '').trim(),
+      senderId: '',
     },
+  };
+}
+
+/**
+ * Lightweight Arabic instant-transfer markers — the cheap offline gate
+ * that decides whether a message may reach the AI layer at all. This
+ * is NOT a parse: it only checks the two wording markers («تحويل لحظي»
+ * + «إلى حسابك»). The full strict parse (amount + sender + reference)
+ * lives in parseInstaPaySmsBody and is the offline FALLBACK when the
+ * AI is unavailable — never the primary path.
+ */
+export function hasInstaPayArabicMarkers(body: string | undefined | null): boolean {
+  const text = (body || '').trim();
+  if (!text) return false;
+  return /تحويل لحظي/.test(text) && /إلى حسابك|الي حسابك/.test(text);
+}
+
+/**
+ * English InstaPay wording markers. No real English bank message has
+ * been collected yet, so English has no regex parser — this is only the
+ * strict gate that lets an English-looking instant-transfer message
+ * reach the AI layer (which understands English); the AI answer is
+ * still fully validated and any failure means null, never a guess.
+ */
+export function hasInstaPayEnglishMarkers(body: string | undefined | null): boolean {
+  const text = (body || '').trim().toLowerCase();
+  if (!text) return false;
+  return (
+    /instant transfer/.test(text) &&
+    /to your (account|wallet)/.test(text) &&
+    /reference/.test(text) &&
+    /\d/.test(text)
+  );
+}
+
+/** True when the body is an InstaPay transfer by content (Arabic strict parse, or English markers for the AI path). */
+export function isInstaPayTransferBody(body: string | undefined | null): boolean {
+  return parseInstaPaySmsBody(body).ok || hasInstaPayEnglishMarkers(body);
+}
+
+/**
+ * Legacy wrapper kept for existing callers: parses by content, sender
+ * ignored — the senderId is only carried onto the result for display.
+ */
+export function parseInstaPaySms(
+  senderId: string | undefined | null,
+  body: string | undefined | null,
+  receivedAtMs: number = Date.now()
+): InstaPayParseResult {
+  const result = parseInstaPaySmsBody(body, receivedAtMs);
+  if (!result.ok) return result;
+  return {
+    ok: true,
+    transfer: { ...result.transfer, senderId: (senderId || '').trim() },
   };
 }
 
