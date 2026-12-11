@@ -275,6 +275,46 @@ check('P2-19: recording of the ACTIVE lesson 2h later is NOT flagged as cancelle
   assert.equal(flagged, undefined);
 });
 
+// --- 2026-12-11 fix: a cancelled DUPLICATE at the SAME slot as the active
+// lesson must never hide the active lesson's recording — not even on an
+// exact standardized-topic match (the old code exempted topic matches
+// from the active-closer guard, so all 12 new Dec 4-10 sessions vanished
+// from the library). The active lesson wins the tie.
+const active1600 = lessonAt('les_active_1600', '16:00', 'scheduled');
+
+check('P2-19: same-slot duplicate — active lesson wins, Part 1 is NOT flagged', () => {
+  const flagged = findCancelledLessonForRecording(
+    recordingAt('r5', 16, 1),
+    [cancelled1600, active1600],
+    [groupA],
+    sessions,
+    zoomHistory
+  );
+  assert.equal(flagged, undefined);
+});
+
+check('P2-19: same-slot duplicate — active lesson wins, Part 2 (+41m) is NOT flagged', () => {
+  const flagged = findCancelledLessonForRecording(
+    recordingAt('r6', 16, 41),
+    [cancelled1600, active1600],
+    [groupA],
+    sessions,
+    zoomHistory
+  );
+  assert.equal(flagged, undefined);
+});
+
+check('P2-19: same-slot duplicate — without the active lesson the flag still fires', () => {
+  const flagged = findCancelledLessonForRecording(
+    recordingAt('r7', 16, 1),
+    [cancelled1600],
+    [groupA],
+    sessions,
+    zoomHistory
+  );
+  assert.equal(flagged?.id, 'les_cancelled_1600');
+});
+
 check('P2-19: recording just outside the time window is NOT flagged', () => {
   const flagged = findCancelledLessonForRecording(
     recordingAt('r4', 16, 31),
@@ -330,7 +370,7 @@ const baseRecording = (patch: Partial<GrainDiscoveredRecording>): GrainDiscovere
     ...patch
   }) as GrainDiscoveredRecording;
 
-check('P2-19: library drops flagged + confirmed-cancelled, but re-checks stale-suggested', () => {
+check('P2-19: library surfaces flagged + confirmed-cancelled in review, and re-checks stale-suggested', () => {
   const flagged = baseRecording({ id: 'rec_flagged', cancelledLessonId: 'les_cancelled_1600' });
   const staleLinked = baseRecording({
     id: 'rec_stale_link',
@@ -351,13 +391,21 @@ check('P2-19: library drops flagged + confirmed-cancelled, but re-checks stale-s
     weeklySessions: sessions,
     zoomHistory
   });
-  assert.equal(entries.length, 1, 'only the re-checked stale suggestion stays');
-  const entry = entries[0];
-  assert.equal(entry.primaryRecording.id, 'rec_stale_sugg');
-  assert.equal(entry.primaryRecording.matchStatus, 'unmatched');
-  assert.equal(entry.primaryRecording.suggestedLessonId, undefined);
-  assert.equal(entry.lifecycleStatus, 'review_required');
-  assert.equal(computeGrainLibraryStats(entries).reviewRequired, 1);
+  // 2026-12-11 fix: cancelled-tied recordings no longer vanish — they
+  // surface in the review queue (Prüfen) so the teacher can see/rescue
+  // them. All three land there with the cancelled-lesson review reason.
+  assert.equal(entries.length, 3, 'flagged + stale-linked + stale-suggested all surface in review');
+  for (const entry of entries) {
+    assert.equal(entry.lifecycleStatus, 'review_required', `${entry.primaryRecording.id} lands in the review queue`);
+    assert.equal(entry.recognition.reviewReasonCode, 'cancelled_lesson', `${entry.primaryRecording.id} names the cancelled lesson as its review reason`);
+    assert.equal(entry.primaryRecording.cancelledLessonId, undefined, `${entry.primaryRecording.id} carries no cancelled flag on the surfaced entry`);
+  }
+  const flaggedEntry = entries.find((e) => e.primaryRecording.id === 'rec_flagged')!;
+  assert.equal(flaggedEntry.primaryRecording.matchStatus, 'unmatched');
+  const staleSuggEntry = entries.find((e) => e.primaryRecording.id === 'rec_stale_sugg')!;
+  assert.equal(staleSuggEntry.primaryRecording.matchStatus, 'unmatched');
+  assert.equal(staleSuggEntry.primaryRecording.suggestedLessonId, undefined);
+  assert.equal(computeGrainLibraryStats(entries).reviewRequired, 3);
 });
 
 // --- P2-11: leak detector widening -----------------------------------------

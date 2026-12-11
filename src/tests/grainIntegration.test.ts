@@ -621,8 +621,12 @@ async function runGrainIntegrationTests() {
   // 17:55 — the active lesson is strictly closer, so the cancelled
   // candidate is skipped (undefined). Control: recording 17:35 is
   // nearer the cancelled slot, so it still flags the cancelled
-  // lesson. Exemption: an exact standardized-topic match pins group
-  // + time + weekday, so it is NOT disambiguated.
+  // lesson. Exemption REMOVED by the cancelled-duplicate fix
+  // (2026-12-11): the active-closer guard now applies to EVERY match
+  // kind, including an exact standardized-topic match — a cancelled
+  // duplicate row at the same slot as the active lesson must never
+  // hide the active lesson's recording, so a 17:55 recording with an
+  // exact 17:30 topic still belongs to the active 18:00 lesson.
   const l13Group = sampleGroups;
   const l13Cancelled: Lesson = {
     ...sampleLessons[0],
@@ -685,9 +689,9 @@ async function runGrainIntegrationTests() {
       l13Group,
       [],
       []
-    )?.id,
-    'lesson_l13_cancelled',
-    'an exact-topic match is exempt from the closer-active disambiguation'
+    ),
+    undefined,
+    'an exact-topic match is NOT exempt from the closer-active disambiguation since the 2026-12-11 fix'
   );
 
   // Case L4 (2026-12-06): the 200 cap must never drop an UNLINKED

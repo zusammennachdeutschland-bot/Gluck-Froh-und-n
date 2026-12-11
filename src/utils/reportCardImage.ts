@@ -4,14 +4,12 @@
  * the platform Image/canvas only — no new dependencies. The text
  * report is unchanged; the image is shared as a file alongside it.
  */
-export interface ReportCardWord { article: string; word: string }
 export interface ReportCardData {
   title: string;
   dateLabel: string;
   gradeLabel: string;
   modeLabel: string;
   topic: string;
-  words: ReportCardWord[];
   homework: string;
   attendanceLabel: string;
   homeworkPctLabel: string;
@@ -27,7 +25,6 @@ export function buildReportCardData(input: {
   grade?: string | number | null;
   isOnline: boolean;
   topic?: string;
-  words?: Array<{ article?: string; german?: string; word?: string }>;
   homework?: string;
   presentCount?: number;
   totalCount?: number;
@@ -43,10 +40,10 @@ export function buildReportCardData(input: {
    */
   ratedSkillCount?: number | null;
 }): ReportCardData {
-  const words = (input.words || [])
-    .map((w) => ({ article: clean(w.article).toLowerCase(), word: clean(w.german || w.word) }))
-    .filter((w) => w.word)
-    .slice(0, 6);
+  // Abdo 2026-12-11: NO new-words pills on the card at all — the words
+  // came from Grain wrongly anyway, and the pills overflowed the card
+  // edge (three long pills laid right-to-left from x=880 ran past the
+  // white card's left edge). The `words` input was removed entirely.
   const total = input.totalCount ?? 0;
   const hwTotal = input.homeworkTotalCount ?? 0;
   const score = typeof input.averageScore10 === 'number' && Number.isFinite(input.averageScore10)
@@ -64,7 +61,6 @@ export function buildReportCardData(input: {
       : `Grade ${clean(input.grade).replace(/^grade\s*/i, '')}`,
     modeLabel: input.isOnline ? 'أونلاين' : 'حضوري',
     topic: clean(input.topic),
-    words,
     homework: clean(input.homework),
     attendanceLabel: total > 0 ? `${input.presentCount ?? 0} / ${total}` : '',
     homeworkPctLabel: hwTotal > 0
@@ -109,8 +105,6 @@ export function wrapCardText(text: string, maxChars: number, maxLines: number): 
   return lines;
 }
 
-const ARTICLE_COLOR: Record<string, string> = { der: '#2563eb', die: '#e11d48', das: '#059669' };
-
 export const REPORT_CARD_FONT_FAMILY = "'Cairo', 'Alexandria', 'Noto Sans Arabic', system-ui, 'Segoe UI', Tahoma, Arial, sans-serif";
 
 export function buildReportCardSvg(data: ReportCardData, logoDataUrl?: string, fontCss?: string): string {
@@ -118,14 +112,28 @@ export function buildReportCardSvg(data: ReportCardData, logoDataUrl?: string, f
   // N9-L6: H is computed from the laid-out content below (was a fixed
   // 1350) — a full card overflowed it and collided with the footer.
   let H = 1350;
+  // Abdo 2026-12-11 (dimensions): chips are laid right-to-left from
+  // x=W-70 with estimated widths — a long date label could push the
+  // leftmost chip past the card edge, exactly like the word pills did.
+  // Drop chips from the leftmost end (mode, then grade) until the row
+  // fits the 940px available; the date chip is never dropped.
   const chips = [data.dateLabel, data.gradeLabel, data.modeLabel].filter(Boolean);
+  const chipWidths = chips.map((c) => Math.max(140, c.length * 23 + 44));
+  let chipTotal = chipWidths.reduce((a, b) => a + b, 0) + Math.max(0, chips.length - 1) * 18;
+  while (chips.length > 1 && chipTotal > 940) {
+    chipTotal -= chipWidths.pop()! + 18;
+    chips.pop();
+  }
   let chipX = W - 70;
+  // A single chip wider than the row is truncated with an ellipsis
+  // instead of running past the left edge.
   const chipSvg = chips.map((c) => {
-    const w = Math.max(140, c.length * 23 + 44);
+    const label = c.length > 38 ? `${c.slice(0, 37)}…` : c;
+    const w = Math.max(140, label.length * 23 + 44);
     chipX -= w;
     const x = chipX;
     chipX -= 18;
-    return `<g><rect x="${x}" y="292" width="${w}" height="58" rx="31" fill="none" stroke="#c9a227" stroke-width="2"/><text x="${x + w / 2}" y="331" text-anchor="middle" font-size="27" fill="#f5f0e1">${esc(c)}</text></g>`;
+    return `<g><rect x="${x}" y="292" width="${w}" height="58" rx="31" fill="none" stroke="#c9a227" stroke-width="2"/><text x="${x + w / 2}" y="331" text-anchor="middle" font-size="27" fill="#f5f0e1">${esc(label)}</text></g>`;
   }).join('');
   const titleLines = wrapCardText(data.title, 40, 2);
   const topicLines = data.topic ? wrapCardText(data.topic, 30, 3) : [];
@@ -147,20 +155,7 @@ export function buildReportCardSvg(data: ReportCardData, logoDataUrl?: string, f
       cy += 50;
     }
   }
-  if (data.words.length) {
-    cy += 8;
-    let wx = 880;
-    for (const w of data.words.slice(0, 3)) {
-      const label = `${w.article ? `${w.article} ` : ''}${w.word}`;
-      const wdt = label.length * 22 + 84;
-      wx -= wdt;
-      const color = ARTICLE_COLOR[w.article] || '#64748b';
-      body += `<g><rect x="${wx}" y="${cy - 44}" width="${wdt}" height="62" rx="31" fill="#ffffff" stroke="${color}" stroke-width="2"/><circle cx="${wx + wdt - 34}" cy="${cy - 13}" r="13" fill="${color}"/><text x="${wx + (wdt - 56) / 2}" y="${cy}" text-anchor="middle" font-size="32" font-weight="700" fill="#141b34">${esc(label)}</text></g>`;
-      wx -= 18;
-      if (wx < 260) break;
-    }
-    cy += 52;
-  }
+  // (No word pills — removed 2026-12-11, see buildReportCardData.)
   if (hwLines.length) {
     body += `<line x1="150" y1="${cy}" x2="930" y2="${cy}" stroke="#e2d9c4" stroke-width="2"/>`;
     cy += 64;

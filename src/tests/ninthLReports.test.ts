@@ -71,11 +71,6 @@ const maxCard = buildReportCardData({
   title: 'Bana und Layan und Arwa und Fairoz und Lojain',
   dateLabel: 'الخميس 10/12/2026', grade: 5, isOnline: true,
   topic: 'Akkusativ mit bestimmten Artikeln und Präpositionen im Satz und Wortschatz',
-  words: [
-    { article: 'die', german: 'Nummer' },
-    { article: 'das', german: 'Druck' },
-    { article: 'der', german: 'Stuhl' }
-  ],
   homework: 'حل تدريبات الدرس من صفحة خمسة وثلاثين إلى صفحة أربعين مع مراجعة الكلمات الجديدة كلها',
   presentCount: 5, totalCount: 5,
   homeworkDoneCount: 4, homeworkTotalCount: 5,

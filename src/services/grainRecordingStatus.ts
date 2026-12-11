@@ -99,7 +99,8 @@ export interface GrainLibraryEntry {
       | 'schedule_changed'
       | 'slot_overwrite_conflict'
       | 'inaccessible_recording'
-      | 'ambiguous_segment';
+      | 'ambiguous_segment'
+      | 'cancelled_lesson';
     reviewReasonDetail?: string;
   };
 
@@ -202,6 +203,19 @@ function deriveReviewReason(rec: GrainDiscoveredRecording): {
   const joinedReasons = (rec.matchReasons || []).join(' ');
   const lower = joinedReasons.toLowerCase();
 
+  // Cancelled-tied recordings are surfaced in the review queue (Prüfen)
+  // instead of dropped (2026-12-11 fix): the matcher flag can over-fire
+  // on a cancelled duplicate of an active lesson, so the teacher must see
+  // the recording and decide — re-check it or remove it.
+  if (lower.includes('cancelled lesson')) {
+    return {
+      code: 'cancelled_lesson',
+      detail:
+        rec.matchReasons.find((r) => /cancelled lesson/i.test(r)) ||
+        'Recording was tied to a cancelled lesson and is shown for review.'
+    };
+  }
+
   if (rec.matchStatus === 'inaccessible' || !rec.recordingUrl) {
     return {
       code: 'inaccessible_recording',
@@ -292,14 +306,18 @@ export function buildGrainLibraryEntries(options: {
 
   const activeGroups = groups.filter((g) => g && !g.deleted);
   const activeSessions = weeklySessions.filter((s) => s && !s.deleted);
-  // Cancelled lessons never resolve as a recording's lesson here: their
-  // recordings must not appear on the Grain recordings page at all.
+  // Cancelled lessons never resolve as a recording's lesson here: a
+  // cancelled-tied recording is shown in the review queue (Prüfen) as
+  // unmatched instead — it must never vanish from the page (2026-12-11
+  // fix: a cancelled duplicate row over-flagged real recordings and 12
+  // new sessions produced zero entries).
   const activeLessons = lessons.filter((l) => l && !l.deleted && l.status !== 'cancelled');
 
   // A recording is tied to a cancelled lesson when the matcher flagged it
   // (cancelledLessonId) or when a stored link/suggestion still points at a
-  // lesson that has since been cancelled. Such recordings are dropped below
-  // instead of listed for review.
+  // lesson that has since been cancelled. Such recordings are surfaced in
+  // the review queue below instead of dropped, so the teacher can see and
+  // rescue them.
   const cancelledLessonIds = new Set(
     lessons.filter((l) => l && l.status === 'cancelled').map((l) => l.id)
   );
@@ -319,7 +337,8 @@ export function buildGrainLibraryEntries(options: {
   // suggestion is cleared and the match reset to unmatched; the stored
   // recording itself is untouched (the matcher re-evaluates it on the
   // next sync). A matcher flag (cancelledLessonId) or a confirmed link
-  // to a cancelled lesson still drops the recording.
+  // to a cancelled lesson is surfaced in review instead (see
+  // withCancelledTieSurfaced below) — never dropped.
   const withStaleSuggestionCleared = (
     rec: GrainDiscoveredRecording
   ): GrainDiscoveredRecording => {
@@ -341,6 +360,45 @@ export function buildGrainLibraryEntries(options: {
       matchTier: undefined,
       matchReasons: [
         'Previous suggestion points at a cancelled lesson — re-checking against current lessons.'
+      ],
+      workflowStatuses: ['needs_teacher_confirmation']
+    };
+  };
+
+  // Cancelled-tie surfacing (2026-12-11 fix): a recording tied to a
+  // cancelled lesson — matcher flag, confirmed link, or a suggestion the
+  // stale-clear above did not already reset — is shown in the review
+  // queue (Prüfen) as unmatched instead of vanishing from the page. The
+  // cancelled tie is cleared on the entry copy (the stored recording is
+  // untouched; the matcher re-evaluates it on the next sync) and the
+  // reason names the cancelled lesson, so the teacher can re-check it
+  // against the current lessons or remove it. Genuinely-cancelled
+  // lessons' recordings land here too — visible in Prüfen with the
+  // reason, instead of silently missing.
+  const withCancelledTieSurfaced = (
+    rec: GrainDiscoveredRecording
+  ): GrainDiscoveredRecording => {
+    if (!rec || !isCancelledTiedRecording(rec)) return rec;
+    const tiedId = rec.cancelledLessonId || rec.confirmedLessonId || rec.suggestedLessonId;
+    const tiedLesson = lessons.find((l) => l && l.id === tiedId);
+    const label = tiedLesson
+      ? `"${tiedLesson.title || tiedLesson.groupName || tiedLesson.id}" (${[tiedLesson.date, tiedLesson.time].filter(Boolean).join(' ')})`
+      : 'a cancelled lesson';
+    return {
+      ...rec,
+      matchStatus: 'unmatched',
+      cancelledLessonId: undefined,
+      suggestedLessonId: undefined,
+      confirmedLessonId: undefined,
+      matchedGroupId: undefined,
+      matchedGroupName: undefined,
+      matchedStudentIds: undefined,
+      confidenceScore: 0,
+      confidenceLevel: 'low',
+      matchTier: undefined,
+      matchReasons: [
+        `Recording was tied to cancelled lesson ${label} — shown for review so it is not lost; check it against the current lessons or remove it.`,
+        ...(rec.matchReasons || [])
       ],
       workflowStatuses: ['needs_teacher_confirmation']
     };
@@ -380,11 +438,10 @@ export function buildGrainLibraryEntries(options: {
     if (consumedPart2Ids.has(rec.id)) continue;
     // P2-19: a recording tied to a cancelled lesson only through a stale
     // suggestion is re-evaluated (suggestion cleared) instead of dropped.
-    const entryRec = withStaleSuggestionCleared(rec);
-    // Cancelled lessons' recordings never appear on the page — not even as
-    // a review item. Skipping here also keeps them from being consumed as a
-    // Part 2 partner below (a partner check below guards the other path).
-    if (isCancelledTiedRecording(entryRec)) continue;
+    // Cancelled-tied recordings are surfaced in the review queue (Prüfen)
+    // as unmatched — never dropped, so a matcher over-flag can no longer
+    // make a real recording vanish from the page.
+    const entryRec = withCancelledTieSurfaced(withStaleSuggestionCleared(rec));
 
     const confirmedLesson = entryRec.confirmedLessonId ? lessonById.get(entryRec.confirmedLessonId) : undefined;
 
@@ -392,11 +449,12 @@ export function buildGrainLibraryEntries(options: {
     let partner: GrainDiscoveredRecording | undefined;
     if (entryRec.detectedPartSlot !== 'part2') {
       if (entryRec.pairedRecordingId && recById.has(entryRec.pairedRecordingId)) {
-        const candidatePartner = withStaleSuggestionCleared(recById.get(entryRec.pairedRecordingId)!);
+        const candidatePartner = withCancelledTieSurfaced(
+          withStaleSuggestionCleared(recById.get(entryRec.pairedRecordingId)!)
+        );
         if (
           candidatePartner.id !== entryRec.id &&
           !consumedPart2Ids.has(candidatePartner.id) &&
-          !isCancelledTiedRecording(candidatePartner) &&
           candidatePartner.matchStatus !== 'needs_confirmation' &&
           candidatePartner.matchStatus !== 'multiple_possible_lessons'
         ) {
@@ -407,11 +465,12 @@ export function buildGrainLibraryEntries(options: {
         confirmedLesson.grainMeta?.recordingIdPart2 &&
         recById.has(confirmedLesson.grainMeta.recordingIdPart2)
       ) {
-        const candidatePartner = withStaleSuggestionCleared(recById.get(confirmedLesson.grainMeta.recordingIdPart2)!);
+        const candidatePartner = withCancelledTieSurfaced(
+          withStaleSuggestionCleared(recById.get(confirmedLesson.grainMeta.recordingIdPart2)!)
+        );
         if (
           candidatePartner.id !== entryRec.id &&
-          !consumedPart2Ids.has(candidatePartner.id) &&
-          !isCancelledTiedRecording(candidatePartner)
+          !consumedPart2Ids.has(candidatePartner.id)
         ) {
           partner = candidatePartner;
         }

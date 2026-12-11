@@ -134,12 +134,9 @@ export function buildLessonReportCardData(input: {
       }
     }
   }
-  const grainWords =
-    lesson.grainMeta?.approvedVocabulary
-    || lesson.grainMeta?.extractedLessonContent?.neueWoerterUndRedemittel
-    || lesson.report?.grainMeta?.approvedVocabulary
-    || lesson.report?.grainMeta?.extractedLessonContent?.neueWoerterUndRedemittel
-    || [];
+  // Abdo 2026-12-11: NO new words on the card — the Grain words were
+  // wrong anyway and their pills overflowed the card edge. Grain
+  // vocabulary is no longer read here at all.
   const isOffline = lesson.type === 'offline' || (!lesson.type && group?.type === 'offline');
   return buildReportCardData({
     title: isGroup
@@ -149,7 +146,6 @@ export function buildLessonReportCardData(input: {
     grade: group?.grade ?? lesson.grade,
     isOnline: !isOffline,
     topic: input.topicOverride ?? resolveTaughtTodayTopic(lesson, localReport).text,
-    words: grainWords as any,
     homework: input.homeworkOverride
       ?? resolveReportHomework(lesson.report, localReport, 'ar').text,
     presentCount: present,

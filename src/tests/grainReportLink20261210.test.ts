@@ -161,20 +161,20 @@ assert.ok(modal.includes('lesson.grainMeta?.recordingUrl'), 'report init falls b
 const card = buildReportCardData({
   title: 'Bana, Arwa und Layan', dateLabel: 'الخميس 10/12/2026', grade: 5,
   isOnline: true, topic: 'Akkusativ + Wortschatz',
-  words: [{ article: 'die', german: 'Nummer' }, { article: 'das', german: 'Druck' }, { german: '' }],
   homework: 'حل تدريبات الدرس', presentCount: 5, totalCount: 5,
   homeworkDoneCount: 4, homeworkTotalCount: 5, averageScore10: 8
 });
 assert.equal(card.gradeLabel, 'Grade 5');
 assert.equal(card.modeLabel, 'أونلاين');
-assert.equal(card.words.length, 2);
+// Abdo 2026-12-11: no word pills on the card — no `words` field at all.
+assert.ok(!('words' in card), 'card data carries no words');
 assert.equal(card.attendanceLabel, '5 / 5');
 assert.equal(card.homeworkPctLabel, '80%');
 assert.equal(card.stars, 4);
 assert.equal(card.ratingLabel, 'جيد جداً');
 const svg = buildReportCardSvg(card);
 assert.ok(svg.includes('تقرير الحصة') && svg.includes('Akkusativ'));
-assert.ok(svg.includes('die Nummer') && svg.includes('✈ Telegram'));
+assert.ok(!svg.includes('die Nummer') && svg.includes('✈ Telegram'));
 const emptyCard = buildReportCardData({ title: '', isOnline: false });
 assert.equal(emptyCard.modeLabel, 'حضوري');
 assert.equal(emptyCard.stars, 0);

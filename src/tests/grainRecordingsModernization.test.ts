@@ -11,6 +11,7 @@ import {
 } from '../types';
 import {
   evaluateRecordingMatchAgainstLessons,
+  findCancelledLessonForRecording,
   detectGrainTwoPartRecordingPairs,
   applyAutomaticGrainMatchesAndTwoPartPairs,
   extractStructuredLessonContentForLesson,
@@ -809,9 +810,12 @@ async function runTests() {
   }
 
   // =========================================================================
-  // TEST 9: Cancelled lessons — never searched for, never shown (2026-12-01)
-  // Abdo: a cancelled lesson's recording must not be searched for at all and
-  // must not appear on the Grain recordings page.
+  // TEST 9: Cancelled lessons — never matched (2026-12-01), but their
+  // recordings are SURFACED in the review queue instead of dropped
+  // (2026-12-11 fix: a cancelled duplicate row over-flagged real
+  // recordings and 12 new sessions produced zero library entries).
+  // Abdo: a cancelled lesson's recording must not be searched for at all
+  // and must not be matched to the cancelled lesson.
   // =========================================================================
   {
     const lessonAMonCancelled: Lesson = {
@@ -991,11 +995,14 @@ async function runTests() {
     );
     assert.equal(cxOtherGroup.cancelledLessonId, undefined, "another group's identifiers must not flag the recording");
 
-    // 9h. Library: flagged + stale-linked recordings are dropped; the
-    // active one stays. P2-19 (review round 3): a stale SUGGESTION alone
-    // no longer hides a recording — the lesson may have been replaced
-    // (rescheduled) after the suggestion was stored, so the recording
-    // re-enters review with the stale suggestion cleared.
+    // 9h. Library: flagged + stale-linked recordings SURFACE in review
+    // (2026-12-11 fix — they used to be dropped, so a matcher over-flag
+    // made real recordings vanish); the active one stays, and the
+    // re-checked suggestion still re-enters review. P2-19 (review
+    // round 3): a stale SUGGESTION alone no longer hides a recording —
+    // the lesson may have been replaced (rescheduled) after the
+    // suggestion was stored, so the recording re-enters review with the
+    // stale suggestion cleared.
     const recStaleLink: GrainDiscoveredRecording = {
       ...cxActive,
       id: 'rec_stale_link',
@@ -1016,15 +1023,134 @@ async function runTests() {
       weeklySessions: sessions,
       zoomHistory
     });
-    assert.equal(entries.length, 2, 'flagged + stale-linked recordings are dropped; the active one and the re-checked suggestion stay');
+    assert.equal(entries.length, 4, 'flagged + stale-linked recordings surface in review; the active one and the re-checked suggestion stay');
     assert.ok(entries.some((e) => e.primaryRecording.id === 'rec_cx_active'), "the active lesson's recording stays");
+    const flaggedEntry = entries.find((e) => e.primaryRecording.id === 'rec_cx_zoom');
+    assert.ok(flaggedEntry, 'a matcher-flagged recording surfaces in review instead of vanishing');
+    assert.equal(flaggedEntry!.primaryRecording.matchStatus, 'unmatched', 'the cancelled flag is cleared and the match reset to unmatched');
+    assert.equal(flaggedEntry!.primaryRecording.cancelledLessonId, undefined, 'the surfaced entry carries no cancelled flag');
+    assert.equal(flaggedEntry!.lifecycleStatus, 'review_required', 'the flagged recording lands in the Prüfen queue');
+    assert.equal(flaggedEntry!.recognition.reviewReasonCode, 'cancelled_lesson', 'the review reason names the cancelled lesson');
+    const staleLinkEntry = entries.find((e) => e.primaryRecording.id === 'rec_stale_link');
+    assert.ok(staleLinkEntry, 'a recording confirmed-linked to a cancelled lesson surfaces in review too');
+    assert.equal(staleLinkEntry!.lifecycleStatus, 'review_required', 'the stale-linked recording lands in the review queue');
+    assert.equal(staleLinkEntry!.recognition.reviewReasonCode, 'cancelled_lesson', 'the stale-linked review reason names the cancelled lesson');
     const staleSuggEntry = entries.find((e) => e.primaryRecording.id === 'rec_stale_sugg');
     assert.ok(staleSuggEntry, 'a recording tied to a cancelled lesson only by a stale suggestion re-enters review');
     assert.equal(staleSuggEntry!.primaryRecording.matchStatus, 'unmatched', 'the stale suggestion is cleared and the match reset to unmatched');
     assert.equal(staleSuggEntry!.primaryRecording.suggestedLessonId, undefined, 'the stale suggestedLessonId is cleared');
     assert.equal(staleSuggEntry!.lifecycleStatus, 'review_required', 'the re-checked recording lands in the review queue');
-    assert.equal(computeGrainLibraryStats(entries).total, 2, 'library stats must count the re-checked recording');
-    assert.equal(computeGrainLibraryStats(entries).reviewRequired, 1, 'the re-checked recording counts as review-required');
+    assert.equal(computeGrainLibraryStats(entries).total, 4, 'library stats must count the surfaced recordings');
+    assert.equal(computeGrainLibraryStats(entries).reviewRequired, 3, 'the three cancelled-tied recordings count as review-required');
+
+    // 9j. Same-slot duplicate (2026-12-11 fix): a cancelled duplicate row
+    // at the SAME slot as the active lesson must never flag the active
+    // lesson's recording — not even on an exact standardized-topic match
+    // (the old code exempted topic matches from the active-closer guard,
+    // so the Dec 4-10 recordings vanished from the library). The active
+    // lesson wins the tie; the flag only fires when NO active lesson
+    // matches the same slot.
+    const lessonAMonActiveDuplicate: Lesson = {
+      ...lessonAMon,
+      id: 'les_a_mon_active_dup',
+      title: 'Monday A1 Lesson (re-created)'
+    };
+    const dupRec = (id: string, hour: number, minute: number) => ({
+      startDatetime: toLocalIso(2026, 11, 16, hour, minute),
+      title: 'Monday - 16:00 - Julia Ali A1',
+      calendarEventTitle: undefined,
+      zoomMeetingId: '81122334455',
+      zoomMeetingUrl: 'https://zoom.us/j/81122334455',
+      meetCode: undefined,
+      calendarEventUid: undefined
+    });
+    assert.equal(
+      findCancelledLessonForRecording(
+        dupRec('rec_dup_p1', 16, 1),
+        [lessonAMon, lessonAMonActiveDuplicate, lessonAMonCancelled],
+        [groupA, groupB],
+        sessions,
+        zoomHistory
+      ),
+      undefined,
+      'same-slot duplicate: Part 1 of the active lesson must not be flagged, even on exact topic match'
+    );
+    assert.equal(
+      findCancelledLessonForRecording(
+        dupRec('rec_dup_p2', 16, 41),
+        [lessonAMon, lessonAMonActiveDuplicate, lessonAMonCancelled],
+        [groupA, groupB],
+        sessions,
+        zoomHistory
+      ),
+      undefined,
+      'same-slot duplicate: Part 2 (+41m) of the active lesson must not be flagged either'
+    );
+    assert.equal(
+      findCancelledLessonForRecording(
+        dupRec('rec_dup_only_cx', 16, 1),
+        [lessonAMonCancelled],
+        [groupA, groupB],
+        sessions,
+        zoomHistory
+      )?.id,
+      'les_a_mon_cancelled',
+      'without any active lesson at the slot the flag still fires'
+    );
+
+    // 9k. End-to-end through the matcher: the active lesson cannot become
+    // a candidate here (no Zoom/Meet/topic identifier reaches it — the
+    // only identifier lives on the cancelled row), so the cancelled check
+    // runs and must still NOT flag — the active same-slot lesson wins.
+    const groupNoLink: Group = { ...groupA, id: 'grp_nolink', name: 'NoLink Group' };
+    const sessionNoLink: GroupWeeklySession = {
+      ...sessions[0],
+      id: 'sess_nolink',
+      groupId: groupNoLink.id,
+      groupNameSnapshot: groupNoLink.name,
+      zoomMeetingId: undefined,
+      zoomJoinUrl: '',
+      calendarEventUid: undefined
+    };
+    const activeNoLink: Lesson = {
+      ...lessonAMon,
+      id: 'les_nolink_active',
+      groupId: groupNoLink.id,
+      groupName: groupNoLink.name,
+      zoomMeetingLink: undefined,
+      meetingLink: undefined
+    };
+    const cancelledWithLink: Lesson = {
+      ...lessonAMon,
+      id: 'les_nolink_cancelled',
+      groupId: groupNoLink.id,
+      groupName: groupNoLink.name,
+      status: 'cancelled',
+      zoomMeetingLink: 'https://zoom.us/j/81122334455',
+      meetingLink: undefined,
+      title: 'Monday NoLink Lesson (cancelled)'
+    };
+    const cxNoLink = evaluateRecordingMatchAgainstLessons(
+      {
+        id: 'rec_cx_nolink',
+        title: 'Lektion',
+        startDatetime: toLocalIso(2026, 11, 16, 16, 1),
+        durationSeconds: 40 * 60,
+        recordingUrl: 'https://grain.com/share/recording/cx_nolink',
+        sourcePlatform: 'zoom',
+        zoomMeetingId: '81122334455',
+        zoomMeetingUrl: 'https://zoom.us/j/81122334455'
+      },
+      [activeNoLink, cancelledWithLink],
+      [groupNoLink],
+      [],
+      [],
+      undefined,
+      [sessionNoLink],
+      []
+    );
+    assert.equal(cxNoLink.cancelledLessonId, undefined, 'end-to-end: same-slot active lesson wins, no cancelled flag');
+    assert.equal(cxNoLink.matchStatus, 'unmatched', 'end-to-end: recording stays unmatched (not auto-matched, not flagged)');
 
     // 9i. Source pins: the per-lesson panel returns nothing for a cancelled
     // lesson, and the library cards carry a small corner play badge (never a
@@ -1055,7 +1181,7 @@ async function runTests() {
     );
 
     passed++;
-    console.log('✓ Test 9: Cancelled lessons are never matched, searched, or listed (matcher flag + library drop + panel guard + corner play badge)');
+    console.log('✓ Test 9: Cancelled lessons are never matched (matcher flag + library review surfacing + panel guard + corner play badge)');
   }
 
   // Test 10 (Abdo 2026-12-10): newest first by instant across timezone
@@ -1088,7 +1214,101 @@ async function runTests() {
     console.log('✓ Test 10: newest-first sort + server-side sync window (Dec 9 visible)');
   }
 
-  console.log(`\nALL ${passed}/10 GRAIN RECORDINGS MODERNIZATION ACCEPTANCE TESTS PASSED!`);
+  // Test 11 (2026-12-11, record grain-recordings-order-2026-12-11.md):
+  // simulation of the 12-new-sessions case. On 2026-12-11 the sync toast
+  // said "144 Aufzeichnungen synchronisiert (12 neu)" yet Alle stayed 95
+  // and the top card stayed Dec 5 — the simulation proved the ONLY
+  // mechanism yielding zero entries was the cancelled-tied drop: all 12
+  // new sessions carried a cancelledLessonId (cancelled duplicates of
+  // active lessons). After the fix the 12 must produce entries and the
+  // top of the list must be Dec 10.
+  {
+    const mk = (id: string, startDatetime: string, extra: any = {}): any => ({
+      id,
+      title: 'Test Group Lektion',
+      startDatetime,
+      endDatetime: startDatetime,
+      durationSeconds: 2400,
+      durationMinutes: 40,
+      recordingUrl: `https://grain.com/share/recording/${id}/x`,
+      sourcePlatform: 'zoom',
+      matchStatus: 'unmatched',
+      confidenceScore: 0,
+      confidenceLevel: 'low',
+      matchReasons: [],
+      candidates: [],
+      workflowStatuses: ['needs_teacher_confirmation'],
+      ...extra
+    });
+    // Pre-existing store: one Dec 5 entry (Adam Ramy) so we can see the top.
+    const adam = mk('adam-dec5', '2026-12-05T21:43:00+02:00');
+    const cancelledLesson: Lesson = {
+      ...lessonAMon,
+      id: 'lesson-cancelled',
+      status: 'cancelled',
+      title: 'Monday A1 Lesson (cancelled)'
+    };
+
+    // 11a. 12 new = 12 lone cancelled-tied sessions (Dec 10): every one
+    // must surface in Prüfen; top must be Dec 10, not Dec 5.
+    const lone12 = Array.from({ length: 12 }, (_, i) =>
+      mk(`cx-${i}`, `2026-12-10T${15 + (i % 5)}:00:00+02:00`, { cancelledLessonId: 'lesson-cancelled' })
+    );
+    const loneEntries = buildGrainLibraryEntries({
+      recordings: [adam, ...lone12],
+      lessons: [lessonAMon, cancelledLesson],
+      groups: [groupA, groupB],
+      weeklySessions: sessions,
+      zoomHistory
+    });
+    assert.equal(loneEntries.length, 13, '12 cancelled-tied sessions + Adam must yield 13 entries, not 1');
+    assert.equal(loneEntries[0].startDatetime, '2026-12-10T19:00:00+02:00', 'top entry must be Dec 10, not Dec 5');
+    assert.equal(
+      filterGrainLibraryEntries(loneEntries, { statusFilter: 'review_required' }).length,
+      13,
+      'all 13 entries (incl. Adam) sit in the Prüfen queue'
+    );
+    assert.equal(computeGrainLibraryStats(loneEntries).total, 13, 'Alle counts the surfaced recordings');
+    const surfaced = loneEntries.find((e) => e.primaryRecording.id === 'cx-0')!;
+    assert.equal(surfaced.lifecycleStatus, 'review_required', 'a surfaced cancelled-tied recording lands in Prüfen');
+    assert.equal(surfaced.recognition.reviewReasonCode, 'cancelled_lesson', 'its review reason names the cancelled lesson');
+
+    // 11b. 12 new = 6 fresh Part 1 + Part 2 pairs (Dec 9 + Dec 10), all
+    // cancelled-tied: they pair into 6 two-segment Prüfen entries.
+    const pairs: any[] = [];
+    for (let d = 0; d < 6; d++) {
+      const day = d < 3 ? '2026-12-09' : '2026-12-10';
+      const hh = 15 + d;
+      pairs.push(mk(`new-p1-${d}`, `${day}T${hh}:00:00+02:00`, { detectedPartSlot: 'part1' }));
+      pairs.push(
+        mk(`new-p2-${d}`, `${day}T${hh}:41:00+02:00`, {
+          detectedPartSlot: 'part2',
+          durationSeconds: 20 * 60,
+          durationMinutes: 20
+        })
+      );
+    }
+    for (let d = 0; d < 6; d++) {
+      pairs[2 * d].pairedRecordingId = `new-p2-${d}`;
+    }
+    const pairEntries = buildGrainLibraryEntries({
+      recordings: [adam, ...pairs],
+      lessons: [lessonAMon, cancelledLesson],
+      groups: [groupA, groupB],
+      weeklySessions: sessions,
+      zoomHistory
+    });
+    assert.equal(pairEntries.length, 7, '6 cancelled-tied pairs + Adam must yield 7 entries');
+    assert.equal(pairEntries[0].startDatetime, '2026-12-10T20:00:00+02:00', 'top paired entry must be Dec 10');
+    assert.equal(pairEntries[0].segmentCount, 2, 'top entry pairs Part 1 + Part 2 into one card');
+    assert.equal(pairEntries[0].lifecycleStatus, 'review_required', 'paired cancelled-tied entries land in Prüfen');
+    assert.equal(computeGrainLibraryStats(pairEntries).reviewRequired, 7, 'all 7 entries count as review-required');
+
+    passed++;
+    console.log('✓ Test 11: 12-new-sessions simulation — cancelled-tied sessions surface in Prüfen, top is Dec 10');
+  }
+
+  console.log(`\nALL ${passed}/11 GRAIN RECORDINGS MODERNIZATION ACCEPTANCE TESTS PASSED!`);
 }
 
 runTests().catch((err) => {

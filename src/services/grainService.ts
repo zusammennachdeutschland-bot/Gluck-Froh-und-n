@@ -2982,8 +2982,12 @@ export function nameTokensMatch(a: string, b: string): boolean {
  * and keep asking for review. This helper identifies it — using ONLY
  * programmatic identifiers (Zoom meeting ID, Meet code, calendar UID, or
  * the standardized topic) on the SAME date and group — and the matcher flags
- * it via `cancelledLessonId` so the library drops it. Date/time alone is
- * never enough (same rule as the matcher itself).
+ * it via `cancelledLessonId` so the library shows it in the review queue
+ * instead of matching it. Date/time alone is never enough (same rule as
+ * the matcher itself). An active lesson of the same group at the same slot
+ * (or nearer) always wins over a cancelled duplicate — even on an exact
+ * standardized-topic match — so a cancelled duplicate row can never hide
+ * the real lesson's recording.
  */
 export function findCancelledLessonForRecording(
   recording: {
@@ -3115,29 +3119,31 @@ export function findCancelledLessonForRecording(
       );
     }
 
-    // L13 (2026-12-06): with one shared Meet/Zoom link for the whole
-    // group, a shared-identifier match cannot tell two same-day lessons
-    // apart — a recording of an ACTIVE lesson starting nearer its own
-    // slot (cancelled 17:30, active 18:00, recording 17:55) matched the
-    // cancelled lesson's Meet code and was hidden. When an active lesson
-    // of the SAME group on the SAME date starts strictly closer to the
-    // recording than this cancelled one, this is not the cancelled
-    // lesson's recording — keep looking. The exact-topic match pins
-    // group + time + weekday, so it is exempt: only shared-identifier
-    // matches are disambiguated this way.
-    if (!topicMatched) {
-      const activeCloser = (lessons || []).some((l) => {
-        if (!l || l.deleted || l.status === 'cancelled') return false;
-        if (l.groupId !== lesson.groupId) return false;
-        const lt = parseLessonDateTimeMinutes(l.date, l.time);
-        if (!lt.valid || lt.dateYmd !== recTime.dateYmd) return false;
-        return (
-          Math.abs(recTime.minutesOfDay - lt.minutesOfDay) <
-          Math.abs(recTime.minutesOfDay - lessonTime.minutesOfDay)
-        );
-      });
-      if (activeCloser) continue;
-    }
+    // L13 (2026-12-06) + cancelled-duplicate fix (2026-12-11): with one
+    // shared Meet/Zoom link for the whole group, a shared-identifier
+    // match cannot tell two same-day lessons apart — a recording of an
+    // ACTIVE lesson starting nearer its own slot (cancelled 17:30,
+    // active 18:00, recording 17:55) matched the cancelled lesson's
+    // Meet code and was hidden. When an active lesson of the SAME group
+    // on the SAME date starts at least as close to the recording as
+    // this cancelled one, this is not the cancelled lesson's recording
+    // — keep looking. The guard applies to EVERY match kind, including
+    // an exact standardized-topic match: a cancelled duplicate row at
+    // the SAME slot as the active lesson (equal distance) must never
+    // hide the active lesson's recording — the active lesson wins the
+    // tie. Only when NO active lesson matches (same group + date +
+    // time window) may a recording be flagged as cancelled-tied.
+    const activeAtLeastAsClose = (lessons || []).some((l) => {
+      if (!l || l.deleted || l.status === 'cancelled') return false;
+      if (l.groupId !== lesson.groupId) return false;
+      const lt = parseLessonDateTimeMinutes(l.date, l.time);
+      if (!lt.valid || lt.dateYmd !== recTime.dateYmd) return false;
+      return (
+        Math.abs(recTime.minutesOfDay - lt.minutesOfDay) <=
+        Math.abs(recTime.minutesOfDay - lessonTime.minutesOfDay)
+      );
+    });
+    if (activeAtLeastAsClose) continue;
 
     if (zoomMatched || meetMatched || uidMatched || topicMatched) return lesson;
   }
@@ -3867,10 +3873,11 @@ export function evaluateRecordingMatchAgainstLessons(
   }
 
   if (candidates.length === 0) {
-    // A cancelled lesson's recording must never be searched for, matched, or
-    // shown: if the recording's programmatic identifiers point at a cancelled
+    // A cancelled lesson's recording must never be searched for or matched:
+    // if the recording's programmatic identifiers point at a cancelled
     // lesson (same date + Zoom ID / Meet code / calendar UID / standardized
-    // topic), flag it so the library drops it instead of asking for review.
+    // topic) and no active lesson matches the same slot, flag it so the
+    // library shows it in the review queue instead of matching it.
     // It is NOT a candidate — matchStatus stays 'unmatched' with no
     // suggestion and no confidence.
     const cancelledLesson = findCancelledLessonForRecording(
@@ -4022,7 +4029,7 @@ export function evaluateRecordingMatchAgainstLessons(
       confidenceLevel: 'low',
       matchReasons: cancelledLesson
         ? [
-            `Recording belongs to cancelled lesson "${cancelledLesson.title || cancelledLesson.groupName || ''}" (${cancelledLesson.date}) — hidden from the Grain library.`
+            `Recording belongs to cancelled lesson "${cancelledLesson.title || cancelledLesson.groupName || ''}" (${cancelledLesson.date}) — shown in the library review queue for the teacher to check.`
           ]
         : ['No scheduled lesson matched the recording date and time window.'],
       candidates: [],
