@@ -25,7 +25,7 @@ import com.getcapacitor.annotation.Permission;
  * - READ_SMS is declared in the manifest but requested at RUNTIME, in
  *   context from the scan button — never at install.
  * - No RECEIVE_SMS listener in Phase 1 (no automatic capture).
- * */
+ */
 @CapacitorPlugin(
     name = "SmsReader",
     permissions = {
@@ -55,8 +55,8 @@ public class SmsReaderPlugin extends Plugin {
     public void listMessages(PluginCall call) {
         long sinceMs = 0;
         try {
-            Number since = call.getNumber("sinceMs");
-            if (since != null) sinceMs = since.longValue();
+            Double sinceDouble = call.getDouble("sinceMs");
+            if (sinceDouble != null) sinceMs = sinceDouble.longValue();
         } catch (Exception ignored) {
         }
         JSArray messages = new JSArray();
