@@ -220,6 +220,12 @@
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.WRITE_CONTACTS" />
 
+    <!-- Auto Payment Detection Phase 1 (2026-12-11): READ_SMS is declared
+         so the SmsReaderPlugin can request it at RUNTIME, in context from
+         the Finance scan button — never at install. No RECEIVE_SMS in
+         Phase 1 (manual scan only, last 7 days, whitelisted senders). -->
+    <uses-permission android:name="android.permission.READ_SMS" />
+
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

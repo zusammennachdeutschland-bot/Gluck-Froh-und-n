@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Pagination } from '../common/Pagination';
 import { GroupProfileModal } from '../GroupProfileModal';
+import { AutoPaymentDetectionCard } from './AutoPaymentDetectionCard';
 import { saveToPhoneSubfolderAndRegister } from '../../services/downloadedFilesService';
 
 export const FinanceStudentPayments: React.FC = () => {
@@ -866,6 +867,17 @@ export const FinanceStudentPayments: React.FC = () => {
 
   return (
     <div className="space-y-2 sm:space-y-2.5 font-sans w-full">
+      {/* Auto Payment Detection — Phase 1 (2026-12-11): manual InstaPay
+          scan + one confirmation card per transfer. Recording happens
+          ONLY from the teacher's tap, via the existing markCyclePaymentPaid
+          path — never automatically. */}
+      <AutoPaymentDetectionCard
+        students={students}
+        dueCycles={dueCycles}
+        markCyclePaymentPaid={markCyclePaymentPaid}
+        triggerToast={triggerToast}
+        _t={_t}
+      />
       {/* 1. TABS STRIP (HOD HUB STYLE) + COMPACT PREPAID BUTTON */}
       <div className="flex w-full items-center justify-between gap-1 sm:gap-1.5 bg-surface p-1 rounded-xl border border-surface-border shadow-2xs">
         {/* Tabs */}

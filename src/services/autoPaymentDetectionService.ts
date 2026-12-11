@@ -1,0 +1,558 @@
+/**
+ * Auto Payment Detection — Phase 1 service (2026-12-11, plan §4–§6).
+ *
+ * On-device only. NOTHING here leaves the phone:
+ * - Detected transfers + the learned sender→student map live in local
+ *   storage keys `dl_detected_payments_v1` / `dl_sender_payment_map_v1`
+ *   (same localforage/localStorage pattern as the rest of the app).
+ *   They are NEVER written to Firestore and NEVER synced (no sync key
+ *   references them anywhere).
+ * - The full SMS text is never stored — only the extracted fields the
+ *   InstaPay parser returns (amount, sender name, reference, date,
+ *   account last-4).
+ * - Detected payments are purged after 90 days (plan §7).
+ * - NOTHING in this file records a payment. Recording happens only from
+ *   the teacher's tap on a confirmation card, through the existing
+ *   manual path. This service only suggests.
+ */
+
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import { storage } from './storageService';
+import {
+  isKnownInstaPaySender,
+  parseInstaPaySms,
+} from '../utils/instapaySmsParser';
+import { normalizeSearchText } from '../utils/nameUtils';
+import type { DuePaymentCycle } from '../utils/paymentUtils';
+import type { Student } from '../types';
+
+export const DETECTED_PAYMENTS_STORAGE_KEY = 'dl_detected_payments_v1';
+export const SENDER_PAYMENT_MAP_STORAGE_KEY = 'dl_sender_payment_map_v1';
+/** Manual scan window (plan §8/§11 Phase 1): last 7 days only. */
+export const SCAN_WINDOW_DAYS = 7;
+/** Detected payments are kept 90 days max, then purged (plan §7). */
+export const DETECTED_RETENTION_DAYS = 90;
+
+export type DetectionConfidence = 'learned' | 'suggested' | 'unknown';
+
+/** Transfer channels the service understands (Phase 1: InstaPay only). */
+export type TransferSource = 'instapay';
+
+/**
+ * One parsed transfer (InstaPay regex).
+ * Only extracted fields — the message text never reaches this shape.
+ */
+export interface ParsedTransfer {
+  source: TransferSource;
+  amount: number;
+  senderName: string;
+  senderNameNormalized: string;
+  /** Alphanumeric reference, lower-cased — the dedup key. */
+  reference: string;
+  transferDateIso: string;
+  /** Last 4 digits of the receiving account, when present. */
+  accountLast4?: string;
+  senderId: string;
+}
+
+export interface DetectedTransfer {
+  /** Dedup key: the lower-cased alphanumeric reference. */
+  id: string;
+  source: TransferSource;
+  amount: number;
+  senderName: string;
+  senderNameNormalized: string;
+  reference: string;
+  transferDateIso: string;
+  accountLast4?: string;
+  senderId: string;
+  detectedAtMs: number;
+  status: 'pending' | 'confirmed' | 'dismissed';
+  /** Student filled by the learned map / name suggestion, if any. */
+  suggestedStudentId?: string;
+  confidence: DetectionConfidence;
+  /** Due cycle the amount exactly matches, when one exists. */
+  matchedCycleId?: string;
+  /** PaymentRecord id created on confirmation, when confirmed. */
+  confirmedPaymentId?: string;
+}
+
+export interface SenderPaymentMapping {
+  /** Fingerprint: source + normalized name + account last-4. */
+  senderKey: string;
+  source: TransferSource;
+  senderName: string;
+  senderNameNormalized: string;
+  accountLast4?: string;
+  studentId: string;
+  firstSeenAtMs: number;
+  lastSeenAtMs: number;
+  /** Consecutive confirmations for this sender→student pair. */
+  confirmCount: number;
+  lastAmount: number;
+}
+
+/**
+ * Fingerprint of a sender (plan §6): per-SENDER, not per-name — the same
+ * name from a different account is a different sender until confirmed.
+ * Bank senders are keyed by normalized name + account last-4.
+ */
+export function buildSenderKey(
+  source: TransferSource,
+  senderNameNormalized: string,
+  accountLast4?: string
+): string {
+  return `${source}:${senderNameNormalized}:${accountLast4 || '----'}`;
+}
+
+export function senderKeyForTransfer(transfer: ParsedTransfer): string {
+  return buildSenderKey(
+    transfer.source,
+    transfer.senderNameNormalized,
+    transfer.accountLast4
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Store (injectable so tests run on a memory store, not device storage)
+// ---------------------------------------------------------------------------
+
+export interface DetectionStore {
+  loadDetected(): Promise<DetectedTransfer[]>;
+  saveDetected(list: DetectedTransfer[]): Promise<void>;
+  loadMappings(): Promise<SenderPaymentMapping[]>;
+  saveMappings(list: SenderPaymentMapping[]): Promise<void>;
+}
+
+export const localDetectionStore: DetectionStore = {
+  async loadDetected() {
+    return (await storage.getItem<DetectedTransfer[]>(DETECTED_PAYMENTS_STORAGE_KEY)) || [];
+  },
+  async saveDetected(list) {
+    await storage.setItem(DETECTED_PAYMENTS_STORAGE_KEY, list);
+  },
+  async loadMappings() {
+    return (await storage.getItem<SenderPaymentMapping[]>(SENDER_PAYMENT_MAP_STORAGE_KEY)) || [];
+  },
+  async saveMappings(list) {
+    await storage.setItem(SENDER_PAYMENT_MAP_STORAGE_KEY, list);
+  },
+};
+
+/** In-memory store for tests / web preview. */
+export function createMemoryDetectionStore(
+  initial?: { detected?: DetectedTransfer[]; mappings?: SenderPaymentMapping[] }
+): DetectionStore & { detected: DetectedTransfer[]; mappings: SenderPaymentMapping[] } {
+  const state = {
+    detected: [...(initial?.detected || [])],
+    mappings: [...(initial?.mappings || [])],
+  };
+  return {
+    ...state,
+    async loadDetected() {
+      return [...state.detected];
+    },
+    async saveDetected(list) {
+      state.detected = [...list];
+    },
+    async loadMappings() {
+      return [...state.mappings];
+    },
+    async saveMappings(list) {
+      state.mappings = [...list];
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Matching (§5)
+// ---------------------------------------------------------------------------
+
+export interface StudentSuggestion {
+  studentId?: string;
+  confidence: DetectionConfidence;
+}
+
+/**
+ * Suggests a student for a transfer: the learned map first; otherwise a
+ * parent-name match (the sender's normalized name contains the parent's
+ * normalized name, or vice versa — a 4-part sender name vs a 2-part
+ * parent name). A name alone never yields more than 'suggested'.
+ */
+export function suggestStudentForTransfer(
+  transfer: ParsedTransfer,
+  students: Student[],
+  mappings: SenderPaymentMapping[]
+): StudentSuggestion {
+  const learned = mappings.find((m) => m.senderKey === senderKeyForTransfer(transfer));
+  if (learned) {
+    const student = (students || []).find((s) => s && s.id === learned.studentId && !s.deleted && s.status !== 'archived');
+    if (student) return { studentId: student.id, confidence: 'learned' };
+    // Learned student is gone (archived/deleted) — fall through to name match.
+  }
+  const senderNorm = transfer.senderNameNormalized;
+  const active = (students || []).filter((s) => s && !s.deleted && s.status !== 'archived');
+  if (!senderNorm) return { confidence: 'unknown' };
+  for (const student of active) {
+    const parentNorm = normalizeSearchText(student.parentName);
+    if (!parentNorm) continue;
+    if (senderNorm.includes(parentNorm) || parentNorm.includes(senderNorm)) {
+      return { studentId: student.id, confidence: 'suggested' };
+    }
+    // First-two-words match (parent recorded as 2-part, sender as 4-part).
+    const parentTokens = parentNorm.split(/\s+/).filter(Boolean);
+    if (parentTokens.length >= 2) {
+      const twoPart = parentTokens.slice(0, 2).join(' ');
+      if (senderNorm.includes(twoPart)) return { studentId: student.id, confidence: 'suggested' };
+    }
+  }
+  return { confidence: 'unknown' };
+}
+
+/** Due cycles of one student, in the order calculateDuePaymentCycles gave them. */
+export function dueCyclesForStudent(cycles: DuePaymentCycle[], studentId: string): DuePaymentCycle[] {
+  return (cycles || []).filter((c) => c && c.studentId === studentId);
+}
+
+/**
+ * The due cycle the transfer amount settles exactly (plan §5 'confirmed'
+ * level). A partial / advance amount matches nothing — the card shows the
+ * «amount does not match a due debt» warning instead of guessing.
+ */
+export function findExactDueCycle(
+  transfer: ParsedTransfer,
+  cycles: DuePaymentCycle[]
+): DuePaymentCycle | undefined {
+  if (!transfer || transfer.amount <= 0) return undefined;
+  return (cycles || []).find(
+    (c) => c && Math.abs(Number(c.amountDue) - transfer.amount) < 0.005
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Ingest + dedup + retention
+// ---------------------------------------------------------------------------
+
+export interface IngestSummary {
+  added: number;
+  duplicates: number;
+  rejectedZero: number;
+  purged: number;
+}
+
+export function purgeOldDetected(
+  list: DetectedTransfer[],
+  nowMs: number = Date.now()
+): { kept: DetectedTransfer[]; purged: number } {
+  const cutoff = nowMs - DETECTED_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  const kept = list.filter((d) => (d.detectedAtMs || 0) >= cutoff);
+  return { kept, purged: list.length - kept.length };
+}
+
+/**
+ * Ingests parsed transfers: dedups by reference, rejects amount 0,
+ * purges entries older than 90 days. Returns only extracted fields —
+ * the caller never passes message text in, so none can be stored.
+ */
+export async function ingestParsedTransfers(
+  store: DetectionStore,
+  transfers: ParsedTransfer[],
+  students: Student[],
+  cycles: DuePaymentCycle[],
+  nowMs: number = Date.now()
+): Promise<IngestSummary> {
+  const existing = await store.loadDetected();
+  const mappings = await store.loadMappings();
+  const { kept, purged } = purgeOldDetected(existing, nowMs);
+  const seenRefs = new Set(kept.map((d) => d.reference.toLowerCase()));
+  let added = 0;
+  let duplicates = 0;
+  let rejectedZero = 0;
+  const next = [...kept];
+  for (const transfer of transfers || []) {
+    if (!transfer || transfer.amount <= 0) {
+      rejectedZero += 1;
+      continue;
+    }
+    const refKey = transfer.reference.toLowerCase();
+    if (seenRefs.has(refKey)) {
+      duplicates += 1;
+      continue;
+    }
+    seenRefs.add(refKey);
+    const suggestion = suggestStudentForTransfer(transfer, students, mappings);
+    const studentCycles = suggestion.studentId
+      ? dueCyclesForStudent(cycles, suggestion.studentId)
+      : [];
+    const exactCycle = suggestion.studentId
+      ? findExactDueCycle(transfer, studentCycles)
+      : undefined;
+    next.push({
+      id: refKey,
+      source: transfer.source,
+      amount: transfer.amount,
+      senderName: transfer.senderName,
+      senderNameNormalized: transfer.senderNameNormalized,
+      reference: transfer.reference,
+      transferDateIso: transfer.transferDateIso,
+      ...(transfer.accountLast4 ? { accountLast4: transfer.accountLast4 } : {}),
+      senderId: transfer.senderId,
+      detectedAtMs: nowMs,
+      status: 'pending',
+      ...(suggestion.studentId ? { suggestedStudentId: suggestion.studentId } : {}),
+      confidence: suggestion.confidence,
+      ...(exactCycle ? { matchedCycleId: exactCycle.id } : {}),
+    });
+    added += 1;
+  }
+  await store.saveDetected(next);
+  return { added, duplicates, rejectedZero, purged };
+}
+
+// ---------------------------------------------------------------------------
+// Learned map: learn / correct / delete / clear (§6)
+// ---------------------------------------------------------------------------
+
+/**
+ * Learns (or reinforces) a sender→student link after the teacher confirms
+ * a payment. A correction — confirming a DIFFERENT student for a known
+ * sender — replaces the link and resets the count to 1.
+ */
+export async function learnSenderMapping(
+  store: DetectionStore,
+  transfer: ParsedTransfer,
+  studentId: string,
+  nowMs: number = Date.now()
+): Promise<SenderPaymentMapping> {
+  const mappings = await store.loadMappings();
+  const senderKey = senderKeyForTransfer(transfer);
+  const idx = mappings.findIndex((m) => m.senderKey === senderKey);
+  if (idx >= 0) {
+    const prev = mappings[idx];
+    const corrected = prev.studentId !== studentId;
+    const updated: SenderPaymentMapping = {
+      ...prev,
+      studentId,
+      senderName: transfer.senderName,
+      senderNameNormalized: transfer.senderNameNormalized,
+      ...(transfer.accountLast4 ? { accountLast4: transfer.accountLast4 } : {}),
+      lastSeenAtMs: nowMs,
+      confirmCount: corrected ? 1 : prev.confirmCount + 1,
+      lastAmount: transfer.amount,
+    };
+    mappings[idx] = updated;
+    await store.saveMappings(mappings);
+    return updated;
+  }
+  const created: SenderPaymentMapping = {
+    senderKey,
+    source: transfer.source,
+    senderName: transfer.senderName,
+    senderNameNormalized: transfer.senderNameNormalized,
+    ...(transfer.accountLast4 ? { accountLast4: transfer.accountLast4 } : {}),
+    studentId,
+    firstSeenAtMs: nowMs,
+    lastSeenAtMs: nowMs,
+    confirmCount: 1,
+    lastAmount: transfer.amount,
+  };
+  await store.saveMappings([...mappings, created]);
+  return created;
+}
+
+export async function deleteSenderMapping(
+  store: DetectionStore,
+  senderKey: string
+): Promise<void> {
+  const mappings = await store.loadMappings();
+  await store.saveMappings(mappings.filter((m) => m.senderKey !== senderKey));
+}
+
+/** Kill switch: forgets everything the map ever learned (§6). */
+export async function clearAllSenderMappings(store: DetectionStore): Promise<void> {
+  await store.saveMappings([]);
+}
+
+export async function markDetectedConfirmed(
+  store: DetectionStore,
+  reference: string,
+  confirmedPaymentId?: string
+): Promise<void> {
+  const list = await store.loadDetected();
+  const refKey = reference.toLowerCase();
+  await store.saveDetected(
+    list.map((d) =>
+      d.id === refKey
+        ? { ...d, status: 'confirmed' as const, ...(confirmedPaymentId ? { confirmedPaymentId } : {}) }
+        : d
+    )
+  );
+}
+
+export async function markDetectedDismissed(
+  store: DetectionStore,
+  reference: string
+): Promise<void> {
+  const list = await store.loadDetected();
+  const refKey = reference.toLowerCase();
+  await store.saveDetected(
+    list.map((d) => (d.id === refKey ? { ...d, status: 'dismissed' as const } : d))
+  );
+}
+
+// ---------------------------------------------------------------------------
+// SMS access — plugin abstraction (Capacitor/Android; graceful on web)
+// ---------------------------------------------------------------------------
+
+export interface SmsMessage {
+  sender: string;
+  body: string;
+  receivedAtMs: number;
+}
+
+export interface SmsReader {
+  /** False on web / when the native plugin is unavailable. */
+  isAvailable(): boolean;
+  checkPermission(): Promise<{ granted: boolean }>;
+  /** Requested in context (from the scan button), never at install. */
+  requestPermission(): Promise<{ granted: boolean }>;
+  listMessages(sinceMs: number): Promise<SmsMessage[]>;
+}
+
+const SmsReaderPlugin = registerPlugin<any>('SmsReader');
+
+function parseSmsPermissionResult(res: any): { granted: boolean } {
+  const granted = res?.sms === 'granted' || res?.granted === true;
+  return { granted };
+}
+
+/**
+ * Capacitor SMS reader. On Android it talks to the native SmsReaderPlugin
+ * (android/.../SmsReaderPlugin.java — Telephony SMS inbox, last-N-days
+ * query, whitelisted senders only). On web there is no SMS inbox, so
+ * isAvailable() is false and the UI falls back to manual paste.
+ */
+export const capacitorSmsReader: SmsReader = {
+  isAvailable(): boolean {
+    return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+  },
+  async checkPermission() {
+    if (!this.isAvailable()) return { granted: false };
+    try {
+      return parseSmsPermissionResult(await SmsReaderPlugin.checkPermissions());
+    } catch {
+      return { granted: false };
+    }
+  },
+  async requestPermission() {
+    if (!this.isAvailable()) return { granted: false };
+    try {
+      return parseSmsPermissionResult(await SmsReaderPlugin.requestPermissions());
+    } catch {
+      return { granted: false };
+    }
+  },
+  async listMessages(sinceMs: number) {
+    const res = await SmsReaderPlugin.listMessages({ sinceMs });
+    const messages = Array.isArray(res?.messages) ? res.messages : [];
+    return messages
+      .filter((m: any) => m && typeof m.body === 'string')
+      .map((m: any) => ({
+        sender: String(m.sender || ''),
+        body: m.body,
+        receivedAtMs: Number(m.receivedAtMs || 0),
+      }));
+  },
+};
+
+export interface ScanSummary extends IngestSummary {
+  scanned: number;
+  parsed: number;
+  ignoredSenders: number;
+  permissionGranted: boolean;
+  available: boolean;
+}
+
+/**
+ * Parses ONE message with the InstaPay regex. The sender whitelist is
+ * enforced first: a message from an unknown sender never parses and is
+ * never stored.
+ */
+export function parseTransferMessage(
+  sender: string,
+  body: string,
+  receivedAtMs: number = Date.now()
+): ParsedTransfer | null {
+  if (!isKnownInstaPaySender(sender)) return null;
+  const result = parseInstaPaySms(sender, body, receivedAtMs);
+  return result.ok ? result.transfer : null;
+}
+
+/**
+ * Manual scan (Phase 1): last 7 days, whitelisted InstaPay senders only.
+ * Requests the SMS permission in context when needed; never at install.
+ */
+export async function scanTransferMessages(
+  reader: SmsReader,
+  store: DetectionStore,
+  students: Student[],
+  cycles: DuePaymentCycle[],
+  opts?: { nowMs?: number; daysBack?: number }
+): Promise<ScanSummary> {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const daysBack = opts?.daysBack ?? SCAN_WINDOW_DAYS;
+  if (!reader.isAvailable()) {
+    return {
+      scanned: 0, parsed: 0, ignoredSenders: 0,
+      added: 0, duplicates: 0, rejectedZero: 0, purged: 0,
+      permissionGranted: false, available: false,
+    };
+  }
+  let permission = await reader.checkPermission();
+  if (!permission.granted) permission = await reader.requestPermission();
+  if (!permission.granted) {
+    return {
+      scanned: 0, parsed: 0, ignoredSenders: 0,
+      added: 0, duplicates: 0, rejectedZero: 0, purged: 0,
+      permissionGranted: false, available: true,
+    };
+  }
+  const sinceMs = nowMs - daysBack * 24 * 60 * 60 * 1000;
+  const messages = await reader.listMessages(sinceMs);
+  let ignoredSenders = 0;
+  const parsed: ParsedTransfer[] = [];
+  for (const msg of messages) {
+    if (!isKnownInstaPaySender(msg.sender)) {
+      ignoredSenders += 1;
+      continue;
+    }
+    const transfer = parseTransferMessage(msg.sender, msg.body, msg.receivedAtMs);
+    if (transfer) parsed.push(transfer);
+  }
+  const ingest = await ingestParsedTransfers(store, parsed, students, cycles, nowMs);
+  return {
+    scanned: messages.length,
+    parsed: parsed.length,
+    ignoredSenders,
+    ...ingest,
+    permissionGranted: true,
+    available: true,
+  };
+}
+
+/**
+ * Web fallback: paste one SMS text manually (also the testing path).
+ * `senderId` defaults to InstaPay; the parser enforces the sender
+ * whitelist, so a pasted text from an unknown sender is rejected.
+ */
+export function parsePastedSmsText(
+  text: string,
+  senderId: string = 'InstaPay',
+  receivedAtMs: number = Date.now()
+): { ok: true; transfer: ParsedTransfer } | { ok: false; reason: string } {
+  const result = parseInstaPaySms(senderId, text, receivedAtMs);
+  if (result.ok) return { ok: true, transfer: result.transfer };
+  // Cast: discriminant narrowing on `ok` does not work under this
+  // tsconfig (strictNullChecks off), so read the failure reason directly.
+  return { ok: false, reason: (result as { reason: string }).reason };
+}
