@@ -377,6 +377,43 @@ function normalizeTimeStr(timeStr: string): string {
 }
 
 /**
+ * In-app AI import (2026-12-11): match generated groups against the
+ * teacher's EXISTING groups so "add students to group X" does not create a
+ * duplicate group. Matching is by normalized name only (trimmed, collapsed
+ * whitespace, case-insensitive) — the teacher still reviews the preview
+ * before confirming, so a missed match is visible and harmless (it creates
+ * a new group, the old behaviour). Returns the parsed groups annotated
+ * with the matched existing group id, or null when there is no match.
+ */
+export function normalizeGroupNameForMatch(name: string): string {
+  return String(name || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export interface ImportGroupMatch {
+  parsedGroup: ParsedGroupWithStudents;
+  /** Id of the existing group with the same normalized name, or null. */
+  existingGroupId: string | null;
+}
+
+export function matchImportGroupsToExisting(
+  parsedGroups: ParsedGroupWithStudents[],
+  existingGroups: Array<{ id: string; name: string }>
+): ImportGroupMatch[] {
+  const byName = new Map<string, string>();
+  for (const g of existingGroups || []) {
+    const key = normalizeGroupNameForMatch(g.name);
+    if (key && !byName.has(key)) byName.set(key, g.id);
+  }
+  return (parsedGroups || []).map((parsedGroup) => ({
+    parsedGroup,
+    existingGroupId: byName.get(normalizeGroupNameForMatch(parsedGroup.group.name)) || null
+  }));
+}
+
+/**
  * Parses an individual group block containing [GROUP], [SCHEDULE], and [STUDENTS]
  */
 function parseIndividualGroupBlock(

@@ -34,7 +34,8 @@ import {
   type GenerativeModel
 } from 'firebase/ai';
 import type { LernstudioDifficulty, LernstudioLevel, LernstudioSet, LernstudioSetKind } from '../types/lernstudio';
-import { validateAndParseLernstudioJson } from '../shared/lernstudioAiUtils';
+import { clampLernstudioLevel, validateAndParseLernstudioJson } from '../shared/lernstudioAiUtils';
+import { AI_PROMPT_TEMPLATE_AR } from '../utils/aiImportParser';
 import { normalizeLernstudioSet, stripHeavyGrammarMediaForSync } from '../shared/grammarEngine';
 
 // ---------------------------------------------------------------------------
@@ -269,7 +270,7 @@ const LERNSTUDIO_SET_RESPONSE_SCHEMA = Schema.object({
   properties: {
     title: Schema.string({ description: 'Lesson/set title, preferably German' }),
     topic: Schema.string({ description: 'Lesson topic in German or Arabic' }),
-    level: Schema.enumString({ enum: ['A1', 'A2', 'B1', 'B2', 'C1'] }),
+    level: Schema.enumString({ enum: ['A1', 'A2'] }),
     difficulty: Schema.enumString({ enum: ['easy', 'medium', 'hard'] }),
     setKind: Schema.enumString({ enum: ['vocab', 'verb_group', 'grammar', 'mixed'] }),
     items: Schema.array({
@@ -353,6 +354,155 @@ export function getAiModel(modelId: string = resolveAiLogicModelId()): Generativ
       responseSchema: LERNSTUDIO_SET_RESPONSE_SCHEMA
     }
   });
+}
+
+/**
+ * Returns a plain-text GenerativeModel backed by Firebase AI Logic (same
+ * free-tier Gemini Developer API backend, same Flash-Lite model, no API key).
+ * Unlike getAiModel() above this one carries NO JSON response schema — it is
+ * for short free-text composition (Grain summary composer, AI import text),
+ * where the caller parses/validates the text itself.
+ */
+export function getAiTextModel(modelId: string = resolveAiLogicModelId()): GenerativeModel {
+  ensureAppCheck();
+  const ai = getAI(getApp(), {
+    backend: new GoogleAIBackend(),
+    useLimitedUseAppCheckTokens: true
+  });
+  return getGenerativeModel(ai, {
+    model: modelId,
+    generationConfig: {
+      responseMimeType: 'text/plain',
+      maxOutputTokens: 8192
+    }
+  });
+}
+
+const AI_TEXT_TIMEOUT_MS = 60_000;
+
+export type AiTextModelLike = {
+  // `any` on purpose: the real GenerativeModel takes a narrower request
+  // type, and test mocks take a plain object — both must be assignable.
+  generateContent: (parts: any) => Promise<{ response: { text: () => string } }>;
+};
+
+async function callTextModelOnce(
+  model: AiTextModelLike,
+  prompt: string,
+  timeoutMs: number = AI_TEXT_TIMEOUT_MS
+): Promise<string> {
+  recordAiExtractionRequest();
+  const result = await withTimeout(model.generateContent([{ text: prompt }]), timeoutMs);
+  return result.response.text();
+}
+
+function mapAiTextError(err: unknown): unknown {
+  const kind = classifyAiLogicError(err);
+  if (kind === 'quota') return new AiLogicQuotaError();
+  if (kind === 'appcheck') return new AiLogicAppCheckError();
+  if (err instanceof AiLogicTimeoutError) return err;
+  return err;
+}
+
+/**
+ * One free-tier text generation call through Firebase AI Logic.
+ *
+ * - Exactly ONE generateContent call (one unit of free quota).
+ * - On a model-not-found (404) error with the primary model, retries ONCE
+ *   with the fallback model. 429/403/timeout are never retried — they are
+ *   surfaced as typed errors so the caller can fall back honestly.
+ * - The caller owns the prompt AND the validation of the returned text:
+ *   this function never trusts model output by itself.
+ */
+export async function generateAiText(
+  prompt: string,
+  opts: { model?: AiTextModelLike; timeoutMs?: number } = {}
+): Promise<string> {
+  if (!prompt || !prompt.trim()) {
+    throw new AiLogicParseError();
+  }
+  const primaryModel = opts.model ?? getAiTextModel(resolveAiLogicModelId());
+  try {
+    const text = await callTextModelOnce(primaryModel, prompt, opts.timeoutMs);
+    if (!text || !text.trim()) throw new AiLogicParseError();
+    return text.trim();
+  } catch (err) {
+    const kind = classifyAiLogicError(err);
+    if (kind === 'not-found' && !opts.model) {
+      const fallbackModel = getAiTextModel(AI_LOGIC_FALLBACK_MODEL);
+      try {
+        const text = await callTextModelOnce(fallbackModel, prompt, opts.timeoutMs);
+        if (!text || !text.trim()) throw new AiLogicParseError();
+        return text.trim();
+      } catch (fallbackErr) {
+        throw mapAiTextError(fallbackErr);
+      }
+    }
+    throw mapAiTextError(err);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// In-app AI import text — add-student / add-group inside the program (2026-12-11)
+// ---------------------------------------------------------------------------
+
+/**
+ * Prompt wrapper for in-app student/group creation. The full external-AI
+ * rules (AI_PROMPT_TEMPLATE_AR) are reused verbatim — the in-app model gets
+ * exactly the same format contract as the external AI the teacher used to
+ * copy/paste. The wrapper adds the one rule that matters most here:
+ * NEVER invent data. Any required field the teacher did not provide must
+ * come back as [MISSING_INFORMATION] (which parseAiImportText already
+ * rejects with an Arabic error) — never a guessed price, phone, name or link.
+ */
+export function buildAiImportPrompt(teacherNotes: string): string {
+  return [
+    'أنت داخل تطبيق المعلم نفسه. المعلم كتب الوصف التالي (قد يكون مختصراً وبالعربية):',
+    '---',
+    teacherNotes.trim(),
+    '---',
+    'حوّل الوصف أعلاه إلى كود استيراد واحد فقط، باتباع قواعد التنسيق التالية حرفياً:',
+    AI_PROMPT_TEMPLATE_AR,
+    '',
+    'قواعد صارمة إضافية لهذه المهمة (تتجاوز أي تعارض):',
+    '1. لا تخترع أي بيانات أبداً: لا سعر حصة، لا مبلغ باقة، لا رقم هاتف، لا اسم طالب، لا رابط زووم أو واتساب لم يذكره المعلم صراحةً في الوصف.',
+    '2. أي حقل مطلوب غير موجود في الوصف اكتب مكانه [MISSING_INFORMATION] حرفياً (مثال: lesson_price=[MISSING_INFORMATION]) ولا تضع رقماً أو قيمة من عندك.',
+    '3. إذا كان الوصف يضيف طالباً أو أكثر إلى مجموعة موجودة بالفعل، اكتب اسم المجموعة كما ذكره المعلم بالضبط حتى يطابقها النظام مع المجموعة الموجودة بدل إنشاء مجموعة مكررة.',
+    '4. أخرج كود الاستيراد فقط داخل ``` — بدون أي شرح أو اعتذار أو أسئلة قبله أو بعده.'
+  ].join('\n');
+}
+
+/** Strip markdown fences the model may wrap around the import block. */
+export function stripAiImportFences(text: string): string {
+  return String(text || '')
+    .replace(/^```[a-zA-Z]*\s*$/gm, '')
+    .replace(/```$/gm, '')
+    .trim();
+}
+
+/**
+ * Generate the structured [GROUP]/[SCHEDULE]/[STUDENTS] import block from
+ * the teacher's free-form description, using the in-app free-tier Gemini
+ * call. Returns the raw block text ONLY — nothing is created here. The
+ * caller feeds it through parseAiImportText + the teacher's preview +
+ * confirm, exactly like the pasted external-AI text. On quota / App Check /
+ * not-configured / timeout the typed error surfaces so the modal can offer
+ * the manual paste tab instead — never a silent failure, never a guessed
+ * import.
+ */
+export async function generateAiImportText(
+  teacherNotes: string,
+  opts: { model?: AiTextModelLike } = {}
+): Promise<string> {
+  if (!teacherNotes || !teacherNotes.trim()) {
+    throw new AiLogicParseError();
+  }
+  const raw = await generateAiText(buildAiImportPrompt(teacherNotes), opts);
+  const clean = stripAiImportFences(raw);
+  if (!clean || !clean.toUpperCase().includes('[GROUP]')) {
+    throw new AiLogicParseError();
+  }
+  return clean;
 }
 
 // ---------------------------------------------------------------------------
@@ -571,7 +721,10 @@ export async function extractLernstudioSetFromImages(
       id: `set_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       title: parsed.data.title || context.title || 'مجموعة مستخرجة من الصور',
       topic: parsed.data.topic || context.topic || parsed.data.title || context.title || 'ألماني',
-      level: parsed.data.level || context.level || 'A1',
+      // Max level A2 (kids' program): the model may still answer B1+ —
+      // clamp it down here, exactly like the pasted-JSON validator does.
+      // The response schema already asks for A1/A2 only; this is the guard.
+      level: clampLernstudioLevel(parsed.data.level || context.level || 'A1'),
       // Book/stage inferred by the model (or the validator default 'general').
       series: parsed.data.series || 'general',
       edition: parsed.data.edition,

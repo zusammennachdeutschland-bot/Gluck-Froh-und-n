@@ -46,6 +46,10 @@ import {
 } from './zoomService';
 import { LernstudioSet, LernstudioItem, GrammarExercise } from '../types/lernstudio';
 import { normalizeLernstudioSet } from '../shared/grammarEngine';
+import {
+  composeGrainSummary,
+  type GrainComposerGenerateText
+} from './grainSummaryComposer';
 import { auth } from '../shared/firebaseCloudSync';
 import { isAndroidNativePlatform } from '../shared/googleCredentialAuthPlugin';
 import {
@@ -6777,6 +6781,15 @@ export async function generateEducationalDraftForRecording(
     lesson?: Lesson;
     students?: Student[];
     includeTranscriptAnalysis?: boolean;
+    /**
+     * Compose the short free Grain summary (title + Arabic sentences +
+     * homework) into draft.composedSummary. Default true. The composer
+     * never blocks draft generation: any failure leaves composedSummary
+     * null and the caller keeps title-only.
+     */
+    composeSummary?: boolean;
+    /** Injected text generator (tests); defaults to the AI Logic call. */
+    generateText?: GrainComposerGenerateText;
   }
 ): Promise<{
   success: boolean;
@@ -6958,11 +6971,75 @@ export async function generateEducationalDraftForRecording(
     studentFollowUps
   };
 
+  // FREE Grain summary composer (2026-12-11): when the draft is backed by
+  // a real AI summary / transcript, compose title + 2–3 Arabic sentences +
+  // homework into draft.composedSummary (AI first, deterministic fallback).
+  // Cached per recording + summary hash — the picker retries this draft
+  // every 2 minutes, and each retry must NOT spend another free AI call.
+  // Any failure leaves composedSummary null; the draft itself still returns
+  // and the caller keeps the title-only behaviour. Never throws.
+  if (options?.composeSummary !== false && isDraftSummaryReady(draft, recording.title)) {
+    try {
+      const summaryKey = `${recording.id}::${hashGrainSummarySource(rawAiSummary || transcriptText)}`;
+      const cached = composedSummaryCache.get(summaryKey);
+      if (cached !== undefined) {
+        draft.composedSummary = cached.summary;
+        draft.composedSummarySource = cached.source;
+      } else {
+        const explicitHomework = homeworkSuggestions.find(
+          (h) => h.assignmentKind === 'explicitly_assigned_in_lesson'
+        );
+        const { summary, source } = await composeGrainSummary(
+          {
+            title: recording.title,
+            aiSummary: rawAiSummary || undefined,
+            transcriptExcerpt: rawAiSummary ? undefined : transcriptText.slice(0, 4000) || undefined,
+            vocabulary: Array.from(vocabMap.values())
+              .map((v) => `${v.article ? `${v.article} ` : ''}${v.german}`.trim())
+              .filter(Boolean),
+            grammarTopics: grammarSuggestions.map((g) => g.topic),
+            explicitHomework: explicitHomework?.description || null
+          },
+          { generateText: options?.generateText }
+        );
+        draft.composedSummary = summary;
+        draft.composedSummarySource = source;
+        if (composedSummaryCache.size >= 20) {
+          const oldest = composedSummaryCache.keys().next().value;
+          if (oldest !== undefined) composedSummaryCache.delete(oldest);
+        }
+        composedSummaryCache.set(summaryKey, { summary, source });
+      }
+    } catch {
+      draft.composedSummary = null;
+      draft.composedSummarySource = null;
+    }
+  } else {
+    draft.composedSummary = null;
+    draft.composedSummarySource = null;
+  }
+
   return {
     success: true,
     draft
   };
 }
+
+/** Tiny non-cryptographic hash for the composed-summary cache key. */
+function hashGrainSummarySource(text: string): string {
+  let hash = 5381;
+  const s = String(text || '');
+  for (let i = 0; i < s.length; i++) {
+    hash = ((hash << 5) + hash + s.charCodeAt(i)) | 0;
+  }
+  return `${s.length}:${hash}`;
+}
+
+/** Cache of composed summaries by recording + summary hash (max 20). */
+const composedSummaryCache = new Map<
+  string,
+  { summary: import('../types').GrainComposedSummary | null; source: 'ai' | 'deterministic' | null }
+>();
 
 /**
  * Is a generated educational draft backed by real lesson content, or only by

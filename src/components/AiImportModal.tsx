@@ -1,19 +1,29 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { 
-  parseAiImportText, 
-  SAMPLE_IMPORT_TEMPLATE, 
+import {
+  parseAiImportText,
+  matchImportGroupsToExisting,
+  SAMPLE_IMPORT_TEMPLATE,
   SAMPLE_MULTI_GROUP_TEMPLATE,
-  SAMPLE_MULTI_SCHEDULE_TEMPLATE, 
-  AI_PROMPT_TEMPLATE_AR, 
-  AI_PROMPT_TEMPLATE_EN, 
-  AiImportResult 
+  SAMPLE_MULTI_SCHEDULE_TEMPLATE,
+  AI_PROMPT_TEMPLATE_AR,
+  AI_PROMPT_TEMPLATE_EN,
+  AiImportResult
 } from '../utils/aiImportParser';
+import {
+  AI_APPCHECK_AR,
+  AI_NOT_CONFIGURED_AR,
+  AI_QUOTA_AR,
+  generateAiImportText,
+  isAiLogicAppCheckError,
+  isAiLogicNotConfiguredError,
+  isAiLogicQuotaError
+} from '../services/aiLogicService';
 import { formatGroupScheduleDisplay } from '../utils/scheduleUtils';
-import { 
-  Bot, Sparkles, Copy, Check, CheckCircle2, AlertTriangle, X, 
+import {
+  Bot, Sparkles, Copy, Check, CheckCircle2, AlertTriangle, X,
   Users, Calendar, Clock, DollarSign, ArrowRight, ShieldCheck, FileText, ChevronRight, MessageSquareCode,
-  AtSign, Phone, Layers, ExternalLink, MapPin, Video, MessageCircle, Smartphone, UserPlus
+  AtSign, Phone, Layers, ExternalLink, MapPin, Video, MessageCircle, Smartphone, UserPlus, Loader2, ClipboardPaste
 } from 'lucide-react';
 import { isWhatsAppUsername, formatContactDisplay } from '../utils/phoneUtils';
 import { Group, Student } from '../types';
@@ -33,7 +43,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
   onClose,
   onSelectGroup
 }) => {
-  const { addGroup, addStudent, generateGroupScheduleLessons, triggerToast, t, language, _t } = useApp();
+  const { groups, addGroup, addStudent, generateGroupScheduleLessons, triggerToast, t, language, _t } = useApp();
 
   const [importText, setImportText] = useState<string>('');
   const [copied, setCopied] = useState<string | null>(null);
@@ -41,6 +51,13 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
   const [importedStudents, setImportedStudents] = useState<Student[]>([]);
   const [importedCount, setImportedCount] = useState<number>(0);
   const [isSuccess, setIsSuccess] = useState<boolean>(false);
+  // In-app AI (2026-12-11): generate the import block inside the program
+  // with the free-tier Gemini call instead of copying a prompt to an
+  // external AI. 'paste' keeps the original external-AI flow.
+  const [importMode, setImportMode] = useState<'paste' | 'in_app'>('paste');
+  const [aiDescription, setAiDescription] = useState<string>('');
+  const [isGeneratingAiImport, setIsGeneratingAiImport] = useState(false);
+  const [aiImportError, setAiImportError] = useState<string | null>(null);
   const [contactsSummary, setContactsSummary] = useState<{
     missingCount: number;
     needsUpdateCount: number;
@@ -59,6 +76,49 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
     setTimeout(() => setCopied(null), 2000);
   };
 
+  // In-app AI generation (2026-12-11): one free-tier Gemini call turns the
+  // teacher's Arabic description into the structured import block, which
+  // lands in the same editable textarea below — the existing parse +
+  // preview + confirm flow takes over from there. Nothing is created by
+  // this step; the teacher reviews and confirms first. On quota / App
+  // Check / not-configured the typed Arabic error shows with a one-tap
+  // switch to the manual paste tab (prompt auto-copied).
+  const handleGenerateAiImport = async () => {
+    if (!aiDescription.trim() || isGeneratingAiImport) return;
+    setIsGeneratingAiImport(true);
+    setAiImportError(null);
+    try {
+      const text = await generateAiImportText(aiDescription);
+      setImportText(text);
+    } catch (err: any) {
+      if (isAiLogicQuotaError(err)) {
+        setAiImportError(AI_QUOTA_AR);
+      } else if (isAiLogicAppCheckError(err)) {
+        setAiImportError(AI_APPCHECK_AR);
+      } else if (isAiLogicNotConfiguredError(err)) {
+        setAiImportError(AI_NOT_CONFIGURED_AR);
+      } else {
+        setAiImportError(
+          err?.message ||
+            (language === 'ar'
+              ? 'تعذّر التوليد التلقائي — حاول مرة أخرى أو استخدم لصق الكود اليدوي.'
+              : 'Automatic generation failed — try again or use manual code paste.')
+        );
+      }
+    } finally {
+      setIsGeneratingAiImport(false);
+    }
+  };
+
+  const handleAiImportFallbackToPaste = async () => {
+    try {
+      await navigator.clipboard.writeText(language === 'ar' ? AI_PROMPT_TEMPLATE_AR : AI_PROMPT_TEMPLATE_EN);
+    } catch {
+      // Clipboard unavailable; the paste tab still shows the prompt buttons.
+    }
+    setImportMode('paste');
+  };
+
   const handleConfirmImport = () => {
     if (!parseResult.isValid || parseResult.groups.length === 0) return;
 
@@ -66,8 +126,17 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
     const createdAllStudents: Student[] = [];
     let totalStudentsAdded = 0;
 
+    // In-app AI / paste alike: a generated group whose name matches an
+    // existing group adds its students to THAT group instead of creating
+    // a duplicate group (e.g. "add Ahmed to the Friday 9 group").
+    const groupMatches = matchImportGroupsToExisting(parseResult.groups, groups || []);
+
     parseResult.groups.forEach((groupItem, gIdx) => {
       const { group, students } = groupItem;
+      const matchedExistingId = groupMatches[gIdx]?.existingGroupId || null;
+      const matchedExisting = matchedExistingId
+        ? (groups || []).find((g) => g.id === matchedExistingId)
+        : undefined;
 
       // Determine session count and package prices based on payment_type and lesson_price
       let sessionCount = 4;
@@ -99,25 +168,32 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
       const selectedPaymentCycle = group.payment_type === 'per_lesson' ? 'per_lesson' : 'monthly';
       const color = GROUP_PALETTE[gIdx % GROUP_PALETTE.length];
 
-      // 1. Create Group
-      const newGroup = addGroup({
-        name: group.name,
-        grade: group.grade,
-        type: group.type,
-        scheduleRecurrence: group.recurrence || 'weekly',
-        scheduleDays: group.days,
-        scheduleTime: group.time,
-        schedules: group.schedules,
-        scheduleDayTimes: group.dayTimes,
-        paymentCycle: selectedPaymentCycle,
-        sessionCount,
-        monthlyPackagePrice,
-        pricePerSession,
-        zoomLink: group.type === 'online' ? (group.zoom_link || '') : undefined,
-        address: group.type === 'offline' ? (group.address || '') : undefined,
-        whatsAppGroupLink: group.whatsapp_link || '',
-        color
-      }, { silent: true });
+      // 1. Create Group — or reuse the matched existing group (its pricing
+      // and schedule stand; the generated block's prices are ignored then,
+      // so no invented price can ever land on an existing group).
+      let newGroup: Group;
+      if (matchedExisting) {
+        newGroup = matchedExisting;
+      } else {
+        newGroup = addGroup({
+          name: group.name,
+          grade: group.grade,
+          type: group.type,
+          scheduleRecurrence: group.recurrence || 'weekly',
+          scheduleDays: group.days,
+          scheduleTime: group.time,
+          schedules: group.schedules,
+          scheduleDayTimes: group.dayTimes,
+          paymentCycle: selectedPaymentCycle,
+          sessionCount,
+          monthlyPackagePrice,
+          pricePerSession,
+          zoomLink: group.type === 'online' ? (group.zoom_link || '') : undefined,
+          address: group.type === 'offline' ? (group.address || '') : undefined,
+          whatsAppGroupLink: group.whatsapp_link || '',
+          color
+        }, { silent: true });
+      }
 
       createdGroups.push(newGroup);
 
@@ -167,9 +243,12 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
       }
 
       // 3. Auto-generate schedule lessons with independent day times (52 weeks rolling)
-      setTimeout(() => {
-        generateGroupScheduleLessons(newGroup.id, group.days, group.time, 52, group.dayTimes, newGroup);
-      }, 250 + gIdx * 100);
+      // Skipped for a matched existing group — it already has its schedule.
+      if (!matchedExisting) {
+        setTimeout(() => {
+          generateGroupScheduleLessons(newGroup.id, group.days, group.time, 52, group.dayTimes, newGroup);
+        }, 250 + gIdx * 100);
+      }
     });
 
     setImportedGroups(createdGroups);
@@ -189,6 +268,8 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
 
   const handleReset = () => {
     setImportText('');
+    setAiDescription('');
+    setAiImportError(null);
     setIsSuccess(false);
     setImportedGroups([]);
     setImportedStudents([]);
@@ -452,6 +533,112 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
                     : 'Paste code for a single group or multiple consecutive groups ([GROUP] -> [SCHEDULE] -> [STUDENTS]). The system parses and registers all groups and rosters simultaneously.'}
                 </p>
               </div>
+
+              {/* In-app AI vs paste mode — icons + short labels, like the rest of the teacher UI */}
+              <div className="flex items-center gap-1.5 bg-surface-hover border border-surface-border rounded-xl p-1">
+                <button
+                  type="button"
+                  onClick={() => setImportMode('paste')}
+                  className={`flex-1 px-3 py-2 rounded-lg text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                    importMode === 'paste'
+                      ? 'bg-primary text-white shadow-xs'
+                      : 'text-text-muted hover:text-text-main'
+                  }`}
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  <span>{language === 'ar' ? 'لصق كود من ذكاء خارجي' : 'Paste code from external AI'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImportMode('in_app')}
+                  className={`flex-1 px-3 py-2 rounded-lg text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                    importMode === 'in_app'
+                      ? 'bg-primary text-white shadow-xs'
+                      : 'text-text-muted hover:text-text-main'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{language === 'ar' ? 'ذكاء اصطناعي داخل البرنامج' : 'AI inside the app'}</span>
+                </button>
+              </div>
+
+              {/* In-app AI: describe the group/students in Arabic, generate the
+                  import block with the free-tier Gemini call, review it below
+                  in the same editable textarea before confirming. */}
+              {importMode === 'in_app' && (
+                <div className="p-3.5 bg-primary/5 border border-primary/20 rounded-xl space-y-2.5">
+                  <h4 className="text-xs font-black text-text-main flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-primary" />
+                    <span>
+                      {language === 'ar'
+                        ? 'اكتب وصف المجموعة والطلاب — والبرنامج يجهّز كود الاستيراد'
+                        : 'Describe the group and students — the app prepares the import code'}
+                    </span>
+                  </h4>
+                  <p className="text-[11px] text-text-muted leading-relaxed">
+                    {language === 'ar'
+                      ? 'مثال: مجموعة الجمعة 9 صباحاً أونلاين، جريد 5، سعر الحصة 100 جنيه، كل 4 حصص، الطلاب: آدم أحمد 01001234567، سيف محمد 01112345678. لو بتضيف طالباً لمجموعة موجودة اكتب اسمها كما هو. لا تكتب سعراً إلا إذا كنت متأكداً منه — البرنامج لا يخترع أسعاراً أبداً.'
+                      : 'Example: Friday 9:00 online group, Grade 5, 100 EGP per lesson, every 4 lessons, students: Adam Ahmed 01001234567. To add a student to an existing group, write its name exactly as it is. Never write a price unless you are sure of it — the app never invents prices.'}
+                  </p>
+                  <textarea
+                    value={aiDescription}
+                    onChange={(e) => setAiDescription(e.target.value)}
+                    rows={4}
+                    placeholder={
+                      language === 'ar'
+                        ? 'مجموعة الجمعة 9 صباحاً أونلاين، جريد 5، سعر الحصة 100، كل 4 حصص، الطلاب: آدم أحمد 01001234567...'
+                        : 'Friday 9:00 online group, Grade 5, 100 per lesson, every 4 lessons, students: Adam Ahmed 01001234567...'
+                    }
+                    className="w-full bg-surface border border-surface-border rounded-xl p-3 text-xs text-text-main focus:outline-none focus:ring-2 focus:ring-primary transition-all resize-y"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleGenerateAiImport}
+                    disabled={!aiDescription.trim() || isGeneratingAiImport}
+                    className="w-full py-2.5 px-4 bg-primary hover:bg-primary-hover disabled:opacity-50 text-white rounded-xl text-xs font-black shadow-xs transition-all cursor-pointer flex items-center justify-center gap-2"
+                  >
+                    {isGeneratingAiImport ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-4 h-4" />
+                    )}
+                    <span>
+                      {isGeneratingAiImport
+                        ? language === 'ar'
+                          ? 'جارٍ تجهيز كود الاستيراد...'
+                          : 'Generating import code...'
+                        : language === 'ar'
+                        ? 'توليد كود الاستيراد'
+                        : 'Generate import code'}
+                    </span>
+                  </button>
+                  <p className="text-[11px] text-text-muted leading-relaxed">
+                    {language === 'ar'
+                      ? 'بعد التوليد راجع الكود تحت وعدّله قبل الحفظ — لا يتم إنشاء أي مجموعة أو طالب إلا بعد تأكيدك. ولو كان اسم المجموعة مطابقاً لمجموعة موجودة، سيُضاف الطلاب إليها بدل إنشاء مجموعة مكررة.'
+                      : 'After generation, review and edit the code below before saving — no group or student is created until you confirm. If the group name matches an existing group, the students join it instead of creating a duplicate.'}
+                  </p>
+                  {aiImportError && (
+                    <div className="p-3 bg-red-500/10 border border-red-500/30 text-red-700 dark:text-red-300 rounded-xl text-xs space-y-2">
+                      <div className="flex items-start gap-2 font-bold">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{aiImportError}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleAiImportFallbackToPaste}
+                        className="px-3 py-1.5 rounded-lg bg-primary text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <ClipboardPaste className="w-3 h-3" />
+                        <span>
+                          {language === 'ar'
+                            ? 'تم نسخ البرومبت — انتقل للصق الكود ←'
+                            : 'Prompt copied — go to Paste Code →'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Textarea Input */}
               <div className="space-y-1.5">

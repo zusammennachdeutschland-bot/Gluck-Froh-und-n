@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { storage } from '../services/storageService';
-import { Lesson, Student, AttendanceStatus, HomeworkStatus, PaymentStatus, LessonReport, StudentSessionPerformance, GrainLessonMetadata } from '../types';
+import { Lesson, Student, AttendanceStatus, HomeworkStatus, PaymentStatus, LessonReport, StudentSessionPerformance, GrainLessonMetadata, GrainComposedSummary } from '../types';
 import { 
   X, Video, MapPin, Send, Phone, CheckCircle2, Check,
   Clock, AlertCircle, Award, DollarSign, ExternalLink, Navigation,
@@ -38,6 +38,8 @@ import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
 import { detectMeetingLinkPlatform } from '../utils/groupPlatformUtils';
 import { isGrainRecordingUrl, isPlaceholderGrainRecordingUrl, cleanGrainTitleLine, isGrainContentDump } from '../services/grainService';
+import { formatComposedSummaryForReport } from '../services/grainSummaryComposer';
+import { mergeGrainSummaryIntoExplanation } from '../utils/grainSummaryInsert';
 import { inAppToast } from '../shared/inAppDialog';
 
 // F-P1-1 / F-P1-2 — absent students are NEVER paid. Single source of truth
@@ -1401,6 +1403,20 @@ export const LessonControlModal: React.FC = () => {
     updateLesson(selectedLesson.id, patch);
   };
 
+  // FREE Grain summary composer (2026-12-11): one-tap apply of the composed
+  // summary (title + 2–3 Arabic sentences + homework) into the report.
+  // Merges into "ما تم شرحه" without overwriting teacher text (double-tap
+  // is a no-op via mergeGrainSummaryIntoExplanation) and fills the homework
+  // field ONLY when it is still empty — the teacher confirms by saving.
+  const handleApplyComposedSummary = (composed: GrainComposedSummary) => {
+    const formatted = formatComposedSummaryForReport(composed);
+    if (!formatted.trim()) return;
+    setLessonWhatWasTaught((prev) => mergeGrainSummaryIntoExplanation(prev, formatted).text);
+    if (composed.homeworkAr?.trim() && !lessonNextHomework.trim()) {
+      setLessonNextHomework(composed.homeworkAr.trim());
+    }
+  };
+
   // Report quick-insert presets: the lesson title used to fill the
   // "(عنوان الدرس)" placeholder — the title picked in the Grain title picker
   // first, then the first line of "ما تم شرحه", then the scheduled lesson title.
@@ -2112,6 +2128,7 @@ export const LessonControlModal: React.FC = () => {
                           students={students}
                           grainMeta={lessonGrainMeta}
                           onApplyTitle={handleApplyApprovedEducationalSummary}
+                          onApplyComposedSummary={handleApplyComposedSummary}
                           onUpdateLesson={(lessonId, patch) => updateLesson(lessonId, patch)}
                           onRecordingLinkFound={({ recordingLink, recordingLink2 }) => {
                             if (recordingLink) setLessonRecordingLink(recordingLink);

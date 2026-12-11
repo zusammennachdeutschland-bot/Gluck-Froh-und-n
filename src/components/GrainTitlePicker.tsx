@@ -6,6 +6,7 @@ import {
   Student,
   GrainLessonMetadata,
   GrainEducationalDraft,
+  GrainComposedSummary,
   GrainDiscoveredRecording
 } from '../types';
 import {
@@ -68,6 +69,13 @@ interface GrainTitlePickerProps {
   grainMeta?: GrainLessonMetadata;
   onApplyTitle: (params: { summaryTextAr: string; updatedGrainMeta: GrainLessonMetadata; previousSummaryTextAr?: string }) => void;
   onUpdateLesson?: (lessonId: string, patch: Partial<Lesson>) => void;
+  /**
+   * FREE Grain summary composer (2026-12-11): one-tap apply of the composed
+   * summary (title + 2–3 Arabic sentences + homework) into the report.
+   * The teacher taps to apply — nothing is written automatically. Optional
+   * so older callers keep working; without it the composed card is hidden.
+   */
+  onApplyComposedSummary?: (composed: GrainComposedSummary) => void;
   // Called when the matched Grain recording is found, with the recording
   // URL(s) to write into the report's link field automatically. The modal
   // owns the field value; the picker only reports the URLs.
@@ -100,6 +108,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   students,
   grainMeta,
   onApplyTitle,
+  onApplyComposedSummary,
   onUpdateLesson,
   onRecordingLinkFound,
   currentRecordingLink,
@@ -111,6 +120,10 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [draft, setDraft] = useState<GrainEducationalDraft | null>(null);
   const [appliedTitle, setAppliedTitle] = useState<string | null>(null);
+  // Key of the composed summary already applied to this report
+  // ("{recordingId}:{generatedAt}") — re-tapping after a successful apply
+  // is a no-op; a fresh draft (new recording/summary) gets a fresh key.
+  const [appliedComposedKey, setAppliedComposedKey] = useState<string | null>(null);
   // Real topic from the sync's structured extraction (transcript / AI notes),
   // offered as a title while Grain's AI summary is still pending.
   const [fallbackThema, setFallbackThema] = useState<string | null>(null);
@@ -543,6 +556,24 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
     }
   };
 
+  // FREE Grain summary composer (2026-12-11): one-tap apply of the composed
+  // summary into the report. The modal merges it into "ما تم شرحه" (never
+  // overwriting teacher text) and fills the homework field only when it is
+  // still empty. Re-tapping the same draft is a no-op.
+  const composed = draft?.composedSummary ?? null;
+  const composedKey = composed && draft ? `${draft.recordingId}:${draft.generatedAt}` : null;
+  const composedApplied = Boolean(composedKey && appliedComposedKey === composedKey);
+  const handleApplyComposed = () => {
+    if (!composed || !composedKey || composedApplied || !onApplyComposedSummary) return;
+    onApplyComposedSummary(composed);
+    setAppliedComposedKey(composedKey);
+    if (triggerToast) {
+      triggerToast(
+        _t('تمت إضافة ملخص Grain إلى التقرير ✓', 'Grain summary added to the report ✓')
+      );
+    }
+  };
+
   // Auto-apply the top option as soon as it is recognized — no manual
   // first pick. Skips when a summary was already approved for this lesson
   // (reopening the report) or the teacher already picked manually; a
@@ -646,6 +677,43 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
               <span>{appliedTitle === opt ? `${opt} ✓` : opt}</span>
             </button>
           ))}
+        </div>
+      )}
+
+      {/* FREE Grain summary composer (2026-12-11): the composed summary —
+          title + 2–3 Arabic sentences + homework, from Grain's own material
+          only. Shown for review; one tap applies it to the report. Hidden
+          when Grain has no usable summary yet (title-only stays in effect)
+          or when the caller did not wire onApplyComposedSummary. */}
+      {status === 'ready' && composed && onApplyComposedSummary && (
+        <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-2.5 space-y-1.5">
+          <div className="text-[11px] font-black text-emerald-700 dark:text-emerald-300">
+            {composed.title}
+          </div>
+          <p className="text-[11px] text-text-main leading-relaxed">{composed.explainedAr}</p>
+          {composed.homeworkAr?.trim() ? (
+            <p className="text-[11px] text-text-muted leading-relaxed">
+              <span className="font-black text-text-main">{_t('الواجب: ', 'Homework: ', 'Hausaufgabe: ')}</span>
+              {composed.homeworkAr}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            onClick={handleApplyComposed}
+            disabled={composedApplied}
+            className="w-full px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-black transition-all cursor-pointer flex items-center justify-center gap-1.5"
+          >
+            {composedApplied ? (
+              <Check className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>
+              {composedApplied
+                ? _t('تمت إضافة الملخص إلى التقرير ✓', 'Summary added to the report ✓')
+                : _t('إضافة الملخص إلى التقرير', 'Add this summary to the report', 'Zusammenfassung in den Bericht übernehmen')}
+            </span>
+          </button>
         </div>
       )}
     </div>

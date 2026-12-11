@@ -2012,6 +2012,29 @@ export interface GrainEducationalDraft {
   grammar: GrainGrammarSuggestion[];
   homework: GrainHomeworkSuggestion[];
   studentFollowUps?: Record<string, GrainStudentFollowUpSuggestion>;
+  /**
+   * FREE Grain summary composer (2026-12-11): a short composed summary —
+   * clean title + 2–3 Arabic sentences "what was explained" + homework —
+   * built ONLY from Grain's own summary/transcript material, never invented.
+   * `null` when Grain has no usable summary yet (caller keeps title-only).
+   * `source` records whether Gemini (AI Logic, free tier) composed it or the
+   * deterministic template fallback did.
+   */
+  composedSummary?: GrainComposedSummary | null;
+  composedSummarySource?: 'ai' | 'deterministic' | null;
+}
+
+/**
+ * Short composed lesson summary from a Grain recording (2026-12-11).
+ * Title ≤80 chars; explainedAr is 2–3 short Arabic sentences composed ONLY
+ * from Grain's AI summary / transcript fragments; homeworkAr is set ONLY
+ * when the lesson explicitly assigned homework, otherwise null (never
+ * invented, never a generic "revise the words" suggestion).
+ */
+export interface GrainComposedSummary {
+  title: string;
+  explainedAr: string;
+  homeworkAr?: string | null;
 }
 
 /**
