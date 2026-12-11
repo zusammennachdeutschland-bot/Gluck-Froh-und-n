@@ -28,6 +28,17 @@
  * touches the teacher's dl_accent_color and never leaks to another
  * parent.
  *
+ * Design option (2026-12-11, Abdo: the new design is an OPTION, never
+ * forced): the portal offers the current design ('classic', the default)
+ * and Direction 1 "Warm Gold Editorial" ('gold': navy #0F1E33 + gold
+ * #C9A227 + cream #F7F2E8, serif German headings). The switch lives UP
+ * TOP in the header palette panel, next to the accent colours — not in
+ * settings, not at the bottom. Stored per-parent in localStorage
+ * ('parent-portal-design'); missing/invalid means classic, so the portal
+ * renders exactly as before until the parent opts in. The page applies
+ * it as one `pp-gold` class on .pp-root; every gold rule is scoped under
+ * .pp-root.pp-gold, so with the toggle off no gold rule can match.
+ *
  * Unslop pass 2026-11-28 (light slop / polish mode — direction kept, craft
  * tightened): one digit system (Western digits everywhere, dates use
  * numberingSystem 'latn'), no uppercase tracked labels, no trailing periods
@@ -267,6 +278,92 @@ export function savePortalAccent(key: string): void {
     // Ignore storage failures — the page still works for this visit.
   }
 }
+
+// --- Parent design option (2026-12-11, Abdo: the Warm Gold Editorial
+// design is an OPTION, never forced) ---
+// 'classic' = the current design (the default); 'gold' = Direction 1
+// "Warm Gold Editorial" (redesign-directions-2026-12-11.md + preview
+// a-portal-home.png): cream ground, navy ink, gold accents, serif German
+// headings. The switch lives in the header palette panel, next to the
+// accent colours. Stored per-parent under its own key so it never touches
+// the teacher's settings and never leaks to another parent — each browser
+// keeps its own choice. Missing/invalid storage means classic.
+export const PORTAL_DESIGN_KEY = 'parent-portal-design';
+
+export type PortalDesign = 'classic' | 'gold';
+
+const PORTAL_DESIGN_DEFAULT: PortalDesign = 'classic';
+
+// Warm Gold Editorial tokens (light + dark), the single source of truth:
+// the <style> block interpolates them under .pp-root.pp-gold, and the
+// tests assert their contrast from this same object. Every text pair
+// scores >= 4.5:1 (WCAG AA) — verified in portalDesignToggle20261211.
+// Gold #C9A227 with navy #0F1E33 on-accent text is 6.92:1; accent text
+// is a darkened gold (#7A5F16) in light mode and a lightened gold
+// (#D4AF37) in dark mode, never the raw gold on a light background.
+export const PORTAL_GOLD_TOKENS: {
+  light: Record<string, string>;
+  dark: Record<string, string>;
+} = {
+  light: {
+    '--pp-page': '#F7F2E8',
+    '--pp-card': '#FFFDF7',
+    '--pp-text': '#0F1E33',
+    '--pp-secondary': '#33415C',
+    '--pp-muted': '#6E6A5E',
+    '--pp-border': '#E3D5B8',
+    '--pp-accent': '#C9A227',
+    '--pp-on-accent': '#0F1E33',
+    '--pp-accent-soft': 'rgba(201,162,39,.10)',
+    '--pp-accent-border': 'rgba(201,162,39,.35)',
+    '--pp-accent-text': '#7A5F16',
+    '--pp-good': '#065F46',
+    '--pp-warn': '#92400E',
+    '--pp-bad': '#B91C1C'
+  },
+  dark: {
+    '--pp-page': '#0F1E33',
+    '--pp-card': '#16283F',
+    '--pp-text': '#F7F2E8',
+    '--pp-secondary': '#D8DEE9',
+    '--pp-muted': '#9AA7BD',
+    '--pp-border': 'rgba(201,162,39,.28)',
+    '--pp-accent': '#C9A227',
+    '--pp-on-accent': '#0F1E33',
+    '--pp-accent-soft': 'rgba(201,162,39,.20)',
+    '--pp-accent-border': 'rgba(201,162,39,.45)',
+    '--pp-accent-text': '#D4AF37',
+    '--pp-good': '#4cc38a',
+    '--pp-warn': '#fbbf24',
+    '--pp-bad': '#f87171'
+  }
+};
+
+/** One `k:v;` string from a token map — interpolated into the <style> block. */
+function portalCssVars(vars: Record<string, string>): string {
+  return Object.entries(vars)
+    .map(([k, v]) => `${k}:${v};`)
+    .join(' ');
+}
+
+export function loadSavedPortalDesign(): PortalDesign {
+  try {
+    const v = window.localStorage.getItem(PORTAL_DESIGN_KEY);
+    if (v === 'gold' || v === 'classic') return v;
+  } catch {
+    // Storage unavailable — the classic design.
+  }
+  return PORTAL_DESIGN_DEFAULT;
+}
+
+export function savePortalDesign(next: string): void {
+  const value: PortalDesign = next === 'gold' ? 'gold' : 'classic';
+  try {
+    window.localStorage.setItem(PORTAL_DESIGN_KEY, value);
+  } catch {
+    // Ignore storage failures — the page still works for this visit.
+  }
+}
 const TEACHER_WHATSAPP_URL = 'https://wa.me/201156435802';
 
 /** Standalone Herr Abdul-rahman course portal — opened in the browser, never embedded. */
@@ -368,6 +465,10 @@ const T: Record<PortalLang, Record<string, string>> = {
     pickLang: 'اختاري لغة العرض',
     pickLangSub: 'Choose your language · Wähle deine Sprache',
     pickColor: 'اختاري لون الصفحة',
+    designPick: 'شكل البوابة',
+    designClassic: 'التصميم الحالي',
+    designGold: 'التصميم الذهبي',
+    designGoldColorsNote: 'الألوان تخص التصميم الحالي',
     loading: 'جارٍ تحميل البوابة…',
     notFound: 'الرابط غير موجود أو تم إيقافه',
     notFoundHint: 'اطلب رابط جديد من المعلم',
@@ -471,6 +572,10 @@ const T: Record<PortalLang, Record<string, string>> = {
     pickLang: 'Sprache wählen',
     pickLangSub: 'Choose your language · اختاري لغة العرض',
     pickColor: 'Farbe wählen',
+    designPick: 'Portal-Design',
+    designClassic: 'Klassisch',
+    designGold: 'Gold-Editorial',
+    designGoldColorsNote: 'Farben gelten für das klassische Design',
     loading: 'Portal wird geladen…',
     notFound: 'Der Link existiert nicht oder wurde deaktiviert',
     notFoundHint: 'Bitte frage den Lehrer nach einem neuen Link',
@@ -574,6 +679,10 @@ const T: Record<PortalLang, Record<string, string>> = {
     pickLang: 'Choose your language',
     pickLangSub: 'اختاري لغة العرض · Wähle deine Sprache',
     pickColor: 'Choose a color',
+    designPick: 'Portal design',
+    designClassic: 'Classic',
+    designGold: 'Gold editorial',
+    designGoldColorsNote: 'Colors apply to the classic design',
     loading: 'Loading the portal…',
     notFound: 'The link does not exist or was disabled',
     notFoundHint: 'Please ask the teacher for a new link',
@@ -844,6 +953,7 @@ export const ParentPortalPage: React.FC = () => {
   const [state, setState] = useState<PortalState>({ kind: 'loading' });
   const [lang, setLang] = useState<PortalLang | null>(() => loadSavedLang());
   const [accent, setAccent] = useState<string>(() => loadSavedPortalAccent());
+  const [design, setDesign] = useState<PortalDesign>(() => loadSavedPortalDesign());
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [showAllHw, setShowAllHw] = useState(false);
   // R1-28 (2026-12-06): recordings show the newest 5 first; the rest
@@ -898,6 +1008,16 @@ export const ParentPortalPage: React.FC = () => {
     const key = PORTAL_ACCENTS.some((a) => a.key === next) ? next : 'blue';
     setAccent(key);
     savePortalAccent(key);
+    setPaletteOpen(false);
+  };
+
+  // Design option (2026-12-11): classic (default) or Warm Gold Editorial.
+  // The gold design forces the gold accent, so the colour dots below only
+  // re-theme the classic design while gold is on — the hint in the panel
+  // says so, and the saved accent still applies when switching back.
+  const chooseDesign = (next: PortalDesign) => {
+    setDesign(next);
+    savePortalDesign(next);
     setPaletteOpen(false);
   };
 
@@ -1145,7 +1265,7 @@ export const ParentPortalPage: React.FC = () => {
     <div
       dir={dir}
       lang={LOCALES[uiLang]}
-      className="pp-root"
+      className={design === 'gold' ? 'pp-root pp-gold' : 'pp-root'}
       style={accentVars as React.CSSProperties}
     >
       <style>{`
@@ -1267,6 +1387,39 @@ export const ParentPortalPage: React.FC = () => {
         .pp-dots { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin-top:12px; }
         .pp-dot { width:28px; height:28px; border-radius:50%; border:1px solid var(--pp-border); cursor:pointer; padding:0; flex:none; }
         .pp-dot.on { outline:2px solid var(--pp-text); outline-offset:2px; }
+        /* --- Warm Gold Editorial (Direction 1, 2026-12-11) — OPT-IN only.
+           Every gold rule is scoped under .pp-root.pp-gold, so the classic
+           design (no pp-gold class) renders exactly as before. Tokens come
+           from PORTAL_GOLD_TOKENS (single source of truth, also used by
+           the contrast tests); the rest is literal CSS. --- */
+        .pp-root.pp-gold { ${portalCssVars(PORTAL_GOLD_TOKENS.light)} }
+        @media (prefers-color-scheme: dark) { .pp-root.pp-gold { ${portalCssVars(PORTAL_GOLD_TOKENS.dark)} } }
+        /* Serif German headings (Arabic falls back to the sans — Georgia
+           has no Arabic glyphs, so Arabic text is untouched). */
+        .pp-root.pp-gold .pp-child { font-family:Georgia,'Noto Serif','Times New Roman',serif; font-size:32px; font-weight:700; }
+        .pp-root.pp-gold .pp-head h1 { font-family:Georgia,'Noto Serif','Times New Roman',serif; font-size:16px; }
+        .pp-root.pp-gold .pp-rec-list h2 { font-family:Georgia,'Noto Serif','Times New Roman',serif; font-size:20px; font-weight:700; }
+        /* Gold grade badge next to the student name (preview: "Grade 5 • A1"). */
+        .pp-root.pp-gold .pp-gradebadge { display:inline-block; background:var(--pp-accent); color:var(--pp-on-accent); border-radius:999px; padding:2px 10px; font-size:12.5px; font-weight:800; }
+        /* Gold hairline cards + navy recording thumbs + chunkier gold bars. */
+        .pp-root.pp-gold .pp-card, .pp-root.pp-gold .pp-rec-card { border-color:var(--pp-accent-border); box-shadow:0 1px 3px rgba(15,30,51,.06); }
+        .pp-root.pp-gold .pp-head { border-bottom-color:var(--pp-accent-border); }
+        .pp-root.pp-gold .pp-rec-thumb { background:radial-gradient(120% 130% at 50% 0%, #1b3355 0%, #0f1e33 60%, #0a1626 100%); }
+        .pp-root.pp-gold .pp-skillbar, .pp-root.pp-gold .pp-scorebar { height:10px; }
+        /* Warm glass dock in gold mode (dark override after the base dark
+           bar rule, same as the PP-D1 fix — source order decides). */
+        .pp-root.pp-gold .pp-bar { background:rgba(255,253,247,.85); border-color:var(--pp-accent-border); }
+        @media (prefers-color-scheme: dark) { .pp-root.pp-gold .pp-bar { background:rgba(22,40,63,.78); border-color:rgba(201,162,39,.35); outline-color:rgba(201,162,39,.28); } }
+        /* Gold-only focus ring — the classic design keeps its own behaviour. */
+        .pp-root.pp-gold button:focus-visible, .pp-root.pp-gold a:focus-visible { outline:2px solid var(--pp-accent-text); outline-offset:2px; }
+        /* Design switch (header palette panel) — two-button segmented
+           control, same pattern as the language switch, 44px targets. */
+        .pp-designseg { margin-top:16px; padding-top:12px; border-top:1px solid var(--pp-border); }
+        .pp-designseg > p { font-size:13px; font-weight:700; color:var(--pp-text); margin:0 0 8px; }
+        .pp-designseg .pp-seg { display:flex; gap:2px; padding:2px; border:1px solid var(--pp-border); border-radius:999px; background:var(--pp-page); }
+        .pp-designseg .pp-seg button { flex:1; min-height:44px; border:none; background:transparent; color:var(--pp-muted); border-radius:999px; padding:0 8px; font-size:13px; font-weight:800; cursor:pointer; font-family:inherit; }
+        .pp-designseg .pp-seg button.on { background:var(--pp-accent); color:var(--pp-on-accent); }
+        .pp-palpanel p.pp-designhint { font-size:12px; font-weight:400; color:var(--pp-muted); margin:8px 0 0; }
       `}</style>
       <div className="pp-wrap">{children}</div>
     </div>
@@ -1468,6 +1621,34 @@ export const ParentPortalPage: React.FC = () => {
         <div className="pp-palpanel">
           <p>{t.pickColor}</p>
           {renderAccentDots()}
+          {/* Design option (2026-12-11, Abdo): up top, together with the
+              colours — classic (default) or Warm Gold Editorial. */}
+          <div className="pp-designseg">
+            <p>{t.designPick}</p>
+            <div className="pp-seg" role="group" aria-label={t.designPick}>
+              <button
+                type="button"
+                data-design="classic"
+                className={design === 'classic' ? 'on' : ''}
+                aria-pressed={design === 'classic'}
+                onClick={() => chooseDesign('classic')}
+              >
+                {t.designClassic}
+              </button>
+              <button
+                type="button"
+                data-design="gold"
+                className={design === 'gold' ? 'on' : ''}
+                aria-pressed={design === 'gold'}
+                onClick={() => chooseDesign('gold')}
+              >
+                {t.designGold}
+              </button>
+            </div>
+            {design === 'gold' ? (
+              <p className="pp-designhint">{t.designGoldColorsNote}</p>
+            ) : null}
+          </div>
         </div>
       ) : null}
     </header>
@@ -1661,7 +1842,7 @@ export const ParentPortalPage: React.FC = () => {
         ) : null}
         {dto.student.grade ? (
           <>
-            <bdi>{dto.student.grade}</bdi> ·{' '}
+            <bdi className="pp-gradebadge">{dto.student.grade}</bdi> ·{' '}
           </>
         ) : null}
         {attTotal > 0 ? (
