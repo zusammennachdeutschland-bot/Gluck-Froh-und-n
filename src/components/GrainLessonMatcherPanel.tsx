@@ -97,6 +97,11 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
 
   // 7-Section German Extracted Content Editor State
   const [isEditingExtractedContent, setIsEditingExtractedContent] = useState(false);
+  // Abdo 2026-12-11: the extracted 7-section Grain content is verified once
+  // from the session and then must stay HIDDEN — collapsed by default, only a
+  // small header shows. The data itself stays in grainMeta for the AI
+  // title/homework pickers; only the display is hidden.
+  const [isExtractedContentExpanded, setIsExtractedContentExpanded] = useState(false);
   const [editThema, setEditThema] = useState('');
   const [editInhalteText, setEditInhalteText] = useState('');
   const [editBeispieleText, setEditBeispieleText] = useState('');
@@ -364,6 +369,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
     setEditBeispieleText((ext.beispiele || []).join('\n'));
     setEditUebungenText((ext.uebungenUndAktivitaeten || []).join('\n'));
     setEditOffenePunkteText((ext.offenePunkte || []).join('\n'));
+    setIsExtractedContentExpanded(true);
     setIsEditingExtractedContent(true);
   };
 
@@ -701,8 +707,13 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
       {extractedContent && (
         <div className="p-3 rounded-2xl bg-surface border border-surface-border space-y-2.5 shadow-2xs">
           <div className="flex items-center justify-between flex-wrap gap-1.5">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <Sparkles className="w-3.5 h-3.5 text-primary" />
+            <button
+              type="button"
+              onClick={() => setIsExtractedContentExpanded((prev) => !prev)}
+              aria-expanded={isExtractedContentExpanded}
+              className="flex items-center gap-1.5 flex-wrap text-left cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
               <span className="text-xs font-bold text-text-main">
                 {_t(
                   'محتوى الحصة المستخرج من Grain (7 أقسام تعليمية)',
@@ -727,9 +738,14 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
                   · {_t('مدمج (الجزء 1 + الجزء 2)', 'Merged (Part 1 + Part 2)', 'Zusammengeführt (Teil 1 + Teil 2)')}
                 </span>
               )}
-            </div>
+              {isExtractedContentExpanded ? (
+                <ChevronUp className="w-3.5 h-3.5 text-text-muted shrink-0" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 text-text-muted shrink-0" />
+              )}
+            </button>
 
-            {extractedContent.transcriptStatus !== 'transcript_unavailable' && !isEditingExtractedContent && (
+            {isExtractedContentExpanded && extractedContent.transcriptStatus !== 'transcript_unavailable' && !isEditingExtractedContent && (
               <button
                 type="button"
                 onClick={handleStartEditExtractedContent}
@@ -741,7 +757,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
             )}
           </div>
 
-          {extractedContent.transcriptStatus === 'transcript_unavailable' ? (
+          {(isExtractedContentExpanded || isEditingExtractedContent) && (extractedContent.transcriptStatus === 'transcript_unavailable' ? (
             <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-800 dark:text-amber-200">
               {_t(
                 'النص الكامل وملاحظات AI Notes غير متاحة حالياً من Grain لهذا التسجيل. لم يتم توليد أي محتوى افتراضي.',
@@ -908,7 +924,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
                 </div>
               )}
             </div>
-          )}
+          ))}
 
           {/* Pending updated extraction notice when teacher had already edited and Part 2 arrived */}
           {extractedContent.pendingUpdatedExtraction && (

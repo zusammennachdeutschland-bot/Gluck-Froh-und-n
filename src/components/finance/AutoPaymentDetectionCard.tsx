@@ -24,7 +24,10 @@ import type { DuePaymentCycle } from '../../utils/paymentUtils';
 import {
   capacitorSmsReader,
   clearAllSenderMappings,
+  cycleHasLessonOnDay,
   deleteSenderMapping,
+  familyStudentsFor,
+  findCycleCoverage,
   ingestParsedTransfers,
   learnSenderMapping,
   localDetectionStore,
@@ -32,7 +35,9 @@ import {
   markDetectedDismissed,
   parsePastedSmsTextWithAi,
   scanTransferMessages,
+  splitAmountAcrossCycles,
   transferChannelLabel,
+  type CycleCoverage,
   type DetectedTransfer,
   type DetectionStore,
   type SenderPaymentMapping,
@@ -78,9 +83,13 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   const [showMappings, setShowMappings] = useState(false);
   const [clearArmed, setClearArmed] = useState(false);
   const [confirmingRef, setConfirmingRef] = useState<string | null>(null);
-  // Per-card teacher choices (student + cycle), seeded from the suggestion.
+  const [learningRef, setLearningRef] = useState<string | null>(null);
+  // Per-card teacher choices (student + covered cycles), seeded from the suggestion.
   const [chosenStudent, setChosenStudent] = useState<Record<string, string>>({});
-  const [chosenCycle, setChosenCycle] = useState<Record<string, string>>({});
+  const [chosenCycles, setChosenCycles] = useState<Record<string, string[]>>({});
+  // Day filter per card (2026-12-11): the picker lists are crowded —
+  // a YYYY-MM-DD narrows the student + cycle lists to that day's lessons.
+  const [dayFilter, setDayFilter] = useState<Record<string, string>>({});
 
   const activeStudents = useMemo(
     () => (students || []).filter((s) => s && !s.deleted && s.status !== 'archived'),
@@ -105,16 +114,39 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   const studentFor = (transfer: DetectedTransfer): string =>
     chosenStudent[transfer.id] ?? transfer.suggestedStudentId ?? '';
 
-  const cyclesFor = (studentId: string): DuePaymentCycle[] =>
-    (dueCycles || []).filter((c) => c && c.studentId === studentId);
-
-  const cycleFor = (transfer: DetectedTransfer): DuePaymentCycle | undefined => {
-    const studentId = studentFor(transfer);
-    if (!studentId) return undefined;
-    const list = cyclesFor(studentId);
-    const chosen = chosenCycle[transfer.id];
-    return list.find((c) => c.id === chosen) || list.find((c) => c.id === transfer.matchedCycleId) || list[0];
+  /** Due cycles of the whole family (siblings share the parent phone). */
+  const familyCyclesFor = (studentId: string): DuePaymentCycle[] => {
+    if (!studentId) return [];
+    const familyIds = new Set(familyStudentsFor(studentId, students).map((s) => s.id));
+    return (dueCycles || []).filter((c) => c && familyIds.has(c.studentId));
   };
+
+  /** What the transfer is suggested to cover (siblings / exact / overpay / partial / none). */
+  const coverageFor = (transfer: DetectedTransfer): CycleCoverage => {
+    const studentId = studentFor(transfer);
+    if (!studentId) return { kind: 'none', cycles: [], total: 0, leftover: 0 };
+    return findCycleCoverage(transfer.amount, familyCyclesFor(studentId));
+  };
+
+  /** Cycles the teacher picked for this transfer (default: the suggested coverage). */
+  const selectedCyclesFor = (transfer: DetectedTransfer): DuePaymentCycle[] => {
+    const studentId = studentFor(transfer);
+    if (!studentId) return [];
+    const family = familyCyclesFor(studentId);
+    const chosen = chosenCycles[transfer.id];
+    if (chosen !== undefined) {
+      return family.filter((c) => chosen.includes(c.id));
+    }
+    const suggested = transfer.matchedCycleIds?.length
+      ? transfer.matchedCycleIds
+      : transfer.matchedCycleId
+        ? [transfer.matchedCycleId]
+        : coverageFor(transfer).cycles.map((c) => c.id);
+    return family.filter((c) => suggested.includes(c.id));
+  };
+
+  const selectedTotalFor = (transfer: DetectedTransfer): number =>
+    selectedCyclesFor(transfer).reduce((sum, c) => sum + (Number(c.amountDue) || 0), 0);
 
   const handleScan = async () => {
     setScanning(true);
@@ -197,33 +229,49 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
 
   // THE ONLY recording path in this feature: a teacher tap, through the
   // existing manual cycle-payment path. Never called automatically.
+  // One tap may record SEVERAL cycles (siblings: one transfer paying
+  // both siblings' cycles) — one markCyclePaymentPaid call per selected
+  // cycle, the transfer amount split across them oldest first. If any
+  // call fails, nothing is marked confirmed and the card stays pending.
   const handleConfirm = async (transfer: DetectedTransfer) => {
     const studentId = studentFor(transfer);
-    const cycle = cycleFor(transfer);
-    if (!studentId || !cycle) return;
+    const selected = selectedCyclesFor(transfer);
+    if (!studentId || selected.length === 0) return;
     // Defence in depth: a 0 amount never records (ingest already rejects it).
-    if (transfer.amount <= 0 || cycle.amountDue <= 0) return;
+    for (const cycle of selected) {
+      if (transfer.amount <= 0 || cycle.amountDue <= 0) return;
+    }
     const student = activeStudents.find((s) => s.id === studentId);
     if (!student) return;
+    const allocations = splitAmountAcrossCycles(transfer.amount, selected);
+    const coveredTotal = allocations.reduce((sum, a) => sum + a.amountPaid, 0);
+    if (coveredTotal <= 0) return;
     setConfirmingRef(transfer.id);
     try {
-      const res = await markCyclePaymentPaid({
-        studentId: student.id,
-        studentName: student.name,
-        groupId: cycle.groupId,
-        groupName: cycle.groupName,
-        amountDue: cycle.amountDue,
-        amountPaid: transfer.amount,
-        lessonDates: cycle.lessonDates,
-        lessonIds: cycle.lessonIds,
-        existingPaymentRecordId: cycle.existingPaymentRecordId,
-        notes: `تحويل ${transferChannelLabel(transfer.source)} — مرجع ${transfer.reference}`,
-      });
-      if (!res.ok) {
+      let failed = 0;
+      const paidNames: string[] = [];
+      for (const { cycle, amountPaid } of allocations) {
+        const cycleStudent = activeStudents.find((s) => s.id === cycle.studentId) || student;
+        const res = await markCyclePaymentPaid({
+          studentId: cycle.studentId,
+          studentName: cycleStudent.name,
+          groupId: cycle.groupId,
+          groupName: cycle.groupName,
+          amountDue: cycle.amountDue,
+          amountPaid,
+          lessonDates: cycle.lessonDates,
+          lessonIds: cycle.lessonIds,
+          existingPaymentRecordId: cycle.existingPaymentRecordId,
+          notes: `تحويل ${transferChannelLabel(transfer.source)} — مرجع ${transfer.reference}`,
+        });
+        if (res.ok) paidNames.push(cycleStudent.name);
+        else failed += 1;
+      }
+      if (failed > 0) {
         triggerToast(_t(
-          'تعذّر تسجيل الدفعة — لم يُسجَّل شيء، أعد المحاولة.',
-          'Could not record the payment — nothing was recorded, please try again.',
-          'Zahlung konnte nicht erfasst werden – nichts wurde gespeichert, bitte erneut versuchen.'
+          'تعذّر تسجيل بعض الدورات — لم يُسجَّل شيء كامل، أعد المحاولة.',
+          'Some cycles could not be recorded — nothing was fully recorded, please try again.',
+          'Einige Zyklen konnten nicht erfasst werden – nichts wurde vollständig erfasst, bitte erneut versuchen.'
         ));
         return;
       }
@@ -231,13 +279,37 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
       await learnSenderMapping(activeStore, transfer, student.id);
       await markDetectedConfirmed(activeStore, transfer.reference);
       await reload();
+      const names = [...new Set(paidNames)].join('، ');
       triggerToast(_t(
-        `تم تسجيل ${transfer.amount} ج دفعة لـ ${student.name}.`,
-        `Recorded ${transfer.amount} EGP as a payment for ${student.name}.`,
-        `${transfer.amount} EGP als Zahlung für ${student.name} erfasst.`
+        `تم تسجيل ${coveredTotal} ج دفعة لـ ${names}.`,
+        `Recorded ${coveredTotal} EGP as a payment for ${names}.`,
+        `${coveredTotal} EGP als Zahlung für ${names} erfasst.`
       ));
     } finally {
       setConfirmingRef(null);
+    }
+  };
+
+  // Learn-only (2026-12-11): the parent sent money but NOTHING is due
+  // right now — no payment is recorded, the sender→student link is just
+  // learned so the NEXT transfer auto-fills the student. The card still
+  // shows, with only this button (plus dismiss).
+  const handleLearn = async (transfer: DetectedTransfer) => {
+    const studentId = studentFor(transfer);
+    if (!studentId) return;
+    const student = activeStudents.find((s) => s.id === studentId);
+    if (!student) return;
+    setLearningRef(transfer.id);
+    try {
+      await learnSenderMapping(activeStore, transfer, student.id);
+      await reload();
+      triggerToast(_t(
+        `تم التعلّم: ${transfer.senderName} هو ولي أمر ${student.name} — التحويل التالي منه سيُملأ تلقائياً. لم يُسجَّل أي دفع.`,
+        `Learned: ${transfer.senderName} is ${student.name}'s parent — the next transfer from this sender will auto-fill. No payment was recorded.`,
+        `Gelernt: ${transfer.senderName} ist der Elternteil von ${student.name} – die nächste Überweisung von diesem Absender wird automatisch ausgefüllt. Es wurde keine Zahlung erfasst.`
+      ));
+    } finally {
+      setLearningRef(null);
     }
   };
 
@@ -365,10 +437,59 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
           )}
           {pending.map((transfer) => {
             const studentId = studentFor(transfer);
-            const cycle = cycleFor(transfer);
-            const amountMismatch =
-              cycle !== undefined && Math.abs(cycle.amountDue - transfer.amount) >= 0.005;
-            const canConfirm = Boolean(studentId && cycle && transfer.amount > 0);
+            const day = dayFilter[transfer.id] || '';
+            const familyAll = familyCyclesFor(studentId);
+            const familyCycles = day
+              ? familyAll.filter((c) => cycleHasLessonOnDay(c, day))
+              : familyAll;
+            const coverage = coverageFor(transfer);
+            const selected = selectedCyclesFor(transfer);
+            const selectedTotal = selected.reduce((sum, c) => sum + (Number(c.amountDue) || 0), 0);
+            const hasDueCycles = familyCycles.length > 0;
+            // Confirm stays possible for a partial amount (old behaviour:
+            // one cycle selected, amount < its due → partial payment).
+            const canConfirm = Boolean(studentId && selected.length > 0 && transfer.amount > 0);
+            const studentOptions = day
+              ? activeStudents.filter(
+                  (s) =>
+                    s.id === studentId ||
+                    (dueCycles || []).some(
+                      (c) => c && c.studentId === s.id && cycleHasLessonOnDay(c, day)
+                    )
+                )
+              : activeStudents;
+            const coverageText =
+              coverage.kind === 'siblings'
+                ? _t(
+                    `المبلغ يغطي دورتي الأخوين (${coverage.cycles
+                      .map((c) => `${c.studentName} — ${c.groupName}`)
+                      .join(' + ')}) — اختر الدورات للتأكيد.`,
+                    `This amount covers both siblings' cycles (${coverage.cycles
+                      .map((c) => `${c.studentName} — ${c.groupName}`)
+                      .join(' + ')}) — pick the cycles to confirm.`,
+                    `Dieser Betrag deckt die Zyklen beider Geschwister (${coverage.cycles
+                      .map((c) => `${c.studentName} — ${c.groupName}`)
+                      .join(' + ')}) – bitte die zu bestätigenden Zyklen wählen.`
+                  )
+                : coverage.kind === 'exact'
+                  ? _t(
+                      'المبلغ يساوي دين الدورة بالظبط.',
+                      'The amount exactly equals the cycle debt.',
+                      'Der Betrag entspricht genau der Zyklusschuld.'
+                    )
+                  : coverage.kind === 'overpay'
+                    ? _t(
+                        `المبلغ يغطي كل الدورات المستحقة للعائلة (${coverage.total} ج) ويتبقى ${coverage.leftover} ج كمقدم.`,
+                        `The amount covers all the family's due cycles (${coverage.total} EGP) with ${coverage.leftover} EGP left as an advance.`,
+                        `Der Betrag deckt alle fälligen Zyklen der Familie (${coverage.total} EGP), ${coverage.leftover} EGP bleiben als Vorauszahlung.`
+                      )
+                    : coverage.kind === 'partial'
+                      ? _t(
+                          'المبلغ أقل من أي دورة مستحقة — سيُسجَّل كدفعة جزئية للدورة المختارة.',
+                          'The amount is less than any due cycle — it will be recorded as a partial payment for the chosen cycle.',
+                          'Der Betrag ist kleiner als jeder fällige Zyklus – er wird als Teilzahlung für den gewählten Zyklus erfasst.'
+                        )
+                      : '';
             return (
               <div
                 key={transfer.id}
@@ -402,74 +523,163 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {/* Day filter: narrows the crowded picker lists to one day's lessons. */}
+                <label className="text-[11px] font-bold flex items-center gap-1.5">
+                  <span>{_t('فلترة باليوم', 'Filter by day', 'Nach Tag filtern')}</span>
+                  <input
+                    type="date"
+                    value={day}
+                    onChange={(e) =>
+                      setDayFilter((prev) => ({ ...prev, [transfer.id]: e.target.value }))
+                    }
+                    className="h-8 text-xs bg-surface border border-surface-border rounded-lg px-2 outline-none"
+                  />
+                  {day && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDayFilter((prev) => ({ ...prev, [transfer.id]: '' }))
+                      }
+                      className="h-8 px-2 rounded-lg border border-surface-border text-[11px] font-bold hover:bg-surface-hover"
+                    >
+                      {_t('مسح', 'Clear', 'Löschen')}
+                    </button>
+                  )}
+                </label>
+
+                <div className="space-y-1.5">
                   <label className="text-[11px] font-bold space-y-1 block">
                     <span>{_t('ده ولي أمر مين؟', 'Whose parent is this?', 'Wessen Elternteil ist das?')}</span>
                     <select
                       value={studentId}
                       onChange={(e) => {
                         setChosenStudent((prev) => ({ ...prev, [transfer.id]: e.target.value }));
-                        setChosenCycle((prev) => ({ ...prev, [transfer.id]: '' }));
+                        setChosenCycles((prev) => {
+                          const next = { ...prev };
+                          delete next[transfer.id];
+                          return next;
+                        });
                       }}
                       className="w-full h-8 text-xs bg-surface border border-surface-border rounded-lg px-2 outline-none"
                     >
                       <option value="">
                         {_t('— اختر الطالب —', '— Pick a student —', '— Schüler wählen —')}
                       </option>
-                      {activeStudents.map((s) => (
+                      {studentOptions.map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.name}
                         </option>
                       ))}
                     </select>
                   </label>
-                  <label className="text-[11px] font-bold space-y-1 block">
-                    <span>{_t('الدورة', 'Cycle', 'Zyklus')}</span>
-                    <select
-                      value={cycle?.id || ''}
-                      disabled={!studentId}
-                      onChange={(e) =>
-                        setChosenCycle((prev) => ({ ...prev, [transfer.id]: e.target.value }))
-                      }
-                      className="w-full h-8 text-xs bg-surface border border-surface-border rounded-lg px-2 outline-none disabled:opacity-50"
-                    >
-                      {cyclesFor(studentId).length === 0 && (
-                        <option value="">
-                          {_t('لا توجد دورة مستحقة', 'No due cycle', 'Kein fälliger Zyklus')}
-                        </option>
-                      )}
-                      {cyclesFor(studentId).map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.groupName} — {c.amountDue} {_t('ج', 'EGP', 'EGP')}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+
+                  {/* Covered cycles: checkboxes so the teacher picks which
+                      lessons this transfer pays (siblings: both cycles). */}
+                  <div className="text-[11px] font-bold space-y-1">
+                    <span>{_t('الدورات التي يغطيها التحويل', 'Cycles this transfer covers', 'Zyklen, die diese Überweisung abdeckt')}</span>
+                    {!studentId ? (
+                      <p className="font-normal text-text-muted">
+                        {_t('اختر الطالب أولاً.', 'Pick a student first.', 'Bitte zuerst einen Schüler wählen.')}
+                      </p>
+                    ) : !hasDueCycles ? (
+                      <p className="font-normal text-text-muted">
+                        {_t(
+                          'لا توجد دورة مستحقة لهذا الطالب (أو لعائلته) — لا يمكن تسجيل دفع الآن، لكن يمكنك تعلّم المرسل بالزر بالأسفل.',
+                          'No due cycle for this student (or their family) — no payment can be recorded now, but you can still learn the sender with the button below.',
+                          'Kein fälliger Zyklus für diesen Schüler (oder seine Familie) – es kann jetzt keine Zahlung erfasst werden, aber der Absender kann mit der Schaltfläche unten gelernt werden.'
+                        )}
+                      </p>
+                    ) : (
+                      <div className="space-y-1">
+                        {familyCycles.map((c) => {
+                          const checked = selected.some((s) => s.id === c.id);
+                          return (
+                            <label
+                              key={c.id}
+                              className="flex items-center gap-2 font-normal bg-surface border border-surface-border rounded-lg px-2 py-1.5 cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setChosenCycles((prev) => {
+                                    const current = prev[transfer.id] ?? selected.map((s) => s.id);
+                                    const next = checked
+                                      ? current.filter((id) => id !== c.id)
+                                      : [...current, c.id];
+                                    return { ...prev, [transfer.id]: next };
+                                  })
+                                }
+                                className="w-4 h-4 shrink-0"
+                              />
+                              <span className="min-w-0">
+                                {c.studentName} — {c.groupName} — {c.amountDue} {_t('ج', 'EGP', 'EGP')}
+                              </span>
+                            </label>
+                          );
+                        })}
+                        <p className="font-normal text-text-muted">
+                          {_t(
+                            `المختار: ${selectedTotal} ج من ${transfer.amount} ج` +
+                              (selectedTotal < transfer.amount
+                                ? ` — يتبقى ${transfer.amount - selectedTotal} ج كمقدم.`
+                                : selectedTotal > transfer.amount
+                                  ? ' — المبلغ أقل من المختار، سيُسجَّل كدفعة جزئية.'
+                                  : '.'),
+                            `Selected: ${selectedTotal} EGP of ${transfer.amount} EGP` +
+                              (selectedTotal < transfer.amount
+                                ? ` — ${transfer.amount - selectedTotal} EGP left as an advance.`
+                                : selectedTotal > transfer.amount
+                                  ? ' — the amount is less than the selection, it will be recorded as a partial payment.'
+                                  : '.'),
+                            `Ausgewählt: ${selectedTotal} EGP von ${transfer.amount} EGP` +
+                              (selectedTotal < transfer.amount
+                                ? ` — ${transfer.amount - selectedTotal} EGP bleiben als Vorauszahlung.`
+                                : selectedTotal > transfer.amount
+                                  ? ' – der Betrag ist kleiner als die Auswahl, er wird als Teilzahlung erfasst.'
+                                  : '.')
+                          )}
+                        </p>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
-                {amountMismatch && cycle && (
-                  <p className="text-[11px] text-amber-600 flex items-center gap-1">
+                {coverageText && (
+                  <p className="text-[11px] text-emerald-600 flex items-center gap-1">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    {_t(
-                      `المبلغ (${transfer.amount} ج) لا يساوي دين الدورة (${cycle.amountDue} ج) — سيُسجَّل كدفعة جزئية/مقدمة. تأكد من الدورة.`,
-                      `The amount (${transfer.amount} EGP) does not equal the cycle debt (${cycle.amountDue} EGP) — it will be recorded as a partial / advance payment. Check the cycle.`,
-                      `Der Betrag (${transfer.amount} EGP) entspricht nicht der Zyklusschuld (${cycle.amountDue} EGP) – er wird als Teil-/Vorauszahlung erfasst. Bitte den Zyklus prüfen.`
-                    )}
+                    {coverageText}
                   </p>
                 )}
 
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleConfirm(transfer)}
-                    disabled={!canConfirm || confirmingRef === transfer.id}
-                    className="h-8 px-3 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    {confirmingRef === transfer.id
-                      ? _t('جارٍ التسجيل…', 'Recording…', 'Wird erfasst…')
-                      : _t('تأكيد الدفع', 'Confirm payment', 'Zahlung bestätigen')}
-                  </button>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {hasDueCycles ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleConfirm(transfer)}
+                      disabled={!canConfirm || confirmingRef === transfer.id}
+                      className="h-8 px-3 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      {confirmingRef === transfer.id
+                        ? _t('جارٍ التسجيل…', 'Recording…', 'Wird erfasst…')
+                        : _t('تأكيد الدفع', 'Confirm payment', 'Zahlung bestätigen')}
+                    </button>
+                  ) : (
+                    studentId && (
+                      <button
+                        type="button"
+                        onClick={() => void handleLearn(transfer)}
+                        disabled={learningRef === transfer.id}
+                        className="h-8 px-3 rounded-lg bg-sky-600 text-white text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        {learningRef === transfer.id
+                          ? _t('جارٍ التعلّم…', 'Learning…', 'Wird gelernt…')
+                          : _t('تعلّم المرسل فقط', 'Learn sender only', 'Nur Absender lernen')}
+                      </button>
+                    )
+                  )}
                   <button
                     type="button"
                     onClick={() => void handleDismiss(transfer)}

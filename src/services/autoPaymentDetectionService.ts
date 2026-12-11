@@ -43,6 +43,7 @@ import {
 } from '../utils/transferMessageAiParser';
 import { isAiLogicConfigured } from './aiLogicService';
 import { normalizeSearchText } from '../utils/nameUtils';
+import { normalizeDateToISO } from '../utils/timeUtils';
 import type { DuePaymentCycle } from '../utils/paymentUtils';
 import type { Student } from '../types';
 
@@ -116,6 +117,11 @@ export interface DetectedTransfer {
   confidence: DetectionConfidence;
   /** Due cycle the amount exactly matches, when one exists. */
   matchedCycleId?: string;
+  /** All due cycles the transfer is suggested to cover (siblings case:
+   * one transfer paying several family members' cycles at once). */
+  matchedCycleIds?: string[];
+  /** What the suggested coverage is (see findCycleCoverage). */
+  coverageKind?: CoverageKind;
   /** PaymentRecord id created on confirmation, when confirmed. */
   confirmedPaymentId?: string;
 }
@@ -286,6 +292,113 @@ export function findExactDueCycle(
   );
 }
 
+/**
+ * Siblings coverage (2026-12-11): one transfer from a parent may pay
+ * for BOTH siblings at once (e.g. 2× one cycle), so exact-amount
+ * matching against a single cycle misses real payments.
+ *
+ * Siblings = active students sharing the same normalized parent phone
+ * as the suggested student (the family). Coverage is computed over
+ * the family's due cycles (amountDue > 0 only — a cycle with no price
+ * is never covered; missing price is 0 and 0 never matches), oldest
+ * first, greedily:
+ * - total == amount and >1 student involved → 'siblings'
+ * - total == amount and one student → 'exact'
+ * - amount > total of ALL family due cycles → 'overpay' (covers them
+ *   all; `leftover` is the advance remainder)
+ * - amount < the first due cycle → 'partial' (no coverage suggested)
+ * - no due cycles / amount <= 0 → 'none'
+ *
+ * This is a SUGGESTION only — the teacher picks the covered cycles on
+ * the confirmation card. Late-lesson / arrears matching is out of scope.
+ */
+export type CoverageKind = 'exact' | 'siblings' | 'overpay' | 'partial' | 'none';
+
+export interface CycleCoverage {
+  kind: CoverageKind;
+  cycles: DuePaymentCycle[];
+  /** Sum of the covered cycles' amountDue. */
+  total: number;
+  /** transfer amount − total, > 0 only for 'overpay'. */
+  leftover: number;
+}
+
+export function familyStudentsFor(studentId: string, students: Student[]): Student[] {
+  const self = (students || []).find((s) => s && s.id === studentId);
+  if (!self) return [];
+  const phone = normalizePhoneDigits(self.parentPhone || '');
+  const active = (students || []).filter((s) => s && !s.deleted && s.status !== 'archived');
+  if (!phone) return [self];
+  const family = active.filter((s) => normalizePhoneDigits(s.parentPhone || '') === phone);
+  return family.length > 0 ? family : [self];
+}
+
+export function findCycleCoverage(
+  amount: number,
+  cycles: DuePaymentCycle[]
+): CycleCoverage {
+  const none: CycleCoverage = { kind: 'none', cycles: [], total: 0, leftover: 0 };
+  if (!amount || amount <= 0) return none;
+  const due = (cycles || []).filter((c) => c && Number(c.amountDue) > 0);
+  if (due.length === 0) return none;
+  const picked: DuePaymentCycle[] = [];
+  let total = 0;
+  for (const cycle of due) {
+    if (total >= amount - 0.005) break;
+    picked.push(cycle);
+    total += Number(cycle.amountDue);
+  }
+  if (Math.abs(total - amount) < 0.005) {
+    const studentCount = new Set(picked.map((c) => c.studentId)).size;
+    return { kind: studentCount > 1 ? 'siblings' : 'exact', cycles: picked, total, leftover: 0 };
+  }
+  if (total < amount - 0.005) {
+    // Every family due cycle is covered and money is left over.
+    return { kind: 'overpay', cycles: picked, total, leftover: amount - total };
+  }
+  // total > amount: the transfer does not even cover the first due cycle.
+  return { kind: 'partial', cycles: [], total: 0, leftover: 0 };
+}
+
+/**
+ * Day filter (2026-12-11): the picker lists are crowded, so the teacher
+ * can narrow them to one day. A cycle counts for a day when any of its
+ * lessonDates falls on that day (labels are `DD/MM/YYYY (Session n/m)`
+ * or raw ISO `YYYY-MM-DD`).
+ */
+export function cycleHasLessonOnDay(cycle: DuePaymentCycle, dayIso: string): boolean {
+  if (!cycle || !dayIso) return false;
+  for (const label of cycle.lessonDates || []) {
+    if (!label || typeof label !== 'string') continue;
+    const match = label.match(/(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
+    if (!match) continue;
+    if (normalizeDateToISO(match[1]) === dayIso) return true;
+  }
+  return false;
+}
+
+/**
+ * Splits one transfer amount across the selected cycles, oldest first:
+ * each cycle gets its full amountDue until the money runs out. Used by
+ * the confirmation card so one tap records one payment per cycle.
+ */
+export function splitAmountAcrossCycles(
+  amount: number,
+  cycles: DuePaymentCycle[]
+): Array<{ cycle: DuePaymentCycle; amountPaid: number }> {
+  let remaining = Math.max(0, Number(amount) || 0);
+  const out: Array<{ cycle: DuePaymentCycle; amountPaid: number }> = [];
+  for (const cycle of cycles || []) {
+    if (remaining <= 0) break;
+    const due = Math.max(0, Number(cycle.amountDue) || 0);
+    if (due <= 0) continue;
+    const paid = Math.min(remaining, due);
+    out.push({ cycle, amountPaid: paid });
+    remaining -= paid;
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Ingest + dedup + retention
 // ---------------------------------------------------------------------------
@@ -338,12 +451,19 @@ export async function ingestParsedTransfers(
     }
     seenRefs.add(refKey);
     const suggestion = suggestStudentForTransfer(transfer, students, mappings);
-    const studentCycles = suggestion.studentId
-      ? dueCyclesForStudent(cycles, suggestion.studentId)
+    // Siblings coverage (2026-12-11): one transfer may pay for both
+    // siblings at once, so match across the whole family (same parent
+    // phone), not just the suggested student's own cycles.
+    const familyIds = suggestion.studentId
+      ? new Set(familyStudentsFor(suggestion.studentId, students).map((s) => s.id))
+      : new Set<string>();
+    const familyCycles = suggestion.studentId
+      ? (cycles || []).filter((c) => c && familyIds.has(c.studentId))
       : [];
-    const exactCycle = suggestion.studentId
-      ? findExactDueCycle(transfer, studentCycles)
-      : undefined;
+    const coverage = suggestion.studentId
+      ? findCycleCoverage(transfer.amount, familyCycles)
+      : { kind: 'none' as const, cycles: [] as DuePaymentCycle[], total: 0, leftover: 0 };
+    const exactCycle = coverage.cycles.length > 0 ? coverage.cycles[0] : undefined;
     next.push({
       id: refKey,
       source: transfer.source,
@@ -361,6 +481,12 @@ export async function ingestParsedTransfers(
       ...(suggestion.studentId ? { suggestedStudentId: suggestion.studentId } : {}),
       confidence: suggestion.confidence,
       ...(exactCycle ? { matchedCycleId: exactCycle.id } : {}),
+      ...(coverage.cycles.length > 0
+        ? {
+            matchedCycleIds: coverage.cycles.map((c) => c.id),
+            coverageKind: coverage.kind,
+          }
+        : {}),
     });
     added += 1;
   }
