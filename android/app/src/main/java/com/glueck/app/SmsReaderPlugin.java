@@ -14,7 +14,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 
 /**
- * SmsReaderPlugin — Auto Payment Detection, Phase 1 (2026-12-11).
+ * SmsReaderPlugin — Auto Payment Detection, Phase 1 + 1.5 (2026-12-11).
  *
  * Reads inbound transfer SMS from the Telephony inbox for the manual
  * "scan transfer messages" button in Finance. Privacy rules (plan §7):
@@ -25,6 +25,14 @@ import com.getcapacitor.annotation.Permission;
  * - READ_SMS is declared in the manifest but requested at RUNTIME, in
  *   context from the scan button — never at install.
  * - No RECEIVE_SMS listener in Phase 1 (no automatic capture).
+ *
+ * Phase 1.5: Vodafone Cash senders join the whitelist. The sender IDs
+ * (VODAFONECASH / VFCASH / VF-CASH / VODAFONE) are documented by the
+ * independent Masareef tracker, NOT by Vodafone itself — the exact
+ * sender ID on the teacher's phone is still owed an on-device check.
+ * The bare "vodafone" entry is kept because it is documented, but the
+ * parsers still require the exact VF Cash message shape, so a generic
+ * Vodafone promo from that sender can never parse as a transfer.
  */
 @CapacitorPlugin(
     name = "SmsReader",
@@ -44,7 +52,13 @@ public class SmsReaderPlugin extends Plugin {
     private static boolean isWhitelistedSender(String address) {
         if (address == null) return false;
         String normalized = address.trim().toLowerCase().replaceAll("[\\s_-]+", " ");
-        return normalized.contains("instapay") || normalized.contains("ipay");
+        if (normalized.contains("instapay") || normalized.contains("ipay")) return true;
+        // Vodafone Cash (Phase 1.5): VODAFONECASH / VFCASH / VF-CASH /
+        // VODAFONE — see the class comment; on-device verification owed.
+        return normalized.contains("vodafonecash")
+                || normalized.contains("vfcash")
+                || normalized.contains("vf cash")
+                || normalized.contains("vodafone");
     }
 
     /**

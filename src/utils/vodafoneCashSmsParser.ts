@@ -1,0 +1,223 @@
+/**
+ * Vodafone Cash SMS parser — Auto Payment Detection, Phase 1.5 (2026-12-11).
+ *
+ * Parses inbound Vodafone Cash transfer SMS on-device only. Pure
+ * functions, no storage, no network, no AI. Only extracted fields ever
+ * leave this module (the full message text is never stored — see
+ * src/services/autoPaymentDetectionService.ts).
+ *
+ * Real-format fixture (ANONYMISED — every value below is invented test
+ * data in the real message shape; never the real phone numbers, names or
+ * transaction id from Abdo's message):
+ *   «تم استلام مبلغ 300 جنيه من رقم 01000000001 المسجل بإسم أحمد محمد علي
+ *    حسن على رقم محفظتك 01000000002. رصيدك الحالي: 1500.50 جنيه.
+ *    تاريخ العملية: 14:42 26-11-05. رقم العملية: 012345678901»
+ *
+ * Rules (plan §2/§5/§7, Vodafone Cash shape):
+ * - Inbound only: «تم استلام» = received. «تم تحويل» / «تم إرسال» =
+ *   sent → rejected.
+ * - Amount accepts 300 / 300.00 / 1,200.00 and Arabic-Indic digits (٣٠٠).
+ * - Transaction id is the 12-digit «رقم العملية» — the dedup key.
+ * - Sender phone (11 digits) is the sender identity for wallets.
+ * - The post-transaction balance («رصيدك الحالي») is read and IGNORED.
+ * - The message date «تاريخ العملية: HH:MM YY-MM-DD» is read as
+ *   year-month-day (26-11-01 = 1 Nov 2026); a DD-MM-YYYY shape is also
+ *   accepted. The exact year convention is flagged for on-device
+ *   verification (see the build record).
+ * - Amount 0 never matches / never parses as a transfer.
+ * - Sender must be a whitelisted Vodafone Cash sender ID; anything else
+ *   is ignored entirely (never stored).
+ */
+
+import { normalizeSearchText } from './nameUtils';
+import { normalizeArabicIndicDigits, parseAmountText } from './instapaySmsParser';
+
+export type VodafoneCashTransferSource = 'vodafonecash';
+
+export interface ParsedVodafoneCashTransfer {
+  source: VodafoneCashTransferSource;
+  /** Amount in EGP, always > 0. */
+  amount: number;
+  /** Sender name exactly as written in the SMS (Arabic or Latin). */
+  senderName: string;
+  /** Normalized sender name (tashkeel/alef/ya/teh unified) for matching. */
+  senderNameNormalized: string;
+  /** Sender wallet phone, 11 digits starting with 01 — the sender identity. */
+  senderPhone: string;
+  /** Receiving wallet number (Abdo's wallet) from the message. */
+  walletNumber: string;
+  /** Transaction id («رقم العملية»), digits — the dedup key. */
+  reference: string;
+  /** Transfer date/time from the message (ISO), or the receive time. */
+  transferDateIso: string;
+  /** Raw sender ID the SMS arrived from (e.g. "VF-Cash"). */
+  senderId: string;
+}
+
+export type VodafoneCashParseFailureReason =
+  | 'unknown_sender'
+  | 'not_a_transfer'
+  | 'outbound'
+  | 'unknown_direction'
+  | 'missing_amount'
+  | 'zero_amount'
+  | 'missing_sender_name'
+  | 'missing_sender_phone'
+  | 'missing_wallet_number'
+  | 'missing_reference';
+
+export type VodafoneCashParseResult =
+  | { ok: true; transfer: ParsedVodafoneCashTransfer }
+  | { ok: false; reason: VodafoneCashParseFailureReason };
+
+/**
+ * Whitelisted Vodafone Cash sender IDs (Phase 1.5).
+ *
+ * The SMS sender IDs for Vodafone Cash notifications are documented by
+ * the independent Masareef tracker as: VODAFONECASH, VFCASH, VF-CASH and
+ * VODAFONE (https://www.mohamedgado.com/projects/masareef/banks/en/vodafone-cash
+ * — "SMS sender name: VODAFONECASH VFCASH VF-CASH VODAFONE").
+ * That is a third-party source, NOT Vodafone's own documentation, so the
+ * exact sender ID on Abdo's phone is still owed an on-device check:
+ * the real VF Cash SMS on his phone shows which of these four it is.
+ * The bare "vodafone" entry is kept because it is documented, but the
+ * parser below still requires the exact VF Cash message shape, so a
+ * generic Vodafone promo from that sender can never parse as a transfer.
+ */
+export const KNOWN_VODAFONE_CASH_SENDER_IDS: readonly string[] = [
+  'vodafonecash',
+  'vfcash',
+  'vf-cash',
+  'vodafone',
+];
+
+/** True when the SMS sender ID is a known Vodafone Cash sender. */
+export function isKnownVodafoneCashSender(senderId?: string | null): boolean {
+  if (!senderId) return false;
+  const normalized = senderId.trim().toLowerCase().replace(/[\s_-]+/g, ' ');
+  return KNOWN_VODAFONE_CASH_SENDER_IDS.some(
+    (known) =>
+      normalized === known ||
+      normalized === known.replace(/-/g, ' ') ||
+      normalized.includes(known)
+  );
+}
+
+/** Normalizes a phone fragment to ASCII digits, keeping digits only. */
+export function normalizePhoneDigits(raw: string | undefined | null): string {
+  return normalizeArabicIndicDigits(raw || '').replace(/\D/g, '');
+}
+
+/** True for an 11-digit Egyptian mobile starting with 01. */
+export function isEgyptianMobile(digits: string): boolean {
+  return /^01\d{9}$/.test(digits);
+}
+
+const AMOUNT_RE = /مبلغ\s*([0-9٠-٩۰-۹][0-9٠-٩۰-۹,.,]*)\s*(?:جنيه|جم)/;
+const SENDER_PHONE_RE = /من رقم\s*([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s-]*)/;
+const SENDER_NAME_RE = /المسجل\s+ب[إا]سم\s+(.+?)\s+على رقم محفظتك/;
+const WALLET_RE = /على رقم محفظتك\s*([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s-]*)/;
+const TXN_RE = /رقم العملية:\s*([0-9٠-٩۰-۹]+)/;
+/** «تاريخ العملية: 14:42 26-11-01» — HH:MM then YY-MM-DD. */
+const DATE_YMD_RE = /تاريخ العملية:\s*(\d{2}):(\d{2})\s+(\d{2})-(\d{2})-(\d{2})/;
+/** Fallback date shape «تاريخ العملية: 14:42 01-11-2026» — HH:MM DD-MM-YYYY. */
+const DATE_DMY_RE = /تاريخ العملية:\s*(\d{2}):(\d{2})\s+(\d{2})-(\d{2})-(\d{4})/;
+
+function messageDateToIso(
+  ymd: RegExpMatchArray | null,
+  dmy: RegExpMatchArray | null,
+  fallbackMs: number
+): string {
+  if (ymd) {
+    const [, hh, min, yy, mm, dd] = ymd;
+    return `20${yy}-${mm}-${dd}T${hh}:${min}:00`;
+  }
+  if (dmy) {
+    const [, hh, min, dd, mm, yyyy] = dmy;
+    return `${yyyy}-${mm}-${dd}T${hh}:${min}:00`;
+  }
+  const d = new Date(fallbackMs);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
+}
+
+/**
+ * Parses one SMS. `receivedAtMs` is the phone's receive time, used only
+ * as a fallback when the message carries no date.
+ */
+export function parseVodafoneCashSms(
+  senderId: string | undefined | null,
+  body: string | undefined | null,
+  receivedAtMs: number = Date.now()
+): VodafoneCashParseResult {
+  const text = (body || '').trim();
+  if (!isKnownVodafoneCashSender(senderId)) {
+    return { ok: false, reason: 'unknown_sender' };
+  }
+  if (!text || !/مبلغ|جنيه/.test(text)) {
+    return { ok: false, reason: 'not_a_transfer' };
+  }
+  // Direction: «تم استلام» = inbound. «تم تحويل» / «تم إرسال» = outbound.
+  const inbound = /تم استلام/.test(text);
+  const outbound = /تم (تحويل|إرسال|ارسال)/.test(text);
+  if (outbound && !inbound) return { ok: false, reason: 'outbound' };
+  if (!inbound) return { ok: false, reason: 'unknown_direction' };
+
+  const amountMatch = text.match(AMOUNT_RE);
+  if (!amountMatch) return { ok: false, reason: 'missing_amount' };
+  const amount = parseAmountText(amountMatch[1]);
+  if (amount === null) return { ok: false, reason: 'missing_amount' };
+  // 0 never matches, never parses as a transfer (plan §5, durable rule).
+  if (amount <= 0) return { ok: false, reason: 'zero_amount' };
+
+  const phoneMatch = text.match(SENDER_PHONE_RE);
+  const senderPhone = normalizePhoneDigits(phoneMatch?.[1]).slice(0, 11);
+  if (!phoneMatch || !isEgyptianMobile(senderPhone)) {
+    return { ok: false, reason: 'missing_sender_phone' };
+  }
+
+  const nameMatch = text.match(SENDER_NAME_RE);
+  const senderName = (nameMatch?.[1] || '').trim().replace(/[،,؛;.\s]+$/u, '').trim();
+  if (!senderName) return { ok: false, reason: 'missing_sender_name' };
+
+  const walletMatch = text.match(WALLET_RE);
+  const walletNumber = normalizePhoneDigits(walletMatch?.[1]).slice(0, 11);
+  if (!walletMatch || !isEgyptianMobile(walletNumber)) {
+    return { ok: false, reason: 'missing_wallet_number' };
+  }
+
+  const txnMatch = text.match(TXN_RE);
+  const reference = normalizeArabicIndicDigits(txnMatch?.[1] || '').trim();
+  if (!reference) return { ok: false, reason: 'missing_reference' };
+
+  const transferDateIso = messageDateToIso(
+    text.match(DATE_YMD_RE),
+    text.match(DATE_DMY_RE),
+    receivedAtMs
+  );
+
+  return {
+    ok: true,
+    transfer: {
+      source: 'vodafonecash',
+      amount,
+      senderName,
+      senderNameNormalized: normalizeSearchText(senderName),
+      senderPhone,
+      walletNumber,
+      reference,
+      transferDateIso,
+      senderId: (senderId || '').trim(),
+    },
+  };
+}
+
+/** Convenience wrapper returning the transfer or null. */
+export function parseVodafoneCashSmsOrNull(
+  senderId: string | undefined | null,
+  body: string | undefined | null,
+  receivedAtMs: number = Date.now()
+): ParsedVodafoneCashTransfer | null {
+  const result = parseVodafoneCashSms(senderId, body, receivedAtMs);
+  return result.ok ? result.transfer : null;
+}

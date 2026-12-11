@@ -30,8 +30,9 @@ import {
   localDetectionStore,
   markDetectedConfirmed,
   markDetectedDismissed,
-  parsePastedSmsText,
+  parsePastedSmsTextWithAi,
   scanTransferMessages,
+  transferChannelLabel,
   type DetectedTransfer,
   type DetectionStore,
   type SenderPaymentMapping,
@@ -160,13 +161,14 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   };
 
   const handlePaste = async () => {
-    // InstaPay regex only (Phase 1) — same parser as the scan.
-    const result = parsePastedSmsText(pasteText.trim());
+    // AI first (Arabic or English, InstaPay or Vodafone Cash), regex
+    // fallback when the AI path is unavailable — same as the scan.
+    const result = await parsePastedSmsTextWithAi(pasteText.trim(), { enabled: true });
     if (!result.ok) {
       triggerToast(_t(
-        'النص لا يطابق صيغة رسالة تحويل واردة (InstaPay) — تأكد أنك نسخت الرسالة كاملة.',
-        'This text does not match an inbound transfer SMS (InstaPay) — make sure you pasted the full message.',
-        'Dieser Text passt nicht zu einer eingehenden Überweisungs-SMS (InstaPay) – bitte die vollständige Nachricht einfügen.'
+        'النص لا يطابق صيغة رسالة تحويل واردة (InstaPay أو Vodafone Cash) — تأكد أنك نسخت الرسالة كاملة.',
+        'This text does not match an inbound transfer SMS (InstaPay or Vodafone Cash) — make sure you pasted the full message.',
+        'Dieser Text passt nicht zu einer eingehenden Überweisungs-SMS (InstaPay oder Vodafone Cash) – bitte die vollständige Nachricht einfügen.'
       ));
       return;
     }
@@ -215,7 +217,7 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
         lessonDates: cycle.lessonDates,
         lessonIds: cycle.lessonIds,
         existingPaymentRecordId: cycle.existingPaymentRecordId,
-        notes: `تحويل InstaPay — مرجع ${transfer.reference}`,
+        notes: `تحويل ${transferChannelLabel(transfer.source)} — مرجع ${transfer.reference}`,
       });
       if (!res.ok) {
         triggerToast(_t(
@@ -303,9 +305,9 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
 
       <p className="text-[11px] text-text-muted leading-relaxed">
         {_t(
-          'يفحص آخر 7 أيام من رسائل InstaPay فقط، على جهازك — ولا يسجّل أي دفعة من غير تأكيدك. تحقّق دائماً من رصيدك؛ رسائل SMS قابلة للتزوير.',
-          'Scans only the last 7 days of InstaPay messages, on your device — and never records a payment without your confirmation. Always check your balance; SMS can be faked.',
-          'Scannt nur die letzten 7 Tage an InstaPay-Nachrichten, auf Ihrem Gerät – und erfasst nie eine Zahlung ohne Ihre Bestätigung. Bitte immer den Kontostand prüfen; SMS können gefälscht sein.'
+          'يفحص آخر 7 أيام من رسائل InstaPay وVodafone Cash فقط، على جهازك — ولا يسجّل أي دفعة من غير تأكيدك. تحقّق دائماً من رصيدك؛ رسائل SMS قابلة للتزوير.',
+          'Scans only the last 7 days of InstaPay and Vodafone Cash messages, on your device — and never records a payment without your confirmation. Always check your balance; SMS can be faked.',
+          'Scannt nur die letzten 7 Tage an InstaPay- und Vodafone-Cash-Nachrichten, auf Ihrem Gerät – und erfasst nie eine Zahlung ohne Ihre Bestätigung. Bitte immer den Kontostand prüfen; SMS können gefälscht sein.'
         )}
       </p>
 
@@ -321,9 +323,9 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
             rows={3}
             dir="auto"
             placeholder={_t(
-              'الصق هنا نص رسالة تحويل كاملاً (InstaPay — للويب وللاختبار)…',
-              'Paste the full transfer SMS text here (InstaPay — web / testing)…',
-              'Hier den vollständigen Text einer Überweisungs-SMS einfügen (InstaPay – Web / Test)…'
+              'الصق هنا نص رسالة تحويل كاملاً (InstaPay أو Vodafone Cash — للويب وللاختبار)…',
+              'Paste the full transfer SMS text here (InstaPay or Vodafone Cash — web / testing)…',
+              'Hier den vollständigen Text einer Überweisungs-SMS einfügen (InstaPay oder Vodafone Cash – Web / Test)…'
             )}
             className="w-full text-xs bg-surface-hover border border-surface-border rounded-lg p-2 outline-none"
           />
@@ -378,8 +380,9 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
                       {transfer.amount} {_t('ج', 'EGP', 'EGP')} — {transfer.senderName}
                     </p>
                     <p className="text-[11px] text-text-muted">
-                      {transfer.transferDateIso.replace('T', ' ')} • InstaPay
+                      {transfer.transferDateIso.replace('T', ' ')} • {transferChannelLabel(transfer.source)}
                       {transfer.accountLast4 ? ` • ****${transfer.accountLast4}` : ''}
+                      {transfer.senderPhone ? ` • ${transfer.senderPhone}` : ''}
                     </p>
                   </div>
                   <span
