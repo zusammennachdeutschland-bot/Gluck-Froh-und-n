@@ -3005,8 +3005,8 @@ async function runGrainIntegrationTests() {
       'no title option sets the lesson title on tap'
     );
     assert.ok(
-      pickerSrc2.includes('onApplyLectureSummary'),
-      'picker applies the reviewed lecture summary, on tap only'
+      pickerSrc2.includes('onApplyLectureTitle'),
+      'picker applies a chosen German title into the report field, on tap only'
     );
   }
 

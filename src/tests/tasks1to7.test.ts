@@ -92,19 +92,23 @@ console.log('Running Task 1 tests (session re-sequencing after cancel/un-cancel/
   const l4After = afterCancel.find(l => l.id === 'l4')!;
 
   assert.equal(l1After.sessionNumber, 1, 'Completed lesson 1 must remain sessionNumber 1');
-  assert.equal(l3After.sessionNumber, 2, 'Scheduled lesson 3 must shift to sessionNumber 2 after cancelling lesson 2');
-  assert.equal(l4After.sessionNumber, 3, 'Scheduled lesson 4 must shift to sessionNumber 3 after cancelling lesson 2');
+  // CANCEL COMPACTION (Abdo 2026-12-11): cancelling lesson 2 frees its
+  // number — lesson 3 takes 2 and lesson 4 takes 3 (the original Task 1
+  // expectation, restored).
+  assert.equal(l3After.sessionNumber, 2, 'Scheduled lesson 3 must become sessionNumber 2 after cancelling lesson 2');
+  assert.equal(l4After.sessionNumber, 3, 'Scheduled lesson 4 must become sessionNumber 3 after cancelling lesson 2');
 
   const cycleInfo = getGroupCycleInfo(group, afterCancel, 'ar');
   assert.equal(cycleInfo.currentSessionNumber, 2, 'Current session number should be 2');
   assert.equal(cycleInfo.label, 'الحصة 2 من 4', 'Cycle label must be "الحصة 2 من 4"');
 
-  // Un-cancel session 2 back to 'scheduled'
+  // Un-cancel session 2 back to 'scheduled' (via updateLesson's
+  // uncancelShiftUp flag): l2 takes 2 back, l3/l4 shift back up to 3/4.
   const uncancelledLessons = afterCancel.map(l =>
     l.id === 'l2' ? { ...l, status: 'scheduled' as const } : l
   );
   const uncancelledTarget = uncancelledLessons.find(l => l.id === 'l2')!;
-  const afterUncancel = resequenceScheduledLessonsAfterChange(uncancelledLessons, uncancelledTarget, { group });
+  const afterUncancel = resequenceScheduledLessonsAfterChange(uncancelledLessons, uncancelledTarget, { group, uncancelShiftUp: true });
 
   assert.equal(afterUncancel.find(l => l.id === 'l2')!.sessionNumber, 2, 'Un-cancelled lesson 2 must be session 2');
   assert.equal(afterUncancel.find(l => l.id === 'l3')!.sessionNumber, 3, 'Scheduled lesson 3 must shift back to 3');

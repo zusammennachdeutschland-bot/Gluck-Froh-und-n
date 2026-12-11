@@ -22,7 +22,7 @@ const svc = read('src/services/grainService.ts');
 assert.ok(!picker.includes('handlePick(top, { auto: true })'), 'no title auto-apply');
 assert.ok(!picker.includes('manualPickRef'), 'no manual-pick tracking for titles');
 assert.ok(!picker.includes('previousSummaryTextAr'), 'no title-line replacement logic');
-assert.ok(picker.includes('onApplyLectureSummary'), 'lecture-summary card apply');
+assert.ok(picker.includes('onApplyLectureTitle'), 'German title-picker tap applies the chosen title');
 assert.ok(picker.includes('composedEvalKeyRef'), 'personalize tracks what the summary was built with');
 assert.ok(!modal.includes('prev.replace(previousSummaryTextAr, summaryTextAr)'), 'no title-line replacement in the modal');
 

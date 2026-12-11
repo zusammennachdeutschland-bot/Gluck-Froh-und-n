@@ -39,6 +39,22 @@
  * report stays manual-only. Nothing is ever auto-applied: Abdo reviews
  * the summary card and applies it with one tap, or writes manually.
  *
+ * TITLE PICKER (Abdo 2026-12-11 17:02 EET, screenshot Adam/Saif/Jahia/
+ * Farida Grade 4): the long summary text was STILL landing in the
+ * "Behandelter Stoff" report field — he does NOT want to see that long
+ * text in the report at all. What he wants instead: the AI finds a
+ * TITLE for what was explained in the lesson, in German, and offers
+ * several short German title options to choose from. So the same single
+ * Gemini call now also returns `titlesDe` — 5 short German titles for
+ * what was taught (from the lecture material only, no homework inside
+ * any title). The picker shows them as tap options; tapping one writes
+ * ONLY that German title into "Behandelter Stoff" — no long text, no
+ * homework line. The summary card stays as a preview only; its
+ * one-tap "add the whole summary to the report" button is GONE (that
+ * was the vector that put the long text in the field). The homework
+ * field is never touched by a title tap — Abdo said the homework part
+ * is fine as-is.
+ *
  * This module is pure except for the injected `generateText` function,
  * so it is unit-testable without Firebase.
  */
@@ -86,6 +102,11 @@ export type LectureSummaryGenerateText = (prompt: string) => Promise<string>;
 const MAX_TITLE_CHARS = 80;
 const MAX_EXPLAINED_CHARS = 600;
 const MAX_HOMEWORK_CHARS = 200;
+/** German title options for "Behandelter Stoff": 3–6 titles, 2–8 words each. */
+const MIN_TITLE_OPTIONS = 3;
+const MAX_TITLE_OPTIONS = 6;
+const MAX_TITLE_OPTION_WORDS = 8;
+const TITLE_OPTION_HOMEWORK_WORDS = ['hausaufgabe', 'homework', 'واجب', 'aufgabe:'];
 /**
  * Safety bound for the transcript in the prompt (chars). A 60-minute
  * lesson transcript is far below this; the bound only guards against a
@@ -153,9 +174,10 @@ export function buildLectureSummaryPrompt(input: LectureSummaryInput): string {
     'أنت مساعد معلم لغة ألمانية. أمامك محاضرة ألمانية كاملة من Grain: ملخصها، ونصّها الكامل، وأقسامها.',
     'اكتب ملخصاً قصيراً بالعربية مما شُرح فعلاً في المحاضرة — من المادة التالية فقط، لا تضف أي مثال أو رقم أو درجة أو تفصيلة غير مذكورة فيها.',
     'أخرج JSON فقط بهذا الشكل بالضبط، بدون أي نص خارجه:',
-    '{"title": "عنوان قصير للحصة (80 حرفاً كحد أقصى، بالعربية أو الألمانية)", "explainedAr": "جملتان أو ثلاث جمل قصيرة بالعربية تشرح ما تم شرحه في الحصة", "homeworkAr": "نص الواجب بالعربية إذا ذُكر واجب صراحةً في المحاضرة، وإلا null"}',
+    '{"title": "عنوان قصير للحصة (80 حرفاً كحد أقصى، بالعربية أو الألمانية)", "explainedAr": "جملتان أو ثلاث جمل قصيرة بالعربية تشرح ما تم شرحه في الحصة", "homeworkAr": "نص الواجب بالعربية إذا ذُكر واجب صراحةً في المحاضرة، وإلا null", "titlesDe": ["5 عناوين قصيرة بالألمانية لما شُرح في الحصة، كل عنوان من كلمتين إلى 8 كلمات، مختلفة عن بعضها، محددة بمحتوى الحصة فعلاً"]}',
     'قواعد صارمة:',
     '- استخدم فقط ما ورد في المحاضرة أدناه. لا تخترع أمثلة أو كلمات أو قواعد أو أرقاماً.',
+    '- عناوين titlesDe: بالألمانية فقط، قصيرة (2–8 كلمات لكل عنوان)، كل عنوان يسمّي ما شُرح فعلاً في الحصة — موضوع الدرس أو القاعدة أو المهارة — بدون ذكر الواجب أو كلمة Hausaufgabe أو أسماء الطلاب، وبدون جمل كاملة. مثال: "Die Schulfächer und die Verben".',
     '- الواجب: اكتبه فقط إذا ذُكر واجب صراحةً في المحاضرة (Hausaufgabe / homework / واجب / حل صفحة …). إذا لم يُذكر، ضع null — لا تقترح واجباً من عندك.',
     '- إذا كانت المادة ضعيفة جداً ولا تكفي لجملتين، اكتب جملة واحدة صادقة بما هو موجود فقط.',
     `- ${buildParticipantInstruction(input.participants || [])}`,
@@ -192,7 +214,39 @@ function parseLectureSummaryJson(raw: string): GrainComposedSummary | null {
     typeof homeworkRaw === 'string' && homeworkRaw.trim()
       ? cleanSentence(homeworkRaw).slice(0, MAX_HOMEWORK_CHARS)
       : null;
-  return { title: title.slice(0, MAX_TITLE_CHARS), explainedAr, homeworkAr };
+  // German title options for the report field (same AI call, no extra
+  // quota). Invalid/missing options never fail the summary — the picker
+  // then shows no options and the report stays manual for the title.
+  const titlesDe = parseLectureTitleOptions(obj.titlesDe);
+  return { title: title.slice(0, MAX_TITLE_CHARS), explainedAr, homeworkAr, titlesDe };
+}
+
+/**
+ * Validate the AI's German title options for "Behandelter Stoff"
+ * (Abdo 2026-12-11: short German titles to choose from, nothing else
+ * in the report field). Returns 3–6 distinct titles, or [] when the
+ * model returned nothing usable — never a synthesised fallback. A title
+ * is rejected when it is too short/long, has too many words, mentions
+ * homework, or duplicates another option.
+ */
+export function parseLectureTitleOptions(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const title = cleanSentence(String(item || '')).slice(0, MAX_TITLE_CHARS);
+    if (title.length < 3) continue;
+    const words = title.split(/\s+/).filter(Boolean);
+    if (words.length < 2 || words.length > MAX_TITLE_OPTION_WORDS) continue;
+    const lowered = title.toLowerCase();
+    if (TITLE_OPTION_HOMEWORK_WORDS.some((w) => lowered.includes(w))) continue;
+    const key = lowered;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(title);
+    if (out.length >= MAX_TITLE_OPTIONS) break;
+  }
+  return out.length >= MIN_TITLE_OPTIONS ? out : [];
 }
 
 /**
@@ -274,6 +328,25 @@ export function applyLectureSummaryToReport(
     homework,
     explanationChanged: explanation !== (currentExplanation || ''),
     homeworkChanged: homework !== (currentHomework || '')
+  };
+}
+
+/**
+ * One-tap apply of a chosen German title (Abdo 2026-12-11) — the ONLY
+ * fill path for "Behandelter Stoff" from the AI now. The explanation
+ * field is REPLACED with the single chosen title and nothing else: no
+ * long summary text, no homework line. The homework field is NEVER
+ * touched by a title tap (Abdo: the homework part is fine as-is).
+ * Re-tapping the same title is a no-op.
+ */
+export function applyLectureTitleToReport(
+  currentExplanation: string,
+  title: string
+): { explanation: string; explanationChanged: boolean } {
+  const explanation = cleanSentence(title);
+  return {
+    explanation,
+    explanationChanged: explanation !== (currentExplanation || '')
   };
 }
 

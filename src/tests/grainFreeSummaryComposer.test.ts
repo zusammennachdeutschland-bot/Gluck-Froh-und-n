@@ -33,10 +33,17 @@
  *     composeSummary: false, passes participants + evaluations into the
  *     prompt, and does NOT cache a null (a retry after an AI failure
  *     really re-runs the AI).
- *  8. Wiring: picker shows the lecture-summary card + one-tap apply +
- *     honest "no homework" line + personalize re-run; modal applies via
- *     applyLectureSummaryToReport; no title options, no auto-apply, no
- *     presets, no merge, no dedupe anywhere in the report.
+ *  8. Wiring: picker shows the lecture-summary card as PREVIEW ONLY +
+ *     German title options to tap (one tap writes ONLY the chosen
+ *     German title into "Behandelter Stoff"); modal applies via
+ *     applyLectureTitleToReport; the long-summary apply button is GONE;
+ *     no auto-apply, no presets, no merge, no dedupe anywhere.
+ *  9. German title options: the prompt asks for 5 short German titles
+ *     in the same JSON; the parser accepts 3–6 distinct titles, rejects
+ *     homework mentions / too-short / too-long / duplicate titles, and
+ *     never fails the summary when the options are unusable; the title
+ *     apply helper replaces the explanation with the title only and
+ *     never touches the homework field.
  *
  * The real Gemini model is NEVER called here.
  * Run with: tsx src/tests/grainFreeSummaryComposer.test.ts
@@ -50,6 +57,8 @@ import {
   formatStudentEvaluationAr,
   buildStudentEvaluationTexts,
   applyLectureSummaryToReport,
+  applyLectureTitleToReport,
+  parseLectureTitleOptions,
   formatLectureSummaryForReport,
   type LectureSummaryInput
 } from '../services/grainSummaryComposer';
@@ -299,6 +308,77 @@ export async function runGrainFreeSummaryComposerTests(): Promise<{
     assert(!same.explanationChanged && !same.homeworkChanged, 'Re-applying the same summary is a no-op');
   }
 
+  // 9. German title options (Abdo 2026-12-11 17:02 EET): short German
+  //    titles for what was explained, from the SAME Gemini call.
+  {
+    const prompt = buildLectureSummaryPrompt(fullInput);
+    assert(prompt.includes('titlesDe'), 'Prompt asks the AI for German title options in the same JSON');
+    assert(prompt.includes('Hausaufgabe'), 'Prompt forbids homework inside the title options');
+    assert(prompt.includes('8 كلمات'), 'Prompt bounds each title to 2–8 words');
+
+    const valid = parseLectureTitleOptions([
+      'Die Zahlen von 1 bis 100',
+      'Die zusammengesetzten Zahlen',
+      'Die -zig-Endungen',
+      'Zahlen bis 100 üben',
+      'Einundzwanzig und mehr'
+    ]);
+    assert(valid.length === 5, `Five valid German titles pass (got ${valid.length})`);
+    assert(valid[0] === 'Die Zahlen von 1 bis 100', 'Titles are kept verbatim, in order');
+
+    // Homework mention / too short / too long / duplicate -> rejected.
+    assert(
+      parseLectureTitleOptions(['Die Zahlen', 'Hausaufgabe Seite 12', 'Zahlen', 'Die Zahlen', 'x']).length === 0,
+      'Homework titles, one-word titles and duplicates are rejected (fewer than 3 left -> none)'
+    );
+    assert(
+      parseLectureTitleOptions([
+        'Die Zahlen von 1 bis 100',
+        'Die zusammengesetzten Zahlen',
+        'Die -zig-Endungen',
+        'Hausaufgabe Seite 12'
+      ]).length === 3,
+      'A homework title is dropped but the other three survive'
+    );
+    assert(
+      parseLectureTitleOptions(['Die Zahlen von 1 bis 100 und noch viel mehr dazu und weiter']).length === 0,
+      'A title with more than 8 words is rejected'
+    );
+    assert(parseLectureTitleOptions(undefined).length === 0, 'Missing titlesDe -> no options, never a crash');
+    assert(parseLectureTitleOptions('Die Zahlen').length === 0, 'A non-array titlesDe -> no options');
+
+    // The composer carries titlesDe through (same call, no extra quota).
+    const composed = await composeLectureSummary(fullInput, {
+      generateText: async () =>
+        JSON.stringify({
+          title: 'Die Zahlen von 1 bis 100',
+          explainedAr: 'شرح المعلم الأعداد من 1 إلى 100 والأعداد المركبة مثل einundzwanzig. وتدرّب الطلاب على نطقها وكتابتها.',
+          homeworkAr: 'حل تمارين الكتاب صفحة 12',
+          titlesDe: ['Die Zahlen von 1 bis 100', 'Die zusammengesetzten Zahlen', 'Die -zig-Endungen']
+        })
+    });
+    assert(composed.summary?.titlesDe?.length === 3, 'Composer returns the German title options with the summary');
+    assert(composed.summary?.titlesDe?.[0] === 'Die Zahlen von 1 bis 100', 'First title option is the lesson topic');
+    const noTitles = await composeLectureSummary(fullInput, {
+      generateText: async () =>
+        JSON.stringify({
+          title: 'Die Zahlen von 1 bis 100',
+          explainedAr: 'شرح المعلم الأعداد من 1 إلى 100 والأعداد المركبة مثل einundzwanzig. وتدرّب الطلاب على نطقها وكتابتها.',
+          homeworkAr: null
+        })
+    });
+    assert(noTitles.summary !== null, 'A summary without titlesDe is still a valid summary');
+    assert((noTitles.summary?.titlesDe || []).length === 0, 'Missing titlesDe -> empty options, not a failure');
+
+    // Title apply: ONLY the chosen title into the explanation field.
+    const titleApplied = applyLectureTitleToReport('نص قديم طويل كتبه الملخص', 'Die Schulfächer und die Verben');
+    assert(titleApplied.explanation === 'Die Schulfächer und die Verben', 'Title apply writes only the chosen German title');
+    assert(!titleApplied.explanation.includes('نص قديم'), 'Title apply replaces the old field text, never merges');
+    assert(titleApplied.explanationChanged, 'Title apply reports the field changed');
+    const titleSame = applyLectureTitleToReport('Die Schulfächer und die Verben', 'Die Schulfächer und die Verben');
+    assert(!titleSame.explanationChanged, 'Re-tapping the same title is a no-op');
+  }
+
   // 6. Report formatter.
   {
     const withHw = formatLectureSummaryForReport({
@@ -376,7 +456,8 @@ export async function runGrainFreeSummaryComposerTests(): Promise<{
       return JSON.stringify({
         title: 'Die Zahlen von 1 bis 100',
         explainedAr: 'شرح المعلم الأعداد من 1 إلى 100 والأعداد المركبة مثل einundzwanzig. وتدرّب الطلاب على نطقها وكتابتها.',
-        homeworkAr: 'حل تمارين الكتاب صفحة 12'
+        homeworkAr: 'حل تمارين الكتاب صفحة 12',
+        titlesDe: ['Die Zahlen von 1 bis 100', 'Die zusammengesetzten Zahlen', 'Die -zig-Endungen']
       });
     };
     const lesson: any = { id: 'les_1', groupId: 'g1', title: 'Adam Lektion', durationMinutes: 60 };
@@ -410,6 +491,14 @@ export async function runGrainFreeSummaryComposerTests(): Promise<{
     );
     assert(res.draft?.composedSummarySource === 'ai', `Composed source is 'ai' (got ${res.draft?.composedSummarySource})`);
     assert(aiCalls === 1, 'One AI call for the draft');
+    assert(
+      (res.draft?.lectureTitleOptionsDe || []).length === 3,
+      'Draft carries the German title options from the SAME single AI call (no extra quota)'
+    );
+    assert(
+      res.draft?.lectureTitleOptionsDe?.[0] === 'Die Zahlen von 1 bis 100',
+      'First title option is the lesson topic'
+    );
     assert(
       seenPrompts[0].includes('الطلاب') && seenPrompts[0].includes('2 طلاب'),
       'Draft prompt knew it was a group lesson (count + "الطلاب")'
@@ -457,6 +546,7 @@ export async function runGrainFreeSummaryComposerTests(): Promise<{
       generateText: failingGenerate
     });
     assert(failRes.draft?.composedSummary === null, 'AI failure leaves composedSummary null (no fallback text)');
+    assert(failRes.draft?.lectureTitleOptionsDe === null, 'AI failure leaves the title options null too');
     assert(failCalls === 1, 'One failed AI call');
     const failRes2 = await generateEducationalDraftForRecording(failRecording, {
       lesson,
@@ -481,6 +571,7 @@ export async function runGrainFreeSummaryComposerTests(): Promise<{
     assert(emptyRes.success === true, 'Metadata-only draft still succeeds');
     assert(emptyRes.draft?.source === 'recording_metadata', 'Metadata-only draft source');
     assert(emptyRes.draft?.composedSummary === null, 'No composed summary when Grain has no summary yet');
+    assert(emptyRes.draft?.lectureTitleOptionsDe === null, 'No title options when Grain has no summary yet');
 
     // composeSummary: false -> no composition even with a ready summary.
     const skippedRes = await generateEducationalDraftForRecording(
@@ -488,33 +579,44 @@ export async function runGrainFreeSummaryComposerTests(): Promise<{
       { includeTranscriptAnalysis: true, composeSummary: false, generateText: mockGenerate }
     );
     assert(skippedRes.draft?.composedSummary === null, 'composeSummary:false leaves composedSummary null');
+    assert(skippedRes.draft?.lectureTitleOptionsDe === null, 'composeSummary:false leaves the title options null');
 
     __setGrainServiceTestAdapter(null);
   }
 
-  // 8. Wiring: picker shows the lecture card + one-tap apply + honest
-  //    no-homework line + personalize; modal applies via the pure helper.
-  //    No title options, no auto-apply, no presets, no merge, no dedupe.
+  // 8. Wiring (title picker, Abdo 2026-12-11 17:02 EET): picker shows
+  //    the lecture-summary card as PREVIEW ONLY + German title options
+  //    to tap (one tap writes ONLY the chosen German title into
+  //    "Behandelter Stoff"); modal applies via applyLectureTitleToReport.
+  //    The long-summary apply button is GONE — no long text may land in
+  //    the report field any more. No auto-apply, no presets, no merge,
+  //    no dedupe.
   {
     const fs = await import('node:fs');
     const path = await import('node:path');
     const read = (p: string) => fs.readFileSync(path.resolve(process.cwd(), p), 'utf8');
     const picker = read('src/components/GrainTitlePicker.tsx');
-    assert(picker.includes('onApplyLectureSummary'), 'Picker accepts onApplyLectureSummary');
-    assert(picker.includes('draft?.composedSummary'), 'Picker reads draft.composedSummary');
-    assert(picker.includes('إضافة الملخص إلى التقرير'), 'Picker has the one-tap apply button');
-    assert(picker.includes('appliedComposedKey'), 'Picker guards double-apply of the same draft');
+    assert(picker.includes('onApplyLectureTitle'), 'Picker accepts onApplyLectureTitle');
+    assert(picker.includes('draft?.lectureTitleOptionsDe'), 'Picker reads the German title options from the draft');
+    assert(picker.includes('handleApplyLectureTitle'), 'Picker has the title-tap handler');
+    assert(picker.includes('appliedTitleKey'), 'Picker guards double-apply of the same title');
+    assert(!picker.includes('onApplyLectureSummary'), 'No long-summary apply prop remains in the picker');
+    assert(!picker.includes('handleApplyLectureSummary'), 'No long-summary apply handler remains');
+    assert(!picker.includes('إضافة الملخص إلى التقرير'), 'No "add the whole summary to the report" button remains');
+    assert(picker.includes('draft?.composedSummary'), 'Picker still reads draft.composedSummary for the preview card');
     assert(picker.includes('لم يُذكر واجب في المحاضرة'), 'Picker shows the honest no-homework line on the card');
     assert(picker.includes('handlePersonalize'), 'Picker offers the personalize re-run for evaluations');
     assert(picker.includes('studentEvaluations'), 'Picker receives the teacher evaluations');
-    assert(!picker.includes('summaryOptions'), 'No title-choice list remains in the picker');
-    assert(!picker.includes('handlePick'), 'No title-pick handler remains');
+    assert(!picker.includes('summaryOptions'), 'No old title-choice list remains in the picker');
+    assert(!picker.includes('handlePick'), 'No old title-pick handler remains');
     assert(!picker.includes('auto: true'), 'No auto-apply of any Grain title');
-    assert(!picker.includes('onApplyTitle'), 'No title-apply prop remains');
+    assert(!picker.includes('onApplyTitle'), 'No stale title-apply prop remains');
     const modal = read('src/components/LessonControlModal.tsx');
-    assert(modal.includes('handleApplyLectureSummary'), 'Modal has the lecture-summary apply handler');
-    assert(modal.includes('applyLectureSummaryToReport(lessonWhatWasTaught, lessonNextHomework, composed)'), 'Modal applies via the pure helper — no merge');
-    assert(modal.includes('onApplyLectureSummary={handleApplyLectureSummary}'), 'Modal wires the handler into the picker');
+    assert(modal.includes('handleApplyLectureTitle'), 'Modal has the lecture-title apply handler');
+    assert(modal.includes('applyLectureTitleToReport(lessonWhatWasTaught, title)'), 'Modal applies the chosen title only — homework untouched');
+    assert(modal.includes('onApplyLectureTitle={handleApplyLectureTitle}'), 'Modal wires the title handler into the picker');
+    assert(!modal.includes('handleApplyLectureSummary'), 'Modal no longer applies the whole long summary');
+    assert(!modal.includes('applyLectureSummaryToReport(lessonWhatWasTaught, lessonNextHomework, composed)'), 'Modal no longer fills the report from the long summary');
     assert(modal.includes('lectureStudentEvaluations'), 'Modal passes the teacher evaluations to the picker');
     assert(!modal.includes('ReportPresetPicker'), 'No preset picker remains in the report');
     assert(!modal.includes('mergeGrainSummaryIntoExplanation'), 'No composed-summary merge remains');

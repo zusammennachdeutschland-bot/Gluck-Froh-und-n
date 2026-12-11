@@ -80,8 +80,8 @@ async function runGrainMatchEvidenceTests(): Promise<void> {
     'GrainTitlePicker never writes an approved summary from a title pick'
   );
   assert.ok(
-    pickerSrc.includes('onApplyLectureSummary'),
-    'GrainTitlePicker only applies the reviewed lecture summary, on tap'
+    pickerSrc.includes('onApplyLectureTitle'),
+    'GrainTitlePicker only applies a chosen German title into the report field, on tap'
   );
 
   // 3. GrainLessonMatcherPanel (2026-12-11 rebuild): the summary/homework

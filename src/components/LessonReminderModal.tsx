@@ -4,7 +4,7 @@ import { Lesson, Group } from '../types';
 import { buildWhatsAppUrl, formatWhatsAppPhone, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
 import { isStudentMatchingLessonWeek, resolveReminderSchedule, pickUpcomingGroupLesson } from '../utils/scheduleUtils';
 import { getLocalDateStr, parseLocalDate } from '../utils/timeUtils';
-import { getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, computeStartingSessionNumberForTargetLesson, isEffectivelyOnlineLesson, normalizeTime } from '../utils/lessonUtils';
+import { getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isEffectivelyOnlineLesson, normalizeTime } from '../utils/lessonUtils';
 import { 
   X, Send, Copy, Check, MessageSquare, AlertTriangle, Clock, Link as LinkIcon, 
   MapPin, Video, Sparkles, Phone, Users, CheckCircle2, AtSign, Plus, Hash, BookOpen 
@@ -319,8 +319,13 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
   const sessionCount = cycleResolution.totalCycleSessions || targetGroup?.sessionCount || cycleInfo?.sessionCount || lesson?.totalSessionsInPackage || 4;
   const isPerLesson = cycleResolution.isPerLesson || targetGroup?.paymentCycle === 'per_lesson' || targetGroup?.paymentModel === 'per_session' || cycleInfo?.isPerLesson;
   const hasCycle = !isPerLesson && sessionCount > 1;
+  // UNIFIED numbering (2026-12-11): show the STORED session number.
   const defaultSessionNumber = currentTargetLesson
-    ? (cycleResolution.sessionNumber >= 1 ? cycleResolution.sessionNumber : 1)
+    ? getLessonSessionNumber(currentTargetLesson, fullLessonsForNumbering, {
+      group: targetGroup,
+      student: targetStudent,
+      students
+    })
     : (cycleInfo?.currentSessionNumber || 1);
 
   // Detect previous homework from previous lessons

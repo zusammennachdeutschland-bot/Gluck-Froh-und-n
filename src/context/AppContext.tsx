@@ -30,7 +30,7 @@ import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek, buildProjectedSlotTombstones } from '../utils/scheduleUtils';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import { getPrunedLessonIds, addPrunedLessonIds, PRUNED_LESSON_IDS_CHANGED_EVENT, executeLessonCleanup, analyzeLessonCleanup, formatLocalDateStr, LAST_CLEANUP_DATE_KEY, PRUNED_LESSONS_BACKUP_KEY, recordLastAutoCleanupSummary, repairFutureAutoLessonTombstones, repairFutureAutoLessonTombstonesFromStorage, isTombstonedLessonStillPrunable } from '../services/lessonCleanupService';
-import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicateLessonsById, detectLostLessonSave, deduplicatePaymentsList, checkOverlap, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, buildGroupCycleAnchorFields, buildPreservedAnchorFieldsForBareStartingChange, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport, isEffectivelyOfflineLesson } from '../utils/lessonUtils';
+import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicateLessonsById, detectLostLessonSave, deduplicatePaymentsList, checkOverlap, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, assignSessionNumberForNewLesson, buildGroupCycleAnchorFields, buildPreservedAnchorFieldsForBareStartingChange, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport, isEffectivelyOfflineLesson } from '../utils/lessonUtils';
 import { filterActiveLessonsList, mergeLessonListsMonotonically, normalizeStudentPaymentsForLesson } from '../services/lessonPersistenceEngine';
 // DIAG-FLIP (temporary): diagnostic logging for the lesson flip-back bug —
 // observation only, zero behavior change. See src/utils/diagFlipLog.ts.
@@ -3682,12 +3682,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         .map(p => p.id)
     );
     const existingSlotSet = buildBlockedLessonSlotSet(sourceLessons, recDeletedLessons);
-    const groupLessonCounts = new Map<string, number>();
-    for (const l of sourceLessons) {
-      if (!l.deleted && l.status !== 'cancelled' && l.groupId) {
-        groupLessonCounts.set(l.groupId, (groupLessonCounts.get(l.groupId) || 0) + 1);
-      }
-    }
 
     groups.forEach(group => {
       if (group.deleted || group.status === 'archived') return;
@@ -3698,8 +3692,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       const perSessionPrice = isPerLesson && group.pricePerSession
         ? group.pricePerSession
         : Math.round((group.monthlyPackagePrice || 0) / (group.sessionCount || 4));
-      let groupAddedCount = 0;
-      const baseGroupCount = groupLessonCounts.get(group.id) || 0;
 
       // Maintain a rolling window of exactly 14 days of auto-generated future lessons
       const ROLLING_FUTURE_WINDOW_DAYS = 14;
@@ -3734,10 +3726,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
           if (!existingSlotSet.has(slotKey)) {
             existingSlotSet.add(slotKey);
+            // UNIFIED numbering (2026-12-11): a new auto lesson continues
+            // from the previous lesson's STORED number (anchor-aware) instead
+            // of the old count formula, which ignored manual anchors and
+            // shifted whenever a lesson was cancelled/restored.
+            const newLessonProbe = {
+              id: autoLessonId,
+              groupId: group.id,
+              groupName: group.name,
+              date: dateStr,
+              time: sessionTime,
+              status: 'scheduled' as const
+            };
             const sessionNumber = isPerLesson
               ? 1
-              : ((((group.startingSessionNumber || 1) - 1 + baseGroupCount + groupAddedCount) % (group.sessionCount || 4)) + 1);
-            groupAddedCount += 1;
+              : assignSessionNumberForNewLesson(newLessonProbe, [...sourceLessons, ...newAutoLessons], {
+                group,
+                students
+              });
 
             newAutoLessons.push(wrapMutation({
               id: autoLessonId,
@@ -4349,8 +4355,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const fullSourceLessons = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
     const newGeneratedLessons: Lesson[] = [];
     if (scheduleChanged && newSlots.length > 0) {
-      const pastGroupLessonsCount = fullSourceLessons.filter(l => l.groupId === id && !l.deleted && l.status !== 'cancelled' && (l.date < todayStr || isHistoricalOrLocked(l))).length;
-      const startingNum = updatedGroup.startingSessionNumber || 1;
       const sessionCount = updatedGroup.sessionCount || 4;
 
       const isPerLessonBool = Boolean(
@@ -4396,8 +4400,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
           if (!existingSlotSet.has(slotKey)) {
             existingSlotSet.add(slotKey);
-            const currentSessionIndex = pastGroupLessonsCount + newGeneratedLessons.length;
-            const sessionNumber = ((startingNum - 1 + currentSessionIndex) % sessionCount) + 1;
+            // UNIFIED numbering (2026-12-11): continue from the previous
+            // lesson's STORED number (anchor-aware), not the old count
+            // formula that ignored manual anchors.
+            const sessionNumber = isPerLessonBool
+              ? 1
+              : assignSessionNumberForNewLesson(
+                { id: autoLessonId, groupId: updatedGroup.id, groupName: updatedGroup.name, date: dateStr, time: sessionTime, status: 'scheduled' as const },
+                [...fullSourceLessons, ...newGeneratedLessons],
+                { group: updatedGroup, students }
+              );
 
             newGeneratedLessons.push(wrapMutation({
               id: autoLessonId,
@@ -6514,7 +6526,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
         createdLessons.push(wrapMutation({
           ...probeLesson,
-          sessionNumber: resolved.sessionNumber,
+          // UNIFIED numbering (2026-12-11): a new lesson continues from the
+          // previous lesson's STORED number, never renumbering existing ones.
+          sessionNumber: assignSessionNumberForNewLesson(probeLesson, [...activeLessons, ...createdLessons], {
+            group: targetGroup,
+            student: targetStudent,
+            students
+          }),
           totalSessionsInPackage: resolved.totalCycleSessions
         } as Lesson));
       } else {
@@ -6687,11 +6705,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         const grp = groups.find(g => (targetGroupId && g.id === targetGroupId) || (targetItem?.groupName && g.name === targetItem?.groupName));
         const st = students.find(s => (targetStudentId && s.id === targetStudentId) || (targetStudentName && s.name === targetStudentName));
 
+        // CANCEL COMPACTION inverse (2026-12-11): re-activating a cancelled
+        // lesson (un-cancel) takes its old number back and shifts the tail
+        // back UP by one. A plain reschedule / group move never passes this.
+        const isUncancel = previousStatus === 'cancelled' && Boolean(updates.status) && updates.status !== 'cancelled';
         updated = resequenceScheduledLessonsAfterChange(updated, targetItem, {
           group: grp,
           student: st,
           students,
-          wrapMutation
+          wrapMutation,
+          uncancelShiftUp: isUncancel
         });
       }
 
@@ -6786,10 +6809,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           { group: anchoredGroup, student: liveStudent, students }
         );
         const queuedAnchoredGroup: Group = { ...anchoredGroup, ...exactAnchorFields };
+        // UNIFIED numbering (2026-12-11): this is the ONE explicit manual
+        // correction path — it re-derives the anchor lesson and the tail
+        // after it from the new anchor, so the correction visibly follows
+        // through. Every automatic resequence stays sticky.
         updated = resequenceScheduledLessonsAfterChange(
           updated,
           targetIdx !== -1 ? updated[targetIdx] : lesson,
-          { group: queuedAnchoredGroup, student: liveStudent, students, wrapMutation }
+          { group: queuedAnchoredGroup, student: liveStudent, students, wrapMutation, rederiveFromAnchor: true }
         );
       }
       return updated;

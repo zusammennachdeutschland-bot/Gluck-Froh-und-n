@@ -510,6 +510,12 @@ export function buildGrainRecordingUnlinkPatch(
 }
 
 export function restoreRemovedGrainLibraryEntries(): GrainDiscoveredRecording[] {
+  // 2026-12-11 filter fix: this used to return the WHOLE store, so the
+  // "restored" banner claimed e.g. 133 restored recordings when only a
+  // couple had ever been hidden. It now returns ONLY the recordings that
+  // were actually hidden (in the removed set) — the caller reports that
+  // count.
+  const removedSet = new Set(loadRemovedGrainLibraryIds());
   inMemoryRemovedLibraryIdsFallback.clear();
   if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
     try {
@@ -523,7 +529,7 @@ export function restoreRemovedGrainLibraryEntries(): GrainDiscoveredRecording[] 
     removedFromLibrary: false
   }));
   saveDiscoveredGrainRecordings(existing);
-  return existing;
+  return existing.filter((r) => removedSet.has(r.id));
 }
 
 export function loadDiscoveredGrainRecordings(options?: { includeRemoved?: boolean }): GrainDiscoveredRecording[] {
@@ -7038,6 +7044,7 @@ export async function generateEducationalDraftForRecording(
       if (cached !== undefined) {
         draft.composedSummary = cached.summary;
         draft.composedSummarySource = cached.source;
+        draft.lectureTitleOptionsDe = cached.summary.titlesDe ?? null;
       } else {
         const { summary, source } = await composeLectureSummary(
           {
@@ -7052,6 +7059,11 @@ export async function generateEducationalDraftForRecording(
         );
         draft.composedSummary = summary;
         draft.composedSummarySource = source;
+        // Title picker (Abdo 2026-12-11 17:02 EET): the German title
+        // options ride in the SAME Gemini call (titlesDe on the summary),
+        // so no extra AI call is spent — the picker offers them as tap
+        // options and only the tapped title goes into the report field.
+        draft.lectureTitleOptionsDe = summary?.titlesDe ?? null;
         if (summary) {
           if (composedSummaryCache.size >= 20) {
             const oldest = composedSummaryCache.keys().next().value;
@@ -7063,10 +7075,12 @@ export async function generateEducationalDraftForRecording(
     } catch {
       draft.composedSummary = null;
       draft.composedSummarySource = null;
+      draft.lectureTitleOptionsDe = null;
     }
   } else {
     draft.composedSummary = null;
     draft.composedSummarySource = null;
+    draft.lectureTitleOptionsDe = null;
   }
 
   return {

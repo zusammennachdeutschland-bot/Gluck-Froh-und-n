@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { storage } from '../services/storageService';
-import { Lesson, Student, AttendanceStatus, HomeworkStatus, PaymentStatus, LessonReport, StudentSessionPerformance, GrainLessonMetadata, GrainComposedSummary } from '../types';
+import { Lesson, Student, AttendanceStatus, HomeworkStatus, PaymentStatus, LessonReport, StudentSessionPerformance, GrainLessonMetadata } from '../types';
 import { 
   X, Video, MapPin, Send, Phone, CheckCircle2, Check,
   Clock, AlertCircle, Award, DollarSign, ExternalLink, Navigation,
@@ -24,7 +24,7 @@ import { resolveLinkedOnlineHomeworkForLesson } from '../utils/lessonHomeworkLin
 import { getPendingHomeworkFollowUps } from '../utils/homeworkFollowUpUtils';
 import { buildWhatsAppUrl, formatWhatsAppPhone, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
 import { getTeacherArabicName, getTeacherEnglishName } from '../utils/teacherUtils';
-import { calculateSequentialSessionNumber, resolveLessonCycleNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, resolveEffectiveLessonPaid, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from '../utils/lessonUtils';
+import { calculateSequentialSessionNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, resolveEffectiveLessonPaid, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from '../utils/lessonUtils';
 import { getMissingGradesGaps } from '../utils/gradesNudge';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
 import { resolveFinanceAccountId } from '../services/financeService';
@@ -34,7 +34,7 @@ import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardi
 import { detectMeetingLinkPlatform } from '../utils/groupPlatformUtils';
 import { isGrainRecordingUrl, isPlaceholderGrainRecordingUrl } from '../services/grainService';
 import {
-  applyLectureSummaryToReport,
+  applyLectureTitleToReport,
   buildStudentEvaluationTexts,
   type LectureStudentEvaluation
 } from '../services/grainSummaryComposer';
@@ -1028,14 +1028,15 @@ export const LessonControlModal: React.FC = () => {
         : (selectedLesson?.totalSessionsInPackage && selectedLesson.totalSessionsInPackage > 1 ? selectedLesson.totalSessionsInPackage : 4));
   const hasCycle = Boolean(selectedLesson && !isPerLessonGroup && cycleTotalSessions > 1);
   
-  // Dynamically compute the sequential session number against full history (immune to 60-day RAM window pruning)
+  // UNIFIED numbering (2026-12-11): the STORED session number is shown; the
+  // chronological engine is only the fallback for lessons with no stored number.
   const autoComputedSessionNumber = useMemo(() => {
     const fullLessons = getFullLessonsSnapshot();
-    return resolveLessonCycleNumber(selectedLesson, fullLessons, {
+    return getLessonSessionNumber(selectedLesson, fullLessons, {
       group: targetGroup,
       student: targetStudent,
       students
-    }).sessionNumber || 1;
+    });
   }, [selectedLesson, lessons, getFullLessonsSnapshot, targetGroup, targetStudent, students]);
 
   // Normalize session number strictly within 1 .. cycleTotalSessions
@@ -1365,18 +1366,16 @@ export const LessonControlModal: React.FC = () => {
   // via the effect above. (The old end handler was already dead code — the
   // end buttons called handleSaveReport directly.)
 
-  // AI lecture summary (2026-12-11 rebuild): the ONLY fill path for
-  // "ما تم شرحه" / "الواجب" besides Abdo writing them himself. The
-  // summary card in the Grain picker shows the exact text; this tap
-  // applies it — explanation replaced with the reviewed summary, homework
-  // replaced only when the lecture actually assigned one (an empty
-  // homework field stays empty when nothing was assigned). No merge, no
-  // append, no auto-fill anywhere else in the report.
-  const handleApplyLectureSummary = (composed: GrainComposedSummary) => {
-    const applied = applyLectureSummaryToReport(lessonWhatWasTaught, lessonNextHomework, composed);
-    if (!applied.explanationChanged && !applied.homeworkChanged) return;
+  // German title picker (Abdo 2026-12-11 17:02 EET): the ONLY fill path
+  // for "ما تم شرحه" from the AI now. Tapping a German title option in
+  // the Grain picker writes ONLY that short title into the explanation
+  // field — no long summary text, no homework line. The homework field
+  // is NEVER touched by a title tap (Abdo: the homework part is fine
+  // as-is). The long summary card is preview-only.
+  const handleApplyLectureTitle = (title: string) => {
+    const applied = applyLectureTitleToReport(lessonWhatWasTaught, title);
+    if (!applied.explanationChanged) return;
     setLessonWhatWasTaught(applied.explanation);
-    setLessonNextHomework(applied.homework);
   };
 
   // The teacher's own per-student evaluations for the lecture-summary
@@ -2085,7 +2084,7 @@ export const LessonControlModal: React.FC = () => {
                           groups={groups}
                           students={students}
                           grainMeta={lessonGrainMeta}
-                          onApplyLectureSummary={handleApplyLectureSummary}
+                          onApplyLectureTitle={handleApplyLectureTitle}
                           studentEvaluations={lectureStudentEvaluations}
                           onUpdateLesson={(lessonId, patch) => updateLesson(lessonId, patch)}
                           onRecordingLinkFound={({ recordingLink, recordingLink2 }) => {

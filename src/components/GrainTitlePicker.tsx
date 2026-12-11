@@ -6,7 +6,6 @@ import {
   Student,
   GrainLessonMetadata,
   GrainEducationalDraft,
-  GrainComposedSummary,
   GrainDiscoveredRecording
 } from '../types';
 import {
@@ -67,13 +66,15 @@ interface GrainTitlePickerProps {
   students: Student[];
   grainMeta?: GrainLessonMetadata;
   /**
-   * AI lecture summary (2026-12-11 rebuild): one-tap apply of the
-   * reviewed summary (title + Arabic explanation + homework-only-if-
-   * found-in-the-lecture) into the report. The teacher taps to apply —
-   * nothing is written automatically. Optional so older callers keep
-   * working; without it the summary card is hidden.
+   * German title picker (Abdo 2026-12-11 17:02 EET): the AI proposes
+   * several short German titles for what was explained in the lesson
+   * (from the WHOLE Grain lecture, same call as the summary card).
+   * Tapping one writes ONLY that title into the report's "Behandelter
+   * Stoff" field — no long text, no homework line. The homework field
+   * is never touched. Optional so older callers keep working; without
+   * it the title options are hidden (the summary card still previews).
    */
-  onApplyLectureSummary?: (composed: GrainComposedSummary) => void;
+  onApplyLectureTitle?: (title: string) => void;
   onUpdateLesson?: (lessonId: string, patch: Partial<Lesson>) => void;
   /**
    * The teacher's own per-student evaluations from the report (when he
@@ -96,7 +97,8 @@ interface GrainTitlePickerProps {
 }
 
 /**
- * Q14 — AI lecture-summary card (REBUILT 2026-12-11; file/component name
+ * Q14 — AI lecture-summary card + German title picker (REBUILT
+ * 2026-12-11; title picker 2026-12-11 17:02 EET; file/component name
  * kept so existing callers and tests keep working). It used to offer
  * Grain title choices that auto-filled "ما تم شرحه" — Abdo re-scoped
  * that away: the shown text was wrong, not what was taught. Now it only:
@@ -105,12 +107,16 @@ interface GrainTitlePickerProps {
  *      2 minutes while the report stays open when Grain has no recording
  *      for the lesson yet; and
  *  (2) generates the educational draft and shows the AI lecture summary
- *      card — one free Gemini call reading the WHOLE lecture (full AI
- *      summary + full transcript + template sections), personalized with
- *      the lesson's participants (solo: the boy's name; group: "الطلاب")
- *      and the teacher's own per-student evaluations when given.
- * Abdo reviews the card and applies it with one tap, or writes manually.
- * Nothing is ever auto-applied and nothing is ever auto-filled.
+ *      card as a PREVIEW ONLY — one free Gemini call reading the WHOLE
+ *      lecture (full AI summary + full transcript + template sections),
+ *      personalized with the lesson's participants (solo: the boy's name;
+ *      group: "الطلاب") and the teacher's own per-student evaluations
+ *      when given — plus, from the SAME call, several short German title
+ *      options for what was explained. Abdo taps one title and ONLY that
+ *      title goes into "Behandelter Stoff". The long summary text NEVER
+ *      goes into the report any more (the old one-tap "add the whole
+ *      summary" button is gone), and the homework field is never touched
+ *      by a title tap. Nothing is ever auto-applied.
  * The full panel below stays untouched for matching / drafts.
  */
 export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
@@ -118,7 +124,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   lessons,
   groups,
   students,
-  onApplyLectureSummary,
+  onApplyLectureTitle,
   studentEvaluations,
   onUpdateLesson,
   onRecordingLinkFound,
@@ -130,10 +136,10 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   const [status, setStatus] = useState<'loading' | 'ready' | 'error' | 'no-recording' | 'not-connected' | 'waiting' | 'summary-not-ready'>('loading');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [draft, setDraft] = useState<GrainEducationalDraft | null>(null);
-  // Key of the composed summary already applied to this report
-  // ("{recordingId}:{generatedAt}") — re-tapping after a successful apply
+  // Key of the German title already applied to this report
+  // ("{recordingId}:{generatedAt}:{title}") — re-tapping the same title
   // is a no-op; a fresh draft (new recording/summary) gets a fresh key.
-  const [appliedComposedKey, setAppliedComposedKey] = useState<string | null>(null);
+  const [appliedTitleKey, setAppliedTitleKey] = useState<string | null>(null);
   // Matched recording, kept so the "personalize" re-run can regenerate
   // the draft with the teacher's evaluations without a full re-sync.
   const [matchedRec, setMatchedRec] = useState<GrainDiscoveredRecording | null>(null);
@@ -407,22 +413,22 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedLesson.id]);
 
-  // AI lecture summary (2026-12-11 rebuild): one-tap apply of the reviewed
-  // summary into the report. The modal replaces "ما تم شرحه" with the exact
-  // text shown on the card and fills the homework field only when the
-  // lecture actually assigned homework. Re-tapping the same draft is a
-  // no-op. Nothing is ever applied without this tap.
+  // German title picker (Abdo 2026-12-11 17:02 EET): tapping a title
+  // option writes ONLY that short German title into "Behandelter Stoff"
+  // — no long summary text, no homework line, homework field untouched.
+  // Re-tapping the same title is a no-op. Nothing is ever applied
+  // without this tap.
   const composed = draft?.composedSummary ?? null;
   const composedKey = composed && draft ? `${draft.recordingId}:${draft.generatedAt}` : null;
-  const composedApplied = Boolean(composedKey && appliedComposedKey === composedKey);
-  const handleApplyLectureSummary = () => {
-    if (!composed || !composedKey || composedApplied || !onApplyLectureSummary) return;
-    onApplyLectureSummary(composed);
-    setAppliedComposedKey(composedKey);
+  const titleOptions = draft?.lectureTitleOptionsDe ?? [];
+  const handleApplyLectureTitle = (title: string) => {
+    if (!composedKey || !onApplyLectureTitle) return;
+    const key = `${composedKey}:${title}`;
+    if (appliedTitleKey === key) return;
+    onApplyLectureTitle(title);
+    setAppliedTitleKey(key);
     if (triggerToast) {
-      triggerToast(
-        _t('تمت إضافة ملخص المحاضرة إلى التقرير ✓', 'Lecture summary added to the report ✓')
-      );
+      triggerToast(_t('تم وضع العنوان في التقرير ✓', 'Title added to the report ✓'));
     }
   };
 
@@ -470,7 +476,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       <div className="flex items-center gap-1.5">
         <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
         <span className="text-[11px] font-black text-text-main">
-          {_t('ملخص المحاضرة من Grain — راجعه واضغط لإضافته للتقرير، أو اكتب الشرح بنفسك', 'Lecture summary from Grain — review it and tap to add it to the report, or write the explanation yourself', 'Zusammenfassung der Stunde von Grain — prüfen und antippen, oder selbst schreiben')}
+          {_t('ملخص المحاضرة من Grain — للمعاينة فقط. اختر عنواناً بالألمانية من الأسفل لوضعه في التقرير، أو اكتب الشرح بنفسك', 'Lecture summary from Grain — preview only. Pick a German title below to put it in the report, or write the explanation yourself', 'Zusammenfassung der Stunde von Grain — nur zur Vorschau. Unten einen deutschen Titel antippen, um ihn in den Bericht zu übernehmen, oder selbst schreiben')}
         </span>
       </div>
 
@@ -526,12 +532,13 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
 
       {/* AI lecture summary (2026-12-11 rebuild): title + Arabic explanation
           + homework, read from the WHOLE Grain lecture only, personalized
-          with the participants and the teacher's own evaluations. Shown
-          for review; one tap applies it to the report. Hidden when Grain
-          has no usable lecture yet or the caller did not wire
-          onApplyLectureSummary. The honest "no homework found" line is
-          shown on the card only — it is never written into the report. */}
-      {status === 'ready' && composed && onApplyLectureSummary && (
+          with the participants and the teacher's own evaluations. PREVIEW
+          ONLY — the long text never goes into the report any more. Below
+          it, the German title options from the same AI call: tapping one
+          writes ONLY that short German title into "Behandelter Stoff"
+          (homework field untouched). The honest "no homework found" line
+          is shown on the card only — it is never written into the report. */}
+      {status === 'ready' && composed && (
         <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-2.5 space-y-1.5">
           <div className="text-[11px] font-black text-emerald-700 dark:text-emerald-300">
             {composed.title}
@@ -571,23 +578,36 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
               </span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={handleApplyLectureSummary}
-            disabled={composedApplied}
-            className="w-full px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-black transition-all cursor-pointer flex items-center justify-center gap-1.5"
-          >
-            {composedApplied ? (
-              <Check className="w-3.5 h-3.5 shrink-0" />
-            ) : (
-              <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            )}
-            <span>
-              {composedApplied
-                ? _t('تمت إضافة الملخص إلى التقرير ✓', 'Summary added to the report ✓')
-                : _t('إضافة الملخص إلى التقرير', 'Add this summary to the report', 'Zusammenfassung in den Bericht übernehmen')}
-            </span>
-          </button>
+          {/* German title options (Abdo 2026-12-11 17:02 EET): short
+              German titles for what was explained — tap one and ONLY that
+              title goes into "Behandelter Stoff". No options when the AI
+              returned none usable; the title then stays manual. */}
+          {onApplyLectureTitle && titleOptions.length > 0 && (
+            <div className="space-y-1 pt-1">
+              <p className="text-[11px] font-black text-emerald-700 dark:text-emerald-300">
+                {_t('عنوان ما تم شرحه — اختر واحداً:', 'Title for what was explained — pick one:', 'Titel des behandelten Stoffs — einen auswählen:')}
+              </p>
+              {titleOptions.map((title) => {
+                const applied = composedKey !== null && appliedTitleKey === `${composedKey}:${title}`;
+                return (
+                  <button
+                    key={title}
+                    type="button"
+                    onClick={() => handleApplyLectureTitle(title)}
+                    disabled={applied}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-emerald-500/40 text-text-main text-[11px] font-bold transition-all cursor-pointer disabled:opacity-60 flex items-center justify-start gap-1.5 text-left"
+                  >
+                    {applied ? (
+                      <Check className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                    )}
+                    <span>{title}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </div>

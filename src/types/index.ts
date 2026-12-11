@@ -2025,9 +2025,22 @@ export interface GrainEducationalDraft {
    * lesson itself. Only non-null summaries are cached, keyed by
    * recording + material + participants + evaluations, so a retry after
    * an AI failure — or after he enters an evaluation — really retries.
+   * Title picker (Abdo 2026-12-11 17:02 EET): the same call also returns
+   * short German title options (`titlesDe` on the composed summary,
+   * surfaced here as `lectureTitleOptionsDe`). The picker offers them
+   * as tap options; tapping one writes ONLY that German title into
+   * "Behandelter Stoff" — the long summary text never goes into the
+   * report, and the homework field is never touched by a title tap.
    */
   composedSummary?: GrainComposedSummary | null;
   composedSummarySource?: 'ai' | null;
+  /**
+   * German title options for "Behandelter Stoff", copied from
+   * `composedSummary.titlesDe` when the draft has one (null when the AI
+   * returned no usable options — the picker then shows no options and
+   * the title stays manual).
+   */
+  lectureTitleOptionsDe?: string[] | null;
 }
 
 /**
@@ -2044,6 +2057,14 @@ export interface GrainComposedSummary {
   title: string;
   explainedAr: string;
   homeworkAr?: string | null;
+  /**
+   * German title options for "Behandelter Stoff" (Abdo 2026-12-11):
+   * 3–6 short German titles for what was taught, from the same single
+   * Gemini call as the summary (no extra quota). The picker offers them
+   * as tap options; tapping one writes ONLY that title into the report
+   * field — the long summary text never goes into the report.
+   */
+  titlesDe?: string[];
 }
 
 /**

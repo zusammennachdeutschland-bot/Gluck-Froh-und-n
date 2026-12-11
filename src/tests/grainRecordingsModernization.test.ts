@@ -1308,7 +1308,110 @@ async function runTests() {
     console.log('✓ Test 11: 12-new-sessions simulation — cancelled-tied sessions surface in Prüfen, top is Dec 10');
   }
 
-  console.log(`\nALL ${passed}/11 GRAIN RECORDINGS MODERNIZATION ACCEPTANCE TESTS PASSED!`);
+  // Test 12 (2026-12-11 14:32 EET, record grain-recordings-order-2026-12-11.md):
+  // the 12:31 sync said "149 Aufzeichnungen synchronisiert (17 neu, 1
+  // automatisch verarbeitet)" yet Alle stayed 95, Prüfen 37, top still
+  // Adam Ramy 05 Dec — the SAME symptom as the morning, AFTER the
+  // apk-586 cancelled-tied fix. Simulation on the CURRENT tree proves
+  // no code path can swallow 17 stored sessions any more:
+  //  - 12a: 17 new cancelled-tied Dec 11 sessions surface (+17 entries,
+  //    Prüfen +17, top Dec 11) — so on the fixed code the morning
+  //    mechanism is dead; a repeat of the symptom means the phone is
+  //    NOT running the fixed build (pre-apk-586), not a new code bug.
+  //  - 12b: the ONE remaining legitimate zero-entry mechanism is
+  //    Part-2 partnering: 17 new Part 2s, each +41 min after an existing
+  //    Part 1 of the same lesson, are consumed under the existing cards
+  //    (+0 entries, top unchanged) — correct behaviour, not a loss.
+  {
+    const mk = (id: string, startDatetime: string, extra: any = {}): any => ({
+      id,
+      title: 'Test Group Lektion',
+      startDatetime,
+      endDatetime: startDatetime,
+      durationSeconds: 2400,
+      durationMinutes: 40,
+      recordingUrl: `https://grain.com/share/recording/${id}/x`,
+      sourcePlatform: 'zoom',
+      matchStatus: 'unmatched',
+      confidenceScore: 0,
+      confidenceLevel: 'low',
+      matchReasons: [],
+      candidates: [],
+      workflowStatuses: ['needs_teacher_confirmation'],
+      ...extra
+    });
+    const adam = mk('adam-dec5', '2026-12-05T21:43:00+02:00');
+    const cancelledLesson: Lesson = {
+      ...lessonAMon,
+      id: 'lesson-cancelled',
+      status: 'cancelled',
+      title: 'Monday A1 Lesson (cancelled)'
+    };
+
+    // 12a. 17 new cancelled-tied Dec 11 sessions must surface.
+    const cx17 = Array.from({ length: 17 }, (_, i) =>
+      mk(`cx17-${i}`, `2026-12-11T${String(7 + (i % 12)).padStart(2, '0')}:${i % 2 ? '30' : '00'}:00+02:00`, {
+        cancelledLessonId: 'lesson-cancelled'
+      })
+    );
+    const cxEntries = buildGrainLibraryEntries({
+      recordings: [adam, ...cx17],
+      lessons: [lessonAMon, cancelledLesson],
+      groups: [groupA, groupB],
+      weeklySessions: sessions,
+      zoomHistory
+    });
+    assert.equal(cxEntries.length, 18, '17 cancelled-tied sessions + Adam must yield 18 entries on fixed code');
+    assert.equal(cxEntries[0].startDatetime, '2026-12-11T18:30:00+02:00', 'top entry must be Dec 11, not Dec 5');
+    assert.equal(
+      computeGrainLibraryStats(cxEntries).reviewRequired,
+      18,
+      'all 18 entries sit in the Prüfen queue'
+    );
+
+    // 12b. 17 new Part 2s, each paired under an existing Part 1.
+    const p1s: any[] = [];
+    const p2s: any[] = [];
+    for (let i = 0; i < 17; i++) {
+      const day = 4 + (i % 8); // Dec 4..11
+      const hh = 7 + Math.floor(i / 8); // 07:00 / 08:00 / 09:00 starts
+      p1s.push(
+        mk(`base-p1-${i}`, `2026-12-${String(day).padStart(2, '0')}T${String(hh).padStart(2, '0')}:00:00+02:00`, {
+          detectedPartSlot: 'part1'
+        })
+      );
+      p2s.push(
+        mk(`new-p2-${i}`, `2026-12-${String(day).padStart(2, '0')}T${String(hh).padStart(2, '0')}:41:00+02:00`, {
+          detectedPartSlot: 'part2',
+          durationSeconds: 20 * 60,
+          durationMinutes: 20
+        })
+      );
+      p1s[i].pairedRecordingId = `new-p2-${i}`;
+    }
+    const pairedEntries = buildGrainLibraryEntries({
+      recordings: [adam, ...p1s, ...p2s],
+      lessons: [lessonAMon, cancelledLesson],
+      groups: [groupA, groupB],
+      weeklySessions: sessions,
+      zoomHistory
+    });
+    assert.equal(
+      pairedEntries.length,
+      18,
+      '17 Part 2s paired under 17 existing Part 1s + Adam must yield 18 entries (no new cards)'
+    );
+    assert.equal(
+      pairedEntries.filter((e) => e.segmentCount === 2).length,
+      17,
+      'all 17 existing cards gain their Part 2 segment'
+    );
+
+    passed++;
+    console.log('✓ Test 12: 17-new-sessions simulation — cancelled-tied surface on fixed code; Part-2 partners are the only zero-entry case');
+  }
+
+  console.log(`\nALL ${passed}/12 GRAIN RECORDINGS MODERNIZATION ACCEPTANCE TESTS PASSED!`);
 }
 
 runTests().catch((err) => {

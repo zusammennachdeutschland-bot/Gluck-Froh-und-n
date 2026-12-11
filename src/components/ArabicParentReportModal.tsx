@@ -7,7 +7,7 @@ import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cl
 import { getTeacherArabicName } from '../utils/teacherUtils';
 import { formatTimeDisplay, parseLocalDate, getLocalDateStr, formatLocalTimeCompact } from '../utils/timeUtils';
 import { isLikelyFemaleStudent, getStudentRoleLabel, getArabicAttendanceString } from '../utils/genderUtils';
-import { calculateSequentialSessionNumber, resolveLessonCycleNumber, resolveTaughtTodayTopic, resolveStudentReportAttendance, resolveReportHomework, resolvePreviousHomeworkStatusText, stripAbsentStudentGradesFromReport } from '../utils/lessonUtils';
+import { calculateSequentialSessionNumber, resolveLessonCycleNumber, getLessonSessionNumber, resolveTaughtTodayTopic, resolveStudentReportAttendance, resolveReportHomework, resolvePreviousHomeworkStatusText, stripAbsentStudentGradesFromReport } from '../utils/lessonUtils';
 import { getTimeBasedGreeting, getCairoHour } from '../utils/greetingUtils';
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { 
@@ -378,7 +378,12 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     });
   }, [lesson, lessons, getFullLessonsSnapshot, associatedGroup, activeStudent, students]);
 
-  const currentSessionNumber = cycleResolution.sessionNumber >= 1 ? cycleResolution.sessionNumber : 1;
+  // UNIFIED numbering (2026-12-11): show the STORED session number, not a recomputation.
+  const currentSessionNumber = getLessonSessionNumber(lesson, getFullLessonsSnapshot(), {
+    group: associatedGroup,
+    student: activeStudent,
+    students
+  });
 
   // Helper to find previous homework from earlier lesson or lesson report
   const detectedPreviousHomework = React.useMemo(() => {

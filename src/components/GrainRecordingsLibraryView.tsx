@@ -52,6 +52,7 @@ import {
   buildGrainLibraryEntries,
   computeGrainLibraryStats,
   filterGrainLibraryEntries,
+  reconcileGrainSyncCounts,
   GrainLibraryEntry,
   GrainLibraryFilterKey,
   GrainLifecycleStatus,
@@ -771,6 +772,16 @@ export const GrainRecordingsLibraryView: React.FC = () => {
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
   const [hasConnectedToken, setHasConnectedToken] = useState<boolean>(true);
   const [isSyncing, setIsSyncing] = useState(false);
+  // 2026-12-11 filter fix: the sync toast used to report Grain SESSION
+  // count ("149 synchronisiert") while the page counts ENTRY cards (96 —
+  // Part 2 sessions merge under Part-1 cards), so Abdo read it as 149
+  // recordings missing from the page. The honest toast is built only
+  // AFTER the library rebuilds, from the real displayed entry count.
+  const [pendingSyncNotice, setPendingSyncNotice] = useState<{
+    sessions: number;
+    newSessions: number;
+    auto: number;
+  } | null>(null);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [feedbackNotice, setFeedbackNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   // Auto-sync on open when stale (Abdo 2026-12-10: page showed Zuletzt
@@ -956,6 +967,27 @@ export const GrainRecordingsLibraryView: React.FC = () => {
 
   const stats = useMemo(() => computeGrainLibraryStats(libraryEntries), [libraryEntries]);
 
+  // Fire the honest sync toast once the library has rebuilt from the
+  // synced store, so the "cards" number in it is exactly the Alle count
+  // on screen (sessions − cards = Part-2 sessions merged under Part-1
+  // cards — nothing is missing, it is just paired).
+  useEffect(() => {
+    if (!pendingSyncNotice) return;
+    const { sessions, entries, mergedPart2Sessions } = reconcileGrainSyncCounts(
+      pendingSyncNotice.sessions,
+      libraryEntries.length
+    );
+    setFeedbackNotice({
+      kind: 'success',
+      text: tr(
+        `تمت مزامنة ${sessions} جلسة → ${entries} بطاقة في المكتبة (${mergedPart2Sessions} جزءًا ثانيًا مدموجة تحت بطاقات الجزء الأول)؛ ${pendingSyncNotice.newSessions} جديدة${pendingSyncNotice.auto > 0 ? `، ${pendingSyncNotice.auto} تمت معالجتها تلقائياً` : ''}.`,
+        `Synced ${sessions} sessions → ${entries} cards in the library (${mergedPart2Sessions} second parts merged under first-part cards); ${pendingSyncNotice.newSessions} new${pendingSyncNotice.auto > 0 ? `, ${pendingSyncNotice.auto} processed automatically` : ''}.`,
+        `${sessions} Sitzungen synchronisiert → ${entries} Karten in der Bibliothek (${mergedPart2Sessions} zweite Teile unter Karten des ersten Teils zusammengeführt); ${pendingSyncNotice.newSessions} neu${pendingSyncNotice.auto > 0 ? `, ${pendingSyncNotice.auto} automatisch verarbeitet` : ''}.`
+      )
+    });
+    setPendingSyncNotice(null);
+  }, [libraryEntries, pendingSyncNotice, tr]);
+
   const filteredEntries = useMemo(
     () =>
       filterGrainLibraryEntries(libraryEntries, {
@@ -1119,13 +1151,13 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             }
           })();
           const autoCount = result.autoMatchedLessonIds?.length || 0;
-          setFeedbackNotice({
-            kind: 'success',
-            text: tr(
-              `تمت مزامنة ${result.recordings.length} تسجيلاً (${result.newCount} جديد${autoCount > 0 ? `، ${autoCount} تمت معالجتها تلقائياً` : ''}).`,
-              `Synced ${result.recordings.length} recordings (${result.newCount} new${autoCount > 0 ? `, ${autoCount} processed automatically` : ''}).`,
-              `${result.recordings.length} Aufzeichnungen synchronisiert (${result.newCount} neu${autoCount > 0 ? `, ${autoCount} automatisch verarbeitet` : ''}).`
-            )
+          // Honest toast (2026-12-11 filter fix): do NOT report the
+          // session count here — the toast fires from the effect above
+          // once the library has rebuilt, so its card count matches Alle.
+          setPendingSyncNotice({
+            sessions: result.recordings.length,
+            newSessions: result.newCount,
+            auto: autoCount
           });
         }
       } catch (err: any) {
@@ -1508,7 +1540,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
       { key: 'all', label: tr('الكل', 'All', 'Alle'), count: stats.total },
       { key: 'processing', label: tr('المعالجة', 'Processing', 'Aktiv'), count: stats.processing },
       { key: 'completed', label: tr('مكتمل', 'Completed', 'Fertig'), count: stats.completed },
-      { key: 'pending_part2', label: tr('الجزء 2', 'Part 2', 'Teil 2'), count: stats.pendingPart2 },
+      { key: 'pending_part2', label: tr('بانتظار الجزء 2', 'Part 2 pending', 'Teil 2 ausstehend'), count: stats.pendingPart2 },
       { key: 'review_required', label: tr('مراجعة', 'Review', 'Prüfen'), count: stats.reviewRequired },
       { key: 'processing_failed', label: tr('فشل', 'Failed', 'Fehler'), count: stats.failed }
     ],
@@ -1753,6 +1785,21 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             );
           })}
         </div>
+
+        {/* 2026-12-11 filter fix: sessions ↔ cards accounting. A 60-min
+            lesson produces TWO Grain sessions (Part 1 + Part 2) but ONE
+            card, so "149 synchronisiert" never equalled Alle — this line
+            makes the arithmetic visible instead of looking like missing
+            recordings. */}
+        {recordings.length > 0 && (
+          <p className="px-1 text-[11px] leading-relaxed text-text-muted tabular-nums">
+            {tr(
+              `${stats.total} بطاقة • ${recordings.length} جلسة • ${stats.twoSegment} بطاقة بجزأين`,
+              `${stats.total} cards • ${recordings.length} sessions • ${stats.twoSegment} two-part cards`,
+              `${stats.total} Karten • ${recordings.length} Sitzungen • ${stats.twoSegment} Karten mit 2 Teilen`
+            )}
+          </p>
+        )}
       </section>
 
       {/* Recording Library Content */}

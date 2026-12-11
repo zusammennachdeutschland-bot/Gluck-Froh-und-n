@@ -7,7 +7,7 @@ import { ReportLanguageToggle } from './ReportLanguageToggle';
 import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
 import { accompanyReportSend, shareLessonReportCard } from '../utils/reportCardShare';
 import { getTeacherEnglishName, getTeacherArabicName } from '../utils/teacherUtils';
-import { calculateSequentialSessionNumber, resolveLessonCycleNumber, resolveTaughtTodayTopic } from '../utils/lessonUtils';
+import { calculateSequentialSessionNumber, resolveLessonCycleNumber, getLessonSessionNumber, resolveTaughtTodayTopic } from '../utils/lessonUtils';
 import { getTimeBasedGreeting } from '../utils/greetingUtils';
 import {
   sanitizeGrainSummaryForParentReport,
@@ -70,8 +70,12 @@ export const ParentSummaryModal: React.FC<ParentSummaryModalProps> = ({
     });
   }, [lesson, lessons, getFullLessonsSnapshot, associatedGroup, activeStudent, students]);
 
-  // Dynamically compute exact session number excluding cancelled lessons
-  const currentSessionNumber = cycleResolution.sessionNumber >= 1 ? cycleResolution.sessionNumber : 1;
+  // UNIFIED numbering (2026-12-11): show the STORED session number, not a recomputation.
+  const currentSessionNumber = getLessonSessionNumber(lesson, getFullLessonsSnapshot(), {
+    group: associatedGroup,
+    student: activeStudent,
+    students
+  });
 
   // Rule 4: Teacher review & approval for Grain summary (never included automatically)
   const allGroupStudents = useMemo(() => {

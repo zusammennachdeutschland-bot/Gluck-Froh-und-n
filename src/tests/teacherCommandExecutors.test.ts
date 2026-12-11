@@ -1215,11 +1215,13 @@ await check('change_group_time: repair — already-broken group converges, origi
   // The ORIGINAL records survive (payment stamps intact), the fresh regen dupes are gone.
   assert.equal(dec4?.id, 'l_o1');
   assert.equal(dec4?.time, '07:30');
-  assert.equal(dec4?.sessionNumber, 3);
+  // UNIFIED numbering (2026-12-11): the repair keeps the originals' STORED
+  // numbers (l_o1 was 4, l_o2 was 2) instead of resequencing them to 3/4.
+  assert.equal(dec4?.sessionNumber, 4);
   assert.equal(dec4?.amountPaid, 200);
   assert.equal(dec11?.id, 'l_o2');
   assert.equal(dec11?.time, '07:30');
-  assert.equal(dec11?.sessionNumber, 4);
+  assert.equal(dec11?.sessionNumber, 2);
   assert.equal(dec11?.amountPaid, 200);
   assert.ok(h.spies.deleteLesson.includes('l_n1'));
   assert.ok(h.spies.deleteLesson.includes('l_n2'));
@@ -1989,10 +1991,10 @@ await check('generate_certificate: student missing from a lesson map is NOT coun
       // l2's map (joined the group later) — the old inline formula counted
       // it present via the lesson-wide fallback; the shared counter
       // excludes that lesson from s1's denominator entirely.
-      makeLesson({ id: 'c1', date: '2026-11-24', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present' } } as never }),
-      makeLesson({ id: 'c2', date: '2026-11-26', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present' } } as never }),
-      makeLesson({ id: 'l2b', date: '2026-12-01', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'absent' } } as never }),
-      makeLesson({ id: 'l2', date: '2026-12-03', groupId: 'g1', status: 'completed', report: { studentAttendance: { s2: 'present' } } as never }),
+      makeLesson({ id: 'c1', date: '2026-11-24', groupId: 'g1', status: 'completed', sessionNumber: 1, report: { studentAttendance: { s1: 'present' } } as never }),
+      makeLesson({ id: 'c2', date: '2026-11-26', groupId: 'g1', status: 'completed', sessionNumber: 2, report: { studentAttendance: { s1: 'present' } } as never }),
+      makeLesson({ id: 'l2b', date: '2026-12-01', groupId: 'g1', status: 'completed', sessionNumber: 3, report: { studentAttendance: { s1: 'absent' } } as never }),
+      makeLesson({ id: 'l2', date: '2026-12-03', groupId: 'g1', status: 'completed', sessionNumber: 4, report: { studentAttendance: { s2: 'present' } } as never }),
     ],
   });
   const res = await executeTeacherCommand(makeCmd('generate_certificate', { studentId: 's1' }), ctx);
@@ -4204,11 +4206,14 @@ function makeZoomSession(partial?: Partial<GroupWeeklySession>): GroupWeeklySess
 }
 
 function fourCompletedLessons(): Lesson[] {
+  // UNIFIED numbering (2026-12-11): real lessons carry stored numbers, so
+  // the fixture does too — the certificate gate reads the stored number of
+  // the last completed lesson (c4 = 4 of 4).
   return [
-    makeLesson({ id: 'c1', date: '2026-11-24', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present', s2: 'present' } } as never }),
-    makeLesson({ id: 'c2', date: '2026-11-26', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present', s2: 'present' } } as never }),
-    makeLesson({ id: 'c3', date: '2026-12-01', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present', s2: 'present' } } as never }),
-    makeLesson({ id: 'c4', date: '2026-12-03', groupId: 'g1', status: 'completed', report: { studentAttendance: { s1: 'present', s2: 'present' } } as never }),
+    makeLesson({ id: 'c1', date: '2026-11-24', groupId: 'g1', status: 'completed', sessionNumber: 1, report: { studentAttendance: { s1: 'present', s2: 'present' } } as never }),
+    makeLesson({ id: 'c2', date: '2026-11-26', groupId: 'g1', status: 'completed', sessionNumber: 2, report: { studentAttendance: { s1: 'present', s2: 'present' } } as never }),
+    makeLesson({ id: 'c3', date: '2026-12-01', groupId: 'g1', status: 'completed', sessionNumber: 3, report: { studentAttendance: { s1: 'present', s2: 'present' } } as never }),
+    makeLesson({ id: 'c4', date: '2026-12-03', groupId: 'g1', status: 'completed', sessionNumber: 4, report: { studentAttendance: { s1: 'present', s2: 'present' } } as never }),
   ];
 }
 

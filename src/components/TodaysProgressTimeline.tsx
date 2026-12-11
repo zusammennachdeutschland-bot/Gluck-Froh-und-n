@@ -1,4 +1,4 @@
-import { isPendingStatus, isGroupPerLesson, calculateSequentialSessionNumber, resolveLessonCycleNumber, pickAuthoritativeLesson, normalizeTime, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from "../utils/lessonUtils";
+import { isPendingStatus, isGroupPerLesson, calculateSequentialSessionNumber, getLessonSessionNumber, pickAuthoritativeLesson, normalizeTime, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from "../utils/lessonUtils";
 import { getStudentCyclePricing } from "../utils/paymentUtils";
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
@@ -227,14 +227,14 @@ export const TodaysProgressTimeline: React.FC = () => {
           ? targetGroup.sessionCount
           : (targetLesson.totalSessionsInPackage && targetLesson.totalSessionsInPackage > 1 ? targetLesson.totalSessionsInPackage : 4));
 
-    const cycleRes = resolveLessonCycleNumber(targetLesson, getFullLessonsSnapshot(), {
-      group: targetGroup,
-      student: targetStudent,
-      students
-    });
+    // UNIFIED numbering (2026-12-11): show the STORED session number.
     const finalSessionNumber = isPerLessonGroup
       ? 1
-      : (cycleRes.sessionNumber >= 1 ? cycleRes.sessionNumber : 1);
+      : getLessonSessionNumber(targetLesson, getFullLessonsSnapshot(), {
+        group: targetGroup,
+        student: targetStudent,
+        students
+      });
 
     // BUG-08 fix: leave empty fields empty. The spread above keeps whatever
     // the partial report already had; nothing here invents a homework

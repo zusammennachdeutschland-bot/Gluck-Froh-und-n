@@ -1749,10 +1749,15 @@ async function checkStudentCycleComplete(
   if (res.isPerLesson) {
     return { ok: false, message: `مجموعة ${group.name} بالحصة وليست بدورة — الشهادة تُمنح عند إكمال دورة.` };
   }
-  if (res.sessionNumber !== res.totalCycleSessions) {
+  // UNIFIED numbering (2026-12-11): the certificate decision uses the STORED
+  // session number of the last completed lesson, same as every other screen.
+  const storedLast = typeof completed[0].sessionNumber === 'number' && completed[0].sessionNumber >= 1
+    ? (((Math.floor(completed[0].sessionNumber) - 1) % res.totalCycleSessions) + res.totalCycleSessions) % res.totalCycleSessions + 1
+    : res.sessionNumber;
+  if (storedLast !== res.totalCycleSessions) {
     return {
       ok: false,
-      message: `دورة الطالب ${student.name} لم تكتمل بعد — آخر حصة مكتملة هي رقم ${res.sessionNumber} من ${res.totalCycleSessions}. الشهادة تُمنح عند إكمال الدورة.`,
+      message: `دورة الطالب ${student.name} لم تكتمل بعد — آخر حصة مكتملة هي رقم ${storedLast} من ${res.totalCycleSessions}. الشهادة تُمنح عند إكمال الدورة.`,
     };
   }
   return { ok: true, message: '' };

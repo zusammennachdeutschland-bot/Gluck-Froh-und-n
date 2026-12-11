@@ -578,15 +578,18 @@ export const getGroupCycleInfo = (
   const inProgressLesson = groupLessons.find(l => l.status === 'in_progress');
   const upcomingScheduled = groupLessons.filter(l => l.status === 'scheduled');
 
+  // UNIFIED numbering (2026-12-11): the header shows the STORED number of the
+  // relevant lesson, not a recomputation — so it can never disagree with the
+  // lesson card / report / portal for the same lesson.
   let currentSessionNumber = startingSessionNumber;
   if (inProgressLesson) {
-    currentSessionNumber = resolveLessonCycleNumber(inProgressLesson, groupLessons, { group }).sessionNumber;
+    currentSessionNumber = getLessonSessionNumber(inProgressLesson, groupLessons, { group });
   } else if (upcomingScheduled.length > 0) {
-    currentSessionNumber = resolveLessonCycleNumber(upcomingScheduled[0], groupLessons, { group }).sessionNumber;
+    currentSessionNumber = getLessonSessionNumber(upcomingScheduled[0], groupLessons, { group });
   } else if (completedLessons.length > 0) {
     const lastCompleted = completedLessons[completedLessons.length - 1];
-    const lastRes = resolveLessonCycleNumber(lastCompleted, groupLessons, { group });
-    currentSessionNumber = (lastRes.sessionNumber % sessionCount) + 1;
+    const lastStored = getLessonSessionNumber(lastCompleted, groupLessons, { group });
+    currentSessionNumber = (lastStored % sessionCount) + 1;
   }
 
   const completedInCycle = currentSessionNumber - 1;
@@ -631,6 +634,101 @@ export const calculateSequentialSessionNumber = (
 };
 
 /**
+ * UNIFIED session number (2026-12-11): the STORED `lesson.sessionNumber` is the
+ * single source of truth for what is shown everywhere (lesson card, report,
+ * timeline, finance, portal). The chronological engine below is only a
+ * fallback for lessons that genuinely have no stored number yet (new drafts,
+ * projected lessons, legacy rows with sessionNumber 0/missing).
+ *
+ * Why stored-first: the engine recomputes from (anchor + chronological index
+ * in the passed list), so the same lesson resolved to a different number
+ * whenever the list changed — a cancelled/restored/rescheduled lesson before
+ * it, a duplicate, a pruned history, or a list that lost the anchor lesson
+ * (silent fallback to the starting-number formula). That is the drift Abdo
+ * kept seeing ("1 shows as 4", "4 shows as 3", manual fix gone next week).
+ * A stored number never moves on reschedule / delete / restore / sync —
+ * it moves ONLY on a cancel (the tail compacts to fill the freed number,
+ * Abdo 2026-12-11: "لو الحصة رقم 3 اتلغت ف إللي بعدها هتبقى 3 بردوا مش 4"),
+ * on an un-cancel (the exact inverse: the tail shifts back up), or on an
+ * explicit manual re-anchor.
+ */
+export const getLessonSessionNumber = (
+  lesson: Partial<Lesson> | null | undefined,
+  allLessons?: Lesson[],
+  options?: LessonCycleOptions
+): number => {
+  if (!lesson) return 1;
+  const resolution = allLessons
+    ? resolveLessonCycleNumber(lesson, allLessons, options)
+    : null;
+  const totalCycleSessions = resolution?.totalCycleSessions
+    ?? (options?.group?.sessionCount && options.group.sessionCount > 1
+      ? options.group.sessionCount
+      : (lesson.totalSessionsInPackage && lesson.totalSessionsInPackage > 1
+        ? lesson.totalSessionsInPackage
+        : 4));
+  if (resolution?.isPerLesson) return 1;
+  const stored = typeof lesson.sessionNumber === 'number' && Number.isFinite(lesson.sessionNumber)
+    ? Math.floor(lesson.sessionNumber)
+    : 0;
+  if (stored >= 1) {
+    // Clamp into range (e.g. the bundle size changed after the number was stored).
+    return (((stored - 1) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions + 1;
+  }
+  if (resolution && resolution.sessionNumber >= 1) return resolution.sessionNumber;
+  return 1;
+};
+
+/**
+ * Assigns a session number to a lesson that has none yet (new auto-generated
+ * or manually created lesson, legacy row). Rule: one more than the stored
+ * number of the chronologically previous active lesson in the same scope
+ * (wrapping 8 -> 1), so a new lesson always continues the sequence the
+ * teacher already sees — it never renumbers anything that exists. Falls back
+ * to the chronological engine, then to the smallest unused number, when the
+ * previous-number candidate is already taken (e.g. a backfilled lesson
+ * inserted between two numbered ones).
+ */
+export const assignSessionNumberForNewLesson = (
+  newLesson: Partial<Lesson>,
+  allLessons: Lesson[],
+  options?: LessonCycleOptions
+): number => {
+  const probe = resolveLessonCycleNumber(newLesson, allLessons, options);
+  if (probe.isPerLesson) return 1;
+  const totalCycleSessions = probe.totalCycleSessions;
+  const safeAll = Array.isArray(allLessons) ? allLessons : [];
+  const scope = safeAll
+    .filter(l => l && !l.deleted && l.status !== 'cancelled' && doesLessonMatchScope(l, newLesson, options))
+    .sort(compareLessonsChronologically);
+  const used = new Set<number>();
+  for (const l of scope) {
+    if (l.id === newLesson.id) continue;
+    if (typeof l.sessionNumber === 'number' && l.sessionNumber >= 1) {
+      used.add((((Math.floor(l.sessionNumber) - 1) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions + 1);
+    }
+  }
+  // Chronologically previous active lesson with a stored number.
+  let prevStored: number | null = null;
+  for (const l of scope) {
+    if (l.id === newLesson.id) continue;
+    if (compareLessonsChronologically(l, newLesson as Lesson) >= 0) break;
+    if (typeof l.sessionNumber === 'number' && l.sessionNumber >= 1) {
+      prevStored = (((Math.floor(l.sessionNumber) - 1) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions + 1;
+    }
+  }
+  if (prevStored !== null) {
+    const candidate = (prevStored % totalCycleSessions) + 1;
+    if (!used.has(candidate)) return candidate;
+  }
+  if (probe.sessionNumber >= 1 && !used.has(probe.sessionNumber)) return probe.sessionNumber;
+  for (let n = 1; n <= totalCycleSessions; n++) {
+    if (!used.has(n)) return n;
+  }
+  return probe.sessionNumber >= 1 ? probe.sessionNumber : 1;
+};
+
+/**
  * Re-calculates and synchronizes sessionNumber and totalSessionsInPackage across all
  * non-deleted, non-cancelled lessons of the same group (or private student) in chronological order.
  */
@@ -642,6 +740,21 @@ export const resequenceScheduledLessonsAfterChange = (
     student?: { id?: string; name?: string; groupId?: string; paymentPlan?: string; bundleSize?: number } | null;
     students?: Array<{ id: string; name: string; groupId?: string; paymentPlan?: string; bundleSize?: number }>;
     wrapMutation?: <T>(item: T) => T;
+    // UNIFIED numbering (2026-12-11): ONLY the explicit manual correction
+    // (setLessonSessionNumberAnchor) may re-derive numbers — it rewrites the
+    // anchor lesson and every lesson after it from the new anchor, so the
+    // tail follows the teacher's correction. Every automatic caller omits
+    // this and gets the sticky behaviour. Never pass it from a cancel,
+    // delete, restore, reschedule, move, sync or auto-generation path.
+    rederiveFromAnchor?: boolean;
+    // CANCEL COMPACTION (2026-12-11, Abdo's correction): the inverse of a
+    // cancel. updateLesson passes this when a previously-cancelled lesson
+    // is re-activated (previousStatus === 'cancelled' + new status): the
+    // lesson takes its old number back and the tail shifts back UP by one,
+    // so the sequence returns exactly to its pre-cancel state. A plain
+    // restore of a soft-deleted lesson never passes this (delete never
+    // shifted anything, so there is nothing to shift back).
+    uncancelShiftUp?: boolean;
   }
 ): Lesson[] => {
   if (!changedLesson || !Array.isArray(allLessons) || allLessons.length === 0) return allLessons;
@@ -681,57 +794,140 @@ export const resequenceScheduledLessonsAfterChange = (
           ? sampleLesson.totalSessionsInPackage
           : 4;
 
-  const startingSessionNumber = Math.min(
-    totalCycleSessions,
-    Math.max(1, grp?.startingSessionNumber || 1)
-  );
+  // UNIFIED numbering (2026-12-11): STICKY resequence. A lesson that already
+  // has a valid stored sessionNumber keeps it — deleting, restoring or
+  // rescheduling a neighbouring lesson, a partial list, or a lost anchor
+  // must never move it. Only lessons with NO stored number (newly created /
+  // legacy rows) get one, continuing from the previous lesson's stored
+  // number. The anchor/starting formula is only the fallback inside
+  // assignSessionNumberForNewLesson, never a rewrite.
+  // EXCEPTION 1 — rederiveFromAnchor (explicit manual correction only): the
+  // anchor lesson and every lesson after it are re-derived from the new
+  // anchor, so the tail follows the teacher's correction. Lessons BEFORE
+  // the anchor are never touched (history stays as it was).
+  // EXCEPTION 2 — CANCEL COMPACTION (Abdo 2026-12-11: "لو الحصة رقم 3
+  // اتلغت ف إللي بعدها هتبقى 3 بردوا مش 4"): cancelling a lesson FREES its
+  // number. A cycle is S DELIVERED sessions, so the whole tail after the
+  // cancelled lesson shifts down by one — the next lesson takes the freed
+  // number, the cycle boundary moves one lesson later, and every later
+  // cycle shifts with it (exactly the engine's continuous-active-count
+  // rule, TEST B/C/I). This is the ONE automatic rewrite: it is detected
+  // from the changed lesson itself (status 'cancelled'), so the
+  // cancelLesson / updateLesson paths need no flag. It is idempotent —
+  // re-running it on an already compacted tail changes nothing.
+  // EXCEPTION 3 — uncancelShiftUp (explicit flag from updateLesson only):
+  // the exact inverse — the re-activated lesson takes its old number back
+  // and the tail is re-derived with it counted, so the sequence returns
+  // exactly to its pre-cancel state.
+  //
+  // How the tail is re-derived: walk the predecessor chain (stored numbers
+  // must be consecutive predecessors) to find where this cycle starts and
+  // how many ACTIVE lessons precede the pivot inside the cycle. Then every
+  // active lesson after the pivot gets advance(cycleStart, activeCount-1),
+  // where activeCount counts ACTIVE lessons from the cycle start. The
+  // (cycleStart, activeBefore) pair is invariant to where the chain breaks
+  // (pruned history, legacy gap): starting one lesson later moves the
+  // start number one step ahead AND drops activeBefore by one, and the two
+  // offsets cancel exactly — so the numbers come out right even on a
+  // pruned list. A lesson with no stored number is skipped here (the main
+  // loop fills it via the assign helper, which continues from the shifted
+  // numbers). A manual anchor does NOT stop the shift: the anchor pin goes
+  // stale when a cancel happens before it (noted in the record) — stopping
+  // would duplicate a number instead.
+  const rederive = Boolean(options?.rederiveFromAnchor);
+  const advanceNum = (n: number, steps: number) => (((n - 1 + steps) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions + 1;
+  const clampNum = (n: number) => (((n - 1) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions + 1;
+  const validStoredNum = (l: Partial<Lesson> | null | undefined): number => {
+    if (!l || typeof l.sessionNumber !== 'number' || !Number.isFinite(l.sessionNumber)) return 0;
+    const n = Math.floor(l.sessionNumber);
+    return n >= 1 ? clampNum(n) : 0;
+  };
 
-  const hasValidAnchor = Boolean(
-    !isPerLesson &&
-    grp?.cycleAnchorSessionNumber &&
-    grp.cycleAnchorSessionNumber >= 1 &&
-    (grp.cycleAnchorLessonId || grp.cycleAnchorDate)
-  );
-
-  let anchorIndex = -1;
-  let anchorSessionNum = 1;
-  if (hasValidAnchor && grp) {
-    anchorSessionNum = Math.min(
-      totalCycleSessions,
-      Math.max(1, Math.floor(grp.cycleAnchorSessionNumber!))
-    );
-    if (grp.cycleAnchorLessonId) {
-      anchorIndex = scopeIndices.findIndex(idx => allLessons[idx].id === grp.cycleAnchorLessonId);
-    }
-    if (anchorIndex === -1 && grp.cycleAnchorDate) {
-      const anchorProbe: Partial<Lesson> = {
-        id: grp.cycleAnchorLessonId || '',
-        date: grp.cycleAnchorDate,
-        time: normalizeTime(grp.cycleAnchorTime) || grp.cycleAnchorTime || '00:00'
-      };
-      const firstAtOrAfter = scopeIndices.findIndex(
-        idx => compareLessonsChronologically(allLessons[idx], anchorProbe) >= 0
-      );
-      anchorIndex = firstAtOrAfter === -1 ? scopeIndices.length : firstAtOrAfter;
+  // shiftOverrides: allLessons index -> new sessionNumber, for the tail
+  // lessons rewritten by a cancel compaction or an un-cancel shift-up.
+  const shiftOverrides = new Map<number, number>();
+  if (!rederive && !isPerLesson) {
+    const isCancel = !changedLesson.deleted && changedLesson.status === 'cancelled';
+    const isUncancel = Boolean(options?.uncancelShiftUp) && changedLesson.status !== 'cancelled' && !changedLesson.deleted;
+    if (isCancel || isUncancel) {
+      const pivotNum = validStoredNum(changedLesson as Partial<Lesson>);
+      if (pivotNum >= 1) {
+        // Scope list WITH cancelled/deleted lessons (they still held
+        // numbers in the cycle, so the backward chain below must see them).
+        const scopeAllSorted: Lesson[] = allLessons
+          .filter(l => l && doesLessonMatchScope(l, changedLesson, { group: grp, student: st, students: options?.students }))
+          .sort(compareLessonsChronologically);
+        const pivotId = (changedLesson as Partial<Lesson>).id;
+        let pivotIdx = pivotId ? scopeAllSorted.findIndex(l => l.id === pivotId) : -1;
+        // Not in the list (e.g. a twin-prepended cancel): the pivot sits
+        // just BEFORE the first lesson at-or-after its slot.
+        if (pivotIdx === -1) {
+          const insertion = scopeAllSorted.findIndex(l => compareLessonsChronologically(l, changedLesson as Lesson) >= 0);
+          pivotIdx = insertion === -1 ? scopeAllSorted.length - 1 : insertion - 1;
+        }
+        const predNum = (n: number) => (((n - 2) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions + 1;
+        let cycleStartNum = pivotNum;
+        let activeBefore = 0;
+        for (let j = pivotIdx - 1; j >= 0; j--) {
+          const stored = validStoredNum(scopeAllSorted[j]);
+          if (!stored || stored !== predNum(cycleStartNum)) break;
+          cycleStartNum = stored;
+          const prev = scopeAllSorted[j];
+          if (prev && !prev.deleted && prev.status !== 'cancelled') activeBefore++;
+        }
+        // The pivot itself counts as an active lesson only on un-cancel
+        // (it is re-activated); on cancel it is excluded from the count.
+        let activeSeen = activeBefore + (isUncancel ? 1 : 0);
+        for (let j = pivotIdx + 1; j < scopeAllSorted.length; j++) {
+          const l = scopeAllSorted[j];
+          if (!l || l.deleted || l.status === 'cancelled') continue;
+          activeSeen++;
+          const stored = validStoredNum(l);
+          if (!stored) continue;
+          const next = advanceNum(cycleStartNum, activeSeen - 1);
+          const idx = allLessons.indexOf(l);
+          if (idx >= 0 && next !== stored) shiftOverrides.set(idx, next);
+        }
+      }
     }
   }
-
+  let anchorPos = scopeIndices.length;
+  if (rederive) {
+    for (let i = 0; i < scopeIndices.length; i++) {
+      if (compareLessonsChronologically(allLessons[scopeIndices[i]], changedLesson as Lesson) >= 0) {
+        anchorPos = i;
+        break;
+      }
+    }
+  }
   let result: Lesson[] | null = null;
+  const working: Lesson[] = [...allLessons];
 
   for (let sequenceIndex = 0; sequenceIndex < scopeIndices.length; sequenceIndex++) {
     const idx = scopeIndices[sequenceIndex];
-    const l = allLessons[idx];
-    let sessionNumber = 1;
-
-    if (!isPerLesson) {
-      if (hasValidAnchor && anchorIndex !== -1) {
-        const delta = sequenceIndex - anchorIndex;
-        sessionNumber = ((((anchorSessionNum - 1 + delta) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions) + 1;
-      } else {
-        const absoluteOffset = (startingSessionNumber - 1) + sequenceIndex;
-        sessionNumber = (absoluteOffset % totalCycleSessions) + 1;
-      }
-    }
+    const l = working[idx];
+    const storedValid = !isPerLesson
+      && typeof l.sessionNumber === 'number'
+      && Number.isFinite(l.sessionNumber)
+      && Math.floor(l.sessionNumber) >= 1
+      && Math.floor(l.sessionNumber) <= totalCycleSessions;
+    const sessionNumber = isPerLesson
+      ? 1
+      : shiftOverrides.has(idx)
+        ? shiftOverrides.get(idx)!
+        : (rederive && sequenceIndex >= anchorPos)
+          ? calculateSequentialSessionNumber(l, working, {
+            group: grp,
+            student: st,
+            students: options?.students
+          })
+          : storedValid
+            ? Math.floor(l.sessionNumber)
+            : assignSessionNumberForNewLesson(l, working, {
+              group: grp,
+              student: st,
+              students: options?.students
+            });
 
     if (
       l.sessionNumber !== sessionNumber ||
@@ -740,11 +936,13 @@ export const resequenceScheduledLessonsAfterChange = (
       if (!result) {
         result = [...allLessons];
       }
-      result[idx] = wrap({
+      const written = wrap({
         ...l,
         sessionNumber,
         totalSessionsInPackage: totalCycleSessions,
       });
+      result[idx] = written;
+      working[idx] = written;
     }
   }
 

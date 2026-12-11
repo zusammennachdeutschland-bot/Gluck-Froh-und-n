@@ -72,7 +72,7 @@ import {
   getProjectedLessonsForRange,
   getUpcomingGroupSchedule
 } from '../utils/scheduleUtils';
-import { isLessonEffectivelyPaidForStudent, resolveLessonCycleNumber, resolveTaughtTodayTopic, isLessonTopicLeakedFromTeacherNotes } from '../utils/lessonUtils';
+import { isLessonEffectivelyPaidForStudent, resolveLessonCycleNumber, getLessonSessionNumber, resolveTaughtTodayTopic, isLessonTopicLeakedFromTeacherNotes } from '../utils/lessonUtils';
 import { calculateDuePaymentCycles, expandPaidLessonIdsToCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
 import { publishParentPortalSnapshot } from '../shared/parentPortalService';
 import { recordFirestoreRead } from '../shared/firestoreReadFreshness';
@@ -831,6 +831,10 @@ export function buildParentPortalSnapshotForStudent(
   // --- Payment cycle: which session of the cycle the student is on.
   // Anchor = newest non-cancelled reported lesson, fallback = next lesson.
   // Null for per-lesson groups (no cycle).
+  // UNIFIED numbering (2026-12-11): the portal shows the STORED session number,
+  // same as the teacher app. (cycleIndex grouping for payments below still
+  // uses the chronological engine — stored numbers repeat every cycle, so
+  // they cannot identify which cycle a lesson belongs to.)
   let cycle: { current: number; total: number } | null = null;
   try {
     const anchor = anchorLesson;
@@ -839,7 +843,8 @@ export function buildParentPortalSnapshotForStudent(
       student
     } as any);
     if (!resolution.isPerLesson && resolution.sessionNumber >= 1) {
-      cycle = { current: resolution.sessionNumber, total: resolution.totalCycleSessions };
+      const current = getLessonSessionNumber(anchor, lessons || [], { group, student } as any);
+      cycle = { current, total: resolution.totalCycleSessions };
     }
   } catch (err) {
     console.warn('Parent portal: cycle resolution failed:', err);

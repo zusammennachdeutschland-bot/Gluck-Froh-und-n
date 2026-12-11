@@ -10,6 +10,7 @@ import {
 import {
   deduplicateLessonList,
   deduplicateLessonsById,
+  getLessonSessionNumber,
   normalizeTime,
   pickAuthoritativeLesson,
   resequenceScheduledLessonsAfterChange,
@@ -553,11 +554,17 @@ export function createLessonPersistenceController(deps: LessonPersistenceControl
         students
       });
       const isPerLesson = cycleRes.isPerLesson;
+      // UNIFIED numbering (2026-12-11): completing a lesson keeps its STORED
+      // number; the engine is only the fallback when it has none.
       const finalSessionNumber = isPerLesson
         ? 1
         : params.sessionNumber !== undefined && params.sessionNumber > 0
         ? params.sessionNumber
-        : cycleRes.sessionNumber;
+        : getLessonSessionNumber(targetLesson, allLessons, {
+          group: targetGroup,
+          student: targetStudentObj,
+          students
+        });
       const updatedTotalSessions = isPerLesson
         ? 1
         : targetGroup?.sessionCount || params.packageCount || cycleRes.totalCycleSessions || 4;
@@ -758,11 +765,19 @@ export function createLessonPersistenceController(deps: LessonPersistenceControl
             (targetItem?.studentId && s.id === targetItem.studentId) ||
             (targetItem?.studentName && s.name === targetItem.studentName)
         );
+        // CANCEL COMPACTION inverse (2026-12-11): re-activating a cancelled
+        // lesson (un-cancel) takes its old number back and shifts the tail
+        // back UP by one. A plain reschedule / group move never passes this.
+        const isUncancel =
+          previousStatus === 'cancelled' &&
+          Boolean(sanitizedUpdates.status) &&
+          sanitizedUpdates.status !== 'cancelled';
         updated = resequenceScheduledLessonsAfterChange(updated, targetItem, {
           group: grp,
           student: st,
           students,
-          wrapMutation: deps.wrapMutation
+          wrapMutation: deps.wrapMutation,
+          uncancelShiftUp: isUncancel
         });
       }
 

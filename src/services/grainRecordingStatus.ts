@@ -138,6 +138,8 @@ export interface GrainLibraryStats {
   reviewRequired: number;
   pendingPart2: number;
   failed: number;
+  /** Entries whose card holds two Grain sessions (Part 1 + Part 2). */
+  twoSegment: number;
 }
 
 function formatHmFromIso(iso: string): string {
@@ -804,8 +806,10 @@ export function computeGrainLibraryStats(entries: GrainLibraryEntry[]): GrainLib
   let reviewRequired = 0;
   let pendingPart2 = 0;
   let failed = 0;
+  let twoSegment = 0;
 
   for (const e of entries) {
+    if (e.segmentCount === 2) twoSegment++;
     switch (e.lifecycleStatus) {
       case 'lesson_extraction_completed':
         completed++;
@@ -814,8 +818,13 @@ export function computeGrainLibraryStats(entries: GrainLibraryEntry[]): GrainLib
         reviewRequired++;
         break;
       case 'pending_part2':
+        // 2026-12-11 filter fix (Abdo: "أنا عايز الفلترة دي تتظبط"): the
+        // tabs must partition Alle — a pending-Part-2 entry counts ONLY
+        // under Teil 2, never also under Aktiv. The old code counted it
+        // in processing too, so Aktiv + Fertig + Teil 2 + Prüfen summed
+        // to MORE than Alle, and the Aktiv tab count (48) never matched
+        // the entries its filter actually showed (48 − 14).
         pendingPart2++;
-        processing++;
         break;
       case 'processing_failed':
         failed++;
@@ -835,8 +844,27 @@ export function computeGrainLibraryStats(entries: GrainLibraryEntry[]): GrainLib
     completed,
     reviewRequired,
     pendingPart2,
-    failed
+    failed,
+    twoSegment
   };
+}
+
+/**
+ * Reconciles a sync's Grain session count with the library's entry
+ * (card) count. Every non-removed session becomes exactly one entry
+ * unless it was consumed as the Part-2 partner of another entry's card,
+ * so sessions − entries is exactly the number of Part-2 sessions merged
+ * under Part-1 cards. The sync toast used to report the session count
+ * as if it were the library size ("149 synchronisiert" while Alle showed
+ * 96) — this helper is what the honest toast is built from.
+ */
+export function reconcileGrainSyncCounts(
+  sessionCount: number,
+  entryCount: number
+): { sessions: number; entries: number; mergedPart2Sessions: number } {
+  const sessions = Math.max(0, Math.floor(sessionCount) || 0);
+  const entries = Math.max(0, Math.floor(entryCount) || 0);
+  return { sessions, entries, mergedPart2Sessions: Math.max(0, sessions - entries) };
 }
 
 export function filterGrainLibraryEntries(
@@ -885,7 +913,12 @@ export function filterGrainLibraryEntries(
       }
     }
 
-    if (dateFilter && entry.dateYmd !== dateFilter && !entry.startDatetime.startsWith(dateFilter)) {
+    // 2026-12-11 filter fix: match the LOCAL calendar date only
+    // (entry.dateYmd). The old `startDatetime.startsWith(dateFilter)`
+    // fallback matched the UTC date inside the ISO string, so a 00:30
+    // Cairo recording (22:30 UTC the day before) wrongly appeared under
+    // the previous day's filter.
+    if (dateFilter && entry.dateYmd !== dateFilter) {
       return false;
     }
 

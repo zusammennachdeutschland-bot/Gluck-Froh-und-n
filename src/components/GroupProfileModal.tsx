@@ -12,7 +12,7 @@ import { LessonReminderModal } from './LessonReminderModal';
 import { GroupForm, GroupFormData } from './GroupForm';
 import { AddStudentModal } from './AddStudentModal';
 import { StudentProfileModal } from './StudentProfileModal';
-import { getGroupCycleInfo, isGroupPerLesson, resolveLessonCycleNumber, compareLessonsChronologically, computeStartingSessionNumberForTargetLesson } from '../utils/lessonUtils';
+import { getGroupCycleInfo, isGroupPerLesson, getLessonSessionNumber, compareLessonsChronologically, computeStartingSessionNumberForTargetLesson } from '../utils/lessonUtils';
 import { buildWhatsAppUrl } from '../utils/phoneUtils';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { transliterateArabicNameToEnglish } from '../utils/nameUtils';
@@ -170,8 +170,9 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
   }, [lessons, group.id]);
 
   const nearestUpcomingLesson = upcomingScheduledLessons[0];
+  // UNIFIED numbering (2026-12-11): the adjuster card shows the STORED number.
   const detectedNextSessionNum = nearestUpcomingLesson
-    ? (resolveLessonCycleNumber(nearestUpcomingLesson, fullLessonsForNumbering, { group }).sessionNumber || 1)
+    ? (getLessonSessionNumber(nearestUpcomingLesson, fullLessonsForNumbering, { group }) || 1)
     : (group.startingSessionNumber || 1);
 
   const [selectedUpcomingCycleNumber, setSelectedUpcomingCycleNumber] = useState<number>(detectedNextSessionNum);

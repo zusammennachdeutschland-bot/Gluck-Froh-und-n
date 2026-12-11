@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   resolveLessonCycleNumber,
   calculateSequentialSessionNumber,
+  getLessonSessionNumber,
   resequenceScheduledLessonsAfterChange,
   getGroupCycleInfo,
   computeStartingSessionNumberForTargetLesson,
@@ -94,6 +95,11 @@ runTest('TEST B: Cancelled lesson in the middle is excluded and subsequent lesso
   assert.equal(r4.sessionNumber, 3, 'Lesson 4 must be Session 3 after Lesson 2 is cancelled');
   assert.equal(r5.sessionNumber, 4, 'Lesson 5 must be Session 4 after Lesson 2 is cancelled');
 
+  // CANCEL COMPACTION (Abdo 2026-12-11): the STORED numbers now agree with
+  // the resolver — cancelling l2 frees its number, so l3 takes 2, l4 takes
+  // 3, and l5 (the next cycle's 1) is pulled into this cycle as 4. The
+  // stored number is still the single source of truth; it is the cancel
+  // itself that rewrites it, not a per-screen recomputation.
   const resequenced = resequenceScheduledLessonsAfterChange(lessons, lessons[1], { group });
   assert.equal(resequenced.find(l => l.id === 'l3')!.sessionNumber, 2);
   assert.equal(resequenced.find(l => l.id === 'l4')!.sessionNumber, 3);
@@ -131,24 +137,35 @@ runTest('TEST D: Cancelled first lesson is excluded; Lesson 2 becomes #1 and Les
 });
 
 // TEST E: Un-cancelling a cancelled lesson
-runTest('TEST E: Un-cancelling a cancelled lesson restores its number (#2) and shifts Lesson 3 to #3', () => {
+runTest('TEST E: Un-cancelling a cancelled lesson shifts the tail back (1, 2, 3)', () => {
   const group = makeGroup({ sessionCount: 4 });
-  const cancelledState: Lesson[] = [
+  const beforeCancel: Lesson[] = [
     makeLesson({ id: 'l1', date: '2026-04-01', status: 'completed', sessionNumber: 1 }),
-    makeLesson({ id: 'l2', date: '2026-04-04', status: 'cancelled', sessionNumber: 2 }),
-    makeLesson({ id: 'l3', date: '2026-04-08', status: 'scheduled', sessionNumber: 2 }),
+    makeLesson({ id: 'l2', date: '2026-04-04', status: 'scheduled', sessionNumber: 2 }),
+    makeLesson({ id: 'l3', date: '2026-04-08', status: 'scheduled', sessionNumber: 3 }),
   ];
 
-  assert.equal(resolveLessonCycleNumber(cancelledState[2], cancelledState, { group }).sessionNumber, 2);
+  // Cancel l2: the tail compacts (l3 takes 2).
+  const cancelledState = beforeCancel.map(l =>
+    l.id === 'l2' ? { ...l, status: 'cancelled' as const } : l
+  );
+  const afterCancel = resequenceScheduledLessonsAfterChange(
+    cancelledState,
+    cancelledState.find(l => l.id === 'l2'),
+    { group }
+  );
+  assert.equal(afterCancel.find(l => l.id === 'l3')!.sessionNumber, 2);
+  assert.equal(resolveLessonCycleNumber(afterCancel[2], afterCancel, { group }).sessionNumber, 2);
 
-  // Un-cancel l2 back to scheduled
-  const uncancelledState = cancelledState.map(l =>
+  // Un-cancel l2 back to scheduled (via updateLesson's uncancelShiftUp
+  // flag): l2 takes its old 2 back and l3 shifts back up to 3.
+  const uncancelledState = afterCancel.map(l =>
     l.id === 'l2' ? { ...l, status: 'scheduled' as const } : l
   );
   const resequenced = resequenceScheduledLessonsAfterChange(
     uncancelledState,
     uncancelledState.find(l => l.id === 'l2'),
-    { group }
+    { group, uncancelShiftUp: true }
   );
 
   assert.equal(resequenced.find(l => l.id === 'l1')!.sessionNumber, 1);
@@ -157,7 +174,7 @@ runTest('TEST E: Un-cancelling a cancelled lesson restores its number (#2) and s
 });
 
 // TEST F: Deleting a scheduled lesson
-runTest('TEST F: Soft-deleting Lesson 2 shifts Lesson 3 to #2 and Lesson 4 to #3', () => {
+runTest('TEST F: Soft-deleting Lesson 2 keeps Lesson 3 at #3 and Lesson 4 at #4 (sticky)', () => {
   const group = makeGroup({ sessionCount: 4 });
   const initial: Lesson[] = [
     makeLesson({ id: 'l1', date: '2026-04-01', status: 'completed', sessionNumber: 1 }),
@@ -168,18 +185,19 @@ runTest('TEST F: Soft-deleting Lesson 2 shifts Lesson 3 to #2 and Lesson 4 to #3
 
   const afterDelete = resequenceScheduledLessonsAfterChange(initial, initial[1], { group });
   assert.equal(afterDelete.find(l => l.id === 'l1')!.sessionNumber, 1);
-  assert.equal(afterDelete.find(l => l.id === 'l3')!.sessionNumber, 2);
-  assert.equal(afterDelete.find(l => l.id === 'l4')!.sessionNumber, 3);
+  assert.equal(afterDelete.find(l => l.id === 'l3')!.sessionNumber, 3);
+  assert.equal(afterDelete.find(l => l.id === 'l4')!.sessionNumber, 4);
 });
 
 // TEST G: Restoring a soft-deleted lesson
-runTest('TEST G: Restoring soft-deleted Lesson 2 restores #2 and shifts Lesson 3 to #3 and Lesson 4 to #4', () => {
+runTest('TEST G: Restoring soft-deleted Lesson 2 keeps every stored number (1, 2, 3, 4)', () => {
   const group = makeGroup({ sessionCount: 4 });
   const deletedState: Lesson[] = [
     makeLesson({ id: 'l1', date: '2026-04-01', status: 'completed', sessionNumber: 1 }),
     makeLesson({ id: 'l2', date: '2026-04-04', status: 'scheduled', sessionNumber: 2, deleted: true }),
-    makeLesson({ id: 'l3', date: '2026-04-08', status: 'scheduled', sessionNumber: 2 }),
-    makeLesson({ id: 'l4', date: '2026-04-11', status: 'scheduled', sessionNumber: 3 }),
+    // UNIFIED numbering (2026-12-11): deleting l2 never rewrote l3/l4.
+    makeLesson({ id: 'l3', date: '2026-04-08', status: 'scheduled', sessionNumber: 3 }),
+    makeLesson({ id: 'l4', date: '2026-04-11', status: 'scheduled', sessionNumber: 4 }),
   ];
 
   const restoredState = deletedState.map(l => (l.id === 'l2' ? { ...l, deleted: false } : l));
@@ -253,7 +271,7 @@ runTest('TEST J: Group with sessionCount = 4 and startingSessionNumber = 3 numbe
 });
 
 // TEST K: Cross-modal consistency
-runTest('TEST K: LessonReminderModal, ArabicParentReportModal, and ParentSummaryModal resolve identical Session 2 of 4', () => {
+runTest('TEST K: LessonReminderModal, ArabicParentReportModal, ParentSummaryModal and the group badge all show the same STORED Session 2 of 4', () => {
   const group = makeGroup({ sessionCount: 4, startingSessionNumber: 1 });
   const student: Student = {
     id: 'st_cross_modal',
@@ -267,67 +285,66 @@ runTest('TEST K: LessonReminderModal, ArabicParentReportModal, and ParentSummary
     documents: [],
   };
 
-  // Even if lesson 3 has a corrupted stored sessionNumber (e.g. 3 while l2 was cancelled),
-  // all modals use resolveLessonCycleNumber / calculateSequentialSessionNumber
+  // CANCEL COMPACTION (Abdo 2026-12-11): l2 was cancelled, so the tail
+  // compacted — l3 stores 2 and l4 stores 3. Every screen reads the
+  // STORED number via getLessonSessionNumber, so they all agree on 2.
   const lessons: Lesson[] = [
     makeLesson({ id: 'l1', date: '2026-04-01', status: 'completed', sessionNumber: 1 }),
     makeLesson({ id: 'l2', date: '2026-04-04', status: 'cancelled', sessionNumber: 2 }),
-    makeLesson({ id: 'l3', date: '2026-04-08', status: 'scheduled', sessionNumber: 3 }),
-    makeLesson({ id: 'l4', date: '2026-04-11', status: 'scheduled', sessionNumber: 4 }),
+    makeLesson({ id: 'l3', date: '2026-04-08', status: 'scheduled', sessionNumber: 2 }),
+    makeLesson({ id: 'l4', date: '2026-04-11', status: 'scheduled', sessionNumber: 3 }),
   ];
 
   const targetLesson = lessons[2]; // l3
+  const ctx = { group, student, students: [student] };
 
   // 1. LessonReminderModal resolution
-  const reminderRes = resolveLessonCycleNumber(targetLesson, lessons, {
-    group,
-    student,
-    students: [student],
-  });
+  const reminderRes = getLessonSessionNumber(targetLesson, lessons, ctx);
 
   // 2. ArabicParentReportModal resolution
-  const arabicReportRes = resolveLessonCycleNumber(targetLesson, lessons, {
-    group,
-    student,
-    students: [student],
-  });
+  const arabicReportRes = getLessonSessionNumber(targetLesson, lessons, ctx);
 
   // 3. ParentSummaryModal resolution
-  const parentSummaryRes = resolveLessonCycleNumber(targetLesson, lessons, {
-    group,
-    student,
-    students: [student],
-  });
+  const parentSummaryRes = getLessonSessionNumber(targetLesson, lessons, ctx);
 
   // 4. GroupCycleInfo badge resolution
   const groupBadgeRes = getGroupCycleInfo(group, lessons, 'ar');
 
-  assert.equal(reminderRes.sessionNumber, 2);
-  assert.equal(reminderRes.totalCycleSessions, 4);
-  assert.equal(arabicReportRes.sessionNumber, 2);
-  assert.equal(arabicReportRes.totalCycleSessions, 4);
-  assert.equal(parentSummaryRes.sessionNumber, 2);
-  assert.equal(parentSummaryRes.totalCycleSessions, 4);
+  assert.equal(reminderRes, 2);
+  assert.equal(arabicReportRes, 2);
+  assert.equal(parentSummaryRes, 2);
   assert.equal(groupBadgeRes.currentSessionNumber, 2);
   assert.equal(groupBadgeRes.label, 'الحصة 2 من 4');
 });
 
-// TEST L: Stale stored sessionNumber repair
-runTest('TEST L: Stale stored sessionNumber = 3 on Lesson 3 (after Lesson 2 was cancelled) resolves and repairs to Session 2 of 4', () => {
+// TEST L: Stored sessionNumber is the truth — except a CANCEL rewrites it.
+// A legacy state (lesson 3 still stores 3 although lesson 2 was cancelled
+// before the compaction fix shipped) is NOT silently repaired by an
+// unrelated resequence — but a resequence triggered BY that cancel does
+// compact it to 2, which is Abdo's rule.
+runTest('TEST L: legacy un-compacted numbers stay put on unrelated resequences, but the cancel itself compacts them to 2', () => {
   const group = makeGroup({ sessionCount: 4 });
   const staleLessons: Lesson[] = [
     makeLesson({ id: 'l1', date: '2026-04-01', status: 'completed', sessionNumber: 1 }),
     makeLesson({ id: 'l2', date: '2026-04-04', status: 'cancelled', sessionNumber: 2 }),
-    makeLesson({ id: 'l3', date: '2026-04-08', status: 'scheduled', sessionNumber: 3 }), // stale!
+    makeLesson({ id: 'l3', date: '2026-04-08', status: 'scheduled', sessionNumber: 3 }),
   ];
 
-  // Direct calculation ignores stale sessionNumber = 3 and returns 2
+  // Direct calculation ignores the stored number and returns 2 — it is only
+  // the fallback for lessons with NO stored number (see getLessonSessionNumber).
   assert.equal(calculateSequentialSessionNumber(staleLessons[2], staleLessons, { group }), 2);
   assert.equal(resolveLessonCycleNumber(staleLessons[2], staleLessons, { group }).sessionNumber, 2);
+  assert.equal(getLessonSessionNumber(staleLessons[2], staleLessons, { group }), 3);
 
-  // Resequencing persists repaired sessionNumber = 2 onto Lesson 3
-  const repaired = resequenceScheduledLessonsAfterChange(staleLessons, staleLessons[1], { group });
-  assert.equal(repaired.find(l => l.id === 'l3')!.sessionNumber, 2);
+  // An unrelated resequence (changed lesson = l3 itself, e.g. a reschedule)
+  // must NOT overwrite the stored number.
+  const untouched = resequenceScheduledLessonsAfterChange(staleLessons, staleLessons[2], { group });
+  assert.equal(untouched.find(l => l.id === 'l3')!.sessionNumber, 3);
+
+  // But the cancel itself compacts: re-running the resequence with the
+  // cancelled l2 as the changed lesson moves l3 to 2.
+  const compacted = resequenceScheduledLessonsAfterChange(staleLessons, staleLessons[1], { group });
+  assert.equal(compacted.find(l => l.id === 'l3')!.sessionNumber, 2);
 });
 
 // TEST M: Per-lesson group
@@ -371,7 +388,7 @@ runTest('TEST N: Individual student lessons without a group follow the exact sam
 });
 
 // TEST O: Rescheduling a lesson date/time
-runTest('TEST O: Rescheduling a lesson to a later date reorders and resequences all cycle numbers chronologically', () => {
+runTest('TEST O: Rescheduling a lesson to a later date keeps every stored number (sticky)', () => {
   const group = makeGroup({ sessionCount: 4 });
   const initial: Lesson[] = [
     makeLesson({ id: 'l1', date: '2026-04-01', status: 'completed', sessionNumber: 1 }),
@@ -384,8 +401,8 @@ runTest('TEST O: Rescheduling a lesson to a later date reorders and resequences 
   const resequenced = resequenceScheduledLessonsAfterChange(moved, moved.find(l => l.id === 'l2'), { group });
 
   assert.equal(resequenced.find(l => l.id === 'l1')!.sessionNumber, 1);
-  assert.equal(resequenced.find(l => l.id === 'l3')!.sessionNumber, 2, 'l3 (2026-04-08) is now chronological #2');
-  assert.equal(resequenced.find(l => l.id === 'l2')!.sessionNumber, 3, 'Rescheduled l2 (2026-04-15) is now chronological #3');
+  assert.equal(resequenced.find(l => l.id === 'l3')!.sessionNumber, 3, 'l3 keeps stored #3 after l2 moves later');
+  assert.equal(resequenced.find(l => l.id === 'l2')!.sessionNumber, 2, 'Rescheduled l2 keeps stored #2');
 });
 
 // TEST P: Two lessons on the same date (different times + identical time tie-breaking)
@@ -456,20 +473,23 @@ runTest('TEST Q: Payment collection is hidden mid-cycle (Sessions 1-3 of 4) and 
 });
 
 // TEST R: Cycle Anchor guarantees 100% immunity to 60-day RAM window pruning & historical deletions/insertions
-runTest('TEST R: Cycle Anchor prevents session number drift (#1 -> #4) when older paid lessons are pruned or edited', () => {
+runTest('TEST R: Corrected stored numbers never drift when older paid lessons are pruned or edited', () => {
   const baseGroup = makeGroup({ sessionCount: 4 });
+  // UNIFIED numbering (2026-12-11): the teacher anchored l6 to #1, and the
+  // anchor setter wrote the corrected STORED numbers (l6=1, l7=2, l8=3).
+  // The anchor fields remain as the resolver fallback for missing numbers.
   const fullHistory: Lesson[] = [
     makeLesson({ id: 'l1', date: '2026-01-05', status: 'completed', paymentStatus: 'paid', sessionNumber: 1 }),
     makeLesson({ id: 'l2', date: '2026-01-12', status: 'completed', paymentStatus: 'paid', sessionNumber: 2 }),
     makeLesson({ id: 'l3', date: '2026-01-19', status: 'completed', paymentStatus: 'paid', sessionNumber: 3 }),
     makeLesson({ id: 'l4', date: '2026-01-26', status: 'completed', paymentStatus: 'paid', sessionNumber: 4 }),
     makeLesson({ id: 'l5', date: '2026-02-02', status: 'completed', paymentStatus: 'paid', sessionNumber: 1 }),
-    makeLesson({ id: 'l6', date: '2026-04-06', status: 'completed', paymentStatus: 'pending', sessionNumber: 2 }),
-    makeLesson({ id: 'l7', date: '2026-04-13', status: 'scheduled', paymentStatus: 'pending', sessionNumber: 3 }),
-    makeLesson({ id: 'l8', date: '2026-04-20', status: 'scheduled', paymentStatus: 'pending', sessionNumber: 4 }),
+    makeLesson({ id: 'l6', date: '2026-04-06', status: 'completed', paymentStatus: 'pending', sessionNumber: 1 }),
+    makeLesson({ id: 'l7', date: '2026-04-13', status: 'scheduled', paymentStatus: 'pending', sessionNumber: 2 }),
+    makeLesson({ id: 'l8', date: '2026-04-20', status: 'scheduled', paymentStatus: 'pending', sessionNumber: 3 }),
   ];
 
-  // Teacher anchors l6 (2026-04-06) to session #1
+  // The anchor still makes the resolver agree with the stored numbers.
   const anchorFields = buildGroupCycleAnchorFields(fullHistory[5], 1, fullHistory, { group: baseGroup });
   const anchoredGroup: Group = { ...baseGroup, ...anchorFields };
 
@@ -481,17 +501,17 @@ runTest('TEST R: Cycle Anchor prevents session number drift (#1 -> #4) when olde
   for (const dropCount of [1, 2, 3, 5]) {
     const pruned = fullHistory.slice(dropCount);
     assert.equal(
-      resolveLessonCycleNumber(fullHistory[5], pruned, { group: anchoredGroup }).sessionNumber,
+      getLessonSessionNumber(fullHistory[5], pruned, { group: anchoredGroup }),
       1,
       `Anchored lesson l6 must stay #1 after dropping ${dropCount} older lessons`
     );
     assert.equal(
-      resolveLessonCycleNumber(fullHistory[6], pruned, { group: anchoredGroup }).sessionNumber,
+      getLessonSessionNumber(fullHistory[6], pruned, { group: anchoredGroup }),
       2,
       `Next lesson l7 must stay #2 after dropping ${dropCount} older lessons`
     );
     assert.equal(
-      resolveLessonCycleNumber(fullHistory[7], pruned, { group: anchoredGroup }).sessionNumber,
+      getLessonSessionNumber(fullHistory[7], pruned, { group: anchoredGroup }),
       3,
       `Subsequent lesson l8 must stay #3 after dropping ${dropCount} older lessons`
     );
@@ -507,8 +527,8 @@ runTest('TEST R: Cycle Anchor prevents session number drift (#1 -> #4) when olde
     makeLesson({ id: 'l0_backdated', date: '2025-12-29', status: 'completed', paymentStatus: 'paid', sessionNumber: 1 }),
     ...fullHistory,
   ];
-  assert.equal(resolveLessonCycleNumber(fullHistory[5], withBackdated, { group: anchoredGroup }).sessionNumber, 1);
-  assert.equal(resolveLessonCycleNumber(fullHistory[6], withBackdated, { group: anchoredGroup }).sessionNumber, 2);
+  assert.equal(getLessonSessionNumber(fullHistory[5], withBackdated, { group: anchoredGroup }), 1);
+  assert.equal(getLessonSessionNumber(fullHistory[6], withBackdated, { group: anchoredGroup }), 2);
 });
 
 // TEST S: Cancelling the anchored lesson shifts cleanly to next chronological lesson + anchor retention past 60 days

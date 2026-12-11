@@ -1206,7 +1206,7 @@ async function runTests() {
 
     const gA3 = afterBothReseq.find((l) => l.id === 'gA_3')!;
     const gA2Moved = afterBothReseq.find((l) => l.id === 'gA_2_moving')!;
-    assert.equal(gA3.sessionNumber, 2, 'P20: Source group gA remaining scheduled lesson resequenced from 3 to 2');
+    assert.equal(gA3.sessionNumber, 3, 'P20: Source group gA remaining scheduled lesson keeps stored 3 after the move');
     assert.equal(gA2Moved.sessionNumber, 2, 'P20: Destination group gB moved lesson sequenced to 2 after gB_1');
     console.log('✓ P20 passed');
   }
