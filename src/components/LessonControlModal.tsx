@@ -22,8 +22,7 @@ import { LernstudioHomeworkModal } from '../shared/components/LernstudioHomework
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
 import { resolveLinkedOnlineHomeworkForLesson } from '../utils/lessonHomeworkLinkUtils';
 import { getPendingHomeworkFollowUps } from '../utils/homeworkFollowUpUtils';
-import { formatWhatsAppPhone, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
-import { buildWhatsAppUrl, openWhatsAppUrl, sendWhatsAppText, sendWhatsAppToPhone } from '../utils/whatsappSend';
+import { buildWhatsAppUrl, formatWhatsAppPhone, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
 import { getTeacherArabicName, getTeacherEnglishName } from '../utils/teacherUtils';
 import { calculateSequentialSessionNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, resolveEffectiveLessonPaid, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from '../utils/lessonUtils';
 import { getMissingGradesGaps } from '../utils/gradesNudge';
@@ -1283,14 +1282,15 @@ export const LessonControlModal: React.FC = () => {
         if (!link.startsWith('http://') && !link.startsWith('https://')) {
           link = `https://${link}`;
         }
-        openWhatsAppUrl(link);
+        window.open(link, '_blank');
       } else {
         setShowGroupWhatsAppModal(true);
       }
     } else {
       // Single student / 1-on-1 private lesson
       if (recipientPhone) {
-        openWhatsAppUrl(buildWhatsAppUrl(recipientPhone));
+        const url = buildWhatsAppUrl(recipientPhone);
+        window.open(url, '_blank');
       } else {
         inAppToast(
           _t(
@@ -1308,7 +1308,8 @@ export const LessonControlModal: React.FC = () => {
       setShowGroupWhatsAppModal(true);
     } else {
       if (recipientPhone) {
-        openWhatsAppUrl(buildWhatsAppUrl(recipientPhone));
+        const url = buildWhatsAppUrl(recipientPhone);
+        window.open(url, '_blank');
       } else {
         inAppToast(
           _t(
@@ -1344,16 +1345,18 @@ export const LessonControlModal: React.FC = () => {
       }
 
       if (groupWhatsAppLink) {
-        openWhatsAppUrl(groupWhatsAppLink);
+        window.open(groupWhatsAppLink, '_blank');
         return;
       } else {
         // Even if no group WhatsApp link is registered:
         // Text is copied, and open WhatsApp so teacher can select the chat manually!
-        sendWhatsAppText(text);
+        const url = buildWhatsAppUrl('', text);
+        window.open(url, '_blank');
         return;
       }
     }
-    sendWhatsAppToPhone(recipientPhone, text);
+    const url = buildWhatsAppUrl(recipientPhone, text);
+    window.open(url, '_blank');
   };
 
 

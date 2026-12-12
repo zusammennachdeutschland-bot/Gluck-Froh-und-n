@@ -92,6 +92,7 @@ export {
 
 export const LEGACY_ASSIGNMENTS_KEY = 'glueck_hw_assignments_v2';
 export const LEGACY_SUBMISSIONS_KEY = 'glueck_hw_submissions_v2';
+export const LEGACY_DELETED_ASSIGNMENTS_KEY = 'glueck_hw_deleted_ids_v2';
 export const QUARANTINED_LEGACY_HOMEWORK_KEY = 'glueck_hw_quarantined_legacy_v3';
 export const REVOKED_SHORT_IDS_STORAGE_KEY = 'glueck_hw_revoked_short_ids_v1';
 export const UNAUTHENTICATED_HOMEWORK_SCOPE = 'local_unauthenticated';
@@ -189,6 +190,8 @@ export function recordHomeworkLastRefreshTimestamp(
 }
 
 export const HOMEWORK_AUTO_CLOSE_AFTER_DUE_DAYS = 14;
+export const HOMEWORK_AUTO_CLOSE_AFTER_DUE_MS = HOMEWORK_AUTO_CLOSE_AFTER_DUE_DAYS * 24 * 60 * 60 * 1000;
+
 /**
  * S7-34: the instant an assignment closes for students, shared with the
  * server (homeworkDeadline): `deadline` is a hard close at Africa/Cairo

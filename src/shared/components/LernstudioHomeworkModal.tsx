@@ -76,7 +76,7 @@ import {
   filterAndSortHomeworkSets,
   HomeworkSetKindFilter
 } from '../lernstudioTranslations';
-import { buildWhatsAppUrl, openWhatsAppUrl } from '../../utils/whatsappSend';
+import { buildWhatsAppUrl } from '../../utils/phoneUtils';
 import { loadDiscoveredGrainRecordings } from '../../services/grainService';
 import type { GrainDiscoveredRecording } from '../../types/index';
 import {
@@ -2952,7 +2952,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         onClick={() => {
                           const groupLabel = createdAssignment?.groupName ? ` [${createdAssignment.groupName}]` : '';
                           const msg = `🇩🇪 *واجب الألماني التفاعلي (Glück Lernstudio)*${groupLabel}\n📚 *${createdAssignment?.title || 'واجب جديد'}*\n\nيرجى الضغط على الرابط التالي لبدء حل الواجب:\n${createdShareLink}`;
-                          openWhatsAppUrl(buildWhatsAppUrl(undefined, msg), 'noopener,noreferrer');
+                          window.open(buildWhatsAppUrl(undefined, msg), '_blank', 'noopener,noreferrer');
                         }}
                         className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer shadow-xs"
                       >
@@ -4040,7 +4040,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                   onClick={() => {
                                     const groupText = hw.groupName ? ` [${hw.groupName}]` : '';
                                     const msg = `🇩🇪 *واجب الألماني التفاعلي (Glück Lernstudio)*${groupText}\n📚 *${hw.title}*\n\nيرجى فتح الرابط لبدء حل الواجب:\n${shareUrl}`;
-                                    openWhatsAppUrl(buildWhatsAppUrl(undefined, msg), 'noopener,noreferrer');
+                                    window.open(buildWhatsAppUrl(undefined, msg), '_blank', 'noopener,noreferrer');
                                   }}
                                   className="p-1.5 rounded-lg bg-surface-hover hover:bg-surface border border-surface-border text-emerald-600 dark:text-emerald-400 cursor-pointer"
                                   title="فتح واتساب برسالة الواجب"
