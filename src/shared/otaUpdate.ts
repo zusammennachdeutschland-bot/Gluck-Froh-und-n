@@ -38,6 +38,7 @@ export const OTA_MANIFEST_URL = `${DEFAULT_VERCEL_DOMAIN}/ota/manifest.json`;
 export const OTA_BUNDLE_URL = `${DEFAULT_VERCEL_DOMAIN}/ota/bundle.zip`;
 const PENDING_KEY = 'dl_ota_pending_version';
 const FAILED_KEY = 'dl_ota_failed_version';
+const STATUS_KEY = 'dl_ota_status';
 /** Reload immediately only if the app just started. */
 const IMMEDIATE_RELOAD_WINDOW_MS = 90_000;
 const bootAt = Date.now();
@@ -103,13 +104,23 @@ function storageSet(key: string, value: string | null): void {
   } catch { /* ignore */ }
 }
 
+export interface OtaDiagnostic { version: string; status: string; at: string | null; }
+function recordStatus(status: string): void {
+  storageSet(STATUS_KEY, JSON.stringify({ status, at: new Date().toISOString() }));
+}
+export function getOtaDiagnostic(): OtaDiagnostic {
+  let status = 'لم يتم الفحص بعد'; let at: string | null = null;
+  try { const raw = storageGet(STATUS_KEY); if (raw) { const j = JSON.parse(raw); status = j.status || status; at = j.at || null; } } catch {}
+  return { version: currentOtaVersion().slice(0, 8), status, at };
+}
+
 /**
  * Call once at boot (native only). Confirms the running bundle works —
  * this is what prevents rollback — then checks Vercel for a newer web
  * bundle in the background. Never throws.
  */
-export async function initOtaUpdates(): Promise<void> {
-  if (!Capacitor.isNativePlatform()) return;
+export async function initOtaUpdates(manual = false): Promise<string> {
+  if (!Capacitor.isNativePlatform()) { recordStatus('مش تطبيق أندرويد'); return 'not-native'; }
   const running = currentOtaVersion();
   try {
     await CapacitorUpdater.notifyAppReady();
@@ -119,16 +130,17 @@ export async function initOtaUpdates(): Promise<void> {
       void notifyOta('تم تحديث البرنامج ✅', 'النسخة الجديدة اشتغلت.');
     }
     if (storageGet(FAILED_KEY) === running) storageSet(FAILED_KEY, null);
-  } catch {
-    return;
+  } catch (e) {
+    // Never abort the update check because ready-confirmation failed.
+    recordStatus(`تنبيه الجاهزية فشل: ${String((e as Error)?.message || e).slice(0, 80)}`);
   }
 
   try {
-    if (shouldWaitForWifi(readWifiOnlyUpdateSetting(), getUpdateConnectionType())) return;
+    if (!manual && shouldWaitForWifi(readWifiOnlyUpdateSetting(), getUpdateConnectionType())) { recordStatus('مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)'); return 'wifi-wait'; }
     const res = await fetch(OTA_MANIFEST_URL, { cache: 'no-store' });
-    if (!res.ok) return;
+    if (!res.ok) { recordStatus(`تعذر جلب نسخة التحديث (HTTP ${res.status})`); return 'manifest-error'; }
     const manifest = (await res.json()) as Partial<OtaManifest>;
-    if (!shouldApplyOta(manifest, running, storageGet(FAILED_KEY))) return;
+    if (!shouldApplyOta(manifest, running, storageGet(FAILED_KEY))) { recordStatus(manifest.version === running ? 'النسخة الحالية هي الأحدث' : 'نسخة التحديث غير صالحة أو فشلت قبل كده'); return 'up-to-date'; }
 
     // If a previous attempt applied this version but boot was never
     // confirmed (pending marker still set for a different running
@@ -136,9 +148,11 @@ export async function initOtaUpdates(): Promise<void> {
     if (storageGet(PENDING_KEY) === manifest.version) {
       storageSet(FAILED_KEY, manifest.version);
       storageSet(PENDING_KEY, null);
-      return;
+      recordStatus('النسخة دي اتطبقت قبل كده ومأكدتش تشغيلها');
+      return 'failed-previous';
     }
 
+    recordStatus(`بينزّل تحديث ${manifest.version.slice(0, 8)}…`);
     const bundle = await CapacitorUpdater.download({
       url: OTA_BUNDLE_URL,
       version: manifest.version,
@@ -148,11 +162,14 @@ export async function initOtaUpdates(): Promise<void> {
     storageSet(PENDING_KEY, manifest.version);
     const immediate = Date.now() - bootAt < IMMEDIATE_RELOAD_WINDOW_MS;
     await notifyOta('في تحديث جديد للبرنامج ⬇️', immediate ? 'اتنزّل وهيتطبّق دلوقتي.' : 'اتنزّل وهيتطبّق مع الفتحة الجاية.');
-    if (immediate) {
+    recordStatus(`اتنزّل تحديث ${manifest.version.slice(0, 8)} وهيتطبق ${immediate ? 'دلوقتي' : 'مع الفتحة الجاية'}`);
+    if (immediate || manual) {
       await CapacitorUpdater.reload();
     }
+    return 'downloaded';
     // Otherwise next() applies it on next background/launch.
-  } catch {
-    // Offline or bad bundle: keep running the current version.
+  } catch (e) {
+    recordStatus(`فشل التحديث المباشر: ${String((e as Error)?.message || e).slice(0, 120)}`);
+    return 'error';
   }
 }

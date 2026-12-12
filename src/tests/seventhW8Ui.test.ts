@@ -90,10 +90,10 @@ const ok = (cond: unknown, msg: string) => { assert.ok(cond, msg); n++; };
   ok(!tab.includes('forwards'), '74 tab-switch keeps no forwards fill');
 }
 
-// S7-75: pinch zoom allowed; portal/homework lang/dir
+// S7-75: pinch zoom locked (Abdo 2026-12-12); portal/homework lang/dir
 {
   const html = read('index.html');
-  ok(!html.includes('user-scalable=no') && !html.includes('maximum-scale'), '75 zoom lock removed');
+  ok(html.includes('user-scalable=no') && html.includes('maximum-scale=1.0'), '75 zoom lock present');
   const app = read('src/App.tsx');
   ok(/isHwRoute \|\| isPortalRoute/.test(app) && app.includes("setAttribute('lang', 'ar')") && app.includes("setAttribute('dir', 'rtl')"),
     '75 portal/homework set lang=ar dir=rtl');
