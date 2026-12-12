@@ -71,6 +71,16 @@ public class MainActivity extends BridgeActivity {
         } catch (Throwable ignored) {}
 
         super.onCreate(savedInstanceState);
+
+        // No pinch/double-tap zoom (Abdo 2026-12-12): this is an app,
+        // not a web page. System font scaling (textZoom) is left
+        // untouched so Android accessibility font size still works.
+        try {
+            android.webkit.WebSettings settings = getBridge().getWebView().getSettings();
+            settings.setSupportZoom(false);
+            settings.setBuiltInZoomControls(false);
+            settings.setDisplayZoomControls(false);
+        } catch (Throwable ignored) {}
     }
 }
 
