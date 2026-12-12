@@ -135,12 +135,12 @@ export function isUpdateAvailable(currentBuildNumber: number, latestVersionCode:
 export type UpdateCheckResult =
   | { status: 'update-available'; latest: ApkReleaseInfo }
   | { status: 'up-to-date'; latest: ApkReleaseInfo | null }
-  | { status: 'error'; message: 'network' | 'bad-response' };
+  | { status: 'error'; message: 'network' | 'bad-response' | 'rate-limit' };
 
 type FetchLike = (
   input: string,
   init?: { headers?: Record<string, string>; signal?: AbortSignal }
-) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+) => Promise<{ ok: boolean; status: number; headers?: { get(name: string): string | null }; json(): Promise<unknown> }>;
 
 /**
  * Query the public GitHub Releases API (no auth — the repo is public) and
@@ -177,7 +177,14 @@ export async function checkForAppUpdate(
         `${GITHUB_RELEASES_API_BASE_URL}?per_page=${RELEASES_PAGE_SIZE}&page=${page}`,
         init
       );
-      if (!res.ok) return { status: 'error', message: 'network' };
+      if (!res.ok) {
+        // GitHub unauthenticated API: 60 req/hour/IP. A 403/429 with
+        // remaining=0 is NOT "no internet" — say so honestly.
+        const remaining = res.headers?.get?.('x-ratelimit-remaining');
+        if ((res.status === 403 || res.status === 429) && (remaining === '0' || remaining == null))
+          return { status: 'error', message: 'rate-limit' };
+        return { status: 'error', message: 'network' };
+      }
       const data = await res.json();
       if (!Array.isArray(data)) return { status: 'error', message: 'bad-response' };
       if (data.length === 0) break;

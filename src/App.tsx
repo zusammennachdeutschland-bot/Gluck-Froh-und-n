@@ -865,6 +865,7 @@ function MainApp() {
             key={`mobile-${activeTab}`}
             className="space-y-2.5 sm:space-y-3 animate-tab-switch"
           >
+            <OtaApprovalBanner />
             <React.Suspense fallback={<LoadingScreen />}>
               {activeTab === 'home' && (
                 <>
@@ -879,7 +880,6 @@ function MainApp() {
 
                   {/* New-version alert banner (local, teacher-only) */}
                   <AppUpdateBanner />
-                  <OtaApprovalBanner />
 
                   {/* Morning confirm icon lives in the timeline header
                       (TodaysProgressTimeline), not as a bar here. */}

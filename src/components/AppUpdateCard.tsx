@@ -44,7 +44,7 @@ import {
   subscribeApkDownloadProgress,
   writeWifiOnlyUpdateSetting
 } from '../shared/appUpdateInstallerPlugin';
-import { getOtaDiagnostic, getOtaDownloadState, initOtaUpdates, OTA_PROGRESS_EVENT, OTA_READY_EVENT, type OtaDiagnostic, type OtaDownloadState } from '../shared/otaUpdate';
+import { applyPendingOta, getOtaDiagnostic, getOtaDownloadState, getPendingOta, initOtaUpdates, OTA_PROGRESS_EVENT, OTA_READY_EVENT, type OtaDiagnostic, type OtaDownloadState } from '../shared/otaUpdate';
 
 type Phase =
   | 'idle'
@@ -140,7 +140,9 @@ export default function AppUpdateCard() {
     window.addEventListener(OTA_READY_EVENT, sync);
     return () => { window.removeEventListener(OTA_PROGRESS_EVENT, sync); window.removeEventListener(OTA_READY_EVENT, sync); };
   }, []);
+  const [otaApplying, setOtaApplying] = useState(false);
   const handleOtaCheck = async () => {
+    if (getPendingOta()) { setOtaApplying(true); await applyPendingOta(); setOtaApplying(false); return; }
     setOtaChecking(true);
     try { await initOtaUpdates(true); } catch {}
     try { setOtaDiag(getOtaDiagnostic()); } catch {}
@@ -194,11 +196,9 @@ export default function AppUpdateCard() {
       setPhase('up-to-date');
     } else {
       setErrorMessage(
-        _t(
-          'مفيش إنترنت أو تعذّر الوصول للتحديثات — اتأكد من النت وجرّب تاني.',
-          'No internet or the update server could not be reached — check your connection and try again.',
-          'Kein Internet oder der Update-Server ist nicht erreichbar — bitte Verbindung prüfen und erneut versuchen.'
-        )
+        result.message === 'rate-limit'
+          ? _t('النت شغال — GitHub وصل لحد الفحص المؤقت، جرّب كمان شوية.', 'Internet is fine — GitHub hit its temporary check limit, try again later.', 'Internet läuft — GitHub hat sein Prüflimit erreicht, bitte später erneut versuchen.')
+          : _t('تعذّر الوصول لخادم التحديث — جرّب تاني.', 'The update server could not be reached — try again.', 'Update-Server nicht erreichbar — bitte erneut versuchen.')
       );
       setPhase('error');
     }
@@ -331,11 +331,11 @@ export default function AppUpdateCard() {
       <div>
         <p className="text-sm font-black text-text-main flex items-center gap-2" dir="auto">
           <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${phase === 'error' ? 'bg-rose-500' : phase === 'update-available' ? 'bg-amber-500' : 'bg-emerald-500'}`} />
-          <span dir="ltr">Build #{build}</span>
+          <span dir="ltr">APK · Build #{build}</span>
           <span className="text-text-muted font-bold">· {statusText}</span>
         </p>
         <p className="text-[11px] font-medium text-text-muted mt-1" dir="auto">
-          {_t('النسخة الأونلاين', 'Online version', 'Online-Version')}: {otaDiag?.version ?? '—'}
+          {_t('النسخة الأونلاين', 'Online version', 'Online-Version')}: {otaDiag?.version ?? '—'} · {otaDl.phase === 'ready' ? _t('جاهز ومستني موافقتك', 'ready — waiting for your approval', 'bereit — wartet auf deine Zustimmung') : otaDl.phase === 'error' ? _t('تعذّر فحص الأونلاين', 'online check failed', 'Online-Prüfung fehlgeschlagen') : otaDl.phase === 'wifi-wait' ? _t('مستني واي فاي', 'waiting for Wi-Fi', 'wartet auf WLAN') : _t('محدث', 'up to date', 'aktuell')}
         </p>
       </div>
 
@@ -465,11 +465,11 @@ export default function AppUpdateCard() {
         <button
           type="button"
           onClick={handleOtaCheck}
-          disabled={otaChecking}
+          disabled={otaChecking || otaApplying}
           className="min-h-[52px] py-3 px-3 bg-primary hover:bg-primary-dark text-white rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
         >
-          {otaChecking ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Zap className="w-4 h-4 shrink-0" />}
-          <span>{otaChecking ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…') : 'Online-Update'}</span>
+          {otaChecking || otaApplying ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Zap className="w-4 h-4 shrink-0" />}
+          <span>{otaApplying ? _t('جارٍ التطبيق…', 'Applying…', 'Wird angewendet…') : otaChecking ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…') : otaDl.phase === 'ready' ? _t('طبّق الأونلاين', 'Apply online update', 'Online-Update anwenden') : 'Online-Update'}</span>
         </button>
         <button
           type="button"

@@ -270,7 +270,7 @@ export async function initOtaUpdates(manual = false): Promise<string> {
     storageSet(READY_KEY, JSON.stringify({ id: bundle.id, version: manifest.version, sizeBytes: fetched.sizeBytes }));
     setOtaState({ phase: 'ready', version: manifest.version, percent: 100, sizeBytes: fetched.sizeBytes, downloadedBytes: fetched.sizeBytes });
     announcePendingOta();
-    await notifyOta('في تحديث جديد للبرنامج ⬇️', 'اتنزّل ومستني موافقتك عشان يتطبّق.');
+    // No toast here: it cannot carry a button. OtaApprovalBanner shows Apply/Later.
     recordStatus(`اتنزّل تحديث ${manifest.version.slice(0, 8)} ومستني موافقتك`);
     return 'awaiting-approval';
   } catch (e) {
