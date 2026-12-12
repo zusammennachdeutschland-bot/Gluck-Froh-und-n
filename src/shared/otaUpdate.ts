@@ -1,0 +1,158 @@
+/**
+ * Vercel OTA live updates (2026-12-12, Abdo's request).
+ *
+ * The Android app is a Capacitor shell around this web bundle. Web-only
+ * changes no longer need a new APK: every Vercel deploy publishes
+ * /ota/manifest.json + /ota/bundle.zip (scripts/make-ota-bundle.mjs), and
+ * on launch the native app compares the manifest version with the version
+ * baked into the running bundle (__OTA_VERSION__, the git commit SHA).
+ * A different version is downloaded (sha256-verified by the plugin),
+ * queued with next(), and applied by reloading — only while the app has
+ * just started, so a lesson in progress is never interrupted; otherwise
+ * it applies on the next launch/background.
+ *
+ * Safety:
+ * - notifyAppReady() is called on every boot; if a new bundle fails to
+ *   boot, @capgo/capacitor-updater rolls back to the previous bundle
+ *   (or the APK's bundled one) automatically.
+ * - Offline / fetch failure: silently keep running the current bundle.
+ * - A version that was applied but never confirmed ready is not retried
+ *   in a loop (localStorage guard).
+ * - The existing Wi-Fi-only update setting is honoured.
+ * - APK updates (GitHub releases) remain for native changes only.
+ */
+import { Capacitor } from '@capacitor/core';
+import { CapacitorUpdater } from '@capgo/capacitor-updater';
+// Same live portal domain as DEFAULT_VERCEL_DOMAIN in firebaseCloudSync.ts
+// (duplicated to keep Firebase out of the boot path).
+const DEFAULT_VERCEL_DOMAIN = 'https://gluck-froh-und-n-br5l.vercel.app';
+import {
+  getUpdateConnectionType,
+  readWifiOnlyUpdateSetting,
+  shouldWaitForWifi,
+} from './appUpdateInstallerPlugin';
+
+declare const __OTA_VERSION__: string | undefined;
+
+export const OTA_MANIFEST_URL = `${DEFAULT_VERCEL_DOMAIN}/ota/manifest.json`;
+export const OTA_BUNDLE_URL = `${DEFAULT_VERCEL_DOMAIN}/ota/bundle.zip`;
+const PENDING_KEY = 'dl_ota_pending_version';
+const FAILED_KEY = 'dl_ota_failed_version';
+/** Reload immediately only if the app just started. */
+const IMMEDIATE_RELOAD_WINDOW_MS = 90_000;
+const bootAt = Date.now();
+const OTA_NOTIFICATION_ID = 987001;
+
+/**
+ * Tell Abdo an update arrived (his request 2026-12-12): in-app toast
+ * plus a system notification when permission is already granted
+ * (never prompts). Best-effort, never throws.
+ */
+async function notifyOta(title: string, body: string): Promise<void> {
+  try {
+    const { Toast } = await import('@capacitor/toast');
+    await Toast.show({ text: `${title} — ${body}`, duration: 'long' });
+  } catch { /* ignore */ }
+  try {
+    const { LocalNotifications } = await import('@capacitor/local-notifications');
+    const perm = await LocalNotifications.checkPermissions();
+    if (perm.display !== 'granted') return;
+    await LocalNotifications.schedule({
+      notifications: [{
+        id: OTA_NOTIFICATION_ID,
+        title,
+        body,
+        schedule: { at: new Date(Date.now() + 500) },
+      }],
+    });
+  } catch { /* ignore */ }
+}
+
+export interface OtaManifest {
+  version: string;
+  url: string;
+  checksum: string;
+}
+
+export function currentOtaVersion(): string {
+  return typeof __OTA_VERSION__ !== 'undefined' && __OTA_VERSION__
+    ? __OTA_VERSION__
+    : 'bundled';
+}
+
+/** Pure decision, unit-testable. */
+export function shouldApplyOta(
+  manifest: Partial<OtaManifest> | null | undefined,
+  runningVersion: string,
+  failedVersion: string | null,
+): manifest is OtaManifest {
+  if (!manifest || typeof manifest.version !== 'string' || !manifest.version) return false;
+  if (typeof manifest.checksum !== 'string' || !/^[a-f0-9]{64}$/i.test(manifest.checksum)) return false;
+  if (manifest.version === runningVersion) return false;
+  if (failedVersion && manifest.version === failedVersion) return false;
+  return true;
+}
+
+function storageGet(key: string): string | null {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function storageSet(key: string, value: string | null): void {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch { /* ignore */ }
+}
+
+/**
+ * Call once at boot (native only). Confirms the running bundle works —
+ * this is what prevents rollback — then checks Vercel for a newer web
+ * bundle in the background. Never throws.
+ */
+export async function initOtaUpdates(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  const running = currentOtaVersion();
+  try {
+    await CapacitorUpdater.notifyAppReady();
+    // Boot confirmed: if this was the pending OTA version, it succeeded.
+    if (storageGet(PENDING_KEY) === running) {
+      storageSet(PENDING_KEY, null);
+      void notifyOta('تم تحديث البرنامج ✅', 'النسخة الجديدة اشتغلت.');
+    }
+    if (storageGet(FAILED_KEY) === running) storageSet(FAILED_KEY, null);
+  } catch {
+    return;
+  }
+
+  try {
+    if (shouldWaitForWifi(readWifiOnlyUpdateSetting(), getUpdateConnectionType())) return;
+    const res = await fetch(OTA_MANIFEST_URL, { cache: 'no-store' });
+    if (!res.ok) return;
+    const manifest = (await res.json()) as Partial<OtaManifest>;
+    if (!shouldApplyOta(manifest, running, storageGet(FAILED_KEY))) return;
+
+    // If a previous attempt applied this version but boot was never
+    // confirmed (pending marker still set for a different running
+    // version), treat it as failed and do not loop.
+    if (storageGet(PENDING_KEY) === manifest.version) {
+      storageSet(FAILED_KEY, manifest.version);
+      storageSet(PENDING_KEY, null);
+      return;
+    }
+
+    const bundle = await CapacitorUpdater.download({
+      url: OTA_BUNDLE_URL,
+      version: manifest.version,
+      checksum: manifest.checksum,
+    });
+    await CapacitorUpdater.next({ id: bundle.id });
+    storageSet(PENDING_KEY, manifest.version);
+    const immediate = Date.now() - bootAt < IMMEDIATE_RELOAD_WINDOW_MS;
+    await notifyOta('في تحديث جديد للبرنامج ⬇️', immediate ? 'اتنزّل وهيتطبّق دلوقتي.' : 'اتنزّل وهيتطبّق مع الفتحة الجاية.');
+    if (immediate) {
+      await CapacitorUpdater.reload();
+    }
+    // Otherwise next() applies it on next background/launch.
+  } catch {
+    // Offline or bad bundle: keep running the current version.
+  }
+}

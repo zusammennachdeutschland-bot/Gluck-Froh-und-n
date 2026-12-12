@@ -24,6 +24,11 @@ const config: CapacitorConfig = {
       androidSplashResourceName: "splash",
       showSpinner: false
     },
+    CapacitorUpdater: {
+      // Manual mode: src/shared/otaUpdate.ts checks Vercel itself.
+      autoUpdate: 'off',
+      resetWhenUpdate: true
+    },
     GoogleCredentialAuth: {
       serverClientId: "874458026984-3ai954q2p8ga6h4b2b15is2gdjbi9768.apps.googleusercontent.com"
     }

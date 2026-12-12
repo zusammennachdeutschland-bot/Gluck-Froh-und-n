@@ -73,6 +73,9 @@ import { installSheetDragDismiss } from './shared/sheetDragDismiss';
 // S7-76: bottom-sheet handles (data-sheet-handle) drag to dismiss.
 installSheetDragDismiss();
 
+// Vercel OTA live updates (native only; no-op on web).
+import('./shared/otaUpdate').then((m) => m.initOtaUpdates()).catch(() => {});
+
 // Global error catcher to prevent Android WebView unexpected termination
 if (typeof window !== 'undefined') {
   window.addEventListener('error', (event) => {

@@ -56,7 +56,8 @@ export default defineConfig(() => {
     define: {
       __APP_VERSION__: JSON.stringify(CANONICAL_APP_VERSION),
       __APP_BUILD_NUMBER__: JSON.stringify(buildNumber),
-      __APP_BUILD_TIME__: JSON.stringify(buildTime)
+      __APP_BUILD_TIME__: JSON.stringify(buildTime),
+      __OTA_VERSION__: JSON.stringify(process.env.OTA_VERSION || process.env.VERCEL_GIT_COMMIT_SHA || process.env.GITHUB_SHA || 'bundled')
     },
     plugins: [
       excludeAiStudioAttachmentsPlugin(),
