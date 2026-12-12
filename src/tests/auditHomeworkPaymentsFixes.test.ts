@@ -46,10 +46,6 @@ async function run(): Promise<void> {
   const reports = read('src/components/ReportsView.tsx');
   const finance = read('src/components/finance/FinanceStudentPayments.tsx');
   const appCtx = read('src/context/AppContext.tsx');
-  // Since the AppContext split (2026-12-11), updateLessonPaymentStatus
-  // lives in the finance domain and lesson generation in the lessons domain.
-  const financeSrc = read('src/context/domains/finance.ts');
-  const lessonsSrc = read('src/context/domains/lessons.ts');
   const timeline = read('src/components/TodaysProgressTimeline.tsx');
 
   // ---------------------------------------------------------------- Item 11
@@ -86,7 +82,7 @@ async function run(): Promise<void> {
     assert.ok(!fn.includes('recordStudentReportDispatched'), 'send handler must not record a dispatch');
     assert.ok(!fn.includes('setSentMap'), 'send handler must not mark the student sent');
     assert.ok(fn.includes('setPendingSendConfirm'), 'send handler must stage a confirm step instead');
-    assert.ok(fn.includes('openWhatsAppUrl(url)'), 'WhatsApp must still open');
+    assert.ok(fn.includes("window.open(url, '_blank')"), 'WhatsApp must still open');
   });
   check('13: phone-save failure is caught and shown, not a dead click', () => {
     const fn = extractFunction(waQueue, 'const handleSendAndAdvance = async');
@@ -126,7 +122,7 @@ async function run(): Promise<void> {
     assert.ok(fn.includes('return;'), 'must block marking paid without a price');
   });
   check('14: updateLessonPaymentStatus has no magic 200 and no date-only match', () => {
-    const fn = extractFunction(financeSrc, 'export function updateLessonPaymentStatusImpl(ctx: AppCtx,');
+    const fn = extractFunction(appCtx, 'const updateLessonPaymentStatus = useCallback((');
     assert.ok(!fn.includes('|| 200'), 'magic 200 fallback still present in updateLessonPaymentStatus');
     assert.ok(!fn.includes('matchesDate'), 'date-only payment matching must be gone');
     assert.ok(fn.includes('hasPrice'), 'must compute an explicit hasPrice guard');
@@ -324,7 +320,7 @@ async function run(): Promise<void> {
       'WhatsAppDispatchQueueModal must not stamp pending for offline lessons'
     );
     assert.ok(
-      lessonsSrc.includes("paymentStatus: group.type === 'offline' ? undefined : 'pending'"),
+      appCtx.includes("paymentStatus: group.type === 'offline' ? undefined : 'pending'"),
       'AppContext lesson generation must not stamp pending for offline lessons'
     );
   });
@@ -379,7 +375,7 @@ async function run(): Promise<void> {
     assert.equal(ids.size, 1000, '1000 calls in one tick must produce 1000 distinct IDs');
     const one = buildCyclePaymentId('stu_p14');
     assert.ok(one.startsWith('pay_paid_stu_p14_'), 'ID keeps the pay_paid_<studentId>_ prefix');
-    const ctx = read('src/context/domains/finance.ts');
+    const ctx = read('src/context/AppContext.tsx');
     assert.ok(ctx.includes('buildCyclePaymentId(data.studentId)'), 'markCyclePaymentPaid must use the builder');
   });
   check('P1-2/P1-3: save strips absent student performance + blocks absent auto-paid', () => {

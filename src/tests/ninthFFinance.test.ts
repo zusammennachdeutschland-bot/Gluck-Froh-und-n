@@ -41,11 +41,10 @@ function check(name: string, fn: () => void): void {
 }
 
 /** Body of one AppContext useCallback, from its `const name` to the next top-level `const <name> = useCallback`. */
-/** Body of one finance-domain impl, from its `export function nameImpl` to the next impl. */
 function fnBody(src: string, name: string, nextName: string): string {
-  const start = src.indexOf(`export function ${name}Impl(`);
+  const start = src.indexOf(`const ${name} = useCallback(`);
   assert.ok(start >= 0, `${name} must exist`);
-  const end = src.indexOf(`export function ${nextName}Impl(`, start);
+  const end = src.indexOf(`const ${nextName} = useCallback(`, start);
   assert.ok(end > start, `${nextName} must follow ${name}`);
   return src.slice(start, end);
 }
@@ -67,10 +66,7 @@ function extractFunction(src: string, startMarker: string): string {
   throw new Error(`unbalanced braces after ${startMarker}`);
 }
 
-// Since the AppContext split (2026-12-11), the finance handlers live in
-// src/context/domains/finance.ts with AppContext.tsx as a thin wrapper root.
-const appCtx = read('src/context/domains/finance.ts');
-const appCtxRoot = read('src/context/AppContext.tsx');
+const appCtx = read('src/context/AppContext.tsx');
 
 // ---------------------------------------------------------------- N9-F1
 const f1Group: Group = {
@@ -180,8 +176,7 @@ check('N9-F1: exemptCyclePayment routes shared lessons through the helper', () =
   const body = fnBody(appCtx, 'exemptCyclePayment', 'exemptSingleLesson');
   assert.ok(body.includes('applyCycleExemptionToLesson(l, data.studentId, groupStudentIds)'), 'step 1 must call the helper');
   assert.ok(!body.includes("paymentStatus: 'exempted' as PaymentStatus,"), 'step 1 must not zero the whole lesson inline anymore');
-  // The callback deps live on the thin wrapper in AppContext (copied verbatim).
-  assert.ok(appCtxRoot.includes('const exemptCyclePayment = useCallback((...args: any[]) => (exemptCyclePaymentImpl as any)(ctx, ...args), [[fullPaymentsRef, payments, reverseRecordIncomeTransactions, students,'), 'students must be a callback dep (group roster)');
+  assert.ok(body.includes('students,'), 'students must be a callback dep (group roster)');
 });
 
 // ---------------------------------------------------------------- N9-F2
@@ -235,7 +230,7 @@ check('N9-F2: a due cycle exists for 4 completed group lessons (the toggle input
 });
 
 check('N9-F2: toggleStudentPaymentStatus settles via markCyclePaymentPaid, refuses with no due cycle', () => {
-  const fn = extractFunction(appCtx, 'export function toggleStudentPaymentStatusImpl(ctx: AppCtx,');
+  const fn = extractFunction(appCtx, 'const toggleStudentPaymentStatus');
   assert.ok(fn.includes('selectDueCycleForQuickPay('), 'no-record branch must resolve the due cycle');
   assert.ok(fn.includes('markCyclePaymentPaid({'), 'no-record branch must settle through markCyclePaymentPaid');
   assert.ok(fn.includes('amountDue: dueCycle.amountDue'), 'the record is priced from the cycle');
@@ -355,7 +350,7 @@ check('N9-F6: recordPayment refund routes through removeStudentPaymentFromLesson
 
 // ---------------------------------------------------------------- N9-F7
 check('N9-F7: updateLessonPaymentStatus never matches an exempted record', () => {
-  const fn = extractFunction(appCtx, 'export function updateLessonPaymentStatusImpl(ctx: AppCtx,');
+  const fn = extractFunction(appCtx, 'const updateLessonPaymentStatus = useCallback((');
   // Pre-match exclusion.
   assert.ok(
     fn.includes("if (p.status === 'exempted' || p.paymentType === 'exemption') return false;"),

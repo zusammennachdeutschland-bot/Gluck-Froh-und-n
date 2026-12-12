@@ -8,7 +8,6 @@ import { sanitizeModernCssColors } from './certificateExportUtils';
 import { getReportSchoolLogoHtml, getEffectiveSchoolName, getReportSchoolNameHtml } from './alsunLogoData';
 import { formatLocalDate } from './timeUtils';
 import { saveToPhoneSubfolderAndRegister, shareFileNative } from '../services/downloadedFilesService';
-import { buildWhatsAppApiShareUrl, openWhatsAppUrl } from './whatsappSend';
 
 export function getVisitsForStageReport(
   record: StageFollowUpRecord,
@@ -1405,7 +1404,7 @@ export async function shareObservationReportViaWhatsApp(
       if (shareResult === 'shared') {
         // WhatsApp text is a SEPARATE step, after the file share succeeds —
         // never in the same share call (text turns the share into text-only).
-        openWhatsAppUrl(buildWhatsAppApiShareUrl(textSummary));
+        window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(textSummary)}`, '_blank');
         return;
       }
       if (shareResult === 'cancelled') {
@@ -1434,10 +1433,12 @@ export async function shareObservationReportViaWhatsApp(
 
     // Direct download and open WhatsApp fallback
     await savePdfFileCrossPlatform(pdf, fileName);
-    openWhatsAppUrl(buildWhatsAppApiShareUrl(textSummary));
+    const encodedText = encodeURIComponent(textSummary);
+    window.open(`https://api.whatsapp.com/send?text=${encodedText}`, '_blank');
   } catch (err) {
     console.warn('Web Share failed or dismissed, fallback to direct download & WhatsApp:', err);
-    openWhatsAppUrl(buildWhatsAppApiShareUrl(textSummary));
+    const encodedText = encodeURIComponent(textSummary);
+    window.open(`https://api.whatsapp.com/send?text=${encodedText}`, '_blank');
   }
 }
 
@@ -1486,7 +1487,7 @@ export async function shareCombinedObservationReportsViaWhatsApp(
       if (shareResult === 'shared') {
         // WhatsApp text is a SEPARATE step, after the file share succeeds —
         // never in the same share call (text turns the share into text-only).
-        openWhatsAppUrl(buildWhatsAppApiShareUrl(textSummary));
+        window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(textSummary)}`, '_blank');
         return;
       }
       if (shareResult === 'cancelled') {
@@ -1515,10 +1516,12 @@ export async function shareCombinedObservationReportsViaWhatsApp(
 
     // Direct download & WhatsApp fallback
     await savePdfFileCrossPlatform(pdf, fileName);
-    openWhatsAppUrl(buildWhatsAppApiShareUrl(textSummary));
+    const encodedText = encodeURIComponent(textSummary);
+    window.open(`https://api.whatsapp.com/send?text=${encodedText}`, '_blank');
   } catch (err) {
     console.warn('Share combined failed, fallback to save and WhatsApp:', err);
-    openWhatsAppUrl(buildWhatsAppApiShareUrl(textSummary));
+    const encodedText = encodeURIComponent(textSummary);
+    window.open(`https://api.whatsapp.com/send?text=${encodedText}`, '_blank');
   }
 }
 

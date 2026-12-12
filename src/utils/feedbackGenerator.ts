@@ -32,6 +32,9 @@ export const getArabicOpenersFemale = (isMorning: boolean = new Date().getHours(
   ];
 };
 
+export const arabicOpenersMale = getArabicOpenersMale();
+export const arabicOpenersFemale = getArabicOpenersFemale();
+
 export const arabicClosersMale = {
   excellent: [
     'الله ينور عليه ومستمر في دعمه وتشجيعه ديماً 👏✨',

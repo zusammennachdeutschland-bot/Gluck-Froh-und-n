@@ -3,8 +3,7 @@ import { Toast } from '@capacitor/toast';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Lesson, Student, TeacherProfile, LessonReport } from '../types';
 import { useApp } from '../context/AppContext';
-import { resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay } from '../utils/phoneUtils';
-import { buildWhatsAppUrl, openWhatsAppUrl } from '../utils/whatsappSend';
+import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay } from '../utils/phoneUtils';
 import { getTeacherArabicName } from '../utils/teacherUtils';
 import { formatTimeDisplay, parseLocalDate, getLocalDateStr, formatLocalTimeCompact } from '../utils/timeUtils';
 import { isLikelyFemaleStudent, getStudentRoleLabel, getArabicAttendanceString } from '../utils/genderUtils';
@@ -19,8 +18,7 @@ import { ReportLanguageToggle } from './ReportLanguageToggle';
 import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
 import { recordStudentReportDispatched, isStudentReportDispatched } from '../utils/whatsappQueueUtils';
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
-import { accompanyReportSend, shareLessonReportCard } from '../utils/reportCardShare';
-import { resolveGroupInviteLink } from '../utils/whatsappSend';
+import { accompanyReportSend, resolveGroupInviteLink, shareLessonReportCard } from '../utils/reportCardShare';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
 import { insertParentPortalLinkLineAtStudentData, buildParentPortalLinkForStudent, createParentPortalToken, PARENT_PORTAL_TOKEN_MAP_KEY, refreshLocalParentPortalTokensFromFirestore } from '../shared/parentPortalService';
 import { buildParentPortalLink, getFamilyStudentIds, type ParentPortalTokenDoc } from '../shared/parentPortalToken';
@@ -2353,7 +2351,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
         studentContact.hasContact ? studentContact.contact : '',
         studentTextToSend
       );
-      await accompanyReportSend(() => shareCardForSend('student', studentTextToSend, studentContact.hasContact ? studentContact.contact : undefined), () => openWhatsAppUrl(url));
+      await accompanyReportSend(() => shareCardForSend('student', studentTextToSend, studentContact.hasContact ? studentContact.contact : undefined), () => window.open(url, '_blank'));
       setPendingSendConfirms((prev) => ({
         ...prev,
         [pendingConfirmKey('student', activeStudent?.id)]: {
@@ -2425,7 +2423,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       const groupOpenUrl = effectiveGroupLink
         ? effectiveGroupLink
         : buildWhatsAppUrl('', groupText);
-      await accompanyReportSend(() => shareCardForSend('group', groupText, undefined, effectiveGroupLink || undefined), () => openWhatsAppUrl(groupOpenUrl));
+      await accompanyReportSend(() => shareCardForSend('group', groupText, undefined, effectiveGroupLink || undefined), () => window.open(groupOpenUrl, '_blank'));
       setPendingSendConfirms((prev) => ({
         ...prev,
         group: {
@@ -2487,7 +2485,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       activeStudent ? portalTokenForStudent(activeStudent.id) : null
     );
     const fallbackUrl = buildWhatsAppUrl(parentPhone, parentTextToSend);
-    await accompanyReportSend(() => shareCardForSend('parent', parentTextToSend, parentPhone), () => openWhatsAppUrl(fallbackUrl));
+    await accompanyReportSend(() => shareCardForSend('parent', parentTextToSend, parentPhone), () => window.open(fallbackUrl, '_blank'));
     setPendingSendConfirms((prev) => ({
       ...prev,
       [pendingConfirmKey('parent', activeStudent?.id)]: {
@@ -3467,7 +3465,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        openWhatsAppUrl(effectiveGroupWhatsAppLink);
+                        window.open(effectiveGroupWhatsAppLink, '_blank');
                       }}
                       className="shrink-0 w-7 h-7 rounded-lg bg-surface hover:bg-surface-hover text-primary border border-surface-border flex items-center justify-center cursor-pointer"
                       title={_t('فتح الجروب', 'Open group', 'Gruppe öffnen')}

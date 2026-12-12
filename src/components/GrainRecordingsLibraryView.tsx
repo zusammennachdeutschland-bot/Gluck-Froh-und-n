@@ -3,6 +3,7 @@ import {
   RefreshCw,
   Search,
   MoreVertical,
+  SlidersHorizontal,
   CheckCircle2,
   AlertTriangle,
   Clock,
@@ -49,6 +50,8 @@ import {
 } from '../services/grainService';
 import {
   buildGrainLibraryEntries,
+  computeGrainLibraryStats,
+  filterGrainLibraryEntries,
   reconcileGrainSyncCounts,
   GrainLibraryEntry,
   GrainLibraryFilterKey,
@@ -56,10 +59,6 @@ import {
   GrainPrimaryActionKind,
   GrainRecordingSegmentItem
 } from '../services/grainRecordingStatus';
-import {
-  applyLibraryView,
-  type GrainLibraryViewFilters
-} from '../services/grainLibraryViewModel';
 import { requestPortalRepublish } from '../shared/portalPublishEvents';
 import {
   loadPendingYoutubeUploadRequestIds,
@@ -82,6 +81,7 @@ import {
   type RecordingMirror
 } from '../shared/recordingMirrors';
 import {
+  GrainAdvancedFiltersSheet,
   GrainDeleteConfirmDialog,
   GrainOverflowActionSheet,
   GrainReviewResolveSheet
@@ -121,75 +121,65 @@ function formatCompactDate(dateYmd: string, language: string): string {
   }
 }
 
-type StatusMetaRow = {
-  label: [string, string, string];
-  fullLabel: [string, string, string];
-  textClass: string;
-  Icon: typeof CheckCircle2;
-};
-
-// Table-driven (2026-12-11 rebuild): the old 8-way switch spelled the
-// same four fields out eight times; one row per lifecycle status.
-const STATUS_META_TABLE: Record<string, StatusMetaRow> = {
-  lesson_extraction_completed: {
-    label: ['مكتمل', 'Completed', 'Abgeschlossen'],
-    fullLabel: ['اكتمل استخراج الحصة', 'Lesson Extraction Completed', 'Lektionsextraktion abgeschlossen'],
-    textClass: 'text-emerald-700 dark:text-emerald-400',
-    Icon: CheckCircle2
-  },
-  ai_notes_available: {
-    label: ['ملاحظات AI متاحة', 'AI Notes Available', 'KI-Notizen verfügbar'],
-    fullLabel: ['ملاحظات Grain AI متاحة', 'AI Notes Available', 'KI-Notizen verfügbar'],
-    textClass: 'text-primary',
-    Icon: Sparkles
-  },
-  transcript_available: {
-    label: ['النص متاح', 'Transcript Available', 'Transkript verfügbar'],
-    fullLabel: ['النص متاح', 'Transcript Available', 'Transkript verfügbar'],
-    textClass: 'text-sky-700 dark:text-sky-400',
-    Icon: FileText
-  },
-  pending_part2: {
-    label: ['بانتظار الجزء 2', 'Pending Part 2', 'Wartet auf Teil 2'],
-    fullLabel: ['بانتظار الجزء 2', 'Pending Part 2', 'Wartet auf Teil 2'],
-    textClass: 'text-amber-700 dark:text-amber-400',
-    Icon: Clock
-  },
-  processing: {
-    label: ['قيد المعالجة', 'Processing', 'Verarbeitung'],
-    fullLabel: ['قيد المعالجة', 'Processing', 'Verarbeitung'],
-    textClass: 'text-primary',
-    Icon: RefreshCw
-  },
-  review_required: {
-    label: ['يتطلب مراجعة', 'Review Required', 'Prüfung nötig'],
-    fullLabel: ['يتطلب مراجعة', 'Review Required', 'Überprüfung erforderlich'],
-    textClass: 'text-amber-700 dark:text-amber-400',
-    Icon: AlertTriangle
-  },
-  processing_failed: {
-    label: ['فشلت المعالجة', 'Processing Failed', 'Fehlgeschlagen'],
-    fullLabel: ['فشلت المعالجة', 'Processing Failed', 'Verarbeitung fehlgeschlagen'],
-    textClass: 'text-rose-600 dark:text-rose-400',
-    Icon: XCircle
-  }
-};
-
-const STATUS_META_RECEIVED: StatusMetaRow = {
-  label: ['تم الاستلام', 'Received', 'Empfangen'],
-  fullLabel: ['تم استلام التسجيل', 'Received', 'Empfangen'],
-  textClass: 'text-text-muted',
-  Icon: Inbox
-};
-
 function getStatusMeta(status: GrainLifecycleStatus, tr: Translator) {
-  const row = STATUS_META_TABLE[status] || STATUS_META_RECEIVED;
-  return {
-    label: tr(row.label[0], row.label[1], row.label[2]),
-    fullLabel: tr(row.fullLabel[0], row.fullLabel[1], row.fullLabel[2]),
-    textClass: row.textClass,
-    Icon: row.Icon
-  };
+  switch (status) {
+    case 'lesson_extraction_completed':
+      return {
+        label: tr('مكتمل', 'Completed', 'Abgeschlossen'),
+        fullLabel: tr('اكتمل استخراج الحصة', 'Lesson Extraction Completed', 'Lektionsextraktion abgeschlossen'),
+        textClass: 'text-emerald-700 dark:text-emerald-400',
+        Icon: CheckCircle2
+      };
+    case 'ai_notes_available':
+      return {
+        label: tr('ملاحظات AI متاحة', 'AI Notes Available', 'KI-Notizen verfügbar'),
+        fullLabel: tr('ملاحظات Grain AI متاحة', 'AI Notes Available', 'KI-Notizen verfügbar'),
+        textClass: 'text-primary',
+        Icon: Sparkles
+      };
+    case 'transcript_available':
+      return {
+        label: tr('النص متاح', 'Transcript Available', 'Transkript verfügbar'),
+        fullLabel: tr('النص متاح', 'Transcript Available', 'Transkript verfügbar'),
+        textClass: 'text-sky-700 dark:text-sky-400',
+        Icon: FileText
+      };
+    case 'pending_part2':
+      return {
+        label: tr('بانتظار الجزء 2', 'Pending Part 2', 'Wartet auf Teil 2'),
+        fullLabel: tr('بانتظار الجزء 2', 'Pending Part 2', 'Wartet auf Teil 2'),
+        textClass: 'text-amber-700 dark:text-amber-400',
+        Icon: Clock
+      };
+    case 'processing':
+      return {
+        label: tr('قيد المعالجة', 'Processing', 'Verarbeitung'),
+        fullLabel: tr('قيد المعالجة', 'Processing', 'Verarbeitung'),
+        textClass: 'text-primary',
+        Icon: RefreshCw
+      };
+    case 'review_required':
+      return {
+        label: tr('يتطلب مراجعة', 'Review Required', 'Prüfung nötig'),
+        fullLabel: tr('يتطلب مراجعة', 'Review Required', 'Überprüfung erforderlich'),
+        textClass: 'text-amber-700 dark:text-amber-400',
+        Icon: AlertTriangle
+      };
+    case 'processing_failed':
+      return {
+        label: tr('فشلت المعالجة', 'Processing Failed', 'Fehlgeschlagen'),
+        fullLabel: tr('فشلت المعالجة', 'Processing Failed', 'Verarbeitung fehlgeschlagen'),
+        textClass: 'text-rose-600 dark:text-rose-400',
+        Icon: XCircle
+      };
+    default:
+      return {
+        label: tr('تم الاستلام', 'Received', 'Empfangen'),
+        fullLabel: tr('تم استلام التسجيل', 'Received', 'Empfangen'),
+        textClass: 'text-text-muted',
+        Icon: Inbox
+      };
+  }
 }
 
 function getPrimaryActionLabel(action: GrainPrimaryActionKind, tr: Translator): string {
@@ -255,72 +245,19 @@ function firstYoutubePlayRequest(
   return null;
 }
 
-type MirrorChipTone = 'ok' | 'muted' | 'bad';
-
-/**
- * One mirror badge for one provider + segment. Uploaded is a link (or a
- * play button for YouTube, which plays in-app), pending/held/uploading
- * is a muted badge, failed is red — never a link until the upload is
- * complete. Theme colours only.
- */
-function MirrorChip({
-  tone,
-  Icon,
-  label,
-  title,
-  href,
-  onClick,
-  ariaLabel
-}: {
-  tone: MirrorChipTone;
-  Icon: typeof Youtube;
-  label: string;
-  title?: string;
-  href?: string;
-  onClick?: () => void;
-  ariaLabel?: string;
-}) {
-  const toneClass =
-    tone === 'ok'
-      ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-bold'
-      : tone === 'bad'
-        ? 'bg-red-500/10 text-red-700 dark:text-red-400 font-semibold'
-        : 'bg-surface-hover text-text-muted font-semibold';
-  const className = `inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] whitespace-nowrap ${toneClass}`;
-  const inner = (
-    <>
-      <Icon className="w-3.5 h-3.5 shrink-0" />
-      <span>{label}</span>
-    </>
-  );
-  if (href) {
-    return (
-      <a href={href} target="_blank" rel="noreferrer" title={title} aria-label={ariaLabel} className={className}>
-        {inner}
-      </a>
-    );
-  }
-  if (onClick) {
-    return (
-      <button type="button" onClick={onClick} title={title} aria-label={ariaLabel} className={`${className} cursor-pointer`}>
-        {inner}
-      </button>
-    );
-  }
-  return (
-    <span title={title} className={className}>
-      {inner}
-    </span>
-  );
-}
-
 /**
  * Mirror status per recording segment (2026-12-05 YouTube, 2026-12-05
  * Dailymotion, 2026-12-06 Telegram). Three compact chips per segment —
- * one per provider. The Dailymotion chip mirrors the YouTube one (no
- * Dailymotion brand icon exists in lucide — generic Video icon); the
- * Telegram chip does the same with the Send icon. Telegram also has
- * uploading / held / failed states from the runner.
+ * one per provider. Uploaded is a badge-styled link to the provider URL
+ * (status text follows the card's existing status-text pattern; the
+ * badge itself is the link, no extra labelled button), pending is a
+ * muted badge. Theme colours only, no extra explanation. The YouTube
+ * chip is unchanged from the original one-provider version; the
+ * Dailymotion chip mirrors it in the same style (no Dailymotion brand
+ * icon exists in lucide — generic Video icon); the Telegram chip does
+ * the same with the Send icon. Telegram also has uploading / held /
+ * failed states from the runner (providers.telegram), shown as muted
+ * or red badges — never a link until the upload is complete.
  */
 function MirrorStatusChips({
   segments,
@@ -345,23 +282,25 @@ function MirrorStatusChips({
         const ytStatus = getRecordingYoutubeStatus(seg.recordingId, mirrors);
         const dmStatus = getRecordingDailymotionStatus(seg.recordingId, mirrors);
         const tgStatus = getRecordingTelegramStatus(seg.recordingId, mirrors);
-        const partLabel = multi ? `${seg.slot === 'part2' ? '2' : '1'} · ` : '';
+        const partLabel = multi
+          ? `${seg.slot === 'part2' ? '2' : '1'} · `
+          : '';
         const partWord = seg.slot === 'part2' ? '2' : '1';
-        const partAr = seg.slot === 'part2' ? 'الثاني' : 'الأول';
         return (
           <React.Fragment key={seg.recordingId}>
             {ytStatus.status === 'uploaded' ? (
               <button
                 type="button"
+                key={`${seg.recordingId}-yt`}
                 onClick={() =>
                   buildYoutubeEmbedUrl(ytStatus.youtubeUrl)
                     ? onPlayYoutube({ title: seg.title, youtubeUrl: ytStatus.youtubeUrl })
                     : window.open(ytStatus.youtubeUrl, '_blank', 'noreferrer')
                 }
                 aria-label={tr(
-                  `مشاهدة الجزء ${partAr} على يوتيوب`,
-                  `Watch Part ${partWord} on YouTube`,
-                  `Teil ${partWord} auf YouTube ansehen`
+                  `مشاهدة الجزء ${seg.slot === 'part2' ? 'الثاني' : 'الأول'} على يوتيوب`,
+                  `Watch Part ${seg.slot === 'part2' ? '2' : '1'} on YouTube`,
+                  `Teil ${seg.slot === 'part2' ? '2' : '1'} auf YouTube ansehen`
                 )}
                 title={tr('مرفوع على يوتيوب — اضغط للمشاهدة', 'Uploaded to YouTube — tap to watch', 'Auf YouTube hochgeladen — tippen zum Ansehen')}
                 className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap cursor-pointer"
@@ -374,12 +313,17 @@ function MirrorStatusChips({
               </button>
             ) : (
               <>
-                <MirrorChip
-                  tone="muted"
-                  Icon={Clock}
-                  label={`${partLabel}${tr('بانتظار يوتيوب', 'YouTube pending', 'YouTube ausstehend')}`}
+                <span
+                  key={`${seg.recordingId}-yt`}
                   title={tr('لم يُرفع على يوتيوب بعد — التسجيل متاح على Grain فقط', 'Not uploaded to YouTube yet — Grain only', 'Noch nicht auf YouTube — nur Grain')}
-                />
+                  className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+                >
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {partLabel}
+                    {tr('بانتظار يوتيوب', 'YouTube pending', 'YouTube ausstehend')}
+                  </span>
+                </span>
                 {/* Upload-to-YouTube-now button (2026-12-09): icon-only
                     44px; writes a mirror_upload_requests queue doc the
                     mirror runner honours on its next run. Disabled
@@ -390,10 +334,18 @@ function MirrorStatusChips({
                   key={`${seg.recordingId}-yt-upload`}
                   disabled={youtubeUploadState.has(seg.recordingId)}
                   onClick={() => onRequestYoutubeUpload(seg)}
-                  aria-label={tr(`رفع الجزء ${partAr} على يوتيوب الآن`, `Upload Part ${partWord} to YouTube now`, `Teil ${partWord} jetzt auf YouTube hochladen`)}
+                  aria-label={tr(
+                    `رفع الجزء ${seg.slot === 'part2' ? 'الثاني' : 'الأول'} على يوتيوب الآن`,
+                    `Upload Part ${seg.slot === 'part2' ? '2' : '1'} to YouTube now`,
+                    `Teil ${seg.slot === 'part2' ? '2' : '1'} jetzt auf YouTube hochladen`
+                  )}
                   title={
                     youtubeUploadState.get(seg.recordingId) === 'pending'
-                      ? tr('طلب الرفع مسجل — سيُرفع في التشغيلة القادمة', 'Upload requested — it will upload on the next run', 'Upload angefordert — wird beim nächsten Lauf hochgeladen')
+                      ? tr(
+                          'طلب الرفع مسجل — سيُرفع في التشغيلة القادمة',
+                          'Upload requested — it will upload on the next run',
+                          'Upload angefordert — wird beim nächsten Lauf hochgeladen'
+                        )
                       : tr('رفع على يوتيوب الآن', 'Upload to YouTube now', 'Jetzt auf YouTube hochladen')
                   }
                   className="min-h-[44px] min-w-[44px] rounded-full bg-primary-soft text-primary border border-primary-border flex items-center justify-center cursor-pointer transition-colors hover:bg-primary hover:text-primary-fg disabled:opacity-50 disabled:cursor-default shrink-0"
@@ -404,11 +356,12 @@ function MirrorStatusChips({
             )}
             {dmStatus.status === 'uploaded' && dmStatus.dailymotionUrl ? (
               <a
+                key={`${seg.recordingId}-dm`}
                 href={dmStatus.dailymotionUrl}
                 target="_blank"
                 rel="noreferrer"
                 aria-label={tr(
-                  `مشاهدة الجزء ${partAr} على ديليموشن`,
+                  `مشاهدة الجزء ${seg.slot === 'part2' ? 'الثاني' : 'الأول'} على ديليموشن`,
                   `Watch Part ${partWord} on Dailymotion`,
                   `Teil ${partWord} auf Dailymotion ansehen`
                 )}
@@ -422,20 +375,31 @@ function MirrorStatusChips({
                 </span>
               </a>
             ) : (
-              <MirrorChip
-                tone="muted"
-                Icon={Clock}
-                label={`${partLabel}${tr('بانتظار ديليموشن', 'Dailymotion pending', 'Dailymotion ausstehend')}`}
+              <span
+                key={`${seg.recordingId}-dm`}
                 title={tr('لم يُرفع على ديليموشن بعد — التسجيل متاح على Grain فقط', 'Not uploaded to Dailymotion yet — Grain only', 'Noch nicht auf Dailymotion — nur Grain')}
-              />
+                className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {partLabel}
+                  {tr('بانتظار ديليموشن', 'Dailymotion pending', 'Dailymotion ausstehend')}
+                </span>
+              </span>
             )}
+            {/* TG-APP-STATUS (2026-12-06): Telegram upload status per
+                segment — same chip pattern. Only a complete upload is a
+                link (t.me/c message link); uploading / held / failed are
+                badges, and a recording the runner has not seen yet shows
+                the pending badge like the other providers. */}
             {tgStatus.status === 'uploaded' && tgStatus.telegramUrl ? (
               <a
+                key={`${seg.recordingId}-tg`}
                 href={tgStatus.telegramUrl}
                 target="_blank"
                 rel="noreferrer"
                 aria-label={tr(
-                  `مشاهدة الجزء ${partAr} على تيليجرام`,
+                  `مشاهدة الجزء ${seg.slot === 'part2' ? 'الثاني' : 'الأول'} على تيليجرام`,
                   `Watch Part ${partWord} on Telegram`,
                   `Teil ${partWord} auf Telegram ansehen`
                 )}
@@ -449,41 +413,69 @@ function MirrorStatusChips({
                 </span>
               </a>
             ) : tgStatus.status === 'failed' ? (
-              <MirrorChip
-                tone="bad"
-                Icon={XCircle}
-                label={`${partLabel}${tr('فشل تيليجرام', 'Telegram failed', 'Telegram fehlgeschlagen')}`}
+              <span
+                key={`${seg.recordingId}-tg`}
                 title={
                   tgStatus.reason
-                    ? tr(`فشل الرفع إلى تيليجرام: ${tgStatus.reason}`, `Telegram upload failed: ${tgStatus.reason}`, `Telegram-Upload fehlgeschlagen: ${tgStatus.reason}`)
+                    ? tr(
+                        `فشل الرفع إلى تيليجرام: ${tgStatus.reason}`,
+                        `Telegram upload failed: ${tgStatus.reason}`,
+                        `Telegram-Upload fehlgeschlagen: ${tgStatus.reason}`
+                      )
                     : tr('فشل الرفع إلى تيليجرام', 'Telegram upload failed', 'Telegram-Upload fehlgeschlagen')
                 }
-              />
+                className="inline-flex items-center gap-1 rounded-full bg-red-500/10 text-red-700 dark:text-red-400 px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+              >
+                <XCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {partLabel}
+                  {tr('فشل تيليجرام', 'Telegram failed', 'Telegram fehlgeschlagen')}
+                </span>
+              </span>
             ) : tgStatus.status === 'uploading' ? (
-              <MirrorChip
-                tone="muted"
-                Icon={Clock}
-                label={`${partLabel}${tr('يُرفع إلى تيليجرام', 'Uploading to Telegram', 'Telegram-Upload läuft')}`}
+              <span
+                key={`${seg.recordingId}-tg`}
                 title={tr('جارٍ الرفع إلى تيليجرام', 'Uploading to Telegram', 'Wird auf Telegram hochgeladen')}
-              />
+                className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {partLabel}
+                  {tr('يُرفع إلى تيليجرام', 'Uploading to Telegram', 'Telegram-Upload läuft')}
+                </span>
+              </span>
             ) : tgStatus.status === 'held' ? (
-              <MirrorChip
-                tone="muted"
-                Icon={Clock}
-                label={`${partLabel}${tr('تيليجرام مؤجل', 'Telegram held', 'Telegram zurückgestellt')}`}
+              <span
+                key={`${seg.recordingId}-tg`}
                 title={
                   tgStatus.reason
-                    ? tr(`تيليجرام مؤجل: ${tgStatus.reason}`, `Telegram held: ${tgStatus.reason}`, `Telegram zurückgestellt: ${tgStatus.reason}`)
+                    ? tr(
+                        `تيليجرام مؤجل: ${tgStatus.reason}`,
+                        `Telegram held: ${tgStatus.reason}`,
+                        `Telegram zurückgestellt: ${tgStatus.reason}`
+                      )
                     : tr('لم يُرفع على تيليجرام بعد — بانتظار التأكيد', 'Not uploaded to Telegram yet — waiting to be confirmed', 'Noch nicht auf Telegram — wartet auf Bestätigung')
                 }
-              />
+                className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {partLabel}
+                  {tr('تيليجرام مؤجل', 'Telegram held', 'Telegram zurückgestellt')}
+                </span>
+              </span>
             ) : (
-              <MirrorChip
-                tone="muted"
-                Icon={Clock}
-                label={`${partLabel}${tr('بانتظار تيليجرام', 'Telegram pending', 'Telegram ausstehend')}`}
+              <span
+                key={`${seg.recordingId}-tg`}
                 title={tr('لم يُرفع على تيليجرام بعد — التسجيل متاح على Grain فقط', 'Not uploaded to Telegram yet — Grain only', 'Noch nicht auf Telegram — nur Grain')}
-              />
+                className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {partLabel}
+                  {tr('بانتظار تيليجرام', 'Telegram pending', 'Telegram ausstehend')}
+                </span>
+              </span>
             )}
           </React.Fragment>
         );
@@ -492,7 +484,7 @@ function MirrorStatusChips({
   );
 }
 
-interface RecordingCardProps {
+interface RecordingRowProps {
   entry: GrainLibraryEntry;
   language: string;
   tr: Translator;
@@ -506,14 +498,7 @@ interface RecordingCardProps {
   onRequestYoutubeUpload: (segment: GrainRecordingSegmentItem) => void;
 }
 
-/**
- * The one recording card (2026-12-11 rebuild): the old page had two
- * renderers — a mobile card and a desktop table — that could drift apart.
- * This single card is used at every width (single column on phones, a
- * responsive grid on wider screens). Cancelled-tied recordings carry a
- * visible "cancelled lesson" label and surface in the Prüfen tab.
- */
-const RecordingCard = React.memo<RecordingCardProps>(
+const MobileRecordingItem = React.memo<RecordingRowProps>(
   ({ entry, language, tr, isRetrying, recordingMirrors, onPrimaryAction, onOpenOverflow, onOpenDetails, onPlayYoutube, youtubeUploadState, onRequestYoutubeUpload }) => {
     const statusMeta = getStatusMeta(entry.lifecycleStatus, tr);
     const StatusIcon = statusMeta.Icon;
@@ -521,14 +506,13 @@ const RecordingCard = React.memo<RecordingCardProps>(
     const pipelineLine = buildCompactPipelineSummary(entry, tr);
     const formattedDate = formatCompactDate(entry.dateYmd, language);
     const youtubePlay = firstYoutubePlayRequest(entry, recordingMirrors);
-    const isCancelledTied = entry.recognition.reviewReasonCode === 'cancelled_lesson';
 
     return (
-      <article className="rounded-2xl border border-surface-border bg-surface overflow-hidden shadow-2xs px-3.5 py-3.5 space-y-2 transition-colors hover:bg-surface-hover/40">
-        {/* Video thumb: teacher logo as the card image + play marker
-            (display only — no real Grain thumbnail). The play marker is
-            a small badge in the corner so the full logo shows clearly
-            (a centered button used to cover the crest). */}
+      <article className="px-3.5 py-3.5 space-y-2 transition-colors hover:bg-surface-hover/40">
+        {/* Video card: teacher logo as the card image + play marker (display
+            only — no real Grain thumbnail). Group name + day/date below.
+            The play marker is a small badge in the corner so the full logo
+            shows clearly (a centered button used to cover the crest). */}
         <button
           type="button"
           onClick={() => (youtubePlay ? onPlayYoutube(youtubePlay) : onOpenDetails(entry))}
@@ -538,11 +522,8 @@ const RecordingCard = React.memo<RecordingCardProps>(
           <span className="absolute inset-0 flex items-center justify-center">
             <TeacherCrestLogo size="md" />
           </span>
-          <span className="absolute bottom-2 start-2 w-8 h-8 rounded-full bg-primary text-primary-fg flex md:hidden items-center justify-center shadow-md group-active:scale-95 transition-transform">
+          <span className="absolute bottom-2 start-2 w-8 h-8 rounded-full bg-primary text-primary-fg flex items-center justify-center shadow-md group-active:scale-95 transition-transform">
             <Play className="w-4 h-4 fill-current ms-0.5" />
-          </span>
-          <span className="absolute bottom-1.5 start-1.5 w-6 h-6 rounded-full bg-primary text-primary-fg hidden md:flex items-center justify-center shadow group-active:scale-95 transition-transform">
-            <Play className="w-3 h-3 fill-current ms-0.5" />
           </span>
           <span className="absolute bottom-2 end-2 bg-black/60 text-white text-[11px] font-semibold px-2 py-0.5 rounded-md tabular-nums">
             {entry.totalDurationMinutes} {tr('دقيقة', 'min', 'Min.')}
@@ -568,16 +549,7 @@ const RecordingCard = React.memo<RecordingCardProps>(
           </span>
         </div>
 
-        {/* Cancelled-tied recordings (2026-12-11): visible label — the
-            recording belongs to a cancelled lesson, never a live one. */}
-        {isCancelledTied && (
-          <p className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-300 px-2 py-0.5 text-[11px] font-bold">
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-            <span>{tr('حصة ملغاة', 'Cancelled lesson', 'Abgesagte Stunde')}</span>
-          </p>
-        )}
-
-        {/* Date · Time · Duration · Segments */}
+        {/* Row 2: Date · Time · Duration · Segments */}
         <div className="text-xs text-text-muted tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
           <span>{formattedDate}</span>
           <span aria-hidden="true">·</span>
@@ -596,24 +568,25 @@ const RecordingCard = React.memo<RecordingCardProps>(
           )}
         </div>
 
-        {/* Mirror status per segment (YouTube / Dailymotion / Telegram) */}
+        {/* Mirror status per segment (2026-12-05 YouTube/Dailymotion,
+            2026-12-06 Telegram) */}
         <div className="flex flex-wrap items-center gap-1">
           <MirrorStatusChips segments={entry.segments} mirrors={recordingMirrors} tr={tr} onPlayYoutube={onPlayYoutube} youtubeUploadState={youtubeUploadState} onRequestYoutubeUpload={onRequestYoutubeUpload} />
         </div>
 
         {/* Unrecognized: review reason (group name already sits under the video) */}
-        {entry.recognition.status !== 'recognized' && entry.recognition.reviewReasonDetail && (
+        {entry.recognition.status !== 'recognized' && (
           <p className="text-xs text-amber-700 dark:text-amber-300 leading-relaxed">
             {entry.recognition.reviewReasonDetail}
           </p>
         )}
 
-        {/* Processing & Extraction summary */}
+        {/* Row 4: Processing & Extraction summary */}
         {pipelineLine && (
           <div className="text-xs text-text-muted leading-snug">{pipelineLine}</div>
         )}
 
-        {/* Contextual Primary Action + Overflow Menu (44px touch targets) */}
+        {/* Row 5: Contextual Primary Action + Overflow Menu (44px touch targets) */}
         <div className="pt-1 flex items-center justify-between gap-2">
           <button
             type="button"
@@ -648,7 +621,134 @@ const RecordingCard = React.memo<RecordingCardProps>(
   }
 );
 
-RecordingCard.displayName = 'RecordingCard';
+MobileRecordingItem.displayName = 'MobileRecordingItem';
+
+const DesktopRecordingRow = React.memo<RecordingRowProps>(
+  ({ entry, language, tr, isRetrying, recordingMirrors, onPrimaryAction, onOpenOverflow, onOpenDetails, onPlayYoutube, youtubeUploadState, onRequestYoutubeUpload }) => {
+    const statusMeta = getStatusMeta(entry.lifecycleStatus, tr);
+    const StatusIcon = statusMeta.Icon;
+    const primaryLabel = getPrimaryActionLabel(entry.primaryAction, tr);
+    const pipelineLine = buildCompactPipelineSummary(entry, tr);
+    const formattedDate = formatCompactDate(entry.dateYmd, language);
+    const youtubePlay = firstYoutubePlayRequest(entry, recordingMirrors);
+
+    return (
+      <tr className="hover:bg-surface-hover/40 transition-colors">
+        {/* Recording */}
+        <td className="py-3 px-4 max-w-[320px] align-top">
+          <button
+            type="button"
+            onClick={() => (youtubePlay ? onPlayYoutube(youtubePlay) : onOpenDetails(entry))}
+            className="text-start group cursor-pointer block w-full"
+          >
+            {/* Video thumb: teacher logo + play marker (display only).
+                Small corner badge so the full logo shows clearly. */}
+            <div className="relative w-40 aspect-video rounded-lg overflow-hidden bg-[#141c2b] mb-1.5">
+              <span className="absolute inset-0 flex items-center justify-center">
+                <TeacherCrestLogo size="card" />
+              </span>
+              <span className="absolute bottom-1.5 start-1.5 w-6 h-6 rounded-full bg-primary text-primary-fg flex items-center justify-center shadow">
+                <Play className="w-3 h-3 fill-current ms-0.5" />
+              </span>
+            </div>
+            <div className="text-sm font-semibold text-text-main group-hover:text-primary transition-colors line-clamp-2 break-words leading-snug">
+              {entry.title}
+            </div>
+            {entry.segmentCount === 2 && (
+              <div className="text-xs text-text-muted mt-0.5 tabular-nums">
+                {tr('مقطعان (الجزء 1 + 2)', '2 segments (Part 1 + 2)', '2 Segmente (Teil 1 + 2)')}
+              </div>
+            )}
+          </button>
+          {/* Mirror status per segment (2026-12-05 YouTube/Dailymotion,
+              2026-12-06 Telegram) — outside the details button above: a
+              link must never nest inside a button. */}
+          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+            <MirrorStatusChips segments={entry.segments} mirrors={recordingMirrors} tr={tr} onPlayYoutube={onPlayYoutube} youtubeUploadState={youtubeUploadState} onRequestYoutubeUpload={onRequestYoutubeUpload} />
+          </div>
+        </td>
+
+        {/* Date */}
+        <td className="py-3 px-3 whitespace-nowrap align-top tabular-nums">
+          <div className="text-sm font-medium text-text-main">{formattedDate}</div>
+          <div className="text-xs text-text-muted mt-0.5">{entry.startTimeHm}</div>
+        </td>
+
+        {/* Duration */}
+        <td className="py-3 px-3 whitespace-nowrap align-top tabular-nums text-sm text-text-main">
+          {entry.totalDurationMinutes} {tr('دقيقة', 'min', 'Min.')}
+        </td>
+
+        {/* Group */}
+        <td className="py-3 px-3 max-w-[220px] align-top">
+          {entry.recognition.status === 'recognized' ? (
+            <div>
+              <div className="text-sm font-medium text-text-main break-words leading-snug">
+                {entry.recognition.groupName || tr('حصة مرتبطة', 'Linked session', 'Verknüpfte Sitzung')}
+              </div>
+              {entry.recognition.session && (
+                <div className="text-xs text-text-muted mt-0.5 tabular-nums">
+                  {entry.recognition.session.weekdayName} · {entry.recognition.session.startTime}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="text-xs text-amber-700 dark:text-amber-300 leading-snug">
+              {tr('يتطلب مراجعة', 'Review Required', 'Prüfung nötig')}
+            </div>
+          )}
+        </td>
+
+        {/* Processing */}
+        <td className="py-3 px-3 max-w-[240px] align-top">
+          <div className={`inline-flex items-center gap-1.5 text-xs font-semibold ${statusMeta.textClass}`}>
+            <StatusIcon
+              className={`w-3.5 h-3.5 shrink-0 ${
+                entry.lifecycleStatus === 'processing' || isRetrying ? 'animate-spin' : ''
+              }`}
+            />
+            <span>{statusMeta.label}</span>
+          </div>
+          {pipelineLine && (
+            <div className="text-xs text-text-muted mt-0.5 leading-snug">{pipelineLine}</div>
+          )}
+        </td>
+
+        {/* Actions */}
+        <td className="py-3 px-4 whitespace-nowrap text-end align-top">
+          <div className="inline-flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={isRetrying && entry.primaryAction === 'retry'}
+              onClick={() => onPrimaryAction(entry)}
+              className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                entry.primaryAction === 'retry' || entry.primaryAction === 'resolve_issue'
+                  ? 'bg-primary hover:bg-primary-hover text-primary-fg'
+                  : 'border border-surface-border bg-surface hover:bg-surface-hover text-text-main'
+              }`}
+            >
+              {primaryLabel}
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenOverflow(entry)}
+              aria-label={tr(
+                `المزيد من الإجراءات لـ ${entry.title}`,
+                `More actions for ${entry.title}`,
+                `Weitere Aktionen für ${entry.title}`
+              )}
+              className="min-h-[38px] min-w-[38px] rounded-lg flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer transition-colors"
+            >
+              <MoreVertical className="w-4 h-4" />
+            </button>
+          </div>
+        </td>
+      </tr>
+    );
+  }
+);
+
+DesktopRecordingRow.displayName = 'DesktopRecordingRow';
 
 export const GrainRecordingsLibraryView: React.FC = () => {
   const {
@@ -781,15 +881,13 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     [tr]
   );
 
-  // Filters — all visible in one row (2026-12-11 rebuild): NO hidden
-  // advanced-filters sheet. The old page hid group/student/date behind
-  // a sheet, so a stale filter could shrink the list while the tab
-  // counts (computed on the unfiltered set) still showed Alle 81.
+  // Search & Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<GrainLibraryFilterKey>('all');
   const [groupFilter, setGroupFilter] = useState('all');
   const [studentFilter, setStudentFilter] = useState('all');
   const [dateFilter, setDateFilter] = useState('');
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
 
   // Pager for the recording list: 10 cards per page.
   const [currentPage, setCurrentPage] = useState(1);
@@ -867,27 +965,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     ]
   );
 
-  // THE single source of truth (2026-12-11 rebuild): one pipeline —
-  // non-tab filters first, then a partition into tabs — and the counts
-  // come from the SAME filtered set the list renders from. Alle N always
-  // equals the cards rendered, by construction; an empty list with
-  // Alle > 0 is impossible.
-  const viewFilters: GrainLibraryViewFilters = useMemo(
-    () => ({
-      tab: statusFilter,
-      searchQuery,
-      groupId: groupFilter,
-      studentId: studentFilter,
-      dateYmd: dateFilter
-    }),
-    [statusFilter, searchQuery, groupFilter, studentFilter, dateFilter]
-  );
-  const view = useMemo(
-    () => applyLibraryView(libraryEntries, viewFilters, students),
-    [libraryEntries, viewFilters, students]
-  );
-  const filteredEntries = view.visible;
-  const counts = view.counts;
+  const stats = useMemo(() => computeGrainLibraryStats(libraryEntries), [libraryEntries]);
 
   // Fire the honest sync toast once the library has rebuilt from the
   // synced store, so the "cards" number in it is exactly the Alle count
@@ -903,12 +981,25 @@ export const GrainRecordingsLibraryView: React.FC = () => {
       kind: 'success',
       text: tr(
         `تمت مزامنة ${sessions} جلسة → ${entries} بطاقة في المكتبة (${mergedPart2Sessions} جزءًا ثانيًا مدموجة تحت بطاقات الجزء الأول)؛ ${pendingSyncNotice.newSessions} جديدة${pendingSyncNotice.auto > 0 ? `، ${pendingSyncNotice.auto} تمت معالجتها تلقائياً` : ''}.`,
-        `Synced ${sessions} sessions → ${entries} cards in the library (${mergedPart2Sessions} second parts merged under first-part cards); ${pendingSyncNotice.newSessions} new${pendingSyncNotice.auto > 0 ? `, ${pendingSyncNotice.auto} automatically processed` : ''}.`,
+        `Synced ${sessions} sessions → ${entries} cards in the library (${mergedPart2Sessions} second parts merged under first-part cards); ${pendingSyncNotice.newSessions} new${pendingSyncNotice.auto > 0 ? `, ${pendingSyncNotice.auto} processed automatically` : ''}.`,
         `${sessions} Sitzungen synchronisiert → ${entries} Karten in der Bibliothek (${mergedPart2Sessions} zweite Teile unter Karten des ersten Teils zusammengeführt); ${pendingSyncNotice.newSessions} neu${pendingSyncNotice.auto > 0 ? `, ${pendingSyncNotice.auto} automatisch verarbeitet` : ''}.`
       )
     });
     setPendingSyncNotice(null);
   }, [libraryEntries, pendingSyncNotice, tr]);
+
+  const filteredEntries = useMemo(
+    () =>
+      filterGrainLibraryEntries(libraryEntries, {
+        searchQuery,
+        statusFilter,
+        groupFilter,
+        studentFilter,
+        dateFilter,
+        students
+      }),
+    [libraryEntries, searchQuery, statusFilter, groupFilter, studentFilter, dateFilter, students]
+  );
 
   // Reset to page 1 whenever any filter/search changes.
   useEffect(() => {
@@ -916,7 +1007,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
   }, [searchQuery, statusFilter, groupFilter, studentFilter, dateFilter]);
 
   // Pagination is computed from the FILTERED list, so the status tabs,
-  // search, filters and date filter all compose with the pager.
+  // search, advanced filters and date filter all compose with the pager.
   // A filter that shrinks the list clamps the page back into range
   // instead of landing on an empty page.
   const totalPages = Math.max(1, Math.ceil(filteredEntries.length / GRAIN_LIBRARY_PAGE_SIZE));
@@ -983,10 +1074,11 @@ export const GrainRecordingsLibraryView: React.FC = () => {
   const activeResolveEntry = resolveEntryId ? entryById.get(resolveEntryId) || null : null;
   const activeDeleteEntry = deleteTargetEntryId ? entryById.get(deleteTargetEntryId) || null : null;
 
-  const hasAnyActiveFilters = view.hasActiveFilters || statusFilter !== 'all';
+  const advancedFilterCount =
+    (groupFilter !== 'all' ? 1 : 0) + (studentFilter !== 'all' ? 1 : 0) + (dateFilter ? 1 : 0);
+  const hasAnyActiveFilters =
+    Boolean(searchQuery.trim()) || statusFilter !== 'all' || advancedFilterCount > 0;
 
-  // "Filter zurücksetzen": clears search + group + student + date AND
-  // the tab back to Alle — one button, no stale filter left behind.
   const clearAllFilters = useCallback(() => {
     setSearchQuery('');
     setStatusFilter('all');
@@ -1443,33 +1535,17 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     setActiveTab('settings');
   }, [setActiveTab]);
 
-  // Tab counts come from applyLibraryView — the same partition the list
-  // renders from, so a tab count can never disagree with its list.
   const filterTabs: Array<{ key: GrainLibraryFilterKey; label: string; count: number }> = useMemo(
     () => [
-      { key: 'all', label: tr('الكل', 'All', 'Alle'), count: counts.all },
-      { key: 'processing', label: tr('المعالجة', 'Processing', 'Aktiv'), count: counts.processing },
-      { key: 'completed', label: tr('مكتمل', 'Completed', 'Fertig'), count: counts.completed },
-      { key: 'pending_part2', label: tr('بانتظار الجزء 2', 'Part 2 pending', 'Teil 2 ausstehend'), count: counts.pendingPart2 },
-      { key: 'review_required', label: tr('مراجعة', 'Review', 'Prüfen'), count: counts.reviewRequired },
-      { key: 'processing_failed', label: tr('فشل', 'Failed', 'Fehler'), count: counts.failed }
+      { key: 'all', label: tr('الكل', 'All', 'Alle'), count: stats.total },
+      { key: 'processing', label: tr('المعالجة', 'Processing', 'Aktiv'), count: stats.processing },
+      { key: 'completed', label: tr('مكتمل', 'Completed', 'Fertig'), count: stats.completed },
+      { key: 'pending_part2', label: tr('بانتظار الجزء 2', 'Part 2 pending', 'Teil 2 ausstehend'), count: stats.pendingPart2 },
+      { key: 'review_required', label: tr('مراجعة', 'Review', 'Prüfen'), count: stats.reviewRequired },
+      { key: 'processing_failed', label: tr('فشل', 'Failed', 'Fehler'), count: stats.failed }
     ],
-    [counts, tr]
+    [stats, tr]
   );
-
-  const cardProps = (entry: GrainLibraryEntry) => ({
-    entry,
-    language,
-    tr,
-    isRetrying: processingRecordingIds.has(entry.id),
-    recordingMirrors,
-    onPrimaryAction: handlePrimaryAction,
-    onOpenOverflow: handleOpenOverflow,
-    onOpenDetails: openDetailsForEntry,
-    onPlayYoutube: handlePlayYoutube,
-    youtubeUploadState,
-    onRequestYoutubeUpload: handleRequestYoutubeUpload
-  });
 
   return (
     <div className="w-full min-w-0 space-y-2.5 pb-[calc(6rem+env(safe-area-inset-bottom,16px))] md:pb-8">
@@ -1496,9 +1572,9 @@ export const GrainRecordingsLibraryView: React.FC = () => {
           ) : (
             <span>
               {tr(
-                `${counts.all} تسجيل محفوظ`,
-                `${counts.all} saved recordings`,
-                `${counts.all} Aufzeichnungen`
+                `${stats.total} تسجيل محفوظ`,
+                `${stats.total} saved recordings`,
+                `${stats.total} Aufzeichnungen`
               )}
             </span>
           )}
@@ -1636,13 +1712,10 @@ export const GrainRecordingsLibraryView: React.FC = () => {
         </div>
       )}
 
-      {/* Search + Filters — ALL visible in one row (2026-12-11 rebuild):
-          no hidden advanced-filters sheet. Search, group, student and
-          Cairo-local date are always on screen, next to the one reset
-          button that clears them all AND returns the tab to Alle. */}
+      {/* Search + Single Unified Segmented Filter Toolbar */}
       <section className="space-y-2" aria-label={tr('البحث والتصفية', 'Search and filters', 'Suche und Filter')}>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="relative flex-1 min-w-[180px]">
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex-1 min-w-0">
             <Search className="w-3.5 h-3.5 text-text-muted/80 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
             <input
               type="search"
@@ -1667,55 +1740,25 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             )}
           </div>
 
-          <select
-            value={groupFilter}
-            onChange={(e) => setGroupFilter(e.target.value)}
-            aria-label={tr('تصفية حسب المجموعة', 'Filter by group', 'Nach Gruppe filtern')}
-            className="min-h-[44px] max-w-[180px] rounded-xl border border-surface-border bg-surface px-2.5 text-xs font-medium text-text-main focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors cursor-pointer"
-          >
-            <option value="all">{tr('كل المجموعات', 'All groups', 'Alle Gruppen')}</option>
-            {groups.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={studentFilter}
-            onChange={(e) => setStudentFilter(e.target.value)}
-            aria-label={tr('تصفية حسب الطالب', 'Filter by student', 'Nach Schüler filtern')}
-            className="min-h-[44px] max-w-[180px] rounded-xl border border-surface-border bg-surface px-2.5 text-xs font-medium text-text-main focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors cursor-pointer"
-          >
-            <option value="all">{tr('كل الطلاب', 'All students', 'Alle Schüler')}</option>
-            {students.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-
-          <input
-            type="date"
-            value={dateFilter}
-            onChange={(e) => setDateFilter(e.target.value)}
-            aria-label={tr('تصفية حسب التاريخ', 'Filter by date', 'Nach Datum filtern')}
-            className="min-h-[44px] rounded-xl border border-surface-border bg-surface px-2.5 text-xs font-medium text-text-main focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors"
-          />
-
           <button
             type="button"
-            onClick={clearAllFilters}
-            disabled={!hasAnyActiveFilters}
-            className="min-h-[44px] px-3.5 rounded-xl border border-surface-border bg-surface hover:bg-surface-hover disabled:opacity-50 text-xs font-bold text-text-main cursor-pointer transition-colors whitespace-nowrap shrink-0"
+            onClick={() => setShowAdvancedFilters(true)}
+            aria-label={tr('فلاتر متقدمة', 'Advanced filters', 'Erweiterte Filter')}
+            className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+              advancedFilterCount > 0
+                ? 'border-primary bg-primary-soft text-primary'
+                : 'border-surface-border bg-surface text-text-main hover:bg-surface-hover'
+            }`}
           >
-            {tr('إعادة تعيين الفلاتر', 'Reset filters', 'Filter zurücksetzen')}
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">{tr('تصفية', 'Filters', 'Filter')}</span>
+            {advancedFilterCount > 0 && (
+              <span className="tabular-nums">({advancedFilterCount})</span>
+            )}
           </button>
         </div>
 
-        {/* Single Unified Status Segmented Bar (Counts + Filtering in one bar).
-            Counts come from applyLibraryView — the same partition the list
-            renders from — so a count can never disagree with its list. */}
+        {/* Single Unified Status Segmented Bar (Counts + Filtering in one bar) */}
         <div className="flex items-center gap-1 bg-surface-hover p-1 rounded-xl border border-surface-border overflow-x-auto hide-scrollbar">
           {filterTabs.map((tab) => {
             const isActive = statusFilter === tab.key;
@@ -1747,32 +1790,29 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             lesson produces TWO Grain sessions (Part 1 + Part 2) but ONE
             card, so "149 synchronisiert" never equalled Alle — this line
             makes the arithmetic visible instead of looking like missing
-            recordings. sessions = recordings.length (Grain sessions). */}
+            recordings. */}
         {recordings.length > 0 && (
           <p className="px-1 text-[11px] leading-relaxed text-text-muted tabular-nums">
             {tr(
-              `${counts.all} بطاقة • ${recordings.length} جلسة • ${view.twoSegment} بطاقة بجزأين`,
-              `${counts.all} cards • ${recordings.length} sessions • ${view.twoSegment} two-part cards`,
-              `${counts.all} Karten • ${recordings.length} Sitzungen • ${view.twoSegment} Karten mit 2 Teilen`
+              `${stats.total} بطاقة • ${recordings.length} جلسة • ${stats.twoSegment} بطاقة بجزأين`,
+              `${stats.total} cards • ${recordings.length} sessions • ${stats.twoSegment} two-part cards`,
+              `${stats.total} Karten • ${recordings.length} Sitzungen • ${stats.twoSegment} Karten mit 2 Teilen`
             )}
           </p>
         )}
       </section>
 
-      {/* Recording Library Content — one responsive card list at every
-          width: single column on phones, a grid on wider screens. The
-          old desktop table is gone; the same RecordingCard renders in
-          both layouts so the two can never drift apart again. */}
-      <section aria-label={tr('مكتبة التسجيلات', 'Recording library', 'Aufzeichnungsbibliothek')}>
+      {/* Recording Library Content */}
+      <section className="rounded-2xl border border-surface-border bg-surface overflow-hidden shadow-2xs">
         {filteredEntries.length === 0 ? (
-          <div className="rounded-2xl border border-surface-border bg-surface px-4 py-6 text-center space-y-2">
+          <div className="px-4 py-6 text-center space-y-2">
             <div className="w-9 h-9 rounded-xl bg-primary-soft border border-primary-border/60 text-primary flex items-center justify-center mx-auto">
               <Inbox className="w-4 h-4" />
             </div>
             <p className="text-xs sm:text-sm font-bold text-text-main">
               {libraryEntries.length === 0
                 ? tr('لا توجد تسجيلات مستوردة بعد', 'No recordings imported yet', 'Noch keine Aufzeichnungen importiert')
-                : tr('لا توجد تسجيلات مطابقة للفلاتر الحالية', 'No recordings match these filters', 'Keine Aufzeichnungen entsprechen diesen Filtern')}
+                : tr('لا توجد تسجيلات مطابقة للتصفية الحالية', 'No recordings match your filters', 'Keine Aufzeichnungen entsprechen den Filtern')}
             </p>
             <p className="text-[11px] text-text-muted max-w-sm mx-auto leading-relaxed">
               {libraryEntries.length === 0
@@ -1788,38 +1828,77 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                       'Tippen Sie oben auf Sync, um Grain-Aufzeichnungen zu importieren.'
                     )
                 : tr(
-                    'لا توجد بطاقات تطابق البحث أو الفلاتر أو التبويب الحالي — جرّب إعادة تعيين الفلاتر لعرض جميع التسجيلات.',
-                    'No cards match the current search, filters or tab — reset the filters to show all recordings.',
-                    'Keine Karten entsprechen der aktuellen Suche, den Filtern oder dem Tab — setzen Sie die Filter zurück, um alle Aufzeichnungen zu sehen.'
+                    'جرّب تغيير كلمات البحث أو مسح الفلاتر لعرض جميع التسجيلات.',
+                    'Try adjusting your search or clearing filters to view all recordings.',
+                    'Ändern Sie die Suche oder setzen Sie die Filter zurück.'
                   )}
             </p>
             {hasAnyActiveFilters && (
               <button
                 type="button"
                 onClick={clearAllFilters}
-                className="min-h-[44px] px-3.5 rounded-xl border border-surface-border bg-surface-hover hover:bg-surface text-xs font-bold text-text-main cursor-pointer"
+                className="min-h-[38px] px-3.5 rounded-xl border border-surface-border bg-surface-hover hover:bg-surface text-xs font-bold text-text-main cursor-pointer"
               >
-                {tr('إعادة تعيين الفلاتر', 'Reset filters', 'Filter zurücksetzen')}
+                {tr('مسح الفلاتر', 'Clear Filters', 'Filter zurücksetzen')}
               </button>
             )}
           </div>
         ) : (
           <>
             {/* Mobile Single-Column Compact List (< md: 320px–767px) */}
-            <div className="md:hidden space-y-2">
+            <div className="md:hidden divide-y divide-surface-border">
               {visibleEntries.map((entry) => (
-                <RecordingCard key={entry.id} {...cardProps(entry)} />
+                <MobileRecordingItem
+                  key={entry.id}
+                  entry={entry}
+                  language={language}
+                  tr={tr}
+                  isRetrying={processingRecordingIds.has(entry.id)}
+                  recordingMirrors={recordingMirrors}
+                  onPrimaryAction={handlePrimaryAction}
+                  onOpenOverflow={handleOpenOverflow}
+                  onOpenDetails={openDetailsForEntry}
+                  onPlayYoutube={handlePlayYoutube}
+                  youtubeUploadState={youtubeUploadState}
+                  onRequestYoutubeUpload={handleRequestYoutubeUpload}
+                />
               ))}
             </div>
 
-            {/* Tablet & Desktop Responsive Card Grid (>= md: 768px–1440px+) */}
-            <div className="hidden md:block">
-              <div className="grid gap-2 lg:grid-cols-2 xl:grid-cols-3">
-                {visibleEntries.map((entry) => (
-                  <RecordingCard key={entry.id} {...cardProps(entry)} />
-                ))}
-              </div>
+            {/* Tablet & Desktop Responsive Structured Table (>= md: 768px–1440px+) */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-start border-collapse">
+                <thead>
+                  <tr className="border-b border-surface-border bg-background/60 text-xs font-semibold text-text-muted">
+                    <th className="py-2.5 px-4 text-start">{tr('التسجيل', 'Recording', 'Aufzeichnung')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('التاريخ', 'Date', 'Datum')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('المدة', 'Duration', 'Dauer')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('المجموعة', 'Group', 'Gruppe')}</th>
+                    <th className="py-2.5 px-3 text-start">{tr('المعالجة', 'Processing', 'Verarbeitung')}</th>
+                    <th className="py-2.5 px-4 text-end">{tr('إجراءات', 'Actions', 'Aktionen')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-surface-border">
+                  {visibleEntries.map((entry) => (
+                    <DesktopRecordingRow
+                      key={entry.id}
+                      entry={entry}
+                      language={language}
+                      tr={tr}
+                      isRetrying={processingRecordingIds.has(entry.id)}
+                      recordingMirrors={recordingMirrors}
+                      onPrimaryAction={handlePrimaryAction}
+                      onOpenOverflow={handleOpenOverflow}
+                      onOpenDetails={openDetailsForEntry}
+                  onPlayYoutube={handlePlayYoutube}
+                      youtubeUploadState={youtubeUploadState}
+                      onRequestYoutubeUpload={handleRequestYoutubeUpload}
+                    />
+                  ))}
+                </tbody>
+              </table>
             </div>
+
           </>
         )}
       </section>
@@ -1880,6 +1959,26 @@ export const GrainRecordingsLibraryView: React.FC = () => {
         onResolveToLesson={handleResolveIssueToLesson}
       />
 
+      {/* Advanced Filters Bottom Sheet */}
+      <GrainAdvancedFiltersSheet
+        isOpen={showAdvancedFilters}
+        tr={tr}
+        groups={groups}
+        students={students}
+        groupFilter={groupFilter}
+        studentFilter={studentFilter}
+        dateFilter={dateFilter}
+        onGroupChange={setGroupFilter}
+        onStudentChange={setStudentFilter}
+        onDateChange={setDateFilter}
+        onClearAll={() => {
+          setGroupFilter('all');
+          setStudentFilter('all');
+          setDateFilter('');
+        }}
+        onClose={() => setShowAdvancedFilters(false)}
+      />
+
       {/* Destructive Delete Confirmation Dialog */}
       <GrainDeleteConfirmDialog
         entry={activeDeleteEntry}
@@ -1938,4 +2037,3 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     </div>
   );
 };
-

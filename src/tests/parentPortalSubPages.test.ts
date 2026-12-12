@@ -2981,10 +2981,7 @@ check('PP-DM-8: library shows YouTube + Dailymotion chips per segment (source pi
   assert.ok(lib.includes('<Video className="w-3.5 h-3.5 shrink-0" />'), 'DM chip uses a generic Video icon (no brand icon invented)');
   assert.ok(!lib.includes('DailymotionIcon'), 'no invented Dailymotion brand icon');
   const callSites = lib.match(/<MirrorStatusChips /g) || [];
-  // 2026-12-11 library rebuild: one RecordingCard replaces the old
-  // mobile-item + desktop-table dual renderers, so there is exactly ONE
-  // call site now (it renders at every width).
-  assert.equal(callSites.length, 1, 'single RecordingCard call site after the rebuild');
+  assert.equal(callSites.length, 2, 'both YoutubeStatusChips call sites renamed');
 });
 
 // ---------------------------------------------------------------------------
@@ -3202,9 +3199,8 @@ await checkAsync('PP-26.4: archive revoke without a signed-in teacher fails safe
 });
 
 check('PP-26.5: every archive path revokes the portal link (source pin)', () => {
-  // The archive impls live in the lessons domain since the AppContext split.
   const appSrc = readFileSync(
-    fileURLToPath(new URL('../context/domains/lessons.ts', import.meta.url)),
+    fileURLToPath(new URL('../context/AppContext.tsx', import.meta.url)),
     'utf8'
   );
   // One import + five fire-and-forget call sites: updateStudent (guarded

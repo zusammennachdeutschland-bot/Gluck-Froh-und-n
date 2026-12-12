@@ -47,7 +47,6 @@ import { LernstudioWordsModal } from './LernstudioWordsModal';
 import { LernstudioHomeworkModal } from './LernstudioHomeworkModal';
 import { GameEffectsProvider } from './effects/GameEffectsOverlay';
 import { getLernstudioTranslations, getLocalizedSetTitle, getLocalizedSetTopic, getLocalizedGrade, getLocalizedSetDescription, PROGRAM_GRADES, matchesGradeFilter } from '../../utils/lernstudioTranslations';
-import { sendWhatsAppText } from '../../utils/whatsappSend';
 import { DEFAULT_LERNSTUDIO_SETS } from '../../data/defaultLernstudioSets';
 import {
   SERIES_LIST,
@@ -1081,7 +1080,8 @@ export const LernstudioView: React.FC<Props> = ({
       text += `... +${items.length - 15} ${t.vocabularyCount}\n`;
     }
 
-    sendWhatsAppText(text);
+    const waUrl = `https://wa.me/?text=${encodeURIComponent(text)}`;
+    window.open(waUrl, '_blank');
   };
 
   const handleGameCompletion = React.useCallback(async (payload: LernstudioGameCompletionPayload) => {

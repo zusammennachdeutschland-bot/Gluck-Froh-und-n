@@ -53,7 +53,6 @@ import { DataHealthCenterModal } from './DataHealthCenterModal';
 import { SchoolSettingsSection } from './SchoolSettingsSection';
 import { TeacherProfileSection } from './TeacherProfileSection';
 import { COLOR_FAMILIES, getContrastTextColor } from '../utils/colorUtils';
-import { TEACHER_WHATSAPP_CONTACT_URL } from '../utils/whatsappSend';
 import { CustomColorPickerModal } from './CustomColorPickerModal';
 import { ContactsUnificationModal } from './ContactsUnificationModal';
 import { DownloadedFilesSection } from './DownloadedFilesSection';
@@ -2207,7 +2206,7 @@ export const SettingsView: React.FC = () => {
                       </button>
 
                       <a
-                        href={TEACHER_WHATSAPP_CONTACT_URL}
+                        href="https://wa.me/201156435802?text=Hallo%20Mr.%20Abdul%20Rahman,%20ich%20nutze%20die%20GLÜCK%20App!"
                         target="_blank"
                         rel="noreferrer"
                         className="min-h-[36px] px-3.5 py-1.5 bg-primary hover:bg-primary-hover text-primary-fg font-bold text-xs rounded-xl transition-all shadow-2xs flex items-center gap-1.5 shrink-0 active:scale-95"

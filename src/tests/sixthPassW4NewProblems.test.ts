@@ -369,12 +369,9 @@ async function main() {
   // G8 — second live lesson must not silently abandon the first timer
   // ========================================================================
   await check('G8: startActiveLessonTimer refuses a second session; call sites warn', () => {
-    // startActiveLessonTimer lives in the lessons domain since the AppContext
-    // split; the context-type line stays in AppContext.tsx.
-    const lessonsSrc = readSrc('context/domains/lessons.ts');
-    assert.ok(lessonsSrc.includes('activeLessonSession.lessonId !== lesson.id'), 'guard on a different running session must exist');
-    assert.ok(lessonsSrc.includes('startActiveLessonTimer refused'), 'refusal must be logged');
     const ctx = readSrc('context/AppContext.tsx');
+    assert.ok(ctx.includes('activeLessonSession.lessonId !== lesson.id'), 'guard on a different running session must exist');
+    assert.ok(ctx.includes('startActiveLessonTimer refused'), 'refusal must be logged');
     assert.ok(ctx.includes('startActiveLessonTimer: (lesson: Lesson) => boolean;'), 'context type reports the refusal');
     const start = readSrc('components/StartLessonNowModal.tsx');
     assert.ok(start.includes('if (!startActiveLessonTimer(existingLesson))'), 'existing-lesson start_live warns on refusal');

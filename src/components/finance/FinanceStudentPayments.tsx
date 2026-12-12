@@ -5,8 +5,7 @@ import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, get
 import { resolveFinanceAccountId } from '../../services/financeService';
 import { isLessonEffectivelyPaidForStudent } from '../../utils/lessonUtils';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO } from '../../utils/timeUtils';
-import { resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../../utils/phoneUtils';
-import { buildWhatsAppUrl, sendWhatsAppToPhone } from '../../utils/whatsappSend';
+import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../../utils/phoneUtils';
 import { getTimeBasedGreeting } from '../../utils/greetingUtils';
 import { 
   DollarSign, CheckCircle2, Clock, Send, Search,
@@ -862,7 +861,8 @@ export const FinanceStudentPayments: React.FC = () => {
       recipientPhone: phone,
       showNativeToast: true
     });
-    sendWhatsAppToPhone(phone, msg);
+    const url = buildWhatsAppUrl(phone, msg);
+    window.open(url, '_blank');
   };
 
   return (

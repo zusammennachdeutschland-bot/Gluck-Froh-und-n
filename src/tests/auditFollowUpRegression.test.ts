@@ -527,14 +527,12 @@ async function runStoragePersistenceDiagnosticsAssertions(rootDir: string): Prom
     assert.equal(e.message.includes('grain_pat_xyz'), false, 'Grain PAT must be redacted');
   }
 
-  // Confirm the Grain domain (where the auto-save effects live since the
-  // AppContext split) and DiagnosticsCenter.tsx wiring has no silent
-  // .catch(() => {}) on the 4 keys
-  const appCtxSrc = fs.readFileSync(path.join(rootDir, 'src/context/domains/grain.ts'), 'utf8');
+  // Confirm AppContext.tsx and DiagnosticsCenter.tsx wiring has no silent .catch(() => {}) on the 4 keys
+  const appCtxSrc = fs.readFileSync(path.join(rootDir, 'src/context/AppContext.tsx'), 'utf8');
   for (const key of keys) {
     assert.ok(
       appCtxSrc.includes(`recordStoragePersistenceFailure('${key}'`),
-      `src/context/domains/grain.ts must record diagnostics on failure for ${key}`
+      `AppContext.tsx must record diagnostics on failure for ${key}`
     );
   }
   const diagSrc = fs.readFileSync(path.join(rootDir, 'src/components/sync/DiagnosticsCenter.tsx'), 'utf8');

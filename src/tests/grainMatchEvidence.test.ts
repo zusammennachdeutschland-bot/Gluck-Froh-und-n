@@ -453,10 +453,7 @@ async function runGrainMatchEvidenceTests(): Promise<void> {
   // 8. P2-16: a stored Grain URL must never be loaded as the Zoom link.
   //    (The repo has no component renderer, so the modal/panel wiring is
   //    pinned by source — same pattern as sections 2–3 above.)
-  // Since the Grain split (2026-12-11), the implementation lives in
-  // src/services/grain/*.ts with grainService.ts as a facade; check the
-  // split code as one combined source.
-  const grainSrc = ['src/services/grainService.ts', 'src/services/grain/types.ts', 'src/services/grain/storage.ts', 'src/services/grain/api.ts', 'src/services/grain/library.ts', 'src/services/grain/matching.ts', 'src/services/grain/aiNotes.ts'].map((f) => fs.readFileSync(path.resolve(process.cwd(), f), 'utf8')).join('\n');
+  const grainSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/grainService.ts'), 'utf8');
   assert.ok(
     !grainSrc.includes("|| 'https://grain.com/app/recordings/unlinked'"),
     'grainService must not fall back to the /unlinked placeholder URL anywhere'

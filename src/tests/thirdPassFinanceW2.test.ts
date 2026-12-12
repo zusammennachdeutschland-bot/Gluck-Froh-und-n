@@ -95,7 +95,7 @@ check('N2: fully-paid record with paid lesson entries produces no due cycle', ()
 });
 
 check('N2 wiring: markCyclePaymentPaid accumulates lesson entries and gates paid on full settlement', () => {
-  const appContext = read('src/context/domains/finance.ts');
+  const appContext = read('src/context/AppContext.tsx');
   // P14 (fifth-pass 2026-12-07): the accumulator now credits the larger
   // of the entry vs the record's prior-paid share (a recordPayment
   // instalment wrote no entry) and adds only this call's new money.
@@ -107,7 +107,7 @@ check('N2 wiring: markCyclePaymentPaid accumulates lesson entries and gates paid
 
 // ------------------------------------------------------------------- N3
 check('N3 wiring: quick toggle books only the remainder, skipping the tx when it is 0', () => {
-  const appContext = read('src/context/domains/finance.ts');
+  const appContext = read('src/context/AppContext.tsx');
   assert.ok(appContext.includes('const remainder = computePaymentRemainingBalance(p.amountDue, p.amountPaid, p.discountAmount)'), 'remainder computed');
   assert.ok(appContext.includes('if (remainder > 0) {'), 'tx skipped when remainder is 0');
   assert.ok(appContext.includes('amountPaid: round2((p.amountPaid || 0) + remainder)'), 'amountPaid accumulates the remainder');
@@ -201,14 +201,14 @@ check('N11: linked advance lessons count as used credit', () => {
 });
 
 check('N11 wiring: cycle/record payments link settled lessons onto advance records', () => {
-  const appContext = read('src/context/domains/finance.ts');
+  const appContext = read('src/context/AppContext.tsx');
   assert.ok(appContext.includes('linkPaidLessonsToAdvanceCredit(next, data.studentId, data.lessonIds'), 'markCyclePaymentPaid links');
   assert.ok(appContext.includes('linkPaidLessonsToAdvanceCredit(mapped, linkStudentId, coveredLessonIds'), 'recordPayment links');
 });
 
 // ------------------------------------------------------------------ N12
 check('N12 wiring: a duplicate pending record settles only when the cycle is fully settled', () => {
-  const appContext = read('src/context/domains/finance.ts');
+  const appContext = read('src/context/AppContext.tsx');
   assert.ok(appContext.includes("if (recordFullySettled && (p.amountDue ?? 0) > 0 && shouldSettlePendingCycleRecord"), 'duplicate settle gated on full settlement');
 });
 
@@ -221,24 +221,23 @@ check('N13 wiring: lastCompoundedDate advances only when a day was actually proc
 
 // ------------------------------------------------------------------ N14
 check('N14 wiring: quick-toggle un-pay reverses ALL linked income, not just the first tx', () => {
-  const appContext = read('src/context/domains/finance.ts');
+  const appContext = read('src/context/AppContext.tsx');
   assert.ok(appContext.includes('reverseRecordIncomeTransactions(pendingReversal.paymentId, pendingReversal.amount)'), 'full reversal on un-pay');
-  assert.ok(!appContext.includes("const existingTx = ctx.financeTransactions.find(tx => tx.relatedPaymentId === paymentId"), 'single-find void gone');
+  assert.ok(!appContext.includes("const existingTx = financeTransactions.find(tx => tx.relatedPaymentId === paymentId"), 'single-find void gone');
 });
 
 // ------------------------------------------------------------------ N28
 check('N28 wiring: markCyclePaymentNotYet resolves an existing open record before minting', () => {
-  const appContext = read('src/context/domains/finance.ts');
+  const appContext = read('src/context/AppContext.tsx');
   assert.ok(appContext.includes('let resolvedExistingId = data.existingPaymentRecordId;'), 'id resolution first');
   assert.ok(appContext.includes('if (p.id !== resolvedExistingId || p.deleted'), 'in-place update by resolved id');
 });
 
 // ------------------------------------------------------------------ N29
 check('N29 wiring: exemption falls back to a lesson-id lookup and clears report/studentPayments state', () => {
-  const appContext = read('src/context/domains/finance.ts');
-  assert.ok(appContext.includes('const exemptSources = (ctx.fullPaymentsRef.current && ctx.fullPaymentsRef.current.length > 0) ? ctx.fullPaymentsRef.current : ctx.payments;'), 'lesson-id lookup source');
-  // clearStudentEntry is a pure helper in the financeMath domain module.
-  assert.ok(read('src/context/domains/financeMath.ts').includes('const clearStudentEntry = (entries: Record<string, any> | undefined)'), 'per-student state cleared');
+  const appContext = read('src/context/AppContext.tsx');
+  assert.ok(appContext.includes('const exemptSources = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) ? fullPaymentsRef.current : payments;'), 'lesson-id lookup source');
+  assert.ok(appContext.includes('const clearStudentEntry = (entries: Record<string, any> | undefined)'), 'per-student state cleared');
   assert.ok(appContext.includes('const resolvedExemptId = exemptTarget?.id;'), 'record resolved by lookup');
 });
 
@@ -260,7 +259,7 @@ check('N30 wiring: installment/recurring payments stamp the real marker field at
 
 // ------------------------------------------------------------------ N31
 check('N31 wiring: Finance income is minted only after the payment write resolves', () => {
-  const appContext = read('src/context/domains/finance.ts');
+  const appContext = read('src/context/AppContext.tsx');
   assert.ok(appContext.includes('let pendingIncomeTx: { amount: number; accountId: string; note: string; relatedStudentId: string; relatedPaymentId: string } | null = null;'), 'income staged, not minted in the updater');
   assert.ok(appContext.includes('if (pendingIncomeTx) {'), 'income minted in the write .then');
   assert.ok(appContext.includes('paymentsPromise.then(() => {'), 'payment write awaited');

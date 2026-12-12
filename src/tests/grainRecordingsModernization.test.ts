@@ -1207,10 +1207,7 @@ async function runTests() {
       entries.length,
       'Alle filter hides nothing'
     );
-    // Since the Grain split (2026-12-11), the implementation lives in
-    // src/services/grain/*.ts with grainService.ts as a facade; the sync
-    // code is in the matching module — check the split code as one source.
-    const svc = ['src/services/grainService.ts', 'src/services/grain/types.ts', 'src/services/grain/storage.ts', 'src/services/grain/api.ts', 'src/services/grain/library.ts', 'src/services/grain/matching.ts', 'src/services/grain/aiNotes.ts'].map((f) => fs.readFileSync(path.resolve(process.cwd(), f), 'utf8')).join('\n');
+    const svc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/grainService.ts'), 'utf8');
     assert.ok(svc.includes('filter.after_datetime = formattedAfter;'), 'incremental sync filters server-side');
     assert.ok(svc.includes('7 * 24 * 60 * 60 * 1000'), '7-day overlap window');
     passed++;

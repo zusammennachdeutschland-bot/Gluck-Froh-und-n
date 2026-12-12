@@ -250,9 +250,9 @@ check('payment reminder send has a busy guard', () => {
   assert.ok(handlerBody.includes('paymentReminderSendingRef.current'), 'Reminder handler must check the ref');
   assert.ok(handlerBody.includes('pendingPaymentConfirm'), 'Reminder handler must also block while another reminder waits for confirmation');
   assert.ok(handlerBody.includes('finally'), 'Reminder handler must release the guard in finally');
-  assert.ok(handlerBody.includes("openWhatsAppUrl(buildWhatsAppUrl(phoneToUse, textToSend))"), 'Reminder must still open exactly one wa.me tab');
+  assert.ok(handlerBody.includes("window.open(buildWhatsAppUrl(phoneToUse, textToSend), '_blank')"), 'Reminder must still open exactly one wa.me tab');
   assert.equal(
-    handlerBody.split("openWhatsAppUrl(buildWhatsAppUrl(phoneToUse, textToSend))").length - 1,
+    handlerBody.split("window.open(buildWhatsAppUrl(phoneToUse, textToSend), '_blank')").length - 1,
     1,
     'Exactly one wa.me open per reminder send'
   );

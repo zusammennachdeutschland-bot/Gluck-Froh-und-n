@@ -227,8 +227,8 @@ check('F-P1-5(c): cancelling the only paid lesson of a cycle returns it to pendi
 
 // ---------------------------------------------------------------- wiring pins
 check('wiring: updateLessonPaymentStatus accumulates + derives status + reverses income', () => {
-  const appCtx = read('src/context/domains/finance.ts');
-  const fn = extractFunction(appCtx, 'export function updateLessonPaymentStatusImpl(ctx: AppCtx,');
+  const appCtx = read('src/context/AppContext.tsx');
+  const fn = extractFunction(appCtx, 'const updateLessonPaymentStatus = useCallback((');
   assert.ok(fn.includes('applyLessonPaymentToRecord('), 'must accumulate onto the record instead of replacing amountPaid');
   assert.ok(fn.includes('removeLessonPaymentFromRecord('), 'un-pay must subtract the lesson share from the record');
   assert.ok(fn.includes('derivePaymentRecordStatus('), 'record status must be derived from the amounts');
@@ -239,8 +239,8 @@ check('wiring: updateLessonPaymentStatus accumulates + derives status + reverses
 });
 
 check('wiring: cancelLesson reverses payment records and their income', () => {
-  const appCtx = read('src/context/domains/lessons.ts');
-  const fn = extractFunction(appCtx, 'export function cancelLessonImpl(ctx: AppCtx,');
+  const appCtx = read('src/context/AppContext.tsx');
+  const fn = extractFunction(appCtx, 'const cancelLesson = useCallback((');
   assert.ok(fn.includes('cancelPaymentReversals'), 'must plan the payment reversal from the pre-cancel snapshot');
   assert.ok(fn.includes('wrapDeletion(p)'), 'a record left with no lessons must be soft-deleted');
   assert.ok(fn.includes('removeLessonPaymentFromRecord('), 'multi-lesson records must lose the cancelled lesson share');
@@ -248,10 +248,10 @@ check('wiring: cancelLesson reverses payment records and their income', () => {
 });
 
 check('#1 fix (review 2026-12-06): a new payment record is never stamped with the first group member', () => {
-  const appCtx = read('src/context/domains/finance.ts');
-  const fn = extractFunction(appCtx, 'export function updateLessonPaymentStatusImpl(ctx: AppCtx,');
+  const appCtx = read('src/context/AppContext.tsx');
+  const fn = extractFunction(appCtx, 'const updateLessonPaymentStatus = useCallback((');
   assert.ok(
-    !fn.includes('ctx.students.find(s => s.groupId === targetLesson.groupId)'),
+    !fn.includes('students.find(s => s.groupId === targetLesson.groupId)'),
     'group create branch must not fall back to the first roster member'
   );
   assert.ok(
@@ -327,7 +327,7 @@ check('P17: double-save simulation — re-saving a paid lesson updates in place,
 });
 
 check('P17 wiring: saveLessonReport routes an already-billed lesson to the update branch, never to creation', () => {
-  const appCtx = read('src/context/domains/lessons.ts');
+  const appCtx = read('src/context/AppContext.tsx');
   assert.ok(appCtx.includes('findAlreadyBilledPaymentRecord(nextPayments, st.id, targetLesson.id)'), 'guard lookup must run before creation');
   assert.ok(appCtx.includes('} else if (alreadyBilledIndex >= 0) {'), 'already-billed lessons must take the update branch');
   assert.ok(appCtx.includes("billedRec.status !== 'exempted'"), 'an exempted record must never be re-billed');
@@ -335,7 +335,7 @@ check('P17 wiring: saveLessonReport routes an already-billed lesson to the updat
 });
 
 check('P17 wiring: markCyclePaymentPaid falls back to an overlapping record instead of creating a twin', () => {
-  const appCtx = read('src/context/domains/finance.ts');
+  const appCtx = read('src/context/AppContext.tsx');
   assert.ok(appCtx.includes('recordRealIds(p).some(id => targetIds.has(id))'), 'overlap fallback must exist');
 });
 
@@ -353,17 +353,17 @@ check('P17 wiring: MCP record_payment refuses a same-day same-amount already-pai
 // unpaid one existed and the toggle flipped it to unpaid, zeroed amountPaid
 // and voided the income. One tap on a paid student cancelled their payment.
 check('Q1-1: toggleStudentPaymentStatus has no fallback to ANY record', () => {
-  const fn = extractFunction(read('src/context/domains/finance.ts'), 'export function toggleStudentPaymentStatusImpl(ctx: AppCtx,');
-  assert.ok(!fn.includes('|| ctx.payments.find(p => p.studentId === studentId)'), 'the any-record fallback must be gone');
+  const fn = extractFunction(read('src/context/AppContext.tsx'), 'const toggleStudentPaymentStatus');
+  assert.ok(!fn.includes('|| payments.find(p => p.studentId === studentId)'), 'the any-record fallback must be gone');
   assert.ok(fn.includes('!isRecordPaid(p)'), 'selection must skip paid records (same definition the toggle uses)');
   assert.ok(fn.includes("p.status === 'paid'"), 'paid means status paid');
   assert.ok(fn.includes('p.amountPaid >= p.amountDue && p.amountDue > 0'), 'paid also means amount fully paid');
 });
 
 check('Q1-2: tapping a paid student changes nothing and toasts "الطالب دافع خلاص"', () => {
-  const fn = extractFunction(read('src/context/domains/finance.ts'), 'export function toggleStudentPaymentStatusImpl(ctx: AppCtx,');
-  assert.ok(fn.includes("ctx.triggerToast('الطالب دافع خلاص')"), 'already-paid tap must show the message via the global toast');
-  const toastAt = fn.indexOf("ctx.triggerToast('الطالب دافع خلاص')");
+  const fn = extractFunction(read('src/context/AppContext.tsx'), 'const toggleStudentPaymentStatus');
+  assert.ok(fn.includes("triggerToast('الطالب دافع خلاص')"), 'already-paid tap must show the message via the global toast');
+  const toastAt = fn.indexOf("triggerToast('الطالب دافع خلاص')");
   const elseAt = fn.indexOf('} else {', toastAt);
   assert.ok(elseAt > toastAt, 'the toast must sit in its own branch before the create branch');
   const branch = fn.slice(toastAt, elseAt);
@@ -373,13 +373,11 @@ check('Q1-2: tapping a paid student changes nothing and toasts "الطالب د�
 });
 
 check('Q1-3: normal case unchanged — unpaid record is still toggled, no-record student still gets a quick booking', () => {
-  const appCtx = read('src/context/domains/finance.ts');
-  const fn = extractFunction(appCtx, 'export function toggleStudentPaymentStatusImpl(ctx: AppCtx,');
-  assert.ok(fn.includes('ctx.toggleQuickPaymentStatus(existingPayment.id)'), 'unpaid record must still go through the toggle');
+  const appCtx = read('src/context/AppContext.tsx');
+  const fn = extractFunction(appCtx, 'const toggleStudentPaymentStatus');
+  assert.ok(fn.includes('toggleQuickPaymentStatus(existingPayment.id)'), 'unpaid record must still go through the toggle');
   assert.ok(fn.includes('Schnell-Buchung (1-Klick Status)'), 'no-record student must still get a quick booking');
-  // The callback deps live on the thin wrapper in AppContext (copied verbatim).
-  const appCtxRoot = read('src/context/AppContext.tsx');
-  const after = appCtxRoot.slice(appCtxRoot.indexOf('const toggleStudentPaymentStatus'));
+  const after = appCtx.slice(appCtx.indexOf('const toggleStudentPaymentStatus'));
   assert.ok(after.includes('toggleQuickPaymentStatus,\n    triggerToast,\n    updateFullPaymentsStorage,'), 'triggerToast must be in the callback deps');
 });
 
@@ -410,10 +408,9 @@ check('Q1-3: normal case unchanged — unpaid record is still toggled, no-record
     ['01/12/2026 (Session 1/4)'],
     'R1-21: a real-date entry is not marked estimated'
   );
-  // Wiring pin: the payment updater in the lessons domain (saveLessonReport)
-  // marks the label exactly when there is NO matched real lesson for that
-  // session (all 4 sites).
-  const appCtxSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'context', 'domains', 'lessons.ts'), 'utf8');
+  // Wiring pin: the payment updater in AppContext marks the label exactly
+  // when there is NO matched real lesson for that session (all 4 sites).
+  const appCtxSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'context', 'AppContext.tsx'), 'utf8');
   const markedSites = (appCtxSrc.match(/formatPaymentLessonDateLabel\(pastDate, i, bundleSize, !matchedLesson\)/g) || []).length;
   assert.equal(markedSites, 4, 'R1-21: all 4 virtual-date sites mark estimated labels when no lesson matched');
   assert.ok(

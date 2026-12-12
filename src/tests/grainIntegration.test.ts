@@ -958,9 +958,10 @@ async function runGrainIntegrationTests() {
 
   // Case F-P2-15d (source guard): the hardcoded 100 must be gone from the
   // matcher — no already-linked result anywhere may stamp it again.
-  // Since the Grain split (2026-12-11), the implementation lives in
-  // src/services/grain/*.ts; check the split code as one combined source.
-  const grainServiceSrc = ['src/services/grainService.ts', 'src/services/grain/types.ts', 'src/services/grain/storage.ts', 'src/services/grain/api.ts', 'src/services/grain/library.ts', 'src/services/grain/matching.ts', 'src/services/grain/aiNotes.ts'].map((f) => fs.readFileSync(path.resolve(process.cwd(), f), 'utf8')).join('\n');
+  const grainServiceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/grainService.ts'),
+    'utf8'
+  );
   assert.ok(
     !grainServiceSrc.includes('confidenceScore: 100'),
     'grainService must not contain a hardcoded confidenceScore: 100 anywhere'
