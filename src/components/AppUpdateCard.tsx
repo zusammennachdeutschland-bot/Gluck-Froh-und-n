@@ -61,7 +61,6 @@ type Phase =
 export default function AppUpdateCard() {
   const { _t } = useApp();
   const [isNative, setIsNative] = useState(false);
-  const [version, setVersion] = useState('');
   const [build, setBuild] = useState(APP_BUILD_NUMBER);
   const [phase, setPhase] = useState<Phase>('idle');
   const [latest, setLatest] = useState<ApkReleaseInfo | null>(null);
@@ -164,7 +163,6 @@ export default function AppUpdateCard() {
     getRuntimeAppInfo().then((info) => {
       if (!isMounted) return;
       setIsNative(info.isNative);
-      if (info.version) setVersion(info.version);
       if (info.build) setBuild(info.build);
     });
     return () => {
@@ -331,7 +329,7 @@ export default function AppUpdateCard() {
           {_t('تحديث البرنامج', 'Update the App', 'App aktualisieren')}
         </h3>
         <span className="text-[11px] font-mono font-bold text-primary tabular-nums" dir="ltr">
-          v{version || '—'} · Build #{build}
+          Build #{build}
         </span>
       </div>
 
@@ -371,11 +369,11 @@ export default function AppUpdateCard() {
         <div className="space-y-1">
           <p className="text-xs font-bold text-text-main">
             {_t(
-              // X-P2-9: show the APK run number (e.g. 462), NOT the Android
-              // numeric version (e.g. 762 = 300 + 462) — "Build #" means the run.
-              `في نسخة جديدة (Build #${latest.runNumber})${downloadSizeLabel ? ` — حجمها ${downloadSizeLabel}` : ''}.`,
-              `A new version is available (Build #${latest.runNumber})${downloadSizeLabel ? ` — ${downloadSizeLabel}` : ''}.`,
-              `Eine neue Version ist verfügbar (Build #${latest.runNumber})${downloadSizeLabel ? ` — ${downloadSizeLabel}` : ''}.`
+              // One build number everywhere (Abdo 2026-12-12: "خليها رقم
+              // واحد"): Build # is the versionCode number, same as Settings.
+              `في نسخة جديدة (Build #${latest.versionCode})${downloadSizeLabel ? ` — حجمها ${downloadSizeLabel}` : ''}.`,
+              `A new version is available (Build #${latest.versionCode})${downloadSizeLabel ? ` — ${downloadSizeLabel}` : ''}.`,
+              `Eine neue Version ist verfügbar (Build #${latest.versionCode})${downloadSizeLabel ? ` — ${downloadSizeLabel}` : ''}.`
             )}
           </p>
           {downloadCancelledNote && (

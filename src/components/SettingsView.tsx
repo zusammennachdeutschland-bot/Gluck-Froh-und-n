@@ -65,7 +65,7 @@ import { loadZoomUiMeta } from '../services/zoomService';
 import { loadGrainIntegrationMeta } from '../services/grainService';
 import { getPendingHomeworkSyncCount } from '../shared/homeworkStorageSync';
 import { BACK_STEP_EVENT } from '../shared/backNavigation';
-import { APP_VERSION, APP_BUILD_NUMBER, formatAppBuildTimestamp, getRuntimeAppInfo } from '../shared/appVersion';
+import { APP_BUILD_NUMBER, formatAppBuildTimestamp, getRuntimeAppInfo } from '../shared/appVersion';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
 import AppUpdateCard from './AppUpdateCard';
 import { matchesSettingsSearch } from '../utils/settingsSearch';
@@ -346,14 +346,12 @@ export const SettingsView: React.FC = () => {
 
   const [copiedDevPhone, setCopiedDevPhone] = useState(false);
   const [copiedBuildInfo, setCopiedBuildInfo] = useState(false);
-  const [appVersionDisplay, setAppVersionDisplay] = useState(APP_VERSION);
   const [appBuildNumberDisplay, setAppBuildNumberDisplay] = useState(APP_BUILD_NUMBER);
 
   useEffect(() => {
     let isMounted = true;
     getRuntimeAppInfo().then((info) => {
       if (isMounted) {
-        if (info.version) setAppVersionDisplay(info.version);
         if (info.build) setAppBuildNumberDisplay(info.build);
       }
     });
@@ -683,7 +681,7 @@ export const SettingsView: React.FC = () => {
         'Versionsinfos, Setup-Assistent & Entwicklerkontakt'
       ),
       icon: Info,
-      metaText: `v${appVersionDisplay}`,
+      metaText: `Build #${appBuildNumberDisplay}`,
       keywords: 'about version build wizard developer update حول التطبيق إصدار نسخة مطور معالج'
     },
     {
@@ -2060,7 +2058,7 @@ export const SettingsView: React.FC = () => {
                           Glück fröhlich und froh
                         </h1>
                         <span className="text-[11px] font-mono font-bold text-primary tabular-nums" dir="ltr">
-                          v{appVersionDisplay} · Build #{appBuildNumberDisplay}
+                          Build #{appBuildNumberDisplay}
                         </span>
                       </div>
                       <p className="text-xs text-primary font-bold">
@@ -2093,7 +2091,7 @@ export const SettingsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => {
-                        const info = `Glück fröhlich und froh v${appVersionDisplay} (Build #${appBuildNumberDisplay}) • Updated: ${formatAppBuildTimestamp(language)} • Mr. Abdul Rahman`;
+                        const info = `Glück fröhlich und froh (Build #${appBuildNumberDisplay}) • Updated: ${formatAppBuildTimestamp(language)} • Mr. Abdul Rahman`;
                         navigator.clipboard.writeText(info);
                         setCopiedBuildInfo(true);
                         setTimeout(() => setCopiedBuildInfo(false), 2000);

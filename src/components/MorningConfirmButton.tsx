@@ -18,12 +18,10 @@ import {
  * every parent (one merged message per parent contact).
  * Rendered on the Home tab, directly above the day timeline.
  *
- * Colour: the app's own accent (var(--primary)) — same as every other
- * primary button in the program, blue by default, follows the teacher's
- * chosen accent and dark mode.
+ * Colour: hollow/outline in the app's own accent (Abdo 2026-12-12:
+ * smaller, theme-coloured, مفرغ — outlined, not filled blue).
  *
- * Size (Abdo 2026-12-05, screenshot: the 44px button looked way too big
- * next to the compact header row): ICON-ONLY — a single 36px button that
+ * Size (Abdo 2026-12-05, shrunk again 2026-12-12): ICON-ONLY — a single 32px button that
  * lives in the "HEUTIGE LEKTIONEN" card header, top-right
  * (TodaysProgressTimeline renders it there; App.tsx / DesktopDashboard no
  * longer render the old full-width bar). Paper-plane (Send) icon, app accent
@@ -108,12 +106,11 @@ export const MorningConfirmButton: React.FC = () => {
       <button
         type="button"
         onClick={() => setIsOpen(true)}
-        style={{ backgroundColor: 'var(--primary)' }}
-        className="relative w-9 h-9 shrink-0 rounded-xl text-white shadow-md hover:brightness-110 flex items-center justify-center cursor-pointer transition-all active:scale-95"
+        className="relative w-8 h-8 shrink-0 rounded-lg bg-transparent border border-primary text-primary hover:bg-primary-soft flex items-center justify-center cursor-pointer transition-all active:scale-95"
         title={label}
         aria-label={label}
       >
-        <Send className="w-4 h-4 shrink-0" />
+        <Send className="w-3.5 h-3.5 shrink-0" />
         <span className="absolute -top-1 -end-1 min-w-4 h-4 px-0.5 rounded-full bg-red-500 text-white text-[10px] leading-none font-black flex items-center justify-center shadow">
           {remaining}
         </span>

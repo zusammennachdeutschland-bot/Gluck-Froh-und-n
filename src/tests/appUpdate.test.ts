@@ -17,8 +17,9 @@
  *   MainActivity, the Java plugin validates the GitHub URL and uses the
  *   FileProvider install intent, and Settings renders AppUpdateCard in the
  *   About section.
- * - AU-07 (X-P2-9): the update-available message shows the APK run number
- *   (latest.runNumber), never the Android versionCode.
+ * - AU-07 (Abdo 2026-12-12, supersedes X-P2-9): ONE build number
+ *   everywhere — the update-available message shows Build # as the
+ *   versionCode number (latest.versionCode), same as Settings.
  * - AU-08 (X-P2-10): fetchApkAssetSize reads the APK size from the release
  *   metadata (stub fetch) and formatDownloadSize renders it; the card shows
  *   the size + elapsed seconds while downloading. Live progress % and cancel
@@ -285,23 +286,20 @@ async function runAppUpdateTests() {
   assert.ok(cardSrc.includes('installDownloadedApk'), 'card uses the native install');
   console.log('✅ [AU-06] Manifest, MainActivity, plugin, and Settings are wired');
 
-  // AU-07 (X-P2-9): update-available message shows the apk run number, not
-  // the versionCode. runNumber 462 vs versionCode 762 (300 + 462): the user
-  // knows builds by their run number, so "Build #762" is wrong.
-  console.log('Testing [AU-07] update-available message shows the apk run number...');
+  // AU-07 (Abdo 2026-12-12 "خليها رقم واحد", supersedes X-P2-9): one
+  // build number everywhere — Build # is the versionCode number
+  // (e.g. 961), the same number Settings shows; never the apk run
+  // number (661) as a second, conflicting Build #.
+  console.log('Testing [AU-07] update-available message shows the one Build # number...');
   assert.ok(
-    cardSrc.includes('latest.runNumber'),
-    'card must show latest.runNumber in the update-available message'
+    cardSrc.includes('latest.versionCode'),
+    'card must show latest.versionCode as Build # in the update-available message'
   );
   assert.ok(
-    !cardSrc.includes('latest.versionCode'),
-    'card must never display latest.versionCode as "Build #"'
+    !cardSrc.includes('latest.runNumber'),
+    'card must never display latest.runNumber as "Build #"'
   );
-  assert.ok(
-    !cardSrc.includes('versionCode'),
-    'card must not reference versionCode anywhere in its UI'
-  );
-  console.log('✅ [AU-07] Update-available message shows the apk run number, not the versionCode');
+  console.log('✅ [AU-07] Update-available message shows the one Build # number');
 
   // AU-08 (X-P2-10): download size from the release metadata + live
   // download feedback — real progress % bar + Cancel (Java change

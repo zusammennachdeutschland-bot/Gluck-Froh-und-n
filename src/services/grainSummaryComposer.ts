@@ -45,7 +45,7 @@
  * text in the report at all. What he wants instead: the AI finds a
  * TITLE for what was explained in the lesson, in German, and offers
  * several short German title options to choose from. So the same single
- * Gemini call now also returns `titlesDe` — 5 short German titles for
+ * Gemini call now also returns `titlesDe` — 8 short German titles for
  * what was taught (from the lecture material only, no homework inside
  * any title). The picker shows them as tap options; tapping one writes
  * ONLY that German title into "Behandelter Stoff" — no long text, no
@@ -123,18 +123,21 @@ export type LectureSummaryGenerateText = (prompt: string) => Promise<string>;
 
 const MAX_TITLE_CHARS = 80;
 const MAX_EXPLAINED_CHARS = 600;
-/** German title options for "Behandelter Stoff": 3–6 titles, 2–8 words each. */
+/** German title options for "Behandelter Stoff": 3–8 titles, 2–8 words each. */
 const MIN_TITLE_OPTIONS = 3;
-const MAX_TITLE_OPTIONS = 6;
+const MAX_TITLE_OPTIONS = 8;
 const MAX_TITLE_OPTION_WORDS = 8;
 const TITLE_OPTION_HOMEWORK_WORDS = ['hausaufgabe', 'homework', 'واجب', 'aufgabe:'];
 /**
- * Arabic homework options for "Nächste Hausaufgabe": 1–4 options, each
- * one specific homework actually assigned in the lecture, max 150 chars.
- * A lecture usually assigns one homework — several options only when the
- * lecture assigned several distinct ones.
+ * Arabic homework options for "Nächste Hausaufgabe": 1–8 options in
+ * Egyptian Arabic (Abdo 2026-12-12: homework is written in Egyptian
+ * Arabic, and he wants as many options as the title picker), each one
+ * specific homework actually assigned in the lecture, max 150 chars.
+ * When the lecture assigned one homework, the extra options are
+ * phrasing variants of that SAME homework — never a different,
+ * invented one. When it assigned several, each one is covered.
  */
-const MAX_HOMEWORK_OPTIONS = 4;
+const MAX_HOMEWORK_OPTIONS = 8;
 const MAX_HOMEWORK_OPTION_CHARS = 150;
 /** "No homework" statements the model might put in the options list — a
  *  non-homework line must never become a tappable homework option. */
@@ -212,11 +215,11 @@ export function buildLectureSummaryPrompt(input: LectureSummaryInput): string {
     'أنت مساعد معلم لغة ألمانية. أمامك محاضرة ألمانية كاملة من Grain: ملخصها، ونصّها الكامل، وأقسامها.',
     'اكتب ملخصاً قصيراً بالعربية مما شُرح فعلاً في المحاضرة — من المادة التالية فقط، لا تضف أي مثال أو رقم أو درجة أو تفصيلة غير مذكورة فيها.',
     'أخرج JSON فقط بهذا الشكل بالضبط، بدون أي نص خارجه:',
-    '{"title": "عنوان قصير للحصة (80 حرفاً كحد أقصى، بالعربية أو الألمانية)", "explainedAr": "جملتان أو ثلاث جمل قصيرة بالعربية تشرح ما تم شرحه في الحصة", "homeworkOptionsAr": ["خيارات قصيرة بالعربية للواجب الذي ذُكر فعلاً في المحاضرة — كل خيار واجب واحد محدد (مثال: «حل تمارين صفحة 12») — وإذا لم يُذكر واجب ضع []"], "titlesDe": ["5 عناوين قصيرة بالألمانية لما شُرح في الحصة، كل عنوان من كلمتين إلى 8 كلمات، مختلفة عن بعضها، محددة بمحتوى الحصة فعلاً"]}',
+    '{"title": "عنوان قصير للحصة (80 حرفاً كحد أقصى، بالعربية أو الألمانية)", "explainedAr": "جملتان أو ثلاث جمل قصيرة بالعربية تشرح ما تم شرحه في الحصة", "homeworkOptionsAr": ["حتى 8 خيارات قصيرة بالعربية المصرية للواجب الذي ذُكر فعلاً في المحاضرة — كل خيار واجب واحد محدد (مثال: «حلّ تمارين صفحة 12») — وإذا لم يُذكر واجب ضع []"], "titlesDe": ["8 عناوين قصيرة بالألمانية لما شُرح في الحصة، كل عنوان من كلمتين إلى 8 كلمات، مختلفة عن بعضها، محددة بمحتوى الحصة فعلاً"]}',
     'قواعد صارمة:',
     '- استخدم فقط ما ورد في المحاضرة أدناه. لا تخترع أمثلة أو كلمات أو قواعد أو أرقاماً.',
-    '- عناوين titlesDe: بالألمانية فقط، قصيرة (2–8 كلمات لكل عنوان)، كل عنوان يسمّي ما شُرح فعلاً في الحصة — موضوع الدرس أو القاعدة أو المهارة — بدون ذكر الواجب أو كلمة Hausaufgabe أو أسماء الطلاب، وبدون جمل كاملة. مثال: "Die Schulfächer und die Verben".',
-    '- الواجب (homeworkOptionsAr): كل خيار واجب واحد محدد ذُكر صراحةً في المحاضرة (Hausaufgabe / homework / واجب / حل صفحة …) — جملة قصيرة واحدة بالعربية لكل واجب. إذا ذُكر أكثر من واجب، ضع كل واحد في خيار مستقل. إذا لم يُذكر أي واجب، ضع [] — لا تقترح واجباً من عندك أبداً.',
+    '- عناوين titlesDe: 8 عناوين بالألمانية فقط، قصيرة (2–8 كلمات لكل عنوان)، كل عنوان يسمّي ما شُرح فعلاً في الحصة — موضوع الدرس أو المهارة — بدون ذكر الواجب أو كلمة Hausaufgabe أو أسماء الطلاب، وبدون جمل كاملة. مثال: "Die Schulfächer und die Verben". موضوع قواعد (Grammatik) لا يظهر في أي عنوان إلا إذا كانت الحصة نفسها حصة قواعد فعلاً وذُكرت القاعدة صراحةً في المحاضرة — لا تستنتج قاعدة من كلمات عادية وردت في الدرس.',
+    '- الواجب (homeworkOptionsAr): حتى 8 خيارات، مكتوبة بالعربية المصرية (العامية المصرية زي ما المعلم بيكلم أولياء الأمور — مثال: «حلّ تمارين صفحة 12 واكتب الكلمات الجديدة 3 مرات»)، مش بالفصحى. كل خيار واجب واحد محدد ذُكر صراحةً في المحاضرة (Hausaufgabe / homework / واجب / حل صفحة …) في جملة قصيرة واحدة. إذا ذُكر أكثر من واجب، غطّي كل واحد فيهم. وإذا ذُكر واجب واحد بس، ادّي كذا صياغة مختلفة لنفس الواجب ده — من غير ما تخترع واجب تاني. إذا لم يُذكر أي واجب، ضع [] — لا تقترح واجباً من عندك أبداً.',
     '- إذا كانت المادة ضعيفة جداً ولا تكفي لجملتين، اكتب جملة واحدة صادقة بما هو موجود فقط.',
     `- ${buildParticipantInstruction(input.participants || [])}`,
     '--- المحاضرة ---',
@@ -272,7 +275,7 @@ function parseLectureSummaryJson(raw: string): GrainComposedSummary | null {
 /**
  * Validate the AI's German title options for "Behandelter Stoff"
  * (Abdo 2026-12-11: short German titles to choose from, nothing else
- * in the report field). Returns 3–6 distinct titles, or [] when the
+ * in the report field). Returns 3–8 distinct titles, or [] when the
  * model returned nothing usable — never a synthesised fallback. A title
  * is rejected when it is too short/long, has too many words, mentions
  * homework, or duplicates another option.
@@ -402,7 +405,7 @@ export function applyLectureTitleToReport(
  * Validate the AI's Arabic homework options for "Nächste Hausaufgabe"
  * (Abdo 2026-12-11 19:40 EET): short Arabic options, one per homework
  * actually assigned in the lecture, in the same style as the German
- * title options. Returns 1–4 distinct options, or [] when the lecture
+ * title options. Returns 1–8 distinct options, or [] when the lecture
  * assigned no homework or the model returned nothing usable — never a
  * synthesised fallback. An option is rejected when it is too short/long,
  * says "no homework", or duplicates another option. A single string is
@@ -443,6 +446,39 @@ export function applyLectureHomeworkToReport(
     homework: next,
     homeworkChanged: next !== (currentHomework || '')
   };
+}
+
+/**
+ * Multi-select combine (Abdo 2026-12-12): he can pick MORE THAN ONE
+ * title and MORE THAN ONE homework option. The selected items combine
+ * into the report field in the order they are listed in the picker
+ * (option order, not tap order — deterministic, and re-toggling an
+ * item never reshuffles the field). German titles join with ' + ';
+ * Egyptian-Arabic homework items join with '؛ '. An empty selection
+ * combines to '' (deselecting everything clears what the picker put
+ * in the field; manual typing afterwards is untouched until the next
+ * toggle, same replace rule as the single-tap apply above).
+ */
+export function combineLectureTitleSelection(
+  options: string[],
+  selected: string[]
+): string {
+  const chosen = new Set((selected || []).map((s) => cleanSentence(s)));
+  return (options || [])
+    .map((o) => cleanSentence(o))
+    .filter((o) => o && chosen.has(o))
+    .join(' + ');
+}
+
+export function combineLectureHomeworkSelection(
+  options: string[],
+  selected: string[]
+): string {
+  const chosen = new Set((selected || []).map((s) => cleanSentence(s)));
+  return (options || [])
+    .map((o) => cleanSentence(o))
+    .filter((o) => o && chosen.has(o))
+    .join('؛ ');
 }
 
 // ---------------------------------------------------------------------------

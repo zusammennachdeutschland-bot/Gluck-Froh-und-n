@@ -481,46 +481,46 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsAddStudentModalOpen(true)}
-            className="p-2.5 bg-primary hover:bg-primary-hover active:scale-95 text-white rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0"
+            className="p-2.5 bg-primary hover:bg-primary-hover active:scale-95 text-primary-fg rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0"
             title={_t('إضافة طالب جديد', 'Add New Student', 'Neuen Schüler hinzufügen')}
             aria-label={_t('إضافة طالب جديد', 'Add New Student', 'Neuen Schüler hinzufügen')}
           >
-            <UserPlus className="w-4 h-4 shrink-0 text-white" />
+            <UserPlus className="w-4 h-4 shrink-0" />
           </button>
 
           {/* 2. Add Group (Unified Theme) */}
           <button
             type="button"
             onClick={() => setIsAddGroupModalOpen(true)}
-            className="p-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('إضافة مجموعة جديدة', 'Add New Group', 'Neue Gruppe hinzufügen')}
             aria-label={_t('إضافة مجموعة جديدة', 'Add New Group', 'Neue Gruppe hinzufügen')}
           >
-            <Plus className="w-4 h-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+            <Plus className="w-4 h-4 shrink-0 text-primary" />
           </button>
 
           {/* 3. AI Import (Unified Theme) */}
           <button
             type="button"
             onClick={() => setIsAiImportModalOpen(true)}
-            className="p-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('استيراد طلاب المجموعة بالذكاء الاصطناعي', 'AI Group Import', 'KI-Gruppenimport')}
             aria-label={_t('استيراد طلاب المجموعة بالذكاء الاصطناعي', 'AI Group Import', 'KI-Gruppenimport')}
           >
-            <Bot className="w-4 h-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+            <Bot className="w-4 h-4 shrink-0 text-primary" />
           </button>
 
           {/* 4. Gender Assign (Unified Theme) */}
           <button
             type="button"
             onClick={() => setIsGenderAssignModalOpen(true)}
-            className="p-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0 relative"
+            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0 relative"
             title={_t('تحديد جنس الطلاب (ولد / بنت)', 'Assign Student Gender', 'Geschlecht zuweisen')}
             aria-label={_t('تحديد جنس الطلاب (ولد / بنت)', 'Assign Student Gender', 'Geschlecht zuweisen')}
           >
-            <UserCheck className="w-4 h-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+            <UserCheck className="w-4 h-4 shrink-0 text-primary" />
             {unassignedGenderCount > 0 && (
-              <span className="absolute -top-1 -right-1 px-1.5 py-0.2 bg-indigo-600 text-white text-[9px] font-black rounded-full leading-none shadow-xs">
+              <span className="absolute -top-1 -right-1 px-1.5 py-0.2 bg-primary text-primary-fg text-[9px] font-black rounded-full leading-none shadow-xs">
                 {unassignedGenderCount}
               </span>
             )}
@@ -530,66 +530,66 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsStudentPhoneSyncModalOpen(true)}
-            className="p-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('إضافة أو تعديل أرقام هواتف الطلاب والربط بجهات الاتصال', 'Student Phones & Contacts', 'Schüler-Telefon & Kontakte')}
             aria-label={_t('إضافة أو تعديل أرقام هواتف الطلاب والربط بجهات الاتصال', 'Student Phones & Contacts', 'Schüler-Telefon & Kontakte')}
           >
-            <Smartphone className="w-4 h-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+            <Smartphone className="w-4 h-4 shrink-0 text-primary" />
           </button>
 
           {/* 6. Contacts Cleanup (Unified Theme) */}
           <button
             type="button"
             onClick={() => setIsContactsModalOpen(true)}
-            className="p-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('توحيد صيغ أسماء الاتصال بحافظة الهاتف', 'Contacts Cleanup', 'Kontakte vereinheitlichen')}
             aria-label={_t('توحيد صيغ أسماء الاتصال بحافظة الهاتف', 'Contacts Cleanup', 'Kontakte vereinheitlichen')}
           >
-            <Sparkles className="w-4 h-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+            <Sparkles className="w-4 h-4 shrink-0 text-primary" />
           </button>
 
           {/* 6.5. WhatsApp Dispatch Queue */}
           <button
             type="button"
             onClick={() => setIsWhatsAppQueueOpen(true)}
-            className="p-2.5 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 active:scale-95 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('طابور إرسال رسائل وتقارير الواتساب', 'WhatsApp Dispatch Queue', 'WhatsApp-Warteschlange')}
             aria-label={_t('طابور إرسال رسائل وتقارير الواتساب', 'WhatsApp Dispatch Queue', 'WhatsApp-Warteschlange')}
           >
-            <Flame className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <Flame className="w-4 h-4 shrink-0 text-primary" />
           </button>
 
           {/* 7. Certificates (Unified Theme) */}
           <button
             type="button"
             onClick={() => setIsBulkCertificatesModalOpen(true)}
-            className="p-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('إصدار شهادات التقدير والتفوق للطلاب', 'Issue Certificates', 'Zertifikate ausstellen')}
             aria-label={_t('إصدار شهادات التقدير والتفوق للطلاب', 'Issue Certificates', 'Zertifikate ausstellen')}
           >
-            <Award className="w-4 h-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+            <Award className="w-4 h-4 shrink-0 text-primary" />
           </button>
 
           {/* 8. Group Analytics & Reports (Unified Theme) */}
           <button
             type="button"
             onClick={() => setIsGroupAnalyticsModalOpen(true)}
-            className="p-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('إحصائيات وتقارير المجموعات', 'Group Analytics & Reports', 'Gruppenstatistiken')}
             aria-label={_t('إحصائيات وتقارير المجموعات', 'Group Analytics & Reports', 'Gruppenstatistiken')}
           >
-            <BarChart3 className="w-4 h-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+            <BarChart3 className="w-4 h-4 shrink-0 text-primary" />
           </button>
 
           {/* 9. Random Student Picker Roulette (Unified Theme) */}
           <button
             type="button"
             onClick={() => setIsRandomPickerModalOpen(true)}
-            className="p-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('عجلة اختيار طالب عشوائي للحصة', 'Random Student Picker', 'Zufällige Schülerauswahl')}
             aria-label={_t('عجلة اختيار طالب عشوائي للحصة', 'Random Student Picker', 'Zufällige Schülerauswahl')}
           >
-            <Dices className="w-4 h-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+            <Dices className="w-4 h-4 shrink-0 text-primary" />
           </button>
         </div>
       </div>

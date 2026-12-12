@@ -16,6 +16,10 @@ import {
   isDraftSummaryReady
 } from '../services/grainService';
 import type { LectureStudentEvaluation } from '../services/grainSummaryComposer';
+import {
+  combineLectureTitleSelection,
+  combineLectureHomeworkSelection
+} from '../services/grainSummaryComposer';
 
 /**
  * Trusted-match lookup for the report picker (2026-12-10): besides an
@@ -155,14 +159,14 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   const [status, setStatus] = useState<'loading' | 'ready' | 'error' | 'no-recording' | 'not-connected' | 'waiting' | 'summary-not-ready'>('loading');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [draft, setDraft] = useState<GrainEducationalDraft | null>(null);
-  // Key of the German title already applied to this report
-  // ("{recordingId}:{generatedAt}:{title}") — re-tapping the same title
-  // is a no-op; a fresh draft (new recording/summary) gets a fresh key.
-  const [appliedTitleKey, setAppliedTitleKey] = useState<string | null>(null);
-  // Key of the homework option already applied to this report
-  // ("{recordingId}:{generatedAt}:{homework}") — same no-op rule as
-  // the title key above.
-  const [appliedHomeworkKey, setAppliedHomeworkKey] = useState<string | null>(null);
+  // Multi-select (Abdo 2026-12-12): he can pick MORE THAN ONE title
+  // and MORE THAN ONE homework option; the selected items combine
+  // into the report field in option order. Selections are keyed to
+  // the draft ("{recordingId}:{generatedAt}") — a fresh draft starts
+  // with an empty selection.
+  const [selectedTitles, setSelectedTitles] = useState<string[]>([]);
+  const [selectedHomework, setSelectedHomework] = useState<string[]>([]);
+  const selectionDraftKeyRef = useRef<string | null>(null);
   // True once the draft retry gave up after ~30 min, so the "not ready yet"
   // message stops promising another automatic retry.
   const [summaryRetryDone, setSummaryRetryDone] = useState(false);
@@ -416,42 +420,44 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedLesson.id]);
 
-  // German title picker (Abdo 2026-12-11 17:02 EET): tapping a title
-  // option writes ONLY that short German title into "Behandelter Stoff"
-  // — no long summary text, no homework line, homework field untouched.
-  // Re-tapping the same title is a no-op. Nothing is ever applied
-  // without this tap.
+  // German title picker (Abdo 2026-12-11 17:02 EET; multi-select
+  // 2026-12-12): tapping title options toggles them; the selected
+  // titles combine (option order, ' + ') into "Behandelter Stoff" —
+  // no long summary text, no homework line, homework field untouched.
+  // Nothing is ever applied without a tap.
   const composed = draft?.composedSummary ?? null;
   const composedKey = composed && draft ? `${draft.recordingId}:${draft.generatedAt}` : null;
   const titleOptions = draft?.lectureTitleOptionsDe ?? [];
-  const handleApplyLectureTitle = (title: string) => {
+  const homeworkOptions = draft?.lectureHomeworkOptionsAr ?? [];
+  // A fresh draft (new recording/summary) starts with empty selections.
+  if (selectionDraftKeyRef.current !== composedKey) {
+    selectionDraftKeyRef.current = composedKey;
+    if (selectedTitles.length > 0) setSelectedTitles([]);
+    if (selectedHomework.length > 0) setSelectedHomework([]);
+  }
+  const handleToggleLectureTitle = (title: string) => {
     if (!composedKey || !onApplyLectureTitle) return;
-    const key = `${composedKey}:${title}`;
-    if (appliedTitleKey === key) return;
-    onApplyLectureTitle(title);
-    setAppliedTitleKey(key);
-    if (triggerToast) {
-      triggerToast(_t('تم وضع العنوان في التقرير ✓', 'Title added to the report ✓'));
-    }
+    const next = selectedTitles.includes(title)
+      ? selectedTitles.filter((t) => t !== title)
+      : [...selectedTitles, title];
+    setSelectedTitles(next);
+    onApplyLectureTitle(combineLectureTitleSelection(titleOptions, next));
   };
 
-  // Homework picker (Abdo 2026-12-11 19:40 EET): tapping a homework
-  // option writes ONLY that short Arabic homework into "Nächste
-  // Hausaufgabe" — no long summary text, no invented homework, the
-  // explanation field untouched. Re-tapping the same option is a no-op.
-  // Nothing is ever applied without this tap. When the lecture assigned
-  // no homework there are no options at all — the honest line below
-  // says so and the field stays exactly as it was.
-  const homeworkOptions = draft?.lectureHomeworkOptionsAr ?? [];
-  const handleApplyLectureHomework = (homework: string) => {
+  // Homework picker (Abdo 2026-12-11 19:40 EET; multi-select
+  // 2026-12-12): tapping homework options toggles them; the selected
+  // items combine (option order, '؛ ') into "Nächste Hausaufgabe" —
+  // no long summary text, no invented homework, the explanation field
+  // untouched. When the lecture assigned no homework there are no
+  // options at all — the honest line below says so and the field
+  // stays exactly as it was.
+  const handleToggleLectureHomework = (homework: string) => {
     if (!composedKey || !onApplyLectureHomework) return;
-    const key = `${composedKey}:${homework}`;
-    if (appliedHomeworkKey === key) return;
-    onApplyLectureHomework(homework);
-    setAppliedHomeworkKey(key);
-    if (triggerToast) {
-      triggerToast(_t('تم وضع الواجب في التقرير ✓', 'Homework added to the report ✓'));
-    }
+    const next = selectedHomework.includes(homework)
+      ? selectedHomework.filter((h) => h !== homework)
+      : [...selectedHomework, homework];
+    setSelectedHomework(next);
+    onApplyLectureHomework(combineLectureHomeworkSelection(homeworkOptions, next));
   };
 
   return (
@@ -534,17 +540,17 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
           {onApplyLectureTitle && titleOptions.length > 0 && (
             <div className="space-y-1">
               <p className="text-[11px] font-black text-emerald-700 dark:text-emerald-300">
-                {_t('عنوان ما تم شرحه — اختر واحداً:', 'Title for what was explained — pick one:', 'Titel des behandelten Stoffs — einen auswählen:')}
+                {_t('عنوان ما تم شرحه — اختر واحداً أو أكثر:', 'Title for what was explained — pick one or more:', 'Titel des behandelten Stoffs — einen oder mehrere auswählen:')}
               </p>
               {titleOptions.map((title) => {
-                const applied = composedKey !== null && appliedTitleKey === `${composedKey}:${title}`;
+                const applied = selectedTitles.includes(title);
                 return (
                   <button
                     key={title}
                     type="button"
-                    onClick={() => handleApplyLectureTitle(title)}
-                    disabled={applied}
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-emerald-500/40 text-text-main text-[11px] font-bold transition-all cursor-pointer disabled:opacity-60 flex items-center justify-start gap-1.5 text-left"
+                    onClick={() => handleToggleLectureTitle(title)}
+                    aria-pressed={applied}
+                    className={`w-full px-2.5 py-1.5 rounded-lg border text-text-main text-[11px] font-bold transition-all cursor-pointer flex items-center justify-start gap-1.5 text-left ${applied ? 'bg-emerald-500/15 border-emerald-500' : 'bg-surface hover:bg-surface-hover border-emerald-500/40'}`}
                   >
                     {applied ? (
                       <Check className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
@@ -565,18 +571,18 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
           {onApplyLectureHomework && (
             <div className="space-y-1">
               <p className="text-[11px] font-black text-emerald-700 dark:text-emerald-300">
-                {_t('الواجب التالي — اختر واحداً:', 'Next homework — pick one:', 'Nächste Hausaufgabe — eine auswählen:')}
+                {_t('الواجب التالي — اختر واحداً أو أكثر:', 'Next homework — pick one or more:', 'Nächste Hausaufgabe — eine oder mehrere auswählen:')}
               </p>
               {homeworkOptions.length > 0 ? (
                 homeworkOptions.map((homework) => {
-                  const applied = composedKey !== null && appliedHomeworkKey === `${composedKey}:${homework}`;
+                  const applied = selectedHomework.includes(homework);
                   return (
                     <button
                       key={homework}
                       type="button"
-                      onClick={() => handleApplyLectureHomework(homework)}
-                      disabled={applied}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-emerald-500/40 text-text-main text-[11px] font-bold transition-all cursor-pointer disabled:opacity-60 flex items-center justify-start gap-1.5 text-left"
+                      onClick={() => handleToggleLectureHomework(homework)}
+                        aria-pressed={applied}
+                    className={`w-full px-2.5 py-1.5 rounded-lg border text-text-main text-[11px] font-bold transition-all cursor-pointer flex items-center justify-start gap-1.5 text-left ${applied ? 'bg-emerald-500/15 border-emerald-500' : 'bg-surface hover:bg-surface-hover border-emerald-500/40'}`}
                     >
                       {applied ? (
                         <Check className="w-3.5 h-3.5 shrink-0 text-emerald-600" />

@@ -157,14 +157,14 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
         <div data-sheet-handle className="w-12 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-2.5 mb-1 sm:hidden shrink-0" />
         
         {/* Header */}
-        <div className="bg-gradient-to-r from-primary to-primary-hover px-3.5 py-2.5 sm:p-4 text-white flex items-center justify-between">
+        <div className="bg-surface-hover/30 border-b border-surface-border px-3.5 py-2.5 sm:p-4 text-text-main flex items-center justify-between">
           <div className="flex items-center gap-2 sm:gap-2.5">
-            <div className="p-1.5 sm:p-2 bg-surface/20 rounded-lg sm:rounded-xl shrink-0">
-              <Users className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
+            <div className="p-1.5 sm:p-2 bg-primary-soft rounded-lg sm:rounded-xl shrink-0">
+              <Users className="w-4 h-4 sm:w-5 sm:h-5 text-primary" />
             </div>
             <h2 className="text-xs sm:text-sm font-black">{t('add_group_title')}</h2>
           </div>
-          <button onClick={onClose} className="p-1 hover:bg-surface/20 rounded-full transition-colors cursor-pointer">
+          <button onClick={onClose} className="p-1 hover:bg-surface-hover rounded-full transition-colors cursor-pointer">
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         </div>

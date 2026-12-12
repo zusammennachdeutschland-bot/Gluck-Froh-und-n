@@ -35,23 +35,27 @@ export const AppUpdateBanner: React.FC = () => {
     setPendingUpdateAlert(null);
   };
 
+  // Simple card, short line, theme colours (Abdo 2026-12-12: the yellow
+  // banner was ugly — "شكلها أصفر وحش" — and he wants it a simple card
+  // without much text, "كارت بسيط من غير رغي كتير"). One build number
+  // everywhere: Build # is the versionCode number, same as Settings.
   return (
     <div
-      className="flex items-center gap-2 rounded-2xl border border-amber-300/70 bg-amber-50 dark:bg-amber-500/10 dark:border-amber-500/40 px-3 py-2.5 shadow-sm"
+      className="flex items-center gap-2 rounded-xl border border-primary-border bg-primary-soft px-3 py-2"
       role="status"
     >
-      <Download className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-      <p className="flex-1 min-w-0 text-xs font-bold text-amber-800 dark:text-amber-200 leading-snug">
+      <Download className="w-4 h-4 text-primary shrink-0" />
+      <p className="flex-1 min-w-0 text-xs font-bold text-text-main leading-snug">
         {_t(
-          `في نسخة جديدة من البرنامج (Build #${pending.runNumber}) — حدّث من الإعدادات.`,
-          `A new version of the app is available (Build #${pending.runNumber}) — update from Settings.`,
-          `Eine neue Version der App ist verfügbar (Build #${pending.runNumber}) — bitte in den Einstellungen aktualisieren.`
+          `في تحديث جديد (Build #${pending.versionCode})`,
+          `Update available (Build #${pending.versionCode})`,
+          `Update verfügbar (Build #${pending.versionCode})`
         )}
       </p>
       <button
         type="button"
         onClick={handleUpdate}
-        className="shrink-0 min-h-[44px] px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+        className="shrink-0 min-h-[44px] px-3 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
       >
         <Download className="w-3.5 h-3.5" />
         <span>{_t('تحديث', 'Update', 'Aktualisieren')}</span>
@@ -61,7 +65,7 @@ export const AppUpdateBanner: React.FC = () => {
         onClick={handleDismiss}
         aria-label={_t('لاحقاً', 'Later', 'Später')}
         title={_t('لاحقاً', 'Later', 'Später')}
-        className="shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 transition-all cursor-pointer"
+        className="shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover transition-all cursor-pointer"
       >
         <X className="w-4 h-4" />
       </button>

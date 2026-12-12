@@ -106,9 +106,13 @@ function read(p: string): string {
     modal.includes("shareCardForSend('group', groupText, undefined, effectiveGroupLink"),
     'group card share receives the invite link'
   );
+  // Superseded 2026-12-12 (Abdo: the image share still opened the
+  // chat picker): with a saved link the send now opens the invite
+  // link directly with NO image share — see
+  // groupSendDirectOpen20261212.test.ts.
   assert.ok(
-    modal.includes('const groupOpenUrl = effectiveGroupLink'),
-    'group text step opens the invite link directly when saved'
+    modal.includes("groupReportSendPlan(effectiveGroupLink) === 'direct-open'"),
+    'group send opens the invite link directly when saved'
   );
   assert.ok(
     !modal.includes("if (groupWhatsAppLink) {"),

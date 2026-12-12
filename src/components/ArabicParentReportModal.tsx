@@ -18,7 +18,7 @@ import { ReportLanguageToggle } from './ReportLanguageToggle';
 import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
 import { recordStudentReportDispatched, isStudentReportDispatched } from '../utils/whatsappQueueUtils';
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
-import { accompanyReportSend, resolveGroupInviteLink, shareLessonReportCard } from '../utils/reportCardShare';
+import { accompanyReportSend, groupReportSendPlan, resolveGroupInviteLink, shareLessonReportCard } from '../utils/reportCardShare';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
 import { insertParentPortalLinkLineAtStudentData, buildParentPortalLinkForStudent, createParentPortalToken, PARENT_PORTAL_TOKEN_MAP_KEY, refreshLocalParentPortalTokensFromFirestore } from '../shared/parentPortalService';
 import { buildParentPortalLink, getFamilyStudentIds, type ParentPortalTokenDoc } from '../shared/parentPortalToken';
@@ -2116,7 +2116,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
   const [isSharingCard, setIsSharingCard] = useState(false);
   // Card for a send target: group report = group card (no per-student
   // evaluation); parent/student = that student's own card only.
-  const shareCardForSend = (target: 'parent' | 'group' | 'student', captionText?: string, recipientPhone?: string, groupInviteLink?: string) =>
+  const shareCardForSend = (target: 'parent' | 'group' | 'student', captionText?: string, recipientPhone?: string, groupInviteLink?: string, saveOnly?: boolean) =>
     shareLessonReportCard({
       lesson,
       group: associatedGroup,
@@ -2129,13 +2129,19 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       localReport,
       recipientPhone,
       captionText,
-      groupInviteLink
+      groupInviteLink,
+      saveOnly
     });
   const handleShareReportCard = async () => {
     if (isSharingCard) return;
     setIsSharingCard(true);
     try {
-      const outcome = await shareCardForSend(activeTab === 'bulk' ? 'group' : 'parent');
+      const outcome = await shareCardForSend(
+        activeTab === 'bulk' ? 'group' : 'parent',
+        undefined,
+        undefined,
+        activeTab === 'bulk' ? effectiveGroupWhatsAppLink || undefined : undefined
+      );
       if (outcome === 'failed') {
         await Toast.show({ text: 'تعذّر إنشاء صورة التقرير — التقرير النصي كما هو.', duration: 'long' }).catch(() => {});
       }
@@ -2410,20 +2416,37 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       }
 
       // Group chat opens DIRECTLY through its invite link (Abdo
-      // 2026-12-11: the send made him search for the group). The link
-      // is the only address that names a group chat — a group has no
-      // phone, so wa.me can never deep-link it. The image share runs
-      // first (foreground) and is routed to the WhatsApp app that
-      // handles this link; the text step then opens the group itself.
-      // Only when NO link is saved at all does the send fall back to
-      // wa.me with no phone (WhatsApp contact picker) — and the modal
-      // now offers pasting the link once, so that fallback is a
-      // one-time state, not the permanent behaviour.
+      // 2026-12-11: the send made him search for the group; again
+      // 2026-12-12: "بيفتح واتس و بيقولي اختار إنت الجروب").
+      // The link is the only address that names a group chat — a
+      // group has no phone, so wa.me can never deep-link it, and an
+      // image ACTION_SEND cannot name it either: WhatsApp always
+      // answered the card-image share with its chat picker, and when
+      // the report fit the caption that picker WAS the whole send.
+      // So with a saved link there is NO image share at all: the
+      // card PNG is saved to the phone, the report text is already
+      // on the clipboard (copied above), and the invite link opens
+      // the group itself — he pastes the text in the open chat and
+      // can attach the saved card from the gallery. Only a group
+      // with NO saved link keeps the image-picker flow (nothing can
+      // name its chat), and the modal offers pasting the link once
+      // so that state is one-time, not permanent.
       const effectiveGroupLink = effectiveGroupWhatsAppLink;
-      const groupOpenUrl = effectiveGroupLink
-        ? effectiveGroupLink
-        : buildWhatsAppUrl('', groupText);
-      await accompanyReportSend(() => shareCardForSend('group', groupText, undefined, effectiveGroupLink || undefined), () => window.open(groupOpenUrl, '_blank'));
+      if (groupReportSendPlan(effectiveGroupLink) === 'direct-open') {
+        await shareCardForSend('group', groupText, undefined, effectiveGroupLink, true).catch(() => 'failed' as const);
+        await Toast.show({
+          text: _t(
+            'هيتفتح الجروب على طول — التقرير منسوخ، الصقه في الشات. صورة الكارت اتحفظت على الموبايل لو عايز ترفقها.',
+            'Opening the group directly — the report is copied, paste it in the chat. The card image was saved to the phone if you want to attach it.',
+            'Die Gruppe wird direkt geöffnet — der Bericht ist kopiert, einfach im Chat einfügen. Das Kartenbild wurde auf dem Handy gespeichert.'
+          ),
+          duration: 'long'
+        }).catch(() => {});
+        window.open(effectiveGroupLink, '_blank');
+      } else {
+        const groupOpenUrl = buildWhatsAppUrl('', groupText);
+        await accompanyReportSend(() => shareCardForSend('group', groupText, undefined, effectiveGroupLink || undefined), () => window.open(groupOpenUrl, '_blank'));
+      }
       setPendingSendConfirms((prev) => ({
         ...prev,
         group: {
@@ -3459,7 +3482,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                     and every group send opens the chat directly. */}
                 {effectiveGroupWhatsAppLink ? (
                   <div className="mt-2 flex items-center gap-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300/60 dark:border-emerald-700/60 rounded-xl px-2.5 py-2">
-                    <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-200 shrink-0">🔗 {_t('رابط الجروب محفوظ — الإرسال هيفتح الجروب على طول', 'Group link saved — sends open the group directly', 'Gruppen-Link gespeichert — Senden öffnet die Gruppe direkt')}</span>
+                    <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-200 shrink-0">🔗 {_t('رابط الجروب محفوظ — الإرسال هيفتح الجروب على طول والتقرير منسوخ للصق', 'Group link saved — sending opens the group directly with the report copied to paste', 'Gruppen-Link gespeichert — Senden öffnet die Gruppe direkt, Bericht kopiert zum Einfügen')}</span>
                     <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 truncate flex-1" dir="ltr" title={effectiveGroupWhatsAppLink}>{effectiveGroupWhatsAppLink}</span>
                     <button
                       type="button"

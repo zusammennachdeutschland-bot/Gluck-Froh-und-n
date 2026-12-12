@@ -439,6 +439,14 @@
   box-shadow: 0 0 16px -2px var(--primary-glow, rgba(59, 130, 246, 0.45));
 }
 
+/* Dark white/black accents set --primary to #ffffff: a white glow on
+   every primary button reads as a solid white blob (Abdo dark-mode
+   screenshots 2026-12-12). No glow for those accents. */
+.amoled.accent-white .bg-primary,
+.amoled.accent-black .bg-primary {
+  box-shadow: none;
+}
+
 
 
 /* Design Token System v2 */

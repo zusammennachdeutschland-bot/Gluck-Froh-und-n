@@ -437,12 +437,12 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                   توحيد جهات الاتصال
                 </span>
                 {isAndroid ? (
-                  <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 rounded-md shrink-0">
+                  <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold text-primary bg-primary-soft border border-primary-border px-2 py-0.5 rounded-md shrink-0">
                     <Smartphone className="w-3 h-3" />
                     Android & Google
                   </span>
                 ) : (
-                  <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold text-blue-600 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 px-2 py-0.5 rounded-md shrink-0">
+                  <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold text-primary bg-primary-soft border border-primary-border px-2 py-0.5 rounded-md shrink-0">
                     <Info className="w-3 h-3" />
                     Web / Chrome
                   </span>

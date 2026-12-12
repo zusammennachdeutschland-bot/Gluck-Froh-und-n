@@ -437,9 +437,14 @@ export async function runGrainFreeSummaryComposerTests(): Promise<{
         'حل صفحة 2',
         'حل صفحة 3',
         'حل صفحة 4',
-        'حل صفحة 5'
-      ]).length === 4,
-      'Homework options are capped at 4'
+        'حل صفحة 5',
+        'حل صفحة 6',
+        'حل صفحة 7',
+        'حل صفحة 8',
+        'حل صفحة 9',
+        'حل صفحة 10'
+      ]).length === 8,
+      'Homework options are capped at 8 (Abdo 2026-12-12)'
     );
     // A single string (not an array) is one option.
     assert(
@@ -726,12 +731,12 @@ export async function runGrainFreeSummaryComposerTests(): Promise<{
     const picker = read('src/components/GrainTitlePicker.tsx');
     assert(picker.includes('onApplyLectureTitle'), 'Picker accepts onApplyLectureTitle');
     assert(picker.includes('draft?.lectureTitleOptionsDe'), 'Picker reads the German title options from the draft');
-    assert(picker.includes('handleApplyLectureTitle'), 'Picker has the title-tap handler');
-    assert(picker.includes('appliedTitleKey'), 'Picker guards double-apply of the same title');
+    assert(picker.includes('handleToggleLectureTitle'), 'Picker has the title multi-select toggle handler');
+    assert(picker.includes('selectedTitles'), 'Picker tracks multi-selected titles');
     assert(picker.includes('onApplyLectureHomework'), 'Picker accepts onApplyLectureHomework');
     assert(picker.includes('draft?.lectureHomeworkOptionsAr'), 'Picker reads the Arabic homework options from the draft');
-    assert(picker.includes('handleApplyLectureHomework'), 'Picker has the homework-tap handler');
-    assert(picker.includes('appliedHomeworkKey'), 'Picker guards double-apply of the same homework option');
+    assert(picker.includes('handleToggleLectureHomework'), 'Picker has the homework multi-select toggle handler');
+    assert(picker.includes('selectedHomework'), 'Picker tracks multi-selected homework');
     assert(!picker.includes('onApplyLectureSummary'), 'No long-summary apply prop remains in the picker');
     assert(!picker.includes('handleApplyLectureSummary'), 'No long-summary apply handler remains');
     assert(!picker.includes('إضافة الملخص إلى التقرير'), 'No "add the whole summary to the report" button remains');

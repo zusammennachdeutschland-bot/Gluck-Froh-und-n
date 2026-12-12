@@ -159,7 +159,33 @@ export function buildLessonReportCardData(input: {
   });
 }
 
-export type ReportCardShareOutcome = 'shared' | 'shared-caption' | 'cancelled' | 'downloaded' | 'failed';
+export type ReportCardShareOutcome = 'shared' | 'shared-caption' | 'cancelled' | 'downloaded' | 'saved' | 'failed';
+
+/**
+ * How a GROUP report send reaches WhatsApp (Abdo 2026-12-12, second
+ * complaint: "بيفتح واتس و بيقولي اختار إنت الجروب" — it opens
+ * WhatsApp and asks HIM to choose the group).
+ *
+ * Root cause: the send ran the card-image share FIRST. An image
+ * ACTION_SEND cannot name a group chat (no phone, and the group
+ * `xxx@g.us` jid cannot be derived from an invite link), so WhatsApp
+ * always answered with its chat picker — and when the report fit the
+ * caption, that picker WAS the whole send; the invite-link text step
+ * never ran. Routing the picker to the right WhatsApp app (2026-12-11
+ * fix) did not remove the picker itself.
+ *
+ * With a saved invite link the group chat can be opened DIRECTLY, so
+ * that is now the send: card PNG saved to the phone, report text on
+ * the clipboard (callers already copy it), invite link opens the
+ * group — no picker, no searching. The card image can be attached
+ * from the gallery inside the already-open chat. Only a group with
+ * NO saved link keeps the image-picker flow, because there is no
+ * address that names its chat at all. Pure — unit-tested.
+ */
+export type GroupReportSendPlan = 'direct-open' | 'image-picker';
+export function groupReportSendPlan(inviteLink?: string | null): GroupReportSendPlan {
+  return resolveGroupInviteLink(inviteLink) ? 'direct-open' : 'image-picker';
+}
 
 interface WhatsAppDirectSharePlugin {
   shareImageToChat(options: { fileUri: string; phone: string; caption?: string; inviteLink?: string }): Promise<{ package: string }>;
@@ -226,6 +252,12 @@ export async function shareLessonReportCard(input: {
    * Individual sends ignore it (their phone jid already names the chat).
    */
   groupInviteLink?: string;
+  /**
+   * Generate + save the card PNG only, share nothing (group
+   * direct-open send: the invite link opens the group chat, so an
+   * image share would only reintroduce WhatsApp's chat picker).
+   */
+  saveOnly?: boolean;
 }): Promise<ReportCardShareOutcome> {
   try {
     const card = buildLessonReportCardData(input);
@@ -249,6 +281,7 @@ export async function shareLessonReportCard(input: {
       recipientPhone: input.recipientPhone || '',
       showNativeToast: false
     });
+    if (input.saveOnly) return 'saved';
     const caption = reportTextFitsCaption(input.captionText) ? input.captionText : undefined;
     if (Capacitor.isNativePlatform() && reg.nativeUri) {
       // Direct to the parent/student WhatsApp chat when we have a phone

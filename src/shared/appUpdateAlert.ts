@@ -331,7 +331,7 @@ export async function fireAppUpdateNotification(
         {
           id: UPDATE_ALERT_NOTIFICATION_ID,
           title: 'تحديث جديد للبرنامج 🇩🇪',
-          body: `في نسخة جديدة من البرنامج (Build #${latest.runNumber}) — دوس هنا للتحديث.`,
+          body: `في تحديث جديد (Build #${latest.versionCode}) — دوس هنا للتحديث.`,
           channelId: UPDATE_ALERT_CHANNEL_ID,
           smallIcon: 'ic_stat_glueck',
           largeIcon: 'ic_notif_large',

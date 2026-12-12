@@ -1936,15 +1936,15 @@ export const FinanceStudentPayments: React.FC = () => {
             </div>
 
             {/* TOTAL STAT CARD */}
-            <div className="bg-gradient-to-br from-primary to-primary-hover text-white p-5 rounded-lg shadow-md flex items-center justify-between">
+            <div className="bg-primary-soft border border-primary-border text-text-main p-5 rounded-lg flex items-center justify-between">
               <div>
-                <span className="text-[10px] font-extrabold text-primary-soft uppercase tracking-wider block">{t('payments_total_gains')}</span>
+                <span className="text-[10px] font-extrabold text-text-muted uppercase tracking-wider block">{t('payments_total_gains')}</span>
                 <div className="text-2xl font-black font-mono mt-0.5">
-                  {selectedGainPeriod === 'daily' ? dailyTotal : selectedGainPeriod === 'weekly' ? weeklyTotal : monthlyTotal} <span className="text-sm font-normal text-primary-soft">{currency}</span>
+                  {selectedGainPeriod === 'daily' ? dailyTotal : selectedGainPeriod === 'weekly' ? weeklyTotal : monthlyTotal} <span className="text-sm font-normal text-text-muted">{currency}</span>
                 </div>
               </div>
               <div className="text-right">
-                <span className="text-[10px] font-extrabold text-primary-soft uppercase tracking-wider block">{t('payments_paid_cycles')}</span>
+                <span className="text-[10px] font-extrabold text-text-muted uppercase tracking-wider block">{t('payments_paid_cycles')}</span>
                 <div className="text-2xl font-black font-mono mt-0.5">
                   {selectedGainPeriod === 'daily' ? dailyPayments.length : selectedGainPeriod === 'weekly' ? weeklyPayments.length : monthlyPayments.length}
                 </div>
