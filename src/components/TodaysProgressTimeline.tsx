@@ -569,7 +569,7 @@ export const TodaysProgressTimeline: React.FC = () => {
     const blue = 'var(--primary, #ec4899)';
     const blueDark = 'var(--primary-hover, #db2777)';
     const red = 'var(--primary-deepest)';
-    const redDark = 'color-mix(in srgb, var(--primary) 40%, #000000)';
+    const redDark = 'color-mix(in srgb, var(--primary) 18%, #000000)';
 
     const segments: { color: string; colorDark: string; pct: number }[] = [];
     if (cRatio > 0) segments.push({ color: green, colorDark: greenDark, pct: cRatio });
@@ -584,7 +584,7 @@ export const TodaysProgressTimeline: React.FC = () => {
     // to eliminate any sharp cutoff line ("حد") between different states
     const stops: string[] = [];
     let currentPos = 0;
-    const blendRadius = segments.length === 2 ? 6.5 : 4.5;
+    const blendRadius = 1.2; // sharp boundary so cancelled (deepest) reads clearly
 
     segments.forEach((seg, idx) => {
       const isFirst = idx === 0;
@@ -874,7 +874,11 @@ export const TodaysProgressTimeline: React.FC = () => {
                     background: getSmoothProgressBarGradient(completedCount, activeCount, cancelledCount)
                   }}
                   title={`${completedCount} ${t('status_completed')}, ${activeCount} ${t('status_in_progress')}, ${cancelledCount} ${t('status_cancelled')}`}
-                />
+                >
+                  {cancelledCount > 0 && filledUnits > 0 && (
+                    <div aria-hidden className="absolute inset-y-0 right-0 border-l-2 border-white/70 dark:border-black/50" style={{ width: `${(cancelledCount / filledUnits) * 100}%`, background: 'repeating-linear-gradient(45deg, rgba(255,255,255,0.35) 0 2px, transparent 2px 5px)' }} />
+                  )}
+                </div>
               )}
             </div>
 
@@ -1255,7 +1259,7 @@ export const TodaysProgressTimeline: React.FC = () => {
                     isCompletedState
                       ? 'bg-slate-50/50 dark:bg-slate-900/30 border-slate-200/50 dark:border-slate-800/50 opacity-75 hover:opacity-100'
                       : isCancelledState
-                      ? 'bg-primary-deepest/[0.03] dark:bg-primary-deepest/10 border-primary-deepest/25 opacity-70 hover:opacity-95'
+                      ? 'bg-primary-deepest/[0.09] dark:bg-primary-deepest/25 border-primary-deepest/55 opacity-90 hover:opacity-100'
                       : 'bg-white dark:bg-slate-900/70 border-slate-200/70 dark:border-surface-border/70 hover:border-slate-300 dark:hover:border-slate-700 hover:shadow-2xs'
                   }`}
                 >
@@ -1267,7 +1271,7 @@ export const TodaysProgressTimeline: React.FC = () => {
                       isCompletedState 
                         ? 'text-text-muted line-through opacity-80' 
                         : isCancelledState 
-                        ? 'text-primary-deepest/80 line-through' 
+                        ? 'text-primary-deepest line-through' 
                         : state === 'active'
                         ? 'text-primary dark:text-primary-hover font-extrabold'
                         : 'text-primary font-black'
@@ -1293,7 +1297,7 @@ export const TodaysProgressTimeline: React.FC = () => {
                             isCompletedState
                               ? 'line-through text-text-muted/80'
                               : isCancelledState
-                              ? 'line-through text-primary-deepest/80'
+                              ? 'line-through text-primary-deepest'
                               : state === 'active'
                               ? 'text-slate-950 dark:text-white font-extrabold'
                               : 'text-text-main'

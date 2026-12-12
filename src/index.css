@@ -544,10 +544,10 @@
    cancelled lessons in Heutige Lektionen. Dark keeps a bit more accent so
    it stays readable on black (white accent -> deep grey, never invisible). */
 :root {
-  --primary-deepest: color-mix(in srgb, var(--primary) 55%, #000000);
+  --primary-deepest: color-mix(in srgb, var(--primary) 28%, #000000);
 }
 .dark {
-  --primary-deepest: color-mix(in srgb, var(--primary) 72%, #000000);
+  --primary-deepest: color-mix(in srgb, var(--primary) 48%, #000000);
 }
 
 :root.accent-white {
