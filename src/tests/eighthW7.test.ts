@@ -202,10 +202,8 @@ await check('S8-28 snooze reschedules + delivered cleared + autoCancel', () => {
   assert.ok(src.includes('removeDeliveredNotifications'));
   assert.ok(/schedule: \{ at: scheduleDate \},[\s\S]{0,200}autoCancel: true/.test(src),
     'scheduled rebuild notifications autoCancel');
-  // snoozeLessonAlarm lives in the core domain now (AppContext keeps a thin
-  // useCallback wrapper over snoozeLessonAlarmImpl); the signature is unchanged.
-  const coreSrc = read('src/context/domains/core.ts');
-  assert.ok(coreSrc.includes('export function snoozeLessonAlarmImpl(ctx: AppCtx, minutes: number = 5, lessonId?: string)'));
+  const ctx = read('src/context/AppContext.tsx');
+  assert.ok(ctx.includes('snoozeLessonAlarm = useCallback((minutes: number = 5, lessonId?: string)'));
   assert.ok(read('src/App.tsx').includes('snoozeLessonAlarm(5, lessonId)'));
 });
 await check('S8-29 reminder id shared scheduled/immediate; hook respects flags', () => {

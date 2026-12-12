@@ -16,22 +16,7 @@ function check(name: string, fn: () => void): void {
   fn();
   process.stdout.write(`✓ ${name}\n`);
 }
-// Since the AppContext split (2026-12-11), the provider code lives in
-// src/context/domains/*.ts with AppContext.tsx as a thin composition root.
-// These pins check the split code as one combined source, so a pin keeps
-// working whichever domain file now holds the mechanism.
-const ctx = [
-  'src/context/AppContext.tsx',
-  'src/context/domains/core.ts',
-  'src/context/domains/lessons.ts',
-  'src/context/domains/finance.ts',
-  'src/context/domains/sync.ts',
-  'src/context/domains/grain.ts',
-  'src/context/domains/portal.ts',
-  'src/context/domains/financeMath.ts',
-  'src/context/domains/shared.ts',
-  'src/context/domains/ctx.ts',
-].map((f) => read(f)).join('\n');
+const ctx = read('src/context/AppContext.tsx');
 const app = read('src/App.tsx');
 const has = (src: string, needle: string, msg: string) =>
   assert.ok(src.includes(needle), msg);
@@ -66,8 +51,8 @@ check('S8-2 auto-heal only mismatched, preserves custom/record money', () => {
   has(ctx, 'const mismatchedIds = new Set(mismatchedStudents.map', 'students scoped');
   has(ctx, 'hasCustomPrice', 'custom price preserved');
   has(ctx, 'const mismatchedPaymentIds = new Set(mismatchedPayments.map', 'payments scoped');
-  const heal = ctx.slice(ctx.indexOf('export function effectL2773Impl'));
-  lacks(heal.slice(0, heal.indexOf('export function effectL3025Impl')), 'amountDue: targetPrice', 'record amountDue untouched');
+  const heal = ctx.slice(ctx.indexOf('Auto-heal / synchronize group pricing'));
+  lacks(heal.slice(0, heal.indexOf('Global Toast')), 'amountDue: targetPrice', 'record amountDue untouched');
 });
 
 // S8-3 report save
@@ -79,9 +64,9 @@ check('S8-3 open cycle excludes deleted/exempted/advance; initPaid from entry', 
 
 // S8-4 clear all
 check('S8-4 wipe clears refs and stops save effects', () => {
-  has(ctx, 'ctx.isInitializedRef.current = false;\n    ctx.fullLessonsRef.current = [];', 'refs cleared');
-  has(ctx, 'ctx.fullPaymentsRef.current = [];', 'payments ref cleared');
-  has(ctx, 'if (!ctx.isInitializedRef.current) return; // S8-4: wipe in progress', 'queue guard');
+  has(ctx, 'isInitializedRef.current = false;\n    fullLessonsRef.current = [];', 'refs cleared');
+  has(ctx, 'fullPaymentsRef.current = [];', 'payments ref cleared');
+  has(ctx, 'if (!isInitializedRef.current) return; // S8-4: wipe in progress', 'queue guard');
 });
 
 // S8-11/12/13
@@ -116,18 +101,18 @@ check('S8-17 toggle derives student first, refuses exempted', () => {
   has(ctx, "targetRec.status === 'exempted'", 'exempted refused');
 });
 check('S8-18 exempt single soft-deletes + reversal plan + student scope', () => {
-  has(ctx, 'if (ids.length <= 1) return ctx.wrapDeletion(p);', 'soft delete');
+  has(ctx, 'if (ids.length <= 1) return wrapDeletion(p);', 'soft delete');
   has(ctx, 'p.studentId !== targetLesson.studentId', 'student scoped');
 });
 check('S8-19 advance allocation inside updater from prev', () => {
-  has(ctx, 'const paymentsPromise = ctx.updateFullPaymentsStorage((prev) => {', 'updater prev');
-  lacks(ctx, 'ctx.updateFullPaymentsStorage(() => allocation.updatedPayments)', 'no stale snapshot write');
+  has(ctx, 'const paymentsPromise = updateFullPaymentsStorage((prev) => {', 'updater prev');
+  lacks(ctx, 'updateFullPaymentsStorage(() => allocation.updatedPayments)', 'no stale snapshot write');
 });
 
 // S8-20 finance reconcile
 check('S8-20 income from amountPaid only, defaults not resurrected', () => {
   has(ctx, '(p.amountPaid || 0) > 0 &&', 'collected only');
-  has(ctx, 'if (ctx.financeAccounts.length === 0) {', 'account tombstone guard');
+  has(ctx, 'if (financeAccounts.length === 0) {', 'account tombstone guard');
   has(ctx, 'financeCategories.length === 0', 'category tombstone guard');
 });
 
@@ -141,8 +126,8 @@ check('S8-101 background sync flag set on execution', () => {
   assert.ok(ctx.slice(i - 200, i).includes('setTimeout'), 'flag inside timer');
 });
 check('S8-102 students storage serialized on ref', () => {
-  has(ctx, 'syncQueues.student = syncQueues.student.then', 'queue');
-  has(ctx, 'updater(ctx.fullStudentsRef.current || [])', 'freshest list');
+  has(ctx, 'studentSyncQueue = studentSyncQueue.then', 'queue');
+  has(ctx, 'updater(fullStudentsRef.current || [])', 'freshest list');
 });
 check('S8-103 persistence effects depend on bootSettled', () => {
   for (const dep of ['[lessons, bootSettled]', '[payments, bootSettled]', '[students, bootSettled]', '[groups, bootSettled]']) {
@@ -156,12 +141,12 @@ check('S8-104 avatar cleared only for data URLs', () => {
 // S8-105/106 backup
 check('S8-105 export includes internal-only fields', () => {
   const exp = ctx.slice(ctx.indexOf('const exportBackupFile'));
-  for (const f of ['customAiBackgrounds,', 'mobileBottomNavOrder: ctx.bottomNavOrder', 'pickerNames:', 'prunedLessonIds:', 'activeLessonSessionState:']) {
+  for (const f of ['customAiBackgrounds,', 'mobileBottomNavOrder: bottomNavOrder', 'pickerNames:', 'prunedLessonIds:', 'activeLessonSessionState:']) {
     has(exp, f, f);
   }
 });
 check('S8-106 import merges notifications and rolls back tracked writes', () => {
-  has(ctx, "mergeEntities(ctx.notifications, data.notifications, 'notifications')", 'merge by id');
+  has(ctx, "mergeEntities(notifications, data.notifications, 'notifications')", 'merge by id');
   has(ctx, 'const importRollback = new Map<string, unknown>();', 'rollback map');
   has(ctx, 'for (const [key, prior] of importRollback.entries())', 'rollback applied');
 });

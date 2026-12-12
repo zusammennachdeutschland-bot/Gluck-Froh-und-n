@@ -96,10 +96,7 @@ await check('S7-64 zoom preview: same gating', () => {
   }
 });
 await check('S7-64 client device ids are random+persisted, not predictable constants', () => {
-  // Since the Grain split (2026-12-11), the implementation lives in
-  // src/services/grain/*.ts with grainService.ts as a facade; check the
-  // split code as one combined source.
-  const grainSvc = ['src/services/grainService.ts', 'src/services/grain/types.ts', 'src/services/grain/storage.ts', 'src/services/grain/api.ts', 'src/services/grain/library.ts', 'src/services/grain/matching.ts', 'src/services/grain/aiNotes.ts'].map((f) => read(f)).join('\n');
+  const grainSvc = read('src/services/grainService.ts');
   const zoomSvc = read('src/services/zoomService.ts');
   assert.ok(!grainSvc.includes("deviceId: 'web_teacher'"), 'grain no fixed web_teacher');
   assert.ok(!zoomSvc.includes("deviceId: 'local_teacher'"), 'zoom no fixed local_teacher');

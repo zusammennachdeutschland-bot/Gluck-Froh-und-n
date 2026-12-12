@@ -24,23 +24,7 @@ function check(name: string, fn: () => void): void {
   process.stdout.write(`✓ ${name}\n`);
 }
 
-// ------------------------------------------------------------- wiring pins
-// Since the AppContext split (2026-12-11), the provider code lives in
-// src/context/domains/*.ts with AppContext.tsx as a thin composition root.
-// These pins check the split code as one combined source, so a pin keeps
-// working whichever domain file now holds the mechanism.
-const appContext = [
-  'src/context/AppContext.tsx',
-  'src/context/domains/core.ts',
-  'src/context/domains/lessons.ts',
-  'src/context/domains/finance.ts',
-  'src/context/domains/sync.ts',
-  'src/context/domains/grain.ts',
-  'src/context/domains/portal.ts',
-  'src/context/domains/financeMath.ts',
-  'src/context/domains/shared.ts',
-  'src/context/domains/ctx.ts',
-].map((f) => read(f)).join('\n');
+const appContext = read('src/context/AppContext.tsx');
 const reportModal = read('src/components/LessonControlModal.tsx');
 const addLesson = read('src/components/AddLessonModal.tsx');
 const startNow = read('src/components/StartLessonNowModal.tsx');

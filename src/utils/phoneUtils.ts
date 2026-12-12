@@ -131,6 +131,27 @@ export function formatWhatsAppPhone(phone?: string | null): string {
   return cleaned;
 }
 
+/**
+ * Builds a valid wa.me WhatsApp URL with encoded message text.
+ * Works seamlessly with both phone numbers and WhatsApp usernames.
+ * If phone number / username is invalid or missing, returns a wa.me URL with just the text parameter
+ * so WhatsApp allows choosing a contact manually.
+ */
+export function buildWhatsAppUrl(phone?: string | null, text?: string): string {
+  const formattedPhone = formatWhatsAppPhone(phone);
+  const encodedText = text ? encodeURIComponent(text) : '';
+  
+  if (formattedPhone) {
+    return encodedText 
+      ? `https://wa.me/${formattedPhone}?text=${encodedText}`
+      : `https://wa.me/${formattedPhone}`;
+  }
+  
+  return encodedText 
+    ? `https://wa.me/?text=${encodedText}`
+    : `https://wa.me/`;
+}
+
 export interface ResolvedWhatsAppContact {
   contact: string;       // raw or cleaned contact (phone or @username)
   cleanForUrl: string;   // formatted for wa.me URL

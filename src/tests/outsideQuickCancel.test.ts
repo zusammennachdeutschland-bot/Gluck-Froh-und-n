@@ -44,15 +44,12 @@ check('cancelLesson accepts and uses a lesson snapshot fallback', () => {
     appContext.includes('cancelLesson: (lessonId: string, notes?: string, lessonSnapshot?: Lesson) => void'),
     'context type must expose the snapshot parameter'
   );
-  // cancelLesson lives in the lessons domain now (AppContext keeps a thin
-  // useCallback wrapper over cancelLessonImpl); the body is unchanged.
-  const lessonsSrc = readFileSync(new URL('../context/domains/lessons.ts', import.meta.url), 'utf8');
   assert.ok(
-    lessonsSrc.includes('export function cancelLessonImpl(ctx: AppCtx, lessonId: string, notes?: string, lessonSnapshot?: Lesson)'),
+    appContext.includes('const cancelLesson = useCallback((lessonId: string, notes?: string, lessonSnapshot?: Lesson) => {'),
     'cancelLesson implementation must accept the snapshot'
   );
   assert.ok(
-    lessonsSrc.includes('lessonSnapshot?.id === lessonId ? lessonSnapshot : null'),
+    appContext.includes('lessonSnapshot?.id === lessonId ? lessonSnapshot : null'),
     'cancel target/updater must fall back to the snapshot when the lesson is not stored/selected'
   );
 });

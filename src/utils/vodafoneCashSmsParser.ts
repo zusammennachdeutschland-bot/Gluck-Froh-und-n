@@ -211,3 +211,13 @@ export function parseVodafoneCashSms(
     },
   };
 }
+
+/** Convenience wrapper returning the transfer or null. */
+export function parseVodafoneCashSmsOrNull(
+  senderId: string | undefined | null,
+  body: string | undefined | null,
+  receivedAtMs: number = Date.now()
+): ParsedVodafoneCashTransfer | null {
+  const result = parseVodafoneCashSms(senderId, body, receivedAtMs);
+  return result.ok ? result.transfer : null;
+}

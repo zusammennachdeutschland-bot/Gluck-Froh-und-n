@@ -15,13 +15,9 @@
  * Morning reminders and payment reminders are NOT reports and get
  * no card.
  */
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import { formatWhatsAppPhone, isWhatsAppUsername } from './phoneUtils';
 import type { Group, Lesson, LessonReport, Student } from '../types';
-import { shareImageToWhatsAppChat } from './whatsappSend';
-// Back-compat re-exports: the addressing helpers moved to whatsappSend
-// (the single sending module); reportCardShare keeps re-exporting them so
-// existing imports keep working.
-export { resolveGroupInviteLink, whatsappDirectPhone } from './whatsappSend';
 import {
   resolveReportHomework,
   resolveStudentReportAttendance,
@@ -165,10 +161,44 @@ export function buildLessonReportCardData(input: {
 
 export type ReportCardShareOutcome = 'shared' | 'shared-caption' | 'cancelled' | 'downloaded' | 'failed';
 
+interface WhatsAppDirectSharePlugin {
+  shareImageToChat(options: { fileUri: string; phone: string; caption?: string; inviteLink?: string }): Promise<{ package: string }>;
+}
+const WhatsAppDirectShare = registerPlugin<WhatsAppDirectSharePlugin>('WhatsAppDirectShare');
+
+/** Phone usable as a WhatsApp chat jid, or '' (username/group/none). Pure. */
+export function whatsappDirectPhone(recipientPhone?: string | null): string {
+  if (!recipientPhone || isWhatsAppUsername(recipientPhone)) return '';
+  const digits = formatWhatsAppPhone(recipientPhone).replace(/[^0-9]/g, '');
+  return digits.length >= 7 ? digits : '';
+}
+
 /** WhatsApp caption limit 1024 chars; JS length counts emoji as 2, so <=1024 is safe. */
 export const REPORT_CAPTION_SAFE_LIMIT = 1024;
 export function reportTextFitsCaption(text?: string | null): boolean {
   return !!text && text.length > 0 && text.length <= REPORT_CAPTION_SAFE_LIMIT;
+}
+
+/**
+ * Group WhatsApp invite link usable as a direct deep-link into the
+ * group's chat (Abdo 2026-12-11: tapping "An WhatsApp-Gruppe senden"
+ * made him search for the group instead of opening it). A group has
+ * no phone, so no `jid` / wa.me URL can ever name its chat — the
+ * invite link (https://chat.whatsapp.com/…) is the ONLY address that
+ * opens the group directly. Anything else (a wa.me link, a bare code,
+ * a non-WhatsApp URL) is rejected so the send never silently falls
+ * back to the contact picker. Pure — unit-tested.
+ */
+export function resolveGroupInviteLink(link?: string | null): string {
+  if (!link) return '';
+  let l = link.trim();
+  if (!l) return '';
+  if (!/^https?:\/\//i.test(l)) l = `https://${l}`;
+  try {
+    const u = new URL(l);
+    if (u.hostname.toLowerCase() === 'chat.whatsapp.com') return l;
+  } catch { /* not a URL */ }
+  return '';
 }
 
 /**
@@ -229,17 +259,17 @@ export async function shareLessonReportCard(input: {
       // actually lives instead of the other installed WhatsApp app
       // (Abdo 2026-12-11: the picker made him search for the group).
       // Any direct-share failure still falls back to the generic sheet.
-      // Addressing (jid digits + invite-link validation) happens inside
-      // shareImageToWhatsAppChat — see src/utils/whatsappSend.ts.
+      const directPhone = whatsappDirectPhone(input.recipientPhone);
+      const inviteLink = resolveGroupInviteLink(input.groupInviteLink);
       try {
         // Phone -> direct parent/student chat via jid. No phone
         // (group report): still WhatsApp-targeted, and the invite
         // link tells the plugin which WhatsApp app holds the group.
-        await shareImageToWhatsAppChat({
+        await WhatsAppDirectShare.shareImageToChat({
           fileUri: reg.nativeUri,
-          phone: input.recipientPhone,
+          phone: directPhone,
           ...(caption ? { caption } : {}),
-          ...(input.groupInviteLink ? { inviteLink: input.groupInviteLink } : {})
+          ...(inviteLink ? { inviteLink } : {})
         });
         return caption ? 'shared-caption' : 'shared';
       } catch (err) {

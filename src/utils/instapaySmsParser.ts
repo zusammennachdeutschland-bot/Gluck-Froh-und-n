@@ -261,3 +261,13 @@ export function parseInstaPaySms(
     transfer: { ...result.transfer, senderId: (senderId || '').trim() },
   };
 }
+
+/** Convenience wrapper returning the transfer or null. */
+export function parseInstaPaySmsOrNull(
+  senderId: string | undefined | null,
+  body: string | undefined | null,
+  receivedAtMs: number = Date.now()
+): ParsedInstaPayTransfer | null {
+  const result = parseInstaPaySms(senderId, body, receivedAtMs);
+  return result.ok ? result.transfer : null;
+}

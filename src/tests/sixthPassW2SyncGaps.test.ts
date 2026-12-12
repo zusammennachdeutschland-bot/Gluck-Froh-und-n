@@ -76,9 +76,9 @@ function readSrc(rel: string): string {
   pass('S7: mergeLernstudioGameResults unions by id (append-only) and caps at 200 newest');
 }
 
-// S7 wiring pins (source text — the sync domain owns the P2P feed since the AppContext split).
+// S7 wiring pins (source text — AppContext owns the P2P feed).
 {
-  const ctx = readSrc('../context/domains/sync.ts');
+  const ctx = readSrc('../context/AppContext.tsx');
   assert.ok(ctx.includes('data.lernstudioGameResults = '), 'getLocalData must feed lernstudioGameResults into the delta');
   assert.ok(ctx.includes("case 'lernstudioGameResults'"), 'saveMergedData must handle inbound lernstudioGameResults');
   assert.ok(ctx.includes('lernstudioGameResultsRef.current'), 'getLocalData must read the live game-results ref');
@@ -150,26 +150,13 @@ function settingsRecord(partial: Partial<TeacherSettingsRecord>): TeacherSetting
 
 // S8/S11/S12 wiring pins (source text).
 {
-  // Since the AppContext split, the settings-record construction lives in
-  // the sync domain and the alert-firing bump in the core domain.
-  const ctx = [
-    '../context/AppContext.tsx',
-    '../context/domains/core.ts',
-    '../context/domains/lessons.ts',
-    '../context/domains/finance.ts',
-    '../context/domains/sync.ts',
-    '../context/domains/grain.ts',
-    '../context/domains/portal.ts',
-    '../context/domains/financeMath.ts',
-    '../context/domains/shared.ts',
-    '../context/domains/ctx.ts',
-  ].map((f) => readSrc(f)).join('\n');
+  const ctx = readSrc('../context/AppContext.tsx');
   assert.ok(ctx.includes('notifiedLessonAlerts:'), 'settings record must carry notifiedLessonAlerts');
   assert.ok(ctx.includes('showAbsentNamesInGroupReport,'), 'settings record must carry showAbsentNamesInGroupReport');
-  assert.ok(ctx.includes('autoBackupDaily: ctx.autoBackupPrefs.daily'), 'settings record must carry the auto-backup prefs');
+  assert.ok(ctx.includes('autoBackupDaily: autoBackupPrefs.daily'), 'settings record must carry the auto-backup prefs');
   assert.ok(ctx.includes("case 'downloadedFiles'"), 'saveMergedData must handle inbound downloadedFiles');
   assert.ok(
-    ctx.includes('ctx.bumpSettingsTimestamp();\n          ctx.bumpSyncRevision();'),
+    ctx.includes('bumpSettingsTimestamp();\n          bumpSyncRevision();'),
     'a newly fired lesson alert must re-stamp the settings record'
   );
   const modal = readSrc('../components/ArabicParentReportModal.tsx');

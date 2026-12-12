@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { resolveGroupInviteLink } from '../utils/whatsappSend.js';
+import { resolveGroupInviteLink } from '../utils/reportCardShare.js';
 
 // Abdo 2026-12-11 19:41 EET — share modal "Unterrichtsbericht teilen"
 // (Nour und Linda): tapping "An WhatsApp-Gruppe senden" did NOT open
@@ -61,26 +61,21 @@ function read(p: string): string {
   assert.equal(resolveGroupInviteLink(undefined), '', 'undefined rejected');
 }
 
-/** reportCardShare forwards the invite link to the native plugin — via the
- *  single WhatsApp sending module (whatsappSend), which validates the link
- *  and makes the plugin call. */
+/** reportCardShare forwards the invite link to the native plugin. */
 {
   const share = read('../utils/reportCardShare.ts');
-  const send = read('../utils/whatsappSend.ts');
   assert.ok(share.includes('groupInviteLink?: string'), 'shareLessonReportCard takes groupInviteLink');
-  assert.ok(share.includes('shareImageToWhatsAppChat'), 'card share routes through the single sending module');
-  assert.ok(share.includes('inviteLink: input.groupInviteLink'), 'raw link handed to the sending module');
-  assert.ok(send.includes('inviteLink?: string'), 'plugin interface carries inviteLink');
+  assert.ok(share.includes('inviteLink?: string'), 'plugin interface carries inviteLink');
   assert.ok(
-    send.includes('...(inviteLink ? { inviteLink } : {})'),
+    share.includes('...(inviteLink ? { inviteLink } : {})'),
     'plugin call forwards inviteLink when present'
   );
   assert.ok(
-    send.includes('resolveGroupInviteLink(options.inviteLink)'),
+    share.includes('resolveGroupInviteLink(input.groupInviteLink)'),
     'link is validated before forwarding'
   );
   assert.ok(
-    send.includes('export function resolveGroupInviteLink'),
+    share.includes('export function resolveGroupInviteLink'),
     'resolveGroupInviteLink exported'
   );
 }

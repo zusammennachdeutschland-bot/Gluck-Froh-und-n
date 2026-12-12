@@ -1,8 +1,7 @@
 import React from 'react';
 import { Student } from '../types';
 import { Phone, MessageCircle, X, User, Flame } from 'lucide-react';
-import { cleanPhoneNumberForTel, formatContactDisplay } from '../utils/phoneUtils';
-import { buildWhatsAppUrl, openWhatsAppUrl } from '../utils/whatsappSend';
+import { buildWhatsAppUrl, cleanPhoneNumberForTel, formatContactDisplay } from '../utils/phoneUtils';
 
 interface SelectParentCallModalProps {
   isOpen: boolean;
@@ -37,7 +36,7 @@ export const SelectParentCallModal: React.FC<SelectParentCallModalProps> = ({
     if (!phone || !phone.trim()) return;
     const url = buildWhatsAppUrl(phone);
     if (url && url !== 'https://wa.me/') {
-      openWhatsAppUrl(url);
+      window.open(url, '_blank');
     }
   };
 

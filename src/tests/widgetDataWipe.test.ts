@@ -67,8 +67,7 @@ async function runWidgetDataWipeTests() {
   console.log(`[PASS] M16: WIDGET_PREFERENCE_KEYS covers all ${writtenKeys.size} keys the widget sync writes`);
 
   // M16 wiring: both wipe paths must call clearAllWidgetData.
-  // clearAllData lives in the sync domain since the AppContext split.
-  const appCtxSrc = readFileSync(join(root, 'src/context/domains/sync.ts'), 'utf8');
+  const appCtxSrc = readFileSync(join(root, 'src/context/AppContext.tsx'), 'utf8');
   assert.ok(appCtxSrc.includes('clearAllWidgetData'), 'M16: AppContext must reference clearAllWidgetData');
   const clearAllDataIdx = appCtxSrc.indexOf('clearAllData');
   assert.ok(clearAllDataIdx >= 0, 'M16: clearAllData not found in AppContext');

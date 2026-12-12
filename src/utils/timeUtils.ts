@@ -274,6 +274,16 @@ export const getFreePeriodsForDate = (
   return free;
 };
 
+export const parseTimeForSort = (time?: string): number => {
+  if (!time || typeof time !== 'string') return 0;
+  const normalized = normalizeDigits(time.trim());
+  const match = normalized.match(/^(\d{1,2}):(\d{1,2})/);
+  if (!match) return 0;
+  const h = Math.min(23, Math.max(0, parseInt(match[1], 10) || 0));
+  const m = Math.min(59, Math.max(0, parseInt(match[2], 10) || 0));
+  return h * 60 + m;
+};
+
 export const advanceDueDateByFrequency = (
   baseDateStr: string,
   frequency: 'daily' | 'weekly' | 'monthly' | 'yearly' | string

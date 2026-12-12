@@ -181,6 +181,21 @@ export function planArchivedStudentTokenCleanup(
   return { action: 'remove-from-family', remainingIds };
 }
 
+export function isParentPortalTokenDoc(value: unknown): value is ParentPortalTokenDoc {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v.token === 'string' &&
+    typeof v.studentId === 'string' &&
+    typeof v.ownerUid === 'string' &&
+    typeof v.createdAt === 'string' &&
+    typeof v.revoked === 'boolean' &&
+    (v.studentIds === undefined ||
+      (Array.isArray(v.studentIds) &&
+        v.studentIds.every((id) => typeof id === 'string' && id.length >= 1)))
+  );
+}
+
 /**
  * Portal data counts as stale when the snapshot is older than ~48h.
  * A snapshot with NO (or unparseable) stamp predates stamping — an

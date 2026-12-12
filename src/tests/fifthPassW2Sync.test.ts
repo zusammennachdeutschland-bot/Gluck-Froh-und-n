@@ -21,16 +21,14 @@ import { fileURLToPath } from 'node:url';
 
 console.log('--- Running Fifth-Pass W2 Sync Tests (P3) ---');
 
-// initSync is a nested function inside the sync-init effect, which lives
-// in the sync domain since the AppContext split (2026-12-11).
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const syncSrc = readFileSync(join(root, 'src/context/domains/sync.ts'), 'utf8');
+const appContext = readFileSync(join(root, 'src/context/AppContext.tsx'), 'utf8');
 
-const initSyncStart = syncSrc.indexOf('async function initSync()');
+const initSyncStart = appContext.indexOf('async function initSync()');
 assert.ok(initSyncStart >= 0, 'initSync must exist in AppContext');
-const initSyncEnd = syncSrc.indexOf('void initSync();', initSyncStart);
+const initSyncEnd = appContext.indexOf('void initSync();', initSyncStart);
 assert.ok(initSyncEnd > initSyncStart, 'initSync body must be findable');
-const initSync = syncSrc.slice(initSyncStart, initSyncEnd);
+const initSync = appContext.slice(initSyncStart, initSyncEnd);
 
 // 1. The migration call is wrapped in its own inner try/catch.
 assert.ok(
@@ -60,11 +58,11 @@ assert.ok(
   'initSync must mark success only after the init body completes',
 );
 assert.ok(
-  initSync.includes('if (initSucceeded) ctx.setIsSyncReady(true);'),
+  initSync.includes('if (initSucceeded) setIsSyncReady(true);'),
   'setIsSyncReady(true) must be gated on init success — never set unconditionally in a finally',
 );
 assert.ok(
-  !initSync.includes('finally {\n        ctx.setIsSyncReady(true);'),
+  !initSync.includes('finally {\n        setIsSyncReady(true);'),
   'the old unconditional finally setIsSyncReady(true) must be gone',
 );
 
