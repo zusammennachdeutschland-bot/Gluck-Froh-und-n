@@ -65,6 +65,14 @@
  *     was never retried. The seed runs at most once an hour
  *     (mirror_state/seed_state) so the 15-min cadence costs the same
  *     ~24k Firestore reads/day as Telegram's hourly 1000-doc seed.
+ *   - START-DATE FLOOR (Abdo's rule, 2026-12-12): the automatic
+ *     YouTube queue only uploads lessons dated on/after
+ *     MIRROR_START_DATE (2026-12-11, Africa/Cairo lesson date;
+ *     YT_MIRROR_START_DATE overrides). Older backlog is skipped
+ *     every run — never uploaded, never marked, so moving the date
+ *     re-admits it. Explicit per-recording upload requests and
+ *     single-recording dispatch are exempt (deliberate teacher
+ *     actions). Dailymotion is not floored.
  *   - Every run logs the queue depth (how many recordings are still waiting).
  *   - P9: a recording the teacher deleted from the Grain library carries
  *     `removed: true` on its mirror doc (set via POST
@@ -119,6 +127,7 @@
  *   FIREBASE_SERVICE_ACCOUNT (full JSON string),
  *   FIREBASE_DATABASE_ID (optional; default = the non-default DB id below),
  *   YT_DAILY_UPLOAD_BUDGET (optional; default 10 uploads/day),
+ *   YT_MIRROR_START_DATE (optional; default MIRROR_START_DATE 2026-12-11),
  *   YT_PLAYLIST_MODE (optional; default "group"; only "group" supported),
  *   YT_PROCESS_TIMEOUT_MINUTES (optional; default 30),
  *   DM_DAILY_VIDEO_BUDGET (optional; default 15 videos/Cairo day),
@@ -282,6 +291,22 @@ export {
 
 export const YOUTUBE_CATEGORY_EDUCATION = '27';
 export const DEFAULT_DAILY_UPLOAD_BUDGET = 10;
+/**
+ * Start-date floor (Abdo's rule, 2026-12-12: "يبدأ يرفع من تاريخ
+ * إمبارح" — start uploading from yesterday). The automatic YouTube
+ * queue only uploads recordings whose LESSON date (Africa/Cairo
+ * calendar day of startDatetime) is on/after this date; anything
+ * older is skipped every run, so the runner stops spending the daily
+ * budget working through the pre-floor backlog. Skipped recordings
+ * are NOT marked or written anywhere — the floor is re-applied to
+ * the queue each run, which is cheap and keeps the rule reversible
+ * by moving this date. Two deliberate exemptions, both explicit
+ * teacher actions: a per-recording "upload to YouTube now" request
+ * (explicitYoutubeRequest) and single-recording dispatch mode.
+ * Dailymotion is NOT floored — Abdo asked for a YouTube rule.
+ * Override per run with YT_MIRROR_START_DATE (YYYY-MM-DD).
+ */
+export const MIRROR_START_DATE = '2026-12-11';
 export const PROCESS_POLL_INTERVAL_MS = 60_000;
 export const DEFAULT_PROCESS_TIMEOUT_MS = 30 * 60_000;
 /** A just-created playlist can take seconds to reach the playlistItems endpoints — retry 404 playlistNotFound, 3 attempts ~15s apart. */
@@ -417,6 +442,56 @@ export function isCompleteMirror(doc) {
     typeof doc.youtubeVideoId === 'string' &&
     doc.youtubeVideoId.length > 0
   );
+}
+
+// ---------------------------------------------------------------------------
+// Start-date floor (Abdo's rule, 2026-12-12)
+// ---------------------------------------------------------------------------
+
+/**
+ * Resolve the floor date: YT_MIRROR_START_DATE when it is a real
+ * YYYY-MM-DD calendar date, else the MIRROR_START_DATE constant. A
+ * malformed override falls back to the constant — never to "no
+ * floor", which would silently resurrect the whole backlog.
+ */
+export function resolveMirrorStartDate(envValue) {
+  const v = String(envValue || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`))) {
+    return v;
+  }
+  return MIRROR_START_DATE;
+}
+
+/**
+ * True when the recording's lesson date (Africa/Cairo day of
+ * startDatetime) is before the floor. An unparseable startDatetime
+ * is NOT before the floor — it cannot be proven old, and the
+ * existing flows already handle undated recordings.
+ */
+export function isBeforeMirrorStart(recording, startDate = MIRROR_START_DATE) {
+  const lessonDate = cairoDateString(recording?.startDatetime || '');
+  return lessonDate !== '' && lessonDate < startDate;
+}
+
+/**
+ * Split a YouTube queue at the start-date floor. Recordings before
+ * the floor are skipped (never uploaded by the automatic queue, not
+ * retried — the floor drops them again next run at no cost).
+ * Explicit teacher upload requests are exempt: the tap on that
+ * recording is a deliberate choice that outranks the backlog rule.
+ * Order is preserved in both lists.
+ */
+export function applyMirrorStartFloor(recordings, { startDate = MIRROR_START_DATE } = {}) {
+  const kept = [];
+  const skipped = [];
+  for (const rec of recordings || []) {
+    if (rec?.explicitYoutubeRequest || !isBeforeMirrorStart(rec, startDate)) {
+      kept.push(rec);
+    } else {
+      skipped.push(rec);
+    }
+  }
+  return { kept, skipped };
 }
 
 // ---------------------------------------------------------------------------
@@ -1445,12 +1520,14 @@ async function main() {
   const playlistMode = resolvePlaylistMode(process.env.YT_PLAYLIST_MODE);
   log(`Playlist mode: ${playlistMode} (one playlist per group)`);
   const budget = parseDailyBudget(process.env.YT_DAILY_UPLOAD_BUDGET);
+  const mirrorStartDate = resolveMirrorStartDate(process.env.YT_MIRROR_START_DATE);
   const processTimeoutMs = parseProcessTimeoutMs(process.env.YT_PROCESS_TIMEOUT_MINUTES);
   const dmBudgets = parseDmDailyBudgets(process.env.DM_DAILY_VIDEO_BUDGET, process.env.DM_DAILY_SECONDS_BUDGET);
   const dmProcessTimeoutMs = parseDmProcessTimeoutMs(process.env.DM_PROCESS_TIMEOUT_MINUTES);
   const dbId = process.env.FIREBASE_DATABASE_ID?.trim() || DEFAULT_FIREBASE_DATABASE_ID;
   log(`Using Firestore database id: ${dbId}`);
   log(`Daily upload budget: ${budget} video(s)/day (YT_DAILY_UPLOAD_BUDGET)`);
+  log(`YouTube start-date floor: lessons on/after ${mirrorStartDate} (Africa/Cairo) only; older backlog is skipped (YT_MIRROR_START_DATE)`);
   log(`Dailymotion daily budget: ${dmBudgets.count} video(s) / ${dmBudgets.seconds}s per Cairo day`);
 
   const token = process.env.GRAIN_API_TOKEN || '';
@@ -1635,10 +1712,22 @@ async function main() {
       }
       log('WARNING: YouTube creds missing (YT_CLIENT_ID / YT_CLIENT_SECRET / YT_REFRESH_TOKEN) — skipping the YouTube side; explicit requests stay pending');
     } else {
-      const ytQueue =
+      const ytQueueAll =
         provider === 'youtube' || provider === 'both'
           ? withParts
           : withParts.filter((r) => r.explicitYoutubeRequest);
+      // Start-date floor (Abdo, 2026-12-12): the automatic YouTube
+      // queue starts from MIRROR_START_DATE; older backlog is skipped
+      // so the daily budget goes to current lessons. Explicit teacher
+      // requests are exempt (applyMirrorStartFloor keeps them), and
+      // single-recording dispatch mode is a manual action, unfloored.
+      const { kept: ytQueue, skipped: flooredOut } = args.recordingId
+        ? { kept: ytQueueAll, skipped: [] }
+        : applyMirrorStartFloor(ytQueueAll, { startDate: mirrorStartDate });
+      if (flooredOut.length > 0) {
+        log(`Start-date floor ${mirrorStartDate}: skipped ${flooredOut.length} pre-floor recording(s) ` +
+          `(oldest ${cairoDateString(flooredOut[0].startDatetime)}, newest ${cairoDateString(flooredOut[flooredOut.length - 1].startDatetime)}) — not uploaded, not retried`);
+      }
       const ytResult = await runYoutubeFlow({
         db,
         FieldValue,
