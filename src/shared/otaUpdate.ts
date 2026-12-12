@@ -21,7 +21,7 @@
  * - The existing Wi-Fi-only update setting is honoured.
  * - APK updates (GitHub releases) remain for native changes only.
  */
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 // Same live portal domain as DEFAULT_VERCEL_DOMAIN in firebaseCloudSync.ts
 // (duplicated to keep Firebase out of the boot path).
@@ -35,10 +35,17 @@ import {
 declare const __OTA_VERSION__: string | undefined;
 
 // Primary OTA host: GitHub rolling release `ota-latest` (2026-12-12,
-// Abdo's choice — no Vercel daily deploy limit). The manifest JSON lives
-// in the release body, read via api.github.com (CORS *, already allowed
-// in the app CSP); bundle.zip is a release asset downloaded natively by
-// the plugin (no CORS involved). Vercel stays as fallback.
+// Abdo's choice — no Vercel daily deploy limit). The manifest is a
+// release ASSET (manifest.json) fetched from the direct download URL:
+// api.github.com unauthenticated is capped at 60 req/hour/IP, and with
+// frequent boot+manual checks (plus the APK check on the same API) the
+// cap was hit on 2026-12-12 — the check then fell back to the stale
+// Vercel manifest and reported "up to date", so the new OTA never
+// arrived. The asset URL has no such cap; it is read through native
+// CapacitorHttp because release-assets sends no CORS headers. The API
+// (release body) and Vercel remain fallbacks.
+export const OTA_GITHUB_MANIFEST_URL =
+  'https://github.com/zusammennachdeutschland-bot/Gluck-Froh-und-n/releases/download/ota-latest/manifest.json';
 export const OTA_GITHUB_API_URL =
   'https://api.github.com/repos/zusammennachdeutschland-bot/Gluck-Froh-und-n/releases/tags/ota-latest';
 export const OTA_GITHUB_BUNDLE_URL =
@@ -51,6 +58,14 @@ export const OTA_READY_EVENT = 'gluck-ota-ready';
 export const OTA_PROGRESS_EVENT = 'gluck-ota-progress';
 const FAILED_KEY = 'dl_ota_failed_version';
 const STATUS_KEY = 'dl_ota_status';
+const LAST_CHECK_KEY = 'dl_ota_last_check_at';
+/** Auto checks at most every 5 min (manual always runs) — boot spam
+ *  was burning the GitHub API budget (2026-12-12). */
+export const OTA_AUTO_CHECK_MIN_INTERVAL_MS = 5 * 60 * 1000;
+export function shouldThrottleOtaCheck(manual: boolean, lastCheckAt: number | null, now: number): boolean {
+  if (manual || !lastCheckAt || !Number.isFinite(lastCheckAt)) return false;
+  return now - lastCheckAt < OTA_AUTO_CHECK_MIN_INTERVAL_MS;
+}
 const OTA_NOTIFICATION_ID = 987001;
 
 /**
@@ -126,8 +141,32 @@ export function shouldApplyOta(
 }
 
 
-/** GitHub first (release body = manifest JSON), Vercel fallback. */
+function manifestResult(manifest: Partial<OtaManifest> | null | undefined) {
+  if (!manifest?.version || !manifest?.checksum) return null;
+  return { manifest, bundleUrl: OTA_GITHUB_BUNDLE_URL, sizeBytes: Number(manifest.size) > 0 ? Number(manifest.size) : null };
+}
+
+/**
+ * GitHub manifest asset first (direct URL, no API rate limit), then the
+ * GitHub API release body, then Vercel.
+ */
 export async function fetchOtaManifest(): Promise<{ manifest: Partial<OtaManifest>; bundleUrl: string; sizeBytes: number | null } | null> {
+  // 1) Direct asset URL via native HTTP (no CORS, no 60/hr API cap).
+  try {
+    if (Capacitor.isNativePlatform()) {
+      const res = await CapacitorHttp.get({ url: OTA_GITHUB_MANIFEST_URL, headers: { Accept: 'application/json' } });
+      if (res.status >= 200 && res.status < 300) {
+        const data = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
+        const hit = manifestResult(data as Partial<OtaManifest>);
+        if (hit) return hit;
+      }
+    }
+  } catch { /* fall through */ }
+  try {
+    const res = await fetch(`${OTA_GITHUB_MANIFEST_URL}?t=${Date.now()}`, { cache: 'no-store' });
+    if (res.ok) { const hit = manifestResult((await res.json()) as Partial<OtaManifest>); if (hit) return hit; }
+  } catch { /* CORS/offline — fall through */ }
+  // 2) GitHub API release body (rate-limited, fallback only).
   try {
     const res = await fetch(OTA_GITHUB_API_URL, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } });
     if (res.ok) {
@@ -222,6 +261,9 @@ export async function initOtaUpdates(manual = false): Promise<string> {
   try {
     if (getPendingOta()) announcePendingOta();
     if (!manual && shouldWaitForWifi(readWifiOnlyUpdateSetting(), getUpdateConnectionType())) { setOtaState({ phase: 'wifi-wait', percent: null }); recordStatus('مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)'); return 'wifi-wait'; }
+    const lastCheckAt = Number(storageGet(LAST_CHECK_KEY)) || null;
+    if (shouldThrottleOtaCheck(manual, lastCheckAt, Date.now())) return 'throttled';
+    storageSet(LAST_CHECK_KEY, String(Date.now()));
     setOtaState({ phase: 'checking', percent: null, downloadedBytes: null });
     const fetched = await fetchOtaManifest();
     if (!fetched) { setOtaState({ phase: 'error' }); recordStatus('تعذر جلب نسخة التحديث من GitHub وVercel'); return 'manifest-error'; }

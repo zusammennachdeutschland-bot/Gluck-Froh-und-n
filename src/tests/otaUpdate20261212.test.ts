@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 // @ts-ignore - pure helper only; plugin import is side-effect free under tsx
-import { shouldApplyOta, clampOtaPercent, OTA_GITHUB_API_URL, OTA_GITHUB_BUNDLE_URL } from '../shared/otaUpdate';
+import { shouldApplyOta, clampOtaPercent, OTA_GITHUB_API_URL, OTA_GITHUB_BUNDLE_URL, OTA_GITHUB_MANIFEST_URL, shouldThrottleOtaCheck } from '../shared/otaUpdate';
 
 const sum = 'a'.repeat(64);
 assert.equal(shouldApplyOta({ version: 'abc', url: '/ota/bundle.zip', checksum: sum }, 'bundled', null), true);
@@ -18,11 +18,19 @@ const earlyReturn = card.indexOf('if (!isNative) return null;');
 assert.ok(earlyReturn > 0, 'early return present');
 const after = card.slice(earlyReturn);
 assert.ok(!/\buse(State|Effect|Memo|Ref|Callback)\s*\(/.test(after), 'no hooks after early return in AppUpdateCard');
-assert.ok(OTA_GITHUB_API_URL.includes('api.github.com') && OTA_GITHUB_API_URL.endsWith('/releases/tags/ota-latest'), 'OTA manifest from GitHub API');
+const otaSrc = readFileSync(new URL('../shared/otaUpdate.ts', import.meta.url), 'utf8');
+assert.ok(OTA_GITHUB_API_URL.includes('api.github.com') && OTA_GITHUB_API_URL.endsWith('/releases/tags/ota-latest'), 'OTA API fallback kept');
+// 2026-12-12: api.github.com 60/hr cap blocked the check and the stale
+// Vercel fallback said "up to date" — manifest asset direct URL first.
+assert.ok(OTA_GITHUB_MANIFEST_URL.endsWith('/releases/download/ota-latest/manifest.json'), 'OTA manifest asset direct URL');
+assert.ok(otaSrc.indexOf('OTA_GITHUB_MANIFEST_URL') < otaSrc.indexOf('fetch(OTA_GITHUB_API_URL'), 'manifest asset tried before rate-limited API');
+assert.ok(otaSrc.includes('CapacitorHttp.get'), 'native HTTP bypasses release-assets CORS');
+assert.equal(shouldThrottleOtaCheck(false, 1000, 1000 + 60_000), true, 'auto check throttled <5min');
+assert.equal(shouldThrottleOtaCheck(false, 1000, 1000 + 6 * 60_000), false, 'auto check allowed after 5min');
+assert.equal(shouldThrottleOtaCheck(true, 1000, 1000), false, 'manual check never throttled');
 assert.ok(OTA_GITHUB_BUNDLE_URL.endsWith('/releases/download/ota-latest/bundle.zip'), 'OTA bundle from GitHub release');
 // Approval gate (Abdo 2026-12-12): download parks the bundle and
 // prompts; next()/reload happen only inside applyPendingOta.
-const otaSrc = readFileSync(new URL('../shared/otaUpdate.ts', import.meta.url), 'utf8');
 const applyFn = otaSrc.slice(otaSrc.indexOf('export async function applyPendingOta'));
 const applyBody = applyFn.slice(0, applyFn.indexOf('\n}\n'));
 assert.ok(applyBody.includes('CapacitorUpdater.next') && applyBody.includes('CapacitorUpdater.reload'), 'apply does next+reload');
