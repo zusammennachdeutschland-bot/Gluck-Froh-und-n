@@ -8,6 +8,7 @@ import {
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { ReorderBottomNavModal } from './ReorderBottomNavModal';
 import { usePendingUpdateAlert } from '../shared/appUpdateAlert';
+import { initialDockMorphState, nextDockMorphState, DOCK_COMPACT_WIDTH, DOCK_MORPH_MS } from '../utils/dockMorph';
 
 export const BottomNav: React.FC = () => {
   const { 
@@ -26,6 +27,26 @@ export const BottomNav: React.FC = () => {
   } = useApp();
   
   const [seenDueCount, setSeenDueCount] = useState(0);
+
+  // WhatsApp-style dock morph (2026-12-12): scroll down -> dock shrinks
+  // to ~74% width; scroll up / near top -> expands. Icons, badges and the
+  // selected pill stay visible in both states.
+  const [dockCompact, setDockCompact] = useState(false);
+  const dockMorphRef = useRef(initialDockMorphState);
+  useEffect(() => {
+    const onScroll = (e: Event) => {
+      const target = e.target as HTMLElement | Document;
+      const el = target instanceof HTMLElement ? target : null;
+      if (!el || !(el.hasAttribute('data-app-scroll-container') || el.tagName === 'MAIN')) return;
+      const next = nextDockMorphState(dockMorphRef.current, el.scrollTop);
+      if (next !== dockMorphRef.current) {
+        dockMorphRef.current = next;
+        setDockCompact(next.compact);
+      }
+    };
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    return () => document.removeEventListener('scroll', onScroll, { capture: true });
+  }, []);
 
   // Liquid-glass dock pill: ONE shared 40px glass pill that moves
   // between tabs with a very light, very quick shift (2026-12-03: the
@@ -135,6 +156,24 @@ export const BottomNav: React.FC = () => {
     return () => window.removeEventListener('resize', onResize);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
+
+  // While the dock morphs, the selected pill re-seats every frame so it
+  // stays centred on the active tab as the icons compress/expand.
+  useEffect(() => {
+    let raf = 0;
+    const start = performance.now();
+    const follow = () => {
+      const btn = tabButtonRefs.current.get(activeTab);
+      if (btn) {
+        const x = pillCenterX(btn);
+        if (x !== null) placePillInstantly(x);
+      }
+      if (performance.now() - start < DOCK_MORPH_MS + 60) raf = requestAnimationFrame(follow);
+    };
+    raf = requestAnimationFrame(follow);
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dockCompact]);
 
   // App-update alert (2026-12-01): a pending newer build puts a badge on
   // the Settings tab so he sees it without opening About & Version.
@@ -253,8 +292,14 @@ export const BottomNav: React.FC = () => {
           {/* Floating Dock near-transparent pure glass container */}
           <div
             ref={dockRef}
-            className="w-full bg-white/[0.06] dark:bg-black/[0.12] backdrop-blur-[6px] backdrop-saturate-125 border border-white/30 dark:border-white/10 rounded-[26px] shadow-[0_8px_30px_0_rgba(0,0,0,0.04),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_8px_30px_0_rgba(0,0,0,0.25),inset_0_1px_1px_0_rgba(255,255,255,0.08)] px-0.5 sm:px-2 py-1.5 sm:py-2 flex items-center justify-center gap-0 sm:gap-0.5 pointer-events-auto relative overflow-hidden transition-colors duration-200"
-            style={{ WebkitBackdropFilter: 'blur(6px) saturate(125%)' }}
+            className="bg-white/[0.06] dark:bg-black/[0.12] backdrop-blur-[6px] backdrop-saturate-125 border border-white/30 dark:border-white/10 rounded-[26px] shadow-[0_14px_36px_-6px_rgba(0,0,0,0.28),0_4px_12px_-2px_rgba(0,0,0,0.16),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_14px_36px_-6px_rgba(0,0,0,0.65),0_4px_12px_-2px_rgba(0,0,0,0.5),inset_0_1px_1px_0_rgba(255,255,255,0.08)] px-0.5 sm:px-2 py-1.5 sm:py-2 flex items-center justify-center gap-0 sm:gap-0.5 pointer-events-auto relative overflow-hidden"
+            style={{
+              WebkitBackdropFilter: 'blur(6px) saturate(125%)',
+              width: dockCompact ? DOCK_COMPACT_WIDTH : '100%',
+              transition: prefersReducedMotion()
+                ? 'none'
+                : `width ${DOCK_MORPH_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`,
+            }}
           >
             {/* Liquid-glass pill: ONE shared pill that shifts between tabs */}
             <div
