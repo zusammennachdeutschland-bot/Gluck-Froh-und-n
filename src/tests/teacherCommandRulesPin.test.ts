@@ -134,6 +134,28 @@ async function main(): Promise<void> {
     );
   });
 
+  await check('rules allow the server-stamped idempotencyKey (decided cards reappearing, 2026-12-12)', () => {
+    const rulesSrc = read('firestore.rules');
+    // Every command doc carries idempotencyKey (mcpServer queueTeacherCommand).
+    // If hasOnly omits it, EVERY status write-back is PERMISSION_DENIED,
+    // the doc stays 'pending', and the decided card reappears on every
+    // app start/update.
+    assert.ok(
+      /hasOnly\(\[[^\]]*'idempotencyKey'[^\]]*\]\)/.test(rulesSrc),
+      'isValidTeacherCommand hasOnly must include idempotencyKey'
+    );
+    assert.ok(
+      rulesSrc.includes("data.idempotencyKey.size() <= 512"),
+      'idempotencyKey size cap present'
+    );
+    assert.ok(
+      rulesSrc.includes("incomingData.get('idempotencyKey', '') == existingData.get('idempotencyKey', '')"),
+      'status transition must pin idempotencyKey unchanged'
+    );
+    const serverSrc = read('src/api/mcpServer.ts');
+    assert.ok(serverSrc.includes('idempotencyKey\n  };') || serverSrc.includes('idempotencyKey,'), 'server stamps idempotencyKey');
+  });
+
   console.log(`✅ Teacher-command rules pin passed (${passed} checks)`);
 }
 

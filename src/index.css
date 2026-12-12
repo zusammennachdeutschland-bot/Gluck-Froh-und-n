@@ -249,21 +249,17 @@
     animation: tabSwitchIn 0.25s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
-  /* Liquid-glass dock pill: one shared 40px pill; accent-tinted glass,
-     follows the user's chosen accent via --primary. It moves between
-     tabs with a light 140 ms shift (2026-12-03) — no glide, no trail. */
+  /* Filled dock pill (alternative A, picked 2026-12-12): one shared
+     theme-filled pill, wider than tall, fully inside the dock height,
+     primary-fg icon on top. Follows the chosen accent via --primary in
+     light and dark (white/black accents: --primary is white in dark,
+     icon flips via --primary-fg). Moves between tabs with a light
+     140 ms shift (2026-12-03) — no glide, no trail. */
   .liquid-glass-pill {
-    background:
-      linear-gradient(180deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0.12) 38%, rgba(255, 255, 255, 0) 60%),
-      color-mix(in srgb, var(--primary) 16%, transparent);
-    backdrop-filter: blur(10px) saturate(160%);
-    -webkit-backdrop-filter: blur(10px) saturate(160%);
-    border: 1px solid rgba(255, 255, 255, 0.65);
+    background: var(--primary);
     box-shadow:
-      inset 0 1px 1px rgba(255, 255, 255, 0.7),
-      inset 0 -1px 2px color-mix(in srgb, var(--primary) 18%, transparent),
-      0 4px 16px color-mix(in srgb, var(--primary) 28%, transparent),
-      0 0 0 1px color-mix(in srgb, var(--primary) 10%, transparent);
+      inset 0 1px 1px rgba(255, 255, 255, 0.25),
+      0 4px 14px color-mix(in srgb, var(--primary) 35%, transparent);
     will-change: transform;
   }
 }

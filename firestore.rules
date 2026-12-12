@@ -186,7 +186,7 @@ service cloud.firestore {
       // open_level_for_student — removed from the app 2026-12-04) were
       // dropped here; do not re-add them.
       return data.keys().hasAll(['id', 'type', 'payload', 'status', 'createdAt', 'expiresAt', 'createdBy', 'ownerUid'])
-        && data.keys().hasOnly(['id', 'type', 'payload', 'status', 'createdAt', 'expiresAt', 'createdBy', 'ownerUid', 'result'])
+        && data.keys().hasOnly(['id', 'type', 'payload', 'status', 'createdAt', 'expiresAt', 'createdBy', 'ownerUid', 'result', 'idempotencyKey'])
         && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
         && data.type is string && data.type in ['promote_students', 'change_group_time', 'record_payment', 'create_homework', 'reschedule_lesson', 'cancel_lesson', 'add_student', 'prepare_parent_reports', 'generate_certificate', 'move_student_to_group', 'extend_homework_deadline', 'regenerate_portal_link', 'send_payment_reminder', 'block_date', 'create_learning_set', 'update_payment_record', 'delete_payment_record', 'update_student', 'cancel_pending_command', 'create_set', 'update_set', 'add_set_words', 'update_set_word', 'delete_set_word', 'complete_lesson', 'publish_portal_snapshot', 'add_lesson', 'delete_lesson', 'edit_group']
         && data.payload is map
@@ -195,7 +195,13 @@ service cloud.firestore {
         && data.expiresAt is string && data.expiresAt.size() >= 1 && data.expiresAt.size() <= 64
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
-        && (!('result' in data) || data.result == null || (data.result is map && data.result.ok is bool && data.result.message is string && data.result.message.size() <= 500));
+        && (!('result' in data) || data.result == null || (data.result is map && data.result.ok is bool && data.result.message is string && data.result.message.size() <= 500))
+        // N9-C2: the MCP server stamps every doc with idempotencyKey.
+        // It MUST be allowed here — when it was missing from hasOnly,
+        // every client status write-back was PERMISSION_DENIED, docs
+        // stayed 'pending', and decided cards reappeared on every app
+        // start/update (2026-12-12).
+        && (!('idempotencyKey' in data) || (data.idempotencyKey is string && data.idempotencyKey.size() >= 1 && data.idempotencyKey.size() <= 512));
     }
 
     function isTeacherCommandStatusTransition(existingData, incomingData) {
@@ -211,7 +217,8 @@ service cloud.firestore {
         && incomingData.createdAt == existingData.createdAt
         && incomingData.expiresAt == existingData.expiresAt
         && incomingData.createdBy == existingData.createdBy
-        && incomingData.ownerUid == existingData.ownerUid;
+        && incomingData.ownerUid == existingData.ownerUid
+        && incomingData.get('idempotencyKey', '') == existingData.get('idempotencyKey', '');
     }
 
     // --- COLLECTION RULES ---

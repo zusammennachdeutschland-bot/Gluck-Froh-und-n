@@ -16,7 +16,14 @@
  *   re-reads the doc right before executing and skips it when it is gone
  *   or no longer pending (a second device may have applied it meanwhile).
  * - Expired / invalid docs are marked 'failed' on receipt and never shown
- *   or executed. Validation is the pure validateTeacherCommand() in the
+ *   or executed.
+ * - Decided cards never reappear (2026-12-12): every approve/reject/
+ *   expired decision is persisted on-device BEFORE the status write-back,
+ *   and a re-delivered decided doc is filtered out (the write-back is
+ *   retried so it drains once it can land). Root cause of the reappearing
+ *   cards: firestore.rules hasOnly omitted the server-stamped
+ *   idempotencyKey, so every write-back was PERMISSION_DENIED and docs
+ *   stayed 'pending' across restarts/updates; executedIds was memory-only. Validation is the pure validateTeacherCommand() in the
  *   shared contract (unit-tested, no Firestore needed).
  * - The hook never writes any other field and never deletes docs.
  *
@@ -115,6 +122,59 @@ export function createFirestoreTeacherCommandStore(uid: string): TeacherCommandS
   };
 }
 
+export interface DecidedCommandRecord {
+  status: 'applied' | 'rejected' | 'failed';
+  result: TeacherCommandResult;
+  decidedAt: number;
+}
+
+/** Persisted decided-command registry — faked in unit tests. */
+export interface DecidedCommandStore {
+  load(): Record<string, DecidedCommandRecord>;
+  save(records: Record<string, DecidedCommandRecord>): void;
+}
+
+export const DECIDED_COMMANDS_STORAGE_KEY = 'dl_teacher_commands_decided_v1';
+const DECIDED_COMMANDS_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const DECIDED_COMMANDS_MAX_ENTRIES = 200;
+
+export function pruneDecidedCommands(
+  records: Record<string, DecidedCommandRecord>,
+  now: number = Date.now(),
+): Record<string, DecidedCommandRecord> {
+  const kept = Object.entries(records || {})
+    .filter(([, r]) => r && typeof r.decidedAt === 'number' && now - r.decidedAt <= DECIDED_COMMANDS_MAX_AGE_MS)
+    .sort((a, b) => b[1].decidedAt - a[1].decidedAt)
+    .slice(0, DECIDED_COMMANDS_MAX_ENTRIES);
+  return Object.fromEntries(kept);
+}
+
+const localDecidedCommandStore: DecidedCommandStore = {
+  load() {
+    try {
+      const raw = typeof localStorage !== 'undefined'
+        ? localStorage.getItem(DECIDED_COMMANDS_STORAGE_KEY)
+        : null;
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? pruneDecidedCommands(parsed)
+        : {};
+    } catch {
+      return {};
+    }
+  },
+  save(records) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(DECIDED_COMMANDS_STORAGE_KEY, JSON.stringify(pruneDecidedCommands(records)));
+      }
+    } catch {
+      // Best-effort: the status write-back is still attempted every time.
+    }
+  },
+};
+
 async function loadExecutor(): Promise<TeacherCommandExecutor> {
   // W3 owns src/services/teacherCommandExecutors.ts — it does not exist in
   // this work clone yet, so the literal dynamic import below would fail tsc
@@ -130,6 +190,7 @@ async function loadExecutor(): Promise<TeacherCommandExecutor> {
 export interface TeacherCommandInboxOptions {
   store: TeacherCommandStore;
   executor?: TeacherCommandExecutor;
+  decidedStore?: DecidedCommandStore;
 }
 
 /**
@@ -141,6 +202,7 @@ export interface TeacherCommandInboxOptions {
 export class TeacherCommandInbox {
   private queue: TeacherCommandDoc[] = [];
   private executedIds = new Set<string>();
+  private decided: Record<string, DecidedCommandRecord>;
   private busy = false;
   private unsub: (() => void) | null = null;
   private listeners = new Set<() => void>();
@@ -148,7 +210,22 @@ export class TeacherCommandInbox {
   constructor(
     private ctx: TeacherCommandContext,
     private opts: TeacherCommandInboxOptions,
-  ) {}
+  ) {
+    this.decided = (opts.decidedStore ?? localDecidedCommandStore).load();
+  }
+
+  /** Persist a decision BEFORE any status write-back attempt. */
+  private markDecided(
+    id: string,
+    status: DecidedCommandRecord['status'],
+    result: TeacherCommandResult,
+  ): void {
+    this.decided = pruneDecidedCommands({
+      ...this.decided,
+      [id]: { status, result: truncateTeacherCommandResult(result), decidedAt: Date.now() },
+    });
+    (this.opts.decidedStore ?? localDecidedCommandStore).save(this.decided);
+  }
 
   /** Oldest pending command, or null when the queue is empty. */
   get pending(): TeacherCommandDoc | null {
@@ -206,6 +283,18 @@ export class TeacherCommandInbox {
       if (!d || typeof d !== 'object') continue;
       // Already executed (or being executed) in this run: never again.
       if (this.executedIds.has(d.id)) continue;
+      // Decided in a previous run (card approved/rejected/expired) but
+      // the doc is still 'pending' — its status write-back never landed.
+      // Never show it again; retry the write-back so it drains.
+      const decided = this.decided[d.id];
+      if (decided) {
+        try {
+          await this.opts.store.updateStatus(d.id, decided.status, decided.result);
+        } catch {
+          // Still cannot land (offline / rules) — stays hidden locally.
+        }
+        continue;
+      }
       const v = validateTeacherCommand(d);
       if (!v.ok) {
         // Expired or invalid: mark failed so it leaves 'pending' and is
@@ -213,6 +302,7 @@ export class TeacherCommandInbox {
         // here only means the doc stays pending until the next snapshot,
         // where it is rejected again (never executed).
         const message = v.reason === 'expired' ? 'expired' : `invalid command: ${v.reason}`;
+        this.markDecided(d.id, 'failed', { ok: false, message });
         try {
           await this.opts.store.updateStatus(d.id, 'failed', { ok: false, message });
         } catch (err) {
@@ -237,6 +327,7 @@ export class TeacherCommandInbox {
     // from the stale in-memory copy.
     this.busy = true;
     this.executedIds.add(cmd.id);
+    let decisionRecorded = false;
     let toExecute: TeacherCommandDoc = cmd;
     try {
       // G10 (push 19): re-read the doc BEFORE executing. A second device
@@ -251,12 +342,18 @@ export class TeacherCommandInbox {
           this.executedIds.delete(cmd.id);
           return;
         }
-        if (!live || live.status !== 'pending') return;
+        if (!live || live.status !== 'pending') {
+          if (live && live.status !== 'pending') {
+            this.markDecided(cmd.id, live.status, live.result ?? { ok: live.status === 'applied', message: 'already decided' });
+          }
+          return;
+        }
         // S8-24: re-validate the LIVE doc (expiry included) and execute
         // the live copy, never the stale card copy.
         const v = validateTeacherCommand(live);
         if (!v.ok) {
           const message = v.reason === 'expired' ? 'expired' : `invalid command: ${v.reason}`;
+          this.markDecided(cmd.id, 'failed', { ok: false, message });
           try {
             await this.opts.store.updateStatus(cmd.id, 'failed', { ok: false, message });
           } catch {}
@@ -267,6 +364,7 @@ export class TeacherCommandInbox {
         const v = validateTeacherCommand(cmd);
         if (!v.ok) {
           const message = v.reason === 'expired' ? 'expired' : `invalid command: ${v.reason}`;
+          this.markDecided(cmd.id, 'failed', { ok: false, message });
           try {
             await this.opts.store.updateStatus(cmd.id, 'failed', { ok: false, message });
           } catch {}
@@ -286,11 +384,18 @@ export class TeacherCommandInbox {
           stillPending = true;
         }
       }
+      // Persist the decision first: if the write-back is denied/offline,
+      // the card must still never reappear after a restart/update.
+      this.markDecided(cmd.id, result.ok ? 'applied' : 'failed', result);
+      decisionRecorded = true;
       if (stillPending) {
         await this.opts.store.updateStatus(cmd.id, result.ok ? 'applied' : 'failed', result);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'execution failed';
+      // A denied write-back after a successful execution must not flip
+      // the recorded decision to 'failed'.
+      if (!decisionRecorded) this.markDecided(cmd.id, 'failed', { ok: false, message });
       try {
         await this.opts.store.updateStatus(cmd.id, 'failed', { ok: false, message });
       } catch {}
@@ -307,6 +412,7 @@ export class TeacherCommandInbox {
     if (!cmd || this.busy) return;
     this.busy = true;
     this.executedIds.add(cmd.id);
+    this.markDecided(cmd.id, 'rejected', { ok: false, message: 'rejected by teacher' });
     try {
       await this.opts.store.updateStatus(cmd.id, 'rejected', { ok: false, message: 'rejected by teacher' });
     } catch {

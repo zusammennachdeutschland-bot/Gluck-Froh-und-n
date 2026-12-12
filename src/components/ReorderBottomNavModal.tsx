@@ -6,6 +6,7 @@ import {
   SlidersHorizontal, ArrowUp, ArrowDown, RotateCcw, X, Check, ArrowUpToLine, ArrowDownToLine, ShieldCheck
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { BOTTOM_NAV_TAB_COUNT_OPTIONS } from '../utils/bottomNavTabs';
 
 interface ReorderBottomNavModalProps {
   isOpen: boolean;
@@ -15,7 +16,9 @@ interface ReorderBottomNavModalProps {
 export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ isOpen, onClose }) => {
   const { 
     bottomNavOrder, 
-    setBottomNavOrder, 
+    setBottomNavOrder,
+    bottomNavTabCount,
+    setBottomNavTabCount,
     resetBottomNavOrder, 
     language, 
     _t, 
@@ -108,16 +111,16 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
   };
 
   const moveToBar = (index: number) => {
-    if (index < 8) return;
-    // Move to position 7 (the last position in bottom bar)
+    if (index < bottomNavTabCount) return;
+    // Move to the last position in the bottom bar
     const updated = [...bottomNavOrder];
     const [item] = updated.splice(index, 1);
-    updated.splice(7, 0, item);
+    updated.splice(bottomNavTabCount - 1, 0, item);
     setBottomNavOrder(updated);
   };
 
   const removeFromBar = (index: number) => {
-    if (index >= 8) return;
+    if (index >= bottomNavTabCount) return;
     const updated = [...bottomNavOrder];
     const [item] = updated.splice(index, 1);
     updated.push(item);
@@ -161,9 +164,9 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
                 </h3>
                 <p className="text-[11px] sm:text-xs text-text-muted">
                   {_t(
-                    'أول 8 صفحات تظهر مباشرة بالشريط السفلي المحمول',
-                    'Top 8 pages appear directly on the mobile bottom bar',
-                    'Die ersten 8 Seiten erscheinen in der unteren Leiste'
+                    `أول ${bottomNavTabCount} صفحات تظهر مباشرة بالشريط السفلي المحمول`,
+                    `Top ${bottomNavTabCount} pages appear directly on the mobile bottom bar`,
+                    `Die ersten ${bottomNavTabCount} Seiten erscheinen in der unteren Leiste`
                   )}
                 </p>
               </div>
@@ -182,8 +185,32 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
           <div className="px-4 py-2.5 bg-primary/5 dark:bg-primary/10 border-b border-primary/10 flex items-center justify-between text-[11px] font-semibold text-primary">
             <span className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              {_t('الصفحات 1 إلى 8 في الشريط', 'Pages 1-8 are active in bar', 'Seiten 1 bis 8 aktiv in Leiste')}
+              {_t(`الصفحات 1 إلى ${bottomNavTabCount} في الشريط`, `Pages 1-${bottomNavTabCount} are active in bar`, `Seiten 1 bis ${bottomNavTabCount} aktiv in Leiste`)}
             </span>
+          </div>
+
+          {/* Optional dock tab count (2026-12-12) */}
+          <div className="px-4 py-3 border-b border-surface-border flex items-center justify-between gap-3">
+            <span className="text-xs font-black text-text-main">
+              {_t('عدد الصفحات في الشريط', 'Pages in the bar', 'Seiten in der Leiste')}
+            </span>
+            <div className="flex items-center gap-1" role="radiogroup" aria-label={_t('عدد الصفحات في الشريط', 'Pages in the bar', 'Seiten in der Leiste')}>
+              {BOTTOM_NAV_TAB_COUNT_OPTIONS.map((n) => (
+                <button
+                  key={n}
+                  role="radio"
+                  aria-checked={bottomNavTabCount === n}
+                  onClick={() => setBottomNavTabCount(n)}
+                  className={`min-w-[44px] min-h-[44px] px-2 rounded-xl text-sm font-black transition-colors cursor-pointer ${
+                    bottomNavTabCount === n
+                      ? 'bg-primary text-primary-fg'
+                      : 'bg-surface-hover text-text-muted hover:text-text-main'
+                  }`}
+                >
+                  {n}
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* List of items */}
@@ -192,14 +219,15 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
               const def = navItemDefs[id];
               if (!def) return null;
               const Icon = def.icon;
-              const isInBottomBar = index < 8;
-              const isFirstSection = index < 4;
-              const isSecondSection = index >= 4 && index < 8;
+              const isInBottomBar = index < bottomNavTabCount;
+              const half = Math.ceil(bottomNavTabCount / 2);
+              const isFirstSection = index < half;
+              const isSecondSection = index >= half && index < bottomNavTabCount;
 
               return (
                 <React.Fragment key={id}>
-                  {/* Visual Divider before Additional Pages at index 8 */}
-                  {index === 8 && (
+                  {/* Visual Divider before Additional Pages */}
+                  {index === bottomNavTabCount && (
                     <div className="pt-3 pb-1.5 px-1 border-t border-dashed border-surface-border flex items-center justify-between">
                       <span className="text-xs font-black text-text-muted uppercase tracking-wider">
                         {_t('صفحات إضافية في القائمة الجانبية', 'Additional Pages (In Drawer)', 'Weitere Seiten (Im Seitenmenü)')}

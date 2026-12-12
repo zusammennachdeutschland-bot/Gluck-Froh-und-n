@@ -52,7 +52,8 @@ export const Header: React.FC = () => {
     rediscoverPeers,
     roomState,
     setIsReorderBottomNavOpen,
-    bottomNavOrder
+    bottomNavOrder,
+    bottomNavTabCount
   } = useApp();
   const [showNotifications, setShowNotifications] = useState(false);
   const [showToast, setShowToast] = useState(false);
@@ -491,7 +492,7 @@ export const Header: React.FC = () => {
                       if (!item) return null;
                       const Icon = item.icon;
                       const isActive = activeTab === id;
-                      const isInBottomBar = index < 6;
+                      const isInBottomBar = index < bottomNavTabCount;
 
                       return (
                         <button

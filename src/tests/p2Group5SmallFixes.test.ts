@@ -130,12 +130,12 @@ check('P2-22: bottom-nav tabs are 44px targets with labels for assistive tech', 
   assert.ok(!src.includes('text-[8px]'), 'no 8px badge text may remain');
 });
 
-// Liquid-glass dock (2026-12-03 rework): the user rejected the 480 ms
-// travelling pill (squash + overshoot + trail). Now ONE shared 40px
-// glass pill shifts between tabs with a very light, very quick motion
-// (140 ms, translateX only, ease-out) — no glide, no scale games, no
-// trail. The glass look at rest is unchanged. P2-22 pins still apply.
-check('Liquid glass: one shared pill shifts lightly between tabs', () => {
+// Dock pill (2026-12-03 rework; filled alternative A picked 2026-12-12):
+// the user rejected the 480 ms travelling pill (squash + overshoot +
+// trail). ONE shared theme-filled pill shifts between tabs with a very
+// light, very quick motion (140 ms, translateX only, ease-out) — no
+// glide, no scale games, no trail. P2-22 pins still apply.
+check('Filled pill: one shared pill shifts lightly between tabs', () => {
   const src = read('src/components/BottomNav.tsx');
   // Exactly one shared pill, no trail, no per-tab pills left.
   assert.equal((src.match(/liquid-glass-pill/g) || []).length, 1, 'exactly one shared liquid-glass pill');
@@ -155,11 +155,11 @@ check('Liquid glass: one shared pill shifts lightly between tabs', () => {
   assert.ok(!src.includes('stretch'), 'no squash-stretch may remain');
   assert.ok(!src.includes('duration: 480'), 'no 480 ms travel may remain');
   assert.ok(!src.includes('overshoot'), 'no overshoot may remain');
-  // No trail styles in index.css; the glass pill style is unchanged.
+  // No trail styles in index.css; the filled pill style lives there.
   const css = read('src/index.css');
   assert.ok(!css.includes('.liquid-glass-trail'), 'no trail style may remain');
-  assert.ok(css.includes('.liquid-glass-pill'), 'pill glass style lives in index.css');
-  assert.ok(css.includes('backdrop-filter: blur(10px) saturate(160%)'), 'pill is liquid glass');
+  assert.ok(css.includes('.liquid-glass-pill'), 'pill style lives in index.css');
+  assert.ok(css.includes('background: var(--primary);'), 'pill is theme-filled (A)');
   // Icon pop is a quick subtle pulse now, not the old 420 ms spring.
   assert.ok(src.includes('duration: 200'), 'icon pulse lasts 200 ms');
   assert.ok(!src.includes('scale(1.32)'), 'no spring pop may remain');

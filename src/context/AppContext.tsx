@@ -114,6 +114,7 @@ import { getCachedMirrorProviderLocally, cacheMirrorProviderLocally, MIRROR_PROV
 import type { MirrorProvider } from '../shared/mirrorSettings';
 import { loadLernstudioGameResults, mergeLernstudioGameResults, LERNSTUDIO_GAME_RESULTS_STORAGE_KEY } from '../shared/lernstudioGameResults';
 import { DEFAULT_AUTO_BACKUP_PREFS, type AutoBackupPrefs } from '../types';
+import { clampBottomNavTabCount, BOTTOM_NAV_TAB_COUNT_DEFAULT, BOTTOM_NAV_TAB_COUNT_KEY } from '../utils/bottomNavTabs';
 import { loadZoomUiMeta, sanitizeZoomRecordForStorage, persistZoomWorkspaceDurably, autoSyncPendingZoomSessions, ZoomPersistenceVerificationResult } from '../services/zoomService';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
 import { DEFAULT_ZOOM_TIMEZONE, reconcileGroupWeeklySessions, resolveActiveMeetingLinkForLesson } from '../services/zoomSessionStandardizer';
@@ -674,6 +675,10 @@ interface AppContextType {
   setIsReorderBottomNavOpen: (open: boolean) => void;
   bottomNavOrder: string[];
   setBottomNavOrder: (order: string[]) => void;
+  // Optional dock tab count (2026-12-12): how many of the ordered pages
+  // sit in the bottom dock (4-8, default 8); the rest stay in the drawer.
+  bottomNavTabCount: number;
+  setBottomNavTabCount: (count: number) => void;
   // F7: the Backup Center's Undo needs to restore the sidebar order too.
   sidebarNavOrder: string[];
   setSidebarNavOrder: (order: string[]) => void;
@@ -3246,9 +3251,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     bumpSyncRevision();
   }, [bumpSettingsTimestamp, bumpSyncRevision]);
 
+  const [bottomNavTabCount, setBottomNavTabCountState] = useState<number>(() => {
+    try {
+      const saved =
+        (typeof window !== 'undefined' ? localStorage.getItem(BOTTOM_NAV_TAB_COUNT_KEY) : null) ??
+        initialData[BOTTOM_NAV_TAB_COUNT_KEY];
+      if (saved !== null && saved !== undefined) return clampBottomNavTabCount(saved);
+    } catch {}
+    return BOTTOM_NAV_TAB_COUNT_DEFAULT;
+  });
+
+  const setBottomNavTabCount = useCallback((count: number) => {
+    const clamped = clampBottomNavTabCount(count);
+    setBottomNavTabCountState(clamped);
+    // Same dual-write as the dock order: localStorage mirror + IndexedDB,
+    // so the chosen count survives a lost localStorage copy.
+    try {
+      localStorage.setItem(BOTTOM_NAV_TAB_COUNT_KEY, String(clamped));
+    } catch {}
+    try {
+      void storage.setItem(BOTTOM_NAV_TAB_COUNT_KEY, clamped);
+    } catch {}
+    bumpSettingsTimestamp();
+    bumpSyncRevision();
+  }, [bumpSettingsTimestamp, bumpSyncRevision]);
+
   const resetBottomNavOrder = useCallback(() => {
     setBottomNavOrder(DEFAULT_BOTTOM_NAV_ORDER);
-  }, [setBottomNavOrder]);
+    setBottomNavTabCount(BOTTOM_NAV_TAB_COUNT_DEFAULT);
+  }, [setBottomNavOrder, setBottomNavTabCount]);
 
   // F7 (fourth-pass review 2026-12-07): the Backup Center's restore/Undo
   // needs to set the sidebar order the same way setBottomNavOrder sets
@@ -12872,6 +12903,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         setIsReorderBottomNavOpen,
         bottomNavOrder,
         setBottomNavOrder,
+        bottomNavTabCount,
+        setBottomNavTabCount,
         // F7: Backup Center Undo restores the sidebar order.
         sidebarNavOrder,
         setSidebarNavOrder,
@@ -12986,7 +13019,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     activeNotifications, activePayments, activeSchoolNotes, activeStudents, activeTab, activeTodos, activeZoomMeetingHistory, activeZoomMeetingRecords,
     addAppNotification, addCertificate, addCertificatesBulk, addFinanceAccount, addFinanceCategory, addFinanceInstallment, addFinanceNotification, addFinanceRecurring,
     addFinanceTransaction, addGroup, addInspirationMessage, addLesson, addPaymentRecord, addQuickLesson, addSchoolNote, addStudent,
-    addTodo, applyZoomWorkspaceSnapshot, archiveGroup, archiveStudent, autoSyncEnabled, bottomNavOrder, bumpExternalDataVersion, cancelActiveLessonTimer,
+    addTodo, applyZoomWorkspaceSnapshot, archiveGroup, archiveStudent, autoSyncEnabled, bottomNavOrder, bottomNavTabCount, bumpExternalDataVersion, cancelActiveLessonTimer,
     cancelAllPendingScheduledNotifications, cancelLesson, cancelSingleScheduledNotification, cascadeDeleteGroup, checkAndTriggerInspirationReminder, cleanupInvalidBiweeklyAutoLessons, clearAllData, clearAllNotifications,
     clearRecentlyDeleted, clearSyncHistory, closeLessonControl, connectionState, convertQuickLessonToStudent, customAiBackgrounds, deleteAllGroupLessons, deleteCertificate, deleteFinanceAccount,
     deleteFinanceCategory, deleteFinanceInstallment, deleteFinanceNotification, deleteFinanceRecurring, deleteFinanceTransaction, deleteFutureGroupLessons, deleteGroup, deleteInspirationMessage,

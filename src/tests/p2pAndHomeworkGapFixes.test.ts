@@ -1362,17 +1362,18 @@ async function runAll16GapFixTests() {
       'tab.label must only be used as the title/aria-label attributes (no visible label text)'
     );
 
-    // (3) 8 visible tabs from the current (possibly user-reordered) order:
-    // left slice(0, 4), right slice(4, 8) — not the old 3+3 with a center gap.
-    assert.ok(navSrc.includes('slice(0, 4)'), 'left tabs slice(0, 4)');
-    assert.ok(navSrc.includes('slice(4, 8)'), 'right tabs slice(4, 8)');
+    // (3) Visible tabs from the current (possibly user-reordered) order:
+    // optional count (2026-12-12, default 8) split into two halves via
+    // visibleBottomNavIds/splitBottomNavIds — not the old 3+3 center gap.
+    assert.ok(navSrc.includes('visibleBottomNavIds(bottomNavOrder || [], bottomNavTabCount)'), 'visible tabs by chosen count');
+    assert.ok(navSrc.includes('splitBottomNavIds'), 'tabs split into halves');
     assert.ok(!navSrc.includes('slice(0, 3)'), 'no old left slice(0, 3)');
     assert.ok(!navSrc.includes('slice(3, 6)'), 'no old right slice(3, 6)');
 
     // The reorder modal stays mounted (still reachable via the Header drawer).
     assert.ok(navSrc.includes('<ReorderBottomNavModal'), 'reorder modal stays mounted');
 
-    logs.push('[PASS] Test 19: BottomNav has no + FAB/menu, icon-only pills, and 8 tabs (4+4)');
+    logs.push('[PASS] Test 19: BottomNav has no + FAB/menu, icon-only pills, optional tab count (default 8)');
   }
 
   // =========================================================================
@@ -1400,24 +1401,25 @@ async function runAll16GapFixTests() {
       assert.ok(!modalSrc.includes(gone), `Reorder modal must not contain ${gone}`);
     }
 
-    // (2) 8-page boundary present: bar membership, move in/out guards,
-    // divider before additional pages, and the last bar position (7).
-    assert.ok(modalSrc.includes('index < 8'), 'bar membership index < 8');
-    assert.ok(modalSrc.includes('index >= 8'), 'move-out guard index >= 8');
-    assert.ok(modalSrc.includes('index === 8'), 'additional-pages divider at index 8');
-    assert.ok(modalSrc.includes('splice(7, 0, item)'), 'move-to-bar inserts at position 7');
-    assert.ok(modalSrc.includes('index < 4'), 'first side is first 4');
-    assert.ok(modalSrc.includes('index >= 4 && index < 8'), 'second side is next 4');
+    // (2) Optional-count boundary (2026-12-12, default 8): bar
+    // membership, move in/out guards, divider, last bar position all
+    // follow bottomNavTabCount, halves follow ceil(count/2).
+    assert.ok(modalSrc.includes('index < bottomNavTabCount'), 'bar membership by chosen count');
+    assert.ok(modalSrc.includes('index >= bottomNavTabCount'), 'move-out guard by chosen count');
+    assert.ok(modalSrc.includes('index === bottomNavTabCount'), 'additional-pages divider at count');
+    assert.ok(modalSrc.includes('splice(bottomNavTabCount - 1, 0, item)'), 'move-to-bar inserts at last bar position');
+    assert.ok(modalSrc.includes('Math.ceil(bottomNavTabCount / 2)'), 'halves follow chosen count');
+    assert.ok(modalSrc.includes('BOTTOM_NAV_TAB_COUNT_OPTIONS'), 'count picker present');
 
-    // (3) Strings updated to 8 in all three languages.
-    assert.ok(modalSrc.includes('أول 8 صفحات'), 'subtitle ar: first 8 pages');
-    assert.ok(modalSrc.includes('Top 8 pages'), 'subtitle en: first 8 pages');
-    assert.ok(modalSrc.includes('Die ersten 8 Seiten'), 'subtitle de: first 8 pages');
-    assert.ok(modalSrc.includes('الصفحات 1 إلى 8 في الشريط'), 'status ar: pages 1-8');
-    assert.ok(modalSrc.includes('Pages 1-8 are active in bar'), 'status en: pages 1-8');
-    assert.ok(modalSrc.includes('Seiten 1 bis 8 aktiv in Leiste'), 'status de: pages 1-8');
+    // (3) Strings use the chosen count in all three languages.
+    assert.ok(modalSrc.includes('أول ${bottomNavTabCount} صفحات'), 'subtitle ar: first N pages');
+    assert.ok(modalSrc.includes('Top ${bottomNavTabCount} pages'), 'subtitle en: first N pages');
+    assert.ok(modalSrc.includes('Die ersten ${bottomNavTabCount} Seiten'), 'subtitle de: first N pages');
+    assert.ok(modalSrc.includes('الصفحات 1 إلى ${bottomNavTabCount} في الشريط'), 'status ar: pages 1-N');
+    assert.ok(modalSrc.includes('Pages 1-${bottomNavTabCount} are active in bar'), 'status en: pages 1-N');
+    assert.ok(modalSrc.includes('Seiten 1 bis ${bottomNavTabCount} aktiv in Leiste'), 'status de: pages 1-N');
 
-    logs.push('[PASS] Test 20: ReorderBottomNavModal uses the 8-page bar boundary, no FAB row, no 3-before/after text');
+    logs.push('[PASS] Test 20: ReorderBottomNavModal uses the optional-count bar boundary, no FAB row, no 3-before/after text');
   }
 
   {

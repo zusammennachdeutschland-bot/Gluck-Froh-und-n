@@ -2,35 +2,63 @@
 // scrolling down shrinks the floating dock to ~74% width (icons compress,
 // height/position unchanged); scrolling up or reaching the top expands it
 // back. Pure state helper so the direction logic is unit-testable.
+//
+// Glitch fix (2026-12-12, Abdo's Lernstudio scroll video): the dock
+// flipped full<->compact many times in a few seconds of normal scrolling.
+// Every flip animates width on a backdrop-blur + big-shadow element over
+// moving cards, so Android WebView repaints/ghosts the cards behind it —
+// "الكورد بتروح و تيجي". Two dampers: a larger direction threshold and a
+// cooldown between flips (reaching the top always expands immediately).
 
 export const DOCK_COMPACT_WIDTH = '74%';
 export const DOCK_MORPH_MS = 340;
 
-// Ignore tiny movements so the dock never jitters mid-scroll.
-const DIRECTION_THRESHOLD_PX = 24;
+// Sustained movement in one direction before the dock morphs. Was 24px —
+// ordinary scroll wobble/momentum crossed it constantly.
+const DIRECTION_THRESHOLD_PX = 56;
+// Minimum time between two flips, so a direction reversal mid-scroll
+// cannot restart the width/blur repaint immediately.
+export const DOCK_MORPH_COOLDOWN_MS = 700;
 // Near the top the dock is always expanded.
 const TOP_EXPAND_PX = 40;
 
 export interface DockMorphState {
   compact: boolean;
   anchorY: number;
+  flippedAt: number;
 }
 
-export const initialDockMorphState: DockMorphState = { compact: false, anchorY: 0 };
+export const initialDockMorphState: DockMorphState = {
+  compact: false,
+  anchorY: 0,
+  flippedAt: 0,
+};
 
-export function nextDockMorphState(state: DockMorphState, scrollY: number): DockMorphState {
+export function nextDockMorphState(
+  state: DockMorphState,
+  scrollY: number,
+  now: number = Date.now(),
+): DockMorphState {
   const y = Math.max(0, scrollY);
   if (y <= TOP_EXPAND_PX) {
-    return state.compact || state.anchorY !== y ? { compact: false, anchorY: y } : state;
+    return state.compact || state.anchorY !== y
+      ? { compact: false, anchorY: y, flippedAt: state.compact ? now : state.flippedAt }
+      : state;
   }
   const delta = y - state.anchorY;
-  if (delta >= DIRECTION_THRESHOLD_PX) {
-    // Scrolled down far enough from the anchor: shrink, re-anchor here so
-    // a reversal is measured from this point.
-    return { compact: true, anchorY: y };
+  const wantsCompact = delta >= DIRECTION_THRESHOLD_PX;
+  const wantsExpand = delta <= -DIRECTION_THRESHOLD_PX;
+  if (!wantsCompact && !wantsExpand) return state;
+  if (wantsCompact === state.compact) {
+    // Same direction continuing: re-anchor so a later reversal is
+    // measured from here, without flipping.
+    return { ...state, anchorY: y };
   }
-  if (delta <= -DIRECTION_THRESHOLD_PX) {
-    return { compact: false, anchorY: y };
+  if (now - state.flippedAt < DOCK_MORPH_COOLDOWN_MS) {
+    // Reversal inside the cooldown: swallow it and re-anchor, so the
+    // opposite direction must accumulate again after the cooldown —
+    // this is what stops the full<->compact flicker loop.
+    return { ...state, anchorY: y };
   }
-  return state;
+  return { compact: wantsCompact, anchorY: y, flippedAt: now };
 }

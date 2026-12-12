@@ -10,7 +10,7 @@ import {
   type TeacherCommandResult,
   type TeacherCommandType,
 } from '../shared/teacherCommands';
-import { TeacherCommandInbox, type TeacherCommandStore } from '../services/teacherCommandListener';
+import { TeacherCommandInbox, type TeacherCommandStore, type DecidedCommandRecord } from '../services/teacherCommandListener';
 import { buildTeacherCommandDetailLines } from '../components/TeacherCommandConfirmModal';
 
 // Teacher command inbox — validator + listener state machine.
@@ -766,6 +766,84 @@ async function main(): Promise<void> {
       assert.equal(exec.calls.length, 1);
       assert.equal(writes.length, 1);
       assert.equal(writes[0].status, 'applied');
+      inbox.stop();
+    });
+
+    // ------------------------------------- decided cards never reappear
+    console.log('\n[decided cards never reappear after restart/update]');
+    await check('approved card with denied write-back does not reappear after restart', async () => {
+      // Shared persisted registry across "app runs".
+      let saved: Record<string, DecidedCommandRecord> = {};
+      const decidedStore = {
+        load: () => ({ ...saved }),
+        save: (r: Record<string, DecidedCommandRecord>) => { saved = { ...r }; },
+      };
+      const doc = makeDoc('cancel_lesson', VALID_PAYLOADS.cancel_lesson, { idempotencyKey: 'auto:test' });
+      // Run 1: write-back denied (the idempotencyKey rules bug).
+      const store1 = new FakeStore();
+      store1.updateStatus = async () => { throw new Error('PERMISSION_DENIED'); };
+      const exec1 = fakeExecutor();
+      const inbox1 = new TeacherCommandInbox(fakeCtx, { store: store1, executor: exec1.fn, decidedStore });
+      inbox1.start();
+      store1.emit([doc]);
+      await flush();
+      assert.equal(inbox1.pending?.id, doc.id);
+      await inbox1.approve();
+      assert.equal(exec1.calls.length, 1);
+      assert.equal(saved[doc.id]?.status, 'applied', 'decision persisted before write-back');
+      inbox1.stop();
+      // Run 2 (after update): doc still 'pending' in Firestore.
+      const store2 = new FakeStore();
+      const exec2 = fakeExecutor();
+      const inbox2 = new TeacherCommandInbox(fakeCtx, { store: store2, executor: exec2.fn, decidedStore });
+      inbox2.start();
+      store2.emit([doc]);
+      await flush();
+      assert.equal(inbox2.pending, null, 'decided card must not reappear');
+      assert.equal(inbox2.queueCount, 0);
+      assert.equal(exec2.calls.length, 0, 'never re-executed');
+      assert.equal(store2.writes.length, 1, 'write-back retried so the doc drains');
+      assert.equal(store2.writes[0].status, 'applied');
+      inbox2.stop();
+    });
+
+    await check('rejected card does not reappear after restart', async () => {
+      let saved: Record<string, DecidedCommandRecord> = {};
+      const decidedStore = {
+        load: () => ({ ...saved }),
+        save: (r: Record<string, DecidedCommandRecord>) => { saved = { ...r }; },
+      };
+      const doc = makeDoc('edit_group', VALID_PAYLOADS.edit_group, { idempotencyKey: 'auto:test2' });
+      const store1 = new FakeStore();
+      store1.updateStatus = async () => { throw new Error('PERMISSION_DENIED'); };
+      const inbox1 = new TeacherCommandInbox(fakeCtx, { store: store1, executor: fakeExecutor().fn, decidedStore });
+      inbox1.start();
+      store1.emit([doc]);
+      await flush();
+      await inbox1.reject();
+      assert.equal(saved[doc.id]?.status, 'rejected');
+      inbox1.stop();
+      const store2 = new FakeStore();
+      const inbox2 = new TeacherCommandInbox(fakeCtx, { store: store2, executor: fakeExecutor().fn, decidedStore });
+      inbox2.start();
+      store2.emit([doc]);
+      await flush();
+      assert.equal(inbox2.pending, null, 'rejected card must not reappear');
+      assert.equal(store2.writes[0]?.status, 'rejected', 'rejected write-back retried');
+      inbox2.stop();
+    });
+
+    await check('genuinely pending new command still shows', async () => {
+      const store = new FakeStore();
+      const inbox = new TeacherCommandInbox(fakeCtx, {
+        store,
+        executor: fakeExecutor().fn,
+        decidedStore: { load: () => ({}), save: () => {} },
+      });
+      inbox.start();
+      store.emit([makeDoc('cancel_lesson', VALID_PAYLOADS.cancel_lesson)]);
+      await flush();
+      assert.ok(inbox.pending, 'new pending command shows its card');
       inbox.stop();
     });
 
