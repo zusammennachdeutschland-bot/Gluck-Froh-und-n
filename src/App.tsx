@@ -74,6 +74,7 @@ import {
 import { subscribeNativeCalendarAuthProcessRestored } from './shared/googleCredentialAuthPlugin';
 import { requestBackStep, getDismissableOverlays, getTopmostDismissableOverlay } from './shared/backNavigation';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
+import { OtaApprovalBanner } from './components/OtaApprovalBanner';
 import { checkForAppUpdate } from './shared/appUpdate';
 import { getRuntimeAppInfo } from './shared/appVersion';
 import {
@@ -878,6 +879,7 @@ function MainApp() {
 
                   {/* New-version alert banner (local, teacher-only) */}
                   <AppUpdateBanner />
+                  <OtaApprovalBanner />
 
                   {/* Morning confirm icon lives in the timeline header
                       (TodaysProgressTimeline), not as a bar here. */}

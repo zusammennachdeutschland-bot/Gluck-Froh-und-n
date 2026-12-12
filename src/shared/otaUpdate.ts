@@ -46,11 +46,10 @@ export const OTA_GITHUB_BUNDLE_URL =
 export const OTA_MANIFEST_URL = `${DEFAULT_VERCEL_DOMAIN}/ota/manifest.json`;
 export const OTA_BUNDLE_URL = `${DEFAULT_VERCEL_DOMAIN}/ota/bundle.zip`;
 const PENDING_KEY = 'dl_ota_pending_version';
+const READY_KEY = 'dl_ota_ready_bundle';
+export const OTA_READY_EVENT = 'gluck-ota-ready';
 const FAILED_KEY = 'dl_ota_failed_version';
 const STATUS_KEY = 'dl_ota_status';
-/** Reload immediately only if the app just started. */
-const IMMEDIATE_RELOAD_WINDOW_MS = 90_000;
-const bootAt = Date.now();
 const OTA_NOTIFICATION_ID = 987001;
 
 /**
@@ -134,6 +133,38 @@ function storageSet(key: string, value: string | null): void {
   } catch { /* ignore */ }
 }
 
+/** Downloaded bundle waiting for Abdo's approval (2026-12-12: "عايزه ياخد رأيي الأول"). */
+export interface PendingOta { id: string; version: string; }
+export function getPendingOta(): PendingOta | null {
+  try {
+    const raw = storageGet(READY_KEY);
+    if (!raw) return null;
+    const j = JSON.parse(raw);
+    if (!j?.id || !j?.version || j.version === currentOtaVersion()) return null;
+    return { id: String(j.id), version: String(j.version) };
+  } catch { return null; }
+}
+function announcePendingOta(): void {
+  try { window.dispatchEvent(new CustomEvent(OTA_READY_EVENT)); } catch { /* ignore */ }
+}
+/** Apply only on Abdo's tap. */
+export async function applyPendingOta(): Promise<boolean> {
+  const pending = getPendingOta();
+  if (!pending) return false;
+  try {
+    await CapacitorUpdater.next({ id: pending.id });
+    storageSet(PENDING_KEY, pending.version);
+    storageSet(READY_KEY, null);
+    recordStatus(`بيطبّق تحديث ${pending.version.slice(0, 8)} بموافقتك…`);
+    await CapacitorUpdater.reload();
+    return true;
+  } catch (e) {
+    storageSet(READY_KEY, null);
+    recordStatus(`فشل تطبيق التحديث: ${String((e as Error)?.message || e).slice(0, 120)}`);
+    return false;
+  }
+}
+
 export interface OtaDiagnostic { version: string; status: string; at: string | null; }
 function recordStatus(status: string): void {
   storageSet(STATUS_KEY, JSON.stringify({ status, at: new Date().toISOString() }));
@@ -166,6 +197,7 @@ export async function initOtaUpdates(manual = false): Promise<string> {
   }
 
   try {
+    if (getPendingOta()) announcePendingOta();
     if (!manual && shouldWaitForWifi(readWifiOnlyUpdateSetting(), getUpdateConnectionType())) { recordStatus('مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)'); return 'wifi-wait'; }
     const fetched = await fetchOtaManifest();
     if (!fetched) { recordStatus('تعذر جلب نسخة التحديث من GitHub وVercel'); return 'manifest-error'; }
@@ -183,22 +215,24 @@ export async function initOtaUpdates(manual = false): Promise<string> {
       return 'failed-previous';
     }
 
+    const already = getPendingOta();
+    if (already?.version === manifest.version) {
+      announcePendingOta();
+      recordStatus(`تحديث ${manifest.version.slice(0, 8)} جاهز ومستني موافقتك`);
+      return 'awaiting-approval';
+    }
     recordStatus(`بينزّل تحديث ${manifest.version.slice(0, 8)}…`);
     const bundle = await CapacitorUpdater.download({
       url: bundleUrl,
       version: manifest.version,
       checksum: manifest.checksum,
     });
-    await CapacitorUpdater.next({ id: bundle.id });
-    storageSet(PENDING_KEY, manifest.version);
-    const immediate = Date.now() - bootAt < IMMEDIATE_RELOAD_WINDOW_MS;
-    await notifyOta('في تحديث جديد للبرنامج ⬇️', immediate ? 'اتنزّل وهيتطبّق دلوقتي.' : 'اتنزّل وهيتطبّق مع الفتحة الجاية.');
-    recordStatus(`اتنزّل تحديث ${manifest.version.slice(0, 8)} وهيتطبق ${immediate ? 'دلوقتي' : 'مع الفتحة الجاية'}`);
-    if (immediate || manual) {
-      await CapacitorUpdater.reload();
-    }
-    return 'downloaded';
-    // Otherwise next() applies it on next background/launch.
+    // Never apply without Abdo's approval: park it and prompt.
+    storageSet(READY_KEY, JSON.stringify({ id: bundle.id, version: manifest.version }));
+    announcePendingOta();
+    await notifyOta('في تحديث جديد للبرنامج ⬇️', 'اتنزّل ومستني موافقتك عشان يتطبّق.');
+    recordStatus(`اتنزّل تحديث ${manifest.version.slice(0, 8)} ومستني موافقتك`);
+    return 'awaiting-approval';
   } catch (e) {
     recordStatus(`فشل التحديث المباشر: ${String((e as Error)?.message || e).slice(0, 120)}`);
     return 'error';
