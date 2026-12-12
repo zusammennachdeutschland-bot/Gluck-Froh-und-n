@@ -8,7 +8,7 @@ import {
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { ReorderBottomNavModal } from './ReorderBottomNavModal';
 import { usePendingUpdateAlert } from '../shared/appUpdateAlert';
-import { initialDockMorphState, nextDockMorphState, resetDockMorphState, DOCK_COMPACT_WIDTH, DOCK_MORPH_MS, DOCK_COMPACT_DROP_PX } from '../utils/dockMorph';
+import { initialDockMorphState, nextDockMorphState, resetDockMorphState, DOCK_FULL_WIDTH, DOCK_COMPACT_WIDTH, DOCK_MORPH_MS, DOCK_COMPACT_DROP_PX } from '../utils/dockMorph';
 import { visibleBottomNavIds, dockPillGeometry } from '../utils/bottomNavTabs';
 
 export const BottomNav: React.FC = () => {
@@ -227,7 +227,7 @@ export const BottomNav: React.FC = () => {
               // shrink+slide-down / expand+rise are one smooth motion.
               // translateZ(0) keeps the dock on its own layer (glitch fix).
               transform: `translateY(${dockCompact ? DOCK_COMPACT_DROP_PX : 0}px) translateZ(0)`,
-              width: dockCompact ? DOCK_COMPACT_WIDTH : '100%',
+              width: dockCompact ? DOCK_COMPACT_WIDTH : DOCK_FULL_WIDTH,
               transition: prefersReducedMotion()
                 ? 'none'
                 : `width ${DOCK_MORPH_MS}ms cubic-bezier(0.22, 1, 0.36, 1), transform ${DOCK_MORPH_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`,

@@ -10,21 +10,24 @@
 // "الكورد بتروح و تيجي". Two dampers: a larger direction threshold and a
 // cooldown between flips (reaching the top always expands immediately).
 
-export const DOCK_COMPACT_WIDTH = '74%';
-export const DOCK_MORPH_MS = 340;
+// Abdo (2026-12-12 evening): full dock a bit narrower, shrink sooner
+// and faster, compact lower.
+export const DOCK_FULL_WIDTH = '92%';
+export const DOCK_COMPACT_WIDTH = '70%';
+export const DOCK_MORPH_MS = 220;
 // Abdo (2026-12-12, approved preview): full dock sits 12px + safe-area
 // above the bottom (8px lower than the old 20px); as it shrinks it slides
 // DOWN 6px more (6px gap, never touching the edge), rising back as it
 // expands — same transition.
 export const DOCK_BASE_BOTTOM_PX = 12;
-export const DOCK_COMPACT_DROP_PX = 6;
+export const DOCK_COMPACT_DROP_PX = 9;
 
 // Sustained movement in one direction before the dock morphs. Was 24px —
 // ordinary scroll wobble/momentum crossed it constantly.
-const DIRECTION_THRESHOLD_PX = 72;
+const DIRECTION_THRESHOLD_PX = 36;
 // Minimum time between two flips, so a direction reversal mid-scroll
 // cannot restart the width/blur repaint immediately.
-export const DOCK_MORPH_COOLDOWN_MS = 1100;
+export const DOCK_MORPH_COOLDOWN_MS = 900;
 // Near the top the dock is always expanded.
 const TOP_EXPAND_PX = 40;
 

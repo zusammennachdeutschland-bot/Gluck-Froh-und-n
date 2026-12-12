@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import {
   initialDockMorphState,
   nextDockMorphState,
+  DOCK_FULL_WIDTH,
   DOCK_COMPACT_WIDTH,
   DOCK_MORPH_MS,
   DOCK_COMPACT_DROP_PX,
@@ -16,11 +17,11 @@ console.log('--- Dock morph (WhatsApp-style) tests ---');
 // Starts expanded at the top.
 assert.equal(initialDockMorphState.compact, false);
 
-// Small movements never toggle (no jitter) — threshold is 72px now
-// (glitch fix: 24px flipped constantly during normal scrolling).
-let s = nextDockMorphState(initialDockMorphState, 30, 10_000);
+// Small movements never toggle — threshold 36px (Abdo: shrink sooner;
+// cooldown still stops flicker).
+let s = nextDockMorphState(initialDockMorphState, 20, 10_000);
 assert.equal(s.compact, false);
-s = nextDockMorphState(s, 45, 10_100);
+s = nextDockMorphState(s, 30, 10_100);
 assert.equal(s.compact, false);
 
 // Scrolling down past the threshold shrinks the dock.
@@ -55,18 +56,19 @@ let g = nextDockMorphState(initialDockMorphState, 200, 30_000);
 assert.equal(g.compact, true);
 g = nextDockMorphState(g, 100, 30_200); // up 100px, 200ms after flip
 assert.equal(g.compact, true, 'cooldown swallows quick reversal');
-g = nextDockMorphState(g, 90, 31_000); // only 10px more after cooldown
+g = nextDockMorphState(g, 90, 30_800); // only 10px more after cooldown
 assert.equal(g.compact, true, 'reversal must re-accumulate');
 g = nextDockMorphState(g, 30, 31_100); // near top always expands
 assert.equal(g.compact, false);
 
 // Morph constants match the analysed WhatsApp bar (~74%, 300-400 ms).
-assert.equal(DOCK_COMPACT_WIDTH, '74%');
-assert.ok(DOCK_MORPH_MS >= 300 && DOCK_MORPH_MS <= 400);
+assert.equal(DOCK_FULL_WIDTH, '92%');
+assert.equal(DOCK_COMPACT_WIDTH, '70%');
+assert.ok(DOCK_MORPH_MS >= 180 && DOCK_MORPH_MS <= 260);
 // Approved preview numbers: full dock 12px from bottom, compact drops
 // 6px more (6px gap) — never touching/clipping the bottom edge.
 assert.equal(DOCK_BASE_BOTTOM_PX, 12);
-assert.equal(DOCK_COMPACT_DROP_PX, 6);
+assert.equal(DOCK_COMPACT_DROP_PX, 9);
 
 // Wiring: BottomNav listens to the app scroll container, animates width,
 // keeps a soft shadow behind the dock in both themes, and respects
