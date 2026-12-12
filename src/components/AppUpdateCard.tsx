@@ -171,6 +171,18 @@ export default function AppUpdateCard() {
     };
   }, []);
 
+  // OTA diagnostic state — MUST stay above the early return below:
+  // hooks after `if (!isNative) return null` change hook count when
+  // isNative flips true and crash About (2026-12-12).
+  const [otaDiag, setOtaDiag] = useState<OtaDiagnostic>(() => getOtaDiagnostic());
+  const [otaChecking, setOtaChecking] = useState(false);
+  const handleOtaCheck = async () => {
+    setOtaChecking(true);
+    try { await initOtaUpdates(true); } catch {}
+    try { setOtaDiag(getOtaDiagnostic()); } catch {}
+    setOtaChecking(false);
+  };
+
   // On the web version there is no APK to install.
   if (!isNative) return null;
 
@@ -322,15 +334,6 @@ export default function AppUpdateCard() {
     }
   };
 
-  const [otaDiag, setOtaDiag] = useState<OtaDiagnostic>(() => getOtaDiagnostic());
-  const [otaChecking, setOtaChecking] = useState(false);
-  const handleOtaCheck = async () => {
-    setOtaChecking(true);
-    try { await initOtaUpdates(true); } catch {}
-    setOtaDiag(getOtaDiagnostic());
-    setOtaChecking(false);
-  };
-
   return (
     <div className="bg-surface-hover/40 border border-surface-border rounded-xl p-4 space-y-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -372,9 +375,9 @@ export default function AppUpdateCard() {
       <div className="rounded-lg border border-surface-border p-2.5 space-y-1.5">
         <p className="text-[11px] font-bold text-text-main" dir="auto">
           {_t('التحديث المباشر (من غير تثبيت)', 'Live update (no install)', 'Live-Update (ohne Installation)')}
-          {' '}<span className="font-mono text-primary" dir="ltr">{otaDiag.version}</span>
+          {' '}<span className="font-mono text-primary" dir="ltr">{otaDiag?.version ?? '—'}</span>
         </p>
-        <p className="text-[11px] font-medium text-text-muted" dir="auto">{otaDiag.status}</p>
+        <p className="text-[11px] font-medium text-text-muted" dir="auto">{otaDiag?.status ?? ''}</p>
         <button type="button" onClick={handleOtaCheck} disabled={otaChecking}
           className="text-[11px] font-bold text-primary underline disabled:opacity-50">
           {otaChecking ? _t('جارٍ الفحص…', 'Checking…', 'Prüfe…') : _t('فحص التحديث المباشر دلوقتي', 'Check live update now', 'Live-Update jetzt prüfen')}

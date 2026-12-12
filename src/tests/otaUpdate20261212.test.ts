@@ -9,4 +9,13 @@ assert.equal(shouldApplyOta({ version: 'abc', url: '/ota/bundle.zip', checksum: 
 assert.equal(shouldApplyOta({ version: 'abc', url: '/ota/bundle.zip', checksum: 'nope' }, 'bundled', null), false, 'bad checksum rejected');
 assert.equal(shouldApplyOta(null, 'bundled', null), false);
 assert.equal(shouldApplyOta({}, 'bundled', null), false);
+// Regression 2026-12-12: OTA diagnostic hooks were AFTER
+// `if (!isNative) return null` in AppUpdateCard — hook count changed
+// when isNative flipped, crashing Settings -> About on device.
+import { readFileSync } from 'node:fs';
+const card = readFileSync(new URL('../components/AppUpdateCard.tsx', import.meta.url), 'utf8');
+const earlyReturn = card.indexOf('if (!isNative) return null;');
+assert.ok(earlyReturn > 0, 'early return present');
+const after = card.slice(earlyReturn);
+assert.ok(!/\buse(State|Effect|Memo|Ref|Callback)\s*\(/.test(after), 'no hooks after early return in AppUpdateCard');
 console.log('otaUpdate20261212: all assertions passed');
