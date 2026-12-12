@@ -1,0 +1,50 @@
+name: Publish OTA (GitHub)
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - '**.md'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: publish-ota-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish-ota:
+    name: Publish OTA bundle to ota-latest release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Build web bundle + OTA zip
+        env:
+          OTA_VERSION: ${{ github.sha }}
+        run: |
+          npx tsc --noEmit
+          npx vite build
+          OTA_FORCE=1 node scripts/make-ota-bundle.mjs
+          ls -lh dist/ota/
+      - name: Publish to rolling ota-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view ota-latest >/dev/null 2>&1; then
+            gh release create ota-latest --title "OTA latest (live update)" --notes '{}' --prerelease
+          fi
+          gh release upload ota-latest dist/ota/bundle.zip --clobber
+          gh release edit ota-latest --notes-file dist/ota/manifest.json
+          echo "OTA published: $(cat dist/ota/manifest.json)"
