@@ -25,49 +25,49 @@ const pageSlice = <T,>(entries: readonly T[], page: number): T[] => {
 };
 
 // --- page size ---
-assert.equal(GRAIN_LIBRARY_PAGE_SIZE, 10, 'page size must be 10 cards per page');
+assert.equal(GRAIN_LIBRARY_PAGE_SIZE, 20, 'page size must be 20 list rows per page');
 
 // --- page-count math ---
-assert.equal(totalPagesFor(68), 7, '68 recordings span 7 pages');
-assert.equal(totalPagesFor(42), 5, '42 filtered recordings (Prüfen tab) span 5 pages');
-assert.equal(totalPagesFor(23), 3, '23 recordings span 3 pages');
-assert.equal(totalPagesFor(10), 1, 'exactly one page of recordings is 1 page');
-assert.equal(totalPagesFor(11), 2, '11 recordings spill onto a second page');
+assert.equal(totalPagesFor(68), 4, '68 recordings span 4 pages of 20 rows');
+assert.equal(totalPagesFor(42), 3, '42 filtered recordings (Prüfen tab) span 3 pages');
+assert.equal(totalPagesFor(23), 2, '23 recordings span 2 pages');
+assert.equal(totalPagesFor(20), 1, 'exactly one page of recordings is 1 page');
+assert.equal(totalPagesFor(21), 2, '21 recordings spill onto a second page');
 assert.equal(totalPagesFor(0), 1, 'empty library still reports 1 page');
 
 // --- page slicing (68 recordings, like the screenshot's Alle 68) ---
 const all68 = Array.from({ length: 68 }, (_, i) => `rec_${i + 1}`);
 assert.deepEqual(
   pageSlice(all68, 1),
-  all68.slice(0, 10),
-  'page 1 shows recordings 1-10'
+  all68.slice(0, 20),
+  'page 1 shows recordings 1-20'
 );
 assert.deepEqual(
   pageSlice(all68, 2),
-  all68.slice(10, 20),
-  'page 2 shows recordings 11-20'
+  all68.slice(20, 40),
+  'page 2 shows recordings 21-40'
 );
 assert.deepEqual(
-  pageSlice(all68, 7),
+  pageSlice(all68, 4),
   all68.slice(60, 68),
-  'page 7 shows the last 8 recordings (61-68)'
+  'page 4 shows the last 8 recordings (61-68)'
 );
 
 // --- filters compose with pagination: filter FIRST, then paginate ---
 const reviewOnly = all68.filter((_, i) => i % 2 === 0); // 34 stay
-assert.equal(totalPagesFor(reviewOnly.length), 4, '34 filtered recordings span 4 pages');
-assert.equal(pageSlice(reviewOnly, 1).length, 10, 'page 1 of the filtered list holds 10');
-assert.equal(pageSlice(reviewOnly, 4).length, 4, 'last filtered page holds the remaining 4');
+assert.equal(totalPagesFor(reviewOnly.length), 2, '34 filtered recordings span 2 pages');
+assert.equal(pageSlice(reviewOnly, 1).length, 20, 'page 1 of the filtered list holds 20');
+assert.equal(pageSlice(reviewOnly, 2).length, 14, 'last filtered page holds the remaining 14');
 const tiny = all68.filter((_, i) => i < 3); // search narrows to 3
 assert.equal(totalPagesFor(tiny.length), 1, '3 search hits fit on one page');
 assert.deepEqual(pageSlice(tiny, 1), tiny, 'a 3-hit search shows all 3 on page 1');
 
 // --- clamping: a filter that shrinks the list never strands the view ---
-// Teacher on page 7 of 7, then picks the Prüfen tab (42 -> 5 pages).
+// Teacher on page 7, then picks the Prüfen tab (42 -> 3 pages).
 assert.equal(
   clampGrainLibraryPage(7, totalPagesFor(42)),
-  5,
-  'on page 7, filtering down to 5 pages moves to page 5'
+  3,
+  'on page 7, filtering down to 3 pages moves to page 3'
 );
 // Teacher on page 7, then searches down to 3 hits (1 page).
 assert.equal(
@@ -86,7 +86,7 @@ assert.equal(clampGrainLibraryPage(5, 0), 1, 'totalPages 0 is treated as 1');
 const remaining = Array.from({ length: 20 }, (_, i) => `rec_${i + 1}`);
 const page = clampGrainLibraryPage(7, totalPagesFor(remaining.length));
 const slice = remaining.slice((page - 1) * GRAIN_LIBRARY_PAGE_SIZE, page * GRAIN_LIBRARY_PAGE_SIZE);
-assert.equal(slice.length, 10, 'clamped page actually shows cards');
+assert.equal(slice.length, 20, 'clamped page actually shows rows');
 
 // --- source pins: the view wires the shared pager, resets on filter change,
 // and carries no load-more remnants ---
@@ -105,7 +105,7 @@ assert.ok(
 );
 assert.ok(
   viewSrc.includes('pageSize={GRAIN_LIBRARY_PAGE_SIZE}'),
-  'pager must use the 10-per-page constant'
+  'pager must use the 20-per-page constant'
 );
 assert.ok(
   viewSrc.includes('onPageChange={setCurrentPage}'),

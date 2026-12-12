@@ -162,6 +162,151 @@ async function main(): Promise<void> {
     assert.ok(serviceSource.includes('Non-fatal: extraction retries on a later sync'));
   });
 
+  // --- 4. Round 2 (2026-12-12 09:28 EET screenshot): 141 synced /
+  // 34 new, yet library frozen at 118 sessions / 81 cards, top Dec 6.
+  // The fetch worked; the store SAVE silently failed on localStorage
+  // quota (catch swallowed it) and the toast did arithmetic on two
+  // different sets (result 141 vs cards 81 = false "60 merged").
+  // Exact-numbers simulation with a quota-capped localStorage.
+  const quotaStore = new Map<string, string>();
+  const QUOTA_CAP = 205000;
+  const quotaLs = {
+    getItem: (k: string) => (quotaStore.has(k) ? quotaStore.get(k)! : null),
+    setItem: (k: string, v: string) => {
+      const next = new Map(quotaStore);
+      next.set(k, v);
+      const total = [...next.entries()].reduce((a, [kk, vv]) => a + kk.length + vv.length, 0);
+      if (total > QUOTA_CAP) {
+        const e: any = new Error('quota exceeded');
+        e.name = 'QuotaExceededError';
+        e.code = 22;
+        throw e;
+      }
+      quotaStore.set(k, v);
+    },
+    removeItem: (k: string) => {
+      quotaStore.delete(k);
+    }
+  };
+  (globalThis as any).window = globalThis;
+  (globalThis as any).localStorage = quotaLs;
+
+  const heavy = (r: any) => ({
+    ...r,
+    aiSummaryExcerpt: 'x'.repeat(450),
+    participantNames: ['Abdul-rahman Ghareeb', 'Adam', 'Saif', 'Jahia', 'Farida'],
+    matchReasons: ['Zoom Meeting ID matched app-created session link (12345678901)', 'Recording start within tolerance', 'Standardized title matched'],
+    evidence: { lessonDateMatch: true, recordingDateLocal: r.startDatetime.slice(0, 10), recordingStartTimeLocal: '09:00', timeDeltaMinutes: 2, withinTimeWindow: true, zoomLinkStatus: 'verified_match', durationMinutesRecording: 40, durationMinutesLesson: 60, durationDiffMinutes: 20, secondaryTitleMatched: true, secondaryParticipantsMatchedCount: 4, reasons: ['Zoom matched', 'Title matched', 'Participants matched'] },
+    candidates: [1, 2, 3].map((j) => ({ lessonId: 'lesson_' + j, groupId: 'group_' + j, confidenceScore: 80 - j, matchTier: 'zoom_meeting_id', canAutoAssign: j === 1, evidence: { lessonDateMatch: true, recordingDateLocal: '2026-12-11', recordingStartTimeLocal: '09:00', timeDeltaMinutes: j, withinTimeWindow: true, zoomLinkStatus: 'verified_match', durationMinutesRecording: 40, durationMinutesLesson: 60, durationDiffMinutes: 20, secondaryTitleMatched: true, secondaryParticipantsMatchedCount: 4, reasons: ['Zoom Meeting ID matched app-created session link', 'Standardized title matched', 'Participant names matched'] } }))
+  });
+  const oldStore: any[] = [];
+  for (let i = 0; i < 37; i++) {
+    const day = i === 0 ? '2026-12-06' : `2026-11-${String(28 - (i % 20)).padStart(2, '0')}`;
+    oldStore.push(heavy({ id: `old_p1_${i}`, title: i === 0 ? 'Nour und Linda' : `Group ${i}`, startDatetime: `${day}T19:30:00.000Z`, durationSeconds: 1920, durationMinutes: 32, recordingUrl: `https://grain.com/share/recording/old_p1_${i}`, sourcePlatform: 'zoom', matchStatus: 'automatically_matched', confidenceScore: 90, detectedPartSlot: 'part1', pairedRecordingId: `old_p2_${i}`, lastSyncedAt: '2026-12-11T00:00:00.000Z' }));
+    oldStore.push(heavy({ id: `old_p2_${i}`, title: `Group ${i}`, startDatetime: `${day}T20:11:00.000Z`, durationSeconds: 1200, durationMinutes: 20, recordingUrl: `https://grain.com/share/recording/old_p2_${i}`, sourcePlatform: 'zoom', matchStatus: 'automatically_matched', confidenceScore: 90, detectedPartSlot: 'part2', pairedRecordingId: `old_p1_${i}`, lastSyncedAt: '2026-12-11T00:00:00.000Z' }));
+  }
+  for (let i = 0; i < 44; i++) {
+    oldStore.push(heavy({ id: `old_s_${i}`, title: `Solo ${i}`, startDatetime: `2026-11-${String(27 - (i % 20)).padStart(2, '0')}T10:00:00.000Z`, durationSeconds: 2400, durationMinutes: 40, recordingUrl: `https://grain.com/share/recording/old_s_${i}`, sourcePlatform: 'zoom', matchStatus: 'automatically_matched', confidenceScore: 90, lastSyncedAt: '2026-12-11T00:00:00.000Z' }));
+  }
+  quotaStore.set('glueck_grain_discovered_recordings_v1', JSON.stringify(oldStore));
+  const removedIds = Array.from({ length: 11 }, (_, i) => `removed_${i}`);
+  quotaStore.set('glueck_grain_removed_library_ids_v1', JSON.stringify(removedIds));
+
+  const fetched34: any[] = [];
+  for (let i = 0; i < 23; i++) {
+    const day = i < 11 ? '2026-12-10' : '2026-12-11';
+    fetched34.push({ id: `new_${i}`, title: `Lesson new ${i}`, start_datetime: `${day}T${String(6 + (i % 12)).padStart(2, '0')}:00:00.000Z`, duration_seconds: 2400, url: `https://grain.com/share/recording/new_${i}`, source: 'zoom', participants: [{ name: 'Abdul-rahman Ghareeb' }, { name: 'Adam' }], ai_summary: 'x'.repeat(600) });
+  }
+  for (const id of removedIds) {
+    fetched34.push({ id, title: 'Removed again', start_datetime: '2026-12-11T20:00:00.000Z', duration_seconds: 2400, url: `https://grain.com/share/recording/${id}`, source: 'zoom' });
+  }
+  __setGrainServiceTestAdapter({
+    ...adapterBase,
+    executeOperation: async ({ operation }: any) =>
+      operation === 'list_recordings'
+        ? { httpStatus: 200, bodyText: JSON.stringify({ recordings: fetched34, cursor: null }) }
+        : { httpStatus: 404, bodyText: JSON.stringify({ error: 'not_found' }) }
+  } as any);
+
+  const beforeLib = loadDiscoveredGrainRecordings();
+  const beforeEntries = buildGrainLibraryEntries({ recordings: beforeLib, lessons: [], groups: [] });
+  check('pre-sync library is the frozen screenshot state (118 / 81 / Dec 6 top)', () => {
+    assert.equal(beforeLib.length, 118);
+    assert.equal(beforeEntries.length, 81);
+    assert.equal(beforeEntries[0]?.startDatetime?.slice(0, 10), '2026-12-06');
+  });
+
+  const result3 = await syncGrainRecordingsIncrementally({
+    lessons: [],
+    groups: [],
+    students: [],
+    afterDatetime: '2026-12-05T00:00:00.000Z',
+    autoExtractContent: false
+  });
+  check('sync reports the screenshot numbers (141 recordings, 34 new)', () => {
+    assert.equal(result3.success, true);
+    assert.equal(result3.recordings.length, 141);
+    assert.equal(result3.newCount, 34);
+  });
+  const afterLib = loadDiscoveredGrainRecordings();
+  const afterEntries = buildGrainLibraryEntries({
+    recordings: afterLib,
+    lessons: [],
+    groups: [],
+    mergeParts: false
+  });
+  check('quota-slimmed save lands: library = 141 rows, Dec 11 on top', () => {
+    assert.equal(afterLib.length, 141);
+    assert.equal(afterEntries.length, 141);
+    assert.equal(afterEntries[0]?.startDatetime?.slice(0, 10), '2026-12-11');
+  });
+
+  // --- 5. Unmerged rows + stale-pairing guard (Abdo: cards merging
+  // whole lessons, not just parts; Teil 1/2 separate rows)
+  const pairRecs: any[] = [
+    heavy({ id: 'dec6_p1', title: 'Nour und Linda', startDatetime: '2026-12-06T19:30:00.000Z', durationSeconds: 1920, durationMinutes: 32, recordingUrl: 'https://grain.com/share/recording/dec6_p1', sourcePlatform: 'zoom', matchStatus: 'automatically_matched', confidenceScore: 90, detectedPartSlot: 'part1', pairedRecordingId: 'dec11_p1', lastSyncedAt: '2026-12-12T00:00:00.000Z' }),
+    heavy({ id: 'dec11_p1', title: 'Nour und Linda', startDatetime: '2026-12-11T19:30:00.000Z', durationSeconds: 1920, durationMinutes: 32, recordingUrl: 'https://grain.com/share/recording/dec11_p1', sourcePlatform: 'zoom', matchStatus: 'automatically_matched', confidenceScore: 90, detectedPartSlot: 'part1', lastSyncedAt: '2026-12-12T00:00:00.000Z' }),
+    heavy({ id: 'dec11_p2', title: 'Nour und Linda', startDatetime: '2026-12-11T20:11:00.000Z', durationSeconds: 1200, durationMinutes: 20, recordingUrl: 'https://grain.com/share/recording/dec11_p2', sourcePlatform: 'zoom', matchStatus: 'automatically_matched', confidenceScore: 90, detectedPartSlot: 'part2', pairedRecordingId: 'dec11_p1', lastSyncedAt: '2026-12-12T00:00:00.000Z' })
+  ];
+  check('stale pairedRecordingId across days never swallows a lesson', () => {
+    const merged = buildGrainLibraryEntries({ recordings: pairRecs, lessons: [], groups: [] });
+    assert.equal(merged.length, 3);
+    assert.equal(merged[0]?.startDatetime?.slice(0, 10), '2026-12-11');
+  });
+  check('unmerged list: Teil 1 and Teil 2 are separate labelled rows', () => {
+    const rows = buildGrainLibraryEntries({ recordings: pairRecs, lessons: [], groups: [], mergeParts: false });
+    assert.equal(rows.length, 3);
+    assert.deepEqual(rows.map((r) => r.segments[0]?.slot), ['part2', 'part1', 'part1']);
+    assert.ok(rows.every((r) => r.segmentCount === 1));
+  });
+
+  // --- 6. Concurrent syncs serialize (auto-sync on open + manual tap
+  // must not overwrite each other from stale snapshots)
+  let activeFetches = 0;
+  let maxActiveFetches = 0;
+  __setGrainServiceTestAdapter({
+    ...adapterBase,
+    executeOperation: async ({ operation }: any) => {
+      if (operation !== 'list_recordings') {
+        return { httpStatus: 404, bodyText: JSON.stringify({ error: 'not_found' }) };
+      }
+      activeFetches++;
+      maxActiveFetches = Math.max(maxActiveFetches, activeFetches);
+      await new Promise((r) => setTimeout(r, 30));
+      activeFetches--;
+      return { httpStatus: 200, bodyText: JSON.stringify({ recordings: [DEC11], cursor: null }) };
+    }
+  } as any);
+  const [concA, concB] = await Promise.all([
+    syncGrainRecordingsIncrementally({ lessons: [], groups: [], students: [], afterDatetime: '2026-12-05T00:00:00.000Z', autoExtractContent: false }),
+    syncGrainRecordingsIncrementally({ lessons: [], groups: [], students: [], afterDatetime: '2026-12-05T00:00:00.000Z', autoExtractContent: false })
+  ]);
+  check('concurrent syncs run one at a time, both succeed', () => {
+    assert.equal(maxActiveFetches, 1);
+    assert.equal(concA.success, true);
+    assert.equal(concB.success, true);
+  });
+
   console.log(`\n${passed} passed, 0 failed`);
 }
 

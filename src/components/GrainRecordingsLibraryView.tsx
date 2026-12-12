@@ -88,13 +88,12 @@ import {
 } from './GrainRecordingActionSheets';
 import { GrainRecordingDetailsSheet } from './GrainRecordingDetailsSheet';
 import { GroupProfileModal } from './GroupProfileModal';
-import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
 import { Pagination } from './common/Pagination';
 
 type Translator = (ar: string, en: string, de: string) => string;
 
 // Grain library pager: 10 recording cards per page.
-export const GRAIN_LIBRARY_PAGE_SIZE = 10;
+export const GRAIN_LIBRARY_PAGE_SIZE = 20; // list rows (Abdo 2026-12-12), was 10 video cards
 
 // Clamp a requested page into the existing range (same semantics as
 // clampLibraryPage in LernstudioView): a filter/search that shrinks the
@@ -507,38 +506,35 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
     const formattedDate = formatCompactDate(entry.dateYmd, language);
     const youtubePlay = firstYoutubePlayRequest(entry, recordingMirrors);
 
+    const partSlot = entry.segments[0]?.slot;
     return (
-      <article className="px-3.5 py-3.5 space-y-2 transition-colors hover:bg-surface-hover/40">
-        {/* Video card: teacher logo as the card image + play marker (display
-            only — no real Grain thumbnail). Group name + day/date below.
-            The play marker is a small badge in the corner so the full logo
-            shows clearly (a centered button used to cover the crest). */}
-        <button
-          type="button"
-          onClick={() => (youtubePlay ? onPlayYoutube(youtubePlay) : onOpenDetails(entry))}
-          aria-label={entry.title}
-          className="relative block w-full aspect-video rounded-xl overflow-hidden bg-[#141c2b] cursor-pointer group"
-        >
-          <span className="absolute inset-0 flex items-center justify-center">
-            <TeacherCrestLogo size="md" />
-          </span>
-          <span className="absolute bottom-2 start-2 w-8 h-8 rounded-full bg-primary text-primary-fg flex items-center justify-center shadow-md group-active:scale-95 transition-transform">
+      <article className="px-3 py-2.5 space-y-1.5 transition-colors hover:bg-surface-hover/40">
+        {/* Compact list row (Abdo 2026-12-12: no video-card look,
+            Teil 1 / Teil 2 separate rows): play button + group/title
+            + part label + status, all in one line. */}
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => (youtubePlay ? onPlayYoutube(youtubePlay) : onOpenDetails(entry))}
+            aria-label={entry.title}
+            className="min-h-[44px] min-w-[44px] rounded-full bg-primary text-primary-fg flex items-center justify-center shadow-sm cursor-pointer shrink-0 active:scale-95 transition-transform"
+          >
             <Play className="w-4 h-4 fill-current ms-0.5" />
-          </span>
-          <span className="absolute bottom-2 end-2 bg-black/60 text-white text-[11px] font-semibold px-2 py-0.5 rounded-md tabular-nums">
-            {entry.totalDurationMinutes} {tr('دقيقة', 'min', 'Min.')}
-          </span>
-        </button>
-
-        {/* Caption: group name (or recording title when unrecognized) + status */}
-        <div className="flex items-start justify-between gap-3">
-          <h3 className="text-[15px] font-semibold text-text-main leading-snug line-clamp-2 break-words min-w-0 flex-1">
+          </button>
+          <h3 className="text-sm font-semibold text-text-main leading-snug line-clamp-2 break-words min-w-0 flex-1">
             {entry.recognition.status === 'recognized'
               ? (entry.recognition.groupName || tr('حصة مرتبطة', 'Linked session', 'Verknüpfte Sitzung'))
               : entry.title}
+            {partSlot && (
+              <span className="ms-1.5 inline-flex items-center rounded-md bg-surface-hover border border-surface-border px-1.5 py-0.5 text-[11px] font-bold text-text-muted align-middle whitespace-nowrap">
+                {partSlot === 'part2'
+                  ? tr('الجزء 2', 'Part 2', 'Teil 2')
+                  : tr('الجزء 1', 'Part 1', 'Teil 1')}
+              </span>
+            )}
           </h3>
           <span
-            className={`inline-flex items-center gap-1 text-xs font-semibold shrink-0 whitespace-nowrap pt-0.5 ${statusMeta.textClass}`}
+            className={`inline-flex items-center gap-1 text-xs font-semibold shrink-0 whitespace-nowrap ${statusMeta.textClass}`}
           >
             <StatusIcon
               className={`w-3.5 h-3.5 shrink-0 ${
@@ -639,26 +635,21 @@ const DesktopRecordingRow = React.memo<RecordingRowProps>(
           <button
             type="button"
             onClick={() => (youtubePlay ? onPlayYoutube(youtubePlay) : onOpenDetails(entry))}
-            className="text-start group cursor-pointer block w-full"
+            className="text-start group cursor-pointer flex items-center gap-2.5 w-full"
           >
-            {/* Video thumb: teacher logo + play marker (display only).
-                Small corner badge so the full logo shows clearly. */}
-            <div className="relative w-40 aspect-video rounded-lg overflow-hidden bg-[#141c2b] mb-1.5">
-              <span className="absolute inset-0 flex items-center justify-center">
-                <TeacherCrestLogo size="card" />
-              </span>
-              <span className="absolute bottom-1.5 start-1.5 w-6 h-6 rounded-full bg-primary text-primary-fg flex items-center justify-center shadow">
-                <Play className="w-3 h-3 fill-current ms-0.5" />
-              </span>
-            </div>
-            <div className="text-sm font-semibold text-text-main group-hover:text-primary transition-colors line-clamp-2 break-words leading-snug">
+            <span className="min-h-[38px] min-w-[38px] rounded-full bg-primary text-primary-fg flex items-center justify-center shadow-sm shrink-0">
+              <Play className="w-3.5 h-3.5 fill-current ms-0.5" />
+            </span>
+            <span className="text-sm font-semibold text-text-main group-hover:text-primary transition-colors line-clamp-2 break-words leading-snug">
               {entry.title}
-            </div>
-            {entry.segmentCount === 2 && (
-              <div className="text-xs text-text-muted mt-0.5 tabular-nums">
-                {tr('مقطعان (الجزء 1 + 2)', '2 segments (Part 1 + 2)', '2 Segmente (Teil 1 + 2)')}
-              </div>
-            )}
+              {entry.segments[0]?.slot && (
+                <span className="ms-1.5 inline-flex items-center rounded-md bg-surface-hover border border-surface-border px-1.5 py-0.5 text-[11px] font-bold text-text-muted align-middle whitespace-nowrap">
+                  {entry.segments[0].slot === 'part2'
+                    ? tr('الجزء 2', 'Part 2', 'Teil 2')
+                    : tr('الجزء 1', 'Part 1', 'Teil 1')}
+                </span>
+              )}
+            </span>
           </button>
           {/* Mirror status per segment (2026-12-05 YouTube/Dailymotion,
               2026-12-06 Telegram) — outside the details button above: a
@@ -952,7 +943,9 @@ export const GrainRecordingsLibraryView: React.FC = () => {
         weeklySessions: groupWeeklySessions,
         zoomHistory: zoomMeetingHistory,
         processingRecordingIds,
-        failedRecordingErrors
+        failedRecordingErrors,
+        // Abdo 2026-12-12: list view, Teil 1 / Teil 2 separate rows.
+        mergeParts: false
       }),
     [
       evaluatedRecordings,
@@ -973,20 +966,25 @@ export const GrainRecordingsLibraryView: React.FC = () => {
   // cards — nothing is missing, it is just paired).
   useEffect(() => {
     if (!pendingSyncNotice) return;
-    const { sessions, entries, mergedPart2Sessions } = reconcileGrainSyncCounts(
-      pendingSyncNotice.sessions,
+    // Round 2 (2026-12-12): sessions must come from the SAME store
+    // the cards were built from (recordings state), not from the
+    // sync result — when the save silently failed, result=141 vs
+    // cards=81 produced the false "60 merged" toast while the
+    // accounting line said 118 sessions / 37 two-part.
+    const { sessions } = reconcileGrainSyncCounts(
+      recordings.length,
       libraryEntries.length
     );
     setFeedbackNotice({
       kind: 'success',
       text: tr(
-        `تمت مزامنة ${sessions} جلسة → ${entries} بطاقة في المكتبة (${mergedPart2Sessions} جزءًا ثانيًا مدموجة تحت بطاقات الجزء الأول)؛ ${pendingSyncNotice.newSessions} جديدة${pendingSyncNotice.auto > 0 ? `، ${pendingSyncNotice.auto} تمت معالجتها تلقائياً` : ''}.`,
-        `Synced ${sessions} sessions → ${entries} cards in the library (${mergedPart2Sessions} second parts merged under first-part cards); ${pendingSyncNotice.newSessions} new${pendingSyncNotice.auto > 0 ? `, ${pendingSyncNotice.auto} processed automatically` : ''}.`,
-        `${sessions} Sitzungen synchronisiert → ${entries} Karten in der Bibliothek (${mergedPart2Sessions} zweite Teile unter Karten des ersten Teils zusammengeführt); ${pendingSyncNotice.newSessions} neu${pendingSyncNotice.auto > 0 ? `, ${pendingSyncNotice.auto} automatisch verarbeitet` : ''}.`
+        `تمت مزامنة ${sessions} جلسة في المكتبة؛ ${pendingSyncNotice.newSessions} جديدة${pendingSyncNotice.auto > 0 ? `، ${pendingSyncNotice.auto} تمت معالجتها تلقائياً` : ''}.`,
+        `Synced ${sessions} sessions in the library; ${pendingSyncNotice.newSessions} new${pendingSyncNotice.auto > 0 ? `, ${pendingSyncNotice.auto} processed automatically` : ''}.`,
+        `${sessions} Sitzungen in der Bibliothek synchronisiert; ${pendingSyncNotice.newSessions} neu${pendingSyncNotice.auto > 0 ? `, ${pendingSyncNotice.auto} automatisch verarbeitet` : ''}.`
       )
     });
     setPendingSyncNotice(null);
-  }, [libraryEntries, pendingSyncNotice, tr]);
+  }, [libraryEntries, pendingSyncNotice, recordings.length, tr]);
 
   const filteredEntries = useMemo(
     () =>
@@ -1794,9 +1792,9 @@ export const GrainRecordingsLibraryView: React.FC = () => {
         {recordings.length > 0 && (
           <p className="px-1 text-[11px] leading-relaxed text-text-muted tabular-nums">
             {tr(
-              `${stats.total} بطاقة • ${recordings.length} جلسة • ${stats.twoSegment} بطاقة بجزأين`,
-              `${stats.total} cards • ${recordings.length} sessions • ${stats.twoSegment} two-part cards`,
-              `${stats.total} Karten • ${recordings.length} Sitzungen • ${stats.twoSegment} Karten mit 2 Teilen`
+              `${recordings.length} جلسة • كل جزء في صف لوحده`,
+              `${recordings.length} sessions • each part its own row`,
+              `${recordings.length} Sitzungen • jeder Teil eine eigene Zeile`
             )}
           </p>
         )}

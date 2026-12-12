@@ -1171,17 +1171,23 @@ async function runTests() {
       !viewSrc.includes('w-12 h-12 rounded-full bg-primary'),
       'library cards must not have a big centered play button covering the logo'
     );
+    // Abdo 2026-12-12: video-card look cancelled — compact list rows,
+    // no aspect-video thumbnails, Teil 1/2 separate labelled rows.
     assert.ok(
-      viewSrc.includes('absolute bottom-2 start-2 w-8 h-8 rounded-full bg-primary'),
-      'mobile card must carry a small play badge in the corner'
+      !viewSrc.includes('TeacherCrestLogo'),
+      'library rows must not render logo video-card thumbnails (list only)'
     );
     assert.ok(
-      viewSrc.includes('absolute bottom-1.5 start-1.5 w-6 h-6 rounded-full bg-primary'),
-      'desktop thumb must carry a small play badge in the corner'
+      viewSrc.includes("mergeParts: false"),
+      'library rows must not merge Teil 1 + Teil 2 into one card'
+    );
+    assert.ok(
+      viewSrc.includes("tr('الجزء 2', 'Part 2', 'Teil 2')"),
+      'each part row must be labelled Teil 1 / Teil 2'
     );
 
     passed++;
-    console.log('✓ Test 9: Cancelled lessons are never matched (matcher flag + library review surfacing + panel guard + corner play badge)');
+    console.log('✓ Test 9: Cancelled lessons are never matched (matcher flag + library review surfacing + panel guard + list rows)');
   }
 
   // Test 10 (Abdo 2026-12-10): newest first by instant across timezone

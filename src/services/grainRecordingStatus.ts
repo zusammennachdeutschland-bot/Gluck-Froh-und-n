@@ -295,6 +295,10 @@ export function buildGrainLibraryEntries(options: {
   zoomHistory?: ZoomMeetingHistory[];
   processingRecordingIds?: ReadonlySet<string>;
   failedRecordingErrors?: Readonly<Record<string, string>>;
+  // Abdo 2026-12-12: "ومش لازم ندمج الجزئين مع بعض" — the library
+  // list shows Teil 1 and Teil 2 as separate rows, so entry count =
+  // session count and no session can be swallowed by pairing.
+  mergeParts?: boolean;
 }): GrainLibraryEntry[] {
   const {
     recordings = [],
@@ -303,7 +307,8 @@ export function buildGrainLibraryEntries(options: {
     weeklySessions = [],
     zoomHistory = [],
     processingRecordingIds,
-    failedRecordingErrors
+    failedRecordingErrors,
+    mergeParts = true
   } = options;
 
   const activeGroups = groups.filter((g) => g && !g.deleted);
@@ -447,9 +452,21 @@ export function buildGrainLibraryEntries(options: {
 
     const confirmedLesson = entryRec.confirmedLessonId ? lessonById.get(entryRec.confirmedLessonId) : undefined;
 
-    // Look for a confirmed or confidently paired Part 2 partner
+    // Look for a confirmed or confidently paired Part 2 partner.
+    // Abdo 2026-12-12 hypothesis: cards merging whole LESSONS (same
+    // group, different days) instead of just the two parts. Pairing
+    // detection is gap-constrained, but a STALE pairedRecordingId in
+    // the store was trusted here with no date check — a Dec 11
+    // session could be consumed under a Dec 6 card and Alle would
+    // never grow. A real Part 2 starts 15–120 min after Part 1 on
+    // the same lesson; anything else is not a partner.
+    const isPlausiblePart2Partner = (candidate: GrainDiscoveredRecording): boolean => {
+      const gapMin =
+        (Date.parse(candidate.startDatetime || '') - Date.parse(entryRec.startDatetime || '')) / 60000;
+      return Number.isFinite(gapMin) && gapMin >= 15 && gapMin <= 120;
+    };
     let partner: GrainDiscoveredRecording | undefined;
-    if (entryRec.detectedPartSlot !== 'part2') {
+    if (mergeParts && entryRec.detectedPartSlot !== 'part2') {
       if (entryRec.pairedRecordingId && recById.has(entryRec.pairedRecordingId)) {
         const candidatePartner = withCancelledTieSurfaced(
           withStaleSuggestionCleared(recById.get(entryRec.pairedRecordingId)!)
@@ -457,6 +474,7 @@ export function buildGrainLibraryEntries(options: {
         if (
           candidatePartner.id !== entryRec.id &&
           !consumedPart2Ids.has(candidatePartner.id) &&
+          isPlausiblePart2Partner(candidatePartner) &&
           candidatePartner.matchStatus !== 'needs_confirmation' &&
           candidatePartner.matchStatus !== 'multiple_possible_lessons'
         ) {
@@ -472,7 +490,8 @@ export function buildGrainLibraryEntries(options: {
         );
         if (
           candidatePartner.id !== entryRec.id &&
-          !consumedPart2Ids.has(candidatePartner.id)
+          !consumedPart2Ids.has(candidatePartner.id) &&
+          isPlausiblePart2Partner(candidatePartner)
         ) {
           partner = candidatePartner;
         }
@@ -581,6 +600,7 @@ export function buildGrainLibraryEntries(options: {
         sourceRecording: secondary
       });
     } else if (
+      mergeParts &&
       effectiveLesson?.grainMeta?.recordingIdPart2 &&
       effectiveLesson.grainMeta.recordingIdPart2 !== primary.id &&
       effectiveLesson.grainMeta.recordingUrlPart2
@@ -668,6 +688,7 @@ export function buildGrainLibraryEntries(options: {
       0;
     const part1Duration = segments[0]?.durationMinutes || 0;
     const isPendingPart2 = Boolean(
+      mergeParts &&
       isRecognized &&
         segmentCount === 1 &&
         segments[0]?.slot === 'part1' &&

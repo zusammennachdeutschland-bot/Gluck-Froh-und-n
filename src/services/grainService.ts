@@ -560,7 +560,7 @@ export function loadDiscoveredGrainRecordings(options?: { includeRemoved?: boole
   }
 }
 
-export function saveDiscoveredGrainRecordings(recordings: GrainDiscoveredRecording[]): void {
+export function saveDiscoveredGrainRecordings(recordings: GrainDiscoveredRecording[]): boolean {
   // L4 (2026-12-06): the 200 cap used to drop the OLDEST entries — which
   // included recordings never linked to a lesson. The 12h-overlap
   // incremental sync never re-fetches anything older than its cutoff, so
@@ -589,13 +589,106 @@ export function saveDiscoveredGrainRecordings(recordings: GrainDiscoveredRecordi
   }));
   inMemoryDiscoveredRecordingsFallback = trimmed;
   if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
-    return;
+    return true;
   }
-  try {
-    localStorage.setItem(GRAIN_LOCAL_DISCOVERED_KEY, JSON.stringify(trimmed));
-  } catch {
-    // Ignore storage quota errors
+  // Round 2 (2026-12-12, Abdo screenshot 09:28 EET): the sync fetched
+  // 34 new sessions (141 total) yet the library stayed frozen at the
+  // old 118 sessions / 81 cards with Dec 6 on top. The fetch worked;
+  // the SAVE silently failed — this catch used to swallow the
+  // localStorage quota error, so the store kept the old list while
+  // the toast reported the in-memory merged list ("141 → 81 cards,
+  // 60 merged" was arithmetic on two different sets). Never swallow
+  // it again: slim the payload in steps (candidates/evidence/AI
+  // excerpt are re-derived on the next sync + library evaluation)
+  // and verify by readback; only report success when the newest
+  // recording actually landed in the store.
+  const slimLevels: Array<(r: GrainDiscoveredRecording) => GrainDiscoveredRecording> = [
+    (r) => r,
+    (r) => ({
+      ...r,
+      candidates: (r.candidates || []).slice(0, 3),
+      matchReasons: (r.matchReasons || []).slice(0, 3),
+      aiSummaryExcerpt: r.aiSummaryExcerpt ? r.aiSummaryExcerpt.slice(0, 160) : undefined
+    }),
+    (r) => ({
+      ...r,
+      candidates: [],
+      evidence: r.evidence
+        ? {
+            ...r.evidence,
+            reasons: (r.evidence.reasons || []).slice(0, 2)
+          }
+        : undefined,
+      matchReasons: (r.matchReasons || []).slice(0, 2),
+      aiSummaryExcerpt: r.aiSummaryExcerpt ? r.aiSummaryExcerpt.slice(0, 120) : undefined,
+      participantNames: (r.participantNames || []).slice(0, 8)
+    }),
+    (r) => ({
+      ...r,
+      candidates: [],
+      evidence: undefined,
+      matchReasons: [],
+      aiSummaryExcerpt: undefined,
+      participantNames: undefined,
+      calendarEventTitle: undefined
+    })
+  ];
+  const tryPersist = (list: GrainDiscoveredRecording[]): boolean => {
+    try {
+      localStorage.setItem(GRAIN_LOCAL_DISCOVERED_KEY, JSON.stringify(list));
+    } catch {
+      return false;
+    }
+    // Readback verification: a quota-throwing setItem leaves the old
+    // value in place, which is exactly how the library froze.
+    try {
+      const raw = localStorage.getItem(GRAIN_LOCAL_DISCOVERED_KEY);
+      if (!raw) return list.length === 0;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed) || parsed.length !== list.length) return false;
+      if (list.length > 0 && parsed[0]?.id !== list[0]?.id) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (const slim of slimLevels) {
+    const candidate = trimmed.map(slim);
+    if (tryPersist(candidate)) {
+      inMemoryDiscoveredRecordingsFallback = candidate;
+      return true;
+    }
+    // Free the heavy evictable mirrors (safe in IndexedDB) once,
+    // mirroring storageService's quota eviction, then retry slimming.
+    for (const evictKey of [
+      'dl_auto_backup_history_snapshots',
+      'dl_local_backup_data',
+      'dl_lernstudio_sets',
+      'dl_web_scheduled_notifications'
+    ]) {
+      try {
+        localStorage.removeItem(evictKey);
+      } catch {
+        // Ignore
+      }
+    }
   }
+  // Last resort: keep the newest recordings (Thu/Fri must land) and
+  // drop the oldest LINKED ones progressively; unlinked review-queue
+  // recordings survive longest.
+  const slimmest = trimmed.map(slimLevels[slimLevels.length - 1]);
+  for (const keep of [140, 120, 100, 80, 60, 40]) {
+    if (slimmest.length <= keep) continue;
+    const head = slimmest.slice(0, keep);
+    const headIds = new Set(head.map((r) => r.id));
+    const extraUnlinked = slimmest.slice(keep).filter((r) => isUnlinked(r) && !headIds.has(r.id));
+    const candidate = [...head, ...extraUnlinked];
+    if (tryPersist(candidate)) {
+      inMemoryDiscoveredRecordingsFallback = candidate;
+      return true;
+    }
+  }
+  return false;
 }
 
 async function buildWebProxyAuthHeaders(): Promise<Record<string, string>> {
@@ -5884,7 +5977,28 @@ export function applyAutomaticGrainMatchesAndTwoPartPairs(options: {
  * matches against lessons using Smart Group Learning, detects Part 1 / Part 2 pairs,
  * automatically links unambiguous recurring lessons, and extracts 7-section German lesson content.
  */
-export async function syncGrainRecordingsIncrementally(options: {
+// Round 2 (2026-12-12): serialize syncs. The library page auto-syncs
+// on open, Abdo can tap Sync, and AppContext/title-picker sync in the
+// background — concurrent syncs each merge from the same stale store
+// snapshot and the last writer wins, which can resurrect the old
+// 118-session list over a just-saved 141. One sync at a time; queued
+// syncs re-read the fresh store when they start.
+let grainSyncQueue: Promise<unknown> = Promise.resolve();
+export function syncGrainRecordingsIncrementally(
+  options: Parameters<typeof syncGrainRecordingsIncrementallyInner>[0]
+): ReturnType<typeof syncGrainRecordingsIncrementallyInner> {
+  const run = grainSyncQueue.then(
+    () => syncGrainRecordingsIncrementallyInner(options),
+    () => syncGrainRecordingsIncrementallyInner(options)
+  );
+  grainSyncQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+async function syncGrainRecordingsIncrementallyInner(options: {
   lessons: Lesson[];
   groups: Group[];
   students: Student[];
@@ -6232,7 +6346,25 @@ export async function syncGrainRecordingsIncrementally(options: {
   const mergedList = [...autoApplied.recordings].sort(
     (a, b) => (Date.parse(b.startDatetime || '') || 0) - (Date.parse(a.startDatetime || '') || 0)
   );
-  saveDiscoveredGrainRecordings(mergedList);
+  const persisted = saveDiscoveredGrainRecordings(mergedList);
+  if (!persisted) {
+    // Round 2 (2026-12-12): a quota-failed save used to be swallowed,
+    // so the sync reported success + 34 new while the library kept
+    // showing the old store and lastSuccessfulSyncAt advanced past
+    // the missing recordings. Fail loudly and do NOT advance the
+    // watermark — the next sync retries the same window.
+    saveGrainIntegrationMeta({
+      lastError: 'تعذر حفظ التسجيلات على الجهاز (مساحة التخزين ممتلئة).',
+      lastErrorCode: 'STORAGE_QUOTA'
+    });
+    return {
+      success: false,
+      recordings: existingRecordings.filter((r) => !r.removedFromLibrary),
+      newCount: 0,
+      error: 'تعذر حفظ التسجيلات على الجهاز (مساحة التخزين ممتلئة).',
+      errorCode: 'STORAGE_QUOTA'
+    };
+  }
 
   // Automatically extract 7-section German lesson content from Grain Transcript + AI Notes.
   // Skip lessons already extracted from the same recording ids with
