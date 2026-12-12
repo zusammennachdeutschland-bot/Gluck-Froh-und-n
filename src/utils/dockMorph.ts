@@ -15,10 +15,10 @@ export const DOCK_MORPH_MS = 340;
 
 // Sustained movement in one direction before the dock morphs. Was 24px —
 // ordinary scroll wobble/momentum crossed it constantly.
-const DIRECTION_THRESHOLD_PX = 56;
+const DIRECTION_THRESHOLD_PX = 72;
 // Minimum time between two flips, so a direction reversal mid-scroll
 // cannot restart the width/blur repaint immediately.
-export const DOCK_MORPH_COOLDOWN_MS = 700;
+export const DOCK_MORPH_COOLDOWN_MS = 1100;
 // Near the top the dock is always expanded.
 const TOP_EXPAND_PX = 40;
 
@@ -61,4 +61,11 @@ export function nextDockMorphState(
     return { ...state, anchorY: y };
   }
   return { compact: wantsCompact, anchorY: y, flippedAt: now };
+}
+
+// Page switch / scroll-container change: start expanded and re-anchor,
+// so a preserved scrollTop from the previous page can never flip the
+// dock (selected-state/page-switch flicker, 2026-12-12 video).
+export function resetDockMorphState(now: number = Date.now()): DockMorphState {
+  return { compact: false, anchorY: 0, flippedAt: now };
 }

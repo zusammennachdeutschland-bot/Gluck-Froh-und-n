@@ -29,3 +29,26 @@ export function splitBottomNavIds(ids: string[]): { left: string[]; right: strin
   const half = Math.ceil(ids.length / 2);
   return { left: ids.slice(0, half), right: ids.slice(half) };
 }
+
+// Selected-pill geometry (2026-12-12 dock overhaul): percentage-based,
+// no DOM measuring. The pill centres on its tab for every count 4-8 and
+// every position, in full and 74%-shrunk widths alike, because both the
+// tab row and the pill scale with the dock. Width is capped so the pill
+// never touches the dock edge and never becomes the oversized oval seen
+// with 5 tabs. Index -1 (current page outside the dock) hides it.
+export interface DockPillGeometry {
+  visible: boolean;
+  leftPercent: number;
+  widthCss: string;
+}
+export function dockPillGeometry(count: number, activeIndex: number): DockPillGeometry {
+  const n = clampBottomNavTabCount(count);
+  if (activeIndex < 0 || activeIndex >= n) {
+    return { visible: false, leftPercent: 0, widthCss: '0px' };
+  }
+  return {
+    visible: true,
+    leftPercent: ((activeIndex + 0.5) / n) * 100,
+    widthCss: `min(52px, calc(${100 / n}% - 10px))`,
+  };
+}

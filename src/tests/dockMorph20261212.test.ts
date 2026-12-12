@@ -14,7 +14,7 @@ console.log('--- Dock morph (WhatsApp-style) tests ---');
 // Starts expanded at the top.
 assert.equal(initialDockMorphState.compact, false);
 
-// Small movements never toggle (no jitter) — threshold is 56px now
+// Small movements never toggle (no jitter) — threshold is 72px now
 // (glitch fix: 24px flipped constantly during normal scrolling).
 let s = nextDockMorphState(initialDockMorphState, 30, 10_000);
 assert.equal(s.compact, false);
@@ -38,16 +38,16 @@ s = nextDockMorphState(s, 300, 12_000);
 assert.equal(s.compact, false);
 
 // Down again re-compacts; reaching the top always expands.
-s = nextDockMorphState(s, 500, 13_000);
+s = nextDockMorphState(s, 500, 13_500);
 assert.equal(s.compact, true);
-s = nextDockMorphState(s, 10, 13_100);
+s = nextDockMorphState(s, 10, 13_600);
 assert.equal(s.compact, false);
 
 // Negative overscroll (iOS bounce) is treated as top.
 s = nextDockMorphState({ compact: true, anchorY: 500, flippedAt: 0 }, -20, 20_000);
 assert.equal(s.compact, false);
 
-// Glitch regression: a reversal inside the 700ms cooldown is swallowed,
+// Glitch regression: a reversal inside the 1100ms cooldown is swallowed,
 // and must re-accumulate after it — no full<->compact flicker loop.
 let g = nextDockMorphState(initialDockMorphState, 200, 30_000);
 assert.equal(g.compact, true);
@@ -75,8 +75,11 @@ assert.ok(nav.includes('prefersReducedMotion'), 'reduced motion respected');
 // Soft shadow behind the floating dock (light + dark).
 assert.ok(/shadow-\[0_1[0-9]px_3[0-9]px/.test(nav), 'soft drop shadow present');
 assert.ok(nav.includes('dark:shadow-'), 'dark-mode shadow present');
-// Glitch fix: dock on its own layer, layout-contained.
+// Glitch fix: dock on its own layer; mostly-opaque surface so the
+// width morph does not ghost the cards behind it.
 assert.ok(nav.includes("transform: 'translateZ(0)'"), 'dock layer isolated');
-assert.ok(nav.includes("contain: 'layout style'"), 'dock layout contained');
+assert.ok(nav.includes('bg-white/85'), 'dock surface mostly opaque (light)');
+assert.ok(nav.includes('dark:bg-black/70'), 'dock surface mostly opaque (dark)');
+assert.ok(!nav.includes('bg-white/[0.06]'), 'near-transparent glass gone');
 
 console.log('dockMorph20261212: all assertions passed');

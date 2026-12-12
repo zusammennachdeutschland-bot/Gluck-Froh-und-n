@@ -1676,7 +1676,7 @@ export const LernstudioView: React.FC<Props> = ({
                 setSetToEdit(null);
                 setIsSetEditorOpen(true);
               }}
-              className="p-2.5 bg-primary hover:bg-primary-hover active:scale-95 text-white rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0"
+              className="p-2.5 bg-primary hover:bg-primary-hover active:scale-95 text-white rounded-xl transition-colors flex items-center justify-center cursor-pointer shadow-xs shrink-0"
               title={t.createSet}
               aria-label={t.createSet}
             >
@@ -1687,7 +1687,7 @@ export const LernstudioView: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => window.open(COURSE_PORTAL_URL, '_blank')}
-              className="p-2.5 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+              className="p-2.5 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center justify-center cursor-pointer shrink-0"
               title={language === 'ar' ? 'افتح كورس Herr Abdul-rahman في المتصفح' : language === 'de' ? 'Herr-Abdul-rahman-Kurs im Browser öffnen' : 'Open the Herr Abdul-rahman course in the browser'}
               aria-label={language === 'ar' ? 'افتح كورس Herr Abdul-rahman في المتصفح' : 'Open the Herr Abdul-rahman course in the browser'}
             >
@@ -1698,7 +1698,7 @@ export const LernstudioView: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setIsRandomPickerOpen(true)}
-              className="p-2.5 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+              className="p-2.5 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center justify-center cursor-pointer shrink-0"
               title={language === 'ar' ? 'عجلة اختيار طالب عشوائي للحصة' : language === 'de' ? 'Zufallsauswahl für die Stunde' : 'Pick random student for lesson'}
               aria-label={language === 'ar' ? 'عجلة اختيار طالب عشوائي للحصة' : 'Random Student Picker'}
             >
@@ -1712,7 +1712,7 @@ export const LernstudioView: React.FC<Props> = ({
                 setAiModalInitialTab('generate');
                 setIsAiModalOpen(true);
               }}
-              className="p-2.5 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+              className="p-2.5 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center justify-center cursor-pointer shrink-0"
               title={t.aiImport}
               aria-label={t.aiImport}
             >
@@ -1726,7 +1726,7 @@ export const LernstudioView: React.FC<Props> = ({
                 setAiModalInitialTab('from_images');
                 setIsAiModalOpen(true);
               }}
-              className="p-2.5 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+              className="p-2.5 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center justify-center cursor-pointer shrink-0"
               title={t.createFromBookImage}
               aria-label={t.createFromBookImage}
             >
@@ -1741,7 +1741,7 @@ export const LernstudioView: React.FC<Props> = ({
                 setHomeworkModalInitialTab('create');
                 setIsHomeworkModalOpen(true);
               }}
-              className="p-2.5 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+              className="p-2.5 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center justify-center cursor-pointer shrink-0"
               title={language === 'ar' ? 'إنشاء واجب جديد للطلاب' : 'Hausaufgabe erstellen'}
               aria-label={language === 'ar' ? 'إنشاء واجب جديد للطلاب' : 'Hausaufgabe erstellen'}
             >
@@ -1756,7 +1756,7 @@ export const LernstudioView: React.FC<Props> = ({
                 setHomeworkModalInitialTab('results');
                 setIsHomeworkModalOpen(true);
               }}
-              className="px-2.5 py-2 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shrink-0 relative"
+              className="px-2.5 py-2 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 relative"
               title={language === 'ar' ? 'متابعة الواجبات ونتائج الطلاب لحظياً' : 'Hausaufgaben-Monitoring'}
               aria-label={language === 'ar' ? 'متابعة الواجبات ونتائج الطلاب لحظياً' : 'Hausaufgaben-Monitoring'}
             >
@@ -1801,7 +1801,7 @@ export const LernstudioView: React.FC<Props> = ({
                     setSelectedSetForWordsModal(set);
                     setIsWordsModalOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface border border-surface-border text-[11px] font-bold text-text-main cursor-pointer hover:border-primary/60 hover:text-primary transition-all shrink-0 max-w-[180px]"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface border border-surface-border text-[11px] font-bold text-text-main cursor-pointer hover:border-primary/60 hover:text-primary transition-colors shrink-0 max-w-[180px]"
                   title={getLocalizedSetTitle(set, language)}
                   aria-label={getLocalizedSetTitle(set, language)}
                 >
@@ -1827,7 +1827,7 @@ export const LernstudioView: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setHubSection('vocab')}
-            className={`py-2 px-2 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer truncate ${
+            className={`py-2 px-2 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer truncate ${
               hubSection === 'vocab'
                 ? 'bg-surface text-primary shadow-xs border border-surface-border'
                 : 'text-text-muted hover:text-text-main'
@@ -1843,7 +1843,7 @@ export const LernstudioView: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setHubSection('verb_library')}
-            className={`py-2 px-2 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer truncate ${
+            className={`py-2 px-2 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer truncate ${
               hubSection === 'verb_library'
                 ? 'bg-surface text-primary shadow-xs border border-surface-border'
                 : 'text-text-muted hover:text-text-main'
@@ -1859,7 +1859,7 @@ export const LernstudioView: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setHubSection('verb_groups')}
-            className={`py-2 px-2 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer truncate ${
+            className={`py-2 px-2 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer truncate ${
               hubSection === 'verb_groups'
                 ? 'bg-surface text-primary shadow-xs border border-surface-border'
                 : 'text-text-muted hover:text-text-main'
@@ -1887,7 +1887,7 @@ export const LernstudioView: React.FC<Props> = ({
                   setSelectedGradeFolder(null);
                   setSelectedGradeBookFolder(null);
                 }}
-                className={`py-1.5 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer truncate ${
+                className={`py-1.5 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer truncate ${
                   folderViewMode === 'book'
                     ? 'bg-surface text-primary shadow-xs border border-surface-border'
                     : 'text-text-muted hover:text-text-main hover:bg-surface/50'
@@ -1905,7 +1905,7 @@ export const LernstudioView: React.FC<Props> = ({
                   setSelectedGradeFolder(null);
                   setSelectedGradeBookFolder(null);
                 }}
-                className={`py-1.5 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer truncate ${
+                className={`py-1.5 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer truncate ${
                   folderViewMode === 'grade'
                     ? 'bg-surface text-primary shadow-xs border border-surface-border'
                     : 'text-text-muted hover:text-text-main hover:bg-surface/50'
@@ -1934,7 +1934,7 @@ export const LernstudioView: React.FC<Props> = ({
                           setSelectedSeriesFolder(meta.id);
                           setSelectedStageFolder(null);
                         }}
-                        className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-all space-y-1"
+                        className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1"
                       >
                         <span className="flex items-center gap-1.5">
                           <Folder className="w-4 h-4 shrink-0" style={{ color: meta.color }} />
@@ -1967,7 +1967,7 @@ export const LernstudioView: React.FC<Props> = ({
                       setSelectedSeriesFolder(MINE_FOLDER_ID);
                       setSelectedStageFolder(null);
                     }}
-                    className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-all space-y-1"
+                    className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1"
                   >
                     <span className="flex items-center gap-1.5">
                       <Folder className="w-4 h-4 shrink-0 text-primary" />
@@ -2014,7 +2014,7 @@ export const LernstudioView: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => setSelectedStageFolder(null)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-all border ${
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-colors border ${
                           !selectedStageFolder
                             ? 'bg-primary text-white border-primary shadow-2xs'
                             : 'bg-surface hover:bg-surface-hover text-text-main border-surface-border'
@@ -2030,7 +2030,7 @@ export const LernstudioView: React.FC<Props> = ({
                             key={stage.id}
                             type="button"
                             onClick={() => setSelectedStageFolder(active ? null : stage.id)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-all border flex items-center gap-1 ${
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-colors border flex items-center gap-1 ${
                               active
                                 ? 'bg-primary text-white border-primary shadow-2xs'
                                 : 'bg-surface hover:bg-surface-hover text-text-main border-surface-border'
@@ -2059,7 +2059,7 @@ export const LernstudioView: React.FC<Props> = ({
                         setSelectedGradeBookFolder(null);
                         setSelectedStageFolder(null);
                       }}
-                      className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-all space-y-1"
+                      className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1"
                     >
                       <span className="flex items-center gap-1.5">
                         <GraduationCap className="w-4 h-4 shrink-0 text-primary" />
@@ -2116,7 +2116,7 @@ export const LernstudioView: React.FC<Props> = ({
                             setSelectedGradeBookFolder(seriesId);
                             setSelectedStageFolder(null);
                           }}
-                          className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-all space-y-1"
+                          className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1"
                         >
                           <span className="flex items-center gap-1.5">
                             <Folder className="w-4 h-4 shrink-0" style={{ color: meta.color }} />
@@ -2144,7 +2144,7 @@ export const LernstudioView: React.FC<Props> = ({
                         setSelectedGradeBookFolder(null);
                         setSelectedStageFolder(null);
                       }}
-                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-all border bg-surface hover:bg-surface-hover text-text-main border-surface-border inline-flex items-center gap-1"
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-colors border bg-surface hover:bg-surface-hover text-text-main border-surface-border inline-flex items-center gap-1"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                       <span>
@@ -2156,7 +2156,7 @@ export const LernstudioView: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => setSelectedStageFolder(null)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-all border ${
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-colors border ${
                         !selectedStageFolder
                           ? 'bg-primary text-white border-primary shadow-2xs'
                           : 'bg-surface hover:bg-surface-hover text-text-main border-surface-border'
@@ -2172,7 +2172,7 @@ export const LernstudioView: React.FC<Props> = ({
                           key={stage.id}
                           type="button"
                           onClick={() => setSelectedStageFolder(active ? null : stage.id)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-all border flex items-center gap-1 ${
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-colors border flex items-center gap-1 ${
                             active
                               ? 'bg-primary text-white border-primary shadow-2xs'
                               : 'bg-surface hover:bg-surface-hover text-text-main border-surface-border'
@@ -2283,7 +2283,7 @@ export const LernstudioView: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedTeacherFilter('all')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-all border ${
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-colors border ${
                     selectedTeacherFilter === 'all'
                       ? 'bg-primary text-white border-primary shadow-2xs'
                       : 'bg-surface hover:bg-surface-hover text-text-muted border-surface-border'
@@ -2300,7 +2300,7 @@ export const LernstudioView: React.FC<Props> = ({
                       onClick={() => {
                         setSelectedTeacherFilter(active ? 'all' : tItem.name);
                       }}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-all border flex items-center gap-1 ${
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-colors border flex items-center gap-1 ${
                         active
                           ? 'bg-primary text-white border-primary shadow-2xs'
                           : 'bg-surface hover:bg-surface-hover text-text-main border-surface-border'
@@ -2428,7 +2428,7 @@ export const LernstudioView: React.FC<Props> = ({
                 return (
                   <div
                     key={set.id}
-                    className="p-3.5 sm:p-4 rounded-xl border border-surface-border bg-surface hover:border-primary/40 shadow-xs hover:shadow-sm transition-all flex flex-col justify-between space-y-3 group max-w-full overflow-hidden"
+                    className="p-3.5 sm:p-4 rounded-xl border border-surface-border bg-surface hover:border-primary/40 shadow-xs transition-colors flex flex-col justify-between space-y-3 group max-w-full overflow-hidden [content-visibility:auto] [contain-intrinsic-size:auto_190px]"
                   >
                     <div className="space-y-2.5 min-w-0 max-w-full">
                       {/* Zero-Pill Unboxed Metadata Header */}
@@ -2495,7 +2495,7 @@ export const LernstudioView: React.FC<Props> = ({
                       >
                         <h3 className="text-sm sm:text-base font-bold text-text-main group-hover/title:text-primary transition-colors leading-snug flex items-start justify-between gap-2 min-w-0">
                           <span className="line-clamp-2 break-words flex-1 min-w-0">{getLocalizedSetTitle(set, language)}</span>
-                          <Eye className="w-3.5 h-3.5 text-text-muted opacity-40 group-hover/title:opacity-100 group-hover/title:text-primary transition-all shrink-0 mt-0.5" />
+                          <Eye className="w-3.5 h-3.5 text-text-muted opacity-40 group-hover/title:opacity-100 group-hover/title:text-primary transition-colors shrink-0 mt-0.5" />
                         </h3>
                         {set.description && (
                           <p className="text-xs text-text-muted line-clamp-2 leading-relaxed break-words">
@@ -2513,7 +2513,7 @@ export const LernstudioView: React.FC<Props> = ({
                           setSelectedSetForMode(set);
                           setActiveMode('games_portal');
                         }}
-                        className="w-full py-2 px-3 rounded-lg text-xs font-bold shadow-xs cursor-pointer inline-flex items-center justify-center gap-1.5 bg-primary hover:bg-primary-hover active:scale-95 text-white transition-all"
+                        className="w-full py-2 px-3 rounded-lg text-xs font-bold shadow-xs cursor-pointer inline-flex items-center justify-center gap-1.5 bg-primary hover:bg-primary-hover active:scale-95 text-white transition-colors"
                       >
                         <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
                         <span>{t.playGame}</span>
@@ -2526,7 +2526,7 @@ export const LernstudioView: React.FC<Props> = ({
                             onClick={() => {
                               openTeachPage(set);
                             }}
-                            className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover text-text-main border border-surface-border rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-all truncate"
+                            className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover text-text-main border border-surface-border rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors truncate"
                           >
                             <BookOpen className="w-3.5 h-3.5 shrink-0 text-primary" />
                             <span className="truncate">{t.teachMode}</span>
@@ -2538,7 +2538,7 @@ export const LernstudioView: React.FC<Props> = ({
                               setSelectedSetForWorksheet(set);
                               setIsWorksheetModalOpen(true);
                             }}
-                            className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-all truncate"
+                            className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors truncate"
                           >
                             <Printer className="w-3.5 h-3.5 text-text-muted shrink-0" />
                             <span className="truncate">{t.printWorksheet}</span>
@@ -2647,7 +2647,7 @@ export const LernstudioView: React.FC<Props> = ({
                       window.scrollTo({ top: 0, behavior: 'smooth' });
                     }}
                     disabled={currentPage === 1}
-                    className="px-3.5 py-2 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-xs font-bold text-text-main disabled:opacity-40 cursor-pointer transition-all"
+                    className="px-3.5 py-2 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-xs font-bold text-text-main disabled:opacity-40 cursor-pointer transition-colors"
                   >
                     {language === 'ar' ? 'السابق' : language === 'de' ? 'Zurück' : 'Previous'}
                   </button>
@@ -2658,7 +2658,7 @@ export const LernstudioView: React.FC<Props> = ({
                       window.scrollTo({ top: 0, behavior: 'smooth' });
                     }}
                     disabled={currentPage === totalPages}
-                    className="px-3.5 py-2 rounded-xl bg-primary text-white hover:bg-primary-hover text-xs font-bold disabled:opacity-40 cursor-pointer transition-all shadow-xs"
+                    className="px-3.5 py-2 rounded-xl bg-primary text-white hover:bg-primary-hover text-xs font-bold disabled:opacity-40 cursor-pointer transition-colors shadow-xs"
                   >
                     {language === 'ar' ? 'التالي' : language === 'de' ? 'Weiter' : 'Next'}
                   </button>
@@ -2686,7 +2686,7 @@ export const LernstudioView: React.FC<Props> = ({
                       key={lvl}
                       type="button"
                       onClick={() => setVerbLevelFilter(lvl)}
-                      className={`py-2 px-3 rounded-lg border transition-all cursor-pointer flex items-center justify-between ${
+                      className={`py-2 px-3 rounded-lg border transition-colors cursor-pointer flex items-center justify-between ${
                         verbLevelFilter === lvl
                           ? 'bg-primary text-white border-primary shadow-2xs'
                           : 'bg-surface-hover border-surface-border text-text-main hover:bg-surface'
@@ -2872,7 +2872,7 @@ export const LernstudioView: React.FC<Props> = ({
                 return (
                   <div
                     key={v.id}
-                    className={`p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-2.5 ${
+                    className={`p-3.5 rounded-xl border transition-colors flex flex-col justify-between gap-2.5 ${
                       isSelected
                         ? 'bg-primary/5 border-primary shadow-xs'
                         : 'bg-surface border-surface-border hover:border-primary/40'
@@ -3007,7 +3007,7 @@ export const LernstudioView: React.FC<Props> = ({
                       key={cat.id}
                       type="button"
                       onClick={() => setVerbGroupCategoryFilter(cat.id)}
-                      className={`px-2.5 py-1.5 rounded-lg border cursor-pointer transition-all ${
+                      className={`px-2.5 py-1.5 rounded-lg border cursor-pointer transition-colors ${
                         verbGroupCategoryFilter === cat.id
                           ? 'bg-primary text-white border-primary shadow-2xs'
                           : 'bg-surface-hover border-surface-border text-text-muted hover:text-text-main'
@@ -3180,7 +3180,7 @@ export const LernstudioView: React.FC<Props> = ({
                 return (
                   <div
                     key={grp.id}
-                    className={`p-4 rounded-xl border transition-all flex flex-col justify-between gap-3 ${
+                    className={`p-4 rounded-xl border transition-colors flex flex-col justify-between gap-3 ${
                       isGroupChecked
                         ? 'bg-primary/5 border-primary shadow-xs'
                         : 'bg-surface border-surface-border hover:border-primary/40'

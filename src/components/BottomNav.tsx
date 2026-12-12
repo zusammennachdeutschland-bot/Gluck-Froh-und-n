@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { 
   Home, Calendar, Users, Wallet, BarChart2, Settings, 
@@ -8,8 +8,8 @@ import {
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { ReorderBottomNavModal } from './ReorderBottomNavModal';
 import { usePendingUpdateAlert } from '../shared/appUpdateAlert';
-import { initialDockMorphState, nextDockMorphState, DOCK_COMPACT_WIDTH, DOCK_MORPH_MS } from '../utils/dockMorph';
-import { visibleBottomNavIds, splitBottomNavIds } from '../utils/bottomNavTabs';
+import { initialDockMorphState, nextDockMorphState, resetDockMorphState, DOCK_COMPACT_WIDTH, DOCK_MORPH_MS } from '../utils/dockMorph';
+import { visibleBottomNavIds, dockPillGeometry } from '../utils/bottomNavTabs';
 
 export const BottomNav: React.FC = () => {
   const { 
@@ -35,169 +35,61 @@ export const BottomNav: React.FC = () => {
   // selected pill stay visible in both states.
   const [dockCompact, setDockCompact] = useState(false);
   const dockMorphRef = useRef(initialDockMorphState);
+  const scrollElRef = useRef<HTMLElement | null>(null);
+  const ignoreScrollUntilRef = useRef(0);
   useEffect(() => {
-    const onScroll = (e: Event) => {
-      const target = e.target as HTMLElement | Document;
-      const el = target instanceof HTMLElement ? target : null;
-      if (!el || !(el.hasAttribute('data-app-scroll-container') || el.tagName === 'MAIN')) return;
-      const next = nextDockMorphState(dockMorphRef.current, el.scrollTop);
+    let raf = 0;
+    let pending: { el: HTMLElement; y: number } | null = null;
+    const process = () => {
+      raf = 0;
+      if (!pending) return;
+      const { el, y } = pending;
+      pending = null;
+      if (Date.now() < ignoreScrollUntilRef.current) {
+        // Page switch settling: re-anchor only, never flip.
+        scrollElRef.current = el;
+        dockMorphRef.current = { ...dockMorphRef.current, anchorY: Math.max(0, y) };
+        return;
+      }
+      if (scrollElRef.current !== el) {
+        // A different scroll container (page switch): its scrollTop is
+        // not comparable to the previous page's — reset, don't flip.
+        scrollElRef.current = el;
+        dockMorphRef.current = { ...resetDockMorphState(), anchorY: Math.max(0, y) };
+        setDockCompact(false);
+        return;
+      }
+      const next = nextDockMorphState(dockMorphRef.current, y);
       if (next !== dockMorphRef.current) {
         dockMorphRef.current = next;
         setDockCompact(next.compact);
       }
     };
+    const onScroll = (e: Event) => {
+      const target = e.target as HTMLElement | Document;
+      const el = target instanceof HTMLElement ? target : null;
+      if (!el || !(el.hasAttribute('data-app-scroll-container') || el.tagName === 'MAIN')) return;
+      pending = { el, y: el.scrollTop };
+      if (!raf) raf = requestAnimationFrame(process);
+    };
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
-    return () => document.removeEventListener('scroll', onScroll, { capture: true });
+    return () => {
+      document.removeEventListener('scroll', onScroll, { capture: true });
+      if (raf) cancelAnimationFrame(raf);
+    };
   }, []);
 
-  // Filled dock pill (Abdo picked alternative A, 2026-12-12): ONE shared
-  // theme-filled pill, wider than tall and fully inside the dock height,
-  // white (primary-fg) icon on top. It moves between tabs with a very
-  // light, very quick shift (2026-12-03: no glide, no scale games, no
-  // trail; the pill just hops to the new tab in 140 ms). Position is
-  // measured from the button rects — direction-independent, so it works
-  // in RTL exactly like in LTR. Pill width adapts to the tab width so it
-  // never touches the dock edge, even in the shrunk 74% state.
-  const dockRef = useRef<HTMLDivElement>(null);
-  const pillRef = useRef<HTMLDivElement>(null);
-  const tabButtonRefs = useRef(new Map<string, HTMLButtonElement>());
-  const pillXRef = useRef<number | null>(null);
-  const dockMountedRef = useRef(false);
+  // Page switch: dock starts expanded on the new page and ignores the
+  // settling scroll events, so switching pages never flickers it.
+  useEffect(() => {
+    dockMorphRef.current = resetDockMorphState();
+    ignoreScrollUntilRef.current = Date.now() + 450;
+    setDockCompact(false);
+  }, [activeTab]);
 
   const prefersReducedMotion = () =>
     typeof window !== 'undefined' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  // Pill geometry for a tab: width follows the tab (clamped), left edge
-  // centred on the tab — always inside the dock thanks to the dock's
-  // inner horizontal padding plus the clamp.
-  const pillGeometry = (btn: HTMLButtonElement): { x: number; width: number } | null => {
-    const dock = dockRef.current;
-    if (!dock) return null;
-    const d = dock.getBoundingClientRect();
-    const b = btn.getBoundingClientRect();
-    const width = Math.max(34, Math.min(52, b.width - 4));
-    return { x: b.left + b.width / 2 - d.left - width / 2, width };
-  };
-
-  const placePillInstantly = (geo: { x: number; width: number }) => {
-    pillXRef.current = geo.x;
-    const pill = pillRef.current;
-    if (pill) {
-      pill.getAnimations().forEach((a) => a.cancel());
-      pill.style.opacity = '1';
-      pill.style.width = `${geo.width}px`;
-      pill.style.transform = `translateX(${geo.x}px)`;
-    }
-  };
-
-  // Active page outside the chosen dock tabs: no pill to show.
-  const hidePill = () => {
-    pillXRef.current = null;
-    const pill = pillRef.current;
-    if (pill) {
-      pill.getAnimations().forEach((a) => a.cancel());
-      pill.style.opacity = '0';
-    }
-  };
-
-  // Light, quick reposition (2026-12-03): the pill shifts to the new tab
-  // in 140 ms, translateX only, ease-out — no glide, no scale games, no
-  // trail, no settling wobble. Feels instant but not jarring.
-  const movePillTo = (geo: { x: number; width: number }) => {
-    const to = geo.x;
-    const pill = pillRef.current;
-    if (!pill) {
-      placePillInstantly(geo);
-      return;
-    }
-    if (prefersReducedMotion()) {
-      placePillInstantly(geo);
-      return;
-    }
-    // Start from the pill's live visual position so a mid-flight re-tap
-    // never snaps it back to the previous target.
-    const running = pill.getAnimations().find((a) => a.playState === 'running');
-    const from = running !== undefined
-      ? new DOMMatrixReadOnly(getComputedStyle(pill).transform).e
-      : pillXRef.current;
-    if (from === null || from === to) {
-      placePillInstantly(geo);
-      return;
-    }
-    pillXRef.current = to;
-    pill.getAnimations().forEach((a) => a.cancel());
-    // Final resting spot, already in place once the WAAPI fill ends.
-    pill.style.width = `${geo.width}px`;
-    pill.style.transform = `translateX(${to}px)`;
-    pill.animate(
-      [
-        { transform: `translateX(${from}px)` },
-        { transform: `translateX(${to}px)` },
-      ],
-      { duration: 140, easing: 'ease-out', fill: 'forwards' }
-    );
-  };
-
-  // First render: the pill starts exactly on the active tab — no glide
-  // from tab 0 on load.
-  useLayoutEffect(() => {
-    const btn = tabButtonRefs.current.get(activeTab);
-    if (btn) {
-      const geo = pillGeometry(btn);
-      if (geo !== null) placePillInstantly(geo);
-    }
-    dockMountedRef.current = true;
-    // Mount only — later activeTab changes move the pill via the effect below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Tab changes (dock tap or programmatic navigation) shift the pill.
-  // The <1px guard keeps re-renders during a shift from cancelling it.
-  useEffect(() => {
-    if (!dockMountedRef.current) return;
-    const btn = tabButtonRefs.current.get(activeTab);
-    if (!btn) { hidePill(); return; }
-    const geo = pillGeometry(btn);
-    if (geo === null) return;
-    if (pillXRef.current !== null && Math.abs(geo.x - pillXRef.current) < 1) return;
-    movePillTo(geo);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, bottomNavOrder, bottomNavTabCount]);
-
-  // Layout shifts (rotation, window resize) re-seat the pill instantly —
-  // never mid-shift from a stale position.
-  useEffect(() => {
-    const onResize = () => {
-      const btn = tabButtonRefs.current.get(activeTab);
-      if (!btn) return;
-      const geo = pillGeometry(btn);
-      if (geo !== null) placePillInstantly(geo);
-    };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab]);
-
-  // While the dock morphs, the selected pill re-seats every frame so it
-  // stays centred on the active tab as the icons compress/expand.
-  useEffect(() => {
-    let raf = 0;
-    const start = performance.now();
-    const follow = () => {
-      const btn = tabButtonRefs.current.get(activeTab);
-      if (btn) {
-        const geo = pillGeometry(btn);
-        if (geo !== null && (pillXRef.current === null || Math.abs(geo.x - pillXRef.current) >= 0.5)) {
-          placePillInstantly(geo);
-        }
-      }
-      if (performance.now() - start < DOCK_MORPH_MS + 60) raf = requestAnimationFrame(follow);
-    };
-    raf = requestAnimationFrame(follow);
-    return () => cancelAnimationFrame(raf);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dockCompact]);
 
   // App-update alert (2026-12-01): a pending newer build puts a badge on
   // the Settings tab so he sees it without opening About & Version.
@@ -277,21 +169,18 @@ export const BottomNav: React.FC = () => {
   };
 
   // Optional tab count (2026-12-12): first `bottomNavTabCount` pages of
-  // the saved order sit in the dock, split into two halves; icon-only,
-  // order preserved, the rest stay in the drawer.
-  const { left: leftTabIds, right: rightTabIds } = splitBottomNavIds(
-    visibleBottomNavIds(bottomNavOrder || [], bottomNavTabCount),
-  );
-
-  const leftTabs = leftTabIds.map(id => ({
+  // the saved order sit in the dock as ONE equal-width row — the old
+  // two-halves split made odd counts (5/7) uneven: left tabs narrower
+  // than right tabs, icons unevenly spaced, pill geometry inconsistent.
+  const dockTabIds = visibleBottomNavIds(bottomNavOrder || [], bottomNavTabCount);
+  const dockTabs = dockTabIds.map(id => ({
     id,
     ...(allTabDefs[id] || { label: id, icon: Home })
   }));
-
-  const rightTabs = rightTabIds.map(id => ({
-    id,
-    ...(allTabDefs[id] || { label: id, icon: Home })
-  }));
+  // Filled pill A, percentage geometry: centred on the active tab for
+  // every count/position, full or shrunk; hidden when the current page
+  // is outside the chosen dock tabs.
+  const pill = dockPillGeometry(dockTabs.length, dockTabIds.indexOf(activeTab));
 
   const handleTabClick = (tabId: string, btn: HTMLButtonElement) => {
     if (tabId === activeTab) return;
@@ -317,115 +206,65 @@ export const BottomNav: React.FC = () => {
         <div className="relative w-full flex justify-center">
           {/* Floating Dock near-transparent pure glass container */}
           <div
-            ref={dockRef}
-            className="bg-white/[0.06] dark:bg-black/[0.12] backdrop-blur-[6px] backdrop-saturate-125 border border-white/30 dark:border-white/10 rounded-[26px] shadow-[0_14px_36px_-6px_rgba(0,0,0,0.28),0_4px_12px_-2px_rgba(0,0,0,0.16),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_14px_36px_-6px_rgba(0,0,0,0.65),0_4px_12px_-2px_rgba(0,0,0,0.5),inset_0_1px_1px_0_rgba(255,255,255,0.08)] px-2 sm:px-2.5 py-1.5 sm:py-2 flex items-center justify-center gap-0 sm:gap-0.5 pointer-events-auto relative overflow-hidden"
+            dir="ltr"
+            className="bg-white/85 dark:bg-black/70 backdrop-blur-md backdrop-saturate-125 border border-white/40 dark:border-white/10 rounded-[26px] shadow-[0_14px_36px_-6px_rgba(0,0,0,0.28),0_4px_12px_-2px_rgba(0,0,0,0.16),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_14px_36px_-6px_rgba(0,0,0,0.65),0_4px_12px_-2px_rgba(0,0,0,0.5),inset_0_1px_1px_0_rgba(255,255,255,0.08)] py-1.5 flex items-center pointer-events-auto relative overflow-hidden"
             style={{
-              WebkitBackdropFilter: 'blur(6px) saturate(125%)',
-              // Glitch fix (2026-12-12): own compositor layer + layout
-              // containment, so the width morph's backdrop-blur/shadow
-              // repaint stays isolated from the scrolling cards.
+              WebkitBackdropFilter: 'blur(12px) saturate(125%)',
               transform: 'translateZ(0)',
-              contain: 'layout style',
               width: dockCompact ? DOCK_COMPACT_WIDTH : '100%',
               transition: prefersReducedMotion()
                 ? 'none'
                 : `width ${DOCK_MORPH_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`,
             }}
           >
-            {/* Filled pill (A): ONE shared theme-filled pill inside the
-                dock height; width/position set from tab geometry. */}
+            {/* Filled pill (A): theme-filled, 34px tall inside the dock,
+                percentage-centred on the active tab — no DOM measuring,
+                no per-frame re-seating, so it cannot drift
+                or flicker during the morph. */}
             <div
-              ref={pillRef}
               aria-hidden="true"
-              className="liquid-glass-pill pointer-events-none absolute left-0 top-1/2 -mt-[18px] h-9 w-[52px] rounded-full z-[1]"
+              className="liquid-glass-pill pointer-events-none absolute top-1/2 -mt-[17px] h-[34px] rounded-full z-[1]"
+              style={{
+                left: `${pill.leftPercent}%`,
+                width: pill.widthCss,
+                opacity: pill.visible ? 1 : 0,
+                transform: 'translateX(-50%)',
+                transition: prefersReducedMotion()
+                  ? 'none'
+                  : 'left 180ms ease-out, opacity 120ms ease-out',
+              }}
             />
 
-            {/* LEFT TABS */}
-            <div className="relative z-[2] flex flex-1 min-w-0 items-center gap-0 sm:gap-0.5">
-              {leftTabs.map((tab) => {
-                const IconComponent = tab.icon;
-                const isActive = activeTab === tab.id;
-
-                return (
-                  <button
-                    key={tab.id}
-                    ref={(el) => {
-                      if (el) tabButtonRefs.current.set(tab.id, el);
-                      else tabButtonRefs.current.delete(tab.id);
-                    }}
-                    onClick={(e) => handleTabClick(tab.id, e.currentTarget)}
-                    className="relative flex flex-1 min-w-0 items-center justify-center min-h-[44px] py-1.5 sm:py-2 px-0 sm:px-1.5 rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                    style={{ WebkitTapHighlightColor: 'transparent' }}
-                    title={tab.label}
-                    aria-label={tab.label}
-                    aria-current={isActive ? 'page' : undefined}
-                  >
-
-                    <div className="flex items-center gap-1.5">
-                      <div className="relative">
-                        <IconComponent
-                          className={`w-4.5 h-4.5 sm:w-5 sm:h-5 transition-colors duration-150 ${
-                            isActive
-                              ? 'text-primary-fg'
-                              : 'text-text-muted hover:text-text-main'
-                          }`}
-                        />
-                        {(tab as any).badge && (
-                          <span className={`absolute -top-1 -right-1 text-[10px] font-bold px-1 min-w-[16px] h-[16px] rounded-full flex items-center justify-center shadow-xs ${isActive ? 'bg-primary-fg text-primary' : 'bg-primary text-primary-fg'}`}>
-                            {(tab as any).badge}
-                          </span>
-                        )}
-                      </div>
-                      
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* RIGHT TABS */}
-            <div className="relative z-[2] flex flex-1 min-w-0 items-center gap-0 sm:gap-0.5">
-              {rightTabs.map((tab) => {
-                const IconComponent = tab.icon;
-                const isActive = activeTab === tab.id;
-
-                return (
-                  <button
-                    key={tab.id}
-                    ref={(el) => {
-                      if (el) tabButtonRefs.current.set(tab.id, el);
-                      else tabButtonRefs.current.delete(tab.id);
-                    }}
-                    onClick={(e) => handleTabClick(tab.id, e.currentTarget)}
-                    className="relative flex flex-1 min-w-0 items-center justify-center min-h-[44px] py-1.5 sm:py-2 px-0 sm:px-1.5 rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                    style={{ WebkitTapHighlightColor: 'transparent' }}
-                    title={tab.label}
-                    aria-label={tab.label}
-                    aria-current={isActive ? 'page' : undefined}
-                  >
-
-                    <div className="flex items-center gap-1.5">
-                      <div className="relative">
-                        <IconComponent
-                          className={`w-4.5 h-4.5 sm:w-5 sm:h-5 transition-colors duration-150 ${
-                            isActive
-                              ? 'text-primary-fg'
-                              : 'text-text-muted hover:text-text-main'
-                          }`}
-                        />
-                        {(tab as any).badge && (
-                          <span className={`absolute -top-1 -right-1 text-[10px] font-bold px-1 min-w-[16px] h-[16px] rounded-full flex items-center justify-center shadow-xs ${isActive ? 'bg-primary-fg text-primary' : 'bg-primary text-primary-fg'}`}>
-                            {(tab as any).badge}
-                          </span>
-                        )}
-                      </div>
-                      
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
+            {dockTabs.map((tab) => {
+              const IconComponent = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={(e) => handleTabClick(tab.id, e.currentTarget)}
+                  className="relative z-[2] flex flex-1 min-w-0 items-center justify-center min-h-[44px] rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  style={{ WebkitTapHighlightColor: 'transparent' }}
+                  title={tab.label}
+                  aria-label={tab.label}
+                  aria-current={isActive ? 'page' : undefined}
+                >
+                  <span className="relative">
+                    <IconComponent
+                      className={`w-5 h-5 transition-colors duration-150 ${
+                        isActive
+                          ? 'text-primary-fg'
+                          : 'text-text-muted hover:text-text-main'
+                      }`}
+                    />
+                    {(tab as any).badge && (
+                      <span className={`absolute -top-1.5 -right-2 text-[10px] font-bold px-1 min-w-[16px] h-[16px] rounded-full flex items-center justify-center shadow-xs ${isActive ? 'bg-primary-fg text-primary' : 'bg-primary text-primary-fg'}`}>
+                        {(tab as any).badge}
+                      </span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>

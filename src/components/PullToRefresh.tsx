@@ -162,7 +162,7 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       className={`relative overflow-y-auto ${className}`}
-      style={{ WebkitOverflowScrolling: 'touch' }}
+      style={{ WebkitOverflowScrolling: 'touch', overflowAnchor: 'none', overscrollBehaviorY: 'contain' }}
     >
       {/* Pull Indicator Area */}
       <div
@@ -204,10 +204,10 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
 
       {/* Content wrapper shifted down when pulled */}
       <div
-        className="transition-transform duration-150 ease-out"
-        style={{
-          transform: pullDistance > 0 ? `translateY(${pullDistance * 0.75}px)` : 'none',
-        }}
+        style={pullDistance > 0 ? {
+          transform: `translateY(${pullDistance * 0.75}px)`,
+          transition: 'transform 150ms ease-out',
+        } : undefined}
       >
         {children}
       </div>

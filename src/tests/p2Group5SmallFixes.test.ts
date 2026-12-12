@@ -142,16 +142,14 @@ check('Filled pill: one shared pill shifts lightly between tabs', () => {
   assert.equal((src.match(/liquid-glass-trail/g) || []).length, 0, 'no trail may remain');
   assert.ok(!src.includes('bg-primary/10'), 'no per-tab fading pill may remain');
   assert.ok(
-    src.indexOf('liquid-glass-pill') < src.indexOf('LEFT TABS'),
-    'shared pill is a first child of the dock container, before the tab rows'
+    src.indexOf('liquid-glass-pill') < src.indexOf('dockTabs.map'),
+    'shared pill is a first child of the dock container, before the tab row'
   );
-  // Position is measured from the button rects (RTL-safe), not index math.
-  assert.ok(src.includes('getBoundingClientRect'), 'pill position is measured from button rects');
-  // The shift: WAAPI, translateX only, 140 ms ease-out — no scale games,
-  // no 480 ms travel, no settling wobble.
-  assert.ok(src.includes('pill.animate('), 'pill moves via WAAPI');
-  assert.ok(src.includes('duration: 140'), 'shift lasts 140 ms');
-  assert.ok(src.includes("easing: 'ease-out'"), 'shift eases out');
+  // Position is percentage geometry (2026-12-12 overhaul): centred on
+  // the tab for every count, no DOM measuring / per-frame re-seating.
+  assert.ok(src.includes('dockPillGeometry'), 'pill uses percentage geometry');
+  assert.ok(!src.includes('getBoundingClientRect'), 'no rect measuring');
+  assert.ok(src.includes("'left 180ms ease-out"), 'shift lasts 180 ms');
   assert.ok(!src.includes('stretch'), 'no squash-stretch may remain');
   assert.ok(!src.includes('duration: 480'), 'no 480 ms travel may remain');
   assert.ok(!src.includes('overshoot'), 'no overshoot may remain');
@@ -165,8 +163,8 @@ check('Filled pill: one shared pill shifts lightly between tabs', () => {
   assert.ok(!src.includes('scale(1.32)'), 'no spring pop may remain');
   // Reduced motion: instant switch, no shift, no icon pop.
   assert.ok(src.includes('prefers-reduced-motion'), 'reduced-motion is respected');
-  // First render places the pill on the active tab instantly (no shift from tab 0).
-  assert.ok(src.includes('useLayoutEffect'), 'first render seats the pill before paint');
+  // Percentage geometry seats the pill correctly on first render too.
+  assert.ok(src.includes('pill.leftPercent'), 'pill left from geometry');
 });
 
 console.log('--- All P2 Group 5 Small Fixes Tests passed ---');

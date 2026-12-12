@@ -1355,7 +1355,7 @@ async function runAll16GapFixTests() {
     const labelUses = navSrc.match(/tab\.label/g) || [];
     const titleUses = navSrc.match(/title=\{tab\.label\}/g) || [];
     const ariaUses = navSrc.match(/aria-label=\{tab\.label\}/g) || [];
-    assert.ok(titleUses.length >= 2, 'each tab button keeps its title tooltip');
+    assert.ok(titleUses.length >= 1, 'each tab button keeps its title tooltip (single-row dock, 2026-12-12)');
     assert.equal(
       labelUses.length,
       titleUses.length + ariaUses.length,
@@ -1363,10 +1363,10 @@ async function runAll16GapFixTests() {
     );
 
     // (3) Visible tabs from the current (possibly user-reordered) order:
-    // optional count (2026-12-12, default 8) split into two halves via
-    // visibleBottomNavIds/splitBottomNavIds — not the old 3+3 center gap.
+    // optional count (2026-12-12, default 8) in ONE equal-width row via
+    // visibleBottomNavIds — the two-halves split made odd counts uneven.
     assert.ok(navSrc.includes('visibleBottomNavIds(bottomNavOrder || [], bottomNavTabCount)'), 'visible tabs by chosen count');
-    assert.ok(navSrc.includes('splitBottomNavIds'), 'tabs split into halves');
+    assert.ok(!navSrc.includes('splitBottomNavIds'), 'no two-halves split');
     assert.ok(!navSrc.includes('slice(0, 3)'), 'no old left slice(0, 3)');
     assert.ok(!navSrc.includes('slice(3, 6)'), 'no old right slice(3, 6)');
 
