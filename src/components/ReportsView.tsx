@@ -12,7 +12,7 @@ import { getPaymentRecordNetRemaining } from '../utils/paymentUtils';
 import { Pagination } from './common/Pagination';
 
 export const ReportsView: React.FC = () => {
-  const { lessons: activeLessons, payments: activePayments, getHistoricalLessons, getHistoricalPayments, updateLesson, updateLessonPaymentStatus, profile, openLessonControl, t, reportLanguage, reportT, groups, students, triggerToast } = useApp();
+  const { lessons: activeLessons, payments: activePayments, getHistoricalLessons, getHistoricalPayments, updateLesson, updateLessonPaymentStatus, profile, openLessonControl, t, _t, groups, students, triggerToast } = useApp();
 
   const [lessons, setLessons] = useState<Lesson[]>(activeLessons);
   const [payments, setPayments] = useState<PaymentRecord[]>(activePayments);
@@ -91,7 +91,7 @@ export const ReportsView: React.FC = () => {
 
   const getWeekKey = (dateStr: string) => {
     const d = new Date(dateStr);
-    if (isNaN(d.getTime())) return 'Sonstige';
+    if (isNaN(d.getTime())) return _t('أخرى', 'Other', 'Sonstige');
     const monday = getWeekStart(d);
     const sunday = new Date(monday);
     sunday.setDate(monday.getDate() + 6);
@@ -99,7 +99,7 @@ export const ReportsView: React.FC = () => {
     const formatShort = (date: Date) => 
       `${date.getDate().toString().padStart(2, '0')}.${(date.getMonth() + 1).toString().padStart(2, '0')}`;
 
-    return `Woche ${formatShort(monday)} – ${formatShort(sunday)} (${monday.getFullYear()})`;
+    return `${_t('أسبوع', 'Week', 'Woche')} ${formatShort(monday)} – ${formatShort(sunday)} (${monday.getFullYear()})`;
   };
 
   // Filter out deleted and exempted lessons/payments (#4)
@@ -232,7 +232,7 @@ export const ReportsView: React.FC = () => {
   const handleMarkAsPaid = (e: React.MouseEvent, lesson: Lesson) => {
     e.stopPropagation();
     if (lesson.amountDue === undefined || lesson.amountDue === null || lesson.amountDue <= 0) {
-      triggerToast(reportT('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل تعليمها مدفوعة', 'This lesson has no price recorded — enter its price before marking it paid', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'));
+      triggerToast(_t('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل تعليمها مدفوعة', 'This lesson has no price recorded — enter its price before marking it paid', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'));
       return;
     }
     const due = lesson.amountDue;
@@ -247,7 +247,7 @@ export const ReportsView: React.FC = () => {
         .filter(s => s.groupId === lesson.groupId && !s.deleted && s.status !== 'archived')
         .map(s => s.id);
       if (groupStudentIds.length === 0) {
-        triggerToast(reportT('لا يوجد طلاب نشطون في هذه المجموعة — لا يمكن تعليم الحصة مدفوعة', 'This group has no active students — the lesson cannot be marked paid', 'Diese Gruppe hat keine aktiven Schüler – die Stunde kann nicht als bezahlt markiert werden.'));
+        triggerToast(_t('لا يوجد طلاب نشطون في هذه المجموعة — لا يمكن تعليم الحصة مدفوعة', 'This group has no active students — the lesson cannot be marked paid', 'Diese Gruppe hat keine aktiven Schüler – die Stunde kann nicht als bezahlt markiert werden.'));
         return;
       }
       groupStudentIds.forEach(id => updateLessonPaymentStatus(lesson.id, 'paid', due, undefined, id));
@@ -278,22 +278,22 @@ export const ReportsView: React.FC = () => {
   // Attendance breakdown
   const { presentCount, lateCount, absentCount } = calculateOverallAttendance(validLessons, students);
   const attendanceData = [
-    { name: reportT('حاضر', 'Present', 'Anwesend'), value: presentCount, color: '#10B981' },
-    { name: reportT('متأخر', 'Late', 'Verspätet'), value: lateCount, color: '#F59E0B' },
-    { name: reportT('غائب', 'Absent', 'Abwesend'), value: absentCount, color: '#EF4444' }
+    { name: _t('حاضر', 'Present', 'Anwesend'), value: presentCount, color: '#10B981' },
+    { name: _t('متأخر', 'Late', 'Verspätet'), value: lateCount, color: '#F59E0B' },
+    { name: _t('غائب', 'Absent', 'Abwesend'), value: absentCount, color: '#EF4444' }
   ];
 
   // Q11: Abdo has no printer — Share the report summary, or Save-as-PDF (browser print dialog,
   // scoped by @media print in index.css to this report only). No whole-app printing anymore.
   const buildReportShareText = () => {
     const lines = [
-      `${reportT('تقرير الحصص والإيرادات', 'Sessions & Revenue Report', 'Sitzungs- & Einnahmenbericht')} — ${new Date().toLocaleDateString()}`,
-      `${reportT('المحصل', 'Collected', 'Einnahmen')}: ${totalCollectedRevenue} ${profile.currency} | ${reportT('المتبقي', 'Due', 'Offen')}: ${totalUnpaidAmount} ${profile.currency}`,
-      `${reportT('حصص مكتملة', 'Completed sessions', 'Absolvierte Sitzungen')}: ${completedSessionsCount} | ${reportT('آخر دفعات مستحقة', 'Last payments due', 'Letzte Honorare offen')}: ${unpaidLastSessionsCount}`,
+      `${_t('تقرير الحصص والإيرادات', 'Sessions & Revenue Report', 'Sitzungs- & Einnahmenbericht')} — ${new Date().toLocaleDateString()}`,
+      `${_t('المحصل', 'Collected', 'Einnahmen')}: ${totalCollectedRevenue} ${profile.currency} | ${_t('المتبقي', 'Due', 'Offen')}: ${totalUnpaidAmount} ${profile.currency}`,
+      `${_t('حصص مكتملة', 'Completed sessions', 'Absolvierte Sitzungen')}: ${completedSessionsCount} | ${_t('آخر دفعات مستحقة', 'Last payments due', 'Letzte Honorare offen')}: ${unpaidLastSessionsCount}`,
       '',
       ...weekEntries.map(([weekTitle, weekLessons]) => {
         const fin = weekFinancialsMap[weekTitle] || { weekRevenue: 0, weekUnpaid: 0 };
-        return `${weekTitle}: ${weekLessons.length} ${reportT('حصة', 'sessions', 'Sitzungen')} — ${reportT('محصل', 'collected', 'eingenommen')} ${fin.weekRevenue} ${profile.currency} — ${reportT('متبقي', 'due', 'offen')} ${fin.weekUnpaid} ${profile.currency}`;
+        return `${weekTitle}: ${weekLessons.length} ${_t('حصة', 'sessions', 'Sitzungen')} — ${_t('محصل', 'collected', 'eingenommen')} ${fin.weekRevenue} ${profile.currency} — ${_t('متبقي', 'due', 'offen')} ${fin.weekUnpaid} ${profile.currency}`;
       })
     ];
     return lines.join('\n');
@@ -307,7 +307,7 @@ export const ReportsView: React.FC = () => {
     const text = buildReportShareText();
     try {
       if (typeof navigator !== 'undefined' && (navigator as any).share) {
-        await (navigator as any).share({ title: reportT('تقرير الحصص والإيرادات', 'Sessions & Revenue Report', 'Bericht'), text });
+        await (navigator as any).share({ title: _t('تقرير الحصص والإيرادات', 'Sessions & Revenue Report', 'Bericht'), text });
         return;
       }
       throw new Error('no-share');
@@ -315,9 +315,9 @@ export const ReportsView: React.FC = () => {
       // Fallback: copy the summary so it can be pasted into WhatsApp.
       try {
         await navigator.clipboard.writeText(text);
-        triggerToast(reportT('تم نسخ ملخص التقرير — الصقه في واتساب', 'Report summary copied — paste it into WhatsApp', 'Berichtszusammenfassung kopiert'));
+        triggerToast(_t('تم نسخ ملخص التقرير — الصقه في واتساب', 'Report summary copied — paste it into WhatsApp', 'Berichtszusammenfassung kopiert'));
       } catch {
-        triggerToast(reportT('تعذرت المشاركة من المتصفح ده', 'Sharing is not available in this browser', 'Teilen ist in diesem Browser nicht möglich'));
+        triggerToast(_t('تعذرت المشاركة من المتصفح ده', 'Sharing is not available in this browser', 'Teilen ist in diesem Browser nicht möglich'));
       }
     }
   };
@@ -329,10 +329,10 @@ export const ReportsView: React.FC = () => {
         <div>
           <h2 className="text-xs sm:text-sm font-black uppercase tracking-wider text-text-main flex items-center gap-1.5 sm:gap-2">
             <BarChart2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-primary shrink-0" />
-            <span>{reportT('التقارير والإحصائيات', 'Reports & Analytics', 'Berichte & Analysen')}</span>
+            <span>{_t('التقارير والإحصائيات', 'Reports & Analytics', 'Berichte & Analysen')}</span>
           </h2>
           <p className="text-[10px] sm:text-[11px] text-text-muted font-bold mt-0.5">
-            {reportT(
+            {_t(
               'متابعة الحصص، الإيرادات الأسبوعية والتحصيل المالي',
               'Sessions, weekly revenue & payment tracking',
               'Sitzungen, wöchentliche Einnahmen & Bezahlungs-Kontrolle'
@@ -346,14 +346,14 @@ export const ReportsView: React.FC = () => {
             className="bg-primary hover:bg-primary-hover text-white font-bold text-[10.5px] sm:text-xs px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs shrink-0"
           >
             <Share2 className="w-3.5 h-3.5" />
-            <span>{reportT('مشاركة', 'Share', 'Teilen')}</span>
+            <span>{_t('مشاركة', 'Share', 'Teilen')}</span>
           </button>
           <button
             onClick={handleSaveReportPdf}
             className="bg-primary hover:bg-primary-hover text-white font-bold text-[10.5px] sm:text-xs px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs shrink-0"
           >
             <FileDown className="w-3.5 h-3.5" />
-            <span>{reportT('حفظ PDF', 'Save PDF', 'Als PDF')}</span>
+            <span>{_t('حفظ PDF', 'Save PDF', 'Als PDF')}</span>
           </button>
         </div>
       </div>
@@ -362,7 +362,7 @@ export const ReportsView: React.FC = () => {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2">
         <div className="bg-surface border border-surface-border rounded-lg p-2 sm:p-2.5 shadow-2xs">
           <span className="block text-[9px] font-bold text-text-muted/70 uppercase tracking-wider">
-            {reportT('الإيرادات المحصلة', 'Collected Revenue', 'Eingenommene Gebühren')}
+            {_t('الإيرادات المحصلة', 'Collected Revenue', 'Eingenommene Gebühren')}
           </span>
           <div className="flex items-baseline gap-1 mt-0.5">
             <span className="text-base sm:text-lg font-black font-mono text-primary">
@@ -371,13 +371,13 @@ export const ReportsView: React.FC = () => {
             <span className="text-[10px] font-bold text-text-muted">{profile.currency}</span>
           </div>
           <span className="text-[9px] text-primary font-bold flex items-center gap-1 mt-1">
-            <TrendingUp className="w-3 h-3" /> {reportT('مدفوع من الحصص', 'Paid from sessions', 'Aus Sitzungen bezahlt')}
+            <TrendingUp className="w-3 h-3" /> {_t('مدفوع من الحصص', 'Paid from sessions', 'Aus Sitzungen bezahlt')}
           </span>
         </div>
 
         <div className="bg-surface border border-surface-border rounded-lg p-2 sm:p-2.5 shadow-2xs">
           <span className="block text-[9px] font-bold text-text-muted/70 uppercase tracking-wider">
-            {reportT('المبالغ المستحقة / المعلقة', 'Unpaid / Due Amount', 'Ausstehende Beträge')}
+            {_t('المبالغ المستحقة / المعلقة', 'Unpaid / Due Amount', 'Ausstehende Beträge')}
           </span>
           <div className="flex items-baseline gap-1 mt-0.5">
             <span className="text-base sm:text-lg font-black font-mono text-primary">
@@ -386,40 +386,40 @@ export const ReportsView: React.FC = () => {
             <span className="text-[10px] font-bold text-text-muted">{profile.currency}</span>
           </div>
           <span className="text-[9px] text-primary font-bold flex items-center gap-1 mt-1">
-            <Clock className="w-3 h-3" /> {reportT('دفعات معلقة', 'Pending payments', 'Ausstehende Zahlungen')}
+            <Clock className="w-3 h-3" /> {_t('دفعات معلقة', 'Pending payments', 'Ausstehende Zahlungen')}
           </span>
         </div>
 
         <div className="bg-surface border border-surface-border rounded-lg p-2 sm:p-2.5 shadow-2xs">
           <span className="block text-[9px] font-bold text-text-muted/70 uppercase tracking-wider">
-            {reportT('الحصص المكتملة', 'Completed Sessions', 'Abgeschlossene Sitzungen')}
+            {_t('الحصص المكتملة', 'Completed Sessions', 'Abgeschlossene Sitzungen')}
           </span>
           <div className="flex items-baseline gap-1 mt-0.5">
             <span className="text-base sm:text-lg font-black font-mono text-primary">
               {completedSessionsCount}
             </span>
-            <span className="text-[10px] font-bold text-text-muted">{reportT('حصة', 'Sessions', 'Sitzungen')}</span>
+            <span className="text-[10px] font-bold text-text-muted">{_t('حصة', 'Sessions', 'Sitzungen')}</span>
           </div>
           <span className="text-[9px] text-text-muted font-bold mt-1 block">
-            {reportT('إجمالي الحصص المنفذة', 'Total conducted sessions', 'Gesamt durchgeführte Sitzungen')}
+            {_t('إجمالي الحصص المنفذة', 'Total conducted sessions', 'Gesamt durchgeführte Sitzungen')}
           </span>
         </div>
 
         <div className="bg-surface border border-surface-border rounded-lg p-2 sm:p-2.5 shadow-2xs transition-all">
           <span className="block text-[9px] font-bold text-text-muted uppercase tracking-wider">
-            {reportT('آخر حصة غير مسددة', 'Last Session Unpaid', 'Letzte Sitzung Unbezahlt')}
+            {_t('آخر حصة غير مسددة', 'Last Session Unpaid', 'Letzte Sitzung Unbezahlt')}
           </span>
           <div className="flex items-baseline gap-1 mt-0.5">
             <span className={`text-base sm:text-lg font-black font-mono ${unpaidLastSessionsCount > 0 ? 'text-primary' : 'text-text-main'}`}>
               {unpaidLastSessionsCount}
             </span>
-            <span className="text-[10px] font-bold text-text-muted">{reportT('باقات', 'Packages', 'Pakete')}</span>
+            <span className="text-[10px] font-bold text-text-muted">{_t('باقات', 'Packages', 'Pakete')}</span>
           </div>
           <span className="text-[9px] text-text-muted font-bold flex items-center gap-1 mt-1">
             <AlertTriangle className={`w-3 h-3 ${unpaidLastSessionsCount > 0 ? 'text-primary' : 'text-text-muted'}`} />
             {unpaidLastSessionsCount > 0 
-              ? reportT('يجب التحصيل فوراً!', 'Urgent collection needed!', 'Dringend kassieren!') 
-              : reportT('الوضع المالي ممتاز', 'All up to date', 'Alles im grünen Bereich')}
+              ? _t('يجب التحصيل فوراً!', 'Urgent collection needed!', 'Dringend kassieren!') 
+              : _t('الوضع المالي ممتاز', 'All up to date', 'Alles im grünen Bereich')}
           </span>
         </div>
       </div>
@@ -430,10 +430,10 @@ export const ReportsView: React.FC = () => {
           <div>
             <h3 className="text-xs font-black text-text-main uppercase tracking-wider flex items-center gap-1.5">
               <Calendar className="w-3.5 h-3.5 text-primary" />
-              <span>{reportT('سجل الحصص والإيرادات الأسبوعي', 'Weekly Sessions & Revenue Log', 'Wöchentliches Sitzungs- & Einnahmen-Protokoll')}</span>
+              <span>{_t('سجل الحصص والإيرادات الأسبوعي', 'Weekly Sessions & Revenue Log', 'Wöchentliches Sitzungs- & Einnahmen-Protokoll')}</span>
             </h3>
             <p className="text-[10px] text-text-muted font-bold mt-0.5">
-              {reportT(
+              {_t(
                 'عرض تفصيلي لكل حصة مع حالة التحصيل وتنبيهات السداد',
                 'Detailed session breakdown with payment and reminder alerts',
                 'Jede Sitzung mit erhaltenem Honorar und Bezahlungs-Warnungen'
@@ -451,7 +451,7 @@ export const ReportsView: React.FC = () => {
                   : 'text-text-muted hover:text-text-main'
               }`}
             >
-              {reportT('الكل', 'All', 'Alle')}
+              {_t('الكل', 'All', 'Alle')}
             </button>
             <button
               onClick={() => setActiveFilter('this_week')}
@@ -461,7 +461,7 @@ export const ReportsView: React.FC = () => {
                   : 'text-text-muted hover:text-text-main'
               }`}
             >
-              {reportT('هذا الأسبوع', 'This Week', 'Diese Woche')}
+              {_t('هذا الأسبوع', 'This Week', 'Diese Woche')}
             </button>
             <button
               onClick={() => setActiveFilter('paid')}
@@ -471,7 +471,7 @@ export const ReportsView: React.FC = () => {
                   : 'text-text-muted hover:text-text-main'
               }`}
             >
-              {reportT('مدفوع', 'Paid', 'Bezahlt')}
+              {_t('مدفوع', 'Paid', 'Bezahlt')}
             </button>
             <button
               onClick={() => setActiveFilter('unpaid')}
@@ -481,7 +481,7 @@ export const ReportsView: React.FC = () => {
                   : 'text-text-muted hover:text-text-main'
               }`}
             >
-              {reportT('غير مدفوع', 'Unpaid', 'Unbezahlt')}
+              {_t('غير مدفوع', 'Unpaid', 'Unbezahlt')}
             </button>
           </div>
         </div>
@@ -489,16 +489,16 @@ export const ReportsView: React.FC = () => {
         {/* List grouped by week */}
         {totalWeeks === 0 ? (
           <div className="text-center py-4 text-text-muted/70 text-xs font-bold italic">
-            {reportT('لا توجد حصص مطابقة لخيارات الفلترة الحالية.', 'No sessions found for the selected filter.', 'Keine Sitzungen für die ausgewählte Filteroption gefunden.')}
+            {_t('لا توجد حصص مطابقة لخيارات الفلترة الحالية.', 'No sessions found for the selected filter.', 'Keine Sitzungen für die ausgewählte Filteroption gefunden.')}
           </div>
         ) : (
           <>
             <div className="flex items-center justify-between text-[11px] font-bold px-1 text-text-muted">
               <span>
-                {reportT('عرض الأسابيع', 'Showing weeks', 'Wochen')}: {paginatedWeekEntries.length} {reportT('من أصل', 'of', 'von')} {totalWeeks}
+                {_t('عرض الأسابيع', 'Showing weeks', 'Wochen')}: {paginatedWeekEntries.length} {_t('من أصل', 'of', 'von')} {totalWeeks}
               </span>
               <span>
-                {reportT('صفحة', 'Page', 'Seite')} {safePage} / {totalPages}
+                {_t('صفحة', 'Page', 'Seite')} {safePage} / {totalPages}
               </span>
             </div>
 
@@ -524,7 +524,7 @@ export const ReportsView: React.FC = () => {
                         📅 {weekTitle}
                       </span>
                       <span className="text-[9px] bg-surface px-1.5 py-0.5 rounded border border-surface-border font-bold text-text-muted">
-                        {weekLessons.length} {reportT('حصة', 'Sessions', 'Sitzungen')}
+                        {weekLessons.length} {_t('حصة', 'Sessions', 'Sitzungen')}
                       </span>
                     </div>
 
@@ -535,7 +535,7 @@ export const ReportsView: React.FC = () => {
                       </span>
                       {fin.weekUnpaid > 0 && (
                         <span className="text-primary flex items-center gap-1 bg-primary-soft px-1.5 py-0.5 rounded border border-primary-border text-[10px]">
-                          ⚠️ {fin.weekUnpaid} {profile.currency} {reportT('متبقي', 'due', 'offen')}
+                          ⚠️ {fin.weekUnpaid} {profile.currency} {_t('متبقي', 'due', 'offen')}
                         </span>
                       )}
                     </div>
@@ -562,16 +562,16 @@ export const ReportsView: React.FC = () => {
                                 </span>
 
                                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-primary-soft text-primary border border-primary-border font-mono">
-                                  {reportT('حصة', 'Session', 'Sitzung')} {l.sessionNumber}/{l.totalSessionsInPackage}
+                                  {_t('حصة', 'Session', 'Sitzung')} {l.sessionNumber}/{l.totalSessionsInPackage}
                                 </span>
 
                                 {l.status === 'completed' ? (
                                   <span className="text-[9px] font-bold text-primary bg-primary-soft px-1.5 py-0.5 rounded flex items-center gap-0.5 border border-primary-border/40">
-                                    <CheckCircle2 className="w-2.5 h-2.5" /> {reportT('مكتملة', 'Completed', 'Absolviert')}
+                                    <CheckCircle2 className="w-2.5 h-2.5" /> {_t('مكتملة', 'Completed', 'Absolviert')}
                                   </span>
                                 ) : (
                                   <span className="text-[9px] font-bold text-text-muted bg-surface-hover px-1.5 py-0.5 rounded flex items-center gap-0.5 border border-surface-border active:scale-95 transition-all">
-                                    <Clock className="w-2.5 h-2.5" /> {reportT('مجدولة', 'Scheduled', 'Geplant')}
+                                    <Clock className="w-2.5 h-2.5" /> {_t('مجدولة', 'Scheduled', 'Geplant')}
                                   </span>
                                 )}
 
@@ -579,17 +579,17 @@ export const ReportsView: React.FC = () => {
                                 {isUnpaidLastSession && (
                                   <span className="text-[9px] font-bold text-primary bg-primary-soft px-2 py-0.5 rounded flex items-center gap-1 border border-primary-border animate-pulse">
                                     <AlertCircle className="w-3 h-3" />
-                                    {reportT('آخر دفعة مستحقة!', 'Last payment due!', 'Letztes Honorar offen!')}
+                                    {_t('آخر دفعة مستحقة!', 'Last payment due!', 'Letztes Honorar offen!')}
                                   </span>
                                 )}
                               </div>
 
                               <div className="flex items-center gap-2 text-[10px] text-text-muted font-bold">
-                                <span className="font-mono">{formatDateDisplay(l.date)} {reportT('الساعة', 'at', 'um')} {l.time}</span>
+                                <span className="font-mono">{formatDateDisplay(l.date)} {_t('الساعة', 'at', 'um')} {l.time}</span>
                                 <span>•</span>
                                 <span>{l.grade}</span>
                                 <span>•</span>
-                                <span>{l.type === 'online' ? reportT('أونلاين', 'Online', 'Online') : reportT('حضوري', 'In-Person', 'Vor Ort')}</span>
+                                <span>{l.type === 'online' ? _t('أونلاين', 'Online', 'Online') : _t('حضوري', 'In-Person', 'Vor Ort')}</span>
                               </div>
                             </div>
 
@@ -602,7 +602,7 @@ export const ReportsView: React.FC = () => {
                                       +{l.amountPaid || l.amountDue} {profile.currency}
                                     </span>
                                     <span className="block text-[9px] font-bold text-primary uppercase">
-                                      ✓ {reportT('تم السداد', 'Paid', 'Bezahlt')}
+                                      ✓ {_t('تم السداد', 'Paid', 'Bezahlt')}
                                     </span>
                                   </div>
                                 ) : l.paymentStatus === 'partial' ? (
@@ -611,7 +611,7 @@ export const ReportsView: React.FC = () => {
                                       +{l.amountPaid} {profile.currency}
                                     </span>
                                     <span className="block text-[9px] font-bold text-text-muted uppercase">
-                                      {reportT('سداد جزئي', 'Partial', 'Teilweise')} ({l.amountDue - (l.amountPaid || 0)} {reportT('متبقي', 'due', 'offen')})
+                                      {_t('سداد جزئي', 'Partial', 'Teilweise')} ({l.amountDue - (l.amountPaid || 0)} {_t('متبقي', 'due', 'offen')})
                                     </span>
                                   </div>
                                 ) : (
@@ -620,7 +620,7 @@ export const ReportsView: React.FC = () => {
                                       0 {profile.currency}
                                     </span>
                                     <span className="block text-[9px] font-bold text-text-muted uppercase">
-                                      ⚠️ {reportT('غير مسدد', 'Unpaid', 'Offen')} ({l.amountDue} {profile.currency})
+                                      ⚠️ {_t('غير مسدد', 'Unpaid', 'Offen')} ({l.amountDue} {profile.currency})
                                     </span>
                                   </div>
                                 )}
@@ -631,10 +631,10 @@ export const ReportsView: React.FC = () => {
                                 <button
                                   onClick={(e) => handleMarkAsPaid(e, l)}
                                   className="px-2.5 py-1 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-bold transition-all shadow-2xs flex items-center gap-1 cursor-pointer"
-                                  title={reportT('تحديد كمسدد', 'Mark as paid', 'Als bezahlt markieren')}
+                                  title={_t('تحديد كمسدد', 'Mark as paid', 'Als bezahlt markieren')}
                                 >
                                   <Check className="w-3 h-3" />
-                                  <span>{reportT('سداد', 'Pay', 'Bezahlen')}</span>
+                                  <span>{_t('سداد', 'Pay', 'Bezahlen')}</span>
                                 </button>
                               )}
                             </div>
@@ -660,7 +660,7 @@ export const ReportsView: React.FC = () => {
                   setCurrentPage(1);
                 }}
                 pageSizeOptions={[4, 6, 10, 20]}
-                itemName={reportT('أسابيع', 'weeks', 'Wochen')}
+                itemName={_t('أسابيع', 'weeks', 'Wochen')}
                 className="mt-3"
               />
             )}
@@ -674,7 +674,7 @@ export const ReportsView: React.FC = () => {
         <div className="bg-surface border border-surface-border rounded-xl p-4 shadow-2xs space-y-3">
           <h3 className="text-xs font-bold text-text-main uppercase tracking-wider flex items-center gap-1.5">
             <TrendingUp className="w-4 h-4 text-primary" />
-            <span>{reportT('الإيرادات الأسبوعية', 'Weekly Revenue', 'Wöchentlicher Umsatz')} ({profile.currency})</span>
+            <span>{_t('الإيرادات الأسبوعية', 'Weekly Revenue', 'Wöchentlicher Umsatz')} ({profile.currency})</span>
           </h3>
 
           <div className="h-48 w-full">
@@ -683,8 +683,8 @@ export const ReportsView: React.FC = () => {
                 <XAxis dataKey="name" stroke="var(--color-text-muted)" fontSize={10} />
                 <YAxis stroke="var(--color-text-muted)" fontSize={10} />
                 <Tooltip />
-                <Bar dataKey="Einnahmen" name={reportT('المحصل', 'Collected', 'Einnahmen')} fill="var(--color-primary)" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="Offen" name={reportT('المتبقي', 'Due', 'Offen')} fill="var(--color-text-muted)" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="Einnahmen" name={_t('المحصل', 'Collected', 'Einnahmen')} fill="var(--color-primary)" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="Offen" name={_t('المتبقي', 'Due', 'Offen')} fill="var(--color-text-muted)" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -694,7 +694,7 @@ export const ReportsView: React.FC = () => {
         <div className="bg-surface border border-surface-border rounded-xl p-4 shadow-2xs space-y-3">
           <h3 className="text-xs font-bold text-text-main uppercase tracking-wider flex items-center gap-1.5">
             <BarChart2 className="w-4 h-4 text-primary" />
-            <span>{reportT('نظرة عامة على الحضور والغياب', 'Attendance Overview', 'Anwesenheitsübersicht')}</span>
+            <span>{_t('نظرة عامة على الحضور والغياب', 'Attendance Overview', 'Anwesenheitsübersicht')}</span>
           </h3>
 
           <div className="h-48 w-full flex items-center justify-center">
