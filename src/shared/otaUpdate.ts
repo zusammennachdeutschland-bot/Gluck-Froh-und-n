@@ -34,6 +34,15 @@ import {
 
 declare const __OTA_VERSION__: string | undefined;
 
+// Primary OTA host: GitHub rolling release `ota-latest` (2026-12-12,
+// Abdo's choice — no Vercel daily deploy limit). The manifest JSON lives
+// in the release body, read via api.github.com (CORS *, already allowed
+// in the app CSP); bundle.zip is a release asset downloaded natively by
+// the plugin (no CORS involved). Vercel stays as fallback.
+export const OTA_GITHUB_API_URL =
+  'https://api.github.com/repos/zusammennachdeutschland-bot/Gluck-Froh-und-n/releases/tags/ota-latest';
+export const OTA_GITHUB_BUNDLE_URL =
+  'https://github.com/zusammennachdeutschland-bot/Gluck-Froh-und-n/releases/download/ota-latest/bundle.zip';
 export const OTA_MANIFEST_URL = `${DEFAULT_VERCEL_DOMAIN}/ota/manifest.json`;
 export const OTA_BUNDLE_URL = `${DEFAULT_VERCEL_DOMAIN}/ota/bundle.zip`;
 const PENDING_KEY = 'dl_ota_pending_version';
@@ -94,6 +103,27 @@ export function shouldApplyOta(
   return true;
 }
 
+
+/** GitHub first (release body = manifest JSON), Vercel fallback. */
+export async function fetchOtaManifest(): Promise<{ manifest: Partial<OtaManifest>; bundleUrl: string } | null> {
+  try {
+    const res = await fetch(OTA_GITHUB_API_URL, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } });
+    if (res.ok) {
+      const rel = await res.json();
+      const manifest = JSON.parse(String(rel?.body || '')) as Partial<OtaManifest>;
+      const asset = Array.isArray(rel?.assets) ? rel.assets.find((a: any) => a?.name === 'bundle.zip') : null;
+      if (manifest?.version && manifest?.checksum) {
+        return { manifest, bundleUrl: asset?.browser_download_url || OTA_GITHUB_BUNDLE_URL };
+      }
+    }
+  } catch { /* fall through to Vercel */ }
+  try {
+    const res = await fetch(OTA_MANIFEST_URL, { cache: 'no-store' });
+    if (res.ok) return { manifest: (await res.json()) as Partial<OtaManifest>, bundleUrl: OTA_BUNDLE_URL };
+  } catch { /* offline */ }
+  return null;
+}
+
 function storageGet(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
 }
@@ -116,7 +146,7 @@ export function getOtaDiagnostic(): OtaDiagnostic {
 
 /**
  * Call once at boot (native only). Confirms the running bundle works —
- * this is what prevents rollback — then checks Vercel for a newer web
+ * this is what prevents rollback — then checks GitHub (Vercel fallback) for a newer web
  * bundle in the background. Never throws.
  */
 export async function initOtaUpdates(manual = false): Promise<string> {
@@ -137,9 +167,10 @@ export async function initOtaUpdates(manual = false): Promise<string> {
 
   try {
     if (!manual && shouldWaitForWifi(readWifiOnlyUpdateSetting(), getUpdateConnectionType())) { recordStatus('مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)'); return 'wifi-wait'; }
-    const res = await fetch(OTA_MANIFEST_URL, { cache: 'no-store' });
-    if (!res.ok) { recordStatus(`تعذر جلب نسخة التحديث (HTTP ${res.status})`); return 'manifest-error'; }
-    const manifest = (await res.json()) as Partial<OtaManifest>;
+    const fetched = await fetchOtaManifest();
+    if (!fetched) { recordStatus('تعذر جلب نسخة التحديث من GitHub وVercel'); return 'manifest-error'; }
+    const manifest = fetched.manifest;
+    const bundleUrl = fetched.bundleUrl;
     if (!shouldApplyOta(manifest, running, storageGet(FAILED_KEY))) { recordStatus(manifest.version === running ? 'النسخة الحالية هي الأحدث' : 'نسخة التحديث غير صالحة أو فشلت قبل كده'); return 'up-to-date'; }
 
     // If a previous attempt applied this version but boot was never
@@ -154,7 +185,7 @@ export async function initOtaUpdates(manual = false): Promise<string> {
 
     recordStatus(`بينزّل تحديث ${manifest.version.slice(0, 8)}…`);
     const bundle = await CapacitorUpdater.download({
-      url: OTA_BUNDLE_URL,
+      url: bundleUrl,
       version: manifest.version,
       checksum: manifest.checksum,
     });

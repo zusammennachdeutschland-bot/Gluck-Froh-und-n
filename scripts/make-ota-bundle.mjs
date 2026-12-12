@@ -11,8 +11,8 @@ import zlib from 'zlib';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 
-if (!process.env.VERCEL && !process.env.OTA_FORCE) {
-  console.log('[ota] skipped (not a Vercel build)');
+if (!process.env.VERCEL && !process.env.GITHUB_ACTIONS && !process.env.OTA_FORCE) {
+  console.log('[ota] skipped (not a Vercel/GitHub build)');
   process.exit(0);
 }
 
@@ -97,7 +97,7 @@ fs.mkdirSync(otaDir, { recursive: true });
 fs.writeFileSync(path.join(otaDir, 'bundle.zip'), zip);
 const manifest = {
   version,
-  url: '/ota/bundle.zip',
+  url: 'https://github.com/zusammennachdeutschland-bot/Gluck-Froh-und-n/releases/download/ota-latest/bundle.zip',
   checksum: crypto.createHash('sha256').update(zip).digest('hex'),
   builtAt: new Date().toISOString(),
 };
