@@ -280,7 +280,10 @@ async function runAppUpdateTests() {
     'course button is NOT in Settings'
   );
   const cardSrc = readFileSync(join(repoRoot, 'src', 'components', 'AppUpdateCard.tsx'), 'utf8');
-  assert.ok(cardSrc.includes('تأكيد التثبيت'), 'card tells the user Android will ask for install confirmation');
+  // Two-button design (Abdo 2026-12-12): Online-Update + APK-Update only,
+  // rest plain info, no Diagnose.
+  assert.ok(cardSrc.includes('Online-Update') && cardSrc.includes('APK-Update'), 'card has exactly the two update buttons');
+  assert.ok(!cardSrc.includes('diagExport') && !cardSrc.includes('handleDiagExport'), 'card has no Diagnose button');
   assert.ok(cardSrc.includes('checkForAppUpdate'), 'card uses the release check');
   assert.ok(cardSrc.includes('downloadApkFile'), 'card uses the native download');
   assert.ok(cardSrc.includes('installDownloadedApk'), 'card uses the native install');
@@ -485,9 +488,7 @@ async function runAppUpdateTests() {
   assert.ok(cardSrc.includes('computeDownloadPercent'), 'card computes the % from bytes + total');
   assert.ok(cardSrc.includes('downloadPercent !== null'), 'card branches on known vs unknown total');
   assert.ok(cardSrc.includes('animate-pulse'), 'card shows an indeterminate bar when the total is unknown');
-  assert.ok(cardSrc.includes('من ${effectiveTotalLabel}'), 'card shows "X of Y" in Arabic');
-  assert.ok(cardSrc.includes('of ${effectiveTotalLabel}'), 'card shows "X of Y" in English');
-  assert.ok(cardSrc.includes('von ${effectiveTotalLabel}'), 'card shows "X of Y" in German');
+  assert.ok(cardSrc.includes('${downloadedLabel} / ${effectiveTotalLabel}'), 'card shows "X / Y" progress');
   // The downloading section must contain exactly one progressbar role and
   // one Cancel button — the bar is not duplicated per branch.
   const downloadingAt = cardSrc.indexOf("phase === 'downloading'");

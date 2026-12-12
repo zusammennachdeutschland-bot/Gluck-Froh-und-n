@@ -16,18 +16,13 @@ import {
   AlertTriangle,
   CheckCircle2,
   Download,
-  FileText,
   Loader2,
   RefreshCw,
-  ShieldCheck,
   Smartphone,
-  Wifi,
   X,
   Zap
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-// DIAG-FLIP (temporary): one-tap export of the flip-back diagnostic log.
-import { diagFlipExportLog } from '../utils/diagFlipLog';
 import { APP_BUILD_NUMBER, getRuntimeAppInfo } from '../shared/appVersion';
 import {
   checkForAppUpdate,
@@ -46,8 +41,7 @@ import {
   readWifiOnlyUpdateSetting,
   resolveDownloadTotal,
   shouldWaitForWifi,
-  subscribeApkDownloadProgress,
-  writeWifiOnlyUpdateSetting
+  subscribeApkDownloadProgress
 } from '../shared/appUpdateInstallerPlugin';
 import { getOtaDiagnostic, initOtaUpdates, type OtaDiagnostic } from '../shared/otaUpdate';
 
@@ -90,53 +84,7 @@ export default function AppUpdateCard() {
   // (persisted in localStorage as dl_update_wifi_only; only an explicit
   // 'false' turns it off). On mobile data the download waits instead of
   // eating the data plan.
-  const [wifiOnly, setWifiOnly] = useState<boolean>(() => readWifiOnlyUpdateSetting());
-
-  const handleWifiOnlyToggle = (next: boolean) => {
-    setWifiOnly(next);
-    writeWifiOnlyUpdateSetting(next);
-  };
-
-  // DIAG-FLIP (temporary): export the flip-back diagnostic log (ring
-  // buffer) as a shareable .txt file. Removed with the diag build.
-  const [diagExporting, setDiagExporting] = useState(false);
-  const [diagExportNote, setDiagExportNote] = useState('');
-  const handleDiagExport = async () => {
-    setDiagExporting(true);
-    setDiagExportNote('');
-    try {
-      const res = await diagFlipExportLog();
-      setDiagExportNote(
-        res.result === 'shared'
-          ? _t(
-              `اتشارك سجل التشخيص (${res.lines} سطر) — ابعته في الشات.`,
-              `Diagnostic log shared (${res.lines} lines) — send it in the chat.`,
-              `Diagnose-Protokoll geteilt (${res.lines} Zeilen) — bitte im Chat senden.`
-            )
-          : res.result === 'saved'
-            ? _t(
-                `اتحفظ سجل التشخيص (${res.lines} سطر) في ملف «${res.fileName}» — شاركه من «الملفات المُنزَّلة».`,
-                `Diagnostic log saved (${res.lines} lines) as «${res.fileName}» — share it from "Downloaded Files".`,
-                `Diagnose-Protokoll gespeichert (${res.lines} Zeilen) als «${res.fileName}» — bitte aus „Downloaded Files“ teilen.`
-              )
-            : _t(
-                'تعذّر تصدير سجل التشخيص — جرّب تاني.',
-                'Could not export the diagnostic log — try again.',
-                'Diagnose-Protokoll konnte nicht exportiert werden – bitte erneut versuchen.'
-              )
-      );
-    } catch {
-      setDiagExportNote(
-        _t(
-          'تعذّر تصدير سجل التشخيص — جرّب تاني.',
-          'Could not export the diagnostic log — try again.',
-          'Diagnose-Protokoll konnte nicht exportiert werden – bitte erneut versuchen.'
-        )
-      );
-    } finally {
-      setDiagExporting(false);
-    }
-  };
+  const [wifiOnly] = useState<boolean>(() => readWifiOnlyUpdateSetting());
 
   // Elapsed-time ticker for the download phase only.
   useEffect(() => {
@@ -337,101 +285,47 @@ export default function AppUpdateCard() {
     }
   };
 
-  const lastCheckTime = (() => {
-    try {
-      if (!otaDiag?.at) return null;
-      const d = new Date(otaDiag.at);
-      return Number.isNaN(d.getTime()) ? null : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    } catch { return null; }
-  })();
-  const allCurrent = phase !== 'update-available' && phase !== 'error' && phase !== 'downloading' && phase !== 'waiting-wifi' && phase !== 'needs-permission';
+  // Two buttons only (Abdo 2026-12-12): Online-Update + APK-Update.
+  // Everything else is plain info text — no Diagnose, no boxes,
+  // single language (the app language via _t).
+  const apkBusy = phase === 'checking' || phase === 'downloading';
+  const apkLabel =
+    phase === 'checking'
+      ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…')
+      : phase === 'downloading'
+        ? _t('جارٍ التنزيل…', 'Downloading…', 'Wird geladen…')
+        : phase === 'update-available' || (phase === 'needs-permission' && downloadedTag !== null && downloadedTag === latest?.tag)
+          ? downloadedTag !== null && downloadedTag === latest?.tag
+            ? _t('تثبيت APK', 'Install APK', 'APK installieren')
+            : _t('تنزيل APK', 'Download APK', 'APK laden')
+          : 'APK-Update';
+  const handleApkButton = () => {
+    if (phase === 'update-available' || (phase === 'needs-permission' && downloadedTag !== null && downloadedTag === latest?.tag)) {
+      void handleDownloadAndInstall();
+    } else {
+      void handleCheck();
+    }
+  };
+  const statusText =
+    phase === 'update-available' && latest
+      ? _t(`في نسخة جديدة (Build #${latest.versionCode})`, `New version (Build #${latest.versionCode})`, `Neue Version (Build #${latest.versionCode})`)
+      : phase === 'error'
+        ? _t('تعذّر الفحص', 'Check failed', 'Prüfung fehlgeschlagen')
+        : _t('محدث', 'up to date', 'aktuell');
 
   return (
     <div className="bg-surface-hover/40 border border-surface-border rounded-2xl p-4 space-y-3">
-      {/* Header */}
-      <div className="flex items-center gap-3">
-        <span className="w-11 h-11 rounded-xl bg-primary-soft border border-primary-border flex items-center justify-center shrink-0">
-          <Download className="w-5 h-5 text-primary" />
-        </span>
-        <div className="flex-1 min-w-0">
-          <h3 className="text-base font-black text-text-main leading-tight">
-            {_t('تحديث البرنامج', 'Update the App', 'App aktualisieren')}
-          </h3>
-          <p className="text-[11px] font-medium text-text-muted" dir="auto">
-            {_t('App aktualisieren', 'تحديث البرنامج', 'تحديث البرنامج')}
-          </p>
-        </div>
-        <span className="text-[11px] font-mono font-black text-primary bg-primary-soft border border-primary-border rounded-full px-2.5 py-1 tabular-nums shrink-0" dir="ltr">
-          Build #{build}
-        </span>
-      </div>
-
-      {/* Overall status */}
-      {allCurrent && (
-        <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-3 py-2.5 flex items-center gap-2.5">
-          <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
-          <div className="min-w-0">
-            <p className="text-sm font-black text-text-main leading-tight">
-              {_t('كل حاجة محدثة', 'Everything is up to date', 'Alles aktuell')}
-            </p>
-            <p className="text-[11px] font-medium text-text-muted" dir="auto">
-              {_t('Alles aktuell', 'كل حاجة محدثة', 'كل حاجة محدثة')}
-              {lastCheckTime ? ` · ${_t('آخر فحص', 'Last check', 'Letzte Prüfung')} ${lastCheckTime}` : ''}
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Android-App + Live-Update rows */}
-      <div className="rounded-xl bg-primary-soft/60 border border-primary-border px-3 py-1">
-        <div className="flex items-center gap-3 py-2.5">
-          <Smartphone className="w-5 h-5 text-primary shrink-0" />
-          <div className="flex-1 min-w-0">
-            <p className="text-sm font-black text-text-main leading-tight" dir="ltr">Android-App</p>
-            <p className="text-[11px] font-medium text-text-muted tabular-nums" dir="ltr">APK · Build #{build}</p>
-          </div>
-          <span className="text-[11px] font-black text-emerald-600 border border-emerald-500/40 rounded-full px-2.5 py-1 shrink-0">
-            {_t('مثبت', 'Installed', 'Installiert')}
-          </span>
-        </div>
-        <div className="h-px bg-primary-border" />
-        <div className="flex items-center gap-3 py-2.5">
-          <Zap className="w-5 h-5 text-primary shrink-0" />
-          <div className="flex-1 min-w-0">
-            <p className="text-sm font-black text-text-main leading-tight" dir="ltr">Live-Update</p>
-            <p className="text-[11px] font-medium text-text-muted tabular-nums" dir="auto">
-              <span className="font-mono" dir="ltr">{otaDiag?.version ?? '—'}</span>
-              {' · '}{_t('من غير تثبيت', 'No install', 'ohne Installation')}
-              {otaDiag?.status ? ` · ${otaDiag.status}` : ''}
-            </p>
-          </div>
-          <span className="text-[11px] font-black text-primary bg-primary-soft border border-primary-border rounded-full px-2.5 py-1 shrink-0">
-            {_t('شغال', 'Active', 'Aktiv')}
-          </span>
-        </div>
-      </div>
-
-      {/* Wi-Fi only toggle */}
-      <div className="rounded-xl border border-surface-border px-3 py-2.5 flex items-center gap-3">
-        <Wifi className="w-5 h-5 text-primary shrink-0" />
-        <div className="flex-1 min-w-0">
-          <p className="text-sm font-black text-text-main leading-tight">
-            {_t('تنزيل التحديث على الواي فاي فقط', 'Download updates on Wi-Fi only', 'Nur über WLAN laden')}
-          </p>
-          <p className="text-[11px] font-medium text-text-muted" dir="auto">
-            {_t('Nur über WLAN laden', 'التحميل على الواي فاي بس', 'التحميل على الواي فاي بس')}
-          </p>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={wifiOnly}
-          aria-label={_t('تنزيل التحديث على الواي فاي فقط', 'Download updates on Wi-Fi only', 'Nur über WLAN laden')}
-          onClick={() => handleWifiOnlyToggle(!wifiOnly)}
-          className={`relative w-12 h-7 rounded-full transition-colors shrink-0 cursor-pointer ${wifiOnly ? 'bg-primary' : 'bg-surface-border'}`}
-        >
-          <span className={`absolute top-0.5 w-6 h-6 rounded-full bg-white shadow transition-all ${wifiOnly ? 'start-[22px]' : 'start-0.5'}`} />
-        </button>
+      <div>
+        <p className="text-sm font-black text-text-main flex items-center gap-2" dir="auto">
+          <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${phase === 'error' ? 'bg-rose-500' : phase === 'update-available' ? 'bg-amber-500' : 'bg-emerald-500'}`} />
+          <span dir="ltr">Build #{build}</span>
+          <span className="text-text-muted font-bold">· {statusText}</span>
+        </p>
+        <p className="text-[11px] font-medium text-text-muted mt-1" dir="auto">
+          {_t('النسخة الأونلاين', 'Online version', 'Online-Version')}: {otaDiag?.version ?? '—'}
+          {' · '}
+          {_t('الواي فاي فقط', 'Wi-Fi only', 'Nur WLAN')}: {wifiOnly ? _t('شغال', 'on', 'an') : _t('مقفول', 'off', 'aus')}
+        </p>
       </div>
 
       {phase === 'up-to-date' && (
@@ -440,73 +334,36 @@ export default function AppUpdateCard() {
           <span>{_t('النسخة اللي عندك هي الأحدث.', 'You already have the latest version.', 'Du hast bereits die neueste Version.')}</span>
         </p>
       )}
-
-      {phase === 'update-available' && latest && (
-        <div className="space-y-1">
-          <p className="text-xs font-bold text-text-main">
-            {_t(
-              // One build number everywhere (Abdo 2026-12-12: "خليها رقم
-              // واحد"): Build # is the versionCode number, same as Settings.
-              `في نسخة جديدة (Build #${latest.versionCode})${downloadSizeLabel ? ` — حجمها ${downloadSizeLabel}` : ''}.`,
-              `A new version is available (Build #${latest.versionCode})${downloadSizeLabel ? ` — ${downloadSizeLabel}` : ''}.`,
-              `Eine neue Version ist verfügbar (Build #${latest.versionCode})${downloadSizeLabel ? ` — ${downloadSizeLabel}` : ''}.`
-            )}
-          </p>
-          {downloadCancelledNote && (
-            <p className="text-[11px] font-medium text-text-muted">
-              {_t(
-                'تم إلغاء التنزيل — يمكنك إعادة المحاولة في أي وقت.',
-                'Download cancelled — you can retry any time.',
-                'Download abgebrochen — du kannst es jederzeit erneut versuchen.'
-              )}
-            </p>
-          )}
-        </div>
+      {phase === 'update-available' && downloadCancelledNote && (
+        <p className="text-[11px] font-medium text-text-muted">
+          {_t('تم إلغاء التنزيل — يمكنك إعادة المحاولة في أي وقت.', 'Download cancelled — you can retry any time.', 'Download abgebrochen — du kannst es jederzeit erneut versuchen.')}
+        </p>
       )}
 
       {phase === 'downloading' && (
         <div className="space-y-2">
-          <p className="text-xs font-bold text-text-main flex items-center gap-1.5">
-            <Loader2 className="w-4 h-4 animate-spin" />
-            <span>{_t('جارٍ تنزيل التحديث…', 'Downloading the update…', 'Update wird heruntergeladen…')}</span>
-          </p>
-          {/* X-P2-10: the bar is ALWAYS visible while downloading.
-              Determinate (fills with the %) when the total is known;
-              indeterminate (pulsing full bar) when the total is genuinely
-              unknown — never hidden, never a fake %. */}
           <div
             className="h-2.5 rounded-full bg-surface-border overflow-hidden"
             role="progressbar"
             {...(downloadPercent !== null
               ? { 'aria-valuenow': downloadPercent, 'aria-valuemin': 0, 'aria-valuemax': 100 }
-              : { 'aria-label': _t('جارٍ تنزيل التحديث — حجم الملف الكلي غير معروف', 'Downloading the update — total file size unknown', 'Update wird heruntergeladen — Gesamtgröße unbekannt') })}
+              : { 'aria-label': _t('جارٍ تنزيل التحديث', 'Downloading the update', 'Update wird heruntergeladen') })}
           >
             {downloadPercent !== null ? (
-              <div
-                className="h-full bg-primary rounded-full transition-all duration-300"
-                style={{ width: `${downloadPercent}%` }}
-              />
+              <div className="h-full bg-primary rounded-full transition-all duration-300" style={{ width: `${downloadPercent}%` }} />
             ) : (
               <div className="h-full w-full bg-primary/60 rounded-full animate-pulse" />
             )}
           </div>
           <p className="text-[11px] font-medium text-text-muted" dir="auto">
             {downloadPercent !== null && effectiveTotalLabel
-              ? _t(
-                  `تم تنزيل ${downloadedLabel} من ${effectiveTotalLabel} · ${downloadPercent}% · مرّ ${downloadSeconds} ث`,
-                  `${downloadedLabel} of ${effectiveTotalLabel} · ${downloadPercent}% · ${downloadSeconds}s elapsed`,
-                  `${downloadedLabel} von ${effectiveTotalLabel} · ${downloadPercent} % · ${downloadSeconds} s vergangen`
-                )
-              : _t(
-                  `${downloadedLabel} · مرّ ${downloadSeconds} ث`,
-                  `${downloadedLabel} · ${downloadSeconds}s elapsed`,
-                  `${downloadedLabel} · ${downloadSeconds} s vergangen`
-                )}
+              ? `${downloadedLabel} / ${effectiveTotalLabel} · ${downloadPercent}% · ${downloadSeconds}s`
+              : `${downloadedLabel} · ${downloadSeconds}s`}
           </p>
           <button
             type="button"
             onClick={() => void handleCancelDownload()}
-            className="w-full min-h-[44px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+            className="min-h-[44px] py-2 px-3 text-primary font-bold text-xs flex items-center gap-1.5 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
             <span>{_t('إلغاء التنزيل', 'Cancel Download', 'Download abbrechen')}</span>
@@ -515,31 +372,17 @@ export default function AppUpdateCard() {
       )}
 
       {phase === 'waiting-wifi' && (
-        <div className="space-y-2">
+        <div className="space-y-1">
           <p className="text-xs font-bold text-amber-600 flex items-start gap-1.5">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>
-              {_t(
-                `أنت على بيانات الهاتف — التنزيل مستنّي الواي فاي${downloadSizeLabel ? ` (حجم التحديث ${downloadSizeLabel})` : ''}. وصّل الجهاز بواي فاي ودوس "إعادة التحقق"، أو نزّل على بيانات الهاتف لو مستعجل.`,
-                `You are on mobile data — the download is waiting for Wi-Fi${downloadSizeLabel ? ` (update size ${downloadSizeLabel})` : ''}. Connect to Wi-Fi and tap "Check Again", or download over mobile data if you are in a hurry.`,
-                `Du bist in einem Mobilfunknetz — der Download wartet auf WLAN${downloadSizeLabel ? ` (Update-Größe ${downloadSizeLabel})` : ''}. Verbinde dich mit einem WLAN und tippe auf „Erneut prüfen“, oder lade über Mobilfunkdaten herunter, wenn es eilig ist.`
-              )}
-            </span>
+            <span>{_t('أنت على بيانات الهاتف — التنزيل مستنّي الواي فاي.', 'You are on mobile data — the download is waiting for Wi-Fi.', 'Du bist in einem Mobilfunknetz — der Download wartet auf WLAN.')}</span>
           </p>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <button
-              type="button"
-              onClick={() => void handleDownloadAndInstall()}
-              className="w-full min-h-[44px] py-2.5 px-3 bg-primary hover:bg-primary-dark text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
-            >
+          <div className="flex gap-4">
+            <button type="button" onClick={() => void handleDownloadAndInstall()} className="min-h-[44px] text-primary font-bold text-xs flex items-center gap-1.5 cursor-pointer">
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>{_t('إعادة التحقق من الشبكة', 'Check Network Again', 'Netzwerk erneut prüfen')}</span>
+              <span>{_t('إعادة التحقق', 'Check Again', 'Erneut prüfen')}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => void handleDownloadAndInstall(true)}
-              className="w-full min-h-[44px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
-            >
+            <button type="button" onClick={() => void handleDownloadAndInstall(true)} className="min-h-[44px] text-primary font-bold text-xs flex items-center gap-1.5 cursor-pointer">
               <Download className="w-3.5 h-3.5" />
               <span>{_t('تنزيل على بيانات الهاتف', 'Download on Mobile Data', 'Über Mobilfunkdaten laden')}</span>
             </button>
@@ -550,33 +393,17 @@ export default function AppUpdateCard() {
       {phase === 'install-started' && (
         <p className="text-xs font-bold text-primary flex items-center gap-1.5">
           <CheckCircle2 className="w-4 h-4" />
-          <span>
-            {_t(
-              'اتفتحت شاشة التثبيت — كمّل من أندرويد.',
-              'The install screen is open — continue on Android.',
-              'Der Installationsbildschirm ist offen — bitte auf Android fortfahren.'
-            )}
-          </span>
+          <span>{_t('اتفتحت شاشة التثبيت — كمّل من أندرويد.', 'The install screen is open — continue on Android.', 'Der Installationsbildschirm ist offen — bitte auf Android fortfahren.')}</span>
         </p>
       )}
 
       {phase === 'needs-permission' && (
-        <div className="space-y-2">
+        <div className="space-y-1">
           <p className="text-xs font-bold text-amber-600 flex items-start gap-1.5">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>
-              {_t(
-                'أندرويد محتاج إذن التثبيت من التطبيق ده الأول — فعّل "السماح بالتثبيت من هذا المصدر" وبعدين ارجع ودوس تثبيت تاني.',
-                'Android needs install permission for this app first — allow "Install from this source", then come back and tap install again.',
-                'Android braucht zuerst die Installationsberechtigung für diese App — bitte „Installation aus dieser Quelle“ erlauben und dann erneut auf Installieren tippen.'
-              )}
-            </span>
+            <span>{_t('أندرويد محتاج إذن التثبيت من التطبيق ده الأول.', 'Android needs install permission for this app first.', 'Android braucht zuerst die Installationsberechtigung für diese App.')}</span>
           </p>
-          <button
-            type="button"
-            onClick={handleOpenSettings}
-            className="w-full min-h-[44px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
-          >
+          <button type="button" onClick={handleOpenSettings} className="min-h-[44px] text-primary font-bold text-xs flex items-center gap-1.5 cursor-pointer">
             <Smartphone className="w-3.5 h-3.5" />
             <span>{_t('فتح إعدادات التثبيت', 'Open Install Settings', 'Installationseinstellungen öffnen')}</span>
           </button>
@@ -590,88 +417,26 @@ export default function AppUpdateCard() {
         </p>
       )}
 
-      <div className="flex flex-col sm:flex-row gap-2">
-        {phase !== 'update-available' && phase !== 'downloading' && phase !== 'waiting-wifi' && phase !== 'needs-permission' && (
-          <button
-            type="button"
-            onClick={handleCheck}
-            disabled={phase === 'checking'}
-            className="w-full min-h-[52px] py-3 px-4 bg-primary hover:bg-primary-dark text-white rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-          >
-            {phase === 'checking' ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {phase === 'checking'
-                ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…')
-                : _t('فحص التحديثات · Updates prüfen', 'Check for Updates', 'Updates prüfen · فحص')}
-            </span>
-          </button>
-        )}
-
-        {(phase === 'update-available' || (phase === 'needs-permission' && downloadedTag !== null && downloadedTag === latest?.tag)) && (
-          <button
-            type="button"
-            // Arrow wrapper on purpose: passing handleDownloadAndInstall
-            // directly would feed the click event in as `allowCellular`
-            // and silently bypass the Wi-Fi-only gate.
-            onClick={() => void handleDownloadAndInstall()}
-            className="w-full min-h-[44px] py-2.5 px-3 bg-primary hover:bg-primary-dark text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>
-              {downloadedTag !== null && downloadedTag === latest?.tag
-                ? _t('تثبيت التحديث', 'Install the Update', 'Update installieren')
-                : _t('تنزيل وتثبيت', 'Download & Install', 'Herunterladen & installieren')}
-            </span>
-          </button>
-        )}
-      </div>
-
-      {/* Live-Update check + diagnostic export */}
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
           onClick={handleOtaCheck}
           disabled={otaChecking}
-          className="min-h-[52px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-text-main border border-primary-border rounded-2xl font-black text-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+          className="min-h-[52px] py-3 px-3 bg-primary hover:bg-primary-dark text-white rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
         >
-          {otaChecking ? <Loader2 className="w-4 h-4 animate-spin text-primary shrink-0" /> : <Zap className="w-4 h-4 text-primary shrink-0" />}
-          <span className="text-start leading-tight">
-            <span dir="ltr">Live-Update</span>
-            <span className="block text-[10px] font-bold text-text-muted">{_t('المباشر', 'Live', 'المباشر')}</span>
-          </span>
+          {otaChecking ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Zap className="w-4 h-4 shrink-0" />}
+          <span>{otaChecking ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…') : 'Online-Update'}</span>
         </button>
         <button
           type="button"
-          onClick={() => void handleDiagExport()}
-          disabled={diagExporting}
-          className="min-h-[52px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-text-main border border-primary-border rounded-2xl font-black text-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+          onClick={handleApkButton}
+          disabled={apkBusy}
+          className="min-h-[52px] py-3 px-3 bg-surface-hover hover:bg-primary-soft text-text-main border border-surface-border rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
         >
-          {diagExporting ? <Loader2 className="w-4 h-4 animate-spin text-primary shrink-0" /> : <FileText className="w-4 h-4 text-primary shrink-0" />}
-          <span className="text-start leading-tight">
-            {_t('التشخيص', 'Diagnose', 'Diagnose')}
-            <span className="block text-[10px] font-bold text-text-muted">{_t('Diagnose', 'التشخيص', 'التشخيص')}</span>
-          </span>
+          {apkBusy ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Download className="w-4 h-4 shrink-0" />}
+          <span>{apkLabel}</span>
         </button>
       </div>
-      {diagExportNote && (
-        <p className="text-xs font-bold text-primary flex items-start gap-1.5">
-          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{diagExportNote}</span>
-        </p>
-      )}
-
-      <p className="text-[11px] text-text-muted font-medium leading-relaxed flex items-start gap-1.5">
-        <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
-        <span>
-          {_t('أندرويد هيطلب تأكيد التثبيت منك قبل التثبيت', 'Android asks before installing', 'Android fragt vor der Installation')}
-          {' · '}
-          {_t('Android fragt vor der Installation', 'أندرويد بيطلب تأكيد التثبيت منك قبل التثبيت', 'أندرويد بيطلب تأكيد التثبيت منك قبل التثبيت')}
-        </span>
-      </p>
     </div>
   );
 }

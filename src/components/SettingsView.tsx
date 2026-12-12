@@ -66,6 +66,7 @@ import { loadGrainIntegrationMeta } from '../services/grainService';
 import { getPendingHomeworkSyncCount } from '../shared/homeworkStorageSync';
 import { BACK_STEP_EVENT } from '../shared/backNavigation';
 import { APP_BUILD_NUMBER, formatAppBuildTimestamp, getRuntimeAppInfo } from '../shared/appVersion';
+import { getOtaDiagnostic } from '../shared/otaUpdate';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
 import AppUpdateCard from './AppUpdateCard';
 import { matchesSettingsSearch } from '../utils/settingsSearch';
@@ -2058,7 +2059,7 @@ export const SettingsView: React.FC = () => {
                           Glück fröhlich und froh
                         </h1>
                         <span className="text-[11px] font-mono font-bold text-primary tabular-nums" dir="ltr">
-                          Build #{appBuildNumberDisplay}
+                          Build #{appBuildNumberDisplay} · Online {getOtaDiagnostic()?.version ?? '—'}
                         </span>
                       </div>
                       <p className="text-xs text-primary font-bold">
@@ -2091,7 +2092,7 @@ export const SettingsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => {
-                        const info = `Glück fröhlich und froh (Build #${appBuildNumberDisplay}) • Updated: ${formatAppBuildTimestamp(language)} • Mr. Abdul Rahman`;
+                        const info = `Glück fröhlich und froh (Build #${appBuildNumberDisplay}) • Online ${getOtaDiagnostic()?.version ?? '—'} • Updated: ${formatAppBuildTimestamp(language)} • Mr. Abdul Rahman`;
                         navigator.clipboard.writeText(info);
                         setCopiedBuildInfo(true);
                         setTimeout(() => setCopiedBuildInfo(false), 2000);
