@@ -203,6 +203,18 @@ export const BottomNav: React.FC = () => {
 
   return (
     <>
+      {/* Telegram-style shading (2026-12-12): gradient scrim behind the
+          dock so page content fades into the background under it instead
+          of showing hard behind the glass. Theme-aware via --background,
+          never blocks touches, dock morph/slide untouched. */}
+      <div
+        aria-hidden="true"
+        className="absolute bottom-0 left-0 right-0 z-30 h-[120px] pointer-events-none select-none"
+        style={{
+          background:
+            'linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--background) 45%, transparent) 45%, color-mix(in srgb, var(--background) 88%, transparent) 78%, var(--background) 100%)',
+        }}
+      />
       <div className="absolute bottom-[calc(12px+env(safe-area-inset-bottom,0px))] left-1 sm:left-4 right-1 sm:right-4 z-40 max-w-lg mx-auto select-none pointer-events-none">
         <div className="relative w-full flex justify-center">
           {/* Floating Dock near-transparent pure glass container */}
