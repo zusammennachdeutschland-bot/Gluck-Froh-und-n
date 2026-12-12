@@ -24,7 +24,13 @@ export const DOCK_COMPACT_DROP_PX = 9;
 
 // Sustained movement in one direction before the dock morphs. Was 24px —
 // ordinary scroll wobble/momentum crossed it constantly.
-const DIRECTION_THRESHOLD_PX = 36;
+// Hysteresis (2026-12-12, CI #669): shrinking stays fast at 36px (Abdo:
+// "أنا بنزل كتير علشان يصغر"), but expanding needs a bigger sustained
+// scroll up (96px). With equal thresholds, aggressive alternating scroll
+// flipped the dock 4x in 3s; asymmetric thresholds mean a short reversal
+// wiggle can never re-expand it — only a real scroll up (or the top) can.
+const SHRINK_THRESHOLD_PX = 36;
+const EXPAND_THRESHOLD_PX = 96;
 // Minimum time between two flips, so a direction reversal mid-scroll
 // cannot restart the width/blur repaint immediately.
 export const DOCK_MORPH_COOLDOWN_MS = 900;
@@ -54,9 +60,14 @@ export function nextDockMorphState(
       ? { compact: false, anchorY: y, flippedAt: state.compact ? now : state.flippedAt }
       : state;
   }
+  // Anchor tracks the extreme in the current state's favour (trough
+  // while expanded, peak while compact), so thresholds are always
+  // measured from the furthest point reached, never a stale anchor.
+  if (!state.compact && y < state.anchorY) return { ...state, anchorY: y };
+  if (state.compact && y > state.anchorY) return { ...state, anchorY: y };
   const delta = y - state.anchorY;
-  const wantsCompact = delta >= DIRECTION_THRESHOLD_PX;
-  const wantsExpand = delta <= -DIRECTION_THRESHOLD_PX;
+  const wantsCompact = delta >= SHRINK_THRESHOLD_PX;
+  const wantsExpand = delta <= -EXPAND_THRESHOLD_PX;
   if (!wantsCompact && !wantsExpand) return state;
   if (wantsCompact === state.compact) {
     // Same direction continuing: re-anchor so a later reversal is

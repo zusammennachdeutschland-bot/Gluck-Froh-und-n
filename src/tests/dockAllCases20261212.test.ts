@@ -38,8 +38,9 @@ for (const count of [4, 5, 6, 7, 8]) {
 }
 
 // Rapid scroll direction changes: no full<->compact flip-flop. Simulate
-// aggressive alternating scroll for 3 seconds; flips stay bounded by
-// the 1100ms cooldown.
+// aggressive alternating scroll for 3 seconds. Hysteresis: shrink is
+// fast (36px, Abdo's request) but expand needs 96px sustained up, so
+// these +-90px reversals shrink once and can never re-expand it.
 let s = initialDockMorphState;
 let flips = 0;
 let y = 500;
@@ -49,7 +50,7 @@ for (let t = 0; t <= 3000; t += 50) {
   if (next.compact !== s.compact) flips++;
   s = next;
 }
-assert.ok(flips <= 3, `rapid reversals bounded, got ${flips} flips in 3s`);
+assert.ok(flips <= 2, `rapid reversals bounded, got ${flips} flips in 3s`);
 
 // Sustained directions still morph both ways.
 s = nextDockMorphState(initialDockMorphState, 300, 200_000);

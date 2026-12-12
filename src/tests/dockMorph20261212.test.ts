@@ -40,6 +40,15 @@ assert.equal(s.compact, true);
 s = nextDockMorphState(s, 300, 12_000);
 assert.equal(s.compact, false);
 
+// Hysteresis: shrink fast (36px) but a 90px scroll up does NOT
+// re-expand; only a sustained >96px scroll up does (CI #669 flip-flop).
+let h = nextDockMorphState(initialDockMorphState, 500, 40_000);
+assert.equal(h.compact, true, 'fast shrink at 36px threshold');
+h = nextDockMorphState(h, 410, 42_000); // up 90px, past cooldown
+assert.equal(h.compact, true, 'short reversal does not expand (hysteresis)');
+h = nextDockMorphState(h, 400, 42_100); // up 100px total from peak
+assert.equal(h.compact, false, 'sustained scroll up expands');
+
 // Down again re-compacts; reaching the top always expands.
 s = nextDockMorphState(s, 500, 13_500);
 assert.equal(s.compact, true);
