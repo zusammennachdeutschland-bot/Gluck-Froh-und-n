@@ -19,8 +19,11 @@ import {
   FileText,
   Loader2,
   RefreshCw,
+  ShieldCheck,
   Smartphone,
-  X
+  Wifi,
+  X,
+  Zap
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 // DIAG-FLIP (temporary): one-tap export of the flip-back diagnostic log.
@@ -334,53 +337,100 @@ export default function AppUpdateCard() {
     }
   };
 
+  const lastCheckTime = (() => {
+    try {
+      if (!otaDiag?.at) return null;
+      const d = new Date(otaDiag.at);
+      return Number.isNaN(d.getTime()) ? null : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    } catch { return null; }
+  })();
+  const allCurrent = phase !== 'update-available' && phase !== 'error' && phase !== 'downloading' && phase !== 'waiting-wifi' && phase !== 'needs-permission';
+
   return (
-    <div className="bg-surface-hover/40 border border-surface-border rounded-xl p-4 space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <Smartphone className="w-4 h-4 text-primary" />
-        <h3 className="text-xs font-bold text-text-main">
-          {_t('تحديث البرنامج', 'Update the App', 'App aktualisieren')}
-        </h3>
-        <span className="text-[11px] font-mono font-bold text-primary tabular-nums" dir="ltr">
+    <div className="bg-surface-hover/40 border border-surface-border rounded-2xl p-4 space-y-3">
+      {/* Header */}
+      <div className="flex items-center gap-3">
+        <span className="w-11 h-11 rounded-xl bg-primary-soft border border-primary-border flex items-center justify-center shrink-0">
+          <Download className="w-5 h-5 text-primary" />
+        </span>
+        <div className="flex-1 min-w-0">
+          <h3 className="text-base font-black text-text-main leading-tight">
+            {_t('تحديث البرنامج', 'Update the App', 'App aktualisieren')}
+          </h3>
+          <p className="text-[11px] font-medium text-text-muted" dir="auto">
+            {_t('App aktualisieren', 'تحديث البرنامج', 'تحديث البرنامج')}
+          </p>
+        </div>
+        <span className="text-[11px] font-mono font-black text-primary bg-primary-soft border border-primary-border rounded-full px-2.5 py-1 tabular-nums shrink-0" dir="ltr">
           Build #{build}
         </span>
       </div>
 
-      <p className="text-[11px] text-text-muted font-medium leading-relaxed">
-        {_t(
-          'أندرويد هيطلب منك تأكيد التثبيت — التحديث مش بيتم من غير موافقتك.',
-          'Android will ask you to confirm the install — the update never happens without your approval.',
-          'Android fragt nach einer Bestätigung — das Update läuft nie ohne deine Zustimmung.'
-        )}
-      </p>
+      {/* Overall status */}
+      {allCurrent && (
+        <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-3 py-2.5 flex items-center gap-2.5">
+          <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
+          <div className="min-w-0">
+            <p className="text-sm font-black text-text-main leading-tight">
+              {_t('كل حاجة محدثة', 'Everything is up to date', 'Alles aktuell')}
+            </p>
+            <p className="text-[11px] font-medium text-text-muted" dir="auto">
+              {_t('Alles aktuell', 'كل حاجة محدثة', 'كل حاجة محدثة')}
+              {lastCheckTime ? ` · ${_t('آخر فحص', 'Last check', 'Letzte Prüfung')} ${lastCheckTime}` : ''}
+            </p>
+          </div>
+        </div>
+      )}
 
-      {/* Idea 3 (2026-12-01): Wi-Fi-only downloads, default ON. */}
-      <label className="flex items-center gap-2 text-[11px] font-bold text-text-main cursor-pointer select-none">
-        <input
-          type="checkbox"
-          checked={wifiOnly}
-          onChange={(e) => handleWifiOnlyToggle(e.target.checked)}
-          className="w-3.5 h-3.5 rounded text-primary focus:ring-primary cursor-pointer shrink-0"
-        />
-        <span>
-          {_t(
-            'تنزيل التحديث على الواي فاي فقط',
-            'Download updates on Wi-Fi only',
-            'Updates nur über WLAN herunterladen'
-          )}
-        </span>
-      </label>
+      {/* Android-App + Live-Update rows */}
+      <div className="rounded-xl bg-primary-soft/60 border border-primary-border px-3 py-1">
+        <div className="flex items-center gap-3 py-2.5">
+          <Smartphone className="w-5 h-5 text-primary shrink-0" />
+          <div className="flex-1 min-w-0">
+            <p className="text-sm font-black text-text-main leading-tight" dir="ltr">Android-App</p>
+            <p className="text-[11px] font-medium text-text-muted tabular-nums" dir="ltr">APK · Build #{build}</p>
+          </div>
+          <span className="text-[11px] font-black text-emerald-600 border border-emerald-500/40 rounded-full px-2.5 py-1 shrink-0">
+            {_t('مثبت', 'Installed', 'Installiert')}
+          </span>
+        </div>
+        <div className="h-px bg-primary-border" />
+        <div className="flex items-center gap-3 py-2.5">
+          <Zap className="w-5 h-5 text-primary shrink-0" />
+          <div className="flex-1 min-w-0">
+            <p className="text-sm font-black text-text-main leading-tight" dir="ltr">Live-Update</p>
+            <p className="text-[11px] font-medium text-text-muted tabular-nums" dir="auto">
+              <span className="font-mono" dir="ltr">{otaDiag?.version ?? '—'}</span>
+              {' · '}{_t('من غير تثبيت', 'No install', 'ohne Installation')}
+              {otaDiag?.status ? ` · ${otaDiag.status}` : ''}
+            </p>
+          </div>
+          <span className="text-[11px] font-black text-primary bg-primary-soft border border-primary-border rounded-full px-2.5 py-1 shrink-0">
+            {_t('شغال', 'Active', 'Aktiv')}
+          </span>
+        </div>
+      </div>
 
-      {/* OTA diagnostic (2026-12-12): visible status + manual check. */}
-      <div className="rounded-lg border border-surface-border p-2.5 space-y-1.5">
-        <p className="text-[11px] font-bold text-text-main" dir="auto">
-          {_t('التحديث المباشر (من غير تثبيت)', 'Live update (no install)', 'Live-Update (ohne Installation)')}
-          {' '}<span className="font-mono text-primary" dir="ltr">{otaDiag?.version ?? '—'}</span>
-        </p>
-        <p className="text-[11px] font-medium text-text-muted" dir="auto">{otaDiag?.status ?? ''}</p>
-        <button type="button" onClick={handleOtaCheck} disabled={otaChecking}
-          className="text-[11px] font-bold text-primary underline disabled:opacity-50">
-          {otaChecking ? _t('جارٍ الفحص…', 'Checking…', 'Prüfe…') : _t('فحص التحديث المباشر دلوقتي', 'Check live update now', 'Live-Update jetzt prüfen')}
+      {/* Wi-Fi only toggle */}
+      <div className="rounded-xl border border-surface-border px-3 py-2.5 flex items-center gap-3">
+        <Wifi className="w-5 h-5 text-primary shrink-0" />
+        <div className="flex-1 min-w-0">
+          <p className="text-sm font-black text-text-main leading-tight">
+            {_t('تنزيل التحديث على الواي فاي فقط', 'Download updates on Wi-Fi only', 'Nur über WLAN laden')}
+          </p>
+          <p className="text-[11px] font-medium text-text-muted" dir="auto">
+            {_t('Nur über WLAN laden', 'التحميل على الواي فاي بس', 'التحميل على الواي فاي بس')}
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={wifiOnly}
+          aria-label={_t('تنزيل التحديث على الواي فاي فقط', 'Download updates on Wi-Fi only', 'Nur über WLAN laden')}
+          onClick={() => handleWifiOnlyToggle(!wifiOnly)}
+          className={`relative w-12 h-7 rounded-full transition-colors shrink-0 cursor-pointer ${wifiOnly ? 'bg-primary' : 'bg-surface-border'}`}
+        >
+          <span className={`absolute top-0.5 w-6 h-6 rounded-full bg-white shadow transition-all ${wifiOnly ? 'start-[22px]' : 'start-0.5'}`} />
         </button>
       </div>
 
@@ -546,7 +596,7 @@ export default function AppUpdateCard() {
             type="button"
             onClick={handleCheck}
             disabled={phase === 'checking'}
-            className="w-full min-h-[44px] py-2.5 px-3 bg-primary hover:bg-primary-dark text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            className="w-full min-h-[52px] py-3 px-4 bg-primary hover:bg-primary-dark text-white rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
           >
             {phase === 'checking' ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -556,9 +606,7 @@ export default function AppUpdateCard() {
             <span>
               {phase === 'checking'
                 ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…')
-                : phase === 'up-to-date'
-                  ? _t('إعادة التحقق', 'Check Again', 'Erneut prüfen')
-                  : _t('التحقق من وجود تحديث', 'Check for Updates', 'Nach Updates suchen')}
+                : _t('فحص التحديثات · Updates prüfen', 'Check for Updates', 'Updates prüfen · فحص')}
             </span>
           </button>
         )}
@@ -582,32 +630,48 @@ export default function AppUpdateCard() {
         )}
       </div>
 
-      {/* DIAG-FLIP (temporary): export the lesson flip-back diagnostic log. */}
-      <div className="pt-2 mt-2 border-t border-primary-border space-y-2">
+      {/* Live-Update check + diagnostic export */}
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={handleOtaCheck}
+          disabled={otaChecking}
+          className="min-h-[52px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-text-main border border-primary-border rounded-2xl font-black text-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+        >
+          {otaChecking ? <Loader2 className="w-4 h-4 animate-spin text-primary shrink-0" /> : <Zap className="w-4 h-4 text-primary shrink-0" />}
+          <span className="text-start leading-tight">
+            <span dir="ltr">Live-Update</span>
+            <span className="block text-[10px] font-bold text-text-muted">{_t('المباشر', 'Live', 'المباشر')}</span>
+          </span>
+        </button>
         <button
           type="button"
           onClick={() => void handleDiagExport()}
           disabled={diagExporting}
-          className="w-full min-h-[44px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+          className="min-h-[52px] py-2.5 px-3 bg-primary-soft hover:bg-primary/20 text-text-main border border-primary-border rounded-2xl font-black text-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
         >
-          {diagExporting ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          ) : (
-            <FileText className="w-3.5 h-3.5" />
-          )}
-          <span>
-            {diagExporting
-              ? _t('جارٍ تصدير السجل…', 'Exporting the log…', 'Protokoll wird exportiert…')
-              : _t('تصدير سجل التشخيص', 'Export Diagnostic Log', 'Diagnose-Protokoll exportieren')}
+          {diagExporting ? <Loader2 className="w-4 h-4 animate-spin text-primary shrink-0" /> : <FileText className="w-4 h-4 text-primary shrink-0" />}
+          <span className="text-start leading-tight">
+            {_t('التشخيص', 'Diagnose', 'Diagnose')}
+            <span className="block text-[10px] font-bold text-text-muted">{_t('Diagnose', 'التشخيص', 'التشخيص')}</span>
           </span>
         </button>
-        {diagExportNote && (
-          <p className="text-xs font-bold text-primary flex items-start gap-1.5">
-            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{diagExportNote}</span>
-          </p>
-        )}
       </div>
+      {diagExportNote && (
+        <p className="text-xs font-bold text-primary flex items-start gap-1.5">
+          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{diagExportNote}</span>
+        </p>
+      )}
+
+      <p className="text-[11px] text-text-muted font-medium leading-relaxed flex items-start gap-1.5">
+        <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+        <span>
+          {_t('أندرويد هيطلب تأكيد التثبيت منك قبل التثبيت', 'Android asks before installing', 'Android fragt vor der Installation')}
+          {' · '}
+          {_t('Android fragt vor der Installation', 'أندرويد بيطلب تأكيد التثبيت منك قبل التثبيت', 'أندرويد بيطلب تأكيد التثبيت منك قبل التثبيت')}
+        </span>
+      </p>
     </div>
   );
 }
