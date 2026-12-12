@@ -501,6 +501,7 @@
   --color-primary-fg: var(--primary-fg);
   --color-primary-foreground: var(--primary-fg);
   --color-primary-text: var(--primary-text);
+  --color-primary-deepest: var(--primary-deepest);
   --color-surface: var(--surface);
   --color-surface-hover: var(--surface-hover);
   --color-surface-border: var(--surface-border);
@@ -537,6 +538,16 @@
 :root {
   --primary-fg: #ffffff;
   --primary-text: var(--primary);
+}
+
+/* Deepest shade of the chosen accent (Abdo 2026-12-12): replaces red for
+   cancelled lessons in Heutige Lektionen. Dark keeps a bit more accent so
+   it stays readable on black (white accent -> deep grey, never invisible). */
+:root {
+  --primary-deepest: color-mix(in srgb, var(--primary) 55%, #000000);
+}
+.dark {
+  --primary-deepest: color-mix(in srgb, var(--primary) 72%, #000000);
 }
 
 :root.accent-white {

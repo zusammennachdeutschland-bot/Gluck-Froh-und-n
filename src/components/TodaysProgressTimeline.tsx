@@ -549,9 +549,9 @@ export const TodaysProgressTimeline: React.FC = () => {
 
   // Helper to generate a seamless, fluid gradient transition without sharp borders (انسيابي بدون حد)
   // Palette according to user request:
-  // - Completed (انشرح): الأخضر (Emerald)
+  // - Completed (انشرح): لون الثيم العادي (Abdo 2026-12-12)
   // - Active / In-progress (جاري): الأزرق (Royal Blue)
-  // - Cancelled (يتكنسل): الأحمر (Rose Red)
+  // - Cancelled (يتكنسل): أعمق لون من ثيم البرنامج (Abdo 2026-12-12)
   const getSmoothProgressBarGradient = (
     cCount: number,
     aCount: number,
@@ -564,12 +564,12 @@ export const TodaysProgressTimeline: React.FC = () => {
     const aRatio = (aCount / total) * 100;
     const xRatio = (xCount / total) * 100;
 
-    const green = '#10B981';
-    const greenDark = '#059669';
+    const green = 'var(--primary)';
+    const greenDark = 'var(--primary-hover, var(--primary))';
     const blue = 'var(--primary, #ec4899)';
     const blueDark = 'var(--primary-hover, #db2777)';
-    const red = '#F43F5E';
-    const redDark = '#E11D48';
+    const red = 'var(--primary-deepest)';
+    const redDark = 'color-mix(in srgb, var(--primary) 40%, #000000)';
 
     const segments: { color: string; colorDark: string; pct: number }[] = [];
     if (cRatio > 0) segments.push({ color: green, colorDark: greenDark, pct: cRatio });
@@ -836,7 +836,7 @@ export const TodaysProgressTimeline: React.FC = () => {
               <span 
                 className={`text-[11px] font-bold font-mono transition-colors whitespace-nowrap ${
                   progressPercent === 100
-                    ? 'text-emerald-600 dark:text-emerald-400'
+                    ? 'text-primary'
                     : 'text-text-muted'
                 }`}
                 title={
@@ -851,7 +851,7 @@ export const TodaysProgressTimeline: React.FC = () => {
 
             <div className="flex items-center gap-1.5 shrink-0">
               {progressPercent === 100 && totalCount > 0 && (
-                <span className="text-[10px] sm:text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1 shrink-0 whitespace-nowrap animate-in fade-in duration-300">
+                <span className="text-[10px] sm:text-[11px] font-bold text-primary flex items-center gap-1 shrink-0 whitespace-nowrap animate-in fade-in duration-300">
                   <span className="font-bold">✓</span>
                   <span>{_t('اكتمل اليوم', 'Day Completed', 'Tag abgeschlossen')}</span>
                 </span>
@@ -880,11 +880,11 @@ export const TodaysProgressTimeline: React.FC = () => {
 
             {/* Status Count Summary Inline (Compact size) */}
             <div className="flex items-center justify-between text-[9.5px] sm:text-[10px] font-bold px-0.5 pt-0.5">
-              {/* Completed (Green) */}
+              {/* Completed (theme colour) */}
               <div 
                 className={`flex items-center gap-1 transition-colors ${
                   completedCount > 0
-                    ? 'text-emerald-600 dark:text-emerald-400 font-bold'
+                    ? 'text-primary font-bold'
                     : 'text-text-muted/60 font-medium'
                 }`}
               >
@@ -916,11 +916,11 @@ export const TodaysProgressTimeline: React.FC = () => {
                 <span>{upcomingCount} {t('timeline_upcoming')}</span>
               </div>
 
-              {/* Cancelled (Red) */}
+              {/* Cancelled (deepest theme colour) */}
               <div 
                 className={`flex items-center gap-1 transition-colors ${
                   cancelledCount > 0
-                    ? 'text-rose-600 dark:text-rose-400 font-bold'
+                    ? 'text-primary-deepest font-bold'
                     : 'text-text-muted/60 font-medium'
                 }`}
               >
@@ -955,9 +955,9 @@ export const TodaysProgressTimeline: React.FC = () => {
                 const cardStyle = isLiveActive
                   ? 'border-2 border-primary/50 bg-gradient-to-br from-primary/[0.06] via-surface to-primary/[0.02] dark:from-primary/15 dark:to-surface shadow-md shadow-primary/10 ring-1 ring-primary/30'
                   : isCompletedState
-                  ? 'border-2 border-emerald-500/35 bg-gradient-to-br from-emerald-500/[0.04] via-surface to-emerald-500/[0.01] dark:from-emerald-950/20 dark:to-surface shadow-xs'
+                  ? 'border-2 border-primary/35 bg-gradient-to-br from-primary/[0.04] via-surface to-primary/[0.01] dark:from-primary/20 dark:to-surface shadow-xs'
                   : isCancelledState
-                  ? 'border-2 border-rose-500/35 bg-gradient-to-br from-rose-500/[0.04] via-surface to-rose-500/[0.01] dark:from-rose-950/20 dark:to-surface opacity-90 shadow-xs'
+                  ? 'border-2 border-primary-deepest/35 bg-gradient-to-br from-primary-deepest/[0.04] via-surface to-primary-deepest/[0.01] dark:from-primary-deepest/20 dark:to-surface opacity-90 shadow-xs'
                   : 'border-2 border-primary-border bg-surface hover:border-primary/50 shadow-xs';
 
                 return (
@@ -1002,13 +1002,13 @@ export const TodaysProgressTimeline: React.FC = () => {
                             <span>{_t('live', 'live', 'live')}</span>
                           </span>
                         ) : isCompletedState ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 shrink-0">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.5]" />
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-bold bg-primary/10 text-primary border border-primary/30 shrink-0">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-primary stroke-[2.5]" />
                             <span>{_t('تمت الحصة ✓', 'Completed ✓', 'Abgeschlossen ✓')}</span>
                           </span>
                         ) : isCancelledState ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-bold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 shrink-0">
-                            <XCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.5]" />
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-bold bg-primary-deepest/10 text-primary-deepest border border-primary-deepest/30 shrink-0">
+                            <XCircle className="w-3.5 h-3.5 text-primary-deepest stroke-[2.5]" />
                             <span>{_t('ملغاة ✕', 'Cancelled ✕', 'Abgesagt ✕')}</span>
                           </span>
                         ) : null}
@@ -1255,7 +1255,7 @@ export const TodaysProgressTimeline: React.FC = () => {
                     isCompletedState
                       ? 'bg-slate-50/50 dark:bg-slate-900/30 border-slate-200/50 dark:border-slate-800/50 opacity-75 hover:opacity-100'
                       : isCancelledState
-                      ? 'bg-rose-500/[0.02] dark:bg-rose-950/10 border-rose-500/20 dark:border-rose-900/25 opacity-70 hover:opacity-95'
+                      ? 'bg-primary-deepest/[0.03] dark:bg-primary-deepest/10 border-primary-deepest/25 opacity-70 hover:opacity-95'
                       : 'bg-white dark:bg-slate-900/70 border-slate-200/70 dark:border-surface-border/70 hover:border-slate-300 dark:hover:border-slate-700 hover:shadow-2xs'
                   }`}
                 >
@@ -1267,7 +1267,7 @@ export const TodaysProgressTimeline: React.FC = () => {
                       isCompletedState 
                         ? 'text-text-muted line-through opacity-80' 
                         : isCancelledState 
-                        ? 'text-rose-600/80 dark:text-rose-400/80 line-through' 
+                        ? 'text-primary-deepest/80 line-through' 
                         : state === 'active'
                         ? 'text-primary dark:text-primary-hover font-extrabold'
                         : 'text-primary font-black'
@@ -1293,7 +1293,7 @@ export const TodaysProgressTimeline: React.FC = () => {
                             isCompletedState
                               ? 'line-through text-text-muted/80'
                               : isCancelledState
-                              ? 'line-through text-rose-600/80 dark:text-rose-400/80'
+                              ? 'line-through text-primary-deepest/80'
                               : state === 'active'
                               ? 'text-slate-950 dark:text-white font-extrabold'
                               : 'text-text-main'
@@ -1379,11 +1379,11 @@ export const TodaysProgressTimeline: React.FC = () => {
                         )}
 
                         {isCompletedState && (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 opacity-80" />
+                          <CheckCircle2 className="w-3.5 h-3.5 text-primary shrink-0 opacity-80" />
                         )}
 
                         {isCancelledState && (
-                          <span className="text-[9px] sm:text-[9.5px] font-semibold text-rose-600 dark:text-rose-400 shrink-0">
+                          <span className="text-[9px] sm:text-[9.5px] font-semibold text-primary-deepest shrink-0">
                             ({t('status_cancelled')})
                           </span>
                         )}
