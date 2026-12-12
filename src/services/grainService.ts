@@ -5962,7 +5962,14 @@ export async function syncGrainRecordingsIncrementally(options: {
   // until the cursor is exhausted, bounded at 20 pages.
   const maxPages = Math.min(20, Math.max(1, options.maxPages || 20));
   let cursor: string | undefined = undefined;
-  let useMinimalPayloadFallback = false;
+  // Payload ladder (2026-12-12, recent recordings missing + slow sync):
+  // the old fallback dropped the date filter entirely on ANY first-page
+  // rejection, turning the sync into an unfiltered oldest-first sweep of
+  // the whole history capped at 20 pages — yesterday's recordings sit
+  // past the cap and never arrive, and every sync re-pages everything.
+  // Degrade in steps instead: full → filter-only (drop include) →
+  // minimal. The date window is the last thing surrendered.
+  let payloadMode: 'full' | 'filter_only' | 'minimal' = 'full';
   const fetchedRaw: any[] = [];
 
   for (let page = 0; page < maxPages; page++) {
@@ -5975,27 +5982,40 @@ export async function syncGrainRecordingsIncrementally(options: {
         errorCode: 'ABORTED'
       };
     }
-    let res = await executeScopedGrainOperation({
-      operation: 'list_recordings',
-      signal: options.signal,
-      payload: useMinimalPayloadFallback
-        ? {
-            ...(cursor ? { cursor } : {})
-          }
+    const buildListPayload = (mode: typeof payloadMode) =>
+      mode === 'minimal'
+        ? { ...(cursor ? { cursor } : {}) }
         : {
             ...(cursor ? { cursor } : {}),
             ...(Object.keys(filter).length > 0 ? { filter } : {}),
-            include: {
-              participants: true,
-              ai_summary: true,
-              calendar_event: true
-            }
-          }
+            ...(mode === 'full'
+              ? {
+                  include: {
+                    participants: true,
+                    ai_summary: true,
+                    calendar_event: true
+                  }
+                }
+              : {})
+          };
+    let res = await executeScopedGrainOperation({
+      operation: 'list_recordings',
+      signal: options.signal,
+      payload: buildListPayload(payloadMode)
     });
 
-    if (!res.ok && page === 0 && !useMinimalPayloadFallback) {
-      // Fallback to documented minimal "{}" request if optional include/filter was rejected
-      useMinimalPayloadFallback = true;
+    if (!res.ok && page === 0 && payloadMode === 'full') {
+      // Include rejected (plan/permission): keep the date filter, drop include.
+      payloadMode = 'filter_only';
+      res = await executeScopedGrainOperation({
+        operation: 'list_recordings',
+        signal: options.signal,
+        payload: buildListPayload(payloadMode)
+      });
+    }
+    if (!res.ok && page === 0 && payloadMode === 'filter_only') {
+      // Last resort: documented minimal "{}" request.
+      payloadMode = 'minimal';
       res = await executeScopedGrainOperation({
         operation: 'list_recordings',
         signal: options.signal,
@@ -6017,7 +6037,15 @@ export async function syncGrainRecordingsIncrementally(options: {
       };
     }
 
-    const pageItems = Array.isArray(res.data?.recordings) ? res.data.recordings : [];
+    // Tolerate both documented shapes ({recordings, cursor}) and the
+    // {data, next_cursor} variant the diagnostics already hedge for —
+    // reading only one shape silently yields zero fetched recordings
+    // while lastSuccessfulSyncAt still advances.
+    const pageItems = Array.isArray(res.data?.recordings)
+      ? res.data.recordings
+      : Array.isArray(res.data?.data)
+      ? res.data.data
+      : [];
     fetchedRaw.push(...pageItems);
 
     if (Number.isFinite(incrementalCutoffMs) && pageItems.length > 0) {
@@ -6038,7 +6066,8 @@ export async function syncGrainRecordingsIncrementally(options: {
       }
     }
 
-    const nextCursor = typeof res.data?.cursor === 'string' ? res.data.cursor.trim() : '';
+    const rawNextCursor = res.data?.cursor ?? res.data?.next_cursor;
+    const nextCursor = typeof rawNextCursor === 'string' ? rawNextCursor.trim() : '';
     if (nextCursor && pageItems.length > 0) {
       cursor = nextCursor;
     } else {
@@ -6194,23 +6223,73 @@ export async function syncGrainRecordingsIncrementally(options: {
     }
   }
 
-  // Automatically extract 7-section German lesson content from Grain Transcript + AI Notes
+  // Persist fetched recordings BEFORE extraction (2026-12-12): the store
+  // save used to sit after the sequential extraction loop, so a slow or
+  // interrupted sync (app closed, one extraction throwing) lost every
+  // fetched recording and the next sync started over — recent lessons
+  // never landed in the library. Extraction is enrichment; the library
+  // must show what Grain returned regardless.
+  const mergedList = [...autoApplied.recordings].sort(
+    (a, b) => (Date.parse(b.startDatetime || '') || 0) - (Date.parse(a.startDatetime || '') || 0)
+  );
+  saveDiscoveredGrainRecordings(mergedList);
+
+  // Automatically extract 7-section German lesson content from Grain Transcript + AI Notes.
+  // Skip lessons already extracted from the same recording ids with
+  // content available: re-downloading transcript+details for every
+  // lesson in the 7-day window on every sync was the main sync cost
+  // (2 API calls per part, sequential). Lessons with no extraction,
+  // unavailable transcript, or a newly arrived Part 2 still process, so
+  // late AI Notes still land. Remaining work runs 3-wide, and one
+  // lesson failing never fails the sync.
   if (options.autoExtractContent !== false && candidateExtractionLessonIds.size > 0) {
-    for (const lessonId of candidateExtractionLessonIds) {
-      const updatedLesson = autoApplied.updatedLessons.find((l) => l.id === lessonId);
-      if (!updatedLesson) continue;
-      const extracted = await extractStructuredLessonContentForLesson({
-        lesson: updatedLesson,
-        recordings: autoApplied.recordings
-      });
-      const applied = applyExtractedLessonContentToLesson(updatedLesson, extracted);
-      if (applied.updated) {
-        finalLessonPatches[lessonId] = {
-          ...(finalLessonPatches[lessonId] || {}),
-          ...applied.lessonPatch
-        };
+    const lessonByIdForExtraction = new Map(autoApplied.updatedLessons.map((l) => [l.id, l]));
+    const extractionQueue = Array.from(candidateExtractionLessonIds).filter((lessonId) => {
+      const lesson = lessonByIdForExtraction.get(lessonId);
+      if (!lesson) return false;
+      const existing = lesson.grainMeta?.extractedLessonContent;
+      if (!existing || existing.transcriptStatus === 'transcript_unavailable') return true;
+      // Late-arriving AI Notes must still land: an extraction built from
+      // transcript only (or notes only) reprocesses until both kinds are in.
+      const kinds = existing.sourceKinds || [];
+      if (!kinds.includes('transcript') || !kinds.includes('ai_notes')) return true;
+      const currentIds = [
+        lesson.grainMeta?.recordingId || '',
+        lesson.grainMeta?.recordingIdPart2 || ''
+      ].filter(Boolean);
+      const sameSources =
+        currentIds.length > 0 &&
+        currentIds.every((id) => existing.sourceRecordingIds?.includes(id));
+      return !sameSources;
+    });
+    let extractionIndex = 0;
+    const extractionWorker = async (): Promise<void> => {
+      while (extractionIndex < extractionQueue.length) {
+        const lessonId = extractionQueue[extractionIndex++];
+        const updatedLesson = lessonByIdForExtraction.get(lessonId);
+        if (!updatedLesson) continue;
+        try {
+          const extracted = await extractStructuredLessonContentForLesson({
+            lesson: updatedLesson,
+            recordings: autoApplied.recordings
+          });
+          const applied = applyExtractedLessonContentToLesson(updatedLesson, extracted);
+          if (applied.updated) {
+            finalLessonPatches[lessonId] = {
+              ...(finalLessonPatches[lessonId] || {}),
+              ...applied.lessonPatch
+            };
+          }
+        } catch {
+          // Non-fatal: extraction retries on a later sync.
+        }
       }
-    }
+    };
+    await Promise.all([
+      extractionWorker(),
+      extractionWorker(),
+      extractionWorker()
+    ]);
   }
 
   // Notify caller (e.g. AppContext updateLesson) of any automatic lesson updates
@@ -6260,11 +6339,6 @@ export async function syncGrainRecordingsIncrementally(options: {
     // Non-fatal match trace persistence
   }
 
-  const mergedList = autoApplied.recordings.sort(
-    (a, b) => (Date.parse(b.startDatetime || '') || 0) - (Date.parse(a.startDatetime || '') || 0)
-  );
-
-  saveDiscoveredGrainRecordings(mergedList);
   saveGrainIntegrationMeta({
     connected: true,
     lastSuccessfulSyncAt: nowIso,
