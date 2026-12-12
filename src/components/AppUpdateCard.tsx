@@ -443,7 +443,7 @@ export default function AppUpdateCard() {
         </button>
       </div>
 
-      {(otaDl.phase === 'downloading' || otaDl.phase === 'ready' || otaDl.phase === 'checking') && (
+      {(otaDl.phase === 'downloading' || otaDl.phase === 'ready') && (
         <div className="space-y-1.5">
           <div className="h-2.5 rounded-full bg-surface-border overflow-hidden" role="progressbar"
             {...(otaDl.percent !== null ? { 'aria-valuenow': otaDl.percent, 'aria-valuemin': 0, 'aria-valuemax': 100 } : { 'aria-label': _t('جارٍ تنزيل التحديث الأونلاين', 'Downloading the online update', 'Online-Update wird heruntergeladen') })}>
@@ -454,9 +454,7 @@ export default function AppUpdateCard() {
           <p className="text-[11px] font-medium text-text-muted" dir="auto">
             {otaDl.phase === 'ready'
               ? `${_t('التحديث الأونلاين جاهز ومستني موافقتك', 'Online update ready — waiting for your approval', 'Online-Update bereit — wartet auf deine Zustimmung')}${otaDl.version ? ` · ${otaDl.version.slice(0, 8)}` : ''}${otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.sizeBytes)}` : ''}`
-              : otaDl.phase === 'checking'
-                ? _t('جارٍ التحقق من تحديث أونلاين…', 'Checking for an online update…', 'Online-Update wird geprüft…')
-                : `${_t('بينزّل التحديث الأونلاين', 'Downloading the online update', 'Online-Update wird heruntergeladen')}${otaDl.version ? ` · ${otaDl.version.slice(0, 8)}` : ''}${otaDl.downloadedBytes !== null && otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.downloadedBytes)} / ${formatDownloadSize(otaDl.sizeBytes)}` : otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.sizeBytes)}` : ''}${otaDl.percent !== null ? ` · ${otaDl.percent}%` : ''}`}
+              : `${_t('بينزّل التحديث الأونلاين', 'Downloading the online update', 'Online-Update wird heruntergeladen')}${otaDl.version ? ` · ${otaDl.version.slice(0, 8)}` : ''}${otaDl.downloadedBytes !== null && otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.downloadedBytes)} / ${formatDownloadSize(otaDl.sizeBytes)}` : otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.sizeBytes)}` : ''}${otaDl.percent !== null ? ` · ${otaDl.percent}%` : ''}`}
           </p>
         </div>
       )}

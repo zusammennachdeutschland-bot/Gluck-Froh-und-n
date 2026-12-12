@@ -25,17 +25,20 @@ export const OtaApprovalBanner: React.FC = () => {
     return () => { window.removeEventListener(OTA_READY_EVENT, onReady); window.removeEventListener(OTA_PROGRESS_EVENT, onProgress); };
   }, []);
 
-  const downloading = dl.phase === 'downloading' || dl.phase === 'checking';
+  // No banner for the brief 'checking' phase, and the banner floats
+  // above the page (fixed, above the dock) — in-flow it appeared and
+  // vanished within a second, shoving the whole page down and up
+  // (Abdo video 2026-12-12: "حركة غريبة جدا").
+  const downloading = dl.phase === 'downloading';
   if ((!pending && !downloading) || dismissed) return null;
+  const floatClass = 'fixed inset-x-2.5 bottom-[calc(5.75rem+env(safe-area-inset-bottom,0px))] z-50 shadow-lg rounded-xl border border-primary-border bg-primary-soft px-3 py-2';
   if (!pending && downloading) {
     return (
-      <div className="rounded-xl border border-primary-border bg-primary-soft px-3 py-2 space-y-1.5" role="status">
+      <div className={`${floatClass} space-y-1.5`} role="status">
         <p className="text-xs font-bold text-text-main flex items-center gap-2">
           <Download className="w-4 h-4 text-primary shrink-0" />
           <span className="flex-1 min-w-0">
-            {dl.phase === 'checking'
-              ? _t('جارٍ التحقق من تحديث جديد…', 'Checking for a new update…', 'Neues Update wird geprüft…')
-              : `${_t('بينزّل تحديث جديد', 'Downloading a new update', 'Neues Update wird heruntergeladen')}${dl.version ? ` · ${dl.version.slice(0, 8)}` : ''}${dl.downloadedBytes !== null && dl.sizeBytes ? ` · ${formatDownloadSize(dl.downloadedBytes)} / ${formatDownloadSize(dl.sizeBytes)}` : dl.sizeBytes ? ` · ${formatDownloadSize(dl.sizeBytes)}` : ''}${dl.percent !== null ? ` · ${dl.percent}%` : ''}`}
+            {`${_t('بينزّل تحديث جديد', 'Downloading a new update', 'Neues Update wird heruntergeladen')}${dl.version ? ` · ${dl.version.slice(0, 8)}` : ''}${dl.downloadedBytes !== null && dl.sizeBytes ? ` · ${formatDownloadSize(dl.downloadedBytes)} / ${formatDownloadSize(dl.sizeBytes)}` : dl.sizeBytes ? ` · ${formatDownloadSize(dl.sizeBytes)}` : ''}${dl.percent !== null ? ` · ${dl.percent}%` : ''}`}
           </span>
         </p>
         <div className="h-2 rounded-full bg-surface-border overflow-hidden" role="progressbar"
@@ -56,7 +59,7 @@ export const OtaApprovalBanner: React.FC = () => {
   };
 
   return (
-    <div className="flex items-center gap-2 rounded-xl border border-primary-border bg-primary-soft px-3 py-2" role="status">
+    <div className={`${floatClass} flex items-center gap-2`} role="status">
       <Download className="w-4 h-4 text-primary shrink-0" />
       <p className="flex-1 min-w-0 text-xs font-bold text-text-main leading-snug">
         {_t('في تحديث جديد جاهز', 'A new update is ready', 'Ein neues Update ist bereit')}
