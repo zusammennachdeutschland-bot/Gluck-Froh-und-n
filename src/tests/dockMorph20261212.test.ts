@@ -7,6 +7,8 @@ import {
   nextDockMorphState,
   DOCK_COMPACT_WIDTH,
   DOCK_MORPH_MS,
+  DOCK_COMPACT_DROP_PX,
+  DOCK_BASE_BOTTOM_PX,
 } from '../utils/dockMorph.js';
 
 console.log('--- Dock morph (WhatsApp-style) tests ---');
@@ -61,6 +63,10 @@ assert.equal(g.compact, false);
 // Morph constants match the analysed WhatsApp bar (~74%, 300-400 ms).
 assert.equal(DOCK_COMPACT_WIDTH, '74%');
 assert.ok(DOCK_MORPH_MS >= 300 && DOCK_MORPH_MS <= 400);
+// Approved preview numbers: full dock 12px from bottom, compact drops
+// 6px more (6px gap) — never touching/clipping the bottom edge.
+assert.equal(DOCK_BASE_BOTTOM_PX, 12);
+assert.equal(DOCK_COMPACT_DROP_PX, 6);
 
 // Wiring: BottomNav listens to the app scroll container, animates width,
 // keeps a soft shadow behind the dock in both themes, and respects
@@ -77,7 +83,12 @@ assert.ok(/shadow-\[0_1[0-9]px_3[0-9]px/.test(nav), 'soft drop shadow present');
 assert.ok(nav.includes('dark:shadow-'), 'dark-mode shadow present');
 // Glitch fix: dock on its own layer; mostly-opaque surface so the
 // width morph does not ghost the cards behind it.
-assert.ok(nav.includes("transform: 'translateZ(0)'"), 'dock layer isolated');
+assert.ok(nav.includes('translateZ(0)'), 'dock layer isolated');
+// Slide-down while shrinking rides the same morph transition.
+assert.ok(nav.includes('DOCK_COMPACT_DROP_PX'), 'compact drop applied');
+assert.ok(nav.includes('bottom-[calc(12px+env(safe-area-inset-bottom,0px))]'), 'full dock 12px from bottom');
+assert.ok(nav.includes('translateY(${dockCompact ? DOCK_COMPACT_DROP_PX : 0}px)'), 'drop only when compact');
+assert.ok(/transform \$\{DOCK_MORPH_MS\}ms/.test(nav), 'transform transition matches morph');
 assert.ok(nav.includes('bg-white/85'), 'dock surface mostly opaque (light)');
 assert.ok(nav.includes('dark:bg-black/70'), 'dock surface mostly opaque (dark)');
 assert.ok(!nav.includes('bg-white/[0.06]'), 'near-transparent glass gone');

@@ -8,7 +8,7 @@ import {
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { ReorderBottomNavModal } from './ReorderBottomNavModal';
 import { usePendingUpdateAlert } from '../shared/appUpdateAlert';
-import { initialDockMorphState, nextDockMorphState, resetDockMorphState, DOCK_COMPACT_WIDTH, DOCK_MORPH_MS } from '../utils/dockMorph';
+import { initialDockMorphState, nextDockMorphState, resetDockMorphState, DOCK_COMPACT_WIDTH, DOCK_MORPH_MS, DOCK_COMPACT_DROP_PX } from '../utils/dockMorph';
 import { visibleBottomNavIds, dockPillGeometry } from '../utils/bottomNavTabs';
 
 export const BottomNav: React.FC = () => {
@@ -31,7 +31,8 @@ export const BottomNav: React.FC = () => {
   const [seenDueCount, setSeenDueCount] = useState(0);
 
   // WhatsApp-style dock morph (2026-12-12): scroll down -> dock shrinks
-  // to ~74% width; scroll up / near top -> expands. Icons, badges and the
+  // to ~74% width and slides down toward the bottom edge; scroll up /
+  // near top -> expands and rises back. Icons, badges and the
   // selected pill stay visible in both states.
   const [dockCompact, setDockCompact] = useState(false);
   const dockMorphRef = useRef(initialDockMorphState);
@@ -202,7 +203,7 @@ export const BottomNav: React.FC = () => {
 
   return (
     <>
-      <div className="absolute bottom-[calc(1.25rem+env(safe-area-inset-bottom,0px))] left-1 sm:left-4 right-1 sm:right-4 z-40 max-w-lg mx-auto select-none pointer-events-none">
+      <div className="absolute bottom-[calc(12px+env(safe-area-inset-bottom,0px))] left-1 sm:left-4 right-1 sm:right-4 z-40 max-w-lg mx-auto select-none pointer-events-none">
         <div className="relative w-full flex justify-center">
           {/* Floating Dock near-transparent pure glass container */}
           <div
@@ -210,11 +211,14 @@ export const BottomNav: React.FC = () => {
             className="bg-white/85 dark:bg-black/70 backdrop-blur-md backdrop-saturate-125 border border-white/40 dark:border-white/10 rounded-[26px] shadow-[0_14px_36px_-6px_rgba(0,0,0,0.28),0_4px_12px_-2px_rgba(0,0,0,0.16),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_14px_36px_-6px_rgba(0,0,0,0.65),0_4px_12px_-2px_rgba(0,0,0,0.5),inset_0_1px_1px_0_rgba(255,255,255,0.08)] py-1.5 flex items-center pointer-events-auto relative overflow-hidden"
             style={{
               WebkitBackdropFilter: 'blur(12px) saturate(125%)',
-              transform: 'translateZ(0)',
+              // Drop rides the same transition as the width morph, so
+              // shrink+slide-down / expand+rise are one smooth motion.
+              // translateZ(0) keeps the dock on its own layer (glitch fix).
+              transform: `translateY(${dockCompact ? DOCK_COMPACT_DROP_PX : 0}px) translateZ(0)`,
               width: dockCompact ? DOCK_COMPACT_WIDTH : '100%',
               transition: prefersReducedMotion()
                 ? 'none'
-                : `width ${DOCK_MORPH_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`,
+                : `width ${DOCK_MORPH_MS}ms cubic-bezier(0.22, 1, 0.36, 1), transform ${DOCK_MORPH_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`,
             }}
           >
             {/* Filled pill (A): theme-filled, 34px tall inside the dock,

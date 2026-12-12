@@ -12,6 +12,12 @@
 
 export const DOCK_COMPACT_WIDTH = '74%';
 export const DOCK_MORPH_MS = 340;
+// Abdo (2026-12-12, approved preview): full dock sits 12px + safe-area
+// above the bottom (8px lower than the old 20px); as it shrinks it slides
+// DOWN 6px more (6px gap, never touching the edge), rising back as it
+// expands — same transition.
+export const DOCK_BASE_BOTTOM_PX = 12;
+export const DOCK_COMPACT_DROP_PX = 6;
 
 // Sustained movement in one direction before the dock morphs. Was 24px —
 // ordinary scroll wobble/momentum crossed it constantly.
