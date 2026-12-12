@@ -48,6 +48,7 @@ export const OTA_BUNDLE_URL = `${DEFAULT_VERCEL_DOMAIN}/ota/bundle.zip`;
 const PENDING_KEY = 'dl_ota_pending_version';
 const READY_KEY = 'dl_ota_ready_bundle';
 export const OTA_READY_EVENT = 'gluck-ota-ready';
+export const OTA_PROGRESS_EVENT = 'gluck-ota-progress';
 const FAILED_KEY = 'dl_ota_failed_version';
 const STATUS_KEY = 'dl_ota_status';
 const OTA_NOTIFICATION_ID = 987001;
@@ -81,6 +82,28 @@ export interface OtaManifest {
   version: string;
   url: string;
   checksum: string;
+  size?: number;
+  builtAt?: string;
+}
+
+/** Live OTA download info (Abdo 2026-12-12: progress bar + info like APK). */
+export interface OtaDownloadState {
+  phase: 'idle' | 'checking' | 'downloading' | 'ready' | 'up-to-date' | 'wifi-wait' | 'error';
+  version: string | null;
+  percent: number | null;
+  sizeBytes: number | null;
+  downloadedBytes: number | null;
+}
+let otaState: OtaDownloadState = { phase: 'idle', version: null, percent: null, sizeBytes: null, downloadedBytes: null };
+export function getOtaDownloadState(): OtaDownloadState { return otaState; }
+export function clampOtaPercent(v: unknown): number | null {
+  const n = typeof v === 'number' ? v : Number(v);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.min(100, Math.round(n));
+}
+function setOtaState(patch: Partial<OtaDownloadState>): void {
+  otaState = { ...otaState, ...patch };
+  try { window.dispatchEvent(new CustomEvent(OTA_PROGRESS_EVENT, { detail: otaState })); } catch { /* ignore */ }
 }
 
 export function currentOtaVersion(): string {
@@ -104,7 +127,7 @@ export function shouldApplyOta(
 
 
 /** GitHub first (release body = manifest JSON), Vercel fallback. */
-export async function fetchOtaManifest(): Promise<{ manifest: Partial<OtaManifest>; bundleUrl: string } | null> {
+export async function fetchOtaManifest(): Promise<{ manifest: Partial<OtaManifest>; bundleUrl: string; sizeBytes: number | null } | null> {
   try {
     const res = await fetch(OTA_GITHUB_API_URL, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } });
     if (res.ok) {
@@ -112,13 +135,13 @@ export async function fetchOtaManifest(): Promise<{ manifest: Partial<OtaManifes
       const manifest = JSON.parse(String(rel?.body || '')) as Partial<OtaManifest>;
       const asset = Array.isArray(rel?.assets) ? rel.assets.find((a: any) => a?.name === 'bundle.zip') : null;
       if (manifest?.version && manifest?.checksum) {
-        return { manifest, bundleUrl: asset?.browser_download_url || OTA_GITHUB_BUNDLE_URL };
+        return { manifest, bundleUrl: asset?.browser_download_url || OTA_GITHUB_BUNDLE_URL, sizeBytes: Number(asset?.size) > 0 ? Number(asset.size) : (Number(manifest.size) > 0 ? Number(manifest.size) : null) };
       }
     }
   } catch { /* fall through to Vercel */ }
   try {
     const res = await fetch(OTA_MANIFEST_URL, { cache: 'no-store' });
-    if (res.ok) return { manifest: (await res.json()) as Partial<OtaManifest>, bundleUrl: OTA_BUNDLE_URL };
+    if (res.ok) { const manifest = (await res.json()) as Partial<OtaManifest>; return { manifest, bundleUrl: OTA_BUNDLE_URL, sizeBytes: Number(manifest.size) > 0 ? Number(manifest.size) : null }; }
   } catch { /* offline */ }
   return null;
 }
@@ -134,14 +157,14 @@ function storageSet(key: string, value: string | null): void {
 }
 
 /** Downloaded bundle waiting for Abdo's approval (2026-12-12: "عايزه ياخد رأيي الأول"). */
-export interface PendingOta { id: string; version: string; }
+export interface PendingOta { id: string; version: string; sizeBytes?: number | null; }
 export function getPendingOta(): PendingOta | null {
   try {
     const raw = storageGet(READY_KEY);
     if (!raw) return null;
     const j = JSON.parse(raw);
     if (!j?.id || !j?.version || j.version === currentOtaVersion()) return null;
-    return { id: String(j.id), version: String(j.version) };
+    return { id: String(j.id), version: String(j.version), sizeBytes: Number(j.sizeBytes) > 0 ? Number(j.sizeBytes) : null };
   } catch { return null; }
 }
 function announcePendingOta(): void {
@@ -198,12 +221,13 @@ export async function initOtaUpdates(manual = false): Promise<string> {
 
   try {
     if (getPendingOta()) announcePendingOta();
-    if (!manual && shouldWaitForWifi(readWifiOnlyUpdateSetting(), getUpdateConnectionType())) { recordStatus('مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)'); return 'wifi-wait'; }
+    if (!manual && shouldWaitForWifi(readWifiOnlyUpdateSetting(), getUpdateConnectionType())) { setOtaState({ phase: 'wifi-wait', percent: null }); recordStatus('مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)'); return 'wifi-wait'; }
+    setOtaState({ phase: 'checking', percent: null, downloadedBytes: null });
     const fetched = await fetchOtaManifest();
-    if (!fetched) { recordStatus('تعذر جلب نسخة التحديث من GitHub وVercel'); return 'manifest-error'; }
+    if (!fetched) { setOtaState({ phase: 'error' }); recordStatus('تعذر جلب نسخة التحديث من GitHub وVercel'); return 'manifest-error'; }
     const manifest = fetched.manifest;
     const bundleUrl = fetched.bundleUrl;
-    if (!shouldApplyOta(manifest, running, storageGet(FAILED_KEY))) { recordStatus(manifest.version === running ? 'النسخة الحالية هي الأحدث' : 'نسخة التحديث غير صالحة أو فشلت قبل كده'); return 'up-to-date'; }
+    if (!shouldApplyOta(manifest, running, storageGet(FAILED_KEY))) { setOtaState({ phase: manifest.version === running ? 'up-to-date' : 'error', version: manifest.version ?? null, percent: null }); recordStatus(manifest.version === running ? 'النسخة الحالية هي الأحدث' : 'نسخة التحديث غير صالحة أو فشلت قبل كده'); return 'up-to-date'; }
 
     // If a previous attempt applied this version but boot was never
     // confirmed (pending marker still set for a different running
@@ -217,23 +241,40 @@ export async function initOtaUpdates(manual = false): Promise<string> {
 
     const already = getPendingOta();
     if (already?.version === manifest.version) {
+      setOtaState({ phase: 'ready', version: manifest.version, percent: 100, sizeBytes: fetched.sizeBytes ?? already.sizeBytes ?? null, downloadedBytes: fetched.sizeBytes ?? already.sizeBytes ?? null });
       announcePendingOta();
       recordStatus(`تحديث ${manifest.version.slice(0, 8)} جاهز ومستني موافقتك`);
       return 'awaiting-approval';
     }
     recordStatus(`بينزّل تحديث ${manifest.version.slice(0, 8)}…`);
-    const bundle = await CapacitorUpdater.download({
-      url: bundleUrl,
-      version: manifest.version,
-      checksum: manifest.checksum,
-    });
+    setOtaState({ phase: 'downloading', version: manifest.version, percent: 0, sizeBytes: fetched.sizeBytes, downloadedBytes: 0 });
+    let progressHandle: { remove: () => Promise<void> } | null = null;
+    try {
+      progressHandle = await CapacitorUpdater.addListener('download', (ev: any) => {
+        const percent = clampOtaPercent(ev?.percent);
+        if (percent === null) return;
+        setOtaState({ phase: 'downloading', version: manifest.version, percent, sizeBytes: fetched.sizeBytes, downloadedBytes: fetched.sizeBytes ? Math.round((percent / 100) * fetched.sizeBytes) : null });
+      });
+    } catch { /* progress is best-effort; download still runs */ }
+    let bundle;
+    try {
+      bundle = await CapacitorUpdater.download({
+        url: bundleUrl,
+        version: manifest.version,
+        checksum: manifest.checksum,
+      });
+    } finally {
+      try { await progressHandle?.remove(); } catch { /* ignore */ }
+    }
     // Never apply without Abdo's approval: park it and prompt.
-    storageSet(READY_KEY, JSON.stringify({ id: bundle.id, version: manifest.version }));
+    storageSet(READY_KEY, JSON.stringify({ id: bundle.id, version: manifest.version, sizeBytes: fetched.sizeBytes }));
+    setOtaState({ phase: 'ready', version: manifest.version, percent: 100, sizeBytes: fetched.sizeBytes, downloadedBytes: fetched.sizeBytes });
     announcePendingOta();
     await notifyOta('في تحديث جديد للبرنامج ⬇️', 'اتنزّل ومستني موافقتك عشان يتطبّق.');
     recordStatus(`اتنزّل تحديث ${manifest.version.slice(0, 8)} ومستني موافقتك`);
     return 'awaiting-approval';
   } catch (e) {
+    setOtaState({ phase: 'error' });
     recordStatus(`فشل التحديث المباشر: ${String((e as Error)?.message || e).slice(0, 120)}`);
     return 'error';
   }

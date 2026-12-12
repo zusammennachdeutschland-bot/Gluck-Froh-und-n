@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 // @ts-ignore - pure helper only; plugin import is side-effect free under tsx
-import { shouldApplyOta, OTA_GITHUB_API_URL, OTA_GITHUB_BUNDLE_URL } from '../shared/otaUpdate';
+import { shouldApplyOta, clampOtaPercent, OTA_GITHUB_API_URL, OTA_GITHUB_BUNDLE_URL } from '../shared/otaUpdate';
 
 const sum = 'a'.repeat(64);
 assert.equal(shouldApplyOta({ version: 'abc', url: '/ota/bundle.zip', checksum: sum }, 'bundled', null), true);
@@ -29,4 +29,11 @@ assert.ok(applyBody.includes('CapacitorUpdater.next') && applyBody.includes('Cap
 const initFn = otaSrc.slice(otaSrc.indexOf('export async function initOtaUpdates'));
 assert.ok(!initFn.includes('CapacitorUpdater.next') && !initFn.includes('CapacitorUpdater.reload'), 'init never applies without approval');
 assert.ok(initFn.includes("'awaiting-approval'"), 'init parks update awaiting approval');
+assert.equal(clampOtaPercent(42.6), 43);
+assert.equal(clampOtaPercent(150), 100);
+assert.equal(clampOtaPercent(-1), null);
+assert.equal(clampOtaPercent('x'), null);
+assert.ok(otaSrc.includes("addListener('download'"), 'OTA download progress listener wired');
+assert.ok(card.includes('role="switch"') && card.includes('writeWifiOnlyUpdateSetting'), 'Wi-Fi-only toggle in update section');
+assert.ok(card.includes('otaDl.percent'), 'OTA progress bar in update card');
 console.log('otaUpdate20261212: all assertions passed');

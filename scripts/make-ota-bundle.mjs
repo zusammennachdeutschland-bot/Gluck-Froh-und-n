@@ -99,6 +99,7 @@ const manifest = {
   version,
   url: 'https://github.com/zusammennachdeutschland-bot/Gluck-Froh-und-n/releases/download/ota-latest/bundle.zip',
   checksum: crypto.createHash('sha256').update(zip).digest('hex'),
+  size: zip.length,
   builtAt: new Date().toISOString(),
 };
 fs.writeFileSync(path.join(otaDir, 'manifest.json'), JSON.stringify(manifest));

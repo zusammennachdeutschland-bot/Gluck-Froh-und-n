@@ -41,9 +41,10 @@ import {
   readWifiOnlyUpdateSetting,
   resolveDownloadTotal,
   shouldWaitForWifi,
-  subscribeApkDownloadProgress
+  subscribeApkDownloadProgress,
+  writeWifiOnlyUpdateSetting
 } from '../shared/appUpdateInstallerPlugin';
-import { getOtaDiagnostic, initOtaUpdates, type OtaDiagnostic } from '../shared/otaUpdate';
+import { getOtaDiagnostic, getOtaDownloadState, initOtaUpdates, OTA_PROGRESS_EVENT, OTA_READY_EVENT, type OtaDiagnostic, type OtaDownloadState } from '../shared/otaUpdate';
 
 type Phase =
   | 'idle'
@@ -84,7 +85,12 @@ export default function AppUpdateCard() {
   // (persisted in localStorage as dl_update_wifi_only; only an explicit
   // 'false' turns it off). On mobile data the download waits instead of
   // eating the data plan.
-  const [wifiOnly] = useState<boolean>(() => readWifiOnlyUpdateSetting());
+  const [wifiOnly, setWifiOnly] = useState<boolean>(() => readWifiOnlyUpdateSetting());
+  const toggleWifiOnly = () => {
+    const next = !wifiOnly;
+    setWifiOnly(next);
+    writeWifiOnlyUpdateSetting(next);
+  };
 
   // Elapsed-time ticker for the download phase only.
   useEffect(() => {
@@ -127,6 +133,13 @@ export default function AppUpdateCard() {
   // isNative flips true and crash About (2026-12-12).
   const [otaDiag, setOtaDiag] = useState<OtaDiagnostic>(() => getOtaDiagnostic());
   const [otaChecking, setOtaChecking] = useState(false);
+  const [otaDl, setOtaDl] = useState<OtaDownloadState>(() => getOtaDownloadState());
+  useEffect(() => {
+    const sync = () => { setOtaDl(getOtaDownloadState()); setOtaDiag(getOtaDiagnostic()); };
+    window.addEventListener(OTA_PROGRESS_EVENT, sync);
+    window.addEventListener(OTA_READY_EVENT, sync);
+    return () => { window.removeEventListener(OTA_PROGRESS_EVENT, sync); window.removeEventListener(OTA_READY_EVENT, sync); };
+  }, []);
   const handleOtaCheck = async () => {
     setOtaChecking(true);
     try { await initOtaUpdates(true); } catch {}
@@ -323,8 +336,6 @@ export default function AppUpdateCard() {
         </p>
         <p className="text-[11px] font-medium text-text-muted mt-1" dir="auto">
           {_t('النسخة الأونلاين', 'Online version', 'Online-Version')}: {otaDiag?.version ?? '—'}
-          {' · '}
-          {_t('الواي فاي فقط', 'Wi-Fi only', 'Nur WLAN')}: {wifiOnly ? _t('شغال', 'on', 'an') : _t('مقفول', 'off', 'aus')}
         </p>
       </div>
 
@@ -415,6 +426,39 @@ export default function AppUpdateCard() {
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{errorMessage}</span>
         </p>
+      )}
+
+
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-xs font-bold text-text-main">{_t('التحميل على الواي فاي فقط', 'Download on Wi-Fi only', 'Nur über WLAN laden')}</span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={wifiOnly}
+          aria-label={_t('التحميل على الواي فاي فقط', 'Download on Wi-Fi only', 'Nur über WLAN laden')}
+          onClick={toggleWifiOnly}
+          className={`relative w-12 h-7 rounded-full shrink-0 transition-colors cursor-pointer ${wifiOnly ? 'bg-primary' : 'bg-surface-border'}`}
+        >
+          <span className={`absolute top-0.5 w-6 h-6 rounded-full bg-white shadow transition-all ${wifiOnly ? 'inset-inline-end-0.5' : 'inset-inline-start-0.5'}`} style={wifiOnly ? { insetInlineEnd: 2 } : { insetInlineStart: 2 }} />
+        </button>
+      </div>
+
+      {(otaDl.phase === 'downloading' || otaDl.phase === 'ready' || otaDl.phase === 'checking') && (
+        <div className="space-y-1.5">
+          <div className="h-2.5 rounded-full bg-surface-border overflow-hidden" role="progressbar"
+            {...(otaDl.percent !== null ? { 'aria-valuenow': otaDl.percent, 'aria-valuemin': 0, 'aria-valuemax': 100 } : { 'aria-label': _t('جارٍ تنزيل التحديث الأونلاين', 'Downloading the online update', 'Online-Update wird heruntergeladen') })}>
+            {otaDl.percent !== null
+              ? <div className="h-full bg-primary rounded-full transition-all duration-300" style={{ width: `${otaDl.percent}%` }} />
+              : <div className="h-full w-full bg-primary/60 rounded-full animate-pulse" />}
+          </div>
+          <p className="text-[11px] font-medium text-text-muted" dir="auto">
+            {otaDl.phase === 'ready'
+              ? `${_t('التحديث الأونلاين جاهز ومستني موافقتك', 'Online update ready — waiting for your approval', 'Online-Update bereit — wartet auf deine Zustimmung')}${otaDl.version ? ` · ${otaDl.version.slice(0, 8)}` : ''}${otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.sizeBytes)}` : ''}`
+              : otaDl.phase === 'checking'
+                ? _t('جارٍ التحقق من تحديث أونلاين…', 'Checking for an online update…', 'Online-Update wird geprüft…')
+                : `${_t('بينزّل التحديث الأونلاين', 'Downloading the online update', 'Online-Update wird heruntergeladen')}${otaDl.version ? ` · ${otaDl.version.slice(0, 8)}` : ''}${otaDl.downloadedBytes !== null && otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.downloadedBytes)} / ${formatDownloadSize(otaDl.sizeBytes)}` : otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.sizeBytes)}` : ''}${otaDl.percent !== null ? ` · ${otaDl.percent}%` : ''}`}
+          </p>
+        </div>
       )}
 
       <div className="grid grid-cols-2 gap-2">
