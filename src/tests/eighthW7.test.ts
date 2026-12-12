@@ -61,7 +61,8 @@ await check('S8-142 basic_text safeStorage backend refused', () => {
 // --- S8-138: CSP allows the YouTube nocookie embed host
 await check('S8-138 vercel CSP frame-src includes youtube-nocookie', () => {
   const vercel = JSON.parse(read('vercel.json'));
-  const csp = vercel.headers[0].headers.find((h: any) => h.key === 'Content-Security-Policy').value;
+  const csp = vercel.headers.flatMap((b: any) => b.headers).find((h: any) => h.key === 'Content-Security-Policy')?.value;
+  assert.ok(csp, 'CSP header present in vercel.json');
   const frameSrc = csp.split(';').find((d: string) => d.trim().startsWith('frame-src'));
   assert.ok(frameSrc.includes('https://www.youtube-nocookie.com'), frameSrc);
   assert.ok(read('src/shared/recordingMirrorCore.ts').includes('https://www.youtube-nocookie.com/embed/'));
