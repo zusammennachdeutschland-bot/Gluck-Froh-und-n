@@ -462,16 +462,10 @@ const germanPhrases: Record<GermanVoicePhrase, string> = {
   victory: 'Du hast gewonnen!'
 };
 
-import { speakGermanText, speakGermanTextAndWait } from './audioSpeechUtils';
+import { speakGermanText } from './audioSpeechUtils';
 
 export function playGermanVoiceFeedback(phraseKey: GermanVoicePhrase) {
   if (soundMuted) return;
   const phraseText = germanPhrases[phraseKey] || 'Super!';
   speakGermanText(phraseText, 0.85);
-}
-
-export function playGermanVoiceFeedbackAndWait(phraseKey: GermanVoicePhrase): Promise<void> {
-  if (soundMuted) return Promise.resolve();
-  const phraseText = germanPhrases[phraseKey] || 'Super!';
-  return speakGermanTextAndWait(phraseText, 0.85);
 }

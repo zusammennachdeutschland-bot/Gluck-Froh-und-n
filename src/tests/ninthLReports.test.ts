@@ -19,7 +19,9 @@ const read = (p: string) => fs.readFileSync(path.resolve(process.cwd(), p), 'utf
 const reportsView = read('src/components/ReportsView.tsx');
 const lessonControlModal = read('src/components/LessonControlModal.tsx');
 const grainTitlePicker = read('src/components/GrainTitlePicker.tsx');
-const appContext = read('src/context/AppContext.tsx');
+// --- N9-L17: saveLessonReport never flips an explicit pending entry paid. ---
+// saveLessonReport lives in the lessons domain since the AppContext split.
+const appContext = read('src/context/domains/lessons.ts');
 
 // --- N9-L1: group "mark as paid" settles every student, not one share. ---
 assert.ok(

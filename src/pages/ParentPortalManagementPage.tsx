@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { auth } from '../shared/firebaseCloudSync';
-import { buildWhatsAppUrl } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, openWhatsAppUrl } from '../utils/whatsappSend';
 import {
   buildParentPortalLink,
   findSiblingGroups,
@@ -345,7 +345,7 @@ export const ParentPortalManagementPage: React.FC = () => {
     if (!student || !link) return;
     const phone = (student.parentPhone || '').trim();
     const message = `رابط متابعة ${student.name}: ${link}`;
-    window.open(buildWhatsAppUrl(phone, message), '_blank');
+    openWhatsAppUrl(buildWhatsAppUrl(phone, message));
   };
 
   const handleCreate = async (studentId: string) => {

@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom';
 import { useApp } from '../context/AppContext';
 import { PendingFollowUp, SeparatedHomeworkTrackingLists } from '../utils/homeworkFollowUpUtils';
 import { X, Check, Send, BookOpen, User, Sparkles, AtSign, Phone, Copy, Users, CheckCircle2, Link as LinkIcon, ExternalLink, MessageSquare, AlertCircle, Clock, RefreshCw } from 'lucide-react';
-import { buildWhatsAppUrl, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
+import { resolveStudentWhatsAppContact } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, sendWhatsAppToPhone } from '../utils/whatsappSend';
 import { getStudentRoleLabel, isLikelyFemaleStudent } from '../utils/genderUtils';
 import { ReportLanguageToggle } from './ReportLanguageToggle';
 import { getTimeBasedGreeting } from '../utils/greetingUtils';
@@ -247,8 +248,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
   };
 
   const handleSendIndividualWhatsApp = (contact: string, message: string) => {
-    const url = buildWhatsAppUrl(contact, message);
-    window.open(url, '_blank');
+    sendWhatsAppToPhone(contact, message);
     
     // Mark as opened/sent locally WITHOUT closing the modal!
     setSentContacts(prev => {
@@ -561,7 +561,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
         `🔗 Homework link for ${studentName}: ${shareUrl}`,
         `🔗 Hausaufgaben-Link für ${studentName}: ${shareUrl}`
       );
-      window.open(buildWhatsAppUrl(resolved.contact, message), '_blank');
+      sendWhatsAppToPhone(resolved.contact, message);
       setResentLinkStudents((prev) => {
         const next = new Set(prev);
         next.add(studentId);

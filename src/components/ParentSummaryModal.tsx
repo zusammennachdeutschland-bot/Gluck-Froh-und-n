@@ -4,7 +4,8 @@ import { useApp } from '../context/AppContext';
 import { X, Copy, Check, MessageSquare, Phone, Send, Share2, Sparkles, Home, AtSign, BookOpen } from 'lucide-react';
 import { ArabicParentReportModal } from './ArabicParentReportModal';
 import { ReportLanguageToggle } from './ReportLanguageToggle';
-import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
+import { resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, openWhatsAppUrl } from '../utils/whatsappSend';
 import { accompanyReportSend, shareLessonReportCard } from '../utils/reportCardShare';
 import { getTeacherEnglishName, getTeacherArabicName } from '../utils/teacherUtils';
 import { calculateSequentialSessionNumber, resolveLessonCycleNumber, getLessonSessionNumber, resolveTaughtTodayTopic } from '../utils/lessonUtils';
@@ -296,7 +297,7 @@ Glück fröhlich und froh 🇩🇪`;
         recipientPhone: resolvedParentContact.contact,
         captionText: summaryText
       }),
-      () => window.open(url, '_blank')
+      () => openWhatsAppUrl(url)
     );
   };
 

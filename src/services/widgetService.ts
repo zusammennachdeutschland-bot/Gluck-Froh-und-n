@@ -4,7 +4,8 @@ import { Lesson, Student, PaymentRecord, TodoItem, Group, TeacherProfile, Financ
 import { formatLocalDate } from '../utils/timeUtils';
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { calculateOverallAttendance } from '../utils/lessonUtils';
-import { buildWhatsAppUrl, formatWhatsAppPhone } from '../utils/phoneUtils';
+import { formatWhatsAppPhone } from '../utils/phoneUtils';
+import { buildWhatsAppUrl } from '../utils/whatsappSend';
 
 export interface WidgetManagerPlugin {
   updateWidget(): Promise<void>;

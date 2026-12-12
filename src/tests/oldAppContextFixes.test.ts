@@ -25,7 +25,22 @@ function read(rel: string): string {
   return readFileSync(join(root, rel), 'utf8');
 }
 
-const appContext = read('src/context/AppContext.tsx');
+// Since the AppContext split (2026-12-11), the provider code lives in
+// src/context/domains/*.ts with AppContext.tsx as a thin composition root.
+// These pins check the split code as one combined source, so a pin keeps
+// working whichever domain file now holds the mechanism.
+const appContext = [
+  'src/context/AppContext.tsx',
+  'src/context/domains/core.ts',
+  'src/context/domains/lessons.ts',
+  'src/context/domains/finance.ts',
+  'src/context/domains/sync.ts',
+  'src/context/domains/grain.ts',
+  'src/context/domains/portal.ts',
+  'src/context/domains/financeMath.ts',
+  'src/context/domains/shared.ts',
+  'src/context/domains/ctx.ts',
+].map((f) => read(f)).join('\n');
 const finance = read('src/components/finance/FinanceStudentPayments.tsx');
 const engine = read('src/services/lessonPersistenceEngine.ts');
 const recentlyDeletedModal = read('src/components/RecentlyDeletedModal.tsx');
@@ -172,7 +187,11 @@ check('OLD-17: all 8 former plain functions are useCallback now', () => {
 });
 
 check('OLD-17: syncDataSource is memoized, not a fresh object literal', () => {
-  assert.ok(appContext.includes('const syncDataSource: SyncDataSource = useMemo(() => ({'), 'syncDataSource must be useMemo');
+  // The memo lives in the sync domain now (syncDataSourceImpl); AppContext
+  // keeps a thin useMemo wrapper over it (deps copied verbatim).
+  const syncSrc = read('src/context/domains/sync.ts');
+  assert.ok(syncSrc.includes('export function syncDataSourceImpl(ctx: AppCtx): SyncDataSource {'), 'syncDataSource impl must exist in the sync domain');
+  assert.ok(appContext.includes('const syncDataSource: SyncDataSource = useMemo(() => syncDataSourceImpl(ctx),'), 'syncDataSource must be useMemo');
   assert.ok(!appContext.includes('const syncDataSource: SyncDataSource = {'), 'plain syncDataSource literal must be gone');
 });
 
@@ -196,14 +215,16 @@ check('OLD-17: reverseRecordIncomeTransactions is memoized (dep of 3 callbacks)'
 // ------------------------------------------------------------------ M42
 // Deleting a learning set must be a soft delete into Recently Deleted
 // (restorable), never a hard delete with a purge tombstone.
-const delSetStart = appContext.indexOf('const deleteLernstudioSet = useCallback');
-const delSetEnd = appContext.indexOf('const deleteCertificate = useCallback', delSetStart);
-const delSetBody = appContext.slice(delSetStart, delSetEnd);
+// The delete impl lives in the lessons domain now; slice its body there.
+const lessonsSrc = read('src/context/domains/lessons.ts');
+const delSetStart = lessonsSrc.indexOf('export function deleteLernstudioSetImpl');
+const delSetEnd = lessonsSrc.indexOf('export function', delSetStart + 10);
+const delSetBody = lessonsSrc.slice(delSetStart, delSetEnd);
 
 check('M42: deleteLernstudioSet soft-deletes into the trash, no purge tombstone', () => {
-  assert.ok(delSetStart >= 0 && delSetEnd > delSetStart, 'deleteLernstudioSet must precede deleteCertificate (OLD-17 ordering)');
+  assert.ok(delSetStart >= 0 && delSetEnd > delSetStart, 'deleteLernstudioSet impl must exist in the lessons domain');
   assert.ok(delSetBody.includes('sets: [{ item: target, deletedAt:'), 'must add the set to recentlyDeleted.sets');
-  assert.ok(delSetBody.includes('prev.map(s => s.id === setId ? wrapDeletion(s) : s)'), 'must mark the set deleted:true via wrapDeletion, not filter it out');
+  assert.ok(delSetBody.includes('prev.map(s => s.id === setId ? ctx.wrapDeletion(s) : s)'), 'must mark the set deleted:true via wrapDeletion, not filter it out');
   assert.ok(!delSetBody.includes('PurgedRecordTombstone'), 'must not create a purge tombstone on delete');
   assert.ok(!delSetBody.includes('applyCascadePurgeTombstonesToAppState'), 'must not purge on delete');
   assert.ok(!delSetBody.includes('.filter(s => s.id !== setId)'), 'must not hard-filter the set out of state');
@@ -221,7 +242,10 @@ check('M42: restoreItem / permanentlyDeleteItem / clearRecentlyDeleted handle se
 });
 
 check('M42: provider exposes active-only sets, trash state initialises sets', () => {
-  assert.ok(appContext.includes('const activeLernstudioSets = useMemo(() => getActiveRecords(lernstudioSets), [lernstudioSets]);'), 'must memo active sets via getActiveRecords');
+  // The memo impl lives in the lessons domain now; AppContext keeps a thin
+  // useMemo wrapper over it and the provider value still exposes it.
+  assert.ok(lessonsSrc.includes('export function activeLernstudioSetsImpl(ctx: AppCtx) {'), 'active sets memo impl must exist in the lessons domain');
+  assert.ok(lessonsSrc.includes('return (getActiveRecords(ctx.lernstudioSets));'), 'must memo active sets via getActiveRecords');
   assert.ok(appContext.includes('lernstudioSets: activeLernstudioSets,'), 'provider value must expose the filtered sets');
   assert.ok(appContext.includes("sets: (saved && Array.isArray(saved.sets)) ? saved.sets : [],"), 'initial trash state must read saved sets');
 });

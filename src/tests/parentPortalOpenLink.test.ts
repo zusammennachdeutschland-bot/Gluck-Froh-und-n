@@ -109,7 +109,7 @@ check('PP-OPEN-5: ExternalLink imported from lucide-react', () => {
 check('PP-OPEN-6: copy and WhatsApp actions untouched', () => {
   assert.ok(pageSrc.includes("await navigator.clipboard.writeText(link);"), 'Copy action must still copy the link');
   assert.ok(
-    pageSrc.includes("window.open(buildWhatsAppUrl(phone, message), '_blank')"),
+    pageSrc.includes("openWhatsAppUrl(buildWhatsAppUrl(phone, message))"),
     'WhatsApp action must still open wa.me'
   );
   const pAt = pageSrc.indexOf('<p className="text-[11px] font-mono');

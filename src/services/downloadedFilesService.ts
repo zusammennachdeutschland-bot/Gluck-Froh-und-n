@@ -2,7 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { Toast } from '@capacitor/toast';
-import { buildWhatsAppUrl } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, openWhatsAppUrl } from '../utils/whatsappSend';
 import { storage } from './storageService';
 
 export const APP_ROOT_FOLDER = 'Gluck_Lernstudio';
@@ -737,7 +737,7 @@ export async function reshareRegisteredFileToWhatsApp(record: DownloadedFileReco
       // WhatsApp text is a SEPARATE step, after the file share succeeds —
       // never in the same share call (text turns the share into text-only).
       const textToShare = record.textContent || `📄 ${record.title}\n📁 المسار: ${record.fullStoragePath}`;
-      window.open(buildWhatsAppUrl(record.recipientPhone || '', textToShare), '_blank');
+      openWhatsAppUrl(buildWhatsAppUrl(record.recipientPhone || '', textToShare));
       return true;
     }
     if (shareResult === 'cancelled') {
@@ -769,7 +769,7 @@ export async function reshareRegisteredFileToWhatsApp(record: DownloadedFileReco
 
   const textToShare = record.textContent || `📄 ${record.title}\n📁 المسار: ${record.fullStoragePath}`;
   const url = buildWhatsAppUrl(record.recipientPhone || '', textToShare);
-  window.open(url, '_blank');
+  openWhatsAppUrl(url);
   return true;
 }
 

@@ -507,14 +507,6 @@ export function buildSeparatedHomeworkTrackingLists(params: {
   };
 }
 
-export function getHomeworkTrackingItemsByMode(
-  params: Parameters<typeof buildSeparatedHomeworkTrackingLists>[0],
-  mode: HomeworkTrackingMode
-): PendingFollowUp[] {
-  const { normalFollowUps, onlineFollowUps } = buildSeparatedHomeworkTrackingLists(params);
-  return mode === 'online' ? onlineFollowUps : normalFollowUps;
-}
-
 // Abdo (2026-12-10): homework follow-up list hides assignments older
 // than 8 days (display only — data is never deleted/deactivated).
 // Exactly 8 days old stays visible; missing/invalid createdAt stays

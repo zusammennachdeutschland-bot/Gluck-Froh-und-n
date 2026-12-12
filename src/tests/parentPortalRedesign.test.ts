@@ -750,7 +750,21 @@ check('P0: publisher is event-triggered (no timer, no mount publish) — 14 trig
   assert.ok(!hook.includes('setInterval'), 'hook must not run on a timer');
   assert.ok(hook.includes('PORTAL_REPUBLISH_EVENT'), 'hook must listen for the republish event');
   assert.ok(hook.includes("window.addEventListener(PORTAL_REPUBLISH_EVENT"), 'hook must subscribe to the event');
-  const ctx = read('src/context/AppContext.tsx');
+  // Since the AppContext split, the trigger sites live in the domain impls
+  // (requestPortalRepublish is a module import from portalPublishEvents,
+  // called bare in the impls); count over the split code as one source.
+  const ctx = [
+    'src/context/AppContext.tsx',
+    'src/context/domains/core.ts',
+    'src/context/domains/lessons.ts',
+    'src/context/domains/finance.ts',
+    'src/context/domains/sync.ts',
+    'src/context/domains/grain.ts',
+    'src/context/domains/portal.ts',
+    'src/context/domains/financeMath.ts',
+    'src/context/domains/shared.ts',
+    'src/context/domains/ctx.ts',
+  ].map((f) => read(f)).join('\n');
   // Thirteen trigger sites (2026-12-04 portal auto-update — was exactly two,
   // save + cancel, before that): the payments setter (covers every payment
   // mutation), updateStudent, moveStudent, moveStudentsBulk, updateGroup,
@@ -778,39 +792,62 @@ function fnBody(src: string, startMarker: string): string {
 }
 
 check('P0-AUTO-1: payments setter is the central payment trigger; startup opts out', () => {
-  const ctx = read('src/context/AppContext.tsx');
-  const setter = fnBody(ctx, 'const updateFullPaymentsStorage = useCallback');
+  // The setter impl lives in the finance domain now; slice its body there.
+  const financeSrc = read('src/context/domains/finance.ts');
+  const start = financeSrc.indexOf('updateFullPaymentsStorageImpl(');
+  const end = financeSrc.indexOf('export function', start + 10);
+  const setter = financeSrc.slice(start, end);
   assert.ok(setter.includes('opts?: { skipPortalRepublish?: boolean }'), 'setter takes the opt-out flag');
   assert.ok(setter.includes('if (!opts?.skipPortalRepublish)'), 'setter fires the event unless opted out');
   assert.ok(setter.includes('requestPortalRepublish()'), 'setter dispatches the republish event');
   // The one-time startup reconciliation is the ONLY load-time caller — it
   // must opt out, or the hook's first pass (empty hash map) would
   // republish every tokened student on every app start (P0 2026-11-30).
-  assert.equal(ctx.split('skipPortalRepublish: true').length - 1, 1, 'exactly one opt-out: the startup reconciliation');
-  assert.ok(ctx.includes('Startup reconciliation: opt OUT of the portal republish'), 'opt-out is documented at the call site');
+  const combined = [
+    'src/context/AppContext.tsx',
+    'src/context/domains/core.ts',
+    'src/context/domains/lessons.ts',
+    'src/context/domains/finance.ts',
+    'src/context/domains/sync.ts',
+    'src/context/domains/grain.ts',
+    'src/context/domains/portal.ts',
+    'src/context/domains/financeMath.ts',
+    'src/context/domains/shared.ts',
+    'src/context/domains/ctx.ts',
+  ].map((f) => read(f)).join('\n');
+  assert.equal(combined.split('skipPortalRepublish: true').length - 1, 1, 'exactly one opt-out: the startup reconciliation');
+  assert.ok(combined.includes('Startup reconciliation: opt OUT of the portal republish'), 'opt-out is documented at the call site');
 });
 
 check('P0-AUTO-2: every lesson/student/group mutation function triggers a republish', () => {
-  const ctx = read('src/context/AppContext.tsx');
+  // The mutation impls live in the lessons domain now; slice each impl body
+  // there (the AppContext wrappers are one-line delegations).
+  const lessonsSrc = read('src/context/domains/lessons.ts');
+  const implBody = (name: string): string => {
+    const start = lessonsSrc.indexOf(`export function ${name}Impl(`);
+    assert.ok(start >= 0, `${name} impl must exist`);
+    const end = lessonsSrc.indexOf('export function', start + 10);
+    return lessonsSrc.slice(start, end);
+  };
   const sites = [
-    'const updateStudent = useCallback',
-    'const moveStudent = useCallback',
-    'const moveStudentsBulk = useCallback',
-    'const updateGroup = useCallback',
-    'const addLesson = useCallback',
-    'const updateLesson = useCallback',
-    'const deleteLesson = useCallback',
-    'const deleteFutureGroupLessons = useCallback',
-    'const deleteAllGroupLessons = useCallback',
-    'const saveLessonReport = useCallback',
-    'const cancelLesson = useCallback'
+    'updateStudent',
+    'moveStudent',
+    'moveStudentsBulk',
+    'updateGroup',
+    'addLesson',
+    'updateLesson',
+    'deleteLesson',
+    'deleteFutureGroupLessons',
+    'deleteAllGroupLessons',
+    'saveLessonReport',
+    'cancelLesson'
   ];
-  for (const marker of sites) {
-    const body = fnBody(ctx, marker);
-    assert.equal(body.split('requestPortalRepublish()').length - 1, 1, `${marker} must trigger exactly once`);
+  for (const name of sites) {
+    const body = implBody(name);
+    assert.equal(body.split('requestPortalRepublish()').length - 1, 1, `${name} must trigger exactly once`);
   }
   // addLesson fires only when a lesson was actually created.
-  const addLesson = fnBody(ctx, 'const addLesson = useCallback');
+  const addLesson = implBody('addLesson');
   assert.ok(addLesson.includes('if (createdLessons.length > 0) requestPortalRepublish()'), 'addLesson triggers only on a real creation');
 });
 
@@ -823,7 +860,20 @@ check('P0-AUTO-3: a pass that hits the quota cooldown arms a retry instead of dr
 });
 
 check('P0-AUTO-4: mutation paths trigger through the event only — never publish directly', () => {
-  const ctx = read('src/context/AppContext.tsx');
+  // Since the AppContext split, the mutation paths are the domain impls;
+  // check the split code as one combined source.
+  const ctx = [
+    'src/context/AppContext.tsx',
+    'src/context/domains/core.ts',
+    'src/context/domains/lessons.ts',
+    'src/context/domains/finance.ts',
+    'src/context/domains/sync.ts',
+    'src/context/domains/grain.ts',
+    'src/context/domains/portal.ts',
+    'src/context/domains/financeMath.ts',
+    'src/context/domains/shared.ts',
+    'src/context/domains/ctx.ts',
+  ].map((f) => read(f)).join('\n');
   assert.ok(!ctx.includes('publishParentPortalSnapshot('), 'AppContext must never call the publisher directly');
   assert.ok(!ctx.includes('publishParentPortalSnapshotForStudentNow'), 'no direct per-student publish from mutation paths');
 });

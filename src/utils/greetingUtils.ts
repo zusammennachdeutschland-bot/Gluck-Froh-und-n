@@ -16,17 +16,6 @@ export function getCairoHour(): number {
   return new Date().getHours();
 }
 
-export function isMorningTime(): boolean {
-  return getCairoHour() < 12;
-}
-
-export function isEveningTime(): boolean {
-  return getCairoHour() >= 17;
-}
-
-/**
- * Returns appropriate greeting string for the current time of day in the specified language
- */
 export function getTimeBasedGreeting(
   lang: 'ar' | 'en' | 'de' = 'ar',
   options: {

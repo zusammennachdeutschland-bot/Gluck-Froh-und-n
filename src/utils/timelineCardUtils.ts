@@ -1,12 +1,12 @@
 import { Group, Lesson, Student } from '../types';
 import { isStudentMatchingLessonWeek } from './scheduleUtils';
 import {
-  buildWhatsAppUrl,
   cleanPhoneNumberForTel,
   cleanWhatsAppUsername,
   formatWhatsAppPhone,
   isWhatsAppUsername,
 } from './phoneUtils';
+import { buildWhatsAppUrl } from './whatsappSend';
 
 export interface ResolvedOfflineLocation {
   displayLocation: string;
@@ -68,17 +68,6 @@ export const hasUsableTelPhone = (phone?: string | null): boolean => {
   const clean = cleanPhoneNumberForTel(phone);
   const digits = clean.replace(/\D/g, '');
   return digits.length >= 6;
-};
-
-export const hasUsableWhatsAppContact = (contact?: string | null): boolean => {
-  if (!isMeaningfulValue(contact)) return false;
-  const raw = String(contact).trim();
-  if (isWhatsAppUsername(raw)) {
-    const clean = cleanWhatsAppUsername(raw);
-    return /^[a-zA-Z0-9._]{2,}$/.test(clean) && /[a-zA-Z]/.test(clean);
-  }
-  const cleanPhone = formatWhatsAppPhone(raw);
-  return /^\d{7,15}$/.test(cleanPhone);
 };
 
 export const resolveTargetGroupForLesson = (
@@ -277,10 +266,6 @@ const resolveParentWhatsAppDirectTarget = (
   }
 
   return null;
-};
-
-export const hasStudentValidParentWhatsApp = (student: Partial<Student>): boolean => {
-  return resolveParentWhatsAppDirectTarget(student, null) !== null;
 };
 
 export const resolveLessonCommunicationTargets = (params: {

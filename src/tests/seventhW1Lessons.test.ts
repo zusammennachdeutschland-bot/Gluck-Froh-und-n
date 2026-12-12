@@ -138,7 +138,8 @@ check('S7-3 reset clears morning + report sent markers for queue students only',
 // S7-5 delete paid/completed: block/warn in modal + guard in context (non-destructive)
 check('S7-5 paid/completed lesson delete is blocked with warning, money untouched', () => {
   assert.ok(deleteModal.includes('isPaidOrCompleted'), 'modal gates paid/completed');
-  assert.ok(appContext.includes('S7-5'), 'context guard documented');
+  // The S7-5 guard comments live in the lessons domain now (deleteLesson impl).
+  assert.ok(read('../context/domains/lessons.ts').includes('S7-5'), 'context guard documented');
 });
 
 console.log(`\nseventhW1Lessons: ${passed} checks passed`);

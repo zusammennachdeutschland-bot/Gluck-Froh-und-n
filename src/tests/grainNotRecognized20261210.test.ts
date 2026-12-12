@@ -14,7 +14,10 @@ const picker = read('src/components/GrainTitlePicker.tsx');
 const library = read('src/components/GrainRecordingsLibraryView.tsx');
 const matcher = read('src/components/GrainLessonMatcherPanel.tsx');
 const modal = read('src/components/LessonControlModal.tsx');
-const svc = read('src/services/grainService.ts');
+// Since the Grain split (2026-12-11), the implementation lives in
+// src/services/grain/*.ts with grainService.ts as a facade; check the split
+// code as one combined source.
+const svc = ['src/services/grainService.ts', 'src/services/grain/types.ts', 'src/services/grain/storage.ts', 'src/services/grain/api.ts', 'src/services/grain/library.ts', 'src/services/grain/matching.ts', 'src/services/grain/aiNotes.ts'].map((f) => read(f)).join('\n');
 
 // 2026-12-11 rebuild: NO title auto-apply at all — nothing from Grain is
 // ever written into the report without Abdo's tap on the lecture-option
@@ -66,12 +69,12 @@ assert.ok(modal.includes("detectMeetingLinkPlatform(canonicalZoomStatus.url) ===
 console.log('grainNotRecognized20261210 PASS');
 
 // Direct WhatsApp share to parent chat, share sheet only as fallback.
-import { whatsappDirectPhone } from '../utils/reportCardShare.js';
+import { whatsappDirectPhone } from '../utils/whatsappSend.js';
 assert.equal(whatsappDirectPhone('01012345678'), '201012345678');
 assert.equal(whatsappDirectPhone('@username'), '');
 assert.equal(whatsappDirectPhone(''), '');
 const share = read('src/utils/reportCardShare.ts');
-assert.ok(share.includes('WhatsAppDirectShare.shareImageToChat'), 'direct WhatsApp intent tried first');
+assert.ok(share.includes('shareImageToWhatsAppChat'), 'direct WhatsApp intent tried first');
 assert.ok(share.includes('falling back to share sheet'), 'share sheet only as fallback');
 const plugin = read('android/app/src/main/java/com/glueck/app/WhatsAppDirectSharePlugin.java');
 assert.ok(plugin.includes('com.whatsapp.w4b') && plugin.includes('@s.whatsapp.net'), 'w4b first + jid extra');

@@ -235,7 +235,22 @@ check('R1-5: paid/exempted records are never matched', () => {
 });
 
 // ------------------------------------------------------- wiring checks
-const appContext = read('src/context/AppContext.tsx');
+// Since the AppContext split (2026-12-11), the provider code lives in
+// src/context/domains/*.ts with AppContext.tsx as a thin composition root.
+// These pins check the split code as one combined source, so a pin keeps
+// working whichever domain file now holds the mechanism.
+const appContext = [
+  'src/context/AppContext.tsx',
+  'src/context/domains/core.ts',
+  'src/context/domains/lessons.ts',
+  'src/context/domains/finance.ts',
+  'src/context/domains/sync.ts',
+  'src/context/domains/grain.ts',
+  'src/context/domains/portal.ts',
+  'src/context/domains/financeMath.ts',
+  'src/context/domains/shared.ts',
+  'src/context/domains/ctx.ts',
+].map((f) => read(f)).join('\n');
 const typesSrc = read('src/types/index.ts');
 const mergeSrc = read('src/services/sync/mergeEngine.ts');
 
@@ -245,7 +260,7 @@ check('wiring H9: 0-amount records can never be marked paid (quick toggle + stud
 });
 
 check('wiring H10: cycle income is reconciled to ONE transaction at the record total', () => {
-  assert.ok(appContext.includes('linkedTxs.slice(1).forEach(tx => deleteFinanceTransaction(tx.id))'), 'extra linked txs deleted');
+  assert.ok(appContext.includes('linkedTxs.slice(1).forEach(tx => ctx.deleteFinanceTransaction(tx.id))'), 'extra linked txs deleted');
   assert.ok(appContext.includes("if (p.status === 'paid' && data.amountPaid <= (p.amountPaid || 0))"), 'already-paid re-mark is a no-op');
 });
 
@@ -298,7 +313,7 @@ check('wiring M21: session numbering anchors on the latest lesson, not the count
 
 check('wiring M27: payment writes chain after lesson writes with retry', () => {
   assert.ok(appContext.includes('runCancelPaymentReversals'), 'cancel reversal chained with retry');
-  assert.ok(appContext.includes('.catch(() => updateFullPaymentsStorage(paymentUpdater))'), 'save payment write retried');
+  assert.ok(appContext.includes('.catch(() => ctx.updateFullPaymentsStorage(paymentUpdater))'), 'save payment write retried');
 });
 
 check('wiring M25: markCyclePaymentNotYet updates the existing record in place', () => {

@@ -81,6 +81,7 @@ import type {
 } from '../shared/parentPortalTypes';
 import { portalStudentDisplayName } from '../shared/parentPortalTypes';
 import { isGrainHostUrl, isRecordingHostUrl } from '../shared/recordingMirrors';
+import { TEACHER_WHATSAPP_URL } from '../utils/whatsappSend';
 
 type PortalLang = 'ar' | 'de' | 'en';
 type PortalState =
@@ -364,8 +365,6 @@ export function savePortalDesign(next: string): void {
     // Ignore storage failures — the page still works for this visit.
   }
 }
-const TEACHER_WHATSAPP_URL = 'https://wa.me/201156435802';
-
 /** Standalone Herr Abdul-rahman course portal — opened in the browser, never embedded. */
 const COURSE_PORTAL_URL = 'https://herr-abdul-rahman.vercel.app';
 

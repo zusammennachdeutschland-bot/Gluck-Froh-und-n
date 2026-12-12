@@ -10,7 +10,8 @@ import { storage } from '../services/storageService';
 import { 
   CheckCircle2, Clock, PlayCircle, ChevronRight, ChevronDown, ChevronUp, AlertCircle, XCircle, X, Video, MapPin, Users, Check, MessageCircle, Phone, User, Send
 } from 'lucide-react';
-import { buildWhatsAppUrl, resolveStudentWhatsAppContact, cleanPhoneNumberForTel, formatWhatsAppPhone } from '../utils/phoneUtils';
+import { resolveStudentWhatsAppContact, cleanPhoneNumberForTel, formatWhatsAppPhone } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, openWhatsAppUrl } from '../utils/whatsappSend';
 import { motion, AnimatePresence } from 'motion/react';
 import { GroupProfileModal } from './GroupProfileModal';
 import { SelectParentCallModal } from './SelectParentCallModal';
@@ -363,7 +364,7 @@ export const TodaysProgressTimeline: React.FC = () => {
 
     if (effectiveStudents.length > 1) {
       if (targetGroup?.whatsAppGroupLink?.trim()) {
-        window.open(targetGroup.whatsAppGroupLink.trim(), '_blank');
+        openWhatsAppUrl(targetGroup.whatsAppGroupLink.trim());
       } else {
         setSelectParentModalData({
           isOpen: true,
@@ -379,7 +380,7 @@ export const TodaysProgressTimeline: React.FC = () => {
       if (rawPhone && formatWhatsAppPhone(rawPhone)) {
         const url = buildWhatsAppUrl(rawPhone);
         if (url && url !== 'https://wa.me/') {
-          window.open(url, '_blank');
+          openWhatsAppUrl(url);
         }
       } else {
         setSelectParentModalData({
@@ -408,7 +409,7 @@ export const TodaysProgressTimeline: React.FC = () => {
       if (rawPhone && formatWhatsAppPhone(rawPhone)) {
         const url = buildWhatsAppUrl(rawPhone);
         if (url && url !== 'https://wa.me/') {
-          window.open(url, '_blank');
+          openWhatsAppUrl(url);
         }
       }
       return;

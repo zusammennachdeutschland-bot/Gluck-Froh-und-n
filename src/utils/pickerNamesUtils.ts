@@ -1,6 +1,5 @@
 export const PICKER_CANONICAL_KEY = 'glueck_picker_custom_names';
 export const PICKER_LEGACY_KEY = 'dl_picker_names';
-export const PICKER_NAMES_CLEARED_SENTINEL = '__gluck_cleared__';
 
 function parsePickerNamesRaw(raw: string | null): string[] | null {
   if (raw === null || raw === undefined) return null;

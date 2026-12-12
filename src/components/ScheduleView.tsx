@@ -9,7 +9,8 @@ import {
   Video, MapPin, CheckCircle2, AlertTriangle, Trash2, ArrowLeftRight, 
   Download, X, Check, Zap, RefreshCw, Play, Send, BookOpen, Plus, Repeat, MessageCircle, Phone, Flame
 } from 'lucide-react';
-import { buildWhatsAppUrl, resolveStudentWhatsAppContact, cleanPhoneNumberForTel } from '../utils/phoneUtils';
+import { resolveStudentWhatsAppContact, cleanPhoneNumberForTel } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, openWhatsAppPicker, openWhatsAppUrl, sendWhatsAppToPhone } from '../utils/whatsappSend';
 import { StartLessonNowModal } from './StartLessonNowModal';
 import { LessonReminderModal } from './LessonReminderModal';
 import { ExportMonthlyCalendarModal } from './ExportMonthlyCalendarModal';
@@ -502,7 +503,7 @@ export const ScheduleView: React.FC = () => {
 
     if (effectiveStudents.length > 1) {
       if (targetGroup?.whatsAppGroupLink?.trim()) {
-        window.open(targetGroup.whatsAppGroupLink.trim(), '_blank');
+        openWhatsAppUrl(targetGroup.whatsAppGroupLink.trim());
       } else {
         setSelectParentModalData({
           isOpen: true,
@@ -516,12 +517,12 @@ export const ScheduleView: React.FC = () => {
       const contact = resolveStudentWhatsAppContact(st);
       const rawPhone = contact.cleanForUrl || st.parentPhone || st.studentPhone;
       if (rawPhone) {
-        window.open(buildWhatsAppUrl(rawPhone), '_blank');
+        sendWhatsAppToPhone(rawPhone);
       } else {
-        window.open('https://wa.me/', '_blank');
+        openWhatsAppPicker();
       }
     } else {
-      window.open('https://wa.me/', '_blank');
+      openWhatsAppPicker();
     }
   };
 
