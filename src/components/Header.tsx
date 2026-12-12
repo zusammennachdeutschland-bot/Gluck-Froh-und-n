@@ -237,11 +237,11 @@ export const Header: React.FC = () => {
     const deName = name ? `, ${name}!` : '';
 
     if (hour < 12) {
-      return _t(`صباح الخير${arName} 👋`, `Good Morning${enName} 👋`, `Guten Morgen${deName} 👋`);
+      return _t(`صباح الخير${arName} 👋 ✨`, `Good Morning${enName} 👋 ✨`, `Guten Morgen${deName} 👋 ✨`);
     } else if (hour < 17) {
-      return _t(`مساء الخير${arName} 👋`, `Good Afternoon${enName} 👋`, `Guten Tag${deName} 👋`);
+      return _t(`مساء الخير${arName} 👋 ✨`, `Good Afternoon${enName} 👋 ✨`, `Guten Tag${deName} 👋 ✨`);
     } else {
-      return _t(`مساء الخير${arName} 👋`, `Good Evening${enName} 👋`, `Guten Abend${deName} 👋`);
+      return _t(`مساء الخير${arName} 👋 ✨`, `Good Evening${enName} 👋 ✨`, `Guten Abend${deName} 👋 ✨`);
     }
   }, [_t, teacherFirstName]);
 
