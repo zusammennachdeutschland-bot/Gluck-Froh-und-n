@@ -46,5 +46,6 @@ jobs:
             gh release create ota-latest --title "OTA latest (live update)" --notes '{}' --prerelease
           fi
           gh release upload ota-latest dist/ota/bundle.zip --clobber
+          gh release upload ota-latest dist/ota/manifest.json --clobber
           gh release edit ota-latest --notes-file dist/ota/manifest.json
           echo "OTA published: $(cat dist/ota/manifest.json)"
