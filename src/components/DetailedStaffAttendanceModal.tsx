@@ -16,6 +16,7 @@ import {
   SYSTEM_STAGES
 } from '../utils/staffAttendanceUtils';
 import { escapeHtml } from '../utils/securityUtils';
+import { sendWhatsAppText } from '../utils/whatsappSend';
 import { useApp } from '../context/AppContext';
 
 interface DetailedStaffAttendanceModalProps {
@@ -215,8 +216,7 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
     lines.push(`---------------------------------`);
     lines.push(`رئيس القسم: ${schoolSettings.hodName || 'رئيس القسم'}`);
 
-    const text = encodeURIComponent(lines.join('\n'));
-    window.open(`https://wa.me/?text=${text}`, '_blank');
+    sendWhatsAppText(lines.join('\n'));
   };
 
   if (!isOpen) return null;

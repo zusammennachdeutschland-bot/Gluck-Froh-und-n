@@ -73,8 +73,10 @@ check('S8-60 zero advance blocked in UI and AppContext', () => {
   assert.ok(src.includes('if (!(advanceCustomAmount > 0)) return;'));
   assert.ok(src.includes('!(advanceCustomAmount > 0)}'));
   assert.ok(!src.includes('advanceCustomAmount < 0'));
-  const ctx = read('src/context/AppContext.tsx');
-  assert.ok(ctx.includes('if (!(Number(data.amount) > 0)) return;'));
+  // The advance-payment guard lives in the finance domain now (AppContext
+  // keeps a thin wrapper over the impl); the check is unchanged.
+  const financeSrc = read('src/context/domains/finance.ts');
+  assert.ok(financeSrc.includes('if (!(Number(data.amount) > 0)) return;'));
 });
 
 // --- S8-59: prepaid coverage is time-gated ----------------------------

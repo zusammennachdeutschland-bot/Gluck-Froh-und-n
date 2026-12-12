@@ -118,296 +118,41 @@ import { loadZoomUiMeta, sanitizeZoomRecordForStorage, persistZoomWorkspaceDurab
 import { isMeetGroup } from '../utils/groupPlatformUtils';
 import { DEFAULT_ZOOM_TIMEZONE, reconcileGroupWeeklySessions, resolveActiveMeetingLinkForLesson } from '../services/zoomSessionStandardizer';
 
-export const DEFAULT_BOTTOM_NAV_ORDER = [
-  'home',
-  'schedule',
-  'students',
-  'grainRecordings',
-  'lernstudio',
-  'parentPortal',
-  'payments',
-  'hod',
-  'history',
-  'reports',
-  'certificates',
-  'freeTime',
-  'schoolSchedule',
-  'settings'
-];
+import type { AppCtx } from './domains/ctx';
+import { _tImpl, activeCertificatesImpl, activeNotificationsImpl, activeSchoolNotesImpl, activeTodosImpl, addAppNotificationImpl, addCertificateImpl, addCertificatesBulkImpl, addInspirationMessageImpl, addSchoolNoteImpl, addTodoImpl, bumpSettingsTimestampImpl, cancelAllPendingScheduledNotificationsImpl, cancelSingleScheduledNotificationImpl, checkAndTriggerInspirationReminderImpl, clearAllNotificationsImpl, deleteCertificateImpl, deleteInspirationMessageImpl, deleteSchoolNoteImpl, deleteTodoImpl, dismissInspirationCardImpl, dismissLessonAlarmImpl, dismissLessonFromDashboardImpl, effectL11870Impl, effectL11901Impl, effectL1353Impl, effectL1398Impl, effectL1401Impl, effectL2248Impl, effectL2253Impl, effectL2258Impl, effectL2263Impl, effectL2877Impl, effectL3008Impl, effectL3080Impl, effectL3274Impl, effectL3291Impl, effectL3440Impl, effectL3445Impl, effectL3450Impl, effectL3579Impl, effectL3592Impl, effectL3597Impl, effectL943Impl, getNotesForClassImpl, getNotesForLessonImpl, getNotesForStudentImpl, markAllNotificationsReadImpl, markNotificationReadImpl, rebuildNotificationSchedulesImpl, refreshPendingScheduledNotificationsImpl, reportTImpl, resetBottomNavOrderImpl, restoreDefaultInspirationMessagesImpl, setAccentColorImpl, setActiveTabImpl, setAutoBackupPrefsImpl, setBottomNavOrderImpl, setLanguageImpl, setReportLanguageImpl, setShowAbsentNamesInGroupReportImpl, setSidebarNavOrderImpl, setThemeImpl, snoozeLessonAlarmImpl, tImpl, toggleFavoriteInspirationMessageImpl, toggleThemeImpl, toggleTodoImpl, triggerLessonAlarmImpl, triggerToastImpl, updateCertificateImpl, updateInspirationMessageImpl, updateInspirationSettingsImpl, updateNotificationSettingsImpl, updateProfileImpl, updateSchoolNoteImpl, updateStudentCertificateNameImpl, updateStudentCertificateNamesBulkImpl, updateTodoImpl } from './domains/core';
+import { activeGroupsImpl, activeLernstudioSetsImpl, activeLessonsImpl, activeStudentsImpl, addGroupImpl, addLessonImpl, addQuickLessonImpl, addStudentImpl, archiveGroupImpl, archiveStudentImpl, cancelActiveLessonTimerImpl, cancelLessonImpl, cascadeDeleteGroupImpl, cleanupDeletedStudentDataImpl, cleanupInvalidBiweeklyAutoLessonsImpl, clearRecentlyDeletedImpl, closeLessonControlImpl, convertQuickLessonToStudentImpl, deleteAllGroupLessonsImpl, deleteFutureGroupLessonsImpl, deleteGroupImpl, deleteLernstudioSetImpl, deleteLessonImpl, deleteStudentDocumentImpl, deleteStudentImpl, deleteStudentsBulkImpl, deleteStudentsByGroupImpl, duplicateGroupImpl, effectL11560Impl, effectL11725Impl, effectL1554Impl, effectL1733Impl, effectL1746Impl, effectL1967Impl, effectL1990Impl, effectL2773Impl, effectL3025Impl, effectL3355Impl, effectL3365Impl, effectL3670Impl, effectL7132Impl, endActiveLessonTimerImpl, enrichedStudentsImpl, executeSmartLessonCleanupImpl, filterActiveLessonsImpl, generateGroupScheduleLessonsImpl, getFullLessonsSnapshotImpl, getHistoricalLessonsImpl, initialLessonDeduplicationImpl, isPaidOrCompletedLessonImpl, moveStudentImpl, moveStudentsBulkImpl, openLessonControlImpl, pauseActiveLessonTimerImpl, permanentlyDeleteItemImpl, previewInvalidBiweeklyAutoLessonsImpl, purgeOrphanedRecordsImpl, refreshCalendarAndDashboardImpl, restoreItemImpl, resumeActiveLessonTimerImpl, saveLernstudioSetImpl, saveLessonReportImpl, setLessonSessionNumberAnchorImpl, setRecentlyDeletedStateImpl, startActiveLessonTimerImpl, updateFullLessonsStorageImpl, updateFullStudentsStorageImpl, updateGroupImpl, updateLessonImpl, updateStudentImpl, uploadStudentDocumentImpl } from './domains/lessons';
+import { activeFinanceAccountsImpl, activeFinanceCategoriesImpl, activeFinanceInstallmentsImpl, activeFinanceNotificationsImpl, activeFinanceRecurringImpl, activeFinanceTransactionsImpl, activePaymentsImpl, addFinanceAccountImpl, addFinanceCategoryImpl, addFinanceInstallmentImpl, addFinanceNotificationImpl, addFinanceRecurringImpl, addFinanceTransactionImpl, addPaymentRecordImpl, deleteFinanceAccountImpl, deleteFinanceCategoryImpl, deleteFinanceInstallmentImpl, deleteFinanceNotificationImpl, deleteFinanceRecurringImpl, deleteFinanceTransactionImpl, effectL2383Impl, effectL2387Impl, effectL2391Impl, effectL2395Impl, effectL2399Impl, effectL2404Impl, effectL2429Impl, effectL2690Impl, effectL3399Impl, exemptCyclePaymentImpl, exemptSingleLessonImpl, filterActivePaymentsImpl, getHistoricalPaymentsImpl, initialPaymentDeduplicationImpl, markAllFinanceNotificationsAsReadImpl, markCyclePaymentNotYetImpl, markCyclePaymentPaidImpl, markFinanceNotificationAsReadImpl, recordAdvancePaymentImpl, recordPaymentImpl, registerFinanceActivityImpl, reverseRecordIncomeTransactionsImpl, toggleQuickPaymentStatusImpl, toggleStudentPaymentStatusImpl, updateFinanceAccountImpl, updateFinanceCategoryImpl, updateFinanceInstallmentImpl, updateFinanceNotificationImpl, updateFinanceRecurringImpl, updateFinanceTransactionImpl, updateFullPaymentsStorageImpl, updateLessonPaymentStatusImpl, updateStudentPaymentPlanImpl } from './domains/finance';
+import { applyCascadePurgeTombstonesToAppStateImpl, bumpExternalDataVersionImpl, bumpSyncRevisionImpl, clearAllDataImpl, clearSyncHistoryImpl, effectL1011Impl, effectL11223Impl, effectL1152Impl, effectL1161Impl, effectL12612Impl, effectL1272Impl, effectL2334Impl, effectL3122Impl, effectL3345Impl, effectL3350Impl, effectL3360Impl, effectL3435Impl, effectL994Impl, exportBackupFileImpl, forceSyncPeerImpl, getPendingOutboxImpl, getSyncHistoryImpl, importBackupFileImpl, performBackupImpl, rediscoverPeersImpl, regeneratePinImpl, setAutoSyncEnabledImpl, startHostingImpl, syncAllPeersImpl, syncDataSourceImpl, teacherSettingsRecordImpl, triggerSyncImpl, unpairPeerImpl, verifyBackupIntegrityImpl, wrapDeletionImpl, wrapMutationImpl } from './domains/sync';
+import { activeGrainRecordingMatchesImpl, activeGroupWeeklySessionsImpl, activeZoomMeetingHistoryImpl, activeZoomMeetingRecordsImpl, applyZoomWorkspaceSnapshotImpl, effectL2445Impl, effectL2458Impl, effectL2471Impl, effectL2483Impl, effectL2630Impl, effectL3137Impl, reconcileGroupSessionsStateImpl, triggerAutoZoomSyncImpl, triggerBackgroundGrainFetchImpl } from './domains/grain';
+import { applyIncomingMirrorProviderImpl } from './domains/portal';
+import { DEFAULT_BOTTOM_NAV_ORDER } from './domains/core';
+import { DEFAULT_FINANCE_ACCOUNT } from './domains/finance';
+import type { ImportBackupOptions } from './domains/sync';
+import { MAX_STUDENT_DOCUMENT_BYTES } from './domains/lessons';
+import { readAutoBackupPrefsFromStorage } from './domains/sync';
 
-// ---------------------------------------------------------------------------
-// F-P1-4 / F-P1-5 — payment-record amount helpers (pure; unit-tested in
-// src/tests/cyclePaymentFixes.test.ts). A payment record is 'paid' ONLY when
-// nothing remains due: any positive amount paid against a positive remaining
-// balance is 'partial', never 'paid'. Marking one lesson of a cycle paid
-// must therefore leave the cycle partial with the rest still due.
-// ---------------------------------------------------------------------------
+// Re-exports: the pure helpers moved to domain modules keep their
+// original import path (src/context/AppContext) for existing callers.
+export { DEFAULT_BOTTOM_NAV_ORDER } from './domains/core';
+export {
+  computePaymentRemainingBalance,
+  derivePaymentRecordStatus,
+  applyLessonPaymentToRecord,
+  removeLessonPaymentFromRecord,
+  findAlreadyBilledPaymentRecord,
+  planIncomeReversal,
+  resolveGroupUpdatePrice,
+  deriveGroupLessonPaymentStatus,
+  applyCycleExemptionToLesson,
+} from './domains/financeMath';
+export type { IncomeReversalAction } from './domains/financeMath';
+export type { ImportBackupOptions } from './domains/sync';
+export {
+  readAutoBackupPrefsFromStorage,
+  writeAutoBackupPrefsToStorage,
+} from './domains/sync';
 
-const round2 = (v: number): number => Math.round((Number(v) || 0) * 100) / 100;
-
-/** Remaining balance of a payment record, never below zero. */
-export const computePaymentRemainingBalance = (amountDue: number, amountPaid: number, discountAmount?: number): number =>
-  Math.max(0, round2((Number(amountDue) || 0) - (Number(amountPaid) || 0) - (Number(discountAmount) || 0)));
-
-/** Derive a payment record's status from its amounts — never from the status a caller asked for. */
-export const derivePaymentRecordStatus = (amountPaid: number, amountDue: number, discountAmount?: number): PaymentStatus => {
-  const paid = round2(amountPaid);
-  const remaining = computePaymentRemainingBalance(amountDue, paid, discountAmount);
-  // F10 (fourth-pass 2026-12-07): a record with no money moved, no price
-  // and no discount is NOT paid — it is a fee-not-set record. The old
-  // `remaining <= 0` rule returned 'paid' for the 0/0/0 case, so cancelling
-  // one lesson of a 0-due multi-lesson record flipped it to paid 0/0 and
-  // the surviving lesson could never be billed again. A discount that
-  // settles the due (discount > 0) still counts as an explicit exemption.
-  if (remaining <= 0) {
-    if (paid === 0 && (Number(amountDue) || 0) === 0 && (Number(discountAmount) || 0) === 0) return 'pending';
-    return 'paid';
-  }
-  if (paid > 0) return 'partial';
-  return 'pending';
-};
-
-/**
- * F-P1-4: apply one lesson's payment to a record that may already cover
- * other lessons of the same cycle. The lesson's previous contribution is
- * swapped out for the new amount instead of being added on top, so paying
- * a second lesson accumulates (600 + 600 = 1200 of 2400) while re-saving
- * an already-paid lesson is a no-op and correcting the amount adjusts the
- * total instead of double-counting it.
- */
-export const applyLessonPaymentToRecord = (prevAmountPaid: number, prevLessonContribution: number, newLessonPayment: number): number =>
-  Math.max(0, round2(round2(prevAmountPaid) - round2(prevLessonContribution) + round2(newLessonPayment)));
-
-/** F-P1-5: take one lesson's contribution back out of a record's collected amount (un-pay / cancel). Never below zero. */
-export const removeLessonPaymentFromRecord = (prevAmountPaid: number, lessonContribution: number): number =>
-  Math.max(0, round2(round2(prevAmountPaid) - round2(lessonContribution)));
-
-/**
- * Push 17 — one lesson = one payment record. Find ANY existing payment
- * record for a student that already contains a lesson — even if already
- * 'paid' (the report-save open-cycle lookup only sees unpaid records, so
- * a settled cycle was invisible and every re-save minted a twin record).
- * Deleted records never count: a deleted record is not a billing. The
- * caller decides what to do with the hit — an 'exempted' record must be
- * left untouched, never re-billed.
- */
-export const findAlreadyBilledPaymentRecord = (
-  payments: Array<PaymentRecord | undefined | null>,
-  studentId: string,
-  lessonId: string
-): PaymentRecord | undefined =>
-  payments.find((p): p is PaymentRecord =>
-    !!p && !p.deleted && p.studentId === studentId &&
-    ((p.lessonIds || []).includes(lessonId) || p.lessonId === lessonId)
-  );
-
-export interface IncomeReversalAction {
-  id: string;
-  action: 'delete' | 'update';
-  /** New amount for an 'update' action (tx shrunk by the reversed remainder). */
-  amount?: number;
-}
-
-/**
- * N7 (review 2026-12-07): options for importBackupFile.
- * replaceLessonsAndPayments restores lessons/payments with the simple
- * restore's REPLACE semantics (the backup's collection IS the
- * collection) instead of the default merge (newer local records win).
- * Used by the automatic-snapshot restore, which otherwise could never
- * undo a bad edit made after the snapshot.
- */
-export interface ImportBackupOptions {
-  replaceLessonsAndPayments?: boolean;
-  /**
-   * F7 (fourth-pass review 2026-12-07): an explicit user-initiated file
-   * restore must apply the file's profile/theme/settings even when the
-   * file predates the last auto-backup — otherwise routing the Backup
-   * Center's simple restore through importBackupFile would silently
-   * drop the settings on every same-device export (the post-export
-   * performBackup() always stamps a NEWER last-backup time than the
-   * file's own timestamp). Auto-snapshot restores do NOT pass this: for
-   * them the timestamp gate keeps its merge meaning.
-   */
-  forceSettings?: boolean;
-}
-
-/**
- * F-P1-5: walk the income transactions linked to a payment record, newest
- * first, and consume the reversed amount: a transaction fully covered by
- * the reversal is deleted, a partly-covered one is shrunk by the rest.
- * Any amount with no linked transaction has no money to reverse.
- */
-export const planIncomeReversal = (
-  transactions: { id: string; amount: number }[],
-  amountToReverse: number
-): IncomeReversalAction[] => {
-  let remaining = round2(amountToReverse);
-  const actions: IncomeReversalAction[] = [];
-  if (remaining <= 0) return actions;
-  for (const tx of transactions) {
-    if (remaining <= 0) break;
-    const txAmount = round2(tx.amount);
-    if (txAmount <= 0) continue;
-    if (txAmount <= remaining) {
-      actions.push({ id: tx.id, action: 'delete' });
-      remaining = round2(remaining - txAmount);
-    } else {
-      actions.push({ id: tx.id, action: 'update', amount: round2(txAmount - remaining) });
-      remaining = 0;
-    }
-  }
-  return actions;
-};
-
-/**
- * P1-2 (re-review 2026-12-01): resolve the price a partial group update
- * stamps onto the stored group — NEVER invent one. A price-less group
- * stays price-less (0), so isGroupMissingPricing keeps flagging it and
- * Finance/portal never charge a number Abdo never set ("صفر وأنا أكتب
- * السعر بنفسي"). The per-lesson branch already fell back to 0; the
- * package branch fell back to 1200 via the nullish operator — the 9th
- * AppContext site the games5 patch missed because it only swept the
- * `|| 1200` forms. Any partial update (e.g. reactivating an archived
- * group, saving a WhatsApp link) used to stamp the invented 1200 into
- * stored data.
- * Pure: testable without a React/DOM harness.
- */
-export const resolveGroupUpdatePrice = (
-  isPerLesson: boolean,
-  updates: { pricePerSession?: number; monthlyPackagePrice?: number },
-  existingGroup: { pricePerSession?: number; monthlyPackagePrice?: number }
-): number =>
-  isPerLesson
-    ? (updates.pricePerSession ?? existingGroup.pricePerSession ?? updates.monthlyPackagePrice ?? existingGroup.monthlyPackagePrice ?? 0)
-    : (updates.monthlyPackagePrice ?? existingGroup.monthlyPackagePrice ?? 0);
-
-/**
- * F-P1-5(b): derive a group lesson's overall payment status from the
- * per-student entries that remain — never from the stale lesson-level
- * paymentStatus. Un-marking one student of a fully-paid group leaves
- * 'partial' (or 'pending' when nobody remains paid), never 'paid'.
- * Students with no entry count as unpaid.
- */
-export const deriveGroupLessonPaymentStatus = (
-  studentPayments: Record<string, { paymentStatus?: PaymentStatus; status?: PaymentStatus } | undefined>,
-  groupStudentIds: string[]
-): PaymentStatus => {
-  if (groupStudentIds.length === 0) return 'pending';
-  const paidCount = groupStudentIds.filter(id => {
-    const sp = studentPayments[id];
-    // S8-99: an exempted entry is settled — it must not keep the group
-    // lesson 'partial' forever.
-    return sp?.paymentStatus === 'paid' || sp?.status === 'paid'
-      || sp?.paymentStatus === 'exempted' || sp?.status === 'exempted';
-  }).length;
-  if (paidCount === groupStudentIds.length) return 'paid';
-  if (paidCount > 0) return 'partial';
-  return 'pending';
-};
-
-/**
- * N9-F1: exempt ONE student from ONE lesson of a cycle. Pure helper —
- * unit-tested in src/tests/ninthFFinance.test.ts. For a SHARED group
- * lesson (more than one active student in the group) only that student's
- * entries are exempted and the overall status is re-derived via
- * deriveGroupLessonPaymentStatus — the lesson-level amountDue/amountPaid
- * are NEVER zeroed, or every other student's fee is wiped with them
- * (S8-18 fixed exactly this spillover for exemptSingleLesson only).
- * A solo lesson (or a group with no other active student) is exempted
- * wholesale, as before.
- */
-export const applyCycleExemptionToLesson = (
-  lesson: Lesson,
-  studentId: string,
-  groupStudentIds: string[]
-): Lesson => {
-  const clearStudentEntry = (entries: Record<string, any> | undefined) => {
-    if (!entries || !studentId || !entries[studentId]) return entries;
-    return {
-      ...entries,
-      [studentId]: {
-        ...entries[studentId],
-        paymentStatus: 'exempted' as const,
-        amountPaid: 0,
-        amountDue: 0
-      }
-    };
-  };
-  const updatedStudentPayments = clearStudentEntry(lesson.studentPayments as any);
-  const updatedReportStudentPayments = clearStudentEntry(lesson.report?.studentPayments as any);
-  const anyReportEntryStillPaid = updatedReportStudentPayments
-    ? Object.values(updatedReportStudentPayments).some((sp: any) => sp?.paymentStatus === 'paid' || sp?.status === 'paid')
-    : false;
-  const reportTotalPaid = updatedReportStudentPayments
-    ? Object.values(updatedReportStudentPayments).reduce((sum: number, sp: any) => sum + (Number(sp?.amountPaid ?? sp?.amount ?? 0) || 0), 0)
-    : 0;
-  if (lesson.groupId && groupStudentIds.length > 1) {
-    return {
-      ...lesson,
-      paymentStatus: deriveGroupLessonPaymentStatus(updatedStudentPayments as any, groupStudentIds),
-      studentPayments: updatedStudentPayments,
-      report: lesson.report ? {
-        ...lesson.report,
-        paymentStatus: deriveGroupLessonPaymentStatus((updatedReportStudentPayments || {}) as any, groupStudentIds),
-        amountPaid: anyReportEntryStillPaid ? reportTotalPaid : 0,
-        studentPayments: updatedReportStudentPayments
-      } : undefined
-    } as Lesson;
-  }
-  return {
-    ...lesson,
-    paymentStatus: 'exempted' as PaymentStatus,
-    amountDue: 0,
-    amountPaid: 0,
-    studentPayments: updatedStudentPayments,
-    report: lesson.report ? {
-      ...lesson.report,
-      paymentStatus: anyReportEntryStillPaid ? lesson.report.paymentStatus : 'exempted',
-      amountPaid: anyReportEntryStillPaid ? reportTotalPaid : 0,
-      studentPayments: updatedReportStudentPayments
-    } : undefined
-  } as Lesson;
-};
-
-/**
- * F-P2-8: fields stripped from a lesson report when the lesson is
- * cancelled, so the cancelled lesson contributes nothing — no grades, no
- * per-student performance, no homework, no attendance, no per-student
- * payment entries. Teacher notes survive (they carry the cancel note) and
- * are set separately by the caller.
- */
-const CANCELLED_LESSON_REPORT_STRIP: Partial<LessonReport> = {
-  attendanceStatus: undefined,
-  studentAttendance: undefined,
-  homeworkStatus: 'not_completed',
-  homeworkTitle: undefined,
-  homeworkDescription: undefined,
-  quizScore: undefined,
-  examScore: undefined,
-  participationScore: undefined,
-  dictationScore: undefined,
-  arabicExamScore: undefined,
-  arabicPerformance: undefined,
-  arabicHomeworkOption: undefined,
-  arabicHomeworkRequired: undefined,
-  arabicPreviousHomework: undefined,
-  previousHomeworkDescription: undefined,
-  studentHomeworkDone: undefined,
-  studentDictationGrade: undefined,
-  studentExamGrade: undefined,
-  studentHomeworkGrade: undefined,
-  studentPerformance: undefined,
-  studentNotes: undefined,
-  scores: undefined,
-  studentScores: undefined,
-  onlineHomeworkAssignmentId: undefined,
-  onlineHomeworkShortId: undefined,
-  onlineHomeworkTitle: undefined,
-  studentPayments: undefined,
-  paymentStatus: 'pending'
-};
-
-interface AppContextType {
+export interface AppContextType {
   todos: TodoItem[];
   setTodos: React.Dispatch<React.SetStateAction<TodoItem[]>>;
   addTodo: (text: string, options?: { completed?: boolean; dueDate?: string; category?: string }) => TodoItem;
@@ -819,40 +564,19 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 // Module-level serialized storage sync queues to eliminate concurrent read-modify-write race conditions
-let lessonSyncQueue: Promise<void> = Promise.resolve();
-let paymentSyncQueue: Promise<void> = Promise.resolve();
-let studentSyncQueue: Promise<void> = Promise.resolve();
-
-// S11 (sixth pass): auto-backup schedule prefs live in four localStorage
-// keys (the mirror useAutomatedDailyBackup reads). Pure helpers so the
-// AppContext state initializer, the setter, and the inbound-settings
-// apply path all read/write the same keys the same way.
-export function readAutoBackupPrefsFromStorage(): AutoBackupPrefs {
-  try {
-    if (typeof window === 'undefined') return { ...DEFAULT_AUTO_BACKUP_PREFS };
-    return {
-      daily: localStorage.getItem('dl_auto_backup_daily') !== 'false',
-      weekly: localStorage.getItem('dl_auto_backup_weekly') !== 'false',
-      monthly: localStorage.getItem('dl_auto_backup_monthly') === 'true',
-      retention: Number(localStorage.getItem('dl_backup_retention')) || DEFAULT_AUTO_BACKUP_PREFS.retention
-    };
-  } catch {
-    return { ...DEFAULT_AUTO_BACKUP_PREFS };
-  }
-}
-
-export function writeAutoBackupPrefsToStorage(prefs: AutoBackupPrefs): void {
-  try {
-    if (typeof window === 'undefined') return;
-    localStorage.setItem('dl_auto_backup_daily', String(prefs.daily));
-    localStorage.setItem('dl_auto_backup_weekly', String(prefs.weekly));
-    localStorage.setItem('dl_auto_backup_monthly', String(prefs.monthly));
-    localStorage.setItem('dl_backup_retention', String(prefs.retention));
-  } catch {}
-}
 
 export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any }> = ({ children, initialData }) => {
-  // Ensure a clean fresh start on app initialization
+  // Shared store: one object per render holding the state, setters,
+  // refs and handlers this render captured. Domain impls read
+  // `ctx.<name>` where the original code read `<name>` directly.
+  const ctx = {} as AppCtx;
+  ctx.initialData = initialData;
+  // Portal helper: a plain function (not a hook) so inbound
+  // mirror-provider updates go through the one portal rule.
+  const applyIncomingMirrorProvider = (...args: any[]) => (applyIncomingMirrorProviderImpl as any)(ctx, ...args);
+  ctx.applyIncomingMirrorProvider = applyIncomingMirrorProvider;
+
+// Ensure a clean fresh start on app initialization
 
 
   // Persistence state
@@ -863,48 +587,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return typeof profUpdated === 'number' && Number.isFinite(profUpdated) ? profUpdated : 0;
   })());
 
-  const bumpSettingsTimestamp = useCallback((explicitTs?: number): number => {
-    const nextTs = typeof explicitTs === 'number' && Number.isFinite(explicitTs) ? explicitTs : Date.now();
-    settingsUpdatedAtRef.current = nextTs;
-    storage.setItem('dl_settings_updated_at', nextTs);
-    return nextTs;
-  }, []);
+  Object.assign(ctx, { settingsUpdatedAtRef });
 
-  const [theme, setThemeState] = useState<'light' | 'dark' | 'amoled' | 'tinted'>(() => {
+  const bumpSettingsTimestamp = useCallback((...args: any[]) => (bumpSettingsTimestampImpl as any)(ctx, ...args), [[]]);
+
+  ctx.bumpSettingsTimestamp = bumpSettingsTimestamp;
+
+const [theme, setThemeState] = useState<'light' | 'dark' | 'amoled' | 'tinted'>(() => {
     const saved = initialData['dl_theme'];
     return (saved === 'dark' || saved === 'amoled' || saved === 'light' || saved === 'tinted') ? saved : 'light';
   });
 
-  const setTheme = useCallback((t: 'light' | 'dark' | 'amoled' | 'tinted') => {
-    setThemeState(t);
-    storage.setItem('dl_theme', t);
-    bumpSettingsTimestamp();
-    bumpSyncRevision();
-  }, [bumpSettingsTimestamp]);
+  Object.assign(ctx, { theme, setThemeState });
 
-  const toggleTheme = useCallback(() => {
-    setThemeState(prev => {
-      const next = prev === 'light' ? 'dark' : (prev === 'dark' ? 'amoled' : (prev === 'amoled' ? 'tinted' : 'light'));
-      storage.setItem('dl_theme', next);
-      return next;
-    });
-    bumpSettingsTimestamp();
-    bumpSyncRevision();
-  }, [bumpSettingsTimestamp]);
+  const setTheme = useCallback((...args: any[]) => (setThemeImpl as any)(ctx, ...args), [[bumpSettingsTimestamp]]);
 
-  const [accentColor, setAccentColorState] = useState<AccentColor>(() => {
+  ctx.setTheme = setTheme;
+
+  const toggleTheme = useCallback((...args: any[]) => (toggleThemeImpl as any)(ctx, ...args), [[bumpSettingsTimestamp]]);
+
+  ctx.toggleTheme = toggleTheme;
+
+const [accentColor, setAccentColorState] = useState<AccentColor>(() => {
     const saved = initialData['dl_accent_color'];
     return saved !== null && saved !== undefined ? saved : 'blue';
   });
 
-  const setAccentColor = useCallback((color: AccentColor) => {
-    setAccentColorState(color);
-    storage.setItem('dl_accent_color', color);
-    bumpSettingsTimestamp();
-    bumpSyncRevision();
-  }, [bumpSettingsTimestamp]);
+  Object.assign(ctx, { accentColor, setAccentColorState });
 
-  const [sidebarNavOrder, setSidebarNavOrderState] = useState<string[]>(() => {
+  const setAccentColor = useCallback((...args: any[]) => (setAccentColorImpl as any)(ctx, ...args), [[bumpSettingsTimestamp]]);
+
+  ctx.setAccentColor = setAccentColor;
+
+const [sidebarNavOrder, setSidebarNavOrderState] = useState<string[]>(() => {
     try {
       const rawLs = typeof window !== 'undefined' ? localStorage.getItem('dl_sidebar_nav_order') : null;
       if (rawLs) {
@@ -918,12 +633,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return [];
   });
 
-  const [customAiBackgrounds, setCustomAiBackgrounds] = useState<AICertificateBackground[]>(() => {
+const [customAiBackgrounds, setCustomAiBackgrounds] = useState<AICertificateBackground[]>(() => {
     const fromInit = initialData['dl_custom_ai_backgrounds'];
     return Array.isArray(fromInit) ? fromInit : [];
   });
 
-  const [pickerNamesVersion, setPickerNamesVersion] = useState<number>(0);
+const [pickerNamesVersion, setPickerNamesVersion] = useState<number>(0);
 
   // Sixth-pass S1/S2/S4/S5/S6 (2026-12-07): version counters for the
   // settings-record fields that live in localStorage, not React state.
@@ -932,19 +647,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // record is re-sent in the next P2P delta (same pattern as
   // pickerNamesVersion). mirrorProvider is state itself (initialised
   // from the local cache, which the P2P receive path also writes).
-  const [prunedLessonIdsVersion, setPrunedLessonIdsVersion] = useState<number>(0);
-  const [homeworkDeletedVersion, setHomeworkDeletedVersion] = useState<number>(0);
-  const [dispatchedSentVersion, setDispatchedSentVersion] = useState<number>(0);
-  const [grainLibraryVersion, setGrainLibraryVersion] = useState<number>(0);
-  const [mirrorProvider, setMirrorProviderState] = useState<MirrorProvider | null>(() =>
+
+const [prunedLessonIdsVersion, setPrunedLessonIdsVersion] = useState<number>(0);
+
+const [homeworkDeletedVersion, setHomeworkDeletedVersion] = useState<number>(0);
+
+const [dispatchedSentVersion, setDispatchedSentVersion] = useState<number>(0);
+
+const [grainLibraryVersion, setGrainLibraryVersion] = useState<number>(0);
+
+const [mirrorProvider, setMirrorProviderState] = useState<MirrorProvider | null>(() =>
     getCachedMirrorProviderLocally()
   );
 
-  useEffect(() => {
-    applyAccentToDocument(accentColor);
-  }, [accentColor, theme]);
+  Object.assign(ctx, { sidebarNavOrder, setSidebarNavOrderState, customAiBackgrounds, setCustomAiBackgrounds, pickerNamesVersion, setPickerNamesVersion, prunedLessonIdsVersion, setPrunedLessonIdsVersion, homeworkDeletedVersion, setHomeworkDeletedVersion, dispatchedSentVersion, setDispatchedSentVersion, grainLibraryVersion, setGrainLibraryVersion, mirrorProvider, setMirrorProviderState });
 
-  const [todos, setTodos] = useState<TodoItem[]>(() => {
+  useEffect(() => effectL943Impl(ctx), [[accentColor, theme]]);
+
+const [todos, setTodos] = useState<TodoItem[]>(() => {
     const saved = initialData['dl_quick_todos'];
     const raw: any[] = Array.isArray(saved) ? saved : (Array.isArray(INITIAL_TODOS) ? INITIAL_TODOS : []);
     const seen = new Set<string>();
@@ -975,8 +695,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // nothing and a mount on empty boot data wrote [] over real storage).
   // Raised by the 150ms settle timer below; bootSettled re-runs the mount-once
   // boot effects that legitimately need to run once after settling.
-  const isInitializedRef = React.useRef(false);
-  const [bootSettled, setBootSettled] = useState(false);
+
+const isInitializedRef = React.useRef(false);
+
+const [bootSettled, setBootSettled] = useState(false);
   // Finance snapshot auth trigger (N15 fix, 2026-12-07): Firebase Auth
   // restores the session AFTER boot settles, so reading
   // getCurrentHomeworkOwnerUid() once inside the snapshot effect below
@@ -986,306 +708,76 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // state) re-runs on the null -> uid transition and schedules the
   // publish. Initialised from the current value so an already-restored
   // session publishes without waiting for an auth event.
-  const [homeworkOwnerUid, setHomeworkOwnerUid] = useState<string | null>(() =>
+
+const [homeworkOwnerUid, setHomeworkOwnerUid] = useState<string | null>(() =>
     getCurrentHomeworkOwnerUid()
   );
-  const [syncState, setSyncState] = useState<SyncStateMetadata | null>(null);
-  const syncStateRef = React.useRef<SyncStateMetadata | null>(null);
-  useEffect(() => {
-    syncStateRef.current = syncState;
-  }, [syncState]);
-  const [isSyncReady, setIsSyncReady] = useState(false);
-  const syncRevisionRef = React.useRef<number>(1);
+
+const [syncState, setSyncState] = useState<SyncStateMetadata | null>(null);
+
+const syncStateRef = React.useRef<SyncStateMetadata | null>(null);
+
+  Object.assign(ctx, { todos, setTodos, isInitializedRef, bootSettled, setBootSettled, homeworkOwnerUid, setHomeworkOwnerUid, syncState, setSyncState, syncStateRef });
+
+  useEffect(() => effectL994Impl(ctx), [[syncState]]);
+
+const [isSyncReady, setIsSyncReady] = useState(false);
+
+const syncRevisionRef = React.useRef<number>(1);
 
   // Connectivity and Presence States
-  const [connectionState, setConnectionState] = useState<SyncConnectionState>(() => connectivityEngine.getState());
-  const [devicePresences, setDevicePresences] = useState<Map<string, DevicePresenceState>>(() => presenceService.getPresences());
-  const [roomState, setRoomState] = useState<PresenceRoomState>(() => presenceRoom.getState());
-  const [autoSyncEnabled, setAutoSyncEnabledState] = useState<boolean>(true);
 
-  const setAutoSyncEnabled = useCallback((enabled: boolean) => {
-    setAutoSyncEnabledState(enabled);
-    autoSyncEngine.setEnabled(enabled);
-  }, []);
+const [connectionState, setConnectionState] = useState<SyncConnectionState>(() => connectivityEngine.getState());
 
-  useEffect(() => {
-    let cleanupFns: Array<() => void> = [];
-    async function initSync() {
-      // P3 (fifth-pass 2026-12-07): only report sync ready when init
-      // actually succeeded — the old `finally` set it even after a
-      // throw, so the app claimed sync ready while sync never started.
-      let initSucceeded = false;
-      try {
-        // P3: the migration runs in its own try/catch. A storage throw
-        // inside runSyncMigration() used to abort the whole init — the
-        // subscribeTeacherAuth registration below (which feeds the N15
-        // finance-snapshot trigger via homeworkOwnerUid) never ran, so
-        // no snapshot was ever published for the session, with no
-        // signal anywhere. Migration failure now logs and continues.
-        try {
-          await runSyncMigration();
-        } catch (migrationErr) {
-          console.error('[AppContext] Sync migration failed — continuing sync init without it:', migrationErr);
-        }
-        const state = await storage.getItem<SyncStateMetadata>('dl_sync_state');
-        if (state) {
-          setSyncState(state);
-          syncRevisionRef.current = state.localRevisionCounter;
-          startLocalServer(state.localDeviceName, state.localDeviceId, state, syncDataSource).catch(err => {
-            console.warn('[AppContext] Initial P2P host start notice:', err);
-          });
-        }
+const [devicePresences, setDevicePresences] = useState<Map<string, DevicePresenceState>>(() => presenceService.getPresences());
 
-        connectivityEngine.init();
-        const unsubscribeConn = connectivityEngine.subscribe((newConnState) => {
-          setConnectionState(newConnState);
-        });
-        cleanupFns.push(unsubscribeConn);
+const [roomState, setRoomState] = useState<PresenceRoomState>(() => presenceRoom.getState());
 
-        presenceService.start(() => syncStateRef.current?.pairedPeers || []);
-        const unsubscribePresence = presenceService.subscribe((newPresences) => {
-          setDevicePresences(newPresences);
-          const anyOnline = Array.from(newPresences.values()).some(p => p.isOnline);
-          connectivityEngine.setPeersReady(anyOnline);
-        });
-        cleanupFns.push(unsubscribePresence);
+const [autoSyncEnabled, setAutoSyncEnabledState] = useState<boolean>(true);
 
-        const unsubscribeRoom = presenceRoom.subscribe((nextRoomState) => {
-          setRoomState(nextRoomState);
-        });
-        cleanupFns.push(unsubscribeRoom);
+  Object.assign(ctx, { isSyncReady, setIsSyncReady, syncRevisionRef, connectionState, setConnectionState, devicePresences, setDevicePresences, roomState, setRoomState, autoSyncEnabled, setAutoSyncEnabledState });
 
-        const syncRoomForUser = (user: { uid?: string | null } | null) => {
-          const st = syncStateRef.current;
-          if (!st?.localDeviceId) return;
-          const platform = Capacitor.isNativePlatform() ? 'android' : 'web';
-          void presenceRoom.start({
-            uid: user?.uid || null,
-            deviceId: st.localDeviceId,
-            deviceName: st.localDeviceName,
-            platform
-          });
-        };
+  const setAutoSyncEnabled = useCallback((...args: any[]) => (setAutoSyncEnabledImpl as any)(ctx, ...args), [[]]);
 
-        syncRoomForUser(getActiveCloudUser());
-        const unsubAuth = subscribeTeacherAuth((u) => {
-          syncRoomForUser(u);
-          // Finance snapshot trigger (N15 fix): mirror the auth uid
-          // into state; the snapshot effect below depends on it, so
-          // the publish is scheduled once the session restores — and
-          // skipped on sign-out (uid -> null).
-          setHomeworkOwnerUid(u?.uid ?? null);
-        });
-        cleanupFns.push(unsubAuth);
+  ctx.setAutoSyncEnabled = setAutoSyncEnabled;
 
-        const stopRediscovery = startRediscoveryLoop(() => syncStateRef.current?.pairedPeers || []);
-        cleanupFns.push(stopRediscovery);
-        initSucceeded = true;
-      } catch (err) {
-        console.error('Failed to initialize sync:', err);
-      } finally {
-        if (initSucceeded) setIsSyncReady(true);
-      }
-    }
-    void initSync();
-    return () => {
-      cleanupFns.forEach((fn) => {
-        try {
-          fn();
-        } catch {}
-      });
-    };
-  }, []);
+  useEffect(() => effectL1011Impl(ctx), [[]]);
 
-  const [externalDataVersion, setExternalDataVersion] = useState<number>(0);
-  const bumpExternalDataVersion = useCallback(() => {
-    setExternalDataVersion(v => v + 1);
-  }, []);
+const [externalDataVersion, setExternalDataVersion] = useState<number>(0);
 
-  const wrapMutation = useCallback(<T extends any>(item: T): T => {
-    const currentState = syncStateRef.current;
-    const deviceId = currentState?.localDeviceId || 'local';
-    const nextRev = syncRevisionRef.current + 1;
-    syncRevisionRef.current = nextRev;
-    
-    setSyncState(prev => prev ? { ...prev, localRevisionCounter: nextRev } : prev);
-    if (currentState) {
-      storage.setItem('dl_sync_state', { ...currentState, localRevisionCounter: nextRev });
-    }
-    
-    const tracked = trackLocalMutation(item as any, deviceId, nextRev) as T;
-    autoSyncEngine.notifyLocalMutation();
-    return tracked;
-  }, []);
+  Object.assign(ctx, { externalDataVersion, setExternalDataVersion });
 
-  const wrapDeletion = useCallback(<T extends any>(item: T): T => {
-    const currentState = syncStateRef.current;
-    const deviceId = currentState?.localDeviceId || 'local';
-    const nextRev = syncRevisionRef.current + 1;
-    syncRevisionRef.current = nextRev;
-    
-    setSyncState(prev => prev ? { ...prev, localRevisionCounter: nextRev } : prev);
-    if (currentState) {
-      storage.setItem('dl_sync_state', { ...currentState, localRevisionCounter: nextRev });
-    }
-    
-    const tracked = trackLocalDeletion(item as any, deviceId, nextRev) as T;
-    autoSyncEngine.notifyLocalMutation();
-    return tracked;
-  }, []);
+  const bumpExternalDataVersion = useCallback((...args: any[]) => (bumpExternalDataVersionImpl as any)(ctx, ...args), [[]]);
 
-  const bumpSyncRevision = useCallback(() => {
-    const currentState = syncStateRef.current;
-    if (currentState) {
-      const nextRev = syncRevisionRef.current + 1;
-      syncRevisionRef.current = nextRev;
-      setSyncState(prev => prev ? { ...prev, localRevisionCounter: nextRev } : prev);
-      storage.setItem('dl_sync_state', { ...currentState, localRevisionCounter: nextRev });
-      autoSyncEngine.notifyLocalMutation();
-    }
-  }, []);
+  ctx.bumpExternalDataVersion = bumpExternalDataVersion;
 
-  // P0-3: boot settle gate — persistence effects (guarded by
-  // isInitializedRef) must not fire on mount with not-yet-loaded state.
-  // Mounting on empty data (boot failure / repair) can therefore no longer
-  // write [] over real storage; the first real user change persists normally.
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      isInitializedRef.current = true;
-      setBootSettled(true);
-    }, 150);
-    return () => clearTimeout(timer);
-  }, []);
+  const wrapMutation = useCallback((...args: any[]) => (wrapMutationImpl as any)(ctx, ...args), [[]]);
 
-  // Reconcile pickerNames storage keys safely on boot & listen for UI pref / AI background mutations
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const { names, needsMirrorSync } = readMergedPickerNames();
-    if (names !== null && needsMirrorSync) {
-      writeSyncedPickerNames(names, false);
-    }
+  ctx.wrapMutation = wrapMutation;
 
-    getAllAIBackgroundsIncludingDeleted()
-      .then((bgs) => {
-        if (Array.isArray(bgs) && bgs.length > 0) {
-          setCustomAiBackgrounds((prev) => (prev.length > 0 ? prev : bgs));
-        }
-      })
-      .catch(() => {});
+  const wrapDeletion = useCallback((...args: any[]) => (wrapDeletionImpl as any)(ctx, ...args), [[]]);
 
-    const handleSidebarUpdated = (evt: Event) => {
-      const order = (evt as CustomEvent)?.detail?.order;
-      if (Array.isArray(order)) {
-        setSidebarNavOrderState(order.filter((id: any) => typeof id === 'string'));
-        bumpSettingsTimestamp();
-        bumpSyncRevision();
-      }
-    };
+  ctx.wrapDeletion = wrapDeletion;
 
-    const handleAiBgMutated = () => {
-      getAllAIBackgroundsIncludingDeleted()
-        .then((latest) => {
-          setCustomAiBackgrounds(latest);
-          storage.setItem('dl_custom_ai_backgrounds', latest);
-          bumpSyncRevision();
-        })
-        .catch(() => {});
-    };
+  const bumpSyncRevision = useCallback((...args: any[]) => (bumpSyncRevisionImpl as any)(ctx, ...args), [[]]);
 
-    const handleLocalDataMutated = (evt: Event) => {
-      const source = (evt as CustomEvent)?.detail?.source;
-      if (source === 'pickerNames') {
-        setPickerNamesVersion(v => v + 1);
-        bumpSettingsTimestamp();
-        bumpSyncRevision();
-      }
-    };
+  ctx.bumpSyncRevision = bumpSyncRevision;
 
-    // Sixth-pass S1/S2/S4/S5/S6 (2026-12-07): the settings-record fields
-    // below live in localStorage, not React state — each writer
-    // dispatches a change event ONLY when its store actually changed
-    // (change-gated, so applying an already-known set received over P2P
-    // does not re-bump the revision and ping-pong the record back).
-    // The bump makes the settings memo recompute and the new record
-    // re-send in the next delta.
-    const bumpSettingsRecordForLocalChange = (bumpVersion: () => void) => {
-      bumpVersion();
-      bumpSettingsTimestamp();
-      bumpSyncRevision();
-    };
-    const handlePrunedLessonsChanged = () => {
-      bumpSettingsRecordForLocalChange(() => setPrunedLessonIdsVersion(v => v + 1));
-    };
-    const handleDispatchedSentChanged = () => {
-      bumpSettingsRecordForLocalChange(() => setDispatchedSentVersion(v => v + 1));
-    };
-    const handleGrainLibraryChanged = () => {
-      bumpSettingsRecordForLocalChange(() => setGrainLibraryVersion(v => v + 1));
-    };
-    const handleMirrorProviderChanged = (evt: Event) => {
-      const next = (evt as CustomEvent)?.detail?.provider;
-      if (next === 'youtube' || next === 'dailymotion' || next === 'both') {
-        setMirrorProviderState(next as MirrorProvider);
-        bumpSettingsTimestamp();
-        bumpSyncRevision();
-      }
-    };
+  useEffect(() => effectL1152Impl(ctx), [[]]);
 
-    const handleRecordPurged = (evt: Event) => {
-      const detail = (evt as CustomEvent)?.detail;
-      if (!detail || !detail.id || !detail.type) return;
-      applyCascadePurgeTombstonesToAppState([
-        {
-          id: String(detail.id),
-          type: detail.type,
-          purgedAt: new Date().toISOString(),
-          updatedAt: Date.now(),
-          originRevision: (syncRevisionRef.current || 1) + 1
-        }
-      ]);
-    };
+  useEffect(() => effectL1161Impl(ctx), [[]]);
 
-    window.addEventListener('gluck-sidebar-nav-updated', handleSidebarUpdated);
-    window.addEventListener('gluck-ai-backgrounds-mutated', handleAiBgMutated);
-    window.addEventListener('gluck-local-data-mutated', handleLocalDataMutated);
-    window.addEventListener('gluck-record-purged', handleRecordPurged);
-    window.addEventListener(PRUNED_LESSON_IDS_CHANGED_EVENT, handlePrunedLessonsChanged);
-    window.addEventListener('gluck_whatsapp_dispatched', handleDispatchedSentChanged);
-    window.addEventListener('gluck_morning_reminder_sent', handleDispatchedSentChanged);
-    window.addEventListener('gluck_payment_reminder_sent', handleDispatchedSentChanged);
-    window.addEventListener(GRAIN_LIBRARY_CHANGED_EVENT, handleGrainLibraryChanged);
-    window.addEventListener(MIRROR_PROVIDER_CHANGED_EVENT, handleMirrorProviderChanged);
-    return () => {
-      window.removeEventListener('gluck-sidebar-nav-updated', handleSidebarUpdated);
-      window.removeEventListener('gluck-ai-backgrounds-mutated', handleAiBgMutated);
-      window.removeEventListener('gluck-local-data-mutated', handleLocalDataMutated);
-      window.removeEventListener('gluck-record-purged', handleRecordPurged);
-      window.removeEventListener(PRUNED_LESSON_IDS_CHANGED_EVENT, handlePrunedLessonsChanged);
-      window.removeEventListener('gluck_whatsapp_dispatched', handleDispatchedSentChanged);
-      window.removeEventListener('gluck_morning_reminder_sent', handleDispatchedSentChanged);
-      window.removeEventListener('gluck_payment_reminder_sent', handleDispatchedSentChanged);
-      window.removeEventListener(GRAIN_LIBRARY_CHANGED_EVENT, handleGrainLibraryChanged);
-      window.removeEventListener(MIRROR_PROVIDER_CHANGED_EVENT, handleMirrorProviderChanged);
-    };
-  }, []);
+  useEffect(() => effectL1272Impl(ctx), [[todos, bootSettled]]);
 
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_quick_todos', todos);
-  }, [todos, bootSettled]);
+const [activeTab, setActiveTabState] = useState<'home' | 'schedule' | 'students' | 'parentPortal' | 'history' | 'payments' | 'finance' | 'reports' | 'settings' | 'freeTime' | 'certificates' | 'schoolSchedule' | 'hod' | 'lernstudio' | 'grainRecordings'>('home');
 
-  const [activeTab, setActiveTabState] = useState<'home' | 'schedule' | 'students' | 'parentPortal' | 'history' | 'payments' | 'finance' | 'reports' | 'settings' | 'freeTime' | 'certificates' | 'schoolSchedule' | 'hod' | 'lernstudio' | 'grainRecordings'>('home');
+  Object.assign(ctx, { activeTab, setActiveTabState });
 
-  const setActiveTab = useCallback((tab: 'home' | 'schedule' | 'students' | 'parentPortal' | 'history' | 'payments' | 'finance' | 'reports' | 'settings' | 'freeTime' | 'certificates' | 'schoolSchedule' | 'hod' | 'lernstudio' | 'grainRecordings') => {
-    const validTabs = ['home', 'schedule', 'students', 'parentPortal', 'history', 'payments', 'finance', 'reports', 'settings', 'freeTime', 'certificates', 'schoolSchedule', 'hod', 'lernstudio', 'grainRecordings'];
-    if (validTabs.includes(tab)) {
-      setActiveTabState(tab);
-    } else {
-      setActiveTabState('home');
-    }
-  }, []);
+  const setActiveTab = useCallback((...args: any[]) => (setActiveTabImpl as any)(ctx, ...args), [[]]);
 
-  const [profile, setProfile] = useState<TeacherProfile>(() => {
+  ctx.setActiveTab = setActiveTab;
+
+const [profile, setProfile] = useState<TeacherProfile>(() => {
     const saved = initialData['dl_profile'];
     const hasSavedValidProfile = Boolean(
       saved &&
@@ -1328,7 +820,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return saved !== null && saved !== undefined ? saved : INITIAL_TEACHER_PROFILE;
   });
 
-  const [language, setLanguageState] = useState<AppLanguage>(() => {
+const [language, setLanguageState] = useState<AppLanguage>(() => {
     const saved = initialData['dl_language'] as AppLanguage;
     if (saved && ['ar', 'en', 'de'].includes(saved)) return saved;
     const profileSaved = initialData['dl_profile'];
@@ -1338,91 +830,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return INITIAL_TEACHER_PROFILE.language || 'ar';
   });
 
-  const setLanguage = useCallback((lang: AppLanguage) => {
-    setLanguageState(lang);
-    storage.setItem('dl_language', lang);
-    setProfile(prev => {
-      const updated = { ...prev, language: lang };
-      storage.setItem('dl_profile', updated);
-      return updated;
-    });
-    bumpSettingsTimestamp();
-    bumpSyncRevision();
-  }, [bumpSettingsTimestamp, bumpSyncRevision]);
+  Object.assign(ctx, { profile, setProfile, language, setLanguageState });
 
-  useEffect(() => {
-    document.documentElement.setAttribute('dir', language === 'ar' ? 'rtl' : 'ltr');
-    document.documentElement.setAttribute('lang', language);
-  }, [language]);
+  const setLanguage = useCallback((...args: any[]) => (setLanguageImpl as any)(ctx, ...args), [[bumpSettingsTimestamp, bumpSyncRevision]]);
 
-  const t = useCallback((key: TranslationKey): string => {
-    const val = translations[language]?.[key] || translations['de']?.[key] || translations['en']?.[key] || translations['ar']?.[key];
-    if (val !== undefined && val !== null && val !== '') return val;
-    return '';
-  }, [language]);
+  ctx.setLanguage = setLanguage;
 
-  const _t = useCallback((ar: string, en: string, de?: string): string => {
-    return language === 'ar' ? ar : language === 'de' ? (de || en) : en;
-  }, [language]);
+  useEffect(() => effectL1353Impl(ctx), [[language]]);
 
-  // Unified Report Language State (Shared across all reports & reminder messages)
-  const [reportLanguage, setReportLanguageState] = useState<AppLanguage>(() => {
+  const t = useCallback((...args: any[]) => (tImpl as any)(ctx, ...args), [[language]]);
+
+  ctx.t = t;
+
+  const _t = useCallback((...args: any[]) => (_tImpl as any)(ctx, ...args), [[language]]);
+
+  ctx._t = _t;
+
+const [reportLanguage, setReportLanguageState] = useState<AppLanguage>(() => {
     const localFallback = typeof window !== 'undefined' ? localStorage.getItem('dl_report_language') : null;
     const saved = (initialData['dl_report_language'] || localFallback) as AppLanguage;
     if (saved && ['ar', 'en', 'de'].includes(saved)) return saved;
     return 'ar'; // Default report language is Arabic
   });
 
-  const setReportLanguage = useCallback((lang: AppLanguage) => {
-    setReportLanguageState(lang);
-    storage.setItem('dl_report_language', lang);
-    bumpSettingsTimestamp();
-    bumpSyncRevision();
-  }, [bumpSettingsTimestamp, bumpSyncRevision]);
+  Object.assign(ctx, { reportLanguage, setReportLanguageState });
 
-  const reportT = useCallback((ar: string, en: string, de?: string): string => {
-    return reportLanguage === 'ar' ? ar : reportLanguage === 'de' ? (de || en) : en;
-  }, [reportLanguage]);
+  const setReportLanguage = useCallback((...args: any[]) => (setReportLanguageImpl as any)(ctx, ...args), [[bumpSettingsTimestamp, bumpSyncRevision]]);
 
-  // S7 (sixth pass): Lernstudio game results, synced P2P as their own
-  // collection (append-only by id, cap 200). Initialised from boot data,
-  // refreshed from storage on mount, and kept live by the event
-  // recordLernstudioGameResult dispatches after every recorded game.
-  const [lernstudioGameResults, setLernstudioGameResults] = useState<LernstudioGameResult[]>(() => {
+  ctx.setReportLanguage = setReportLanguage;
+
+  const reportT = useCallback((...args: any[]) => (reportTImpl as any)(ctx, ...args), [[reportLanguage]]);
+
+  ctx.reportT = reportT;
+
+const [lernstudioGameResults, setLernstudioGameResults] = useState<LernstudioGameResult[]>(() => {
     const saved = initialData[LERNSTUDIO_GAME_RESULTS_STORAGE_KEY];
     return Array.isArray(saved)
       ? saved.filter((r: any) => r && typeof r.id === 'string' && typeof r.setId === 'string')
       : [];
   });
-  const lernstudioGameResultsRef = useRef<LernstudioGameResult[]>(lernstudioGameResults);
-  useEffect(() => {
-    lernstudioGameResultsRef.current = lernstudioGameResults;
-  }, [lernstudioGameResults]);
-  useEffect(() => {
-    let cancelled = false;
-    loadLernstudioGameResults()
-      .then((res) => { if (!cancelled) setLernstudioGameResults(res); })
-      .catch(() => {});
-    const handler = (evt: Event) => {
-      const next = (evt as CustomEvent)?.detail?.results;
-      if (Array.isArray(next)) {
-        setLernstudioGameResults(next);
-        autoSyncEngine.notifyMutation('lernstudioGameResults', 'local_game_result');
-      }
-    };
-    window.addEventListener('gluck-lernstudio-game-results-updated', handler);
-    return () => {
-      cancelled = true;
-      window.removeEventListener('gluck-lernstudio-game-results-updated', handler);
-    };
-  }, []);
 
-  // S12 (sixth pass): the absent-names flag is report CONTENT, so it is
-  // owned here and synced in the settings record. The old per-device
-  // localStorage key stays as the local mirror (and the migration source
-  // for devices that set it before this change). The setter is the only
-  // writer; inbound settings apply through saveMergedData, not this.
-  const [showAbsentNamesInGroupReport, setShowAbsentNamesInGroupReportState] = useState<boolean>(() => {
+const lernstudioGameResultsRef = useRef<LernstudioGameResult[]>(lernstudioGameResults);
+
+  Object.assign(ctx, { lernstudioGameResults, setLernstudioGameResults, lernstudioGameResultsRef });
+
+  useEffect(() => effectL1398Impl(ctx), [[lernstudioGameResults]]);
+
+  useEffect(() => effectL1401Impl(ctx), [[]]);
+
+const [showAbsentNamesInGroupReport, setShowAbsentNamesInGroupReportState] = useState<boolean>(() => {
     try {
       const saved = typeof window !== 'undefined'
         ? localStorage.getItem('dl_show_absent_names_in_group_report')
@@ -1432,37 +888,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return true;
     }
   });
-  const setShowAbsentNamesInGroupReport = useCallback((show: boolean) => {
-    setShowAbsentNamesInGroupReportState(show);
-    try {
-      localStorage.setItem('dl_show_absent_names_in_group_report', String(show));
-    } catch {}
-    bumpSettingsTimestamp();
-    bumpSyncRevision();
-  }, [bumpSettingsTimestamp, bumpSyncRevision]);
 
-  // S11 (sixth pass): auto-backup schedule prefs, owned here and synced in
-  // the settings record. The backup BLOBS stay per-device by design — only
-  // these four values travel. The localStorage keys stay as the local
-  // mirror (useAutomatedDailyBackup still reads them directly).
-  const [autoBackupPrefs, setAutoBackupPrefsState] = useState<AutoBackupPrefs>(() => {
+  Object.assign(ctx, { showAbsentNamesInGroupReport, setShowAbsentNamesInGroupReportState });
+
+  const setShowAbsentNamesInGroupReport = useCallback((...args: any[]) => (setShowAbsentNamesInGroupReportImpl as any)(ctx, ...args), [[bumpSettingsTimestamp, bumpSyncRevision]]);
+
+  ctx.setShowAbsentNamesInGroupReport = setShowAbsentNamesInGroupReport;
+
+const [autoBackupPrefs, setAutoBackupPrefsState] = useState<AutoBackupPrefs>(() => {
     return readAutoBackupPrefsFromStorage();
   });
-  const setAutoBackupPrefs = useCallback((prefs: AutoBackupPrefs) => {
-    const next: AutoBackupPrefs = {
-      ...DEFAULT_AUTO_BACKUP_PREFS,
-      ...prefs,
-      retention: Math.max(1, Math.floor(Number(prefs?.retention) || DEFAULT_AUTO_BACKUP_PREFS.retention))
-    };
-    setAutoBackupPrefsState(next);
-    writeAutoBackupPrefsToStorage(next);
-    bumpSettingsTimestamp();
-    bumpSyncRevision();
-  }, [bumpSettingsTimestamp, bumpSyncRevision]);
 
-  
-  // Initial state for fresh start with duplicate ID sanitization
-  const [groups, setGroups] = useState<Group[]>(() => {
+  Object.assign(ctx, { autoBackupPrefs, setAutoBackupPrefsState });
+
+  const setAutoBackupPrefs = useCallback((...args: any[]) => (setAutoBackupPrefsImpl as any)(ctx, ...args), [[bumpSettingsTimestamp, bumpSyncRevision]]);
+
+  ctx.setAutoBackupPrefs = setAutoBackupPrefs;
+
+const [groups, setGroups] = useState<Group[]>(() => {
     const saved = initialData['dl_groups'];
     const raw: Group[] = Array.isArray(saved) ? saved : [];
     const seen = new Set<string>();
@@ -1479,7 +922,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       });
   });
 
-  const [students, setStudents] = useState<Student[]>(() => {
+const [students, setStudents] = useState<Student[]>(() => {
     const saved = initialData['dl_students'];
     const raw: Student[] = Array.isArray(saved) ? saved : [];
     const seen = new Set<string>();
@@ -1504,95 +947,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   });
 
   // Memory Optimization: Filter active lessons for global RAM state (current month / last 60 days + future / pending + unpaid completed for paying students up to 365 days)
-  const filterActiveLessons = useCallback((raw: Lesson[]): Lesson[] => {
-    return filterActiveLessonsList(raw, students, groups);
-  }, [groups, students]);
 
-  // One-time startup deduplication across all existing lessons & payments (students is already initialized above)
-  const initialLessonDeduplication = useMemo(() => {
-    const saved = initialData['dl_lessons'];
-    const raw: Lesson[] = Array.isArray(saved) ? saved : [];
-    const savedRecentlyDeleted = initialData['dl_recently_deleted'];
-    const savedArchive = initialData[PRUNED_LESSONS_BACKUP_KEY];
-    const savedDismissed = initialData['dl_dismissed_dashboard_lessons'];
-    // Only run synchronous startup tombstone repair if the authoritative pruned archive is already preloaded;
-    // otherwise the async mount effect loads all authoritative stores from storage first.
-    if (Array.isArray(savedArchive)) {
-      repairFutureAutoLessonTombstones({
-        storedLessons: raw,
-        recentlyDeletedLessons: Array.isArray(savedRecentlyDeleted?.lessons) ? savedRecentlyDeleted.lessons : [],
-        purgedRecords: Array.isArray(savedRecentlyDeleted?.purgedRecords) ? savedRecentlyDeleted.purgedRecords : [],
-        prunedArchiveLessons: savedArchive,
-        dismissedLessonIds: Array.isArray(savedDismissed) ? savedDismissed : []
-      });
-    }
-    const prunedIds = getPrunedLessonIds();
-    // M-G2 (2026-12-08, lesson flip-back): a tombstoned id is dropped at
-    // load ONLY while the stored record is still prunable (future bloat or
-    // settled history). A tombstoned-but-live lesson (terminal status,
-    // report, or a date inside the live window) must LOAD — dropping it
-    // here is what made a save come back empty after reopen.
-    const filteredRaw = raw.filter(
-      (l) => l && l.id && !(prunedIds.has(l.id) && isTombstonedLessonStillPrunable(l))
-    );
-    return deduplicateLessonList(filteredRaw, students);
-  }, []);
+  Object.assign(ctx, { groups, setGroups, students, setStudents });
 
-  const initialPaymentDeduplication = useMemo(() => {
-    const saved = initialData['dl_payments'];
-    const raw: PaymentRecord[] = Array.isArray(saved) ? saved : [];
-    return deduplicatePaymentsList(raw, initialLessonDeduplication.idMap);
-  }, [initialLessonDeduplication]);
+  const filterActiveLessons = useCallback((...args: any[]) => (filterActiveLessonsImpl as any)(ctx, ...args), [[groups, students]]);
 
-  const [lessons, setLessons] = useState<Lesson[]>(() => {
+  ctx.filterActiveLessons = filterActiveLessons;
+
+  const initialLessonDeduplication = useMemo(() => initialLessonDeduplicationImpl(ctx), [[]]);
+
+  ctx.initialLessonDeduplication = initialLessonDeduplication;
+
+  const initialPaymentDeduplication = useMemo(() => initialPaymentDeduplicationImpl(ctx), [[initialLessonDeduplication]]);
+
+  ctx.initialPaymentDeduplication = initialPaymentDeduplication;
+
+const [lessons, setLessons] = useState<Lesson[]>(() => {
     return filterActiveLessons(initialLessonDeduplication.deduplicated);
   });
 
-  const fullLessonsRef = useRef<Lesson[]>(initialLessonDeduplication.deduplicated);
+const fullLessonsRef = useRef<Lesson[]>(initialLessonDeduplication.deduplicated);
 
   // Authoritative async startup repair for future l_auto_ tombstones across full storage (dl_lessons, dl_recently_deleted, pruned archive)
-  useEffect(() => {
-    repairFutureAutoLessonTombstonesFromStorage({
-      storedLessons: fullLessonsRef.current || [],
-      recentlyDeletedLessons: recentlyDeletedRef.current?.lessons || [],
-      purgedRecords: recentlyDeletedRef.current?.purgedRecords || []
-    }).catch(() => {});
-  }, []);
 
-  // Memory Optimization: Sanitize and keep active non-deleted payments for global RAM state
-  const filterActivePayments = useCallback((raw: PaymentRecord[]): PaymentRecord[] => {
-    const seenIds = new Set<string>();
-    return (Array.isArray(raw) ? raw : [])
-      .map(p => {
-        if (!p) return p;
-        if (p.lessonDates && p.lessonDates.some((d: string) => !/\d{2}\/\d{2}\/\d{4}/.test(d))) {
-          const fallbackBaseDate = p.dueDate || p.paidDate || formatLocalDate(new Date());
-          return {
-            ...p,
-            lessonDates: sanitizePaymentLessonDates(p.lessonDates, fallbackBaseDate, p.bundleSize || 8)
-          };
-        }
-        return p;
-      })
-      .filter(p => {
-        if (!p || !p.id || seenIds.has(p.id)) return false;
-        if (p.deleted) return false;
-        seenIds.add(p.id);
-        return true;
-      });
-  }, []);
+  Object.assign(ctx, { lessons, setLessons, fullLessonsRef });
 
-  const [payments, setPayments] = useState<PaymentRecord[]>(() => {
+  useEffect(() => effectL1554Impl(ctx), [[]]);
+
+  const filterActivePayments = useCallback((...args: any[]) => (filterActivePaymentsImpl as any)(ctx, ...args), [[]]);
+
+  ctx.filterActivePayments = filterActivePayments;
+
+const [payments, setPayments] = useState<PaymentRecord[]>(() => {
     return filterActivePayments(initialPaymentDeduplication.deduplicated);
   });
 
-  const fullPaymentsRef = useRef<PaymentRecord[]>(initialPaymentDeduplication.deduplicated);
+const fullPaymentsRef = useRef<PaymentRecord[]>(initialPaymentDeduplication.deduplicated);
 
   // Lernstudio Sets State & Persistence (Strictly Deduplicated)
   // C3: set by the initializer below when the stored sets value is corrupt
   // (not an array) so a mount effect can quarantine it and warn the teacher.
-  const corruptLernstudioSetsRef = useRef<{ raw: unknown } | null>(null);
-  const [lernstudioSets, setLernstudioSets] = useState<LernstudioSet[]>(() => {
+
+const corruptLernstudioSetsRef = useRef<{ raw: unknown } | null>(null);
+
+const [lernstudioSets, setLernstudioSets] = useState<LernstudioSet[]>(() => {
     const saved = initialData['dl_lernstudio_sets'];
     let rawSets: LernstudioSet[] = [];
 
@@ -1656,477 +1054,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return deduped;
   });
 
-  const saveLernstudioSet = useCallback((newSet: LernstudioSet, opts?: { silent?: boolean }) => {
-    const profileTeacherName = (
-      profile?.displayNameAr?.trim() ||
-      profile?.nameAr?.trim() ||
-      profile?.displayName?.trim() ||
-      profile?.displayNameEn?.trim() ||
-      profile?.nameEn?.trim() ||
-      ''
-    );
-    const isBuiltin =
-      Boolean(newSet?.id) &&
-      (newSet.id.startsWith('curric_') ||
-        newSet.id.startsWith('set_def_') ||
-        DEFAULT_LERNSTUDIO_SETS.some((ds) => ds.id === newSet.id));
+  Object.assign(ctx, { payments, setPayments, fullPaymentsRef, corruptLernstudioSetsRef, lernstudioSets, setLernstudioSets });
 
-    setLernstudioSets(prev => {
-      const existing = prev.find(s => s.id === newSet.id);
-      const resolvedCreatorName = isBuiltin
-        ? undefined
-        : (newSet.createdByTeacherName?.trim() ||
-           existing?.createdByTeacherName?.trim() ||
-           profileTeacherName ||
-           undefined);
-      const resolvedCreatorUid = isBuiltin
-        ? undefined
-        : (newSet.createdByUid?.trim() ||
-           existing?.createdByUid?.trim() ||
-           getCurrentHomeworkOwnerUid() ||
-           undefined);
+  const saveLernstudioSet = useCallback((...args: any[]) => (saveLernstudioSetImpl as any)(ctx, ...args), [[_t, profile, wrapMutation]]);
 
-      const cleanedNewSet = normalizeLernstudioSet(
-        stripHeavyGrammarMediaForSync({
-          ...newSet,
-          contentOrigin: isBuiltin ? 'builtin' : newSet.contentOrigin || existing?.contentOrigin || 'teacher_created',
-          version: ((existing?.version || (newSet as any).version || 0) + 1),
-          ...(resolvedCreatorName ? { createdByTeacherName: resolvedCreatorName } : {}),
-          ...(resolvedCreatorUid ? { createdByUid: resolvedCreatorUid, lastModifiedBy: resolvedCreatorUid } : {})
-        })
-      );
+  ctx.saveLernstudioSet = saveLernstudioSet;
 
-      // If this set ID was previously marked as purged, clear the tombstone on intentional user save
-      if (recentlyDeletedRef.current?.purgedRecords?.some(p => p.id === newSet.id)) {
-        const nextPurged = (recentlyDeletedRef.current.purgedRecords || []).filter(p => p.id !== newSet.id);
-        const nextRec = { ...recentlyDeletedRef.current, purgedRecords: nextPurged };
-        recentlyDeletedRef.current = nextRec;
-        setRecentlyDeleted(nextRec);
-        storage.setItem('dl_recently_deleted', nextRec);
-      }
+  useEffect(() => effectL1733Impl(ctx), [[initialLessonDeduplication, initialPaymentDeduplication]]);
 
-      // C2: stamp per-field modification times (mergeEngine) so a set edited
-      // on two devices can merge field-by-field instead of last-write-wins
-      // for the whole set.
-      const fieldStampedSet = stampFieldTimestamps(existing, cleanedNewSet);
-      const mutated = wrapMutation(fieldStampedSet);
+  useEffect(() => effectL1746Impl(ctx), [[]]);
 
-      let updated: LernstudioSet[];
-      if (existing) {
-        updated = prev.map(s => s.id === newSet.id ? mutated : s);
-      } else {
-        updated = [mutated, ...prev];
-      }
-      storage.setItem('dl_lernstudio_sets', updated);
-      return updated;
-    });
-    autoSyncEngine.notifyMutation('lernstudioSets', newSet.id);
-    if (!opts?.silent) {
-      triggerToast(_t(`تم حفظ السيت "${newSet.title || ''}" ✓ — هتلاقيه في Lernstudio`, `Saved set "${newSet.title || ''}" ✓ — find it in Lernstudio`));
-    }
-  }, [_t, profile, wrapMutation]);
+  const getFullLessonsSnapshot = useCallback((...args: any[]) => (getFullLessonsSnapshotImpl as any)(ctx, ...args), [[lessons]]);
 
-  // OLD-17: deleteLernstudioSet lives below applyCascadePurgeTombstonesToAppState
-  // (after its definition) so it can list it in useCallback deps.
+  ctx.getFullLessonsSnapshot = getFullLessonsSnapshot;
 
-  // Persist cleaned deduplicated records on startup if duplicates were found
-  useEffect(() => {
-    // DIAG-FLIP (temporary): one-time scan of the RAW stored list, before
-    // any dedup — settles the duplicate question on the live device.
-    diagFlipScanDuplicates(initialData['dl_lessons']);
-    if (initialLessonDeduplication.hasChanges) {
-      storage.setItem('dl_lessons', initialLessonDeduplication.deduplicated);
-    }
-    if (initialPaymentDeduplication.hasChanges) {
-      storage.setItem('dl_payments', initialPaymentDeduplication.deduplicated);
-    }
-  }, [initialLessonDeduplication, initialPaymentDeduplication]);
+  const getHistoricalLessons = useCallback((...args: any[]) => (getHistoricalLessonsImpl as any)(ctx, ...args), [[lessons]]);
 
-  // One-time startup healing: reconcile group billing cycles and synchronize session numbers
-  useEffect(() => {
-    let groupChanges = false;
-    const healedGroups = groups.map(g => {
-      // If group is set to per_lesson / per_session or identified as per-lesson, strictly preserve per_lesson and normalize sessionCount = 1
-      if (isGroupPerLesson(g)) {
-        if (g.sessionCount !== 1 || g.paymentCycle !== 'per_lesson' || g.paymentModel !== 'per_session' || g.startingSessionNumber !== 1) {
-          groupChanges = true;
-          return wrapMutation({
-            ...g,
-            paymentCycle: 'per_lesson',
-            paymentModel: 'per_session',
-            sessionCount: 1,
-            startingSessionNumber: 1
-          } as Group);
-        }
-        return g;
-      }
-      return g;
-    });
+  ctx.getHistoricalLessons = getHistoricalLessons;
 
-    if (groupChanges) {
-      setGroups(healedGroups);
-      storage.setItem('dl_groups', healedGroups);
-    }
+  const getHistoricalPayments = useCallback((...args: any[]) => (getHistoricalPaymentsImpl as any)(ctx, ...args), [[payments]]);
 
-    // Synchronize all lessons for cycle groups so totalSessionsInPackage and sessionNumber are strictly consistent
-    updateFullLessonsStorage(allLessons => {
-      let lessonChanges = false;
-      const updated = allLessons.map(l => {
-        if (!l.groupId || l.deleted) return l;
-        const grp = healedGroups.find(g => g.id === l.groupId || (g.name && l.groupId && g.name.trim().toLowerCase() === l.groupId.trim().toLowerCase()));
-        if (!grp) return l;
+  ctx.getHistoricalPayments = getHistoricalPayments;
 
-        const isPerLessonGrp = isGroupPerLesson(grp);
-        if (isPerLessonGrp) {
-          if (l.totalSessionsInPackage !== 1 || l.sessionNumber !== 1) {
-            lessonChanges = true;
-            return {
-              ...l,
-              totalSessionsInPackage: 1,
-              sessionNumber: 1,
-              isQuickLesson: false
-            };
-          }
-          return l;
-        }
+  const updateFullLessonsStorage = useCallback((...args: any[]) => (updateFullLessonsStorageImpl as any)(ctx, ...args), [[lessons, students]]);
 
-        const isCycleGroup = !isPerLessonGrp && Boolean((grp.sessionCount && grp.sessionCount > 1) || (grp.paymentCycle === 'monthly' && grp.paymentModel !== 'per_session'));
-        if (isCycleGroup) {
-          const targetSessionCount = grp.sessionCount || 4;
-          if (l.totalSessionsInPackage !== targetSessionCount || l.isQuickLesson) {
-            lessonChanges = true;
-            return {
-              ...l,
-              totalSessionsInPackage: targetSessionCount,
-              isQuickLesson: false
-            };
-          }
-        }
-        return l;
-      });
+  ctx.updateFullLessonsStorage = updateFullLessonsStorage;
 
-      // Recalculate sequential session numbers for all affected cycle groups using the authoritative engine (respects cycleAnchor)
-      let resequenced = updated;
-      healedGroups.forEach(grp => {
-        if (isGroupPerLesson(grp)) return;
-        const isCycleGroup = Boolean((grp.sessionCount && grp.sessionCount > 1) || (grp.paymentCycle === 'monthly' && grp.paymentModel !== 'per_session'));
-        if (!isCycleGroup) return;
+  const updateFullPaymentsStorage = useCallback((...args: any[]) => (updateFullPaymentsStorageImpl as any)(ctx, ...args), [[payments]]);
 
-        const targetCount = grp.sessionCount || 4;
-        const nextList = resequenceScheduledLessonsAfterChange(resequenced, { groupId: grp.id, groupName: grp.name }, {
-          group: { ...grp, sessionCount: targetCount },
-          students
-        });
-        if (nextList !== resequenced) {
-          // Check if any item actually changed
-          for (let i = 0; i < nextList.length; i++) {
-            if (nextList[i] !== resequenced[i]) {
-              lessonChanges = true;
-              break;
-            }
-          }
-          resequenced = nextList;
-        }
-      });
+  ctx.updateFullPaymentsStorage = updateFullPaymentsStorage;
 
-      // P2-5 (re-review 2026-12-01): one-time stored-data cleanup — zero
-      // uncorroborated unpaid 200 EGP fees stamped by the old `|| 200`
-      // fallbacks (see cleanInvented200FeesForLesson). Idempotent: a
-      // cleaned lesson no longer matches the rule, so re-running on later
-      // startups is a no-op. Paid entries, corroborated 200s and non-200
-      // amounts are never touched.
-      const cleaned = resequenced.map((l) => {
-        if (!l || l.deleted) return l;
-        const { lesson: next, cleanedEntries } = cleanInvented200FeesForLesson(l, students, healedGroups);
-        if (cleanedEntries > 0) lessonChanges = true;
-        return next;
-      });
+const fullStudentsRef = useRef<Student[]>(students);
 
-      return lessonChanges ? cleaned : allLessons;
-    });
-  }, []);
+  Object.assign(ctx, { fullStudentsRef });
 
-  // Authoritative full-history lessons snapshot for cycle numbering (immune to 60-day RAM window pruning)
-  const getFullLessonsSnapshot = useCallback((): Lesson[] => {
-    return (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
-  }, [lessons]);
+  useEffect(() => effectL1967Impl(ctx), [[students]]);
 
-  // Asynchronous Database Query methods for historical views (SessionHistoryView & ReportsView)
-  const getHistoricalLessons = useCallback(async (): Promise<Lesson[]> => {
-    const full = await storage.getItem<Lesson[]>('dl_lessons');
-    const source = full && Array.isArray(full) ? full : lessons;
-    return source.filter(l => !l.deleted);
-  }, [lessons]);
+  const updateFullStudentsStorage = useCallback((...args: any[]) => (updateFullStudentsStorageImpl as any)(ctx, ...args), [[]]);
 
-  const getHistoricalPayments = useCallback(async (): Promise<PaymentRecord[]> => {
-    const full = await storage.getItem<PaymentRecord[]>('dl_payments');
-    const source = full && Array.isArray(full) ? full : payments;
-    return source.filter(p => !p.deleted);
-  }, [payments]);
+  ctx.updateFullStudentsStorage = updateFullStudentsStorage;
 
-  // Safe atomic full-storage manipulation methods to prevent synchronization race conditions or phantom resurrection
-  // DIAG-FLIP (temporary): optional debugLabel only names the caller in the
-  // log; the queue and the write are untouched.
-  const updateFullLessonsStorage = useCallback(async (updater: (allLessons: Lesson[]) => Lesson[], debugLabel?: string): Promise<Lesson[]> => {
-    return new Promise<Lesson[]>((resolve, reject) => {
-      const nextOp = lessonSyncQueue.then(async () => {
-        const full = (fullLessonsRef.current && fullLessonsRef.current.length > 0)
-          ? fullLessonsRef.current
-          : ((await storage.getItem<Lesson[]>('dl_lessons')) || lessons);
-        const rawUpdated = updater(full || []);
-        
-        // L-D2 (2026-12-08, lesson flip-back): same-id repeats keep the
-        // AUTHORITATIVE copy (pickAuthoritativeLesson: completed > report >
-        // paid), not the last occurrence — a stale scheduled copy appended
-        // after a save must not wipe the save.
-        const dedupedById = deduplicateLessonsById(rawUpdated);
-        
-        // Comprehensive lesson deduplication
-        const { deduplicated: deduped } = deduplicateLessonList(dedupedById, students);
+  useEffect(() => effectL1990Impl(ctx), [[]]);
 
-        // DIAG-FLIP (temporary): input->output drop check for this op.
-        diagFlipStorageOp(debugLabel || 'update', full || [], deduped);
-        fullLessonsRef.current = deduped;
-        // DIAG-FLIP (temporary): every ref assignment, with today's lessons.
-        diagFlipRefAssign(`storage:${debugLabel || 'update'}`, deduped);
-        setLessons(filterActiveLessons(deduped));
-        await storage.setItem('dl_lessons', deduped);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('gluck-local-data-mutated'));
-        }
-        resolve(deduped);
-      });
-      lessonSyncQueue = nextOp.catch(err => {
-        console.error('updateFullLessonsStorage error:', err);
-        reject(err);
-      });
-    });
-  }, [lessons, students]);
-
-  const updateFullPaymentsStorage = useCallback(async (updater: (allPayments: PaymentRecord[]) => PaymentRecord[], opts?: { skipPortalRepublish?: boolean }): Promise<PaymentRecord[]> => {
-    return new Promise<PaymentRecord[]>((resolve, reject) => {
-      paymentSyncQueue = paymentSyncQueue.then(async () => {
-        try {
-          const full = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0)
-            ? fullPaymentsRef.current
-            : ((await storage.getItem<PaymentRecord[]>('dl_payments')) || payments);
-          const rawUpdated = updater(full || []);
-          
-          // Deduplicate by payment.id strictly
-          const seen = new Set<string>();
-          const dedupedById: PaymentRecord[] = [];
-          for (let i = rawUpdated.length - 1; i >= 0; i--) {
-            const item = rawUpdated[i];
-            if (item && item.id && !seen.has(item.id)) {
-              seen.add(item.id);
-              dedupedById.unshift(item);
-            }
-          }
-
-          // Comprehensive payment deduplication
-          const { deduplicated: deduped } = deduplicatePaymentsList(dedupedById);
-
-          fullPaymentsRef.current = deduped;
-          setPayments(filterActivePayments(deduped));
-          await storage.setItem('dl_payments', deduped);
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('gluck-local-data-mutated'));
-          }
-          // Portal auto-update (2026-12-04): EVERY payment-status change
-          // republishes the affected snapshots. This setter is the single
-          // central trigger for all of them — recordPayment,
-          // markCyclePaymentPaid / NotYet, advance / exempt / toggles,
-          // updateLessonPaymentStatus, the MCP update/delete payment
-          // record executors (via ctx), group-delete / purge cleanups.
-          // The publisher hook debounces ~5s and hash-dedupes, so one user
-          // action = at most one write per changed student; a pass that
-          // finds nothing changed writes nothing. Best-effort only: the
-          // payment write above already succeeded.
-          if (!opts?.skipPortalRepublish) {
-            try {
-              requestPortalRepublish();
-            } catch {
-              // Publishing must never break the payment flow.
-            }
-          }
-          resolve(deduped);
-        } catch (e) {
-          reject(e);
-        }
-      }).catch(err => {
-        console.error('updateFullPaymentsStorage error:', err);
-        reject(err);
-      });
-    });
-  }, [payments]);
-
-  // S8-102: serialized like lessons/payments and applied to the freshest
-  // list (ref), never the render closure — two overlapping bulk updates
-  // used to overwrite each other from the same stale snapshot.
-  const fullStudentsRef = useRef<Student[]>(students);
-  useEffect(() => {
-    fullStudentsRef.current = students;
-  }, [students]);
-  const updateFullStudentsStorage = useCallback(async (updater: (allStudents: Student[]) => Student[]): Promise<Student[]> => {
-    return new Promise<Student[]>((resolve, reject) => {
-      studentSyncQueue = studentSyncQueue.then(async () => {
-        try {
-          const updated = updater(fullStudentsRef.current || []);
-          fullStudentsRef.current = updated;
-          setStudents(updated);
-          await storage.setItem('dl_students', updated);
-          resolve(updated);
-        } catch (e) {
-          reject(e);
-        }
-      }).catch(err => {
-        console.error('updateFullStudentsStorage error:', err);
-        reject(err);
-      });
-    });
-  }, []);
-
-  // One-time startup reconciliation: ensure paid payment records and paid lessons are bidirectionally synchronized per student
-  useEffect(() => {
-    const allPayments = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0)
-      ? fullPaymentsRef.current
-      : payments;
-
-    const allCurrentLessons = (fullLessonsRef.current && fullLessonsRef.current.length > 0)
-      ? fullLessonsRef.current
-      : lessons;
-      
-    // Index paid lessons and dates strictly per student to avoid cross-student interference in group lessons
-    const paidLessonIdsByStudent = new Map<string, Set<string>>();
-
-    allPayments.forEach(p => {
-      // S8-1: exempted records are NOT payments — they must never settle
-      // other debts or mark lessons paid at startup.
-      if (!p.deleted && p.status === 'paid' && p.paymentType !== 'exemption') {
-        const stId = p.studentId;
-        if (!stId) return;
-
-        if (!paidLessonIdsByStudent.has(stId)) paidLessonIdsByStudent.set(stId, new Set<string>());
-        const stIds = paidLessonIdsByStudent.get(stId)!;
-        if (p.lessonId) stIds.add(p.lessonId);
-        if (p.lessonIds && Array.isArray(p.lessonIds)) {
-          p.lessonIds.forEach(id => {
-            if (!id.startsWith('virtual_')) stIds.add(id);
-          });
-        }
-
-      }
-    });
-
-    // Also collect paid status from all lessons directly per student
-    allCurrentLessons.forEach(l => {
-      if (!l.deleted) {
-        if (l.studentId && (l.paymentStatus === 'paid' || l.report?.paymentStatus === 'paid')) {
-          if (!paidLessonIdsByStudent.has(l.studentId)) paidLessonIdsByStudent.set(l.studentId, new Set<string>());
-          paidLessonIdsByStudent.get(l.studentId)!.add(l.id);
-        }
-        if (l.studentPayments && typeof l.studentPayments === 'object') {
-          Object.entries(l.studentPayments).forEach(([stId, sp]: [string, any]) => {
-            if (sp?.paymentStatus === 'paid' || sp?.status === 'paid') {
-              if (!paidLessonIdsByStudent.has(stId)) paidLessonIdsByStudent.set(stId, new Set<string>());
-              paidLessonIdsByStudent.get(stId)!.add(l.id);
-            }
-          });
-        }
-        if (l.report?.studentPayments && typeof l.report.studentPayments === 'object') {
-          Object.entries(l.report.studentPayments).forEach(([stId, sp]: [string, any]) => {
-            if (sp?.paymentStatus === 'paid' || sp?.status === 'paid') {
-              if (!paidLessonIdsByStudent.has(stId)) paidLessonIdsByStudent.set(stId, new Set<string>());
-              paidLessonIdsByStudent.get(stId)!.add(l.id);
-            }
-          });
-        }
-      }
-    });
-
-    if (paidLessonIdsByStudent.size > 0) {
-      updateFullLessonsStorage(allLessons => {
-        let changed = false;
-        const updated = allLessons.map(l => {
-          if (l.deleted) return l;
-          
-          if (l.studentId) {
-            const stPaidIds = paidLessonIdsByStudent.get(l.studentId);
-            // S8-1: exact lesson-id match only — a same-date paid lesson
-            // never settles a different lesson that day.
-            const isPaid = Boolean(stPaidIds && stPaidIds.has(l.id));
-            if (isPaid && l.paymentStatus !== 'paid') {
-              changed = true;
-              return wrapMutation({
-                ...l,
-                paymentStatus: 'paid' as const,
-                // F-P2-10: never invent a 200 EGP amountPaid for a lesson
-                // with no recorded price — 0 means "paid, amount unknown".
-                amountPaid: l.amountPaid || l.amountDue || 0,
-                report: l.report ? {
-                  ...l.report,
-                  paymentStatus: 'paid',
-                  amountPaid: l.report.amountPaid || l.amountPaid || l.amountDue || 0
-                } : undefined
-              } as Lesson);
-            }
-          }
-          return l;
-        });
-        return changed ? updated : allLessons;
-      });
-    }
-
-    // Settle any lingering pending payment records whose lessons or dates are already paid FOR THAT SPECIFIC STUDENT
-    updateFullPaymentsStorage(allP => {
-      let paymentsChanged = false;
-      const updatedP = allP.map(p => {
-        if (!p.deleted && ((p.status as string) === 'pending' || (p.status as string) === 'not_yet' || (p.status as string) === 'unpaid')) {
-          const stId = p.studentId;
-          const stPaidLessonIds = stId ? paidLessonIdsByStudent.get(stId) : undefined;
-
-          const realIds = (p.lessonIds || []).filter(id => !id.startsWith('virtual_'));
-          const hasCoveredPaidIds = Boolean(
-            stPaidLessonIds && 
-            stPaidLessonIds instanceof Set &&
-            realIds.length > 0 && 
-            realIds.every(id => Boolean(stPaidLessonIds?.has(id)))
-          );
-
-          // S8-1: no date-based settling and no partial-overlap settling —
-          // a paid record settles this one only when it covers EVERY
-          // lesson id on it. Same dueDate+amount proves nothing.
-          const hasMatchingPaidRecord = allP.some(paid => {
-            if (paid.id === p.id || paid.deleted || paid.status !== 'paid') return false;
-            if (paid.studentId !== p.studentId) return false;
-            if (realIds.length === 0) return false;
-            const paidIds = new Set([...(paid.lessonIds || []), ...(paid.lessonId ? [paid.lessonId] : [])]);
-            return realIds.every(id => paidIds.has(id));
-          });
-
-          if ((p.amountDue || 0) > 0 && (hasCoveredPaidIds || hasMatchingPaidRecord)) {
-            paymentsChanged = true;
-            return wrapMutation({
-              ...p,
-              status: 'paid' as const,
-              amountPaid: p.amountDue,
-              remainingBalance: 0,
-              paidDate: p.paidDate || formatLocalDate(),
-              notes: `${p.notes || ''} (مسدد بالكامل)`.trim()
-            } as PaymentRecord);
-          }
-        }
-        return p;
-      });
-      return paymentsChanged ? updatedP : allP;
-      // Startup reconciliation: opt OUT of the portal republish — this
-      // effect runs on every app start, and the publisher hook's first
-      // pass (empty hash map) would republish every tokened student.
-      // Snapshots still publish on the next real change (or manual update).
-    }, { skipPortalRepublish: true });
-  }, []);
-
-  const [notifications, setNotifications] = useState<NotificationItem[]>(() => {
+const [notifications, setNotifications] = useState<NotificationItem[]>(() => {
     const saved = initialData['dl_notifications'];
     const raw: NotificationItem[] = Array.isArray(saved) ? saved : [];
     const seen = new Set<string>();
@@ -2143,7 +1113,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       });
   });
 
-  const [certificates, setCertificates] = useState<CertificateRecord[]>(() => {
+const [certificates, setCertificates] = useState<CertificateRecord[]>(() => {
     const saved = initialData['dl_certificates'];
     const raw: CertificateRecord[] = Array.isArray(saved) ? saved : [];
     const seen = new Set<string>();
@@ -2164,7 +1134,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   });
 
   // Head of Department (HOD) System States with SyncableRecord schema
-  const [hodStudents, setHodStudents] = useState<HodGermanStudent[]>(() => {
+
+const [hodStudents, setHodStudents] = useState<HodGermanStudent[]>(() => {
     const saved = initialData['hod_german_students'];
     const raw: HodGermanStudent[] = Array.isArray(saved) ? saved : [];
     const seen = new Set<string>();
@@ -2184,7 +1155,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     });
   });
 
-  const [hodComplaints, setHodComplaints] = useState<Complaint[]>(() => {
+const [hodComplaints, setHodComplaints] = useState<Complaint[]>(() => {
     const saved = initialData['hod_complaints'];
     const raw: Complaint[] = Array.isArray(saved) ? saved : [];
     const seen = new Set<string>();
@@ -2204,7 +1175,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     });
   });
 
-  const [hodActionPlans, setHodActionPlans] = useState<StudentActionPlan[]>(() => {
+const [hodActionPlans, setHodActionPlans] = useState<StudentActionPlan[]>(() => {
     const saved = initialData['hod_student_action_plans'];
     const raw: StudentActionPlan[] = Array.isArray(saved) ? saved : [];
     const seen = new Set<string>();
@@ -2224,7 +1195,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     });
   });
 
-  const [hodVisits, setHodVisits] = useState<VisitRecord[]>(() => {
+const [hodVisits, setHodVisits] = useState<VisitRecord[]>(() => {
     const saved = initialData['hod_visit_records'];
     const raw: VisitRecord[] = Array.isArray(saved) ? saved : [];
     const seen = new Set<string>();
@@ -2245,72 +1216,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   });
 
   // Ensure persistent saving for HOD states on mutation
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('hod_german_students', hodStudents);
-  }, [hodStudents, bootSettled]);
 
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('hod_complaints', hodComplaints);
-  }, [hodComplaints, bootSettled]);
+  Object.assign(ctx, { notifications, setNotifications, certificates, setCertificates, hodStudents, setHodStudents, hodComplaints, setHodComplaints, hodActionPlans, setHodActionPlans, hodVisits, setHodVisits });
 
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('hod_student_action_plans', hodActionPlans);
-  }, [hodActionPlans, bootSettled]);
+  useEffect(() => effectL2248Impl(ctx), [[hodStudents, bootSettled]]);
 
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('hod_visit_records', hodVisits);
+  useEffect(() => effectL2253Impl(ctx), [[hodComplaints, bootSettled]]);
 
-    // Keep profile.schoolSettings.visitRecords synchronized with hodVisits while respecting purge tombstones
-    const purgedVisitIds = new Set<string>(
-      (recentlyDeletedRef.current?.purgedRecords || [])
-        .filter((p) => p && p.id)
-        .map((p) => p.id.trim())
-    );
-    setProfile(prev => {
-      const existingSettings = (prev?.schoolSettings as any) || {};
-      const existingVisits = (existingSettings.visitRecords || []).filter(
-        (v: any) => v?.id && !purgedVisitIds.has(String(v.id).trim())
-      );
-      const map = new Map<string, VisitRecord>();
-      existingVisits.forEach((v: any) => v?.id && map.set(v.id, v));
-      (hodVisits || []).forEach(v => {
-        if (!v?.id || purgedVisitIds.has(String(v.id).trim())) return;
-        // S8-100: a deleted visit removes the profile copy too — skipping
-        // it left the stale copy in place and resurrected the visit.
-        if (v.deleted) {
-          map.delete(v.id);
-        } else {
-          map.set(v.id, v);
-        }
-      });
-      const merged = Array.from(map.values());
+  useEffect(() => effectL2258Impl(ctx), [[hodActionPlans, bootSettled]]);
 
-      // S8-100: compare CONTENT, not just count/order — an edit to an
-      // existing visit (same ids, same order) must reach the profile copy.
-      if (JSON.stringify(existingSettings.visitRecords || []) === JSON.stringify(merged)) {
-        return prev;
-      }
+  useEffect(() => effectL2263Impl(ctx), [[hodVisits, bootSettled]]);
 
-      const updated = {
-        ...prev,
-        schoolSettings: {
-          ...existingSettings,
-          visitRecords: merged
-        } as any
-      };
-      storage.setItem('dl_profile', updated);
-      return updated;
-    });
-    // P0-3: re-run once after boot settles — the mount run is skipped while
-    // isInitializedRef is false, and this sync must still happen once.
-  }, [hodVisits, bootSettled]);
-
-  // School & Lesson Notes State with SyncableRecord schema
-  const [schoolNotes, setSchoolNotes] = useState<SchoolNote[]>(() => {
+const [schoolNotes, setSchoolNotes] = useState<SchoolNote[]>(() => {
     const saved = initialData['dl_school_notes'];
     const raw: SchoolNote[] = Array.isArray(saved) ? saved : [];
     const seen = new Set<string>();
@@ -2331,257 +1248,107 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     });
   });
 
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_school_notes', schoolNotes);
-  }, [schoolNotes, bootSettled]);
+  Object.assign(ctx, { schoolNotes, setSchoolNotes });
 
-  // Finance Constants & Defaults
-  const DEFAULT_FINANCE_ACCOUNT: FinanceAccount = {
-    id: 'acc_main_cash',
-    name: 'الخزينة الرئيسية (كاش)',
-    type: 'cash',
-    openingBalance: 0,
-    currentBalance: 0,
-    currency: 'EGP',
-    createdAt: new Date().toISOString(),
-    updatedAt: Date.now(),
-    version: 1
-  };
+  useEffect(() => effectL2334Impl(ctx), [[schoolNotes, bootSettled]]);
 
-  
+  ctx.DEFAULT_FINANCE_ACCOUNT = DEFAULT_FINANCE_ACCOUNT;
 
-  // Finance States
-  const [financeAccounts, setFinanceAccounts] = useState<FinanceAccount[]>(() => {
+const [financeAccounts, setFinanceAccounts] = useState<FinanceAccount[]>(() => {
     const raw = initialData['dl_finance_accounts'];
     if (Array.isArray(raw)) return raw;
     return [];
   });
-  const [financeCategories, setFinanceCategories] = useState<FinanceCategory[]>(() => {
+
+const [financeCategories, setFinanceCategories] = useState<FinanceCategory[]>(() => {
     const raw = initialData['dl_finance_categories'];
     if (Array.isArray(raw)) return raw;
     return DEFAULT_FINANCE_CATEGORIES;
   });
-  const [financeTransactions, setFinanceTransactions] = useState<FinanceTransaction[]>(() => {
+
+const [financeTransactions, setFinanceTransactions] = useState<FinanceTransaction[]>(() => {
     const raw = initialData['dl_finance_transactions'];
     return Array.isArray(raw) ? raw : [];
   });
-  const [financeRecurring, setFinanceRecurring] = useState<FinanceRecurring[]>(() => {
+
+const [financeRecurring, setFinanceRecurring] = useState<FinanceRecurring[]>(() => {
     const raw = initialData['dl_finance_recurring'];
     return Array.isArray(raw) ? raw : [];
   });
-  const [financeInstallments, setFinanceInstallments] = useState<FinanceInstallment[]>(() => {
+
+const [financeInstallments, setFinanceInstallments] = useState<FinanceInstallment[]>(() => {
     const raw = initialData['dl_finance_installments'];
     return Array.isArray(raw) ? raw : [];
   });
 
-  const [financeNotifications, setFinanceNotifications] = useState<FinanceNotification[]>(() => {
+const [financeNotifications, setFinanceNotifications] = useState<FinanceNotification[]>(() => {
     const raw = initialData['dl_finance_notifications'];
     return Array.isArray(raw) ? raw : [];
   });
 
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_finance_accounts', financeAccounts);
-  }, [financeAccounts, bootSettled]);
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_finance_categories', financeCategories);
-  }, [financeCategories, bootSettled]);
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_finance_transactions', financeTransactions);
-  }, [financeTransactions, bootSettled]);
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_finance_recurring', financeRecurring);
-  }, [financeRecurring, bootSettled]);
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_finance_installments', financeInstallments);
-  }, [financeInstallments, bootSettled]);
+  Object.assign(ctx, { financeAccounts, setFinanceAccounts, financeCategories, setFinanceCategories, financeTransactions, setFinanceTransactions, financeRecurring, setFinanceRecurring, financeInstallments, setFinanceInstallments, financeNotifications, setFinanceNotifications });
 
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_finance_notifications', financeNotifications);
-  }, [financeNotifications, bootSettled]);
+  useEffect(() => effectL2383Impl(ctx), [[financeAccounts, bootSettled]]);
 
-  // Finance snapshot for the MCP (N15, 2026-12-07): publish a minimal
-  // per-account snapshot to Firestore whenever Finance data changes, and
-  // once on app start (this effect re-runs when bootSettled flips true),
-  // so the MCP can read Finance balances without asking Abdo to check
-  // on-device. One effect covers every mutation path: all finance
-  // add/update/delete handlers go through setFinanceAccounts /
-  // setFinanceTransactions, and every one of them refreshes
-  // account.currentBalance synchronously via
-  // recalculateAllAccountBalances — so the displayed balance read here
-  // is already the fresh value the Finance views render. Debounced (2s)
-  // + content-deduped inside the scheduler; best-effort, never throws,
-  // never blocks the UI. Read path only — no payment/finance logic
-  // is changed by this effect.
-  // Auth trigger (N15 fix, 2026-12-07): the effect depends on
-  // homeworkOwnerUid (state, fed by subscribeTeacherAuth), NOT on a
-  // one-shot getCurrentHomeworkOwnerUid() read — Firebase Auth restores
-  // after boot settles, and the old read saw null and never re-ran, so
-  // no snapshot was ever published. The null -> uid transition re-runs
-  // this effect and schedules the publish; sign-out (uid -> null)
-  // skips it.
-  useEffect(() => {
-    maybeScheduleFinanceSnapshot(
-      bootSettled,
-      homeworkOwnerUid,
-      financeAccounts,
-      financeTransactions,
-      scheduleFinanceSnapshotPublish
-    );
-  }, [financeAccounts, financeTransactions, bootSettled, homeworkOwnerUid]);
+  useEffect(() => effectL2387Impl(ctx), [[financeCategories, bootSettled]]);
 
-  // Standardized Weekly Zoom Sessions, Zoom Meeting Records, History & Grain Match Records (V2.0)
-  const [groupWeeklySessions, setGroupWeeklySessions] = useState<GroupWeeklySession[]>(() => {
+  useEffect(() => effectL2391Impl(ctx), [[financeTransactions, bootSettled]]);
+
+  useEffect(() => effectL2395Impl(ctx), [[financeRecurring, bootSettled]]);
+
+  useEffect(() => effectL2399Impl(ctx), [[financeInstallments, bootSettled]]);
+
+  useEffect(() => effectL2404Impl(ctx), [[financeNotifications, bootSettled]]);
+
+  useEffect(() => effectL2429Impl(ctx), [[financeAccounts, financeTransactions, bootSettled, homeworkOwnerUid]]);
+
+const [groupWeeklySessions, setGroupWeeklySessions] = useState<GroupWeeklySession[]>(() => {
     const raw = initialData['glueck_group_weekly_sessions_v1'];
     return Array.isArray(raw) ? raw.map((x) => sanitizeZoomRecordForStorage(x as GroupWeeklySession)) : [];
   });
-  const groupWeeklySessionsRef = useRef<GroupWeeklySession[]>(groupWeeklySessions);
-  useEffect(() => {
-    groupWeeklySessionsRef.current = groupWeeklySessions;
-    if (!isInitializedRef.current) return;
-    storage
-      .setItem('glueck_group_weekly_sessions_v1', groupWeeklySessions.map((x) => sanitizeZoomRecordForStorage(x)))
-      .catch((err) => recordStoragePersistenceFailure('glueck_group_weekly_sessions_v1', err, 'AppContext:autoSave'));
-  }, [groupWeeklySessions, bootSettled]);
 
-  const [zoomMeetingRecords, setZoomMeetingRecords] = useState<ZoomMeetingRecord[]>(() => {
+const groupWeeklySessionsRef = useRef<GroupWeeklySession[]>(groupWeeklySessions);
+
+  Object.assign(ctx, { groupWeeklySessions, setGroupWeeklySessions, groupWeeklySessionsRef });
+
+  useEffect(() => effectL2445Impl(ctx), [[groupWeeklySessions, bootSettled]]);
+
+const [zoomMeetingRecords, setZoomMeetingRecords] = useState<ZoomMeetingRecord[]>(() => {
     const raw = initialData['glueck_zoom_meeting_records_v1'];
     return Array.isArray(raw) ? raw.map((x) => sanitizeZoomRecordForStorage(x as ZoomMeetingRecord)) : [];
   });
-  const zoomMeetingRecordsRef = useRef<ZoomMeetingRecord[]>(zoomMeetingRecords);
-  useEffect(() => {
-    zoomMeetingRecordsRef.current = zoomMeetingRecords;
-    if (!isInitializedRef.current) return;
-    storage
-      .setItem('glueck_zoom_meeting_records_v1', zoomMeetingRecords.map((x) => sanitizeZoomRecordForStorage(x)))
-      .catch((err) => recordStoragePersistenceFailure('glueck_zoom_meeting_records_v1', err, 'AppContext:autoSave'));
-  }, [zoomMeetingRecords, bootSettled]);
 
-  const [zoomMeetingHistory, setZoomMeetingHistory] = useState<ZoomMeetingHistory[]>(() => {
+const zoomMeetingRecordsRef = useRef<ZoomMeetingRecord[]>(zoomMeetingRecords);
+
+  Object.assign(ctx, { zoomMeetingRecords, setZoomMeetingRecords, zoomMeetingRecordsRef });
+
+  useEffect(() => effectL2458Impl(ctx), [[zoomMeetingRecords, bootSettled]]);
+
+const [zoomMeetingHistory, setZoomMeetingHistory] = useState<ZoomMeetingHistory[]>(() => {
     const raw = initialData['glueck_zoom_meeting_history_v1'];
     return Array.isArray(raw) ? raw.map((x) => sanitizeZoomRecordForStorage(x as ZoomMeetingHistory)) : [];
   });
-  const zoomMeetingHistoryRef = useRef<ZoomMeetingHistory[]>(zoomMeetingHistory);
-  useEffect(() => {
-    zoomMeetingHistoryRef.current = zoomMeetingHistory;
-    if (!isInitializedRef.current) return;
-    storage
-      .setItem('glueck_zoom_meeting_history_v1', zoomMeetingHistory.map((x) => sanitizeZoomRecordForStorage(x)))
-      .catch((err) => recordStoragePersistenceFailure('glueck_zoom_meeting_history_v1', err, 'AppContext:autoSave'));
-  }, [zoomMeetingHistory, bootSettled]);
 
-  const [grainRecordingMatches, setGrainRecordingMatches] = useState<GrainRecordingMatch[]>(() => {
+const zoomMeetingHistoryRef = useRef<ZoomMeetingHistory[]>(zoomMeetingHistory);
+
+  Object.assign(ctx, { zoomMeetingHistory, setZoomMeetingHistory, zoomMeetingHistoryRef });
+
+  useEffect(() => effectL2471Impl(ctx), [[zoomMeetingHistory, bootSettled]]);
+
+const [grainRecordingMatches, setGrainRecordingMatches] = useState<GrainRecordingMatch[]>(() => {
     const raw = initialData['glueck_grain_recording_matches_v1'];
     return Array.isArray(raw) ? raw.map((x) => sanitizeZoomRecordForStorage(x as GrainRecordingMatch)) : [];
   });
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage
-      .setItem('glueck_grain_recording_matches_v1', grainRecordingMatches.map((x) => sanitizeZoomRecordForStorage(x)))
-      .catch((err) => recordStoragePersistenceFailure('glueck_grain_recording_matches_v1', err, 'AppContext:autoSave'));
-  }, [grainRecordingMatches, bootSettled]);
 
-  const applyZoomWorkspaceSnapshot = useCallback(async (snapshot: {
-    sessions?: GroupWeeklySession[];
-    records?: ZoomMeetingRecord[];
-    history?: ZoomMeetingHistory[];
-    matches?: GrainRecordingMatch[];
-  }): Promise<ZoomPersistenceVerificationResult> => {
-    const cleanedSessions = snapshot.sessions
-      ? snapshot.sessions.map((x) => sanitizeZoomRecordForStorage(x))
-      : undefined;
-    const cleanedRecords = snapshot.records
-      ? snapshot.records.map((x) => sanitizeZoomRecordForStorage(x))
-      : undefined;
-    const cleanedHistory = snapshot.history
-      ? snapshot.history.map((x) => sanitizeZoomRecordForStorage(x))
-      : undefined;
-    const cleanedMatches = snapshot.matches
-      ? snapshot.matches.map((x) => sanitizeZoomRecordForStorage(x))
-      : undefined;
+  Object.assign(ctx, { grainRecordingMatches, setGrainRecordingMatches });
 
-    // Await durable storage write AND verified read-back BEFORE updating UI state to Synced.
-    const persistRes = await persistZoomWorkspaceDurably({
-      sessions: cleanedSessions,
-      records: cleanedRecords,
-      history: cleanedHistory,
-      matches: cleanedMatches
-    });
+  useEffect(() => effectL2483Impl(ctx), [[grainRecordingMatches, bootSettled]]);
 
-    if (!persistRes.ok || !persistRes.verified) {
-      return persistRes;
-    }
+  const applyZoomWorkspaceSnapshot = useCallback((...args: any[]) => (applyZoomWorkspaceSnapshotImpl as any)(ctx, ...args), [[updateFullLessonsStorage]]);
 
-    if (cleanedSessions) {
-      groupWeeklySessionsRef.current = cleanedSessions;
-      setGroupWeeklySessions(cleanedSessions);
-      autoSyncEngine.notifyMutation('groupWeeklySessions', 'bulk_zoom_update');
+  ctx.applyZoomWorkspaceSnapshot = applyZoomWorkspaceSnapshot;
 
-      // Automatically refresh meetingLink on upcoming/in-progress online lessons so every
-      // reminder, schedule card, and open-Zoom button immediately reflects canonical approved links
-      // without touching completed/cancelled historical lessons.
-      const refreshLessonMeetingLink = (l: Lesson): Lesson => {
-        if (l.deleted || l.type !== 'online' || !l.groupId) return l;
-        if (l.status !== 'scheduled' && l.status !== 'in_progress') return l;
-        const resolved = resolveActiveMeetingLinkForLesson({
-          group: groups.find(g => g.id === l.groupId),
-          groupId: l.groupId,
-          lesson: l,
-          groupWeeklySessions: cleanedSessions
-        });
-        const nextLink = resolved || undefined;
-        if ((l.meetingLink || undefined) === nextLink) return l;
-        return wrapMutation({
-          ...l,
-          meetingLink: nextLink
-        } as Lesson);
-      };
-
-      setLessons((prev) => {
-        let changed = false;
-        const next = prev.map((l) => {
-          const updated = refreshLessonMeetingLink(l);
-          if (updated !== l) changed = true;
-          return updated;
-        });
-        return changed ? next : prev;
-      });
-      await updateFullLessonsStorage((all) => {
-        let changed = false;
-        const next = all.map((l) => {
-          const updated = refreshLessonMeetingLink(l);
-          if (updated !== l) changed = true;
-          return updated;
-        });
-        return changed ? next : all;
-      });
-    }
-    if (cleanedRecords) {
-      zoomMeetingRecordsRef.current = cleanedRecords;
-      setZoomMeetingRecords(cleanedRecords);
-      autoSyncEngine.notifyMutation('zoomMeetingRecords', 'bulk_zoom_update');
-    }
-    if (cleanedHistory) {
-      zoomMeetingHistoryRef.current = cleanedHistory;
-      setZoomMeetingHistory(cleanedHistory);
-      autoSyncEngine.notifyMutation('zoomMeetingHistory', 'bulk_zoom_update');
-    }
-    if (cleanedMatches) {
-      setGrainRecordingMatches(cleanedMatches);
-      autoSyncEngine.notifyMutation('grainRecordingMatches', 'bulk_zoom_update');
-    }
-    bumpSyncRevision();
-    return persistRes;
-  }, [updateFullLessonsStorage]);
-
-  // In-flight guard for background Zoom auto-sync (one bulk run at a time).
-  const zoomAutoSyncInFlightRef = useRef(false);
+const zoomAutoSyncInFlightRef = useRef(false);
 
   // Fully automatic Zoom session sync: new online Zoom groups get their
   // standardized recurring meeting created (or an existing one verified and
@@ -2590,312 +1357,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // needs_update sessions, skips Meet groups, manual overrides and already
   // synced sessions, and never breaks the calling flow (all failures silent;
   // ambiguous outcomes stay pending and surface in the sessions panel).
-  const triggerAutoZoomSync = useCallback(async (targetGroups?: Group[]): Promise<void> => {
-    if (zoomAutoSyncInFlightRef.current) return;
-    if (!loadZoomUiMeta().connected) return;
-    const groupsToSync = (targetGroups && targetGroups.length > 0 ? targetGroups : groups)
-      .filter((g) => g && !g.deleted && g.type === 'online' && g.status !== 'archived' && !isMeetGroup(g));
-    if (groupsToSync.length === 0) return;
-    zoomAutoSyncInFlightRef.current = true;
-    try {
-      const result = await autoSyncPendingZoomSessions({
-        groups: groupsToSync,
-        sessions: groupWeeklySessionsRef.current,
-        records: zoomMeetingRecordsRef.current,
-        history: zoomMeetingHistoryRef.current,
-        timezone: profile.defaultZoomTimezone || loadZoomUiMeta().defaultTimezone || DEFAULT_ZOOM_TIMEZONE
-      });
-      if (!result.attempted || result.processedSessionIds.length === 0) return;
-      const persistRes = await applyZoomWorkspaceSnapshot({
-        sessions: result.sessions,
-        records: result.records,
-        history: result.history
-      });
-      if (!persistRes.ok || !persistRes.verified) {
-        // Keep the pending state visible; the teacher can still sync manually
-        // from the sessions panel.
-        return;
-      }
-    } catch {
-      // Background only: never break group create/update flows.
-    } finally {
-      zoomAutoSyncInFlightRef.current = false;
-    }
-  }, [groups, profile.defaultZoomTimezone, applyZoomWorkspaceSnapshot]);
 
-  // Once on app init: auto-sync pending Zoom sessions and fetch any Grain
-  // recordings for recent unlinked lessons, so new groups and recent lessons
-  // are handled without the teacher opening any panel.
-  const hasRunBackgroundSyncOnInitRef = useRef(false);
-  useEffect(() => {
-    if (hasRunBackgroundSyncOnInitRef.current) return;
-    if (!groups || groups.length === 0) return;
-    // S8-101: mark as run only when the timer actually fires — a groups
-    // change inside the 1.5s window used to clear the timer while the
-    // flag stayed set, cancelling the initial Zoom/Grain sync forever.
-    const timer = setTimeout(() => {
-      hasRunBackgroundSyncOnInitRef.current = true;
-      void triggerAutoZoomSync();
-      void triggerBackgroundGrainFetch({ onlyIfRecentUnlinked: true });
-    }, 1500);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groups]);
+  Object.assign(ctx, { zoomAutoSyncInFlightRef });
 
-  const reconcileGroupSessionsState = useCallback((group: Group, options?: { includeOffline?: boolean }) => {
-    const tz = profile.defaultZoomTimezone || loadZoomUiMeta().defaultTimezone || DEFAULT_ZOOM_TIMEZONE;
-    const hasExistingOfflineForGroup = groupWeeklySessionsRef.current.some(
-      (s) => s && !s.deleted && s.groupId === group.id && s.sessionMode === 'offline'
-    );
-    const shouldIncludeOffline =
-      typeof options?.includeOffline === 'boolean'
-        ? options.includeOffline
-        : group.type !== 'online' && (Boolean(profile.includeOfflineInGoogleCalendar) || hasExistingOfflineForGroup);
+  const triggerAutoZoomSync = useCallback((...args: any[]) => (triggerAutoZoomSyncImpl as any)(ctx, ...args), [[groups, profile.defaultZoomTimezone, applyZoomWorkspaceSnapshot]]);
 
-    const rec = reconcileGroupWeeklySessions({
-      group,
-      existingSessions: groupWeeklySessionsRef.current,
-      timezone: tz,
-      includeOffline: shouldIncludeOffline
-    });
-    const cleanedSessions = rec.sessions.map((x) => sanitizeZoomRecordForStorage(x));
-    groupWeeklySessionsRef.current = cleanedSessions;
-    setGroupWeeklySessions(cleanedSessions);
-    storage.setItem('glueck_group_weekly_sessions_v1', cleanedSessions);
-    autoSyncEngine.notifyMutation('groupWeeklySessions', group.id);
+  ctx.triggerAutoZoomSync = triggerAutoZoomSync;
 
-    if (rec.historyEntries.length > 0) {
-      const cleanedHistory = [...rec.historyEntries, ...zoomMeetingHistoryRef.current]
-        .slice(0, 2000)
-        .map((x) => sanitizeZoomRecordForStorage(x));
-      zoomMeetingHistoryRef.current = cleanedHistory;
-      setZoomMeetingHistory(cleanedHistory);
-      storage.setItem('glueck_zoom_meeting_history_v1', cleanedHistory);
-      autoSyncEngine.notifyMutation('zoomMeetingHistory', group.id);
-    }
+const hasRunBackgroundSyncOnInitRef = useRef(false);
 
-    const needsResyncCount = cleanedSessions.filter(
-      (s) => s.groupId === group.id && !s.deleted && s.sessionMode !== 'offline' && s.syncState === 'needs_update'
-    ).length;
+  Object.assign(ctx, { hasRunBackgroundSyncOnInitRef });
 
-    return {
-      sessions: cleanedSessions,
-      historyEntries: rec.historyEntries,
-      needsResyncCount
-    };
-  }, [profile.defaultZoomTimezone, profile.includeOfflineInGoogleCalendar]);
+  useEffect(() => effectL2630Impl(ctx), [[groups]]);
 
-  // Reconciliation: Ensure paid payments have transactions and default account exists
-  const hasReconciledRef = useRef(false);
-  useEffect(() => {
-    if (hasReconciledRef.current || !isInitializedRef.current) return;
-    hasReconciledRef.current = true;
+  const reconcileGroupSessionsState = useCallback((...args: any[]) => (reconcileGroupSessionsStateImpl as any)(ctx, ...args), [[profile.defaultZoomTimezone, profile.includeOfflineInGoogleCalendar]]);
 
-    // Check if default account needs to be added. S8-20: only when there
-    // is NO account record at all — tombstones are evidence the teacher
-    // deleted the defaults; resurrecting them undoes that deletion.
-    if (financeAccounts.length === 0) {
-      setFinanceAccounts([DEFAULT_FINANCE_ACCOUNT]);
-    }
-    
-    // Merge new default categories if they are missing
-    const hasNewCategories = financeCategories.some(c => c.id === 'exp_housing');
-    if (!hasNewCategories) {
-      setFinanceCategories(prev => {
-        // Keep old ones, but maybe mark old default ones as isActive: false so they don't clutter the UI
-        // We'll just append the new ones.
-        const existingIds = new Set(prev.map(c => c.id));
-        const toAdd = DEFAULT_FINANCE_CATEGORIES.filter(c => !existingIds.has(c.id));
-        return [...prev, ...toAdd];
-      });
-    } else if (financeCategories.length === 0) {
-      // S8-20: same tombstone rule as accounts — never resurrect deleted
-      // default categories.
-      setFinanceCategories(DEFAULT_FINANCE_CATEGORIES);
-    }
+  ctx.reconcileGroupSessionsState = reconcileGroupSessionsState;
 
+const hasReconciledRef = useRef(false);
 
-    const defaultAccId = resolveFinanceAccountId(undefined, financeAccounts, DEFAULT_FINANCE_ACCOUNT.id);
+  Object.assign(ctx, { hasReconciledRef });
 
-    // Reconcile paid payments with missing finance transactions
-    const existingTxPaymentIds = new Set(
-      financeTransactions.filter(tx => !tx.deleted && tx.relatedPaymentId).map(tx => tx.relatedPaymentId)
-    );
+  useEffect(() => effectL2690Impl(ctx), [[payments, financeTransactions, financeAccounts, financeCategories, bootSettled]]);
 
-    // S8-20: income is minted only from money actually collected
-    // (amountPaid > 0) — amountDue is a price, not income; using it
-    // invented Finance income for paid records with nothing collected.
-    // Also skip when every account is a tombstone: the tx would point at
-    // a deleted default account.
-    const hasLiveFinanceAccount = financeAccounts.some(a => !a.deleted) || financeAccounts.length === 0;
-    const missingPaidPayments = !hasLiveFinanceAccount ? [] : payments.filter(p =>
-      !p.deleted &&
-      p.status === 'paid' &&
-      (p.amountPaid || 0) > 0 &&
-      !existingTxPaymentIds.has(p.id)
-    );
+  useEffect(() => effectL2773Impl(ctx), [[groups, students.length, bootSettled]]);
 
-    if (missingPaidPayments.length > 0) {
-      let totalRecoveredAmount = 0;
-      const newTransactions: FinanceTransaction[] = missingPaidPayments.map(p => {
-        const amount = (p.amountPaid || 0);
-        totalRecoveredAmount += amount;
-        return wrapMutation({
-          id: `ftx_reconcile_${p.id}`,
-          type: 'income' as const,
-          amount,
-          accountId: p.financeAccountId || defaultAccId,
-          categoryId: 'cat_student_fees',
-          date: (p.paidDate || p.dueDate || formatLocalDate()).split('T')[0],
-          note: `سداد اشتراك: ${p.studentName} (${p.groupName || 'مجموعة'})`,
-          relatedStudentId: p.studentId,
-          relatedPaymentId: p.id,
-          createdAt: p.createdAt || new Date().toISOString(),
-          updatedAt: Date.now(),
-          version: 1
-        });
-      });
+const [globalToastMsg, setGlobalToastMsg] = useState<string | null>(null);
 
-      setFinanceTransactions(prev => {
-        const nextTxs = [...newTransactions, ...(prev || [])];
-        setFinanceAccounts(accs => {
-          const accounts = accs && accs.length > 0 ? accs : [DEFAULT_FINANCE_ACCOUNT];
-          return recalculateAllAccountBalances(accounts, nextTxs);
-        });
-        return nextTxs;
-      });
-    }
-    // P0-3: re-run once after boot settles — the mount run is skipped while
-    // isInitializedRef is false, and first-run finance defaults depend on it.
-  }, [payments, financeTransactions, financeAccounts, financeCategories, bootSettled]);
+  Object.assign(ctx, { globalToastMsg, setGlobalToastMsg });
 
-  // Auto-heal / synchronize group pricing models with assigned students, lessons & pending payments
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
+  const triggerToast = useCallback((...args: any[]) => (triggerToastImpl as any)(ctx, ...args), [[]]);
 
-    groups.filter(g => !g.deleted).forEach(grp => {
-      const isPerLesson = isGroupPerLesson(grp);
-      const targetSessionCount = isPerLesson ? 1 : Math.max(2, grp.sessionCount || 4);
-      const targetPrice = isPerLesson
-        ? (grp.pricePerSession || grp.monthlyPackagePrice || 0)
-        : (grp.monthlyPackagePrice || (grp.pricePerSession ? grp.pricePerSession * targetSessionCount : 0));
+  ctx.triggerToast = triggerToast;
 
-      const targetPaymentPlan: PaymentPlanType = isPerLesson
-        ? 'per_lesson'
-        : (targetSessionCount === 4 ? '4_lessons' : targetSessionCount === 8 ? '8_lessons' : targetSessionCount === 12 ? '12_lessons' : 'custom_bundle');
+  useEffect(() => effectL2877Impl(ctx), [[]]);
 
-      // Check students in this group
-      const mismatchedStudents = students.filter(s => 
-        !s.deleted && 
-        (s.groupId === grp.id || (grp.name && s.groupId && grp.name.trim().toLowerCase() === s.groupId.trim().toLowerCase())) && 
-        (s.paymentPlan !== targetPaymentPlan || s.bundleSize !== targetSessionCount)
-      );
-
-      if (mismatchedStudents.length > 0) {
-        // S8-2: repair ONLY the mismatched students (one mismatch used to
-        // reprice every student in the group), and never overwrite a
-        // custom price — a fee that differs from the group target, or an
-        // explicit custom bundle price, is the teacher's own pricing.
-        const mismatchedIds = new Set(mismatchedStudents.map(s => s.id));
-        setStudents(prev => {
-          const next = prev.map(s => {
-            if (!mismatchedIds.has(s.id) || s.deleted) return s;
-            const hasCustomPrice =
-              (s.customBundlePrice !== undefined && s.customBundlePrice > 0) ||
-              (s.monthlyFee !== undefined && s.monthlyFee !== targetPrice);
-            return wrapMutation({
-              ...s,
-              paymentPlan: targetPaymentPlan,
-              bundleSize: targetSessionCount,
-              ...(hasCustomPrice ? {} : {
-                monthlyFee: targetPrice,
-                pricePerLesson: isPerLesson ? targetPrice : Math.round(targetPrice / targetSessionCount)
-              })
-            } as Student);
-          });
-          storage.setItem('dl_students', next);
-          return next;
-        });
-      }
-
-      // Check pending payments for this group
-      const mismatchedPayments = payments.filter(p =>
-        !p.deleted &&
-        ((p.status as string) === 'pending' || (p.status as string) === 'not_yet') &&
-        (p.groupId === grp.id || students.some(st => (st.groupId === grp.id || (grp.name && st.groupId && grp.name.trim().toLowerCase() === st.groupId.trim().toLowerCase())) && st.id === p.studentId)) &&
-        (p.bundleSize !== targetSessionCount || (isPerLesson && p.lessonDates && p.lessonDates.some(d => !d.includes('Session 1/1'))))
-      );
-
-      if (mismatchedPayments.length > 0) {
-        // S8-2: repair ONLY the mismatched records — one mismatch used to
-        // rewrite every pending record in the group at the group price,
-        // wiping custom prices, discounts and partial collections.
-        const mismatchedPaymentIds = new Set(mismatchedPayments.map(p => p.id));
-        setPayments(prev => {
-          const next = prev.map(p => {
-            if (!mismatchedPaymentIds.has(p.id)) return p;
-            if (p.deleted || ((p.status as string) !== 'pending' && (p.status as string) !== 'not_yet')) return p;
-
-            const updatedDates = (p.lessonDates || []).map(d => {
-              if (targetSessionCount === 1) {
-                return d.replace(/Session (\d+)\/(\d+)/g, 'Session 1/1');
-              }
-              return d.replace(/Session (\d+)\/(\d+)/g, `Session $1/${targetSessionCount}`);
-            });
-
-            // S8-2: bundle shape only — amountDue / discountAmount /
-            // amountPaid are this record's own money and stay untouched.
-            return wrapMutation({
-              ...p,
-              bundleSize: targetSessionCount,
-              lessonDates: updatedDates
-            } as PaymentRecord);
-          });
-          storage.setItem('dl_payments', next);
-          return next;
-        });
-      }
-    });
-    // P0-3: re-run once after boot settles — the mount run is skipped while
-    // isInitializedRef is false, and group pricing auto-heal must still run.
-  }, [groups, students.length, bootSettled]);
-
-  // Global Toast System
-  const [globalToastMsg, setGlobalToastMsg] = useState<string | null>(null);
-
-  const triggerToast = useCallback((msg: string) => {
-    if (!msg) return;
-    setGlobalToastMsg(msg);
-    setTimeout(() => {
-      setGlobalToastMsg(prev => (prev === msg ? null : prev));
-    }, 3200);
-  }, []);
-
-  // C3: if the stored Lernstudio sets were corrupt at boot, quarantine the
-  // raw value under a dated key (the original key is left untouched) and
-  // tell the teacher — the custom sets are not silently replaced.
-  useEffect(() => {
-    const corrupt = corruptLernstudioSetsRef.current;
-    if (!corrupt) return;
-    corruptLernstudioSetsRef.current = null;
-    const quarantineKey = `dl_lernstudio_sets_corrupt_${Date.now()}`;
-    storage.setItem(quarantineKey, corrupt.raw as any).catch(() => {});
-    storage
-      .setItem('dl_lernstudio_sets_corrupt_detected', {
-        key: quarantineKey,
-        at: new Date().toISOString()
-      })
-      .catch(() => {});
-    triggerToast(
-      _t(
-        '⚠ بيانات مجموعات Lernstudio كانت تالفة — رجّعنا المجموعات الافتراضية مؤقتاً وحفظنا نسخة من البيانات التالفة للمراجعة، ولم نمسحها.',
-        '⚠ Your Lernstudio sets data was corrupted — defaults were restored for now and a copy of the damaged data was kept for review, not deleted.'
-      )
-    );
-  }, []);
-
-  // System Notification Settings & Scheduled Notifications Engine
-  const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>(() => {
+const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>(() => {
     const saved = initialData['dl_notification_settings'];
     if (saved) {
       return { ...DEFAULT_NOTIFICATION_SETTINGS, ...saved };
@@ -2903,22 +1400,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return DEFAULT_NOTIFICATION_SETTINGS;
   });
 
-  const [pendingScheduledNotifications, setPendingScheduledNotifications] = useState<ScheduledNotificationItem[]>([]);
+const [pendingScheduledNotifications, setPendingScheduledNotifications] = useState<ScheduledNotificationItem[]>([]);
 
-  const refreshPendingScheduledNotifications = useCallback(async () => {
-    const items = await getPendingScheduledNotifications();
-    setPendingScheduledNotifications(items);
-  }, []);
+  Object.assign(ctx, { notificationSettings, setNotificationSettings, pendingScheduledNotifications, setPendingScheduledNotifications });
 
-  const updateNotificationSettings = useCallback(async (updates: Partial<NotificationSettings>) => {
-    const newSettings = { ...notificationSettings, ...updates };
-    setNotificationSettings(newSettings);
-    storage.setItem('dl_notification_settings', newSettings);
+  const refreshPendingScheduledNotifications = useCallback((...args: any[]) => (refreshPendingScheduledNotificationsImpl as any)(ctx, ...args), [[]]);
 
-    // Rebuild schedule with updated settings
-    await rebuildAllNotificationSchedules(newSettings, lessons, groups, students, payments, profile, language);
-    await refreshPendingScheduledNotifications();
-  }, [
+  ctx.refreshPendingScheduledNotifications = refreshPendingScheduledNotifications;
+
+  const updateNotificationSettings = useCallback((...args: any[]) => (updateNotificationSettingsImpl as any)(ctx, ...args), [[
     groups,
     language,
     lessons,
@@ -2927,23 +1417,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     profile,
     refreshPendingScheduledNotifications,
     students
-  ]);
+  ]]);
 
-  const cancelSingleScheduledNotification = useCallback(async (id: number) => {
-    await cancelScheduledNotification(id);
-    await refreshPendingScheduledNotifications();
-  }, [refreshPendingScheduledNotifications]);
+  ctx.updateNotificationSettings = updateNotificationSettings;
 
-  const cancelAllPendingScheduledNotifications = useCallback(async () => {
-    await cancelAllScheduledNotifications({ includeSnoozed: true });
-    await refreshPendingScheduledNotifications();
-  }, [refreshPendingScheduledNotifications]);
+  const cancelSingleScheduledNotification = useCallback((...args: any[]) => (cancelSingleScheduledNotificationImpl as any)(ctx, ...args), [[refreshPendingScheduledNotifications]]);
 
-  const rebuildNotificationSchedules = useCallback(async () => {
-    const res = await rebuildAllNotificationSchedules(notificationSettings, lessons, groups, students, payments, profile, language);
-    await refreshPendingScheduledNotifications();
-    return res;
-  }, [
+  ctx.cancelSingleScheduledNotification = cancelSingleScheduledNotification;
+
+  const cancelAllPendingScheduledNotifications = useCallback((...args: any[]) => (cancelAllPendingScheduledNotificationsImpl as any)(ctx, ...args), [[refreshPendingScheduledNotifications]]);
+
+  ctx.cancelAllPendingScheduledNotifications = cancelAllPendingScheduledNotifications;
+
+  const rebuildNotificationSchedules = useCallback((...args: any[]) => (rebuildNotificationSchedulesImpl as any)(ctx, ...args), [[
     groups,
     language,
     lessons,
@@ -2952,158 +1438,90 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     profile,
     refreshPendingScheduledNotifications,
     students
-  ]);
+  ]]);
 
-  // Pre-Lesson Alarm State & Controls
-  const [activeAlarmLesson, setActiveAlarmLesson] = useState<Lesson | null>(null);
-  const [snoozedLessonAlarmMap, setSnoozedLessonAlarmMap] = useState<Record<string, number>>({});
+  ctx.rebuildNotificationSchedules = rebuildNotificationSchedules;
 
-  const triggerLessonAlarm = useCallback((_lesson: Lesson) => {
-    // In-app modal alarm disabled per user request; reminders are delivered via device notifications only
-  }, []);
+const [activeAlarmLesson, setActiveAlarmLesson] = useState<Lesson | null>(null);
 
-  const dismissLessonAlarm = useCallback((lessonId?: string) => {
-    alarmAudioService.stopAlarm();
-    setActiveAlarmLesson(null);
-    // S8-28: clear the delivered notification too, not just in-app state.
-    void cancelDeliveredLessonNotifications(lessonId);
-  }, []);
+const [snoozedLessonAlarmMap, setSnoozedLessonAlarmMap] = useState<Record<string, number>>({});
 
-  const snoozeLessonAlarm = useCallback((minutes: number = 5, lessonId?: string) => {
-    alarmAudioService.stopAlarm();
-    // S8-28: the notification action carries the lessonId, but
-    // activeAlarmLesson is never set by the (disabled) in-app alarm —
-    // snooze used to do nothing. Use the passed id, and actually
-    // reschedule the alarm instead of only writing an unread map.
-    const targetId = lessonId || activeAlarmLesson?.id;
-    if (targetId) {
-      const snoozeUntil = Date.now() + minutes * 60 * 1000;
-      setSnoozedLessonAlarmMap(prev => ({ ...prev, [targetId]: snoozeUntil }));
-      const lesson = lessons.find(l => l.id === targetId) || activeAlarmLesson;
-      const displayName =
-        lesson?.groupName || lesson?.studentName || lesson?.title ||
-        (language === 'ar' ? 'الحصة' : language === 'de' ? 'Lektion' : 'Lesson');
-      void cancelDeliveredLessonNotifications(targetId);
-      void scheduleSnoozedLessonAlarm({
-        lessonId: targetId,
-        title: language === 'ar'
-          ? `⏰ منبه موعد الحصّة: ${displayName}`
-          : language === 'de'
-            ? `⏰ Alarm für Lektion: ${displayName}`
-            : `⏰ Lesson Alarm: ${displayName}`,
-        body: language === 'ar'
-          ? `حصّة ${displayName} ${lesson?.time ? `الساعة ${lesson.time}` : 'قريباً'}`
-          : language === 'de'
-            ? `Lektion ${displayName}${lesson?.time ? ` um ${lesson.time} Uhr` : ''}`
-            : `Lesson ${displayName}${lesson?.time ? ` at ${lesson.time}` : ''}`,
-        minutes
-      });
-    }
-    setActiveAlarmLesson(null);
-  }, [activeAlarmLesson, lessons, language]);
+  Object.assign(ctx, { activeAlarmLesson, setActiveAlarmLesson, snoozedLessonAlarmMap, setSnoozedLessonAlarmMap });
 
-  // Rebuild notification schedules immediately on app open & foreground resume (Follow-up #2),
-  // and debounce rebuilds when lessons/students/groups/profile change.
-  const hasRebuiltOnOpenRef = useRef(false);
-  useEffect(() => {
-    const runRebuild = () => {
-      rebuildAllNotificationSchedules(notificationSettings, lessons, groups, students, payments, profile, language)
-        .then(() => getPendingScheduledNotifications().then(setPendingScheduledNotifications))
-        .catch(err => console.warn('Auto notification schedule rebuild error:', err));
-    };
+  const triggerLessonAlarm = useCallback((...args: any[]) => (triggerLessonAlarmImpl as any)(ctx, ...args), [[]]);
 
-    if (!hasRebuiltOnOpenRef.current) {
-      hasRebuiltOnOpenRef.current = true;
-      runRebuild();
-      return;
-    }
+  ctx.triggerLessonAlarm = triggerLessonAlarm;
 
-    const timer = setTimeout(runRebuild, 5000);
-    return () => clearTimeout(timer);
-  }, [lessons, students.length, groups.length, profile, language]);
+  const dismissLessonAlarm = useCallback((...args: any[]) => (dismissLessonAlarmImpl as any)(ctx, ...args), [[]]);
 
-  useEffect(() => {
-    const handleVisibility = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        rebuildAllNotificationSchedules(notificationSettings, lessons, groups, students, payments, profile, language)
-          .then(() => getPendingScheduledNotifications().then(setPendingScheduledNotifications))
-          .catch(() => {});
-      }
-    };
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibility);
-    }
-    let appListenerPromise: Promise<{ remove: () => Promise<void> }> | null = null;
-    if (Capacitor.isNativePlatform()) {
-      appListenerPromise = CapacitorApp.addListener('appStateChange', ({ isActive }) => {
-        if (isActive) {
-          rebuildAllNotificationSchedules(notificationSettings, lessons, groups, students, payments, profile, language)
-            .then(() => getPendingScheduledNotifications().then(setPendingScheduledNotifications))
-            .catch(() => {});
-        }
-      });
-    }
-    return () => {
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibility);
-      }
-      if (appListenerPromise) {
-        appListenerPromise.then(h => h.remove()).catch(() => {});
-      }
-    };
-  }, [notificationSettings, lessons, groups, students, payments, profile, language]);
+  ctx.dismissLessonAlarm = dismissLessonAlarm;
 
-  // Inspiration & Gratitude Reminders State
-  const [inspirationSettings, setInspirationSettings] = useState<InspirationSettings>(() => {
+  const snoozeLessonAlarm = useCallback((...args: any[]) => (snoozeLessonAlarmImpl as any)(ctx, ...args), [[activeAlarmLesson, lessons, language]]);
+
+  ctx.snoozeLessonAlarm = snoozeLessonAlarm;
+
+const hasRebuiltOnOpenRef = useRef(false);
+
+  Object.assign(ctx, { hasRebuiltOnOpenRef });
+
+  useEffect(() => effectL3008Impl(ctx), [[lessons, students.length, groups.length, profile, language]]);
+
+  useEffect(() => effectL3025Impl(ctx), [[notificationSettings, lessons, groups, students, payments, profile, language]]);
+
+const [inspirationSettings, setInspirationSettings] = useState<InspirationSettings>(() => {
     const saved = initialData['dl_inspiration_settings'];
     return saved !== null && saved !== undefined ? saved : INITIAL_INSPIRATION_SETTINGS;
   });
 
-  const [inspirationMessages, setInspirationMessages] = useState<InspirationMessage[]>(() => {
+const [inspirationMessages, setInspirationMessages] = useState<InspirationMessage[]>(() => {
     const saved = initialData['dl_inspiration_messages'];
     return saved !== null && saved !== undefined ? saved : INITIAL_INSPIRATION_MESSAGES;
   });
 
-  const [activeInspirationCard, setActiveInspirationCard] = useState<InspirationMessage | null>(null);
-  const [isInspirationDismissedToday, setIsInspirationDismissedToday] = useState(false);
+const [activeInspirationCard, setActiveInspirationCard] = useState<InspirationMessage | null>(null);
+
+const [isInspirationDismissedToday, setIsInspirationDismissedToday] = useState(false);
 
   // Backup & Sync States
-  const [lastBackupTime, setLastBackupTime] = useState<string>(() => {
+
+const [lastBackupTime, setLastBackupTime] = useState<string>(() => {
     const saved = initialData['dl_last_backup_time'];
     return saved !== null && saved !== undefined ? saved : new Date().toISOString();
   });
   
 
   // Lesson Control Modal state
-  const [selectedLesson, setSelectedLesson] = useState<Lesson | null>(null);
-  const selectedLessonRef = useRef<Lesson | null>(null);
-  useEffect(() => {
-    selectedLessonRef.current = selectedLesson;
-  }, [selectedLesson]);
-  const [isControlModalOpen, setIsControlModalOpen] = useState(false);
+
+const [selectedLesson, setSelectedLesson] = useState<Lesson | null>(null);
+
+const selectedLessonRef = useRef<Lesson | null>(null);
+
+  Object.assign(ctx, { inspirationSettings, setInspirationSettings, inspirationMessages, setInspirationMessages, activeInspirationCard, setActiveInspirationCard, isInspirationDismissedToday, setIsInspirationDismissedToday, lastBackupTime, setLastBackupTime, selectedLesson, setSelectedLesson, selectedLessonRef });
+
+  useEffect(() => effectL3080Impl(ctx), [[selectedLesson]]);
+
+const [isControlModalOpen, setIsControlModalOpen] = useState(false);
 
   // Dashboard Dismissed Lessons state
-  const [dismissedDashboardLessonIds, setDismissedDashboardLessonIds] = useState<string[]>(() => {
+
+const [dismissedDashboardLessonIds, setDismissedDashboardLessonIds] = useState<string[]>(() => {
     const saved = initialData['dl_dismissed_dashboard_lessons'];
     return Array.isArray(saved) ? saved.filter((x): x is string => typeof x === 'string') : [];
   });
 
-  const dismissLessonFromDashboard = useCallback((lessonId: string) => {
-    setDismissedDashboardLessonIds(prev => {
-      if (prev.includes(lessonId)) return prev;
-      const updated = [...prev, lessonId];
-      storage.setItem('dl_dismissed_dashboard_lessons', updated);
-      return updated;
-    });
-    bumpSyncRevision();
-  }, [bumpSyncRevision]);
+  Object.assign(ctx, { isControlModalOpen, setIsControlModalOpen, dismissedDashboardLessonIds, setDismissedDashboardLessonIds });
 
-  // Global Search & Recently Deleted modals
-  const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
-  const [isRecentlyDeletedModalOpen, setIsRecentlyDeletedModalOpen] = useState(false);
+  const dismissLessonFromDashboard = useCallback((...args: any[]) => (dismissLessonFromDashboardImpl as any)(ctx, ...args), [[bumpSyncRevision]]);
+
+  ctx.dismissLessonFromDashboard = dismissLessonFromDashboard;
+
+const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
+
+const [isRecentlyDeletedModalOpen, setIsRecentlyDeletedModalOpen] = useState(false);
 
   // Recently Deleted State (including persistent PurgedRecordTombstones)
-  const [recentlyDeleted, setRecentlyDeleted] = useState<RecentlyDeletedData>(() => {
+
+const [recentlyDeleted, setRecentlyDeleted] = useState<RecentlyDeletedData>(() => {
     const saved = initialData['dl_recently_deleted'];
     const rawPurged = (saved && Array.isArray(saved.purgedRecords)) ? saved.purgedRecords : [];
     return mergeRecentlyDeleted(
@@ -3117,98 +1535,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       }
     );
   });
-  const recentlyDeletedRef = useRef<RecentlyDeletedData>(recentlyDeleted);
 
-  useEffect(() => {
-    recentlyDeletedRef.current = recentlyDeleted;
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_recently_deleted', recentlyDeleted);
-  }, [recentlyDeleted, bootSettled]);
+const recentlyDeletedRef = useRef<RecentlyDeletedData>(recentlyDeleted);
 
-  // Exposed via useApp so a backup restore can adopt merged purge tombstones
-  // into local state (otherwise a record purged during the restore could be
-  // re-introduced by a later P2P sync from the peer).
-  const setRecentlyDeletedState = useCallback((next: React.SetStateAction<RecentlyDeletedData>) => {
-    setRecentlyDeleted(next);
-  }, []);
+  Object.assign(ctx, { isGlobalSearchOpen, setIsGlobalSearchOpen, isRecentlyDeletedModalOpen, setIsRecentlyDeletedModalOpen, recentlyDeleted, setRecentlyDeleted, recentlyDeletedRef });
 
-  // Enforce persisted purge tombstones across active collections on startup
-  const hasEnforcedStartupTombstonesRef = useRef(false);
-  useEffect(() => {
-    if (hasEnforcedStartupTombstonesRef.current) return;
-    hasEnforcedStartupTombstonesRef.current = true;
-    const initialPurged = recentlyDeletedRef.current?.purgedRecords || [];
-    if (initialPurged.length === 0) return;
+  useEffect(() => effectL3122Impl(ctx), [[recentlyDeleted, bootSettled]]);
 
-    const snap: any = {
-      groups,
-      students,
-      lessons: (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons,
-      schoolNotes,
-      notifications,
-      groupWeeklySessions,
-      zoomMeetingRecords,
-      zoomMeetingHistory,
-      grainRecordingMatches,
-      recentlyDeleted: recentlyDeletedRef.current
-    };
-    enforcePurgedTombstonesOnWorkspace(snap, initialPurged);
+  const setRecentlyDeletedState = useCallback((...args: any[]) => (setRecentlyDeletedStateImpl as any)(ctx, ...args), [[]]);
 
-    if (snap.groups.length !== groups.length) {
-      setGroups(snap.groups);
-      storage.setItem('dl_groups', snap.groups);
-    }
-    if (snap.students.length !== students.length) {
-      setStudents(snap.students);
-      storage.setItem('dl_students', snap.students);
-    }
-    const baseLessonsLen = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current.length : lessons.length;
-    if (snap.lessons.length !== baseLessonsLen) {
-      fullLessonsRef.current = snap.lessons;
-      // DIAG-FLIP (temporary): startup tombstone ref assignment.
-      diagFlipRefAssign('tombstone', snap.lessons);
-      storage.setItem('dl_lessons', snap.lessons);
-      setLessons(filterActiveLessons(snap.lessons));
-    }
-    if (snap.schoolNotes.length !== schoolNotes.length) {
-      setSchoolNotes(snap.schoolNotes);
-      storage.setItem('dl_school_notes', snap.schoolNotes);
-    }
-    if (snap.notifications.length !== notifications.length) {
-      setNotifications(snap.notifications);
-      storage.setItem('dl_notifications', snap.notifications);
-    }
-    if (snap.groupWeeklySessions.length !== groupWeeklySessions.length) {
-      groupWeeklySessionsRef.current = snap.groupWeeklySessions;
-      setGroupWeeklySessions(snap.groupWeeklySessions);
-      storage.setItem('glueck_group_weekly_sessions_v1', snap.groupWeeklySessions);
-    }
-    if (snap.zoomMeetingRecords.length !== zoomMeetingRecords.length) {
-      zoomMeetingRecordsRef.current = snap.zoomMeetingRecords;
-      setZoomMeetingRecords(snap.zoomMeetingRecords);
-      storage.setItem('glueck_zoom_meeting_records_v1', snap.zoomMeetingRecords);
-    }
-    if (snap.zoomMeetingHistory.length !== zoomMeetingHistory.length) {
-      zoomMeetingHistoryRef.current = snap.zoomMeetingHistory;
-      setZoomMeetingHistory(snap.zoomMeetingHistory);
-      storage.setItem('glueck_zoom_meeting_history_v1', snap.zoomMeetingHistory);
-    }
-    if (snap.grainRecordingMatches.length !== grainRecordingMatches.length) {
-      setGrainRecordingMatches(snap.grainRecordingMatches);
-      storage.setItem('glueck_grain_recording_matches_v1', snap.grainRecordingMatches);
-    }
-  }, []);
+  ctx.setRecentlyDeletedState = setRecentlyDeletedState;
 
-  // Quick action modals
-  const [isAddLessonModalOpen, setIsAddLessonModalOpen] = useState(false);
-  const [isAddQuickLessonModalOpen, setIsAddQuickLessonModalOpen] = useState(false);
-  const [isStartLessonNowModalOpen, setIsStartLessonNowModalOpen] = useState(false);
-  const [isAddStudentModalOpen, setIsAddStudentModalOpen] = useState(false);
-  const [isAddGroupModalOpen, setIsAddGroupModalOpen] = useState(false);
-  const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
-  const [isReorderBottomNavOpen, setIsReorderBottomNavOpen] = useState(false);
+const hasEnforcedStartupTombstonesRef = useRef(false);
 
-  const [bottomNavOrder, setBottomNavOrderState] = useState<string[]>(() => {
+  Object.assign(ctx, { hasEnforcedStartupTombstonesRef });
+
+  useEffect(() => effectL3137Impl(ctx), [[]]);
+
+const [isAddLessonModalOpen, setIsAddLessonModalOpen] = useState(false);
+
+const [isAddQuickLessonModalOpen, setIsAddQuickLessonModalOpen] = useState(false);
+
+const [isStartLessonNowModalOpen, setIsStartLessonNowModalOpen] = useState(false);
+
+const [isAddStudentModalOpen, setIsAddStudentModalOpen] = useState(false);
+
+const [isAddGroupModalOpen, setIsAddGroupModalOpen] = useState(false);
+
+const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
+
+const [isReorderBottomNavOpen, setIsReorderBottomNavOpen] = useState(false);
+
+const [bottomNavOrder, setBottomNavOrderState] = useState<string[]>(() => {
     try {
       const saved =
         (typeof window !== 'undefined' ? localStorage.getItem('dl_mobile_bottom_nav_order') : null) ??
@@ -3226,1429 +1584,134 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return DEFAULT_BOTTOM_NAV_ORDER;
   });
 
-  const setBottomNavOrder = useCallback((newOrder: string[]) => {
-    const filtered = (newOrder || []).filter(id => DEFAULT_BOTTOM_NAV_ORDER.includes(id));
-    const missing = DEFAULT_BOTTOM_NAV_ORDER.filter(id => !filtered.includes(id));
-    const sanitizedOrder = [...filtered, ...missing];
-    setBottomNavOrderState(sanitizedOrder);
-    try {
-      localStorage.setItem('dl_mobile_bottom_nav_order', JSON.stringify(sanitizedOrder));
-    } catch {}
-    // Dock-order reset (2026-12-11): the order used to live in localStorage
-    // ONLY, so any loss of that mirror (sanitizer purge, quota eviction)
-    // reset the dock on the next cold boot / app update. Dual-write to
-    // storage (IndexedDB) — the boot loader reads it into initialData, so
-    // the custom order now survives even if the localStorage copy is gone.
-    try {
-      void storage.setItem('dl_mobile_bottom_nav_order', sanitizedOrder);
-    } catch {}
-    bumpSettingsTimestamp();
-    bumpSyncRevision();
-  }, [bumpSettingsTimestamp, bumpSyncRevision]);
+  Object.assign(ctx, { isAddLessonModalOpen, setIsAddLessonModalOpen, isAddQuickLessonModalOpen, setIsAddQuickLessonModalOpen, isStartLessonNowModalOpen, setIsStartLessonNowModalOpen, isAddStudentModalOpen, setIsAddStudentModalOpen, isAddGroupModalOpen, setIsAddGroupModalOpen, isBackupModalOpen, setIsBackupModalOpen, isReorderBottomNavOpen, setIsReorderBottomNavOpen, bottomNavOrder, setBottomNavOrderState });
 
-  const resetBottomNavOrder = useCallback(() => {
-    setBottomNavOrder(DEFAULT_BOTTOM_NAV_ORDER);
-  }, [setBottomNavOrder]);
+  const setBottomNavOrder = useCallback((...args: any[]) => (setBottomNavOrderImpl as any)(ctx, ...args), [[bumpSettingsTimestamp, bumpSyncRevision]]);
 
-  // F7 (fourth-pass review 2026-12-07): the Backup Center's restore/Undo
-  // needs to set the sidebar order the same way setBottomNavOrder sets
-  // the bottom nav — state + localStorage mirror + the sync event the
-  // sidebar listens for (the same write importBackupFile does inline).
-  const setSidebarNavOrder = useCallback((newOrder: string[]) => {
-    const sanitizedOrder = (newOrder || []).filter((id): id is string => typeof id === 'string');
-    setSidebarNavOrderState(sanitizedOrder);
-    try {
-      localStorage.setItem('dl_sidebar_nav_order', JSON.stringify(sanitizedOrder));
-      window.dispatchEvent(new CustomEvent('gluck-sidebar-nav-synced', { detail: { order: sanitizedOrder } }));
-    } catch {}
-    // Same dual-write as setBottomNavOrder (dock-order reset 2026-12-11):
-    // the sidebar order had the same localStorage-only fragility.
-    try {
-      void storage.setItem('dl_sidebar_nav_order', sanitizedOrder);
-    } catch {}
-    bumpSettingsTimestamp();
-    bumpSyncRevision();
-  }, [bumpSettingsTimestamp, bumpSyncRevision]);
+  ctx.setBottomNavOrder = setBottomNavOrder;
 
-  // Network online/offline listener
-  useEffect(() => {
-    const handleOnline = () => {
-      
-    };
-    const handleOffline = () => {
-    };
+  const resetBottomNavOrder = useCallback((...args: any[]) => (resetBottomNavOrderImpl as any)(ctx, ...args), [[setBottomNavOrder]]);
 
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
+  ctx.resetBottomNavOrder = resetBottomNavOrder;
 
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, []);
+  const setSidebarNavOrder = useCallback((...args: any[]) => (setSidebarNavOrderImpl as any)(ctx, ...args), [[bumpSettingsTimestamp, bumpSyncRevision]]);
 
-  // Apply theme to DOM immediately on mount and whenever theme changes
-  useEffect(() => {
-    const isDark = theme === 'dark' || theme === 'amoled';
-    const isAmoled = theme === 'amoled';
-    const isTinted = theme === 'tinted';
-    const bgColor = isDark ? '#000000' : '#FFFFFF';
+  ctx.setSidebarNavOrder = setSidebarNavOrder;
 
-    if (isDark) {
-      document.documentElement.classList.add('dark');
-      document.documentElement.setAttribute('data-theme', 'dark');
-      document.documentElement.style.colorScheme = 'dark';
-    } else {
-      document.documentElement.classList.remove('dark');
-      document.documentElement.setAttribute('data-theme', isTinted ? 'tinted' : 'light');
-      document.documentElement.style.colorScheme = 'light';
-    }
+  useEffect(() => effectL3274Impl(ctx), [[]]);
 
-    if (isAmoled) {
-      document.documentElement.classList.add('amoled');
-      document.documentElement.setAttribute('data-amoled', 'true');
-    } else {
-      document.documentElement.classList.remove('amoled');
-      document.documentElement.removeAttribute('data-amoled');
-    }
+  useEffect(() => effectL3291Impl(ctx), [[theme]]);
 
-    if (isTinted) {
-      document.documentElement.classList.add('tinted');
-      document.documentElement.setAttribute('data-tinted', 'true');
-    } else {
-      document.documentElement.classList.remove('tinted');
-      document.documentElement.removeAttribute('data-tinted');
-    }
+  useEffect(() => effectL3345Impl(ctx), [[theme, bootSettled]]);
 
-    // Re-apply accent variables immediately after dark/amoled class updates
-    applyAccentToDocument(accentColor);
+  useEffect(() => effectL3350Impl(ctx), [[profile, bootSettled]]);
 
-    try {
-      const metas = document.querySelectorAll('meta[name="theme-color"]');
-      if (metas.length > 0) {
-        metas.forEach(meta => meta.setAttribute('content', bgColor));
-      } else {
-        const meta = document.createElement('meta');
-        meta.name = 'theme-color';
-        meta.id = 'theme-color-meta';
-        meta.content = bgColor;
-        document.head.appendChild(meta);
-      }
-      const metaApple = document.getElementById('status-bar-style-meta') || document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
-      if (metaApple) {
-        metaApple.setAttribute('content', isDark ? 'black-translucent' : 'default');
-      }
-    } catch {}
-  }, [theme]);
+  useEffect(() => effectL3355Impl(ctx), [[groups, bootSettled]]);
 
-  // Sync state changes to storage
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_theme', theme);
-  }, [theme, bootSettled]);
+  useEffect(() => effectL3360Impl(ctx), [[students, bootSettled]]);
 
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_profile', profile);
-  }, [profile, bootSettled]);
+  useEffect(() => effectL3365Impl(ctx), [[lessons, bootSettled]]);
 
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_groups', groups);
-  }, [groups, bootSettled]);
+  useEffect(() => effectL3399Impl(ctx), [[payments, bootSettled]]);
 
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_students', students);
-  }, [students, bootSettled]);
+  useEffect(() => effectL3435Impl(ctx), [[notifications, bootSettled]]);
 
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    function syncLessons() {
-      if (!lessons) return;
-      const currentLessons = lessons;
-      lessonSyncQueue = lessonSyncQueue.then(async () => {
-        if (!isInitializedRef.current) return; // S8-4: wipe in progress
-        // Always anchor against the freshest in-memory authoritative list first (falling back to storage)
-        // and merge monotonically so a stale React render snapshot can NEVER revert a newer completion!
-        const full = (fullLessonsRef.current && fullLessonsRef.current.length > 0)
-          ? fullLessonsRef.current
-          : ((await storage.getItem<Lesson[]>('dl_lessons')) || []);
-        const prunedIds = getPrunedLessonIds();
-        const merged = mergeLessonListsMonotonically(full, currentLessons, prunedIds, 'react_sync');
-        // DIAG-FLIP (temporary): per-lesson merge decision for every
-        // completed/cancelled lesson on either side.
-        diagFlipMergeDecisions(full, currentLessons, merged, 'react_sync');
+  useEffect(() => effectL3440Impl(ctx), [[inspirationSettings, bootSettled]]);
 
-        // L-D2 (2026-12-08, lesson flip-back): same-id repeats keep the
-        // AUTHORITATIVE copy, not the last occurrence — this merge runs
-        // right after EVERY lessons state change, so a keep-last dedup
-        // here is the ~1 s flip-after-render writer.
-        const dedupedById = deduplicateLessonsById(merged);
-        const { deduplicated: deduped } = deduplicateLessonList(dedupedById, students);
+  useEffect(() => effectL3445Impl(ctx), [[inspirationMessages, bootSettled]]);
 
-        fullLessonsRef.current = deduped;
-        // DIAG-FLIP (temporary): every ref assignment, with today's lessons.
-        diagFlipRefAssign('lessons-effect', deduped);
-        await storage.setItem('dl_lessons', deduped);
-      }).catch(err => console.error('Lesson sync error:', err));
-    }
-    syncLessons();
-  }, [lessons, bootSettled]);
+  useEffect(() => effectL3450Impl(ctx), [[certificates, bootSettled]]);
 
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    function syncPayments() {
-      if (!payments) return;
-      const currentPayments = payments;
-      paymentSyncQueue = paymentSyncQueue.then(async () => {
-        if (!isInitializedRef.current) return; // S8-4: wipe in progress
-        const full = (await storage.getItem<PaymentRecord[]>('dl_payments')) || fullPaymentsRef.current || [];
-        const activeMap = new Map(currentPayments.map(p => [p.id, p]));
-        const fullIds = new Set(full.map(p => p.id));
+  const updateInspirationSettings = useCallback((...args: any[]) => (updateInspirationSettingsImpl as any)(ctx, ...args), [[]]);
 
-        const merged = full.map(p => activeMap.get(p.id) || p);
-        currentPayments.forEach(p => {
-          if (!fullIds.has(p.id)) {
-            merged.push(p);
-          }
-        });
+  ctx.updateInspirationSettings = updateInspirationSettings;
 
-        // Strict deduplication by payment ID (keeping latest occurrence)
-        const seen = new Set<string>();
-        const deduped: PaymentRecord[] = [];
-        for (let i = merged.length - 1; i >= 0; i--) {
-          const item = merged[i];
-          if (item && item.id && !seen.has(item.id)) {
-            seen.add(item.id);
-            deduped.unshift(item);
-          }
-        }
+  const addInspirationMessage = useCallback((...args: any[]) => (addInspirationMessageImpl as any)(ctx, ...args), [[]]);
 
-        fullPaymentsRef.current = deduped;
-        await storage.setItem('dl_payments', deduped);
-      }).catch(err => console.error('Payment sync error:', err));
-    }
-    syncPayments();
-  }, [payments, bootSettled]);
+  ctx.addInspirationMessage = addInspirationMessage;
 
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_notifications', notifications);
-  }, [notifications, bootSettled]);
+  const updateInspirationMessage = useCallback((...args: any[]) => (updateInspirationMessageImpl as any)(ctx, ...args), [[]]);
 
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_inspiration_settings', inspirationSettings);
-  }, [inspirationSettings, bootSettled]);
+  ctx.updateInspirationMessage = updateInspirationMessage;
 
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_inspiration_messages', inspirationMessages);
-  }, [inspirationMessages, bootSettled]);
+  const deleteInspirationMessage = useCallback((...args: any[]) => (deleteInspirationMessageImpl as any)(ctx, ...args), [[activeInspirationCard]]);
 
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    storage.setItem('dl_certificates', certificates);
-  }, [certificates, bootSettled]);
+  ctx.deleteInspirationMessage = deleteInspirationMessage;
 
-  // Inspiration Handlers
-  const updateInspirationSettings = useCallback((updates: Partial<InspirationSettings>) => {
-    setInspirationSettings(prev => {
-      const updated = { ...prev, ...updates };
-      storage.setItem('dl_inspiration_settings', updated);
-      return updated;
-    });
-  }, []);
+  const toggleFavoriteInspirationMessage = useCallback((...args: any[]) => (toggleFavoriteInspirationMessageImpl as any)(ctx, ...args), [[]]);
 
-  const addInspirationMessage = useCallback((text: string): InspirationMessage => {
-    const newMessage: InspirationMessage = {
-      id: `custom_insp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      text: text.trim(),
-      isFavorite: false,
-      isCustom: true,
-      createdAt: new Date().toISOString()
-    };
-    setInspirationMessages(prev => [newMessage, ...prev]);
-    return newMessage;
-  }, []);
+  ctx.toggleFavoriteInspirationMessage = toggleFavoriteInspirationMessage;
 
-  const updateInspirationMessage = useCallback((id: string, text: string) => {
-    setInspirationMessages(prev => prev.map(m => m.id === id ? { ...m, text: text.trim() } : m));
-  }, []);
+  const restoreDefaultInspirationMessages = useCallback((...args: any[]) => (restoreDefaultInspirationMessagesImpl as any)(ctx, ...args), [[]]);
 
-  const deleteInspirationMessage = useCallback((id: string) => {
-    setInspirationMessages(prev => prev.filter(m => m.id !== id));
-    if (activeInspirationCard?.id === id) {
-      setActiveInspirationCard(null);
-    }
-  }, [activeInspirationCard]);
+  ctx.restoreDefaultInspirationMessages = restoreDefaultInspirationMessages;
 
-  const toggleFavoriteInspirationMessage = useCallback((id: string) => {
-    setInspirationMessages(prev => prev.map(m => m.id === id ? { ...m, isFavorite: !m.isFavorite } : m));
-  }, []);
+  const dismissInspirationCard = useCallback((...args: any[]) => (dismissInspirationCardImpl as any)(ctx, ...args), [[]]);
 
-  const restoreDefaultInspirationMessages = useCallback(() => {
-    setInspirationMessages(prev => {
-      const customMessages = prev.filter(m => m.isCustom);
-      const restoredDefaults = INITIAL_INSPIRATION_MESSAGES.map(def => {
-        const existing = prev.find(p => p.id === def.id || p.text === def.text);
-        return existing || def;
-      });
-      return [...restoredDefaults, ...customMessages];
-    });
-    setInspirationSettings(prev => ({
-      ...prev,
-      frequency: prev.frequency || 'daily',
-      displayMethod: prev.displayMethod || 'both',
-      source: prev.source || 'all'
-    }));
-    /* confetti removed */
-  }, []);
+  ctx.dismissInspirationCard = dismissInspirationCard;
 
-  const dismissInspirationCard = useCallback(() => {
-    setActiveInspirationCard(null);
-    setIsInspirationDismissedToday(true);
-  }, []);
+  const checkAndTriggerInspirationReminder = useCallback((...args: any[]) => (checkAndTriggerInspirationReminderImpl as any)(ctx, ...args), [[inspirationSettings, inspirationMessages, isInspirationDismissedToday, activeInspirationCard, lessons, _t]]);
 
-  const checkAndTriggerInspirationReminder = useCallback((triggerType: 'manual' | 'app_load' | 'before_lesson' = 'app_load') => {
-    if (inspirationSettings.frequency === 'disabled' && triggerType !== 'manual') {
-      return;
-    }
+  ctx.checkAndTriggerInspirationReminder = checkAndTriggerInspirationReminder;
 
-    const todayStr = formatLocalDate();
+const hasTriggeredInspirationLoadRef = useRef(false);
 
-    if (triggerType !== 'manual') {
-      // Check if already shown today
-      if (inspirationSettings.lastShownDate === todayStr) {
-        // If already shown today and displayMethod includes in_app card, load the active card if not dismissed
-        if (!isInspirationDismissedToday && inspirationSettings.lastShownMessageId && (inspirationSettings.displayMethod === 'in_app' || inspirationSettings.displayMethod === 'both')) {
-          const shownMsg = inspirationMessages.find(m => m.id === inspirationSettings.lastShownMessageId);
-          if (shownMsg && !activeInspirationCard) {
-            setActiveInspirationCard(shownMsg);
-          }
-        }
-        return;
-      }
+  Object.assign(ctx, { hasTriggeredInspirationLoadRef });
 
-      // Check specific frequency rules
-      if (inspirationSettings.frequency === 'before_first_lesson' && triggerType !== 'before_lesson') {
-        const todaysLessons = lessons.filter(l => l.date === todayStr && l.status !== 'cancelled');
-        if (todaysLessons.length === 0) {
-          return; // No lessons today yet
-        }
-      }
-    }
+  useEffect(() => effectL3579Impl(ctx), [[checkAndTriggerInspirationReminder]]);
 
-    // Candidate pool selection
-    let candidates = inspirationMessages;
-    if (inspirationSettings.source === 'favorites_only') {
-      const favs = inspirationMessages.filter(m => m.isFavorite);
-      if (favs.length > 0) {
-        candidates = favs;
-      }
-    }
-
-    if (candidates.length === 0) return;
-
-    // Pick a message
-    const randomIndex = Math.floor(Math.random() * candidates.length);
-    const selectedMsg = candidates[randomIndex];
-
-    // Update settings with lastShownDate & lastShownMessageId
-    setInspirationSettings(prev => ({
-      ...prev,
-      lastShownDate: todayStr,
-      lastShownMessageId: selectedMsg.id
-    }));
-
-    // Trigger display
-    const method = inspirationSettings.displayMethod;
-    if (method === 'in_app' || method === 'both') {
-      setActiveInspirationCard(selectedMsg);
-    }
-
-    if (method === 'notification' || method === 'both') {
-      const appNotifTitle = _t('💡 إلهام وامتنان اليوم', '💡 Today\'s Inspiration', '💡 Heutige Inspiration');
-      addAppNotification(appNotifTitle, selectedMsg.text, 'system', { tag: `inspiration_${todayStr}` });
-    }
-  }, [inspirationSettings, inspirationMessages, isInspirationDismissedToday, activeInspirationCard, lessons, _t]);
-
-  // Auto Trigger Effect for Inspiration Reminders (Guarded for single app-load trigger)
-  const hasTriggeredInspirationLoadRef = useRef(false);
-  useEffect(() => {
-    if (hasTriggeredInspirationLoadRef.current) return;
-    hasTriggeredInspirationLoadRef.current = true;
-    checkAndTriggerInspirationReminder('app_load');
-  }, [checkAndTriggerInspirationReminder]);
-
-  // 30-Minute Upcoming Lesson Alert Check Worker
-  const [notifiedLessonAlerts, setNotifiedLessonAlerts] = useState<Record<string, boolean>>(() => {
+const [notifiedLessonAlerts, setNotifiedLessonAlerts] = useState<Record<string, boolean>>(() => {
     const saved = initialData['dl_notified_lesson_alerts'];
     return saved !== null && saved !== undefined && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
   });
-  const notifiedLessonAlertsRef = useRef<Record<string, boolean>>(notifiedLessonAlerts);
 
-  useEffect(() => {
-    notifiedLessonAlertsRef.current = notifiedLessonAlerts;
-    storage.setItem('dl_notified_lesson_alerts', notifiedLessonAlerts);
-  }, [notifiedLessonAlerts]);
+const notifiedLessonAlertsRef = useRef<Record<string, boolean>>(notifiedLessonAlerts);
 
-  useEffect(() => {
-    if (profile.enableLessonAlerts === false && profile.enableBrowserPush === false) return;
+  Object.assign(ctx, { notifiedLessonAlerts, setNotifiedLessonAlerts, notifiedLessonAlertsRef });
 
-    const checkUpcomingLessonsAlerts = () => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      const now = new Date();
-      const todayStr = formatLocalDate(now);
-      const nowMins = now.getHours() * 60 + now.getMinutes();
+  useEffect(() => effectL3592Impl(ctx), [[notifiedLessonAlerts]]);
 
-      lessons.forEach((lesson) => {
-        if (lesson.deleted || lesson.date !== todayStr || lesson.status !== 'scheduled') return;
+  useEffect(() => effectL3597Impl(ctx), [[lessons, profile.enableLessonAlerts, profile.enableBrowserPush, notifiedLessonAlerts, notificationSettings.masterEnabled, notificationSettings.lessonReminder.enabled, language, bumpSettingsTimestamp, bumpSyncRevision]]);
 
-        const timeParts = lesson.time.split(':').map(n => parseInt(n, 10));
-        if (timeParts.length < 2 || isNaN(timeParts[0]) || isNaN(timeParts[1])) return;
+  useEffect(() => effectL3670Impl(ctx), [[groups]]);
 
-        const lessonMins = timeParts[0] * 60 + timeParts[1];
-        const diffMins = lessonMins - nowMins;
+  const updateProfile = useCallback((...args: any[]) => (updateProfileImpl as any)(ctx, ...args), [[bumpSettingsTimestamp, bumpSyncRevision]]);
 
-        const slotKey = lesson.groupId || lesson.studentId || lesson.id;
-        const alertKey = `${slotKey}_${lesson.date}_${lesson.time}_30m`;
-        if (diffMins >= 0 && diffMins <= 30 && !notifiedLessonAlertsRef.current[alertKey] && !notifiedLessonAlertsRef.current[`${lesson.id}_${lesson.date}_30m`]) {
-          notifiedLessonAlertsRef.current = {
-            ...notifiedLessonAlertsRef.current,
-            [alertKey]: true,
-            [`${lesson.id}_${lesson.date}_30m`]: true
-          };
-          setNotifiedLessonAlerts(prev => ({
-            ...prev,
-            [alertKey]: true,
-            [`${lesson.id}_${lesson.date}_30m`]: true
-          }));
-          // S8 (sixth pass): the alerts map is in the synced settings
-          // record — a newly fired alert must re-stamp it, or the peer
-          // never learns this lesson was already alerted and fires too.
-          bumpSettingsTimestamp();
-          bumpSyncRevision();
+  ctx.updateProfile = updateProfile;
 
-          const studentOrGroupName = lesson.studentName || (lesson.groupName && lesson.groupName !== 'Quick Lesson' ? lesson.groupName : '') || lesson.title || _t('الحصّة', 'Lesson', 'Lektion');
-          const titleText = language === 'ar'
-            ? `⏰ تذكير: حصّة قادمة (${diffMins === 0 ? 'الآن' : `بعد ${diffMins} دقيقة`})`
-            : language === 'de'
-            ? `⏰ Lektion in Kürze (${diffMins === 0 ? 'Jetzt' : `${diffMins} Min`})`
-            : `⏰ Upcoming Lesson (${diffMins === 0 ? 'Now' : `in ${diffMins} mins`})`;
-          const bodyText = language === 'ar'
-            ? `حصّة "${studentOrGroupName}" تبدأ ${diffMins === 0 ? 'الآن' : `بعد ${diffMins} دقيقة`} في تمام الساعة ${lesson.time}!`
-            : language === 'de'
-            ? `Die Lektion "${studentOrGroupName}" beginnt ${diffMins === 0 ? 'jetzt' : `in ${diffMins} Minuten`} um ${lesson.time} Uhr!`
-            : `Lesson "${studentOrGroupName}" starts ${diffMins === 0 ? 'now' : `in ${diffMins} mins`} at ${lesson.time}!`;
+  const registerFinanceActivity = useCallback((...args: any[]) => (registerFinanceActivityImpl as any)(ctx, ...args), [[]]);
 
-          // Avoid duplicate OS notification on native when scheduled LocalNotifications are already active (#10)
-          const nativeScheduledActive = Capacitor.isNativePlatform() && notificationSettings.masterEnabled && notificationSettings.lessonReminder.enabled;
+  ctx.registerFinanceActivity = registerFinanceActivity;
 
-          if (profile.enableLessonAlerts !== false) {
-            addAppNotification(titleText, bodyText, 'reminder', {
-              lessonId: lesson.id,
-              tag: `upcoming-${alertKey}`,
-              skipSystemNotification: nativeScheduledActive || profile.enableBrowserPush === false
-            });
-          } else if (profile.enableBrowserPush && !nativeScheduledActive) {
-            sendSystemNotification(titleText, bodyText, `upcoming-${alertKey}`, { lessonId: lesson.id }).catch(err => {
-              console.error('Error firing push notification:', err);
-            });
-          }
-        }
-      });
-    };
+  const refreshCalendarAndDashboard = useCallback((...args: any[]) => (refreshCalendarAndDashboardImpl as any)(ctx, ...args), [[filterActiveLessons, groups, students, triggerToast, updateFullLessonsStorage, updateFullPaymentsStorage, wrapDeletion, wrapMutation]]);
 
-    checkUpcomingLessonsAlerts();
-    const interval = setInterval(checkUpcomingLessonsAlerts, 20000);
-    return () => clearInterval(interval);
-  }, [lessons, profile.enableLessonAlerts, profile.enableBrowserPush, notifiedLessonAlerts, notificationSettings.masterEnabled, notificationSettings.lessonReminder.enabled, language, bumpSettingsTimestamp, bumpSyncRevision]);
+  ctx.refreshCalendarAndDashboard = refreshCalendarAndDashboard;
 
-  // Auto-sync recurring group schedules directly into calendar (#27 Set optimization)
-  useEffect(() => {
-    if (!groups || groups.length === 0) return;
+  const purgeOrphanedRecords = useCallback((...args: any[]) => (purgeOrphanedRecordsImpl as any)(ctx, ...args), [[groups, updateFullStudentsStorage, updateFullLessonsStorage, updateFullPaymentsStorage, refreshCalendarAndDashboard]]);
 
-    const sourceLessons = (fullLessonsRef.current && fullLessonsRef.current.length > 0)
-      ? fullLessonsRef.current
-      : lessons;
-    const newAutoLessons: Lesson[] = [];
-    const today = new Date();
-    const recDeletedLessons = recentlyDeletedRef.current?.lessons || [];
-    const purgedLessonIds = new Set<string>(
-      (recentlyDeletedRef.current?.purgedRecords || [])
-        .filter(p => p && p.id && p.type === 'lesson')
-        .map(p => p.id)
-    );
-    const existingSlotSet = buildBlockedLessonSlotSet(sourceLessons, recDeletedLessons);
+  ctx.purgeOrphanedRecords = purgeOrphanedRecords;
 
-    groups.forEach(group => {
-      if (group.deleted || group.status === 'archived') return;
-      const slots = getGroupScheduleSlots(group);
-      if (slots.length === 0) return;
+  const previewInvalidBiweeklyAutoLessons = useCallback((...args: any[]) => (previewInvalidBiweeklyAutoLessonsImpl as any)(ctx, ...args), [[getHistoricalLessons, groups]]);
 
-      const isPerLesson = isGroupPerLesson(group);
-      const perSessionPrice = isPerLesson && group.pricePerSession
-        ? group.pricePerSession
-        : Math.round((group.monthlyPackagePrice || 0) / (group.sessionCount || 4));
+  ctx.previewInvalidBiweeklyAutoLessons = previewInvalidBiweeklyAutoLessons;
 
-      // Maintain a rolling window of exactly 14 days of auto-generated future lessons
-      const ROLLING_FUTURE_WINDOW_DAYS = 14;
-      const prunedIds = getPrunedLessonIds();
+  const cleanupInvalidBiweeklyAutoLessons = useCallback((...args: any[]) => (cleanupInvalidBiweeklyAutoLessonsImpl as any)(ctx, ...args), [[getHistoricalLessons, groups, updateFullLessonsStorage, refreshCalendarAndDashboard]]);
 
-      for (let dayOffset = 0; dayOffset <= ROLLING_FUTURE_WINDOW_DAYS; dayOffset++) {
-        const d = new Date();
-        d.setDate(today.getDate() + dayOffset);
-        if (!isDateMatchingGroupRecurrence(group.scheduleRecurrence, d)) continue;
-        const dayNum = d.getDay();
+  ctx.cleanupInvalidBiweeklyAutoLessons = cleanupInvalidBiweeklyAutoLessons;
 
-        const matchingSlots = slots.filter(s => getDayNumber(s.day) === dayNum);
-        for (const matchingSlot of matchingSlots) {
-          const dateStr = formatLocalDate(d);
-          const sessionTime = matchingSlot.time || '17:00';
-          const slotKey = makeLessonSlotKey(group.id, dateStr, sessionTime);
-          const autoLessonId = `l_auto_${group.id}_${dateStr}_${sessionTime.replace(':', '')}`;
+  const addAppNotification = useCallback((...args: any[]) => (addAppNotificationImpl as any)(ctx, ...args), [[]]);
 
-          // If this slot was explicitly pruned, purged, deleted, cancelled, or already exists, do not auto-generate
-          if (prunedIds.has(autoLessonId) || purgedLessonIds.has(autoLessonId)) continue;
-          if (sourceLessons.some(l => l && l.id === autoLessonId)) continue;
+  ctx.addAppNotification = addAppNotification;
 
-          // If group already has a completed, cancelled, or in-progress session on this date, do not auto-generate another scheduled session
-          const existingForGroupOnDate = sourceLessons.filter(l => l.groupId === group.id && normalizeDateToISO(l.date) === dateStr && !l.deleted);
-          const hasHandledOnDate = existingForGroupOnDate.some(
-            l => l.status === 'completed' || l.status === 'cancelled' || l.status === 'in_progress' || (l.report && l.report.attendanceStatus)
-          );
-          const daySlotsCount = matchingSlots.length || 1;
-          if (hasHandledOnDate && existingForGroupOnDate.length >= daySlotsCount) {
-            continue;
-          }
+  const addGroup = useCallback((...args: any[]) => (addGroupImpl as any)(ctx, ...args), [[_t, reconcileGroupSessionsState, triggerAutoZoomSync, triggerToast, wrapMutation]]);
 
-          if (!existingSlotSet.has(slotKey)) {
-            existingSlotSet.add(slotKey);
-            // UNIFIED numbering (2026-12-11): a new auto lesson continues
-            // from the previous lesson's STORED number (anchor-aware) instead
-            // of the old count formula, which ignored manual anchors and
-            // shifted whenever a lesson was cancelled/restored.
-            const newLessonProbe = {
-              id: autoLessonId,
-              groupId: group.id,
-              groupName: group.name,
-              date: dateStr,
-              time: sessionTime,
-              status: 'scheduled' as const
-            };
-            const sessionNumber = isPerLesson
-              ? 1
-              : assignSessionNumberForNewLesson(newLessonProbe, [...sourceLessons, ...newAutoLessons], {
-                group,
-                students
-              });
+  ctx.addGroup = addGroup;
 
-            newAutoLessons.push(wrapMutation({
-              id: autoLessonId,
-              groupId: group.id,
-              groupName: group.name,
-              title: `${group.name} Lektion`,
-              date: dateStr,
-              time: sessionTime,
-              durationMinutes: group.lessonDurationMinutes || 60,
-              type: group.type,
-              grade: group.grade,
-              sessionNumber,
-              totalSessionsInPackage: isPerLesson ? 1 : (group.sessionCount || 4),
-              status: 'scheduled',
-              paymentStatus: group.type === 'offline' ? undefined : 'pending',
-              amountDue: perSessionPrice,
-              amountPaid: 0,
-              meetingLink: group.type === 'online'
-                ? resolveActiveMeetingLinkForLesson({
-                    group,
-                    lesson: { groupId: group.id, date: dateStr, time: sessionTime },
-                    groupWeeklySessions: groupWeeklySessionsRef.current,
-                    defaultZoomLink: profile.defaultZoomLink
-                  })
-                : undefined,
-              locationAddress: group.type === 'offline' ? (group.address || 'Cairo Center') : undefined,
-              scheduleRecurrence: group.scheduleRecurrence || 'weekly',
-              biweeklyWeek: getAlternatingWeek(d),
-              isAutoGenerated: true
-            } as Lesson));
-          }
-        }
-      }
-    });
+  const duplicateGroup = useCallback((...args: any[]) => (duplicateGroupImpl as any)(ctx, ...args), [[groups, wrapMutation]]);
 
-    if (newAutoLessons.length > 0) {
-      updateFullLessonsStorage(prev => {
-        const prevSlotSet = buildBlockedLessonSlotSet(prev, recentlyDeletedRef.current?.lessons);
-        const prevIdSet = new Set(prev.map(l => l?.id).filter(Boolean));
-        const deduplicated = newAutoLessons.filter(
-          nl => !prevIdSet.has(nl.id) && !prevSlotSet.has(makeLessonSlotKey(nl.groupId || '', nl.date, nl.time))
-        );
-        if (deduplicated.length === 0) return prev;
-        let combined = [...prev, ...deduplicated];
-        const affectedGroupIds = new Set(deduplicated.map(l => l.groupId).filter(Boolean) as string[]);
-        affectedGroupIds.forEach(gid => {
-          const grp = groups.find(g => g.id === gid);
-          if (grp) {
-            combined = resequenceScheduledLessonsAfterChange(combined, { groupId: grp.id, groupName: grp.name }, {
-              group: grp,
-              students
-            });
-          }
-        });
-        return combined;
-      });
-    }
-  }, [groups]);
+  ctx.duplicateGroup = duplicateGroup;
 
-  const updateProfile = useCallback((updates: Partial<TeacherProfile>) => {
-    if (updates.schoolSettings?.visitRecords && Array.isArray(updates.schoolSettings.visitRecords)) {
-      setHodVisits(updates.schoolSettings.visitRecords);
-    }
-    setProfile(prev => {
-      const updated = { ...prev, ...updates };
-      storage.setItem('dl_profile', updated);
-      return updated;
-    });
-    bumpSettingsTimestamp();
-    bumpSyncRevision();
-  }, [bumpSettingsTimestamp, bumpSyncRevision]);
-
-  const registerFinanceActivity = useCallback(() => {
-    setProfile(prev => {
-      const today = formatLocalDate();
-      if (prev.financeLastActivityDate === today) return prev; // Already registered today
-      
-      let newStreak = (prev.financeStreak || 0) + 1;
-      if (prev.financeLastActivityDate) {
-        const lastActivity = parseLocalDate(prev.financeLastActivityDate);
-        const yesterday = new Date();
-        yesterday.setDate(yesterday.getDate() - 1);
-        
-        const lastActivityStr = formatLocalDate(lastActivity);
-        const yesterdayStr = formatLocalDate(yesterday);
-        
-        if (lastActivityStr !== yesterdayStr && lastActivityStr !== today) {
-          newStreak = 1; // Streak broken
-        }
-      }
-      
-      const updated = { ...prev, financeStreak: newStreak, financeLastActivityDate: today };
-      storage.setItem('dl_profile', updated);
-      return updated;
-    });
-  }, []);
-
-  // Sync simulation with Google Cloud
-  // Explicit Refresh Calendar & Dashboard function
-  const refreshCalendarAndDashboard = useCallback(() => {
-    // Get current valid group and student IDs & maps
-    const currentGroupsMap = new Map<string, Group>(groups.filter(g => !g.deleted).map(g => [g.id, g]));
-    const currentGroupIds = new Set(currentGroupsMap.keys());
-    const currentStudentIds = new Set(students.filter(s => !s.deleted).map(s => s.id));
-    const currentStudentsMap = new Map<string, Student>(students.filter(s => !s.deleted).map(s => [s.id, s]));
-    const currentStudentNames = new Set(students.filter(s => !s.deleted && Boolean(s.name)).map(s => s.name.toLowerCase()));
-    const todayStr = formatLocalDate();
-    const tomorrowDate = new Date();
-    tomorrowDate.setDate(tomorrowDate.getDate() + 1);
-    const tomorrowStr = formatLocalDate(tomorrowDate);
-
-    const staleLessonIds = new Set<string>();
-    const staleLessons: Lesson[] = [];
-
-    // Clean up orphaned, duplicate, and stale lessons, and synchronize denormalized names
-    setLessons(prev => {
-      const filteredAndDeduplicated = filterActiveLessons(prev);
-
-      return filteredAndDeduplicated
-        .filter(lesson => {
-          // If group lesson and group no longer exists
-          if (lesson.groupId && lesson.groupId !== 'quick_group' && !currentGroupIds.has(lesson.groupId)) {
-            staleLessonIds.add(lesson.id);
-            staleLessons.push(lesson);
-            return false;
-          }
-          // If student lesson and student no longer exists
-          if (lesson.studentId && !currentStudentIds.has(lesson.studentId)) {
-            staleLessonIds.add(lesson.id);
-            staleLessons.push(lesson);
-            return false;
-          }
-          // H13 (2026-12-06): the name-mismatch purge fires ONLY when the
-          // lesson has no resolvable studentId. If studentId resolves to a
-          // live student, the lesson is kept and the stale name is synced
-          // in the map step below instead of deleting the lesson.
-          if (lesson.studentName && !lesson.isQuickLesson && !currentStudentNames.has(lesson.studentName.toLowerCase()) && !lesson.groupId && !(lesson.studentId && currentStudentIds.has(lesson.studentId))) {
-            staleLessonIds.add(lesson.id);
-            staleLessons.push(lesson);
-            return false;
-          }
-
-          const normalizedLessonDate = normalizeDateToISO(lesson.date);
-
-          // Clean up stale future scheduled lessons (strictly after tomorrow; never purge today's or tomorrow's lessons here)
-          if (
-            lesson.groupId &&
-            lesson.groupId !== 'quick_group' &&
-            !lesson.deleted &&
-            lesson.isAutoGenerated &&
-            lesson.status === 'scheduled' &&
-            normalizedLessonDate > tomorrowStr &&
-            (!lesson.report || (!lesson.report.attendanceStatus && !lesson.report.teacherNotes && !lesson.report.homeworkTitle && lesson.report.quizScore === undefined)) &&
-            (!lesson.studentPayments || Object.keys(lesson.studentPayments).length === 0) &&
-            (!lesson.amountPaid || lesson.amountPaid === 0)
-          ) {
-            const targetGroup = currentGroupsMap.get(lesson.groupId);
-            if (targetGroup) {
-              const activeSlots = getGroupScheduleSlots(targetGroup);
-              if (activeSlots.length > 0) {
-                const lDate = parseLocalDate(normalizedLessonDate);
-                const lDayNum = lDate.getDay();
-                const normLessonTime = normalizeTime(lesson.time);
-                const matchesAnySlot = activeSlots.some(
-                  s => getDayNumber(s.day) === lDayNum && normalizeTime(s.time) === normLessonTime
-                );
-                if (!matchesAnySlot) {
-                  staleLessonIds.add(lesson.id);
-                  staleLessons.push(lesson);
-                  return false; // Safely purge stale future session from older schedule
-                }
-
-                // Also purge unstarted scheduled session if group ALREADY completed its session(s) on this date
-                const daySlotsCount = activeSlots.filter(s => getDayNumber(s.day) === lDayNum).length || 1;
-                const completedCountOnDate = filteredAndDeduplicated.filter(
-                  l => l.groupId === lesson.groupId &&
-                       normalizeDateToISO(l.date) === normalizedLessonDate &&
-                       !l.deleted &&
-                       (l.status === 'completed' || (l.report && l.report.attendanceStatus))
-                ).length;
-
-                if (completedCountOnDate >= daySlotsCount) {
-                  staleLessonIds.add(lesson.id);
-                  staleLessons.push(lesson);
-                  return false; // Safely purge redundant unstarted scheduled session since group already completed session today
-                }
-              }
-            }
-          }
-
-          return true;
-        })
-        .map(lesson => {
-          let updated = lesson;
-          // H13: sync a stale student name from the live student record
-          // (the name-mismatch purge above only fires when the lesson has
-          // no resolvable studentId).
-          if (updated.studentId && currentStudentsMap.has(updated.studentId)) {
-            const st = currentStudentsMap.get(updated.studentId)!;
-            if (updated.studentName !== st.name) {
-              updated = wrapMutation({ ...updated, studentName: st.name } as Lesson);
-            }
-          }
-          // Synchronize group metadata to fix any stale group names on lessons
-          if (updated.groupId && currentGroupsMap.has(updated.groupId)) {
-            const grp = currentGroupsMap.get(updated.groupId)!;
-            const isNameStale = updated.groupName !== grp.name;
-            const isDefaultTitle = !updated.title || updated.title.includes('Lektion') || updated.title.includes('Lesson') || updated.title === updated.groupName;
-
-            if (isNameStale || (isDefaultTitle && !updated.title.startsWith(grp.name))) {
-              return wrapMutation({
-                ...updated,
-                groupName: grp.name,
-                title: isDefaultTitle ? `${grp.name} Lektion` : updated.title,
-                grade: grp.grade || updated.grade,
-                type: grp.type || updated.type
-              } as Lesson);
-            }
-          }
-          return updated;
-        });
-    });
-
-    // Clean up orphaned payments — persisted in STORAGE (H13, 2026-12-06):
-    // the old RAM-only setPayments(...) never persisted, so the orphans
-    // came back on every reload. "Orphaned" now means a TRUE orphan: the
-    // student/group id is absent from the FULL arrays (including
-    // soft-deleted records), so paid history of deleted/archived students
-    // is not wiped. The temp_ exemption keeps its carve-out.
-    const fullGroupIds = new Set(groups.map(g => g.id));
-    const fullStudentIds = new Set(students.map(s => s.id));
-    updateFullPaymentsStorage(all => all.map(payment => {
-      const isOrphanedGroup = payment.groupId && payment.groupId !== 'quick_group' && !fullGroupIds.has(payment.groupId);
-      const isOrphanedStudent = payment.studentId && !payment.studentId.startsWith('temp_') && !fullStudentIds.has(payment.studentId);
-      if (isOrphanedGroup || isOrphanedStudent) {
-        return wrapDeletion(payment);
-      }
-      return payment;
-    }));
-
-    if (staleLessonIds.size > 0) {
-      updateFullLessonsStorage(all => all.map(l => staleLessonIds.has(l.id) ? wrapDeletion(l) : l));
-      // H13: purged lessons go to the trash (restorable) instead of
-      // vanishing, and the teacher is told how many were removed.
-      setRecentlyDeleted(prev => {
-        const next = {
-          ...prev,
-          lessons: [...staleLessons.map(item => ({ item, deletedAt: new Date().toISOString() })), ...prev.lessons]
-        };
-        recentlyDeletedRef.current = next;
-        storage.setItem('dl_recently_deleted', next);
-        return next;
-      });
-      triggerToast(_t(`تم حذف ${staleLessonIds.size} حصة قديمة غير صالحة.`, `Removed ${staleLessonIds.size} stale lesson(s).`, `${staleLessonIds.size} veraltete Lektion(en) entfernt.`));
-    }
-
-    // Trigger visual sync completion feedback
-    setTimeout(() => {
-    }, 600);
-  }, [filterActiveLessons, groups, students, triggerToast, updateFullLessonsStorage, updateFullPaymentsStorage, wrapDeletion, wrapMutation]);
-
-  const purgeOrphanedRecords = useCallback(async (params: {
-    studentIds?: string[];
-    sessionIds?: string[];
-    calendarSessionIds?: string[];
-    paymentIds?: string[];
-    purgeAttendanceOrphans?: boolean;
-    purgeHomeworkOrphans?: boolean;
-    purgeExamOrphans?: boolean;
-  }) => {
-    const activeGroupIds = new Set(groups.filter(g => !g.deleted).map(g => g.id));
-    const isOrphanGroup = (groupId?: string) => !groupId || (groupId !== 'quick_group' && !activeGroupIds.has(groupId));
-
-    let deletedStCount = 0;
-    if (params.studentIds && params.studentIds.length > 0) {
-      const toRemove = new Set(params.studentIds);
-      deletedStCount = toRemove.size;
-      await updateFullStudentsStorage(all => all.filter(s => !toRemove.has(s.id)));
-    }
-
-    let deletedLessonsCount = 0;
-    const lessonIdsToRemove = new Set([
-      ...(params.sessionIds || []),
-      ...(params.calendarSessionIds || [])
-    ]);
-
-    if (
-      lessonIdsToRemove.size > 0 ||
-      params.purgeAttendanceOrphans ||
-      params.purgeHomeworkOrphans ||
-      params.purgeExamOrphans
-    ) {
-      await updateFullLessonsStorage(all => {
-        return all
-          .filter(l => {
-            if (lessonIdsToRemove.has(l.id)) {
-              deletedLessonsCount++;
-              return false;
-            }
-            return true;
-          })
-          .map(l => {
-            if (isOrphanGroup(l.groupId) && l.report) {
-              const updatedReport = { ...l.report };
-              let changed = false;
-
-              if (params.purgeAttendanceOrphans) {
-                delete updatedReport.attendanceStatus;
-                delete updatedReport.studentAttendance;
-                changed = true;
-              }
-              if (params.purgeHomeworkOrphans) {
-                delete updatedReport.homeworkStatus;
-                delete updatedReport.homeworkTitle;
-                delete updatedReport.homeworkDescription;
-                delete updatedReport.studentHomeworkDone;
-                delete updatedReport.arabicHomeworkOption;
-                delete updatedReport.arabicHomeworkRequired;
-                changed = true;
-              }
-              if (params.purgeExamOrphans) {
-                delete updatedReport.quizScore;
-                delete updatedReport.examScore;
-                delete updatedReport.dictationScore;
-                delete updatedReport.arabicExamScore;
-                delete updatedReport.studentDictationGrade;
-                delete updatedReport.studentExamGrade;
-                changed = true;
-              }
-              if (changed) {
-                return { ...l, report: updatedReport };
-              }
-            }
-            return l;
-          });
-      });
-    }
-
-    let deletedPayCount = 0;
-    if (params.paymentIds && params.paymentIds.length > 0) {
-      const toRemove = new Set(params.paymentIds);
-      deletedPayCount = toRemove.size;
-      await updateFullPaymentsStorage(all => all.filter(p => !toRemove.has(p.id)));
-    }
-
-    refreshCalendarAndDashboard();
-
-    return {
-      deletedStudents: deletedStCount,
-      deletedLessons: deletedLessonsCount,
-      deletedPayments: deletedPayCount,
-    };
-  }, [groups, updateFullStudentsStorage, updateFullLessonsStorage, updateFullPaymentsStorage, refreshCalendarAndDashboard]);
-
-  // Manual preview & soft-delete cleanup of invalid biweekly l_auto_ lessons (#7)
-  const previewInvalidBiweeklyAutoLessons = useCallback(async (): Promise<Lesson[]> => {
-    const allLessons = await getHistoricalLessons();
-    return findInvalidBiweeklyAutoLessons(allLessons, groups);
-  }, [getHistoricalLessons, groups]);
-
-  const cleanupInvalidBiweeklyAutoLessons = useCallback(async (lessonIds?: string[]): Promise<number> => {
-    const allLessons = await getHistoricalLessons();
-    const candidates = findInvalidBiweeklyAutoLessons(allLessons, groups);
-    const targetIds = new Set(
-      lessonIds && lessonIds.length > 0 ? lessonIds : candidates.map(c => c.id)
-    );
-    if (targetIds.size === 0) return 0;
-
-    let deletedCount = 0;
-    const deletedItemsForTrash: Array<{ item: Lesson; deletedAt: string }> = [];
-    const nowIso = new Date().toISOString();
-
-    await updateFullLessonsStorage(prev =>
-      prev.map(l => {
-        if (!l.deleted && targetIds.has(l.id)) {
-          deletedCount += 1;
-          deletedItemsForTrash.push({ item: l, deletedAt: nowIso });
-          return wrapDeletion(l);
-        }
-        return l;
-      })
-    );
-
-    if (deletedItemsForTrash.length > 0) {
-      setRecentlyDeleted(prev => ({
-        ...prev,
-        lessons: [...deletedItemsForTrash, ...prev.lessons].slice(0, 200)
-      }));
-      refreshCalendarAndDashboard();
-      autoSyncEngine.notifyMutation('lessons', 'biweekly_cleanup');
-    }
-
-    return deletedCount;
-  }, [getHistoricalLessons, groups, updateFullLessonsStorage, refreshCalendarAndDashboard]);
-
-  // Synchronized notification handler (app state + phone system)
-  const addAppNotification = useCallback((title: string, message: string, type: 'system' | 'reminder' | 'payment', extraFields?: any) => {
-    const { skipSystemNotification, tag, ...restExtra } = extraFields || {};
-    const newNotif: NotificationItem = {
-      id: `notif_${type}_${Date.now()}`,
-      title,
-      message,
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      type,
-      read: false,
-      ...restExtra
-    };
-
-    setNotifications(prev => [newNotif, ...prev.slice(0, 49)]);
-
-    if (!skipSystemNotification) {
-      // Mirror to native device main notification tray using deterministic tag (#10)
-      sendSystemNotification(title, message, tag || type, restExtra).catch(err => {
-        console.warn('Failed to dispatch native system notification:', err);
-      });
-    }
-  }, []);
-
-  // Group operations
-  const addGroup = useCallback((groupData: Omit<Group, 'id'>, opts?: { silent?: boolean }): Group => {
-    const isPerLesson = groupData.paymentCycle === 'per_lesson' || groupData.paymentModel === 'per_session';
-    const effectivePrice = isPerLesson
-      ? (groupData.pricePerSession ?? groupData.monthlyPackagePrice ?? 0)
-      : groupData.monthlyPackagePrice;
-
-    const sanitizedGroupData = {
-      ...groupData,
-      paymentCycle: isPerLesson ? 'per_lesson' : (groupData.paymentCycle || 'monthly'),
-      paymentModel: isPerLesson ? 'per_session' : (groupData.paymentModel || 'package'),
-      sessionCount: isPerLesson ? 1 : (groupData.sessionCount || 4),
-      startingSessionNumber: isPerLesson ? 1 : (groupData.startingSessionNumber || 1),
-      pricePerSession: isPerLesson ? effectivePrice : groupData.pricePerSession,
-      monthlyPackagePrice: isPerLesson ? effectivePrice : (groupData.monthlyPackagePrice || 0),
-    };
-
-    const newGroup: Group = wrapMutation({
-      ...sanitizedGroupData,
-      id: `g_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
-    } as Group);
-    setGroups(prev => [...prev, newGroup]);
-    if (newGroup.type === 'online') {
-      reconcileGroupSessionsState(newGroup);
-      void triggerAutoZoomSync([newGroup]);
-    }
-    autoSyncEngine.notifyMutation('groups', newGroup.id);
-    if (!opts?.silent) {
-      triggerToast(_t(`تم إنشاء مجموعة "${newGroup.name}" ✓ — هتلاقيها في الطلاب والجدول`, `Created group "${newGroup.name}" ✓ — find it under Students & Schedule`));
-    }
-    return newGroup;
-  }, [_t, reconcileGroupSessionsState, triggerAutoZoomSync, triggerToast, wrapMutation]);
-
-  const duplicateGroup = useCallback((groupId: string): Group => {
-    const targetGroup = groups.find(g => g.id === groupId);
-    if (!targetGroup) throw new Error('Group not found');
-
-    const duplicatedGroup: Group = wrapMutation({
-      ...targetGroup,
-      id: `g_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
-      name: `${targetGroup.name} (Kopie)`,
-    } as Group);
-    setGroups(prev => [...prev, duplicatedGroup]);
-    autoSyncEngine.notifyMutation('groups', duplicatedGroup.id);
-    /* confetti removed */
-    return duplicatedGroup;
-  }, [groups, wrapMutation]);
-
-  const updateGroup = useCallback((id: string, updates: Partial<Group>) => {
-    const existingGroup = groups.find(g => g.id === id);
-    if (!existingGroup) return;
-
-    const isExplicitlyPerLesson = updates.paymentCycle === 'per_lesson' || updates.paymentModel === 'per_session' || (updates.sessionCount !== undefined && updates.sessionCount <= 1);
-    const isExplicitlyPackage = updates.paymentCycle === 'monthly' || updates.paymentModel === 'package' || (updates.sessionCount !== undefined && updates.sessionCount > 1);
-    const isPerLesson = isExplicitlyPerLesson || (!isExplicitlyPackage && isGroupPerLesson(existingGroup));
-
-    const mergedSessionCount = isPerLesson ? 1 : Math.max(2, updates.sessionCount ?? existingGroup.sessionCount ?? 4);
-    const mergedStartingNumber = isPerLesson ? 1 : Math.max(1, updates.startingSessionNumber ?? existingGroup.startingSessionNumber ?? 1);
-    const hasExplicitAnchorUpdate =
-      updates.cycleAnchorSessionNumber !== undefined ||
-      updates.cycleAnchorLessonId !== undefined ||
-      updates.cycleAnchorDate !== undefined;
-    const startingChangedWithoutAnchor =
-      !hasExplicitAnchorUpdate &&
-      updates.startingSessionNumber !== undefined &&
-      updates.startingSessionNumber !== existingGroup.startingSessionNumber;
-    // Taleen guard (2026-12-08): startingSessionNumber is the cycle anchor
-    // for the first historical lesson, not the next lesson's number. A bare
-    // change used to clear the anchor and renumber every lesson. When an
-    // upcoming lesson exists, anchor it at its current computed number so
-    // the bare change cannot shift the sequence; deliberate next-number
-    // changes go through setLessonSessionNumberAnchor / explicit fields.
-    const fullSourceLessonsForAnchorGuard =
-      (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
-    const preservedAnchorFields = (!isPerLesson && startingChangedWithoutAnchor)
-      ? buildPreservedAnchorFieldsForBareStartingChange({
-          group: {
-            ...existingGroup,
-            ...updates,
-            paymentCycle: 'monthly',
-            paymentModel: 'package',
-            sessionCount: mergedSessionCount,
-            startingSessionNumber: existingGroup.startingSessionNumber ?? 1,
-            cycleAnchorLessonId: existingGroup.cycleAnchorLessonId,
-            cycleAnchorDate: existingGroup.cycleAnchorDate,
-            cycleAnchorTime: existingGroup.cycleAnchorTime,
-            cycleAnchorSessionNumber: existingGroup.cycleAnchorSessionNumber
-          },
-          lessons: fullSourceLessonsForAnchorGuard,
-          todayStr: formatLocalDate(),
-          students
-        })
-      : null;
-    if (preservedAnchorFields) {
-      console.warn(
-        '[group-anchor-guard] Preserved upcoming lesson numbering against a bare startingSessionNumber change',
-        {
-          groupId: id,
-          proposedStartingSessionNumber: updates.startingSessionNumber,
-          effectiveStartingSessionNumber: preservedAnchorFields.startingSessionNumber,
-          cycleAnchorLessonId: preservedAnchorFields.cycleAnchorLessonId,
-          cycleAnchorSessionNumber: preservedAnchorFields.cycleAnchorSessionNumber
-        }
-      );
-    }
-    const effectiveStartingNumber = preservedAnchorFields?.startingSessionNumber ?? mergedStartingNumber;
-    const effectiveAnchorFields = isPerLesson
-      ? {
-          cycleAnchorLessonId: undefined,
-          cycleAnchorDate: undefined,
-          cycleAnchorTime: undefined,
-          cycleAnchorSessionNumber: undefined
-        }
-      : preservedAnchorFields
-        ? {
-            cycleAnchorLessonId: preservedAnchorFields.cycleAnchorLessonId,
-            cycleAnchorDate: preservedAnchorFields.cycleAnchorDate,
-            cycleAnchorTime: preservedAnchorFields.cycleAnchorTime,
-            cycleAnchorSessionNumber: preservedAnchorFields.cycleAnchorSessionNumber
-          }
-        : startingChangedWithoutAnchor
-          ? {
-              cycleAnchorLessonId: undefined,
-              cycleAnchorDate: undefined,
-              cycleAnchorTime: undefined,
-              cycleAnchorSessionNumber: undefined
-            }
-      : hasExplicitAnchorUpdate
-        ? {
-            cycleAnchorLessonId: updates.cycleAnchorLessonId,
-            cycleAnchorDate: updates.cycleAnchorDate,
-            cycleAnchorTime: updates.cycleAnchorTime,
-            cycleAnchorSessionNumber: updates.cycleAnchorSessionNumber
-          }
-        : {
-            cycleAnchorLessonId: existingGroup.cycleAnchorLessonId,
-            cycleAnchorDate: existingGroup.cycleAnchorDate,
-            cycleAnchorTime: existingGroup.cycleAnchorTime,
-            cycleAnchorSessionNumber: existingGroup.cycleAnchorSessionNumber
-          };
-
-    // P1-2 (re-review 2026-12-01): never invent a price on a partial
-    // update — resolveGroupUpdatePrice falls back to 0, not 1200.
-    const effectivePrice = resolveGroupUpdatePrice(isPerLesson, updates, existingGroup);
-
-    const mergedGroup: Group = {
-      ...existingGroup,
-      ...updates,
-      id,
-      paymentCycle: isPerLesson ? 'per_lesson' : 'monthly',
-      paymentModel: isPerLesson ? 'per_session' : 'package',
-      sessionCount: mergedSessionCount,
-      startingSessionNumber: effectiveStartingNumber,
-      ...effectiveAnchorFields,
-      pricePerSession: isPerLesson ? effectivePrice : (updates.pricePerSession ?? existingGroup.pricePerSession),
-      monthlyPackagePrice: effectivePrice,
-    };
-
-    const updatedGroup: Group = stampFieldTimestamps(existingGroup, wrapMutation(mergedGroup as Group));
-
-    const oldSlots = getGroupScheduleSlots(existingGroup);
-    const newSlots = getGroupScheduleSlots(updatedGroup);
-
-    // Strict slot comparison by day number and time
-    const normalizeSlotKey = (s: { day: string; time: string }) => `${getDayNumber(s.day)}_${s.time}`;
-    const oldSlotKeys = new Set(oldSlots.map(normalizeSlotKey));
-    const newSlotKeys = new Set(newSlots.map(normalizeSlotKey));
-
-    const recurrenceChanged = (existingGroup.scheduleRecurrence || 'weekly') !== (updatedGroup.scheduleRecurrence || 'weekly');
-    const scheduleChanged = (
-      oldSlotKeys.size !== newSlotKeys.size ||
-      [...oldSlotKeys].some(k => !newSlotKeys.has(k)) ||
-      recurrenceChanged
-    );
-
-    const todayStr = formatLocalDate();
-
-    // Locked / historical / active lessons that MUST NEVER BE MODIFIED OR DELETED:
-    const isHistoricalOrLocked = (l: Lesson) => {
-      if (l.groupId !== id) return true;
-      if (l.deleted) return true;
-      if (l.date < todayStr) return true;
-      if (l.status !== 'scheduled') return true;
-      if (l.report && (l.report.attendanceStatus || l.report.teacherNotes || l.report.homeworkTitle || l.report.quizScore !== undefined)) return true;
-      if (l.studentPayments && Object.keys(l.studentPayments).length > 0) return true;
-      if (l.amountPaid && l.amountPaid > 0) return true;
-      return false;
-    };
-
-    // Pre-calculate new generated lessons using authoritative full lessons snapshot so RAM & Storage stay 100% consistent
-    const fullSourceLessons = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
-    const newGeneratedLessons: Lesson[] = [];
-    if (scheduleChanged && newSlots.length > 0) {
-      const sessionCount = updatedGroup.sessionCount || 4;
-
-      const isPerLessonBool = Boolean(
-        updatedGroup.paymentCycle === 'per_lesson' ||
-        updatedGroup.paymentModel === 'per_session' ||
-        (updatedGroup.sessionCount !== undefined && updatedGroup.sessionCount <= 1)
-      );
-      const perSessionPrice = isPerLessonBool && updatedGroup.pricePerSession
-        ? updatedGroup.pricePerSession
-        : Math.round((updatedGroup.monthlyPackagePrice || 0) / sessionCount);
-
-      const existingSlotSet = buildLessonSlotSet(fullSourceLessons);
-      const today = new Date();
-      const ROLLING_FUTURE_WINDOW_DAYS = 14;
-      const prunedIds = getPrunedLessonIds();
-      for (let dayOffset = 0; dayOffset <= ROLLING_FUTURE_WINDOW_DAYS; dayOffset++) {
-        const d = new Date();
-        d.setDate(today.getDate() + dayOffset);
-        const dayNum = d.getDay();
-
-        // Alternating week check (Week A vs Week B)
-        if (!isDateMatchingGroupRecurrence(updatedGroup.scheduleRecurrence, d)) {
-          continue;
-        }
-
-        const matchingSlots = newSlots.filter(s => getDayNumber(s.day) === dayNum);
-        for (const matchingSlot of matchingSlots) {
-          const dateStr = formatLocalDate(d);
-          const sessionTime = matchingSlot.time || '17:00';
-          const slotKey = makeLessonSlotKey(id, dateStr, sessionTime);
-          const autoLessonId = `l_auto_${updatedGroup.id}_${dateStr}_${sessionTime.replace(':', '')}`;
-          if (prunedIds.has(autoLessonId)) continue;
-
-          // If group already has a completed session on this date, do not generate duplicate/extra slots
-          const existingForGroupOnDate = fullSourceLessons.filter(l => l.groupId === id && l.date === dateStr && !l.deleted);
-          const hasCompletedOnDate = existingForGroupOnDate.some(
-            l => l.status === 'completed' || (l.report && l.report.attendanceStatus)
-          );
-          const daySlotsCount = matchingSlots.length || 1;
-          if (hasCompletedOnDate && existingForGroupOnDate.length >= daySlotsCount) {
-            continue;
-          }
-
-          if (!existingSlotSet.has(slotKey)) {
-            existingSlotSet.add(slotKey);
-            // UNIFIED numbering (2026-12-11): continue from the previous
-            // lesson's STORED number (anchor-aware), not the old count
-            // formula that ignored manual anchors.
-            const sessionNumber = isPerLessonBool
-              ? 1
-              : assignSessionNumberForNewLesson(
-                { id: autoLessonId, groupId: updatedGroup.id, groupName: updatedGroup.name, date: dateStr, time: sessionTime, status: 'scheduled' as const },
-                [...fullSourceLessons, ...newGeneratedLessons],
-                { group: updatedGroup, students }
-              );
-
-            newGeneratedLessons.push(wrapMutation({
-              id: autoLessonId,
-              groupId: updatedGroup.id,
-              groupName: updatedGroup.name,
-              title: `${updatedGroup.name} Lektion`,
-              date: dateStr,
-              time: sessionTime,
-              durationMinutes: updatedGroup.lessonDurationMinutes || 60,
-              type: updatedGroup.type,
-              grade: updatedGroup.grade,
-              sessionNumber,
-              totalSessionsInPackage: sessionCount,
-              status: 'scheduled',
-              paymentStatus: updatedGroup.type === 'offline' ? undefined : 'pending',
-              amountDue: perSessionPrice,
-              amountPaid: 0,
-              meetingLink: updatedGroup.type === 'online'
-                ? resolveActiveMeetingLinkForLesson({
-                    group: updatedGroup,
-                    lesson: { groupId: updatedGroup.id, date: dateStr, time: sessionTime },
-                    groupWeeklySessions: groupWeeklySessionsRef.current,
-                    defaultZoomLink: profile.defaultZoomLink
-                  })
-                : undefined,
-              locationAddress: updatedGroup.type === 'offline' ? (updatedGroup.address || 'Cairo Center') : undefined,
-              scheduleRecurrence: updatedGroup.scheduleRecurrence || 'weekly',
-              biweeklyWeek: getAlternatingWeek(d)
-            } as Lesson));
-          }
-        }
-      }
-    }
-
-    // 1. Update groups state
-    setGroups(prev => prev.map(g => (g.id === id ? updatedGroup : g)));
-
-    // 2. Synchronize lessons atomically against full storage (eliminates RAM-window vs storage split-brain)
-    const updatedPerSessionPrice = isPerLesson
-      ? effectivePrice
-      : Math.round(effectivePrice / Math.max(1, mergedSessionCount));
-    const todayIsoForPricing = formatLocalDate();
-
-    const lessonStoragePromise = updateFullLessonsStorage(all => {
-      let updated = all.map(l => {
-        if (l.groupId !== id) return l;
-        // S8-11: group edits sync UPCOMING lessons only — deleted and
-        // historical (past/completed/cancelled) lessons keep the data
-        // they were taught under.
-        if (l.deleted) return l;
-        if (l.status === 'completed' || l.status === 'cancelled') return l;
-        if (normalizeDateToISO(l.date) < todayIsoForPricing) return l;
-
-        const isDefaultTitle = !l.title ||
-          l.title === `${existingGroup.name} Lektion` ||
-          l.title === `${existingGroup.name} Lesson` ||
-          l.title === existingGroup.name;
-
-        const normalizedLessonDate = normalizeDateToISO(l.date);
-        const shouldUpdateUpcomingAmountDue =
-          l.paymentStatus !== 'paid' &&
-          l.paymentStatus !== 'exempted' &&
-          (!l.amountPaid || l.amountPaid === 0) &&
-          normalizedLessonDate >= todayIsoForPricing;
-
-        return wrapMutation({
-          ...l,
-          groupName: updatedGroup.name,
-          title: isDefaultTitle ? `${updatedGroup.name} Lektion` : l.title,
-          grade: updatedGroup.grade || l.grade,
-          type: updatedGroup.type || l.type,
-          scheduleRecurrence: updatedGroup.scheduleRecurrence || 'weekly',
-          biweeklyWeek: l.date ? getAlternatingWeek(l.date) : l.biweeklyWeek,
-          meetingLink: updatedGroup.type === 'online'
-            ? (resolveActiveMeetingLinkForLesson({
-                group: updatedGroup,
-                lesson: l,
-                groupWeeklySessions: groupWeeklySessionsRef.current,
-                defaultZoomLink: profile.defaultZoomLink
-              }) || l.meetingLink)
-            : undefined,
-          locationAddress: updatedGroup.type === 'offline' ? (updatedGroup.address || l.locationAddress) : undefined,
-          durationMinutes: updatedGroup.lessonDurationMinutes || l.durationMinutes || 60,
-          totalSessionsInPackage: isPerLesson ? 1 : mergedSessionCount,
-          ...(shouldUpdateUpcomingAmountDue ? { amountDue: updatedPerSessionPrice } : {}),
-          isQuickLesson: false
-        } as Lesson);
-      });
-
-      if (scheduleChanged) {
-        // Mark stale future/today uncompleted lessons of this group as deleted
-        updated = updated.map(l => {
-          if (l.groupId !== id || l.deleted) return l;
-          if (isHistoricalOrLocked(l)) return l;
-          if (updatedGroup.scheduleRecurrence && updatedGroup.scheduleRecurrence !== 'weekly') {
-            if (!isDateMatchingGroupRecurrence(updatedGroup.scheduleRecurrence, l.date)) {
-              return wrapDeletion(l);
-            }
-          }
-          const dayNum = parseLocalDate(l.date).getDay();
-          const normLTime = normalizeTime(l.time);
-          const matchesSlot = newSlots.some(s => getDayNumber(s.day) === dayNum && normalizeTime(s.time) === normLTime);
-          if (!matchesSlot) return wrapDeletion(l);
-          return l;
-        });
-
-        // Add newly generated lessons
-        if (newGeneratedLessons.length > 0) {
-          const existingKeys = new Set(
-            updated.filter(l => !l.deleted).map(l => makeLessonSlotKey(l.groupId || '', l.date, l.time))
-          );
-          const toAdd = newGeneratedLessons.filter(nl => !existingKeys.has(makeLessonSlotKey(nl.groupId || '', nl.date, nl.time)));
-          updated = [...updated, ...toAdd];
-        }
-      }
-
-      if (!isPerLesson) {
-        updated = resequenceScheduledLessonsAfterChange(updated, { groupId: id, groupName: updatedGroup.name }, {
-          group: updatedGroup,
-          students,
-          wrapMutation
-        });
-      } else {
-        // For per-lesson groups: strictly enforce totalSessionsInPackage = 1 and sessionNumber = 1
-        updated.forEach((l, idx) => {
-          if (l.groupId === id && !l.deleted && l.status !== 'completed' && l.status !== 'cancelled' && normalizeDateToISO(l.date) >= todayIsoForPricing && (l.totalSessionsInPackage !== 1 || l.sessionNumber !== 1)) {
-            updated[idx] = wrapMutation({
-              ...updated[idx],
-              sessionNumber: 1,
-              totalSessionsInPackage: 1
-            } as Lesson);
-          }
-        });
-      }
-      return updated;
-    });
-
-    // 3. Synchronize students of this group with the updated payment model (preserving per-student custom payment plans)
-    const oldIsPerLesson = isGroupPerLesson(existingGroup);
-    const oldSessionCount = oldIsPerLesson ? 1 : (existingGroup.sessionCount || 4);
-    const oldEffectivePrice = oldIsPerLesson
-      ? (existingGroup.pricePerSession || existingGroup.monthlyPackagePrice || 0)
-      : (existingGroup.monthlyPackagePrice || 0);
-    const oldDefaultPlan: PaymentPlanType = oldIsPerLesson
-      ? 'per_lesson'
-      : (oldSessionCount === 4 ? '4_lessons' : oldSessionCount === 8 ? '8_lessons' : oldSessionCount === 12 ? '12_lessons' : 'custom_bundle');
-    const oldDefaultBundleSize = oldIsPerLesson ? 1 : oldSessionCount;
-    const oldDefaultPricePerLesson = oldIsPerLesson ? oldEffectivePrice : Math.round(oldEffectivePrice / oldSessionCount);
-
-    const groupStudentIds = new Set<string>();
-    setStudents(prev => {
-      let studentsChanged = false;
-      const updatedStudents = prev.map(s => {
-        if (s.groupId !== id) return s;
-
-        const hasCustomPaymentPlan =
-          s.paymentPlan === 'custom_bundle' ||
-          (s.customBundlePrice !== undefined && s.customBundlePrice > 0) ||
-          (s.paymentPlan !== undefined && s.paymentPlan !== oldDefaultPlan) ||
-          (s.bundleSize !== undefined && s.bundleSize !== oldDefaultBundleSize) ||
-          (s.monthlyFee !== undefined && s.monthlyFee !== oldEffectivePrice) ||
-          (s.pricePerLesson !== undefined && s.pricePerLesson !== oldDefaultPricePerLesson);
-
-        if (hasCustomPaymentPlan) {
-          return s;
-        }
-
-        groupStudentIds.add(s.id);
-
-        const newPaymentPlan: PaymentPlanType = isPerLesson 
-          ? 'per_lesson' 
-          : (mergedSessionCount === 4 ? '4_lessons' : mergedSessionCount === 8 ? '8_lessons' : mergedSessionCount === 12 ? '12_lessons' : 'custom_bundle');
-
-        const newBundleSize = isPerLesson ? 1 : mergedSessionCount;
-        const newMonthlyFee = effectivePrice;
-        const newPricePerLesson = isPerLesson ? effectivePrice : Math.round(effectivePrice / mergedSessionCount);
-
-        if (
-          s.paymentPlan !== newPaymentPlan ||
-          s.bundleSize !== newBundleSize ||
-          s.monthlyFee !== newMonthlyFee ||
-          s.pricePerLesson !== newPricePerLesson
-        ) {
-          studentsChanged = true;
-          return wrapMutation({
-            ...s,
-            paymentPlan: newPaymentPlan,
-            bundleSize: newBundleSize,
-            monthlyFee: newMonthlyFee,
-            pricePerLesson: newPricePerLesson
-          } as Student);
-        }
-        return s;
-      });
-
-      if (studentsChanged) {
-        storage.setItem('dl_students', updatedStudents);
-        return updatedStudents;
-      }
-      return prev;
-    });
-
-    // 4. Synchronize pending/unpaid payment records for this group & its non-custom students (preserving discounts)
-    setPayments(prev => {
-      const targetBundle = isPerLesson ? 1 : mergedSessionCount;
-      const { updatedPayments, changed } = recalculatePendingPaymentsForGroupPriceChange(
-        prev,
-        id,
-        groupStudentIds,
-        effectivePrice,
-        targetBundle,
-        wrapMutation
-      );
-
-      if (changed) {
-        storage.setItem('dl_payments', updatedPayments);
-        return updatedPayments;
-      }
-      return prev;
-    });
-
-    if (updatedGroup.type === 'online' || groupWeeklySessionsRef.current.some((s) => s.groupId === id && !s.deleted)) {
-      reconcileGroupSessionsState(updatedGroup);
-      void triggerAutoZoomSync([updatedGroup]);
-    }
-
-    autoSyncEngine.notifyMutation('groups', id);
-    autoSyncEngine.notifyMutation('students', id);
-    autoSyncEngine.notifyMutation('payments', id);
-    setTimeout(() => {
-      refreshCalendarAndDashboard();
-    }, 50);
-
-    // Portal auto-update (2026-12-04): a group edit (price / schedule /
-    // sessionCount / cycle anchor) changes the snapshot's payment block
-    // and next-lesson slot for every student in the group.
-    requestPortalRepublish();
-    return lessonStoragePromise;
-  }, [
+  const updateGroup = useCallback((...args: any[]) => (updateGroupImpl as any)(ctx, ...args), [[
     groups,
     lessons,
     profile,
@@ -4659,188 +1722,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     updateFullLessonsStorage,
     wrapDeletion,
     wrapMutation
-  ]);
+  ]]);
 
-  const deleteGroup = useCallback(async (id: string) => {
-    const targetGroup = groups.find(g => g.id === id);
-    // H12 (2026-12-06): the future lessons soft-deleted below are also
-    // trashed (they were wiped silently), and the students unlinked below
-    // are recorded on the group trash entry so restore re-links them.
-    const todayStr0 = formatLocalDate();
-    const futureLessonsToTrash = (fullLessonsRef.current || []).filter(
-      l => !l.deleted && l.groupId === id && (l.date >= todayStr0 || l.status === 'scheduled' || l.status === 'in_progress' || l.status === 'pending_action') && l.status !== 'completed'
-    );
-    const unlinkedIds = students.filter(s => !s.deleted && s.groupId === id).map(s => s.id);
-    if (targetGroup) {
-      setRecentlyDeleted(prev => {
-        const next = {
-          ...prev,
-          groups: [{ item: targetGroup, deletedAt: new Date().toISOString(), ...(unlinkedIds.length > 0 ? { unlinkedStudentIds: unlinkedIds } : {}) }, ...prev.groups],
-          lessons: [
-            ...futureLessonsToTrash.map(l => ({ item: l, deletedAt: new Date().toISOString() })),
-            ...prev.lessons
-          ]
-        };
-        recentlyDeletedRef.current = next;
-        storage.setItem('dl_recently_deleted', next);
-        return next;
-      });
-    }
-    setGroups(prev => prev.map(g => g.id === id ? wrapDeletion(g) : g));
+  ctx.updateGroup = updateGroup;
 
-    // Soft-delete weekly Zoom sessions belonging to deleted group while preserving ZoomMeetingHistory for historical Grain lookup
-    if (groupWeeklySessionsRef.current.some((s) => s.groupId === id && !s.deleted)) {
-      const nextSessions = groupWeeklySessionsRef.current.map((s) =>
-        s.groupId === id ? sanitizeZoomRecordForStorage(wrapDeletion(s as any) as GroupWeeklySession) : s
-      );
-      groupWeeklySessionsRef.current = nextSessions;
-      setGroupWeeklySessions(nextSessions);
-      storage.setItem('glueck_group_weekly_sessions_v1', nextSessions);
-      autoSyncEngine.notifyMutation('groupWeeklySessions', id);
-    }
+  const deleteGroup = useCallback((...args: any[]) => (deleteGroupImpl as any)(ctx, ...args), [[fullLessonsRef, groups, refreshCalendarAndDashboard, students, updateFullLessonsStorage, wrapDeletion, wrapMutation]]);
 
-    // Remove group association safely for linked students while preserving student records
-    setStudents(prev => prev.map(s => s.groupId === id ? wrapMutation({ ...s, groupId: '' } as Student) : s));
+  ctx.deleteGroup = deleteGroup;
 
-    // Cancel / delete future scheduled lessons belonging to the deleted group from both storage and RAM
-    const todayStr = formatLocalDate();
-    await updateFullLessonsStorage(all => all.map(l => {
-      if (l.groupId === id && (l.date >= todayStr || l.status === 'scheduled' || l.status === 'in_progress' || l.status === 'pending_action') && l.status !== 'completed') {
-        return wrapDeletion(l);
-      }
-      return l;
-    }));
-    // Mark any Grain group learning records for this group as obsolete without reassigning
-    try {
-      const records = loadGrainGroupLearningRecords();
-      if (records.some((r) => r.groupId === id && !r.obsoleteGroup)) {
-        saveGrainGroupLearningRecords(
-          records.map((r) => (r.groupId === id ? { ...r, obsoleteGroup: true } : r))
-        );
-      }
-    } catch {}
+  const archiveGroup = useCallback((...args: any[]) => (archiveGroupImpl as any)(ctx, ...args), [[refreshCalendarAndDashboard, students, updateFullLessonsStorage, wrapDeletion, wrapMutation]]);
 
-    refreshCalendarAndDashboard();
-  }, [fullLessonsRef, groups, refreshCalendarAndDashboard, students, updateFullLessonsStorage, wrapDeletion, wrapMutation]);
+  ctx.archiveGroup = archiveGroup;
 
-  const archiveGroup = useCallback((id: string) => {
-    // S8-13: archiving the group archives its students — revoke each
-    // portal link immediately (same rule as archiveStudent), instead of
-    // leaving live links until the publisher sweep happens to run.
-    const archivedStudentIds = students.filter(s => s.groupId === id && !s.deleted).map(s => s.id);
-    // F12 (fourth pass): stamp _fieldUpdatedAt.status on the archive so
-    // the sync merge can tell the archive apart from a stale active
-    // snapshot — without the stamp a concurrent peer edit resurrects
-    // the archived group/students (see mergeEngine archived guard).
-    setGroups(prev => prev.map(g => g.id === id ? stampFieldTimestamps(g, wrapMutation({ ...g, status: 'archived' } as Group)) : g));
-    setStudents(prev => {
-      const next = prev.map(s => {
-        if (s.groupId === id) {
-          return stampFieldTimestamps(s, wrapMutation({
-            ...s,
-            status: 'archived',
-            archivedGroupId: id,
-            groupId: '',
-            updatedAt: Date.now()
-          } as Student));
-        }
-        return s;
-      });
-      storage.setItem('dl_students', next);
-      return next;
-    });
-    updateFullLessonsStorage(all => all.map(l => {
-      if (l.groupId === id && l.status === 'scheduled' && !l.deleted) {
-        return wrapDeletion(l);
-      }
-      return l;
-    }));
-    archivedStudentIds.forEach(studentId => {
-      void revokePortalAccessForArchivedStudent(studentId);
-    });
-    if (archivedStudentIds.length > 0) requestPortalRepublish();
-    refreshCalendarAndDashboard();
-  }, [refreshCalendarAndDashboard, students, updateFullLessonsStorage, wrapDeletion, wrapMutation]);
-
-  const cascadeDeleteGroup = useCallback(async (id: string) => {
-    const targetGroup = groups.find(g => g.id === id);
-    const groupStudents = students.filter(s => s.groupId === id);
-    const groupStudentIds = new Set(groupStudents.map(s => s.id));
-    const groupLessons = lessons.filter(l => l.groupId === id);
-    const groupLessonIds = new Set(groupLessons.map(l => l.id));
-
-    if (targetGroup) {
-      setRecentlyDeleted(prev => {
-        const next = {
-          ...prev,
-          groups: [{ item: targetGroup, deletedAt: new Date().toISOString() }, ...prev.groups],
-          students: [
-            ...groupStudents.map(s => ({ item: s, deletedAt: new Date().toISOString() })),
-            ...prev.students
-          ],
-          lessons: [
-            ...groupLessons.map(l => ({ item: l, deletedAt: new Date().toISOString() })),
-            ...prev.lessons
-          ]
-        };
-        recentlyDeletedRef.current = next;
-        storage.setItem('dl_recently_deleted', next);
-        return next;
-      });
-    }
-
-    // H12 (2026-12-06): the payment wipe is narrowed to CURRENT members'
-    // payments + unattributed group payments. The old predicate
-    // (`p.groupId === id || groupStudentIds.has(p.studentId)`) also wiped
-    // the payment history of ARCHIVED ex-members: archiving clears groupId
-    // but the payment keeps groupId === id, and an ex-member is not in
-    // groupStudentIds — so a cascade deleted their money history. Those
-    // payments now survive. The wiped payments go to the trash (restorable
-    // with the group) instead of vanishing silently.
-    const wipedPayments = (fullPaymentsRef.current || []).filter(p =>
-      !p.deleted && ((p.studentId && groupStudentIds.has(p.studentId)) || (p.groupId === id && !p.studentId))
-    );
-    if (targetGroup && wipedPayments.length > 0) {
-      setRecentlyDeleted(prev => {
-        const next = {
-          ...prev,
-          payments: [
-            ...wipedPayments.map(p => ({ item: p, deletedAt: new Date().toISOString() })),
-            ...(prev.payments || [])
-          ]
-        };
-        recentlyDeletedRef.current = next;
-        storage.setItem('dl_recently_deleted', next);
-        return next;
-      });
-    }
-
-    setGroups(prev => prev.map(g => g.id === id ? wrapDeletion(g) : g));
-    if (groupWeeklySessionsRef.current.some((s) => s.groupId === id && !s.deleted)) {
-      const nextSessions = groupWeeklySessionsRef.current.map((s) =>
-        s.groupId === id ? sanitizeZoomRecordForStorage(wrapDeletion(s as any) as GroupWeeklySession) : s
-      );
-      groupWeeklySessionsRef.current = nextSessions;
-      setGroupWeeklySessions(nextSessions);
-      storage.setItem('glueck_group_weekly_sessions_v1', nextSessions);
-      autoSyncEngine.notifyMutation('groupWeeklySessions', id);
-    }
-    try {
-      const records = loadGrainGroupLearningRecords();
-      if (records.some((r) => r.groupId === id && !r.obsoleteGroup)) {
-        saveGrainGroupLearningRecords(
-          records.map((r) => (r.groupId === id ? { ...r, obsoleteGroup: true } : r))
-        );
-      }
-    } catch {}
-    await updateFullStudentsStorage(all => all.map(s => s.groupId === id ? wrapDeletion(s) : s));
-    await updateFullLessonsStorage(all => all.map(l => l.groupId === id ? wrapDeletion(l) : l));
-    // H12 (2026-12-06): see the narrowed predicate above — archived
-    // ex-members' payment history is NOT wiped.
-    await updateFullPaymentsStorage(all => all.map(p => ((p.studentId && groupStudentIds.has(p.studentId)) || (p.groupId === id && !p.studentId)) ? wrapDeletion(p) : p));
-    setNotifications(prev => prev.map(n => (n.lessonId && groupLessonIds.has(n.lessonId)) ? wrapDeletion(n) : n));
-    refreshCalendarAndDashboard();
-  }, [
+  const cascadeDeleteGroup = useCallback((...args: any[]) => (cascadeDeleteGroupImpl as any)(ctx, ...args), [[
     fullPaymentsRef,
     groups,
     lessons,
@@ -4850,1727 +1744,221 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     updateFullPaymentsStorage,
     updateFullStudentsStorage,
     wrapDeletion
-  ]);
-
-  // Student operations (Note: Pricing is automatically inherited from assigned group!)
-  const addStudent = useCallback((studentData: Omit<Student, 'id' | 'documents' | 'joinedDate'>, opts?: { silent?: boolean }): Student => {
-    const normalizedInputName = (studentData.name || '').trim().toLowerCase();
-    // H14 (2026-12-06): the duplicate-name guard is scoped to the TARGET
-    // GROUP. The old global match returned a same-name student from
-    // another group, so adding "Omar" to group B silently enrolled group
-    // A's Omar and billed the wrong child. Same name in a different group
-    // is a different student.
-    const assignedGroup = studentData.groupId
-      ? (groups.find(g => g.id === studentData.groupId || (g.name && g.name.trim().toLowerCase() === studentData.groupId!.trim().toLowerCase())))
-      : undefined;
-    const assignedGroupId = assignedGroup?.id || '';
-    const existingDuplicate = normalizedInputName
-      ? students.find(s => !s.deleted && (s.name || '').trim().toLowerCase() === normalizedInputName && (s.groupId || '') === assignedGroupId)
-      : undefined;
-    if (existingDuplicate) {
-      return existingDuplicate;
-    }
-
-    const isGrpPerLesson = assignedGroup ? isGroupPerLesson(assignedGroup) : false;
-    const paymentPlan = isGrpPerLesson 
-      ? 'per_lesson' 
-      : (studentData.paymentPlan || (assignedGroup?.sessionCount === 8 ? '8_lessons' : assignedGroup?.sessionCount === 12 ? '12_lessons' : (assignedGroup?.sessionCount === 4 ? '4_lessons' : undefined)));
-    const bundleSize = isGrpPerLesson ? 1 : (studentData.bundleSize || assignedGroup?.sessionCount);
-    const pricePerLesson = studentData.pricePerLesson || (assignedGroup ? (isGrpPerLesson ? (assignedGroup.pricePerSession || assignedGroup.monthlyPackagePrice) : Math.round((assignedGroup.monthlyPackagePrice || 0) / (assignedGroup.sessionCount || 4))) : undefined);
-    const monthlyFee = studentData.monthlyFee || assignedGroup?.monthlyPackagePrice;
-
-    const newStudent: Student = wrapMutation({
-      ...studentData,
-      // S8-12: store the resolved group ID, not the group NAME the caller
-      // may have passed in studentData.groupId.
-      groupId: assignedGroupId,
-      paymentPlan,
-      bundleSize,
-      pricePerLesson,
-      monthlyFee,
-      id: `s_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      documents: [],
-      joinedDate: formatLocalDate()
-    } as Student);
-    setStudents(prev => {
-      // H14: the in-store guard matches the scoped check above — same name
-      // in a different group must not block the add (and must not silently
-      // drop the new student while the caller keeps the returned id).
-      if (normalizedInputName && prev.some(s => !s.deleted && (s.name || '').trim().toLowerCase() === normalizedInputName && (s.groupId || '') === (newStudent.groupId || ''))) {
-        return prev;
-      }
-      return [...prev, newStudent];
-    });
-    autoSyncEngine.notifyMutation('students', newStudent.id);
-    if (!opts?.silent) {
-      triggerToast(_t(`تمت إضافة الطالب "${newStudent.name}" ✓ — هتلاقيه في مجموعته`, `Added student "${newStudent.name}" ✓ — find them in their group`));
-    }
-    return newStudent;
-  }, [_t, groups, students, triggerToast, wrapMutation]);
-
-  const updateStudent = useCallback((id: string, updates: Partial<Student>) => {
-    const existingStudent = students.find(s => s.id === id);
-    const oldName = existingStudent?.name;
-
-    if (updates.name !== undefined) {
-      const normalizedNextName = updates.name.trim().toLowerCase();
-      if (normalizedNextName) {
-        // H14: the rename guard is scoped to the student's own group — a
-        // same name in ANOTHER group must not silently veto the rename.
-        const ownGroupId = existingStudent?.groupId || '';
-        const hasDuplicateName = students.some(
-          s => s.id !== id && !s.deleted && (s.name || '').trim().toLowerCase() === normalizedNextName && (s.groupId || '') === ownGroupId
-        );
-        if (hasDuplicateName) {
-          return;
-        }
-      }
-    }
-
-    setStudents(prev => {
-      if (updates.name !== undefined) {
-        const normalizedNextName = updates.name.trim().toLowerCase();
-        const ownGroupId = existingStudent?.groupId || '';
-        if (normalizedNextName && prev.some(s => s.id !== id && !s.deleted && (s.name || '').trim().toLowerCase() === normalizedNextName && (s.groupId || '') === ownGroupId)) {
-          return prev;
-        }
-      }
-      const next = prev.map(s => {
-        if (s.id === id) {
-          const nextUpdates = { ...updates };
-          if (nextUpdates.status === 'archived') {
-            if (!nextUpdates.archivedGroupId && (s.groupId || (s as any).archivedGroupId)) {
-              nextUpdates.archivedGroupId = s.groupId || (s as any).archivedGroupId;
-            }
-            nextUpdates.groupId = '';
-          }
-          // F12 (fourth pass): stamp per-field timestamps on every
-          // student write — a status change (archive / restore) must
-          // carry _fieldUpdatedAt.status so the sync merge never lets a
-          // concurrent peer edit silently un-archive the student.
-          return stampFieldTimestamps(s, wrapMutation({ ...s, ...nextUpdates } as Student));
-        }
-        return s;
-      });
-      storage.setItem('dl_students', next);
-      return next;
-    });
-    autoSyncEngine.notifyMutation('students', id);
-
-    // Review #26 (2026-12-06): archiving = the student does not exist
-    // right now — revoke the portal link (the server 404s the token
-    // afterwards). Fire-and-forget: the function never throws; a failed
-    // write keeps the local token and the publisher sweep retries it.
-    if (updates.status === 'archived') {
-      void revokePortalAccessForArchivedStudent(id);
-    }
-
-    // Propagate student name changes to other synced database collections strictly by student ID
-    if (updates.name && oldName && updates.name !== oldName) {
-      const newName = updates.name;
-      
-      const lessonUpdater = (allLessons: Lesson[]) => allLessons.map(l => {
-        if (l.studentId === id) {
-          let updatedTitle = l.title;
-          if (l.title && l.title.includes(oldName)) {
-            updatedTitle = l.title.replace(oldName, newName);
-          }
-          return wrapMutation({
-            ...l,
-            studentName: newName,
-            title: updatedTitle
-          } as Lesson);
-        }
-        return l;
-      });
-
-      updateFullLessonsStorage(lessonUpdater);
-
-      const paymentUpdater = (allPayments: PaymentRecord[]) => allPayments.map(p => {
-        if (p.studentId === id) {
-          let updatedNote = (p as any).note || (p as any).title;
-          if (updatedNote && updatedNote.includes(oldName)) {
-            updatedNote = updatedNote.replace(oldName, newName);
-          }
-          return wrapMutation({
-            ...p,
-            studentName: newName,
-            note: updatedNote
-          } as PaymentRecord);
-        }
-        return p;
-      });
-
-      if (fullPaymentsRef.current) {
-        fullPaymentsRef.current = paymentUpdater(fullPaymentsRef.current);
-      }
-      updateFullPaymentsStorage(paymentUpdater);
-
-      autoSyncEngine.notifyMutation('lessons', id);
-      autoSyncEngine.notifyMutation('payments', id);
-    }
-
-    // Portal auto-update (2026-12-04): student data (grade / price /
-    // payment timing / group / name) feeds the snapshot's payment, level
-    // and cycle blocks. Covers promote_students too (it calls
-    // updateStudent per student — the hook's ~5s debounce collapses the
-    // batch into one pass, hash-dedupe writes only changed students).
-    requestPortalRepublish();
-  }, [students, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
-
-  // M20 (2026-12-06): deleting a student leaves phantom debts and phantom
-  // future lessons behind — calculateStudentDueBannerTotals counts open
-  // pending/partial records regardless of student active status, and
-  // future 1:1 lessons stay scheduled for a student who no longer exists.
-  // Shared by deleteStudent / deleteStudentsBulk / deleteStudentsByGroup.
-  // Cancelled future 1:1 lessons and soft-deleted open records go to the
-  // trash (restorable). PAID, exempted and advance records stay — they are
-  // money history and Finance income stays consistent. Group lessons stay:
-  // they belong to the group, not to the departing student. (A partial
-  // record's already-paid money stays in Finance as income while the debt
-  // record is gone — the teacher keeps the money, the debt is gone.)
-  const cleanupDeletedStudentData = useCallback((ids: string[]) => {
-    if (ids.length === 0) return;
-    const idSet = new Set(ids);
-    const today = formatLocalDate();
-    const lessonsToCancel = (fullLessonsRef.current || []).filter(
-      l => !l.deleted && idSet.has(l.studentId || '') && !l.groupId && (l.status === 'scheduled' || l.status === 'in_progress' || l.status === 'pending_action') && (l.date || '') >= today
-    );
-    const openRecordIds = new Set(
-      (fullPaymentsRef.current || []).filter(p => {
-        if (p.deleted || !idSet.has(p.studentId || '')) return false;
-        if (p.paymentType === 'exemption' || p.paymentType === 'advance_payment' || p.status === 'exempted') return false;
-        return p.status === 'pending' || p.status === 'partial' || p.status === 'due' || p.status === 'not_paid';
-      }).map(p => p.id)
-    );
-    if (lessonsToCancel.length > 0) {
-      const lessonIdsToCancel = new Set(lessonsToCancel.map(l => l.id));
-      setRecentlyDeleted(prev => {
-        const next = { ...prev, lessons: [...lessonsToCancel.map(item => ({ item, deletedAt: new Date().toISOString() })), ...prev.lessons] };
-        recentlyDeletedRef.current = next;
-        storage.setItem('dl_recently_deleted', next);
-        return next;
-      });
-      updateFullLessonsStorage(prev => prev.map(l => lessonIdsToCancel.has(l.id) ? wrapDeletion({ ...l, status: 'cancelled' as const }) : l));
-    }
-    if (openRecordIds.size > 0) {
-      updateFullPaymentsStorage(prev => prev.map(p => openRecordIds.has(p.id) ? wrapDeletion(p) : p));
-    }
-  }, [fullLessonsRef, fullPaymentsRef, updateFullLessonsStorage, updateFullPaymentsStorage, wrapDeletion]);
-
-  const deleteStudent = useCallback((id: string) => {
-    const targetStudent = students.find(s => s.id === id);
-    if (targetStudent) {
-      setRecentlyDeleted(prev => {
-        const next = {
-          ...prev,
-          students: [{ item: targetStudent, deletedAt: new Date().toISOString() }, ...prev.students]
-        };
-        recentlyDeletedRef.current = next;
-        storage.setItem('dl_recently_deleted', next);
-        return next;
-      });
-    }
-    setStudents(prev => {
-      const next = prev.map(s => {
-        if (s.id === id) {
-          // F12: stamp the archive status (the record is tombstoned too,
-          // but the status stamp keeps the merge's archived guard honest).
-          return stampFieldTimestamps(s, wrapDeletion({
-            ...s,
-            status: 'archived' as const,
-            archivedGroupId: s.groupId || (s as any).archivedGroupId || '',
-            groupId: '',
-            updatedAt: Date.now()
-          }));
-        }
-        return s;
-      });
-      storage.setItem('dl_students', next);
-      return next;
-    });
-    autoSyncEngine.notifyMutation('students', id);
-
-    // M20 (2026-12-06): cancel future 1:1 lessons + soft-delete open
-    // payment records so no phantom debt or phantom lesson survives.
-    cleanupDeletedStudentData([id]);
-
-    // Review #26 (2026-12-06): deleting archives the student, and an
-    // archived student does not exist right now — revoke the portal link.
-    void revokePortalAccessForArchivedStudent(id);
-  }, [cleanupDeletedStudentData, students, wrapDeletion]);
-
-  const deleteStudentsBulk = useCallback((ids: string[]) => {
-    const idSet = new Set(ids);
-    const studentsToDelete = students.filter(s => idSet.has(s.id) && !s.deleted);
-    if (studentsToDelete.length > 0) {
-      setRecentlyDeleted(prev => {
-        const next = {
-          ...prev,
-          students: [
-            ...studentsToDelete.map(item => ({ item, deletedAt: new Date().toISOString() })),
-            ...prev.students
-          ]
-        };
-        recentlyDeletedRef.current = next;
-        storage.setItem('dl_recently_deleted', next);
-        return next;
-      });
-      setStudents(prev => {
-        const next = prev.map(s => {
-          if (idSet.has(s.id)) {
-            // F12: stamp the archive status (see deleteStudent).
-            return stampFieldTimestamps(s, wrapDeletion({
-              ...s,
-              status: 'archived' as const,
-              archivedGroupId: s.groupId || (s as any).archivedGroupId || '',
-              groupId: '',
-              updatedAt: Date.now()
-            }));
-          }
-          return s;
-        });
-        storage.setItem('dl_students', next);
-        return next;
-      });
-      ids.forEach(id => {
-        autoSyncEngine.notifyMutation('students', id);
-      });
-      // M20 (2026-12-06): cancel future 1:1 lessons + soft-delete open
-      // payment records so no phantom debt or phantom lesson survives.
-      cleanupDeletedStudentData(ids);
-      // Review #26 (2026-12-06): bulk delete archives these students —
-      // revoke each portal link (see deleteStudent).
-      ids.forEach((studentId) => {
-        void revokePortalAccessForArchivedStudent(studentId);
-      });
-    }
-  }, [cleanupDeletedStudentData, students, wrapDeletion]);
-
-  const deleteStudentsByGroup = useCallback((groupId: string) => {
-    const studentsToDelete = students.filter(s => s.groupId === groupId && !s.deleted);
-    if (studentsToDelete.length > 0) {
-      setRecentlyDeleted(prev => {
-        const next = {
-          ...prev,
-          students: [
-            ...studentsToDelete.map(item => ({ item, deletedAt: new Date().toISOString() })),
-            ...prev.students
-          ]
-        };
-        recentlyDeletedRef.current = next;
-        storage.setItem('dl_recently_deleted', next);
-        return next;
-      });
-      setStudents(prev => {
-        const next = prev.map(s => {
-          if (s.groupId === groupId) {
-            // F12: stamp the archive status (see deleteStudent).
-            return stampFieldTimestamps(s, wrapDeletion({
-              ...s,
-              status: 'archived' as const,
-              archivedGroupId: groupId,
-              groupId: '',
-              updatedAt: Date.now()
-            }));
-          }
-          return s;
-        });
-        storage.setItem('dl_students', next);
-        return next;
-      });
-      studentsToDelete.forEach(s => {
-        autoSyncEngine.notifyMutation('students', s.id);
-      });
-      // M20 (2026-12-06): cancel future 1:1 lessons + soft-delete open
-      // payment records so no phantom debt or phantom lesson survives.
-      cleanupDeletedStudentData(studentsToDelete.map(s => s.id));
-      // Review #26 (2026-12-06): deleting a group archives its students —
-      // revoke each portal link (see deleteStudent).
-      studentsToDelete.forEach((s) => {
-        void revokePortalAccessForArchivedStudent(s.id);
-      });
-    }
-  }, [cleanupDeletedStudentData, students, wrapDeletion]);
-
-  const moveStudent = useCallback((studentId: string, newGroupId: string) => {
-    const targetGroup = groups.find(g => g.id === newGroupId);
-    const todayStr = formatLocalDate();
-    setStudents(prev => {
-      const next = prev.map(s => {
-        if (s.id === studentId) {
-          const oldGroup = groups.find(g => g.id === s.groupId);
-          return wrapMutation(buildMovedStudentRecord(s, oldGroup, targetGroup, todayStr));
-        }
-        return s;
-      });
-      storage.setItem('dl_students', next);
-      return next;
-    });
-    autoSyncEngine.notifyMutation('students', studentId);
-
-    // Portal auto-update (2026-12-04): a move changes the student's
-    // group, cycle and pricing — the snapshot must follow.
-    requestPortalRepublish();
-  }, [groups, wrapMutation]);
-
-  const moveStudentsBulk = useCallback((studentIds: string[], newGroupId: string) => {
-    const targetGroup = groups.find(g => g.id === newGroupId);
-    const todayStr = formatLocalDate();
-    const idSet = new Set(studentIds);
-    setStudents(prev => {
-      const next = prev.map(s => {
-        if (idSet.has(s.id)) {
-          const oldGroup = groups.find(g => g.id === s.groupId);
-          return wrapMutation(buildMovedStudentRecord(s, oldGroup, targetGroup, todayStr));
-        }
-        return s;
-      });
-      storage.setItem('dl_students', next);
-      return next;
-    });
-    studentIds.forEach(id => {
-      autoSyncEngine.notifyMutation('students', id);
-    });
-
-    // Portal auto-update (2026-12-04): same as moveStudent, for the bulk move.
-    requestPortalRepublish();
-  }, [groups, wrapMutation]);
-
-  const archiveStudent = useCallback((id: string) => {
-    setStudents(prev => {
-      const next = prev.map(s => {
-        if (s.id === id) {
-          // F12 (fourth pass): stamp _fieldUpdatedAt.status on the
-          // archive (see archiveGroup) — a concurrent peer edit must
-          // not resurrect the archived student on merge.
-          return stampFieldTimestamps(s, wrapMutation({
-            ...s,
-            status: 'archived',
-            archivedGroupId: s.groupId || (s as any).archivedGroupId || '',
-            groupId: '',
-            updatedAt: Date.now()
-          } as Student));
-        }
-        return s;
-      });
-      storage.setItem('dl_students', next);
-      return next;
-    });
-    autoSyncEngine.notifyMutation('students', id);
-
-    // Review #26 (2026-12-06): an archived student does not exist right
-    // now — revoke the portal link (the server 404s the token afterwards).
-    void revokePortalAccessForArchivedStudent(id);
-  }, [wrapMutation]);
-
-  // Student documents used to be stored as full uncapped base64 inside
-  // dl_students, bloating every save/sync. Cap: 2 MB per document; images
-  // are downscaled/compressed (max 1600px, JPEG 0.82) before saving.
-  // (Avatars are preset cartoons, not file uploads — no avatar path here.)
-  const MAX_STUDENT_DOCUMENT_BYTES = 2 * 1024 * 1024;
-
-  const uploadStudentDocument = useCallback((studentId: string, file: File, category: 'homework' | 'exam' | 'doc') => {
-    const docId = `doc_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    const mimeType = file.type || 'application/octet-stream';
-    const fileType: 'pdf' | 'image' | 'doc' = mimeType.includes('pdf')
-      ? 'pdf'
-      : mimeType.includes('image')
-      ? 'image'
-      : 'doc';
-    const uploadedAt = formatLocalDate();
-
-    const rejectOversize = (sizeBytes: number) => {
-      triggerToast(_t(
-        `الملف كبير جدًا (${(sizeBytes / 1024 / 1024).toFixed(1)} ميجا) — الحد الأقصى 2 ميجا لكل مستند`,
-        `File too large (${(sizeBytes / 1024 / 1024).toFixed(1)} MB) — max 2 MB per document`,
-        `Datei zu groß (${(sizeBytes / 1024 / 1024).toFixed(1)} MB) — max. 2 MB pro Dokument`
-      ));
-    };
-
-    const applyDocumentUrl = (persistentUrl: string, storedBytes: number) => {
-      const fileSize = `${(storedBytes / 1024).toFixed(1)} KB`;
-      const newDoc: StudentDocument = {
-        id: docId,
-        fileName: file.name,
-        fileType,
-        fileSize,
-        uploadedAt,
-        url: persistentUrl,
-        category
-      };
-      setStudents(prev => {
-        const next = prev.map(s => {
-          if (s.id !== studentId) return s;
-          const existingDocs = (s.documents || []).filter(d => d.id !== docId);
-          return wrapMutation({ ...s, documents: [newDoc, ...existingDocs] } as Student);
-        });
-        storage.setItem('dl_students', next);
-        return next;
-      });
-      autoSyncEngine.notifyMutation('students', studentId);
-    };
-
-    // Non-image documents: hard reject before reading anything.
-    if (fileType !== 'image' && file.size > MAX_STUDENT_DOCUMENT_BYTES) {
-      rejectOversize(file.size);
-      return;
-    }
-
-    // Images: downscale/compress first, then enforce the cap on the result.
-    if (fileType === 'image') {
-      compressPageImageFile(file, 1600, 0.82).then(({ base64Data, mimeType: outMime, sizeBytes }) => {
-        if (sizeBytes > MAX_STUDENT_DOCUMENT_BYTES) {
-          rejectOversize(sizeBytes);
-          return;
-        }
-        applyDocumentUrl(`data:${outMime};base64,${base64Data}`, sizeBytes);
-      }).catch(() => {
-        // Compression failed (e.g. no canvas): fall back to the direct read,
-        // still capped by the raw file size.
-        if (file.size > MAX_STUDENT_DOCUMENT_BYTES) {
-          rejectOversize(file.size);
-          return;
-        }
-        readFileAsDataUrl();
-      });
-      return;
-    }
-
-    readFileAsDataUrl();
-
-    function readFileAsDataUrl() {
-      if (typeof FileReader !== 'undefined') {
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (typeof reader.result === 'string' && reader.result.startsWith('data:')) {
-            applyDocumentUrl(reader.result, file.size);
-          }
-        };
-        reader.readAsDataURL(file);
-      } else if (typeof file.arrayBuffer === 'function') {
-        file.arrayBuffer().then(buf => {
-          const bytes = new Uint8Array(buf);
-          let binary = '';
-          for (let i = 0; i < bytes.byteLength; i++) {
-            binary += String.fromCharCode(bytes[i]);
-          }
-          const base64 = typeof btoa === 'function' ? btoa(binary) : Buffer.from(buf).toString('base64');
-          applyDocumentUrl(`data:${mimeType};base64,${base64}`, file.size);
-        }).catch(() => {});
-      }
-    }
-  }, [MAX_STUDENT_DOCUMENT_BYTES, _t, triggerToast, wrapMutation]);
-
-  const deleteStudentDocument = useCallback((studentId: string, docId: string) => {
-    setStudents(prev => prev.map(s => s.id === studentId ? wrapMutation({
-      ...s,
-      documents: (s.documents || []).filter(d => d.id !== docId)
-    } as Student) : s));
-  }, [wrapMutation]);
-
-  const updateStudentCertificateName = useCallback((studentId: string, certName: string) => {
-    setStudents(prev => prev.map(s => (s.id === studentId ? wrapMutation({ ...s, certificateName: certName } as Student) : s)));
-  }, [wrapMutation]);
-
-  const updateStudentCertificateNamesBulk = useCallback((updates: { studentId: string; certificateName: string }[]) => {
-    const updateMap = new Map(updates.map(u => [u.studentId, u.certificateName]));
-    setStudents(prev => {
-      const nextList = (prev || []).map(st => {
-        if (updateMap.has(st.id)) {
-          return wrapMutation({ ...st, certificateName: updateMap.get(st.id)! } as Student);
-        }
-        return st;
-      });
-      return nextList;
-    });
-  }, [wrapMutation]);
-
-  const addCertificate = useCallback((cert: Omit<CertificateRecord, 'id' | 'createdAt'> & { id?: string }): CertificateRecord => {
-    const newCert: CertificateRecord = {
-      ...cert,
-      id: cert.id || `cert_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      createdAt: Date.now(),
-      originDeviceId: syncStateRef.current?.localDeviceId || 'local',
-      originRevision: syncRevisionRef.current + 1,
-      deleted: false,
-    };
-    const tracked = wrapMutation(newCert);
-    setCertificates(prev => [tracked, ...(prev || [])]);
-    return tracked;
-  }, [wrapMutation]);
-
-  const addCertificatesBulk = useCallback((certsList: (Omit<CertificateRecord, 'id' | 'createdAt'> & { id?: string })[]): CertificateRecord[] => {
-    const createdList: CertificateRecord[] = certsList.map(c => {
-      const newCert: CertificateRecord = {
-        ...c,
-        id: c.id || `cert_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-        createdAt: Date.now(),
-        originDeviceId: syncStateRef.current?.localDeviceId || 'local',
-        originRevision: syncRevisionRef.current + 1,
-        deleted: false,
-      };
-      return wrapMutation(newCert);
-    });
-
-    setCertificates(prev => [...createdList, ...(prev || [])]);
-    return createdList;
-  }, [wrapMutation]);
-
-  const updateCertificate = useCallback((id: string, updates: Partial<CertificateRecord>) => {
-    setCertificates(prev => (prev || []).map(c => (c.id === id ? wrapMutation({ ...c, ...updates, updatedAt: Date.now() } as CertificateRecord) : c)));
-  }, [wrapMutation]);
-
-  // OLD-17: deleteCertificate lives below applyCascadePurgeTombstonesToAppState
-  // (after its definition) so it can list it in useCallback deps.
-
-  // Quick Todos Methods
-  const addTodo = useCallback((text: string, options?: { completed?: boolean; dueDate?: string; category?: string }): TodoItem => {
-    const trimmed = text.trim();
-    const newTodo: TodoItem = {
-      id: `todo_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      text: trimmed,
-      completed: !!options?.completed,
-      dueDate: options?.dueDate,
-      category: options?.category,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      version: 1,
-      deleted: false,
-      originDeviceId: syncStateRef.current?.localDeviceId || 'local',
-      originRevision: (syncRevisionRef.current || 0) + 1
-    };
-    const tracked = wrapMutation(newTodo);
-    setTodos(prev => [tracked, ...(prev || [])]);
-    return tracked;
-  }, [wrapMutation]);
-
-  const updateTodo = useCallback((id: string, updates: Partial<TodoItem>) => {
-    setTodos(prev => (prev || []).map(todo => {
-      if (todo.id === id) {
-        const updated: TodoItem = {
-          ...todo,
-          ...updates,
-          updatedAt: Date.now(),
-          version: (todo.version || 1) + 1
-        };
-        return wrapMutation(updated);
-      }
-      return todo;
-    }));
-  }, [wrapMutation]);
-
-  const toggleTodo = useCallback((id: string) => {
-    setTodos(prev => (prev || []).map(todo => {
-      if (todo.id === id) {
-        const updated: TodoItem = {
-          ...todo,
-          completed: !todo.completed,
-          updatedAt: Date.now(),
-          version: (todo.version || 1) + 1
-        };
-        return wrapMutation(updated);
-      }
-      return todo;
-    }));
-  }, [wrapMutation]);
-
-  const deleteTodo = useCallback((id: string) => {
-    setTodos(prev => (prev || []).map(todo => (todo.id === id ? wrapDeletion(todo) : todo)));
-  }, [wrapDeletion]);
-
-  // School & Lesson Notes Methods
-  const addSchoolNote = useCallback((noteData: Omit<SchoolNote, 'id' | 'createdAt' | 'updatedAt' | 'originRevision' | 'originDeviceId' | 'updatedByDeviceId' | 'deleted'>): SchoolNote => {
-    const newNote: SchoolNote = {
-      id: `snote_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      createdAt: new Date().toISOString(),
-      updatedAt: Date.now(),
-      version: 1,
-      ...noteData,
-    };
-    const tracked = wrapMutation(newNote);
-    setSchoolNotes(prev => [tracked, ...(prev || [])]);
-    return tracked;
-  }, []);
-
-  const updateSchoolNote = useCallback((id: string, updates: Partial<SchoolNote>) => {
-    setSchoolNotes(prev => (prev || []).map(note => {
-      if (note.id === id) {
-        const updated: SchoolNote = {
-          ...note,
-          ...updates,
-          updatedAt: Date.now(),
-          version: (note.version || 1) + 1,
-        };
-        return wrapMutation(updated);
-      }
-      return note;
-    }));
-  }, []);
-
-  const deleteSchoolNote = useCallback((id: string) => {
-    setSchoolNotes(prev => (prev || []).map(note => {
-      if (note.id === id) {
-        return wrapDeletion(note);
-      }
-      return note;
-    }));
-  }, []);
-
-  const getNotesForClass = useCallback((className?: string, classId?: string): SchoolNote[] => {
-    const active = getActiveRecords<SchoolNote>(schoolNotes || []);
-    if (!className && !classId) return [];
-    return active.filter(n => {
-      if (classId && n.classId === classId) return true;
-      if (className && n.className && n.className.trim().toLowerCase() === className.trim().toLowerCase()) return true;
-      return false;
-    });
-  }, [schoolNotes]);
-
-  const getNotesForStudent = useCallback((studentId: string): SchoolNote[] => {
-    const active = getActiveRecords<SchoolNote>(schoolNotes || []);
-    if (!studentId) return [];
-    return active.filter(n => n.studentId === studentId);
-  }, [schoolNotes]);
-
-  const getNotesForLesson = useCallback((params: { date?: string; periodNumber?: number; className?: string; lessonId?: string }): SchoolNote[] => {
-    const active = getActiveRecords<SchoolNote>(schoolNotes || []);
-    return active.filter(n => {
-      if (params.lessonId && n.lessonId === params.lessonId) return true;
-      if (params.date && params.periodNumber !== undefined && params.className) {
-        if (n.date === params.date && n.periodNumber === params.periodNumber && n.className?.trim().toLowerCase() === params.className.trim().toLowerCase()) {
-          return true;
-        }
-      }
-      return false;
-    });
-  }, [schoolNotes]);
-
-  // Finance Methods
-  const addFinanceAccount = useCallback((accountData: Omit<FinanceAccount, 'id' | 'createdAt' | 'updatedAt' | 'originRevision' | 'originDeviceId' | 'updatedByDeviceId' | 'deleted' | 'version'>): FinanceAccount => {
-    const initBal = accountData.initialBalance !== undefined 
-      ? accountData.initialBalance 
-      : (accountData.currentBalance !== undefined ? accountData.currentBalance : (accountData.openingBalance || 0));
-    const newAccount: FinanceAccount = {
-      id: `facc_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      createdAt: new Date().toISOString(),
-      updatedAt: Date.now(),
-      version: 1,
-      ...accountData,
-      initialBalance: initBal,
-      currentBalance: initBal,
-    };
-    const tracked = wrapMutation(newAccount);
-    setFinanceAccounts(prev => {
-      const nextAccounts = [tracked, ...(prev || [])];
-      return recalculateAllAccountBalances(nextAccounts, financeTransactions);
-    });
-    return tracked;
-  }, [financeTransactions]);
-
-  const updateFinanceAccount = useCallback((id: string, updates: Partial<FinanceAccount>) => {
-    setFinanceAccounts(prev => {
-      const nextAccounts = (prev || []).map(acc => {
-        if (acc.id === id) {
-          return wrapMutation({ ...acc, ...updates, updatedAt: Date.now(), version: (acc.version || 1) + 1 });
-        }
-        return acc;
-      });
-      return recalculateAllAccountBalances(nextAccounts, financeTransactions);
-    });
-  }, [financeTransactions]);
-
-  const deleteFinanceAccount = useCallback((id: string) => {
-    setFinanceAccounts(prev => (prev || []).map(acc => acc.id === id ? wrapDeletion(acc) : acc));
-  }, []);
-
-  const addFinanceCategory = useCallback((categoryData: Omit<FinanceCategory, 'id' | 'createdAt' | 'updatedAt' | 'originRevision' | 'originDeviceId' | 'updatedByDeviceId' | 'deleted' | 'version'>): FinanceCategory => {
-    const newCat: FinanceCategory = {
-      id: `fcat_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      createdAt: new Date().toISOString(),
-      updatedAt: Date.now(),
-      version: 1,
-      ...categoryData,
-    };
-    const tracked = wrapMutation(newCat);
-    setFinanceCategories(prev => [tracked, ...(prev || [])]);
-    return tracked;
-  }, []);
-
-  const updateFinanceCategory = useCallback((id: string, updates: Partial<FinanceCategory>) => {
-    setFinanceCategories(prev => (prev || []).map(cat => {
-      if (cat.id === id) {
-        return wrapMutation({ ...cat, ...updates, updatedAt: Date.now(), version: (cat.version || 1) + 1 });
-      }
-      return cat;
-    }));
-  }, []);
-
-  const deleteFinanceCategory = useCallback((id: string) => {
-    setFinanceCategories(prev => (prev || []).map(cat => cat.id === id ? wrapDeletion(cat) : cat));
-  }, []);
-
-  const addFinanceTransaction = useCallback((transactionData: Omit<FinanceTransaction, 'id' | 'createdAt' | 'updatedAt' | 'originRevision' | 'originDeviceId' | 'updatedByDeviceId' | 'deleted' | 'version'>): FinanceTransaction => {
-    // M22 (2026-12-06): resolve the account(s) first — a transaction must
-    // never resurrect an arbitrary unknown/deleted account id. Unknown ids
-    // land on the default cash account; only the default itself is ever
-    // created here (see the setFinanceAccounts updater below).
-    const resolvedAccountId = resolveFinanceAccountId(transactionData.accountId, financeAccounts, DEFAULT_FINANCE_ACCOUNT.id);
-    const resolvedToAccountId = transactionData.toAccountId
-      ? resolveFinanceAccountId(transactionData.toAccountId, financeAccounts, DEFAULT_FINANCE_ACCOUNT.id)
-      : undefined;
-    const newTx: FinanceTransaction = {
-      id: `ftx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      createdAt: new Date().toISOString(),
-      updatedAt: Date.now(),
-      version: 1,
-      ...transactionData,
-      accountId: resolvedAccountId,
-      toAccountId: resolvedToAccountId,
-    };
-    const tracked = wrapMutation(newTx);
-    
-    setFinanceTransactions(prev => {
-      const nextTxs = [tracked, ...(prev || [])];
-      
-      // Update account balances deterministically from the single source of truth
-      setFinanceAccounts(prevAccs => {
-        const accounts = (prevAccs && prevAccs.length > 0) ? prevAccs : [DEFAULT_FINANCE_ACCOUNT];
-        // M22: only the known default account is ever created here — and
-        // only when it is genuinely absent. Any other id was resolved to a
-        // live account before the transaction was built, so it exists.
-        let updatedList = accounts;
-        const neededIds = [newTx.accountId, ...(newTx.type === 'transfer' && newTx.toAccountId ? [newTx.toAccountId] : [])];
-        if (neededIds.includes(DEFAULT_FINANCE_ACCOUNT.id) && !accounts.some(a => a.id === DEFAULT_FINANCE_ACCOUNT.id)) {
-          updatedList = [...accounts, { ...DEFAULT_FINANCE_ACCOUNT }];
-        }
-        
-        const recalculated = recalculateAllAccountBalances(updatedList, nextTxs);
-        return recalculated.map(acc => {
-          if (acc.id === newTx.accountId || (newTx.type === 'transfer' && acc.id === newTx.toAccountId)) {
-            return wrapMutation({
-              ...acc,
-              updatedAt: Date.now(),
-              version: (acc.version || 1) + 1
-            });
-          }
-          return acc;
-        });
-      });
-
-      return nextTxs;
-    });
-
-    // Register streak gamification
-    registerFinanceActivity();
-
-    return tracked;
-  }, [DEFAULT_FINANCE_ACCOUNT, financeAccounts, registerFinanceActivity]);
-
-  const updateFinanceTransaction = useCallback((id: string, updates: Partial<FinanceTransaction>) => {
-    setFinanceTransactions(prev => {
-      const nextTxs = (prev || []).map(tx => {
-        if (tx.id === id) {
-          return wrapMutation({ ...tx, ...updates, updatedAt: Date.now(), version: (tx.version || 1) + 1 });
-        }
-        return tx;
-      });
-
-      setFinanceAccounts(prevAccs => {
-        const recalculated = recalculateAllAccountBalances(prevAccs || [], nextTxs);
-        return recalculated;
-      });
-
-      return nextTxs;
-    });
-  }, []);
-
-  const deleteFinanceTransaction = useCallback((id: string) => {
-    setFinanceTransactions(prev => {
-      const target = (prev || []).find(tx => tx.id === id);
-      if (!target) return prev || [];
-      
-      const nextTxs = (prev || []).map(tx => tx.id === id ? wrapDeletion(tx) : tx);
-      
-      setFinanceAccounts(prevAccs => {
-        const recalculated = recalculateAllAccountBalances(prevAccs || [], nextTxs);
-        return recalculated.map(acc => {
-          if (acc.id === target.accountId || (target.type === 'transfer' && acc.id === target.toAccountId)) {
-            return wrapMutation({
-              ...acc,
-              updatedAt: Date.now(),
-              version: (acc.version || 1) + 1
-            });
-          }
-          return acc;
-        });
-      });
-
-      return nextTxs;
-    });
-  }, []);
-
-  const addFinanceRecurring = useCallback((recurringData: Omit<FinanceRecurring, 'id' | 'createdAt' | 'updatedAt' | 'originRevision' | 'originDeviceId' | 'updatedByDeviceId' | 'deleted' | 'version'>): FinanceRecurring => {
-    const newRec: FinanceRecurring = {
-      id: `frec_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      createdAt: new Date().toISOString(),
-      updatedAt: Date.now(),
-      version: 1,
-      ...recurringData,
-    };
-    const tracked = wrapMutation(newRec);
-    setFinanceRecurring(prev => [tracked, ...(prev || [])]);
-    return tracked;
-  }, []);
-
-  const updateFinanceRecurring = useCallback((id: string, updates: Partial<FinanceRecurring>) => {
-    setFinanceRecurring(prev => (prev || []).map(rec => {
-      if (rec.id === id) {
-        return wrapMutation({ ...rec, ...updates, updatedAt: Date.now(), version: (rec.version || 1) + 1 });
-      }
-      return rec;
-    }));
-  }, []);
-
-  const deleteFinanceRecurring = useCallback((id: string) => {
-    setFinanceRecurring(prev => (prev || []).map(rec => rec.id === id ? wrapDeletion(rec) : rec));
-  }, []);
-
-  const addFinanceInstallment = useCallback((installmentData: Omit<FinanceInstallment, 'id' | 'createdAt' | 'updatedAt' | 'originRevision' | 'originDeviceId' | 'updatedByDeviceId' | 'deleted' | 'version'>): FinanceInstallment => {
-    const newInst: FinanceInstallment = {
-      id: `finst_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      createdAt: new Date().toISOString(),
-      updatedAt: Date.now(),
-      version: 1,
-      ...installmentData,
-    };
-    const tracked = wrapMutation(newInst);
-    setFinanceInstallments(prev => [tracked, ...(prev || [])]);
-    return tracked;
-  }, []);
-
-  const updateFinanceInstallment = useCallback((id: string, updates: Partial<FinanceInstallment>) => {
-    setFinanceInstallments(prev => (prev || []).map(inst => {
-      if (inst.id === id) {
-        const next = { ...inst, ...updates };
-        // F16 (fourth-pass 2026-12-07): editing the money terms recomputes
-        // the remainder from original − down − paid × installment, so the
-        // stored remainingAmount can never go stale (a 12000/12 plan, 6
-        // paid, edited to 15000/15 used to keep remaining 6000 instead of
-        // 9000). Name/date-only edits keep the stored remainder, and an
-        // explicit remainingAmount in the update (e.g. handleMarkPaid
-        // booking a payment) always wins.
-        const moneyChanged = updates.originalAmount !== undefined || updates.downPayment !== undefined ||
-          updates.installmentAmount !== undefined || updates.totalInstallments !== undefined;
-        if (moneyChanged && updates.remainingAmount === undefined) {
-          next.remainingAmount = recomputeInstallmentRemainingAmount(next.originalAmount, next.downPayment, next.paidInstallments, next.installmentAmount);
-        }
-        return wrapMutation({ ...next, updatedAt: Date.now(), version: (inst.version || 1) + 1 });
-      }
-      return inst;
-    }));
-  }, []);
-
-  const deleteFinanceInstallment = useCallback((id: string) => {
-    setFinanceInstallments(prev => (prev || []).map(inst => inst.id === id ? wrapDeletion(inst) : inst));
-  }, []);
-
-  const addFinanceNotification = useCallback((notification: Omit<FinanceNotification, 'id' | 'createdAt' | 'updatedAt' | 'originRevision' | 'originDeviceId' | 'updatedByDeviceId' | 'deleted' | 'version'>) => {
-    const newNotif: FinanceNotification = wrapMutation({
-      ...notification,
-      id: `fn_notif_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-      createdAt: new Date().toISOString()
-    });
-    setFinanceNotifications(prev => [newNotif, ...(prev || [])]);
-    
-    // Also trigger the native phone notification
-    addAppNotification(
-      notification.title,
-      notification.message,
-      'payment'
-    );
-    
-    return newNotif;
-  }, [addAppNotification]);
-
-  const updateFinanceNotification = useCallback((id: string, updates: Partial<FinanceNotification>) => {
-    setFinanceNotifications(prev => (prev || []).map(n => n.id === id ? wrapMutation({ ...n, ...updates }) : n));
-  }, []);
-
-  const markFinanceNotificationAsRead = useCallback((id: string) => {
-    setFinanceNotifications(prev => (prev || []).map(n => n.id === id ? wrapMutation({ ...n, read: true }) : n));
-  }, []);
-
-  const markAllFinanceNotificationsAsRead = useCallback(() => {
-    setFinanceNotifications(prev => (prev || []).map(n => wrapMutation({ ...n, read: true })));
-  }, []);
-
-  const deleteFinanceNotification = useCallback((id: string) => {
-    setFinanceNotifications(prev => (prev || []).map(n => n.id === id ? wrapMutation({ ...n, deleted: true }) : n));
-  }, []);
-
-  // Recently Deleted (Soft Delete Recovery — strictly respects terminal PurgedRecordTombstones)
-  const restoreItem = useCallback((type: 'student' | 'group' | 'lesson' | 'payment' | 'set', id: string) => {
-    const targetId = (id || '').trim();
-    const currentPurged = recentlyDeletedRef.current?.purgedRecords || recentlyDeleted.purgedRecords || [];
-    const purgedIds = new Set(currentPurged.filter(p => p && p.id).map(p => p.id.trim()));
-    const purgedGroupIds = new Set(currentPurged.filter(p => p && p.id && p.type === 'group').map(p => p.id.trim()));
-    const purgedStudentIds = new Set(currentPurged.filter(p => p && p.id && p.type === 'student').map(p => p.id.trim()));
-
-    // Terminal Purge Rule: once an ID is permanently purged, it can NEVER be restored
-    if (purgedIds.has(targetId)) {
-      return;
-    }
-
-    if (type === 'student') {
-      const target = recentlyDeleted.students.find(d => d.item.id === targetId);
-      if (target) {
-        const parentGroupId = (target.item.groupId || target.item.archivedGroupId || '').trim();
-        if (parentGroupId && purgedGroupIds.has(parentGroupId)) {
-          return;
-        }
-        setStudents(prev => {
-          const exists = prev.some(s => s.id === targetId);
-          if (exists) {
-            return prev.map(s => s.id === targetId ? wrapMutation({ ...target.item, deleted: false } as any) : s);
-          }
-          return [...prev, wrapMutation({ ...target.item, deleted: false } as any)];
-        });
-        setRecentlyDeleted(prev => {
-          const next = {
-            ...prev,
-            students: prev.students.filter(d => d.item.id !== targetId),
-            purgedRecords: prev.purgedRecords || [] // NEVER remove tombstones on restore
-          };
-          recentlyDeletedRef.current = next;
-          storage.setItem('dl_recently_deleted', next);
-          return next;
-        });
-        autoSyncEngine.notifyMutation('students', targetId);
-      }
-    } else if (type === 'group') {
-      const target = recentlyDeleted.groups.find(d => d.item.id === targetId);
-      if (target) {
-        setGroups(prev => {
-          const exists = prev.some(g => g.id === targetId);
-          if (exists) {
-            return prev.map(g => g.id === targetId ? wrapMutation({ ...target.item, deleted: false } as any) : g);
-          }
-          return [...prev, wrapMutation({ ...target.item, deleted: false } as any)];
-        });
-
-        // Also restore associated non-purged students and lessons belonging to this group
-        const linkedStudents = recentlyDeleted.students.filter(
-          d => (d.item.groupId === targetId || d.item.archivedGroupId === targetId) && !purgedIds.has(d.item.id.trim())
-        );
-        const linkedStudentIds = new Set(linkedStudents.map(d => d.item.id));
-        if (linkedStudents.length > 0) {
-          setStudents(prev => {
-            const existingIds = new Set(prev.map(s => s.id));
-            const restored = linkedStudents
-              .filter(d => !existingIds.has(d.item.id))
-              .map(d => wrapMutation({ ...d.item, groupId: targetId, deleted: false } as any));
-            return [
-              ...prev.map(s => linkedStudentIds.has(s.id) ? wrapMutation({ ...s, groupId: targetId, deleted: false } as any) : s),
-              ...restored
-            ];
-          });
-          autoSyncEngine.notifyMutation('students', targetId);
-        }
-
-        // H12 (2026-12-06): plain deleteGroup unlinks live students without
-        // trashing them — re-link the ones recorded on the group trash entry
-        // whose groupId is currently empty. A student moved to another group
-        // in the meantime (groupId non-empty) is left alone.
-        const relinkIds = new Set((target.unlinkedStudentIds || []).filter(Boolean));
-        if (relinkIds.size > 0) {
-          setStudents(prev => prev.map(s => relinkIds.has(s.id) && !s.deleted && (s.groupId || '') === '' ? wrapMutation({ ...s, groupId: targetId } as Student) : s));
-          autoSyncEngine.notifyMutation('students', targetId);
-        }
-
-        const linkedLessons = recentlyDeleted.lessons.filter(
-          d =>
-            d.item.groupId === targetId &&
-            !purgedIds.has(d.item.id.trim()) &&
-            (!d.item.studentId || !purgedStudentIds.has(d.item.studentId.trim()))
-        );
-        const linkedLessonIds = new Set(linkedLessons.map(d => d.item.id));
-        if (linkedLessons.length > 0) {
-          const restoredGroupObj = { ...target.item, deleted: false } as Group;
-          updateFullLessonsStorage(all => {
-            const existingIds = new Set(all.map(l => l.id));
-            const restored = linkedLessons
-              .filter(d => !existingIds.has(d.item.id))
-              .map(d => wrapMutation({ ...d.item, deleted: false } as any));
-            const combined = [...all.map(l => linkedLessonIds.has(l.id) ? wrapMutation({ ...l, deleted: false } as any) : l), ...restored];
-            return resequenceScheduledLessonsAfterChange(combined, { groupId: targetId }, {
-              group: restoredGroupObj,
-              students,
-              wrapMutation
-            });
-          });
-          autoSyncEngine.notifyMutation('lessons', targetId);
-        }
-
-        // H12 (2026-12-06): also restore the payments the cascade wiped
-        // (trashed with the group) — current members' payments +
-        // unattributed group payments. Archived ex-members' payments were
-        // never wiped, so they are not here.
-        const linkedPayments = (recentlyDeleted.payments || []).filter(
-          d => (d.item.groupId === targetId || linkedStudentIds.has(d.item.studentId || '')) && !purgedIds.has(d.item.id.trim())
-        );
-        const linkedPaymentIds = new Set(linkedPayments.map(d => d.item.id));
-        if (linkedPayments.length > 0) {
-          updateFullPaymentsStorage(all => {
-            const existingIds = new Set(all.map(p => p.id));
-            const restored = linkedPayments
-              .filter(d => !existingIds.has(d.item.id))
-              .map(d => wrapMutation({ ...d.item, deleted: false } as PaymentRecord));
-            return [...all.map(p => linkedPaymentIds.has(p.id) ? wrapMutation({ ...p, deleted: false } as PaymentRecord) : p), ...restored];
-          });
-          autoSyncEngine.notifyMutation('payments', targetId);
-        }
-
-        setRecentlyDeleted(prev => {
-          const next = {
-            ...prev,
-            groups: prev.groups.filter(d => d.item.id !== targetId),
-            students: prev.students.filter(d => !linkedStudentIds.has(d.item.id)),
-            lessons: prev.lessons.filter(d => !linkedLessonIds.has(d.item.id)),
-            payments: (prev.payments || []).filter(d => !linkedPaymentIds.has(d.item.id)),
-            purgedRecords: prev.purgedRecords || [] // NEVER remove tombstones on restore
-          };
-          recentlyDeletedRef.current = next;
-          storage.setItem('dl_recently_deleted', next);
-          return next;
-        });
-        autoSyncEngine.notifyMutation('groups', targetId);
-      }
-    } else if (type === 'payment') {
-      // H12 (2026-12-06): restore a single trashed payment record.
-      const target = (recentlyDeleted.payments || []).find(d => d.item.id === targetId);
-      if (target) {
-        const parentGroupId = (target.item.groupId || '').trim();
-        const parentStudentId = (target.item.studentId || '').trim();
-        if ((parentGroupId && purgedGroupIds.has(parentGroupId)) || (parentStudentId && purgedStudentIds.has(parentStudentId))) {
-          return;
-        }
-        updateFullPaymentsStorage(all => {
-          const exists = all.some(p => p.id === targetId);
-          return exists
-            ? all.map(p => p.id === targetId ? wrapMutation({ ...target.item, deleted: false } as PaymentRecord) : p)
-            : [...all, wrapMutation({ ...target.item, deleted: false } as PaymentRecord)];
-        });
-        setRecentlyDeleted(prev => {
-          const next = {
-            ...prev,
-            payments: (prev.payments || []).filter(d => d.item.id !== targetId),
-            purgedRecords: prev.purgedRecords || [] // NEVER remove tombstones on restore
-          };
-          recentlyDeletedRef.current = next;
-          storage.setItem('dl_recently_deleted', next);
-          return next;
-        });
-        autoSyncEngine.notifyMutation('payments', targetId);
-      }
-    } else if (type === 'lesson') {
-      const target = recentlyDeleted.lessons.find(d => d.item.id === targetId);
-      if (target) {
-        const parentGroupId = (target.item.groupId || '').trim();
-        const parentStudentId = (target.item.studentId || '').trim();
-        if ((parentGroupId && purgedGroupIds.has(parentGroupId)) || (parentStudentId && purgedStudentIds.has(parentStudentId))) {
-          return;
-        }
-        const restoredLessonItem = { ...target.item, deleted: false } as Lesson;
-        const grp = groups.find(g => (parentGroupId && g.id === parentGroupId) || (restoredLessonItem.groupName && g.name === restoredLessonItem.groupName));
-        const st = students.find(s => (parentStudentId && s.id === parentStudentId) || (restoredLessonItem.studentName && s.name === restoredLessonItem.studentName));
-
-        const lessonRestorer = (allLessons: Lesson[]) => {
-          const exists = allLessons.some(l => l.id === targetId);
-          const merged = exists
-            ? allLessons.map(l => l.id === targetId ? wrapMutation(restoredLessonItem) : l)
-            : [...allLessons, wrapMutation(restoredLessonItem)];
-          return resequenceScheduledLessonsAfterChange(merged, restoredLessonItem, {
-            group: grp,
-            student: st,
-            students,
-            wrapMutation
-          });
-        };
-
-        updateFullLessonsStorage(lessonRestorer);
-
-        setRecentlyDeleted(prev => {
-          const next = {
-            ...prev,
-            lessons: prev.lessons.filter(d => d.item.id !== targetId),
-            purgedRecords: prev.purgedRecords || [] // NEVER remove tombstones on restore
-          };
-          recentlyDeletedRef.current = next;
-          storage.setItem('dl_recently_deleted', next);
-          return next;
-        });
-        autoSyncEngine.notifyMutation('lessons', targetId);
-      }
-    } else if (type === 'set') {
-      // M42 (2026-12-06): restore a soft-deleted learning set from the trash.
-      const target = (recentlyDeleted.sets || []).find(d => d.item.id === targetId);
-      if (target) {
-        setLernstudioSets(prev => {
-          const exists = prev.some(s => s.id === targetId);
-          const restored = wrapMutation({ ...target.item, deleted: false } as any);
-          const updated = exists
-            ? prev.map(s => s.id === targetId ? restored : s)
-            : [...prev, restored];
-          storage.setItem('dl_lernstudio_sets', updated);
-          return updated;
-        });
-        setRecentlyDeleted(prev => {
-          const next = {
-            ...prev,
-            sets: (prev.sets || []).filter(d => d.item.id !== targetId),
-            purgedRecords: prev.purgedRecords || [] // NEVER remove tombstones on restore
-          };
-          recentlyDeletedRef.current = next;
-          storage.setItem('dl_recently_deleted', next);
-          return next;
-        });
-        autoSyncEngine.notifyMutation('lernstudioSets', targetId);
-      }
-    }
-  }, [groups, recentlyDeleted, students, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
-
-  const applyCascadePurgeTombstonesToAppState = useCallback((newTombstones: PurgedRecordTombstone[]) => {
-    const currentRec = recentlyDeletedRef.current || recentlyDeleted;
-    const mergedPurged = mergePurgedTombstones(currentRec.purgedRecords, newTombstones);
-
-    const purgedGroupIds = new Set(mergedPurged.filter(p => p.type === 'group').map(p => p.id.trim()));
-    const purgedStudentIds = new Set(mergedPurged.filter(p => p.type === 'student').map(p => p.id.trim()));
-    const purgedLessonIds = new Set(mergedPurged.filter(p => p.type === 'lesson').map(p => p.id.trim()));
-    const purgedLernstudioSetIds = new Set(mergedPurged.filter(p => p.type === 'lernstudioSet' || p.type === 'lernstudioSets').map(p => p.id.trim()));
-    const allPurgedIds = new Set(mergedPurged.map(p => p.id.trim()));
-
-    const nextRecentlyDeleted = mergeRecentlyDeleted(
-      {
-        ...currentRec,
-        purgedRecords: mergedPurged
-      },
-      {
-        students: [],
-        groups: [],
-        lessons: [],
-        sets: [],
-        purgedRecords: mergedPurged
-      }
-    );
-    recentlyDeletedRef.current = nextRecentlyDeleted;
-    setRecentlyDeleted(nextRecentlyDeleted);
-    storage.setItem('dl_recently_deleted', nextRecentlyDeleted);
-
-    // Sweep active/soft-deleted groups
-    setGroups(prev => {
-      const filtered = prev.filter(g => g && g.id && !allPurgedIds.has(g.id.trim()) && !purgedGroupIds.has(g.id.trim()));
-      if (filtered.length !== prev.length) {
-        storage.setItem('dl_groups', filtered);
-      }
-      return filtered;
-    });
-
-    // Sweep active/soft-deleted students
-    setStudents(prev => {
-      const filtered = prev.filter(s => {
-        if (!s || !s.id) return false;
-        const sid = s.id.trim();
-        const grpId = (s.groupId || s.archivedGroupId || '').trim();
-        return !allPurgedIds.has(sid) && !purgedStudentIds.has(sid) && (!grpId || !purgedGroupIds.has(grpId));
-      });
-      if (filtered.length !== prev.length) {
-        storage.setItem('dl_students', filtered);
-      }
-      return filtered;
-    });
-
-    // Sweep lernstudio sets deleted via tombstone (local delete or P2P sync)
-    setLernstudioSets(prev => {
-      const filtered = (prev || []).filter(s => s && s.id && !purgedLernstudioSetIds.has(s.id.trim()));
-      if (filtered.length !== (prev || []).length) {
-        storage.setItem('dl_lernstudio_sets', filtered);
-      }
-      return filtered;
-    });
-
-    // Sweep active/historical/soft-deleted lessons
-    updateFullLessonsStorage(allLessons => {
-      return allLessons.filter(l => {
-        if (!l || !l.id) return false;
-        const lid = l.id.trim();
-        const grpId = (l.groupId || '').trim();
-        const stId = (l.studentId || '').trim();
-        return (
-          !allPurgedIds.has(lid) &&
-          !purgedLessonIds.has(lid) &&
-          (!grpId || !purgedGroupIds.has(grpId)) &&
-          (!stId || !purgedStudentIds.has(stId))
-        );
-      });
-    });
-
-    // H12 (2026-12-06): sweep permanently-purged payments — a trashed
-    // payment deleted permanently is removed from storage, and purging a
-    // group/student removes its payments too (same cascade as lessons).
-    updateFullPaymentsStorage(allPayments => {
-      return allPayments.filter(p => {
-        if (!p || !p.id) return false;
-        const pid = p.id.trim();
-        const grpId = (p.groupId || '').trim();
-        const stId = (p.studentId || '').trim();
-        return (
-          !allPurgedIds.has(pid) &&
-          (!grpId || !purgedGroupIds.has(grpId)) &&
-          (!stId || !purgedStudentIds.has(stId))
-        );
-      });
-    });
-
-    // Sweep dependent schoolNotes & notifications while preserving payments & financeTransactions
-    setSchoolNotes(prev => {
-      const filtered = prev.filter(n => {
-        if (!n || !n.id) return false;
-        const stId = (n.studentId || '').trim();
-        const lesId = (n.lessonId || '').trim();
-        return (!stId || !purgedStudentIds.has(stId)) && (!lesId || !purgedLessonIds.has(lesId));
-      });
-      if (filtered.length !== prev.length) {
-        storage.setItem('dl_school_notes', filtered);
-      }
-      return filtered;
-    });
-
-    setNotifications(prev => {
-      const filtered = prev.filter(notif => {
-        if (!notif || !notif.id) return false;
-        const lesId = (notif.lessonId || '').trim();
-        return !lesId || !purgedLessonIds.has(lesId);
-      });
-      if (filtered.length !== prev.length) {
-        storage.setItem('dl_notifications', filtered);
-      }
-      return filtered;
-    });
-
-    const purgedAssignmentIds = new Set(
-      mergedPurged
-        .filter(p => p.type === 'homeworkAssignments' || p.type === 'homeworkAssignment')
-        .map(p => p.id.trim())
-    );
-
-    // Sweep certificates, HOD datasets, and customAiBackgrounds by purged ID
-    setCertificates(prev => {
-      const filtered = (prev || []).filter(c => c && c.id && !allPurgedIds.has(String(c.id).trim()));
-      if (filtered.length !== (prev || []).length) {
-        storage.setItem('dl_certificates', filtered);
-      }
-      return filtered;
-    });
-
-    setHodStudents(prev => {
-      const filtered = (prev || []).filter(s => s && s.id && !allPurgedIds.has(String(s.id).trim()));
-      if (filtered.length !== (prev || []).length) {
-        storage.setItem('hod_german_students', filtered);
-      }
-      return filtered;
-    });
-
-    setHodComplaints(prev => {
-      const filtered = (prev || []).filter(c => c && c.id && !allPurgedIds.has(String(c.id).trim()));
-      if (filtered.length !== (prev || []).length) {
-        storage.setItem('hod_complaints', filtered);
-      }
-      return filtered;
-    });
-
-    setHodActionPlans(prev => {
-      const filtered = (prev || []).filter(p => p && p.id && !allPurgedIds.has(String(p.id).trim()));
-      if (filtered.length !== (prev || []).length) {
-        storage.setItem('hod_student_action_plans', filtered);
-      }
-      return filtered;
-    });
-
-    setHodVisits(prev => {
-      const filtered = (prev || []).filter(v => v && v.id && !allPurgedIds.has(String(v.id).trim()));
-      if (filtered.length !== (prev || []).length) {
-        storage.setItem('hod_visit_records', filtered);
-      }
-      return filtered;
-    });
-
-    setProfile(prev => {
-      const existingVisits = (prev?.schoolSettings as any)?.visitRecords;
-      if (!Array.isArray(existingVisits) || existingVisits.length === 0) return prev;
-      const filteredVisits = existingVisits.filter((v: any) => v && v.id && !allPurgedIds.has(String(v.id).trim()));
-      if (filteredVisits.length === existingVisits.length) return prev;
-      const updated = {
-        ...prev,
-        schoolSettings: {
-          ...(prev.schoolSettings as any),
-          visitRecords: filteredVisits
-        }
-      };
-      storage.setItem('dl_profile', updated);
-      return updated;
-    });
-
-    setCustomAiBackgrounds(prev => {
-      const filtered = (prev || []).filter(b => b && b.id && !allPurgedIds.has(String(b.id).trim()));
-      if (filtered.length !== (prev || []).length) {
-        storage.setItem('dl_custom_ai_backgrounds', filtered);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('gluck-ai-backgrounds-updated'));
-        }
-      }
-      return filtered;
-    });
-
-    setGroupWeeklySessions(prev => {
-      const filtered = (prev || []).filter(s => s && s.id && !allPurgedIds.has(String(s.id).trim()) && (!s.groupId || !purgedGroupIds.has(s.groupId.trim())));
-      if (filtered.length !== (prev || []).length) {
-        groupWeeklySessionsRef.current = filtered;
-        storage.setItem('glueck_group_weekly_sessions_v1', filtered);
-      }
-      return filtered;
-    });
-
-    setZoomMeetingRecords(prev => {
-      const filtered = (prev || []).filter(r => r && r.id && !allPurgedIds.has(String(r.id).trim()) && (!r.groupId || !purgedGroupIds.has(r.groupId.trim())));
-      if (filtered.length !== (prev || []).length) {
-        zoomMeetingRecordsRef.current = filtered;
-        storage.setItem('glueck_zoom_meeting_records_v1', filtered);
-      }
-      return filtered;
-    });
-
-    setGrainRecordingMatches(prev => {
-      const filtered = (prev || []).filter(m => {
-        if (!m || !m.id || allPurgedIds.has(String(m.id).trim())) return false;
-        const lId = (m.matchedLessonId || m.lessonId || '').trim();
-        const gId = (m.matchedGroupId || m.groupId || '').trim();
-        return (!lId || !purgedLessonIds.has(lId)) && (!gId || !purgedGroupIds.has(gId));
-      });
-      if (filtered.length !== (prev || []).length) {
-        storage.setItem('glueck_grain_recording_matches_v1', filtered);
-      }
-      return filtered;
-    });
-
-    // Clean dependent and directly-purged homework assignments & submissions in UID-scoped localStorage
-    try {
-      for (const pid of purgedAssignmentIds) {
-        markAssignmentDeletedLocally(pid);
-      }
-      const parsedHw = getLocalAssignments();
-      if (Array.isArray(parsedHw) && parsedHw.length > 0) {
-        const filteredHw = parsedHw.filter((hw: any) => {
-          if (!hw || !hw.id) return false;
-          const hwId = String(hw.id).trim();
-          const grpId = (hw.groupId || '').trim();
-          const stId = (hw.studentId || '').trim();
-          const lesId = (hw.lessonId || '').trim();
-          const removed =
-            allPurgedIds.has(hwId) ||
-            purgedAssignmentIds.has(hwId) ||
-            (grpId && purgedGroupIds.has(grpId)) ||
-            (stId && purgedStudentIds.has(stId)) ||
-            (lesId && purgedLessonIds.has(lesId));
-          if (removed) {
-            markAssignmentDeletedLocally(hwId);
-            if (hw.shortId) markShortIdRevokedLocally(hw.shortId);
-          }
-          return !removed;
-        });
-        if (filteredHw.length !== parsedHw.length) {
-          writeLocalAssignmentsForScope(filteredHw);
-          storage.setItem(getAssignmentsStorageKey(), filteredHw);
-        }
-      }
-      const parsedSub = getLocalSubmissions();
-      if (Array.isArray(parsedSub) && parsedSub.length > 0) {
-        const filteredSub = parsedSub.filter((sub: any) => {
-          if (!sub || !sub.id) return false;
-          const subId = String(sub.id).trim();
-          const assignId = (sub.assignmentId || '').trim();
-          const grpId = (sub.groupId || '').trim();
-          const stId = (sub.studentId || '').trim();
-          const lesId = (sub.lessonId || '').trim();
-          return (
-            !allPurgedIds.has(subId) &&
-            (!assignId || (!allPurgedIds.has(assignId) && !purgedAssignmentIds.has(assignId))) &&
-            (!grpId || !purgedGroupIds.has(grpId)) &&
-            (!stId || !purgedStudentIds.has(stId)) &&
-            (!lesId || !purgedLessonIds.has(lesId))
-          );
-        });
-        if (filteredSub.length !== parsedSub.length) {
-          writeLocalSubmissionsForScope(filteredSub);
-          storage.setItem(getSubmissionsStorageKey(), filteredSub);
-        }
-      }
-    } catch {}
-
-    bumpSyncRevision();
-    autoSyncEngine.notifyMutation('settings', 'singleton_teacher_settings');
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('gluck-local-data-mutated'));
-    }
-  }, [bumpSyncRevision, recentlyDeleted, updateFullLessonsStorage, updateFullPaymentsStorage]);
-
-  // OLD-17: moved here from the Lernstudio / certificates sections above —
-  // deleteCertificate still calls applyCascadePurgeTombstonesToAppState, so
-  // it must be declared AFTER it to list it in useCallback deps.
-  // M42 (2026-12-06): deleting a learning set is a soft delete now — the
-  // set stays in state with deleted:true and lands in Recently Deleted, so
-  // it can be restored. No purge tombstone here: permanent removal happens
-  // only from the trash (permanentlyDeleteItem / clearRecentlyDeleted).
-  const deleteLernstudioSet = useCallback((setId: string) => {
-    const target = lernstudioSets.find(s => s.id === setId);
-    if (target) {
-      setRecentlyDeleted(prev => {
-        const next = {
-          ...prev,
-          sets: [{ item: target, deletedAt: new Date().toISOString() }, ...(prev.sets || [])]
-        };
-        recentlyDeletedRef.current = next;
-        storage.setItem('dl_recently_deleted', next);
-        return next;
-      });
-    }
-    setLernstudioSets(prev => {
-      const updated = prev.map(s => s.id === setId ? wrapDeletion(s) : s);
-      storage.setItem('dl_lernstudio_sets', updated);
-      return updated;
-    });
-    autoSyncEngine.notifyMutation('lernstudioSets', setId);
-  }, [lernstudioSets, setLernstudioSets, wrapDeletion]);
-
-  const deleteCertificate = useCallback((id: string) => {
-    setCertificates(prev => (prev || []).map(c => (c.id === id ? wrapDeletion(c) : c)));
-    if (id) {
-      applyCascadePurgeTombstonesToAppState([
-        {
-          id: id.trim(),
-          type: 'certificates',
-          purgedAt: new Date().toISOString(),
-          updatedAt: Date.now(),
-          originRevision: (syncRevisionRef.current || 1) + 1
-        }
-      ]);
-    }
-  }, [applyCascadePurgeTombstonesToAppState, setCertificates, syncRevisionRef, wrapDeletion]);
-
-  const permanentlyDeleteItem = useCallback((type: 'student' | 'group' | 'lesson' | 'payment' | 'set', id: string) => {
-    const targetId = (id || '').trim();
-    const nowStr = new Date().toISOString();
-    const nowMs = Date.now();
-    const rev = (syncRevisionRef.current || 1) + 1;
-
-    const currentRec = recentlyDeletedRef.current || recentlyDeleted;
-    const allKnownStudents: Student[] = [
-      ...students,
-      ...(currentRec.students || []).map(d => d.item)
-    ];
-    const allKnownLessons: Lesson[] = [
-      ...((fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons),
-      ...(currentRec.lessons || []).map(d => d.item)
-    ];
-
-    // M42 (2026-12-06): a trashed set purges as a 'lernstudioSet' tombstone.
-    const tombstoneType: PurgedRecordTombstone['type'] = type === 'set' ? 'lernstudioSet' : type;
-    const newTombstones: PurgedRecordTombstone[] = [
-      { id: targetId, type: tombstoneType, purgedAt: nowStr, updatedAt: nowMs, originRevision: rev }
-    ];
-
-    if (type === 'group') {
-      const cascadedStudentIds = new Set<string>();
-      for (const s of allKnownStudents) {
-        if (!s || !s.id) continue;
-        if (s.groupId === targetId || s.archivedGroupId === targetId) {
-          cascadedStudentIds.add(s.id.trim());
-          newTombstones.push({ id: s.id.trim(), type: 'student', purgedAt: nowStr, updatedAt: nowMs, originRevision: rev });
-        }
-      }
-      for (const l of allKnownLessons) {
-        if (!l || !l.id) continue;
-        if (l.groupId === targetId || (l.studentId && cascadedStudentIds.has(l.studentId.trim()))) {
-          newTombstones.push({ id: l.id.trim(), type: 'lesson', purgedAt: nowStr, updatedAt: nowMs, originRevision: rev });
-        }
-      }
-    } else if (type === 'student') {
-      for (const l of allKnownLessons) {
-        if (!l || !l.id) continue;
-        if (l.studentId === targetId) {
-          newTombstones.push({ id: l.id.trim(), type: 'lesson', purgedAt: nowStr, updatedAt: nowMs, originRevision: rev });
-        }
-      }
-    }
-
-    applyCascadePurgeTombstonesToAppState(newTombstones);
-  }, [applyCascadePurgeTombstonesToAppState, lessons, recentlyDeleted, students]);
-
-  const clearRecentlyDeleted = useCallback(() => {
-    const nowStr = new Date().toISOString();
-    const nowMs = Date.now();
-    const rev = (syncRevisionRef.current || 1) + 1;
-    const currentRec = recentlyDeletedRef.current || recentlyDeleted;
-
-    const groupIdsBeingPurged = new Set<string>(
-      (currentRec.groups || []).filter(g => g?.item?.id).map(g => String(g.item.id).trim())
-    );
-    const studentIdsBeingPurged = new Set<string>(
-      (currentRec.students || []).filter(s => s?.item?.id).map(s => String(s.item.id).trim())
-    );
-
-    const allKnownStudents: Student[] = [
-      ...students,
-      ...(currentRec.students || []).map(d => d.item)
-    ];
-    for (const s of allKnownStudents) {
-      if (!s || !s.id) continue;
-      const grpId = (s.groupId || s.archivedGroupId || '').trim();
-      if (grpId && groupIdsBeingPurged.has(grpId)) {
-        studentIdsBeingPurged.add(s.id.trim());
-      }
-    }
-
-    const allKnownLessons: Lesson[] = [
-      ...((fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons),
-      ...(currentRec.lessons || []).map(d => d.item)
-    ];
-    const lessonIdsBeingPurged = new Set<string>(
-      (currentRec.lessons || []).filter(l => l?.item?.id).map(l => String(l.item.id).trim())
-    );
-    // M42 (2026-12-06): emptying the trash also purges trashed sets.
-    const setIdsBeingPurged = new Set<string>(
-      (currentRec.sets || []).filter(s => s?.item?.id).map(s => String(s.item.id).trim())
-    );
-    for (const l of allKnownLessons) {
-      if (!l || !l.id) continue;
-      const grpId = (l.groupId || '').trim();
-      const stId = (l.studentId || '').trim();
-      if ((grpId && groupIdsBeingPurged.has(grpId)) || (stId && studentIdsBeingPurged.has(stId))) {
-        lessonIdsBeingPurged.add(l.id.trim());
-      }
-    }
-
-    const newTombstones: PurgedRecordTombstone[] = [
-      ...Array.from(groupIdsBeingPurged).map(id => ({ id, type: 'group' as const, purgedAt: nowStr, updatedAt: nowMs, originRevision: rev })),
-      ...Array.from(studentIdsBeingPurged).map(id => ({ id, type: 'student' as const, purgedAt: nowStr, updatedAt: nowMs, originRevision: rev })),
-      ...Array.from(lessonIdsBeingPurged).map(id => ({ id, type: 'lesson' as const, purgedAt: nowStr, updatedAt: nowMs, originRevision: rev })),
-      ...Array.from(setIdsBeingPurged).map(id => ({ id, type: 'lernstudioSet' as const, purgedAt: nowStr, updatedAt: nowMs, originRevision: rev }))
-    ];
-
-    applyCascadePurgeTombstonesToAppState(newTombstones);
-  }, [applyCascadePurgeTombstonesToAppState, lessons, recentlyDeleted, students]);
-
-  // Lesson operations with session calculation
-  const addLesson = useCallback((lessonData: Omit<Lesson, 'id' | 'sessionNumber' | 'totalSessionsInPackage'> & { id?: string }, repeatWeeks: number = 1, opts?: { silent?: boolean }): Lesson[] => {
-    const targetGroup = groups.find(g => (g.id === lessonData.groupId || (g.name && lessonData.groupId && g.name.trim().toLowerCase() === lessonData.groupId.trim().toLowerCase())) && !g.deleted);
-    const allLessonsSource = fullLessonsRef.current.length > 0 ? fullLessonsRef.current : lessons;
-    const activeLessons = allLessonsSource.filter(l => !l.deleted && l.status !== 'cancelled');
-    const groupLessons = activeLessons.filter(l => l.groupId === lessonData.groupId);
-    const isPerLesson = isGroupPerLesson(targetGroup);
-    const totalSessions = isPerLesson ? 1 : (targetGroup?.sessionCount || 4);
-
-    const createdLessons: Lesson[] = [];
-    const baseDate = parseLocalDate(lessonData.date);
-    const effectiveRecurrence = lessonData.scheduleRecurrence || targetGroup?.scheduleRecurrence || 'weekly';
-    const weekStep = effectiveRecurrence === 'weekly' ? 1 : 2;
-
-    for (let week = 0; week < repeatWeeks; week++) {
-      const lessonDate = new Date(baseDate);
-      lessonDate.setDate(baseDate.getDate() + (week * 7 * weekStep));
-      const dateStr = formatLocalDate(lessonDate);
-
-      // Check if an active non-deleted lesson already exists on this date/time for this target
-      const candidate = {
-        ...lessonData,
-        id: lessonData.id || `probe_${Date.now()}`,
-        date: dateStr
-      };
-
-      const existingMatch = activeLessons.find(l => areDuplicateLessons(l, candidate, students));
-      if (!existingMatch) {
-        const probeLesson: Lesson = {
-          ...(lessonData as any),
-          id: (week === 0 && lessonData.id) ? lessonData.id : `l_${Date.now()}_${week}_${Math.random().toString(36).substring(2, 6)}`,
-          date: dateStr,
-          sessionNumber: 1,
-          totalSessionsInPackage: totalSessions,
-          meetingLink: lessonData.type === 'online'
-            ? resolveActiveMeetingLinkForLesson({
-                group: targetGroup,
-                lesson: { groupId: targetGroup?.id || lessonData.groupId, date: dateStr, time: lessonData.time, meetingLink: lessonData.meetingLink },
-                groupWeeklySessions: groupWeeklySessionsRef.current,
-                defaultZoomLink: profile.defaultZoomLink
-              })
-            : undefined,
-          locationAddress: lessonData.type === 'offline' ? (lessonData.locationAddress || targetGroup?.address || '') : undefined,
-          scheduleRecurrence: effectiveRecurrence,
-          biweeklyWeek: getAlternatingWeek(lessonDate)
-        };
-        const targetStudent = students.find(s => (lessonData.studentId && s.id === lessonData.studentId) || (lessonData.studentName && s.name === lessonData.studentName));
-        const resolved = resolveLessonCycleNumber(probeLesson, [...activeLessons, ...createdLessons], {
-          group: targetGroup,
-          student: targetStudent,
-          students
-        });
-
-        createdLessons.push(wrapMutation({
-          ...probeLesson,
-          // UNIFIED numbering (2026-12-11): a new lesson continues from the
-          // previous lesson's STORED number, never renumbering existing ones.
-          sessionNumber: assignSessionNumberForNewLesson(probeLesson, [...activeLessons, ...createdLessons], {
-            group: targetGroup,
-            student: targetStudent,
-            students
-          }),
-          totalSessionsInPackage: resolved.totalCycleSessions
-        } as Lesson));
-      } else {
-        // Return existing lesson instead of creating duplicate
-        createdLessons.push(existingMatch);
-      }
-    }
-
-    if (createdLessons.length > 0) {
-      const targetStudent = students.find(s => (lessonData.studentId && s.id === lessonData.studentId) || (lessonData.studentName && s.name === lessonData.studentName));
-      updateFullLessonsStorage(prev => {
-        const existingIds = new Set(prev.map(l => l.id));
-        const newOnly = createdLessons.filter(cl => !existingIds.has(cl.id));
-        const combined = [...prev, ...newOnly];
-        return resequenceScheduledLessonsAfterChange(combined, createdLessons[0], {
-          group: targetGroup,
-          student: targetStudent,
-          students,
-          wrapMutation
-        });
-      });
-      autoSyncEngine.notifyMutation('lessons', createdLessons[0]?.id || 'new');
-    }
-    if (!opts?.silent && createdLessons.length > 0) {
-      triggerToast(_t(
-        createdLessons.length > 1
-          ? `تم حفظ ${createdLessons.length} حصص ✓ — هتلاقيهم في الجدول`
-          : 'تم حفظ الحصة ✓ — هتلاقيها في الجدول',
-        createdLessons.length > 1
-          ? `Saved ${createdLessons.length} lessons ✓ — find them in the Schedule`
-          : 'Saved the lesson ✓ — find it in the Schedule'
-      ));
-    }
-    // Portal auto-update (2026-12-04): a new lesson changes the
-    // next-lesson slot (and the cycle numbering) for its student(s).
-    if (createdLessons.length > 0) requestPortalRepublish();
-    return createdLessons;
-  }, [
+  ]]);
+
+  ctx.cascadeDeleteGroup = cascadeDeleteGroup;
+
+  const addStudent = useCallback((...args: any[]) => (addStudentImpl as any)(ctx, ...args), [[_t, groups, students, triggerToast, wrapMutation]]);
+
+  ctx.addStudent = addStudent;
+
+  const updateStudent = useCallback((...args: any[]) => (updateStudentImpl as any)(ctx, ...args), [[students, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]]);
+
+  ctx.updateStudent = updateStudent;
+
+  const cleanupDeletedStudentData = useCallback((...args: any[]) => (cleanupDeletedStudentDataImpl as any)(ctx, ...args), [[fullLessonsRef, fullPaymentsRef, updateFullLessonsStorage, updateFullPaymentsStorage, wrapDeletion]]);
+
+  ctx.cleanupDeletedStudentData = cleanupDeletedStudentData;
+
+  const deleteStudent = useCallback((...args: any[]) => (deleteStudentImpl as any)(ctx, ...args), [[cleanupDeletedStudentData, students, wrapDeletion]]);
+
+  ctx.deleteStudent = deleteStudent;
+
+  const deleteStudentsBulk = useCallback((...args: any[]) => (deleteStudentsBulkImpl as any)(ctx, ...args), [[cleanupDeletedStudentData, students, wrapDeletion]]);
+
+  ctx.deleteStudentsBulk = deleteStudentsBulk;
+
+  const deleteStudentsByGroup = useCallback((...args: any[]) => (deleteStudentsByGroupImpl as any)(ctx, ...args), [[cleanupDeletedStudentData, students, wrapDeletion]]);
+
+  ctx.deleteStudentsByGroup = deleteStudentsByGroup;
+
+  const moveStudent = useCallback((...args: any[]) => (moveStudentImpl as any)(ctx, ...args), [[groups, wrapMutation]]);
+
+  ctx.moveStudent = moveStudent;
+
+  const moveStudentsBulk = useCallback((...args: any[]) => (moveStudentsBulkImpl as any)(ctx, ...args), [[groups, wrapMutation]]);
+
+  ctx.moveStudentsBulk = moveStudentsBulk;
+
+  const archiveStudent = useCallback((...args: any[]) => (archiveStudentImpl as any)(ctx, ...args), [[wrapMutation]]);
+
+  ctx.archiveStudent = archiveStudent;
+
+  ctx.MAX_STUDENT_DOCUMENT_BYTES = MAX_STUDENT_DOCUMENT_BYTES;
+
+  const uploadStudentDocument = useCallback((...args: any[]) => (uploadStudentDocumentImpl as any)(ctx, ...args), [[MAX_STUDENT_DOCUMENT_BYTES, _t, triggerToast, wrapMutation]]);
+
+  ctx.uploadStudentDocument = uploadStudentDocument;
+
+  const deleteStudentDocument = useCallback((...args: any[]) => (deleteStudentDocumentImpl as any)(ctx, ...args), [[wrapMutation]]);
+
+  ctx.deleteStudentDocument = deleteStudentDocument;
+
+  const updateStudentCertificateName = useCallback((...args: any[]) => (updateStudentCertificateNameImpl as any)(ctx, ...args), [[wrapMutation]]);
+
+  ctx.updateStudentCertificateName = updateStudentCertificateName;
+
+  const updateStudentCertificateNamesBulk = useCallback((...args: any[]) => (updateStudentCertificateNamesBulkImpl as any)(ctx, ...args), [[wrapMutation]]);
+
+  ctx.updateStudentCertificateNamesBulk = updateStudentCertificateNamesBulk;
+
+  const addCertificate = useCallback((...args: any[]) => (addCertificateImpl as any)(ctx, ...args), [[wrapMutation]]);
+
+  ctx.addCertificate = addCertificate;
+
+  const addCertificatesBulk = useCallback((...args: any[]) => (addCertificatesBulkImpl as any)(ctx, ...args), [[wrapMutation]]);
+
+  ctx.addCertificatesBulk = addCertificatesBulk;
+
+  const updateCertificate = useCallback((...args: any[]) => (updateCertificateImpl as any)(ctx, ...args), [[wrapMutation]]);
+
+  ctx.updateCertificate = updateCertificate;
+
+  const addTodo = useCallback((...args: any[]) => (addTodoImpl as any)(ctx, ...args), [[wrapMutation]]);
+
+  ctx.addTodo = addTodo;
+
+  const updateTodo = useCallback((...args: any[]) => (updateTodoImpl as any)(ctx, ...args), [[wrapMutation]]);
+
+  ctx.updateTodo = updateTodo;
+
+  const toggleTodo = useCallback((...args: any[]) => (toggleTodoImpl as any)(ctx, ...args), [[wrapMutation]]);
+
+  ctx.toggleTodo = toggleTodo;
+
+  const deleteTodo = useCallback((...args: any[]) => (deleteTodoImpl as any)(ctx, ...args), [[wrapDeletion]]);
+
+  ctx.deleteTodo = deleteTodo;
+
+  const addSchoolNote = useCallback((...args: any[]) => (addSchoolNoteImpl as any)(ctx, ...args), [[]]);
+
+  ctx.addSchoolNote = addSchoolNote;
+
+  const updateSchoolNote = useCallback((...args: any[]) => (updateSchoolNoteImpl as any)(ctx, ...args), [[]]);
+
+  ctx.updateSchoolNote = updateSchoolNote;
+
+  const deleteSchoolNote = useCallback((...args: any[]) => (deleteSchoolNoteImpl as any)(ctx, ...args), [[]]);
+
+  ctx.deleteSchoolNote = deleteSchoolNote;
+
+  const getNotesForClass = useCallback((...args: any[]) => (getNotesForClassImpl as any)(ctx, ...args), [[schoolNotes]]);
+
+  ctx.getNotesForClass = getNotesForClass;
+
+  const getNotesForStudent = useCallback((...args: any[]) => (getNotesForStudentImpl as any)(ctx, ...args), [[schoolNotes]]);
+
+  ctx.getNotesForStudent = getNotesForStudent;
+
+  const getNotesForLesson = useCallback((...args: any[]) => (getNotesForLessonImpl as any)(ctx, ...args), [[schoolNotes]]);
+
+  ctx.getNotesForLesson = getNotesForLesson;
+
+  const addFinanceAccount = useCallback((...args: any[]) => (addFinanceAccountImpl as any)(ctx, ...args), [[financeTransactions]]);
+
+  ctx.addFinanceAccount = addFinanceAccount;
+
+  const updateFinanceAccount = useCallback((...args: any[]) => (updateFinanceAccountImpl as any)(ctx, ...args), [[financeTransactions]]);
+
+  ctx.updateFinanceAccount = updateFinanceAccount;
+
+  const deleteFinanceAccount = useCallback((...args: any[]) => (deleteFinanceAccountImpl as any)(ctx, ...args), [[]]);
+
+  ctx.deleteFinanceAccount = deleteFinanceAccount;
+
+  const addFinanceCategory = useCallback((...args: any[]) => (addFinanceCategoryImpl as any)(ctx, ...args), [[]]);
+
+  ctx.addFinanceCategory = addFinanceCategory;
+
+  const updateFinanceCategory = useCallback((...args: any[]) => (updateFinanceCategoryImpl as any)(ctx, ...args), [[]]);
+
+  ctx.updateFinanceCategory = updateFinanceCategory;
+
+  const deleteFinanceCategory = useCallback((...args: any[]) => (deleteFinanceCategoryImpl as any)(ctx, ...args), [[]]);
+
+  ctx.deleteFinanceCategory = deleteFinanceCategory;
+
+  const addFinanceTransaction = useCallback((...args: any[]) => (addFinanceTransactionImpl as any)(ctx, ...args), [[DEFAULT_FINANCE_ACCOUNT, financeAccounts, registerFinanceActivity]]);
+
+  ctx.addFinanceTransaction = addFinanceTransaction;
+
+  const updateFinanceTransaction = useCallback((...args: any[]) => (updateFinanceTransactionImpl as any)(ctx, ...args), [[]]);
+
+  ctx.updateFinanceTransaction = updateFinanceTransaction;
+
+  const deleteFinanceTransaction = useCallback((...args: any[]) => (deleteFinanceTransactionImpl as any)(ctx, ...args), [[]]);
+
+  ctx.deleteFinanceTransaction = deleteFinanceTransaction;
+
+  const addFinanceRecurring = useCallback((...args: any[]) => (addFinanceRecurringImpl as any)(ctx, ...args), [[]]);
+
+  ctx.addFinanceRecurring = addFinanceRecurring;
+
+  const updateFinanceRecurring = useCallback((...args: any[]) => (updateFinanceRecurringImpl as any)(ctx, ...args), [[]]);
+
+  ctx.updateFinanceRecurring = updateFinanceRecurring;
+
+  const deleteFinanceRecurring = useCallback((...args: any[]) => (deleteFinanceRecurringImpl as any)(ctx, ...args), [[]]);
+
+  ctx.deleteFinanceRecurring = deleteFinanceRecurring;
+
+  const addFinanceInstallment = useCallback((...args: any[]) => (addFinanceInstallmentImpl as any)(ctx, ...args), [[]]);
+
+  ctx.addFinanceInstallment = addFinanceInstallment;
+
+  const updateFinanceInstallment = useCallback((...args: any[]) => (updateFinanceInstallmentImpl as any)(ctx, ...args), [[]]);
+
+  ctx.updateFinanceInstallment = updateFinanceInstallment;
+
+  const deleteFinanceInstallment = useCallback((...args: any[]) => (deleteFinanceInstallmentImpl as any)(ctx, ...args), [[]]);
+
+  ctx.deleteFinanceInstallment = deleteFinanceInstallment;
+
+  const addFinanceNotification = useCallback((...args: any[]) => (addFinanceNotificationImpl as any)(ctx, ...args), [[addAppNotification]]);
+
+  ctx.addFinanceNotification = addFinanceNotification;
+
+  const updateFinanceNotification = useCallback((...args: any[]) => (updateFinanceNotificationImpl as any)(ctx, ...args), [[]]);
+
+  ctx.updateFinanceNotification = updateFinanceNotification;
+
+  const markFinanceNotificationAsRead = useCallback((...args: any[]) => (markFinanceNotificationAsReadImpl as any)(ctx, ...args), [[]]);
+
+  ctx.markFinanceNotificationAsRead = markFinanceNotificationAsRead;
+
+  const markAllFinanceNotificationsAsRead = useCallback((...args: any[]) => (markAllFinanceNotificationsAsReadImpl as any)(ctx, ...args), [[]]);
+
+  ctx.markAllFinanceNotificationsAsRead = markAllFinanceNotificationsAsRead;
+
+  const deleteFinanceNotification = useCallback((...args: any[]) => (deleteFinanceNotificationImpl as any)(ctx, ...args), [[]]);
+
+  ctx.deleteFinanceNotification = deleteFinanceNotification;
+
+  const restoreItem = useCallback((...args: any[]) => (restoreItemImpl as any)(ctx, ...args), [[groups, recentlyDeleted, students, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]]);
+
+  ctx.restoreItem = restoreItem;
+
+  const applyCascadePurgeTombstonesToAppState = useCallback((...args: any[]) => (applyCascadePurgeTombstonesToAppStateImpl as any)(ctx, ...args), [[bumpSyncRevision, recentlyDeleted, updateFullLessonsStorage, updateFullPaymentsStorage]]);
+
+  ctx.applyCascadePurgeTombstonesToAppState = applyCascadePurgeTombstonesToAppState;
+
+  const deleteLernstudioSet = useCallback((...args: any[]) => (deleteLernstudioSetImpl as any)(ctx, ...args), [[lernstudioSets, setLernstudioSets, wrapDeletion]]);
+
+  ctx.deleteLernstudioSet = deleteLernstudioSet;
+
+  const deleteCertificate = useCallback((...args: any[]) => (deleteCertificateImpl as any)(ctx, ...args), [[applyCascadePurgeTombstonesToAppState, setCertificates, syncRevisionRef, wrapDeletion]]);
+
+  ctx.deleteCertificate = deleteCertificate;
+
+  const permanentlyDeleteItem = useCallback((...args: any[]) => (permanentlyDeleteItemImpl as any)(ctx, ...args), [[applyCascadePurgeTombstonesToAppState, lessons, recentlyDeleted, students]]);
+
+  ctx.permanentlyDeleteItem = permanentlyDeleteItem;
+
+  const clearRecentlyDeleted = useCallback((...args: any[]) => (clearRecentlyDeletedImpl as any)(ctx, ...args), [[applyCascadePurgeTombstonesToAppState, lessons, recentlyDeleted, students]]);
+
+  ctx.clearRecentlyDeleted = clearRecentlyDeleted;
+
+  const addLesson = useCallback((...args: any[]) => (addLessonImpl as any)(ctx, ...args), [[
     _t,
     groups,
     lessons,
@@ -6579,340 +1967,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     triggerToast,
     updateFullLessonsStorage,
     wrapMutation
-  ]);
+  ]]);
 
-  const updateLesson = useCallback((id: string, updates: Partial<Lesson>, lessonSnapshot?: Lesson) => {
-    const normalizedStudentPaymentsUpdate = updates.studentPayments
-      ? normalizeStudentPaymentsForLesson(updates.studentPayments as any, students)
-      : undefined;
-    const sanitizedUpdates: Partial<Lesson> = {
-      ...updates,
-      ...(updates.studentPayments
-        ? normalizedStudentPaymentsUpdate
-          ? { studentPayments: normalizedStudentPaymentsUpdate }
-          : {}
-        : {})
-    };
-    if (updates.studentPayments && !normalizedStudentPaymentsUpdate) {
-      delete sanitizedUpdates.studentPayments;
-    }
+  ctx.addLesson = addLesson;
 
-    const updater = (allLessons: Lesson[]) => {
-      let found = false;
-      let targetItem: Lesson | undefined;
-      let previousStatus: LessonStatus | undefined;
-      let previousDate: string | undefined;
-      let previousTime: string | undefined;
-      let previousGroupId: string | undefined;
-      let previousGroupName: string | undefined;
-      const isExplicitFieldEdit =
-        sanitizedUpdates.status !== undefined ||
-        sanitizedUpdates.date !== undefined ||
-        sanitizedUpdates.time !== undefined ||
-        sanitizedUpdates.report !== undefined;
-      let updated = allLessons.map(l => {
-        if (l.id === id) {
-          found = true;
-          previousStatus = l.status;
-          previousDate = l.date;
-          previousTime = l.time;
-          previousGroupId = l.groupId;
-          previousGroupName = l.groupName;
-          const nextRaw = {
-            ...l,
-            ...sanitizedUpdates,
-            ...(isExplicitFieldEdit ? { isAutoGenerated: false } : {})
-          } as Lesson;
-          const mutated = stampFieldTimestamps(l, wrapMutation(nextRaw));
-          targetItem = mutated;
-          return mutated;
-        }
-        return l;
-      });
-      if (!found) {
-        const base =
-          lessonSnapshot ||
-          ((selectedLesson && selectedLesson.id === id)
-            ? selectedLesson
-            : lessons.find(l => l.id === id));
-        if (base) {
-          previousStatus = base.status;
-          previousDate = base.date;
-          previousTime = base.time;
-          previousGroupId = base.groupId;
-          previousGroupName = base.groupName;
-          const nextRaw = {
-            ...base,
-            ...sanitizedUpdates,
-            ...(isExplicitFieldEdit ? { isAutoGenerated: false } : {})
-          } as Lesson;
-          const mutated = stampFieldTimestamps(base, wrapMutation(nextRaw));
-          targetItem = mutated;
-          updated.unshift(mutated);
-        }
-      }
+  const updateLesson = useCallback((...args: any[]) => (updateLessonImpl as any)(ctx, ...args), [[groups, lessons, selectedLesson, students, updateFullLessonsStorage, wrapDeletion, wrapMutation]]);
 
-      const requiresResequence =
-        updates.status === 'cancelled' ||
-        (previousStatus === 'cancelled' && Boolean(updates.status)) ||
-        (updates.date !== undefined && updates.date !== previousDate) ||
-        (updates.time !== undefined && updates.time !== previousTime) ||
-        updates.groupId !== undefined ||
-        updates.studentId !== undefined;
+  ctx.updateLesson = updateLesson;
 
-      // S7-1: moving a projected (l_auto_) lesson off its original slot
-      // must tombstone that slot, or the projector recreates the lesson
-      // there alongside the moved one. The moved row keeps its id (payment
-      // / recording references stay valid); the tombstone is a separate
-      // deleted row keyed by the original group+date+time slot.
-      if (
-        targetItem && previousDate && previousTime &&
-        id.startsWith('l_auto_') &&
-        ((updates.date !== undefined && updates.date !== previousDate) ||
-          (updates.time !== undefined && updates.time !== previousTime)) &&
-        !updated.some(l => l.deleted && l.groupId === targetItem!.groupId && l.date === previousDate && l.time === previousTime)
-      ) {
-        updated = [wrapDeletion({
-          ...targetItem,
-          id: `${id}__slot_tombstone`,
-          date: previousDate,
-          time: previousTime,
-          status: 'scheduled' as LessonStatus,
-          isAutoGenerated: true,
-          report: undefined,
-          studentPayments: undefined,
-          amountPaid: 0,
-        } as Lesson), ...updated];
-      }
+  const setLessonSessionNumberAnchor = useCallback((...args: any[]) => (setLessonSessionNumberAnchorImpl as any)(ctx, ...args), [[groups, lessons, selectedLesson, students, updateFullLessonsStorage, wrapMutation]]);
 
-      if (requiresResequence && targetItem) {
-        if (updates.groupId !== undefined && previousGroupId && updates.groupId !== previousGroupId) {
-          const prevGrp = groups.find(g => g.id === previousGroupId || (previousGroupName && g.name === previousGroupName));
-          updated = resequenceScheduledLessonsAfterChange(
-            updated,
-            { groupId: previousGroupId, groupName: prevGrp?.name || previousGroupName },
-            {
-              group: prevGrp,
-              students,
-              wrapMutation
-            }
-          );
-        }
+  ctx.setLessonSessionNumberAnchor = setLessonSessionNumberAnchor;
 
-        const targetGroupId = targetItem.groupId;
-        const targetStudentId = targetItem.studentId;
-        const targetStudentName = targetItem.studentName;
-        const grp = groups.find(g => (targetGroupId && g.id === targetGroupId) || (targetItem?.groupName && g.name === targetItem?.groupName));
-        const st = students.find(s => (targetStudentId && s.id === targetStudentId) || (targetStudentName && s.name === targetStudentName));
+  const isPaidOrCompletedLesson = (...args: any[]) => (isPaidOrCompletedLessonImpl as any)(ctx, ...args);
 
-        // CANCEL COMPACTION inverse (2026-12-11): re-activating a cancelled
-        // lesson (un-cancel) takes its old number back and shifts the tail
-        // back UP by one. A plain reschedule / group move never passes this.
-        const isUncancel = previousStatus === 'cancelled' && Boolean(updates.status) && updates.status !== 'cancelled';
-        updated = resequenceScheduledLessonsAfterChange(updated, targetItem, {
-          group: grp,
-          student: st,
-          students,
-          wrapMutation,
-          uncancelShiftUp: isUncancel
-        });
-      }
+  ctx.isPaidOrCompletedLesson = isPaidOrCompletedLesson;
 
-      return updated;
-    };
-    const storagePromise = updateFullLessonsStorage(updater);
-    if (selectedLesson && selectedLesson.id === id) {
-      setSelectedLesson(prev => prev ? { ...prev, ...updates } : null);
-    }
-    autoSyncEngine.notifyMutation('lessons', id);
-    // Portal auto-update (2026-12-04): a lesson edit (time / status /
-    // group / student) changes the next-lesson slot and attendance. Also
-    // covers late-arriving Grain recordings — the background Grain fetch
-    // applies matches through updateLesson.
-    requestPortalRepublish();
-    return storagePromise;
-  }, [groups, lessons, selectedLesson, students, updateFullLessonsStorage, wrapDeletion, wrapMutation]);
-
-  /**
-   * Atomically anchors a group's package cycle to a specific lesson & session number
-   * against the authoritative full lesson history (never the 60-day RAM window),
-   * persists the anchor on the Group, and resequences all active lessons consistently.
-   */
-  const setLessonSessionNumberAnchor = useCallback((
-    lesson: Partial<Lesson>,
-    desiredSessionNumber: number,
-    targetGroupOverride?: Partial<Group> | null
-  ) => {
-    if (!lesson || !Number.isFinite(desiredSessionNumber) || desiredSessionNumber < 1) return;
-    const fullSource = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
-    const resolvedGroupId = targetGroupOverride?.id || lesson.groupId;
-    const liveGroup = resolvedGroupId
-      ? groups.find(g => g.id === resolvedGroupId)
-      : (lesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === lesson.groupName!.trim().toLowerCase()) : undefined);
-    const liveStudent = lesson.studentId
-      ? students.find(s => s.id === lesson.studentId)
-      : (lesson.studentName ? students.find(s => s.name === lesson.studentName) : undefined);
-
-    const effectiveGroup = liveGroup || (targetGroupOverride as Group | undefined);
-    const isPerLesson = isGroupPerLesson(effectiveGroup) || (!effectiveGroup && liveStudent && (liveStudent.paymentPlan === 'per_lesson' || liveStudent.bundleSize === 1));
-    const totalCycleSessions = isPerLesson
-      ? 1
-      : ((effectiveGroup?.sessionCount && effectiveGroup.sessionCount > 1)
-          ? effectiveGroup.sessionCount
-          : (lesson.totalSessionsInPackage && lesson.totalSessionsInPackage > 1 ? lesson.totalSessionsInPackage : 4));
-    const clampedDesired = isPerLesson ? 1 : Math.min(totalCycleSessions, Math.max(1, Math.floor(desiredSessionNumber)));
-
-    let anchoredGroup: Group | undefined = liveGroup;
-    if (liveGroup && !isPerLesson) {
-      const anchorFields = buildGroupCycleAnchorFields(lesson, clampedDesired, fullSource, {
-        group: liveGroup,
-        student: liveStudent,
-        students
-      });
-      anchoredGroup = wrapMutation({
-        ...liveGroup,
-        ...anchorFields
-      } as Group);
-      setGroups(prev => prev.map(g => (g.id === liveGroup.id ? anchoredGroup! : g)));
-      autoSyncEngine.notifyMutation('groups', liveGroup.id);
-    }
-
-    updateFullLessonsStorage(allLessons => {
-      let updated = [...allLessons];
-      let targetIdx = lesson.id ? updated.findIndex(l => l.id === lesson.id) : -1;
-      if (targetIdx === -1 && lesson.id) {
-        const materialized = wrapMutation({
-          ...lesson,
-          sessionNumber: clampedDesired,
-          totalSessionsInPackage: totalCycleSessions,
-          isAutoGenerated: false
-        } as Lesson);
-        updated = [materialized, ...updated];
-        targetIdx = 0;
-      } else if (targetIdx !== -1) {
-        updated[targetIdx] = stampFieldTimestamps(
-          updated[targetIdx],
-          wrapMutation({
-            ...updated[targetIdx],
-            sessionNumber: clampedDesired,
-            totalSessionsInPackage: totalCycleSessions
-          } as Lesson)
-        );
-      }
-
-      if (anchoredGroup && !isPerLesson) {
-        // Recompute anchor fields against the exact latest storage list inside the queue in case concurrent writes occurred
-        const exactAnchorFields = buildGroupCycleAnchorFields(
-          targetIdx !== -1 ? updated[targetIdx] : lesson,
-          clampedDesired,
-          updated,
-          { group: anchoredGroup, student: liveStudent, students }
-        );
-        const queuedAnchoredGroup: Group = { ...anchoredGroup, ...exactAnchorFields };
-        // UNIFIED numbering (2026-12-11): this is the ONE explicit manual
-        // correction path — it re-derives the anchor lesson and the tail
-        // after it from the new anchor, so the correction visibly follows
-        // through. Every automatic resequence stays sticky.
-        updated = resequenceScheduledLessonsAfterChange(
-          updated,
-          targetIdx !== -1 ? updated[targetIdx] : lesson,
-          { group: queuedAnchoredGroup, student: liveStudent, students, wrapMutation, rederiveFromAnchor: true }
-        );
-      }
-      return updated;
-    });
-
-    if (selectedLesson && lesson.id && selectedLesson.id === lesson.id) {
-      setSelectedLesson(prev =>
-        prev ? { ...prev, sessionNumber: clampedDesired, totalSessionsInPackage: totalCycleSessions } : null
-      );
-    }
-    if (lesson.id) {
-      autoSyncEngine.notifyMutation('lessons', lesson.id);
-    }
-  }, [groups, lessons, selectedLesson, students, updateFullLessonsStorage, wrapMutation]);
-
-  // S7-5: a paid/completed lesson's money lives in payment records +
-  // Finance; deleting the row would orphan both (cancelLesson is the path
-  // that reverses payment). Safest non-destructive choice: BLOCK the
-  // delete and tell the teacher to cancel instead. 0 is never paid.
-  const isPaidOrCompletedLesson = (l?: Lesson | null): boolean => {
-    if (!l) return false;
-    if (l.status === 'completed') return true;
-    if (l.paymentStatus === 'paid' && (Number(l.amountPaid) || 0) > 0) return true;
-    if ((Number(l.amountPaid) || 0) > 0) return true;
-    const entries = [
-      ...Object.values(l.studentPayments || {}),
-      ...Object.values((l.report?.studentPayments as any) || {}),
-    ] as any[];
-    return entries.some(e => e && (e.paymentStatus === 'paid' || e.status === 'paid')
-      && (Number(e.amountPaid ?? e.amount ?? 0) || 0) > 0);
-  };
-
-  const deleteLesson = useCallback((id: string, lessonSnapshot?: Lesson) => {
-    // S7-1: a projected lesson has no stored row and may not be selected;
-    // the caller's snapshot materializes it as deleted so the slot stays gone.
-    const targetLesson = (fullLessonsRef.current || lessons).find(l => l.id === id)
-      || (selectedLesson?.id === id ? selectedLesson : null)
-      || (lessonSnapshot?.id === id ? lessonSnapshot : null);
-    if (isPaidOrCompletedLesson(targetLesson)) {
-      triggerToast(_t('لا يمكن حذف حصة مدفوعة أو مكتملة — ألغِ الحصة بدلًا من ذلك لعكس الدفع.', 'A paid/completed lesson cannot be deleted — cancel it instead so the payment is reversed.', 'Eine bezahlte/abgeschlossene Lektion kann nicht gelöscht werden – bitte stattdessen absagen, damit die Zahlung storniert wird.'));
-      return Promise.resolve(fullLessonsRef.current || lessons);
-    }
-    if (targetLesson) {
-      setRecentlyDeleted(prev => {
-        const next = {
-          ...prev,
-          lessons: [{ item: targetLesson, deletedAt: new Date().toISOString() }, ...prev.lessons]
-        };
-        recentlyDeletedRef.current = next;
-        storage.setItem('dl_recently_deleted', next);
-        return next;
-      });
-    }
-    const updater = (allLessons: Lesson[]) => {
-      let found = false;
-      let deletedItem: Lesson | undefined;
-      let updated = allLessons.map(l => {
-        if (l.id === id) {
-          found = true;
-          deletedItem = wrapDeletion(l);
-          return deletedItem;
-        }
-        return l;
-      });
-      if (!found && targetLesson) {
-        deletedItem = wrapDeletion(targetLesson);
-        updated = [deletedItem, ...updated];
-      }
-      const baseLesson = targetLesson || deletedItem;
-      if (baseLesson && baseLesson.status !== 'cancelled') {
-        const targetGroupId = baseLesson.groupId;
-        const targetStudentId = baseLesson.studentId;
-        const targetStudentName = baseLesson.studentName;
-        const grp = groups.find(g => (targetGroupId && g.id === targetGroupId) || (baseLesson.groupName && g.name === baseLesson.groupName));
-        const st = students.find(s => (targetStudentId && s.id === targetStudentId) || (targetStudentName && s.name === targetStudentName));
-        updated = resequenceScheduledLessonsAfterChange(updated, { ...baseLesson, deleted: true }, {
-          group: grp,
-          student: st,
-          students,
-          wrapMutation
-        });
-      }
-      return updated;
-    };
-    const storagePromise = updateFullLessonsStorage(updater);
-    setNotifications(prev => prev.map(n => n.lessonId === id ? wrapDeletion(n) : n));
-    if (selectedLesson?.id === id) {
-      closeLessonControl();
-    }
-    refreshCalendarAndDashboard();
-    autoSyncEngine.notifyMutation('lessons', id);
-    // Portal auto-update (2026-12-04): deleting a lesson changes the
-    // next-lesson slot and the attendance counts.
-    requestPortalRepublish();
-    return storagePromise;
-  }, [
+  const deleteLesson = useCallback((...args: any[]) => (deleteLessonImpl as any)(ctx, ...args), [[
     _t,
     groups,
     lessons,
@@ -6923,104 +1994,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     updateFullLessonsStorage,
     wrapDeletion,
     wrapMutation
-  ]);
+  ]]);
 
-  const deleteFutureGroupLessons = useCallback((groupId: string, fromDate: string, currentLessonId?: string, lessonSnapshot?: Lesson) => {
-    const grp = groups.find(g => g.id === groupId);
-    const updater = (allLessons: Lesson[]) => {
-      let updated = allLessons.map(l => {
-        if (l.groupId === groupId && !l.deleted) {
-          const isTarget = (currentLessonId && l.id === currentLessonId) || l.date >= fromDate;
-          const isModifiable = l.status === 'scheduled' && (!l.report || (!l.report.attendanceStatus && !l.report.teacherNotes));
-          // S7-5: never delete a paid/completed row here either.
-          if (isTarget && isModifiable && !isPaidOrCompletedLesson(l)) {
-            return wrapDeletion(l);
-          }
-        }
-        return l;
-      });
-      // S7-1: tombstone the projected slots (incl. the snapshot's own slot
-      // when it was never stored) so the projector cannot resurrect them.
-      // Horizon: 2 years from fromDate — beyond that the group schedule
-      // itself is the thing to change/archive.
-      if (grp) {
-        const horizon = new Date(`${fromDate}T12:00:00`);
-        horizon.setFullYear(horizon.getFullYear() + 2);
-        const horizonStr = formatLocalDate(horizon);
-        const existingSlots = new Set(updated.filter(l => l.deleted).map(l => `${l.groupId}_${l.date}_${l.time}`));
-        const tombstones = buildProjectedSlotTombstones(grp, fromDate, horizonStr)
-          .filter(t => !existingSlots.has(`${t.groupId}_${t.date}_${t.time}`))
-          .map(t => wrapDeletion(t));
-        if (lessonSnapshot && lessonSnapshot.groupId === groupId
-          && !updated.some(l => l.id === lessonSnapshot.id)) {
-          tombstones.unshift(wrapDeletion({ ...lessonSnapshot, amountPaid: 0, studentPayments: undefined }));
-        }
-        updated = [...tombstones, ...updated];
-      }
-      return updated;
-    };
-    const storagePromise = updateFullLessonsStorage(updater);
-    if (selectedLesson && selectedLesson.groupId === groupId && (selectedLesson.id === currentLessonId || selectedLesson.date >= fromDate)) {
-      closeLessonControl();
-    }
-    autoSyncEngine.notifyMutation('lessons', groupId);
-    // Portal auto-update (2026-12-04): deleting a group's future lessons
-    // changes the next-lesson slot for every student in the group.
-    requestPortalRepublish();
-    return storagePromise;
-  }, [groups, selectedLesson, updateFullLessonsStorage, wrapDeletion]);
+  ctx.deleteLesson = deleteLesson;
 
-  const deleteAllGroupLessons = useCallback((groupId: string, onlyScheduled: boolean = false, lessonSnapshot?: Lesson) => {
-    const grp = groups.find(g => g.id === groupId);
-    const updater = (allLessons: Lesson[]) => {
-      let updated = allLessons.map(l => {
-        if (l.groupId === groupId && !l.deleted) {
-          // S7-5: paid/completed rows (and their money) are kept even in
-          // delete-all; cancel is the reversing path.
-          if (isPaidOrCompletedLesson(l)) return l;
-          if (onlyScheduled) {
-            if (l.status === 'scheduled' && !l.report) {
-              return wrapDeletion(l);
-            }
-            return l;
-          }
-          return wrapDeletion(l);
-        }
-        return l;
-      });
-      // S7-1: tombstone projected slots past and future (1y back, 2y
-      // forward) so delete-all does not resurrect from the projector.
-      if (grp && !onlyScheduled) {
-        const today = new Date();
-        const from = new Date(today); from.setFullYear(from.getFullYear() - 1);
-        const to = new Date(today); to.setFullYear(to.getFullYear() + 2);
-        const existingSlots = new Set(updated.filter(l => l.deleted).map(l => `${l.groupId}_${l.date}_${l.time}`));
-        const tombstones = buildProjectedSlotTombstones(
-          grp, formatLocalDate(from), formatLocalDate(to)
-        )
-          .filter(t => !existingSlots.has(`${t.groupId}_${t.date}_${t.time}`))
-          .map(t => wrapDeletion(t));
-        if (lessonSnapshot && lessonSnapshot.groupId === groupId
-          && !updated.some(l => l.id === lessonSnapshot.id)) {
-          tombstones.unshift(wrapDeletion({ ...lessonSnapshot, amountPaid: 0, studentPayments: undefined }));
-        }
-        updated = [...tombstones, ...updated];
-      }
-      return updated;
-    };
-    const storagePromise = updateFullLessonsStorage(updater);
-    if (selectedLesson && selectedLesson.groupId === groupId) {
-      closeLessonControl();
-    }
-    autoSyncEngine.notifyMutation('lessons', groupId);
-    // Portal auto-update (2026-12-04): deleting all of a group's lessons
-    // changes the next-lesson slot and attendance for its students.
-    requestPortalRepublish();
-    return storagePromise;
-  }, [groups, selectedLesson, updateFullLessonsStorage, wrapDeletion]);
+  const deleteFutureGroupLessons = useCallback((...args: any[]) => (deleteFutureGroupLessonsImpl as any)(ctx, ...args), [[groups, selectedLesson, updateFullLessonsStorage, wrapDeletion]]);
 
-  // In-flight guard for background Grain fetches (one at a time).
-  const grainFetchInFlightRef = useRef(false);
+  ctx.deleteFutureGroupLessons = deleteFutureGroupLessons;
+
+  const deleteAllGroupLessons = useCallback((...args: any[]) => (deleteAllGroupLessonsImpl as any)(ctx, ...args), [[groups, selectedLesson, updateFullLessonsStorage, wrapDeletion]]);
+
+  ctx.deleteAllGroupLessons = deleteAllGroupLessons;
+
+const grainFetchInFlightRef = useRef(false);
 
   // Background Grain recording fetch (no timer, no polling): pulls new
   // recordings from Grain and auto-matches them to lessons, reusing the same
@@ -7028,88 +2014,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // a lesson is marked completed (saveLessonReport) and once on app init for
   // recent unlinked lessons. Never throws — a failed fetch simply leaves the
   // recordings for the next trigger (or the teacher's manual sync).
-  const triggerBackgroundGrainFetch = useCallback((options?: { onlyIfRecentUnlinked?: boolean }): void => {
-    if (grainFetchInFlightRef.current) return;
-    let meta: ReturnType<typeof loadGrainIntegrationMeta>;
-    try {
-      meta = loadGrainIntegrationMeta();
-    } catch {
-      return;
-    }
-    if (!meta.connected || !meta.enabled) return;
-    const currentLessons =
-      fullLessonsRef.current && fullLessonsRef.current.length > 0 ? fullLessonsRef.current : lessons;
-    if (options?.onlyIfRecentUnlinked) {
-      const weekAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
-      const hasRecentUnlinked = currentLessons.some((l) => {
-        if (!l || l.deleted || l.type !== 'online') return false;
-        if (l.recordingLink || (l as any).recordingLink2) return false;
-        if (l.status !== 'completed' && l.status !== 'scheduled') return false;
-        const ms = Date.parse(`${l.date || ''}T${l.time || '00:00'}:00`);
-        return Number.isFinite(ms) && ms >= weekAgoMs;
-      });
-      if (!hasRecentUnlinked) return;
-    }
-    grainFetchInFlightRef.current = true;
-    void syncGrainRecordingsIncrementally({
-      lessons: currentLessons,
-      groups,
-      students,
-      onUpdateLesson: updateLesson
-    })
-      .then(async (result) => {
-        // Grain -> YouTube mirror republish (2026-12-05): this fetch may
-        // have linked a recording whose mirror landed after the last
-        // snapshot publish (the mirror job runs on its own schedule, and
-        // a mirror can also appear between the save and this fetch).
-        // When any newly matched lesson/recording already has a
-        // *complete* mirror, ask for a republish pass — the publisher
-        // hook's content-hash dedupe makes it a no-op write when the
-        // snapshot did not actually change. Best-effort only: a failed
-        // check leaves the next save/cancel to republish. No new
-        // listeners, no polling — one one-shot lookup per fetch.
-        try {
-          if (!result.success) return;
-          const matchedIds = result.autoMatchedLessonIds || [];
-          if (matchedIds.length === 0) return;
-          const ids = new Set<string>();
-          for (const rec of result.recordings || []) {
-            const linkedId = rec.confirmedLessonId || rec.suggestedLessonId;
-            if (linkedId && matchedIds.includes(linkedId) && rec.id) ids.add(rec.id);
-          }
-          const freshLessons =
-            fullLessonsRef.current && fullLessonsRef.current.length > 0
-              ? fullLessonsRef.current
-              : currentLessons;
-          for (const id of collectLessonGrainRecordingIds(
-            freshLessons.filter((les) => matchedIds.includes(les.id)),
-            matchedIds.length
-          )) {
-            ids.add(id);
-          }
-          if (ids.size === 0) return;
-          if (await hasAnyRecordingMirror(Array.from(ids))) requestPortalRepublish();
-        } catch {
-          // Best-effort only; the next save/cancel still republishes.
-        }
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        grainFetchInFlightRef.current = false;
-      });
-  }, [groups, lessons, students, updateLesson]);
 
-  // OLD-17: moved up from the timer-engine section below — these must be
-  // declared BEFORE saveLessonReport / cancelLesson / performBackup /
-  // importBackupFile, which list them in useCallback deps (a dep declared
-  // later would throw a TDZ error on every render). Behaviour unchanged.
-  const closeLessonControl = useCallback(() => {
-    setIsControlModalOpen(false);
-    setSelectedLesson(null);
-  }, []);
+  Object.assign(ctx, { grainFetchInFlightRef });
 
-  // Active Running Lesson Timer Engine State
-  const activeLessonSessionUpdatedAtRef = useRef<number>((() => {
+  const triggerBackgroundGrainFetch = useCallback((...args: any[]) => (triggerBackgroundGrainFetchImpl as any)(ctx, ...args), [[groups, lessons, students, updateLesson]]);
+
+  ctx.triggerBackgroundGrainFetch = triggerBackgroundGrainFetch;
+
+  const closeLessonControl = useCallback((...args: any[]) => (closeLessonControlImpl as any)(ctx, ...args), [[]]);
+
+  ctx.closeLessonControl = closeLessonControl;
+
+const activeLessonSessionUpdatedAtRef = useRef<number>((() => {
     const storedTs = initialData['dl_active_lesson_session_updated_at'];
     if (typeof storedTs === 'number' && Number.isFinite(storedTs)) return storedTs;
     const saved = initialData['dl_active_lesson_session'];
@@ -7117,7 +2033,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return 0;
   })());
 
-  const [activeLessonSession, setActiveLessonSession] = useState<ActiveLessonSession | null>(() => {
+const [activeLessonSession, setActiveLessonSession] = useState<ActiveLessonSession | null>(() => {
     const saved = initialData['dl_active_lesson_session'];
     if (!saved || typeof saved !== 'object' || !saved.lessonId) return null;
     const allL = initialLessonDeduplication.deduplicated;
@@ -7129,714 +2045,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return saved;
   });
 
-  useEffect(() => {
-    if (activeLessonSession) {
-      storage.setItem('dl_active_lesson_session', activeLessonSession);
-    } else {
-      storage.removeItem('dl_active_lesson_session');
-      clearActiveLessonNotification();
-    }
-  }, [activeLessonSession]);
+  Object.assign(ctx, { activeLessonSessionUpdatedAtRef, activeLessonSession, setActiveLessonSession });
 
-  const saveLessonReport = useCallback((
-    lessonId: string,
-    report: LessonReport,
-    packageCount?: number,
-    sessionNumber?: number,
-    lessonSnapshot?: Lesson
-  ) => {
-    const targetLesson =
-      (fullLessonsRef.current || []).find(l => l.id === lessonId) ||
-      lessons.find(l => l.id === lessonId) ||
-      (selectedLesson && selectedLesson.id === lessonId ? selectedLesson : undefined) ||
-      lessonSnapshot;
-    if (!targetLesson) return;
+  useEffect(() => effectL7132Impl(ctx), [[activeLessonSession]]);
 
-    // P2-12 (re-review 2026-12-01): strip absent students' grades here, at
-    // the single choke point — bypass saves (parent-report modal's
-    // onSaveReport, history view, blur-saves, StartLessonNow, timeline)
-    // call saveLessonReport directly and used to persist unstripped grades.
-    // Idempotent: the main form path already strips before calling.
-    const reportToStore = stripAbsentStudentGradesFromReport(report);
-
-    // P2-6 (review round 3; Abdo 2026-12-02 "حوّل القديم لـ pending"): an
-    // old saved 'paid' entry with no money and no price behind it is "no
-    // price", not a payment — return it to pending at the save choke
-    // point, except for a truly free (exempted) lesson. The converted map
-    // feeds every consumer below (stored report, normalized top-level
-    // map, payment-record updater, student status), so a paid-on-0 entry
-    // can no longer create or settle a Finance record either: without
-    // this, a 'paid'/0 entry on the cycle's last lesson would create a
-    // PaymentRecord marked paid for the full bundle price (initPaid falls
-    // back to bundlePrice whenever the entry status is 'paid').
-    const isExemptedLesson =
-      targetLesson.paymentStatus === 'exempted' ||
-      report.paymentStatus === 'exempted';
-    const { map: convertedReportPayments } = convertPaidOnZeroEntriesToPending(report.studentPayments as any, isExemptedLesson);
-    let reportPaymentsForSave = convertedReportPayments ?? report.studentPayments;
-    const { map: convertedStoredPayments } = convertPaidOnZeroEntriesToPending(reportToStore.studentPayments as any, isExemptedLesson);
-    let reportToStoreFinal =
-      convertedStoredPayments !== reportToStore.studentPayments
-        ? { ...reportToStore, studentPayments: convertedStoredPayments as any }
-        : reportToStore;
-
-    const targetGroup = groups.find(g => g.id === targetLesson.groupId || (g.name && targetLesson.groupId && g.name.trim().toLowerCase() === targetLesson.groupId.trim().toLowerCase()));
-    const targetStudentObj = students.find(s => (targetLesson.studentId && s.id === targetLesson.studentId) || (targetLesson.studentName && s.name === targetLesson.studentName));
-    const fullLessonsForCycle = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
-    const cycleRes = resolveLessonCycleNumber(targetLesson, fullLessonsForCycle, {
-      group: targetGroup,
-      student: targetStudentObj,
-      students
-    });
-    const isPerLesson = cycleRes.isPerLesson;
-    const finalSessionNumber = isPerLesson
-      ? 1
-      : (sessionNumber !== undefined && sessionNumber > 0
-          ? sessionNumber
-          : cycleRes.sessionNumber);
-    const updatedTotalSessions = isPerLesson ? 1 : (targetGroup?.sessionCount || packageCount || cycleRes.totalCycleSessions || 4);
-
-    // If the teacher explicitly selected a different session number before saving the report,
-    // anchor the group to this lesson so resequenceScheduledLessonsAfterChange preserves it!
-    let effectiveTargetGroup = targetGroup;
-    if (
-      targetGroup &&
-      !isPerLesson &&
-      sessionNumber !== undefined &&
-      sessionNumber > 0 &&
-      sessionNumber !== cycleRes.sessionNumber
-    ) {
-      const anchorFields = buildGroupCycleAnchorFields(targetLesson, finalSessionNumber, fullLessonsForCycle, {
-        group: targetGroup,
-        student: targetStudentObj,
-        students
-      });
-      effectiveTargetGroup = wrapMutation({
-        ...targetGroup,
-        ...anchorFields
-      } as Group);
-      setGroups(prev => prev.map(g => (g.id === targetGroup.id ? effectiveTargetGroup! : g)));
-      autoSyncEngine.notifyMutation('groups', targetGroup.id);
-    }
-
-    const finalAmountPaid = report.amountPaid ?? targetLesson.amountPaid;
-    const today = formatLocalDate();
-
-    const groupSts = targetLesson.groupId 
-      ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetLesson.groupId)
-      : [];
-
-    // Offline auto-paid / report-card paid registers in Finance
-    // (2026-12-09): at this single save choke point, an attended student
-    // with NO explicit entry on an offline lesson (quick-complete, instant
-    // save, parent-report save) gets a paid entry at the per-session fee,
-    // and a report saved paid with money taken fills its paid/0 entry with
-    // that amount instead of flipping to pending. An explicit pending
-    // entry (Abdo marked unpaid) is never overwritten; fee 0 never paid;
-    // absent never paid; cancelled never auto-paid.
-    {
-      const saveTargetStudents = groupSts.length > 0
-        ? groupSts
-        : (targetStudentObj ? [targetStudentObj] : []);
-      const offlineLesson = isEffectivelyOfflineLesson(targetLesson, targetGroup);
-      const reportPaidMoney = report.paymentStatus === 'paid' && Number(report.amountPaid) > 0;
-      if (targetLesson.status !== 'cancelled' && (offlineLesson || reportPaidMoney) && saveTargetStudents.length > 0) {
-        const nextPayments: Record<string, any> = { ...((reportPaymentsForSave as any) || {}) };
-        let changed = false;
-        saveTargetStudents.forEach(st => {
-          const att = report.studentAttendance?.[st.id] || report.attendanceStatus || 'present';
-          if (att === 'absent') return;
-          const fee = getStudentCyclePricing(st, targetGroup).pricePerSession || 0;
-          const entry: any = nextPayments[st.id];
-          const entryStatus = entry ? entry.status || entry.paymentStatus : undefined;
-          const entryAmount = Number(entry?.amount ?? entry?.amountPaid ?? 0) || 0;
-          if (!entry) {
-            const amount = offlineLesson
-              ? fee
-              : (saveTargetStudents.length === 1 ? Number(report.amountPaid) : fee);
-            if (amount > 0) {
-              nextPayments[st.id] = { status: 'paid', amount };
-              changed = true;
-            }
-          } else if (
-            // N9-L17: an explicit 'pending' entry (Abdo marked unpaid) is
-            // NEVER flipped back to 'paid' by this block — only fill
-            // entries that are missing or paid-on-0. The old
-            // reportPaidMoney clause re-paid it whenever a stale
-            // top-level 'paid' rode along with the save.
-            (entryStatus === 'paid' && entryAmount <= 0)
-          ) {
-            const amount = saveTargetStudents.length === 1 && reportPaidMoney
-              ? Number(report.amountPaid)
-              : fee;
-            if (amount > 0) {
-              nextPayments[st.id] = { ...entry, status: 'paid', amount };
-              changed = true;
-            }
-          }
-        });
-        if (changed) {
-          reportPaymentsForSave = nextPayments as any;
-          reportToStoreFinal = { ...reportToStoreFinal, studentPayments: nextPayments as any };
-        }
-      }
-    }
-
-    const reportUpdater = (allLessons: Lesson[]) => {
-      let found = false;
-      const updatedStudentPayments =
-        // F-P2-10: never invent a 200 EGP fee for a lesson with no price —
-        // unknown amountDue normalizes to 0 ("no fee recorded").
-        normalizeStudentPaymentsForLesson(reportPaymentsForSave as any, students, targetLesson.amountDue ?? 0) || {};
-
-      const updated = allLessons.map(l => {
-        if (l.id === lessonId) {
-          found = true;
-          const mutated = wrapMutation({
-            ...l,
-            status: 'completed',
-            isAutoGenerated: false,
-            sessionNumber: finalSessionNumber,
-            totalSessionsInPackage: updatedTotalSessions,
-            // X-P1-2: teacherNotes is teacher-private and must never land in
-            // topic — the parent portal reads topic as "what was explained".
-            // No explanation saved => keep the previous topic (or none).
-            topic: report.arabicTopicsExplained || (l as any).topic,
-            paymentStatus: report.paymentStatus !== undefined ? report.paymentStatus : (l.paymentStatus || 'pending'),
-            amountPaid: report.amountPaid !== undefined ? report.amountPaid : (l.amountPaid ?? finalAmountPaid),
-            recordingLink: report.recordingLink !== undefined ? report.recordingLink : l.recordingLink,
-            recordingLink2: report.recordingLink2 !== undefined ? report.recordingLink2 : l.recordingLink2,
-            studentPayments: Object.keys(updatedStudentPayments).length > 0 ? updatedStudentPayments : l.studentPayments,
-            report: reportToStoreFinal
-          } as Lesson);
-          return stampFieldTimestamps(l, mutated);
-        }
-        return l;
-      });
-
-      const withCompleted = !found
-        ? [
-            stampFieldTimestamps(
-              targetLesson,
-              wrapMutation({
-                ...targetLesson,
-                status: 'completed',
-                isAutoGenerated: false,
-                sessionNumber: finalSessionNumber,
-                totalSessionsInPackage: updatedTotalSessions,
-                // X-P1-2: teacherNotes is teacher-private and must never land in
-                // topic — the parent portal reads topic as "what was explained".
-                // No explanation saved => keep the previous topic (or none).
-                topic: report.arabicTopicsExplained || (targetLesson as any).topic,
-                paymentStatus: report.paymentStatus !== undefined ? report.paymentStatus : (targetLesson.paymentStatus || 'pending'),
-                amountPaid: report.amountPaid !== undefined ? report.amountPaid : (targetLesson.amountPaid ?? finalAmountPaid),
-                recordingLink: report.recordingLink !== undefined ? report.recordingLink : targetLesson.recordingLink,
-                recordingLink2: report.recordingLink2 !== undefined ? report.recordingLink2 : targetLesson.recordingLink2,
-                studentPayments: Object.keys(updatedStudentPayments).length > 0 ? updatedStudentPayments : targetLesson.studentPayments,
-                report: reportToStoreFinal
-              } as Lesson)
-            ),
-            ...updated
-          ]
-        : updated;
-
-      const sequenceChanged =
-        !found ||
-        targetLesson.sessionNumber !== finalSessionNumber ||
-        targetLesson.totalSessionsInPackage !== updatedTotalSessions ||
-        effectiveTargetGroup !== targetGroup;
-
-      if (!sequenceChanged) {
-        return withCompleted;
-      }
-
-      const st = students.find(s => (targetLesson.studentId && s.id === targetLesson.studentId) || (targetLesson.studentName && s.name === targetLesson.studentName));
-      const completedPivot = withCompleted.find(l => l.id === lessonId);
-      return resequenceScheduledLessonsAfterChange(withCompleted, completedPivot, {
-        group: effectiveTargetGroup,
-        student: st,
-        students,
-        wrapMutation
-      });
-    };
-
-    syncEventQueue.enqueue('lesson_updated', { lessonId, status: 'completed', timestamp: Date.now() });
-    // DIAG-FLIP (temporary): was the lesson stored, or is this a projected
-    // lesson saved via the !found twin-prepend branch?
-    const saveWasFound = fullLessonsForCycle.some(l => l && l.id === lessonId);
-    diagFlipLog(`SAVE id=${diagFlipShortId(lessonId)} found=${saveWasFound} twin=${!saveWasFound} who=${targetLesson.groupName || targetLesson.studentName || ''}`);
-    const lessonUpdatePromise = updateFullLessonsStorage(reportUpdater, 'saveLessonReport');
-
-    // L-D3 (2026-12-08, lesson flip-back): post-write confirmation INSIDE
-    // the same queue. A save that lands and is then dropped by a later
-    // dedup/merge (e.g. a stale scheduled copy with the same id) must not
-    // silently vanish: if the lesson is not completed or its report is
-    // gone right after the write resolves, re-apply the SAME updater
-    // exactly once through the same queue and warn with what changed.
-    // The payment chain below waits on the VERIFIED promise, so it always
-    // sees the healed list; Grain fetch + portal republish are untouched
-    // (they run independently below).
-    const verifiedLessonUpdatePromise = lessonUpdatePromise.then((written) => {
-      const lostFields = detectLostLessonSave(fullLessonsRef.current || [], lessonId);
-      // DIAG-FLIP (temporary): guard outcome for the flip-back diagnosis.
-      if (lostFields.length === 0) {
-        diagFlipLog(`GUARD save id=${diagFlipShortId(lessonId)} passed`);
-        return written;
-      }
-      diagFlipLog(`GUARD save id=${diagFlipShortId(lessonId)} LOST fields=${lostFields.join(',')} re-applying-once`);
-      console.warn('[lesson-save-guard] saved lesson lost after write, re-applying once', {
-        lessonId,
-        changedFields: lostFields
-      });
-      return updateFullLessonsStorage(reportUpdater, 'saveLessonReport-guard-retry').then((rewritten) => {
-        // DIAG-FLIP (temporary): did the one retry heal it, or is it
-        // still lost (a later writer drops it again)?
-        const stillLost = detectLostLessonSave(fullLessonsRef.current || [], lessonId);
-        diagFlipLog(`GUARD save id=${diagFlipShortId(lessonId)} retry ${stillLost.length === 0 ? 'HEALED' : `STILL-LOST fields=${stillLost.join(',')}`}`);
-        return rewritten;
-      });
-    });
-
-    autoSyncEngine.notifyMutation('lessons', lessonId);
-
-    // Auto-sync payment records directly into Payments Center (Zahlungszentrum) based on attended lesson cycles
-    const paymentUpdater = (prevPayments: PaymentRecord[]) => {
-      let nextPayments = [...prevPayments];
-      const latestLessons = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
-
-      const targetStudents = groupSts.length > 0
-        ? groupSts
-        : (targetLesson.studentId
-            ? students.filter(s => s.id === targetLesson.studentId)
-            : (targetLesson.studentName ? students.filter(s => s.name === targetLesson.studentName) : []));
-
-      if (targetStudents.length > 0) {
-        targetStudents.forEach(st => {
-          // Check attendance status for student in this lesson
-          const stAttendance = report.studentAttendance?.[st.id] || report.attendanceStatus || 'present';
-          // Only track if student was present or late (attended)
-          if (stAttendance === 'absent') return;
-
-          // Determine bundle size and price for student using canonical pricing utility
-          const grp = groups.find(g => g.id === st.groupId || g.id === targetLesson.groupId);
-          const { cycleLength: bundleSize, amountDue: bundlePrice } = getStudentCyclePricing(st, grp);
-
-          // Format lesson date as DD/MM/YYYY
-          const parts = targetLesson.date.split('-');
-          const formattedDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : targetLesson.date;
-
-          // Get starting session offset for the first cycle
-          const hasPaidPayments = nextPayments.some(p => p.studentId === st.id && p.status === 'paid');
-          const startSess = grp?.startingSessionNumber || 1;
-          const virtualOffset = !hasPaidPayments && startSess > 1 ? (startSess - 1) : 0;
-
-          // Find open payment record cycle for this student where lesson dates length < bundleSize and status is not fully settled
-          // S8-3: never write a report into a deleted / exempted /
-          // advance / exemption record — only a genuinely open cycle.
-          const openCycleIndex = nextPayments.findIndex(p =>
-            p.studentId === st.id &&
-            !p.deleted &&
-            p.status !== 'paid' &&
-            p.status !== 'exempted' &&
-            p.paymentType !== 'advance_payment' &&
-            p.paymentType !== 'exemption' &&
-            (p.lessonDates?.length || 0) < (p.bundleSize || bundleSize)
-          );
-
-          // GUARD (push 17 — one lesson = one payment record): the lookup
-          // above only finds OPEN records, so a settled (paid) cycle was
-          // invisible here and every re-save of the same report minted a
-          // twin record (same amount, same date). Before creating anything,
-          // look for ANY existing record for this student that already
-          // contains this lesson — even if already 'paid'.
-          const alreadyBilledRecord = findAlreadyBilledPaymentRecord(nextPayments, st.id, targetLesson.id);
-          const alreadyBilledIndex = alreadyBilledRecord ? nextPayments.indexOf(alreadyBilledRecord) : -1;
-          
-          const stPayChoice = reportPaymentsForSave?.[st.id];
-
-          // Compute how many unbilled lessons this student has right now
-          const paidLessonIds = new Set<string>();
-          nextPayments.forEach(p => {
-            if (p.studentId === st.id && p.status === 'paid' && p.lessonIds) {
-              p.lessonIds.forEach(id => paidLessonIds.add(id));
-            }
-          });
-          
-          const unbilledCompletedLessons = latestLessons.filter(l => {
-             if (l.deleted) return false;
-             if (l.status !== 'completed' && l.id !== targetLesson.id) return false;
-             
-             // Check if lesson belongs to student's group or student individually
-             const matchesGroup = st.groupId ? l.groupId === st.groupId : false;
-             const matchesStudent = l.studentId ? l.studentId === st.id : (!!l.studentName && l.studentName === st.name);
-             if (!matchesGroup && !matchesStudent) return false;
-
-             if (paidLessonIds.has(l.id) && l.id !== targetLesson.id) return false;
-             const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || (l.id === targetLesson.id ? stAttendance : 'present');
-             if (att === 'absent') return false;
-             return true;
-          });
-          
-          const reachedBundleSize = 
-            (bundleSize > 1 && (finalSessionNumber >= bundleSize || finalSessionNumber % bundleSize === 0)) ||
-            ((unbilledCompletedLessons.length + virtualOffset) >= bundleSize) ||
-            unbilledCompletedLessons.some(l => l.sessionNumber && bundleSize > 1 && (l.sessionNumber >= bundleSize || l.sessionNumber % bundleSize === 0));
-          const isPayingNow = stPayChoice?.amount !== undefined && stPayChoice.amount > 0;
-
-          if (!reachedBundleSize && !isPayingNow) {
-            // DO NOT CREATE PAYMENT RECORD
-            return;
-          }
-
-          const formattedDateWithSession = `${formattedDate} (Session ${finalSessionNumber}/${bundleSize})`;
-
-          // Helper to format date
-          const formatSingleDate = (d: string) => {
-            const pts = d.split('-');
-            return pts.length === 3 ? `${pts[2]}/${pts[1]}/${pts[0]}` : d;
-          };
-
-          if (openCycleIndex >= 0) {
-            // Update existing open payment cycle
-            const currentRec = nextPayments[openCycleIndex];
-            const existingDates = currentRec.lessonDates || [];
-            const existingIds = currentRec.lessonIds || [];
-
-            const updatedDates = [...existingDates];
-            const updatedIds = [...existingIds];
-
-            if (!updatedIds.includes(targetLesson.id)) {
-              updatedIds.push(targetLesson.id);
-            }
-
-            // Generate virtual dates for the first cycle if needed
-            if (virtualOffset > 0) {
-              for (let i = 1; i <= virtualOffset; i++) {
-                const matchedLesson = latestLessons.find(l => 
-                  ((targetLesson.groupId && l.groupId === targetLesson.groupId) || (st.id && l.studentId === st.id)) && 
-                  l.sessionNumber === i
-                );
-                const pastDate = matchedLesson?.date || calculateEstimatedPastDate(targetLesson.date, i, finalSessionNumber, grp?.scheduleDays);
-                // R1-21: no matched lesson => the date is estimated, mark it so Finance never shows it as a real lesson date.
-                const vLabel = formatPaymentLessonDateLabel(pastDate, i, bundleSize, !matchedLesson);
-                if (!updatedDates.includes(vLabel)) {
-                  updatedDates.push(vLabel);
-                }
-              }
-            }
-
-            // Add all unbilled completed lessons
-            if (reachedBundleSize) {
-              unbilledCompletedLessons.forEach(l => {
-                const lDate = l.date.split('-').length === 3 ? `${l.date.split('-')[2]}/${l.date.split('-')[1]}/${l.date.split('-')[0]}` : l.date;
-                const sess = l.id === targetLesson.id ? finalSessionNumber : (l.sessionNumber || 1);
-                const formattedLDate = `${lDate} (Session ${sess}/${bundleSize})`;
-                if (!updatedIds.includes(l.id)) updatedIds.push(l.id);
-                if (!updatedDates.includes(formattedLDate)) updatedDates.push(formattedLDate);
-              });
-              if (!updatedDates.includes(formattedDateWithSession)) {
-                updatedDates.push(formattedDateWithSession);
-              }
-
-              // Fill missing sessions so the record has all bundleSize sessions with real past dates
-              if (updatedDates.length < bundleSize) {
-                const existingNums = new Set<number>();
-                updatedDates.forEach(d => {
-                  const m = d.match(/Session (\d+)\//);
-                  if (m) existingNums.add(parseInt(m[1], 10));
-                });
-                for (let i = 1; i <= bundleSize; i++) {
-                  if (!existingNums.has(i)) {
-                    const matchedLesson = latestLessons.find(l => 
-                      ((targetLesson.groupId && l.groupId === targetLesson.groupId) || (st.id && l.studentId === st.id)) && 
-                      l.sessionNumber === i
-                    );
-                    const pastDate = matchedLesson?.date || calculateEstimatedPastDate(targetLesson.date, i, finalSessionNumber, grp?.scheduleDays);
-                    // R1-21: no matched lesson => the date is estimated, mark it so Finance never shows it as a real lesson date.
-                    const vLabel = formatPaymentLessonDateLabel(pastDate, i, bundleSize, !matchedLesson);
-                    updatedDates.push(vLabel);
-                  }
-                }
-                updatedDates.sort((a, b) => {
-                  const na = parseInt(a.match(/Session (\d+)\//)?.[1] || '0', 10);
-                  const nb = parseInt(b.match(/Session (\d+)\//)?.[1] || '0', 10);
-                  return na - nb;
-                });
-              }
-            } else {
-              if (!updatedDates.includes(formattedDateWithSession)) {
-                updatedDates.push(formattedDateWithSession);
-              }
-            }
-
-            // F-P2-11: accumulate — swap THIS lesson's previous share out
-            // for the new amount instead of replacing the cycle's collected
-            // total. A Finance-paid partial (e.g. 1200 of 2400) is never
-            // regressed by a later report save, and re-saving the same
-            // report is a no-op. The previous share counts only when this
-            // lesson is already inside the record; the status is derived
-            // from the amounts, never from the status the report asked for
-            // (F-P1-4). An exempted record is never re-billed here.
-            const prevEntry: any = targetLesson.studentPayments?.[st.id]
-              || (targetLesson.report?.studentPayments as any)?.[st.id];
-            const lessonAlreadyInRecord = (currentRec.lessonIds || []).includes(targetLesson.id)
-              || currentRec.lessonId === targetLesson.id;
-            const prevLessonContribution = lessonAlreadyInRecord
-              && (prevEntry?.paymentStatus === 'paid' || prevEntry?.status === 'paid')
-              ? (Number(prevEntry?.amountPaid ?? prevEntry?.amount ?? 0) || 0)
-              : 0;
-            const newLessonAmount = stPayChoice?.status === 'paid' && !(stPayChoice.amount > 0)
-              ? (bundlePrice / Math.max(1, bundleSize))
-              : stPayChoice?.amount !== undefined
-                ? stPayChoice.amount
-                : prevLessonContribution;
-            const recDue = currentRec.amountDue || bundlePrice;
-            const recDiscount = Number(currentRec.discountAmount || 0);
-            const curPaid = currentRec.status === 'exempted'
-              ? (currentRec.amountPaid || 0)
-              : applyLessonPaymentToRecord(currentRec.amountPaid || 0, prevLessonContribution, newLessonAmount);
-            const curStatus = currentRec.status === 'exempted'
-              ? currentRec.status
-              : derivePaymentRecordStatus(curPaid, recDue, recDiscount);
-
-            const updatedRecord: PaymentRecord = wrapMutation({
-              ...currentRec,
-              groupId: st.groupId || targetLesson.groupId || '',
-              groupName: grp?.name || targetLesson.groupName || 'Gruppe',
-              bundleSize: currentRec.bundleSize || bundleSize,
-              amountDue: recDue,
-              amountPaid: curPaid,
-              remainingBalance: computePaymentRemainingBalance(recDue, curPaid, recDiscount),
-              dueDate: targetLesson.date,
-              lessonIds: updatedIds,
-              lessonDates: updatedDates,
-              status: curStatus,
-              paidDate: curStatus === 'paid' ? today : currentRec.paidDate,
-              notes: `Paket (${updatedDates.length}/${currentRec.bundleSize || bundleSize} Lektionen)`
-            });
-
-            nextPayments[openCycleIndex] = updatedRecord;
-          } else if (alreadyBilledIndex >= 0) {
-            // GUARD (push 17): this lesson is already billed — update the
-            // existing record in place with the same accumulate math as the
-            // open branch (a plain re-save is a no-op: the lesson's previous
-            // share is swapped out for the same new amount). Never mint a
-            // second record for the same lesson. An exempted record is never
-            // re-billed: it is left untouched and no record is created.
-            const billedRec = nextPayments[alreadyBilledIndex];
-            if (billedRec.status !== 'exempted') {
-              const prevEntry: any = targetLesson.studentPayments?.[st.id]
-                || (targetLesson.report?.studentPayments as any)?.[st.id];
-              const prevLessonContribution = (prevEntry?.paymentStatus === 'paid' || prevEntry?.status === 'paid')
-                ? (Number(prevEntry?.amountPaid ?? prevEntry?.amount ?? 0) || 0)
-                : 0;
-              const newLessonAmount = stPayChoice?.status === 'paid' && !(stPayChoice.amount > 0)
-                ? (bundlePrice / Math.max(1, bundleSize))
-                : stPayChoice?.amount !== undefined
-                  ? stPayChoice.amount
-                  : prevLessonContribution;
-              const billedDue = billedRec.amountDue || bundlePrice;
-              const billedDiscount = Number(billedRec.discountAmount || 0);
-              const billedPaid = applyLessonPaymentToRecord(billedRec.amountPaid || 0, prevLessonContribution, newLessonAmount);
-              const billedStatus = derivePaymentRecordStatus(billedPaid, billedDue, billedDiscount);
-              const mergedIds = [...(billedRec.lessonIds || [])];
-              if (!mergedIds.includes(targetLesson.id)) mergedIds.push(targetLesson.id);
-              nextPayments[alreadyBilledIndex] = wrapMutation({
-                ...billedRec,
-                amountPaid: billedPaid,
-                remainingBalance: computePaymentRemainingBalance(billedDue, billedPaid, billedDiscount),
-                status: billedStatus,
-                lessonIds: mergedIds,
-                // Keep the original paid date: a re-save must not make the
-                // payment look freshly paid.
-                paidDate: billedStatus === 'paid' ? (billedRec.paidDate || today) : billedRec.paidDate
-              });
-            }
-          } else {
-            // Create a brand new payment cycle record for student.
-            // S8-3: the collected amount is the ENTRY's amount — a paid
-            // entry for one lesson must not settle the whole bundle, and
-            // a paid entry with 0 collected stays pending (0 never paid).
-            const initPaid = Math.max(0, Number(stPayChoice?.amount ?? (stPayChoice as any)?.amountPaid ?? 0) || 0);
-            
-            const initialIds = [targetLesson.id];
-            const initialDates: string[] = [];
-
-            if (virtualOffset > 0) {
-              for (let i = 1; i <= virtualOffset; i++) {
-                const matchedLesson = latestLessons.find(l => 
-                  ((targetLesson.groupId && l.groupId === targetLesson.groupId) || (st.id && l.studentId === st.id)) && 
-                  l.sessionNumber === i
-                );
-                const pastDate = matchedLesson?.date || calculateEstimatedPastDate(targetLesson.date, i, finalSessionNumber, grp?.scheduleDays);
-                // R1-21: no matched lesson => the date is estimated, mark it so Finance never shows it as a real lesson date.
-                const vLabel = formatPaymentLessonDateLabel(pastDate, i, bundleSize, !matchedLesson);
-                initialDates.push(vLabel);
-              }
-            }
-
-            if (reachedBundleSize) {
-              unbilledCompletedLessons.forEach(l => {
-                const lDate = l.date.split('-').length === 3 ? `${l.date.split('-')[2]}/${l.date.split('-')[1]}/${l.date.split('-')[0]}` : l.date;
-                const sess = l.id === targetLesson.id ? finalSessionNumber : (l.sessionNumber || 1);
-                const formattedLDate = `${lDate} (Session ${sess}/${bundleSize})`;
-                if (!initialIds.includes(l.id)) initialIds.push(l.id);
-                if (!initialDates.includes(formattedLDate)) {
-                  initialDates.push(formattedLDate);
-                }
-              });
-              if (!initialDates.includes(formattedDateWithSession)) {
-                initialDates.push(formattedDateWithSession);
-              }
-
-              if (initialDates.length < bundleSize) {
-                const existingNums = new Set<number>();
-                initialDates.forEach(d => {
-                  const m = d.match(/Session (\d+)\//);
-                  if (m) existingNums.add(parseInt(m[1], 10));
-                });
-                for (let i = 1; i <= bundleSize; i++) {
-                  if (!existingNums.has(i)) {
-                    const matchedLesson = latestLessons.find(l => 
-                      ((targetLesson.groupId && l.groupId === targetLesson.groupId) || (st.id && l.studentId === st.id)) && 
-                      l.sessionNumber === i
-                    );
-                    const pastDate = matchedLesson?.date || calculateEstimatedPastDate(targetLesson.date, i, finalSessionNumber, grp?.scheduleDays);
-                    // R1-21: no matched lesson => the date is estimated, mark it so Finance never shows it as a real lesson date.
-                    const vLabel = formatPaymentLessonDateLabel(pastDate, i, bundleSize, !matchedLesson);
-                    initialDates.push(vLabel);
-                  }
-                }
-                initialDates.sort((a, b) => {
-                  const na = parseInt(a.match(/Session (\d+)\//)?.[1] || '0', 10);
-                  const nb = parseInt(b.match(/Session (\d+)\//)?.[1] || '0', 10);
-                  return na - nb;
-                });
-              }
-            } else {
-              initialDates.push(formattedDateWithSession);
-            }
-
-            // Prorated amount if partially virtual
-            const pricePerSession = bundlePrice / bundleSize;
-            const actualCount = initialIds.length;
-            const adjustedAmountDue = reachedBundleSize ? bundlePrice : (virtualOffset > 0 ? Math.round(pricePerSession * actualCount) : bundlePrice);
-
-            const initStatus = stPayChoice?.status === 'exempted'
-              ? 'exempted'
-              : derivePaymentRecordStatus(initPaid, adjustedAmountDue, 0);
-            const newRecord: PaymentRecord = wrapMutation({
-              id: `pay_cycle_${st.id}_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
-              studentId: st.id,
-              studentName: st.name,
-              groupId: st.groupId || targetLesson.groupId || '',
-              groupName: grp?.name || targetLesson.groupName || 'Gruppe',
-              bundleSize: bundleSize,
-              amountDue: adjustedAmountDue,
-              amountPaid: initPaid,
-              remainingBalance: Math.max(0, adjustedAmountDue - initPaid),
-              dueDate: targetLesson.date,
-              paidDate: initStatus === 'paid' ? today : undefined,
-              status: initStatus,
-              lessonIds: initialIds,
-              lessonDates: initialDates,
-              paymentType: bundleSize > 1 ? 'package_bundle' : 'lesson_fee',
-              
-              notes: `Zahlungszyklus (${bundleSize}er Paket)`,
-              createdAt: new Date().toISOString()
-            });
-            nextPayments.unshift(newRecord);
-          }
-
-        });
-      }
-
-      return nextPayments;
-    };
-
-    // M27 (2026-12-06): the payment write is chained after the lesson
-    // write with one retry + a toast — the old fire-and-forget dropped
-    // the payment update whenever storage failed, leaving a saved report
-    // with no payment record. L-D3: chained after the VERIFIED lesson
-    // write, so payments are computed from the healed list.
-    verifiedLessonUpdatePromise.then(
-      () => {
-        updateFullPaymentsStorage(paymentUpdater)
-          .catch(() => updateFullPaymentsStorage(paymentUpdater))
-          .catch(() => triggerToast(_t('تعذّر حفظ بيانات الدفع — أعد فتح التقرير واحفظه مجدداً.', 'Could not save the payment data — reopen the report and save it again.', 'Die Zahlungsdaten konnten nicht gespeichert werden – bitte den Bericht erneut öffnen und speichern.')))
-          .then(() => autoSyncEngine.notifyMutation('payments', lessonId));
-      },
-      () => triggerToast(_t('تعذّر حفظ التقرير — حاول مجدداً.', 'Could not save the report — try again.', 'Der Bericht konnte nicht gespeichert werden – bitte erneut versuchen.'))
-    );
-
-    // Update students payment status in state
-    setStudents(prev => prev.map(s => {
-      if (s.deleted || s.status === 'archived') return s;
-      const isGroupMember = targetLesson.groupId && s.groupId === targetLesson.groupId;
-      const isIndividual = targetLesson.studentId ? s.id === targetLesson.studentId : (!!targetLesson.studentName && s.name === targetLesson.studentName);
-
-      if (isGroupMember || isIndividual) {
-        const stPayChoice = reportPaymentsForSave?.[s.id];
-        // If it's a group member, only set paid if this student specifically has paid in stPayChoice
-        const newStatus = isGroupMember
-          ? (stPayChoice?.status || 'pending')
-          : (stPayChoice?.status || report.paymentStatus || s.paymentStatus || 'pending');
-        return wrapMutation({
-          ...s,
-          paymentStatus: newStatus
-        } as Student);
-      }
-      return s;
-    }));
-
-    const isCycleEnd = (updatedTotalSessions > 1 && (finalSessionNumber >= updatedTotalSessions || finalSessionNumber % updatedTotalSessions === 0));
-    if (isCycleEnd) {
-      const packageTitle = targetLesson.groupName || targetLesson.studentName || targetLesson.title;
-      const notifMsg = `اكتملت دورة الحصص (السايكل): الحصة ${finalSessionNumber} من ${updatedTotalSessions} اكتملت لـ ${packageTitle}. السايكل اكتمل ومطلوب السداد.`;
-      
-      addAppNotification('⚠️ السايكل اكتملت ومستحق السداد', notifMsg, 'payment', { 
-        lessonId,
-        groupId: targetLesson.groupId,
-        studentId: targetLesson.studentId
-      });
-    }
-
-    if (selectedLesson && selectedLesson.id === lessonId) {
-      setSelectedLesson(prev => prev ? {
-        ...prev,
-        status: 'completed',
-        sessionNumber: finalSessionNumber,
-        totalSessionsInPackage: updatedTotalSessions,
-        paymentStatus: report.paymentStatus !== undefined ? report.paymentStatus : (prev.paymentStatus || 'pending'),
-        amountPaid: report.amountPaid !== undefined ? report.amountPaid : (prev.amountPaid ?? finalAmountPaid),
-        report
-      } : null);
-    }
-
-    if (activeLessonSession && activeLessonSession.lessonId === lessonId) {
-      const clearedAt = bumpSettingsTimestamp();
-      activeLessonSessionUpdatedAtRef.current = clearedAt;
-      storage.setItem('dl_active_lesson_session_updated_at', clearedAt);
-      setActiveLessonSession(null);
-      clearActiveLessonNotification();
-      storage.removeItem('dl_active_lesson_session');
-      bumpSyncRevision();
-    }
-
-    // Lesson completed: fetch Grain recordings in the background so the
-    // recording (and its title options) are already there when the teacher
-    // opens the report — no manual Grain sync needed.
-    triggerBackgroundGrainFetch();
-
-    // Lesson saved: the parent portal snapshot is republished from here
-    // (2026-11-30 P0 — snapshots publish ONLY on lesson save / cancel, no
-    // periodic pass). Debounced ~5s inside the publisher hook.
-    requestPortalRepublish();
-
-    /* confetti removed */
-    // OLD-17: memoized so the provider value holds its identity across
-    // renders that do not touch this function's inputs.
-  }, [
+  const saveLessonReport = useCallback((...args: any[]) => (saveLessonReportImpl as any)(ctx, ...args), [[
     activeLessonSession,
     activeLessonSessionUpdatedAtRef,
     addAppNotification,
@@ -7856,263 +2069,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     updateFullLessonsStorage,
     updateFullPaymentsStorage,
     wrapMutation
-  ]);
+  ]]);
 
-  // F-P1-5: reverse the income transaction(s) linked to a payment record.
-  // Consumes `amountToReverse` from the linked transactions, newest first:
-  // a transaction fully covered by the reversal is soft-deleted (so the
-  // account balance is recomputed without it by deleteFinanceTransaction),
-  // a partly-covered one is shrunk by the rest. Any amount with no linked
-  // transaction simply has no money to reverse here — e.g. cash that entered
-  // through a multi-record FIFO advance whose transaction is linked to
-  // another record; that case is reported, not guessed at.
-  // OLD-17: memoized — recordPayment, cancelLesson and
-  // updateLessonPaymentStatus list it in their useCallback deps.
-  const reverseRecordIncomeTransactions = useCallback((paymentRecordId: string, amountToReverse: number, extraRelatedId?: string) => {
-    const linked = (financeTransactions || []).filter(tx =>
-      !tx.deleted && tx.type === 'income' &&
-      (tx.relatedPaymentId === paymentRecordId || (extraRelatedId !== undefined && tx.relatedPaymentId === extraRelatedId))
-    );
-    const actions = planIncomeReversal(linked.map(tx => ({ id: tx.id, amount: tx.amount })), amountToReverse);
-    actions.forEach(a => {
-      if (a.action === 'delete') {
-        deleteFinanceTransaction(a.id);
-      } else if (a.action === 'update' && typeof a.amount === 'number') {
-        updateFinanceTransaction(a.id, { amount: a.amount });
-      }
-    });
-  }, [deleteFinanceTransaction, financeTransactions, updateFinanceTransaction]);
+  ctx.saveLessonReport = saveLessonReport;
 
-  const cancelLesson = useCallback((lessonId: string, notes?: string, lessonSnapshot?: Lesson) => {
-    syncEventQueue.enqueue('session_cancelled', { lessonId, notes, timestamp: Date.now() });
+  const reverseRecordIncomeTransactions = useCallback((...args: any[]) => (reverseRecordIncomeTransactionsImpl as any)(ctx, ...args), [[deleteFinanceTransaction, financeTransactions, updateFinanceTransaction]]);
 
-    // F-P1-5(c): snapshot the lesson BEFORE it is sealed as cancelled, so
-    // its paid share can be reversed from the payment records and Finance
-    // below. (The lesson updater itself runs async in the storage queue.)
-    const cancelTarget = (fullLessonsRef.current || []).find(l => l.id === lessonId)
-      || lessons.find(l => l.id === lessonId)
-      || (selectedLesson?.id === lessonId ? selectedLesson : null)
-      // Outside quick-cancel (2026-12-08): Home can show a PROJECTED
-      // lesson that has no stored row yet and is not selected. Without
-      // the shown snapshot this cancel silently no-opped (updater found
-      // nothing and had no twin to prepend), while cancelling from
-      // inside the modal worked via selectedLesson.
-      || (lessonSnapshot?.id === lessonId ? lessonSnapshot : null);
-    // Per payment record containing this lesson: how much of the record's
-    // collected money belongs to this lesson, and whether the record covers
-    // only this lesson (then the debt dies with it).
-    const cancelPaymentReversals: { recordId: string; contribution: number; singleLesson: boolean; lessonFee: number }[] = [];
-    if (cancelTarget) {
-      const cancelPaymentSources = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) ? fullPaymentsRef.current : payments;
-      cancelPaymentSources.forEach(p => {
-        if (!p || p.deleted) return;
-        if (!(p.lessonId === lessonId || (p.lessonIds && p.lessonIds.includes(lessonId)))) return;
-        const ids = [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])].filter(Boolean);
-        const uniqueRealIds = [...new Set(ids)].filter(id => id && !id.startsWith('virtual_'));
-        const singleLesson = uniqueRealIds.length <= 1;
-        const entry: any = p.studentId
-          ? (cancelTarget.studentPayments?.[p.studentId] || (cancelTarget.report?.studentPayments as any)?.[p.studentId])
-          : undefined;
-        const entryPaid = entry?.paymentStatus === 'paid' || entry?.status === 'paid';
-        const entryAmount = Number(entry?.amountPaid ?? entry?.amount ?? 0) || 0;
-        const lessonFee = Number(entry?.amountDue ?? cancelTarget.amountDue ?? 0) || 0;
-        let contribution = 0;
-        if (singleLesson) {
-          // The record IS this lesson's money, whatever the lesson state
-          // says (e.g. it was marked paid from Finance without touching
-          // the lesson). The whole collected amount is reversed.
-          contribution = Number(p.amountPaid) || 0;
-        } else if (entryPaid) {
-          contribution = entryAmount;
-        } else if (!cancelTarget.groupId && cancelTarget.paymentStatus === 'paid') {
-          contribution = Number(cancelTarget.amountPaid) || 0;
-        }
-        // Otherwise the lesson's share cannot be attributed from the
-        // lesson state (e.g. paid via a multi-record FIFO advance) — the
-        // record is left untouched rather than guessed at.
-        cancelPaymentReversals.push({ recordId: p.id, contribution, singleLesson, lessonFee });
-      });
-    }
+  ctx.reverseRecordIncomeTransactions = reverseRecordIncomeTransactions;
 
-    const updater = (allLessons: Lesson[]): Lesson[] => {
-      let found = false;
-      const target = allLessons.find(l => l.id === lessonId)
-        || (selectedLesson?.id === lessonId ? selectedLesson : null)
-        || (lessonSnapshot?.id === lessonId ? lessonSnapshot : null);
-      const targetGroupId = target?.groupId;
-      const targetStudentId = target?.studentId;
-      const targetStudentName = target?.studentName;
-
-      const updated = allLessons.map(l => {
-        if (l.id === lessonId) {
-          found = true;
-          const existingNotes = l.report?.teacherNotes || l.quickNotes || '';
-          const combinedNotes = notes 
-            ? (existingNotes ? `${existingNotes} | Absage-Notiz: ${notes}` : `Absage-Notiz: ${notes}`) 
-            : existingNotes;
-
-          const mutated = wrapMutation({
-            ...l,
-            status: 'cancelled' as LessonStatus,
-            isAutoGenerated: false,
-            paymentStatus: 'pending' as PaymentStatus,
-            report: l.report ? {
-              ...l.report,
-              // F-P2-8: a cancelled lesson contributes nothing — strip
-              // grades, per-student performance, homework, attendance and
-              // per-student payment entries from the kept report.
-              ...CANCELLED_LESSON_REPORT_STRIP,
-              teacherNotes: combinedNotes,
-              savedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            } : {
-              homeworkStatus: 'not_completed' as HomeworkStatus,
-              paymentStatus: 'pending',
-              teacherNotes: combinedNotes || 'Lektion abgesagt',
-              savedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            }
-          } as Lesson);
-          return stampFieldTimestamps(l, mutated);
-        }
-        return l;
-      });
-
-      if (!found && target) {
-        const combinedNotes = notes ? `Absage-Notiz: ${notes}` : 'Lektion abgesagt';
-        const cancelledBase: Lesson = stampFieldTimestamps(
-          target,
-          wrapMutation({
-            ...target,
-            status: 'cancelled' as LessonStatus,
-            isAutoGenerated: false,
-            paymentStatus: 'pending' as PaymentStatus,
-            report: {
-              homeworkStatus: 'not_completed' as HomeworkStatus,
-              paymentStatus: 'pending',
-              teacherNotes: combinedNotes,
-              savedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            }
-          } as Lesson)
-        );
-        updated.unshift(cancelledBase);
-      }
-
-      // Re-sequence scheduled lessons after the cancelled lesson in the group or student so session numbering stays continuous
-      const grp = groups.find(g => (targetGroupId && g.id === targetGroupId) || (target?.groupName && g.name === target?.groupName));
-      const st = students.find(s => (targetStudentId && s.id === targetStudentId) || (targetStudentName && s.name === targetStudentName));
-      const cancelledPivot = updated.find(l => l.id === lessonId) || (target ? { ...target, status: 'cancelled' as LessonStatus } : null);
-
-      return resequenceScheduledLessonsAfterChange(updated, cancelledPivot, {
-        group: grp,
-        student: st,
-        students,
-        wrapMutation
-      });
-    };
-
-    // M27 (2026-12-06): the payment reversal is chained after the lesson
-    // write with one retry + a toast — the old fire-and-forget dropped the
-    // reversal whenever storage failed, leaving a cancelled lesson's money
-    // in Finance. The reversal updater is idempotent: a record that no
-    // longer contains the lesson is skipped, so a retry after a partial
-    // failure cannot subtract the share twice. The Finance reversal runs
-    // at most once per cancel (guarded by cancelFinanceReversed).
-    let cancelFinanceReversed = false;
-    // DIAG-FLIP (temporary): was the lesson stored, or is this a projected
-    // lesson cancelled via the !found twin-prepend branch?
-    const cancelWasFound = (fullLessonsRef.current || []).some(l => l.id === lessonId) || lessons.some(l => l.id === lessonId);
-    diagFlipLog(`CANCEL id=${diagFlipShortId(lessonId)} target=${cancelTarget ? 'present' : 'absent'} found=${cancelWasFound} twin=${!cancelWasFound && !!cancelTarget}`);
-    const runCancelPaymentReversals = () => {
-      if (cancelPaymentReversals.length === 0) return Promise.resolve();
-      const cancelledDateIso = cancelTarget?.date ? normalizeDateToISO(cancelTarget.date) : '';
-      return updateFullPaymentsStorage(prev => prev.map(p => {
-        const plan = cancelPaymentReversals.find(r => r.recordId === p.id);
-        if (!plan || p.deleted) return p;
-        if (p.lessonId !== lessonId && !(p.lessonIds && p.lessonIds.includes(lessonId))) return p;
-        const remainingIds = (p.lessonIds || []).filter(id => id !== lessonId);
-        const lessonIdGone = p.lessonId === lessonId || !p.lessonId;
-        if (plan.singleLesson || (remainingIds.length === 0 && lessonIdGone)) {
-          return wrapDeletion(p);
-        }
-        const nextPaid = removeLessonPaymentFromRecord(p.amountPaid || 0, plan.contribution);
-        const nextDue = Math.max(0, round2((Number(p.amountDue) || 0) - plan.lessonFee));
-        const discount = Number(p.discountAmount || 0);
-        const remainingDates = (p.lessonDates || []).filter(d => {
-          if (!cancelledDateIso) return true;
-          const m = d?.match(/(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
-          return !(m && normalizeDateToISO(m[1]) === cancelledDateIso);
-        });
-        return wrapMutation({
-          ...p,
-          amountDue: nextDue,
-          amountPaid: nextPaid,
-          remainingBalance: computePaymentRemainingBalance(nextDue, nextPaid, discount),
-          status: derivePaymentRecordStatus(nextPaid, nextDue, discount),
-          lessonId: lessonIdGone ? (remainingIds[0] || undefined) : p.lessonId,
-          lessonIds: remainingIds,
-          lessonDates: remainingDates,
-          paidDate: nextPaid > 0 ? p.paidDate : undefined
-        } as PaymentRecord);
-      })).then(() => {
-        if (!cancelFinanceReversed) {
-          cancelFinanceReversed = true;
-          cancelPaymentReversals.forEach(r => {
-            if (r.contribution > 0) reverseRecordIncomeTransactions(r.recordId, r.contribution);
-          });
-        }
-        autoSyncEngine.notifyMutation('payments', lessonId);
-      });
-    };
-    updateFullLessonsStorage(updater, 'cancelLesson').then(
-      () => {
-        // DIAG-FLIP (temporary): did the cancel stick right after the write?
-        const afterCancel = (fullLessonsRef.current || []).find(l => l.id === lessonId);
-        diagFlipLog(`CANCEL-DONE id=${diagFlipShortId(lessonId)} status=${afterCancel ? afterCancel.status : 'MISSING'}`);
-        return runCancelPaymentReversals()
-          .catch(() => runCancelPaymentReversals())
-          .catch(() => triggerToast(_t('تعذّر إلغاء بيانات الدفع للحصة — أعد المحاولة.', 'Could not reverse the payment data for this lesson — try again.', 'Die Zahlungsdaten für diese Lektion konnten nicht storniert werden – bitte erneut versuchen.')));
-      },
-      () => triggerToast(_t('تعذّر إلغاء الحصة — حاول مجدداً.', 'Could not cancel the lesson — try again.', 'Die Lektion konnte nicht abgesagt werden – bitte erneut versuchen.'))
-    );
-
-    if (selectedLesson && selectedLesson.id === lessonId) {
-      setSelectedLesson(prev => prev ? {
-        ...prev,
-        status: 'cancelled',
-        report: prev.report ? {
-          ...prev.report,
-          // F-P2-8: same strip as the storage updater above.
-          ...CANCELLED_LESSON_REPORT_STRIP,
-          teacherNotes: notes ? (prev.report.teacherNotes ? `${prev.report.teacherNotes} | Absage-Notiz: ${notes}` : `Absage-Notiz: ${notes}`) : prev.report.teacherNotes
-        } : {
-          homeworkStatus: 'not_completed',
-          paymentStatus: 'pending',
-          teacherNotes: notes ? `Absage-Notiz: ${notes}` : 'Lektion abgesagt',
-          savedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        }
-      } : null);
-      closeLessonControl();
-    }
-
-    if (activeLessonSession && activeLessonSession.lessonId === lessonId) {
-      const clearedAt = bumpSettingsTimestamp();
-      activeLessonSessionUpdatedAtRef.current = clearedAt;
-      storage.setItem('dl_active_lesson_session_updated_at', clearedAt);
-      setActiveLessonSession(null);
-      clearActiveLessonNotification();
-      storage.removeItem('dl_active_lesson_session');
-      bumpSyncRevision();
-    }
-
-    storage.removeItem(`dl_draft_report_${lessonId}`);
-    autoSyncEngine.notifyMutation('lessons', lessonId);
-
-    // Lesson cancelled: republish the portal snapshot from here (2026-11-30
-    // P0 — snapshots publish ONLY on lesson save / cancel). A cancelled
-    // lesson changes attendance counts and the next-lesson slot.
-    requestPortalRepublish();
-    // OLD-17: memoized so the provider value holds its identity across
-    // renders that do not touch this function's inputs.
-  }, [
+  const cancelLesson = useCallback((...args: any[]) => (cancelLessonImpl as any)(ctx, ...args), [[
     activeLessonSession,
     activeLessonSessionUpdatedAtRef,
     bumpSettingsTimestamp,
@@ -8133,768 +2098,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     updateFullPaymentsStorage,
     wrapDeletion,
     wrapMutation
-  ]);
+  ]]);
 
-  const generateGroupScheduleLessons = useCallback((groupId: string, days: string[], defaultTime: string, numWeeks: number = 52, customDayTimes?: Record<string, string>, groupOverride?: Group) => {
-    const targetGroup = groupOverride || groups.find(g => g.id === groupId && !g.deleted);
-    if (!targetGroup) return;
+  ctx.cancelLesson = cancelLesson;
 
-    const effectiveGroup: Group = {
-      ...targetGroup,
-      scheduleDays: days && days.length > 0 ? days : targetGroup.scheduleDays,
-      scheduleTime: defaultTime || targetGroup.scheduleTime,
-      scheduleDayTimes: customDayTimes || targetGroup.scheduleDayTimes,
-    };
+  const generateGroupScheduleLessons = useCallback((...args: any[]) => (generateGroupScheduleLessonsImpl as any)(ctx, ...args), [[groups, lessons, profile, students, updateFullLessonsStorage, wrapDeletion, wrapMutation]]);
 
-    const slots = getGroupScheduleSlots(effectiveGroup);
-    if (slots.length === 0) return;
+  ctx.generateGroupScheduleLessons = generateGroupScheduleLessons;
 
-    const newLessons: Lesson[] = [];
-    const today = new Date();
+  const recordPayment = useCallback((...args: any[]) => (recordPaymentImpl as any)(ctx, ...args), [[addFinanceTransaction, financeAccounts, lessons, reverseRecordIncomeTransactions, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]]);
 
-    const activeLessons = lessons.filter(l => !l.deleted && l.status !== 'cancelled');
-    const existingSlotSet = buildLessonSlotSet(activeLessons);
-    // M21 (2026-12-06): the session-number anchor is the LATEST lesson's
-    // sessionNumber, not the COUNT of lessons. Counting drifted whenever
-    // lessons were deleted or the cycle restarted: e.g. a group on session
-    // 3 of 4 with only 1 surviving lesson would restart numbering at 2
-    // instead of continuing at 4. With no lessons yet, the anchor is
-    // startingSessionNumber − 1.
-    const groupLessonsSorted = activeLessons
-      .filter(l => l.groupId === groupId)
-      .sort((a, b) => {
-        const dateCmp = (normalizeDateToISO(a.date) || '').localeCompare(normalizeDateToISO(b.date) || '');
-        if (dateCmp !== 0) return dateCmp;
-        const timeCmp = (normalizeTime(a.time) || '').localeCompare(normalizeTime(b.time) || '');
-        if (timeCmp !== 0) return timeCmp;
-        return (a.sessionNumber || 0) - (b.sessionNumber || 0);
-      });
-    const latestGroupLesson = groupLessonsSorted[groupLessonsSorted.length - 1];
-    const sessionSequenceAnchor = latestGroupLesson
-      ? (latestGroupLesson.sessionNumber || 0)
-      : ((targetGroup.startingSessionNumber || 1) - 1);
-    const isPerLesson = isGroupPerLesson(targetGroup);
-    const perSessionPrice = isPerLesson && targetGroup.pricePerSession
-      ? targetGroup.pricePerSession
-      : Math.round((targetGroup.monthlyPackagePrice || 0) / (targetGroup.sessionCount || 4));
+  ctx.recordPayment = recordPayment;
 
-    const checkOverlap = (l1: { date: string; time: string; durationMinutes: number }, l2: { date: string; time: string; durationMinutes: number }) => {
-      if (l1.date !== l2.date) return false;
-      const getMinutes = (timeStr: string) => {
-        const [h, m] = (timeStr || "00:00").split(':').map(Number);
-        return (h || 0) * 60 + (m || 0);
-      };
-      const start1 = getMinutes(l1.time);
-      const end1 = start1 + (l1.durationMinutes || 60);
-      const start2 = getMinutes(l2.time);
-      const end2 = start2 + (l2.durationMinutes || 60);
-      return start1 < end2 && start2 < end1;
-    };
+  const addPaymentRecord = useCallback((...args: any[]) => (addPaymentRecordImpl as any)(ctx, ...args), [[updateFullPaymentsStorage, wrapMutation]]);
 
-    for (let dayOffset = 0; dayOffset < numWeeks * 7; dayOffset++) {
-      const d = new Date();
-      d.setDate(today.getDate() + dayOffset);
-      const dayNum = d.getDay();
+  ctx.addPaymentRecord = addPaymentRecord;
 
-      const matchingSlots = slots.filter(s => getDayNumber(s.day) === dayNum);
-
-      for (const matchingSlot of matchingSlots) {
-        // Alternating week check (Week A vs Week B)
-        if (!isDateMatchingGroupRecurrence(targetGroup.scheduleRecurrence, d)) {
-          continue;
-        }
-
-        const dateStr = formatLocalDate(d);
-        const sessionTime = matchingSlot.time || defaultTime || '17:00';
-        const slotKey = makeLessonSlotKey(groupId, dateStr, sessionTime);
-
-        if (!existingSlotSet.has(slotKey)) {
-          const dummyLesson = { 
-            id: 'dummy', 
-            date: dateStr, 
-            time: sessionTime, 
-            durationMinutes: targetGroup.lessonDurationMinutes || 60,
-            groupId: targetGroup.id,
-            scheduleRecurrence: targetGroup.scheduleRecurrence || 'weekly'
-          };
-          
-          // Conflict check against other distinct groups
-          const hasConflict = activeLessons.some(l => 
-            l.groupId !== groupId && 
-            checkOverlap(dummyLesson, l)
-          ) || newLessons.some(l => checkOverlap(dummyLesson, l));
-          
-          if (!hasConflict) {
-            existingSlotSet.add(slotKey);
-            newLessons.push(wrapMutation({
-              id: `l_auto_${targetGroup.id}_${dateStr}_${sessionTime.replace(':', '')}`,
-              isAutoGenerated: true,
-              groupId: targetGroup.id,
-              groupName: targetGroup.name,
-              title: `${targetGroup.name} Lektion`,
-              date: dateStr,
-              time: sessionTime,
-              durationMinutes: targetGroup.lessonDurationMinutes || 60,
-              type: targetGroup.type,
-              grade: targetGroup.grade,
-              sessionNumber: isPerLesson ? 1 : ((((sessionSequenceAnchor + newLessons.length) % (targetGroup.sessionCount || 4)) + 1)),
-              totalSessionsInPackage: isPerLesson ? 1 : (targetGroup.sessionCount || 4),
-              status: 'scheduled',
-              paymentStatus: targetGroup.type === 'offline' ? undefined : 'pending',
-              amountDue: perSessionPrice,
-              amountPaid: 0,
-              meetingLink: targetGroup.type === 'online'
-                ? resolveActiveMeetingLinkForLesson({
-                    group: targetGroup,
-                    lesson: { groupId: targetGroup.id, date: dateStr, time: sessionTime },
-                    groupWeeklySessions: groupWeeklySessionsRef.current,
-                    defaultZoomLink: profile.defaultZoomLink
-                  })
-                : undefined,
-              locationAddress: targetGroup.type === 'offline' ? (targetGroup.address || 'Cairo Center') : undefined,
-              scheduleRecurrence: targetGroup.scheduleRecurrence || 'weekly',
-              biweeklyWeek: getAlternatingWeek(d)
-            } as Lesson));
-          }
-        }
-      }
-    }
-
-    const todayIso = formatLocalDate();
-    return updateFullLessonsStorage(prev => {
-      // Soft-delete stale future scheduled lessons of this group that don't match the new alternating week recurrence
-      let cleanedPrev = prev;
-      if (targetGroup.scheduleRecurrence && targetGroup.scheduleRecurrence !== 'weekly') {
-        cleanedPrev = prev.map(l => {
-          if (l.groupId !== groupId) return l;
-          if (l.deleted || l.status !== 'scheduled' || l.date < todayIso) return l;
-          if (l.report?.attendanceStatus || l.report?.teacherNotes || (l.amountPaid && l.amountPaid > 0)) return l;
-          if (!isDateMatchingGroupRecurrence(targetGroup.scheduleRecurrence, l.date)) {
-            return wrapDeletion(l);
-          }
-          return l;
-        });
-      }
-
-      if (newLessons.length === 0) {
-        return cleanedPrev;
-      }
-
-      const existingIds = new Set(cleanedPrev.map(l => l.id));
-      const prevSlotSet = buildLessonSlotSet(cleanedPrev);
-      const deduplicated = newLessons.filter(
-        nl => !existingIds.has(nl.id) && !prevSlotSet.has(makeLessonSlotKey(nl.groupId || '', nl.date, nl.time))
-      );
-      const combined = deduplicated.length > 0 ? [...cleanedPrev, ...deduplicated] : cleanedPrev;
-      return resequenceScheduledLessonsAfterChange(combined, { groupId: targetGroup.id }, {
-        group: targetGroup,
-        students,
-        wrapMutation
-      });
-    });
-  }, [groups, lessons, profile, students, updateFullLessonsStorage, wrapDeletion, wrapMutation]);
-
-  // Payments
-  // F-P2-12: this path has no UI caller today, but it must be correct if
-  // ever called: the collected amount is clamped at zero, a refund that
-  // drops the record out of 'paid' un-marks its lessons, and the refunded
-  // money is reversed out of Finance (linked income transactions are
-  // deleted/shrunk, F-P1-5) instead of staying as income. The lesson and
-  // reversal steps run after the storage write resolves — the updater runs
-  // async in the storage queue, so reading coveredLessonIds synchronously
-  // here would always see an empty list.
-  const recordPayment = useCallback((
-    paymentId: string,
-    paidAmount: number,
-    method: 'cash' | 'vodafone_cash' | 'bank_transfer' | 'instapay' | 'paypal',
-    notes?: string,
-    discountAmount: number = 0,
-    advanceAmount: number = 0,
-    refundAmount: number = 0,
-    accountId?: string
-  ) => {
-    const today = formatLocalDate();
-    // M22 (2026-12-06): no explicit account → the DEFAULT cash account,
-    // never the first account in the list.
-    const targetAccountId = resolveFinanceAccountId(accountId, financeAccounts);
-    let coveredLessonIds: string[] = [];
-    let refundUnmarksLessonIds: string[] = [];
-    let refundedAmount = 0;
-    let refundRemainingPaid = 0;
-
-    // N31 (third-pass 2026-12-07): the income transaction is minted only
-    // AFTER the payment write resolves (see paymentsPromise.then below).
-    // Minting it inside the updater left orphan income in Finance when
-    // the durable payment write failed.
-    let pendingIncomeTx: { amount: number; accountId: string; note: string; relatedStudentId: string; relatedPaymentId: string } | null = null;
-    let linkStudentId = '';
-    // P14 (fifth-pass 2026-12-07, N2 residual): the record totals for the
-    // lessons this payment settles in full, so the .then lesson-marking
-    // can write per-student entries (not just top-level paid flags).
-    let coveredLessonPayment: { studentId: string; studentName: string; amountPaid: number; amountDue: number } | null = null;
-
-    const paymentsPromise = updateFullPaymentsStorage(prev => {
-      const mapped = prev.map(p => {
-      if (p.id === paymentId) {
-        linkStudentId = p.studentId;
-        // F-P2-12: clamp at zero — a refund larger than the collected
-        // amount must never drive amountPaid negative.
-        const newPaid = Math.max(0, (p.amountPaid || 0) + paidAmount + advanceAmount - refundAmount);
-        const totalDiscount = (p.discountAmount || 0) + discountAmount;
-        const netDue = Math.max(0, p.amountDue - totalDiscount);
-        const rem = Math.max(0, netDue - newPaid);
-        // M23 (2026-12-06): 'paid' requires money to have moved (or a
-        // discount that settles the whole due). The old `rem === 0` alone
-        // flipped a 0-due record to paid on a 0-amount call.
-        const newStatus: PaymentStatus = rem === 0 && (newPaid > 0 || totalDiscount > 0) ? 'paid' : newPaid > 0 ? 'partial' : 'pending';
-        const wasPaid = p.status === 'paid';
-
-        const recordLessonIds: string[] = [];
-        if (p.lessonId && !p.lessonId.startsWith('virtual_')) recordLessonIds.push(p.lessonId);
-        if (p.lessonIds && Array.isArray(p.lessonIds)) {
-          p.lessonIds.forEach(id => {
-            if (id && !id.startsWith('virtual_')) recordLessonIds.push(id);
-          });
-        }
-
-        if (newStatus === 'paid') {
-          coveredLessonIds = recordLessonIds;
-          coveredLessonPayment = { studentId: p.studentId, studentName: p.studentName, amountPaid: newPaid, amountDue: p.amountDue };
-        } else if (refundAmount > 0 && wasPaid) {
-          // F-P2-12: a refund that drops the record out of 'paid' must
-          // un-mark its lessons — they are no longer paid.
-          refundUnmarksLessonIds = recordLessonIds;
-          refundedAmount = refundAmount;
-          refundRemainingPaid = newPaid;
-        }
-
-        // Auto-create transaction in Finance — staged here, minted only
-        // once the payment write has persisted (N31, see .then below).
-        if (paidAmount > 0) {
-          pendingIncomeTx = {
-            amount: paidAmount,
-            accountId: targetAccountId,
-            note: `سداد اشتراك: ${p.studentName} (${p.groupName})` + (notes ? ` - ${notes}` : ''),
-            relatedStudentId: p.studentId,
-            relatedPaymentId: p.id
-          };
-        }
-
-        return wrapMutation({
-          ...p,
-          amountPaid: newPaid,
-          discountAmount: totalDiscount,
-          advanceAmount: (p.advanceAmount || 0) + advanceAmount,
-          refundAmount: (p.refundAmount || 0) + refundAmount,
-          remainingBalance: rem,
-          status: newStatus,
-          paidDate: newStatus === 'paid' ? today : (newPaid > 0 ? p.paidDate : undefined),
-          financeAccountId: targetAccountId,
-          notes: notes ? (p.notes ? `${p.notes} • ${notes}` : notes) : p.notes
-        } as PaymentRecord);
-      }
-      return p;
-    });
-      // N11 (third-pass 2026-12-07): lessons settled in full by this
-      // payment consume any advance credit that had waived them, so the
-      // same credit cannot re-apply to later lessons.
-      if (coveredLessonIds.length > 0 && linkStudentId) {
-        const lessonSource = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
-        return linkPaidLessonsToAdvanceCredit(mapped, linkStudentId, coveredLessonIds, lessonSource, wrapMutation);
-      }
-      return mapped;
-    });
-
-    paymentsPromise.then(() => {
-      if (pendingIncomeTx) {
-        const tx = pendingIncomeTx;
-        addFinanceTransaction({
-          type: 'income',
-          amount: tx.amount,
-          accountId: tx.accountId,
-          categoryId: 'cat_student_fees',
-          date: today,
-          note: tx.note,
-          relatedStudentId: tx.relatedStudentId,
-          relatedPaymentId: tx.relatedPaymentId
-        });
-      }
-      if (coveredLessonIds.length > 0) {
-        const idsSet = new Set(coveredLessonIds);
-        // P14 (fifth-pass 2026-12-07, N2 residual): write the per-student
-        // entries too, not just the top-level paid flags — the
-        // markCyclePaymentPaid accumulator reads ONLY these entries, so
-        // a lesson marked paid here without one was later re-stamped
-        // with just the second instalment's share, and a cancel/un-pay
-        // reversed too little. Shares follow the record's lesson order
-        // (lessonId first, then lessonIds).
-        const paidShares = coveredLessonPayment
-          ? splitPaymentAcrossLessons(coveredLessonPayment.amountPaid, coveredLessonIds.length)
-          : [];
-        const dueShares = coveredLessonPayment
-          ? splitPaymentAcrossLessons(coveredLessonPayment.amountDue, coveredLessonIds.length)
-          : [];
-        updateFullLessonsStorage(allLessons => allLessons.map(l => {
-          if (idsSet.has(l.id)) {
-            const shareIdx = coveredLessonIds.indexOf(l.id);
-            const entry = coveredLessonPayment ? {
-              studentId: coveredLessonPayment.studentId,
-              studentName: coveredLessonPayment.studentName,
-              paymentStatus: 'paid' as PaymentStatus,
-              amountPaid: paidShares[shareIdx] ?? paidShares[paidShares.length - 1] ?? 0,
-              amountDue: dueShares[shareIdx] ?? dueShares[dueShares.length - 1] ?? 0
-            } : undefined;
-            return wrapMutation({
-              ...l,
-              paymentStatus: 'paid',
-              // F-P2-10: never invent a 200 EGP amountPaid.
-              amountPaid: l.amountPaid || l.amountDue || 0,
-              studentPayments: entry
-                ? { ...(l.studentPayments || {}), [entry.studentId]: entry }
-                : l.studentPayments,
-              report: l.report ? {
-                ...l.report,
-                paymentStatus: 'paid',
-                amountPaid: l.report.amountPaid || l.amountPaid || l.amountDue || 0,
-                studentPayments: entry
-                  ? { ...(l.report.studentPayments || {}), [entry.studentId]: entry }
-                  : l.report.studentPayments
-              } : undefined
-            } as Lesson);
-          }
-          return l;
-        }));
-      }
-      if (refundUnmarksLessonIds.length > 0) {
-        const idsSet = new Set(refundUnmarksLessonIds);
-        updateFullLessonsStorage(allLessons => {
-          // N9-F6: clear the refunded student's per-student entries too —
-          // the old top-level-only flip left isLessonEffectivelyPaidForStudent
-          // true, so the refunded debt stayed invisible in due cycles,
-          // dispatch reminders and the standalone-record loop. The helper
-          // recomputes each lesson from the entries that remain (another
-          // student's paid entry keeps the lesson 'partial', not 'pending').
-          const cleared = removeStudentPaymentFromLessons(allLessons, {
-            studentId: linkStudentId,
-            lessonIds: refundUnmarksLessonIds,
-            lessonDates: []
-          });
-          return cleared.map((l, i) => {
-            if (!idsSet.has(l.id)) return l;
-            if (cleared[i] !== allLessons[i]) return wrapMutation(cleared[i]);
-            // No settled entry existed (legacy top-level-only paid flag) —
-            // fall back to the old top-level flip so the refund still shows.
-            return wrapMutation({
-              ...l,
-              paymentStatus: 'pending',
-              // Fully refunded: nothing was collected for this lesson.
-              // Partially refunded: the remaining collected amount lives
-              // on the record — attributing it per lesson would be a guess.
-              amountPaid: refundRemainingPaid === 0 ? 0 : (l.amountPaid || 0),
-              report: l.report ? {
-                ...l.report,
-                paymentStatus: 'pending',
-                amountPaid: refundRemainingPaid === 0 ? 0 : (l.report.amountPaid || l.amountPaid || 0)
-              } : undefined
-            } as Lesson);
-          });
-        });
-      }
-      if (refundedAmount > 0) {
-        // F-P2-12: reverse the refunded money out of Finance — the linked
-        // income transaction(s) are deleted/shrunk, so the account balance
-        // no longer counts money that was given back.
-        reverseRecordIncomeTransactions(paymentId, refundedAmount);
-      }
-    }).catch(() => {
-      // The storage write itself already logs the failure; the lesson and
-      // reversal steps simply do not run when the refund never landed.
-    });
-
-    /* confetti removed */
-  }, [addFinanceTransaction, financeAccounts, lessons, reverseRecordIncomeTransactions, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
-
-  const addPaymentRecord = useCallback((record: Omit<PaymentRecord, 'id'>) => {
-    const rem = Math.max(0, (record.amountDue || 0) - (record.amountPaid || 0) - (record.discountAmount || 0));
-    const newRecord: PaymentRecord = wrapMutation({
-      ...record,
-      id: `p_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
-      remainingBalance: rem,
-      createdAt: new Date().toISOString()
-    } as PaymentRecord);
-    updateFullPaymentsStorage(prev => [newRecord, ...prev]);
-  }, [updateFullPaymentsStorage, wrapMutation]);
-
-  const markCyclePaymentPaid = useCallback((data: {
-    studentId: string;
-    studentName: string;
-    groupId: string;
-    groupName: string;
-    amountDue: number;
-    amountPaid: number;
-    lessonDates: string[];
-    lessonIds: string[];
-    existingPaymentRecordId?: string;
-    notes?: string;
-    accountId?: string;
-  }): Promise<{ ok: boolean; error?: unknown }> => {
-    // P2-3 (re-review 2026-12-01): a cycle with no amount due is "no
-    // price", never "0 due" — it must never be markable as paid. (Due
-    // cycles exclude zero cycles, so this is defence in depth; the
-    // prorate modal passes a teacher-typed amount that could still be 0.)
-    if ((data.amountDue ?? 0) <= 0 && (data.amountPaid ?? 0) <= 0) {
-      triggerToast(_t('لا يمكن تعليم الدورة مدفوعة — لا يوجد سعر مسجّل لها. أدخل السعر أولاً.', 'Cannot mark this cycle paid — it has no price recorded. Enter the price first.', 'Dieser Zyklus kann nicht als bezahlt markiert werden – es ist kein Preis hinterlegt. Bitte zuerst den Preis eintragen.'));
-      return Promise.resolve({ ok: false, error: 'no-price' });
-    }
-    const today = formatLocalDate();
-    // M22 (2026-12-06): no explicit account → the DEFAULT cash account.
-    const targetAccountId = resolveFinanceAccountId(data.accountId, financeAccounts);
-    const targetIds = new Set((data.lessonIds || []).filter(id => !id.startsWith('virtual_')));
-
-    const existingSources = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) ? fullPaymentsRef.current : payments;
-    const recordRealIds = (p: any): string[] => [
-      ...(p.lessonId ? [p.lessonId] : []),
-      ...(Array.isArray(p.lessonIds) ? p.lessonIds : [])
-    ].filter((id: any) => id && !id.startsWith('virtual_'));
-    // Exact-set match first (same billing unit, same lessons).
-    const exactSetMatch = (!data.existingPaymentRecordId && targetIds.size > 0)
-      ? existingSources.find(p => {
-          if (!p || p.deleted || p.studentId !== data.studentId) return false;
-          const recIds = recordRealIds(p);
-          return recIds.length === targetIds.size && recIds.every(id => targetIds.has(id));
-        })
-      : undefined;
-    // GUARD (push 17 — one lesson = one payment record): the exact
-    // set match above misses a paid record that covers only some of
-    // these lessons (e.g. a single-lesson record made when the
-    // lesson was marked paid, now settled again as a whole cycle).
-    // Fall back to ANY record for this student that already contains
-    // one of the target lessons — even if already 'paid' — and update
-    // it in place instead of minting a second record for the same
-    // lesson. The updater's accumulate math keeps re-settling an
-    // already-paid record a no-op.
-    // F5 (fourth-pass 2026-12-07): never hijack a record whose lessons
-    // are a strict subset of the target cycle when the incoming payment
-    // exceeds that record's own due — the single-lesson 400/400 record
-    // above used to be re-settled at 1600/400 with all four lesson ids.
-    const fallbackMatch = (!data.existingPaymentRecordId && targetIds.size > 0 && !exactSetMatch)
-      ? existingSources.find(p => {
-          if (!p || p.deleted || p.studentId !== data.studentId) return false;
-          if (!recordRealIds(p).some(id => targetIds.has(id))) return false;
-          return !shouldSkipFallbackPaymentMatch(recordRealIds(p), [...targetIds], data.amountPaid, p.amountDue);
-        })
-      : undefined;
-    const matchedExistingRecord = data.existingPaymentRecordId
-      ? existingSources.find(p => p && !p.deleted && p.id === data.existingPaymentRecordId)
-      : (exactSetMatch ?? fallbackMatch);
-    // F5: whether the match came from the overlap fallback (not an
-    // explicit id, not the exact set) — the updater caps such a paid
-    // record at its own due instead of re-settling it at the cycle total.
-    const matchedViaFallback = !data.existingPaymentRecordId && !exactSetMatch && !!fallbackMatch;
-
-    const resolvedExistingId = data.existingPaymentRecordId || matchedExistingRecord?.id;
-    let finalPaymentId = resolvedExistingId || buildCyclePaymentId(data.studentId);
-
-    // N2/N12 (third-pass 2026-12-07): whether THIS payment fully settles
-    // the cycle, mirroring the updater's own accumulate math below (a
-    // partial record's previous paid amount accumulates; an already-paid
-    // record re-marked at/below its total is already settled). The lesson
-    // entries and the duplicate-settle branch both read this — a partial
-    // payment must never stamp lessons 'paid' or settle a duplicate.
-    const recordDueForSettle = matchedExistingRecord?.amountDue ?? data.amountDue;
-    const recordDiscountForSettle = Number(matchedExistingRecord?.discountAmount || 0);
-    // P14 (fifth-pass 2026-12-07): captured at function scope — the lesson
-    // accumulator below (in the updateFullLessonsStorage callback) reads it
-    // as the fallback for a prior instalment's share. It was previously
-    // declared inside the else block below, which left the later use
-    // out of scope (TS2304).
-    const prevPaidForSettle = matchedExistingRecord?.status === 'partial' ? (matchedExistingRecord.amountPaid || 0) : 0;
-    let recordFullySettled: boolean;
-    if (matchedExistingRecord?.status === 'paid' && data.amountPaid <= (matchedExistingRecord.amountPaid || 0)) {
-      recordFullySettled = true;
-    } else {
-      recordFullySettled = computePaymentRemainingBalance(recordDueForSettle, prevPaidForSettle + data.amountPaid, recordDiscountForSettle) <= 0;
-    }
-
-    // F-P2-18: capture the storage promises so the caller can learn
-    // whether the writes actually persisted (a failure used to vanish
-    // into an unhandled rejection while the toast claimed success).
-    const paymentsPromise = updateFullPaymentsStorage(prev => {
-      let updatedExisting = false;
-
-      const next = prev.map(p => {
-        if (resolvedExistingId && p.id === resolvedExistingId) {
-          updatedExisting = true;
-          finalPaymentId = p.id;
-          // H10 / R1-5 (2026-12-06): re-marking an already-paid record with
-          // an amount at or below its recorded total changes nothing — the
-          // payment is already settled. Without this, a retry (or a third
-          // mark-paid tap) re-settled the record at the incremental amount
-          // and regressed amountPaid.
-          if (p.status === 'paid' && data.amountPaid <= (p.amountPaid || 0)) {
-            return p;
-          }
-          const prevPaid = p.status === 'partial' ? (p.amountPaid || 0) : 0;
-          const discount = Number(p.discountAmount || 0);
-          let totalPaid = Math.round((prevPaid + data.amountPaid) * 100) / 100;
-          // F5 (fourth-pass 2026-12-07): a paid record reached through the
-          // overlap fallback keeps its own due as a ceiling and keeps its
-          // own lesson set — the cycle payment still settles the lessons
-          // (recordFullySettled below), but the record itself must never
-          // read paid-above-due or claim lessons it never billed. (The
-          // income tx still books the full cash collected — see the H10
-          // reconcile below — so no money is lost by the cap.)
-          const cappedByFallback = matchedViaFallback && p.status === 'paid';
-          if (cappedByFallback) totalPaid = Math.min(totalPaid, Number(p.amountDue) || 0);
-          const nextRemaining = Math.max(0, Math.round((p.amountDue - discount - totalPaid) * 100) / 100);
-          return wrapMutation({
-            ...p,
-            amountPaid: totalPaid,
-            remainingBalance: nextRemaining,
-            // R1-12 (2026-12-06): keep the original paid date — re-marking
-            // must not make the payment look freshly paid. A first
-            // completion (no paid date yet) still stamps today.
-            status: derivePaymentRecordStatus(totalPaid, p.amountDue, discount),
-            paidDate: p.paidDate || today,
-            lessonDates: cappedByFallback ? p.lessonDates : data.lessonDates,
-            lessonIds: cappedByFallback ? p.lessonIds : data.lessonIds,
-            financeAccountId: targetAccountId,
-            notes: data.notes || `Bezahlt am ${today}`
-          } as PaymentRecord);
-        }
-        // Settle any duplicate or lingering pending record for the same student whose lesson IDs are covered
-        // P2-15 (review round 3): a pending record with no price
-        // (amountDue 0) must never be settled as paid by another cycle's
-        // payment — leave it pending until a price is set.
-        // N12 (third-pass 2026-12-07): a PARTIAL payment must never fully
-        // settle a duplicate — only a payment that fully settles the cycle
-        // settles the duplicate billing of it. Otherwise the duplicate
-        // stays open with its own remaining balance.
-        if (recordFullySettled && (p.amountDue ?? 0) > 0 && shouldSettlePendingCycleRecord(p, { studentId: data.studentId, lessonIds: data.lessonIds, lessonDates: data.lessonDates })) {
-          return wrapMutation({
-            ...p,
-            status: 'paid',
-            amountPaid: p.amountDue,
-            remainingBalance: 0,
-            paidDate: p.paidDate || today,
-            notes: `${p.notes || ''} (مسدد بالكامل)`.trim()
-          } as PaymentRecord);
-        }
-        return p;
-      });
-
-      if (!updatedExisting) {
-        // M26 / R1-20 (2026-12-06): the new record's status is derived
-        // from its amounts — never hardcoded 'paid' with zero remaining.
-        // A partial first payment used to be recorded as a fully-paid
-        // cycle and the remaining debt silently vanished.
-        const newRemaining = Math.max(0, Math.round((data.amountDue - data.amountPaid) * 100) / 100);
-        const newStatus: PaymentStatus = newRemaining === 0 ? 'paid' : (data.amountPaid > 0 ? 'partial' : 'pending');
-        const newRecord: PaymentRecord = wrapMutation({
-          id: finalPaymentId,
-          studentId: data.studentId,
-          studentName: data.studentName,
-          groupId: data.groupId,
-          groupName: data.groupName,
-          amountDue: data.amountDue,
-          amountPaid: data.amountPaid,
-          remainingBalance: newRemaining,
-          dueDate: today,
-          paidDate: newStatus === 'paid' ? today : undefined,
-          status: newStatus,
-          financeAccountId: targetAccountId,
-          lessonDates: data.lessonDates,
-          lessonIds: data.lessonIds,
-          notes: data.notes || `Bezahlt am ${today}`,
-          createdAt: new Date().toISOString()
-        } as PaymentRecord);
-        // N11: lessons paid here consume advance credit that waived them.
-        const lessonSource = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
-        return linkPaidLessonsToAdvanceCredit([newRecord, ...next], data.studentId, data.lessonIds, lessonSource, wrapMutation);
-      }
-      // N11: lessons paid here consume advance credit that waived them.
-      const lessonSource = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
-      return linkPaidLessonsToAdvanceCredit(next, data.studentId, data.lessonIds, lessonSource, wrapMutation);
-    });
-
-    // Update all covered lessons by lesson ID so paying one lesson never marks other lessons on the same date
-    const targetDates = new Set<string>();
-    if (targetIds.size === 0) {
-      (data.lessonDates || []).forEach(dStr => {
-        const match = dStr?.match(/(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
-        if (match) targetDates.add(normalizeDateToISO(match[1]));
-      });
-    }
-
-    // F-P2-18: capture the storage promise — see paymentsPromise above.
-    const lessonsPromise = updateFullLessonsStorage(allLessons => {
-      const matchingIndices: number[] = [];
-      allLessons.forEach((l, idx) => {
-        const matchesId = targetIds.has(l.id);
-        const matchesDate = targetIds.size === 0 && (l.studentId === data.studentId || (l.groupId && l.groupId === data.groupId)) && targetDates.has(normalizeDateToISO(l.date));
-        if (matchesId || matchesDate) {
-          matchingIndices.push(idx);
-        }
-      });
-
-      const splitCount = matchingIndices.length > 0 ? matchingIndices.length : Math.max(1, data.lessonIds.length);
-      // P14 (fifth-pass 2026-12-07, N2 residual): the accumulator below
-      // must add only the NEW money this call brings, and must credit the
-      // money a prior instalment already collected. `data.amountPaid` is
-      // new money except on an H10 no-op re-mark of an already-paid
-      // record (re-adding it double-counted the lesson on every retry);
-      // a paid record re-settled above its total brings only the excess.
-      // And a prior instalment paid via recordPayment never wrote
-      // per-student entries, so its share is invisible to prevEntryPaid
-      // — `priorShares` carries this call's share of the record's
-      // previous paid amount (prevPaidForSettle, captured before this
-      // write) as the fallback.
-      const newMoneyTotal = (matchedExistingRecord?.status === 'paid' && data.amountPaid <= (matchedExistingRecord.amountPaid || 0))
-        ? 0
-        : (matchedExistingRecord?.status === 'paid'
-          ? Math.max(0, round2(data.amountPaid - (matchedExistingRecord.amountPaid || 0)))
-          : data.amountPaid);
-      const shares = splitPaymentAcrossLessons(newMoneyTotal, splitCount);
-      const priorShares = splitPaymentAcrossLessons(prevPaidForSettle, splitCount);
-      const dueShares = splitPaymentAcrossLessons(recordDueForSettle, splitCount);
-      const shareByLessonIndex = new Map<number, number>();
-      const priorShareByLessonIndex = new Map<number, number>();
-      const dueShareByLessonIndex = new Map<number, number>();
-      matchingIndices.forEach((lessonIdx, orderIdx) => {
-        shareByLessonIndex.set(lessonIdx, shares[orderIdx] ?? shares[shares.length - 1]);
-        priorShareByLessonIndex.set(lessonIdx, priorShares[orderIdx] ?? priorShares[priorShares.length - 1]);
-        dueShareByLessonIndex.set(lessonIdx, dueShares[orderIdx] ?? dueShares[dueShares.length - 1]);
-      });
-
-      return allLessons.map((l, idx) => {
-        if (shareByLessonIndex.has(idx)) {
-          const perLessonFee = shareByLessonIndex.get(idx)!;
-          const perLessonDue = dueShareByLessonIndex.get(idx)!;
-          const currentStudentPayments = l.studentPayments || {};
-          // N2 (third-pass 2026-12-07): a partial cycle payment must NOT
-          // stamp the lesson 'paid'. The entry accumulates (previous paid
-          // + this instalment's share) and reads 'partial' until the
-          // record is fully settled — otherwise the remaining debt
-          // vanishes from the due-cycles list, which reads these entries.
-          const prevEntry: any = currentStudentPayments[data.studentId]
-            || (l.report?.studentPayments as any)?.[data.studentId];
-          const prevEntryPaid = Number(prevEntry?.amountPaid ?? prevEntry?.amount ?? 0) || 0;
-          // P14: the entry already carries the money prior mark-paid
-          // instalments attributed to this lesson; the record's previous
-          // paid amount may hold MORE (a recordPayment instalment wrote
-          // no entry). Credit the larger of the two as the prior money —
-          // never both — then add this instalment's share.
-          const priorShare = priorShareByLessonIndex.get(idx) ?? 0;
-          const cumulativePaid = round2(Math.max(prevEntryPaid, priorShare) + perLessonFee);
-          const entryStatus: PaymentStatus = recordFullySettled
-            ? 'paid'
-            : (cumulativePaid > 0 ? 'partial' : 'pending');
-          const updatedStudentPayments = {
-            ...currentStudentPayments,
-            [data.studentId]: {
-              studentId: data.studentId,
-              studentName: data.studentName,
-              paymentStatus: entryStatus,
-              amountPaid: cumulativePaid,
-              amountDue: perLessonDue
-            }
-          };
-
-          const isGroupLesson = Boolean(l.groupId);
-          let allGroupStudentsPaid = false;
-          if (isGroupLesson) {
-            const groupSts = students.filter(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived');
-            allGroupStudentsPaid = groupSts.length > 0 && groupSts.every(gst => {
-              const sp = updatedStudentPayments[gst.id];
-              return sp?.paymentStatus === 'paid' || (sp as any)?.status === 'paid'
-                || sp?.paymentStatus === 'exempted' || (sp as any)?.status === 'exempted';
-            });
-          }
-
-          const overallStatus = isGroupLesson
-            ? (allGroupStudentsPaid ? 'paid' : 'partial')
-            : entryStatus;
-
-          const totalPaidOnLesson = Object.values(updatedStudentPayments).reduce(
-            (sum: number, sp: any) => sum + (sp?.amountPaid || sp?.amount || 0), 0
-          );
-
-          return wrapMutation({
-            ...l,
-            paymentStatus: overallStatus,
-            amountPaid: totalPaidOnLesson,
-            studentPayments: updatedStudentPayments,
-            report: l.report ? {
-              ...l.report,
-              paymentStatus: overallStatus,
-              amountPaid: totalPaidOnLesson,
-              studentPayments: updatedStudentPayments
-            } : undefined
-          } as any);
-        }
-        return l;
-      });
-    });
-
-    // N31 (third-pass 2026-12-07): the income reconciliation runs only
-    // AFTER the payment write resolves. Minting it synchronously left
-    // orphan income in Finance when the durable payment write failed.
-    paymentsPromise.then(() => {
-      if (data.amountPaid > 0) {
-        const txNote = `دورة دراسية: ${data.studentName} (${data.groupName})` + (data.notes ? ` - ${data.notes}` : '');
-        // H10 (2026-12-06): the income for a cycle is ONE transaction for
-        // the record's TOTAL paid amount — never one per mark-paid tap. A
-        // record settled in two instalments has two txs; re-marking paid used
-        // to update the FIRST tx to the full amount while the second stayed,
-        // double-counting income. Reconcile: keep the first linked tx at the
-        // record total, delete any extra linked txs. An already-paid record
-        // re-settled with an amount at or below its recorded total keeps
-        // that total (idempotent re-mark).
-        const prevPaidForTx = matchedExistingRecord?.status === 'partial' ? (matchedExistingRecord.amountPaid || 0) : 0;
-        let totalPaidForTx = Math.round((prevPaidForTx + data.amountPaid) * 100) / 100;
-        if (matchedExistingRecord?.status === 'paid' && data.amountPaid <= (matchedExistingRecord.amountPaid || 0)) {
-          totalPaidForTx = matchedExistingRecord.amountPaid || 0;
-        }
-        const linkedTxs = financeTransactions.filter(
-          tx => !tx.deleted && tx.type === 'income' && tx.relatedPaymentId === finalPaymentId
-        );
-        if (linkedTxs.length > 0) {
-          updateFinanceTransaction(linkedTxs[0].id, {
-            amount: totalPaidForTx,
-            accountId: targetAccountId,
-            note: txNote
-          });
-          linkedTxs.slice(1).forEach(tx => deleteFinanceTransaction(tx.id));
-        } else {
-          addFinanceTransaction({
-            type: 'income',
-            amount: totalPaidForTx,
-            accountId: targetAccountId,
-            categoryId: 'cat_student_fees',
-            date: today,
-            note: txNote,
-            relatedStudentId: data.studentId,
-            relatedPaymentId: finalPaymentId
-          });
-        }
-      }
-    }).catch(() => {
-      // The payment write failed — no income is minted for it (N31).
-    });
-
-    // N2: the student reads 'paid' only when the cycle is fully settled;
-    // a partial payment leaves them 'partial', never 'paid'.
-    setStudents(prev => prev.map(s => s.id === data.studentId ? wrapMutation({ ...s, paymentStatus: recordFullySettled ? 'paid' : (data.amountPaid > 0 ? 'partial' : s.paymentStatus) } as Student) : s));
-    autoSyncEngine.notifyMutation('payments', finalPaymentId);
-    autoSyncEngine.notifyMutation('lessons', data.studentId);
-    /* confetti removed */
-    // F-P2-18: resolve with the real outcome of both storage writes —
-    // ok:false (never a rejection) when either write failed.
-    return Promise.all([paymentsPromise, lessonsPromise]).then(
-      () => ({ ok: true as const }),
-      (error: unknown) => ({ ok: false as const, error })
-    );
-  }, [
+  const markCyclePaymentPaid = useCallback((...args: any[]) => (markCyclePaymentPaidImpl as any)(ctx, ...args), [[
     addFinanceTransaction,
     deleteFinanceTransaction,
     financeAccounts,
@@ -8906,228 +2126,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     updateFullLessonsStorage,
     updateFullPaymentsStorage,
     wrapMutation
-  ]);
+  ]]);
 
-  const markCyclePaymentNotYet = useCallback((data: {
-    studentId: string;
-    studentName: string;
-    groupId: string;
-    groupName: string;
-    amountDue: number;
-    lessonDates: string[];
-    lessonIds: string[];
-    existingPaymentRecordId?: string;
-  }) => {
-    // N28 (third-pass 2026-12-07): with no id, resolve the record first —
-    // an existing open record for the same student with overlapping lesson
-    // ids is updated in place instead of minting a duplicate pending
-    // record (a rapid double-tap used to mint two records for one cycle
-    // and double-count the due total).
-    let resolvedExistingId = data.existingPaymentRecordId;
-    if (!resolvedExistingId) {
-      const sources = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) ? fullPaymentsRef.current : payments;
-      const targetIds = new Set((data.lessonIds || []).filter(id => id && !id.startsWith('virtual_')));
-      const found = targetIds.size > 0 ? sources.find(p => {
-        if (!p || p.deleted || p.studentId !== data.studentId) return false;
-        if (p.status === 'paid' || p.status === 'exempted') return false;
-        const recIds = [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])].filter(id => id && !id.startsWith('virtual_'));
-        return recIds.some(id => targetIds.has(id));
-      }) : undefined;
-      if (found) resolvedExistingId = found.id;
-    }
-    if (!resolvedExistingId) {
-      const today = formatLocalDate();
-      const newRecord: PaymentRecord = wrapMutation({
-        // N9-F11: random suffix (as addPaymentRecord does) — two taps in
-        // the same millisecond used to mint the same id twice.
-        id: `pay_due_${data.studentId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        studentId: data.studentId,
-        studentName: data.studentName,
-        groupId: data.groupId,
-        groupName: data.groupName,
-        amountDue: data.amountDue,
-        amountPaid: 0,
-        remainingBalance: data.amountDue,
-        dueDate: today,
-        status: 'pending',
-        lessonDates: data.lessonDates,
-        lessonIds: data.lessonIds,
-        notes: 'Noch offen (In Erwartung)',
-        createdAt: new Date().toISOString()
-      } as PaymentRecord);
-      updateFullPaymentsStorage(prev => {
-        // N9-F11: the N28 pre-check above reads a snapshot — two taps
-        // before the first write lands both see no existing record and
-        // both mint. Re-check inside the queued updater (which sees the
-        // first write) and skip the mint when a live open record already
-        // covers one of these lessons.
-        const targetIds = new Set((data.lessonIds || []).filter(id => id && !id.startsWith('virtual_')));
-        if (targetIds.size > 0) {
-          const dup = prev.find(p => {
-            if (!p || p.deleted || p.studentId !== data.studentId) return false;
-            if (p.status === 'paid' || p.status === 'exempted') return false;
-            const recIds = [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])].filter(id => id && !id.startsWith('virtual_'));
-            return recIds.some(id => targetIds.has(id));
-          });
-          if (dup) return prev;
-        }
-        return [newRecord, ...prev];
-      });
-      return;
-    }
-    // M25 (2026-12-06): with an existing record the old code did nothing
-    // — the "mark as unpaid invoice" tap in Finance silently failed and
-    // the prorated invoice stayed settled. Update the record in place:
-    // the passed amountDue is the NET amount still owed, so the record's
-    // amountDue is rebuilt as paid + discount + that net amount (keeping
-    // its remaining balance equal to the passed amount). Paid and exempted
-    // records are never reopened this way.
-    updateFullPaymentsStorage(prev => prev.map(p => {
-      if (p.id !== resolvedExistingId || p.deleted || p.status === 'paid' || p.status === 'exempted') return p;
-      if (!(data.amountDue > 0)) return p;
-      const paid = Number(p.amountPaid || 0);
-      const discount = Number(p.discountAmount || 0);
-      const nextDue = Math.max(0, round2(paid + discount + data.amountDue));
-      return wrapMutation({
-        ...p,
-        amountDue: nextDue,
-        remainingBalance: computePaymentRemainingBalance(nextDue, paid, discount),
-        status: derivePaymentRecordStatus(paid, nextDue, discount),
-        paidDate: paid > 0 ? p.paidDate : undefined,
-        lessonDates: data.lessonDates,
-        lessonIds: data.lessonIds,
-        notes: 'Noch offen (In Erwartung)'
-      } as PaymentRecord);
-    }));
-  }, [payments, updateFullPaymentsStorage, wrapMutation]);
+  ctx.markCyclePaymentPaid = markCyclePaymentPaid;
 
-  const recordAdvancePayment = useCallback((data: {
-    studentId: string;
-    studentName: string;
-    groupId: string;
-    groupName: string;
-    numberOfLessons: number;
-    amount: number;
-    accountId?: string;
-    notes?: string;
-  }) => {
-    // S8-60 (eighth review): a zero/negative advance is not a payment —
-    // no FIFO materialization of debts, no status flip, no writes.
-    if (!(Number(data.amount) > 0)) return;
-    const today = formatLocalDate();
-    // M22 (2026-12-06): no explicit account → the DEFAULT cash account.
-    const targetAccountId = resolveFinanceAccountId(data.accountId, financeAccounts);
-    const finalPaymentId = `pay_adv_${data.studentId}_${Date.now()}`;
-    // P6: FIFO allocation — apply paid amount to oldest due debts first, preserve unpaid remainders,
-    // and convert ONLY the excess cash into advance lesson credit (never double-counting money or income).
-    // S8-19: the allocation is computed INSIDE the queued updater from
-    // `prev` — computing it from a snapshot taken before the queue and
-    // writing that snapshot back overwrote any payment change that
-    // landed in between.
-    let allocation: ReturnType<typeof allocateAdvancePaymentFifo> | null = null;
-    const paymentsPromise = updateFullPaymentsStorage((prev) => {
-      const currentLessonsSource = (fullLessonsRef.current && fullLessonsRef.current.length > 0)
-        ? fullLessonsRef.current
-        : lessons;
-      allocation = allocateAdvancePaymentFifo(
-        {
-          studentId: data.studentId,
-          studentName: data.studentName,
-          groupId: data.groupId,
-          groupName: data.groupName,
-          numberOfLessons: data.numberOfLessons,
-          amount: data.amount,
-          accountId: targetAccountId,
-          notes: data.notes,
-          todayStr: today,
-          paymentId: finalPaymentId
-        },
-        prev,
-        students,
-        groups,
-        currentLessonsSource,
-        wrapMutation
-      );
-      return allocation.updatedPayments;
-    });
+  const markCyclePaymentNotYet = useCallback((...args: any[]) => (markCyclePaymentNotYetImpl as any)(ctx, ...args), [[payments, updateFullPaymentsStorage, wrapMutation]]);
 
-    // N31: side effects only after the payment write lands — and only
-    // then is `allocation` (computed inside the updater) final.
-    paymentsPromise.then(() => {
-    if (!allocation) return;
-    const settledAllocation = allocation;
-    // Mark lessons covered by any debt record that became fully settled via FIFO
-    if (settledAllocation.fullySettledLessonIds.length > 0) {
-      const allocation = settledAllocation;
-      const settledSet = new Set(allocation.fullySettledLessonIds);
-      updateFullLessonsStorage(allLessons =>
-        allLessons.map(l => {
-          if (!l || !settledSet.has(l.id)) return l;
-          const existingSp = l.studentPayments?.[data.studentId];
-          const updatedStudentPayments = {
-            ...(l.studentPayments || {}),
-            [data.studentId]: {
-              studentId: data.studentId,
-              studentName: data.studentName,
-              paymentStatus: 'paid' as const,
-              amountPaid: existingSp?.amountDue || l.amountDue || 0,
-              amountDue: existingSp?.amountDue || l.amountDue || 0
-            }
-          };
-          const isGroupLesson = Boolean(l.groupId);
-          let allGroupStudentsPaid = false;
-          if (isGroupLesson) {
-            const groupSts = students.filter(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived');
-            allGroupStudentsPaid = groupSts.length > 0 && groupSts.every(gst => {
-              const sp = updatedStudentPayments[gst.id];
-              return sp?.paymentStatus === 'paid' || (sp as any)?.status === 'paid'
-                || sp?.paymentStatus === 'exempted' || (sp as any)?.status === 'exempted';
-            });
-          }
-          const overallStatus = isGroupLesson ? (allGroupStudentsPaid ? 'paid' : 'partial') : 'paid';
-          return wrapMutation({
-            ...l,
-            paymentStatus: overallStatus,
-            studentPayments: updatedStudentPayments,
-            report: l.report ? {
-              ...l.report,
-              paymentStatus: overallStatus,
-              studentPayments: updatedStudentPayments
-            } : undefined
-          } as any);
-        })
-      );
-    }
+  ctx.markCyclePaymentNotYet = markCyclePaymentNotYet;
 
-    // Strictly ONE treasury income transaction for the cash actually received (`data.amount`)
-    if (data.amount > 0) {
-      const txNote = settledAllocation.allocatedToDebtAmount > 0 && settledAllocation.excessAdvanceAmount > 0
-        ? `سداد FIFO (${settledAllocation.allocatedToDebtAmount} للديون + ${settledAllocation.excessAdvanceAmount} رصيد مقدم لعدد ${settledAllocation.excessAdvanceLessons} حصص): ${data.studentName} (${data.groupName})`
-        : settledAllocation.allocatedToDebtAmount > 0
-          ? `سداد ديون مستحقة FIFO: ${data.studentName} (${data.groupName})`
-          : `سداد حصص مقدم: ${data.studentName} (${settledAllocation.excessAdvanceLessons} حصص - ${data.groupName})` + (data.notes ? ` - ${data.notes}` : '');
-      addFinanceTransaction({
-        type: 'income',
-        amount: data.amount,
-        accountId: targetAccountId,
-        categoryId: 'cat_student_fees',
-        date: today,
-        note: txNote,
-        relatedStudentId: data.studentId,
-        relatedPaymentId: settledAllocation.primaryPaymentRecordId
-      });
-    }
-
-    const hasRemainingUnpaidDebt = settledAllocation.updatedPayments.some(
-      p => !p.deleted && p.studentId === data.studentId && p.status !== 'paid' && p.status !== 'exempted' && (p.remainingBalance ?? (p.amountDue - (p.amountPaid || 0) - (p.discountAmount || 0))) > 0
-    );
-    setStudents(prev => prev.map(s => s.id === data.studentId ? wrapMutation({ ...s, paymentStatus: hasRemainingUnpaidDebt ? 'partial' : 'paid' } as Student) : s));
-    autoSyncEngine.notifyMutation('payments', settledAllocation.primaryPaymentRecordId);
-    }).catch(() => {
-      // The payment write failed — no income is minted for it (N31).
-    });
-    /* confetti removed */
-  }, [
+  const recordAdvancePayment = useCallback((...args: any[]) => (recordAdvancePaymentImpl as any)(ctx, ...args), [[
     addFinanceTransaction,
     financeAccounts,
     fullLessonsRef,
@@ -9137,511 +2144,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     updateFullLessonsStorage,
     updateFullPaymentsStorage,
     wrapMutation
-  ]);
+  ]]);
 
-  const exemptCyclePayment = useCallback((data: {
-    studentId: string;
-    studentName: string;
-    groupId: string;
-    groupName: string;
-    lessonIds: string[];
-    existingPaymentRecordId?: string;
-    notes?: string;
-  }) => {
-    const today = formatLocalDate();
+  ctx.recordAdvancePayment = recordAdvancePayment;
 
-    // 1. Mark lessons as exempted — including the per-student payment
-    // state in `studentPayments` and the lesson report (N29, third-pass
-    // 2026-12-07: the old code left the report still reading 'paid' with
-    // the old amounts while the lesson itself read 'exempted').
-    // N9-F1: a shared group lesson exempts ONLY this student — see
-    // applyCycleExemptionToLesson (S8-18 mirror). The old inline code
-    // zeroed paymentStatus/amountDue/amountPaid on the whole lesson.
-    if (data.lessonIds && data.lessonIds.length > 0) {
-      updateFullLessonsStorage(prev => prev.map(l => {
-        if (data.lessonIds.includes(l.id)) {
-          const groupStudentIds = l.groupId
-            ? students
-              .filter(st => !st.deleted && st.status !== 'archived' && st.groupId === l.groupId)
-              .map(st => st.id)
-            : [];
-          return wrapMutation(applyCycleExemptionToLesson(l, data.studentId, groupStudentIds));
-        }
-        return l;
-      }));
-    }
+  const exemptCyclePayment = useCallback((...args: any[]) => (exemptCyclePaymentImpl as any)(ctx, ...args), [[fullPaymentsRef, payments, reverseRecordIncomeTransactions, students, updateFullLessonsStorage, updateFullPaymentsStorage, wrapDeletion, wrapMutation]]);
 
-    // 2. Soft-delete the existing payment record (never hard-delete — the
-    // record is money history) and save an exemption record with 0 amount.
-    // H11 (2026-12-06): the old hard-delete kept the collected money in
-    // Finance while the debt record vanished. The collected amount is
-    // reversed out of Finance with the record.
-    // N29 (third-pass 2026-12-07): with no record id, fall back to a
-    // lesson-id lookup (as updateLessonPaymentStatus does) — otherwise the
-    // lessons were zeroed while the payment record stayed fully live.
-    const exemptSources = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) ? fullPaymentsRef.current : payments;
-    const exemptRecordIds = (p: PaymentRecord): string[] =>
-      Array.from(new Set([...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])].filter(Boolean)));
-    const exemptTarget = data.existingPaymentRecordId
-      ? (fullPaymentsRef.current || []).find(p => p.id === data.existingPaymentRecordId)
-      : exemptSources.find(p => {
-          if (!p || p.deleted || p.studentId !== data.studentId || p.status === 'exempted') return false;
-          const ids = exemptRecordIds(p);
-          return ids.length > 0 && ids.some(id => (data.lessonIds || []).includes(id));
-        });
-    const resolvedExemptId = exemptTarget?.id;
-    // Money to reverse out of Finance: the whole collected amount when
-    // the record is fully covered by the exemption, otherwise only the
-    // exempted lessons' pro-rata share of a fully-paid record.
-    let collectedAmount = 0;
-    if (exemptTarget) {
-      const targetIds = exemptRecordIds(exemptTarget);
-      const exemptedCount = targetIds.filter(id => (data.lessonIds || []).includes(id)).length;
-      const fullyCovered = targetIds.length > 0 && exemptedCount >= targetIds.length;
-      if (fullyCovered) {
-        collectedAmount = exemptTarget.amountPaid || 0;
-      } else if (exemptTarget.status === 'paid' && targetIds.length > 0 && exemptedCount > 0) {
-        const share = Math.round(((Number(exemptTarget.amountDue) || 0) / targetIds.length) * exemptedCount * 100) / 100;
-        collectedAmount = Math.min(exemptTarget.amountPaid || 0, share);
-      }
-    }
-    // P13 (fifth-pass 2026-12-07, N31 residual): the Finance reversal
-    // runs only AFTER the payment write resolves — the old synchronous
-    // call deleted/shrank the income transaction while the dl_payments
-    // write was still in flight, so a failed write left the record paid
-    // with its money gone from Finance. Mirrors toggleQuickPaymentStatus.
-    const paymentsPromise = updateFullPaymentsStorage(prev => {
-      let remainingPayments = prev;
-      if (resolvedExemptId) {
-        const liveTarget = prev.find(p => p.id === resolvedExemptId);
-        const targetIds = liveTarget ? exemptRecordIds(liveTarget) : [];
-        const fullyCovered = targetIds.length > 0 && targetIds.every(id => (data.lessonIds || []).includes(id));
-        if (fullyCovered) {
-          remainingPayments = prev.map(p => p.id === resolvedExemptId ? wrapDeletion(p) : p);
-        } else if (liveTarget && targetIds.length > 0) {
-          // The record also bills lessons that stay payable: shrink it by
-          // the exempted lessons' share instead of killing the whole debt
-          // (same share math as exemptSingleLesson).
-          const exemptedCount = targetIds.filter(id => (data.lessonIds || []).includes(id)).length;
-          const share = Math.round(((Number(liveTarget.amountDue) || 0) / targetIds.length) * exemptedCount * 100) / 100;
-          const nextDue = Math.max(0, round2((Number(liveTarget.amountDue) || 0) - share));
-          const nextPaid = liveTarget.status === 'paid'
-            ? Math.max(0, round2((Number(liveTarget.amountPaid) || 0) - share))
-            : (Number(liveTarget.amountPaid) || 0);
-          const discount = Number(liveTarget.discountAmount || 0);
-          const remainingIds = (liveTarget.lessonIds || []).filter(id => !(data.lessonIds || []).includes(id));
-          remainingPayments = prev.map(p => p.id === resolvedExemptId ? wrapMutation({
-            ...p,
-            amountDue: nextDue,
-            amountPaid: nextPaid,
-            remainingBalance: computePaymentRemainingBalance(nextDue, nextPaid, discount),
-            status: derivePaymentRecordStatus(nextPaid, nextDue, discount),
-            lessonId: p.lessonId && (data.lessonIds || []).includes(p.lessonId) ? (remainingIds[0] || undefined) : p.lessonId,
-            lessonIds: remainingIds,
-            paidDate: nextPaid > 0 ? p.paidDate : undefined
-          } as PaymentRecord) : p);
-        }
-      }
-      const exemptionRecord: PaymentRecord = wrapMutation({
-        id: `pay_exempt_${data.studentId}_${Date.now()}`,
-        studentId: data.studentId,
-        studentName: data.studentName,
-        groupId: data.groupId,
-        groupName: data.groupName,
-        amountDue: 0,
-        amountPaid: 0,
-        remainingBalance: 0,
-        status: 'exempted',
-        paymentType: 'exemption',
-        dueDate: today,
-        paidDate: today,
-        lessonIds: data.lessonIds || [],
-        notes: data.notes || 'تم الإعفاء من الدفع ومسح الاستحقاق',
-        createdAt: new Date().toISOString()
-      } as PaymentRecord);
-      return [exemptionRecord, ...remainingPayments];
-    });
-    paymentsPromise.then(() => {
-      if (exemptTarget && collectedAmount > 0) {
-        reverseRecordIncomeTransactions(exemptTarget.id, collectedAmount);
-      }
-    }).catch(() => {
-      // The payment write failed — no Finance reversal is applied.
-    });
+  ctx.exemptCyclePayment = exemptCyclePayment;
 
-    autoSyncEngine.notifyMutation('payments', `exempt_${data.studentId}`);
-    autoSyncEngine.notifyMutation('lessons', data.studentId);
-  }, [fullPaymentsRef, payments, reverseRecordIncomeTransactions, students, updateFullLessonsStorage, updateFullPaymentsStorage, wrapDeletion, wrapMutation]);
+  const exemptSingleLesson = useCallback((...args: any[]) => (exemptSingleLessonImpl as any)(ctx, ...args), [[fullPaymentsRef, lessons, payments, reverseRecordIncomeTransactions, students, updateFullLessonsStorage, updateFullPaymentsStorage, wrapDeletion, wrapMutation]]);
 
-  const exemptSingleLesson = useCallback((lessonId: string, notes?: string) => {
-    const today = formatLocalDate();
-    const targetLesson = lessons.find(l => l.id === lessonId);
-    if (!targetLesson) return;
+  ctx.exemptSingleLesson = exemptSingleLesson;
 
-    updateFullLessonsStorage(prev => prev.map(l => {
-      if (l.id === lessonId) {
-        // S8-18: a group lesson is exempted only in THIS student's entry
-        // — zeroing the whole lesson erased every other student's fee.
-        if (l.groupId && targetLesson.studentId) {
-          const nextStudentPayments = {
-            ...(l.studentPayments || {}),
-            [targetLesson.studentId]: {
-              ...((l.studentPayments || {})[targetLesson.studentId] || {}),
-              studentId: targetLesson.studentId,
-              paymentStatus: 'exempted' as PaymentStatus,
-              status: 'exempted' as PaymentStatus,
-              amountPaid: 0,
-              amount: 0
-            }
-          };
-          const groupStudentIds = students
-            .filter(st => !st.deleted && st.status !== 'archived' && st.groupId === l.groupId)
-            .map(st => st.id);
-          return wrapMutation({
-            ...l,
-            studentPayments: nextStudentPayments,
-            paymentStatus: groupStudentIds.length > 0
-              ? deriveGroupLessonPaymentStatus(nextStudentPayments as any, groupStudentIds)
-              : l.paymentStatus,
-            report: l.report ? { ...l.report, studentPayments: nextStudentPayments as any } : l.report
-          } as Lesson);
-        }
-        return wrapMutation({
-          ...l,
-          paymentStatus: 'exempted' as PaymentStatus,
-          amountDue: 0,
-          amountPaid: 0
-        } as Lesson);
-      }
-      return l;
-    }));
+  const toggleQuickPaymentStatus = useCallback((...args: any[]) => (toggleQuickPaymentStatusImpl as any)(ctx, ...args), [[addFinanceTransaction, financeAccounts, fullPaymentsRef, payments, reverseRecordIncomeTransactions, triggerToast, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]]);
 
-    // H11 (2026-12-06): a multi-lesson record keeps the exempted lesson's
-    // share in its amounts no longer — drop the lesson and its share of the
-    // price. A record already paid in full gives that share back (same
-    // money-back rule as cancelling a paid lesson); a pending/partial
-    // record just owes less. Single-lesson records still die with the
-    // lesson. (lessonId + lessonIds can name the same lesson twice — the
-    // id set is deduplicated before counting.)
-    const lessonDateIso = targetLesson.date ? normalizeDateToISO(targetLesson.date) : '';
-    const recordLessonIds = (p: PaymentRecord): string[] =>
-      Array.from(new Set([...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])].filter(Boolean)));
-    const exemptSources = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) ? fullPaymentsRef.current : payments;
-    const exemptPlans: { recordId: string; share: number; wasPaid: boolean }[] = [];
-    exemptSources.forEach(p => {
-      if (!p || p.deleted || p.status === 'exempted') return;
-      // S8-18: only this student's records — a shared lesson id must not
-      // exempt (or reverse) another student's money.
-      if (targetLesson.studentId && p.studentId !== targetLesson.studentId) return;
-      const ids = recordLessonIds(p);
-      if (!ids.includes(lessonId)) return;
-      // S8-18: single-lesson records get a reversal plan too — they used
-      // to be hard-deleted with their collected income left in Finance.
-      const share = ids.length <= 1
-        ? (Number(p.amountPaid) || 0)
-        : Math.round(((Number(p.amountDue) || 0) / ids.length) * 100) / 100;
-      exemptPlans.push({ recordId: p.id, share, wasPaid: p.status === 'paid' || (Number(p.amountPaid) || 0) > 0 });
-    });
+  ctx.toggleQuickPaymentStatus = toggleQuickPaymentStatus;
 
-    // P13 (fifth-pass 2026-12-07, N31 residual): same staging as
-    // exemptCyclePayment — reverse Finance income only after the
-    // payment write resolves, mirroring toggleQuickPaymentStatus.
-    const paymentsPromise = updateFullPaymentsStorage(prev => {
-      const updated = prev
-        .map(p => {
-          if (p.deleted || p.status === 'exempted') return p;
-          if (targetLesson.studentId && p.studentId !== targetLesson.studentId) return p;
-          const ids = recordLessonIds(p);
-          if (!ids.includes(lessonId)) return p;
-          // S8-18: soft-delete the single-lesson record (tombstone syncs,
-          // income reversed via exemptPlans) instead of hard-filtering it.
-          if (ids.length <= 1) return wrapDeletion(p);
-          const plan = exemptPlans.find(r => r.recordId === p.id);
-          const share = plan ? plan.share : Math.round(((Number(p.amountDue) || 0) / ids.length) * 100) / 100;
-          const remainingIds = (p.lessonIds || []).filter(id => id !== lessonId);
-          const lessonIdGone = p.lessonId === lessonId || !p.lessonId;
-          const nextDue = Math.max(0, round2((Number(p.amountDue) || 0) - share));
-          const nextPaid = p.status === 'paid' ? Math.max(0, round2((Number(p.amountPaid) || 0) - share)) : (Number(p.amountPaid) || 0);
-          const discount = Number(p.discountAmount || 0);
-          const remainingDates = (p.lessonDates || []).filter(d => {
-            if (!lessonDateIso) return true;
-            const m = d?.match(/(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
-            return !(m && normalizeDateToISO(m[1]) === lessonDateIso);
-          });
-          return wrapMutation({
-            ...p,
-            amountDue: nextDue,
-            amountPaid: nextPaid,
-            remainingBalance: computePaymentRemainingBalance(nextDue, nextPaid, discount),
-            status: derivePaymentRecordStatus(nextPaid, nextDue, discount),
-            lessonId: lessonIdGone ? (remainingIds[0] || undefined) : p.lessonId,
-            lessonIds: remainingIds,
-            lessonDates: remainingDates,
-            paidDate: nextPaid > 0 ? p.paidDate : undefined
-          } as PaymentRecord);
-        });
-      const exemptionRecord: PaymentRecord = wrapMutation({
-        id: `pay_exempt_l_${lessonId}_${Date.now()}`,
-        studentId: targetLesson.studentId || '',
-        studentName: targetLesson.studentName || targetLesson.groupName || targetLesson.title,
-        groupId: targetLesson.groupId || '',
-        groupName: targetLesson.groupName || 'Gruppe',
-        lessonId: targetLesson.id,
-        lessonIds: [targetLesson.id],
-        amountDue: 0,
-        amountPaid: 0,
-        remainingBalance: 0,
-        dueDate: targetLesson.date || today,
-        paidDate: today,
-        status: 'exempted',
-        paymentType: 'exemption',
-        notes: notes || 'تم الإعفاء من الدفع للحصة الفردية ومسح الاستحقاق',
-        createdAt: new Date().toISOString()
-      } as PaymentRecord);
-      return [exemptionRecord, ...updated];
-    });
-    paymentsPromise.then(() => {
-      exemptPlans.forEach(plan => {
-        if (plan.wasPaid && plan.share > 0) reverseRecordIncomeTransactions(plan.recordId, plan.share);
-      });
-    }).catch(() => {
-      // The payment write failed — no Finance reversal is applied.
-    });
-
-    autoSyncEngine.notifyMutation('lessons', lessonId);
-  }, [fullPaymentsRef, lessons, payments, reverseRecordIncomeTransactions, students, updateFullLessonsStorage, updateFullPaymentsStorage, wrapDeletion, wrapMutation]);
-
-  const toggleQuickPaymentStatus = useCallback((paymentId: string) => {
-    const today = formatLocalDate();
-    // H9 (2026-12-06): a 0-amount record can never be marked paid — no
-    // price, no payment. Refuse with the price prompt instead of writing
-    // a paid record with 0 due / 0 paid. (Un-paying a paid record is
-    // unaffected — the toggle's other direction.)
-    const targetRec = payments.find(p => p.id === paymentId)
-      || (fullPaymentsRef.current || []).find(p => p.id === paymentId);
-    // S8-17: an exempted record is settled by exemption — the quick
-    // toggle must never convert it into a payment.
-    if (targetRec && (targetRec.status === 'exempted' || targetRec.paymentType === 'exemption')) {
-      return;
-    }
-    if (targetRec && targetRec.status !== 'paid' && (targetRec.amountDue || 0) <= 0) {
-      triggerToast(_t('لا يمكن تعليم الدورة مدفوعة — لا يوجد سعر مسجّل لها. أدخل السعر أولاً.', 'Cannot mark this cycle paid — it has no price recorded. Enter the price first.', 'Dieser Zyklus kann nicht als bezahlt markiert werden – es ist kein Preis hinterlegt. Bitte zuerst den Preis eintragen.'));
-      return;
-    }
-    // S8-17: derive the student BEFORE the async write — the updater
-    // runs inside the payment queue, so reading a variable it sets
-    // synchronously afterwards always saw '' and the student status
-    // never updated.
-    const targetStId = targetRec?.studentId || '';
-    let newStStatus: PaymentStatus = 'pending';
-    // M22 (2026-12-06): no explicit account → the DEFAULT cash account.
-    const targetAccountId = resolveFinanceAccountId(undefined, financeAccounts);
-    // N3/N14/N31 (third-pass 2026-12-07): Finance side-effects are staged
-    // here and applied only AFTER the payment write resolves (see .then
-    // below) — never inside the updater, and never for money already
-    // collected. The pay branch books only the REMAINDER, and the un-pay
-    // branch reverses ALL linked income, not just the first transaction.
-    let pendingIncomeTx: { amount: number; accountId: string; note: string; relatedStudentId: string; relatedPaymentId: string } | null = null;
-    let pendingReversal: { paymentId: string; amount: number } | null = null;
-    // F2 (fourth-pass 2026-12-07): the lesson-level entries the record's
-    // payment wrote — cleared only after the payment write lands (N31).
-    let pendingLessonClear: { studentId: string; groupId?: string; lessonIds: string[]; lessonDates: string[] } | null = null;
-
-    const paymentsPromise = updateFullPaymentsStorage(prev => prev.map(p => {
-      if (p.id === paymentId) {
-        if (p.status === 'exempted' || p.paymentType === 'exemption') return p;
-        const isPaid = p.status === 'paid' || (p.amountPaid >= p.amountDue && p.amountDue > 0);
-        if (isPaid) {
-          newStStatus = 'pending';
-          // N14: reverse every linked income transaction for the amount
-          // actually collected — a record settled in two instalments has
-          // two txs, and voiding only the first left orphan income.
-          pendingReversal = { paymentId, amount: p.amountPaid || 0 };
-          // F2: the lessons this record paid for still carry 'paid'
-          // studentPayments entries (written by markCyclePaymentPaid).
-          // Without clearing them the reopened debt stays invisible in
-          // every due surface — the lessons look paid while the record
-          // is pending again.
-          pendingLessonClear = {
-            studentId: p.studentId,
-            groupId: p.groupId,
-            lessonIds: [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])],
-            lessonDates: p.lessonDates || []
-          };
-          return wrapMutation({
-            ...p,
-            amountPaid: 0,
-            // N9-F5: the remainder is due − paid − discount — writing
-            // amountDue alone re-adds the discount to the reopened debt.
-            remainingBalance: computePaymentRemainingBalance(p.amountDue, 0, p.discountAmount),
-            status: 'pending',
-            paidDate: undefined
-          } as PaymentRecord);
-        } else {
-          // H9 defence in depth: the pre-check above normally refuses a
-          // 0-amount record, but the storage updater must never write a
-          // paid record with 0 due even if the pre-check raced past it.
-          // (The student status below only flips when the record does.)
-          if ((p.amountDue || 0) <= 0) {
-            return p;
-          }
-          newStStatus = 'paid';
-          // N3: book only the remainder (due − paid − discount), never the
-          // full amountDue again — a partial record's already-paid money
-          // was booked once already. Skip the tx entirely when the
-          // remainder is 0 (e.g. a discount settles the rest).
-          const remainder = computePaymentRemainingBalance(p.amountDue, p.amountPaid, p.discountAmount);
-          if (remainder > 0) {
-            pendingIncomeTx = {
-              amount: remainder,
-              accountId: p.financeAccountId || targetAccountId,
-              note: `سداد اشتراك (1-كليك): ${p.studentName} (${p.groupName})`,
-              relatedStudentId: p.studentId,
-              relatedPaymentId: p.id
-            };
-          }
-          return wrapMutation({
-            ...p,
-            amountPaid: round2((p.amountPaid || 0) + remainder),
-            remainingBalance: 0,
-            status: 'paid',
-            paidDate: today,
-            financeAccountId: p.financeAccountId || targetAccountId
-          } as PaymentRecord);
-        }
-      }
-      return p;
-    }));
-
-    // N31: mint/reverse Finance transactions only once the payment write
-    // has persisted — a failed write must leave no orphan income behind.
-    paymentsPromise.then(() => {
-      if (pendingIncomeTx) {
-        const tx = pendingIncomeTx;
-        addFinanceTransaction({
-          type: 'income',
-          amount: tx.amount,
-          accountId: tx.accountId,
-          categoryId: 'cat_student_fees',
-          date: today,
-          note: tx.note,
-          relatedStudentId: tx.relatedStudentId,
-          relatedPaymentId: tx.relatedPaymentId
-        });
-      }
-      if (pendingReversal) {
-        reverseRecordIncomeTransactions(pendingReversal.paymentId, pendingReversal.amount);
-      }
-      if (pendingLessonClear) {
-        const clear = pendingLessonClear;
-        updateFullLessonsStorage(prevLessons => {
-          const next = removeStudentPaymentFromLessons(prevLessons, clear);
-          if (next.every((l, i) => l === prevLessons[i])) return prevLessons;
-          return next.map((l, i) => (l === prevLessons[i] ? l : wrapMutation(l)));
-        });
-      }
-      // S8-17: student status follows the landed write (newStStatus is
-      // set inside the queued updater, so it is only final here).
-      if (targetStId) {
-        setStudents(prev => prev.map(s => s.id === targetStId ? wrapMutation({ ...s, paymentStatus: newStStatus } as Student) : s));
-      }
-    }).catch(() => {
-      // The payment write failed — no Finance side-effect is applied.
-    });
-  }, [addFinanceTransaction, financeAccounts, fullPaymentsRef, payments, reverseRecordIncomeTransactions, triggerToast, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
-
-  const toggleStudentPaymentStatus = useCallback((studentId: string) => {
-    const today = formatLocalDate();
-    const targetSt = students.find(s => s.id === studentId);
-    if (!targetSt) return;
-
-    // FIX (Abdo 2026-12-04, bug #1): the quick "اتدفع" button must NEVER
-    // touch a paid record. The old fallback `|| payments.find(...)` picked
-    // ANY record when no unpaid one existed — i.e. a paid one — and the
-    // toggle then flipped it to unpaid, zeroed amountPaid and voided the
-    // Finance income. One tap on a paid student cancelled their payment.
-    // Paid-ness uses the toggle's own definition (status 'paid', or the
-    // amount fully paid), so the button can never hand it a paid record.
-    const isRecordPaid = (p: PaymentRecord) =>
-      p.status === 'paid' || (p.amountPaid >= p.amountDue && p.amountDue > 0);
-    const existingPayment = payments.find(p => p.studentId === studentId && !isRecordPaid(p));
-
-    if (existingPayment) {
-      toggleQuickPaymentStatus(existingPayment.id);
-    } else if (payments.some(p => p.studentId === studentId)) {
-      // Every record this student has is already paid — change nothing.
-      triggerToast('الطالب دافع خلاص');
-    } else {
-      // Create payment record and mark as paid
-      // No-fee rule (Abdo 2026-12-01): never invent 200 EGP. A student with
-      // no monthly fee gets amount 0; the record stays visible in Finance so
-      // he can type the real price himself. N9-F2: the paid path below
-      // routes through markCyclePaymentPaid (which refuses a <= 0 cycle)
-      // and only runs when the due cycle's amountDue > 0, so no invented
-      // income is recorded for a 0 fee.
-      const fee = targetSt.monthlyFee || 0;
-      const grp = groups.find(g => g.id === targetSt.groupId);
-      // M22 (2026-12-06): no explicit account → the DEFAULT cash account.
-      const targetAccountId = resolveFinanceAccountId(undefined, financeAccounts);
-      const newPayId = `pay_st_${studentId}_${Date.now()}`;
-
-      // H9 (2026-12-06): a 0-amount record can never be marked paid. With
-      // no fee recorded the tap creates a PENDING record (still visible in
-      // Finance so the real price can be typed in) — no paidDate, no Finance
-      // transaction, and the student stays unpaid.
-      if (fee <= 0) {
-        const pendingRec: PaymentRecord = wrapMutation({
-          id: newPayId,
-          studentId: targetSt.id,
-          studentName: targetSt.name,
-          groupId: targetSt.groupId,
-          groupName: grp?.name || 'Einzelunterricht',
-          amountDue: 0,
-          amountPaid: 0,
-          remainingBalance: 0,
-          dueDate: today,
-          paidDate: undefined,
-          status: 'pending',
-          financeAccountId: targetAccountId,
-          notes: 'Schnell-Buchung (1-Klick Status) — بلا سعر مسجّل'
-        } as PaymentRecord);
-        updateFullPaymentsStorage(prev => [pendingRec, ...prev]);
-        triggerToast(_t('لا يوجد سعر مسجّل لهذا الطالب — أدخل السعر أولاً.', 'This student has no price recorded — enter the price first.', 'Für diesen Schüler ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'));
-        return;
-      }
-
-      // N9-F2: never mint a paid record attached to no lesson — the
-      // student's completed lessons stay due in Finance and the dispatch
-      // queue while the student reads 'paid', and the booked income
-      // (monthlyFee) need not equal the group cycle price at all. Settle
-      // the student's current due cycle through markCyclePaymentPaid
-      // instead (record + per-student lesson entries + Finance income,
-      // all from the cycle price). With no due cycle there is nothing to
-      // pay for, so refuse instead of inventing a payment.
-      const lessonSource = (fullLessonsRef.current && fullLessonsRef.current.length > 0)
-        ? fullLessonsRef.current
-        : lessons;
-      const dueCycle = selectDueCycleForQuickPay(
-        calculateDuePaymentCycles([targetSt], groups, lessonSource, payments),
-        targetSt.groupId || ''
-      );
-      if (!dueCycle || !(dueCycle.amountDue > 0)) {
-        triggerToast(_t('لا توجد حصص مستحقة لهذا الطالب بعد — لا يمكن تعليمه مدفوعاً بدون حصة مستحقة.', 'This student has no due lessons yet — they cannot be marked paid without a due lesson.', 'Für diesen Schüler sind noch keine Stunden fällig – er kann ohne fällige Stunde nicht als bezahlt markiert werden.'));
-        return;
-      }
-      void markCyclePaymentPaid({
-        studentId: targetSt.id,
-        studentName: targetSt.name,
-        groupId: dueCycle.groupId || targetSt.groupId || '',
-        groupName: dueCycle.groupName || grp?.name || 'Einzelunterricht',
-        amountDue: dueCycle.amountDue,
-        amountPaid: dueCycle.amountDue,
-        lessonDates: dueCycle.lessonDates || [],
-        lessonIds: dueCycle.lessonIds || [],
-        notes: 'Schnell-Buchung (1-Klick Status)'
-      });
-    }
-  }, [
+  const toggleStudentPaymentStatus = useCallback((...args: any[]) => (toggleStudentPaymentStatusImpl as any)(ctx, ...args), [[
     fullLessonsRef,
     groups,
     lessons,
@@ -9652,309 +2171,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     triggerToast,
     updateFullPaymentsStorage,
     wrapMutation
-  ]);
+  ]]);
 
-  // OLD-17: memoized so the provider value holds its identity across
-  // renders that do not touch this function's inputs.
-  const updateStudentPaymentPlan = useCallback((
-    studentId: string,
-    paymentPlan: 'per_lesson' | '4_lessons' | '8_lessons' | '12_lessons' | 'custom_bundle',
-    pricePerLesson?: number,
-    bundleSize?: number,
-    customBundlePrice?: number
-  ) => {
-    setStudents(prev => prev.map(s => {
-      if (s.id === studentId) {
-        return wrapMutation({
-          ...s,
-          paymentPlan,
-          pricePerLesson: pricePerLesson ?? s.pricePerLesson,
-          bundleSize: bundleSize ?? s.bundleSize,
-          customBundlePrice: customBundlePrice ?? s.customBundlePrice
-        } as Student);
-      }
-      return s;
-    }));
-    /* confetti removed */
-  }, [setStudents, wrapMutation]);
+  ctx.toggleStudentPaymentStatus = toggleStudentPaymentStatus;
 
-  // OLD-17: memoized so the provider value holds its identity across
-  // renders that do not touch this function's inputs.
-  const updateLessonPaymentStatus = useCallback((lessonId: string, status: PaymentStatus, customAmountPaid?: number, accountId?: string, targetStudentId?: string, lessonSnapshot?: Lesson) => {
-    // Projected lessons (shown from the schedule, no stored row yet) must
-    // still register in Finance when the report card says paid — the
-    // snapshot the modal is showing is the lesson (2026-12-09). Without
-    // it this silently no-opped while the card/toast claimed Bezahlt.
-    const targetLesson = (fullLessonsRef.current || []).find(l => l.id === lessonId)
-      || lessons.find(l => l.id === lessonId)
-      || (lessonSnapshot?.id === lessonId ? lessonSnapshot : undefined);
-    if (!targetLesson) return;
-    if (status === 'paid' && targetLesson.status === 'cancelled') return;
+  const updateStudentPaymentPlan = useCallback((...args: any[]) => (updateStudentPaymentPlanImpl as any)(ctx, ...args), [[setStudents, wrapMutation]]);
 
-    // BUG-09 fix (extended P2-3, re-review 2026-12-01): a lesson with no
-    // recorded price is NEVER assumed to cost 200 EGP — and a price of 0
-    // IS "no price", not a free lesson (a genuinely free lesson is
-    // 'exempted'). Marking a lesson paid when the amount that would be
-    // recorded is 0 is blocked with a clear error instead of writing a
-    // fictional payment. This covers the LessonControlModal toggle too:
-    // it passes an explicit amount, but that amount is the per-student
-    // fee — which is 0 when there is no price — so the old "no explicit
-    // amount" carve-out let paid-at-0 straight through. (The two
-    // quick-mark buttons guard at the UI and never reach this branch
-    // without a price.)
-    const hasPrice = targetLesson.amountDue !== undefined && targetLesson.amountDue !== null;
-    const due = hasPrice ? targetLesson.amountDue : 0;
-    const finalPaid = customAmountPaid !== undefined
-      ? customAmountPaid
-      : (status === 'paid' ? due : 0);
-    if (status === 'paid' && finalPaid <= 0) {
-      triggerToast(_t('لا يمكن تعليم الحصة مدفوعة — لا يوجد سعر مسجّل لها. أدخل السعر أولاً.', 'Cannot mark this lesson paid — it has no price recorded. Enter the price first.', 'Diese Stunde kann nicht als bezahlt markiert werden – es ist kein Preis hinterlegt. Bitte zuerst den Preis eintragen.'));
-      return;
-    }
+  ctx.updateStudentPaymentPlan = updateStudentPaymentPlan;
 
-    const today = formatLocalDate();
-    // M22 (2026-12-06): no explicit account → the DEFAULT cash account.
-    const targetAccountId = resolveFinanceAccountId(accountId, financeAccounts);
-
-    const effectiveStudentId = targetStudentId || targetLesson.studentId;
-
-    // #1 fix (review 2026-12-06): the student a newly created payment
-    // record — and its linked income transaction — belongs to. For a group
-    // lesson this is ONLY the student actually tapped (targetStudentId) or
-    // the lesson's own student for 1:1 lessons. A group lesson with no
-    // tapped student stays unattributed ('') instead of silently landing
-    // on the first roster member, who never paid.
-    const resolvedStudentId = effectiveStudentId || '';
-
-    // F-P1-4/F-P1-5(a): what this lesson already contributed to the student's
-    // payment record (pre-call snapshot). Paying swaps this share out for
-    // the new amount instead of adding on top (re-saving an already-paid
-    // lesson is a no-op, correcting the amount adjusts the total); un-paying
-    // subtracts exactly this share — and its income transaction — back out.
-    const prevStudentPayEntry: any = effectiveStudentId
-      ? (targetLesson.studentPayments?.[effectiveStudentId] || (targetLesson.report?.studentPayments as any)?.[effectiveStudentId])
-      : undefined;
-    const lessonAlreadyPaidForStudent = effectiveStudentId
-      ? (prevStudentPayEntry?.paymentStatus === 'paid' || prevStudentPayEntry?.status === 'paid')
-      : targetLesson.paymentStatus === 'paid';
-    const prevLessonContribution = lessonAlreadyPaidForStudent
-      ? (Number(prevStudentPayEntry?.amountPaid ?? prevStudentPayEntry?.amount ?? targetLesson.amountPaid) || 0)
-      : 0;
-
-    // Update lesson status, studentPayments, and report. A projected
-    // lesson with no stored row is materialized from the snapshot so the
-    // paid entry persists (same pattern as saveLessonReport/cancel).
-    const applyPaymentToLesson = (l: Lesson): Lesson => {
-        const currentStudentPayments = l.studentPayments || {};
-        const updatedStudentPayments = effectiveStudentId ? {
-          ...currentStudentPayments,
-          [effectiveStudentId]: {
-            studentId: effectiveStudentId,
-            studentName: students.find(s => s.id === effectiveStudentId)?.name || targetLesson.studentName || 'Schüler',
-            paymentStatus: status,
-            amountPaid: finalPaid,
-            amountDue: due
-          }
-        } : currentStudentPayments;
-
-        const isGroupLesson = Boolean(l.groupId);
-        const groupStudentIds = isGroupLesson
-          ? students.filter(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived').map(s => s.id)
-          : [];
-        // F-P1-5(b): the overall status is recomputed from the per-student
-        // entries that remain — never from the stale l.paymentStatus, so
-        // un-marking one student of a fully-paid group cannot leave the
-        // lesson reading 'paid'.
-        const overallStatus = isGroupLesson
-          ? (groupStudentIds.length === 0 ? status : deriveGroupLessonPaymentStatus(updatedStudentPayments, groupStudentIds))
-          : status;
-
-        const totalPaidOnLesson = Object.keys(updatedStudentPayments).length > 0
-          ? Object.values(updatedStudentPayments).reduce((sum: number, sp: any) => sum + (sp?.amountPaid || sp?.amount || 0), 0)
-          : finalPaid;
-
-        return wrapMutation({
-          ...l,
-          paymentStatus: overallStatus,
-          amountPaid: totalPaidOnLesson,
-          studentPayments: Object.keys(updatedStudentPayments).length > 0 ? updatedStudentPayments : l.studentPayments,
-          report: l.report ? {
-            ...l.report,
-            paymentStatus: overallStatus,
-            amountPaid: totalPaidOnLesson,
-            studentPayments: effectiveStudentId ? {
-              ...(l.report.studentPayments || {}),
-              [effectiveStudentId]: {
-                status,
-                amount: finalPaid
-              }
-            } : l.report.studentPayments
-          } : undefined
-        } as Lesson);
-    };
-    const lessonUpdater = (allLessons: Lesson[]) =>
-      allLessons.some(l => l.id === lessonId)
-        ? allLessons.map(l => (l.id === lessonId ? applyPaymentToLesson(l) : l))
-        : [applyPaymentToLesson(targetLesson), ...allLessons];
-
-    updateFullLessonsStorage(lessonUpdater);
-    autoSyncEngine.notifyMutation('lessons', lessonId);
-
-    // Update student payment status for individual student
-    if (effectiveStudentId) {
-      setStudents(prev => prev.map(s => s.id === effectiveStudentId ? wrapMutation({ ...s, paymentStatus: status } as Student) : s));
-      autoSyncEngine.notifyMutation('students', effectiveStudentId);
-    }
-
-    // Sync corresponding payment records in payments list (match by
-    // lessonId ONLY — BUG-09 fix: the old date-only fallback merged two
-    // same-day lessons for one student into a single payment record).
-    const existingPaymentSources = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) ? fullPaymentsRef.current : payments;
-    const preMatchedPayment = existingPaymentSources.find(p => {
-      if (!p || p.deleted) return false;
-      // N9-F7: an exempted record is never a match here — matching it
-      // suppressed the fresh record AND booked Finance income against the
-      // exemption record's id (see the updater below).
-      if (p.status === 'exempted' || p.paymentType === 'exemption') return false;
-      if (effectiveStudentId && p.studentId && p.studentId !== effectiveStudentId) return false;
-      const matchesId = p.lessonId === lessonId || (p.lessonIds && p.lessonIds.includes(lessonId));
-      return Boolean(matchesId);
-    });
-    let paymentRecordId = preMatchedPayment?.id || `pay_l_${lessonId}_${Date.now()}`;
-
-    const paymentUpdater = (prevPayments: PaymentRecord[]) => {
-      let matchedAny = false;
-      const updated = prevPayments.map(p => {
-        // Strictly match student if effectiveStudentId is present
-        if (effectiveStudentId && p.studentId && p.studentId !== effectiveStudentId) {
-          return p;
-        }
-        const matchesId = p.lessonId === lessonId || (p.lessonIds && p.lessonIds.includes(lessonId));
-        if (matchesId) {
-          // N9-F7: an exempted record is never re-billed here AND never
-          // counts as matched — counting it suppressed the fresh
-          // single-lesson record, so the lesson read paid with no payment
-          // record and Finance booked income against the exemption id.
-          if (p.status === 'exempted' || p.paymentType === 'exemption') return p;
-          matchedAny = true;
-          paymentRecordId = p.id;
-          const discount = Number(p.discountAmount || 0);
-          // ADD, don't replace: paying swaps this lesson's previous share
-          // for the new amount on top of what the cycle already collected;
-          // un-paying takes exactly this lesson's share back out. The
-          // status is derived from the amounts — 'paid' ONLY when nothing
-          // remains due, so one paid lesson leaves a 2400 cycle partial
-          // at 600 with 1800 still due instead of flipping it to 'paid'.
-          const nextPaid = status === 'paid'
-            ? applyLessonPaymentToRecord(p.amountPaid || 0, prevLessonContribution, finalPaid)
-            : removeLessonPaymentFromRecord(p.amountPaid || 0, prevLessonContribution);
-          const nextStatus = derivePaymentRecordStatus(nextPaid, p.amountDue, discount);
-          const existingIds = p.lessonIds || [];
-          const updatedIds = existingIds.includes(lessonId) ? existingIds : [...existingIds, lessonId];
-          return wrapMutation({
-            ...p,
-            amountPaid: nextPaid,
-            remainingBalance: computePaymentRemainingBalance(p.amountDue, nextPaid, discount),
-            status: nextStatus,
-            lessonIds: updatedIds,
-            financeAccountId: targetAccountId,
-            paidDate: nextStatus === 'paid' ? (p.paidDate || today) : (nextPaid > 0 ? p.paidDate : undefined)
-          } as PaymentRecord);
-        }
-        return p;
-      });
-
-      if (matchedAny) {
-        return updated;
-      } else {
-        // #1 fix (review 2026-12-06): the record belongs to the student
-        // actually tapped (resolvedStudentId, derived from
-        // effectiveStudentId above) — never to the first roster member of
-        // the group. studentObj is only used for the display name.
-        const studentObj = effectiveStudentId
-          ? students.find(s => s.id === effectiveStudentId)
-          : undefined;
-        const resolvedStudentName = targetLesson.studentName || studentObj?.name || targetLesson.groupName || targetLesson.title;
-
-        const newRec: PaymentRecord = wrapMutation({
-          id: paymentRecordId,
-          studentId: resolvedStudentId,
-          studentName: resolvedStudentName,
-          groupId: targetLesson.groupId || '',
-          groupName: targetLesson.groupName || 'Gruppe',
-          lessonId: targetLesson.id,
-          lessonIds: [targetLesson.id],
-          lessonDates: [targetLesson.date],
-          amountDue: due,
-          amountPaid: finalPaid,
-          remainingBalance: computePaymentRemainingBalance(due, finalPaid, 0),
-          dueDate: targetLesson.date,
-          paidDate: finalPaid > 0 ? today : undefined,
-          status: derivePaymentRecordStatus(finalPaid, due, 0),
-          financeAccountId: targetAccountId,
-          notes: `حصة منتهية (${targetLesson.date}): ${targetLesson.title}`
-        } as PaymentRecord);
-        return [newRec, ...prevPayments];
-      }
-    };
-
-    const paymentsPromise = updateFullPaymentsStorage(paymentUpdater);
-    autoSyncEngine.notifyMutation('payments', lessonId);
-
-    // N31 (third pass 2026-12-07): keep the linked income in step with the
-    // record ONLY once the payment write has persisted — minting it
-    // synchronously left orphan income behind when the write failed.
-    // F-P1-4/F-P1-5(a): the record's new total is mirrored here from the
-    // pre-call snapshot using the same math as the updater. Paying only
-    // ever adds the NEW money (a re-save tops nothing up); un-paying
-    // reverses exactly this lesson's share.
-    paymentsPromise.then(() => {
-      const nextRecordPaid = preMatchedPayment && preMatchedPayment.status !== 'exempted'
-        ? (status === 'paid'
-            ? applyLessonPaymentToRecord(preMatchedPayment.amountPaid || 0, prevLessonContribution, finalPaid)
-            : removeLessonPaymentFromRecord(preMatchedPayment.amountPaid || 0, prevLessonContribution))
-        : (preMatchedPayment ? (preMatchedPayment.amountPaid || 0) : null);
-      const txNote = `سداد حصة: ${targetLesson.studentName || targetLesson.groupName || targetLesson.title}`;
-      if (status === 'paid' && finalPaid > 0) {
-        const nextPaid = nextRecordPaid ?? finalPaid;
-        const linkedTxs = (financeTransactions || []).filter(
-          tx => !tx.deleted && tx.type === 'income' && (tx.relatedPaymentId === paymentRecordId || tx.relatedPaymentId === `pay_l_${lessonId}`)
-        );
-        const linkedTotal = linkedTxs.reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
-        if (linkedTxs.length === 0) {
-          addFinanceTransaction({
-            type: 'income',
-            amount: finalPaid,
-            accountId: targetAccountId,
-            categoryId: 'cat_student_fees',
-            date: today,
-            note: txNote,
-            relatedStudentId: resolvedStudentId,
-            relatedPaymentId: paymentRecordId || `pay_l_${lessonId}`
-          });
-        } else if (linkedTotal < nextPaid) {
-          const newestTx = linkedTxs[0];
-          updateFinanceTransaction(newestTx.id, {
-            amount: Math.round(((Number(newestTx.amount) || 0) + (nextPaid - linkedTotal)) * 100) / 100,
-            accountId: targetAccountId,
-            note: txNote
-          });
-        } else if (linkedTotal > nextPaid) {
-          // Amount corrected downwards while still paid: shrink the linked income.
-          reverseRecordIncomeTransactions(paymentRecordId, linkedTotal - nextPaid, `pay_l_${lessonId}`);
-        }
-        /* confetti removed */
-      } else if (status !== 'paid' && prevLessonContribution > 0) {
-        // F-P1-5(a): reversing a payment takes its money back out of
-        // Finance — the income transaction and the account balance go with it.
-        reverseRecordIncomeTransactions(paymentRecordId, prevLessonContribution, `pay_l_${lessonId}`);
-      }
-    }).catch(() => {
-      // The payment write failed — no Finance side-effect is applied.
-    });
-    // OLD-17: memoized so the provider value holds its identity across
-    // renders that do not touch this function's inputs.
-  }, [
+  const updateLessonPaymentStatus = useCallback((...args: any[]) => (updateLessonPaymentStatusImpl as any)(ctx, ...args), [[
     _t,
     addFinanceTransaction,
     financeAccounts,
@@ -9971,99 +2196,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     updateFullLessonsStorage,
     updateFullPaymentsStorage,
     wrapMutation
-  ]);
+  ]]);
 
-  // Notifications
-  const markNotificationRead = useCallback((id: string) => {
-    setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
-  }, []);
+  ctx.updateLessonPaymentStatus = updateLessonPaymentStatus;
 
-  const markAllNotificationsRead = useCallback(() => {
-    setNotifications(prev => prev.map(n => ({ ...n, read: true })));
-  }, []);
+  const markNotificationRead = useCallback((...args: any[]) => (markNotificationReadImpl as any)(ctx, ...args), [[]]);
 
-  const clearAllNotifications = useCallback(() => {
-    setNotifications([]);
-  }, []);
+  ctx.markNotificationRead = markNotificationRead;
 
+  const markAllNotificationsRead = useCallback((...args: any[]) => (markAllNotificationsReadImpl as any)(ctx, ...args), [[]]);
 
-  // Quick Lesson operations
-  const addQuickLesson = useCallback((data: Omit<Lesson, 'id' | 'sessionNumber' | 'totalSessionsInPackage' | 'groupId' | 'groupName'> & {
-    studentName: string;
-    quickStudentPhone?: string;
-    quickParentPhone?: string;
-    quickNotes?: string;
-  }): Lesson => {
-    // Check if an active lesson on this date & time already exists for this student
-    const existing = lessons.find(l => !l.deleted && l.status !== 'cancelled' && areDuplicateLessons(l, {
-      id: 'quick_check',
-      studentName: data.studentName,
-      date: data.date,
-      time: data.time,
-      durationMinutes: data.durationMinutes
-    }, students));
+  ctx.markAllNotificationsRead = markAllNotificationsRead;
 
-    if (existing) {
-      return existing;
-    }
+  const clearAllNotifications = useCallback((...args: any[]) => (clearAllNotificationsImpl as any)(ctx, ...args), [[]]);
 
-    const newLesson: Lesson = wrapMutation({
-      ...data,
-      id: `ql_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
-      groupId: 'quick_group',
-      groupName: 'Quick Lesson',
-      studentName: data.studentName,
-      title: `⚡ Quick Lesson: ${data.studentName}`,
-      sessionNumber: 1,
-      totalSessionsInPackage: 1,
-      isQuickLesson: true,
-      quickStudentPhone: data.quickStudentPhone || '',
-      quickParentPhone: data.quickParentPhone || '',
-      quickNotes: data.quickNotes || '',
-      meetingLink: data.type === 'online' ? (data.meetingLink || profile.defaultZoomLink) : undefined,
-      locationAddress: data.type === 'offline' ? (data.locationAddress || 'Kairo Schulungsraum') : undefined,
-    } as Lesson);
+  ctx.clearAllNotifications = clearAllNotifications;
 
-    setLessons(prev => [newLesson, ...prev]);
-
-    // Create corresponding payment record so it reflects in Revenue & Reports
-    // M22 (2026-12-06): no explicit account → the DEFAULT cash account.
-    const targetAccountId = resolveFinanceAccountId(undefined, financeAccounts);
-    const finalStatus = data.paymentStatus || (data.amountPaid >= data.amountDue ? 'paid' : data.amountPaid > 0 ? 'partial' : 'pending');
-    const newPayId = `p_ql_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    const newPayment: PaymentRecord = wrapMutation({
-      id: newPayId,
-      studentId: `temp_qs_${Date.now()}`,
-      studentName: data.studentName,
-      groupId: 'quick_group',
-      groupName: 'Quick Lesson',
-      amountDue: data.amountDue || 0,
-      amountPaid: data.amountPaid || 0,
-      dueDate: data.date,
-      paidDate: finalStatus === 'paid' ? (data.date || formatLocalDate()) : undefined,
-      status: finalStatus,
-      financeAccountId: targetAccountId,
-      notes: `⚡ Quick Lesson Payment (${data.date}): ${data.quickNotes || ''}`
-    } as PaymentRecord);
-
-    updateFullLessonsStorage(prev => [newLesson, ...prev.filter(l => l.id !== newLesson.id)]);
-    updateFullPaymentsStorage(prev => [newPayment, ...prev.filter(p => p.id !== newPayment.id)]);
-
-    if ((data.amountPaid || 0) > 0) {
-      addFinanceTransaction({
-        type: 'income',
-        amount: data.amountPaid,
-        accountId: targetAccountId,
-        categoryId: 'cat_student_fees',
-        date: data.date || formatLocalDate(),
-        note: `حصة سريعة: ${data.studentName} (${data.title || 'درس'})`,
-        relatedPaymentId: newPayId
-      });
-    }
-
-    /* confetti removed */
-    return newLesson;
-  }, [
+  const addQuickLesson = useCallback((...args: any[]) => (addQuickLessonImpl as any)(ctx, ...args), [[
     addFinanceTransaction,
     financeAccounts,
     lessons,
@@ -10072,153 +2221,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     updateFullLessonsStorage,
     updateFullPaymentsStorage,
     wrapMutation
-  ]);
+  ]]);
 
-  const convertQuickLessonToStudent = useCallback((lessonId: string): Student | null => {
-    const targetLesson = lessons.find(l => l.id === lessonId);
-    if (!targetLesson || !targetLesson.studentName) return null;
+  ctx.addQuickLesson = addQuickLesson;
 
-    let defaultGroup = groups[0];
-    if (!defaultGroup) {
-      defaultGroup = addGroup({
-        name: 'Einzelunterricht (1-on-1)',
-        grade: targetLesson.grade || resolveDefaultGrade(groups, profile.defaultGrade),
-        type: targetLesson.type || 'online',
-        monthlyPackagePrice: 0,
-        sessionCount: 4,
-        color: '#3b82f6'
-      }, { silent: true });
-    }
+  const convertQuickLessonToStudent = useCallback((...args: any[]) => (convertQuickLessonToStudentImpl as any)(ctx, ...args), [[addGroup, groups, lessons, profile, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]]);
 
-    const newStudent: Student = wrapMutation({
-      id: `s_${Date.now()}`,
-      name: targetLesson.studentName,
-      groupId: defaultGroup.id,
-      grade: targetLesson.grade || defaultGroup.grade || 'Grade 9',
-      parentName: `${targetLesson.studentName}'s Eltern`,
-      parentPhone: targetLesson.quickParentPhone || '',
-      studentPhone: targetLesson.quickStudentPhone || '',
-      notes: `Konvertiert aus Quick Lesson vom ${targetLesson.date}. Notizen: ${targetLesson.quickNotes || 'Keine'}`,
-      documents: [],
-      joinedDate: formatLocalDate()
-    } as Student);
+  ctx.convertQuickLessonToStudent = convertQuickLessonToStudent;
 
-    setStudents(prev => [newStudent, ...prev]);
-
-    // Convert all matching quick lessons to permanent student lessons
-    updateFullLessonsStorage(prev => prev.map(l => {
-      if (l.studentName === targetLesson.studentName && (l.isQuickLesson || l.groupId === 'quick_group')) {
-        return wrapMutation({
-          ...l,
-          studentId: newStudent.id,
-          groupId: defaultGroup.id,
-          groupName: defaultGroup.name,
-          title: `${newStudent.name} - Lektion`,
-          isQuickLesson: false
-        } as Lesson);
-      }
-      return l;
-    }));
-
-    // Update payment records
-    updateFullPaymentsStorage(prev => prev.map(p => {
-      if (p.studentName === targetLesson.studentName) {
-        return wrapMutation({
-          ...p,
-          studentId: newStudent.id,
-          groupId: defaultGroup.id,
-          groupName: defaultGroup.name
-        } as PaymentRecord);
-      }
-      return p;
-    }));
-
-    /* confetti removed */
-    return newStudent;
-  }, [addGroup, groups, lessons, profile, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
-
-  // BACKUP & SYNC VERIFICATION SYSTEM
-  // OLD-17: memoized so the provider value holds its identity across
-  // renders that do not touch this function's inputs.
-  const performBackup = useCallback(async (): Promise<string> => {
-    const hwAssignments = getLocalAssignments();
-    const hwSubmissions = getLocalSubmissions();
-
-    const pickerNames = readMergedPickerNames().names || [];
-
-    const aiBackgroundsFromStorage = await storage.getItem<AICertificateBackground[]>('dl_custom_ai_backgrounds');
-    const aiBackgrounds =
-      Array.isArray(aiBackgroundsFromStorage) && aiBackgroundsFromStorage.length > 0
-        ? aiBackgroundsFromStorage
-        : (customAiBackgrounds.length > 0 ? customAiBackgrounds : await getAllAIBackgroundsIncludingDeleted());
-    const prunedIds = (await storage.getItem<string[]>('dl_pruned_lesson_ids')) || [];
-    const financeNotifs = (await storage.getItem<FinanceNotification[]>('dl_finance_notifications')) || [];
-    const notes = (await storage.getItem<SchoolNote[]>('dl_school_notes')) || [];
-    const recDeleted = recentlyDeletedRef.current || (await storage.getItem<any>('dl_recently_deleted')) || recentlyDeleted || { students: [], groups: [], lessons: [], purgedRecords: [] };
-    const dismissedLessons = (await storage.getItem<string[]>('dl_dismissed_dashboard_lessons')) || dismissedDashboardLessonIds || [];
-
-    const backupObj: BackupData & { prunedLessonIds?: string[] } = {
-      timestamp: new Date().toISOString(),
-      version: '2.0.0',
-      profile,
-      schoolSettings: profile.schoolSettings,
-      groups,
-      students,
-      lessons: fullLessonsRef.current.length > 0 ? fullLessonsRef.current : lessons,
-      payments: fullPaymentsRef.current.length > 0 ? fullPaymentsRef.current : payments,
-      prunedLessonIds: prunedIds.length > 0 ? prunedIds : Array.from(getPrunedLessonIds()),
-      notifications,
-      certificates,
-      customAiBackgrounds: aiBackgrounds,
-      todos,
-      theme,
-      accentColor,
-      reportLanguage,
-      mobileBottomNavOrder: bottomNavOrder,
-      sidebarNavOrder,
-      notificationSettings,
-      inspirationSettings,
-      inspirationMessages,
-      hodStudents,
-      hodComplaints,
-      hodActionPlans,
-      hodVisits,
-      schoolNotes: notes.length > 0 ? notes : schoolNotes,
-      financeAccounts,
-      financeCategories,
-      financeTransactions,
-      financeRecurring,
-      financeInstallments,
-      financeNotifications: financeNotifs.length > 0 ? financeNotifs : (financeNotifications || []),
-      lernstudioSets,
-      homeworkAssignments: hwAssignments,
-      homeworkSubmissions: hwSubmissions,
-      grainGroupLearningRecords: await loadGrainGroupLearningRecords(),
-      groupWeeklySessions: groupWeeklySessions.map((x) => sanitizeZoomRecordForStorage(x)),
-      zoomMeetingRecords: zoomMeetingRecords.map((x) => sanitizeZoomRecordForStorage(x)),
-      zoomMeetingHistory: zoomMeetingHistory.map((x) => sanitizeZoomRecordForStorage(x)),
-      grainRecordingMatches: grainRecordingMatches.map((x) => sanitizeZoomRecordForStorage(x)),
-      pickerNames,
-      recentlyDeleted: recDeleted,
-      dismissedDashboardLessons: dismissedLessons,
-      // P17 (fifth-pass 2026-12-07): the dispatch-queue / morning /
-      // payment-reminder "sent" markers — without them a restore (or a
-      // new device) re-offers every already-sent report as unsent.
-      dispatchedSentState: collectDispatchedSentState(),
-      activeLessonSessionState: {
-        session: activeLessonSession || null,
-        updatedAt: activeLessonSessionUpdatedAtRef.current || activeLessonSession?.updatedAt || 0
-      },
-      syncQueue: []
-    };
-
-    const jsonStr = JSON.stringify(backupObj);
-    await storage.setItem('dl_local_backup_data', jsonStr);
-    const now = new Date().toISOString();
-    await storage.setItem('dl_last_backup_time', now);
-    setLastBackupTime(now);
-    return jsonStr;
-  }, [
+  const performBackup = useCallback((...args: any[]) => (performBackupImpl as any)(ctx, ...args), [[
     accentColor,
     activeLessonSession,
     activeLessonSessionUpdatedAtRef,
@@ -10260,881 +2271,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     todos,
     zoomMeetingHistory,
     zoomMeetingRecords
-  ]);
+  ]]);
 
-  // H2 (review 2026-12-06): the danger-zone wipe used to destroy the
-  // on-device backups too (dl_local_backup_data, the auto-backup snapshots,
-  // the restore point, emergency backups) and took no safety backup first,
-  // so one mistaken tap had no recovery at all. It now takes a fresh full
-  // backup first (performBackup writes dl_local_backup_data), preserves
-  // every on-device backup across the wipe, and only then wipes. The kept
-  // backups are restorable from the setup wizard / Backup Center.
-  // NOTE: defined after performBackup on purpose — the wipe must call the
-  // current backup closure, never a stale one captured by an earlier render.
-  const clearAllData = useCallback(async () => {
-    // Best-effort fresh safety backup. A failure here must NOT block the
-    // wipe outright (corrupt data can make a backup fail while the user
-    // still needs the wipe) — the preserved on-device backups below are
-    // the recovery net in that case.
-    try {
-      await performBackup();
-    } catch (backupErr) {
-      console.error('Pre-wipe safety backup failed (wipe continues; previously saved on-device backups are preserved):', backupErr);
-    }
+  ctx.performBackup = performBackup;
 
-    // S8-4: stop every save effect and clear the authoritative refs
-    // BEFORE wiping — the state resets below used to trigger the lessons
-    // save effect, which merged the empty state with the still-full
-    // fullLessonsRef and wrote the old lessons back before reload.
-    isInitializedRef.current = false;
-    fullLessonsRef.current = [];
-    fullPaymentsRef.current = [];
-    fullStudentsRef.current = [];
-    groupWeeklySessionsRef.current = [];
-    zoomMeetingRecordsRef.current = [];
-    zoomMeetingHistoryRef.current = [];
-    recentlyDeletedRef.current = { students: [], groups: [], lessons: [], sets: [] } as any;
-    lernstudioGameResultsRef.current = [];
+  const clearAllData = useCallback((...args: any[]) => (clearAllDataImpl as any)(ctx, ...args), [[performBackup]]);
 
-    // Preserve every on-device backup across the wipe, then restore it.
-    const preserved = await captureWipePreservedBackups();
-    // Clear all storage engines completely
-    await storage.clear();
-    await restoreWipePreservedBackups(preserved);
-    await storage.flushPendingWrites();
-    localStorage.removeItem('dl_setup_completed');
+  ctx.clearAllData = clearAllData;
 
-    // M16: Capacitor Preferences is a separate store (Android
-    // SharedPreferences) — storage.clear() does not touch it, so the
-    // home-screen widgets' copies of children's names and parent phone
-    // numbers would survive the wipe. Remove every widget key.
-    try {
-      await clearAllWidgetData();
-    } catch {
-      // Best-effort: the widget keys are re-synced from empty data below.
-    }
-
-    // Explicitly write empty arrays/records to storage so initialization doesn't fall back to initial demo data
-    await storage.setItem('dl_groups', []);
-    await storage.setItem('dl_students', []);
-    await storage.setItem('dl_lessons', []);
-    await storage.setItem('dl_payments', []);
-    await storage.setItem('dl_notifications', []);
-    await storage.setItem('dl_quick_todos', []);
-    await storage.setItem('dl_certificates', []);
-    await storage.setItem('hod_german_students', []);
-    await storage.setItem('hod_complaints', []);
-    await storage.setItem('hod_student_action_plans', []);
-    await storage.setItem('hod_visit_records', []);
-    await storage.setItem('dl_school_notes', []);
-    await storage.setItem('dl_finance_accounts', []);
-    await storage.setItem('dl_finance_categories', []);
-    await storage.setItem('dl_finance_transactions', []);
-    await storage.setItem('dl_finance_recurring', []);
-    await storage.setItem('dl_finance_installments', []);
-    await storage.setItem('dl_finance_notifications', []);
-    await storage.setItem('dl_profile', {
-      id: 't1',
-      displayName: '',
-      displayNameAr: '',
-      displayNameEn: '',
-      email: '',
-      avatarUrl: '',
-      currency: 'USD',
-      language: 'ar',
-      phone: '',
-      workingHours: {
-        workingDays: [],
-        startTime: '08:00',
-        endTime: '16:00',
-      },
-      weeklyWorkingHours: {}
-    });
-    await storage.setItem('dl_recently_deleted', { students: [], groups: [], lessons: [] });
-    await storage.setItem('dl_dismissed_dashboard_lessons', []);
-    await storage.setItem('dl_notified_lesson_alerts', []);
-
-    // Reset all React state to defaults & empty
-    setGroups([]);
-    setStudents([]);
-    setLessons([]);
-    setPayments([]);
-    setNotifications([]);
-    setCertificates([]);
-    setTodos([]);
-    setHodStudents([]);
-    setHodComplaints([]);
-    setHodActionPlans([]);
-    setHodVisits([]);
-    setSchoolNotes([]);
-    setFinanceAccounts([]);
-    setFinanceCategories([]);
-    setFinanceTransactions([]);
-    setFinanceRecurring([]);
-    setFinanceInstallments([]);
-    setFinanceNotifications([]);
-    setRecentlyDeleted({ students: [], groups: [], lessons: [], sets: [] });
-    setDismissedDashboardLessonIds([]);
-    setProfile({
-      id: 't1',
-      displayName: '',
-      displayNameAr: '',
-      displayNameEn: '',
-      email: '',
-      avatarUrl: '',
-      currency: 'USD',
-      language: 'ar',
-      phone: '',
-      workingHours: {
-        workingDays: [],
-        startTime: '08:00',
-        endTime: '16:00',
-      },
-      weeklyWorkingHours: {} as any
-    } as TeacherProfile);
-    setNotificationSettings(DEFAULT_NOTIFICATION_SETTINGS);
-    setInspirationSettings(INITIAL_INSPIRATION_SETTINGS);
-    setInspirationMessages(INITIAL_INSPIRATION_MESSAGES);
-    setLanguageState(INITIAL_TEACHER_PROFILE.language || 'ar');
-
-    // Fire celebration confetti
-    /* confetti removed */
-
-    // Reload the window to reinitialize all context states with default values
-    setTimeout(() => {
-      window.location.reload();
-    }, 1000);
-  }, [performBackup]);
-
-  // OLD-17: memoized so the provider value holds its identity across
-  // renders that do not touch this function's inputs.
-  const importBackupFile = useCallback(async (customJson?: string, options?: ImportBackupOptions): Promise<boolean> => {
-    // N7: auto-snapshot restores pass replaceLessonsAndPayments so a
-    // snapshot can actually revert a bad edit (see ImportBackupOptions).
-    const replaceLessonsAndPayments = options?.replaceLessonsAndPayments === true;
-    // S8-106: prior value of every storage key this import overwrites,
-    // captured on first write — a partial failure rolls the tracked
-    // writes back instead of leaving a half-restored mix.
-    const importRollback = new Map<string, unknown>();
-    try {
-      const sourceStr = customJson || await storage.getItem('dl_local_backup_data');
-      if (!sourceStr) return false;
-      if (!isBackupFileSizeValid(sourceStr.length)) {
-        console.error(`importBackupFile rejected: payload exceeds ${MAX_BACKUP_FILE_SIZE_BYTES} bytes (25MB).`);
-        return false;
-      }
-
-      const parsed = JSON.parse(sourceStr);
-      const validation = validateAndSanitizeBackupPayload(parsed);
-      if (!validation.isValid) {
-        console.error('importBackupFile validation failed:', validation.errorMessage);
-        return false;
-      }
-
-      const data = validation.data;
-      const incomingPrunedIds = Array.isArray((parsed as any).prunedLessonIds)
-        ? (parsed as any).prunedLessonIds
-        : Array.isArray((data as any).prunedLessonIds)
-        ? (data as any).prunedLessonIds
-        : [];
-      if (incomingPrunedIds.length > 0) {
-        addPrunedLessonIds(incomingPrunedIds.filter((id: any) => typeof id === 'string'));
-        await repairFutureAutoLessonTombstonesFromStorage({
-          storedLessons: [
-            ...(fullLessonsRef.current || []),
-            ...(Array.isArray(data?.lessons) ? data.lessons : [])
-          ],
-          recentlyDeletedLessons: [
-            ...(recentlyDeletedRef.current?.lessons || []),
-            ...(Array.isArray(data?.recentlyDeleted?.lessons) ? data.recentlyDeleted.lessons : [])
-          ],
-          purgedRecords: [
-            ...(recentlyDeletedRef.current?.purgedRecords || []),
-            ...(Array.isArray(data?.recentlyDeleted?.purgedRecords) ? data.recentlyDeleted.purgedRecords : [])
-          ],
-          dismissedLessonIds: [
-            ...(dismissedDashboardLessonIds || []),
-            ...(Array.isArray(data?.dismissedDashboardLessons) ? data.dismissedDashboardLessons : [])
-          ],
-          forceRun: true
-        });
-      }
-      const prunedLessonIdsSet = getPrunedLessonIds();
-
-      const isCloudDelta = Boolean((parsed as any).isCloudDelta);
-      const hasProfile = hasBackupSection(parsed, 'profile');
-      const hasSchoolSettings = hasBackupSection(parsed, 'schoolSettings');
-      const hasGroups = hasBackupSection(parsed, 'groups');
-      const hasStudents = hasBackupSection(parsed, 'students');
-      const hasLessons = hasBackupSection(parsed, 'lessons');
-      const hasPayments = hasBackupSection(parsed, 'payments');
-
-      const incomingTimestamp = new Date(parsed.timestamp || 0).getTime();
-      const localTimestamp = new Date(lastBackupTime || 0).getTime();
-      const isIncomingNewer = incomingTimestamp >= localTimestamp;
-      // F7: see ImportBackupOptions.forceSettings.
-      const applySettings = isIncomingNewer || options?.forceSettings === true;
-
-      const writtenStorageKeys = new Set<string>();
-      const writeAndTrack = async (storageKey: string, val: any) => {
-        if (!importRollback.has(storageKey)) {
-          try {
-            importRollback.set(storageKey, await storage.getItem(storageKey));
-          } catch {
-            importRollback.set(storageKey, null);
-          }
-        }
-        await storage.setItem(storageKey, val);
-        writtenStorageKeys.add(storageKey);
-      };
-
-      let mergedRecentlyDeleted = recentlyDeletedRef.current || recentlyDeleted || { students: [], groups: [], lessons: [], purgedRecords: [] };
-      if (hasBackupSection(parsed, 'recentlyDeleted') && data.recentlyDeleted) {
-        mergedRecentlyDeleted = mergeRecentlyDeleted(mergedRecentlyDeleted, data.recentlyDeleted);
-        recentlyDeletedRef.current = mergedRecentlyDeleted;
-        setRecentlyDeleted(mergedRecentlyDeleted);
-        await writeAndTrack('dl_recently_deleted', mergedRecentlyDeleted);
-      }
-      const activePurged = mergedRecentlyDeleted?.purgedRecords || [];
-      for (const p of activePurged) {
-        const pType = (p as any)?.type || (p as any)?.entityType;
-        if (p && p.id && (pType === 'homeworkAssignments' || pType === 'homeworkAssignment')) {
-          markAssignmentDeletedLocally(p.id);
-        }
-      }
-
-      // P17 (fifth-pass 2026-12-07): restore the dispatch-queue /
-      // morning / payment-reminder "sent" markers. Without this a
-      // restore re-offered every already-sent parent report as unsent.
-      // The merge never clobbers a newer local marker for the same
-      // date/lesson (see whatsappQueueUtils.restoreDispatchedSentState),
-      // so restoring an older backup cannot un-send what was sent since.
-      // Restored keys join writtenStorageKeys so the durable-read-back
-      // verification at the end of the restore covers them too.
-      if (hasBackupSection(parsed, 'dispatchedSentState') && (data as any).dispatchedSentState) {
-        const restoredSentKeys = restoreDispatchedSentState((data as any).dispatchedSentState);
-        for (const restoredKey of restoredSentKeys) writtenStorageKeys.add(restoredKey);
-      }
-
-      if ((hasProfile && data.profile) || (hasSchoolSettings && data.schoolSettings)) {
-        if (applySettings) {
-          const baseProfile = (hasProfile && data.profile) ? data.profile : profile;
-          const mergedSchoolSettings = (hasSchoolSettings && data.schoolSettings) ? data.schoolSettings : baseProfile.schoolSettings;
-          const mergedProfile = { ...baseProfile, schoolSettings: mergedSchoolSettings };
-          setProfile(mergedProfile);
-          await writeAndTrack('dl_profile', mergedProfile);
-        }
-      }
-      let finalGroupsForTrashReconcile = groups;
-      if (hasGroups && data.groups) {
-        const mergedGroups = mergeEntities(groups, data.groups, { entityTypeName: 'group', purgedRecords: activePurged }).merged;
-        finalGroupsForTrashReconcile = mergedGroups;
-        setGroups(mergedGroups);
-        await writeAndTrack('dl_groups', mergedGroups);
-      } else if (activePurged.length > 0 && groups.length > 0) {
-        const sweptGroups = mergeEntities(groups, [], { entityTypeName: 'group', purgedRecords: activePurged }).merged;
-        finalGroupsForTrashReconcile = sweptGroups;
-        if (sweptGroups.length !== groups.length) {
-          setGroups(sweptGroups);
-          await writeAndTrack('dl_groups', sweptGroups);
-        }
-      }
-      let finalStudentsForTrashReconcile = students;
-      if (hasStudents && data.students) {
-        const mergedStudents = mergeEntities(students, data.students, { entityTypeName: 'student', purgedRecords: activePurged }).merged;
-        finalStudentsForTrashReconcile = mergedStudents;
-        setStudents(mergedStudents);
-        await writeAndTrack('dl_students', mergedStudents);
-      } else if (activePurged.length > 0 && students.length > 0) {
-        const sweptStudents = mergeEntities(students, [], { entityTypeName: 'student', purgedRecords: activePurged }).merged;
-        finalStudentsForTrashReconcile = sweptStudents;
-        if (sweptStudents.length !== students.length) {
-          setStudents(sweptStudents);
-          await writeAndTrack('dl_students', sweptStudents);
-        }
-      }
-      let finalLessonsForTrashReconcile = fullLessonsRef.current || [];
-      if (hasLessons && data.lessons) {
-        const allLocalLessons = fullLessonsRef.current || [];
-        const incomingLessons = Array.isArray(data.lessons) ? data.lessons : [];
-        // N7: replace mode — the backup's lessons ARE the lessons (same
-        // replace semantics the simple restore uses for H6). Purged
-        // records are still swept out, and pruned tombstones still filter
-        // below, so a permanently deleted/pruned lesson never comes back.
-        const mergedRawLessons = replaceLessonsAndPayments
-          ? sweepPurgedIdsFromReplace(replaceRestoreCollection(incomingLessons), activePurged)
-          : mergeEntities(allLocalLessons, incomingLessons, {
-              entityTypeName: 'lesson',
-              purgedRecords: activePurged
-            }).merged;
-        const seenL = new Set<string>();
-        const dedupedById = mergedRawLessons.filter((l: any) => {
-          if (!l || !l.id || seenL.has(l.id) || prunedLessonIdsSet.has(l.id)) return false;
-          seenL.add(l.id);
-          return true;
-        });
-        const { deduplicated: dedupedLessons } = deduplicateLessonList(
-          dedupedById,
-          finalStudentsForTrashReconcile
-        );
-        finalLessonsForTrashReconcile = dedupedLessons;
-        fullLessonsRef.current = dedupedLessons;
-        // DIAG-FLIP (temporary): restore ref assignment.
-        diagFlipRefAssign('restore', dedupedLessons);
-        await writeAndTrack('dl_lessons', dedupedLessons);
-        setLessons(filterActiveLessons(dedupedLessons));
-
-        if (selectedLessonRef.current) {
-          const refreshedSelected = dedupedLessons.find((l: any) => l && l.id === selectedLessonRef.current?.id);
-          if (refreshedSelected && !refreshedSelected.deleted) {
-            setSelectedLesson(refreshedSelected);
-          }
-        }
-        if (activeLessonSession) {
-          const activeTarget = dedupedLessons.find((l: any) => l && l.id === activeLessonSession.lessonId);
-          if (!activeTarget || activeTarget.deleted || activeTarget.status === 'completed' || activeTarget.status === 'cancelled') {
-            const clearedAt = Date.now();
-            activeLessonSessionUpdatedAtRef.current = clearedAt;
-            await writeAndTrack('dl_active_lesson_session_updated_at', clearedAt);
-            setActiveLessonSession(null);
-            storage.removeItem('dl_active_lesson_session');
-          }
-        }
-      } else if (activePurged.length > 0 && (fullLessonsRef.current?.length || 0) > 0) {
-        const allLocalLessons = fullLessonsRef.current || [];
-        const sweptLessons = mergeEntities(allLocalLessons, [], { entityTypeName: 'lesson', purgedRecords: activePurged }).merged;
-        finalLessonsForTrashReconcile = sweptLessons;
-        if (sweptLessons.length !== allLocalLessons.length) {
-          fullLessonsRef.current = sweptLessons;
-          // DIAG-FLIP (temporary): restore-sweep ref assignment.
-          diagFlipRefAssign('restore-sweep', sweptLessons);
-          await writeAndTrack('dl_lessons', sweptLessons);
-          setLessons(filterActiveLessons(sweptLessons));
-        }
-      }
-
-      if (hasBackupSection(parsed, 'activeLessonSessionState') && (data as any).activeLessonSessionState) {
-        const incomingSessionState = (data as any).activeLessonSessionState;
-        const incomingSessionUpdatedAt = typeof incomingSessionState.updatedAt === 'number' ? incomingSessionState.updatedAt : 0;
-        if (incomingSessionUpdatedAt > activeLessonSessionUpdatedAtRef.current) {
-          const nextSession = incomingSessionState.session && typeof incomingSessionState.session.lessonId === 'string'
-            ? incomingSessionState.session
-            : null;
-          const matchingLesson = nextSession
-            ? finalLessonsForTrashReconcile.find((l: any) => l && l.id === nextSession.lessonId)
-            : null;
-          const isTargetActive =
-            nextSession &&
-            (!matchingLesson || (!matchingLesson.deleted && matchingLesson.status !== 'completed' && matchingLesson.status !== 'cancelled'));
-          activeLessonSessionUpdatedAtRef.current = incomingSessionUpdatedAt;
-          await writeAndTrack('dl_active_lesson_session_updated_at', incomingSessionUpdatedAt);
-          if (isTargetActive && nextSession) {
-            setActiveLessonSession(nextSession);
-            await writeAndTrack('dl_active_lesson_session', nextSession);
-          } else {
-            setActiveLessonSession(null);
-            storage.removeItem('dl_active_lesson_session');
-          }
-        }
-      }
-
-      // Cross-device restoration reconciliation: remove items from recentlyDeleted if they are active with updatedAt > deletedAt
-      if (mergedRecentlyDeleted) {
-        const pruneRestoredEntries = (entries: any[], activeEntities: any[]) => {
-          if (!Array.isArray(entries) || entries.length === 0) return [];
-          const activeMap = new Map<string, number>();
-          for (const item of activeEntities) {
-            if (item && item.id && !item.deleted) {
-              activeMap.set(item.id, typeof item.updatedAt === 'number' ? item.updatedAt : 0);
-            }
-          }
-          return entries.filter((entry: any) => {
-            const id = entry?.item?.id;
-            if (!id || !activeMap.has(id)) return true;
-            const activeUpdatedAt = activeMap.get(id) || 0;
-            const entryDeletedMs = entry.deletedAt ? new Date(entry.deletedAt).getTime() : 0;
-            const itemDeletedMs = typeof entry?.item?.deletedAt === 'number' ? entry.item.deletedAt : 0;
-            const effectiveDeletedMs = Math.max(
-              Number.isNaN(entryDeletedMs) ? 0 : entryDeletedMs,
-              itemDeletedMs
-            );
-            return !(activeUpdatedAt > effectiveDeletedMs);
-          });
-        };
-
-        const reconciledRecDeleted = {
-          ...mergedRecentlyDeleted,
-          students: pruneRestoredEntries(mergedRecentlyDeleted.students || [], finalStudentsForTrashReconcile),
-          groups: pruneRestoredEntries(mergedRecentlyDeleted.groups || [], finalGroupsForTrashReconcile),
-          lessons: pruneRestoredEntries(mergedRecentlyDeleted.lessons || [], finalLessonsForTrashReconcile),
-        };
-        if (
-          reconciledRecDeleted.students.length !== (mergedRecentlyDeleted.students || []).length ||
-          reconciledRecDeleted.groups.length !== (mergedRecentlyDeleted.groups || []).length ||
-          reconciledRecDeleted.lessons.length !== (mergedRecentlyDeleted.lessons || []).length
-        ) {
-          mergedRecentlyDeleted = reconciledRecDeleted;
-          recentlyDeletedRef.current = reconciledRecDeleted;
-          setRecentlyDeleted(reconciledRecDeleted);
-          await writeAndTrack('dl_recently_deleted', reconciledRecDeleted);
-        }
-      }
-
-      if (hasPayments && data.payments) {
-        const allLocalPayments = fullPaymentsRef.current || [];
-        const incomingPayments = Array.isArray(data.payments) ? data.payments : [];
-        // N7: replace mode, mirroring the lessons branch above.
-        const mergedRawPayments = replaceLessonsAndPayments
-          ? sweepPurgedIdsFromReplace(replaceRestoreCollection(incomingPayments), activePurged)
-          : mergeEntities(allLocalPayments, incomingPayments, {
-              entityTypeName: 'payment',
-              purgedRecords: activePurged
-            }).merged;
-        const seenP = new Set<string>();
-        const dedupedPayments = mergedRawPayments.filter((p: any) => {
-          if (!p || !p.id || seenP.has(p.id)) return false;
-          seenP.add(p.id);
-          return true;
-        });
-        fullPaymentsRef.current = dedupedPayments;
-        await writeAndTrack('dl_payments', dedupedPayments);
-        setPayments(filterActivePayments(dedupedPayments));
-      }
-      if (hasBackupSection(parsed, 'notifications') && data.notifications) {
-        // S8-106: merge by id like every other collection — a plain
-        // replace dropped local notifications the backup predated.
-        const mergedNotifications = notifications.length > 0
-          ? mergeEntities(notifications, data.notifications, 'notifications').merged
-          : data.notifications;
-        setNotifications(mergedNotifications);
-        await writeAndTrack('dl_notifications', mergedNotifications);
-      }
-      if (hasBackupSection(parsed, 'certificates') && data.certificates) {
-        const mergedCerts = certificates.length > 0
-          ? mergeEntities(certificates, data.certificates, 'certificates').merged
-          : data.certificates;
-        setCertificates(mergedCerts);
-        await writeAndTrack('dl_certificates', mergedCerts);
-      }
-      if (hasBackupSection(parsed, 'todos') && data.todos) {
-        const mergedTodos = todos.length > 0
-          ? mergeEntities(todos, data.todos, 'todos').merged
-          : data.todos;
-        setTodos(mergedTodos);
-        await writeAndTrack('dl_quick_todos', mergedTodos);
-      }
-      if (hasBackupSection(parsed, 'theme') && data.theme && applySettings) {
-        setThemeState(data.theme);
-        await writeAndTrack('dl_theme', data.theme);
-      }
-      if (hasBackupSection(parsed, 'accentColor') && data.accentColor && applySettings) {
-        setAccentColorState(data.accentColor);
-        await writeAndTrack('dl_accent_color', data.accentColor);
-      }
-      if (hasBackupSection(parsed, 'reportLanguage') && data.reportLanguage && applySettings) {
-        setReportLanguageState(data.reportLanguage);
-        await writeAndTrack('dl_report_language', data.reportLanguage);
-      }
-      if (hasBackupSection(parsed, 'mobileBottomNavOrder') && Array.isArray(data.mobileBottomNavOrder) && applySettings) {
-        const filtered = data.mobileBottomNavOrder.filter((id: string) => DEFAULT_BOTTOM_NAV_ORDER.includes(id));
-        const missing = DEFAULT_BOTTOM_NAV_ORDER.filter(id => !filtered.includes(id));
-        const nextOrder = [...filtered, ...missing];
-        setBottomNavOrderState(nextOrder);
-        try {
-          localStorage.setItem('dl_mobile_bottom_nav_order', JSON.stringify(nextOrder));
-        } catch {}
-        try {
-          void storage.setItem('dl_mobile_bottom_nav_order', nextOrder);
-        } catch {}
-      }
-      if (hasBackupSection(parsed, 'sidebarNavOrder') && Array.isArray(data.sidebarNavOrder) && applySettings) {
-        setSidebarNavOrderState(data.sidebarNavOrder);
-        try {
-          localStorage.setItem('dl_sidebar_nav_order', JSON.stringify(data.sidebarNavOrder));
-          window.dispatchEvent(new CustomEvent('gluck-sidebar-nav-synced', { detail: { order: data.sidebarNavOrder } }));
-        } catch {}
-        try {
-          void storage.setItem('dl_sidebar_nav_order', data.sidebarNavOrder);
-        } catch {}
-      }
-      if (hasBackupSection(parsed, 'notificationSettings') && data.notificationSettings && applySettings) {
-        setNotificationSettings(data.notificationSettings);
-        await writeAndTrack('dl_notification_settings', data.notificationSettings);
-      }
-      if (hasBackupSection(parsed, 'inspirationSettings') && data.inspirationSettings && applySettings) {
-        setInspirationSettings(data.inspirationSettings);
-        await writeAndTrack('dl_inspiration_settings', data.inspirationSettings);
-      }
-      if (hasBackupSection(parsed, 'inspirationMessages') && data.inspirationMessages && applySettings) {
-        setInspirationMessages(data.inspirationMessages);
-        await writeAndTrack('dl_inspiration_messages', data.inspirationMessages);
-      }
-      if (hasBackupSection(parsed, 'hodStudents') && data.hodStudents) {
-        const mergedHodSt = hodStudents.length > 0
-          ? mergeEntities(hodStudents, data.hodStudents, 'hodStudents').merged
-          : data.hodStudents;
-        setHodStudents(mergedHodSt);
-        await writeAndTrack('hod_german_students', mergedHodSt);
-      }
-      if (hasBackupSection(parsed, 'hodComplaints') && data.hodComplaints) {
-        const mergedHodComp = hodComplaints.length > 0
-          ? mergeEntities(hodComplaints, data.hodComplaints, 'hodComplaints').merged
-          : data.hodComplaints;
-        setHodComplaints(mergedHodComp);
-        await writeAndTrack('hod_complaints', mergedHodComp);
-      }
-      if (hasBackupSection(parsed, 'hodActionPlans') && data.hodActionPlans) {
-        const mergedHodPlans = hodActionPlans.length > 0
-          ? mergeEntities(hodActionPlans, data.hodActionPlans, 'hodActionPlans').merged
-          : data.hodActionPlans;
-        setHodActionPlans(mergedHodPlans);
-        await writeAndTrack('hod_student_action_plans', mergedHodPlans);
-      }
-      if (hasBackupSection(parsed, 'hodVisits') && data.hodVisits) {
-        const mergedHodVisits = hodVisits.length > 0
-          ? mergeEntities(hodVisits, data.hodVisits, 'hodVisits').merged
-          : data.hodVisits;
-        setHodVisits(mergedHodVisits);
-        await writeAndTrack('hod_visit_records', mergedHodVisits);
-      }
-      if (hasBackupSection(parsed, 'schoolNotes') && data.schoolNotes) {
-        const localNotes = (await storage.getItem<SchoolNote[]>('dl_school_notes')) || [];
-        const mergedNotes = localNotes.length > 0
-          ? mergeEntities(localNotes, data.schoolNotes, 'schoolNotes').merged
-          : data.schoolNotes;
-        setSchoolNotes(mergedNotes);
-        await writeAndTrack('dl_school_notes', mergedNotes);
-      }
-      if (hasBackupSection(parsed, 'financeAccounts') && data.financeAccounts) {
-        const mergedAcc = financeAccounts.length > 0
-          ? mergeEntities(financeAccounts, data.financeAccounts, 'financeAccounts').merged
-          : data.financeAccounts;
-        setFinanceAccounts(mergedAcc);
-        await writeAndTrack('dl_finance_accounts', mergedAcc);
-      }
-      if (hasBackupSection(parsed, 'financeCategories') && data.financeCategories) {
-        const mergedCats = financeCategories.length > 0
-          ? mergeEntities(financeCategories, data.financeCategories, 'financeCategories').merged
-          : data.financeCategories;
-        setFinanceCategories(mergedCats);
-        await writeAndTrack('dl_finance_categories', mergedCats);
-      }
-      if (hasBackupSection(parsed, 'financeTransactions') && data.financeTransactions) {
-        const mergedTx = financeTransactions.length > 0
-          ? mergeEntities(financeTransactions, data.financeTransactions, 'financeTransactions').merged
-          : data.financeTransactions;
-        setFinanceTransactions(mergedTx);
-        await writeAndTrack('dl_finance_transactions', mergedTx);
-      }
-      if (hasBackupSection(parsed, 'financeRecurring') && data.financeRecurring) {
-        const mergedRec = financeRecurring.length > 0
-          ? mergeEntities(financeRecurring, data.financeRecurring, 'financeRecurring').merged
-          : data.financeRecurring;
-        setFinanceRecurring(mergedRec);
-        await writeAndTrack('dl_finance_recurring', mergedRec);
-      }
-      if (hasBackupSection(parsed, 'financeInstallments') && data.financeInstallments) {
-        const mergedInst = financeInstallments.length > 0
-          ? mergeEntities(financeInstallments, data.financeInstallments, 'financeInstallments').merged
-          : data.financeInstallments;
-        setFinanceInstallments(mergedInst);
-        await writeAndTrack('dl_finance_installments', mergedInst);
-      }
-      if (hasBackupSection(parsed, 'customAiBackgrounds') && data.customAiBackgrounds) {
-        const localAi = customAiBackgrounds.length > 0
-          ? customAiBackgrounds
-          : ((await storage.getItem<AICertificateBackground[]>('dl_custom_ai_backgrounds')) || (await getAllAIBackgroundsIncludingDeleted()));
-        const mergedAi = localAi.length > 0
-          ? mergeEntities(localAi, data.customAiBackgrounds, { entityTypeName: 'customAiBackgrounds', purgedRecords: activePurged }).merged
-          : data.customAiBackgrounds;
-        setCustomAiBackgrounds(mergedAi);
-        await writeAndTrack('dl_custom_ai_backgrounds', mergedAi);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('gluck-ai-backgrounds-updated'));
-        }
-      }
-      if (hasBackupSection(parsed, 'prunedLessonIds') && Array.isArray((parsed as any).prunedLessonIds)) {
-        const incomingIds = (parsed as any).prunedLessonIds as string[];
-        if (incomingIds.length > 0) {
-          addPrunedLessonIds(incomingIds);
-          await repairFutureAutoLessonTombstonesFromStorage({
-            storedLessons: fullLessonsRef.current || [],
-            recentlyDeletedLessons: recentlyDeletedRef.current?.lessons || [],
-            purgedRecords: recentlyDeletedRef.current?.purgedRecords || [],
-            dismissedLessonIds: dismissedDashboardLessonIds || [],
-            forceRun: true
-          });
-          await writeAndTrack('dl_pruned_lesson_ids', Array.from(getPrunedLessonIds()));
-        }
-      }
-      if (hasBackupSection(parsed, 'dismissedDashboardLessons') && Array.isArray(data.dismissedDashboardLessons)) {
-        const currentDismissed = dismissedDashboardLessonIds || [];
-        const mergedDismissed = mergeDismissedDashboardLessons(currentDismissed, data.dismissedDashboardLessons, isCloudDelta);
-        setDismissedDashboardLessonIds(mergedDismissed);
-        await writeAndTrack('dl_dismissed_dashboard_lessons', mergedDismissed);
-      }
-      if (hasBackupSection(parsed, 'financeNotifications') && data.financeNotifications) {
-        const localFinNotif = (await storage.getItem<FinanceNotification[]>('dl_finance_notifications')) || [];
-        const mergedFinNotif = localFinNotif.length > 0
-          ? mergeEntities(localFinNotif, data.financeNotifications, 'financeNotifications').merged
-          : data.financeNotifications;
-        setFinanceNotifications(mergedFinNotif);
-        await writeAndTrack('dl_finance_notifications', mergedFinNotif);
-      }
-      if (hasBackupSection(parsed, 'lernstudioSets') && data.lernstudioSets) {
-        // Enforce protection: built-in sets must never be wiped or overwritten.
-        // Merge incoming sets (custom + updates) with the bundled DEFAULT_LERNSTUDIO_SETS.
-        const incomingCustomOnly = (data.lernstudioSets as any[]).filter(
-          (s: any) => s && s.id && !DEFAULT_LERNSTUDIO_SETS.some((d) => d.id === s.id)
-        );
-        const localCustomOnly = (lernstudioSets as any[]).filter(
-          (s: any) => s && s.id && !DEFAULT_LERNSTUDIO_SETS.some((d) => d.id === s.id)
-        );
-        const mergedCustom = localCustomOnly.length > 0
-          ? mergeEntities(localCustomOnly, incomingCustomOnly, 'lernstudioSets').merged
-          : incomingCustomOnly;
-
-        // Combine active custom sets with the bundled DEFAULT_LERNSTUDIO_SETS
-        const customActive = mergedCustom.filter((s: any) => s && !s.deleted);
-        const finalSets = [...customActive, ...DEFAULT_LERNSTUDIO_SETS];
-
-        setLernstudioSets(finalSets as LernstudioSet[]);
-        await writeAndTrack('dl_lernstudio_sets', finalSets);
-      }
-      if (hasBackupSection(parsed, 'homeworkAssignments') && data.homeworkAssignments) {
-        const activeUid = getCurrentHomeworkOwnerUid();
-        const activeEmail = getCurrentHomeworkOwnerEmail();
-        const localHw = getLocalAssignments();
-        const ownedGroupIds = new Set<string>(
-          (hasGroups ? (data.groups || []) : groups)
-            .map((g: any) => String(g?.id || '').trim())
-            .filter(Boolean)
-        );
-        const ownedSetIds = new Set<string>(
-          (hasBackupSection(parsed, 'lernstudioSets') && Array.isArray(data.lernstudioSets)
-            ? data.lernstudioSets
-            : lernstudioSets
-          )
-            .map((s: any) => String(s?.id || '').trim())
-            .filter(Boolean)
-        );
-        const ownedStudentIds = new Set<string>(
-          (hasStudents ? (data.students || []) : students)
-            .map((st: any) => String(st?.id || '').trim())
-            .filter(Boolean)
-        );
-
-        const activePurgedIdSet = new Set<string>(
-          (activePurged || []).map((p: any) => String(p?.id || '').trim()).filter(Boolean)
-        );
-        const incomingHw = (Array.isArray(data.homeworkAssignments) ? data.homeworkAssignments : []).filter((hw: any) => {
-          if (!hw || !hw.id) return false;
-          // Ignore synthetic { deleted: true, version: 999 } delta watermark tombstones unless backed by an explicit purge tombstone
-          if (hw.deleted === true && hw.version === 999 && !activePurgedIdSet.has(String(hw.id).trim())) {
-            return false;
-          }
-          if (activeUid) {
-            const claim = canAccountClaimLegacyHomework(hw, {
-              uid: activeUid,
-              email: activeEmail,
-              ownedGroupIds,
-              ownedSetIds,
-              ownedStudentIds
-            });
-            return claim.provableForTarget && !claim.belongsToDifferentAccount;
-          }
-          return !hw.ownerUid;
-        });
-        const purgedIdsForAssignments = (activePurged || []).filter((p: any) => {
-          const pType = p?.type || p?.entityType;
-          return pType === 'homeworkAssignments' || pType === 'homeworkAssignment';
-        });
-        const mergedHw = mergeEntities(localHw, incomingHw, {
-          entityTypeName: 'homeworkAssignments',
-          purgedRecords: purgedIdsForAssignments
-        }).merged
-          .filter((hw: any) => hw && hw.id && !hw.deleted && !isAssignmentDeletedLocally(hw.id))
-          .map((hw: any) => (activeUid ? { ...hw, ownerUid: activeUid } : hw));
-        writeLocalAssignmentsForScope(mergedHw);
-        await writeAndTrack(getAssignmentsStorageKey(), mergedHw);
-      }
-      if (hasBackupSection(parsed, 'homeworkSubmissions') && data.homeworkSubmissions) {
-        const activeUid = getCurrentHomeworkOwnerUid();
-        const localSub = getLocalSubmissions();
-        const ownedHwIds = new Set<string>(
-          getLocalAssignments().flatMap((a) => [a.id, sanitizeDocId(a.id)])
-        );
-        const incomingSub = (Array.isArray(data.homeworkSubmissions) ? data.homeworkSubmissions : []).filter((sub: any) => {
-          if (!sub || !sub.assignmentId) return false;
-          const subOwner = String(sub.ownerUid || '').trim();
-          if (activeUid) {
-            if (subOwner && subOwner !== activeUid && !subOwner.startsWith('legacy_unclaimed_')) {
-              return false;
-            }
-            const belongsToOwnedHw =
-              ownedHwIds.has(sub.assignmentId) || ownedHwIds.has(sanitizeDocId(sub.assignmentId));
-            return subOwner === activeUid || belongsToOwnedHw;
-          }
-          return !subOwner;
-        });
-        const mergedSub = mergeEntities(localSub, incomingSub, {
-          entityTypeName: 'homeworkSubmissions',
-          purgedRecords: activePurged
-        }).merged
-          .filter((sub: any) => sub && sub.assignmentId && !isAssignmentDeletedLocally(sub.assignmentId))
-          .map((sub: any) => (activeUid ? { ...sub, ownerUid: activeUid } : sub));
-        writeLocalSubmissionsForScope(mergedSub);
-        await writeAndTrack(getSubmissionsStorageKey(), mergedSub);
-      }
-      if (hasBackupSection(parsed, 'pickerNames') && data.pickerNames) {
-        const localPicker = readMergedPickerNames().names || [];
-        const combined = Array.from(new Set([...localPicker, ...data.pickerNames]));
-        writeSyncedPickerNames(combined, true);
-        setPickerNamesVersion(v => v + 1);
-      }
-      if (hasBackupSection(parsed, 'grainGroupLearningRecords') && Array.isArray((data as any).grainGroupLearningRecords)) {
-        const localLearning = await loadGrainGroupLearningRecords();
-        const incomingLearning = ((data as any).grainGroupLearningRecords as any[])
-          .map((r) => sanitizeGrainGroupLearningRecord(r))
-          .filter(Boolean);
-        const mergedLearning = mergeEntities(localLearning as any[], incomingLearning as any[], {
-          entityTypeName: 'grainGroupLearningRecords',
-          purgedRecords: activePurged
-        }).merged;
-        await saveGrainGroupLearningRecords(mergedLearning as any[]);
-      }
-      if (hasBackupSection(parsed, 'groupWeeklySessions') && Array.isArray((data as any).groupWeeklySessions)) {
-        const incomingSessions = ((data as any).groupWeeklySessions as any[]).map((x) => sanitizeZoomRecordForStorage(x));
-        const mergedSessions = groupWeeklySessionsRef.current.length > 0
-          ? mergeEntities(groupWeeklySessionsRef.current as any[], incomingSessions, { entityTypeName: 'groupWeeklySessions', purgedRecords: activePurged }).merged
-          : incomingSessions;
-        const cleaned = mergedSessions.map((x) => sanitizeZoomRecordForStorage(x as GroupWeeklySession));
-        groupWeeklySessionsRef.current = cleaned;
-        setGroupWeeklySessions(cleaned);
-        await writeAndTrack('glueck_group_weekly_sessions_v1', cleaned);
-      }
-      if (hasBackupSection(parsed, 'zoomMeetingRecords') && Array.isArray((data as any).zoomMeetingRecords)) {
-        const incomingRecords = ((data as any).zoomMeetingRecords as any[]).map((x) => sanitizeZoomRecordForStorage(x));
-        const mergedRecords = zoomMeetingRecordsRef.current.length > 0
-          ? mergeEntities(zoomMeetingRecordsRef.current as any[], incomingRecords, { entityTypeName: 'zoomMeetingRecords', purgedRecords: activePurged }).merged
-          : incomingRecords;
-        const cleaned = mergedRecords.map((x) => sanitizeZoomRecordForStorage(x as ZoomMeetingRecord));
-        zoomMeetingRecordsRef.current = cleaned;
-        setZoomMeetingRecords(cleaned);
-        await writeAndTrack('glueck_zoom_meeting_records_v1', cleaned);
-      }
-      if (hasBackupSection(parsed, 'zoomMeetingHistory') && Array.isArray((data as any).zoomMeetingHistory)) {
-        const incomingHistory = ((data as any).zoomMeetingHistory as any[]).map((x) => sanitizeZoomRecordForStorage(x));
-        const mergedHistory = zoomMeetingHistoryRef.current.length > 0
-          ? mergeEntities(zoomMeetingHistoryRef.current as any[], incomingHistory, { entityTypeName: 'zoomMeetingHistory', purgedRecords: activePurged }).merged
-          : incomingHistory;
-        const cleaned = mergedHistory.map((x) => sanitizeZoomRecordForStorage(x as ZoomMeetingHistory));
-        zoomMeetingHistoryRef.current = cleaned;
-        setZoomMeetingHistory(cleaned);
-        await writeAndTrack('glueck_zoom_meeting_history_v1', cleaned);
-      }
-      if (hasBackupSection(parsed, 'grainRecordingMatches') && Array.isArray((data as any).grainRecordingMatches)) {
-        const incomingMatches = ((data as any).grainRecordingMatches as any[]).map((x) => sanitizeZoomRecordForStorage(x));
-        const mergedMatches = grainRecordingMatches.length > 0
-          ? mergeEntities(grainRecordingMatches as any[], incomingMatches, { entityTypeName: 'grainRecordingMatches', purgedRecords: activePurged }).merged
-          : incomingMatches;
-        const cleaned = mergedMatches.map((x) => sanitizeZoomRecordForStorage(x as GrainRecordingMatch));
-        setGrainRecordingMatches(cleaned);
-        await writeAndTrack('glueck_grain_recording_matches_v1', cleaned);
-      }
-
-      // Reconcile and safeguard synchronization metadata
-      const reconciledState = await applyRestoreSyncSafeguards(
-        {
-          groups: hasGroups ? (data.groups || []) : groups,
-          students: hasStudents ? (data.students || []) : students,
-          lessons: hasLessons ? (data.lessons || []) : fullLessonsRef.current,
-          payments: hasPayments ? (data.payments || []) : fullPaymentsRef.current,
-          notifications: hasBackupSection(parsed, 'notifications') ? (data.notifications || []) : notifications,
-          certificates: hasBackupSection(parsed, 'certificates') ? (data.certificates || []) : certificates,
-          lernstudioSets: hasBackupSection(parsed, 'lernstudioSets') ? (data.lernstudioSets || []) : lernstudioSets,
-          hodStudents: hasBackupSection(parsed, 'hodStudents') ? (data.hodStudents || []) : hodStudents,
-          hodComplaints: hasBackupSection(parsed, 'hodComplaints') ? (data.hodComplaints || []) : hodComplaints,
-          hodActionPlans: hasBackupSection(parsed, 'hodActionPlans') ? (data.hodActionPlans || []) : hodActionPlans,
-          hodVisits: hasBackupSection(parsed, 'hodVisits') ? (data.hodVisits || []) : hodVisits,
-          schoolNotes: hasBackupSection(parsed, 'schoolNotes') ? (data.schoolNotes || []) : schoolNotes,
-          financeAccounts: hasBackupSection(parsed, 'financeAccounts') ? (data.financeAccounts || []) : financeAccounts,
-          financeCategories: hasBackupSection(parsed, 'financeCategories') ? (data.financeCategories || []) : financeCategories,
-          financeTransactions: hasBackupSection(parsed, 'financeTransactions') ? (data.financeTransactions || []) : financeTransactions,
-          financeRecurring: hasBackupSection(parsed, 'financeRecurring') ? (data.financeRecurring || []) : financeRecurring,
-          financeInstallments: hasBackupSection(parsed, 'financeInstallments') ? (data.financeInstallments || []) : financeInstallments,
-          financeNotifications: hasBackupSection(parsed, 'financeNotifications') ? (data.financeNotifications || []) : []
-        },
-        syncStateRef.current
-      );
-
-      if (reconciledState) {
-        setSyncState(reconciledState);
-        syncStateRef.current = reconciledState;
-        syncRevisionRef.current = reconciledState.localRevisionCounter;
-        writtenStorageKeys.add('dl_sync_state');
-      }
-
-      const importedAtIso = new Date().toISOString();
-      await writeAndTrack('dl_last_backup_time', importedAtIso);
-      setLastBackupTime(importedAtIso);
-
-      await storage.flushPendingWrites();
-      const verifiedDurable = await storage.verifyDurableReadBack(Array.from(writtenStorageKeys));
-      if (!verifiedDurable) {
-        console.error('importBackupFile failed durable read-back verification');
-        // S8-106: same rollback as the catch path — a failed verify must
-        // not leave the half-restored mix in place.
-        for (const [key, prior] of importRollback.entries()) {
-          try {
-            if (prior === null || prior === undefined) {
-              await storage.removeItem(key);
-            } else {
-              await storage.setItem(key, prior as any);
-            }
-          } catch {}
-        }
-        return false;
-      }
-
-      // Rebuild notification schedules immediately using restored data to prevent duplicates or orphaned timers
-      try {
-        await rebuildAllNotificationSchedules(
-          (hasBackupSection(parsed, 'notificationSettings') && data.notificationSettings) ? data.notificationSettings : notificationSettings,
-          hasLessons ? (data.lessons || []) : lessons,
-          hasGroups ? (data.groups || []) : groups,
-          hasStudents ? (data.students || []) : students,
-          hasPayments ? (data.payments || []) : payments,
-          (hasProfile && data.profile) ? data.profile : profile,
-          language
-        );
-      } catch (err) {
-        console.error('Failed to rebuild notification schedules after restore:', err);
-      }
-
-      setExternalDataVersion(v => v + 1);
-
-      /* confetti removed */
-      return true;
-    } catch (e) {
-      console.error('Failed to restore backup', e);
-      // S8-106: roll back tracked storage writes (best effort).
-      for (const [key, prior] of importRollback.entries()) {
-        try {
-          if (prior === null || prior === undefined) {
-            await storage.removeItem(key);
-          } else {
-            await storage.setItem(key, prior as any);
-          }
-        } catch {
-          // Best effort — the original failure is already reported.
-        }
-      }
-      return false;
-    }
-    // OLD-17: memoized so the provider value holds its identity across
-    // renders that do not touch this function's inputs.
-  }, [
+  const importBackupFile = useCallback((...args: any[]) => (importBackupFileImpl as any)(ctx, ...args), [[
     activeLessonSession,
     activeLessonSessionUpdatedAtRef,
     certificates,
@@ -11215,203 +2360,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     todos,
     zoomMeetingHistoryRef,
     zoomMeetingRecordsRef
-  ]);
+  ]]);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handleHomeworkDeleted = (evt: Event) => {
-      const detail = (evt as CustomEvent)?.detail;
-      const assignmentId = detail?.assignmentId;
-      if (!assignmentId) return;
+  ctx.importBackupFile = importBackupFile;
 
-      const remainingAssignments = Array.isArray(detail?.remainingAssignments)
-        ? detail.remainingAssignments
-        : [];
-      const remainingSubmissions = Array.isArray(detail?.remainingSubmissions)
-        ? detail.remainingSubmissions
-        : [];
+  useEffect(() => effectL11223Impl(ctx), [[]]);
 
-      storage.setItem(getAssignmentsStorageKey(), remainingAssignments).catch(() => {});
-      storage.setItem(getSubmissionsStorageKey(), remainingSubmissions).catch(() => {});
-
-      if (detail?.userInitiated === true) {
-        const newTombstone: PurgedRecordTombstone = {
-          id: assignmentId,
-          type: 'homeworkAssignments',
-          purgedAt: new Date().toISOString(),
-          updatedAt: Date.now()
-        };
-        setRecentlyDeleted((prev) => {
-          const current = prev || { students: [], groups: [], lessons: [], purgedRecords: [] };
-          const mergedPurged = mergePurgedTombstones(current.purgedRecords || [], [newTombstone]);
-          const next = { ...current, purgedRecords: mergedPurged };
-          recentlyDeletedRef.current = next;
-          storage.setItem('dl_recently_deleted', next).catch(() => {});
-          return next;
-        });
-      }
-
-      bumpSyncRevision();
-      performBackup().catch(() => {});
-    };
-
-    const handleHomeworkRestored = (evt: Event) => {
-      const detail = (evt as CustomEvent)?.detail;
-      const assignmentId = detail?.assignmentId;
-      const safeId = detail?.safeId;
-      if (!assignmentId) return;
-
-      const currentList = getLocalAssignments();
-      storage.setItem(getAssignmentsStorageKey(), currentList).catch(() => {});
-
-      setRecentlyDeleted((prev) => {
-        const current = prev || { students: [], groups: [], lessons: [], purgedRecords: [] };
-        const prevPurged = current.purgedRecords || [];
-        const filteredPurged = prevPurged.filter((p) => {
-          if (!p || !p.id) return true;
-          const matchesId = p.id === assignmentId || (safeId && p.id === safeId);
-          if (!matchesId) return true;
-          const pType = (p as any).type || (p as any).entityType;
-          // Only strip homework assignment tombstones (or legacy coerced tombstones matching an explicit hw_* ID)
-          return !(pType === 'homeworkAssignments' || pType === 'homeworkAssignment' || p.id.startsWith('hw_'));
-        });
-        if (filteredPurged.length === prevPurged.length) {
-          return current;
-        }
-        const next = { ...current, purgedRecords: filteredPurged };
-        recentlyDeletedRef.current = next;
-        storage.setItem('dl_recently_deleted', next).catch(() => {});
-        return next;
-      });
-    };
-
-    window.addEventListener('gluck-homework-deleted', handleHomeworkDeleted);
-    window.addEventListener('gluck-homework-restored', handleHomeworkRestored);
-    return () => {
-      window.removeEventListener('gluck-homework-deleted', handleHomeworkDeleted);
-      window.removeEventListener('gluck-homework-restored', handleHomeworkRestored);
-    };
-  }, []);
-
-  const exportBackupFile = useCallback(async () => {
-    const allLessonsToExport = (fullLessonsRef.current && fullLessonsRef.current.length > 0)
-      ? fullLessonsRef.current
-      : ((await storage.getItem<Lesson[]>('dl_lessons')) || lessons);
-    const allPaymentsToExport = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0)
-      ? fullPaymentsRef.current
-      : ((await storage.getItem<PaymentRecord[]>('dl_payments')) || payments);
-
-    const backupObj: BackupData & { prunedLessonIds?: string[] } = {
-      timestamp: new Date().toISOString(),
-      version: '2.0.0',
-      profile,
-      schoolSettings: profile.schoolSettings,
-      groups,
-      students: students.map(s => {
-        if (s.avatarUrl && s.avatarUrl.startsWith('data:image')) {
-          return { ...s, avatarUrl: '' };
-        }
-        return s;
-      }),
-      lessons: allLessonsToExport,
-      payments: allPaymentsToExport,
-      notifications,
-      certificates,
-      // S8-105: fields performBackup includes that the file export used
-      // to omit (import already knows them) — the off-device copy must
-      // not be poorer than the internal one.
-      customAiBackgrounds,
-      todos,
-      theme,
-      accentColor,
-      reportLanguage,
-      mobileBottomNavOrder: bottomNavOrder,
-      sidebarNavOrder,
-      pickerNames: readMergedPickerNames().names || [],
-      prunedLessonIds: Array.from(getPrunedLessonIds()),
-      activeLessonSessionState: {
-        session: activeLessonSession || null,
-        updatedAt: activeLessonSessionUpdatedAtRef.current || activeLessonSession?.updatedAt || 0
-      },
-      notificationSettings,
-      inspirationSettings,
-      inspirationMessages,
-      hodStudents,
-      hodComplaints,
-      hodActionPlans,
-      hodVisits,
-      schoolNotes,
-      financeAccounts,
-      financeCategories,
-      financeTransactions,
-      financeRecurring,
-      financeInstallments,
-      financeNotifications,
-      lernstudioSets,
-      // F1 (fourth-pass review 2026-12-07): the file export omitted ALL
-      // homework data while performBackup (auto-snapshots) includes it —
-      // the off-device copy is the one that matters on device loss. Same
-      // sources performBackup uses.
-      homeworkAssignments: getLocalAssignments(),
-      homeworkSubmissions: getLocalSubmissions(),
-      grainGroupLearningRecords: await loadGrainGroupLearningRecords(),
-      groupWeeklySessions: groupWeeklySessions.map((x) => sanitizeZoomRecordForStorage(x)),
-      zoomMeetingRecords: zoomMeetingRecords.map((x) => sanitizeZoomRecordForStorage(x)),
-      zoomMeetingHistory: zoomMeetingHistory.map((x) => sanitizeZoomRecordForStorage(x)),
-      grainRecordingMatches: grainRecordingMatches.map((x) => sanitizeZoomRecordForStorage(x)),
-      recentlyDeleted: recentlyDeletedRef.current || recentlyDeleted,
-      dismissedDashboardLessons: dismissedDashboardLessonIds,
-      // P17 (fifth-pass 2026-12-07): the dispatch-queue / morning /
-      // payment-reminder "sent" markers — without them a file export
-      // restored on a new device re-offers every sent report as unsent.
-      dispatchedSentState: collectDispatchedSentState(),
-      syncQueue: [],
-    };
-    const jsonStr = JSON.stringify(backupObj, null, 2);
-    // F9 (fourth-pass review 2026-12-07): date-only names collide when two
-    // backups are saved the same day — the second overwrites the first on
-    // disk while both registry entries still point at the same path.
-    const fileName = `znd_backup_${formatLocalDate()}_${formatLocalTimeCompact()}.json`;
-
-    const reg = await saveToPhoneSubfolderAndRegister({
-      title: `نسخة احتياطية شاملة للبرنامج (${formatLocalDate()})`,
-      fileName,
-      category: 'backups',
-      actionType: 'export_data',
-      format: 'json',
-      textContent: jsonStr.slice(0, 12000),
-      showNativeToast: true
-    });
-
-    if (Capacitor.isNativePlatform()) {
-      try {
-        const savedFile = await Filesystem.writeFile({
-          path: fileName,
-          data: jsonStr,
-          directory: Directory.Cache,
-          encoding: Encoding.UTF8
-        });
-        const shareResult = await shareFileNative(reg.nativeUri || savedFile.uri, fileName, 'Export Backup JSON');
-        if (shareResult !== 'failed') {
-          return;
-        }
-        // 'failed': the helper already showed a clear error toast; fall through
-        // to the blob download below.
-      } catch (err) {
-        console.warn('Native export via Filesystem failed, falling back to download blob:', err);
-      }
-    }
-
-    const blob = new Blob([jsonStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  }, [
+  const exportBackupFile = useCallback((...args: any[]) => (exportBackupFileImpl as any)(ctx, ...args), [[
     certificates,
     dismissedDashboardLessonIds,
     financeAccounts,
@@ -11449,370 +2404,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     todos,
     zoomMeetingHistory,
     zoomMeetingRecords
-  ]);
+  ]]);
 
-  const verifyBackupIntegrity = useCallback((): BackupIntegrityReport => {
-    const quickLessonsCount = lessons.filter(l => l.isQuickLesson || l.groupId === 'quick_group').length;
-    const messages: string[] = [];
+  ctx.exportBackupFile = exportBackupFile;
 
-    // Check student IDs uniqueness
-    const studentIds = students.map(s => s.id);
-    const uniqueStudentIds = new Set(studentIds);
-    if (studentIds.length !== uniqueStudentIds.size) {
-      messages.push('⚠️ Doppelte Schüler-IDs entdeckt');
-    }
+  const verifyBackupIntegrity = useCallback((...args: any[]) => (verifyBackupIntegrityImpl as any)(ctx, ...args), [[groups, lessons, notifications, payments, students]]);
 
-    // Check lesson IDs uniqueness
-    const lessonIds = lessons.map(l => l.id);
-    const uniqueLessonIds = new Set(lessonIds);
-    if (lessonIds.length !== uniqueLessonIds.size) {
-      messages.push('⚠️ Doppelte Lektions-IDs entdeckt');
-    }
+  ctx.verifyBackupIntegrity = verifyBackupIntegrity;
 
-    if (messages.length === 0) {
-      messages.push('✓ Alle Datensätze sind lokal und in Google Backup verifiziert.');
-      messages.push('✓ Keine Duplikate, keine fehlenden Referenzen.');
-      messages.push('✓ Quick Lessons, Berichte und Zahlungen synchronisiert.');
-    }
+  const executeSmartLessonCleanup = useCallback((...args: any[]) => (executeSmartLessonCleanupImpl as any)(ctx, ...args), [[lessons, groups, students, payments, financeTransactions, updateFullLessonsStorage]]);
 
-    return {
-      timestamp: new Date().toISOString(),
-      isValid: !messages.some(m => m.includes('⚠️')),
-      totalRecords: groups.length + students.length + lessons.length + payments.length + notifications.length,
-      details: {
-        groupsCount: groups.length,
-        studentsCount: students.length,
-        lessonsCount: lessons.length,
-        paymentsCount: payments.length,
-        quickLessonsCount
-      },
-      messages
-    };
-  }, [groups, lessons, notifications, payments, students]);
+  ctx.executeSmartLessonCleanup = executeSmartLessonCleanup;
 
-  const executeSmartLessonCleanup = useCallback(async (forceFull = false): Promise<{ prunedCount: number; remainingCount: number }> => {
-    const currentLessons = fullLessonsRef.current || lessons || [];
-    const analysis = analyzeLessonCleanup(currentLessons, groups, students, payments, financeTransactions);
+  useEffect(() => effectL11560Impl(ctx), [[isInitializedRef.current, lessons?.length, executeSmartLessonCleanup]]);
 
-    if (!analysis.financialInvarianceVerified && !forceFull) {
-      console.warn('Financial invariance check failed during smart lesson cleanup; aborting to preserve data integrity.');
-      return { prunedCount: 0, remainingCount: currentLessons.length };
-    }
+  const openLessonControl = useCallback((...args: any[]) => (openLessonControlImpl as any)(ctx, ...args), [[]]);
 
-    if (analysis.totalToPrune === 0) {
-      // Nothing to prune today — record the date gate so the daily effect
-      // stops rescheduling the cleanup after every lessons change for the
-      // rest of the day. (The gate is best-effort: a failed write just
-      // reschedules, as before. No gate is set on the invariance-failure
-      // path above — a failed check must retry, not be silenced.)
-      // NOTE: recordLastAutoCleanupSummary writes a different key (the
-      // summary shown on the cleanup card), not the date gate the daily
-      // effect reads, so the gate is written directly here.
-      try {
-        localStorage.setItem(LAST_CLEANUP_DATE_KEY, formatLocalDateStr(new Date()));
-      } catch {
-        // Ignore storage errors — the gate is best-effort only.
-      }
-      return { prunedCount: 0, remainingCount: currentLessons.length };
-    }
+  ctx.openLessonControl = openLessonControl;
 
-    // Prunable ids are fixed by the analysis above; the archive write,
-    // tombstones and date-gate inside executeLessonCleanup still use the
-    // captured list (they only need the pruned lesson objects).
-    const prunableIds = new Set([
-      ...analysis.historicalEligibleToPrune.map((l) => l.id),
-      ...analysis.futureBloatToPrune.map((l) => l.id)
-    ]);
+  const startActiveLessonTimer = useCallback((...args: any[]) => (startActiveLessonTimerImpl as any)(ctx, ...args), [[activeLessonSession, bumpSettingsTimestamp, bumpSyncRevision, groups, profile, updateLesson]]);
 
-    const res = await executeLessonCleanup(currentLessons, analysis);
+  ctx.startActiveLessonTimer = startActiveLessonTimer;
 
-    // FIX (2026-12-07, quick-complete flip-back race): NEVER write back a
-    // lessons list captured before an await. executeLessonCleanup's archive
-    // I/O takes seconds; any complete/cancel landing in that window was
-    // erased by the old setLessons(res.cleanedLessons) write-back, which is
-    // why a quick-complete flipped back ~1 s later and a cancel wiped an
-    // earlier good completion. Prune by id from the FRESH list instead,
-    // through the same serialized queue every other lesson writer uses —
-    // concurrent completions survive.
-    const remaining = await updateFullLessonsStorage((all) => all.filter((l) => !prunableIds.has(l.id)));
+  const pauseActiveLessonTimer = useCallback((...args: any[]) => (pauseActiveLessonTimerImpl as any)(ctx, ...args), [[activeLessonSession, bumpSettingsTimestamp, bumpSyncRevision]]);
 
-    // P2-24: the automatic run only archives locally (no external copy).
-    // Record what it pruned so the cleanup card can show it and warn that
-    // the archive lives on this device only.
-    if (res.prunedCount > 0) {
-      recordLastAutoCleanupSummary({
-        date: formatLocalDateStr(new Date()),
-        prunedCount: res.prunedCount,
-        prunedLessonIds: res.prunedLessons.map((l) => l.id),
-        archiveKey: PRUNED_LESSONS_BACKUP_KEY
-      });
-    }
+  ctx.pauseActiveLessonTimer = pauseActiveLessonTimer;
 
-    // Notify auto-sync engine of cleanup
-    autoSyncEngine.notifyMutation('lessons', 'cleanup_batch');
-    return { prunedCount: res.prunedCount, remainingCount: remaining.length };
-  }, [lessons, groups, students, payments, financeTransactions, updateFullLessonsStorage]);
+  const resumeActiveLessonTimer = useCallback((...args: any[]) => (resumeActiveLessonTimerImpl as any)(ctx, ...args), [[activeLessonSession, bumpSettingsTimestamp, bumpSyncRevision]]);
 
-  // Automated Daily Maintenance: Rolling 14-day future window & settled historical cleanup (>30 days)
-  useEffect(() => {
-    if (!isInitializedRef.current || !lessons || lessons.length === 0) return;
-    const todayStr = formatLocalDateStr(new Date());
-    const lastCleanDate = localStorage.getItem(LAST_CLEANUP_DATE_KEY);
-    if (lastCleanDate !== todayStr) {
-      const timer = setTimeout(() => {
-        executeSmartLessonCleanup(false).catch(err => console.warn('Daily auto-cleanup error:', err));
-      }, 5000);
-      return () => clearTimeout(timer);
-    }
-  }, [isInitializedRef.current, lessons?.length, executeSmartLessonCleanup]);
+  ctx.resumeActiveLessonTimer = resumeActiveLessonTimer;
 
-  // Control modal open/close
-  const openLessonControl = useCallback((lesson: Lesson) => {
-    setSelectedLesson(lesson);
-    setIsControlModalOpen(true);
-  }, []);
+  const endActiveLessonTimer = useCallback((...args: any[]) => (endActiveLessonTimerImpl as any)(ctx, ...args), [[bumpSettingsTimestamp, bumpSyncRevision]]);
 
-  // OLD-17: closeLessonControl and the active-lesson-session state live
-  // above saveLessonReport (before its first use) so the report/cancel/
-  // backup functions can list them in useCallback deps without a TDZ
-  // crash — they must be declared before the functions that depend on them.
+  ctx.endActiveLessonTimer = endActiveLessonTimer;
 
-  const startActiveLessonTimer = useCallback((lesson: Lesson): boolean => {
-    // G8 (sixth-pass 2026-12-07): the active-lesson session is a singleton
-    // — starting lesson B while lesson A is running used to replace A's
-    // session outright, discarding A's accumulated seconds, while A stayed
-    // `in_progress` with no session (and re-opening A auto-started a fresh
-    // 0:00 timer). REFUSE instead: keep the existing session untouched and
-    // tell the caller (return value) so it can warn. The teacher ends or
-    // pauses A first; B stays `in_progress` (the caller marks that) and its
-    // timer starts when B's control modal is opened with no session running
-    // (LessonControlModal auto-start effect). Restarting the SAME lesson's
-    // timer is still allowed.
-    if (activeLessonSession && activeLessonSession.lessonId !== lesson.id) {
-      console.warn(
-        `[G8] startActiveLessonTimer refused: lesson ${activeLessonSession.lessonId} already has a running timer session; ` +
-        `not starting a second session for lesson ${lesson.id}. End or pause the first lesson first.`
-      );
-      return false;
-    }
-    const startTimeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const now = bumpSettingsTimestamp();
-    const targetGroup = groups.find(g => g.id === lesson.groupId);
-    const resolvedDuration = lesson.durationMinutes || targetGroup?.lessonDurationMinutes || (profile as any).defaultLessonDuration || 60;
-    const durationMins = resolvedDuration > 0 ? resolvedDuration : 60;
+  const cancelActiveLessonTimer = useCallback((...args: any[]) => (cancelActiveLessonTimerImpl as any)(ctx, ...args), [[activeLessonSession, bumpSettingsTimestamp, bumpSyncRevision, cancelLesson]]);
 
-    const session: ActiveLessonSession = {
-      lessonId: lesson.id,
-      lessonTitle: lesson.title,
-      groupName: lesson.groupName || lesson.studentName || 'Gruppe',
-      grade: lesson.grade,
-      type: lesson.type,
-      startedAt: now,
-      accumulatedSeconds: 0,
-      durationMinutes: durationMins,
-      isRunning: true,
-      startTimeStr,
-      updatedAt: now
-    };
-    activeLessonSessionUpdatedAtRef.current = now;
-    storage.setItem('dl_active_lesson_session_updated_at', now);
-    setActiveLessonSession(session);
-    updateLesson(lesson.id, { status: 'in_progress' });
-    bumpSyncRevision();
-    return true;
-  }, [activeLessonSession, bumpSettingsTimestamp, bumpSyncRevision, groups, profile, updateLesson]);
+  ctx.cancelActiveLessonTimer = cancelActiveLessonTimer;
 
-  const pauseActiveLessonTimer = useCallback(() => {
-    if (!activeLessonSession || !activeLessonSession.isRunning) return;
-    const now = bumpSettingsTimestamp();
-    const elapsed = Math.max(0, Math.floor((now - activeLessonSession.startedAt) / 1000));
-    activeLessonSessionUpdatedAtRef.current = now;
-    storage.setItem('dl_active_lesson_session_updated_at', now);
-    setActiveLessonSession({
-      ...activeLessonSession,
-      isRunning: false,
-      accumulatedSeconds: activeLessonSession.accumulatedSeconds + elapsed,
-      updatedAt: now
-    });
-    bumpSyncRevision();
-  }, [activeLessonSession, bumpSettingsTimestamp, bumpSyncRevision]);
+  const enrichedStudents = useMemo(() => enrichedStudentsImpl(ctx), [[students, groups, lessons, payments]]);
 
-  const resumeActiveLessonTimer = useCallback(() => {
-    if (!activeLessonSession || activeLessonSession.isRunning) return;
-    const now = bumpSettingsTimestamp();
-    activeLessonSessionUpdatedAtRef.current = now;
-    storage.setItem('dl_active_lesson_session_updated_at', now);
-    setActiveLessonSession({
-      ...activeLessonSession,
-      isRunning: true,
-      startedAt: now,
-      updatedAt: now
-    });
-    bumpSyncRevision();
-  }, [activeLessonSession, bumpSettingsTimestamp, bumpSyncRevision]);
+  ctx.enrichedStudents = enrichedStudents;
 
-  const endActiveLessonTimer = useCallback(() => {
-    const now = bumpSettingsTimestamp();
-    activeLessonSessionUpdatedAtRef.current = now;
-    storage.setItem('dl_active_lesson_session_updated_at', now);
-    setActiveLessonSession(null);
-    clearActiveLessonNotification();
-    storage.removeItem('dl_active_lesson_session');
-    bumpSyncRevision();
-  }, [bumpSettingsTimestamp, bumpSyncRevision]);
+  useEffect(() => effectL11725Impl(ctx), [[lessons, students, payments, todos, groups, profile, activeLessonSession, financeInstallments, financeRecurring]]);
 
-  const cancelActiveLessonTimer = useCallback(() => {
-    if (activeLessonSession) {
-      cancelLesson(activeLessonSession.lessonId, 'Abgebrochen während der laufenden Sitzung');
-    }
-    const now = bumpSettingsTimestamp();
-    activeLessonSessionUpdatedAtRef.current = now;
-    storage.setItem('dl_active_lesson_session_updated_at', now);
-    setActiveLessonSession(null);
-    clearActiveLessonNotification();
-    storage.removeItem('dl_active_lesson_session');
-    bumpSyncRevision();
-  }, [activeLessonSession, bumpSettingsTimestamp, bumpSyncRevision, cancelLesson]);
-
-  const enrichedStudents = useMemo(() => {
-    // Map studentId -> Set of paid lesson IDs for fast lookup
-    const studentPaidLessons = new Map<string, Set<string>>();
-    payments.forEach(p => {
-      if (p.status === 'paid' && p.lessonIds && p.lessonIds.length > 0) {
-        const stId = p.studentId;
-        if (stId) {
-          if (!studentPaidLessons.has(stId)) {
-            studentPaidLessons.set(stId, new Set<string>());
-          }
-          p.lessonIds.forEach(id => studentPaidLessons.get(stId)!.add(id));
-        }
-      }
-    });
-
-    return students.map(st => {
-      const grp = groups.find(g => g.id === st.groupId);
-      const { cycleLength } = getStudentCyclePricing(st, grp);
-      const paidIds = studentPaidLessons.get(st.id) || new Set<string>();
-
-      const unbilledCompletedCount = lessons.filter(l => {
-        if (l.status !== 'completed') return false;
-        const matchesGroup = grp ? l.groupId === grp.id : false;
-        const matchesStudent = l.studentId ? l.studentId === st.id : (!!l.studentName && l.studentName === st.name);
-        if (!matchesGroup && !matchesStudent) return false;
-
-        const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
-        if (att === 'absent') return false;
-
-        if (paidIds.has(l.id)) return false;
-
-        return true;
-      }).length;
-
-      const packageProgress = unbilledCompletedCount === 0 ? 0 : (unbilledCompletedCount % cycleLength || cycleLength);
-
-      return {
-        ...st,
-        packageProgress,
-        totalLessonsCount: cycleLength
-      };
-    });
-  }, [students, groups, lessons, payments]);
-
-  // Master Widget Sync Engine (debounced to avoid startup contention)
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      syncAllWidgetsToNative({
-        lessons,
-        students,
-        payments,
-        todos,
-        groups,
-        profile,
-        financeInstallments,
-        financeRecurring,
-        activeSession: activeLessonSession ? {
-          id: activeLessonSession.lessonId,
-          groupName: activeLessonSession.groupName,
-          startTime: activeLessonSession.startedAt,
-          attendanceCount: 0
-        } : null
-      }).catch(err => console.warn('Master widget sync error:', err));
-    }, 4000);
-    return () => clearTimeout(timer);
-  }, [lessons, students, payments, todos, groups, profile, activeLessonSession, financeInstallments, financeRecurring]);
-
-  const teacherSettingsRecord: TeacherSettingsRecord = useMemo(() => {
-    const pickerNamesList = readMergedPickerNames().names ?? undefined;
-    const prunedIdsSet = getPrunedLessonIds();
-    const prunedLessonIds = prunedIdsSet.size > 0 ? Array.from(prunedIdsSet) : undefined;
-    // S2 (sixth-pass 2026-12-07): homework delete tombstones — the
-    // deleted-ids set plus the manual-delete set (a manual delete marks
-    // both), and the revoked short ids. Union-merged on the peer.
-    const deletedHwIds = new Set<string>([
-      ...getDeletedAssignmentIds(),
-      ...getManualDeletedAssignmentIds()
-    ]);
-    const deletedHomeworkIds = deletedHwIds.size > 0 ? Array.from(deletedHwIds) : undefined;
-    const revokedShortIdsSet = getRevokedShortIdsLocally();
-    const revokedShortIds = revokedShortIdsSet.size > 0 ? Array.from(revokedShortIdsSet) : undefined;
-    // S5: dispatch / morning / payment-reminder "sent" markers.
-    const sentState = collectDispatchedSentState();
-    const dispatchedSentState = Object.keys(sentState).length > 0 ? sentState : undefined;
-    // S6: Grain library removals + group-learning records.
-    const removedGrainIds = loadRemovedGrainLibraryIds();
-    const grainRemovedLibraryIds = removedGrainIds.length > 0 ? removedGrainIds : undefined;
-    const grainLearning = loadGrainGroupLearningRecords();
-    const grainGroupLearningRecords = grainLearning.length > 0 ? grainLearning : undefined;
-
-    return {
-      id: 'singleton_teacher_settings',
-      profile,
-      schedulingPreferences: {
-        defaultLessonDuration: 60,
-        bufferBetweenLessonsMins: 15,
-        autoAlertMinutes: 30
-      },
-      notificationSettings,
-      inspirationSettings,
-      inspirationMessages,
-      pickerNames: pickerNamesList,
-      prunedLessonIds,
-      deletedHomeworkIds,
-      revokedShortIds,
-      // S4: the teacher's chosen mirror provider (Firestore stays
-      // authoritative when reachable; this is the offline P2P fallback).
-      mirrorProvider: mirrorProvider ?? undefined,
-      dispatchedSentState,
-      grainRemovedLibraryIds,
-      grainGroupLearningRecords,
-      theme,
-      accentColor,
-      reportLanguage,
-      mobileBottomNavOrder: bottomNavOrder,
-      sidebarNavOrder,
-      activeLessonSessionState: {
-        session: activeLessonSession || null,
-        updatedAt: activeLessonSessionUpdatedAtRef.current || activeLessonSession?.updatedAt || 0
-      },
-      // S8: union-merged by mergeTeacherSettings — both devices firing
-      // the same 30-min alert is the bug this closes.
-      notifiedLessonAlerts: Object.keys(notifiedLessonAlerts).length > 0 ? notifiedLessonAlerts : undefined,
-      // S12: report content, not a device preference.
-      showAbsentNamesInGroupReport,
-      // S11: schedule prefs only — backup blobs stay per-device by design.
-      autoBackupDaily: autoBackupPrefs.daily,
-      autoBackupWeekly: autoBackupPrefs.weekly,
-      autoBackupMonthly: autoBackupPrefs.monthly,
-      autoBackupRetention: autoBackupPrefs.retention,
-      recentlyDeleted,
-      dismissedDashboardLessons: dismissedDashboardLessonIds,
-      updatedAt: settingsUpdatedAtRef.current,
-      originDeviceId: syncState?.localDeviceId || 'local',
-      originPlatform: detectLocalOriginPlatform(),
-      originRevision: syncRevisionRef.current,
-      deleted: false
-    };
-  }, [
+  const teacherSettingsRecord: TeacherSettingsRecord = useMemo(() => teacherSettingsRecordImpl(ctx), [[
     profile,
     notificationSettings,
     inspirationSettings,
@@ -11835,9 +2471,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     showAbsentNamesInGroupReport,
     autoBackupPrefs,
     syncState?.localDeviceId
-  ]);
+  ]]);
 
-  const localDataRef = React.useRef({ 
+  ctx.teacherSettingsRecord = teacherSettingsRecord;
+
+const localDataRef = React.useRef({ 
     groups, 
     students, 
     lessons: (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons, 
@@ -11864,738 +2502,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     zoomMeetingHistory,
     grainRecordingMatches
   });
-  useEffect(() => {
-    localDataRef.current = { 
-      groups, 
-      students, 
-      lessons: (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons, 
-      payments: (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) ? fullPaymentsRef.current : payments, 
-      notifications, 
-      todos, 
-      certificates, 
-      customAiBackgrounds,
-      settings: [teacherSettingsRecord],
-      hodStudents,
-      hodComplaints,
-      hodActionPlans,
-      hodVisits,
-      schoolNotes,
-      financeAccounts,
-      financeCategories,
-      financeTransactions,
-      financeRecurring,
-      financeInstallments,
-      financeNotifications,
-      lernstudioSets,
-      groupWeeklySessions: groupWeeklySessions.map((x) => sanitizeZoomRecordForStorage(x)),
-      zoomMeetingRecords: zoomMeetingRecords.map((x) => sanitizeZoomRecordForStorage(x)),
-      zoomMeetingHistory: zoomMeetingHistory.map((x) => sanitizeZoomRecordForStorage(x)),
-      grainRecordingMatches: grainRecordingMatches.map((x) => sanitizeZoomRecordForStorage(x))
-    };
-  }, [groups, students, lessons, payments, notifications, todos, certificates, customAiBackgrounds, teacherSettingsRecord, hodStudents, hodComplaints, hodActionPlans, hodVisits, schoolNotes, financeAccounts, financeCategories, financeTransactions, financeRecurring, financeInstallments, financeNotifications, lernstudioSets, groupWeeklySessions, zoomMeetingRecords, zoomMeetingHistory, grainRecordingMatches]);
 
-  // Notify P2P auto-sync engine whenever local homework assignments or submissions mutate
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handleHomeworkMutated = (evt: Event) => {
-      const detail = (evt as CustomEvent)?.detail;
-      if (!detail || detail.assignmentsChanged) {
-        autoSyncEngine.notifyMutation('homeworkAssignments', 'local_hw_update');
-      }
-      if (detail?.submissionsChanged) {
-        autoSyncEngine.notifyMutation('homeworkSubmissions', 'local_hw_sub_update');
-      }
-    };
-    const handleHomeworkDeleted = () => {
-      autoSyncEngine.notifyMutation('homeworkAssignments', 'local_hw_delete');
-      // S2 (sixth-pass 2026-12-07): a delete also changes the settings
-      // record (deletedHomeworkIds / revokedShortIds tombstones) — bump
-      // it so the tombstones travel in the next delta, not just the
-      // (already absent) assignment list.
-      setHomeworkDeletedVersion(v => v + 1);
-      bumpSettingsTimestamp();
-      bumpSyncRevision();
-    };
-    window.addEventListener('glueck-homework-sync-updated', handleHomeworkMutated);
-    window.addEventListener('gluck-homework-deleted', handleHomeworkDeleted);
-    return () => {
-      window.removeEventListener('glueck-homework-sync-updated', handleHomeworkMutated);
-      window.removeEventListener('gluck-homework-deleted', handleHomeworkDeleted);
-    };
-  }, []);
+  Object.assign(ctx, { localDataRef });
 
-  // OLD-17: memoized — a fresh object literal every render voided the
-  // providerValue memo (and the four sync helpers that list it as a dep).
-  // The deps are exactly the live values its methods read; everything else
-  // they touch is a ref, a stable setter, or a module import. Note the
-  // auto-sync engine keeps the instance passed to init() — that predates
-  // this change (the effect does not re-run on identity change).
-  const syncDataSource: SyncDataSource = useMemo(() => ({
-    getLocalData: () => {
-      const data: Record<string, any[]> = { ...localDataRef.current };
-      const localDeviceId = syncStateRef.current?.localDeviceId || 'local';
-      const localPlatform = detectLocalOriginPlatform();
-      
-      if (fullLessonsRef.current && fullLessonsRef.current.length > 0) {
-        // Guarantee latest active lessons are merged synchronously regardless of async storage queue
-        const activeMap = new Map(data.lessons.map((l: any) => [l.id, l]));
-        const fullMerged = fullLessonsRef.current.map(l => activeMap.has(l.id) ? activeMap.get(l.id) : l);
-        const fullIds = new Set(fullMerged.map(l => l.id));
-        data.lessons.forEach((l: any) => {
-          if (!fullIds.has(l.id)) fullMerged.unshift(l);
-        });
-        
-        // Strict deduplication
-        const seen = new Set<string>();
-        data.lessons = fullMerged.filter((l: any) => {
-          if (!l || !l.id || seen.has(l.id)) return false;
-          seen.add(l.id);
-          return true;
-        });
-      }
-      
-      if (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) {
-        // Guarantee latest active payments are merged synchronously regardless of async storage queue
-        const activeMap = new Map(data.payments.map((p: any) => [p.id, p]));
-        const fullMerged = fullPaymentsRef.current.map(p => activeMap.has(p.id) ? activeMap.get(p.id) : p);
-        const fullIds = new Set(fullMerged.map(p => p.id));
-        data.payments.forEach((p: any) => {
-          if (!fullIds.has(p.id)) fullMerged.unshift(p);
-        });
-        
-        // Strict deduplication
-        const seen = new Set<string>();
-        data.payments = fullMerged.filter((p: any) => {
-          if (!p || !p.id || seen.has(p.id)) return false;
-          seen.add(p.id);
-          return true;
-        });
-      }
+  useEffect(() => effectL11870Impl(ctx), [[groups, students, lessons, payments, notifications, todos, certificates, customAiBackgrounds, teacherSettingsRecord, hodStudents, hodComplaints, hodActionPlans, hodVisits, schoolNotes, financeAccounts, financeCategories, financeTransactions, financeRecurring, financeInstallments, financeNotifications, lernstudioSets, groupWeeklySessions, zoomMeetingRecords, zoomMeetingHistory, grainRecordingMatches]]);
 
-      // C8: sets that reached state without wrapMutation (backup restore,
-      // direct setters) still need origin metadata, or the sync engine
-      // re-sends them on every cycle forever. C17: de-duplicate by id so a
-      // duplicated id is never sent twice in one delta.
-      if (Array.isArray(data.lernstudioSets)) {
-        const seenSetIds = new Set<string>();
-        data.lernstudioSets = data.lernstudioSets
-          .filter((st: any) => {
-            if (!st || !st.id || seenSetIds.has(st.id)) return false;
-            seenSetIds.add(st.id);
-            return true;
-          })
-          .map((st: any) => ({
-            ...st,
-            originDeviceId: st.originDeviceId || localDeviceId,
-            originRevision: st.originRevision || syncRevisionRef.current || 1
-          }));
-      }
+  useEffect(() => effectL11901Impl(ctx), [[]]);
 
-      // Include local homework assignments & submissions in P2P sync so Computer and Android stay 100% consistent via P2P
-      try {
-        const rawHwAssignments = getLocalAssignments();
-        data.homeworkAssignments = (Array.isArray(rawHwAssignments) ? rawHwAssignments : []).map((a: any) => {
-          const ts = typeof a.updatedAt === 'number'
-            ? a.updatedAt
-            : Date.parse(a.updatedAt || a.createdAt || '') || Date.now();
-          return {
-            ...a,
-            updatedAt: ts,
-            originDeviceId: a.originDeviceId || localDeviceId,
-            originPlatform: a.originPlatform || localPlatform,
-            originRevision: a.originRevision || syncRevisionRef.current || 1
-          };
-        });
-      } catch {
-        data.homeworkAssignments = [];
-      }
-
-      try {
-        const rawHwSubmissions = getLocalSubmissions();
-        data.homeworkSubmissions = (Array.isArray(rawHwSubmissions) ? rawHwSubmissions : []).map((s: any) => {
-          const ts = typeof s.updatedAt === 'number'
-            ? s.updatedAt
-            : Date.parse(s.updatedAt || s.completedAt || s.startedAt || '') || Date.now();
-          return {
-            ...s,
-            updatedAt: ts,
-            originDeviceId: s.originDeviceId || localDeviceId,
-            originPlatform: s.originPlatform || localPlatform,
-            originRevision: s.originRevision || syncRevisionRef.current || 1
-          };
-        });
-      } catch {
-        data.homeworkSubmissions = [];
-      }
-
-      // Ensure customAiBackgrounds have normalized numeric updatedAt and origin metadata for P2P
-      const rawAiBgs = Array.isArray(data.customAiBackgrounds)
-        ? data.customAiBackgrounds
-        : [];
-      data.customAiBackgrounds = rawAiBgs.map((b: any) => {
-        const ts = typeof b.updatedAt === 'number'
-          ? b.updatedAt
-          : Date.parse(String(b.updatedAt || b.createdAt || '')) || Date.now();
-        return {
-          ...b,
-          updatedAt: ts,
-          originDeviceId: b.originDeviceId || localDeviceId,
-          originPlatform: b.originPlatform || localPlatform,
-          originRevision: b.originRevision || 1
-        };
-      });
-
-      // S7 (sixth pass): Lernstudio game results travel as their own
-      // collection — append-only by id, capped at 200 per device.
-      // playedAt is the record's timestamp (no separate updatedAt).
-      const localGameResults = lernstudioGameResultsRef.current || [];
-      data.lernstudioGameResults = localGameResults.map((r: any) => ({
-        ...r,
-        updatedAt: typeof r.playedAt === 'number' ? r.playedAt : Date.now(),
-        originDeviceId: r.originDeviceId || localDeviceId,
-        originPlatform: r.originPlatform || localPlatform,
-        originRevision: r.originRevision || syncRevisionRef.current || 1
-      }));
-
-      // S10 (sixth pass): downloaded-files registry METADATA only — the
-      // peer lists what exists, it cannot open the file (the device-local
-      // URI / path / preview are stripped by toDownloadedFileSyncMeta).
-      const localDownloaded = getDownloadedFilesRegistry();
-      data.downloadedFiles = localDownloaded
-        .map((rec: any) => {
-          const meta = toDownloadedFileSyncMeta(rec);
-          if (!meta) return null;
-          return {
-            ...meta,
-            originDeviceId: localDeviceId,
-            originRevision: syncRevisionRef.current || 1
-          };
-        })
-        .filter(Boolean);
-
-      return data;
-    },
-    getSyncState: () => syncStateRef.current as SyncStateMetadata,
-    saveMergedData: async (key: string, data: any[]) => {
-      switch (key) {
-        case 'groups': {
-          setGroups(data);
-          await storage.setItem('dl_groups', data);
-          break;
-        }
-        case 'students': {
-          setStudents(data);
-          await storage.setItem('dl_students', data);
-          break;
-        }
-        case 'lessons': {
-          await new Promise<void>((resolve) => {
-            const nextOp = lessonSyncQueue.then(async () => {
-              const existingFull = (fullLessonsRef.current && fullLessonsRef.current.length > 0)
-                ? fullLessonsRef.current
-                : ((await storage.getItem<Lesson[]>('dl_lessons')) || []);
-              const incoming = Array.isArray(data) ? (data as Lesson[]) : [];
-              const merged = mergeLessonListsMonotonically(
-                existingFull,
-                incoming,
-                getPrunedLessonIds(),
-                'cloud_sync'
-              );
-              // DIAG-FLIP (temporary): per-lesson merge decision for every
-              // completed/cancelled lesson on either side.
-              diagFlipMergeDecisions(existingFull, incoming, merged, 'cloud_sync');
-              // L-D2 (2026-12-08, lesson flip-back): same-id repeats keep
-              // the AUTHORITATIVE copy, not the last occurrence.
-              const dedupedById = deduplicateLessonsById(merged);
-              const { deduplicated: deduped } = deduplicateLessonList(dedupedById, students);
-              fullLessonsRef.current = deduped;
-              // DIAG-FLIP (temporary): every ref assignment, with today's lessons.
-              diagFlipRefAssign('saveMergedData', deduped);
-              await storage.setItem('dl_lessons', deduped);
-              setLessons(filterActiveLessons(deduped));
-              resolve();
-            });
-            lessonSyncQueue = nextOp.catch((err) => {
-              console.error('Cloud lessons merge error:', err);
-              resolve();
-            });
-          });
-          break;
-        }
-        case 'payments': {
-          const seen = new Set<string>();
-          const deduped = (Array.isArray(data) ? data : []).filter((p: any) => {
-            if (!p || !p.id || seen.has(p.id)) return false;
-            seen.add(p.id);
-            return true;
-          });
-          fullPaymentsRef.current = deduped;
-          await storage.setItem('dl_payments', deduped);
-          setPayments(filterActivePayments(deduped));
-          break;
-        }
-        case 'notifications': {
-          setNotifications(data);
-          await storage.setItem('dl_notifications', data);
-          break;
-        }
-        case 'todos': {
-          setTodos(data);
-          await storage.setItem('dl_quick_todos', data);
-          break;
-        }
-        case 'certificates': {
-          setCertificates(data);
-          await storage.setItem('dl_certificates', data);
-          break;
-        }
-        case 'schoolNotes': {
-          setSchoolNotes(data);
-          await storage.setItem('dl_school_notes', data);
-          break;
-        }
-        case 'hodStudents': {
-          setHodStudents(data);
-          await storage.setItem('hod_german_students', data);
-          break;
-        }
-        case 'hodComplaints': {
-          setHodComplaints(data);
-          await storage.setItem('hod_complaints', data);
-          break;
-        }
-        case 'hodActionPlans': {
-          setHodActionPlans(data);
-          await storage.setItem('hod_student_action_plans', data);
-          break;
-        }
-        case 'hodVisits': {
-          setHodVisits(data);
-          await storage.setItem('hod_visit_records', data);
-          break;
-        }
-        case 'financeAccounts': {
-          const currentTxs = (financeTransactions && Array.isArray(financeTransactions)) ? financeTransactions : [];
-          const recalculated = recalculateAllAccountBalances(data, currentTxs);
-          await storage.setItem('dl_finance_accounts', recalculated);
-          const verified = await storage.verifyDurableReadBack(['dl_finance_accounts']);
-          if (!verified) {
-            throw new Error('Failed durable read-back verification for dl_finance_accounts');
-          }
-          setFinanceAccounts(recalculated);
-          break;
-        }
-        case 'financeCategories': {
-          await storage.setItem('dl_finance_categories', data);
-          setFinanceCategories(data);
-          break;
-        }
-        case 'financeTransactions': {
-          await storage.setItem('dl_finance_transactions', data);
-          setFinanceTransactions(data);
-          const currentAccs = (localDataRef.current?.financeAccounts && localDataRef.current.financeAccounts.length > 0)
-            ? localDataRef.current.financeAccounts
-            : (financeAccounts || []);
-          const recalculated = recalculateAllAccountBalances(currentAccs, data);
-          await storage.setItem('dl_finance_accounts', recalculated);
-          const verified = await storage.verifyDurableReadBack(['dl_finance_transactions', 'dl_finance_accounts']);
-          if (!verified) {
-            throw new Error('Failed durable read-back verification for financeTransactions');
-          }
-          setFinanceAccounts(recalculated);
-          break;
-        }
-        case 'financeRecurring': {
-          await storage.setItem('dl_finance_recurring', data);
-          setFinanceRecurring(data);
-          break;
-        }
-        case 'financeInstallments': {
-          await storage.setItem('dl_finance_installments', data);
-          setFinanceInstallments(data);
-          break;
-        }
-        case 'financeNotifications': {
-          await storage.setItem('dl_finance_notifications', data);
-          setFinanceNotifications(data);
-          break;
-        }
-        case 'customAiBackgrounds': {
-          const normalizedBgs = (Array.isArray(data) ? data : []).filter((b: any) => b && b.id);
-          await storage.setItem('dl_custom_ai_backgrounds', normalizedBgs);
-          setCustomAiBackgrounds(normalizedBgs);
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('gluck-ai-backgrounds-updated'));
-          }
-          break;
-        }
-        case 'homeworkAssignments': {
-          for (const a of Array.isArray(data) ? data : []) {
-            if (a && a.id && (a.deleted || a.status === 'deleted')) {
-              markAssignmentDeletedLocally(a.id);
-              if (a.shortId) markShortIdRevokedLocally(a.shortId);
-            }
-          }
-          const activeAssignments = (Array.isArray(data) ? data : []).filter(
-            (a: any) => a && a.id && !a.deleted && a.status !== 'deleted' && !isAssignmentDeletedLocally(a.id)
-          );
-          // P2 (2026-12-08): the merged list was computed from a snapshot
-          // taken before the sync exchange — a homework created locally
-          // during the exchange is absent from it, and the wholesale
-          // replace wiped it (report then showed the linked assignment
-          // as not found). Union with the current local list, like the
-          // lessons case above re-merges with existingFull.
-          const unionAssignments = preserveLocalHomeworkRecordsOnSyncSave(
-            getLocalAssignments() as any[],
-            [...activeAssignments, ...(Array.isArray(data) ? data.filter((a: any) => a && a.id && (a.deleted || a.status === 'deleted')) : [])]
-          ).filter((a: any) => a && a.id && !a.deleted && a.status !== 'deleted' && !isAssignmentDeletedLocally(a.id));
-          writeLocalAssignmentsForScope(unionAssignments as any);
-          await storage.setItem(getAssignmentsStorageKey(), unionAssignments);
-          setExternalDataVersion(v => v + 1);
-          break;
-        }
-        case 'homeworkSubmissions': {
-          const activeSubs = (Array.isArray(data) ? data : []).filter(
-            (s: any) => s && s.id && !s.deleted && (!s.assignmentId || !isAssignmentDeletedLocally(s.assignmentId))
-          );
-          // P2: same mid-exchange creation race as homeworkAssignments.
-          const unionSubs = preserveLocalHomeworkRecordsOnSyncSave(
-            getLocalSubmissions() as any[],
-            activeSubs
-          ).filter((s: any) => s && s.id && !s.deleted && (!s.assignmentId || !isAssignmentDeletedLocally(s.assignmentId)));
-          writeLocalSubmissionsForScope(unionSubs as any);
-          await storage.setItem(getSubmissionsStorageKey(), unionSubs);
-          setExternalDataVersion(v => v + 1);
-          break;
-        }
-        case 'lernstudioSets':
-        case 'customVerbGroups': {
-          const incomingList = Array.isArray(data) ? data : [];
-          const existingMap = new Map<string, LernstudioSet>();
-          for (const ds of DEFAULT_LERNSTUDIO_SETS) {
-            existingMap.set(ds.id, ds);
-          }
-          // P2-N5: seed from durable storage directly, not localDataRef: the
-          // ref only updates in a post-render effect, so a sync cycle landing
-          // between setLernstudioSets and the ref update could re-seed a set
-          // that was just deleted. Storage is written synchronously with the
-          // state update, so it is the freshest source here.
-          const storedSets = (await storage.getItem<LernstudioSet[]>('dl_lernstudio_sets')) || [];
-          for (const ls of storedSets) {
-            if (ls && ls.id) existingMap.set(ls.id, ls);
-          }
-          for (const item of incomingList) {
-            if (!item || !item.id) continue;
-            if (item.deleted) {
-              existingMap.delete(item.id);
-            } else {
-              existingMap.set(item.id, normalizeLernstudioSet(hydrateVerbGroupSet(item as LernstudioSet)));
-            }
-          }
-          const finalSets = Array.from(existingMap.values());
-          await storage.setItem('dl_lernstudio_sets', finalSets);
-          setLernstudioSets(finalSets);
-          break;
-        }
-        case 'groupWeeklySessions': {
-          const cleaned = (Array.isArray(data) ? data : []).map((x) => sanitizeZoomRecordForStorage(x as GroupWeeklySession));
-          groupWeeklySessionsRef.current = cleaned;
-          setGroupWeeklySessions(cleaned);
-          await storage.setItem('glueck_group_weekly_sessions_v1', cleaned);
-          break;
-        }
-        case 'zoomMeetingRecords': {
-          const cleaned = (Array.isArray(data) ? data : []).map((x) => sanitizeZoomRecordForStorage(x as ZoomMeetingRecord));
-          zoomMeetingRecordsRef.current = cleaned;
-          setZoomMeetingRecords(cleaned);
-          await storage.setItem('glueck_zoom_meeting_records_v1', cleaned);
-          break;
-        }
-        case 'zoomMeetingHistory': {
-          const cleaned = (Array.isArray(data) ? data : []).map((x) => sanitizeZoomRecordForStorage(x as ZoomMeetingHistory));
-          zoomMeetingHistoryRef.current = cleaned;
-          setZoomMeetingHistory(cleaned);
-          await storage.setItem('glueck_zoom_meeting_history_v1', cleaned);
-          break;
-        }
-        case 'grainRecordingMatches': {
-          const cleaned = (Array.isArray(data) ? data : []).map((x) => sanitizeZoomRecordForStorage(x as GrainRecordingMatch));
-          setGrainRecordingMatches(cleaned);
-          await storage.setItem('glueck_grain_recording_matches_v1', cleaned);
-          break;
-        }
-        case 'lernstudioGameResults': {
-          // S7 (sixth pass): append-only union by id, cap 200 — the merge
-          // helper keeps the newest 200 by playedAt. Persisted + state so
-          // the next outbound delta carries the union back.
-          const stored = (await storage.getItem<any[]>(LERNSTUDIO_GAME_RESULTS_STORAGE_KEY)) || [];
-          const mergedResults = mergeLernstudioGameResults(stored, Array.isArray(data) ? data : []);
-          await storage.setItem(LERNSTUDIO_GAME_RESULTS_STORAGE_KEY, mergedResults);
-          lernstudioGameResultsRef.current = mergedResults;
-          setLernstudioGameResults(mergedResults);
-          break;
-        }
-        case 'downloadedFiles': {
-          // S10 (sixth pass): metadata-only union — a local entry always
-          // wins for its own id (it carries the real on-disk URI); new
-          // peer entries arrive as remoteOnly list entries. The save
-          // broadcasts 'gluck_downloaded_files_updated' so the list UI
-          // refreshes.
-          const current = getDownloadedFilesRegistry();
-          const mergedRegistry = mergeDownloadedFilesMetadata(current, Array.isArray(data) ? data : []);
-          await saveDownloadedFilesRegistry(mergedRegistry);
-          break;
-        }
-        case 'settings': {
-          if (Array.isArray(data) && data.length > 0) {
-            const incoming = data[0] as TeacherSettingsRecord;
-            const settingsKeys: string[] = ['dl_settings'];
-            if (incoming?.profile) {
-              const incomingProfile = incoming.profile;
-              await storage.setItem('dl_profile', incomingProfile);
-              settingsKeys.push('dl_profile');
-              setProfile(incomingProfile);
-              if (incomingProfile.language && ['ar', 'en', 'de'].includes(incomingProfile.language)) {
-                setLanguageState(incomingProfile.language);
-                await storage.setItem('dl_language', incomingProfile.language);
-              }
-              setExternalDataVersion(v => v + 1);
-            }
-            if (incoming?.notificationSettings) {
-              const nextNotifSettings = { ...DEFAULT_NOTIFICATION_SETTINGS, ...incoming.notificationSettings };
-              await storage.setItem('dl_notification_settings', nextNotifSettings);
-              setNotificationSettings(nextNotifSettings);
-            }
-            if (incoming?.inspirationSettings) {
-              await storage.setItem('dl_inspiration_settings', incoming.inspirationSettings);
-              setInspirationSettings(incoming.inspirationSettings);
-            }
-            if (Array.isArray(incoming?.inspirationMessages) && incoming.inspirationMessages.length > 0) {
-              await storage.setItem('dl_inspiration_messages', incoming.inspirationMessages);
-              setInspirationMessages(incoming.inspirationMessages);
-            }
-            if (incoming?.theme && ['light', 'dark', 'amoled', 'tinted'].includes(incoming.theme)) {
-              setThemeState(incoming.theme);
-              await storage.setItem('dl_theme', incoming.theme);
-              settingsKeys.push('dl_theme');
-            }
-            if (incoming?.accentColor) {
-              setAccentColorState(incoming.accentColor);
-              await storage.setItem('dl_accent_color', incoming.accentColor);
-              settingsKeys.push('dl_accent_color');
-            }
-            if (incoming?.reportLanguage && ['ar', 'en', 'de'].includes(incoming.reportLanguage)) {
-              setReportLanguageState(incoming.reportLanguage);
-              await storage.setItem('dl_report_language', incoming.reportLanguage);
-              settingsKeys.push('dl_report_language');
-            }
-            if (incoming?.notifiedLessonAlerts && typeof incoming.notifiedLessonAlerts === 'object') {
-              // S8: union-merge by lesson key — an alert fired on the peer
-              // suppresses the duplicate here. Applied without a settings
-              // bump: this is receipt, not a local change.
-              const mergedAlerts = {
-                ...notifiedLessonAlertsRef.current,
-                ...incoming.notifiedLessonAlerts
-              };
-              notifiedLessonAlertsRef.current = mergedAlerts;
-              setNotifiedLessonAlerts(mergedAlerts);
-              await storage.setItem('dl_notified_lesson_alerts', mergedAlerts);
-              settingsKeys.push('dl_notified_lesson_alerts');
-            }
-            if (typeof incoming?.showAbsentNamesInGroupReport === 'boolean') {
-              // S12: report content — the peer's newer choice wins.
-              setShowAbsentNamesInGroupReportState(incoming.showAbsentNamesInGroupReport);
-              try {
-                localStorage.setItem('dl_show_absent_names_in_group_report', String(incoming.showAbsentNamesInGroupReport));
-              } catch {}
-            }
-            if (
-              typeof incoming?.autoBackupDaily === 'boolean' ||
-              typeof incoming?.autoBackupWeekly === 'boolean' ||
-              typeof incoming?.autoBackupMonthly === 'boolean' ||
-              typeof incoming?.autoBackupRetention === 'number'
-            ) {
-              // S11: schedule prefs only — the blobs stay per-device.
-              // Fallback reads the localStorage mirror (not the state
-              // captured by this memo's closure) when the peer sent a
-              // partial record.
-              const currentPrefs = readAutoBackupPrefsFromStorage();
-              const nextPrefs: AutoBackupPrefs = {
-                daily: typeof incoming.autoBackupDaily === 'boolean' ? incoming.autoBackupDaily : currentPrefs.daily,
-                weekly: typeof incoming.autoBackupWeekly === 'boolean' ? incoming.autoBackupWeekly : currentPrefs.weekly,
-                monthly: typeof incoming.autoBackupMonthly === 'boolean' ? incoming.autoBackupMonthly : currentPrefs.monthly,
-                retention: typeof incoming.autoBackupRetention === 'number' && Number.isFinite(incoming.autoBackupRetention)
-                  ? Math.max(1, Math.floor(incoming.autoBackupRetention))
-                  : currentPrefs.retention
-              };
-              setAutoBackupPrefsState(nextPrefs);
-              writeAutoBackupPrefsToStorage(nextPrefs);
-            }
-            if (Array.isArray(incoming?.mobileBottomNavOrder) && incoming.mobileBottomNavOrder.length > 0) {
-              const filtered = incoming.mobileBottomNavOrder.filter(id => DEFAULT_BOTTOM_NAV_ORDER.includes(id));
-              const missing = DEFAULT_BOTTOM_NAV_ORDER.filter(id => !filtered.includes(id));
-              const nextOrder = [...filtered, ...missing];
-              setBottomNavOrderState(nextOrder);
-              try {
-                localStorage.setItem('dl_mobile_bottom_nav_order', JSON.stringify(nextOrder));
-              } catch {}
-              try {
-                void storage.setItem('dl_mobile_bottom_nav_order', nextOrder);
-              } catch {}
-            }
-            if (Array.isArray(incoming?.sidebarNavOrder) && incoming.sidebarNavOrder.length > 0) {
-              setSidebarNavOrderState(incoming.sidebarNavOrder);
-              try {
-                localStorage.setItem('dl_sidebar_nav_order', JSON.stringify(incoming.sidebarNavOrder));
-                window.dispatchEvent(new CustomEvent('gluck-sidebar-nav-synced', { detail: { order: incoming.sidebarNavOrder } }));
-              } catch {}
-              try {
-                void storage.setItem('dl_sidebar_nav_order', incoming.sidebarNavOrder);
-              } catch {}
-            }
-            if (Array.isArray(incoming?.pickerNames)) {
-              writeSyncedPickerNames(incoming.pickerNames, true);
-              setPickerNamesVersion(v => v + 1);
-            }
-            if (incoming?.activeLessonSessionState) {
-              const incomingSessState = incoming.activeLessonSessionState;
-              const incomingSessTs = typeof incomingSessState.updatedAt === 'number' ? incomingSessState.updatedAt : 0;
-              if (incomingSessTs >= activeLessonSessionUpdatedAtRef.current) {
-                const candidate = incomingSessState.session && typeof incomingSessState.session.lessonId === 'string'
-                  ? incomingSessState.session
-                  : null;
-                const currentLessons = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
-                const matchingLesson = candidate ? currentLessons.find((l: any) => l && l.id === candidate.lessonId) : null;
-                const isTargetActive = candidate && (!matchingLesson || (!matchingLesson.deleted && matchingLesson.status !== 'completed' && matchingLesson.status !== 'cancelled'));
-                activeLessonSessionUpdatedAtRef.current = incomingSessTs;
-                await storage.setItem('dl_active_lesson_session_updated_at', incomingSessTs);
-                if (isTargetActive && candidate) {
-                  setActiveLessonSession(candidate);
-                  await storage.setItem('dl_active_lesson_session', candidate);
-                } else {
-                  setActiveLessonSession(null);
-                  clearActiveLessonNotification();
-                  storage.removeItem('dl_active_lesson_session');
-                }
-              }
-            }
-            if (incoming?.recentlyDeleted) {
-              const mergedRec = mergeRecentlyDeleted(recentlyDeletedRef.current, incoming.recentlyDeleted);
-              await storage.setItem('dl_recently_deleted', mergedRec);
-              settingsKeys.push('dl_recently_deleted');
-              recentlyDeletedRef.current = mergedRec;
-              setRecentlyDeleted(mergedRec);
-              const incomingPurged = mergedRec.purgedRecords || [];
-              if (incomingPurged.length > 0) {
-                applyCascadePurgeTombstonesToAppState(incomingPurged);
-              }
-            }
-            if (Array.isArray(incoming?.prunedLessonIds) && incoming.prunedLessonIds.length > 0) {
-              addPrunedLessonIds(incoming.prunedLessonIds);
-              await repairFutureAutoLessonTombstonesFromStorage({
-                storedLessons: fullLessonsRef.current || lessons || [],
-                recentlyDeletedLessons: recentlyDeletedRef.current?.lessons || [],
-                purgedRecords: recentlyDeletedRef.current?.purgedRecords || [],
-                dismissedLessonIds: dismissedDashboardLessonIds || [],
-                forceRun: true
-              });
-            }
-            // S2 (sixth-pass 2026-12-07): homework delete tombstones.
-            // The incoming record is already the union-merged one
-            // (mergeTeacherSettings), so applying it drops the peer's
-            // deleted assignments here too. Marking the ids deleted
-            // makes every reader (incl. getLocalData) filter them out;
-            // the stored list is also rewritten so the raw copy is gone.
-            if (Array.isArray(incoming?.deletedHomeworkIds) && incoming.deletedHomeworkIds.length > 0) {
-              const tombstoned = incoming.deletedHomeworkIds.filter((id: any) => typeof id === 'string' && id);
-              if (tombstoned.length > 0) {
-                for (const id of tombstoned) markAssignmentDeletedLocally(id);
-                const remaining = getLocalAssignments().filter(
-                  (a: any) => a && a.id && !tombstoned.includes(a.id) && !tombstoned.includes(sanitizeDocId(a.id))
-                );
-                writeLocalAssignmentsForScope(remaining as any);
-                await storage.setItem(getAssignmentsStorageKey(), remaining);
-                setHomeworkDeletedVersion(v => v + 1);
-                setExternalDataVersion(v => v + 1);
-              }
-            }
-            if (Array.isArray(incoming?.revokedShortIds) && incoming.revokedShortIds.length > 0) {
-              let revokedAny = false;
-              for (const shortId of incoming.revokedShortIds) {
-                if (typeof shortId === 'string' && shortId) {
-                  markShortIdRevokedLocally(shortId);
-                  revokedAny = true;
-                }
-              }
-              if (revokedAny) setHomeworkDeletedVersion(v => v + 1);
-            }
-            // S4: the peer's chosen mirror provider — cache it locally
-            // so this device resolves recordings to the chosen provider
-            // when Firestore is unreachable. Firestore stays
-            // authoritative when readable (loadMirrorProvider).
-            if (
-              incoming?.mirrorProvider === 'youtube' ||
-              incoming?.mirrorProvider === 'dailymotion' ||
-              incoming?.mirrorProvider === 'both'
-            ) {
-              cacheMirrorProviderLocally(incoming.mirrorProvider);
-              setMirrorProviderState(incoming.mirrorProvider);
-            }
-            // S5: dispatch / morning / payment-reminder "sent" markers.
-            // restoreDispatchedSentState merges (never clobbers a newer
-            // local marker) and returns the keys it actually wrote.
-            if (incoming?.dispatchedSentState && typeof incoming.dispatchedSentState === 'object') {
-              const written = restoreDispatchedSentState(incoming.dispatchedSentState as Record<string, string>);
-              if (written.length > 0) setDispatchedSentVersion(v => v + 1);
-              // P17 second half: prune per-date markers older than
-              // ~90 days on receipt too, so the synced set cannot grow
-              // unboundedly behind the pruned sender.
-              pruneStaleDispatchedSentState();
-            }
-            // S6: Grain library removals + group-learning records. The
-            // incoming lists are already the merged unions
-            // (mergeTeacherSettings); the apply helpers dispatch the
-            // change event (which bumps the settings revision) only
-            // when the stored content actually changed.
-            if (Array.isArray(incoming?.grainRemovedLibraryIds) && incoming.grainRemovedLibraryIds.length > 0) {
-              addRemovedGrainLibraryIds(
-                incoming.grainRemovedLibraryIds.filter((id: any) => typeof id === 'string' && id)
-              );
-            }
-            if (Array.isArray(incoming?.grainGroupLearningRecords) && incoming.grainGroupLearningRecords.length > 0) {
-              saveGrainGroupLearningRecords(incoming.grainGroupLearningRecords as any);
-            }
-            if (incoming?.dismissedDashboardLessons) {
-              await storage.setItem('dl_dismissed_dashboard_lessons', incoming.dismissedDashboardLessons);
-              settingsKeys.push('dl_dismissed_dashboard_lessons');
-              setDismissedDashboardLessonIds(incoming.dismissedDashboardLessons);
-            }
-            if (typeof incoming?.updatedAt === 'number' && incoming.updatedAt > settingsUpdatedAtRef.current) {
-              settingsUpdatedAtRef.current = incoming.updatedAt;
-              await storage.setItem('dl_settings_updated_at', incoming.updatedAt);
-            }
-            await storage.setItem('dl_settings', data);
-            const verified = await storage.verifyDurableReadBack(settingsKeys);
-            if (!verified) {
-              throw new Error('Failed durable read-back verification for settings');
-            }
-          }
-          break;
-        }
-      }
-      await storage.flushPendingWrites();
-    },
-    updateSyncState: async (newState: SyncStateMetadata) => {
-      const sanitized = sanitizeSyncStateForStorage(newState);
-      setSyncState(sanitized);
-      syncStateRef.current = sanitized;
-      syncRevisionRef.current = sanitized.localRevisionCounter;
-      await storage.setItem('dl_sync_state', sanitized);
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('dl_sync_state_changed', { detail: sanitized }));
-      }
-    }
-  }), [
+  const syncDataSource: SyncDataSource = useMemo(() => syncDataSourceImpl(ctx), [[
     applyCascadePurgeTombstonesToAppState,
     dismissedDashboardLessonIds,
     filterActiveLessons,
@@ -12604,111 +2518,129 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     financeTransactions,
     lessons,
     students
-  ]);
+  ]]);
 
-  useEffect(() => {
-    if (syncState && isSyncReady) {
-      autoSyncEngine.init(syncDataSource);
-    }
-  }, [syncState?.localDeviceId, isSyncReady]);
+  ctx.syncDataSource = syncDataSource;
 
-  const triggerSync = useCallback(async (peerId: string): Promise<boolean> => {
-    if (!syncState) return false;
-    const res = await autoSyncEngine.executeSync(peerId, 'Manual Sync', false);
-    return res.success;
-  }, [syncState]);
+  useEffect(() => effectL12612Impl(ctx), [[syncState?.localDeviceId, isSyncReady]]);
 
-  const syncAllPeers = useCallback(async (): Promise<{ success: boolean; syncedCount: number }> => {
-    if (!syncState) return { success: false, syncedCount: 0 };
-    const onlinePeers = (syncState.pairedPeers || []).filter(p => {
-      const presence = devicePresences?.get(p.deviceId);
-      return presence ? presence.isOnline : false;
-    });
+  const triggerSync = useCallback((...args: any[]) => (triggerSyncImpl as any)(ctx, ...args), [[syncState]]);
 
-    const peersToSync = onlinePeers.length > 0 ? onlinePeers : (syncState.pairedPeers || []);
-    let successCount = 0;
-    for (const peer of peersToSync) {
-      try {
-        const res = await autoSyncEngine.executeSync(peer.deviceId, 'Manual Sync', false);
-        if (res.success) successCount++;
-      } catch (err) {
-        console.warn(`[SyncAllPeers] Sync failed for peer ${peer.deviceId}:`, err);
-      }
-    }
-    return { success: successCount > 0 || peersToSync.length === 0, syncedCount: successCount };
-  }, [devicePresences, syncState]);
+  ctx.triggerSync = triggerSync;
 
-  const forceSyncPeer = useCallback(async (peerId: string): Promise<{ success: boolean; report: SyncCycleReport }> => {
-    if (!syncState) throw new Error('Sync not initialized');
-    return await autoSyncEngine.executeSync(peerId, 'Force Full Sync', true);
-  }, [syncState]);
+  const syncAllPeers = useCallback((...args: any[]) => (syncAllPeersImpl as any)(ctx, ...args), [[devicePresences, syncState]]);
 
-  const getPendingOutbox = useCallback((): PendingOutboxSummary => {
-    if (!syncState) return { totalCount: 0, byEntity: {}, items: [], oldestPendingTimestamp: null };
-    return calculatePendingOutbox(
-      syncState.peerWatermarkTable || {},
-      syncDataSource.getLocalData(),
-      syncState.pairedPeers || []
-    );
-  }, [syncDataSource, syncState]);
+  ctx.syncAllPeers = syncAllPeers;
 
-  const getSyncHistory = useCallback(async (): Promise<SyncHistoryEntry[]> => {
-    return await syncHistoryService.getHistory();
-  }, []);
+  const forceSyncPeer = useCallback((...args: any[]) => (forceSyncPeerImpl as any)(ctx, ...args), [[syncState]]);
 
-  const clearSyncHistory = useCallback(async (): Promise<void> => {
-    await syncHistoryService.clearHistory();
-  }, []);
+  ctx.forceSyncPeer = forceSyncPeer;
 
-  const startHosting = useCallback(async (): Promise<P2pHostStartResult> => {
-    const current = syncStateRef.current || syncState;
-    if (!current) throw new Error('Sync not initialized');
-    return await startLocalServer(current.localDeviceName, current.localDeviceId, current, syncDataSource);
-  }, [syncDataSource, syncState]);
+  const getPendingOutbox = useCallback((...args: any[]) => (getPendingOutboxImpl as any)(ctx, ...args), [[syncDataSource, syncState]]);
 
-  const regeneratePin = useCallback(async (): Promise<P2pHostStartResult> => {
-    return await regeneratePairingPin(undefined, syncDataSource);
-  }, [syncDataSource]);
+  ctx.getPendingOutbox = getPendingOutbox;
 
-  const rediscoverPeers = useCallback(async () => {
-    const peers = syncStateRef.current?.pairedPeers || [];
-    return await rediscoverPairedPeers(peers);
-  }, []);
+  const getSyncHistory = useCallback((...args: any[]) => (getSyncHistoryImpl as any)(ctx, ...args), [[]]);
 
-  const unpairPeer = useCallback(async (peerId: string): Promise<void> => {
-    const current = syncStateRef.current;
-    if (!current) return;
-    const updatedPeers = (current.pairedPeers || []).filter((p) => p.deviceId !== peerId);
-    presenceService.updatePresenceManually(peerId, false);
-    await syncDataSource.updateSyncState({ ...current, pairedPeers: updatedPeers });
-  }, [syncDataSource]);
+  ctx.getSyncHistory = getSyncHistory;
 
-  // Memoize active records to prevent infinite re-render cascades
-  const activeGroups = useMemo(() => getActiveRecords(groups), [groups]);
-  const activeStudents = useMemo(() => getActiveRecords(enrichedStudents), [enrichedStudents]);
-  const activeLessons = useMemo(() => getActiveRecords(lessons), [lessons]);
-  const activePayments = useMemo(() => getActiveRecords(payments), [payments]);
-  const activeCertificates = useMemo(() => getActiveRecords(certificates || []), [certificates]);
-  const activeNotifications = useMemo(() => getActiveRecords(notifications), [notifications]);
-  const activeTodos = useMemo(() => getActiveRecords(todos || []), [todos]);
-  const activeSchoolNotes = useMemo(() => getActiveRecords(schoolNotes || []), [schoolNotes]);
-  const activeFinanceAccounts = useMemo(() => getActiveRecords(financeAccounts || []), [financeAccounts]);
-  const activeFinanceCategories = useMemo(() => getActiveRecords(financeCategories || []), [financeCategories]);
-  const activeFinanceTransactions = useMemo(() => getActiveRecords(financeTransactions || []), [financeTransactions]);
-  const activeFinanceRecurring = useMemo(() => getActiveRecords(financeRecurring || []), [financeRecurring]);
-  const activeFinanceInstallments = useMemo(() => getActiveRecords(financeInstallments || []), [financeInstallments]);
-  const activeFinanceNotifications = useMemo(() => getActiveRecords(financeNotifications || []), [financeNotifications]);
-  const activeGroupWeeklySessions = useMemo(() => getActiveRecords(groupWeeklySessions || []), [groupWeeklySessions]);
-  const activeZoomMeetingRecords = useMemo(() => getActiveRecords(zoomMeetingRecords || []), [zoomMeetingRecords]);
-  const activeZoomMeetingHistory = useMemo(() => getActiveRecords(zoomMeetingHistory || []), [zoomMeetingHistory]);
-  const activeGrainRecordingMatches = useMemo(() => getActiveRecords(grainRecordingMatches || []), [grainRecordingMatches]);
-  // M42 (2026-12-06): soft-deleted sets are hidden everywhere the context
-  // exposes lernstudioSets (LernstudioView, homework picker, ...).
-  const activeLernstudioSets = useMemo(() => getActiveRecords(lernstudioSets), [lernstudioSets]);
+  const clearSyncHistory = useCallback((...args: any[]) => (clearSyncHistoryImpl as any)(ctx, ...args), [[]]);
 
-  // Memoized Provider value: without this every render created a new
-  // object identity and re-rendered all ~116 useApp() consumers.
-  const providerValue = useMemo(() => ({
+  ctx.clearSyncHistory = clearSyncHistory;
+
+  const startHosting = useCallback((...args: any[]) => (startHostingImpl as any)(ctx, ...args), [[syncDataSource, syncState]]);
+
+  ctx.startHosting = startHosting;
+
+  const regeneratePin = useCallback((...args: any[]) => (regeneratePinImpl as any)(ctx, ...args), [[syncDataSource]]);
+
+  ctx.regeneratePin = regeneratePin;
+
+  const rediscoverPeers = useCallback((...args: any[]) => (rediscoverPeersImpl as any)(ctx, ...args), [[]]);
+
+  ctx.rediscoverPeers = rediscoverPeers;
+
+  const unpairPeer = useCallback((...args: any[]) => (unpairPeerImpl as any)(ctx, ...args), [[syncDataSource]]);
+
+  ctx.unpairPeer = unpairPeer;
+
+  const activeGroups = useMemo(() => activeGroupsImpl(ctx), [[groups]]);
+
+  ctx.activeGroups = activeGroups;
+
+  const activeStudents = useMemo(() => activeStudentsImpl(ctx), [[enrichedStudents]]);
+
+  ctx.activeStudents = activeStudents;
+
+  const activeLessons = useMemo(() => activeLessonsImpl(ctx), [[lessons]]);
+
+  ctx.activeLessons = activeLessons;
+
+  const activePayments = useMemo(() => activePaymentsImpl(ctx), [[payments]]);
+
+  ctx.activePayments = activePayments;
+
+  const activeCertificates = useMemo(() => activeCertificatesImpl(ctx), [[certificates]]);
+
+  ctx.activeCertificates = activeCertificates;
+
+  const activeNotifications = useMemo(() => activeNotificationsImpl(ctx), [[notifications]]);
+
+  ctx.activeNotifications = activeNotifications;
+
+  const activeTodos = useMemo(() => activeTodosImpl(ctx), [[todos]]);
+
+  ctx.activeTodos = activeTodos;
+
+  const activeSchoolNotes = useMemo(() => activeSchoolNotesImpl(ctx), [[schoolNotes]]);
+
+  ctx.activeSchoolNotes = activeSchoolNotes;
+
+  const activeFinanceAccounts = useMemo(() => activeFinanceAccountsImpl(ctx), [[financeAccounts]]);
+
+  ctx.activeFinanceAccounts = activeFinanceAccounts;
+
+  const activeFinanceCategories = useMemo(() => activeFinanceCategoriesImpl(ctx), [[financeCategories]]);
+
+  ctx.activeFinanceCategories = activeFinanceCategories;
+
+  const activeFinanceTransactions = useMemo(() => activeFinanceTransactionsImpl(ctx), [[financeTransactions]]);
+
+  ctx.activeFinanceTransactions = activeFinanceTransactions;
+
+  const activeFinanceRecurring = useMemo(() => activeFinanceRecurringImpl(ctx), [[financeRecurring]]);
+
+  ctx.activeFinanceRecurring = activeFinanceRecurring;
+
+  const activeFinanceInstallments = useMemo(() => activeFinanceInstallmentsImpl(ctx), [[financeInstallments]]);
+
+  ctx.activeFinanceInstallments = activeFinanceInstallments;
+
+  const activeFinanceNotifications = useMemo(() => activeFinanceNotificationsImpl(ctx), [[financeNotifications]]);
+
+  ctx.activeFinanceNotifications = activeFinanceNotifications;
+
+  const activeGroupWeeklySessions = useMemo(() => activeGroupWeeklySessionsImpl(ctx), [[groupWeeklySessions]]);
+
+  ctx.activeGroupWeeklySessions = activeGroupWeeklySessions;
+
+  const activeZoomMeetingRecords = useMemo(() => activeZoomMeetingRecordsImpl(ctx), [[zoomMeetingRecords]]);
+
+  ctx.activeZoomMeetingRecords = activeZoomMeetingRecords;
+
+  const activeZoomMeetingHistory = useMemo(() => activeZoomMeetingHistoryImpl(ctx), [[zoomMeetingHistory]]);
+
+  ctx.activeZoomMeetingHistory = activeZoomMeetingHistory;
+
+  const activeGrainRecordingMatches = useMemo(() => activeGrainRecordingMatchesImpl(ctx), [[grainRecordingMatches]]);
+
+  ctx.activeGrainRecordingMatches = activeGrainRecordingMatches;
+
+  const activeLernstudioSets = useMemo(() => activeLernstudioSetsImpl(ctx), [[lernstudioSets]]);
+
+  ctx.activeLernstudioSets = activeLernstudioSets;
+
+const providerValue = useMemo(() => ({
         todos: activeTodos,
         setTodos,
         addTodo,
@@ -13015,7 +2947,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     autoBackupPrefs, showAbsentNamesInGroupReport,
   ]);
 
-  return (
+return (
     <AppContext.Provider
       value={providerValue}
     >
@@ -13028,8 +2960,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       )}
     </AppContext.Provider>
   );
-};
 
+};
 export const useApp = () => {
   const context = useContext(AppContext);
   if (!context) throw new Error('useApp must be used within an AppProvider');

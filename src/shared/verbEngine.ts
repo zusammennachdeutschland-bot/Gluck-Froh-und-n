@@ -202,35 +202,6 @@ export function getVerbByInfinitive(infinitive: string): VerbEntry | undefined {
   return VERBS_BY_INFINITIVE.get(`sich ${cleaned}`);
 }
 
-export function getBuiltinVerbGroups(): readonly VerbGroupDefinition[] {
-  return BUILTIN_VERB_GROUPS;
-}
-
-export function mergeBuiltinAndCustomVerbGroups(
-  customGroups: readonly VerbGroupDefinition[] = []
-): {
-  builtinGroups: VerbGroupDefinition[];
-  customAndOverriddenGroups: VerbGroupDefinition[];
-  allGroups: VerbGroupDefinition[];
-} {
-  const activeCustom = customGroups.filter((g) => !g.deleted);
-  const builtinGroups = BUILTIN_VERB_GROUPS.map((g) => ({
-    ...g,
-    verbIds: [...g.verbIds]
-  }));
-  return {
-    builtinGroups,
-    customAndOverriddenGroups: activeCustom.map((g) => ({
-      ...g,
-      verbIds: [...g.verbIds]
-    })),
-    allGroups: [
-      ...builtinGroups,
-      ...activeCustom.map((g) => ({ ...g, verbIds: [...g.verbIds] }))
-    ]
-  };
-}
-
 export interface VerbFilterOptions {
   levels?: VerbLevel[];
   classifications?: VerbClassification[];

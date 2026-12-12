@@ -25,6 +25,7 @@ import {
   SYSTEM_STAGES 
 } from '../utils/staffAttendanceUtils';
 import { formatLocalDate } from '../utils/timeUtils';
+import { buildWhatsAppUrl, openWhatsAppUrl } from '../utils/whatsappSend';
 
 const WEEKDAY_NAMES_MAP: Record<string, string> = {
   '0': 'الأحد',
@@ -338,11 +339,10 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
           attendanceType === 'late_arrival' ? calculatedDelay : calculatedLost
         );
     
-    const encoded = encodeURIComponent(textToShare);
     if (secretaryPhone) {
-      return `https://wa.me/${secretaryPhone}?text=${encoded}`;
+      return buildWhatsAppUrl(secretaryPhone, textToShare);
     }
-    return `https://wa.me/?text=${encoded}`;
+    return buildWhatsAppUrl('', textToShare);
   }, [attendanceType, absenceWhatsAppMessage, selectedTeacher, date, calculatedDelay, calculatedLost, secretaryPhone]);
 
   // Success dialog state
@@ -457,7 +457,7 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
 
     // Auto open WhatsApp link
     try {
-      window.open(whatsAppShareUrl, '_blank');
+      openWhatsAppUrl(whatsAppShareUrl);
     } catch (err) {
       console.warn('WhatsApp window open warning:', err);
     }

@@ -99,7 +99,8 @@ check(
 );
 
 // --- Save path preserves the field (spread-merge, no field-by-field rebuild) ---
-const ctxSrc = read('src/context/AppContext.tsx');
+// updateStudent/addStudent live in the lessons domain since the AppContext split.
+const ctxSrc = read('src/context/domains/lessons.ts');
 check(
   // F12 (fourth pass) wraps the merged student in stampFieldTimestamps —
   // the spread-merge itself is unchanged, so the pin matches the merge

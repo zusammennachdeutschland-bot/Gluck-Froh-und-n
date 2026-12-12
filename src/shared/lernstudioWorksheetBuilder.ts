@@ -1,6 +1,6 @@
 import { LernstudioSet, LernstudioItem, VerbConjugationForms } from '../types/lernstudio';
-import { WorksheetOptions } from './lernstudioPdfUtils';
-import { escapeHtml } from './securityUtils';
+import { WorksheetOptions } from '../utils/lernstudioPdfUtils';
+import { escapeHtml } from '../utils/securityUtils';
 import {
   DistractorDomain,
   FALLBACK_NOUN_DISTRACTORS,
@@ -8,7 +8,7 @@ import {
   TAGGED_DOMAIN_DISTRACTORS,
   isGermanNumberWord,
   isGreetingOrPoliteTerm
-} from './lernstudioDistractors';
+} from '../utils/lernstudioDistractors';
 import { getVerbByInfinitive } from './verbEngine';
 import { hasGrammarContent, getGrammarLessonExercises } from './grammarEngine';
 
@@ -20,8 +20,6 @@ export const WORKSHEET_BUILD_ID = 'ws-8';
 
 export const A4_PAGE_WIDTH_PX = 794;
 export const A4_PAGE_HEIGHT_PX = 1123;
-export const PAGE_PADDING_TOP_PX = 28;
-export const PAGE_PADDING_BOTTOM_PX = 52; // Reserves space for footer
 export const PAGE_PADDING_X_PX = 36;
 export const PAGE_CONTENT_WIDTH_PX = A4_PAGE_WIDTH_PX - PAGE_PADDING_X_PX * 2; // 722px
 export const DEFAULT_PAGE_CONTENT_HEIGHT_PX = 990; // Safe height inside 1123px A4 page

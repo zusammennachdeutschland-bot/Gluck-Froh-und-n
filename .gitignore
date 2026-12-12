@@ -20,3 +20,5 @@ android/app/release.keystore.b64
 /chat-attachments/
 /conversation-attachments/
 /android/app/src/main/assets/public/assets/aistudio/
+
+__pycache__/

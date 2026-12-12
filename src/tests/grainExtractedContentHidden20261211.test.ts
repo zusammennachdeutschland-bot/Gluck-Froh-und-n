@@ -12,10 +12,10 @@ const panel = fs.readFileSync(
   path.resolve(process.cwd(), 'src/components/GrainLessonMatcherPanel.tsx'),
   'utf8'
 );
-const service = fs.readFileSync(
-  path.resolve(process.cwd(), 'src/services/grainService.ts'),
-  'utf8'
-);
+// Since the Grain split (2026-12-11), the implementation lives in
+// src/services/grain/*.ts with grainService.ts as a facade; check the split
+// code as one combined source.
+const service = ['src/services/grainService.ts', 'src/services/grain/types.ts', 'src/services/grain/storage.ts', 'src/services/grain/api.ts', 'src/services/grain/library.ts', 'src/services/grain/matching.ts', 'src/services/grain/aiNotes.ts'].map((f) => fs.readFileSync(path.resolve(process.cwd(), f), 'utf8')).join('\n');
 
 // 1. Collapsed by default: the toggle state starts closed.
 assert.ok(

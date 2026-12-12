@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Lesson, Group } from '../types';
-import { buildWhatsAppUrl, formatWhatsAppPhone, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
+import { formatWhatsAppPhone, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, openWhatsAppUrl, sendWhatsAppText, sendWhatsAppToPhone } from '../utils/whatsappSend';
 import { isStudentMatchingLessonWeek, resolveReminderSchedule, pickUpcomingGroupLesson } from '../utils/scheduleUtils';
 import { getLocalDateStr, parseLocalDate } from '../utils/timeUtils';
 import { getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isEffectivelyOnlineLesson, normalizeTime } from '../utils/lessonUtils';
@@ -600,8 +601,7 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
       try {
         navigator.clipboard.writeText(activeMessage);
       } catch (e) {}
-      const url = buildWhatsAppUrl(resolvedSt.contact, activeMessage);
-      window.open(url, '_blank');
+      sendWhatsAppToPhone(resolvedSt.contact, activeMessage);
       return;
     }
 
@@ -616,11 +616,10 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
       }
 
       if (activeLink) {
-        window.open(activeLink, '_blank');
+        openWhatsAppUrl(activeLink);
       } else {
         // Copy text and open WhatsApp so user can choose chat
-        const url = buildWhatsAppUrl('', activeMessage);
-        window.open(url, '_blank');
+        sendWhatsAppText(activeMessage);
       }
       try {
         /* confetti removed */
@@ -630,8 +629,7 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
       return;
     }
 
-    const url = buildWhatsAppUrl(phone, activeMessage);
-    window.open(url, '_blank');
+    sendWhatsAppToPhone(phone, activeMessage);
     try {
       /* confetti removed */
     } catch (e) {
@@ -655,8 +653,7 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
     try {
       navigator.clipboard.writeText(activeMessage);
     } catch (e) {}
-    const url = buildWhatsAppUrl(resolvedSt.contact, activeMessage);
-    window.open(url, '_blank');
+    sendWhatsAppToPhone(resolvedSt.contact, activeMessage);
   };
 
   const handleSendToFirstParent = (studentToTarget = firstStudent) => {
@@ -675,8 +672,7 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
     }
 
     const finalMsg = activeMessage;
-    const url = buildWhatsAppUrl(resolved.contact, finalMsg);
-    window.open(url, '_blank');
+    sendWhatsAppToPhone(resolved.contact, finalMsg);
     try {
       /* confetti removed */
     } catch (e) {

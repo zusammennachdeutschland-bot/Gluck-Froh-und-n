@@ -90,7 +90,10 @@ assert.equal(
   'direct automatically_matched suggestion still fills'
 );
 
-const svc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/grainService.ts'), 'utf8');
+// Since the Grain split (2026-12-11), the implementation lives in
+// src/services/grain/*.ts with grainService.ts as a facade; the sync code
+// is in the matching module — check the split code as one source.
+const svc = ['src/services/grainService.ts', 'src/services/grain/types.ts', 'src/services/grain/storage.ts', 'src/services/grain/api.ts', 'src/services/grain/library.ts', 'src/services/grain/matching.ts', 'src/services/grain/aiNotes.ts'].map((f) => fs.readFileSync(path.resolve(process.cwd(), f), 'utf8')).join('\n');
 assert.ok(
   svc.includes('Math.min(20, Math.max(1, options.maxPages || 20))'),
   'sync pages to cursor exhaustion bounded at 20'

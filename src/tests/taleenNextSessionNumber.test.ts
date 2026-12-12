@@ -191,8 +191,9 @@ assert.ok(
   'T3: edit submit must preserve the existing anchor instead of resetting it',
 );
 
+// updateGroup lives in the lessons domain since the AppContext split (2026-12-11).
 const appContextSource = fs.readFileSync(
-  path.join(process.cwd(), 'src', 'context', 'AppContext.tsx'),
+  path.join(process.cwd(), 'src', 'context', 'domains', 'lessons.ts'),
   'utf8',
 );
 assert.ok(

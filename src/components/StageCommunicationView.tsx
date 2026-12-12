@@ -14,6 +14,7 @@ import {
 } from '../utils/printObservationUtils';
 import { calculateStaffAttendanceMetrics } from '../utils/staffAttendanceUtils';
 import { formatLocalDate } from '../utils/timeUtils';
+import { buildWhatsAppUrl } from '../utils/whatsappSend';
 
 export const StageCommunicationView: React.FC = () => {
   const { profile, updateProfile, language, _t, reportLanguage, hodVisits } = useApp();
@@ -616,7 +617,7 @@ export const StageCommunicationView: React.FC = () => {
               </a>
             )}
             <a
-              href={`https://wa.me/${(selectedManager.phone || '').replace(/\D/g, '')}`}
+              href={buildWhatsAppUrl(selectedManager.phone || '')}
               target="_blank"
               rel="noreferrer"
               className="p-2.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 rounded-xl border border-emerald-500/20 transition-all"

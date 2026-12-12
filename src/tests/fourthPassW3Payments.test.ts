@@ -108,9 +108,11 @@ check('F2: with no lesson ids the date fallback clears the matching lesson', () 
 });
 
 check('F2 wiring: toggleQuickPaymentStatus clears lesson entries on un-pay (after the write lands)', () => {
+  const financeSrc = read('src/context/domains/finance.ts');
+  assert.ok(financeSrc.includes('pendingLessonClear = {'), 'un-pay must stage the lesson clear');
+  assert.ok(financeSrc.includes('removeStudentPaymentFromLessons(prevLessons, clear)'), 'the clear must run through the lessons storage updater');
+  // The callback deps live on the thin wrapper in AppContext (copied verbatim).
   const appCtx = read('src/context/AppContext.tsx');
-  assert.ok(appCtx.includes('pendingLessonClear = {'), 'un-pay must stage the lesson clear');
-  assert.ok(appCtx.includes('removeStudentPaymentFromLessons(prevLessons, clear)'), 'the clear must run through the lessons storage updater');
   assert.ok(appCtx.includes('updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]'), 'toggle deps must include the lessons storage updater');
 });
 
@@ -126,7 +128,7 @@ check('F5: strict-subset record is skipped when the incoming payment exceeds its
 });
 
 check('F5 wiring: fallback guard + paid-record cap + prorate record id', () => {
-  const appCtx = read('src/context/AppContext.tsx');
+  const appCtx = read('src/context/domains/finance.ts');
   assert.ok(appCtx.includes('shouldSkipFallbackPaymentMatch(recordRealIds(p), [...targetIds], data.amountPaid, p.amountDue)'), 'fallback must consult the strict-subset guard');
   assert.ok(appCtx.includes('recordRealIds(p).some(id => targetIds.has(id))'), 'overlap fallback must still exist (P17)');
   assert.ok(appCtx.includes('const cappedByFallback = matchedViaFallback && p.status === \'paid\';'), 'paid fallback match must be capped');
@@ -213,7 +215,7 @@ check('F16 wiring: last-payment booking, edit recompute, save-time warning, dash
   const inst = read('src/components/finance/FinanceInstallments.tsx');
   assert.ok(inst.includes('installmentBookAmount(instAmt, remAmt, nextPaid >= totalCount)'), 'pay handler must book through the capped helper');
   assert.ok(inst.includes('if (bookAmt > 0) {'), 'a zero remainder must not mint a zero expense tx');
-  const appCtx = read('src/context/AppContext.tsx');
+  const appCtx = read('src/context/domains/finance.ts');
   assert.ok(appCtx.includes('recomputeInstallmentRemainingAmount(next.originalAmount, next.downPayment, next.paidInstallments, next.installmentAmount)'), 'plan edit must recompute the remainder');
   const modal = read('src/components/finance/modals/AddFinanceInstallmentModal.tsx');
   assert.ok(modal.includes('amountWarning'), 'save must warn on installment x count mismatch');

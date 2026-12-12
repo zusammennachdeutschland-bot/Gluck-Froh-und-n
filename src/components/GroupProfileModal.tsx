@@ -13,7 +13,7 @@ import { GroupForm, GroupFormData } from './GroupForm';
 import { AddStudentModal } from './AddStudentModal';
 import { StudentProfileModal } from './StudentProfileModal';
 import { getGroupCycleInfo, isGroupPerLesson, getLessonSessionNumber, compareLessonsChronologically, computeStartingSessionNumberForTargetLesson } from '../utils/lessonUtils';
-import { buildWhatsAppUrl } from '../utils/phoneUtils';
+import { openWhatsAppUrl, sendWhatsAppText } from '../utils/whatsappSend';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { transliterateArabicNameToEnglish } from '../utils/nameUtils';
 import { GroupWeeklySessionsPanel } from './GroupWeeklySessionsPanel';
@@ -133,9 +133,9 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
       }).catch(() => {
         inAppToast(_t('تعذر نسخ النص — انسخه يدوياً قبل الإرسال', 'Could not copy the message — copy it manually before sending', 'Nachricht konnte nicht kopiert werden'));
       });
-      window.open(group.whatsAppGroupLink, '_blank');
+      openWhatsAppUrl(group.whatsAppGroupLink);
     } else {
-      window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
+      sendWhatsAppText(msg);
     }
   };
 

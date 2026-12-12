@@ -5,7 +5,8 @@ import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
 import { COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
 import { isLessonEffectivelyPaidForStudent } from '../utils/lessonUtils';
-import { buildWhatsAppUrl, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay, resolveStudentWhatsAppContact, cleanPhoneNumberForTel } from '../utils/phoneUtils';
+import { isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay, resolveStudentWhatsAppContact, cleanPhoneNumberForTel } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, sendWhatsAppToPhone } from '../utils/whatsappSend';
 import { CARTOON_AVATARS, DEFAULT_OFFLINE_AVATAR } from '../data/avatarPresets';
 import { AvatarImage } from './AvatarImage';
 import { 
@@ -175,7 +176,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const handlePortalWhatsApp = () => {
     if (!portalLink) return;
     const message = `رابط متابعة ${currentStudent.name}: ${portalLink}`;
-    window.open(buildWhatsAppUrl(currentStudent.parentPhone || '', message), '_blank');
+    sendWhatsAppToPhone(currentStudent.parentPhone || '', message);
   };
 
   const handlePortalUpdateNow = async () => {
@@ -364,8 +365,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       msg += _t(`🎥 *رابط تسجيل الحصة:* ${r2}\n`, `🎥 *Lesson Recording Link:* ${r2}\n`, `🎥 *Aufnahmelink:* ${r2}\n`);
     }
 
-    const url = buildWhatsAppUrl(targetPhone, msg);
-    window.open(url, '_blank');
+    sendWhatsAppToPhone(targetPhone, msg);
   };
 
   // Dynamic cycle pricing & package progress calculation

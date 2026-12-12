@@ -284,7 +284,22 @@ check('P2-3: offline fresh lesson with no priced student does NOT default to pai
 });
 
 // ------------------------------------------------------------- wiring pins
-const appContext = read('src/context/AppContext.tsx');
+// Since the AppContext split (2026-12-11), the provider code lives in
+// src/context/domains/*.ts with AppContext.tsx as a thin composition root.
+// These pins check the split code as one combined source, so a pin keeps
+// working whichever domain file now holds the mechanism.
+const appContext = [
+  'src/context/AppContext.tsx',
+  'src/context/domains/core.ts',
+  'src/context/domains/lessons.ts',
+  'src/context/domains/finance.ts',
+  'src/context/domains/sync.ts',
+  'src/context/domains/grain.ts',
+  'src/context/domains/portal.ts',
+  'src/context/domains/financeMath.ts',
+  'src/context/domains/shared.ts',
+  'src/context/domains/ctx.ts',
+].map((f) => read(f)).join('\n');
 const finance = read('src/components/finance/FinanceStudentPayments.tsx');
 const reports = read('src/components/ReportsView.tsx');
 const modal = read('src/components/LessonControlModal.tsx');
@@ -368,7 +383,7 @@ check('P2-3: offline default is fee-gated in the resolver, the pre-fill and the 
 
 check('P2-5: startup healing runs the stored-200 cleanup', () => {
   assert.ok(
-    appContext.includes('cleanInvented200FeesForLesson(l, students, healedGroups)'),
+    appContext.includes('cleanInvented200FeesForLesson(l, ctx.students, healedGroups)'),
     'the one-time startup healing must clean invented 200s'
   );
 });
@@ -389,7 +404,7 @@ check('P2-6: saveLessonReport converts old paid-on-0 entries at the choke point'
     'the stored report map must be converted too'
   );
   assert.ok(
-    appContext.includes('normalizeStudentPaymentsForLesson(reportPaymentsForSave as any, students, targetLesson.amountDue ?? 0)'),
+    appContext.includes('normalizeStudentPaymentsForLesson(reportPaymentsForSave as any, ctx.students, targetLesson.amountDue ?? 0)'),
     'the normalized top-level map must come from the converted map'
   );
   assert.ok(

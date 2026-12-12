@@ -25,41 +25,41 @@ function check(name: string, fn: () => void): void {
   process.stdout.write(`✓ ${name}\n`);
 }
 
-const appContext = read('src/context/AppContext.tsx');
+const financeSrc = read('src/context/domains/finance.ts');
 const financeAccounts = read('src/components/finance/FinanceAccounts.tsx');
 
-/** Body of one AppContext useCallback, from its `const name` to the next top-level `const <name> = useCallback`. */
+/** Body of one finance-domain impl, from its `export function nameImpl` to the next impl. */
 function fnBody(src: string, name: string, nextName: string): string {
-  const start = src.indexOf(`const ${name} = useCallback(`);
+  const start = src.indexOf(`export function ${name}Impl(`);
   assert.ok(start >= 0, `${name} must exist`);
-  const end = src.indexOf(`const ${nextName} = useCallback(`, start);
+  const end = src.indexOf(`export function ${nextName}Impl(`, start);
   assert.ok(end > start, `${nextName} must follow ${name}`);
   return src.slice(start, end);
 }
 
 // --- P13: exempt paths reverse Finance income only after the payment write resolves ---
 check('P13: exemptCyclePayment stages the reversal in updateFullPaymentsStorage(...).then(...)', () => {
-  const body = fnBody(appContext, 'exemptCyclePayment', 'exemptSingleLesson');
-  assert.ok(body.includes('const paymentsPromise = updateFullPaymentsStorage'), 'exemptCyclePayment captures the payments promise');
+  const body = fnBody(financeSrc, 'exemptCyclePayment', 'exemptSingleLesson');
+  assert.ok(body.includes('const paymentsPromise = ctx.updateFullPaymentsStorage'), 'exemptCyclePayment captures the payments promise');
   const thenAt = body.indexOf('paymentsPromise.then(');
   assert.ok(thenAt >= 0, 'exemptCyclePayment chains the reversal on paymentsPromise.then');
-  const reversalAt = body.indexOf('reverseRecordIncomeTransactions(exemptTarget.id, collectedAmount)');
+  const reversalAt = body.indexOf('ctx.reverseRecordIncomeTransactions(exemptTarget.id, collectedAmount)');
   assert.ok(reversalAt > thenAt, 'reversal runs inside the .then, not synchronously after the write starts');
   assert.ok(body.includes("paymentsPromise.then(() => {"), 'reversal staged in .then');
 });
 
 check('P13: exemptSingleLesson stages the reversal in updateFullPaymentsStorage(...).then(...)', () => {
-  const body = fnBody(appContext, 'exemptSingleLesson', 'toggleQuickPaymentStatus');
-  assert.ok(body.includes('const paymentsPromise = updateFullPaymentsStorage'), 'exemptSingleLesson captures the payments promise');
+  const body = fnBody(financeSrc, 'exemptSingleLesson', 'toggleQuickPaymentStatus');
+  assert.ok(body.includes('const paymentsPromise = ctx.updateFullPaymentsStorage'), 'exemptSingleLesson captures the payments promise');
   const thenAt = body.indexOf('paymentsPromise.then(');
   assert.ok(thenAt >= 0, 'exemptSingleLesson chains the reversal on paymentsPromise.then');
-  const reversalAt = body.indexOf('reverseRecordIncomeTransactions(plan.recordId, plan.share)');
+  const reversalAt = body.indexOf('ctx.reverseRecordIncomeTransactions(plan.recordId, plan.share)');
   assert.ok(reversalAt > thenAt, 'reversal runs inside the .then, not synchronously after the write starts');
 });
 
 // --- P14: recordPayment writes per-student entries; markCyclePaymentPaid accumulator falls back ---
 check('P14: recordPayment lesson-marking writes per-student entries (studentPayments)', () => {
-  const body = fnBody(appContext, 'recordPayment', 'addPaymentRecord');
+  const body = fnBody(financeSrc, 'recordPayment', 'addPaymentRecord');
   assert.ok(body.includes('coveredLessonPayment'), 'recordPayment stages the covered-lesson payment totals');
   assert.ok(body.includes('splitPaymentAcrossLessons(coveredLessonPayment.amountPaid'), 'per-lesson paid shares split from the record total');
   assert.ok(body.includes("[entry.studentId]: entry"), 'lesson entries written keyed by student');
@@ -67,7 +67,7 @@ check('P14: recordPayment lesson-marking writes per-student entries (studentPaym
 });
 
 check('P14: markCyclePaymentPaid accumulator falls back to the record prior-paid share when no entry exists', () => {
-  const body = fnBody(appContext, 'markCyclePaymentPaid', 'markCyclePaymentNotYet');
+  const body = fnBody(financeSrc, 'markCyclePaymentPaid', 'markCyclePaymentNotYet');
   assert.ok(body.includes('priorShareByLessonIndex'), 'prior-paid shares split per lesson');
   assert.ok(body.includes('Math.max(prevEntryPaid, priorShare)'), 'accumulator credits the larger of entry vs prior-record share, never both');
   assert.ok(body.includes('newMoneyTotal'), 'accumulator adds only the new money this call brings');
