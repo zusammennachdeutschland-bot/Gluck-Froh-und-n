@@ -36,4 +36,13 @@ assert.equal(clampOtaPercent('x'), null);
 assert.ok(otaSrc.includes("addListener('download'"), 'OTA download progress listener wired');
 assert.ok(card.includes('role="switch"') && card.includes('writeWifiOnlyUpdateSetting'), 'Wi-Fi-only toggle in update section');
 assert.ok(card.includes('otaDl.percent'), 'OTA progress bar in update card');
+// One online line in About, apply only there; dashboard banner is
+// notification-only and never applies (Abdo 2026-12-12).
+assert.ok(!card.includes('Online-Update bereit — wartet'), 'no duplicate lower online line in About');
+assert.ok(card.includes('const otaLine ='), 'single online info line in About');
+const banner = readFileSync(new URL('../components/OtaApprovalBanner.tsx', import.meta.url), 'utf8');
+assert.ok(!banner.includes('applyPendingOta'), 'dashboard banner never applies the update');
+assert.ok(banner.includes('requestOpenUpdater'), 'dashboard banner only opens About');
+const appSrc = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+assert.ok(appSrc.includes("{activeTab === 'home' && <OtaApprovalBanner />}"), 'OTA notification on dashboard only');
 console.log('otaUpdate20261212: all assertions passed');

@@ -325,6 +325,15 @@ export default function AppUpdateCard() {
       : phase === 'error'
         ? _t('تعذّر الفحص', 'Check failed', 'Prüfung fehlgeschlagen')
         : _t('محدث', 'up to date', 'aktuell');
+  // ONE online line only (Abdo 2026-12-12: "في 2 ليه… امسح اللي تحت"):
+  // ready/downloading describe the incoming version, otherwise the
+  // current one. The apply control lives here in About only.
+  const otaLine =
+    otaDl.phase === 'ready'
+      ? `${_t('النسخة الأونلاين', 'Online version', 'Online-Version')}: ${otaDl.version?.slice(0, 8) ?? '—'} · ${_t('جاهزة — دوس «طبّق الأونلاين»', 'ready — tap “Apply online update”', 'bereit — „Online-Update anwenden“ tippen')}${otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.sizeBytes)}` : ''}`
+      : otaDl.phase === 'downloading'
+        ? `${_t('بينزّل التحديث الأونلاين', 'Downloading the online update', 'Online-Update wird heruntergeladen')}${otaDl.version ? ` · ${otaDl.version.slice(0, 8)}` : ''}${otaDl.downloadedBytes !== null && otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.downloadedBytes)} / ${formatDownloadSize(otaDl.sizeBytes)}` : otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.sizeBytes)}` : ''}${otaDl.percent !== null ? ` · ${otaDl.percent}%` : ''}`
+        : `${_t('النسخة الأونلاين', 'Online version', 'Online-Version')}: ${otaDiag?.version ?? '—'} · ${otaDl.phase === 'error' ? _t('تعذّر فحص الأونلاين', 'online check failed', 'Online-Prüfung fehlgeschlagen') : otaDl.phase === 'wifi-wait' ? _t('مستني واي فاي', 'waiting for Wi-Fi', 'wartet auf WLAN') : _t('محدث', 'up to date', 'aktuell')}`;
 
   return (
     <div className="bg-surface-hover/40 border border-surface-border rounded-2xl p-4 space-y-3">
@@ -334,9 +343,7 @@ export default function AppUpdateCard() {
           <span dir="ltr">APK · Build #{build}</span>
           <span className="text-text-muted font-bold">· {statusText}</span>
         </p>
-        <p className="text-[11px] font-medium text-text-muted mt-1" dir="auto">
-          {_t('النسخة الأونلاين', 'Online version', 'Online-Version')}: {otaDiag?.version ?? '—'} · {otaDl.phase === 'ready' ? _t('جاهز ومستني موافقتك', 'ready — waiting for your approval', 'bereit — wartet auf deine Zustimmung') : otaDl.phase === 'error' ? _t('تعذّر فحص الأونلاين', 'online check failed', 'Online-Prüfung fehlgeschlagen') : otaDl.phase === 'wifi-wait' ? _t('مستني واي فاي', 'waiting for Wi-Fi', 'wartet auf WLAN') : _t('محدث', 'up to date', 'aktuell')}
-        </p>
+        <p className="text-[11px] font-medium text-text-muted mt-1" dir="auto">{otaLine}</p>
       </div>
 
       {phase === 'up-to-date' && (
@@ -443,19 +450,12 @@ export default function AppUpdateCard() {
         </button>
       </div>
 
-      {(otaDl.phase === 'downloading' || otaDl.phase === 'ready') && (
-        <div className="space-y-1.5">
-          <div className="h-2.5 rounded-full bg-surface-border overflow-hidden" role="progressbar"
-            {...(otaDl.percent !== null ? { 'aria-valuenow': otaDl.percent, 'aria-valuemin': 0, 'aria-valuemax': 100 } : { 'aria-label': _t('جارٍ تنزيل التحديث الأونلاين', 'Downloading the online update', 'Online-Update wird heruntergeladen') })}>
-            {otaDl.percent !== null
-              ? <div className="h-full bg-primary rounded-full transition-all duration-300" style={{ width: `${otaDl.percent}%` }} />
-              : <div className="h-full w-full bg-primary/60 rounded-full animate-pulse" />}
-          </div>
-          <p className="text-[11px] font-medium text-text-muted" dir="auto">
-            {otaDl.phase === 'ready'
-              ? `${_t('التحديث الأونلاين جاهز ومستني موافقتك', 'Online update ready — waiting for your approval', 'Online-Update bereit — wartet auf deine Zustimmung')}${otaDl.version ? ` · ${otaDl.version.slice(0, 8)}` : ''}${otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.sizeBytes)}` : ''}`
-              : `${_t('بينزّل التحديث الأونلاين', 'Downloading the online update', 'Online-Update wird heruntergeladen')}${otaDl.version ? ` · ${otaDl.version.slice(0, 8)}` : ''}${otaDl.downloadedBytes !== null && otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.downloadedBytes)} / ${formatDownloadSize(otaDl.sizeBytes)}` : otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.sizeBytes)}` : ''}${otaDl.percent !== null ? ` · ${otaDl.percent}%` : ''}`}
-          </p>
+      {otaDl.phase === 'downloading' && (
+        <div className="h-2.5 rounded-full bg-surface-border overflow-hidden" role="progressbar"
+          {...(otaDl.percent !== null ? { 'aria-valuenow': otaDl.percent, 'aria-valuemin': 0, 'aria-valuemax': 100 } : { 'aria-label': _t('جارٍ تنزيل التحديث الأونلاين', 'Downloading the online update', 'Online-Update wird heruntergeladen') })}>
+          {otaDl.percent !== null
+            ? <div className="h-full bg-primary rounded-full transition-all duration-300" style={{ width: `${otaDl.percent}%` }} />
+            : <div className="h-full w-full bg-primary/60 rounded-full animate-pulse" />}
         </div>
       )}
 

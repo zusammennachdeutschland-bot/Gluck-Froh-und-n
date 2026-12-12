@@ -865,7 +865,7 @@ function MainApp() {
             key={`mobile-${activeTab}`}
             className="space-y-2.5 sm:space-y-3 animate-tab-switch"
           >
-            <OtaApprovalBanner />
+            {activeTab === 'home' && <OtaApprovalBanner />}
             <React.Suspense fallback={<LoadingScreen />}>
               {activeTab === 'home' && (
                 <>
