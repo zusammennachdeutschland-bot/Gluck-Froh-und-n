@@ -16,7 +16,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ScanSearch, Check, X, Trash2, Search, AlertTriangle, ShieldCheck,
+  ScanSearch, Check, X, Trash2, AlertTriangle, ShieldCheck,
   Banknote, HelpCircle, BookOpen, Eraser,
 } from 'lucide-react';
 import type { Student } from '../../types';
@@ -355,14 +355,6 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setPasteOpen((v) => !v)}
-            className="h-8 px-2.5 rounded-lg border border-surface-border text-[11px] font-bold hover:bg-surface-hover flex items-center gap-1"
-          >
-            <Search className="w-3.5 h-3.5" />
-            {_t('لصق رسالة', 'Paste SMS', 'SMS einfügen')}
-          </button>
-          <button
-            type="button"
             onClick={handleScan}
             disabled={scanning}
             className="h-8 px-2.5 rounded-lg bg-primary text-white text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
@@ -374,14 +366,6 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
           </button>
         </div>
       </div>
-
-      <p className="text-[11px] text-text-muted leading-relaxed">
-        {_t(
-          'يفحص آخر 7 أيام من رسائل InstaPay وVodafone Cash فقط، على جهازك — ولا يسجّل أي دفعة من غير تأكيدك. تحقّق دائماً من رصيدك؛ رسائل SMS قابلة للتزوير.',
-          'Scans only the last 7 days of InstaPay and Vodafone Cash messages, on your device — and never records a payment without your confirmation. Always check your balance; SMS can be faked.',
-          'Scannt nur die letzten 7 Tage an InstaPay- und Vodafone-Cash-Nachrichten, auf Ihrem Gerät – und erfasst nie eine Zahlung ohne Ihre Bestätigung. Bitte immer den Kontostand prüfen; SMS können gefälscht sein.'
-        )}
-      </p>
 
       {scanNote && (
         <p className="text-[11px] bg-surface-hover rounded-lg px-2 py-1.5">{scanNote}</p>
