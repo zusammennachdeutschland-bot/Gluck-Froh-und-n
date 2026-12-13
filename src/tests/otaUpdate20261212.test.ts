@@ -58,4 +58,17 @@ assert.ok(!banner.includes('applyPendingOta'), 'dashboard banner never applies t
 assert.ok(banner.includes('requestOpenUpdater'), 'dashboard banner only opens About');
 const appSrc = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
 assert.ok(appSrc.includes("{activeTab === 'home' && <OtaApprovalBanner />}"), 'OTA notification on dashboard only');
+// APK-needed fixes 2026-12-13: 30s ready timeout synced into the
+// Android asset config, readiness confirmed by the first import in
+// main.tsx, apply button reads the persisted ready bundle, and a
+// failed apply shows a clear message instead of silence.
+const androidCfg = readFileSync(new URL('../../android/app/src/main/assets/capacitor.config.json', import.meta.url), 'utf8');
+assert.ok(androidCfg.includes('"appReadyTimeout": 30000'), 'android config appReadyTimeout 30000');
+const mainSrc = readFileSync(new URL('../main.tsx', import.meta.url), 'utf8');
+assert.ok(mainSrc.startsWith("import './shared/otaReady';"), 'otaReady is first import in main.tsx');
+const readySrc = readFileSync(new URL('../shared/otaReady.ts', import.meta.url), 'utf8');
+assert.ok(readySrc.includes('notifyAppReady'), 'early readiness confirm');
+assert.ok(card.includes('useState(() => getPendingOta())'), 'apply button reads persisted ready bundle');
+assert.ok(card.includes('otaApplyError'), 'clear apply failure message');
+assert.ok(otaSrc.includes('attempt <= 3'), 'bundle download retries 3 attempts on disconnect');
 console.log('otaUpdate20261212: all assertions passed');

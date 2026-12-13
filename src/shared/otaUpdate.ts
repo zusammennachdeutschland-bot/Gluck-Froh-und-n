@@ -219,7 +219,7 @@ function announcePendingOta(): void {
 /** Apply only on Abdo's tap. */
 export async function applyPendingOta(): Promise<boolean> {
   const pending = getPendingOta();
-  if (!pending) return false;
+  if (!pending) { recordStatus('مفيش تحديث أونلاين جاهز للتطبيق — دوس فحص الأول'); return false; }
   try {
     storageSet(PENDING_KEY, pending.version);
     recordStatus(`بيطبّق تحديث ${pending.version.slice(0, 8)} بموافقتك…`);
@@ -320,11 +320,26 @@ export async function initOtaUpdates(manual = false): Promise<string> {
     } catch { /* progress is best-effort; download still runs */ }
     let bundle;
     try {
-      bundle = await CapacitorUpdater.download({
-        url: bundleUrl,
-        version: manifest.version,
-        checksum: manifest.checksum,
-      });
+      // Plugin download has no resume: a drop mid-download (Abdo
+      // 2026-12-13: stops ~70% then disconnects) restarted from zero
+      // and failed silently. Retry up to 3 attempts with backoff;
+      // progress resets each attempt, status says which attempt.
+      let lastErr: unknown = null;
+      for (let attempt = 1; attempt <= 3 && !bundle; attempt++) {
+        try {
+          if (attempt > 1) {
+            recordStatus(`انقطع تنزيل التحديث — إعادة محاولة ${attempt} من 3…`);
+            setOtaState({ phase: 'downloading', version: manifest.version, percent: 0, downloadedBytes: 0 });
+            await new Promise((r) => setTimeout(r, attempt * 2000));
+          }
+          bundle = await CapacitorUpdater.download({
+            url: bundleUrl,
+            version: manifest.version,
+            checksum: manifest.checksum,
+          });
+        } catch (e) { lastErr = e; }
+      }
+      if (!bundle) throw lastErr instanceof Error ? lastErr : new Error('download failed after 3 attempts');
     } finally {
       try { await progressHandle?.remove(); } catch { /* ignore */ }
     }

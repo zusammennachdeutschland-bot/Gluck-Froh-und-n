@@ -141,8 +141,25 @@ export default function AppUpdateCard() {
     return () => { window.removeEventListener(OTA_PROGRESS_EVENT, sync); window.removeEventListener(OTA_READY_EVENT, sync); };
   }, []);
   const [otaApplying, setOtaApplying] = useState(false);
+  // Persisted ready bundle (survives restart): button/line read this,
+  // not only in-memory download phase (2026-12-13).
+  const [otaPending, setOtaPending] = useState(() => getPendingOta());
+  const [otaApplyError, setOtaApplyError] = useState('');
+  useEffect(() => {
+    const syncPending = () => setOtaPending(getPendingOta());
+    window.addEventListener(OTA_PROGRESS_EVENT, syncPending);
+    window.addEventListener(OTA_READY_EVENT, syncPending);
+    return () => { window.removeEventListener(OTA_PROGRESS_EVENT, syncPending); window.removeEventListener(OTA_READY_EVENT, syncPending); };
+  }, []);
   const handleOtaCheck = async () => {
-    if (getPendingOta()) { setOtaApplying(true); await applyPendingOta(); setOtaApplying(false); try { setOtaDiag(getOtaDiagnostic()); setOtaDl(getOtaDownloadState()); } catch {} return; }
+    if (getPendingOta()) {
+      setOtaApplying(true); setOtaApplyError('');
+      const ok = await applyPendingOta();
+      setOtaApplying(false);
+      if (!ok) setOtaApplyError(_t('فشل تطبيق التحديث الأونلاين — الحزمة لسه جاهزة، دوس «طبّق الأونلاين» تاني.', 'Applying the online update failed — the bundle is still ready, tap “Apply online update” again.', 'Online-Update konnte nicht angewendet werden — das Paket ist noch bereit, bitte erneut tippen.'));
+      try { setOtaDiag(getOtaDiagnostic()); setOtaDl(getOtaDownloadState()); setOtaPending(getPendingOta()); } catch {}
+      return;
+    }
     setOtaChecking(true);
     try { await initOtaUpdates(true); } catch {}
     try { setOtaDiag(getOtaDiagnostic()); } catch {}
@@ -329,8 +346,8 @@ export default function AppUpdateCard() {
   // ready/downloading describe the incoming version, otherwise the
   // current one. The apply control lives here in About only.
   const otaLine =
-    otaDl.phase === 'ready'
-      ? `${_t('النسخة الأونلاين', 'Online version', 'Online-Version')}: ${otaDl.version?.slice(0, 8) ?? '—'} · ${_t('جاهزة — دوس «طبّق الأونلاين»', 'ready — tap “Apply online update”', 'bereit — „Online-Update anwenden“ tippen')}${otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.sizeBytes)}` : ''}`
+    (otaPending || otaDl.phase === 'ready')
+      ? `${_t('النسخة الأونلاين', 'Online version', 'Online-Version')}: ${(otaPending?.version ?? otaDl.version)?.slice(0, 8) ?? '—'} · ${_t('جاهزة — دوس «طبّق الأونلاين»', 'ready — tap “Apply online update”', 'bereit — „Online-Update anwenden“ tippen')}${(otaPending?.sizeBytes ?? otaDl.sizeBytes) ? ` · ${formatDownloadSize((otaPending?.sizeBytes ?? otaDl.sizeBytes) as number)}` : ''}`
       : otaDl.phase === 'downloading'
         ? `${_t('بينزّل التحديث الأونلاين', 'Downloading the online update', 'Online-Update wird heruntergeladen')}${otaDl.version ? ` · ${otaDl.version.slice(0, 8)}` : ''}${otaDl.downloadedBytes !== null && otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.downloadedBytes)} / ${formatDownloadSize(otaDl.sizeBytes)}` : otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.sizeBytes)}` : ''}${otaDl.percent !== null ? ` · ${otaDl.percent}%` : ''}`
         : `${_t('النسخة الأونلاين', 'Online version', 'Online-Version')}: ${otaDiag?.version ?? '—'} · ${otaDl.phase === 'error' ? _t('تعذّر فحص الأونلاين', 'online check failed', 'Online-Prüfung fehlgeschlagen') : otaDl.phase === 'wifi-wait' ? _t('مستني واي فاي', 'waiting for Wi-Fi', 'wartet auf WLAN') : _t('محدث', 'up to date', 'aktuell')}`;
@@ -344,8 +361,8 @@ export default function AppUpdateCard() {
           <span className="text-text-muted font-bold">· {statusText}</span>
         </p>
         <p className="text-[11px] font-medium text-text-muted mt-1" dir="auto">{otaLine}</p>
-        {otaDiag?.status?.startsWith('فشل تطبيق') && (
-          <p className="text-[11px] font-bold text-rose-600 mt-1" dir="auto">{otaDiag.status}</p>
+        {(otaApplyError || otaDiag?.status?.startsWith('فشل تطبيق')) && (
+          <p className="text-[11px] font-bold text-rose-600 mt-1" dir="auto">{otaApplyError || otaDiag.status}</p>
         )}
       </div>
 
@@ -470,7 +487,7 @@ export default function AppUpdateCard() {
           className="min-h-[52px] py-3 px-3 bg-primary hover:bg-primary-dark text-white rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
         >
           {otaChecking || otaApplying ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Zap className="w-4 h-4 shrink-0" />}
-          <span>{otaApplying ? _t('جارٍ التطبيق…', 'Applying…', 'Wird angewendet…') : otaChecking ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…') : otaDl.phase === 'ready' ? _t('طبّق الأونلاين', 'Apply online update', 'Online-Update anwenden') : 'Online-Update'}</span>
+          <span>{otaApplying ? _t('جارٍ التطبيق…', 'Applying…', 'Wird angewendet…') : otaChecking ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…') : (otaPending || otaDl.phase === 'ready') ? _t('طبّق الأونلاين', 'Apply online update', 'Online-Update anwenden') : 'Online-Update'}</span>
         </button>
         <button
           type="button"

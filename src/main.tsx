@@ -1,3 +1,4 @@
+import './shared/otaReady';
 // Register notification service worker for background and outside-the-app alerts
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
