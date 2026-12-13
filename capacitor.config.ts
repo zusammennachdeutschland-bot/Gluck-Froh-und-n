@@ -27,6 +27,9 @@ const config: CapacitorConfig = {
     CapacitorUpdater: {
       // Manual mode: src/shared/otaUpdate.ts checks Vercel itself.
       autoUpdate: 'off',
+      // 30s for the new bundle to call notifyAppReady() before rollback
+      // (10s default was too tight on a busy phone, 2026-12-13).
+      appReadyTimeout: 30000,
       resetWhenUpdate: true
     },
     GoogleCredentialAuth: {

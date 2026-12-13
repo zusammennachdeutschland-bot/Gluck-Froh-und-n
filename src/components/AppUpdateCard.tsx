@@ -142,7 +142,7 @@ export default function AppUpdateCard() {
   }, []);
   const [otaApplying, setOtaApplying] = useState(false);
   const handleOtaCheck = async () => {
-    if (getPendingOta()) { setOtaApplying(true); await applyPendingOta(); setOtaApplying(false); return; }
+    if (getPendingOta()) { setOtaApplying(true); await applyPendingOta(); setOtaApplying(false); try { setOtaDiag(getOtaDiagnostic()); setOtaDl(getOtaDownloadState()); } catch {} return; }
     setOtaChecking(true);
     try { await initOtaUpdates(true); } catch {}
     try { setOtaDiag(getOtaDiagnostic()); } catch {}
@@ -344,6 +344,9 @@ export default function AppUpdateCard() {
           <span className="text-text-muted font-bold">· {statusText}</span>
         </p>
         <p className="text-[11px] font-medium text-text-muted mt-1" dir="auto">{otaLine}</p>
+        {otaDiag?.status?.startsWith('فشل تطبيق') && (
+          <p className="text-[11px] font-bold text-rose-600 mt-1" dir="auto">{otaDiag.status}</p>
+        )}
       </div>
 
       {phase === 'up-to-date' && (

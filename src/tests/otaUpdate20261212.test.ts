@@ -30,12 +30,17 @@ assert.equal(shouldThrottleOtaCheck(false, 1000, 1000 + 6 * 60_000), false, 'aut
 assert.equal(shouldThrottleOtaCheck(true, 1000, 1000), false, 'manual check never throttled');
 assert.ok(OTA_GITHUB_BUNDLE_URL.endsWith('/releases/download/ota-latest/bundle.zip'), 'OTA bundle from GitHub release');
 // Approval gate (Abdo 2026-12-12): download parks the bundle and
-// prompts; next()/reload happen only inside applyPendingOta.
+// prompts; applying happens only inside applyPendingOta.
+// 2026-12-13: next()+reload() rolled back silently ("downloads then
+// nothing happens") — apply uses set(), keeps the bundle for retry,
+// and a rolled-back attempt no longer poisons the version.
 const applyFn = otaSrc.slice(otaSrc.indexOf('export async function applyPendingOta'));
 const applyBody = applyFn.slice(0, applyFn.indexOf('\n}\n'));
-assert.ok(applyBody.includes('CapacitorUpdater.next') && applyBody.includes('CapacitorUpdater.reload'), 'apply does next+reload');
+assert.ok(applyBody.includes('CapacitorUpdater.set('), 'apply does set() immediate swap');
+assert.ok(!applyBody.includes('storageSet(READY_KEY, null);\n    recordStatus(`فشل'), 'failed apply keeps bundle parked for retry');
 const initFn = otaSrc.slice(otaSrc.indexOf('export async function initOtaUpdates'));
-assert.ok(!initFn.includes('CapacitorUpdater.next') && !initFn.includes('CapacitorUpdater.reload'), 'init never applies without approval');
+assert.ok(!initFn.includes('CapacitorUpdater.set(') && !initFn.includes('CapacitorUpdater.next') && !initFn.includes('CapacitorUpdater.reload'), 'init never applies without approval');
+assert.ok(!initFn.includes("return 'failed-previous'"), 'rolled-back apply does not poison the version');
 assert.ok(initFn.includes("'awaiting-approval'"), 'init parks update awaiting approval');
 assert.equal(clampOtaPercent(42.6), 43);
 assert.equal(clampOtaPercent(150), 100);

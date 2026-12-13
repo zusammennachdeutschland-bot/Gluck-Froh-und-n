@@ -34,6 +34,13 @@ import {
 
 declare const __OTA_VERSION__: string | undefined;
 
+// Confirm readiness as early as this module loads — the plugin rolls a
+// freshly applied bundle back if notifyAppReady() misses its timeout
+// (10s default), which looked like "downloads then nothing happens".
+if (Capacitor.isNativePlatform()) {
+  void CapacitorUpdater.notifyAppReady().catch(() => {});
+}
+
 // Primary OTA host: GitHub rolling release `ota-latest` (2026-12-12,
 // Abdo's choice — no Vercel daily deploy limit). The manifest is a
 // release ASSET (manifest.json) fetched from the direct download URL:
@@ -214,15 +221,21 @@ export async function applyPendingOta(): Promise<boolean> {
   const pending = getPendingOta();
   if (!pending) return false;
   try {
-    await CapacitorUpdater.next({ id: pending.id });
     storageSet(PENDING_KEY, pending.version);
-    storageSet(READY_KEY, null);
     recordStatus(`بيطبّق تحديث ${pending.version.slice(0, 8)} بموافقتك…`);
-    await CapacitorUpdater.reload();
+    // set() swaps the bundle and reloads immediately. The previous
+    // next()+reload() could roll back silently on device (2026-12-13:
+    // "بيحمل و بعدين مبيحصلش حاجة") and the failure was swallowed.
+    await CapacitorUpdater.set({ id: pending.id });
+    storageSet(READY_KEY, null);
     return true;
   } catch (e) {
-    storageSet(READY_KEY, null);
-    recordStatus(`فشل تطبيق التحديث: ${String((e as Error)?.message || e).slice(0, 120)}`);
+    // Keep the downloaded bundle parked so Abdo can retry with one tap;
+    // surface the failure instead of silently doing nothing.
+    storageSet(PENDING_KEY, null);
+    setOtaState({ phase: 'ready', version: pending.version, percent: 100 });
+    recordStatus(`فشل تطبيق التحديث — دوس «طبّق الأونلاين» تاني: ${String((e as Error)?.message || e).slice(0, 120)}`);
+    announcePendingOta();
     return false;
   }
 }
@@ -230,6 +243,7 @@ export async function applyPendingOta(): Promise<boolean> {
 export interface OtaDiagnostic { version: string; status: string; at: string | null; }
 function recordStatus(status: string): void {
   storageSet(STATUS_KEY, JSON.stringify({ status, at: new Date().toISOString() }));
+  try { window.dispatchEvent(new CustomEvent(OTA_PROGRESS_EVENT, { detail: otaState })); } catch { /* ignore */ }
 }
 export function getOtaDiagnostic(): OtaDiagnostic {
   let status = 'لم يتم الفحص بعد'; let at: string | null = null;
@@ -269,16 +283,22 @@ export async function initOtaUpdates(manual = false): Promise<string> {
     if (!fetched) { setOtaState({ phase: 'error' }); recordStatus('تعذر جلب نسخة التحديث من GitHub وVercel'); return 'manifest-error'; }
     const manifest = fetched.manifest;
     const bundleUrl = fetched.bundleUrl;
+    // Un-poison a version whose only "failure" was a rolled-back apply
+    // attempt (see below) so it can be offered again.
+    if (storageGet(FAILED_KEY) === manifest.version && storageGet(PENDING_KEY) === manifest.version) {
+      storageSet(FAILED_KEY, null);
+    }
     if (!shouldApplyOta(manifest, running, storageGet(FAILED_KEY))) { setOtaState({ phase: manifest.version === running ? 'up-to-date' : 'error', version: manifest.version ?? null, percent: null }); recordStatus(manifest.version === running ? 'النسخة الحالية هي الأحدث' : 'نسخة التحديث غير صالحة أو فشلت قبل كده'); return 'up-to-date'; }
 
-    // If a previous attempt applied this version but boot was never
-    // confirmed (pending marker still set for a different running
-    // version), treat it as failed and do not loop.
+    // A previous apply attempt that rolled back (pending marker set,
+    // old version still running) must NOT poison this version forever:
+    // applying needs Abdo's tap, so there is no loop to guard against,
+    // and a transient rollback (app-ready timeout) blocked retrying a
+    // good bundle (2026-12-13). Clear the marker and offer it again.
     if (storageGet(PENDING_KEY) === manifest.version) {
-      storageSet(FAILED_KEY, manifest.version);
       storageSet(PENDING_KEY, null);
-      recordStatus('النسخة دي اتطبقت قبل كده ومأكدتش تشغيلها');
-      return 'failed-previous';
+      if (storageGet(FAILED_KEY) === manifest.version) storageSet(FAILED_KEY, null);
+      recordStatus('المحاولة اللي فاتت ما كمّلتش — التحديث جاهز تاني');
     }
 
     const already = getPendingOta();
