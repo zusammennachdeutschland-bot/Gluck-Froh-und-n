@@ -34,7 +34,6 @@ import {
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
-  memoryLocalCache,
   collection,
   doc,
   setDoc,
@@ -82,7 +81,7 @@ function initFirestoreDb() {
     return initializeFirestore(
       app,
       {
-        localCache: memoryLocalCache(),
+        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
         experimentalForceLongPolling: true
       },
       FIREBASE_CONFIG.firestoreDatabaseId

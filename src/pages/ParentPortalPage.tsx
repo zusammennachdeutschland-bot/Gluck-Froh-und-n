@@ -1269,7 +1269,7 @@ export const ParentPortalPage: React.FC = () => {
       style={accentVars as React.CSSProperties}
     >
       <style>{`
-        .pp-root { --pp-page:#f8fafc; --pp-card:#ffffff; --pp-text:#0f172a; --pp-secondary:#334155; --pp-muted:#64748b; --pp-border:#e2e8f0; --pp-accent:var(--pp-acc-l); --pp-on-accent:var(--pp-acc-on-l); --pp-accent-soft:var(--pp-acc-soft-l); --pp-accent-border:var(--pp-acc-bord-l); --pp-accent-text:var(--pp-acc-text-l); --pp-good:#059669; --pp-warn:#d97706; --pp-bad:#ef4444; min-height:100dvh; background:var(--pp-page); color:var(--pp-text); font-family:'Plus Jakarta Sans','Alexandria',system-ui,sans-serif; letter-spacing:0; }
+        .pp-root { --pp-page:#f8fafc; --pp-card:#ffffff; --pp-text:#0f172a; --pp-secondary:#334155; --pp-muted:#64748b; --pp-border:#e2e8f0; --pp-accent:var(--pp-acc-l); --pp-on-accent:var(--pp-acc-on-l); --pp-accent-soft:var(--pp-acc-soft-l); --pp-accent-border:var(--pp-acc-bord-l); --pp-accent-text:var(--pp-acc-text-l); --pp-good:#059669; --pp-warn:#d97706; --pp-bad:#ef4444; min-height:100dvh; background:var(--pp-page); color:var(--pp-text); font-family:'Alexandria','Cairo',system-ui,sans-serif; letter-spacing:0; }
         @media (prefers-color-scheme: dark) { .pp-root { --pp-page:#000000; --pp-card:#0a0c10; --pp-text:#f8fafc; --pp-secondary:#e2e8f0; --pp-muted:#94a3b8; --pp-border:rgba(255,255,255,.08); --pp-accent:var(--pp-acc-d); --pp-on-accent:var(--pp-acc-on-d); --pp-accent-soft:var(--pp-acc-soft-d); --pp-accent-border:var(--pp-acc-bord-d); --pp-accent-text:var(--pp-acc-text-d); --pp-good:#4cc38a; --pp-warn:#fbbf24; --pp-bad:#f87171; } }
         .pp-wrap { max-width:640px; margin:0 auto; padding:24px 16px calc(96px + env(safe-area-inset-bottom, 0px)); animation:pp-fade .35s cubic-bezier(0.22,1,0.36,1); }
         /* Header (Abdo 2026-12-10): logo + one-line title/subtitle, clean
@@ -1322,6 +1322,14 @@ export const ParentPortalPage: React.FC = () => {
         .pp-center h1 { font-size:20px; font-weight:800; letter-spacing:-.01em; line-height:1.35; margin:16px 0 8px; }
         .pp-center p { font-size:15px; font-weight:400; line-height:1.7; color:var(--pp-secondary); margin:0; }
         .pp-spinner { width:28px; height:28px; margin:0 auto; border-radius:50%; border:2px solid var(--pp-border); border-top-color:var(--pp-accent); animation:pp-spin 1s linear infinite; }
+        .pp-skel-wrap { width:min(420px,90vw); margin:0 auto 14px; display:grid; gap:10px; }
+        .pp-skel { position:relative; overflow:hidden; border-radius:14px; background:var(--pp-accent-soft, var(--pp-border)); animation:pp-skel-pulse 1.4s ease-in-out infinite; }
+        .pp-skel::after { content:''; position:absolute; inset:0; background:linear-gradient(100deg,transparent 30%,rgba(255,255,255,.4) 50%,transparent 70%); transform:translateX(-100%); animation:pp-skel-shimmer 1.4s ease-in-out infinite; }
+        .pp-skel-title { height:22px; width:55%; margin:0 auto; }
+        .pp-skel-card { height:76px; }
+        .pp-skel-line { height:14px; width:75%; margin:0 auto; }
+        @keyframes pp-skel-pulse { 0%,100%{opacity:1} 50%{opacity:.65} }
+        @keyframes pp-skel-shimmer { 100%{transform:translateX(100%)} }
         @keyframes pp-spin { to { transform:rotate(360deg); } }
         @keyframes pp-fade { from { opacity:0; } to { opacity:1; } }
         /* OLD-C5: respect prefers-reduced-motion — no fade-in, no spinning
@@ -1452,7 +1460,12 @@ export const ParentPortalPage: React.FC = () => {
   if (state.kind === 'loading') {
     return shell(
       <div className="pp-center">
-        <div className="pp-spinner" />
+        <div className="pp-skel-wrap" aria-busy="true">
+          <div className="pp-skel pp-skel-title" />
+          <div className="pp-skel pp-skel-card" />
+          <div className="pp-skel pp-skel-card" />
+          <div className="pp-skel pp-skel-line" />
+        </div>
         <h1>{t.loading}</h1>
       </div>
     );

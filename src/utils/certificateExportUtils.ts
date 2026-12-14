@@ -7,6 +7,7 @@ import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Toast } from '@capacitor/toast';
 import { Dialog } from '@capacitor/dialog';
 import { CertificateRecord } from '../types';
+import { ensureDecorativeFonts } from '../shared/decorativeFonts';
 import { CertificateRenderer } from '../components/certificates/templates/CertificateRenderer';
 import { buildWhatsAppUrl } from './phoneUtils';
 import { saveToPhoneSubfolderAndRegister, shareFileNative, APP_ROOT_FOLDER } from '../services/downloadedFilesService';
@@ -703,6 +704,7 @@ export async function renderCertificateToCanvas(
         }
       }
 
+      await ensureDecorativeFonts();
       // Guarantee all web fonts are fully loaded before capture
       if (typeof document !== 'undefined' && document.fonts && document.fonts.ready) {
         try {

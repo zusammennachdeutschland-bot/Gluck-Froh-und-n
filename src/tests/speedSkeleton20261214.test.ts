@@ -1,0 +1,15 @@
+import assert from 'node:assert';
+import { readFileSync } from 'node:fs';
+const read = (p: string) => readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
+const index = read('index.html');
+assert.ok(index.includes('family=Alexandria') && index.includes('family=Cairo'), 'UI fonts kept');
+assert.ok(!index.includes('Cinzel') && !index.includes('Dancing'), 'decorative fonts trimmed');
+assert.ok(read('src/shared/decorativeFonts.ts').includes('ensureDecorativeFonts'));
+assert.ok(read('src/shared/firebaseCloudSync.ts').includes('persistentLocalCache'));
+assert.ok(!read('src/shared/firebaseCloudSync.ts').includes('memoryLocalCache'));
+const loading = read('src/components/LoadingScreen.tsx');
+assert.ok(loading.includes('HomeSkeleton') && !loading.includes('animate-spin'), 'home skeleton, no spinner');
+assert.ok(read('src/components/Skeleton.tsx').includes('skeleton-shimmer'));
+assert.ok(read('src/pages/ParentPortalPage.tsx').includes('pp-skel-wrap'));
+assert.ok(read('src/components/GrainRecordingsLibraryView.tsx').includes('SkeletonList'));
+console.log('speed/skeleton pins passed');

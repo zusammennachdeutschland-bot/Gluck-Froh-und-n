@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { ensureDecorativeFonts } from '../../shared/decorativeFonts';
 import { useApp } from '../../context/AppContext';
 import { CertificateRecord, CertificateTypeKey, CertificateLanguage, AICertificateBackground } from '../../types';
 import { CERTIFICATE_TYPES } from '../../data/certificateTypes';
@@ -25,6 +26,7 @@ import { Capacitor } from '@capacitor/core';
 import { motion, AnimatePresence } from 'motion/react';
 
 export const CertificateCenter: React.FC = () => {
+  useEffect(() => { void ensureDecorativeFonts(); }, []);
   const { students, groups, certificates, deleteCertificate, _t, language } = useApp();
 
   const [activeSubTab, setActiveSubTab] = useState<'to_honor' | 'honored' | 'archive'>('to_honor');
