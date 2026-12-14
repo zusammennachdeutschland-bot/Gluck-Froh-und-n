@@ -8,9 +8,14 @@ on:
       - '.github/workflows/build-apk.yml'
   workflow_dispatch:
 
+# One global queue, never cancel: per-ref groups let a feature-branch
+# dispatch flip the live manifest, and cancel-in-progress could kill a
+# run mid-upload (gh --clobber deletes then uploads, so cancelling
+# during the manifest.json flip left NO manifest). Queued runs publish
+# in order; a newer push replaces only the still-pending run.
 concurrency:
-  group: publish-ota-${{ github.ref }}
-  cancel-in-progress: true
+  group: publish-ota
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -18,6 +23,9 @@ permissions:
 jobs:
   publish-ota:
     name: Publish OTA bundle to ota-latest release
+    # workflow_dispatch can target any branch/tag — only main may ever
+    # flip the live OTA manifest.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +45,30 @@ jobs:
           npx vite build
           OTA_FORCE=1 node scripts/make-ota-bundle.mjs
           ls -lh dist/ota/
+      # A re-run of an old main run (or a queued run overtaken by a
+      # manual publish) must not flip the manifest BACK to older code.
+      # Compare commit dates: if the live manifest's version is a newer
+      # commit than this run's, skip publishing entirely.
+      - name: Refuse to publish over a newer live manifest
+        id: monotonic
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OTA_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          if ! gh release download ota-latest --pattern manifest.json --dir /tmp/ota-live --clobber 2>/dev/null; then
+            echo "No live manifest yet — publishing."
+            exit 0
+          fi
+          LIVE_SHA="$(python3 -c "import json;print(json.load(open('/tmp/ota-live/manifest.json')).get('version',''))")"
+          if [ -z "$LIVE_SHA" ] || [ "$LIVE_SHA" = "$OTA_SHA" ]; then exit 0; fi
+          LIVE_DATE="$(gh api "repos/${{ github.repository }}/commits/${LIVE_SHA}" --jq .commit.committer.date 2>/dev/null || echo '')"
+          THIS_DATE="$(gh api "repos/${{ github.repository }}/commits/${OTA_SHA}" --jq .commit.committer.date 2>/dev/null || echo '')"
+          if [ -n "$LIVE_DATE" ] && [ -n "$THIS_DATE" ] && [ "$LIVE_DATE" \> "$THIS_DATE" ]; then
+            echo "::notice::Live OTA manifest is ${LIVE_SHA} (${LIVE_DATE}), newer than this run ${OTA_SHA} (${THIS_DATE}) — skipping publish."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
       # Problem 13 (2026-12-14): publish was non-atomic — bundle.zip was
       # clobbered before manifest.json, so a cancelled run left the old
       # manifest pointing at a new bundle (checksum mismatch for every
@@ -49,6 +81,7 @@ jobs:
       # clients honour manifest.url (resolveOtaBundleUrl); legacy
       # clients keep reading bundle.zip + manifest.json.
       - name: Publish to rolling ota-latest release (atomic manifest flip)
+        if: steps.monotonic.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           OTA_SHA: ${{ github.sha }}
@@ -75,13 +108,23 @@ jobs:
           gh release upload ota-latest "dist/ota/bundle-${OTA_SHA}.zip" --clobber
           gh release upload ota-latest "dist/ota/manifest-${OTA_SHA}.json" --clobber
           gh release upload ota-latest dist/ota/bundle.zip --clobber
+          # --clobber is delete-then-upload, so manifest.json is briefly
+          # absent here. That gap is covered client-side: fetchOtaManifest
+          # falls back to the release-notes manifest (still the OLD one,
+          # pointing at its intact versioned bundle) until the notes edit
+          # below lands. cancel-in-progress is off so a newer push can
+          # no longer kill the run inside this window.
           gh release upload ota-latest dist/ota/manifest.json --clobber
           gh release edit ota-latest --notes-file dist/ota/manifest.json
           echo "OTA published: $(cat dist/ota/manifest.json)"
       # Keep the current + 2 previous versioned bundles (rollback/debug
       # headroom) and delete older ones so the release does not grow
-      # forever. Best-effort: never fail a completed publish.
+      # forever. Age gate: never delete a bundle younger than 7 days —
+      # a client may still be mid-download of a just-superseded bundle
+      # (several publishes in a day used to prune it under the client).
+      # Best-effort: never fail a completed publish.
       - name: Prune old versioned OTA assets
+        if: steps.monotonic.outputs.publish == 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -91,7 +134,9 @@ jobs:
           gh api "repos/${{ github.repository }}/releases/tags/ota-latest" > /tmp/ota-release.json
           python3 - <<'PY' > /tmp/ota-prune.txt
           import json, os, re
+          from datetime import datetime, timedelta, timezone
           current = os.environ['OTA_SHA']
+          cutoff = datetime.now(timezone.utc) - timedelta(days=7)
           with open('/tmp/ota-release.json') as f:
               assets = json.load(f).get('assets', [])
           versioned = {}
@@ -108,6 +153,12 @@ jobs:
           keep = {current} | set(shas[:3])
           for sha, items in versioned.items():
               if sha in keep:
+                  continue
+              newest = max(
+                  datetime.fromisoformat(x['created_at'].replace('Z', '+00:00'))
+                  for x in items
+              )
+              if newest > cutoff:
                   continue
               for a in items:
                   print(a['id'])
