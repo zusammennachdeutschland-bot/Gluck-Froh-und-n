@@ -298,16 +298,33 @@ export async function getNativeConnectionType(): Promise<UpdateConnectionType> {
   return getUpdateConnectionType();
 }
 
-/** Run cb once when Wi-Fi connects (resume a Wi-Fi-waiting download). */
+/**
+ * Run cb once when Wi-Fi connects (resume a Wi-Fi-waiting download).
+ * Problem 14 (2026-12-14): every Wi-Fi-wait registered ANOTHER native
+ * listener, so they accumulated and all fired together. Exactly one
+ * listener is ever registered; a repeat call replaces the pending
+ * callback (latest waiter wins) instead of stacking.
+ */
+let wifiWaitCallback: (() => void) | null = null;
+let wifiWaitListenerRegistered = false;
 export async function onWifiConnected(cb: () => void): Promise<void> {
+  wifiWaitCallback = cb;
+  if (wifiWaitListenerRegistered) return;
+  wifiWaitListenerRegistered = true;
   try {
     const handle = await Network.addListener('networkStatusChange', (status) => {
       if (status.connected && status.connectionType === 'wifi') {
+        wifiWaitListenerRegistered = false;
         void handle.remove();
-        cb();
+        const pending = wifiWaitCallback;
+        wifiWaitCallback = null;
+        pending?.();
       }
     });
-  } catch { /* plugin missing: next manual/boot check retries */ }
+  } catch {
+    wifiWaitListenerRegistered = false;
+    /* plugin missing: next manual/boot check retries */
+  }
 }
 
 /**

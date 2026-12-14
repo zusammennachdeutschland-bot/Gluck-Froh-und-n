@@ -2964,7 +2964,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                   setPreviousHomework(e.target.value);
                   setIsManualEdited(false);
                 }}
-                className="w-full pl-8 pr-3 py-1.5 bg-surface-hover hover:bg-slate-50 focus:bg-white border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/60 text-right font-medium"
+                className="w-full pl-8 pr-3 py-1.5 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/60 text-right font-medium"
                 placeholder={_t('اكتب كان إيه الواجب السابق هنا (مثلاً: حل صـ 25 وتدريبات القواعد)...', 'Enter previous homework details...', 'Vorherige Hausaufgabe hier eingeben...')}
               />
               {previousHomework && (
@@ -3039,7 +3039,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                     setRecordingLink(e.target.value);
                     setIsManualEdited(false);
                   }}
-                  className="w-full pl-3 pr-16 py-2 bg-surface-hover hover:bg-slate-50 focus:bg-white border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
+                  className="w-full pl-3 pr-16 py-2 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
                   placeholder="https://... (Grain, Zoom, YouTube, Drive)"
                   dir="ltr"
                 />
@@ -3115,7 +3115,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                       setRecordingLink2(e.target.value);
                       setIsManualEdited(false);
                     }}
-                    className="w-full pl-3 pr-16 py-2 bg-surface-hover hover:bg-slate-50 focus:bg-white border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
+                    className="w-full pl-3 pr-16 py-2 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
                     placeholder="https://... (Grain, Zoom, YouTube, Drive - Part 2)"
                     dir="ltr"
                   />

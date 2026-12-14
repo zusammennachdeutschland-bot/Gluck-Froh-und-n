@@ -9,6 +9,25 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" id="status-bar-style-meta" />
     <meta name="color-scheme" content="light" />
     <script>
+      // Problem 37 (2026-12-14): pinch-zoom is locked in the teacher app
+      // (Abdo's decision — keep), but parents/students on portal and
+      // homework routes must be able to zoom. Relax the viewport before
+      // first paint when entering on those routes (same route detection
+      // as src/App.tsx; main.tsx re-applies on hash navigation).
+      try {
+        var h = (window.location.hash || '').replace(/^#/, '');
+        var pn = window.location.pathname || '/';
+        if (h.indexOf('/parent/') === 0 || pn.indexOf('/parent/') === 0 ||
+            h.indexOf('/homework/') === 0 || pn.indexOf('/homework/') === 0 ||
+            /(^|\/)Herr-Abdul-rahman(\/|$)/i.test(pn) ||
+            /(^|\/)Herr-Abdul-rahman(\/|$)/i.test(h) ||
+            /[?&]shortId=/.test(window.location.search || '')) {
+          var vm = document.querySelector('meta[name="viewport"]');
+          if (vm) vm.setAttribute('content', 'width=device-width, initial-scale=1.0, viewport-fit=cover');
+        }
+      } catch (e) {}
+    </script>
+    <script>
       // Apply saved theme/accent before first paint so the loading
       // skeleton matches the app colours (no blue flash on red theme).
       try {

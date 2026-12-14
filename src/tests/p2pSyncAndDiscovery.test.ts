@@ -417,12 +417,12 @@ async function runTests() {
     assert.equal(resWrongPinNoFallback.errorCode, 'PIN_INVALID');
     assert.equal(pinFallbackHit, false, 'PIN_INVALID must NEVER fall back to ephemeral PIN peer');
     assert.equal(
-      mockBroker.connectionLog.some((id) => /^glueck-\d{6}$/.test(id)),
+      mockBroker.connectionLog.some((id) => /^glueck-(\d{6}|pair-[0-9a-f]{32})$/.test(id)),
       false,
       'Wrong PIN must NEVER dial glueck-{PIN} after deterministic peer rejected it'
     );
 
-    // Case C: Deterministic peer offline (PEER_OFFLINE) -> automatically falls back to glueck-556677
+    // Case C: Deterministic peer offline (PEER_OFFLINE) -> automatically falls back to the derived pairing id
     remoteDevPeer.destroy();
     mockBroker.connectionLog.length = 0;
     const resFallback = await pairWithPeer('remote_pc_99', '556677', {
@@ -431,10 +431,10 @@ async function runTests() {
     });
     assert.equal(resFallback.ok, true);
     assert.equal(resFallback.peer!.pairingToken, 'glk_tok_pin_fallback');
-    assert.deepEqual(mockBroker.connectionLog, ['glueck-dev-remote_pc_99', 'glueck-556677']);
+    assert.deepEqual(mockBroker.connectionLog, ['glueck-dev-remote_pc_99', formatPairingPinId('556677')]);
     assert.equal(pinFallbackHit, true);
 
-    // Case D: Manual PIN entry ('', '556677') on fresh session -> connects directly to glueck-556677 without glueck-dev-
+    // Case D: Manual PIN entry ('', '556677') on fresh session -> connects directly to the derived pairing id without glueck-dev-
     peerNetwork.destroy();
     await startLocalServer('Galaxy Phone', 'android_client_1', clientDs.getSyncState(), clientDs);
     mockBroker.connectionLog.length = 0;
@@ -443,7 +443,7 @@ async function runTests() {
       deviceName: 'Galaxy Phone'
     });
     assert.equal(resDirectPin.ok, true);
-    assert.deepEqual(mockBroker.connectionLog, ['glueck-556677']);
+    assert.deepEqual(mockBroker.connectionLog, [formatPairingPinId('556677')]);
     remotePinPeer.destroy();
     console.log('[PASS] 2. pairWithPeer routes targetDeviceId first, falls back to PIN ONLY on PEER_OFFLINE, never substitutes PIN as targetDeviceId');
 

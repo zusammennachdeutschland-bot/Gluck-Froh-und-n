@@ -1338,6 +1338,9 @@ export const ParentPortalPage: React.FC = () => {
         @media (prefers-reduced-motion: reduce) {
           .pp-wrap { animation:none; }
           .pp-spinner { animation:none; }
+          /* Problem 38 (2026-12-14): the loading skeleton's pulse +
+             shimmer ignored reduced-motion. Static blocks instead. */
+          .pp-skel, .pp-skel::after { animation:none; }
           .pp-ring .fg, .pp-scorebar i, .pp-skillbar i { transition:none; }
           .pp-lang:active { transform:none; }
         }

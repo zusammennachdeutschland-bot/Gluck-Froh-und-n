@@ -221,7 +221,7 @@ function deterministicShuffle<T>(arr: T[], seedOffset: number): T[] {
 // S8-124: two different German words can share one Arabic meaning; such an
 // item must never appear as a distractor for its synonym. Compare meanings
 // after Arabic normalization (diacritics, tatweel, alef/ya/ta-marbuta forms).
-function normalizeArabicMeaning(value: string | undefined): string {
+export function normalizeArabicMeaning(value: string | undefined): string {
   return String(value || '')
     .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
     .replace(/[إأآ]/g, 'ا')
@@ -250,7 +250,7 @@ const FALLBACK_OPTION_MEANINGS: Record<string, string> = {
   lernen: 'يتعلم'
 };
 
-function isFallbackDistractorSafe(option: string, targetArabic: string | undefined): boolean {
+export function isFallbackDistractorSafe(option: string, targetArabic: string | undefined): boolean {
   const meaning = FALLBACK_OPTION_MEANINGS[normalizeGermanOption(option)];
   if (!meaning) return true;
   return normalizeArabicMeaning(meaning) !== normalizeArabicMeaning(targetArabic);
@@ -1224,13 +1224,18 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
           const distinctMeaningOthers = otherItems.filter((o) => normalizeArabicMeaning(o.arabic) !== targetMeaning);
           const distractorPool = distinctMeaningOthers.length > 0 ? distinctMeaningOthers : otherItems;
           const wrongItem = distractorPool[(itemIdx + 1) % Math.max(1, distractorPool.length)];
-          const fallbackWrongGerman = isVerbStageItem
-            ? item.german === 'gehen'
-              ? 'machen'
-              : 'gehen'
-            : item.german === 'die Schule'
-            ? 'das Buch'
-            : 'die Schule';
+          // Meaning-safe fallback: a synonym of e.g. "die Schule"
+          // (same Arabic meaning, different German) must not get
+          // "die Schule" as the supposedly-false pairing.
+          const fallbackWrongGerman =
+            (isVerbStageItem
+              ? ['gehen', 'machen', 'kommen', 'lernen']
+              : ['die Schule', 'das Buch', 'das Haus', 'die Katze']
+            ).find(
+              (fb) =>
+                normalizeGermanOption(fb) !== normalizeGermanOption(item.german) &&
+                isFallbackDistractorSafe(fb, item.arabic)
+            ) || (isVerbStageItem ? 'machen' : 'das Buch');
           const shownGerman = isTrue
             ? item.german
             : wrongItem?.german || fallbackWrongGerman;
@@ -1269,11 +1274,11 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
             ? 'die Schule'
             : 'das Buch';
           const safeFallback =
-            [fallbackDistractor, 'das Haus', 'die Schule', 'gehen', 'machen'].find(
+            [fallbackDistractor, 'das Haus', 'die Schule', 'das Buch', 'die Katze', 'gehen', 'machen', 'kommen', 'lernen'].find(
               (fb) =>
                 normalizeGermanOption(fb) !== normalizeGermanOption(correctOpt) &&
                 isFallbackDistractorSafe(fb, item.arabic)
-            ) || fallbackDistractor;
+            ) || 'das Haus';
           const distractorOpt =
             distractorItem && distractorItem.german !== correctOpt
               ? distractorItem.german
@@ -1571,18 +1576,33 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         // Legacy: listen_choose
         if (qType === 'listen_choose') {
           const correctOpt = `${item.german} — (${item.arabic})`;
-          const distractors = deterministicShuffle(otherItems, seed)
-            .slice(0, 3)
-            .map((d) => `${d.german} — (${d.arabic})`);
+          const seenListenGerman = new Set([normalizeGermanOption(item.german)]);
+          const distractors: string[] = [];
+          for (const d of deterministicShuffle(otherItems, seed)) {
+            const key = normalizeGermanOption(d.german);
+            if (seenListenGerman.has(key)) continue;
+            seenListenGerman.add(key);
+            distractors.push(`${d.german} — (${d.arabic})`);
+            if (distractors.length >= 3) break;
+          }
           const fallbacks = [
             'das Buch — (الكتاب)',
             'der Apfel — (التفاحة)',
             'die Schule — (المدرسة)',
-            'das Haus — (المنزل)'
+            'das Haus — (المنزل)',
+            'die Katze — (القطة)'
           ];
           let f = 0;
           while (distractors.length < 3 && f < fallbacks.length) {
-            if (fallbacks[f] !== correctOpt && !distractors.includes(fallbacks[f])) {
+            const fbGerman = fallbacks[f].split(' — ')[0];
+            // Exact-string check was not enough: "Buch — (كتاب)" as the
+            // target still got "das Buch — (الكتاب)" as a distractor.
+            if (
+              !seenListenGerman.has(normalizeGermanOption(fbGerman)) &&
+              isFallbackDistractorSafe(fbGerman, item.arabic) &&
+              !distractors.includes(fallbacks[f])
+            ) {
+              seenListenGerman.add(normalizeGermanOption(fbGerman));
               distractors.push(fallbacks[f]);
             }
             f++;
@@ -1696,7 +1716,11 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         const fallbacks = ['الكتاب', 'التفاحة', 'المدرسة', 'المنزل', 'القطة'];
         let f = 0;
         while (distractors.length < 3 && f < fallbacks.length) {
-          if (fallbacks[f] !== correctOpt && !distractors.includes(fallbacks[f])) {
+          // Normalized comparison: "المدرسه" (target) vs fallback
+          // "المدرسة" is the same meaning, not a distractor.
+          const key = normalizeArabicMeaning(fallbacks[f]);
+          if (!seenArabicOptions.has(key)) {
+            seenArabicOptions.add(key);
             distractors.push(fallbacks[f]);
           }
           f++;
@@ -3045,10 +3069,13 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-background text-text-main flex items-center justify-center p-4 font-sans" dir="rtl">
-        <div className="text-center space-y-3">
-          <div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto" />
-          <p className="text-xs font-bold text-text-muted">جاري تحضير الواجب...</p>
+      <div className="min-h-screen bg-background text-text-main flex items-center justify-center p-4 font-sans" dir="rtl" role="status" aria-label="جاري تحضير الواجب">
+        <div className="w-full max-w-md space-y-3">
+          <div className="h-24 rounded-2xl bg-surface-hover animate-pulse" />
+          <div className="h-4 w-2/3 rounded bg-surface-hover animate-pulse" />
+          <div className="h-11 rounded-xl bg-surface-hover animate-pulse" />
+          <div className="h-11 rounded-xl bg-surface-hover animate-pulse" />
+          <p className="text-xs font-bold text-text-muted text-center">جاري تحضير الواجب...</p>
         </div>
       </div>
     );

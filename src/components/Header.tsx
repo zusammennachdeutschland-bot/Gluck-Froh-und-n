@@ -58,6 +58,14 @@ export const Header: React.FC = () => {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showToast, setShowToast] = useState(false);
   const [showMainMenuDrawer, setShowMainMenuDrawer] = useState(false);
+  useEffect(() => {
+    if (!showMainMenuDrawer) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowMainMenuDrawer(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [showMainMenuDrawer]);
 
   const isRtl = language === 'ar' || (typeof document !== 'undefined' && document.documentElement.dir === 'rtl');
 
@@ -347,7 +355,7 @@ export const Header: React.FC = () => {
               whileTap={{ scale: 0.95 }}
               transition={{ type: 'spring', stiffness: 400, damping: 17 }}
               onClick={() => setShowNotifications(true)}
-              className={`relative p-1.5 sm:p-2 rounded-full border transition-colors cursor-pointer flex items-center justify-center shrink-0 ${
+              className={`relative min-w-[44px] min-h-[44px] p-1.5 sm:p-2 rounded-full border transition-colors cursor-pointer flex items-center justify-center shrink-0 ${
                 showNotifications
                   ? 'bg-primary text-white border-primary shadow-xs'
                   : 'bg-background dark:bg-background hover:bg-surface-hover text-text-main border-surface-border/80'
@@ -377,7 +385,7 @@ export const Header: React.FC = () => {
               whileTap={{ scale: 0.95 }}
               transition={{ type: 'spring', stiffness: 400, damping: 17 }}
               onClick={() => setShowMainMenuDrawer(true)}
-              className={`relative p-1.5 sm:p-2 rounded-full border transition-colors cursor-pointer flex items-center justify-center shrink-0 ${
+              className={`relative min-w-[44px] min-h-[44px] p-1.5 sm:p-2 rounded-full border transition-colors cursor-pointer flex items-center justify-center shrink-0 ${
                 showMainMenuDrawer
                   ? 'bg-primary text-white border-primary shadow-xs'
                   : 'bg-background dark:bg-background hover:bg-surface-hover text-text-main border-surface-border/80'
@@ -397,7 +405,7 @@ export const Header: React.FC = () => {
       {/* Main Menu Side Drawer (Opened by 3-Bars button) */}
       <AnimatePresence>
         {showMainMenuDrawer && (
-          <div id="main-menu-drawer" className="fixed inset-0 z-50 flex">
+          <div id="main-menu-drawer" role="dialog" aria-modal="true" aria-label="Main Menu" className="fixed inset-0 z-50 flex">
             {/* Backdrop */}
             <motion.div
               initial={{ opacity: 0 }}
@@ -431,7 +439,7 @@ export const Header: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setShowMainMenuDrawer(false)}
-                    className="p-1.5 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
+                    className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
                     aria-label="Close menu"
                   >
                     <X className="w-4 h-4" />
@@ -445,7 +453,7 @@ export const Header: React.FC = () => {
                     setShowMainMenuDrawer(false);
                     setIsReorderBottomNavOpen(true);
                   }}
-                  className="w-full flex items-center justify-between p-2.5 rounded-2xl bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-white transition-all cursor-pointer group shadow-xs"
+                  className="w-full min-h-[44px] flex items-center justify-between p-2.5 rounded-2xl bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-white transition-all cursor-pointer group shadow-xs"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="w-8 h-8 rounded-xl bg-primary/20 group-hover:bg-white/20 flex items-center justify-center shrink-0 transition-colors">
@@ -501,7 +509,7 @@ export const Header: React.FC = () => {
                             setActiveTab(id as any);
                             setShowMainMenuDrawer(false);
                           }}
-                          className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer text-start ${
+                          className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer text-start ${
                             isActive
                               ? 'bg-primary text-white shadow-xs'
                               : 'text-text-main hover:bg-surface-hover dark:hover:bg-slate-900'
@@ -532,7 +540,7 @@ export const Header: React.FC = () => {
                     setIsRecentlyDeletedModalOpen(true);
                     setShowMainMenuDrawer(false);
                   }}
-                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-2">
                     <Trash2 className="w-4 h-4 text-blue-500" />

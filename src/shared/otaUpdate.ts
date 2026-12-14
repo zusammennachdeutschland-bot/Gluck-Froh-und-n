@@ -12,8 +12,9 @@
  * it applies on the next launch/background.
  *
  * Safety:
- * - notifyAppReady() is called on every boot; if a new bundle fails to
- *   boot, @capgo/capacitor-updater rolls back to the previous bundle
+ * - notifyAppReady() is confirmed only AFTER the first render paints
+ *   (otaReady.ts, problem 4); if a new bundle fails to boot,
+ *   @capgo/capacitor-updater rolls back to the previous bundle
  *   (or the APK's bundled one) automatically.
  * - Offline / fetch failure: silently keep running the current bundle.
  * - A version that was applied but never confirmed ready is not retried
@@ -32,15 +33,14 @@ import {
   readWifiOnlyUpdateSetting,
   shouldWaitForWifi,
 } from './appUpdateInstallerPlugin';
+import { confirmOtaReadyAfterFirstRender } from './otaReady';
 
 declare const __OTA_VERSION__: string | undefined;
 
-// Confirm readiness as early as this module loads — the plugin rolls a
-// freshly applied bundle back if notifyAppReady() misses its timeout
-// (10s default), which looked like "downloads then nothing happens".
-if (Capacitor.isNativePlatform()) {
-  void CapacitorUpdater.notifyAppReady().catch(() => {});
-}
+// NOTE (problem 4): readiness is NOT confirmed at module load — that
+// marked crash-on-boot bundles ready and defeated rollback. main.tsx
+// confirms after first render via confirmOtaReadyAfterFirstRender();
+// initOtaUpdates below joins the same confirmation for bookkeeping.
 
 // Primary OTA host: GitHub rolling release `ota-latest` (2026-12-12,
 // Abdo's choice — no Vercel daily deploy limit). The manifest is a
@@ -67,6 +67,9 @@ export const OTA_PROGRESS_EVENT = 'gluck-ota-progress';
 const FAILED_KEY = 'dl_ota_failed_version';
 const STATUS_KEY = 'dl_ota_status';
 const LAST_CHECK_KEY = 'dl_ota_last_check_at';
+/** Newest manifest builtAt (ms) ever seen from GitHub, or matching the
+ * running version — the downgrade guard's memory (problem 6). */
+const NEWEST_BUILT_AT_KEY = 'dl_ota_newest_built_at';
 /** Auto checks at most every 5 min (manual always runs) — boot spam
  *  was burning the GitHub API budget (2026-12-12). */
 export const OTA_AUTO_CHECK_MIN_INTERVAL_MS = 5 * 60 * 1000;
@@ -150,9 +153,63 @@ export function shouldApplyOta(
 
 
 export type OtaManifestSource = 'github' | 'vercel';
+
+/** Parse a manifest builtAt to epoch ms; null when absent/unparseable. */
+export function parseOtaBuiltAt(value: unknown): number | null {
+  if (typeof value !== 'string' || !value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Problem 6 (2026-12-14): versions are git SHAs with no ordering, so a
+ * lagging Vercel fallback manifest (any different SHA) was downloaded
+ * and offered as an "update" even when it was OLDER than the running
+ * bundle — a silent downgrade. builtAt is the only ordering signal:
+ * a manifest built before the newest build we have ever seen (from
+ * GitHub, or the running version's own manifest) is a downgrade.
+ * A Vercel manifest without a parseable builtAt cannot prove it is
+ * fresh and is rejected; GitHub is authoritative even without one.
+ */
+export function isOtaDowngrade(
+  manifest: Partial<OtaManifest> | null | undefined,
+  source: OtaManifestSource,
+  knownNewestBuiltAtMs: number | null,
+): boolean {
+  if (!manifest?.version) return false;
+  const builtAtMs = parseOtaBuiltAt(manifest.builtAt);
+  if (builtAtMs === null) return source === 'vercel';
+  if (knownNewestBuiltAtMs === null) return false;
+  return builtAtMs < knownNewestBuiltAtMs;
+}
+
+function readKnownNewestBuiltAt(): number | null {
+  const n = Number(storageGet(NEWEST_BUILT_AT_KEY));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+function rememberNewestBuiltAt(builtAtMs: number | null): void {
+  if (builtAtMs === null) return;
+  const known = readKnownNewestBuiltAt();
+  if (known === null || builtAtMs > known) storageSet(NEWEST_BUILT_AT_KEY, String(builtAtMs));
+}
+
+/**
+ * Problem 13 (2026-12-14): the publish workflow now uploads a
+ * versioned bundle-<sha>.zip first and flips manifest.json last, so a
+ * cancelled publish can never leave manifest/bundle mismatched. The
+ * client must therefore honour manifest.url (validated to this repo's
+ * ota-latest release) instead of always fetching the rolling
+ * bundle.zip. Anything else falls back to the rolling asset.
+ */
+export function resolveOtaBundleUrl(manifest: Partial<OtaManifest> | null | undefined): string {
+  const url = typeof manifest?.url === 'string' ? manifest.url : '';
+  const prefix = 'https://github.com/zusammennachdeutschland-bot/Gluck-Froh-und-n/releases/download/ota-latest/';
+  if (url.startsWith(prefix) && url.endsWith('.zip') && !url.slice(prefix.length).includes('/')) return url;
+  return OTA_GITHUB_BUNDLE_URL;
+}
 function manifestResult(manifest: Partial<OtaManifest> | null | undefined) {
   if (!manifest?.version || !manifest?.checksum) return null;
-  return { manifest, bundleUrl: OTA_GITHUB_BUNDLE_URL, sizeBytes: Number(manifest.size) > 0 ? Number(manifest.size) : null, source: 'github' as OtaManifestSource };
+  return { manifest, bundleUrl: resolveOtaBundleUrl(manifest), sizeBytes: Number(manifest.size) > 0 ? Number(manifest.size) : null, source: 'github' as OtaManifestSource };
 }
 
 /**
@@ -181,14 +238,18 @@ export async function fetchOtaManifest(): Promise<{ manifest: Partial<OtaManifes
     if (res.ok) {
       const rel = await res.json();
       const manifest = JSON.parse(String(rel?.body || '')) as Partial<OtaManifest>;
-      const asset = Array.isArray(rel?.assets) ? rel.assets.find((a: any) => a?.name === 'bundle.zip') : null;
+      const wantedName = resolveOtaBundleUrl(manifest).split('/').pop();
+      const asset = Array.isArray(rel?.assets) ? rel.assets.find((a: any) => a?.name === wantedName) : null;
       if (manifest?.version && manifest?.checksum) {
-        return { manifest, bundleUrl: asset?.browser_download_url || OTA_GITHUB_BUNDLE_URL, sizeBytes: Number(asset?.size) > 0 ? Number(asset.size) : (Number(manifest.size) > 0 ? Number(manifest.size) : null), source: 'github' as OtaManifestSource };
+        return { manifest, bundleUrl: asset?.browser_download_url || resolveOtaBundleUrl(manifest), sizeBytes: Number(asset?.size) > 0 ? Number(asset.size) : (Number(manifest.size) > 0 ? Number(manifest.size) : null), source: 'github' as OtaManifestSource };
       }
     }
   } catch { /* fall through to Vercel */ }
   try {
     const res = await fetch(OTA_MANIFEST_URL, { cache: 'no-store' });
+    // Vercel manifest's url field names the GitHub rolling asset, whose
+    // bytes/checksum may differ from this manifest — always download
+    // the Vercel bundle that was built alongside it.
     if (res.ok) { const manifest = (await res.json()) as Partial<OtaManifest>; return { manifest, bundleUrl: OTA_BUNDLE_URL, sizeBytes: Number(manifest.size) > 0 ? Number(manifest.size) : null, source: 'vercel' as OtaManifestSource }; }
   } catch { /* offline */ }
   return null;
@@ -205,14 +266,14 @@ function storageSet(key: string, value: string | null): void {
 }
 
 /** Downloaded bundle waiting for Abdo's approval (2026-12-12: "عايزه ياخد رأيي الأول"). */
-export interface PendingOta { id: string; version: string; sizeBytes?: number | null; }
+export interface PendingOta { id: string; version: string; sizeBytes?: number | null; builtAt?: string | null; }
 function readPendingOtaRaw(): PendingOta | null {
   try {
     const raw = storageGet(READY_KEY);
     if (!raw) return null;
     const j = JSON.parse(raw);
     if (!j?.id || !j?.version) return null;
-    return { id: String(j.id), version: String(j.version), sizeBytes: Number(j.sizeBytes) > 0 ? Number(j.sizeBytes) : null };
+    return { id: String(j.id), version: String(j.version), sizeBytes: Number(j.sizeBytes) > 0 ? Number(j.sizeBytes) : null, builtAt: typeof j.builtAt === 'string' ? j.builtAt : null };
   } catch { return null; }
 }
 export function getPendingOta(): PendingOta | null {
@@ -301,16 +362,67 @@ export async function pruneStalePendingOta(
   }
   return false;
 }
+/**
+ * Problem 16 (2026-12-14): a parked bundle was applied with no
+ * freshness check — if a newer bundle had been published since the
+ * download, tapping Apply installed the superseded one. A GitHub
+ * manifest naming a different version supersedes the parked bundle.
+ * A Vercel manifest only supersedes when provably newer (builtAt), so
+ * a lagging fallback can never condemn a good parked bundle. Offline
+ * (no manifest) never supersedes: the parked bundle is already
+ * downloaded and checksum-verified, applying it offline stays allowed.
+ */
+export function isParkedOtaSuperseded(
+  pending: Pick<PendingOta, 'version' | 'builtAt'>,
+  manifest: Partial<OtaManifest> | null | undefined,
+  source: OtaManifestSource | null | undefined,
+): boolean {
+  if (!manifest?.version || manifest.version === pending.version) return false;
+  if (source === 'github') return true;
+  const manifestBuiltAt = parseOtaBuiltAt(manifest.builtAt);
+  const pendingBuiltAt = parseOtaBuiltAt(pending.builtAt);
+  return manifestBuiltAt !== null && pendingBuiltAt !== null && manifestBuiltAt > pendingBuiltAt;
+}
+
 function announcePendingOta(): void {
   try { window.dispatchEvent(new CustomEvent(OTA_READY_EVENT)); } catch { /* ignore */ }
 }
-/** Apply only on Abdo's tap. */
+/** Apply only on Abdo's tap. Problem 14: in-flight guard — a double
+ * tap (or banner + card) cannot race two set() calls. */
+let applyOtaInFlight = false;
 export async function applyPendingOta(): Promise<boolean> {
+  if (applyOtaInFlight) return false;
+  applyOtaInFlight = true;
+  try {
   // A bundle deleted by a newer APK install can never apply — drop the
   // stale record instead of failing on every tap (2026-12-14).
   if (await pruneStalePendingOta()) return false;
   const pending = getPendingOta();
   if (!pending) { recordStatus('مفيش تحديث أونلاين جاهز للتطبيق — دوس فحص الأول'); return false; }
+  // Problem 16 freshness: never apply a bundle older than the newest
+  // build we have seen, or superseded by the current manifest. The
+  // manifest fetch is best-effort — offline still applies the parked,
+  // already-verified bundle.
+  if (isOtaDowngrade({ version: pending.version, builtAt: pending.builtAt ?? undefined }, 'github', readKnownNewestBuiltAt())) {
+    await discardPendingOta(pending, 'اتشالت حزمة تحديث أقدم من أحدث نسخة معروفة — دوس فحص للتأكد من الأحدث');
+    return false;
+  }
+  try {
+    const fetched = await fetchOtaManifest();
+    if (fetched && isParkedOtaSuperseded(pending, fetched.manifest, fetched.source)) {
+      await discardPendingOta(pending, 'في نسخة أحدث من الحزمة الجاهزة — اتشالت القديمة، دوس فحص لتنزيل الأحدث');
+      return false;
+    }
+  } catch { /* offline: apply the parked bundle as before */ }
+  // Problem 31: set() reloads immediately — flush debounced storage
+  // writes first or the last edits inside the debounce window are lost.
+  try {
+    const { storage } = await import('../services/storageService');
+    await Promise.race([
+      storage.flushPendingWrites(),
+      new Promise<void>((resolve) => setTimeout(resolve, 5000)),
+    ]);
+  } catch { /* flush is best-effort; never block the approved apply */ }
   try {
     storageSet(PENDING_KEY, pending.version);
     recordStatus(`بيطبّق تحديث ${pending.version.slice(0, 8)} بموافقتك…`);
@@ -335,6 +447,9 @@ export async function applyPendingOta(): Promise<boolean> {
     announcePendingOta();
     return false;
   }
+  } finally {
+    applyOtaInFlight = false;
+  }
 }
 
 export interface OtaDiagnostic { version: string; status: string; at: string | null; }
@@ -354,20 +469,31 @@ export function getOtaDiagnostic(): OtaDiagnostic {
  * bundle in the background. Never throws.
  */
 export async function initOtaUpdates(manual = false): Promise<string> {
+  // Problem 14: in-flight guard — boot check + manual tap + Wi-Fi
+  // resume used to run concurrent checks/downloads. Join the running
+  // one instead (a manual tap during the boot check still gets its
+  // result; the next tap after it settles checks fresh).
+  if (initOtaInFlight) return initOtaInFlight;
+  initOtaInFlight = initOtaUpdatesInner(manual).finally(() => { initOtaInFlight = null; });
+  return initOtaInFlight;
+}
+let initOtaInFlight: Promise<string> | null = null;
+
+async function initOtaUpdatesInner(manual = false): Promise<string> {
   if (!Capacitor.isNativePlatform()) { recordStatus('مش تطبيق أندرويد'); return 'not-native'; }
   const running = currentOtaVersion();
-  try {
-    await CapacitorUpdater.notifyAppReady();
-    // Boot confirmed: if this was the pending OTA version, it succeeded.
+  // Problem 4: readiness is confirmed after first render (otaReady.ts),
+  // never at module load. Join that confirmation for bookkeeping
+  // without delaying the update check; only a confirmed boot clears
+  // the pending marker / announces success.
+  void confirmOtaReadyAfterFirstRender().then((confirmed) => {
+    if (!confirmed) return;
     if (storageGet(PENDING_KEY) === running) {
       storageSet(PENDING_KEY, null);
       void notifyOta('تم تحديث البرنامج ✅', 'النسخة الجديدة اشتغلت.');
     }
     if (storageGet(FAILED_KEY) === running) storageSet(FAILED_KEY, null);
-  } catch (e) {
-    // Never abort the update check because ready-confirmation failed.
-    recordStatus(`تنبيه الجاهزية فشل: ${String((e as Error)?.message || e).slice(0, 80)}`);
-  }
+  }).catch(() => { /* never abort the update check on readiness */ });
 
   try {
     // Heal a stale parked bundle first (local check, no network): a
@@ -387,6 +513,23 @@ export async function initOtaUpdates(manual = false): Promise<string> {
     // running version's successor nor the manifest itself is obsolete
     // (e.g. downloaded before a newer APK shipped something newer).
     await pruneStalePendingOta(manifest.version, fetched.source);
+    // Problem 6 downgrade guard: a manifest older than the newest
+    // build ever seen (lagging Vercel fallback, rolled-back publish)
+    // is never downloaded/offered. The running version's own manifest
+    // teaches us its builtAt; a fresh GitHub manifest raises the bar.
+    if (manifest.version === running) {
+      rememberNewestBuiltAt(parseOtaBuiltAt(manifest.builtAt));
+    } else if (isOtaDowngrade(manifest, fetched.source, readKnownNewestBuiltAt())) {
+      const parked = getPendingOta();
+      if (parked && isOtaDowngrade({ version: parked.version, builtAt: parked.builtAt ?? undefined }, 'github', readKnownNewestBuiltAt())) {
+        await discardPendingOta(parked, 'اتشالت حزمة تحديث أقدم من أحدث نسخة معروفة — النسخة الحالية هي الأحدث');
+      }
+      setOtaState({ phase: 'up-to-date', version: running, percent: null });
+      recordStatus('النسخة الحالية هي الأحدث — اتجاهلت نسخة أقدم من مصدر احتياطي');
+      return 'downgrade-ignored';
+    } else if (fetched.source === 'github') {
+      rememberNewestBuiltAt(parseOtaBuiltAt(manifest.builtAt));
+    }
     // Un-poison a version whose only "failure" was a rolled-back apply
     // attempt (see below) so it can be offered again.
     if (storageGet(FAILED_KEY) === manifest.version && storageGet(PENDING_KEY) === manifest.version) {
@@ -448,7 +591,7 @@ export async function initOtaUpdates(manual = false): Promise<string> {
       try { await progressHandle?.remove(); } catch { /* ignore */ }
     }
     // Never apply without Abdo's approval: park it and prompt.
-    storageSet(READY_KEY, JSON.stringify({ id: bundle.id, version: manifest.version, sizeBytes: fetched.sizeBytes }));
+    storageSet(READY_KEY, JSON.stringify({ id: bundle.id, version: manifest.version, sizeBytes: fetched.sizeBytes, builtAt: manifest.builtAt ?? null }));
     setOtaState({ phase: 'ready', version: manifest.version, percent: 100, sizeBytes: fetched.sizeBytes, downloadedBytes: fetched.sizeBytes });
     announcePendingOta();
     // No toast here: it cannot carry a button. OtaApprovalBanner shows Apply/Later.

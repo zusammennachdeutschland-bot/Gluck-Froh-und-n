@@ -279,7 +279,7 @@ export const installmentBookAmount = (
 const OPEN_BANNER_STATUSES = new Set(['not_paid', 'partial', 'due', 'overdue', 'pending', 'not_yet']);
 
 export const calculateStudentDueBannerTotals = (
-  dueCycles: { id: string; existingPaymentRecordId?: string; amountDue?: number }[],
+  dueCycles: { id: string; studentId?: string; existingPaymentRecordId?: string; amountDue?: number }[],
   payments: PaymentRecord[]
 ): { totalStudentsNeedingPayment: number; totalAmountDueFromStudents: number } => {
   const safeCycles = Array.isArray(dueCycles) ? dueCycles : [];
@@ -316,8 +316,28 @@ export const calculateStudentDueBannerTotals = (
     return sum + computed;
   }, 0);
 
+  // Review 2026-12-14 (#28): the banner counts STUDENTS, not cycles.
+  // One student with two due cycles (or a cycle plus a standalone
+  // record) is one student needing payment. A cycle without a
+  // studentId resolves through its backing payment record; only a
+  // cycle/record with no student identity at all counts on its own.
+  const studentIdByRecordId = new Map<string, string>();
+  for (const p of safePayments) {
+    if (p?.id && p.studentId) studentIdByRecordId.set(p.id, p.studentId);
+  }
+  const studentKeys = new Set<string>();
+  for (const cycle of safeCycles) {
+    const studentId = cycle.studentId
+      || (cycle.existingPaymentRecordId ? studentIdByRecordId.get(cycle.existingPaymentRecordId) : undefined)
+      || studentIdByRecordId.get(cycle.id);
+    studentKeys.add(studentId ? `student:${studentId}` : `cycle:${cycle.id}`);
+  }
+  for (const p of standalonePendingList) {
+    studentKeys.add(p.studentId ? `student:${p.studentId}` : `payment:${p.id}`);
+  }
+
   return {
-    totalStudentsNeedingPayment: safeCycles.length + standalonePendingList.length,
+    totalStudentsNeedingPayment: studentKeys.size,
     totalAmountDueFromStudents: Math.round((cycleTotal + pendingTotal) * 100) / 100,
   };
 };

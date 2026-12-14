@@ -57,7 +57,7 @@ check('S8-2 auto-heal only mismatched, preserves custom/record money', () => {
 
 // S8-3 report save
 check('S8-3 open cycle excludes deleted/exempted/advance; initPaid from entry', () => {
-  has(ctx, "p.paymentType !== 'advance_payment'", 'advance excluded');
+  has(ctx, "p.paymentType === 'advance_payment'", 'advance excluded');
   has(ctx, 'const initPaid = Math.max(0, Number(stPayChoice?.amount', 'entry amount');
   lacks(ctx, "stPayChoice?.status === 'paid' ? bundlePrice", 'no full-bundle settle');
 });

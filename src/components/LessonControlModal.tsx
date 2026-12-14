@@ -1265,6 +1265,24 @@ export const LessonControlModal: React.FC = () => {
   const groupWhatsAppLink = targetGroup?.whatsAppGroupLink || '';
 
   const [showGroupWhatsAppModal, setShowGroupWhatsAppModal] = useState<boolean>(false);
+  // Escape closes the modal — unless a nested modal is open on top of it.
+  useEffect(() => {
+    if (!selectedLesson) return;
+    const nestedOpen =
+      showCancelPrompt || showParentSummaryModal || showArabicParentReportModal ||
+      showGroupProfile || showOnlineHomeworkModal || showLessonReminderModal ||
+      showFollowUpModal || Boolean(certificateStudent) || showGroupWhatsAppModal;
+    if (nestedOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeLessonControl();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [
+    selectedLesson, closeLessonControl, showCancelPrompt, showParentSummaryModal,
+    showArabicParentReportModal, showGroupProfile, showOnlineHomeworkModal,
+    showLessonReminderModal, showFollowUpModal, certificateStudent, showGroupWhatsAppModal
+  ]);
   const [groupWhatsAppLinkInput, setGroupWhatsAppLinkInput] = useState<string>('');
 
   useEffect(() => {
@@ -1742,8 +1760,9 @@ export const LessonControlModal: React.FC = () => {
   };
 
   return (
-    <div 
+    <div
       role="dialog"
+      aria-modal="true"
       data-modal="true"
       onTouchStart={(e) => e.stopPropagation()}
       onTouchMove={(e) => e.stopPropagation()}
@@ -1816,7 +1835,8 @@ export const LessonControlModal: React.FC = () => {
 
           <button
             onClick={closeLessonControl}
-            className="p-1 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-muted hover:text-text-main rounded-full transition-colors cursor-pointer shrink-0"
+            aria-label={_t('إغلاق', 'Close', 'Schließen')}
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-muted hover:text-text-main rounded-full transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -2083,7 +2103,7 @@ export const LessonControlModal: React.FC = () => {
                         onChange={(e) => {
                           setLessonWhatWasTaught(e.target.value);
                         }}
-                        className="w-full px-3 py-1.5 bg-surface-hover hover:bg-slate-50 focus:bg-white border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/60 resize-y min-h-[76px]"
+                        className="w-full px-3 py-1.5 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/60 resize-y min-h-[76px]"
                         placeholder={t('auto_enter_topics_taught_new_gramm')}
                       />
                       {/* AI lecture options — fetches the matched recording
@@ -2150,7 +2170,7 @@ export const LessonControlModal: React.FC = () => {
                           setLessonPreviousHomework(e.target.value);
                           setPreviousHomeworkCleared(e.target.value.trim() === '');
                         }}
-                        className="w-full px-3 py-1.5 bg-surface-hover hover:bg-slate-50 focus:bg-white border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/60"
+                        className="w-full px-3 py-1.5 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/60"
                         placeholder={_t('اكتب تفاصيل الواجب السابق هنا (يُملأ تلقائياً من الحصة السابقة إن وُجد)...', 'Enter previous homework details...', 'Vorherige Hausaufgabe hier eingeben...')}
                       />
                     </div>
@@ -2172,7 +2192,7 @@ export const LessonControlModal: React.FC = () => {
                         onChange={(e) => {
                           setLessonNextHomework(e.target.value);
                         }}
-                        className="w-full px-3 py-1.5 bg-surface-hover hover:bg-slate-50 focus:bg-white border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/60 resize-y min-h-[76px]"
+                        className="w-full px-3 py-1.5 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/60 resize-y min-h-[76px]"
                         placeholder={t('auto_enter_details_of_homework_pag')}
                       />
                     </div>
@@ -2374,7 +2394,7 @@ export const LessonControlModal: React.FC = () => {
                             type="url"
                             value={lessonRecordingLink}
                             onChange={(e) => setLessonRecordingLink(e.target.value)}
-                            className="w-full pl-3 pr-16 py-2 bg-surface-hover hover:bg-slate-50 focus:bg-white border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
+                            className="w-full pl-3 pr-16 py-2 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
                             placeholder="https://... (Grain, Zoom, YouTube, Drive)"
                             dir="ltr"
                           />
@@ -2436,7 +2456,7 @@ export const LessonControlModal: React.FC = () => {
                               type="url"
                               value={lessonRecordingLink2}
                               onChange={(e) => setLessonRecordingLink2(e.target.value)}
-                              className="w-full pl-3 pr-16 py-2 bg-surface-hover hover:bg-slate-50 focus:bg-white border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
+                              className="w-full pl-3 pr-16 py-2 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
                               placeholder="https://... (Grain, Zoom, YouTube, Drive - Part 2)"
                               dir="ltr"
                             />
@@ -2856,7 +2876,7 @@ export const LessonControlModal: React.FC = () => {
                                       onChange={(e) => {
                                         setStudentNotes(prev => ({ ...prev, [st.id]: e.target.value }));
                                       }}
-                                      className="w-full px-2.5 py-1.5 bg-surface-hover hover:bg-slate-50 focus:bg-white border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/10 transition-all placeholder:text-text-muted/50"
+                                      className="w-full px-2.5 py-1.5 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/10 transition-all placeholder:text-text-muted/50"
                                       placeholder={t('auto_e_g_excellent_listening_skill')}
                                     />
                                   </div>

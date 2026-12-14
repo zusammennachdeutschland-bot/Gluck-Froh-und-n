@@ -684,10 +684,22 @@ export const getLessonSessionNumber = (
  * or manually created lesson, legacy row). Rule: one more than the stored
  * number of the chronologically previous active lesson in the same scope
  * (wrapping 8 -> 1), so a new lesson always continues the sequence the
- * teacher already sees — it never renumbers anything that exists. Falls back
- * to the chronological engine, then to the smallest unused number, when the
- * previous-number candidate is already taken (e.g. a backfilled lesson
- * inserted between two numbered ones).
+ * teacher already sees — it never renumbers anything that exists.
+ *
+ * Review 2026-12-14 (#12): the conflict check is scoped to the CURRENT
+ * cycle window around the insertion point (the consecutive stored-number
+ * chain before/after it), never to all history. The old global used-set
+ * meant every number was "taken" in a mature group, so continuation was
+ * always defeated and the chronological probe decided — duplicating a
+ * number after a cancel-compaction or a manual re-anchor moved the
+ * stored sequence away from the probe. Numbers legitimately repeat
+ * every cycle; only a duplicate INSIDE the current cycle is a conflict.
+ * Cancelled lessons are out of scope, so a cancelled lesson's freed
+ * number is exactly what a replacement/following lesson takes
+ * (Abdo 2026-12-11). Only when the candidate duplicates a number in
+ * the current window (backfill between two numbered lessons) does the
+ * smallest number unused in that window win; a full window means the
+ * candidate starts the next cycle and is returned as-is.
  */
 export const assignSessionNumberForNewLesson = (
   newLesson: Partial<Lesson>,
@@ -701,30 +713,75 @@ export const assignSessionNumberForNewLesson = (
   const scope = safeAll
     .filter(l => l && !l.deleted && l.status !== 'cancelled' && doesLessonMatchScope(l, newLesson, options))
     .sort(compareLessonsChronologically);
-  const used = new Set<number>();
-  for (const l of scope) {
-    if (l.id === newLesson.id) continue;
-    if (typeof l.sessionNumber === 'number' && l.sessionNumber >= 1) {
-      used.add((((Math.floor(l.sessionNumber) - 1) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions + 1);
+  const storedNum = (l: Partial<Lesson>): number => {
+    if (typeof l.sessionNumber !== 'number' || !Number.isFinite(l.sessionNumber)) return 0;
+    const n = Math.floor(l.sessionNumber);
+    return n >= 1 ? (((n - 1) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions + 1 : 0;
+  };
+  const successor = (n: number) => (n % totalCycleSessions) + 1;
+  const predecessor = (n: number) => (((n - 2) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions + 1;
+
+  // Insertion point in the chronological scope list.
+  let insertIdx = scope.findIndex(
+    l => l.id !== newLesson.id && compareLessonsChronologically(l, newLesson as Lesson) >= 0
+  );
+  if (insertIdx === -1) insertIdx = scope.length;
+
+  // Chronologically previous / next active lessons with a stored number.
+  let prevIdx = -1;
+  for (let i = insertIdx - 1; i >= 0; i--) {
+    if (scope[i].id === newLesson.id) continue;
+    if (storedNum(scope[i]) >= 1) { prevIdx = i; break; }
+  }
+  let nextIdx = -1;
+  for (let i = insertIdx; i < scope.length; i++) {
+    if (scope[i].id === newLesson.id) continue;
+    if (storedNum(scope[i]) >= 1) { nextIdx = i; break; }
+  }
+  const prevStored = prevIdx >= 0 ? storedNum(scope[prevIdx]) : null;
+
+  // Current-cycle window: walk the consecutive chain backwards from the
+  // previous lesson and forwards from the next lesson. The chain breaks
+  // at a gap (cancelled/pruned/re-anchored boundary), so earlier cycles
+  // never pollute the conflict set.
+  const windowUsed = new Set<number>();
+  if (prevIdx >= 0) {
+    let expected = prevStored!;
+    for (let i = prevIdx; i >= 0; i--) {
+      if (scope[i].id === newLesson.id) continue;
+      const n = storedNum(scope[i]);
+      if (n !== expected || windowUsed.has(n)) break;
+      windowUsed.add(n);
+      if (windowUsed.size >= totalCycleSessions) break;
+      expected = predecessor(n);
     }
   }
-  // Chronologically previous active lesson with a stored number.
-  let prevStored: number | null = null;
-  for (const l of scope) {
-    if (l.id === newLesson.id) continue;
-    if (compareLessonsChronologically(l, newLesson as Lesson) >= 0) break;
-    if (typeof l.sessionNumber === 'number' && l.sessionNumber >= 1) {
-      prevStored = (((Math.floor(l.sessionNumber) - 1) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions + 1;
+  if (nextIdx >= 0) {
+    let expected = storedNum(scope[nextIdx]);
+    for (let i = nextIdx; i < scope.length; i++) {
+      if (scope[i].id === newLesson.id) continue;
+      const n = storedNum(scope[i]);
+      if (n !== expected || windowUsed.has(n)) break;
+      windowUsed.add(n);
+      if (windowUsed.size >= totalCycleSessions) break;
+      expected = successor(n);
     }
   }
+
   if (prevStored !== null) {
-    const candidate = (prevStored % totalCycleSessions) + 1;
-    if (!used.has(candidate)) return candidate;
+    const candidate = successor(prevStored);
+    // Continuation wins unless it duplicates inside the current cycle
+    // window; a full window means the candidate opens the next cycle.
+    if (!windowUsed.has(candidate) || windowUsed.size >= totalCycleSessions) {
+      return candidate;
+    }
+  } else if (probe.sessionNumber >= 1 && !windowUsed.has(probe.sessionNumber)) {
+    return probe.sessionNumber;
   }
-  if (probe.sessionNumber >= 1 && !used.has(probe.sessionNumber)) return probe.sessionNumber;
   for (let n = 1; n <= totalCycleSessions; n++) {
-    if (!used.has(n)) return n;
+    if (!windowUsed.has(n)) return n;
   }
+  if (prevStored !== null) return successor(prevStored);
   return probe.sessionNumber >= 1 ? probe.sessionNumber : 1;
 };
 

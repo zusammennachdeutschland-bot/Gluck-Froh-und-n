@@ -1028,7 +1028,29 @@ const EXPORT_CREDENTIAL_STRIPPED_KEYS = new Set([
   'explanationDe',
   'explanationEn',
   'answerKey',
-  'teacherNotes'
+  'teacherNotes',
+  // Review 2026-12-14 #35: live-link credentials. `shortId`/
+  // `originalShortId` ARE the homework link (anyone holding one can
+  // open/submit the assignment), `portalToken` is the parent-portal
+  // credential, and recording/Zoom/Meet links grant access to lesson
+  // recordings and live meetings. Summary mode already dropped
+  // `recordings`; full mode exported all of these. Now stripped in
+  // BOTH modes, at any depth.
+  'shortId',
+  'originalShortId',
+  'portalToken',
+  'recordings',
+  'recordingLink',
+  'recordingLinks',
+  'linkedRecording',
+  'linkedRecordings',
+  'zoomLink',
+  'zoomUrl',
+  'joinUrl',
+  'startUrl',
+  'meetLink',
+  'grainLink',
+  'grainUrl'
 ]);
 
 /** True for a credential/answer-key field name (exact match, or any `explanation*` variant). */
@@ -1037,8 +1059,21 @@ function isCredentialExportKey(key: string): boolean {
   return key.toLowerCase().startsWith('explanation');
 }
 
+/**
+ * Review 2026-12-14 #35: the same live links can hide inside free-text
+ * string values (a note/description/answer carrying a Zoom join URL or
+ * a Grain recording URL under an innocent key). Redact those URLs in
+ * every exported string, in both modes.
+ */
+function redactLiveLinksFromText(value: string): string {
+  return value
+    .replace(/https?:\/\/[^\s"']*(?:zoom\.us|grain\.com|meet\.google\.com)[^\s"']*/gi, '[link-redacted]')
+    .replace(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)?zoom\.us\/[^\s"']*/gi, '[link-redacted]');
+}
+
 /** Recursively drop credential/answer-key fields (arrays walked too). */
 function stripCredentialKeys(value: unknown): unknown {
+  if (typeof value === 'string') return redactLiveLinksFromText(value);
   if (Array.isArray(value)) return value.map(stripCredentialKeys);
   if (value !== null && typeof value === 'object') {
     const out: Record<string, unknown> = {};
@@ -1945,7 +1980,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     {
       title: 'Export Backup',
       description:
-        'Export the Firestore-visible data (snapshots, portal-link metadata, homework assignments + submissions, teacher commands, published sets) as one JSON backup. Filters narrow the export: studentId (one student), groupId (one group), section (one of snapshots/tokens/assignments/submissions/commands/sets). Default is SUMMARY mode: teacher note texts (snapshot feedback and taught text, assignment written text, submission answers, command notes) and recording links are removed; pass full: true for the complete data. Every call is logged (caller, time, filter, mode). Token VALUES are redacted (metadata only) and phone numbers are stripped. Homework submit credentials (shareToken, attemptSecret), ownerEmail and answer-key fields are stripped in BOTH modes — full mode never restores them. Full Finance transactions/accounts and raw lessons are device-local and are NOT in this export.',
+        'Export the Firestore-visible data (snapshots, portal-link metadata, homework assignments + submissions, teacher commands, published sets) as one JSON backup. Filters narrow the export: studentId (one student), groupId (one group), section (one of snapshots/tokens/assignments/submissions/commands/sets). Default is SUMMARY mode: teacher note texts (snapshot feedback and taught text, assignment written text, submission answers, command notes) and recording links are removed; pass full: true for the complete data (note texts included). Every call is logged (caller, time, filter, mode). Token VALUES are redacted (metadata only) and phone numbers are stripped. Homework submit credentials (shareToken, attemptSecret), shortId homework links, portalToken, recording/Zoom/Meet links, ownerEmail and answer-key fields are stripped in BOTH modes — full mode never restores them. Full Finance transactions/accounts and raw lessons are device-local and are NOT in this export.',
       inputSchema: z.object({
         studentId: z.string().min(1).optional().describe('Only data for this student.'),
         groupId: z.string().min(1).optional().describe('Only data for this group.'),
@@ -1956,7 +1991,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         full: z
           .boolean()
           .optional()
-          .describe('Set true for the full export (note texts + recording links included). Default false = summary.')
+          .describe('Set true for the full export (note texts included; live links/credentials still stripped). Default false = summary.')
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     },
@@ -2100,10 +2135,10 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         const scopedMatched =
           snaps.length + tokens.length + assignments.length + submissions.length + commands.length;
         const scopeParts = [
-          'Firestore-visible data only. Full Finance transactions/accounts and raw lessons are device-local and are NOT in this export; groups appear only as snapshot groupId/groupName (no groups collection exists). Token values are redacted. Homework credentials (shareToken, attemptSecret), ownerEmail and answer-key fields are stripped in both modes.',
+          'Firestore-visible data only. Full Finance transactions/accounts and raw lessons are device-local and are NOT in this export; groups appear only as snapshot groupId/groupName (no groups collection exists). Token values are redacted. Homework credentials (shareToken, attemptSecret), shortId links, portalToken, recording/Zoom/Meet links, ownerEmail and answer-key fields are stripped in both modes.',
           mode === 'summary'
-            ? 'Summary mode (default): teacher note texts and recording links are removed; pass full: true for the complete export.'
-            : 'Full mode: note texts and recording links are included.',
+            ? 'Summary mode (default): teacher note texts are removed; pass full: true for the complete export. Recording/Zoom links and shortId links are removed in both modes.'
+            : 'Full mode: note texts are included. Recording/Zoom links and shortId links are still removed.',
           section ? `Section filter: only the "${section}" section is included.` : '',
           studentId || groupId
             ? 'Sets are shared learning content, not scoped to a student or group, and are included unfiltered.'

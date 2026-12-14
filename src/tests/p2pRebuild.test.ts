@@ -743,7 +743,10 @@ async function runP2pRebuildRegressionTests() {
     assert.equal(redactedJson.includes('glk_valid_secret_token'), false, 'Diagnostics must redact pairingToken');
     assert.equal(redactedJson.includes('654321'), false, 'Diagnostics must redact pairingPin');
     assert.ok(getLastP2pAttempts().length > 0, 'Diagnostics captures P2P operation attempts');
-    assert.equal(formatPairingPinId('123456'), 'glueck-123456');
+    // Review 2026-12-14 #15: pairing id is a derived hash, never the PIN.
+    assert.match(formatPairingPinId('123456'), /^glueck-pair-[0-9a-f]{32}$/);
+    assert.notEqual(formatPairingPinId('123456'), 'glueck-123456');
+    assert.equal(formatPairingPinId('123456'), formatPairingPinId('123456'));
     console.log('[PASS] Legacy/P2P peer migration & secret-free diagnostic redaction verified');
 
     console.log('ALL P2P ARCHITECTURE & MIGRATION TESTS PASSED!');

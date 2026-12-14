@@ -25,7 +25,7 @@ import {
 import { App as CapacitorApp } from '@capacitor/app';
 import { storage, recordStoragePersistenceFailure } from '../services/storageService';
 import { captureWipePreservedBackups, restoreWipePreservedBackups } from '../services/dataSanitizer';
-import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId, cleanInvented200FeesForLesson, convertPaidOnZeroEntriesToPending, formatPaymentLessonDateLabel, linkPaidLessonsToAdvanceCredit, shouldSkipFallbackPaymentMatch, removeStudentPaymentFromLessons, calculateDuePaymentCycles, selectDueCycleForQuickPay } from '../utils/paymentUtils';
+import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId, cleanInvented200FeesForLesson, convertPaidOnZeroEntriesToPending, formatPaymentLessonDateLabel, linkPaidLessonsToAdvanceCredit, shouldSkipFallbackPaymentMatch, removeStudentPaymentFromLessons, calculateDuePaymentCycles, selectDueCycleForQuickPay, isLessonBeforeStudentJoinedGroup, computeProratedFirstCycleAmountDue, resolveCycleBundleSize } from '../utils/paymentUtils';
 import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek, buildProjectedSlotTombstones } from '../utils/scheduleUtils';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
@@ -553,6 +553,10 @@ interface AppContextType {
     existingPaymentRecordId?: string;
     notes?: string;
     accountId?: string;
+    // Review 2026-12-14 (#30): package size for the minted record;
+    // resolved from the lesson-date labels when the caller omits it.
+    bundleSize?: number;
+    cycleLength?: number;
     // F-P2-18: resolves when the payment + lesson storage writes settle —
     // ok:false (never a rejection) when a storage write fails, so the
     // "mark all paid" toast can count real outcomes.
@@ -566,6 +570,8 @@ interface AppContextType {
     lessonDates: string[];
     lessonIds: string[];
     existingPaymentRecordId?: string;
+    bundleSize?: number;
+    cycleLength?: number;
   }) => void;
   recordAdvancePayment: (data: {
     studentId: string;
@@ -7448,8 +7454,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           // Only track if student was present or late (attended)
           if (stAttendance === 'absent') return;
 
-          // Determine bundle size and price for student using canonical pricing utility
-          const grp = groups.find(g => g.id === st.groupId || g.id === targetLesson.groupId);
+          // Review 2026-12-14 (#3): a group lesson from before this
+          // student joined the group is not theirs — never bill a
+          // current member for a pre-join lesson's report.
+          if (isLessonBeforeStudentJoinedGroup(targetLesson, st, targetLesson.groupId || st.groupId)) return;
+
+          // Determine bundle size and price for student using canonical pricing utility.
+          // #3: the LESSON's group prices/scopes this billing — the
+          // student's current group must not hijack an old-group lesson.
+          const grp = groups.find(g => g.id === (targetLesson.groupId || st.groupId));
           const { cycleLength: bundleSize, amountDue: bundlePrice } = getStudentCyclePricing(st, grp);
 
           // Format lesson date as DD/MM/YYYY
@@ -7459,54 +7472,80 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           // Get starting session offset for the first cycle
           const hasPaidPayments = nextPayments.some(p => p.studentId === st.id && p.status === 'paid');
           const startSess = grp?.startingSessionNumber || 1;
-          const virtualOffset = !hasPaidPayments && startSess > 1 ? (startSess - 1) : 0;
+          const virtualOffset = !hasPaidPayments && bundleSize > 1 && startSess > 1
+            ? Math.min(startSess - 1, bundleSize - 1)
+            : 0;
 
-          // Find open payment record cycle for this student where lesson dates length < bundleSize and status is not fully settled
-          // S8-3: never write a report into a deleted / exempted /
-          // advance / exemption record — only a genuinely open cycle.
-          const openCycleIndex = nextPayments.findIndex(p =>
-            p.studentId === st.id &&
-            !p.deleted &&
-            p.status !== 'paid' &&
-            p.status !== 'exempted' &&
-            p.paymentType !== 'advance_payment' &&
-            p.paymentType !== 'exemption' &&
-            (p.lessonDates?.length || 0) < (p.bundleSize || bundleSize)
-          );
-
-          // GUARD (push 17 — one lesson = one payment record): the lookup
-          // above only finds OPEN records, so a settled (paid) cycle was
-          // invisible here and every re-save of the same report minted a
-          // twin record (same amount, same date). Before creating anything,
-          // look for ANY existing record for this student that already
-          // contains this lesson — even if already 'paid'.
-          const alreadyBilledRecord = findAlreadyBilledPaymentRecord(nextPayments, st.id, targetLesson.id);
-          const alreadyBilledIndex = alreadyBilledRecord ? nextPayments.indexOf(alreadyBilledRecord) : -1;
-          
           const stPayChoice = reportPaymentsForSave?.[st.id];
+          const targetGroupId = targetLesson.groupId || '';
 
-          // Compute how many unbilled lessons this student has right now
+          // Compute how many unbilled lessons this student has right now.
+          // Review 2026-12-14 (#3): scope is the TARGET lesson's group
+          // (or the private student), bounded by the join date — the
+          // old filter used the student's CURRENT group with no join
+          // check, so a report save billed pre-join lessons and lessons
+          // from another group the student also appears in.
           const paidLessonIds = new Set<string>();
+          const otherGroupBilledIds = new Set<string>();
           nextPayments.forEach(p => {
-            if (p.studentId === st.id && p.status === 'paid' && p.lessonIds) {
-              p.lessonIds.forEach(id => paidLessonIds.add(id));
+            if (p.studentId !== st.id || p.deleted) return;
+            const ids = [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])];
+            if (p.status === 'paid') ids.forEach(id => paidLessonIds.add(id));
+            if (targetGroupId && p.groupId && p.groupId !== targetGroupId) {
+              ids.forEach(id => otherGroupBilledIds.add(id));
             }
           });
-          
+
           const unbilledCompletedLessons = latestLessons.filter(l => {
              if (l.deleted) return false;
              if (l.status !== 'completed' && l.id !== targetLesson.id) return false;
-             
-             // Check if lesson belongs to student's group or student individually
-             const matchesGroup = st.groupId ? l.groupId === st.groupId : false;
-             const matchesStudent = l.studentId ? l.studentId === st.id : (!!l.studentName && l.studentName === st.name);
-             if (!matchesGroup && !matchesStudent) return false;
+
+             const inScope = targetGroupId
+               ? l.groupId === targetGroupId
+               : (!l.groupId && (l.studentId ? l.studentId === st.id : (!!l.studentName && l.studentName === st.name)));
+             if (!inScope) return false;
+             if (isLessonBeforeStudentJoinedGroup(l, st, targetGroupId || st.groupId)) return false;
+             if (otherGroupBilledIds.has(l.id) && l.id !== targetLesson.id) return false;
 
              if (paidLessonIds.has(l.id) && l.id !== targetLesson.id) return false;
              const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || (l.id === targetLesson.id ? stAttendance : 'present');
              if (att === 'absent') return false;
              return true;
           });
+
+          // GUARD (push 17 — one lesson = one payment record): look for
+          // ANY existing record for this student that already contains
+          // this lesson — even if already 'paid' — before creating or
+          // writing into anything else.
+          const alreadyBilledRecord = findAlreadyBilledPaymentRecord(nextPayments, st.id, targetLesson.id);
+          const alreadyBilledIndex = alreadyBilledRecord ? nextPayments.indexOf(alreadyBilledRecord) : -1;
+
+          // Find the open payment record cycle for THIS lesson's group.
+          // S8-3: never write into a deleted / exempted / advance /
+          // exemption record. #3: never hijack another group's open
+          // record — the record's group must match the lesson's group
+          // (a legacy record with no groupId matches only when its
+          // lessons overlap this cycle, or the lesson is private).
+          const unbilledIds = new Set(unbilledCompletedLessons.map(l => l.id));
+          const foundOpenCycleIndex = nextPayments.findIndex(p => {
+            if (p.studentId !== st.id || p.deleted) return false;
+            if (p.status === 'paid' || p.status === 'exempted') return false;
+            if (p.paymentType === 'advance_payment' || p.paymentType === 'exemption') return false;
+            if ((p.lessonDates?.length || 0) >= (p.bundleSize || bundleSize)) return false;
+            const recordGroupId = p.groupId || '';
+            if (recordGroupId === targetGroupId) return true;
+            // A different NAMED group never matches. An unnamed record
+            // (legacy) or a private lesson (whose record may carry the
+            // student's groupId) matches only on lesson overlap.
+            if (recordGroupId && targetGroupId) return false;
+            const recIds = [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])];
+            return recIds.some(id => unbilledIds.has(id) || id === targetLesson.id);
+          });
+          // One lesson = one record: when this lesson is already billed
+          // in a DIFFERENT record, that record wins over any open cycle.
+          const openCycleIndex = alreadyBilledIndex >= 0 && alreadyBilledIndex !== foundOpenCycleIndex
+            ? -1
+            : foundOpenCycleIndex;
           
           const reachedBundleSize = 
             (bundleSize > 1 && (finalSessionNumber >= bundleSize || finalSessionNumber % bundleSize === 0)) ||
@@ -7527,6 +7566,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             return pts.length === 3 ? `${pts[2]}/${pts[1]}/${pts[0]}` : d;
           };
 
+          // Review 2026-12-14 (#2/#3): a virtual/missing session slot
+          // may borrow a real lesson's DATE only when that lesson is a
+          // completed, attended, in-scope, post-join lesson dated no
+          // later than this report's lesson — never a scheduled,
+          // cancelled, absent, pre-join or next-cycle lesson.
+          const findVirtualDateLesson = (sessionNum: number) => latestLessons.find(l => {
+            if (!l || l.deleted || l.status !== 'completed') return false;
+            if (l.sessionNumber !== sessionNum || l.id === targetLesson.id) return false;
+            const inScope = targetGroupId
+              ? l.groupId === targetGroupId
+              : (!l.groupId && l.studentId === st.id);
+            if (!inScope) return false;
+            if (isLessonBeforeStudentJoinedGroup(l, st, targetGroupId || st.groupId)) return false;
+            const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
+            if (att === 'absent') return false;
+            const lessonIso = normalizeDateToISO(l.date || '') || '';
+            const targetIso = normalizeDateToISO(targetLesson.date || '') || '';
+            return !!lessonIso && (!targetIso || lessonIso <= targetIso);
+          });
+
+          // #1: prorated first-cycle due for a record being written —
+          // only auto-created cycle records (or a record sitting at the
+          // full package price) are re-priced; a teacher-set custom
+          // amount on a Finance record is left alone.
+          const proratedDueForRecord = (record: PaymentRecord, realLessonIds: string[]): number | null => {
+            const prorated = computeProratedFirstCycleAmountDue(
+              bundlePrice, bundleSize, virtualOffset,
+              realLessonIds.filter(id => id && !id.startsWith('virtual_')).length
+            );
+            if (prorated === null) return null;
+            const isAutoRecord = record.paymentType === 'package_bundle'
+              || /^(Paket|Zahlungszyklus)\b/.test(record.notes || '');
+            return isAutoRecord || (Number(record.amountDue) || 0) >= bundlePrice ? prorated : null;
+          };
+
           if (openCycleIndex >= 0) {
             // Update existing open payment cycle
             const currentRec = nextPayments[openCycleIndex];
@@ -7543,10 +7617,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             // Generate virtual dates for the first cycle if needed
             if (virtualOffset > 0) {
               for (let i = 1; i <= virtualOffset; i++) {
-                const matchedLesson = latestLessons.find(l => 
-                  ((targetLesson.groupId && l.groupId === targetLesson.groupId) || (st.id && l.studentId === st.id)) && 
-                  l.sessionNumber === i
-                );
+                const matchedLesson = findVirtualDateLesson(i);
                 const pastDate = matchedLesson?.date || calculateEstimatedPastDate(targetLesson.date, i, finalSessionNumber, grp?.scheduleDays);
                 // R1-21: no matched lesson => the date is estimated, mark it so Finance never shows it as a real lesson date.
                 const vLabel = formatPaymentLessonDateLabel(pastDate, i, bundleSize, !matchedLesson);
@@ -7578,10 +7649,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                 });
                 for (let i = 1; i <= bundleSize; i++) {
                   if (!existingNums.has(i)) {
-                    const matchedLesson = latestLessons.find(l => 
-                      ((targetLesson.groupId && l.groupId === targetLesson.groupId) || (st.id && l.studentId === st.id)) && 
-                      l.sessionNumber === i
-                    );
+                    const matchedLesson = findVirtualDateLesson(i);
                     const pastDate = matchedLesson?.date || calculateEstimatedPastDate(targetLesson.date, i, finalSessionNumber, grp?.scheduleDays);
                     // R1-21: no matched lesson => the date is estimated, mark it so Finance never shows it as a real lesson date.
                     const vLabel = formatPaymentLessonDateLabel(pastDate, i, bundleSize, !matchedLesson);
@@ -7621,7 +7689,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               : stPayChoice?.amount !== undefined
                 ? stPayChoice.amount
                 : prevLessonContribution;
-            const recDue = currentRec.amountDue || bundlePrice;
+            // #1: a prorated first cycle (started mid-package) is due
+            // only for its real lessons — an auto record minted at the
+            // full price, or at an early partial prorate, is re-priced
+            // to the real lessons now in the record.
+            const recDue = proratedDueForRecord(currentRec, updatedIds)
+              ?? (currentRec.amountDue || bundlePrice);
             const recDiscount = Number(currentRec.discountAmount || 0);
             const curPaid = currentRec.status === 'exempted'
               ? (currentRec.amountPaid || 0)
@@ -7632,7 +7705,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
             const updatedRecord: PaymentRecord = wrapMutation({
               ...currentRec,
-              groupId: st.groupId || targetLesson.groupId || '',
+              groupId: targetLesson.groupId || currentRec.groupId || st.groupId || '',
               groupName: grp?.name || targetLesson.groupName || 'Gruppe',
               bundleSize: currentRec.bundleSize || bundleSize,
               amountDue: recDue,
@@ -7666,14 +7739,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                 : stPayChoice?.amount !== undefined
                   ? stPayChoice.amount
                   : prevLessonContribution;
-              const billedDue = billedRec.amountDue || bundlePrice;
+              const mergedIds = [...(billedRec.lessonIds || [])];
+              if (!mergedIds.includes(targetLesson.id)) mergedIds.push(targetLesson.id);
+              // #1: heal a full-price auto record for a prorated first
+              // cycle on re-save; #30: heal a missing bundleSize.
+              const billedDue = proratedDueForRecord(billedRec, mergedIds)
+                ?? (billedRec.amountDue || bundlePrice);
               const billedDiscount = Number(billedRec.discountAmount || 0);
               const billedPaid = applyLessonPaymentToRecord(billedRec.amountPaid || 0, prevLessonContribution, newLessonAmount);
               const billedStatus = derivePaymentRecordStatus(billedPaid, billedDue, billedDiscount);
-              const mergedIds = [...(billedRec.lessonIds || [])];
-              if (!mergedIds.includes(targetLesson.id)) mergedIds.push(targetLesson.id);
               nextPayments[alreadyBilledIndex] = wrapMutation({
                 ...billedRec,
+                bundleSize: billedRec.bundleSize || bundleSize,
+                amountDue: billedDue,
                 amountPaid: billedPaid,
                 remainingBalance: computePaymentRemainingBalance(billedDue, billedPaid, billedDiscount),
                 status: billedStatus,
@@ -7695,10 +7773,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
             if (virtualOffset > 0) {
               for (let i = 1; i <= virtualOffset; i++) {
-                const matchedLesson = latestLessons.find(l => 
-                  ((targetLesson.groupId && l.groupId === targetLesson.groupId) || (st.id && l.studentId === st.id)) && 
-                  l.sessionNumber === i
-                );
+                const matchedLesson = findVirtualDateLesson(i);
                 const pastDate = matchedLesson?.date || calculateEstimatedPastDate(targetLesson.date, i, finalSessionNumber, grp?.scheduleDays);
                 // R1-21: no matched lesson => the date is estimated, mark it so Finance never shows it as a real lesson date.
                 const vLabel = formatPaymentLessonDateLabel(pastDate, i, bundleSize, !matchedLesson);
@@ -7728,10 +7803,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                 });
                 for (let i = 1; i <= bundleSize; i++) {
                   if (!existingNums.has(i)) {
-                    const matchedLesson = latestLessons.find(l => 
-                      ((targetLesson.groupId && l.groupId === targetLesson.groupId) || (st.id && l.studentId === st.id)) && 
-                      l.sessionNumber === i
-                    );
+                    const matchedLesson = findVirtualDateLesson(i);
                     const pastDate = matchedLesson?.date || calculateEstimatedPastDate(targetLesson.date, i, finalSessionNumber, grp?.scheduleDays);
                     // R1-21: no matched lesson => the date is estimated, mark it so Finance never shows it as a real lesson date.
                     const vLabel = formatPaymentLessonDateLabel(pastDate, i, bundleSize, !matchedLesson);
@@ -7748,10 +7820,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               initialDates.push(formattedDateWithSession);
             }
 
-            // Prorated amount if partially virtual
-            const pricePerSession = bundlePrice / bundleSize;
-            const actualCount = initialIds.length;
-            const adjustedAmountDue = reachedBundleSize ? bundlePrice : (virtualOffset > 0 ? Math.round(pricePerSession * actualCount) : bundlePrice);
+            // Review 2026-12-14 (#1): a first cycle that started
+            // mid-package (e.g. session 3/4, two real lessons) is
+            // prorated to its real lessons even when the cycle is
+            // complete — the old `reachedBundleSize ? bundlePrice`
+            // made the prorate unreachable exactly at cycle end and
+            // billed the full package after 2 lessons.
+            const actualCount = initialIds.filter(id => id && !id.startsWith('virtual_')).length;
+            const adjustedAmountDue = computeProratedFirstCycleAmountDue(bundlePrice, bundleSize, virtualOffset, actualCount)
+              ?? bundlePrice;
 
             const initStatus = stPayChoice?.status === 'exempted'
               ? 'exempted'
@@ -7760,7 +7837,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               id: `pay_cycle_${st.id}_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
               studentId: st.id,
               studentName: st.name,
-              groupId: st.groupId || targetLesson.groupId || '',
+              groupId: targetLesson.groupId || st.groupId || '',
               groupName: grp?.name || targetLesson.groupName || 'Gruppe',
               bundleSize: bundleSize,
               amountDue: adjustedAmountDue,
@@ -8568,6 +8645,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     existingPaymentRecordId?: string;
     notes?: string;
     accountId?: string;
+    bundleSize?: number;
+    cycleLength?: number;
   }): Promise<{ ok: boolean; error?: unknown }> => {
     // P2-3 (re-review 2026-12-01): a cycle with no amount due is "no
     // price", never "0 due" — it must never be markable as paid. (Due
@@ -8581,6 +8660,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // M22 (2026-12-06): no explicit account → the DEFAULT cash account.
     const targetAccountId = resolveFinanceAccountId(data.accountId, financeAccounts);
     const targetIds = new Set((data.lessonIds || []).filter(id => !id.startsWith('virtual_')));
+    // Review 2026-12-14 (#30): every Finance-created cycle record
+    // carries its bundleSize — without it a paid bundle never settles
+    // its whole cycle (expandPaidLessonIdsToCycles) and reappears due.
+    const resolvedBundleSize = resolveCycleBundleSize(
+      data,
+      students.find(s => s.id === data.studentId)?.bundleSize
+    );
 
     const existingSources = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) ? fullPaymentsRef.current : payments;
     const recordRealIds = (p: any): string[] => [
@@ -8663,7 +8749,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           // mark-paid tap) re-settled the record at the incremental amount
           // and regressed amountPaid.
           if (p.status === 'paid' && data.amountPaid <= (p.amountPaid || 0)) {
-            return p;
+            // #30: amounts stay untouched, but a legacy paid record
+            // missing bundleSize is healed so it settles its cycle.
+            return p.bundleSize ? p : wrapMutation({ ...p, bundleSize: resolvedBundleSize } as PaymentRecord);
           }
           const prevPaid = p.status === 'partial' ? (p.amountPaid || 0) : 0;
           const discount = Number(p.discountAmount || 0);
@@ -8680,6 +8768,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           const nextRemaining = Math.max(0, Math.round((p.amountDue - discount - totalPaid) * 100) / 100);
           return wrapMutation({
             ...p,
+            bundleSize: p.bundleSize || resolvedBundleSize,
             amountPaid: totalPaid,
             remainingBalance: nextRemaining,
             // R1-12 (2026-12-06): keep the original paid date — re-marking
@@ -8704,6 +8793,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         if (recordFullySettled && (p.amountDue ?? 0) > 0 && shouldSettlePendingCycleRecord(p, { studentId: data.studentId, lessonIds: data.lessonIds, lessonDates: data.lessonDates })) {
           return wrapMutation({
             ...p,
+            bundleSize: p.bundleSize || resolvedBundleSize,
             status: 'paid',
             amountPaid: p.amountDue,
             remainingBalance: 0,
@@ -8727,6 +8817,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           studentName: data.studentName,
           groupId: data.groupId,
           groupName: data.groupName,
+          // #30: bundleSize + paymentType — a paid bundle record must
+          // settle its whole cycle, not reappear as due.
+          bundleSize: resolvedBundleSize,
+          paymentType: resolvedBundleSize > 1 ? 'package_bundle' : 'lesson_fee',
           amountDue: data.amountDue,
           amountPaid: data.amountPaid,
           remainingBalance: newRemaining,
@@ -8948,7 +9042,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     lessonDates: string[];
     lessonIds: string[];
     existingPaymentRecordId?: string;
+    bundleSize?: number;
+    cycleLength?: number;
   }) => {
+    // #30: Finance-created cycle records carry their bundleSize.
+    const resolvedBundleSize = resolveCycleBundleSize(data);
     // N28 (third-pass 2026-12-07): with no id, resolve the record first —
     // an existing open record for the same student with overlapping lesson
     // ids is updated in place instead of minting a duplicate pending
@@ -8976,6 +9074,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         studentName: data.studentName,
         groupId: data.groupId,
         groupName: data.groupName,
+        bundleSize: resolvedBundleSize,
+        paymentType: resolvedBundleSize > 1 ? 'package_bundle' : 'lesson_fee',
         amountDue: data.amountDue,
         amountPaid: 0,
         remainingBalance: data.amountDue,
@@ -9021,6 +9121,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       const nextDue = Math.max(0, round2(paid + discount + data.amountDue));
       return wrapMutation({
         ...p,
+        bundleSize: p.bundleSize || resolvedBundleSize,
         amountDue: nextDue,
         remainingBalance: computePaymentRemainingBalance(nextDue, paid, discount),
         status: derivePaymentRecordStatus(paid, nextDue, discount),
@@ -9279,6 +9380,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         studentName: data.studentName,
         groupId: data.groupId,
         groupName: data.groupName,
+        // #30: an exempted bundle settles its whole cycle only when
+        // bundleSize > 1 is recorded.
+        bundleSize: exemptTarget?.bundleSize || resolveCycleBundleSize({ lessonIds: data.lessonIds || [] }),
         amountDue: 0,
         amountPaid: 0,
         remainingBalance: 0,

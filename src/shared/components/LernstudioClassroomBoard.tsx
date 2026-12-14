@@ -163,6 +163,11 @@ export function classroomPassed(correct: number, total: number): boolean {
   return total > 0 && correct / total >= 0.6;
 }
 
+/** Accuracy 0-100; an unanswered game is 0%, never a free 100%. */
+export function classroomAccuracy(correct: number, total: number): number {
+  return total > 0 ? Math.min(100, Math.round((correct / total) * 100)) : 0;
+}
+
 const COLOR_PALETTES = [
   { name: 'Red', labelAr: 'الأحمر', bg: 'bg-gradient-to-br from-rose-500 via-red-600 to-red-700', text: 'text-red-500', border: 'border-red-400', emoji: '🦁', badge: '🔴' },
   { name: 'Blue', labelAr: 'الأزرق', bg: 'bg-gradient-to-br from-blue-500 via-indigo-600 to-cyan-700', text: 'text-blue-500', border: 'border-blue-400', emoji: '🦅', badge: '🔵' },
@@ -422,7 +427,13 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
 
   // Undo History Stack
   const [historyStack, setHistoryStack] = useState<
-    { tiles: BaamboozleTile[]; teams: BaamboozleTeam[]; activeIndex: number }[]
+    {
+      tiles: BaamboozleTile[];
+      teams: BaamboozleTeam[];
+      activeIndex: number;
+      correct: number;
+      total: number;
+    }[]
   >([]);
 
   const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -849,7 +860,12 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
       {
         tiles: tiles.map((tile) => ({ ...tile })),
         teams: teams.map((team) => ({ ...team })),
-        activeIndex: activeTeamIndex
+        activeIndex: activeTeamIndex,
+        // Undo must also undo the accuracy counters: a wrong answer
+        // undone and re-answered correctly was 1/2 = 50% (fail)
+        // instead of 1/1.
+        correct: correctRef.current,
+        total: totalRef.current
       }
     ]);
   };
@@ -860,6 +876,9 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
     setTiles(lastState.tiles);
     setTeams(lastState.teams);
     setActiveTeamIndex(lastState.activeIndex);
+    correctRef.current = lastState.correct;
+    totalRef.current = lastState.total;
+    awardedTileIdRef.current = null;
     setHistoryStack((prev) => prev.slice(0, prev.length - 1));
     setBearMood('idle');
     setBearMessage(
@@ -916,10 +935,18 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
   const checkGameOver = (allDone: boolean, finalTeams?: BaamboozleTeam[]) => {
     if (allDone) {
       setIsGameOver(true);
-      setBearMood('champion');
-      playLernstudioSound('fanfare_victory');
-      playGermanVoiceFeedback('gewonnen');
-      triggerConfetti();
+      // Victory celebration only on a real pass (>=60%): ending early
+      // with nothing answered, or finishing below 60%, must not get
+      // the champion/confetti/fanfare treatment.
+      const passed = classroomPassed(correctRef.current, totalRef.current);
+      if (passed) {
+        setBearMood('champion');
+        playLernstudioSound('fanfare_victory');
+        playGermanVoiceFeedback('gewonnen');
+        triggerConfetti();
+      } else {
+        setBearMood('encouraging');
+      }
       if (!reportedRef.current && onGameComplete) {
         reportedRef.current = true;
         const usedTeams = finalTeams || teams;
@@ -932,7 +959,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
           gameMode: 'classroom',
           score: bestScore,
           maxScore: computeClassroomMaxScore(tiles, bestScore),
-          accuracy: totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 100,
+          accuracy: classroomAccuracy(correctRef.current, totalRef.current),
           passed: classroomPassed(correctRef.current, totalRef.current),
           durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
           teamScores,
@@ -1573,6 +1600,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
   // 2. GRAND CHAMPIONSHIP CEREMONY (Victory Screen with Royal Professor Nano Bear)
   // ============================================================================
   if (isGameOver) {
+    const passedGame = classroomPassed(correctRef.current, totalRef.current);
     const sortedTeams = [...teams].sort((a, b) => b.score - a.score);
     const winner = sortedTeams[0] || { name: 'Winner', score: 0, badgeEmoji: '👑' };
 
@@ -1591,13 +1619,14 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
           {/* Royal Professor Nano Bear + Golden Trophy */}
           <div className="flex items-center justify-center gap-4">
             <motion.img
-              src={BEAR_ASSETS.champion}
+              src={passedGame ? BEAR_ASSETS.champion : BEAR_ASSETS.encouraging}
               alt="Champion Professor Nano Bear"
               initial={{ scale: 0.7, opacity: 0, rotate: -8 }}
               animate={{ scale: 1, opacity: 1, rotate: 0, y: [0, -8, 0] }}
               transition={{ duration: 2.5, repeat: Infinity, ease: 'easeInOut' }}
               className="w-28 h-28 sm:w-36 sm:h-36 rounded-3xl object-cover border-4 border-amber-400 shadow-2xl bg-slate-900"
             />
+            {passedGame && (
             <motion.div
               initial={{ scale: 0.7, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
@@ -1605,14 +1634,21 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
             >
               <SharedVictoryTrophyArt className="w-full h-full object-cover" />
             </motion.div>
+            )}
           </div>
 
           <div className="space-y-2">
             <span className="text-xs font-black text-amber-400 uppercase tracking-widest block">
-              {t.winnerTitle}
+              {passedGame
+                ? t.winnerTitle
+                : language === 'ar'
+                ? 'انتهت اللعبة — حاولوا مرة أخرى للوصول إلى ٦٠٪'
+                : language === 'de'
+                ? 'Spiel beendet — versucht es noch einmal für 60 %'
+                : 'Game over — try again to reach 60%'}
             </span>
             <h2 className="text-2xl sm:text-4xl font-black text-white drop-shadow-md">
-              {t.winnerFirstPlace}{' '}
+              {passedGame ? t.winnerFirstPlace : ''}{' '}
               <span className="text-amber-400">
                 {winner.badgeEmoji} {cleanTeamDisplayName(winner.name)} 🎉
               </span>
@@ -1778,7 +1814,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
             type="button"
             disabled={historyStack.length === 0}
             onClick={handleUndo}
-            className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 border border-white/15 text-white rounded-xl text-xs font-bold transition-all disabled:opacity-30 cursor-pointer inline-flex items-center gap-1 tabular-nums"
+            className="min-h-[44px] px-2.5 py-1.5 bg-white/10 hover:bg-white/20 border border-white/15 text-white rounded-xl text-xs font-bold transition-all disabled:opacity-30 cursor-pointer inline-flex items-center gap-1 tabular-nums"
             title={t.undoBtn}
           >
             <Undo2 className="w-3.5 h-3.5 text-amber-400" />
@@ -1789,7 +1825,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
           <button
             type="button"
             onClick={toggleFullscreen}
-            className="p-2 bg-white/10 hover:bg-white/20 border border-white/15 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 bg-white/10 hover:bg-white/20 border border-white/15 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
             title={isFullscreen ? t.minimize : t.fullscreen}
           >
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
@@ -1798,7 +1834,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => checkGameOver(true)}
-            className="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-400/40 rounded-xl text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1"
+            className="min-h-[44px] px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-400/40 rounded-xl text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1"
           >
             <Crown className="w-3.5 h-3.5" />
             <span>{t.endGameBtn}</span>

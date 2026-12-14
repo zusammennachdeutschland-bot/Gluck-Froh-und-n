@@ -78,9 +78,45 @@ export function formatDevicePeerId(deviceId: string): string {
   return `glueck-dev-${cleanId}`;
 }
 
+/**
+ * Review 2026-12-14 #15: the pairing listener id used to BE the PIN
+ * (`glueck-<PIN>`) on the public PeerJS broker, so anyone could probe
+ * ids and learn a live PIN by existence — bypassing the on-device
+ * wrong-PIN lockout entirely (no pair request is ever sent while
+ * probing). The id is now a one-way derived value: both devices run
+ * this same function, so pairing by PIN still works unchanged for the
+ * user, but the PIN itself no longer appears on the broker, in error
+ * messages, or in diagnostics.
+ *
+ * Honest residual: a 6-digit PIN has only 1e6 values, so a determined
+ * attacker can still precompute the derived id for every PIN and probe
+ * those. Hashing removes the plaintext leak and casual enumeration; it
+ * does not add entropy. Real resistance needs a longer pairing code
+ * (a UX change) — the short TTL + single-use rotation + lockout remain
+ * the other layers. Cross-version note: a device on the old build
+ * listens on `glueck-<PIN>` and will not be found by this build (and
+ * vice versa) — both devices must update before pairing.
+ */
+function pairingPinHash(input: string, seed: number): string {
+  // cyrb53 — small synchronous hash (formatPairingPinId is sync API).
+  let h1 = 0xdeadbeef ^ seed;
+  let h2 = 0x41c6ce57 ^ seed;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+}
+
 export function formatPairingPinId(pin: string): string {
   const cleanPin = String(pin || '').replace(/\D/g, '').slice(0, 6);
-  return `glueck-${cleanPin}`;
+  const derived =
+    pairingPinHash(`glueck-pairing-v2:${cleanPin}`, 0x9e3779b9) +
+    pairingPinHash(`glueck-pairing-v2:${cleanPin}`, 0x85ebca6b);
+  return `glueck-pair-${derived}`;
 }
 
 const MAX_DIAGNOSTIC_ATTEMPTS = 40;
@@ -478,7 +514,7 @@ class PeerNetwork {
   }
 
   /**
-   * Activates an ephemeral signalling listener `glueck-<PIN>` ONLY when host broker connection is healthy.
+   * Activates an ephemeral signalling listener `glueck-pair-<hash>` ONLY when host broker connection is healthy.
    */
   async enablePairingPin(pin: string, ttlMs: number = PAIRING_PIN_TTL_MS): Promise<EnablePinResult> {
     const cleanPin = String(pin || '').replace(/\D/g, '').slice(0, 6);
@@ -591,7 +627,7 @@ class PeerNetwork {
         pPeer.on('error', (err: any) => {
           const errType = String(err?.type || '');
           if (errType === 'unavailable-id') {
-            // S7-46: another holder owns glueck-<PIN>; reporting success
+            // S7-46: another holder owns the derived pairing id; reporting success
             // sent pairing requests to that holder. Fail with ID_IN_USE
             // so the caller renews to a fresh PIN.
             done({
@@ -664,7 +700,7 @@ class PeerNetwork {
   }
 
   private handlePeerUnavailable(targetId: string) {
-    const friendly = targetId.replace(/^glueck-dev-|^glueck-/, '');
+    const friendly = targetId.replace(/^glueck-dev-|^glueck-pair-|^glueck-/, '');
     const pendingSet = this.pendingConnects.get(targetId);
     if (pendingSet) {
       this.pendingConnects.delete(targetId);
@@ -795,7 +831,7 @@ class PeerNetwork {
 
   /**
    * Resolves the proper PeerJS ID for a given target identifier.
-   * 6-digit numeric PIN -> 'glueck-{PIN}'
+   * 6-digit numeric PIN -> 'glueck-pair-{hash}' (see formatPairingPinId)
    * Device ID -> 'glueck-dev-{deviceId}'
    */
   public resolveTargetPeerId(targetIdentifier: string): string {
@@ -830,7 +866,7 @@ class PeerNetwork {
     }
 
     const targetId = this.resolveTargetPeerId(cleanTarget);
-    const friendlyName = cleanTarget.replace(/^glueck-dev-|^glueck-/, '');
+    const friendlyName = cleanTarget.replace(/^glueck-dev-|^glueck-pair-|^glueck-/, '');
 
     return new Promise((resolve, reject) => {
       let isSettled = false;

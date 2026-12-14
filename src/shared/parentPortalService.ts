@@ -932,13 +932,16 @@ export async function publishParentPortalSnapshotWithWrites(
   updateToken: (token: string, nowIso: string) => Promise<void>
 ): Promise<boolean> {
   const reason = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+  // Review 2026-12-14: stamp the owning portal token into the snapshot
+  // doc itself so firestore.rules can bind the snapshot to its token.
+  const stampedSnapshot: ParentPortalSnapshotDoc = { ...snapshot, portalToken: token };
   try {
-    await executeSafeFirestoreWrite(() => writeSnapshot(snapshot));
+    await executeSafeFirestoreWrite(() => writeSnapshot(stampedSnapshot));
   } catch (err) {
     // On-device console only: the rejected payload, so the next failure is
     // diagnosable without guessing which value the rules rejected.
     console.warn('Parent portal snapshot publish failed (snapshot write):', err);
-    console.warn('Parent portal rejected snapshot:', JSON.stringify(snapshot));
+    console.warn('Parent portal rejected snapshot:', JSON.stringify(stampedSnapshot));
     onError?.(new Error(`snapshot write failed: ${reason(err)}`));
     return false;
   }

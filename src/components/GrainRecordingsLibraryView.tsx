@@ -65,6 +65,7 @@ import {
   requestYoutubeUpload
 } from '../shared/mirrorUploadRequests';
 import { MirrorPortalStalenessNote } from './MirrorPortalStalenessNote';
+import { findPairedGrainRecording } from './GrainTitlePicker';
 import {
   listParentPortalTokens,
   setRecordingMirrorRemoved
@@ -1453,6 +1454,19 @@ export const GrainRecordingsLibraryView: React.FC = () => {
           lesson: entry.recognition.lesson,
           students,
           includeTranscriptAnalysis: true,
+          // Review 2026-12-14: include the other part of a two-part
+          // lesson (identifier-backed pairing only).
+          pairedRecording:
+            findPairedGrainRecording(
+              recordings,
+              entry.primaryRecording,
+              entry.recognition.lesson || {
+                id:
+                  entry.primaryRecording.confirmedLessonId ||
+                  entry.primaryRecording.suggestedLessonId ||
+                  ''
+              }
+            ) || null,
           // The library draft feeds the Lernstudio set only — it never
           // composes a lecture summary (that lives in the report card),
           // so no free AI call is spent here.
@@ -1476,7 +1490,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
         setIsGeneratingDraft(false);
       }
     },
-    [students, tr]
+    [recordings, students, tr]
   );
 
   const handleApproveLernstudioSet = useCallback(

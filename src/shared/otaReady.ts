@@ -1,9 +1,80 @@
-// FIRST import in main.tsx (2026-12-13): confirm bundle readiness before
-// any heavy app code loads, so a freshly applied OTA bundle is never
-// rolled back for missing the plugin's app-ready timeout.
+/**
+ * OTA bundle readiness confirmation (review 2026-12-14, problem 4).
+ *
+ * Previously this module called notifyAppReady() as the FIRST import in
+ * main.tsx — before any app code loaded or rendered — so a freshly
+ * applied bundle that crashed on boot was still marked "ready" and the
+ * plugin's rollback never fired. Readiness is now confirmed only after
+ * the first render has actually painted (double requestAnimationFrame
+ * + a short settle so immediate boot-effect crashes surface), and only
+ * when #root holds real content that is not the ErrorBoundary fallback.
+ * The plugin allows 30s (appReadyTimeout in capacitor.config.ts); a
+ * healthy first paint lands in well under 2s, so the margin is large.
+ * A bundle that throws during module load / first render never reaches
+ * the confirm call and rolls back as intended.
+ */
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
-if (Capacitor.isNativePlatform()) {
-  void CapacitorUpdater.notifyAppReady().catch(() => {});
+
+/** Settle after first paint before confirming, so a crash in the first
+ * boot effects still prevents confirmation. Well inside the 30s window. */
+export const OTA_READY_SETTLE_MS = 1000;
+
+/** ErrorBoundary fallback heading (src/components/ErrorBoundary.tsx).
+ * If that is what painted, the bundle is NOT ready. */
+const ERROR_FALLBACK_MARKER = 'حدث خطأ غير متوقع';
+
+let confirmPromise: Promise<boolean> | null = null;
+
+/**
+ * Confirm the running bundle works, after first render. Idempotent:
+ * concurrent/repeat calls share one confirmation. Resolves true when
+ * notifyAppReady() was sent (or off-native, where there is nothing to
+ * roll back), false when the render looks crashed/empty — in which
+ * case nothing is confirmed and the plugin rolls back on timeout.
+ */
+export function confirmOtaReadyAfterFirstRender(): Promise<boolean> {
+  if (confirmPromise) return confirmPromise;
+  confirmPromise = (async (): Promise<boolean> => {
+    if (!Capacitor.isNativePlatform()) return true;
+    // Wait for the first paint: two animation frames guarantee the
+    // browser has rendered the frame React committed.
+    await new Promise<void>((resolve) => {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      } else {
+        setTimeout(resolve, 50);
+      }
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, OTA_READY_SETTLE_MS));
+    // A slow first commit can leave #root briefly empty — keep checking
+    // until 20s (plugin timeout is 30s) rather than abandoning a good
+    // bundle. The ErrorBoundary fallback, though, is terminal: fail at
+    // once so rollback is not delayed.
+    const deadline = Date.now() + 20000;
+    for (;;) {
+      try {
+        const root = typeof document !== 'undefined' ? document.getElementById('root') : null;
+        const text = root?.textContent || '';
+        if (text.includes(ERROR_FALLBACK_MARKER)) {
+          confirmPromise = null;
+          return false;
+        }
+        if (root && root.childElementCount > 0) break;
+        if (Date.now() >= deadline) {
+          confirmPromise = null;
+          return false;
+        }
+      } catch { break; /* DOM unreadable: fall through and confirm */ }
+      await new Promise<void>((resolve) => setTimeout(resolve, 500));
+    }
+    try {
+      await CapacitorUpdater.notifyAppReady();
+      return true;
+    } catch {
+      confirmPromise = null;
+      return false;
+    }
+  })();
+  return confirmPromise;
 }
-export {};

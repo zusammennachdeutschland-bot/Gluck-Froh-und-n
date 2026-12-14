@@ -97,6 +97,13 @@ export function computeWordNinjaMaxScore(questionCount: number): number {
   return total;
 }
 
+/** A question is playable only with >=2 choices and a correct one. */
+export function isPlayableTemplateQuestion(q: {
+  choices: Array<{ isCorrect: boolean }>;
+}): boolean {
+  return q.choices.length >= 2 && q.choices.some((c) => c.isCorrect);
+}
+
 export interface TemplateQuestion {
   id: string;
   prompt: string;
@@ -163,7 +170,7 @@ export function buildVocabTemplateQuestions(
         }))
       };
     })
-    .filter((q) => q.choices.length >= 2);
+    .filter(isPlayableTemplateQuestion);
 }
 
 export function useTemplateGameSession(
@@ -222,7 +229,8 @@ export function useTemplateGameSession(
       if (pool.length > 0) {
         const rng = createSeededRandom(`${sessionSeed}-select`);
         const picked = seededShuffle(pool, rng).slice(0, targetCount);
-        return picked.map((q, idx) => {
+        return picked
+          .map((q, idx) => {
           const seen = new Set<string>();
           const uniqueOpts = (q.options || []).filter((opt) => {
             const key = String(opt || '').trim().toLowerCase();
@@ -266,7 +274,13 @@ export function useTemplateGameSession(
                 String(q.correctAnswer || '').trim().toLowerCase()
             }))
           };
-        });
+          })
+          // Dedupe above can collapse a >=2-option pool question to a
+          // single choice (e.g. options ['der','der']): that one choice
+          // is always correct — a free point towards the >=60% rule,
+          // same class as the vocab-path N9-S1 drop. Also drop any
+          // question left with no correct choice.
+          .filter(isPlayableTemplateQuestion);
       }
     }
 

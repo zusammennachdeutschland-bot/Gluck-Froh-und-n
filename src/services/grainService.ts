@@ -7040,6 +7040,14 @@ export async function generateEducationalDraftForRecording(
      * with them when he taps "personalize" after evaluating.
      */
     studentEvaluations?: LectureStudentEvaluation[];
+    /**
+     * The other part of a two-part lesson (Zoom free cut: part 1 ~40min +
+     * part 2 ~20min). When given, BOTH parts' AI summaries, template
+     * sections and transcripts feed the draft/composer — titles and the
+     * homework (usually assigned at the end, i.e. in part 2) must not be
+     * built from one half of the lesson only.
+     */
+    pairedRecording?: GrainDiscoveredRecording | null;
     /** Injected text generator (tests); defaults to the AI Logic call. */
     generateText?: LectureSummaryGenerateText;
   }
@@ -7048,44 +7056,65 @@ export async function generateEducationalDraftForRecording(
   draft?: GrainEducationalDraft;
   error?: string;
   errorCode?: string;
+  /** False when a paired part exists but its summary/transcript has not
+   *  arrived yet — the caller should keep retrying to regenerate. */
+  pairedMaterialReady?: boolean;
 }> {
-  // 1. Fetch detailed recording object from Grain using documented v2 include schema
-  const detailRes = await executeScopedGrainOperation({
-    operation: 'recording_details',
-    recordingId: recording.id,
-    payload: {
-      include: {
-        participants: true,
-        ai_summary: true,
-        ai_template_sections: { format: 'json' },
-        calendar_event: true
+  // 1+2. Fetch detail (AI summary + template sections) and the ephemeral
+  // transcript for the recording AND its paired part (two-part lesson),
+  // ordered part 1 -> part 2, so the draft/composer read the WHOLE
+  // lesson — the homework is usually assigned in part 2.
+  const partOrder = (r: GrainDiscoveredRecording): number =>
+    r.detectedPartSlot === 'part1' ? 0 : r.detectedPartSlot === 'part2' ? 2 : 1;
+  const orderedRecordings = [
+    recording,
+    ...(options?.pairedRecording && options.pairedRecording.id !== recording.id
+      ? [options.pairedRecording]
+      : [])
+  ].sort(
+    (a, b) =>
+      partOrder(a) - partOrder(b) ||
+      String(a.startDatetime || '').localeCompare(String(b.startDatetime || ''))
+  );
+  const fetchMaterial = async (rec: GrainDiscoveredRecording) => {
+    const detailRes = await executeScopedGrainOperation({
+      operation: 'recording_details',
+      recordingId: rec.id,
+      payload: {
+        include: {
+          participants: true,
+          ai_summary: true,
+          ai_template_sections: { format: 'json' },
+          calendar_event: true
+        }
+      }
+    });
+    const detailData = detailRes.ok ? detailRes.data : null;
+    const summary = extractGrainAiSummaryText(detailData?.ai_summary) || rec.aiSummaryExcerpt || '';
+    const sections: Array<{ title: string; content: string }> = [];
+    if (Array.isArray(detailData?.ai_template_sections)) {
+      for (const sec of detailData.ai_template_sections) {
+        if (sec && typeof sec === 'object') {
+          const t = String(sec.title || sec.name || '').trim();
+          const c = String(sec.content || sec.text || sec.body || '').trim();
+          if (t && c) sections.push({ title: t, content: c });
+        }
       }
     }
-  });
-
-  const detailData = detailRes.ok ? detailRes.data : null;
-  const extractedDetailSummary = extractGrainAiSummaryText(detailData?.ai_summary);
-  const rawAiSummary = extractedDetailSummary || recording.aiSummaryExcerpt || '';
-
-  const templateSections: Array<{ title: string; content: string }> = [];
-  if (Array.isArray(detailData?.ai_template_sections)) {
-    for (const sec of detailData.ai_template_sections) {
-      if (sec && typeof sec === 'object') {
-        const t = String(sec.title || sec.name || '').trim();
-        const c = String(sec.content || sec.text || sec.body || '').trim();
-        if (t && c) templateSections.push({ title: t, content: c });
-      }
+    let transcript = '';
+    if (options?.includeTranscriptAnalysis !== false) {
+      const tr = await getTranscriptEphemerally(rec.id);
+      if (tr.available) transcript = tr.plainText;
     }
-  }
-
-  // 2. Optionally fetch transcript ephemerally if requested and supported
-  let transcriptText = '';
-  if (options?.includeTranscriptAnalysis !== false) {
-    const tr = await getTranscriptEphemerally(recording.id);
-    if (tr.available) {
-      transcriptText = tr.plainText;
-    }
-  }
+    return { summary, sections, transcript };
+  };
+  const materials = await Promise.all(orderedRecordings.map(fetchMaterial));
+  const rawAiSummary = materials.map((m) => m.summary).filter(Boolean).join('\n\n');
+  const templateSections = materials.flatMap((m) => m.sections);
+  const transcriptText = materials.map((m) => m.transcript).filter(Boolean).join('\n');
+  const pairedMaterialReady =
+    orderedRecordings.length < 2 ||
+    materials.every((m) => Boolean(m.summary || m.transcript));
 
   const combinedCorpus = [
     recording.title,
@@ -7130,7 +7159,7 @@ export async function generateEducationalDraftForRecording(
   // rule literally (e.g. "Perfekt", "Dativ", "Partizip II"). The full corpus
   // (incl. transcript) is deliberately NOT used here — a word like "gespielt"
   // in a hobbies lesson must never make the lesson look like a Perfekt lesson.
-  const explicitGrammarEvidenceText = [recording.title, rawAiSummary].filter(Boolean).join('\n');
+  const explicitGrammarEvidenceText = [...orderedRecordings.map((r) => r.title), rawAiSummary].filter(Boolean).join('\n');
   for (const gRule of KNOWN_GERMAN_GRAMMAR_TOPICS) {
     if (gRule.pattern.test(combinedCorpus)) {
       grammarSuggestions.push({
@@ -7240,12 +7269,14 @@ export async function generateEducationalDraftForRecording(
     try {
       const participants = resolveLectureParticipantNames(options?.lesson, options?.students);
       const evaluations = options?.studentEvaluations || [];
-      const summaryKey = [
-        recording.id,
-        hashGrainSummarySource(rawAiSummary || transcriptText),
-        hashGrainSummarySource(participants.join('|')),
-        hashGrainSummarySource(evaluations.map((e) => `${e.name}:${e.evaluationAr}`).join('|'))
-      ].join('::');
+      const summaryKey = buildGrainSummaryCacheKey({
+        recordingIds: orderedRecordings.map((r) => r.id),
+        aiSummary: rawAiSummary,
+        transcript: transcriptText,
+        templateSections,
+        participants,
+        evaluations
+      });
       const cached = composedSummaryCache.get(summaryKey);
       if (cached !== undefined) {
         draft.composedSummary = cached.summary;
@@ -7297,8 +7328,37 @@ export async function generateEducationalDraftForRecording(
 
   return {
     success: true,
-    draft
+    draft,
+    pairedMaterialReady
   };
+}
+
+/**
+ * Cache key for the composed lecture summary. The AI summary, the
+ * transcript and the template sections are hashed SEPARATELY: the old
+ * key hashed `summary || transcript`, so once a summary existed a
+ * transcript that arrived later (or grew) never invalidated the cached
+ * titles/homework. Both recording ids are included so part 2 landing
+ * also regenerates.
+ */
+export function buildGrainSummaryCacheKey(input: {
+  recordingIds: string[];
+  aiSummary: string;
+  transcript: string;
+  templateSections: Array<{ title: string; content: string }>;
+  participants: string[];
+  evaluations: LectureStudentEvaluation[];
+}): string {
+  return [
+    input.recordingIds.join('+'),
+    hashGrainSummarySource(input.aiSummary),
+    hashGrainSummarySource(input.transcript),
+    hashGrainSummarySource(
+      input.templateSections.map((s) => `${s.title}:${s.content}`).join('\n')
+    ),
+    hashGrainSummarySource(input.participants.join('|')),
+    hashGrainSummarySource(input.evaluations.map((e) => `${e.name}:${e.evaluationAr}`).join('|'))
+  ].join('::');
 }
 
 /** Tiny non-cryptographic hash for the composed-summary cache key. */

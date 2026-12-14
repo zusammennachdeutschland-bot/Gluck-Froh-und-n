@@ -2,12 +2,32 @@ import { WeeklyWorkingHours, Lesson, Group, TeacherProfile } from '../types';
 import { getSchoolSettings, calculatePeriodsTimings, parseTimeToMinutes } from './schoolUtils';
 import { normalizeDigits } from './phoneUtils';
 
+/**
+ * Minutes since midnight for a stored time string. Review 2026-12-14
+ * (#29): 12-hour forms must be honoured — "3:00 PM" / "٣:٠٠ م" is
+ * 15:00, not 03:00, and "12:00 AM" / "١٢:٠٠ ص" is 00:00. The old
+ * split(':') parse ignored the AM/PM (ص/م) suffix entirely, so every
+ * afternoon lesson stored in 12-hour form sorted/compared as early
+ * morning. 24-hour strings ("15:00") are unchanged.
+ */
 export const parseTime = (time: string): number => {
   if (!time) return 0;
-  const normalized = normalizeDigits(time.trim());
-  const parts = normalized.split(':');
-  const h = parseInt(parts[0], 10) || 0;
-  const m = parseInt(parts[1], 10) || 0;
+  const normalized = normalizeDigits(String(time).trim());
+  const match = normalized.match(/^(\d{1,2})(?::(\d{1,2}))?(?::\d{1,2})?\s*(am|pm|a\.m\.|p\.m\.|ص|م)?$/i);
+  if (!match) {
+    const parts = normalized.split(':');
+    const h = parseInt(parts[0], 10) || 0;
+    const m = parseInt(parts[1], 10) || 0;
+    return h * 60 + m;
+  }
+  let h = parseInt(match[1], 10) || 0;
+  const m = parseInt(match[2] || '0', 10) || 0;
+  const period = (match[3] || '').toLowerCase();
+  if (period && h <= 12) {
+    const isPm = period === 'pm' || period === 'p.m.' || period === 'م';
+    if (isPm && h < 12) h += 12;
+    if (!isPm && h === 12) h = 0;
+  }
   return h * 60 + m;
 };
 
@@ -19,13 +39,14 @@ export const formatTime = (minutes: number): string => {
 
 export const formatTimeDisplay = (time: string, language: string): string => {
   if (!time) return '';
-  const normalized = normalizeDigits(time.trim());
-  const [hStr, mStr] = normalized.split(':');
-  let h = parseInt(hStr, 10);
-  const ampm = h >= 12 ? (language === 'ar' ? 'م' : 'PM') : (language === 'ar' ? 'ص' : 'AM');
-  h = h % 12;
-  h = h ? h : 12;
-  return `${h}:${mStr || '00'} ${ampm}`;
+  // #29: go through parseTime so a stored 12-hour string ("3:00 PM")
+  // displays as 3 PM, not 3 AM.
+  const totalMinutes = parseTime(time);
+  const h24 = Math.floor(totalMinutes / 60) % 24;
+  const minutes = totalMinutes % 60;
+  const ampm = h24 >= 12 ? (language === 'ar' ? 'م' : 'PM') : (language === 'ar' ? 'ص' : 'AM');
+  const h = h24 % 12 || 12;
+  return `${h}:${String(minutes).padStart(2, '0')} ${ampm}`;
 };
 
 export const getDayOfWeekIndex = (dateStr: string): number => {

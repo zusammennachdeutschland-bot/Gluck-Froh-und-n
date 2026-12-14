@@ -1,4 +1,5 @@
 import './shared/otaReady';
+import { confirmOtaReadyAfterFirstRender } from './shared/otaReady';
 // Register notification service worker for background and outside-the-app alerts
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
@@ -94,4 +95,35 @@ createRoot(document.getElementById('root')!).render(
     </ErrorBoundary>
   </StrictMode>,
 );
+
+// Problem 4 (2026-12-14): confirm OTA readiness only AFTER the first
+// render paints (see otaReady.ts) — confirming at import time marked
+// crash-on-boot bundles ready and defeated plugin rollback.
+void confirmOtaReadyAfterFirstRender();
+
+// Problem 37 (2026-12-14): pinch-zoom stays locked in the teacher app
+// (Abdo's decision), but parent-portal / homework routes must allow
+// zoom. index.html applies this before first paint for direct entry;
+// this covers in-app hash navigation into those routes.
+function applyRouteViewportZoom(): void {
+  try {
+    const hash = (window.location.hash || '').replace(/^#/, '');
+    const pathname = window.location.pathname || '/';
+    const zoomable =
+      hash.startsWith('/parent/') || pathname.startsWith('/parent/') ||
+      hash.startsWith('/homework/') || pathname.startsWith('/homework/') ||
+      /(?:^|\/)Herr-Abdul-rahman(\/|$)/i.test(pathname) ||
+      /(?:^|\/)Herr-Abdul-rahman(\/|$)/i.test(hash) ||
+      new URLSearchParams(window.location.search || '').has('shortId');
+    const meta = document.querySelector('meta[name="viewport"]');
+    if (!meta) return;
+    meta.setAttribute('content', zoomable
+      ? 'width=device-width, initial-scale=1.0, viewport-fit=cover'
+      : 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover');
+  } catch { /* viewport stays as index.html set it */ }
+}
+if (typeof window !== 'undefined') {
+  applyRouteViewportZoom();
+  window.addEventListener('hashchange', applyRouteViewportZoom);
+}
 

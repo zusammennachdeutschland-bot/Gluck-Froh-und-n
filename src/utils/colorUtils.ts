@@ -119,24 +119,46 @@ export function adjustColorBrightness(hexStr: string, percent: number): string {
   return rgbToHex(r * factor, g * factor, b * factor);
 }
 
-// Calculate perceived YIQ brightness to determine contrasting text color (#000000 or #ffffff)
-export function getContrastTextColor(hexStr: string): string {
+// WCAG 2.x relative luminance (problem 39, 2026-12-14: the old YIQ>=150
+// threshold picked white text on 11 of the 18 accent presets below the
+// AA 4.5:1 ratio). Picking black-or-white by true contrast ratio always
+// reaches >= ~4.58:1, so every accent foreground passes AA.
+export function relativeLuminance(hexStr: string): number {
   const { r, g, b } = hexToRgb(hexStr);
-  const yiq = (r * 299 + g * 587 + b * 114) / 1000;
-  return yiq >= 150 ? '#000000' : '#ffffff';
+  const lin = (c: number) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
 }
 
-// Calculate readable text color for light mode backgrounds
+/** WCAG contrast ratio between two hex colours, 1..21. */
+export function contrastRatio(hexA: string, hexB: string): number {
+  const la = relativeLuminance(hexA);
+  const lb = relativeLuminance(hexB);
+  const [hi, lo] = la >= lb ? [la, lb] : [lb, la];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+// Contrasting text colour (#000000 or #ffffff) on an accent background:
+// whichever truly contrasts more (AA >= 4.5:1 for every colour).
+export function getContrastTextColor(hexStr: string): string {
+  return contrastRatio(hexStr, '#000000') >= contrastRatio(hexStr, '#ffffff')
+    ? '#000000'
+    : '#ffffff';
+}
+
+// Readable text colour on a light (white) background: keep the accent
+// hue, darken in steps until it reaches AA 4.5:1 against white.
 export function getReadableTextForLightMode(hexStr: string): string {
-  const { r, g, b } = hexToRgb(hexStr);
-  const yiq = (r * 299 + g * 587 + b * 114) / 1000;
-  if (yiq >= 220) {
-    return '#0f172a'; // White or near-white -> dark slate/charcoal for light background
+  if (contrastRatio(hexStr, '#ffffff') >= 4.5) return hexStr;
+  let { r, g, b } = hexToRgb(hexStr);
+  for (let i = 0; i < 40; i++) {
+    r *= 0.88; g *= 0.88; b *= 0.88;
+    const candidate = rgbToHex(r, g, b);
+    if (contrastRatio(candidate, '#ffffff') >= 4.5) return candidate;
   }
-  if (yiq >= 150) {
-    return adjustColorBrightness(hexStr, -35); // Darken bright colors for readable text on light surface
-  }
-  return hexStr;
+  return '#0f172a';
 }
 
 // Apply dynamic surface tokens for Tinted Light & Dark modes so surfaces always match the active accent
@@ -293,7 +315,9 @@ export function applyAccentToDocument(colorKeyOrHex: string) {
     primaryText = getReadableTextForLightMode(hex);
   }
 
-  const hoverHex = fg === '#000000' ? adjustColorBrightness(effectivePrimary, -15) : adjustColorBrightness(effectivePrimary, -12);
+  // Hover must move AWAY from the foreground colour or contrast drops
+  // below AA: lighten under black text, darken under white text.
+  const hoverHex = fg === '#000000' ? adjustColorBrightness(effectivePrimary, 12) : adjustColorBrightness(effectivePrimary, -12);
   const effRgb = hexToRgb(effectivePrimary);
 
   root.style.setProperty('--primary', effectivePrimary);

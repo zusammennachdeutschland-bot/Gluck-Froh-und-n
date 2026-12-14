@@ -974,9 +974,27 @@ export async function saveAuthoritativePublishedSet(
     const existingSnap = await transaction.get(docRef);
     if (existingSnap.exists) {
       const existingRaw = existingSnap.data() || {};
-      const existingOwner = String(existingRaw.createdByUid || '').trim();
-      if (existingRaw.deleted !== true && existingOwner && existingOwner !== verifiedOwnerUid) {
-        const err: any = new Error('Forbidden: Cannot overwrite a learning set owned by another teacher');
+      // Review 2026-12-14 #32: the owner check used to be skipped for
+      // deleted docs and for ownerless docs, so any signed-in teacher
+      // could take over another teacher's deleted set id (resurrecting
+      // it under their own uid) or claim a legacy ownerless set. The
+      // owner is now resolved from the doc or its payload and enforced
+      // regardless of the deleted flag; a doc with NO provable owner
+      // cannot be claimed through this route at all (it needs a manual
+      // console fix), while the rightful owner can still republish /
+      // resurrect their own deleted set.
+      let existingOwner = String(existingRaw.createdByUid || '').trim();
+      if (!existingOwner && typeof existingRaw.payloadJson === 'string') {
+        try {
+          existingOwner = String(JSON.parse(existingRaw.payloadJson)?.createdByUid || '').trim();
+        } catch {}
+      }
+      if (!existingOwner || existingOwner !== verifiedOwnerUid) {
+        const err: any = new Error(
+          existingOwner
+            ? 'Forbidden: Cannot overwrite a learning set owned by another teacher'
+            : 'Forbidden: Existing learning set has no provable owner and cannot be claimed'
+        );
         err.status = 403;
         throw err;
       }
@@ -2086,13 +2104,14 @@ export async function deleteAuthoritativeAssignmentCanonical(id: string, verifie
 
   // If the assignment existed without a shortId, synthesize a deterministic 8-char revocation key
   // so link revocation is always recorded in homework_short_links prior to deleting the assignment doc.
+  let syntheticShortId = '';
   if (snap.exists && shortIdsToRevoke.size === 0) {
     let hash = 2166136261;
     for (let i = 0; i < cleanId.length; i++) {
       hash ^= cleanId.charCodeAt(i);
       hash = Math.imul(hash, 16777619);
     }
-    const syntheticShortId = `Rv${(hash >>> 0).toString(36).toUpperCase().padStart(6, '0').slice(0, 6)}`;
+    syntheticShortId = `Rv${(hash >>> 0).toString(36).toUpperCase().padStart(6, '0').slice(0, 6)}`;
     shortIdsToRevoke.add(syntheticShortId);
   }
 
@@ -2110,19 +2129,47 @@ export async function deleteAuthoritativeAssignmentCanonical(id: string, verifie
   });
 
   // Step 1: Revoke ALL associated short links FIRST. Abort deletion if any revocation fails.
+  // Review 2026-12-14 #19: existing.shortId was trusted blindly — an
+  // assignment whose shortId field pointed at ANOTHER teacher's live
+  // short link overwrote (revoked) that link on deletion. Each revoke
+  // now runs in a transaction that re-reads the short-link doc and
+  // refuses to touch one owned by someone else or pointing at a
+  // different assignment. The synthetic Rv… key is the one exception:
+  // it is not a real link, so a collision there is skipped, not fatal.
   for (const sid of shortIdsToRevoke) {
     const shortRef = db.collection('homework_short_links').doc(sid);
-    await shortRef.set({
-      shortId: sid,
-      assignmentId: cleanId,
-      ownerUid: verifiedOwnerUid,
-      isActive: false,
-      deleted: true,
-      createdAt,
-      updatedAt: nowIso,
-      payloadJson: JSON.stringify(tombstoneMeta)
+    let revoked = false;
+    await db.runTransaction(async (transaction: any) => {
+      const shortSnap = await transaction.get(shortRef);
+      if (shortSnap.exists) {
+        const shortData = shortSnap.data() || {};
+        const shortOwner = String(shortData.ownerUid || '').trim();
+        const shortAssignmentId = String(shortData.assignmentId || '').trim();
+        const foreign =
+          (shortOwner && shortOwner !== verifiedOwnerUid) ||
+          (shortAssignmentId && shortAssignmentId !== cleanId);
+        if (foreign) {
+          if (sid === syntheticShortId) return;
+          const err: any = new Error(
+            'Forbidden: Short link referenced by this assignment belongs to another teacher account'
+          );
+          err.status = 403;
+          throw err;
+        }
+      }
+      transaction.set(shortRef, {
+        shortId: sid,
+        assignmentId: cleanId,
+        ownerUid: verifiedOwnerUid,
+        isActive: false,
+        deleted: true,
+        createdAt,
+        updatedAt: nowIso,
+        payloadJson: JSON.stringify(tombstoneMeta)
+      });
+      revoked = true;
     });
-    revokedShortIds.push(sid);
+    if (revoked) revokedShortIds.push(sid);
   }
 
   // Step 2: Only after short links are confirmed revoked, delete homework_assignments/{id}

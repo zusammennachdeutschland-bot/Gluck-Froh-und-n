@@ -163,12 +163,54 @@ export type GrainUpstreamFetchFn = (
     headers: Record<string, string>;
     body?: string;
     signal?: AbortSignal;
+    redirect?: 'manual';
   }
 ) => Promise<{
   status: number;
-  headers?: Record<string, string>;
+  headers?: Record<string, string> | { get: (k: string) => string | null };
+  body?: any;
   text: () => Promise<string>;
 }>;
+
+/**
+ * Review 2026-12-14 #33: upstream bodies were read with an unbounded
+ * response.text() — a hostile/broken upstream could stream gigabytes
+ * into the serverless instance. Read with a hard byte cap (streaming
+ * when the body supports it, length-checked fallback for test mocks).
+ * Returns null when the cap is exceeded. Shared with zoomServerProxy.
+ */
+export const UPSTREAM_BODY_MAX_BYTES = 5 * 1024 * 1024;
+export async function readBoundedUpstreamText(
+  response: any,
+  maxBytes: number = UPSTREAM_BODY_MAX_BYTES
+): Promise<string | null> {
+  const declared = Number(
+    typeof response?.headers?.get === 'function'
+      ? response.headers.get('content-length')
+      : response?.headers?.['content-length']
+  );
+  if (Number.isFinite(declared) && declared > maxBytes) return null;
+  const reader = response?.body?.getReader?.();
+  if (reader) {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch {}
+          return null;
+        }
+        chunks.push(value);
+      }
+    }
+    return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
+  }
+  const text = await response.text();
+  return Buffer.byteLength(String(text || ''), 'utf8') > maxBytes ? null : String(text || '');
+}
 
 let customUpstreamFetch: GrainUpstreamFetchFn | null = null;
 
@@ -1004,7 +1046,12 @@ async function executeUpstreamGrainRequest(options: {
         method: options.method,
         headers,
         body: options.bodyString,
-        signal: controller.signal
+        signal: controller.signal,
+        // Review 2026-12-14 #33: fetch follows redirects by default, so
+        // the 3xx check below was dead code and the Authorization
+        // header could be forwarded to a redirect target. Manual mode
+        // makes the refusal real.
+        redirect: 'manual'
       } as any);
 
       // Part 3 (FIX-2E): Reject 3xx redirects immediately without following
@@ -1018,8 +1065,17 @@ async function executeUpstreamGrainRequest(options: {
         };
       }
 
-      const bodyText = await response.text();
-      const retryAfter = typeof response.headers?.get === 'function' ? response.headers.get('retry-after') || undefined : undefined;
+      const bodyText = await readBoundedUpstreamText(response);
+      if (bodyText === null) {
+        return {
+          httpStatus: 502,
+          bodyText: JSON.stringify({
+            error: 'Upstream response exceeded the maximum allowed size.',
+            code: 'UPSTREAM_BODY_TOO_LARGE'
+          })
+        };
+      }
+      const retryAfter = typeof (response.headers as any)?.get === 'function' ? (response.headers as any).get('retry-after') || undefined : undefined;
 
       if ((response.status === 502 || response.status === 503 || response.status === 504) && attempt < maxAttempts) {
         continue;

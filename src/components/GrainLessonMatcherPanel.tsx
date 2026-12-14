@@ -30,6 +30,7 @@ import {
   detectGrainTwoPartRecordingPairs
 } from '../services/grainService';
 import { storage } from '../services/storageService';
+import { findPairedGrainRecording } from './GrainTitlePicker';
 import { detectMeetingLinkPlatform } from '../utils/groupPlatformUtils';
 
 interface GrainLessonMatcherPanelProps {
@@ -423,6 +424,9 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
         lesson: selectedLesson,
         students,
         includeTranscriptAnalysis: true,
+        // Review 2026-12-14: include the other part of a two-part lesson
+        // (identifier-backed pairing only), same as the report picker.
+        pairedRecording: findPairedGrainRecording(recordings, rec, selectedLesson) || null,
         // The panel's draft feeds the Lernstudio set only — it never
         // composes a lecture summary (that lives in the report card),
         // so no free AI call is spent here.

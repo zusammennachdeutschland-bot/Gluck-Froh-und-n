@@ -357,13 +357,50 @@ export const FinanceStudentPayments: React.FC = () => {
       // Determine if we need to apply starting session number offset
       const hasPaidPayments = activePayments.some(p => p.studentId === st.id && p.status === 'paid');
       const startSess = grp?.startingSessionNumber || 1;
-      const virtualOffset = !hasPaidPayments && startSess > 1 ? (startSess - 1) : 0;
+      // Review 2026-12-14: cap the virtual offset inside the cycle
+      // (same bound as calculateDuePaymentCycles) — a starting session
+      // beyond the cycle length must not invent a whole extra cycle.
+      const virtualOffset = !hasPaidPayments && startSess > 1 && cycleLength > 1
+        ? Math.min(startSess - 1, cycleLength - 1)
+        : 0;
 
       // S8-59 (eighth review): prepaid credit covers only lessons
       // dated on/after its purchase (applyAdvanceCreditCoverage, the
       // due-cycle H7/N11 rule) — never slice the oldest lessons off
       // regardless of date, which swallowed pre-purchase lessons.
       const billableLessons = applyAdvanceCreditCoverage(st.id, activePayments, activeLessons, stCompletedLessons);
+
+      // Review 2026-12-14 (#2 mirror): a virtual slot may borrow a real
+      // lesson's DATE only, from a bounded donor — completed, attended,
+      // non-exempt, in this student's scope, not pre-join, not already
+      // billable/billed here, and dated inside this cycle's window
+      // (on/before the latest billable lesson; first-cycle virtual slots
+      // strictly before the first real lesson). The old unbounded match
+      // let a scheduled/cancelled/absent or next-cycle lesson lend its
+      // date to this cycle.
+      const billableLessonIds = new Set(billableLessons.map(l => l.id));
+      const latestBillableIso = normalizeDateToISO(billableLessons[billableLessons.length - 1]?.date || '') || '';
+      const earliestBillableIso = normalizeDateToISO(billableLessons[0]?.date || '') || null;
+      const findVirtualSlotDate = (sessionNum: number, beforeIso: string | null): string | null => {
+        const matched = activeLessons.find(l => {
+          if (!l || (l as any).deleted || l.status !== 'completed') return false;
+          if (l.sessionNumber !== sessionNum) return false;
+          const inScope = grp?.id || st.groupId
+            ? l.groupId === (grp?.id || st.groupId)
+            : (!l.groupId && l.studentId === st.id);
+          if (!inScope) return false;
+          if (billableLessonIds.has(l.id) || billedIds.has(l.id)) return false;
+          if (l.paymentStatus === 'exempted') return false;
+          const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
+          if (att === 'absent') return false;
+          if (isLessonBeforeStudentJoinedGroup(l, st, grp?.id)) return false;
+          const lessonIso = normalizeDateToISO(l.date || '') || '';
+          if (!lessonIso || (latestBillableIso && lessonIso > latestBillableIso)) return false;
+          if (beforeIso && lessonIso >= beforeIso) return false;
+          return true;
+        });
+        return matched?.date || null;
+      };
 
       const totalCompletedCount = billableLessons.length + virtualOffset;
       const maxCompletedSessionNum = Math.max(0, ...billableLessons.map(l => l.sessionNumber || 0));
@@ -374,14 +411,9 @@ export const FinanceStudentPayments: React.FC = () => {
       if (totalCompletedCount > 0 && !isCycleFinished) {
         const lessonDates: string[] = [];
         for (let i = 1; i <= virtualOffset; i++) {
-          const matched = activeLessons.find(l =>
-            ((st.groupId && l.groupId === st.groupId) || (l.studentId && l.studentId === st.id)) &&
-            l.sessionNumber === i &&
-            // X-P1-5: a pre-join lesson must not lend its date to this cycle
-            !isLessonBeforeStudentJoinedGroup(l, st, grp?.id)
-          );
-          lessonDates.push(matched 
-            ? `${formatDateDisplay(matched.date)} (Session ${i}/${cycleLength})`
+          const donorDate = findVirtualSlotDate(i, earliestBillableIso);
+          lessonDates.push(donorDate
+            ? `${formatDateDisplay(donorDate)} (Session ${i}/${cycleLength})`
             : `حصة سابقة (Session ${i}/${cycleLength})`
           );
         }
@@ -398,14 +430,9 @@ export const FinanceStudentPayments: React.FC = () => {
           });
           for (let i = 1; i <= maxCompletedSessionNum; i++) {
             if (!existingNums.has(i)) {
-              const matched = activeLessons.find(l =>
-                ((st.groupId && l.groupId === st.groupId) || (l.studentId && l.studentId === st.id)) &&
-                l.sessionNumber === i &&
-                // X-P1-5: a pre-join lesson must not lend its date to this cycle
-                !isLessonBeforeStudentJoinedGroup(l, st, grp?.id)
-              );
-              lessonDates.push(matched 
-                ? `${formatDateDisplay(matched.date)} (Session ${i}/${cycleLength})`
+              const donorDate = findVirtualSlotDate(i, null);
+              lessonDates.push(donorDate
+                ? `${formatDateDisplay(donorDate)} (Session ${i}/${cycleLength})`
                 : `حصة سابقة (Session ${i}/${cycleLength})`
               );
             }

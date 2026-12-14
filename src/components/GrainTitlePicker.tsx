@@ -63,6 +63,33 @@ export function findTrustedGrainRecordingForLesson(
   });
 }
 
+/**
+ * The other part of a two-part lesson for the matched recording, when it
+ * is identifier-backed: an explicit pairedRecordingId link (either
+ * direction), or another recording confirmed/strong-matched to the SAME
+ * lesson. Never a bare date/time guess.
+ */
+export function findPairedGrainRecording(
+  recs: GrainDiscoveredRecording[],
+  matched: GrainDiscoveredRecording,
+  lesson: Pick<Lesson, 'id'>
+): GrainDiscoveredRecording | undefined {
+  return recs.find(
+    (r) =>
+      r.id !== matched.id &&
+      (r.id === matched.pairedRecordingId ||
+        r.pairedRecordingId === matched.id ||
+        ((r.confirmedLessonId === lesson.id ||
+          (r.suggestedLessonId === lesson.id &&
+            (r.matchStatus === 'automatically_matched' || r.matchStatus === 'strong_match'))) &&
+          // Only pair when the two are actually different parts (or one
+          // part is unknown) — two part-1 duplicates are not a pair.
+          (!r.detectedPartSlot ||
+            !matched.detectedPartSlot ||
+            r.detectedPartSlot !== matched.detectedPartSlot)))
+  );
+}
+
 interface GrainTitlePickerProps {
   selectedLesson: Lesson;
   lessons: Lesson[];
@@ -317,10 +344,12 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         );
         const part2Pending =
           !part2Known && (selectedLesson.durationMinutes || 0) > 45;
+        const paired = findPairedGrainRecording(recs, matched, selectedLesson);
         const res = await generateEducationalDraftForRecording(matched, {
           lesson: selectedLesson,
           students,
           includeTranscriptAnalysis: true,
+          pairedRecording: paired || null,
           // The teacher's evaluations as they stand right now (usually
           // none on a fresh report).
           studentEvaluations: evaluationsRef.current
@@ -358,7 +387,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
           return 'draft-not-ready';
         }
         setStatus('ready');
-        return part2Pending ? 'part2-pending' : 'found';
+        return part2Pending || res.pairedMaterialReady === false ? 'part2-pending' : 'found';
       } catch (err: any) {
         if (!cancelled) {
           setErrorMessage(
@@ -426,15 +455,46 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   // no long summary text, no homework line, homework field untouched.
   // Nothing is ever applied without a tap.
   const composed = draft?.composedSummary ?? null;
-  const composedKey = composed && draft ? `${draft.recordingId}:${draft.generatedAt}` : null;
   const titleOptions = draft?.lectureTitleOptionsDe ?? [];
   const homeworkOptions = draft?.lectureHomeworkOptionsAr ?? [];
-  // A fresh draft (new recording/summary) starts with empty selections.
-  if (selectionDraftKeyRef.current !== composedKey) {
+  // Keyed by recording + the OPTIONS THEMSELVES, not generatedAt: the
+  // draft regenerates on every retry (part-2 pending, summary retry),
+  // and a fresh generatedAt used to clear the teacher's selections in
+  // the UI while the report field kept the combined text — UI and
+  // report disagreed. Same options => selections survive regeneration.
+  const composedKey =
+    composed && draft
+      ? `${draft.recordingId}::${titleOptions.join('\u0001')}::${homeworkOptions.join('\u0001')}`
+      : null;
+  // When the options genuinely change (e.g. part 2 landed), keep the
+  // selections that still exist and re-apply the combined remainder to
+  // the report so UI and report can never disagree. Only syncs when a
+  // previously selected option disappeared — a first draft or an
+  // unchanged option list never touches the report field.
+  useEffect(() => {
+    if (selectionDraftKeyRef.current === composedKey) return;
+    const hadPreviousDraft = selectionDraftKeyRef.current !== null;
     selectionDraftKeyRef.current = composedKey;
-    if (selectedTitles.length > 0) setSelectedTitles([]);
-    if (selectedHomework.length > 0) setSelectedHomework([]);
-  }
+    if (!composedKey) {
+      // No draft (lesson changed / still loading): selections belong to
+      // the old draft — clear them locally, report field untouched.
+      if (selectedTitles.length > 0) setSelectedTitles([]);
+      if (selectedHomework.length > 0) setSelectedHomework([]);
+      return;
+    }
+    if (!hadPreviousDraft) return;
+    const keptTitles = selectedTitles.filter((t) => titleOptions.includes(t));
+    const keptHomework = selectedHomework.filter((h) => homeworkOptions.includes(h));
+    if (keptTitles.length !== selectedTitles.length) {
+      setSelectedTitles(keptTitles);
+      onApplyLectureTitle?.(combineLectureTitleSelection(titleOptions, keptTitles));
+    }
+    if (keptHomework.length !== selectedHomework.length) {
+      setSelectedHomework(keptHomework);
+      onApplyLectureHomework?.(combineLectureHomeworkSelection(homeworkOptions, keptHomework));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [composedKey]);
   const handleToggleLectureTitle = (title: string) => {
     if (!composedKey || !onApplyLectureTitle) return;
     const next = selectedTitles.includes(title)
@@ -550,7 +610,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
                     type="button"
                     onClick={() => handleToggleLectureTitle(title)}
                     aria-pressed={applied}
-                    className={`w-full px-2.5 py-1.5 rounded-lg border text-text-main text-[11px] font-bold transition-all cursor-pointer flex items-center justify-start gap-1.5 text-left ${applied ? 'bg-emerald-500/15 border-emerald-500' : 'bg-surface hover:bg-surface-hover border-emerald-500/40'}`}
+                    className={`w-full min-h-[44px] px-2.5 py-1.5 rounded-lg border text-text-main text-[11px] font-bold transition-all cursor-pointer flex items-center justify-start gap-1.5 text-left ${applied ? 'bg-emerald-500/15 border-emerald-500' : 'bg-surface hover:bg-surface-hover border-emerald-500/40'}`}
                   >
                     {applied ? (
                       <Check className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
@@ -582,7 +642,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
                       type="button"
                       onClick={() => handleToggleLectureHomework(homework)}
                         aria-pressed={applied}
-                    className={`w-full px-2.5 py-1.5 rounded-lg border text-text-main text-[11px] font-bold transition-all cursor-pointer flex items-center justify-start gap-1.5 text-left ${applied ? 'bg-emerald-500/15 border-emerald-500' : 'bg-surface hover:bg-surface-hover border-emerald-500/40'}`}
+                    className={`w-full min-h-[44px] px-2.5 py-1.5 rounded-lg border text-text-main text-[11px] font-bold transition-all cursor-pointer flex items-center justify-start gap-1.5 text-left ${applied ? 'bg-emerald-500/15 border-emerald-500' : 'bg-surface hover:bg-surface-hover border-emerald-500/40'}`}
                     >
                       {applied ? (
                         <Check className="w-3.5 h-3.5 shrink-0 text-emerald-600" />

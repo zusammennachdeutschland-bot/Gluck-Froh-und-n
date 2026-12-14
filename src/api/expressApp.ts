@@ -3340,11 +3340,36 @@ async function gradeServerHomeworkResponses(
   // bounds fabricated distinct ids without truncating legitimate quizzes
   // whose stored questionCount is stale.
   const seenQuestionIds = new Set<string>();
+  const seenAnonymousIdentities = new Set<string>();
   const dedupedResponses = (Array.isArray(responses) ? responses : []).filter((r: any) => {
-    const qid = r && typeof r === 'object' ? String(r.questionId || '').trim() : '';
-    if (!qid) return true;
-    if (seenQuestionIds.has(qid)) return false;
-    seenQuestionIds.add(qid);
+    if (!r || typeof r !== 'object') return true;
+    const qid = String(r.questionId || '').trim();
+    if (qid) {
+      if (seenQuestionIds.has(qid)) return false;
+      seenQuestionIds.add(qid);
+      return true;
+    }
+    // Review 2026-12-14 #7: a response WITHOUT a questionId used to skip
+    // dedup entirely, so repeating one known-correct (or client-claimed)
+    // answer N times scored N/N. Anonymous responses now dedup on the
+    // identity grading itself uses: exercise/item/verb + question type +
+    // expected field + missing-letter slot + verb subject/sentence.
+    // Distinct stages of the same item (different type) still count.
+    const identity = [
+      String(r.exerciseId || r.itemId || r.verbId || r.id || '').trim(),
+      String(r.germanWord || r.infinitive || '').trim().toLowerCase(),
+      String(r.questionType || r.type || r.mode || '').trim().toLowerCase(),
+      String(r.expectedField || '').trim(),
+      Number.isInteger(r.missingIndex) ? String(r.missingIndex) : '',
+      Array.isArray(r.missingIndices) ? r.missingIndices.join(',') : '',
+      String(r.subject || '').trim().toLowerCase(),
+      String(r.sentence || '').trim().toLowerCase()
+    ].join(':');
+    // No identity at all: nothing to dedup on, but also nothing the
+    // server can verify — requireKnownQuestion rejects these below.
+    if (!identity.replace(/:/g, '')) return true;
+    if (seenAnonymousIdentities.has(identity)) return false;
+    seenAnonymousIdentities.add(identity);
     return true;
   });
   const stageCount = Array.isArray(targetHw?.questionTypes) && targetHw.questionTypes.length > 0
@@ -3491,6 +3516,28 @@ async function gradeServerHomeworkResponses(
           verifiedResponses: []
         };
       }
+      if (type === 'syllables') {
+        // Review 2026-12-14 #7: syllables ARE server-verifiable — the
+        // player records the assembled word (germanWord on success, the
+        // attempted tiles joined on failure). Re-grade against the set
+        // item instead of keeping the client's isCorrect.
+        const german = String(itemMatch.german || '').trim();
+        const wordOnly = german.replace(/^(der|die|das)\s+/i, '').trim();
+        const syllableJoin = Array.isArray(itemMatch.syllables)
+          ? itemMatch.syllables.map(String).join('')
+          : '';
+        const accepted = [german, wordOnly, syllableJoin]
+          .filter(Boolean)
+          .map((v) => v.trim().toLowerCase());
+        const cleanedR = {
+          ...r,
+          isCorrect: accepted.includes(studentAns.trim().toLowerCase()),
+          serverVerified: true
+        };
+        delete cleanedR.pendingServerGrading;
+        verifiedResponses.push(cleanedR);
+        continue;
+      }
       if (type.includes('missing') || r.expectedField === 'missingLetterWord') {
         const missing = deriveMissingLetterAcceptedAnswers(itemMatch, r, type || 'missing_letter');
         if (missing.verifiable) {
@@ -3515,20 +3562,27 @@ async function gradeServerHomeworkResponses(
         continue;
       }
       // Item resolved but the question type is not verifiable from set data
-      // (true_false, syllables): fall through to the unverified path below.
+      // (true_false: the shown pairing's truth value is not in the
+      // response): fall through to the unverified path below.
       }
     }
 
     if (options?.requireKnownQuestion) {
       // Inherently unverifiable question types have no server-side answer key
-      // (true_false / syllables cannot be derived from set data), and neither
-      // does a matched grammar exercise without a correctAnswer. Rejecting
-      // those would break legitimate homework that contains them, so they keep
-      // the client's value flagged serverVerified: false below. Everything
-      // else must resolve against the assignment snapshot.
-      const unverifiableType = type === 'true_false' || type === 'syllables' || type.includes('missing');
+      // (true_false cannot be derived from set data; syllables now can and
+      // are re-graded above), and neither does a matched grammar exercise
+      // without a correctAnswer. Rejecting those would break legitimate
+      // homework that contains them, so they keep the client's value flagged
+      // serverVerified: false below — bounded by the per-type unverified cap
+      // after the loop. Everything else must resolve against the snapshot.
+      const unverifiableType = type === 'true_false' || type.includes('missing');
       const matchedExerciseWithoutKey = Boolean(matchedExercise);
-      if (!unverifiableType && !matchedExerciseWithoutKey) {
+      // An unverifiable claim must still name a real item/exercise from
+      // the snapshot — a fabricated itemId/germanWord cannot mint
+      // client-claimed correct answers (review 2026-12-14 #7).
+      const unverifiableResolved =
+        unverifiableType && (Boolean(itemMatch) || matchedExerciseWithoutKey || serverItems.length === 0);
+      if (!unverifiableResolved && !matchedExerciseWithoutKey) {
         return {
           valid: false,
           status: 400,
@@ -3538,13 +3592,54 @@ async function gradeServerHomeworkResponses(
       }
     }
     // RESIDUAL GAP (P0-2, documented): responses the server cannot resolve
-    // against the assignment snapshot (no itemId and no matching german word,
-    // or a true_false/syllables question, or a grammar exercise without an
-    // answer key) still carry the client's isCorrect, marked
-    // serverVerified: false so the teacher-facing data can tell them apart.
-    // requireKnownQuestion (used by the submit routes) rejects every other
-    // unresolvable response instead of trusting it.
+    // against the assignment snapshot (a true_false question, a legacy
+    // missing-letter checkpoint, or a grammar exercise without an answer
+    // key) still carry the client's isCorrect, marked serverVerified: false
+    // so the teacher-facing data can tell them apart. requireKnownQuestion
+    // (used by the submit routes) rejects every other unresolvable response
+    // instead of trusting it, and the cap below bounds how many claimed
+    // correct answers can count.
     verifiedResponses.push({ ...r, serverVerified: false });
+  }
+
+  // Review 2026-12-14 #7: bound client-claimed (serverVerified:false)
+  // correct answers to the share that question type can legitimately
+  // occupy — questionTypeCounts when the assignment carries it, else an
+  // even stage share of the assignment total (a type the assignment does
+  // not list at all gets zero). Excess claims keep the client's value in
+  // clientIsCorrect for the teacher view but no longer count as correct,
+  // so claiming every answer true_false/missing can never reach 100%.
+  const assignmentTotal = Math.max(
+    Math.floor(Number(targetHw?.targetQuestionCount) || 0),
+    Math.floor(Number(targetHw?.questionCount) || 0)
+  );
+  const listedTypes = Array.isArray(targetHw?.questionTypes)
+    ? targetHw.questionTypes.map((t: any) => String(t).trim().toLowerCase()).filter(Boolean)
+    : [];
+  const unverifiedCorrectByType = new Map<string, number>();
+  for (const r of verifiedResponses) {
+    if (!r || typeof r !== 'object' || r.serverVerified !== false || !r.isCorrect) continue;
+    const type = String(r.questionType || r.type || r.mode || '').trim().toLowerCase() || 'unknown';
+    const declaredCount = Number(targetHw?.questionTypeCounts?.[type]);
+    let cap: number;
+    if (Number.isFinite(declaredCount) && declaredCount >= 0 && targetHw?.questionTypeCounts?.[type] !== undefined) {
+      cap = Math.floor(declaredCount);
+    } else if (listedTypes.length > 0 && !listedTypes.includes(type)) {
+      // Grammar exercises without a key are not a listed stage type; cap
+      // them at the exercise count instead of zero.
+      cap = type === 'grammar_exercise' || r.exerciseId ? allExercises.length : 0;
+    } else if (assignmentTotal > 0) {
+      cap = Math.ceil(assignmentTotal / Math.max(1, stageCount));
+    } else {
+      cap = Math.max(serverItems.length, allExercises.length, 1);
+    }
+    const used = unverifiedCorrectByType.get(type) || 0;
+    if (used >= cap) {
+      r.clientIsCorrect = true;
+      r.isCorrect = false;
+    } else {
+      unverifiedCorrectByType.set(type, used + 1);
+    }
   }
 
   return { valid: true, verifiedResponses };
@@ -3604,7 +3699,12 @@ app.post('/api/homework/check-answer', async (req, res) => {
   // per-question bucket (3 checks per question per hour, G4) does the real
   // work: an enumerator stalls on the first questions instead of walking
   // the whole key. Both caps are enforced before grading.
-  const linkBucketKey = `${providedShortId || assignmentId || targetHw.id}:${getHomeworkClientIp(req)}`;
+  // Review 2026-12-14 #18: key BOTH buckets on the SERVER-resolved
+  // assignment id, never on client-supplied identifiers. The old key used
+  // providedShortId first, so rotating a fake shortId (with the real
+  // assignmentId) minted a fresh bucket per probe; alternating
+  // shortId/assignmentId addressing did the same.
+  const linkBucketKey = `${String(targetHw.id || assignmentId || providedShortId)}:${getHomeworkClientIp(req)}`;
   const oracleCheck = checkCheckAnswerAttemptCap(linkBucketKey);
   if (!oracleCheck.allowed) {
     res.setHeader('Retry-After', String(oracleCheck.retryAfterSeconds || 3600));
@@ -3616,16 +3716,60 @@ app.post('/api/homework/check-answer', async (req, res) => {
   // S8-115: key the per-question cap on the identity grading actually uses
   // (exerciseId/itemId), not the client-chosen questionId — rotating
   // questionId with a fixed itemId must not mint fresh probe buckets.
-  const probeQuestionKey = [
-    String(body.exerciseId || body.itemId || body.questionId || '').trim(),
-    String(body.questionType || body.type || '').trim(),
-    String(body.expectedField || '').trim(),
-    body.missingIndex !== undefined ? String(body.missingIndex) : '',
-    Array.isArray(body.missingIndices) ? body.missingIndices.join(',') : ''
+  // Review 2026-12-14 #18: canonicalize every client-controlled part, or
+  // rotating aliases mints fresh buckets for the SAME answer key:
+  //  - exercise ids accept gram_<id> / gram_<id>_<suffix> aliases in
+  //    grading, so strip that prefix/suffix here;
+  //  - questionType/expectedField have many synonym spellings that all
+  //    derive the same expected answer (german/vocab/translation/...),
+  //    so collapse them to the answer-field category grading derives;
+  //  - missingIndex only distinguishes a probe for missing-letter
+  //    questions, so it is dropped for every other category.
+  // Grading matches an exercise by ANY of exerciseId/itemId/questionId,
+  // so bucket on EVERY id present: rotating a fake exerciseId while the
+  // real itemId stays fixed still drains the itemId bucket.
+  const canonicalProbeIds = Array.from(
+    new Set(
+      [body.exerciseId, body.itemId, body.verbId, body.infinitive, body.questionId]
+        .map((v: any) => String(v || '').trim())
+        .filter(Boolean)
+        .map((raw) =>
+          raw.replace(/^gram_/, '').replace(/_\d+$/, (suffix) =>
+            raw.startsWith('gram_') ? '' : suffix
+          )
+        )
+    )
+  );
+  const probeType = String(body.questionType || body.type || '').trim().toLowerCase();
+  const probeField = String(body.expectedField || '').trim();
+  const probeCategory =
+    probeType.includes('article') || probeType.includes('der_die_das') || probeType === 'article_quiz' || probeField === 'article'
+      ? 'article'
+      : probeType.includes('missing') || probeField === 'missingLetterWord'
+        ? 'missing'
+        : probeType.includes('sentence') || probeType.includes('order') || probeField === 'exampleSentenceGerman'
+          ? 'sentence'
+          : probeType === 'mc_de_ar' || probeType.includes('arabic') || probeField === 'arabic'
+            ? 'arabic'
+            : probeType === 'listen_choose'
+              ? 'listen'
+              : probeType === 'syllables'
+                ? 'syllables'
+                : probeType === 'true_false'
+                  ? 'true_false'
+                  : 'german';
+  const probeKeySuffix = [
+    probeCategory,
+    probeCategory === 'missing' && body.missingIndex !== undefined ? String(body.missingIndex) : '',
+    probeCategory === 'missing' && Array.isArray(body.missingIndices) ? body.missingIndices.join(',') : '',
+    // Verb probes are distinguished by subject/sentence, not by type
+    // spelling (verb_conjugation vs verb_sentence share the key space).
+    String(body.subject || '').trim().toLowerCase(),
+    String(body.sentence || '').trim().toLowerCase()
   ].join(':');
-  if (probeQuestionKey) {
+  for (const probeId of canonicalProbeIds.length > 0 ? canonicalProbeIds : ['']) {
     const perQuestionCheck = checkCheckAnswerPerQuestionCap(
-      `${linkBucketKey}:${probeQuestionKey}`
+      `${linkBucketKey}:${probeId}:${probeKeySuffix}`
     );
     if (!perQuestionCheck.allowed) {
       res.setHeader('Retry-After', String(perQuestionCheck.retryAfterSeconds || 3600));

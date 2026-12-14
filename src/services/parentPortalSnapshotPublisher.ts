@@ -74,6 +74,7 @@ import {
 } from '../utils/scheduleUtils';
 import { isLessonEffectivelyPaidForStudent, resolveLessonCycleNumber, getLessonSessionNumber, resolveTaughtTodayTopic, isLessonTopicLeakedFromTeacherNotes } from '../utils/lessonUtils';
 import { calculateDuePaymentCycles, expandPaidLessonIdsToCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
+import { formatTime, normalizeDateToISO, parseTime } from '../utils/timeUtils';
 import { publishParentPortalSnapshot } from '../shared/parentPortalService';
 import { recordFirestoreRead } from '../shared/firestoreReadFreshness';
 import type { CertificateRecord, Group, GroupWeeklySession, Lesson, PaymentRecord, Student } from '../types';
@@ -140,13 +141,20 @@ function nextDateForWeekday(dayKey: string, time: string, now: Date): string {
   const todayNum = now.getDay();
   let diff = num - todayNum;
   if (diff < 0) diff += 7;
-  if (diff === 0 && time <= todayTimeStr(now)) diff += 7;
+  // Review 2026-12-14 (#29): compare parsed minutes, not raw strings —
+  // a 12-hour slot time ("3:00 PM") lexically sorts before "09:00" and
+  // would push today's still-upcoming lesson a week out.
+  if (diff === 0 && parseTime(time) <= now.getHours() * 60 + now.getMinutes()) diff += 7;
   const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diff);
   return toLocalDateStr(d);
 }
 
 function lessonKey(l: Lesson): string {
-  return `${l.date || ''}T${l.time || '00:00'}`;
+  // #29: canonical ISO date + zero-padded 24-hour time, so lexical
+  // ordering IS chronological ordering even for lessons stored with
+  // 12-hour times ("3:00 PM") or DD/MM/YYYY dates.
+  const date = normalizeDateToISO(l.date || '') || l.date || '';
+  return `${date}T${formatTime(parseTime(l.time || ''))}`;
 }
 
 /**
@@ -549,13 +557,14 @@ export function buildParentPortalSnapshotForStudent(
       groupWeeklySessions || []
     );
     const upcoming = (projected || [])
-      .filter(
-        (l) =>
-          isLessonForStudent(l, student) &&
-          l.status === 'scheduled' &&
-          l.date &&
-          (l.date > todayStr || (l.date === todayStr && (l.time || '00:00') >= nowTime))
-      )
+      .filter((l) => {
+        if (!isLessonForStudent(l, student) || l.status !== 'scheduled' || !l.date) return false;
+        // #29: normalized date + parsed minutes — a today lesson at
+        // "3:00 PM" is upcoming at 09:00, not already past.
+        const lessonDate = normalizeDateToISO(l.date) || l.date;
+        return lessonDate > todayStr
+          || (lessonDate === todayStr && parseTime(l.time || '') >= parseTime(nowTime));
+      })
       .sort((a, b) => (lessonKey(a) < lessonKey(b) ? -1 : lessonKey(a) > lessonKey(b) ? 1 : 0));
     upcomingList = upcoming as Lesson[];
     firstUpcoming = (upcoming[0] as Lesson) || null;

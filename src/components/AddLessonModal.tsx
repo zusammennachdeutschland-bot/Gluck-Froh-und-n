@@ -415,7 +415,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
                 type="url"
                 value={recordingLink}
                 onChange={(e) => setRecordingLink(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-surface-hover hover:bg-slate-50 focus:bg-white border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
+                className="w-full px-2.5 py-1.5 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
                 placeholder="https://... (Grain, Zoom, Drive)"
                 dir="ltr"
               />
@@ -442,7 +442,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
                   type="url"
                   value={recordingLink2}
                   onChange={(e) => setRecordingLink2(e.target.value)}
-                  className="w-full px-2.5 py-1.5 bg-surface-hover hover:bg-slate-50 focus:bg-white border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
+                  className="w-full px-2.5 py-1.5 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
                   placeholder="https://... (Grain, Zoom, Drive - Part 2)"
                   dir="ltr"
                 />

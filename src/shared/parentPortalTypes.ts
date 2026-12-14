@@ -271,6 +271,11 @@ export interface ParentPortalSnapshotDoc {
   /** "What was taught" for recent lessons, newest first, max 5 (A5,
    * sixth-pass 2026-12-07). Entry [0] is the newest lesson (taught). */
   taughtHistory?: ParentPortalTaughtHistoryEntry[];
+  /** Review 2026-12-14: the portal token this snapshot belongs to,
+   * stamped at publish time (publishParentPortalSnapshotWithWrites) so
+   * firestore.rules can verify snapshot ownership against the token doc
+   * without a client-supplied claim. Optional: old snapshots lack it. */
+  portalToken?: string;
 }
 
 /** One homework row in the server-built parent DTO. */

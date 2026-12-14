@@ -344,12 +344,19 @@ export default function AppUpdateCard() {
       void handleCheck();
     }
   };
+  // Problem 17 (2026-12-14): idle/checking used to fall through to
+  // "محدث / up to date" before any check had run. Only a completed
+  // up-to-date check may claim that.
   const statusText =
     phase === 'update-available' && latest
       ? _t(`في نسخة جديدة (Build #${latest.versionCode})`, `New version (Build #${latest.versionCode})`, `Neue Version (Build #${latest.versionCode})`)
       : phase === 'error'
         ? _t('تعذّر الفحص', 'Check failed', 'Prüfung fehlgeschlagen')
-        : _t('محدث', 'up to date', 'aktuell');
+        : phase === 'up-to-date'
+          ? _t('محدث', 'up to date', 'aktuell')
+          : phase === 'checking' || phase === 'downloading'
+            ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…')
+            : _t('لم يتم الفحص بعد', 'Not checked yet', 'Noch nicht geprüft');
   // ONE online line only (Abdo 2026-12-12: "في 2 ليه… امسح اللي تحت"):
   // ready/downloading describe the incoming version, otherwise the
   // current one. The apply control lives here in About only.
@@ -358,13 +365,13 @@ export default function AppUpdateCard() {
       ? `${_t('النسخة الأونلاين', 'Online version', 'Online-Version')}: ${(otaPending?.version ?? otaDl.version)?.slice(0, 8) ?? '—'} · ${_t('جاهزة — دوس «طبّق الأونلاين»', 'ready — tap “Apply online update”', 'bereit — „Online-Update anwenden“ tippen')}${(otaPending?.sizeBytes ?? otaDl.sizeBytes) ? ` · ${formatDownloadSize((otaPending?.sizeBytes ?? otaDl.sizeBytes) as number)}` : ''}`
       : otaDl.phase === 'downloading'
         ? `${_t('بينزّل التحديث الأونلاين', 'Downloading the online update', 'Online-Update wird heruntergeladen')}${otaDl.version ? ` · ${otaDl.version.slice(0, 8)}` : ''}${otaDl.downloadedBytes !== null && otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.downloadedBytes)} / ${formatDownloadSize(otaDl.sizeBytes)}` : otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.sizeBytes)}` : ''}${otaDl.percent !== null ? ` · ${otaDl.percent}%` : ''}`
-        : `${_t('النسخة الأونلاين', 'Online version', 'Online-Version')}: ${otaDiag?.version ?? '—'} · ${otaDl.phase === 'error' ? _t('تعذّر فحص الأونلاين', 'online check failed', 'Online-Prüfung fehlgeschlagen') : otaDl.phase === 'wifi-wait' ? _t('مستني واي فاي', 'waiting for Wi-Fi', 'wartet auf WLAN') : _t('محدث', 'up to date', 'aktuell')}`;
+        : `${_t('النسخة الأونلاين', 'Online version', 'Online-Version')}: ${otaDiag?.version ?? '—'} · ${otaDl.phase === 'error' ? _t('تعذّر فحص الأونلاين', 'online check failed', 'Online-Prüfung fehlgeschlagen') : otaDl.phase === 'wifi-wait' ? _t('مستني واي فاي', 'waiting for Wi-Fi', 'wartet auf WLAN') : otaDl.phase === 'up-to-date' ? _t('محدث', 'up to date', 'aktuell') : otaDl.phase === 'checking' || otaChecking ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…') : _t('لم يتم الفحص بعد', 'Not checked yet', 'Noch nicht geprüft')}`;
 
   return (
     <div className="bg-surface-hover/40 border border-surface-border rounded-2xl p-4 space-y-3">
       <div>
         <p className="text-sm font-black text-text-main flex items-center gap-2" dir="auto">
-          <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${phase === 'error' ? 'bg-rose-500' : phase === 'update-available' ? 'bg-amber-500' : 'bg-emerald-500'}`} />
+          <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${phase === 'error' ? 'bg-rose-500' : phase === 'update-available' ? 'bg-amber-500' : phase === 'up-to-date' ? 'bg-emerald-500' : 'bg-surface-border'}`} />
           <span dir="ltr">APK · Build #{build}</span>
           <span className="text-text-muted font-bold">· {statusText}</span>
         </p>
@@ -398,7 +405,7 @@ export default function AppUpdateCard() {
             {downloadPercent !== null ? (
               <div className="h-full bg-primary rounded-full transition-all duration-300" style={{ width: `${downloadPercent}%` }} />
             ) : (
-              <div className="h-full w-full bg-primary/60 rounded-full animate-pulse" />
+              <div className="h-full w-full bg-primary/60 rounded-full animate-pulse motion-reduce:animate-none" />
             )}
           </div>
           <p className="text-[11px] font-medium text-text-muted" dir="auto">
@@ -483,7 +490,7 @@ export default function AppUpdateCard() {
           {...(otaDl.percent !== null ? { 'aria-valuenow': otaDl.percent, 'aria-valuemin': 0, 'aria-valuemax': 100 } : { 'aria-label': _t('جارٍ تنزيل التحديث الأونلاين', 'Downloading the online update', 'Online-Update wird heruntergeladen') })}>
           {otaDl.percent !== null
             ? <div className="h-full bg-primary rounded-full transition-all duration-300" style={{ width: `${otaDl.percent}%` }} />
-            : <div className="h-full w-full bg-primary/60 rounded-full animate-pulse" />}
+            : <div className="h-full w-full bg-primary/60 rounded-full animate-pulse motion-reduce:animate-none" />}
         </div>
       )}
 
@@ -492,9 +499,9 @@ export default function AppUpdateCard() {
           type="button"
           onClick={handleOtaCheck}
           disabled={otaChecking || otaApplying}
-          className="min-h-[52px] py-3 px-3 bg-primary hover:bg-primary-dark text-white rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+          className="min-h-[52px] py-3 px-3 bg-primary hover:bg-primary-hover text-primary-fg rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
         >
-          {otaChecking || otaApplying ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Zap className="w-4 h-4 shrink-0" />}
+          {otaChecking || otaApplying ? <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none shrink-0" /> : <Zap className="w-4 h-4 shrink-0" />}
           <span>{otaApplying ? _t('جارٍ التطبيق…', 'Applying…', 'Wird angewendet…') : otaChecking ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…') : (otaPending || otaDl.phase === 'ready') ? _t('طبّق الأونلاين', 'Apply online update', 'Online-Update anwenden') : 'Online-Update'}</span>
         </button>
         <button
@@ -503,7 +510,7 @@ export default function AppUpdateCard() {
           disabled={apkBusy}
           className="min-h-[52px] py-3 px-3 bg-surface-hover hover:bg-primary-soft text-text-main border border-surface-border rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
         >
-          {apkBusy ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Download className="w-4 h-4 shrink-0" />}
+          {apkBusy ? <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none shrink-0" /> : <Download className="w-4 h-4 shrink-0" />}
           <span>{apkLabel}</span>
         </button>
       </div>

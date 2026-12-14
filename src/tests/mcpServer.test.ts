@@ -1362,17 +1362,18 @@ async function runMcpServerTests() {
         assert.equal(stu1Snap.recordingsCount, 1);
         assert.equal(stu1Snap.hasTeacherNote, true);
         assert.equal(stu1Snap.payment.status, 'pending');
-        // (b) full: true restores note texts + recording links.
+        // (b) full: true restores note texts; recording links stay stripped
+        // in BOTH modes (review 2026-12-14 #35).
         const full = toolJson(await callTool('export_backup', { full: true }));
         assert.equal(full.mode, 'full');
         const fullRaw = JSON.stringify(full);
-        for (const present of ['NOTE-TEXT-JUDY', 'NOTE-TEXT-TAUGHT', 'NOTE-TEXT-HW1', 'NOTE-TEXT-ANSWER', 'https://example.com/rec1']) {
+        for (const present of ['NOTE-TEXT-JUDY', 'NOTE-TEXT-TAUGHT', 'NOTE-TEXT-HW1', 'NOTE-TEXT-ANSWER']) {
           assert.equal(fullRaw.includes(present), true, `full export must contain ${present}`);
         }
         const fullStu1 = full.data.snapshots.find((s: any) => s.studentId === 'stu_1');
         assert.equal(fullStu1.feedback.text, 'NOTE-TEXT-JUDY');
-        assert.equal(fullStu1.recordings.length, 1);
-        assert.equal(fullStu1.recordings[0].url, 'https://example.com/rec1');
+        assert.equal('recordings' in fullStu1, false, 'full export must not carry recording links');
+        assert.equal(fullRaw.includes('https://example.com/rec1'), false, 'full export must not contain recording urls');
         // (c) studentId filter: only stu_1's data (sets are shared content).
         const stu = toolJson(await callTool('export_backup', { studentId: 'stu_1' }));
         assert.equal(stu.mode, 'summary');

@@ -22,7 +22,7 @@ if (typeof (globalThis as any).localStorage === 'undefined') {
 
 import { encryptBackupData, decryptBackupData } from '../utils/backupEngine';
 import {
-  __resetPeerNetworkForTests, __setPeerConstructorForTests, peerNetwork
+  __resetPeerNetworkForTests, __setPeerConstructorForTests, peerNetwork, formatPairingPinId
 } from '../services/sync/peerNetwork';
 import {
   __resetPresenceRoomForTests, __setPresencePeerConstructorForTests, presenceRoom
@@ -261,8 +261,8 @@ async function main() {
     __setPeerConstructorForTests(FakePeer as any);
     FakePeer.behavior = (p) => {
       if (p.id.startsWith('glueck-dev-')) p.openNow();
-      else if (p.id === 'glueck-123456') p.emit('error', { type: 'unavailable-id', message: 'taken' });
-      // glueck-654321: never opens -> timeout
+      else if (p.id === formatPairingPinId('123456')) p.emit('error', { type: 'unavailable-id', message: 'taken' });
+      // derived id for 654321: never opens -> timeout
     };
     const host = await peerNetwork.startHost('me-device');
     assert.equal(host.brokerConnected, true);
@@ -294,7 +294,7 @@ async function main() {
     const status = await regeneratePairingPin(60000, ctx.ds);
     assert.equal(status.listening, true);
     assert.match(status.pin, /^\d{6}$/);
-    const openPinPeer = FakePeer.instances.find((p) => p.id === `glueck-${status.pin}`);
+    const openPinPeer = FakePeer.instances.find((p) => p.id === formatPairingPinId(status.pin));
     assert.ok(openPinPeer && openPinPeer.open, 'shown PIN must have an open listener');
     assert.equal(ctx.getState().pairingPin, status.pin);
     stopLocalServer();

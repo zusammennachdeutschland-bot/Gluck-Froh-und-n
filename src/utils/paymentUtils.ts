@@ -58,6 +58,71 @@ export const formatDateDisplay = (dateStr: string) => {
 };
 
 /**
+ * Review 2026-12-14 (#1): amount due for a FIRST cycle that starts
+ * mid-package (startingSessionNumber > 1, e.g. session 3 of 4). The
+ * sessions before the start are virtual — the student never took them
+ * in this cycle — so the cycle is prorated to the REAL lessons taken
+ * (3/4 + 4/4 = half the package), never the full package price.
+ * Returns null when there is no virtual offset (a normal full cycle).
+ * `actualLessonCount` is capped at the real slots in the first cycle
+ * (bundleSize - virtualOffset) so lessons from the NEXT cycle that
+ * happen to be completed already can never inflate the first cycle.
+ */
+export const computeProratedFirstCycleAmountDue = (
+  bundlePrice: number,
+  bundleSize: number,
+  virtualOffset: number,
+  actualLessonCount: number
+): number | null => {
+  const size = Math.floor(Number(bundleSize) || 0);
+  const offset = Math.floor(Number(virtualOffset) || 0);
+  // No recorded package price (0 = fee not set): never re-price a
+  // record to 0 — the caller keeps its existing amount.
+  if (!(Number(bundlePrice) > 0) || size <= 1 || offset <= 0 || offset >= size) return null;
+  const actual = Math.min(
+    Math.max(0, Math.floor(Number(actualLessonCount) || 0)),
+    size - offset
+  );
+  return Math.round(((Number(bundlePrice) || 0) / size) * actual);
+};
+
+/**
+ * Review 2026-12-14 (#30): the bundle size a Finance-created cycle
+ * record must carry. Records minted without bundleSize are invisible
+ * to expandPaidLessonIdsToCycles (bundleSize > 1 settles the whole
+ * cycle), so a paid cycle reappeared as due. Resolution order: an
+ * explicit bundleSize/cycleLength, the `Session n/m` denominator in
+ * the lesson-date labels (a prorated first cycle still labels 3/4,
+ * 4/4 — the denominator is the package size, not the lesson count),
+ * the caller's fallback (student/group pricing), the number of
+ * lesson-date labels, then the real lesson ids. Never below 1.
+ */
+export const resolveCycleBundleSize = (
+  input: {
+    bundleSize?: number | null;
+    cycleLength?: number | null;
+    lessonDates?: string[] | null;
+    lessonIds?: string[] | null;
+  },
+  fallback?: number | null
+): number => {
+  const explicit = Math.floor(Number(input?.bundleSize ?? input?.cycleLength) || 0);
+  if (explicit >= 1) return explicit;
+  let denominator = 0;
+  for (const label of input?.lessonDates || []) {
+    const m = typeof label === 'string' ? label.match(/Session\s+\d+\s*\/\s*(\d+)/i) : null;
+    if (m) denominator = Math.max(denominator, parseInt(m[1], 10) || 0);
+  }
+  if (denominator >= 1) return denominator;
+  const fb = Math.floor(Number(fallback) || 0);
+  if (fb >= 1) return fb;
+  const dateCount = (input?.lessonDates || []).filter(Boolean).length;
+  if (dateCount >= 1) return dateCount;
+  const idCount = (input?.lessonIds || []).filter(id => id && !String(id).startsWith('virtual_')).length;
+  return Math.max(1, idCount);
+};
+
+/**
  * Unique id for a newly created cycle payment record (2026-11-30 P1-4).
  * The old id `pay_paid_<studentId>_<Date.now()>` had NO random suffix, so
  * two fresh cycles for the same student created in the same millisecond
@@ -1126,7 +1191,9 @@ export const calculateDuePaymentCycles = (
     // Offset is applied ONLY for the first cycle if startingSessionNumber > 1, cycleLength > 1, and student has no paid payments
     const hasPaidPayments = activePayments.some(p => p.studentId === st.id && p.status === 'paid');
     const startSess = grp?.startingSessionNumber || 1;
-    const virtualOffset = !hasPaidPayments && startSess > 1 && cycleLength > 1 ? (startSess - 1) : 0;
+    const virtualOffset = !hasPaidPayments && startSess > 1 && cycleLength > 1
+      ? Math.min(startSess - 1, cycleLength - 1)
+      : 0;
 
     interface ProcessedLesson {
       id: string;
@@ -1136,23 +1203,54 @@ export const calculateDuePaymentCycles = (
 
     const processedLessons: ProcessedLesson[] = [];
     const latestLessonDate = billableCompletedLessons[billableCompletedLessons.length - 1]?.date || formatLocalDate();
+    const earliestBillableDate = billableCompletedLessons[0]?.date || latestLessonDate;
     const maxCompletedSessionNum = Math.max(0, ...billableCompletedLessons.map(l => l.sessionNumber || 0));
     const anchorSessionNum = maxCompletedSessionNum > 0 ? maxCompletedSessionNum : cycleLength;
-    
+
+    // Review 2026-12-14 (#2): a virtual slot may borrow a real lesson's
+    // DATE only — never its id, and never as a billable "actual" lesson.
+    // The old match had no status/date/cycle bound: a scheduled,
+    // cancelled or absent lesson, or next cycle's session with the same
+    // number, lent its id to this cycle, counted as actual (killing the
+    // first-cycle prorate), and duplicated the real lesson in the chunk.
+    // A date donor must be a completed, attended, non-exempt lesson in
+    // this student's scope, not pre-join, not already billable/paid in
+    // this computation, and dated inside this cycle's window
+    // (on/before the latest billable lesson; first-cycle virtual slots
+    // strictly before the first real lesson).
+    const billableLessonIds = new Set(billableCompletedLessons.map(l => l.id));
+    const findVirtualSlotDate = (sessionNum: number, beforeIso: string | null): string | null => {
+      const latestIso = normalizeDateToISO(latestLessonDate) || '';
+      const matched = (activeLessons || []).find(l => {
+        if (!l || l.deleted || l.status !== 'completed') return false;
+        if (l.sessionNumber !== sessionNum) return false;
+        const inScope = grp?.id || st.groupId
+          ? l.groupId === (grp?.id || st.groupId)
+          : (!l.groupId && l.studentId === st.id);
+        if (!inScope) return false;
+        if (billableLessonIds.has(l.id) || paidIds.has(l.id)) return false;
+        if (l.paymentStatus === 'exempted') return false;
+        const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
+        if (att === 'absent') return false;
+        // X-P1-5: a pre-join lesson must not lend its date to this cycle
+        if (isLessonBeforeStudentJoinedGroup(l, st, grp?.id || st.groupId)) return false;
+        const lessonIso = normalizeDateToISO(l.date || '') || '';
+        if (!lessonIso || (latestIso && lessonIso > latestIso)) return false;
+        if (beforeIso && lessonIso >= beforeIso) return false;
+        return true;
+      });
+      return matched?.date || null;
+    };
+
     // Add virtual lessons with estimated past dates
     for (let i = 1; i <= virtualOffset; i++) {
-      const matched = (activeLessons || []).find(l =>
-        ((st.groupId && l.groupId === st.groupId) || (l.studentId && l.studentId === st.id)) &&
-        l.sessionNumber === i &&
-        // X-P1-5: a pre-join lesson must not lend its date/id to this cycle
-        !isLessonBeforeStudentJoinedGroup(l, st, grp?.id || st.groupId)
-      );
-      const pastDate = matched?.date || calculateEstimatedPastDate(latestLessonDate, i, anchorSessionNum, grp?.scheduleDays, st.scheduleRecurrence || grp?.scheduleRecurrence);
+      const donorDate = findVirtualSlotDate(i, normalizeDateToISO(earliestBillableDate) || null);
+      const pastDate = donorDate || calculateEstimatedPastDate(latestLessonDate, i, anchorSessionNum, grp?.scheduleDays, st.scheduleRecurrence || grp?.scheduleRecurrence);
       const dLabel = `${formatDateDisplay(pastDate)} (Session ${i}/${cycleLength})`;
       processedLessons.push({
-        id: matched ? matched.id : `virtual_${st.id}_sess_${i}`,
+        id: `virtual_${st.id}_sess_${i}`,
         dateLabel: dLabel,
-        isVirtual: !matched
+        isVirtual: true
       });
     }
 
@@ -1179,18 +1277,16 @@ export const calculateDuePaymentCycles = (
       const cycleEnd = cycleStart + cycleLength - 1;
       for (let s = cycleStart; s <= cycleEnd; s++) {
         if (!existingSessionNums.has(s)) {
-          const matched = (activeLessons || []).find(l =>
-            ((st.groupId && l.groupId === st.groupId) || (l.studentId && l.studentId === st.id)) &&
-            l.sessionNumber === s &&
-            // X-P1-5: a pre-join lesson must not lend its date/id to this cycle
-            !isLessonBeforeStudentJoinedGroup(l, st, grp?.id || st.groupId)
-          );
-          const pastDate = matched?.date || calculateEstimatedPastDate(latestLessonDate, s, anchorSessionNum, grp?.scheduleDays, st.scheduleRecurrence || grp?.scheduleRecurrence);
+          // #2: same bounded date-only donor rule as the virtual slots
+          // above — a future/cancelled/absent/next-cycle lesson with
+          // this session number must not enter this cycle as actual.
+          const donorDate = findVirtualSlotDate(s, null);
+          const pastDate = donorDate || calculateEstimatedPastDate(latestLessonDate, s, anchorSessionNum, grp?.scheduleDays, st.scheduleRecurrence || grp?.scheduleRecurrence);
           const dLabel = `${formatDateDisplay(pastDate)} (Session ${s}/${cycleLength})`;
           processedLessons.push({
-            id: matched ? matched.id : `virtual_${st.id}_sess_${s}`,
+            id: `virtual_${st.id}_sess_${s}`,
             dateLabel: dLabel,
-            isVirtual: !matched
+            isVirtual: true
           });
         }
       }
@@ -1256,12 +1352,19 @@ export const calculateDuePaymentCycles = (
         // Only create a cycle if there is at least one actual lesson in it, OR if we need to align with linkedRec
         const actualCount = currentChunk.filter(cl => !cl.isVirtual).length;
         if (actualCount > 0 || (chunkIndex === 0 && linkedRec)) {
-          const pricePerSession = amountDue / cycleLength;
-          const grossAmountDue = (chunkIndex === 0 && virtualOffset > 0)
-            ? Math.round(pricePerSession * actualCount)
-            : amountDue;
+          const proratedGross = chunkIndex === 0
+            ? computeProratedFirstCycleAmountDue(amountDue, cycleLength, virtualOffset, actualCount)
+            : null;
+          const grossAmountDue = proratedGross !== null ? proratedGross : amountDue;
+          // #1: a linked record minted at the FULL package price for a
+          // prorated first cycle must not re-inflate the due amount —
+          // cap its net at the prorated gross (minus what was already
+          // paid/discounted). A record at/below the prorated gross
+          // (teacher-set custom amount) keeps its own net.
           const netAmountDue = linkedRec
-            ? getNetPaymentRecordBalance(linkedRec)
+            ? (proratedGross !== null && (Number(linkedRec.amountDue) || 0) > proratedGross
+              ? Math.max(0, Math.round((proratedGross - (Number(linkedRec.amountPaid) || 0) - (Number(linkedRec.discountAmount) || 0)) * 100) / 100)
+              : getNetPaymentRecordBalance(linkedRec))
             : grossAmountDue;
 
           if (netAmountDue > 0) {
@@ -1278,7 +1381,12 @@ export const calculateDuePaymentCycles = (
               discountAmount: linkedRec?.discountAmount || 0,
               lessonDates,
               lessonIds,
-              status: linkedRec ? 'not_yet' : 'due',
+              // Review 2026-12-14 (#11): a full chunk is a COMPLETE
+              // cycle — 'due' whether or not an open record backs it.
+              // The old linkedRec -> 'not_yet' made the monthly income
+              // forecast (due-only) drop every complete cycle that had
+              // a payment record.
+              status: 'due',
               parentPhone: resolveStudentWhatsAppContact(st).contact || '',
               existingPaymentRecordId: linkedRec?.id
             });
@@ -1314,7 +1422,9 @@ export const calculateDuePaymentCycles = (
             discountAmount: unpaidRec.discountAmount || 0,
             lessonDates,
             lessonIds: unpaidRec.lessonIds || [],
-            status: isExplicitlyDue ? 'due' : 'not_yet',
+            // #11: this branch only pushes an explicitly-due or
+            // full-cycle-completed record — both are 'due' (forecast).
+            status: 'due',
             parentPhone: resolveStudentWhatsAppContact(st).contact || '',
             existingPaymentRecordId: unpaidRec.id
           });
@@ -1418,7 +1528,9 @@ export const calculateDuePaymentCycles = (
         discountAmount: p.discountAmount || 0,
         lessonDates: sanitizedLessonDates,
         lessonIds: p.lessonIds || [],
-        status: 'not_yet',
+        // #11: only full-cycle / explicitly-due records reach this
+        // push (guard above) — 'due', so the forecast counts them.
+        status: 'due',
         parentPhone: st ? resolveStudentWhatsAppContact(st).contact : '',
         existingPaymentRecordId: p.id
       });
@@ -1519,7 +1631,9 @@ const parseCycleLessonDate = (label: string): Date | null => {
  * Sums DUE payment cycles from calculateDuePaymentCycles, grouped by the
  * month of each cycle's latest lesson date (the month the cycle completed).
  * Only cycles with status 'due' count: 'not_yet' cycles are incomplete, so
- * their money is not yet owed. A cycle whose lesson dates cannot be parsed
+ * their money is not yet owed (calculateDuePaymentCycles marks every
+ * complete cycle 'due', including ones backed by an open record — #11).
+ * A cycle whose lesson dates cannot be parsed
  * falls back to the current month — the money is due now, so it is expected
  * this month.
  *

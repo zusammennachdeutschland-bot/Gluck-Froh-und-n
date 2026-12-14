@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   GrammarContent,
   GrammarExample,
@@ -49,6 +49,60 @@ const EMPTY_CONJUGATION: VerbConjugationForms = {
   ihr: '',
   sie_Sie: ''
 };
+
+/**
+ * Editing the German word must not leave derived fields from the OLD
+ * word behind: article, missing-letter mask, syllables and verb
+ * conjugation/verbId all describe the previous word and would teach /
+ * test the wrong thing. On a german change they are regenerated or
+ * cleared (a known verb re-fills its conjugation from the library);
+ * explicit fields in the same update (auto-fill) still win.
+ */
+export function applySetItemGermanEdit(
+  item: LernstudioItem,
+  updates: Partial<LernstudioItem>
+): LernstudioItem {
+  if (updates.german === undefined || updates.german === item.german) {
+    return { ...item, ...updates };
+  }
+  const german = updates.german.trim();
+  const articleMatch = german.match(/^(der|die|das)\s+(.+)$/i);
+  const bareWord = (articleMatch ? articleMatch[2] : german).trim();
+  const isVerb = (updates.wordType || item.wordType) === 'verb' || Boolean(item.verbId);
+  const verbMatch = isVerb && bareWord ? getVerbByInfinitive(bareWord) : null;
+  const singleWord = bareWord && !/\s/.test(bareWord) ? bareWord : '';
+  const derived: Partial<LernstudioItem> = {
+    article: !isVerb && articleMatch
+      ? (articleMatch[1].toLowerCase() as 'der' | 'die' | 'das')
+      : undefined,
+    missingLetterWord:
+      singleWord.length >= 3
+        ? singleWord.slice(0, Math.floor(singleWord.length / 2)) +
+          '_' +
+          singleWord.slice(Math.floor(singleWord.length / 2) + 1)
+        : '',
+    // Syllables that no longer join back to the word are dropped;
+    // downstream derives a split from the word itself.
+    syllables:
+      item.syllables && item.syllables.join('') === bareWord ? item.syllables : undefined,
+    ...(isVerb
+      ? verbMatch
+        ? {
+            verbId: verbMatch.id,
+            conjugation: { ...verbMatch.praesens },
+            classifications: [...verbMatch.classifications],
+            separablePrefix: verbMatch.separablePrefix
+          }
+        : {
+            verbId: undefined,
+            conjugation: { ...EMPTY_CONJUGATION },
+            classifications: undefined,
+            separablePrefix: undefined
+          }
+      : {})
+  };
+  return { ...item, ...derived, ...updates };
+}
 
 export const LernstudioSetEditorModal: React.FC<Props> = ({
   isOpen,
@@ -124,6 +178,15 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
     setToEdit?.grammarContent?.exercises || []
   );
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const isRtl = language === 'ar';
@@ -143,7 +206,9 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
   };
 
   const handleUpdateItem = (index: number, updates: Partial<LernstudioItem>) => {
-    setItems((prev) => prev.map((item, idx) => (idx === index ? { ...item, ...updates } : item)));
+    setItems((prev) =>
+      prev.map((item, idx) => (idx === index ? applySetItemGermanEdit(item, updates) : item))
+    );
   };
 
   const handleUpdateConjugation = (index: number, slot: keyof VerbConjugationForms, value: string) => {
@@ -393,6 +458,9 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={setToEdit ? 'Edit Learning Set' : 'Create New Learning Set (Set)'}
       className="fixed inset-0 z-[110] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-hidden"
       dir={isRtl ? 'rtl' : 'ltr'}
     >
@@ -418,7 +486,8 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
+            aria-label="Close"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -1032,7 +1101,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                                   : {})
                               });
                             }}
-                            className="px-2 py-0.5 rounded-lg border border-surface-border bg-surface-hover text-[11px] font-bold text-text-main cursor-pointer"
+                            className="min-h-[44px] px-2 py-0.5 rounded-lg border border-surface-border bg-surface-hover text-[11px] font-bold text-text-main cursor-pointer"
                           >
                             <option value="noun">{isRtl ? 'اسم / مفردة' : 'Noun / Word'}</option>
                             <option value="verb">{isRtl ? 'فعل (Verb)' : 'Verb'}</option>
@@ -1042,7 +1111,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => handleAutoFillFromVerbLibrary(idx)}
-                            className="px-2 py-0.5 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary text-[10.5px] font-bold cursor-pointer inline-flex items-center gap-1"
+                            className="min-h-[44px] px-2 py-0.5 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary text-[10.5px] font-bold cursor-pointer inline-flex items-center gap-1"
                           >
                             <Wand2 className="w-3 h-3" />
                             <span>{isRtl ? 'ملء من مكتبة الأفعال' : 'Auto-fill Verb'}</span>
@@ -1052,7 +1121,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                           type="button"
                           onClick={() => handleRemoveItem(idx)}
                           disabled={setKind !== 'grammar' && setKind !== 'mixed' && items.length <= 1}
-                          className="p-1 text-text-muted hover:text-red-500 disabled:opacity-30 cursor-pointer"
+                          className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1 text-text-muted hover:text-red-500 disabled:opacity-30 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>

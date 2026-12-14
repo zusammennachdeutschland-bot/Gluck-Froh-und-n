@@ -7,6 +7,7 @@ import {
   isStrictLoopbackRequest,
   isTrustedPreviewSessionRequest,
   LEGACY_LOCAL_VAULT_UIDS,
+  readBoundedUpstreamText,
   resolveTeacherUid,
   VerifyFirebaseIdTokenFn
 } from './grainServerProxy.js';
@@ -46,10 +47,12 @@ export type ZoomUpstreamFetchFn = (
     headers: Record<string, string>;
     body?: string;
     signal?: AbortSignal;
+    redirect?: 'manual';
   }
 ) => Promise<{
   status: number;
   headers?: Record<string, string> | { get: (k: string) => string | null };
+  body?: any;
   text: () => Promise<string>;
 }>;
 
@@ -485,9 +488,31 @@ async function performZoomFetch(
     const fetcher: ZoomUpstreamFetchFn = customZoomUpstreamFetch || ((url, init) => fetch(url, init));
     const resp = await fetcher(url, {
       ...init,
-      signal: controller.signal
+      signal: controller.signal,
+      // Review 2026-12-14 #33: never follow redirects with the
+      // Authorization header attached, and never read an unbounded
+      // upstream body (see readBoundedUpstreamText).
+      redirect: 'manual'
     });
-    const text = await resp.text();
+    if (resp.status >= 300 && resp.status < 400) {
+      return {
+        status: 502,
+        bodyText: JSON.stringify({
+          message: 'Upstream redirect refused for security (Authorization header is never forwarded across redirects).',
+          code: 'REDIRECT_FORBIDDEN'
+        })
+      };
+    }
+    const text = await readBoundedUpstreamText(resp);
+    if (text === null) {
+      return {
+        status: 502,
+        bodyText: JSON.stringify({
+          message: 'Upstream response exceeded the maximum allowed size.',
+          code: 'UPSTREAM_BODY_TOO_LARGE'
+        })
+      };
+    }
     let retryAfter: string | undefined;
     if (resp.headers) {
       retryAfter =
@@ -726,6 +751,21 @@ export function registerZoomServerRoutes(
       return res.status(authResult.status || 401).json({ error: authResult.error || 'Unauthorized' });
     }
 
+    // Review 2026-12-14 #34: connect had NO rate limit — each call
+    // mints a Zoom OAuth token + profile probe, so it was an unbounded
+    // credential-guessing / quota-burn oracle. Same per-uid bucket
+    // pattern as Grain connect and Zoom meeting creation.
+    const connectRate = checkZoomRateLimit(`connect:${authResult.uid}`);
+    if (!connectRate.allowed) {
+      res.setHeader('Retry-After', String(connectRate.retryAfterSeconds || 30));
+      return res.status(429).json({
+        saved: false,
+        connected: false,
+        error: 'Too many Zoom connect attempts. Please wait briefly.',
+        code: 'RATE_LIMITED'
+      });
+    }
+
     if (!isZoomVaultEncryptionAvailable()) {
       const missingEnvKey = isZoomVercelMissingEnvKey();
       return res.status(503).json({
@@ -757,10 +797,21 @@ export function registerZoomServerRoutes(
       updatedAt: new Date().toISOString()
     };
 
-    // Immediately verify OAuth credentials before saving cleanly
+    // Immediately verify OAuth credentials before saving cleanly.
+    // Review 2026-12-14 #34: remember the previously cached token so a
+    // failed connect restores it — the old code deleted it up front and,
+    // on the persist-failure rollback below, restored the old VAULT
+    // entry while the cache held a token minted from the NEW (unsaved)
+    // credentials, so later calls paired old creds with a foreign token.
+    const previousCachedToken = cachedZoomAccessTokens.get(authResult.uid);
+    const restoreCachedToken = () => {
+      if (previousCachedToken) cachedZoomAccessTokens.set(authResult.uid!, previousCachedToken);
+      else cachedZoomAccessTokens.delete(authResult.uid!);
+    };
     cachedZoomAccessTokens.delete(authResult.uid);
     const tokenRes = await getZoomAccessTokenForUid(authResult.uid, tempCreds, true);
     if (!tokenRes.ok || !tokenRes.accessToken) {
+      restoreCachedToken();
       return res.status(tokenRes.status === 400 || tokenRes.status === 401 ? 401 : 502).json({
         saved: false,
         connected: false,
@@ -782,8 +833,11 @@ export function registerZoomServerRoutes(
     inMemoryZoomVault.set(authResult.uid, encrypted);
     if (!persistZoomVaultToDisk()) {
       // S8-140: never saved:true from memory/ephemeral tmpdir alone.
+      // Roll the cached token back with the vault entry (#34) so the
+      // pair never mismatches.
       if (previousEntry) inMemoryZoomVault.set(authResult.uid, previousEntry);
       else inMemoryZoomVault.delete(authResult.uid);
+      restoreCachedToken();
       return res.status(503).json({
         saved: false,
         connected: false,

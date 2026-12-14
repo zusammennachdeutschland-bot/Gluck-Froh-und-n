@@ -53,6 +53,20 @@ export const isHeavyStorageKey = (key: string): boolean => {
 
 const MAX_LOCALSTORAGE_MIRROR_BYTES = 512 * 1024; // 512 KB cap per key when localforage is active
 
+// Problem 5 (2026-12-14): quota divergence. When the primary DB
+// (IndexedDB) write fails but the localStorage mirror succeeds, the two
+// stores diverge and getItem (primary-first) resurrects the STALE
+// primary value on relaunch. A marker in localStorage records that the
+// mirror is newer; getItem then serves the mirror and heals the primary.
+const DIVERGED_MARKER_PREFIX = '__dl_storage_diverged__';
+const divergedMarkerKey = (key: string): string => `${DIVERGED_MARKER_PREFIX}${key}`;
+
+// Keys confirmed present in the primary DB this session (successful
+// primary write or primary read hit). Quota eviction may only delete a
+// localStorage copy that is known to also live in the primary DB —
+// evicting an unconfirmed key can delete its sole copy (problem 5).
+const confirmedInPrimaryDb = new Set<string>();
+
 export const isQuotaExceededError = (err: unknown): boolean => {
   if (!err || typeof err !== 'object') return false;
   const e = err as any;
@@ -68,6 +82,7 @@ export const isQuotaExceededError = (err: unknown): boolean => {
 export type StorageFailureHook = ((op: 'get' | 'set' | 'remove', key: string) => void) | null;
 let storageFailureHookForTests: StorageFailureHook = null;
 let simulatePrimaryDbForTests = false;
+let simulatePrimaryDbWriteFailureForTests = false;
 const simulatedPrimaryDbStore = new Map<string, any>();
 
 export function __setStorageFailureHookForTests(hook: StorageFailureHook): void {
@@ -78,7 +93,14 @@ export function __setSimulatePrimaryDbForTests(enabled: boolean): void {
   simulatePrimaryDbForTests = enabled;
   if (!enabled) {
     simulatedPrimaryDbStore.clear();
+    simulatePrimaryDbWriteFailureForTests = false;
   }
+}
+
+/** Problem 5 tests: make the (simulated) primary DB reject writes while
+ * reads keep serving the stale value — the quota-divergence scenario. */
+export function __setSimulatePrimaryDbWriteFailureForTests(enabled: boolean): void {
+  simulatePrimaryDbWriteFailureForTests = enabled;
 }
 
 export function __clearMemoryStoreOnlyForTests(): void {
@@ -122,9 +144,12 @@ export const safeLocalStorageSetItem = (
     return true;
   } catch (e) {
     if (isQuotaExceededError(e)) {
-      // Evict heavy/redundant keys from localStorage (they remain safe in IndexedDB / memoryStore)
+      // Evict heavy/redundant keys from localStorage ONLY when a primary
+      // DB copy is confirmed this session — otherwise the localStorage
+      // copy may be the sole copy and eviction destroys it (problem 5).
       for (const evictKey of HEAVY_EVICTABLE_LOCALSTORAGE_KEYS) {
         if (evictKey === key) continue;
+        if (!confirmedInPrimaryDb.has(evictKey)) continue;
         try {
           localStorage.removeItem(evictKey);
         } catch {
@@ -157,6 +182,10 @@ const writeDebounceTimers: Record<string, any> = {};
 // reflects the latest value, so read-your-writes still holds. Pending
 // writes are flushed on page hide/unload and by flushPendingWrites().
 const STORAGE_WRITE_DEBOUNCE_MS = 250;
+// Problem 31 (2026-12-14): a key written more often than the debounce
+// window starved forever (timer reset on every write, never flushed).
+// Cap the total wait from the first queued write.
+export const STORAGE_WRITE_MAX_WAIT_MS = 2000;
 
 // Sync-critical keys bypass the debounce: their callers (offline queue
 // ack/removal, pending-push flag) depend on the write being durable before
@@ -172,6 +201,7 @@ const isImmediateWriteKey = (key: string): boolean =>
 
 interface PendingWrite {
   value: unknown;
+  firstQueuedAt: number;
   resolvers: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
 }
 
@@ -191,14 +221,19 @@ const pendingWrites: Record<string, PendingWrite> = {};
 async function performWrite(key: string, value: unknown): Promise<void> {
   let savedInForage = false;
   let forageError: unknown = null;
+  const primaryDbActive = simulatePrimaryDbForTests || isLocalforageSupported;
   try {
     if (simulatePrimaryDbForTests) {
+      if (simulatePrimaryDbWriteFailureForTests) {
+        throw new Error('Simulated primary DB write failure (quota)');
+      }
       simulatedPrimaryDbStore.set(key, value);
       savedInForage = true;
     } else if (isLocalforageSupported) {
       await localforage.setItem(key, value);
       savedInForage = true;
     }
+    if (savedInForage) confirmedInPrimaryDb.add(key);
   } catch (e: any) {
     if (typeof e?.message === 'string' && e.message.includes('No available storage method')) {
       isLocalforageSupported = false;
@@ -216,6 +251,25 @@ async function performWrite(key: string, value: unknown): Promise<void> {
     } catch (e) {
       console.warn('Error serializing for localStorage:', key, e);
     }
+  }
+
+  // Problem 5: primary DB failed but the mirror saved — the stores have
+  // diverged and the stale primary value would resurrect on relaunch
+  // (getItem reads primary first). Mark the mirror as newer so getItem
+  // serves + heals from it, and still throw: the caller must know the
+  // primary copy is not durable instead of believing the save landed.
+  if (primaryDbActive && !savedInForage && savedInLocalStorage && forageError) {
+    try {
+      localStorage.setItem(divergedMarkerKey(key), String(Date.now()));
+    } catch { /* marker best-effort; the throw below still surfaces it */ }
+    memoryStore[key] = value;
+    throw forageError instanceof Error
+      ? forageError
+      : new Error(`Primary storage write failed for key: ${key} (localStorage mirror kept)`);
+  }
+  if (savedInForage && hasLocalStorageRuntime()) {
+    // Primary is current again — any divergence marker is obsolete.
+    try { localStorage.removeItem(divergedMarkerKey(key)); } catch { /* ignore */ }
   }
 
   // If a persistent backing store is active in this environment and both failed, propagate the error
@@ -304,16 +358,45 @@ export const storage = {
       return pendingValue;
     }
 
+    // Problem 5: a divergence marker means the localStorage mirror is
+    // NEWER than the primary DB (its write failed on quota). Serve the
+    // mirror — never the stale primary value — and heal the primary.
+    try {
+      if (hasLocalStorageRuntime() && localStorage.getItem(divergedMarkerKey(key)) !== null) {
+        const raw = localStorage.getItem(key);
+        if (raw !== null) {
+          let parsed: T;
+          try { parsed = JSON.parse(raw) as T; } catch { parsed = raw as unknown as T; }
+          memoryStore[key] = parsed;
+          try {
+            if (simulatePrimaryDbForTests) {
+              if (simulatePrimaryDbWriteFailureForTests) throw new Error('Simulated primary DB write failure (quota)');
+              simulatedPrimaryDbStore.set(key, parsed);
+            } else if (isLocalforageSupported) {
+              await localforage.setItem(key, parsed);
+            }
+            confirmedInPrimaryDb.add(key);
+            localStorage.removeItem(divergedMarkerKey(key));
+          } catch { /* still diverged; marker stays for the next read */ }
+          return parsed;
+        }
+        // Mirror gone but marker left: nothing newer exists, drop it.
+        try { localStorage.removeItem(divergedMarkerKey(key)); } catch { /* ignore */ }
+      }
+    } catch { /* fall through to the normal primary-first read */ }
+
     try {
       if (simulatePrimaryDbForTests) {
         if (simulatedPrimaryDbStore.has(key)) {
           const val = simulatedPrimaryDbStore.get(key);
+          confirmedInPrimaryDb.add(key);
           memoryStore[key] = val;
           return val;
         }
       } else if (isLocalforageSupported) {
         const val = await localforage.getItem<T>(key);
         if (val !== null && val !== undefined) {
+          confirmedInPrimaryDb.add(key);
           memoryStore[key] = val;
           return val;
         }
@@ -370,7 +453,7 @@ export const storage = {
       }
       return;
     }
-    const pending = pendingWrites[key] || (pendingWrites[key] = { value, resolvers: [] });
+    const pending = pendingWrites[key] || (pendingWrites[key] = { value, firstQueuedAt: Date.now(), resolvers: [] });
     pending.value = value;
     if (writeDebounceTimers[key]) {
       clearTimeout(writeDebounceTimers[key]);
@@ -378,12 +461,17 @@ export const storage = {
     const promise = new Promise<void>((resolve, reject) => {
       pending.resolvers.push({ resolve, reject });
     });
+    // Debounce, but never past the max-wait deadline from first queue.
+    const waitMs = Math.max(
+      0,
+      Math.min(STORAGE_WRITE_DEBOUNCE_MS, pending.firstQueuedAt + STORAGE_WRITE_MAX_WAIT_MS - Date.now())
+    );
     writeDebounceTimers[key] = setTimeout(() => {
       delete writeDebounceTimers[key];
       // Rejection already reaches the setItem caller via the resolvers;
       // swallow here so the timer does not raise a second unhandled error.
       void flushPendingWrite(key).catch(() => {});
-    }, STORAGE_WRITE_DEBOUNCE_MS);
+    }, waitMs);
     return promise;
   },
 
@@ -586,10 +674,12 @@ export const storage = {
     if (hasLocalStorageRuntime()) {
       try {
         localStorage.removeItem(key);
+        localStorage.removeItem(divergedMarkerKey(key));
       } catch (e) {
         console.warn('Error removing from localStorage:', key, e);
       }
     }
+    confirmedInPrimaryDb.delete(key);
 
     if ((simulatePrimaryDbForTests || isLocalforageSupported) && !removedFromPrimary) {
       throw primaryError instanceof Error
@@ -613,6 +703,7 @@ export const storage = {
     for (const key in memoryStore) {
       delete memoryStore[key];
     }
+    confirmedInPrimaryDb.clear();
 
     try {
       if (isLocalforageSupported) {

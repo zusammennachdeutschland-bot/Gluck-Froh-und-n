@@ -246,7 +246,8 @@ async function run(): Promise<void> {
 
   // Express source pins: S8-115/117/118
   const expressSrc = read('src/api/expressApp.ts');
-  assert.ok(expressSrc.includes('body.exerciseId || body.itemId || body.questionId'), 'S8-115 probe key from grading identity');
+  assert.ok(expressSrc.includes('const canonicalProbeIds = Array.from('), 'S8-115 probe key from grading identity');
+  assert.ok(expressSrc.includes('[body.exerciseId, body.itemId, body.verbId, body.infinitive, body.questionId]'), 'S8-115 canonical probe ids cover every grading identity');
   assert.ok(expressSrc.includes("error: 'Assignment id is required'"), 'S8-117 assignment id required');
   assert.ok(expressSrc.includes("error: 'Submission id is required'"), 'S8-117 submission id required');
   assert.ok(expressSrc.includes('WORKSPACE_RELAY_MAX_TOTAL_BYTES'), 'S8-118 relay global cap');
