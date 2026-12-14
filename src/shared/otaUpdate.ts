@@ -149,16 +149,17 @@ export function shouldApplyOta(
 }
 
 
+export type OtaManifestSource = 'github' | 'vercel';
 function manifestResult(manifest: Partial<OtaManifest> | null | undefined) {
   if (!manifest?.version || !manifest?.checksum) return null;
-  return { manifest, bundleUrl: OTA_GITHUB_BUNDLE_URL, sizeBytes: Number(manifest.size) > 0 ? Number(manifest.size) : null };
+  return { manifest, bundleUrl: OTA_GITHUB_BUNDLE_URL, sizeBytes: Number(manifest.size) > 0 ? Number(manifest.size) : null, source: 'github' as OtaManifestSource };
 }
 
 /**
  * GitHub manifest asset first (direct URL, no API rate limit), then the
  * GitHub API release body, then Vercel.
  */
-export async function fetchOtaManifest(): Promise<{ manifest: Partial<OtaManifest>; bundleUrl: string; sizeBytes: number | null } | null> {
+export async function fetchOtaManifest(): Promise<{ manifest: Partial<OtaManifest>; bundleUrl: string; sizeBytes: number | null; source: OtaManifestSource } | null> {
   // 1) Direct asset URL via native HTTP (no CORS, no 60/hr API cap).
   try {
     if (Capacitor.isNativePlatform()) {
@@ -182,13 +183,13 @@ export async function fetchOtaManifest(): Promise<{ manifest: Partial<OtaManifes
       const manifest = JSON.parse(String(rel?.body || '')) as Partial<OtaManifest>;
       const asset = Array.isArray(rel?.assets) ? rel.assets.find((a: any) => a?.name === 'bundle.zip') : null;
       if (manifest?.version && manifest?.checksum) {
-        return { manifest, bundleUrl: asset?.browser_download_url || OTA_GITHUB_BUNDLE_URL, sizeBytes: Number(asset?.size) > 0 ? Number(asset.size) : (Number(manifest.size) > 0 ? Number(manifest.size) : null) };
+        return { manifest, bundleUrl: asset?.browser_download_url || OTA_GITHUB_BUNDLE_URL, sizeBytes: Number(asset?.size) > 0 ? Number(asset.size) : (Number(manifest.size) > 0 ? Number(manifest.size) : null), source: 'github' as OtaManifestSource };
       }
     }
   } catch { /* fall through to Vercel */ }
   try {
     const res = await fetch(OTA_MANIFEST_URL, { cache: 'no-store' });
-    if (res.ok) { const manifest = (await res.json()) as Partial<OtaManifest>; return { manifest, bundleUrl: OTA_BUNDLE_URL, sizeBytes: Number(manifest.size) > 0 ? Number(manifest.size) : null }; }
+    if (res.ok) { const manifest = (await res.json()) as Partial<OtaManifest>; return { manifest, bundleUrl: OTA_BUNDLE_URL, sizeBytes: Number(manifest.size) > 0 ? Number(manifest.size) : null, source: 'vercel' as OtaManifestSource }; }
   } catch { /* offline */ }
   return null;
 }
@@ -205,20 +206,109 @@ function storageSet(key: string, value: string | null): void {
 
 /** Downloaded bundle waiting for Abdo's approval (2026-12-12: "عايزه ياخد رأيي الأول"). */
 export interface PendingOta { id: string; version: string; sizeBytes?: number | null; }
-export function getPendingOta(): PendingOta | null {
+function readPendingOtaRaw(): PendingOta | null {
   try {
     const raw = storageGet(READY_KEY);
     if (!raw) return null;
     const j = JSON.parse(raw);
-    if (!j?.id || !j?.version || j.version === currentOtaVersion()) return null;
+    if (!j?.id || !j?.version) return null;
     return { id: String(j.id), version: String(j.version), sizeBytes: Number(j.sizeBytes) > 0 ? Number(j.sizeBytes) : null };
   } catch { return null; }
+}
+export function getPendingOta(): PendingOta | null {
+  const pending = readPendingOtaRaw();
+  if (!pending) return null;
+  if (pending.version === currentOtaVersion()) {
+    // Already running it (applied, or a newer APK shipped it): the
+    // parked record is obsolete — clear it instead of offering it.
+    storageSet(READY_KEY, null);
+    return null;
+  }
+  return pending;
+}
+
+/**
+ * Is a parked bundle obsolete? Versions are git SHAs (no ordering), so
+ * the manifest is the only authority on what is latest:
+ * - pending === running: already have it.
+ * - pending === manifest: it IS the latest, keep.
+ * - manifest === running (GitHub): running is latest, pending is an
+ *   older bundle left over from before an APK update — stale. A Vercel
+ *   manifest saying so proves nothing (it can lag GitHub), keep then.
+ * - manifest is something else entirely: pending was superseded by a
+ *   newer download-to-be.
+ * Screenshot 2026-12-14: Build #981 (online 46ca8faf) kept offering the
+ * pre-APK bundle 1990e3d7 and apply failed forever.
+ */
+export function isPendingOtaStale(
+  pendingVersion: string | null | undefined,
+  runningVersion: string,
+  manifestVersion: string | null | undefined,
+  manifestSource?: OtaManifestSource | null,
+): boolean {
+  if (!pendingVersion) return false;
+  if (pendingVersion === runningVersion) return true;
+  if (!manifestVersion) return false;
+  if (pendingVersion === manifestVersion) return false;
+  if (manifestVersion === runningVersion) return manifestSource === 'github';
+  return true;
+}
+
+/** True/false when the plugin answered; null when unknown (never discard on unknown). */
+async function bundleExistsOnDevice(id: string): Promise<boolean | null> {
+  try {
+    const { bundles } = await CapacitorUpdater.list();
+    const hit = (bundles || []).find((b: any) => b?.id === id);
+    if (!hit) return false;
+    return hit.status !== 'deleted' && hit.status !== 'deleting' && hit.status !== 'error';
+  } catch { return null; }
+}
+
+async function discardPendingOta(pending: PendingOta, status: string): Promise<void> {
+  storageSet(READY_KEY, null);
+  if (storageGet(PENDING_KEY) === pending.version) storageSet(PENDING_KEY, null);
+  // Best-effort native cleanup; the record is gone either way, so a
+  // dead id can never be offered/applied again.
+  try { await CapacitorUpdater.delete({ id: pending.id }); } catch { /* already gone */ }
+  setOtaState({ phase: 'idle', version: null, percent: null, sizeBytes: null, downloadedBytes: null });
+  recordStatus(status);
+  announcePendingOta();
+}
+
+/**
+ * Drop a parked bundle that can never be applied: superseded/obsolete
+ * per the manifest, or no longer on the device. Installing a newer APK
+ * makes the plugin delete previously downloaded bundles
+ * (resetWhenUpdate, default on) while our localStorage record survives
+ * — set() on that dead id threw on every tap and the bundle was kept
+ * "for retry", an infinite failure loop (2026-12-14). Existence is
+ * checked locally, so this also heals on mobile data / Wi-Fi-wait.
+ * Returns true when a stale bundle was discarded.
+ */
+export async function pruneStalePendingOta(
+  manifestVersion?: string | null,
+  manifestSource?: OtaManifestSource | null,
+): Promise<boolean> {
+  const pending = readPendingOtaRaw();
+  if (!pending) return false;
+  if (isPendingOtaStale(pending.version, currentOtaVersion(), manifestVersion, manifestSource)) {
+    await discardPendingOta(pending, 'اتشالت حزمة تحديث قديمة — النسخة الحالية هي الأحدث');
+    return true;
+  }
+  if (Capacitor.isNativePlatform() && (await bundleExistsOnDevice(pending.id)) === false) {
+    await discardPendingOta(pending, 'اتشالت حزمة تحديث قديمة ما بقتش على الجهاز — دوس فحص للتأكد من الأحدث');
+    return true;
+  }
+  return false;
 }
 function announcePendingOta(): void {
   try { window.dispatchEvent(new CustomEvent(OTA_READY_EVENT)); } catch { /* ignore */ }
 }
 /** Apply only on Abdo's tap. */
 export async function applyPendingOta(): Promise<boolean> {
+  // A bundle deleted by a newer APK install can never apply — drop the
+  // stale record instead of failing on every tap (2026-12-14).
+  if (await pruneStalePendingOta()) return false;
   const pending = getPendingOta();
   if (!pending) { recordStatus('مفيش تحديث أونلاين جاهز للتطبيق — دوس فحص الأول'); return false; }
   try {
@@ -231,6 +321,12 @@ export async function applyPendingOta(): Promise<boolean> {
     storageSet(READY_KEY, null);
     return true;
   } catch (e) {
+    // If the bundle vanished (newer APK wiped it), retrying can never
+    // work: discard the stale record so the next tap checks fresh.
+    if ((await bundleExistsOnDevice(pending.id)) === false) {
+      await discardPendingOta(pending, 'اتشالت حزمة تحديث قديمة ما بقتش على الجهاز — دوس فحص للتأكد من الأحدث');
+      return false;
+    }
     // Keep the downloaded bundle parked so Abdo can retry with one tap;
     // surface the failure instead of silently doing nothing.
     storageSet(PENDING_KEY, null);
@@ -274,6 +370,9 @@ export async function initOtaUpdates(manual = false): Promise<string> {
   }
 
   try {
+    // Heal a stale parked bundle first (local check, no network): a
+    // newer APK deletes downloaded bundles but not our record of them.
+    await pruneStalePendingOta();
     if (getPendingOta()) announcePendingOta();
     if (shouldWaitForWifi(readWifiOnlyUpdateSetting(), await getNativeConnectionType())) { setOtaState({ phase: 'wifi-wait', percent: null }); recordStatus('مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)'); void onWifiConnected(() => { void initOtaUpdates(true); }); return 'wifi-wait'; }
     const lastCheckAt = Number(storageGet(LAST_CHECK_KEY)) || null;
@@ -284,6 +383,10 @@ export async function initOtaUpdates(manual = false): Promise<string> {
     if (!fetched) { setOtaState({ phase: 'error' }); recordStatus('تعذر جلب نسخة التحديث من GitHub وVercel'); return 'manifest-error'; }
     const manifest = fetched.manifest;
     const bundleUrl = fetched.bundleUrl;
+    // Manifest is authoritative: a parked bundle that is neither the
+    // running version's successor nor the manifest itself is obsolete
+    // (e.g. downloaded before a newer APK shipped something newer).
+    await pruneStalePendingOta(manifest.version, fetched.source);
     // Un-poison a version whose only "failure" was a rolled-back apply
     // attempt (see below) so it can be offered again.
     if (storageGet(FAILED_KEY) === manifest.version && storageGet(PENDING_KEY) === manifest.version) {

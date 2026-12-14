@@ -156,7 +156,15 @@ export default function AppUpdateCard() {
       setOtaApplying(true); setOtaApplyError('');
       const ok = await applyPendingOta();
       setOtaApplying(false);
-      if (!ok) setOtaApplyError(_t('فشل تطبيق التحديث الأونلاين — الحزمة لسه جاهزة، دوس «طبّق الأونلاين» تاني.', 'Applying the online update failed — the bundle is still ready, tap “Apply online update” again.', 'Online-Update konnte nicht angewendet werden — das Paket ist noch bereit, bitte erneut tippen.'));
+      if (!ok && !getPendingOta()) {
+        // Stale bundle (downloaded before a newer APK, which deleted
+        // it natively) was discarded — not a retryable failure. Say so
+        // and check fresh instead of looping on a dead bundle.
+        setOtaApplyError(_t('الحزمة القديمة اتشالت — بفحص أحدث نسخة دلوقتي.', 'The old bundle was removed — checking for the latest version now.', 'Das alte Paket wurde entfernt — prüfe jetzt die neueste Version.'));
+        setOtaChecking(true);
+        try { await initOtaUpdates(true); } catch {}
+        setOtaChecking(false);
+      } else if (!ok) setOtaApplyError(_t('فشل تطبيق التحديث الأونلاين — الحزمة لسه جاهزة، دوس «طبّق الأونلاين» تاني.', 'Applying the online update failed — the bundle is still ready, tap “Apply online update” again.', 'Online-Update konnte nicht angewendet werden — das Paket ist noch bereit, bitte erneut tippen.'));
       try { setOtaDiag(getOtaDiagnostic()); setOtaDl(getOtaDownloadState()); setOtaPending(getPendingOta()); } catch {}
       return;
     }

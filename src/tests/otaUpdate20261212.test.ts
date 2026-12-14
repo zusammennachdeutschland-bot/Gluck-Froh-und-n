@@ -72,3 +72,24 @@ assert.ok(card.includes('useState(() => getPendingOta())'), 'apply button reads 
 assert.ok(card.includes('otaApplyError'), 'clear apply failure message');
 assert.ok(otaSrc.includes('attempt <= 3'), 'bundle download retries 3 attempts on disconnect');
 console.log('otaUpdate20261212: all assertions passed');
+
+// Stale parked bundle (2026-12-14 screenshot): Build #981 running
+// online 46ca8faf kept offering pre-APK bundle 1990e3d7; installing
+// the newer APK deleted it natively (resetWhenUpdate) while the
+// localStorage record survived, so set() failed on every tap forever.
+import { isPendingOtaStale } from '../shared/otaUpdate';
+assert.equal(isPendingOtaStale('1990e3d7', '46ca8faf', '46ca8faf', 'github'), true, 'screenshot case: older parked bundle, running is latest');
+assert.equal(isPendingOtaStale('1990e3d7', '46ca8faf', '46ca8faf', 'vercel'), false, 'lagging Vercel manifest cannot condemn a parked bundle');
+assert.equal(isPendingOtaStale('abc', 'abc', 'xyz', 'github'), true, 'pending already running');
+assert.equal(isPendingOtaStale('xyz', 'abc', 'xyz', 'github'), false, 'pending is the manifest latest');
+assert.equal(isPendingOtaStale('old', 'abc', 'xyz', 'github'), true, 'pending superseded by newer manifest');
+assert.equal(isPendingOtaStale('xyz', 'abc', null, null), false, 'no manifest, no verdict');
+assert.equal(isPendingOtaStale(null, 'abc', 'xyz', 'github'), false, 'nothing parked');
+assert.ok(otaSrc.includes('CapacitorUpdater.list()'), 'bundle existence checked on device');
+assert.ok(otaSrc.includes('pruneStalePendingOta'), 'stale bundle pruning wired');
+const initBody = otaSrc.slice(otaSrc.indexOf('export async function initOtaUpdates'));
+assert.ok(initBody.indexOf('pruneStalePendingOta()') < initBody.indexOf('shouldWaitForWifi'), 'stale prune runs before Wi-Fi gate (heals on mobile data)');
+assert.ok(initBody.includes('pruneStalePendingOta(manifest.version, fetched.source)'), 'manifest-authoritative prune after fetch');
+assert.ok(applyBody.includes('pruneStalePendingOta()'), 'apply prunes dead bundle instead of looping');
+assert.ok(card.includes('الحزمة القديمة اتشالت'), 'card explains stale bundle removal, no retry loop');
+console.log('otaUpdate20261212 stale-bundle: all assertions passed');
