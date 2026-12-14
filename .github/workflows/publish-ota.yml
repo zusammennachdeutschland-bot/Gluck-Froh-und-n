@@ -37,15 +37,82 @@ jobs:
           npx vite build
           OTA_FORCE=1 node scripts/make-ota-bundle.mjs
           ls -lh dist/ota/
-      - name: Publish to rolling ota-latest release
+      # Problem 13 (2026-12-14): publish was non-atomic — bundle.zip was
+      # clobbered before manifest.json, so a cancelled run left the old
+      # manifest pointing at a new bundle (checksum mismatch for every
+      # client). Now: upload a VERSIONED bundle-<sha>.zip (immutable
+      # name, never clobbered by another version) + manifest-<sha>.json
+      # first, refresh the legacy rolling bundle.zip, and flip
+      # manifest.json LAST — that single small upload is the atomic
+      # pointer switch. A cancelled run before the flip leaves the old
+      # manifest pointing at its own intact versioned bundle. New
+      # clients honour manifest.url (resolveOtaBundleUrl); legacy
+      # clients keep reading bundle.zip + manifest.json.
+      - name: Publish to rolling ota-latest release (atomic manifest flip)
         env:
           GH_TOKEN: ${{ github.token }}
+          OTA_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           if ! gh release view ota-latest >/dev/null 2>&1; then
             gh release create ota-latest --title "OTA latest (live update)" --notes '{}' --prerelease
           fi
+          cp dist/ota/bundle.zip "dist/ota/bundle-${OTA_SHA}.zip"
+          python3 - <<'PY'
+          import json, os
+          sha = os.environ['OTA_SHA']
+          with open('dist/ota/manifest.json') as f:
+              manifest = json.load(f)
+          manifest['url'] = (
+              'https://github.com/zusammennachdeutschland-bot/Gluck-Froh-und-n'
+              f'/releases/download/ota-latest/bundle-{sha}.zip'
+          )
+          with open('dist/ota/manifest.json', 'w') as f:
+              json.dump(manifest, f)
+          with open(f'dist/ota/manifest-{sha}.json', 'w') as f:
+              json.dump(manifest, f)
+          PY
+          gh release upload ota-latest "dist/ota/bundle-${OTA_SHA}.zip" --clobber
+          gh release upload ota-latest "dist/ota/manifest-${OTA_SHA}.json" --clobber
           gh release upload ota-latest dist/ota/bundle.zip --clobber
           gh release upload ota-latest dist/ota/manifest.json --clobber
           gh release edit ota-latest --notes-file dist/ota/manifest.json
           echo "OTA published: $(cat dist/ota/manifest.json)"
+      # Keep the current + 2 previous versioned bundles (rollback/debug
+      # headroom) and delete older ones so the release does not grow
+      # forever. Best-effort: never fail a completed publish.
+      - name: Prune old versioned OTA assets
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OTA_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${{ github.repository }}/releases/tags/ota-latest" > /tmp/ota-release.json
+          python3 - <<'PY' > /tmp/ota-prune.txt
+          import json, os, re
+          current = os.environ['OTA_SHA']
+          with open('/tmp/ota-release.json') as f:
+              assets = json.load(f).get('assets', [])
+          versioned = {}
+          for a in assets:
+              m = re.fullmatch(r'(?:bundle|manifest)-([0-9a-f]{40})\.(?:zip|json)', a['name'])
+              if m:
+                  versioned.setdefault(m.group(1), []).append(a)
+          # Newest first by asset creation time; keep current + 2 more.
+          shas = sorted(
+              versioned,
+              key=lambda sha: max(x['created_at'] for x in versioned[sha]),
+              reverse=True,
+          )
+          keep = {current} | set(shas[:3])
+          for sha, items in versioned.items():
+              if sha in keep:
+                  continue
+              for a in items:
+                  print(a['id'])
+          PY
+          while read -r asset_id; do
+            [ -n "$asset_id" ] && gh api -X DELETE "repos/${{ github.repository }}/releases/assets/${asset_id}" || true
+          done < /tmp/ota-prune.txt
+          echo "Pruned $(wc -l < /tmp/ota-prune.txt) old OTA assets"
