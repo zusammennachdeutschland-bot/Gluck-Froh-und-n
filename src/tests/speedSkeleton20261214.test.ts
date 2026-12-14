@@ -12,4 +12,6 @@ assert.ok(loading.includes('HomeSkeleton') && !loading.includes('animate-spin'),
 assert.ok(read('src/components/Skeleton.tsx').includes('skeleton-shimmer'));
 assert.ok(read('src/pages/ParentPortalPage.tsx').includes('pp-skel-wrap'));
 assert.ok(read('src/components/GrainRecordingsLibraryView.tsx').includes('SkeletonList'));
+assert.ok(index.includes("localStorage.getItem('dl_accent_color')") && index.includes("localStorage.getItem('dl_theme')"), 'theme applied before first paint');
+assert.ok(index.indexOf('dl_accent_color') < index.indexOf('/src/main.tsx'), 'early theme script precedes app bundle');
 console.log('speed/skeleton pins passed');

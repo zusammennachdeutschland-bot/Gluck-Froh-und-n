@@ -34,7 +34,7 @@ import {
   downloadApkFile,
   fetchApkAssetSize,
   formatDownloadSize,
-  getUpdateConnectionType,
+  getNativeConnectionType,
   installDownloadedApk,
   isDownloadCancelledError,
   openUnknownSourcesSettings,
@@ -261,7 +261,7 @@ export default function AppUpdateCard() {
     // "download on mobile data anyway" override; it never changes the
     // saved option. Unknown connection types never wait (see
     // getUpdateConnectionType) — only a confirmed cellular connection does.
-    if (!allowCellular && shouldWaitForWifi(wifiOnly, getUpdateConnectionType())) {
+    if (!allowCellular && shouldWaitForWifi(wifiOnly, await getNativeConnectionType())) {
       setPhase('waiting-wifi');
       return;
     }

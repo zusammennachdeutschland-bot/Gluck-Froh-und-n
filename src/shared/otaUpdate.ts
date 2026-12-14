@@ -27,7 +27,8 @@ import { CapacitorUpdater } from '@capgo/capacitor-updater';
 // (duplicated to keep Firebase out of the boot path).
 const DEFAULT_VERCEL_DOMAIN = 'https://gluck-froh-und-n-br5l.vercel.app';
 import {
-  getUpdateConnectionType,
+  getNativeConnectionType,
+  onWifiConnected,
   readWifiOnlyUpdateSetting,
   shouldWaitForWifi,
 } from './appUpdateInstallerPlugin';
@@ -274,7 +275,7 @@ export async function initOtaUpdates(manual = false): Promise<string> {
 
   try {
     if (getPendingOta()) announcePendingOta();
-    if (!manual && shouldWaitForWifi(readWifiOnlyUpdateSetting(), getUpdateConnectionType())) { setOtaState({ phase: 'wifi-wait', percent: null }); recordStatus('مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)'); return 'wifi-wait'; }
+    if (shouldWaitForWifi(readWifiOnlyUpdateSetting(), await getNativeConnectionType())) { setOtaState({ phase: 'wifi-wait', percent: null }); recordStatus('مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)'); void onWifiConnected(() => { void initOtaUpdates(true); }); return 'wifi-wait'; }
     const lastCheckAt = Number(storageGet(LAST_CHECK_KEY)) || null;
     if (shouldThrottleOtaCheck(manual, lastCheckAt, Date.now())) return 'throttled';
     storageSet(LAST_CHECK_KEY, String(Date.now()));

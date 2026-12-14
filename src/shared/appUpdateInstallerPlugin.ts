@@ -32,7 +32,8 @@
  * user. No auto-check or auto-download happens anywhere — every call here
  * is triggered by the user tapping the update button in Settings.
  */
-import { registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Network } from '@capacitor/network';
 import { APK_ASSET_NAME, GITHUB_RELEASES_API_URL } from './appUpdate';
 
 export const APK_FILE_NAME = 'app-release.apk';
@@ -273,6 +274,40 @@ export function getUpdateConnectionType(
  */
 export function shouldWaitForWifi(wifiOnly: boolean, connectionType: UpdateConnectionType): boolean {
   return wifiOnly === true && connectionType === 'cellular';
+}
+
+/**
+ * Real connection type via Capacitor Network (2026-12-14): the Android
+ * WebView does not expose navigator.connection.type, so the sync check
+ * always read 'unknown' and Wi-Fi-only never blocked mobile data.
+ * Native plugin reports wifi/cellular/none reliably. Falls back to the
+ * web API off-native or if the plugin is missing (older APK).
+ */
+export async function getNativeConnectionType(): Promise<UpdateConnectionType> {
+  try {
+    if (Capacitor.isNativePlatform()) {
+      const status = await Network.getStatus();
+      if (!status.connected) return 'unknown';
+      const t = String(status.connectionType || '').toLowerCase();
+      if (t === 'wifi') return 'wifi';
+      if (t === 'cellular') return 'cellular';
+      if (t === 'none') return 'unknown';
+      return 'other';
+    }
+  } catch { /* older APK without plugin: fall through */ }
+  return getUpdateConnectionType();
+}
+
+/** Run cb once when Wi-Fi connects (resume a Wi-Fi-waiting download). */
+export async function onWifiConnected(cb: () => void): Promise<void> {
+  try {
+    const handle = await Network.addListener('networkStatusChange', (status) => {
+      if (status.connected && status.connectionType === 'wifi') {
+        void handle.remove();
+        cb();
+      }
+    });
+  } catch { /* plugin missing: next manual/boot check retries */ }
 }
 
 /**

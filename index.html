@@ -8,6 +8,26 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" id="status-bar-style-meta" />
     <meta name="color-scheme" content="light" />
+    <script>
+      // Apply saved theme/accent before first paint so the loading
+      // skeleton matches the app colours (no blue flash on red theme).
+      try {
+        var t = localStorage.getItem('dl_theme');
+        var a = (localStorage.getItem('dl_accent_color') || '').replace(/^"|"$/g, '');
+        var r = document.documentElement;
+        if (t === 'dark' || t === 'amoled') { r.classList.add('dark'); r.style.colorScheme = 'dark'; }
+        if (t === 'amoled') r.classList.add('amoled');
+        if (t === 'tinted') r.classList.add('tinted');
+        var presets = ['blue','green','purple','orange','red','teal','indigo','rose','amber','emerald','fuchsia','cyan','violet','slate','pink','lime','darkblue','white','black'];
+        var key = a.replace(/^accent-/, '').replace(/^hex-/, '');
+        if (presets.indexOf(key) >= 0) r.classList.add('accent-' + key);
+        else if (/^#?[0-9A-Fa-f]{6}$/.test(key)) {
+          var hex = key.charAt(0) === '#' ? key : '#' + key;
+          r.style.setProperty('--primary', hex);
+          r.style.setProperty('--primary-soft', 'color-mix(in srgb, ' + hex + ' 12%, transparent)');
+        }
+      } catch (e) {}
+    </script>
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />

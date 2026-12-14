@@ -205,4 +205,10 @@ assert.ok(modalSrc.includes('getUnresolvedIceFailure'), 'Sync Center reads the u
 assert.ok(modalSrc.includes('على شبكتين مختلفتين'), 'Sync Center shows the same-WiFi hint text');
 assert.ok(modalSrc.includes("setActiveTab('diagnostics')"), 'hint links to the Diagnostics tab');
 
+const pluginSrc = readFileSync(join(repoRoot, 'src/shared/appUpdateInstallerPlugin.ts'), 'utf8');
+assert.ok(pluginSrc.includes("from '@capacitor/network'") && pluginSrc.includes('getNativeConnectionType'), 'native Network plugin gate');
+const otaSrc = readFileSync(join(repoRoot, 'src/shared/otaUpdate.ts'), 'utf8');
+assert.ok(otaSrc.includes('await getNativeConnectionType()') && otaSrc.includes('onWifiConnected'), 'OTA waits on cellular, resumes on Wi-Fi');
+assert.ok(cardSrc.includes('await getNativeConnectionType()'), 'APK download uses native connection type');
+
 console.log('wifiOnlyUpdate.test.ts: all WU-01..WU-05 checks passed');
