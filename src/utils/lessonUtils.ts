@@ -382,7 +382,16 @@ export const resolveLessonCycleNumber = (
     if (anchorIndex !== -1) {
       const delta = sequenceIndex - anchorIndex;
       sessionNumber = ((((anchorSessionNum - 1 + delta) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions) + 1;
-      cycleIndex = Math.floor(((startingSessionNumber - 1) + sequenceIndex) / totalCycleSessions);
+      // Tenth review P2: cycleIndex must share the anchor's origin.
+      // Deriving it from startingSessionNumber put the last lesson of
+      // one cycle and the first of the next in the SAME cycleIndex
+      // whenever the anchor was not aligned with the start, so a paid
+      // bundle expanded across the boundary. The offset keeps the
+      // anchor lesson at its starting-based index when consistent.
+      const anchorCycleOffset = Math.max(0, Math.floor(
+        ((startingSessionNumber - 1) + anchorIndex - (anchorSessionNum - 1)) / totalCycleSessions
+      ));
+      cycleIndex = Math.floor((anchorSessionNum - 1 + delta) / totalCycleSessions) + anchorCycleOffset;
     } else {
       const absoluteOffset = (startingSessionNumber - 1) + sequenceIndex;
       sessionNumber = (absoluteOffset % totalCycleSessions) + 1;
@@ -1008,12 +1017,20 @@ export const resequenceScheduledLessonsAfterChange = (
 
 export const normalizeTime = (t?: string): string => {
   if (!t || typeof t !== 'string') return '';
-  const clean = t.trim();
-  const ampmMatch = clean.match(/^(\d{1,2}):(\d{2})\s*(am|pm|ص|م)$/i);
+  // Tenth review P2: Arabic-Indic / Eastern digits and Arabic period
+  // words (٣:٠٠ م, 3:00 مساءً) must parse like their Latin forms —
+  // chronological ordering and overlap checks read this output.
+  const clean = t.trim()
+    .replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, d => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/：/g, ':')
+    .replace(/\s*(صباحاً|صباحا|صباح)\s*$/i, ' am')
+    .replace(/\s*(مساءً|مساءا|مساء)\s*$/i, ' pm');
+  const ampmMatch = clean.match(/^(\d{1,2}):(\d{1,2})\s*(a\.?m\.?|p\.?m\.?|ص|م)$/i);
   if (ampmMatch) {
     let h = parseInt(ampmMatch[1], 10);
     const m = ampmMatch[2].padStart(2, '0');
-    const period = ampmMatch[3].toLowerCase();
+    const period = ampmMatch[3].toLowerCase().replace(/\./g, '');
     if ((period === 'pm' || period === 'م') && h < 12) h += 12;
     if ((period === 'am' || period === 'ص') && h === 12) h = 0;
     return `${String(h).padStart(2, '0')}:${m}`;
@@ -1059,7 +1076,9 @@ export const checkOverlap = (l1: any, l2: any) => {
 
   const getMins = (t: string) => {
     if (!t) return 0;
-    const parts = t.split(':').map(Number);
+    // 12h / Arabic-digit times go through normalizeTime first —
+    // splitting raw "3:00 PM" read it as 03:00.
+    const parts = normalizeTime(t).split(':').map(Number);
     const h = parts[0] || 0;
     const m = parts[1] || 0;
     return h * 60 + m;
@@ -1490,7 +1509,9 @@ const buildInvoiceDedupeKey = (payment: any): string => {
   const lessonSetOrCycleKey = realIds.length > 0
     ? `lessons:${realIds.join(',')}`
     : `cycle:${payment?.cycleId || payment?.id || ''}`;
-  return `${studentId}|${payment?.dueDate || ''}|${payment?.bundleSize || ''}|${payment?.amountDue ?? ''}|${lessonSetOrCycleKey}`;
+  // paymentType is part of identity: an advance/exemption record is
+  // never the same billing as an ordinary record for the same lessons.
+  return `${studentId}|${payment?.paymentType || ''}|${payment?.dueDate || ''}|${payment?.bundleSize || ''}|${payment?.amountDue ?? ''}|${lessonSetOrCycleKey}`;
 };
 
 export const deduplicatePaymentsList = (
@@ -1518,12 +1539,20 @@ export const deduplicatePaymentsList = (
     return p;
   });
 
-  // Separate valid paid and non-paid records
+  // Separate valid paid and non-paid records. Tenth review P1-2:
+  // tombstones are KEPT (deduped by id, deletion wins over a live
+  // copy) — dropping them on every payment write let a sync peer's
+  // live copy resurrect the deleted record.
   const paidPayments: any[] = [];
   const pendingPayments: any[] = [];
+  const tombstoneById = new Map<string, any>();
 
   for (const p of mappedPayments) {
-    if (!p || !p.id || p.deleted) continue;
+    if (!p || !p.id) continue;
+    if (p.deleted) {
+      if (!tombstoneById.has(p.id)) tombstoneById.set(p.id, p);
+      continue;
+    }
     if (p.status === 'paid' || p.status === 'exempted' || p.paymentType === 'exemption') {
       paidPayments.push(p);
     } else {
@@ -1539,7 +1568,7 @@ export const deduplicatePaymentsList = (
 
   for (const p of paidPayments) {
     const realIds = extractNonVirtualLessonIds(p);
-    const lessonSetKey = realIds.length > 0 ? `${p.studentId || ''}::${realIds.join(',')}` : '';
+    const lessonSetKey = realIds.length > 0 ? `${p.studentId || ''}::${p.paymentType || ''}::${realIds.join(',')}` : '';
     const fullKey = buildInvoiceDedupeKey(p);
 
     let existingIdx = paidIndexById.get(p.id) ?? -1;
@@ -1577,6 +1606,9 @@ export const deduplicatePaymentsList = (
   for (const p of dedupedPaid) {
     const stId = p.studentId;
     if (!stId) continue;
+    // Advance credit is not a billing: it must not make a pending
+    // record for its linked lessons vanish in dedupe.
+    if (p.paymentType === 'advance_payment') continue;
 
     let stIdsSet = paidLessonIdsByStudent.get(stId);
     if (!stIdsSet) {
@@ -1612,7 +1644,7 @@ export const deduplicatePaymentsList = (
       continue;
     }
 
-    const lessonSetKey = realLessonIds.length > 0 ? `${stId || ''}::${realLessonIds.join(',')}` : '';
+    const lessonSetKey = realLessonIds.length > 0 ? `${stId || ''}::${p.paymentType || ''}::${realLessonIds.join(',')}` : '';
     let existingPendingIdx = pendingIndexById.get(p.id) ?? -1;
     if (existingPendingIdx === -1 && lessonSetKey && pendingIndexByLessonSet.has(lessonSetKey)) {
       existingPendingIdx = pendingIndexByLessonSet.get(lessonSetKey)!;
@@ -1637,8 +1669,13 @@ export const deduplicatePaymentsList = (
     }
   }
 
-  const cleaned = [...dedupedPaid, ...dedupedPending];
-  return { deduplicated: cleaned, removedIds, hasChanges: modified || removedIds.size > 0 };
+  const cleaned = [...dedupedPaid, ...dedupedPending]
+    .filter(p => {
+      if (tombstoneById.has(p.id)) { modified = true; return false; }
+      return true;
+    });
+  const deduplicated = [...cleaned, ...tombstoneById.values()];
+  return { deduplicated, removedIds, hasChanges: modified || removedIds.size > 0 };
 };
 
 export const calculateOverallAttendance = (lessons: any[], students: any[]) => {

@@ -6,7 +6,9 @@ import { resolveTaughtTodayTopic, resolveReportHomework, resolvePreviousHomework
 import { getCairoHour, getTimeBasedGreeting } from './greetingUtils';
 import { resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from './phoneUtils';
 import { DuePaymentCycle } from './paymentUtils';
-import { appendParentPortalLinkLine, buildParentPortalLinkForStudent, insertParentPortalLinkLineAtStudentData } from '../shared/parentPortalService';
+import { appendParentPortalLinkLine, buildParentPortalLink, buildParentPortalLinkForStudent, insertParentPortalLinkLineAtStudentData, refreshLocalParentPortalTokensFromFirestore } from '../shared/parentPortalService';
+import { getVercelPublicDomain } from '../shared/firebaseCloudSync';
+import { isValidParentPortalTokenFormat } from '../shared/parentPortalToken';
 import { storage } from '../services/storageService';
 
 export type QueueTemplateType = 'egyptian' | 'streamlined' | 'standard' | 'reminder' | 'custom';
@@ -125,7 +127,15 @@ export function getMorningStudentDisplayName(student: Student, language: 'ar' | 
 export function buildMorningReminderMessage(
   entries: MorningReminderEntry[],
   profile: TeacherProfile,
-  options?: { language?: 'ar' | 'en' | 'de'; includePortalLinks?: boolean }
+  options?: {
+    language?: 'ar' | 'en' | 'de';
+    includePortalLinks?: boolean;
+    /** Docs-first portal tokens by studentId (server token docs the caller
+     * already loaded). The local token map is only a cache and has proven
+     * empty on-device with live links — relying on it alone silently
+     * dropped the portal line from dispatch messages. */
+    portalTokensByStudent?: Record<string, string | null | undefined>;
+  }
 ): string {
   const language = options?.language || 'ar';
   // Group messages NEVER carry portal links (1:1 only — privacy): a
@@ -235,8 +245,19 @@ export function buildMorningReminderMessage(
   const portalLinkLines = !includePortalLinks ? [] : sorted
     .filter((entry, idx) => sorted.findIndex((e) => e.student.id === entry.student.id) === idx)
     .map((entry) => {
-      const link = buildParentPortalLinkForStudent(entry.student.id);
-      if (!link) return null;
+      const override = options?.portalTokensByStudent?.[entry.student.id];
+      const link =
+        override && isValidParentPortalTokenFormat(override)
+          ? buildParentPortalLink(getVercelPublicDomain(), override)
+          : buildParentPortalLinkForStudent(entry.student.id);
+      if (!link) {
+        // Local map miss with no docs-first override: heal the map from
+        // Firestore (throttled to 1/min in the service) so the next
+        // preview/send carries the line instead of omitting it forever
+        // until the management page happens to load.
+        void refreshLocalParentPortalTokensFromFirestore();
+        return null;
+      }
       return `رابط المتابعة لـ ${getMorningStudentDisplayName(entry.student, language)}: ${link}`;
     })
     .filter((line): line is string => line !== null);
@@ -341,6 +362,7 @@ function buildQueueMessageBodyForStudent(
      *  reminder template for online lessons only. Resolved by the caller via
      *  resolveCanonicalZoomLinkStatus (same resolver as LessonReminderModal). */
     meetingLink?: string;
+    portalToken?: string | null;
   }
 ): string {
   const {
@@ -444,7 +466,7 @@ function buildQueueMessageBodyForStudent(
         onlineHomeworkShareUrl
       }],
       profile,
-      { language }
+      { language, portalTokensByStudent: { [student.id]: options.portalToken } }
     );
   }
 
@@ -569,13 +591,19 @@ export function buildQueueMessageForStudent(
      *  reminder template for online lessons only. Resolved by the caller via
      *  resolveCanonicalZoomLinkStatus (same resolver as LessonReminderModal). */
     meetingLink?: string;
+    /** Docs-first portal token for this student (see
+     *  buildMorningReminderMessage) — 1:1 sends only, never group. */
+    portalToken?: string | null;
   }
 ): string {
   const body = buildQueueMessageBodyForStudent(student, lesson, profile, options);
   if (options.templateType === 'reminder') return body;
   const targetRecipient = options.targetRecipient || 'parent';
   if (targetRecipient === 'parent' || targetRecipient === 'student') {
-    return insertParentPortalLinkLineAtStudentData(body, student.id);
+    if (!options.portalToken) void refreshLocalParentPortalTokensFromFirestore();
+    return options.portalToken
+      ? insertParentPortalLinkLineAtStudentData(body, student.id, options.portalToken)
+      : insertParentPortalLinkLineAtStudentData(body, student.id);
   }
   return body;
 }
@@ -1687,9 +1715,9 @@ export function buildPaymentReminderBody(
 export function buildPaymentReminderMessage(
   cycle: DuePaymentCycle,
   profile: TeacherProfile,
-  options?: { language?: 'ar' | 'en' | 'de' }
+  options?: { language?: 'ar' | 'en' | 'de'; portalToken?: string | null }
 ): string {
-  return appendParentPortalLinkLine(buildPaymentReminderBody(cycle, profile, options), cycle.studentId);
+  return appendParentPortalLinkLine(buildPaymentReminderBody(cycle, profile, options), cycle.studentId, options?.portalToken);
 }
 
 export interface PaymentReminderSentRecord {

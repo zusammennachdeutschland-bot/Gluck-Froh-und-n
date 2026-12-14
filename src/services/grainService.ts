@@ -6897,25 +6897,39 @@ function parseGrainTranscriptPayload(raw: any): {
   return { utterances, plainText };
 }
 
-export async function getTranscriptEphemerally(recordingId: string): Promise<{
+/** A transcript fetched soon after the recording ended may still be
+ *  partial (Grain still processing); caching it for the full TTL made
+ *  every 2-minute picker retry reuse the partial text. Only cache
+ *  once the recording ended at least 30 minutes ago. */
+export function isTranscriptCacheable(recordingEndedAtMs: number | undefined, nowMs: number): boolean {
+  if (!recordingEndedAtMs || !Number.isFinite(recordingEndedAtMs)) return true;
+  return nowMs - recordingEndedAtMs >= 30 * 60 * 1000;
+}
+
+export async function getTranscriptEphemerally(
+  recordingId: string,
+  options?: { signal?: AbortSignal; recordingEndedAtMs?: number }
+): Promise<{
   available: boolean;
   plainText: string;
   errorCode?: string;
 }> {
   const now = Date.now();
+  const cacheable = isTranscriptCacheable(options?.recordingEndedAtMs, now);
   // Purge expired entries
   for (const [k, v] of ephemeralTranscriptCache.entries()) {
     if (now >= v.expiresAtMs) ephemeralTranscriptCache.delete(k);
   }
 
-  const cached = ephemeralTranscriptCache.get(recordingId);
+  const cached = cacheable ? ephemeralTranscriptCache.get(recordingId) : undefined;
   if (cached && now < cached.expiresAtMs) {
     return { available: true, plainText: cached.plainText };
   }
 
   const res = await executeScopedGrainOperation({
     operation: 'recording_transcript',
-    recordingId
+    recordingId,
+    signal: options?.signal
   });
 
   if (!res.ok || !res.data) {
@@ -6937,13 +6951,15 @@ export async function getTranscriptEphemerally(recordingId: string): Promise<{
     if (oldestKey) ephemeralTranscriptCache.delete(oldestKey);
   }
 
-  ephemeralTranscriptCache.set(recordingId, {
-    recordingId,
-    fetchedAtMs: now,
-    expiresAtMs: now + TRANSCRIPT_CACHE_TTL_MS,
-    utterances: parsed.utterances,
-    plainText: parsed.plainText
-  });
+  if (cacheable) {
+    ephemeralTranscriptCache.set(recordingId, {
+      recordingId,
+      fetchedAtMs: now,
+      expiresAtMs: now + TRANSCRIPT_CACHE_TTL_MS,
+      utterances: parsed.utterances,
+      plainText: parsed.plainText
+    });
+  }
 
   return { available: true, plainText: parsed.plainText };
 }
@@ -7050,6 +7066,9 @@ export async function generateEducationalDraftForRecording(
     pairedRecording?: GrainDiscoveredRecording | null;
     /** Injected text generator (tests); defaults to the AI Logic call. */
     generateText?: LectureSummaryGenerateText;
+    /** Aborts the Grain fetches and, crucially, stops the Gemini
+     *  compose call from firing for an abandoned report. */
+    signal?: AbortSignal;
   }
 ): Promise<{
   success: boolean;
@@ -7080,6 +7099,7 @@ export async function generateEducationalDraftForRecording(
     const detailRes = await executeScopedGrainOperation({
       operation: 'recording_details',
       recordingId: rec.id,
+      signal: options?.signal,
       payload: {
         include: {
           participants: true,
@@ -7103,12 +7123,22 @@ export async function generateEducationalDraftForRecording(
     }
     let transcript = '';
     if (options?.includeTranscriptAnalysis !== false) {
-      const tr = await getTranscriptEphemerally(rec.id);
+      const endedAtMs =
+        Date.parse(rec.endDatetime || '') ||
+        (Date.parse(rec.startDatetime || '') || 0) + (rec.durationSeconds || (rec.durationMinutes || 0) * 60) * 1000 ||
+        undefined;
+      const tr = await getTranscriptEphemerally(rec.id, {
+        signal: options?.signal,
+        recordingEndedAtMs: endedAtMs
+      });
       if (tr.available) transcript = tr.plainText;
     }
     return { summary, sections, transcript };
   };
   const materials = await Promise.all(orderedRecordings.map(fetchMaterial));
+  if (options?.signal?.aborted) {
+    return { success: false, error: 'Aborted', errorCode: 'ABORTED' };
+  }
   const rawAiSummary = materials.map((m) => m.summary).filter(Boolean).join('\n\n');
   const templateSections = materials.flatMap((m) => m.sections);
   const transcriptText = materials.map((m) => m.transcript).filter(Boolean).join('\n');
@@ -7265,6 +7295,9 @@ export async function generateEducationalDraftForRecording(
   // NOT spend another free AI call. Null results are NOT cached, so a
   // retry after an AI failure — or after the teacher enters an evaluation
   // — really re-runs the AI. Never throws.
+  if (options?.signal?.aborted) {
+    return { success: false, error: 'Aborted', errorCode: 'ABORTED' };
+  }
   if (options?.composeSummary !== false && isDraftSummaryReady(draft, recording.title)) {
     try {
       const participants = resolveLectureParticipantNames(options?.lesson, options?.students);

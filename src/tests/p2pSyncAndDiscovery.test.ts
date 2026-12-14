@@ -896,30 +896,37 @@ async function runTests() {
     // 4 wrong guesses, each claiming a DIFFERENT deviceId. The old code
     // keyed the lockout on this attacker-controlled value, so rotating it
     // per guess never tripped the lockout.
+    // Tenth review: pair attempts bounded to 1/sec — space them so the
+    // lockout (not the rate bound) is what trips below.
+    const waitPairSlot = () => new Promise((r) => setTimeout(r, 1050));
     for (let i = 0; i < 4; i++) {
+      if (i > 0) await waitPairSlot();
       await assert.rejects(
         routeHandler('/api/sync/pair', { pairingPin: wrongPin, deviceId: `attacker_${i}`, deviceName: 'Attacker' }),
         (err: any) => err?.errorCode === 'PIN_INVALID'
       );
     }
+    await waitPairSlot();
     // The 5th wrong guess trips the lock — it is itself refused as
     // PIN_LOCKED, not PIN_INVALID.
     await assert.rejects(
       routeHandler('/api/sync/pair', { pairingPin: wrongPin, deviceId: 'attacker_4', deviceName: 'Attacker' }),
-      (err: any) => err?.errorCode === 'PIN_LOCKED'
+      (err: any) => err?.errorCode === 'PIN_LOCKED' && /Try again in a minute/.test(err?.message || '')
     );
+    await waitPairSlot();
     // 6th guess with a FRESH deviceId must still be PIN_LOCKED, not PIN_INVALID.
     await assert.rejects(
       routeHandler('/api/sync/pair', { pairingPin: wrongPin, deviceId: 'attacker_fresh', deviceName: 'Attacker' }),
       (err: any) => err?.errorCode === 'PIN_LOCKED'
     );
+    await waitPairSlot();
     // Even the CORRECT pin is refused while locked.
     await assert.rejects(
       routeHandler('/api/sync/pair', { pairingPin: lockoutStart.pin, deviceId: 'legit_device', deviceName: 'Legit' }),
       (err: any) => err?.errorCode === 'PIN_LOCKED'
     );
     __resetPinLockoutForTests();
-    console.log('[PASS] 8. H16: PIN lockout is global — 5 wrong PINs with rotating deviceIds lock all pairing for 5 minutes');
+    console.log('[PASS] 8. H16: PIN lockout is global — 5 wrong PINs with rotating deviceIds lock all pairing for 60 seconds');
 
     // =========================================================================
     // 8b. F22: PIN FAILURE COUNT IS PERSISTED ON EVERY FAILURE — failures
@@ -935,6 +942,7 @@ async function runTests() {
     assert.equal(typeof f22RouteHandler, 'function');
     const f22WrongPin = f22Start.pin === '111111' ? '222222' : '111111';
     for (let i = 0; i < 2; i++) {
+      await waitPairSlot();
       await assert.rejects(
         f22RouteHandler('/api/sync/pair', { pairingPin: f22WrongPin, deviceId: `f22_attacker_${i}`, deviceName: 'Attacker' }),
         (err: any) => err?.errorCode === 'PIN_INVALID'

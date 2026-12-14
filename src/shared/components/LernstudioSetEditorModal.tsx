@@ -50,6 +50,29 @@ const EMPTY_CONJUGATION: VerbConjugationForms = {
   sie_Sie: ''
 };
 
+/** Parse the pipe-separated grammar options field (save-time shape). */
+export function parseGrammarOptionsText(text: string): string[] {
+  const seen = new Set<string>();
+  return text
+    .split('|')
+    .map((part) => part.trim())
+    .filter((part) => {
+      const key = part.toLowerCase().replace(/\s+/g, ' ');
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+}
+
+export function dedupeGrammarOptions(options: string[] | undefined, correctAnswer?: string): string[] {
+  const deduped = parseGrammarOptionsText((options || []).join(' | '));
+  const correct = (correctAnswer || '').trim();
+  if (correct && !deduped.some((o) => o.toLowerCase() === correct.toLowerCase())) {
+    deduped.unshift(correct);
+  }
+  return deduped;
+}
+
 /**
  * Editing the German word must not leave derived fields from the OLD
  * word behind: article, missing-letter mask, syllables and verb
@@ -136,6 +159,12 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
   const [assignedGroupId, setAssignedGroupId] = useState(setToEdit?.assignedGroupId || '');
   const [creatorTeacherName, setCreatorTeacherName] = useState(defaultCreatorName);
   const [description, setDescription] = useState(setToEdit?.description || '');
+  const [hasArticles, setHasArticles] = useState<boolean>(setToEdit?.hasArticles ?? true);
+  // Raw pipe-separated text per exercise id: the controlled value used
+  // to be options.join(' | ') re-parsed with split/trim/filter on every
+  // keystroke, which ate the separator the teacher just typed, so a
+  // second option could never be entered.
+  const [grammarOptionsText, setGrammarOptionsText] = useState<Record<string, string>>({});
   const [autoFillHint, setAutoFillHint] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
 
@@ -332,9 +361,13 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
     }
     const validRules = rules.filter((r) => r.title.trim() || r.summaryAr.trim());
     const validExamples = examples.filter((ex) => ex.german.trim());
-    const validGrammarExercises = grammarExercises.filter(
-      (ex) => ex.question.trim() && ex.correctAnswer.trim()
-    );
+    const validGrammarExercises = grammarExercises
+      .filter((ex) => ex.question.trim() && ex.correctAnswer.trim())
+      .map((ex) =>
+        ex.type === 'sentence_ordering' || ex.type === 'short_answer'
+          ? ex
+          : { ...ex, options: dedupeGrammarOptions(ex.options, ex.correctAnswer) }
+      );
 
     const hasAnyGrammarContent =
       Boolean(explanationAr.trim() || explanationDe.trim()) ||
@@ -375,9 +408,6 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
     const hasAnyVerbs = validItems.some(
       (i) => i.wordType === 'verb' || Boolean(i.verbId) || Boolean(i.conjugation?.ich)
     );
-    const hasAnyNounsWithArticles = validItems.some(
-      (i) => i.wordType !== 'verb' && (Boolean(i.article) || /^(der|die|das)\s+/i.test(i.german.trim()))
-    );
     const derivedVerbIds = Array.from(
       new Set(validItems.map((i) => i.verbId).filter((id): id is string => Boolean(id)))
     );
@@ -402,10 +432,13 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
       );
     }
 
+    // Auto-derive only on creation; when editing, the kind the teacher
+    // picked in the switcher is a correction and must stick (it used to
+    // be silently forced back to verb_group/mixed/grammar).
     let finalKind: LernstudioSetKind = setKind;
-    if (setKind === 'vocab' && allAreVerbs && validItems.length > 0) finalKind = 'verb_group';
-    else if (setKind === 'vocab' && hasAnyVerbs) finalKind = 'mixed';
-    else if (setKind === 'vocab' && nextGrammarContent) finalKind = validItems.length > 0 ? 'mixed' : 'grammar';
+    if (!setToEdit && setKind === 'vocab' && allAreVerbs && validItems.length > 0) finalKind = 'verb_group';
+    else if (!setToEdit && setKind === 'vocab' && hasAnyVerbs) finalKind = 'mixed';
+    else if (!setToEdit && setKind === 'vocab' && nextGrammarContent) finalKind = validItems.length > 0 ? 'mixed' : 'grammar';
 
     const finalSetId = isNonOwned
       ? `set_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
@@ -431,8 +464,8 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
         assignedGroupId: assignedGroupId || undefined,
         ...(resolvedTeacherName ? { createdByTeacherName: resolvedTeacherName } : {}),
         ...(finalOwnerUid ? { createdByUid: finalOwnerUid } : {}),
-        description: description.trim() || explanationAr.trim() || undefined,
-        hasArticles: allAreVerbs ? false : hasAnyNounsWithArticles || setToEdit?.hasArticles,
+        description: description.trim() || undefined,
+        hasArticles: allAreVerbs ? false : hasArticles,
         setKind: finalKind,
         contentOrigin: setToEdit?.contentOrigin || (setToEdit?.id?.startsWith('curric_') ? 'builtin' : 'teacher_created'),
         ...(derivedVerbIds.length > 0 ? { verbIds: derivedVerbIds } : {}),
@@ -693,6 +726,28 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                 <option value="hard">{isRtl ? 'متقدم' : 'Hard'}</option>
               </select>
             </div>
+
+            <div className="sm:col-span-2">
+              <label className="text-xs font-bold text-text-muted block mb-1">
+                {isRtl ? 'وصف المجموعة (اختياري):' : 'Description (optional):'}
+              </label>
+              <input
+                type="text"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary"
+              />
+            </div>
+
+            <label className="flex items-center gap-2 text-xs font-bold text-text-main cursor-pointer self-end pb-2">
+              <input
+                type="checkbox"
+                checked={hasArticles}
+                onChange={(e) => setHasArticles(e.target.checked)}
+                className="w-4 h-4 cursor-pointer"
+              />
+              <span>{isRtl ? 'الكلمات بأدوات تعريف (der/die/das)' : 'Words have articles (der/die/das)'}</span>
+            </label>
           </div>
 
           {/* Grammar Content Editor Section */}
@@ -985,22 +1040,16 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                           </label>
                           <input
                             type="text"
-                            value={(ex.options || []).join(' | ')}
-                            onChange={(e) =>
+                            value={grammarOptionsText[ex.id] ?? (ex.options || []).join(' | ')}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              setGrammarOptionsText((prev) => ({ ...prev, [ex.id]: raw }));
                               setGrammarExercises((prev) =>
                                 prev.map((it, i) =>
-                                  i === idx
-                                    ? {
-                                        ...it,
-                                        options: e.target.value
-                                          .split('|')
-                                          .map((s) => s.trim())
-                                          .filter(Boolean)
-                                      }
-                                    : it
+                                  i === idx ? { ...it, options: parseGrammarOptionsText(raw) } : it
                                 )
-                              )
-                            }
+                              );
+                            }}
                             dir="ltr"
                             placeholder="habe | hast | hat | haben"
                             className="w-full px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs"

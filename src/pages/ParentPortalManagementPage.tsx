@@ -351,25 +351,39 @@ export const ParentPortalManagementPage: React.FC = () => {
   const handleCreate = async (studentId: string) => {
     setBusyId(studentId);
     try {
-      await createFor(studentId);
-      toast(_t('تم إنشاء الرابط', 'Link created', 'Link erstellt'));
+      const token = await createFor(studentId);
+      // Creating the link alone left the parent with NO snapshot (empty
+      // portal until the next lesson save) — publish immediately.
+      const { ok } = await publishNow(studentId, token);
+      if (!ok) requestPortalRepublish();
+      toast(
+        ok
+          ? _t('تم إنشاء الرابط ونشر البيانات', 'Link created and data published', 'Link erstellt und Daten veröffentlicht')
+          : _t('تم إنشاء الرابط — سيتم نشر البيانات تلقائياً', 'Link created — data will publish automatically', 'Link erstellt — Daten werden automatisch veröffentlicht')
+      );
     } catch (err: any) {
       toast(err?.message || _t('تعذر إنشاء الرابط', 'Could not create link', 'Link konnte nicht erstellt werden'));
     } finally {
       setBusyId(null);
+      void refresh();
     }
   };
 
   const handleRegenerate = async (studentId: string) => {
     setBusyId(studentId);
     try {
-      await regenerateFor(studentId);
+      const token = await regenerateFor(studentId);
+      // Re-stamp the snapshot with the NEW token now (it still carries
+      // the revoked one the rules bind it to).
+      const { ok } = await publishNow(studentId, token);
+      if (!ok) requestPortalRepublish();
       toast(_t('تم إنشاء رابط جديد — الرابط القديم توقف', 'New link created — old link stopped', 'Neuer Link erstellt'));
     } catch (err: any) {
       toast(err?.message || _t('تعذر إعادة التوليد', 'Could not regenerate', 'Regenerierung fehlgeschlagen'));
     } finally {
       setBusyId(null);
       setConfirmRegenerateId(null);
+      void refresh();
     }
   };
 
@@ -393,38 +407,11 @@ export const ParentPortalManagementPage: React.FC = () => {
   };
 
   const handleUpdateNow = async (studentId: string) => {
-    const student = (students || []).find((s) => s.id === studentId);
-    const uid = auth?.currentUser?.uid || '';
-    if (!student || !uid) return;
-    // Defence (2026-12-03): the publish refuses to run when the LOCAL
-    // token map has no entry for the student, and that map can be empty
-    // for old (Nov 28) links even though the server docs are loaded.
-    // Re-sync it from the already-loaded docs first — no network, free.
-    syncLocalParentPortalTokens(tokens);
     setBusyId(studentId);
     try {
-      // Surface the real reason on failure (2026-12-03): the publish
-      // reports silent skips (quota cooldown / no local token) via
-      // onError now, so a bare "failed" becomes "failed — <reason>".
-      let failReason: string | null = null;
-      const ok = await publishParentPortalSnapshotForStudentNow(
-        student,
-        groupsById.get(student.groupId),
-        getFullLessonsSnapshot ? getFullLessonsSnapshot() : lessons || [],
-        groups || [],
-        groupWeeklySessions || [],
-        uid,
-        payments || [],
-        (err) => {
-          if (failReason === null) failReason = err instanceof Error ? err.message : String(err);
-        },
-        // 2026-12-03: pass the server token doc's token directly — the
-        // local map has proven it can be empty on-device even when the
-        // server docs are loaded ("no local token for student", 21:59).
-        tokensByStudent.get(studentId)?.token,
-        // A2 (sixth-pass 2026-12-07): earned certificates ride the snapshot.
-        certificates || []
-      );
+      // Surface the real reason on failure (2026-12-03): a bare "failed"
+      // becomes "failed — <reason>".
+      const { ok, failReason } = await publishNow(studentId);
       // R1-19: the toast promises an automatic retry — make it true.
       if (!ok) requestPortalRepublish();
       toast(
@@ -439,6 +426,43 @@ export const ParentPortalManagementPage: React.FC = () => {
     }
   };
 
+  // Publish one student's snapshot right now. A fresh tokenOverride (just
+  // created/regenerated) is passed straight through and the local-map
+  // re-sync is skipped: the loaded docs do not contain the new token yet,
+  // so syncing from them would delete its local-map entry.
+  async function publishNow(
+    studentId: string,
+    tokenOverride?: string
+  ): Promise<{ ok: boolean; failReason: string | null }> {
+    const student = (students || []).find((st) => st.id === studentId);
+    const uid = auth?.currentUser?.uid || '';
+    if (!student || !uid) return { ok: false, failReason: null };
+    if (!tokenOverride) {
+      // Defence (2026-12-03): re-sync the LOCAL token map from the
+      // already-loaded docs first — it can be empty for old links even
+      // though the server docs are loaded. No network, free.
+      syncLocalParentPortalTokens(tokens);
+    }
+    let failReason: string | null = null;
+    const ok = await publishParentPortalSnapshotForStudentNow(
+      student,
+      groupsById.get(student.groupId),
+      getFullLessonsSnapshot ? getFullLessonsSnapshot() : lessons || [],
+      groups || [],
+      groupWeeklySessions || [],
+      uid,
+      payments || [],
+      (err) => {
+        if (failReason === null) failReason = err instanceof Error ? err.message : String(err);
+      },
+      // Pass the token directly — never depend on the local map alone
+      // (2026-12-03: "no local token for student" with 70 live links).
+      tokenOverride || tokensByStudent.get(studentId)?.token,
+      certificates || []
+    );
+    return { ok, failReason };
+  }
+
   const handleCreateAll = async () => {
     setConfirmCreateAll(false);
     const missing = activeStudents.filter((s) => {
@@ -446,16 +470,23 @@ export const ParentPortalManagementPage: React.FC = () => {
       return !doc || doc.revoked;
     });
     let done = 0;
+    let publishFailed = false;
     for (const s of missing) {
       setBusyId(s.id);
       try {
-        await createFor(s.id);
+        const token = await createFor(s.id);
         done += 1;
+        // Same as handleCreate: a new link without a snapshot shows the
+        // parent an empty portal — publish each one as it is created.
+        const { ok } = await publishNow(s.id, token);
+        if (!ok) publishFailed = true;
       } catch (err) {
         console.warn('Parent portal: create-all failed for', s.id, err);
       }
     }
+    if (publishFailed) requestPortalRepublish();
     setBusyId(null);
+    void refresh();
     toast(_t(`تم إنشاء ${done} رابط`, `Created ${done} links`, `${done} Links erstellt`));
   };
 
@@ -1016,6 +1047,7 @@ export const ParentPortalManagementPage: React.FC = () => {
           <Search className="w-4 h-4 absolute top-1/2 -translate-y-1/2 start-3 text-slate-400" />
           <input
             value={search}
+            aria-label={t('search') || _t('ابحث عن طالب أو مجموعة…', 'Search student or group…', 'Schüler oder Gruppe suchen…')}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('search') || _t('ابحث عن طالب أو مجموعة…', 'Search student or group…', 'Schüler oder Gruppe suchen…')}
             className="w-full ps-9 pe-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-text-main outline-none"

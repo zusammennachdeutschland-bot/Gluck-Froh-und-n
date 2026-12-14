@@ -29,19 +29,23 @@ let lastKnownHostStatus: P2pHostStartResult | null = null;
 const hostStatusListeners = new Set<(status: P2pHostStartResult) => void>();
 
 // PIN brute-force lockout: 5 wrong pairing PINs lock ALL pairing attempts
-// for 5 minutes. The lockout is deliberately GLOBAL, not keyed by the
+// for 60 seconds. The lockout is deliberately GLOBAL, not keyed by the
 // caller-claimed `deviceId`: that value comes from the /api/sync/pair
 // payload, so an attacker could rotate it per guess and the lockout would
 // never trip. Pairing is a rare, teacher-initiated action (and the PIN
-// rotates after every successful pairing), so a global 5-minute lockout
-// after 5 wrong guesses only ever inconveniences an attacker — a teacher
-// who mistypes 5 times waits 5 minutes or taps "New Code", which clears
+// rotates after every successful pairing), so a global lockout
+// after 5 wrong guesses mainly inconveniences an attacker — a teacher
+// who mistypes 5 times waits a minute or taps "New Code", which clears
 // the lockout because the guessed PIN is dead anyway. The lockout AND
 // the failure count are persisted (dl_pin_lockout) so an app restart does
 // not clear either (F22: the count used to live in memory only until the
 // lockout tripped).
 const PIN_LOCKOUT_MAX_ATTEMPTS = 5;
-const PIN_LOCKOUT_MS = 5 * 60 * 1000;
+// Tenth review: 5-minute global lockout was a repeatable pairing DoS
+// (5 wrong PINs from anyone, forever). 60s still caps guessing at
+// ~50 tries per 10-minute PIN lifetime (of 1,000,000) while shrinking
+// the denial window for the teacher, who can also tap "New Code".
+const PIN_LOCKOUT_MS = 60 * 1000;
 const PIN_LOCKOUT_STORAGE_KEY = 'dl_pin_lockout';
 let pinLockoutState: { failures: number; lockedUntilMs: number } = { failures: 0, lockedUntilMs: 0 };
 let pinLockoutLoadedFromStorage = false;
@@ -288,22 +292,42 @@ function authenticateInboundPeer(
     throw createP2pError('UNAUTHORIZED_DEVICE', 'This device is not paired or access was revoked.');
   }
 
-  if (matched.pairingToken && token !== matched.pairingToken) {
+  // Tenth review: a peer record without a pairingToken used to skip
+  // the token check entirely — anyone claiming that deviceId over
+  // PeerJS was authenticated. Tokenless peers must re-pair.
+  if (!matched.pairingToken || !token || token !== matched.pairingToken) {
     throw createP2pError('UNAUTHORIZED_DEVICE', 'Invalid or revoked device authentication token.');
   }
 
   return matched;
 }
 
+let lastPairAttemptAtMs = 0;
+
 function attachRouteHandlers(localDeviceName: string, localDeviceId: string) {
   peerNetwork.setRouteHandler(async (route: string, data: any) => {
     const state = getCurrentDataSourceState();
 
     if (route === '/api/sync/ping') {
+      // Tenth review: ping is unauthenticated (any PeerJS client that
+      // reaches this peer id), so it must not leak deviceId/deviceName
+      // — that identity is what pairing/exchange impersonation targets.
+      // A paired caller proving its token still gets the identity.
+      let paired = false;
+      try {
+        authenticateInboundPeer(data?.deviceId, data?.token);
+        paired = true;
+      } catch {
+        paired = false;
+      }
       return {
         ok: true,
-        deviceId: state?.localDeviceId || localDeviceId,
-        deviceName: state?.localDeviceName || localDeviceName,
+        ...(paired
+          ? {
+              deviceId: state?.localDeviceId || localDeviceId,
+              deviceName: state?.localDeviceName || localDeviceName
+            }
+          : {}),
         protocolVersion: CURRENT_SYNC_PROTOCOL_VERSION,
         capabilities: DEFAULT_CAPABILITIES,
         timestamp: Date.now()
@@ -311,6 +335,14 @@ function attachRouteHandlers(localDeviceName: string, localDeviceId: string) {
     }
 
     if (route === '/api/sync/pair') {
+      // Tenth review: bound pair-attempt flood — at most one attempt
+      // processed per second; excess attempts are refused before any PIN
+      // work (and do not count toward the lockout).
+      const nowMs = Date.now();
+      if (nowMs - lastPairAttemptAtMs < 1000) {
+        throw createP2pError('PIN_LOCKED', 'Pairing attempts are coming too fast. Wait a moment and try again.');
+      }
+      lastPairAttemptAtMs = nowMs;
       if (!activeDataSource || !state) {
         throw createP2pError('STORAGE_SAVE_FAILED', 'Host storage is not initialized.');
       }
@@ -328,7 +360,7 @@ function attachRouteHandlers(localDeviceName: string, localDeviceId: string) {
       if (await isPinLockedOut()) {
         throw createP2pError(
           'PIN_LOCKED',
-          'Too many wrong pairing codes. Try again in 5 minutes.'
+          'Too many wrong pairing codes. Try again in a minute.'
         );
       }
       const pinCheck = peerNetwork.validatePairingPin(submittedPin);
@@ -348,7 +380,7 @@ function attachRouteHandlers(localDeviceName: string, localDeviceId: string) {
         if (pinCheck.errorCode === 'PIN_INVALID' && (await recordPinFailure())) {
           throw createP2pError(
             'PIN_LOCKED',
-            'Too many wrong pairing codes. Try again in 5 minutes.'
+            'Too many wrong pairing codes. Try again in a minute.'
           );
         }
         throw createP2pError(pinCheck.errorCode, pinCheck.message);

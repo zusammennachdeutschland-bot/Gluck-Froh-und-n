@@ -183,14 +183,34 @@ export function isOtaDowngrade(
   return builtAtMs < knownNewestBuiltAtMs;
 }
 
+/** A builtAt further than this ahead of the device clock is poison
+ * (bad CI clock / crafted manifest), not a real build. */
+export const OTA_BUILT_AT_MAX_FUTURE_MS = 60 * 60 * 1000;
+
+/**
+ * Downgrade-guard memory must be un-poisonable: a future builtAt
+ * stored by an older build (remembered pre-validation, from any
+ * source — a Vercel redeploy of old code stamps builtAt=now, a bad
+ * clock stamps next year) permanently rejected every real update as
+ * a "downgrade" and reported false up-to-date. Future values read
+ * back as unknown so the guard self-heals.
+ */
+export function sanitizeKnownNewestBuiltAt(ms: number | null, now: number): number | null {
+  if (ms === null || !Number.isFinite(ms) || ms <= 0) return null;
+  if (ms > now + OTA_BUILT_AT_MAX_FUTURE_MS) return null;
+  return ms;
+}
+
 function readKnownNewestBuiltAt(): number | null {
-  const n = Number(storageGet(NEWEST_BUILT_AT_KEY));
-  return Number.isFinite(n) && n > 0 ? n : null;
+  return sanitizeKnownNewestBuiltAt(Number(storageGet(NEWEST_BUILT_AT_KEY)) || null, Date.now());
 }
 function rememberNewestBuiltAt(builtAtMs: number | null): void {
-  if (builtAtMs === null) return;
+  // Never store a future builtAt (clamp would still raise the bar
+  // above every real build until the clock catches up).
+  const sane = sanitizeKnownNewestBuiltAt(builtAtMs, Date.now());
+  if (sane === null) return;
   const known = readKnownNewestBuiltAt();
-  if (known === null || builtAtMs > known) storageSet(NEWEST_BUILT_AT_KEY, String(builtAtMs));
+  if (known === null || sane > known) storageSet(NEWEST_BUILT_AT_KEY, String(sane));
 }
 
 /**
@@ -212,6 +232,21 @@ function manifestResult(manifest: Partial<OtaManifest> | null | undefined) {
   return { manifest, bundleUrl: resolveOtaBundleUrl(manifest), sizeBytes: Number(manifest.size) > 0 ? Number(manifest.size) : null, source: 'github' as OtaManifestSource };
 }
 
+/** Per-source manifest fetch cap. Without it a hung connection blocked
+ * the in-flight check (and everything queued behind it, incl. apply's
+ * freshness fetch) forever. */
+export const OTA_MANIFEST_TIMEOUT_MS = 10000;
+
+export function withOtaTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('ota manifest fetch timeout')), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 /**
  * GitHub manifest asset first (direct URL, no API rate limit), then the
  * GitHub API release body, then Vercel.
@@ -220,7 +255,7 @@ export async function fetchOtaManifest(): Promise<{ manifest: Partial<OtaManifes
   // 1) Direct asset URL via native HTTP (no CORS, no 60/hr API cap).
   try {
     if (Capacitor.isNativePlatform()) {
-      const res = await CapacitorHttp.get({ url: OTA_GITHUB_MANIFEST_URL, headers: { Accept: 'application/json' } });
+      const res = await withOtaTimeout(CapacitorHttp.get({ url: OTA_GITHUB_MANIFEST_URL, headers: { Accept: 'application/json' }, connectTimeout: OTA_MANIFEST_TIMEOUT_MS, readTimeout: OTA_MANIFEST_TIMEOUT_MS }), OTA_MANIFEST_TIMEOUT_MS);
       if (res.status >= 200 && res.status < 300) {
         const data = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
         const hit = manifestResult(data as Partial<OtaManifest>);
@@ -229,12 +264,12 @@ export async function fetchOtaManifest(): Promise<{ manifest: Partial<OtaManifes
     }
   } catch { /* fall through */ }
   try {
-    const res = await fetch(`${OTA_GITHUB_MANIFEST_URL}?t=${Date.now()}`, { cache: 'no-store' });
+    const res = await withOtaTimeout(fetch(`${OTA_GITHUB_MANIFEST_URL}?t=${Date.now()}`, { cache: 'no-store' }), OTA_MANIFEST_TIMEOUT_MS);
     if (res.ok) { const hit = manifestResult((await res.json()) as Partial<OtaManifest>); if (hit) return hit; }
   } catch { /* CORS/offline — fall through */ }
   // 2) GitHub API release body (rate-limited, fallback only).
   try {
-    const res = await fetch(OTA_GITHUB_API_URL, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } });
+    const res = await withOtaTimeout(fetch(OTA_GITHUB_API_URL, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } }), OTA_MANIFEST_TIMEOUT_MS);
     if (res.ok) {
       const rel = await res.json();
       const manifest = JSON.parse(String(rel?.body || '')) as Partial<OtaManifest>;
@@ -246,7 +281,7 @@ export async function fetchOtaManifest(): Promise<{ manifest: Partial<OtaManifes
     }
   } catch { /* fall through to Vercel */ }
   try {
-    const res = await fetch(OTA_MANIFEST_URL, { cache: 'no-store' });
+    const res = await withOtaTimeout(fetch(OTA_MANIFEST_URL, { cache: 'no-store' }), OTA_MANIFEST_TIMEOUT_MS);
     // Vercel manifest's url field names the GitHub rolling asset, whose
     // bytes/checksum may differ from this manifest — always download
     // the Vercel bundle that was built alongside it.
@@ -387,12 +422,27 @@ export function isParkedOtaSuperseded(
 function announcePendingOta(): void {
   try { window.dispatchEvent(new CustomEvent(OTA_READY_EVENT)); } catch { /* ignore */ }
 }
+
+/**
+ * One queue for check/download AND apply: they used to race — a check
+ * could prune/delete the parked bundle while apply was set()-ing it,
+ * and a download finishing mid-apply overwrote the parked record.
+ * Everything OTA now runs strictly one at a time.
+ */
+let otaQueue: Promise<unknown> = Promise.resolve();
+function enqueueOta<T>(fn: () => Promise<T>): Promise<T> {
+  const run = otaQueue.then(fn, fn);
+  otaQueue = run.catch(() => {});
+  return run;
+}
+
 /** Apply only on Abdo's tap. Problem 14: in-flight guard — a double
  * tap (or banner + card) cannot race two set() calls. */
 let applyOtaInFlight = false;
 export async function applyPendingOta(): Promise<boolean> {
   if (applyOtaInFlight) return false;
   applyOtaInFlight = true;
+  return enqueueOta(async (): Promise<boolean> => {
   try {
   // A bundle deleted by a newer APK install can never apply — drop the
   // stale record instead of failing on every tap (2026-12-14).
@@ -450,6 +500,7 @@ export async function applyPendingOta(): Promise<boolean> {
   } finally {
     applyOtaInFlight = false;
   }
+  });
 }
 
 export interface OtaDiagnostic { version: string; status: string; at: string | null; }
@@ -471,13 +522,23 @@ export function getOtaDiagnostic(): OtaDiagnostic {
 export async function initOtaUpdates(manual = false): Promise<string> {
   // Problem 14: in-flight guard — boot check + manual tap + Wi-Fi
   // resume used to run concurrent checks/downloads. Join the running
-  // one instead (a manual tap during the boot check still gets its
-  // result; the next tap after it settles checks fresh).
-  if (initOtaInFlight) return initOtaInFlight;
-  initOtaInFlight = initOtaUpdatesInner(manual).finally(() => { initOtaInFlight = null; });
+  // one instead — EXCEPT a manual tap joining a non-manual boot check:
+  // that check may return 'throttled'/'wifi-wait' without ever
+  // checking, swallowing Abdo's tap. A manual tap then queues a fresh
+  // manual check behind the running one (and behind any apply).
+  if (initOtaInFlight) {
+    if (!manual || initOtaInFlightManual) return initOtaInFlight;
+    return initOtaInFlight.catch(() => '').then(() => initOtaUpdates(true));
+  }
+  initOtaInFlightManual = manual;
+  initOtaInFlight = enqueueOta(() => initOtaUpdatesInner(manual)).finally(() => {
+    initOtaInFlight = null;
+    initOtaInFlightManual = false;
+  });
   return initOtaInFlight;
 }
 let initOtaInFlight: Promise<string> | null = null;
+let initOtaInFlightManual = false;
 
 async function initOtaUpdatesInner(manual = false): Promise<string> {
   if (!Capacitor.isNativePlatform()) { recordStatus('مش تطبيق أندرويد'); return 'not-native'; }
@@ -515,10 +576,17 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     await pruneStalePendingOta(manifest.version, fetched.source);
     // Problem 6 downgrade guard: a manifest older than the newest
     // build ever seen (lagging Vercel fallback, rolled-back publish)
-    // is never downloaded/offered. The running version's own manifest
-    // teaches us its builtAt; a fresh GitHub manifest raises the bar.
+    // is never downloaded/offered. The bar is raised ONLY by a
+    // checksum-valid GitHub manifest (below): remembering pre-
+    // validation from any source let a Vercel redeploy of old code
+    // (builtAt = redeploy time) or a future-dated manifest poison the
+    // guard and reject every real update as a downgrade.
+    const manifestShapeValid = typeof manifest.checksum === 'string'
+      && /^[a-f0-9]{64}$/i.test(manifest.checksum);
     if (manifest.version === running) {
-      rememberNewestBuiltAt(parseOtaBuiltAt(manifest.builtAt));
+      if (fetched.source === 'github' && manifestShapeValid) {
+        rememberNewestBuiltAt(parseOtaBuiltAt(manifest.builtAt));
+      }
     } else if (isOtaDowngrade(manifest, fetched.source, readKnownNewestBuiltAt())) {
       const parked = getPendingOta();
       if (parked && isOtaDowngrade({ version: parked.version, builtAt: parked.builtAt ?? undefined }, 'github', readKnownNewestBuiltAt())) {
@@ -527,7 +595,7 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
       setOtaState({ phase: 'up-to-date', version: running, percent: null });
       recordStatus('النسخة الحالية هي الأحدث — اتجاهلت نسخة أقدم من مصدر احتياطي');
       return 'downgrade-ignored';
-    } else if (fetched.source === 'github') {
+    } else if (fetched.source === 'github' && manifestShapeValid) {
       rememberNewestBuiltAt(parseOtaBuiltAt(manifest.builtAt));
     }
     // Un-poison a version whose only "failure" was a rolled-back apply
@@ -566,6 +634,7 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
       });
     } catch { /* progress is best-effort; download still runs */ }
     let bundle;
+    let wifiWaitDuringDownload = false;
     try {
       // Plugin download has no resume: a drop mid-download (Abdo
       // 2026-12-13: stops ~70% then disconnects) restarted from zero
@@ -573,6 +642,13 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
       // progress resets each attempt, status says which attempt.
       let lastErr: unknown = null;
       for (let attempt = 1; attempt <= 3 && !bundle; attempt++) {
+        // Wi-Fi-only is re-checked before EVERY attempt: it was only
+        // checked once before the manifest fetch, so dropping to
+        // mobile data mid-download made the retries burn cellular.
+        if (shouldWaitForWifi(readWifiOnlyUpdateSetting(), await getNativeConnectionType())) {
+          wifiWaitDuringDownload = true;
+          break;
+        }
         try {
           if (attempt > 1) {
             recordStatus(`انقطع تنزيل التحديث — إعادة محاولة ${attempt} من 3…`);
@@ -586,9 +662,15 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
           });
         } catch (e) { lastErr = e; }
       }
-      if (!bundle) throw lastErr instanceof Error ? lastErr : new Error('download failed after 3 attempts');
+      if (!bundle && !wifiWaitDuringDownload) throw lastErr instanceof Error ? lastErr : new Error('download failed after 3 attempts');
     } finally {
       try { await progressHandle?.remove(); } catch { /* ignore */ }
+    }
+    if (wifiWaitDuringDownload) {
+      setOtaState({ phase: 'wifi-wait', percent: null, downloadedBytes: null });
+      recordStatus('وقف تنزيل التحديث — مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)');
+      void onWifiConnected(() => { void initOtaUpdates(true); });
+      return 'wifi-wait';
     }
     // Never apply without Abdo's approval: park it and prompt.
     storageSet(READY_KEY, JSON.stringify({ id: bundle.id, version: manifest.version, sizeBytes: fetched.sizeBytes, builtAt: manifest.builtAt ?? null }));

@@ -20,6 +20,13 @@
   outline-offset: 2px;
 }
 
+/* index.html paints <html> inline before this CSS loads (no white flash
+   in dark mode); once loaded, the theme variable owns it — !important so
+   the stale inline colour never survives an in-session theme switch. */
+html {
+  background-color: var(--background, #f8fafc) !important;
+}
+
 :root {
   --sat: env(safe-area-inset-top, 24px);
   --sab: env(safe-area-inset-bottom, 16px);
@@ -318,10 +325,18 @@
 }
 
 /* Ensure inputs and lists have high readability and contrast in dark mode */
-.dark input, 
-.dark select, 
+.dark input,
+.dark select,
 .dark textarea {
   color-scheme: dark;
+}
+
+/* Dark white/black accents: --primary is white, so a selected date chip
+   (bg-primary) is white and the dark-scheme (white) calendar indicator
+   vanished on it (dispatch queue date picker). Invert it back to dark. */
+.dark.accent-white input[type='date'].bg-primary::-webkit-calendar-picker-indicator,
+.dark.accent-black input[type='date'].bg-primary::-webkit-calendar-picker-indicator {
+  filter: invert(1);
 }
 
 /* AMOLED Pitch Black background and pristine high-contrast borders.
@@ -529,9 +544,21 @@
   --color-text-muted: var(--text-muted);
 }
 
-/* Ensure contrasting text & icon color for buttons/badges using bg-primary */
+/* Ensure contrasting text & icon color for buttons/badges using bg-primary.
+   The background lives in the utilities layer WITHOUT !important: unlayered
+   (or !important) it beat every layered hover:bg-primary-hover, so primary
+   buttons never showed a hover state. hover: utilities (0,2,0) now win over
+   this (0,1,0). The foreground stays !important — text-white on a white
+   primary (dark white accent) must still flip to --primary-fg. */
+@layer utilities {
+  .bg-primary {
+    background-color: var(--primary);
+  }
+  .text-primary {
+    color: var(--primary-text, var(--primary));
+  }
+}
 .bg-primary {
-  background-color: var(--primary) !important;
   color: var(--primary-fg, #ffffff) !important;
 }
 
@@ -547,10 +574,6 @@
 .bg-primary > span,
 .bg-primary > p {
   color: var(--primary-fg, #ffffff) !important;
-}
-
-.text-primary {
-  color: var(--primary-text, var(--primary)) !important;
 }
 
 :root {
@@ -940,7 +963,11 @@
 
 
 @theme {
-  --font-sans: 'Plus Jakarta Sans', 'Alexandria', system-ui, sans-serif;
+  /* Alexandria/Cairo are the UI fonts loaded in index.html. Plus Jakarta
+     Sans only loads with the decorative/certificate fonts, so listing it
+     first made the whole app font switch after the first certificate
+     visit. It stays available via .font-cert-sans. */
+  --font-sans: 'Alexandria', 'Cairo', system-ui, sans-serif;
 }
 
 @layer base {

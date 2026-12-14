@@ -20,7 +20,8 @@ import { recordStudentReportDispatched, isStudentReportDispatched } from '../uti
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
 import { accompanyReportSend, groupReportSendPlan, resolveGroupInviteLink, shareLessonReportCard } from '../utils/reportCardShare';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
-import { insertParentPortalLinkLineAtStudentData, buildParentPortalLinkForStudent, createParentPortalToken, PARENT_PORTAL_TOKEN_MAP_KEY, refreshLocalParentPortalTokensFromFirestore } from '../shared/parentPortalService';
+import { insertParentPortalLinkLineAtStudentData, getLocalParentPortalToken, createParentPortalToken, PARENT_PORTAL_TOKEN_MAP_KEY, refreshLocalParentPortalTokensFromFirestore } from '../shared/parentPortalService';
+import { requestPortalRepublish } from '../shared/portalPublishEvents';
 import { buildParentPortalLink, getFamilyStudentIds, type ParentPortalTokenDoc } from '../shared/parentPortalToken';
 import { getVercelPublicDomain } from '../shared/firebaseCloudSync';
 import { useParentPortalTokens } from '../hooks/useParentPortalTokens';
@@ -131,6 +132,14 @@ const getStudentInitials = (name?: string): string => {
   if (parts.length === 0) return '?';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return (parts[0][0] + parts[1][0]).toUpperCase();
+};
+
+// Recording "open & test" links are teacher-typed/pasted: only http(s)
+// may become an href — a javascript:/data: value would execute in the
+// app origin on tap. Non-http values render no test link (clear stays).
+export const safeRecordingTestHref = (value: string): string | null => {
+  const trimmed = (value || '').trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : null;
 };
 
 interface ArabicParentReportModalProps {
@@ -326,7 +335,11 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   }, [portalTokenDocs]);
   const portalTokenForStudent = useCallback(
     (studentId: string): string | null =>
-      portalTokensByStudent.get(studentId)?.token || buildParentPortalLinkForStudent(studentId),
+      // Local-map fallback must return the TOKEN, not a built link — the
+      // link builder below (and the send-time insert) wrap it as a token,
+      // so returning a link double-wrapped it into a broken URL whenever
+      // the server token docs had not loaded yet.
+      portalTokensByStudent.get(studentId)?.token || getLocalParentPortalToken(studentId),
     [portalTokensByStudent]
   );
   const portalLinkForStudent = useCallback(
@@ -386,6 +399,10 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     setPortalLinkError(null);
     try {
       await createParentPortalToken(activeStudent.id);
+      // New link = no snapshot yet; publish so the parent sees data, not
+      // an empty portal (createParentPortalToken also requests this —
+      // the debounced pass collapses both into one).
+      requestPortalRepublish();
       setPortalLinkVersion(v => v + 1);
     } catch (err: any) {
       setPortalLinkError(
@@ -3045,8 +3062,9 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                 />
                 {recordingLink.trim() && (
                   <div className="absolute right-2 flex items-center gap-1">
+                    {safeRecordingTestHref(recordingLink) && (
                     <a
-                      href={recordingLink.trim()}
+                      href={safeRecordingTestHref(recordingLink) || undefined}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="p-1 text-primary hover:text-primary-hover hover:bg-primary-soft rounded transition-colors"
@@ -3054,6 +3072,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                     </a>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -3121,8 +3140,9 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                   />
                   {recordingLink2.trim() && (
                     <div className="absolute right-2 flex items-center gap-1">
+                      {safeRecordingTestHref(recordingLink2) && (
                       <a
-                        href={recordingLink2.trim()}
+                        href={safeRecordingTestHref(recordingLink2) || undefined}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="w-11 h-11 flex items-center justify-center text-primary hover:text-primary-hover hover:bg-primary-soft rounded-xl transition-colors"
@@ -3130,6 +3150,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                       >
                         <ExternalLink className="w-4 h-4" />
                       </a>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

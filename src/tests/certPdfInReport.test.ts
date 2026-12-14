@@ -191,7 +191,8 @@ check('combined group message carries NO per-student portal links (privacy)', ()
   );
 });
 check('token-less students get a visible create-link action, never a blocked send', () => {
-  assert.ok(reportSrc.includes('buildParentPortalLinkForStudent'), 'Preview must read the local token to show the link status');
+  assert.ok(reportSrc.includes('getLocalParentPortalToken'), 'Preview must read the token (docs-first, local fallback) to show the link status');
+  assert.ok(reportSrc.includes('portalLinkForStudent'), 'Preview link status must come from the docs-first resolver');
   assert.ok(reportSrc.includes('createParentPortalToken'), 'Create-link action must exist');
   assert.ok(reportSrc.includes('handleCreatePortalLink'), 'Create-link handler must exist');
   assert.ok(reportSrc.includes('إنشاء رابط البوابة'), 'Create-link button label must exist');

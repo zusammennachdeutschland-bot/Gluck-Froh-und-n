@@ -354,9 +354,13 @@ export default function AppUpdateCard() {
         ? _t('تعذّر الفحص', 'Check failed', 'Prüfung fehlgeschlagen')
         : phase === 'up-to-date'
           ? _t('محدث', 'up to date', 'aktuell')
-          : phase === 'checking' || phase === 'downloading'
-            ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…')
-            : _t('لم يتم الفحص بعد', 'Not checked yet', 'Noch nicht geprüft');
+          : phase === 'downloading'
+            ? _t('جارٍ التنزيل…', 'Downloading…', 'Wird geladen…')
+            : phase === 'waiting-wifi'
+              ? _t('مستني واي فاي', 'waiting for Wi-Fi', 'wartet auf WLAN')
+              : phase === 'checking'
+                ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…')
+                : _t('لم يتم الفحص بعد', 'Not checked yet', 'Noch nicht geprüft');
   // ONE online line only (Abdo 2026-12-12: "في 2 ليه… امسح اللي تحت"):
   // ready/downloading describe the incoming version, otherwise the
   // current one. The apply control lives here in About only.

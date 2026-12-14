@@ -431,6 +431,9 @@ function deriveCommandIdempotencyKey(
   return `auto:${crypto.createHash('sha256').update(material, 'utf8').digest('hex')}`;
 }
 
+/** Tenth review: hard cap on unconfirmed commands awaiting the teacher. */
+const MAX_PENDING_TEACHER_COMMANDS = 50;
+
 async function queueTeacherCommand(
   clientId: McpClientId,
   type: TeacherCommandType,
@@ -444,55 +447,87 @@ async function queueTeacherCommand(
       'MCP_TEACHER_UID is not configured on the server, so the command was not queued. Ask the teacher to set it and try again.'
     );
   }
-  const idempotencyKey = deriveCommandIdempotencyKey(type, payload);
-  // Deterministic doc id from the key: create() is atomic, so two
-  // concurrent retries cannot both write — the loser reads the first
-  // doc and reports it as a duplicate instead of queueing a second card.
-  const commandId = `cmd_${crypto.createHash('sha256').update(idempotencyKey, 'utf8').digest('hex').slice(0, 32)}`;
-  const now = new Date();
-  const doc: TeacherCommandDoc = {
-    id: commandId,
-    type,
-    payload,
-    status: 'pending',
-    createdAt: now.toISOString(),
-    expiresAt: new Date(now.getTime() + TEACHER_COMMAND_TTL_MS).toISOString(),
-    createdBy: clientId,
-    ownerUid: ownerUid.trim(),
-    idempotencyKey
-  };
+  const cleanOwnerUid = ownerUid.trim();
+  let idempotencyKey = deriveCommandIdempotencyKey(type, payload);
   try {
     const db = getAuthoritativeFirestore();
-    const ref = db.collection(TEACHER_COMMANDS_COLLECTION).doc(doc.id);
-    try {
-      // Atomic create: throws ALREADY_EXISTS (code 6) when the same
-      // logical command was already queued.
-      await (ref as any).create(doc);
-    } catch (createErr: any) {
-      if (createErr?.code !== 6) throw createErr;
-      const existingSnap = await ref.get();
+    // At most two passes: pass 2 only when the identical earlier command
+    // was already DECIDED (applied/rejected/failed) — a legit repeat of
+    // e.g. the same payment after the first was confirmed must queue a
+    // fresh card instead of being swallowed as a duplicate forever
+    // (tenth review). While it is still pending, dedupe stands.
+    for (let pass = 0; pass < 2; pass += 1) {
+      const commandId = `cmd_${crypto.createHash('sha256').update(idempotencyKey, 'utf8').digest('hex').slice(0, 32)}`;
+      const ref = db.collection(TEACHER_COMMANDS_COLLECTION).doc(commandId);
+      const existingSnap = await ref.get().catch(() => null);
       const existing: any = existingSnap?.exists ? existingSnap.data() : null;
-      if (existing && existing.ownerUid === ownerUid.trim()) {
-        return textResult({
-          commandId: existing.id,
-          status: existing.status,
-          duplicate: true,
-          note:
-            existing.status === 'pending'
-              ? 'already queued — this is the same command as an earlier call, so no second confirmation card was created'
-              : `already queued earlier (now ${existing.status}) — no second confirmation card was created`
-        });
+      if (existing && existing.ownerUid === cleanOwnerUid) {
+        if (existing.status === 'pending' || pass === 1) {
+          return textResult({
+            commandId: existing.id,
+            status: existing.status,
+            duplicate: true,
+            note:
+              existing.status === 'pending'
+                ? 'already queued — this is the same command as an earlier call, so no second confirmation card was created'
+                : `already queued earlier (now ${existing.status}) — no second confirmation card was created`
+          });
+        }
+        idempotencyKey = `${idempotencyKey}:after:${existing.id}:${existing.status}`;
+        continue;
       }
-      throw createErr;
+      // Pending cap: an MCP client loop must not flood the teacher's
+      // confirmation inbox (Firestore quota + unusable card stack).
+      const pendingSnap = await db
+        .collection(TEACHER_COMMANDS_COLLECTION)
+        .where('ownerUid', '==', cleanOwnerUid)
+        .where('status', '==', 'pending')
+        .limit(MAX_PENDING_TEACHER_COMMANDS)
+        .get();
+      if ((pendingSnap.docs || []).length >= MAX_PENDING_TEACHER_COMMANDS) {
+        return errorResult(
+          `There are already ${MAX_PENDING_TEACHER_COMMANDS} commands waiting for the teacher's confirmation — nothing was queued. Ask the teacher to confirm or reject some first.`
+        );
+      }
+      const now = new Date();
+      const doc: TeacherCommandDoc = {
+        id: commandId,
+        type,
+        payload,
+        status: 'pending',
+        createdAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + TEACHER_COMMAND_TTL_MS).toISOString(),
+        createdBy: clientId,
+        ownerUid: cleanOwnerUid,
+        idempotencyKey
+      };
+      try {
+        // Atomic create: throws ALREADY_EXISTS (code 6) on a race.
+        await (ref as any).create(doc);
+      } catch (createErr: any) {
+        if (createErr?.code !== 6) throw createErr;
+        const racedSnap = await ref.get();
+        const raced: any = racedSnap?.exists ? racedSnap.data() : null;
+        if (raced && raced.ownerUid === cleanOwnerUid) {
+          return textResult({
+            commandId: raced.id,
+            status: raced.status,
+            duplicate: true,
+            note: 'already queued — this is the same command as an earlier call, so no second confirmation card was created'
+          });
+        }
+        throw createErr;
+      }
+      return textResult({
+        commandId: doc.id,
+        status: 'pending',
+        note: 'awaits the teacher confirmation on the device'
+      });
     }
+    return errorResult('Could not queue the command right now — nothing was written. Try again later.');
   } catch {
     return errorResult('Could not queue the command right now — nothing was written. Try again later.');
   }
-  return textResult({
-    commandId: doc.id,
-    status: 'pending',
-    note: 'awaits the teacher confirmation on the device'
-  });
 }
 
 // ============================================================================
@@ -994,6 +1029,10 @@ type ExportSection = (typeof EXPORT_SECTIONS)[number];
  */
 const EXPORT_SUMMARY_STRIPPED_KEYS = new Set([
   'feedback',
+  // Tenth review: summary mode stripped the current note/taught text
+  // but exported feedbackHistory/taughtHistory verbatim.
+  'feedbackHistory',
+  'taughtHistory',
   'taught',
   'recordings',
   'writtenText',
@@ -1050,7 +1089,18 @@ const EXPORT_CREDENTIAL_STRIPPED_KEYS = new Set([
   'startUrl',
   'meetLink',
   'grainLink',
-  'grainUrl'
+  'grainUrl',
+  // Tenth review: recording/portal link variants under other key names.
+  'youtubeUrl',
+  'youtubeLink',
+  'telegramUrl',
+  'telegramLink',
+  'portalUrl',
+  'portalLink',
+  'shortUrl',
+  'shortLink',
+  'homeworkUrl',
+  'dailymotionUrl'
 ]);
 
 /** True for a credential/answer-key field name (exact match, or any `explanation*` variant). */
@@ -1067,8 +1117,16 @@ function isCredentialExportKey(key: string): boolean {
  */
 function redactLiveLinksFromText(value: string): string {
   return value
-    .replace(/https?:\/\/[^\s"']*(?:zoom\.us|grain\.com|meet\.google\.com)[^\s"']*/gi, '[link-redacted]')
-    .replace(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)?zoom\.us\/[^\s"']*/gi, '[link-redacted]');
+    // Tenth review: YouTube (unlisted recording links), Telegram invite/
+    // channel links, Dailymotion, parent-portal token links and
+    // homework short links hid in free text under innocent keys.
+    .replace(
+      /https?:\/\/[^\s"']*(?:zoom\.us|grain\.com|meet\.google\.com|youtube\.com|youtu\.be|t\.me|telegram\.me|dailymotion\.com|dai\.ly)[^\s"']*/gi,
+      '[link-redacted]'
+    )
+    .replace(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)?zoom\.us\/[^\s"']*/gi, '[link-redacted]')
+    .replace(/https?:\/\/[^\s"']*(?:\/parent\b|portal[^\s"']*[?&]token=|Herr-Abdul-rahman\/[A-Za-z0-9]{6,10}\b)[^\s"']*/gi, '[link-redacted]')
+    .replace(/\bHerr-Abdul-rahman\/[A-Za-z0-9]{6,10}\b/g, '[link-redacted]');
 }
 
 /** Recursively drop credential/answer-key fields (arrays walked too). */
@@ -1204,7 +1262,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     {
       title: 'Get Student',
       description:
-        'Get one student\'s full snapshot: attendance, homework, payment status, grades, level, next lessons and past recordings. Use list_students to find the studentId.',
+        'Get one student\'s snapshot: attendance, homework, payment status, grades, level and next lessons (portal token and recording links are never returned here — use list_recordings for recordings). Use list_students to find the studentId.',
       inputSchema: z.object({
         studentId: z.string().min(1).describe('Student id (from list_students).')
       }),
@@ -1213,7 +1271,12 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     async ({ studentId }) => {
       const snap = await loadSnapshotOrError(studentId);
       if (isToolError(snap)) return snap;
-      return textResult(snap);
+      // Tenth review #9: the snapshot doc stamps portalToken (and
+      // carries recording/short links) — returning it raw handed every
+      // MCP client the parent-portal credential. Strip credential keys
+      // + live links + phones exactly like export_backup; recording
+      // links stay available through the dedicated list_recordings tool.
+      return textResult(stripPhoneKeys(stripCredentialKeys(snap)));
     }
   );
 

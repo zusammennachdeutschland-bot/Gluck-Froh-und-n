@@ -376,7 +376,9 @@ async function runP2pRebuildRegressionTests() {
     // 3. Health Ping & Unauthenticated Route Blocking
     const pingRes = await sendRemoteRpc('probe_client', hostStatus1.peerId, '/api/sync/ping', {});
     assert.equal(pingRes.ok, true);
-    assert.equal(pingRes.deviceId, 'pc_host_01');
+    // Tenth review: unauthenticated ping must not leak host identity.
+    assert.equal(pingRes.deviceId, undefined, 'Unauthenticated ping must not expose deviceId');
+    assert.equal((pingRes as any).deviceName, undefined, 'Unauthenticated ping must not expose deviceName');
     assert.equal((pingRes as any).pin, undefined, 'Ping must never expose pairing PIN');
 
     let unauthHbErr: any = null;
@@ -402,6 +404,9 @@ async function runP2pRebuildRegressionTests() {
     assert.equal(unauthExchangeErr?.errorCode, 'UNAUTHORIZED_DEVICE');
     console.log('[PASS] /api/sync/ping succeeds without leaking PIN and unauthenticated RPCs fail with UNAUTHORIZED_DEVICE');
 
+    // Tenth review: pair attempts are bounded to 1/sec — space attempts
+    // so each assertion below tests its own PIN outcome, not the bound.
+    const waitPairSlot = () => new Promise((r) => setTimeout(r, 1050));
     // 4. Pairing Security: Expired PIN -> PIN_EXPIRED, Wrong PIN -> PIN_INVALID, Protocol Mismatch, Valid Pair + Single-Use Rotation
     const wrongPin = hostStatus1.pin === '000000' ? '111111' : '000000';
     let wrongPinErr: any = null;
@@ -416,6 +421,7 @@ async function runP2pRebuildRegressionTests() {
     }
     assert.equal(wrongPinErr?.errorCode, 'PIN_INVALID');
 
+    await waitPairSlot();
     let protoMismatchErr: any = null;
     try {
       await sendRemoteRpc('android_future', hostStatus1.peerId, '/api/sync/pair', {
@@ -434,6 +440,7 @@ async function runP2pRebuildRegressionTests() {
     peerNetwork.currentPairingPinExpiresAt = Date.now() - 1000;
     peerNetwork.lastIssuedPin = savedPin;
     peerNetwork.lastIssuedPinExpiresAt = Date.now() - 1000;
+    await waitPairSlot();
     let expiredErr: any = null;
     try {
       await sendRemoteRpc('android_probe', hostStatus1.peerId, '/api/sync/pair', {
@@ -459,6 +466,7 @@ async function runP2pRebuildRegressionTests() {
     );
     const activePin = validRes.pin;
 
+    await waitPairSlot();
     const pairResponse = await sendRemoteRpc('android_01_rpc', hostStatus1.peerId, '/api/sync/pair', {
       deviceId: 'android_01',
       deviceName: 'Pixel Android',
@@ -472,6 +480,7 @@ async function runP2pRebuildRegressionTests() {
     const postPairHostStatus = getLocalHostStatus();
     assert.notEqual(postPairHostStatus.pin, activePin, 'Single-use PIN must rotate after pairing persists');
 
+    await waitPairSlot();
     let reuseErr: any = null;
     try {
       await sendRemoteRpc('attacker', hostStatus1.peerId, '/api/sync/pair', {

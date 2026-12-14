@@ -491,8 +491,8 @@ async function runAppUpdateTests() {
   assert.ok(cardSrc.includes('${downloadedLabel} / ${effectiveTotalLabel}'), 'card shows "X / Y" progress');
   // The downloading section must contain exactly one progressbar role and
   // one Cancel button — the bar is not duplicated per branch.
-  const downloadingAt = cardSrc.indexOf("phase === 'downloading'");
-  const downloadingSection = cardSrc.slice(downloadingAt, cardSrc.indexOf("phase === 'waiting-wifi'", downloadingAt));
+  const downloadingAt = cardSrc.indexOf("{phase === 'downloading' && (");
+  const downloadingSection = cardSrc.slice(downloadingAt, cardSrc.indexOf("{phase === 'waiting-wifi' && (", downloadingAt));
   assert.equal(
     downloadingSection.split('role="progressbar"').length - 1,
     1,

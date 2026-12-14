@@ -2079,9 +2079,14 @@ export async function deleteAuthoritativeAssignmentCanonical(id: string, verifie
   for (const sDoc of linkedShortSnap.docs || []) {
     const sData = sDoc.data() || {};
     if (sData.ownerUid && String(sData.ownerUid).trim() !== verifiedOwnerUid) {
-      const err: any = new Error('Forbidden: Short link for this assignment belongs to another teacher account');
-      err.status = 403;
-      throw err;
+      // Tenth review #10: a foreign-owned short-link doc that merely
+      // POINTS at this assignmentId (squatted via the old rules, which
+      // allowed any assignmentId) must not block the owner deleting
+      // their own assignment. Skip it — never revoke/touch a foreign
+      // doc; once the assignment is gone it resolves as not-found.
+      // (An assignment whose own shortId field points at a foreign
+      // link to a DIFFERENT assignment still throws below, #19.)
+      continue;
     }
     if (sDoc.id && /^[A-Za-z0-9]{6,10}$/.test(sDoc.id)) {
       shortIdsToRevoke.add(sDoc.id);
@@ -2150,6 +2155,9 @@ export async function deleteAuthoritativeAssignmentCanonical(id: string, verifie
           (shortAssignmentId && shortAssignmentId !== cleanId);
         if (foreign) {
           if (sid === syntheticShortId) return;
+          // Tenth review #10: foreign squat pointing AT this assignment
+          // (same assignmentId) — skip revoking it, deletion proceeds.
+          if (shortOwner && shortOwner !== verifiedOwnerUid && shortAssignmentId === cleanId) return;
           const err: any = new Error(
             'Forbidden: Short link referenced by this assignment belongs to another teacher account'
           );
@@ -2517,12 +2525,29 @@ export async function saveAuthoritativeSubmission(
       : NaN;
   // S7-29: allowReplay=false means exactly one completed attempt, whatever
   // maxAttempts says (mirrors the player).
-  const effectiveMaxAttempts = parentAssignment.allowReplay === false ? 1 : configuredMaxAttempts;
+  // Tenth review: maxAttempts unset used to mean UNLIMITED completed
+  // submissions per student (quota spam with rotating submission ids).
+  // Replay stays generous by default, but bounded: 50 completions per
+  // student per assignment is far above any real homework replay.
+  const DEFAULT_MAX_COMPLETED_SUBMISSIONS = 50;
+  const effectiveMaxAttempts =
+    parentAssignment.allowReplay === false
+      ? 1
+      : Number.isFinite(configuredMaxAttempts) && configuredMaxAttempts >= 1
+        ? configuredMaxAttempts
+        : DEFAULT_MAX_COMPLETED_SUBMISSIONS;
   const maxAttemptsEnforced = Number.isFinite(effectiveMaxAttempts) && effectiveMaxAttempts >= 1;
   const incomingIsCompleted =
     cleaned.status === 'completed' || (!cleaned.status && Boolean(cleaned.completedAt));
+  // Tenth review: legacy/open submissions carry neither studentId nor
+  // participantId — keying attempt checks on those alone let name-only
+  // submissions bypass maxAttempts/duplicate checks entirely. Fall back
+  // to the normalized student name (the identity open mode actually has).
+  const incomingStudentNameKey = String(cleaned.studentName || '').trim().toLowerCase();
   const incomingStudentKey =
-    String(cleaned.studentId || '').trim() || String(cleaned.participantId || '').trim();
+    String(cleaned.studentId || '').trim() ||
+    String(cleaned.participantId || '').trim() ||
+    (incomingStudentNameKey ? `name:${incomingStudentNameKey}` : '');
   const incomingAttemptNumber = Number(cleaned.attemptNumber || 1);
 
   await db.runTransaction(async (t: any) => {
@@ -2553,7 +2578,11 @@ export async function saveAuthoritativeSubmission(
       if (!tombSnap.exists) continue;
       const deletedAtMs = Number(tombSnap.data()?.deletedAtMs || 0);
       const startedAtMs = Date.parse(String(cleaned.startedAt || ''));
-      if (!existingIsCompleted && (!Number.isFinite(startedAtMs) || startedAtMs <= deletedAtMs)) {
+      // Tenth review: a client-claimed FUTURE startedAt used to sail
+      // past the tombstone and resurrect erased data. A start time
+      // beyond a small clock-skew window is not a genuine new attempt.
+      const startedInFuture = Number.isFinite(startedAtMs) && startedAtMs > Date.now() + 5 * 60 * 1000;
+      if (!existingIsCompleted && (!Number.isFinite(startedAtMs) || startedAtMs <= deletedAtMs || startedInFuture)) {
         const err: any = new Error('Gone: This student homework data was erased by the teacher');
         err.status = 410;
         err.code = 'STUDENT_DATA_ERASED';
@@ -2615,10 +2644,16 @@ export async function saveAuthoritativeSubmission(
           }
           const priorStudentKey =
             String(prior.studentId || '').trim() || String(prior.participantId || '').trim();
+          const priorNameKey = String(prior.studentName || '').trim().toLowerCase();
           const sameStudent =
             (cleaned.studentId && prior.studentId === cleaned.studentId) ||
             (cleaned.participantId && prior.participantId === cleaned.participantId) ||
-            (priorStudentKey && priorStudentKey === incomingStudentKey);
+            (priorStudentKey && priorStudentKey === incomingStudentKey) ||
+            (!priorStudentKey &&
+              !cleaned.studentId &&
+              !cleaned.participantId &&
+              priorNameKey !== '' &&
+              priorNameKey === incomingStudentNameKey);
           if (!sameStudent) continue;
           if (Number(prior.attemptNumber || 1) === incomingAttemptNumber) {
             conflictingDoc = { id: String(prior.id || priorDoc.id), completedAt: String(prior.completedAt || '') };

@@ -66,7 +66,9 @@ import {
   resolveLinkedOnlineHomeworkForLesson,
   resolveStudentPersonalOnlineHomeworkResult
 } from '../utils/lessonHomeworkLinkUtils';
-import { buildParentPortalLinkForStudent } from '../shared/parentPortalService';
+import { getLocalParentPortalToken } from '../shared/parentPortalService';
+import { getFamilyStudentIds } from '../shared/parentPortalToken';
+import { useParentPortalTokens } from '../hooks/useParentPortalTokens';
 import { inAppConfirm, inAppToast } from '../shared/inAppDialog';
 import { accompanyReportSend, shareLessonReportCard } from '../utils/reportCardShare';
 
@@ -101,6 +103,28 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 }) => {
   const { students, groups, lessons, payments, profile, updateLesson, saveLessonReport, _t, language, t, groupWeeklySessions } = useApp();
   const { assignments: syncedAssignments, submissions: syncedSubmissions, currentOwnerUid } = useSyncedHomeworkData({ pollWhileOpen: isOpen });
+
+  // Docs-first portal tokens (tenth review): the local token map is only
+  // a cache and has proven empty on-device with live links, silently
+  // dropping the portal line from queue messages. Load the server token
+  // docs while open and pass them to the message builders + coverage
+  // counter; local map stays as fallback. Group sends never get tokens.
+  const { tokens: portalTokenDocs } = useParentPortalTokens(isOpen);
+  const portalTokensByStudent = useMemo<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    for (const doc of portalTokenDocs || []) {
+      if (!doc || doc.revoked || !doc.token) continue;
+      for (const id of getFamilyStudentIds(doc)) {
+        if (id) map[id] = doc.token;
+      }
+    }
+    return map;
+  }, [portalTokenDocs]);
+  const portalTokenForStudent = useCallback(
+    (studentId: string): string | null =>
+      portalTokensByStudent[studentId] || getLocalParentPortalToken(studentId),
+    [portalTokensByStudent]
+  );
 
   // 1. Day / Date Selection State
   // Modes: 'today' | 'yesterday' | 'before_yesterday' | 'custom' | 'all'
@@ -789,7 +813,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
             };
           });
         });
-      return buildMorningReminderMessage(rowGroupEntries, profile, { language });
+      return buildMorningReminderMessage(rowGroupEntries, profile, { language, portalTokensByStudent });
     }
     const currentHw = resolveLinkedOnlineHomeworkForLesson(lesson, syncedAssignments, {
       currentOwnerUid
@@ -839,7 +863,8 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       targetRecipient: recipientTarget,
       onlineHomeworkTitle: currentHw?.title,
       onlineHomeworkShareUrl: currentHw?.isValid ? currentHw.shareUrl : null,
-      previousOnlineResultLines
+      previousOnlineResultLines,
+      portalToken: portalTokenForStudent(st.id)
     });
   }, [
     profile,
@@ -858,7 +883,9 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     fallbackSyntheticLesson,
     groups,
     morningMeetingLinks,
-    language
+    language,
+    portalTokensByStudent,
+    portalTokenForStudent
   ]);
 
   const activeMessageText = useMemo(() => {
@@ -871,9 +898,9 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // screen's bulk coverage. The link line itself is already inside the
   // preview text (appended by the message builders).
   const portalLinkCoverage = useMemo(() => {
-    const withLink = queueStudents.filter(st => !!buildParentPortalLinkForStudent(st.id)).length;
+    const withLink = queueStudents.filter(st => !!portalTokenForStudent(st.id)).length;
     return { withLink, total: queueStudents.length };
-  }, [queueStudents]);
+  }, [queueStudents, portalTokenForStudent]);
 
   // MCP — pending outbox entries for the date on screen (all dates in
   // 'all' mode, none in morning mode). The section below renders these.
@@ -1005,7 +1032,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     paymentReminderSendingRef.current = true;
     setIsSendingPaymentReminder(true);
     try {
-    const textToSend = buildPaymentReminderMessage(cycle, profile, { language });
+    const textToSend = buildPaymentReminderMessage(cycle, profile, { language, portalToken: portalTokenForStudent(cycle.studentId) });
     try {
       await navigator.clipboard.writeText(textToSend);
     } catch (e) {

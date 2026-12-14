@@ -895,6 +895,13 @@ export function isGrainRecordingExpired(date: string, nowMs: number = Date.now()
   return nowMs - ms > GRAIN_LINK_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 }
 
+// Only http(s) may become an href/iframe src — a javascript:/data: value
+// in a snapshot/DTO row must never execute in the portal origin on tap.
+export function safePortalHttpUrl(value: unknown): string {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  return /^https?:\/\//i.test(trimmed) ? trimmed : '';
+}
+
 /**
  * Pure server-button decision for one portal recording row. The Grain
  * button disappears once ANY mirror (YouTube, Dailymotion or Telegram) is complete;
@@ -911,24 +918,14 @@ export function resolveRecordingServerButtons(
   nowMs: number = Date.now()
 ): RecordingServerButtons {
   const r = rec as RecordingEntryWithMirrors;
-  const youtubeUrl =
-    typeof r.youtubeUrl === 'string' ? r.youtubeUrl.trim() : '';
-  const dailymotionUrl =
-    typeof r.dailymotionUrl === 'string' ? r.dailymotionUrl.trim() : '';
-  const telegramUrl =
-    typeof r.telegramUrl === 'string' ? r.telegramUrl.trim() : '';
-  const dailymotionEmbedUrl =
-    typeof r.dailymotionEmbedUrl === 'string'
-      ? r.dailymotionEmbedUrl.trim()
-      : '';
-  const grainUrl =
-    typeof r.grainUrl === 'string' && r.grainUrl.trim()
-      ? r.grainUrl.trim()
-      : rec.url;
+  const youtubeUrl = safePortalHttpUrl(r.youtubeUrl);
+  const dailymotionUrl = safePortalHttpUrl(r.dailymotionUrl);
+  const telegramUrl = safePortalHttpUrl(r.telegramUrl);
+  const dailymotionEmbedUrl = safePortalHttpUrl(r.dailymotionEmbedUrl);
+  const grainUrl = safePortalHttpUrl(r.grainUrl) || safePortalHttpUrl(rec.url);
   const hasMirror = Boolean(youtubeUrl || dailymotionUrl || telegramUrl);
   const grainExpired = isGrainRecordingExpired(rec.date, nowMs);
-  const hasGrainUrl =
-    typeof r.grainUrl === 'string' && Boolean(r.grainUrl.trim()) && !grainExpired;
+  const hasGrainUrl = Boolean(safePortalHttpUrl(r.grainUrl)) && !grainExpired;
   // The plain Watch link is only a fallback for a LIVE url: when the
   // entry's only url is an expired Grain link, there is nothing to watch.
   const urlIsDeadGrain = grainExpired && isGrainHostUrl(rec.url);
@@ -1027,14 +1024,14 @@ export const ParentPortalPage: React.FC = () => {
     PORTAL_ACCENTS.find((a) => a.key === accent)?.hex || '#3b82f6';
 
   const renderAccentDots = () => (
-    <div className="pp-dots">
+    <div className="pp-dots" role="group" aria-label={t.pickColor}>
       {PORTAL_ACCENTS.map((a) => (
         <button
           key={a.key}
           type="button"
           data-accent={a.key}
           className={`pp-dot${accent === a.key ? ' on' : ''}`}
-          style={{ background: a.hex }}
+          style={{ '--dot': a.hex } as React.CSSProperties}
           title={a.name}
           aria-label={a.name}
           aria-pressed={accent === a.key}
@@ -1044,8 +1041,20 @@ export const ParentPortalPage: React.FC = () => {
     </div>
   );
 
+  // Per-child UI state must never leak to a sibling: an expanded
+  // Dailymotion player (autoplay iframe) or a show-all list opened for
+  // one child reopened on the next child's same-index row.
+  const resetPerChildUi = useCallback(() => {
+    setShowAllHw(false);
+    setShowAllRec(false);
+    setShowAllAtt(false);
+    setExpandedDmIdx(null);
+    setPaletteOpen(false);
+  }, []);
+
   const resolve = useCallback(async (studentId?: string) => {
     const seq = ++resolveSeqRef.current;
+    resetPerChildUi();
     const tok = extractParentPortalTokenFromLocation(
       window.location.pathname,
       window.location.hash
@@ -1147,10 +1156,11 @@ export const ParentPortalPage: React.FC = () => {
             : T[loadSavedLang() || 'ar'].errorGeneric
       });
     }
-  }, []);
+  }, [resetPerChildUi]);
 
   const switchChild = useCallback(() => {
     resolveSeqRef.current += 1; // invalidate any in-flight resolve
+    resetPerChildUi();
     setPaidState('idle');
     const tok = lastTokenRef.current;
     if (tok) {
@@ -1167,7 +1177,7 @@ export const ParentPortalPage: React.FC = () => {
     } else {
       void resolve();
     }
-  }, [familyStudents, resolve]);
+  }, [familyStudents, resolve, resetPerChildUi]);
 
   // B6 "I paid": confirm to the teacher that this child was paid for. The
   // server files a NOTICE only — the portal's numbers and status stay
@@ -1395,9 +1405,11 @@ export const ParentPortalPage: React.FC = () => {
         .pp-lang:active { transform:scale(.98); }
         .pp-pickcolor { margin-top:24px; }
         .pp-pickcolor p { font-size:14px; font-weight:700; color:var(--pp-text); margin:0; }
-        .pp-dots { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin-top:12px; }
-        .pp-dot { width:28px; height:28px; border-radius:50%; border:1px solid var(--pp-border); cursor:pointer; padding:0; flex:none; }
-        .pp-dot.on { outline:2px solid var(--pp-text); outline-offset:2px; }
+        .pp-dots { display:flex; flex-wrap:wrap; gap:2px; justify-content:center; margin-top:12px; }
+        /* 44px touch target, 28px visual dot (was a 28px target). */
+        .pp-dot { width:44px; height:44px; border-radius:50%; border:none; background:transparent; cursor:pointer; padding:0; flex:none; display:flex; align-items:center; justify-content:center; }
+        .pp-dot::after { content:''; width:28px; height:28px; border-radius:50%; background:var(--dot); border:1px solid var(--pp-border); box-sizing:border-box; }
+        .pp-dot.on::after { outline:2px solid var(--pp-text); outline-offset:2px; }
         /* --- Warm Gold Editorial (Direction 1, 2026-12-11) — OPT-IN only.
            Every gold rule is scoped under .pp-root.pp-gold, so the classic
            design (no pp-gold class) renders exactly as before. Tokens come
@@ -1443,13 +1455,13 @@ export const ParentPortalPage: React.FC = () => {
         <TeacherCrestLogo size="sm" />
         <h1>{T.ar.pickLang} · Choose · Wählen</h1>
         <p>{T.ar.pickLangSub}</p>
-        <button type="button" className="pp-lang" onClick={() => chooseLang('ar')}>
+        <button type="button" lang="ar" className="pp-lang" onClick={() => chooseLang('ar')}>
           العربية<small>بوابة متابعة الطالب</small>
         </button>
-        <button type="button" className="pp-lang" onClick={() => chooseLang('de')}>
+        <button type="button" lang="de" className="pp-lang" onClick={() => chooseLang('de')}>
           Deutsch<small>Elternportal</small>
         </button>
-        <button type="button" className="pp-lang" onClick={() => chooseLang('en')}>
+        <button type="button" lang="en" className="pp-lang" onClick={() => chooseLang('en')}>
           English<small>Parent Portal</small>
         </button>
         <div className="pp-pickcolor">
@@ -1613,14 +1625,14 @@ export const ParentPortalPage: React.FC = () => {
           <bdi>{t.teacher}</bdi>
         </p>
       </div>
-      <div className="pp-lswitch">
-        <button type="button" className={uiLang === 'ar' ? 'on' : ''} onClick={() => chooseLang('ar')}>
+      <div className="pp-lswitch" role="group" aria-label="Language / Sprache / اللغة">
+        <button type="button" lang="ar" aria-label="العربية" aria-pressed={uiLang === 'ar'} className={uiLang === 'ar' ? 'on' : ''} onClick={() => chooseLang('ar')}>
           ع
         </button>
-        <button type="button" className={uiLang === 'de' ? 'on' : ''} onClick={() => chooseLang('de')}>
+        <button type="button" lang="de" aria-label="Deutsch" aria-pressed={uiLang === 'de'} className={uiLang === 'de' ? 'on' : ''} onClick={() => chooseLang('de')}>
           DE
         </button>
-        <button type="button" className={uiLang === 'en' ? 'on' : ''} onClick={() => chooseLang('en')}>
+        <button type="button" lang="en" aria-label="English" aria-pressed={uiLang === 'en'} className={uiLang === 'en' ? 'on' : ''} onClick={() => chooseLang('en')}>
           EN
         </button>
       </div>
@@ -1628,13 +1640,15 @@ export const ParentPortalPage: React.FC = () => {
         type="button"
         className="pp-palbtn"
         aria-label={t.pickColor}
+        aria-haspopup="true"
         aria-expanded={paletteOpen}
+        aria-controls="pp-palette-panel"
         onClick={() => setPaletteOpen((v) => !v)}
       >
         <span className="pp-paldot" style={{ background: currentAccentHex }} />
       </button>
       {paletteOpen ? (
-        <div className="pp-palpanel">
+        <div className="pp-palpanel" id="pp-palette-panel" role="group" aria-label={t.pickColor}>
           <p>{t.pickColor}</p>
           {renderAccentDots()}
           {/* Design option (2026-12-11, Abdo): up top, together with the
@@ -1679,9 +1693,10 @@ export const ParentPortalPage: React.FC = () => {
     const rec = (hw as unknown as { linkedRecording?: unknown }).linkedRecording;
     if (!rec || typeof rec !== 'object') return null;
     const url = (rec as { url?: unknown }).url;
-    if (typeof url !== 'string' || !url.trim()) return null;
+    const safeUrl = safePortalHttpUrl(url);
+    if (!safeUrl) return null;
     const title = (rec as { title?: unknown }).title;
-    return { url: url.trim(), title: typeof title === 'string' ? title : '' };
+    return { url: safeUrl, title: typeof title === 'string' ? title : '' };
   };
 
   const renderHwRow = (hw: ParentPortalHomeworkDtoRow, idx: number) => {
@@ -1765,7 +1780,7 @@ export const ParentPortalPage: React.FC = () => {
         {servers.showWatch ? (
           <a
             className="pp-btn"
-            href={rec.url}
+            href={safePortalHttpUrl(rec.url)}
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -2163,10 +2178,10 @@ export const ParentPortalPage: React.FC = () => {
   const recordingsSection = (
     <section className="pp-rec-list">
       <h2>{t.recordings}</h2>
-      {dto.telegramInviteLink ? (
+      {safePortalHttpUrl(dto.telegramInviteLink) ? (
         <a
           className="pp-btn"
-          href={dto.telegramInviteLink}
+          href={safePortalHttpUrl(dto.telegramInviteLink)}
           target="_blank"
           rel="noopener noreferrer"
           style={{ marginBottom: 8 }}

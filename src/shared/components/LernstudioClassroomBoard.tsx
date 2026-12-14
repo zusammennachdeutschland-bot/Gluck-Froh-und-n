@@ -440,6 +440,9 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
   // A8: id of the tile already awarded — a second award for the same tile
   // (judge button while the 1150ms auto-award timer is pending) is ignored.
   const awardedTileIdRef = useRef<number | null>(null);
+  // Pending auto-award timer (correct choice / timer expiry): closing
+  // the modal must cancel it, not let it award into a closed/next tile.
+  const pendingAwardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const correctRef = useRef(0);
   const totalRef = useRef(0);
   const reportedRef = useRef(false);
@@ -577,22 +580,36 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
       ];
 
       const buildGrammarTile = (idx: number, isPower: boolean, randomPower: PowerCardType, points: number): BaamboozleTile | null => {
-        if (grammarPool.length === 0) return null;
-        const gq = grammarPool[idx % grammarPool.length];
-        const opts = gq.options && gq.options.length >= 2
-          ? seededShuffle(gq.options, createSeededRandom(seed + idx * 17))
-          : seededShuffle(
-              Array.from(
-                new Set([
-                  gq.correctAnswer,
-                  ...grammarPool
-                    .filter((o) => o.id !== gq.id)
-                    .map((o) => o.correctAnswer)
-                    .slice(0, 3)
-                ])
-              ),
-              createSeededRandom(seed + idx * 17)
-            );
+        if (idx >= grammarPool.length) return null;
+        const gq = grammarPool[idx];
+        // Dedupe by normalized text (exact-match dedupe left "Habe" and
+        // "habe" as two correct choices), top up a one-option exercise
+        // with other exercises' answers, and drop the tile entirely if
+        // it still has fewer than 2 choices — never a one-choice tile.
+        const seenOpt = new Set<string>();
+        const dedupedOpts = [...(gq.options || []), gq.correctAnswer].filter((opt) => {
+          const key = String(opt || '').trim().toLowerCase().replace(/\s+/g, ' ');
+          if (!key || seenOpt.has(key)) return false;
+          seenOpt.add(key);
+          return true;
+        });
+        if (dedupedOpts.length < 2) {
+          for (const other of grammarPool) {
+            if (other.id === gq.id) continue;
+            const key = String(other.correctAnswer || '').trim().toLowerCase();
+            if (key && !seenOpt.has(key)) {
+              seenOpt.add(key);
+              dedupedOpts.push(other.correctAnswer);
+            }
+            if (dedupedOpts.length >= 4) break;
+          }
+        }
+        if (dedupedOpts.length < 2) return null;
+        const correctOpt = dedupedOpts.find((o) => evaluateGameQuestionAnswer(o, gq));
+        const cappedOpts = correctOpt
+          ? [correctOpt, ...dedupedOpts.filter((o) => o !== correctOpt)].slice(0, 4)
+          : dedupedOpts.slice(0, 4);
+        const opts = seededShuffle(cappedOpts, createSeededRandom(seed + idx * 17));
 
         const choices: MagicChoiceOption[] = opts.map((opt, optIdx) => ({
           id: `gram_ch_${idx}_${optIdx}`,
@@ -616,13 +633,18 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
       };
 
       if ((promptModeToUse === 'grammar' || rawItems.length === 0) && grammarPool.length > 0) {
-        return Array.from({ length: tileCountToBuild }).map((_, idx) => {
-          const isPower =
-            modeToBuild === 'power_only' ? true : modeToBuild === 'classic' ? idx % 4 === 3 && rng() < 0.75 : false;
-          const randomPower = powerTypesList[Math.floor(rng() * powerTypesList.length)];
-          const points = ((idx % 4) + 1) * 10 + 5;
-          return buildGrammarTile(idx, isPower, randomPower, points)!;
-        });
+        // Never repeat a grammar question to fill the board: cap the
+        // tile count at the pool size when the pool is smaller.
+        return Array.from({ length: Math.min(tileCountToBuild, grammarPool.length) })
+          .map((_, idx) => {
+            const isPower =
+              modeToBuild === 'power_only' ? true : modeToBuild === 'classic' ? idx % 4 === 3 && rng() < 0.75 : false;
+            const randomPower = powerTypesList[Math.floor(rng() * powerTypesList.length)];
+            const points = ((idx % 4) + 1) * 10 + 5;
+            return buildGrammarTile(idx, isPower, randomPower, points);
+          })
+          .filter((tile): tile is BaamboozleTile => tile !== null)
+          .map((tile, idx) => ({ ...tile, id: idx + 1 }));
       }
 
       // Build deck without replacement until exhausted, reshuffle with distinct seed only when needed
@@ -911,8 +933,10 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
           : "Time's up! Turn ended ⏱️"
       );
       const tid = setTimeout(() => {
+        pendingAwardTimerRef.current = null;
         handleAwardQuestion(false);
       }, 1400);
+      pendingAwardTimerRef.current = tid;
       timeoutsRef.current.push(tid);
     }
     return () => {
@@ -1059,6 +1083,13 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
     // auto-award timer from a correct choice is still pending.
     if (awardedTileIdRef.current === activeTile.id) return;
     awardedTileIdRef.current = activeTile.id;
+    // Any award (judge tap included) cancels the pending auto-award:
+    // its stale closure would otherwise award the same tile again
+    // after the modal closed and the guard ref was reset.
+    if (pendingAwardTimerRef.current) {
+      clearTimeout(pendingAwardTimerRef.current);
+      pendingAwardTimerRef.current = null;
+    }
     saveHistory();
     setIsTimerRunning(false);
     totalRef.current += 1;
@@ -1158,8 +1189,10 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
       triggerSparkles(50, 48, '#10b981');
       // A8: track the timer so it is cleared with the rest on unmount/reset.
       const awardTimer = setTimeout(() => {
+        pendingAwardTimerRef.current = null;
         handleAwardQuestion(true);
       }, 1150);
+      pendingAwardTimerRef.current = awardTimer;
       timeoutsRef.current.push(awardTimer);
     } else {
       setChoiceFeedback('wrong');
@@ -1169,6 +1202,31 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
         speakGermanText(activeTile.item.german, 0.85);
       }
     }
+  };
+
+  // Closing the tile modal: cancel any pending auto-award so it cannot
+  // fire after the modal closed (or into a reopened tile). If the
+  // answer was already revealed (peek / wrong choice / timer), the
+  // tile is forfeited as wrong — peek-and-reopen must not earn points.
+  // A correct choice already tapped is awarded immediately instead.
+  const handleCloseTileModal = () => {
+    if (pendingAwardTimerRef.current) {
+      clearTimeout(pendingAwardTimerRef.current);
+      pendingAwardTimerRef.current = null;
+    }
+    if (activeTile && !activeTile.isPowerCard && choiceFeedback === 'correct') {
+      handleAwardQuestion(true);
+      return;
+    }
+    if (activeTile && !activeTile.isPowerCard && (showAnswer || choiceFeedback === 'wrong')) {
+      handleAwardQuestion(false);
+      return;
+    }
+    setActiveTile(null);
+    setShowAnswer(false);
+    setSelectedChoiceId(null);
+    setChoiceFeedback(null);
+    setIsTimerRunning(false);
   };
 
   const handleUpdateTeamScore = (teamIndex: number, delta: number) => {
@@ -2209,13 +2267,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
 
                   <button
                     type="button"
-                    onClick={() => {
-                      setActiveTile(null);
-                      setShowAnswer(false);
-                      setSelectedChoiceId(null);
-                      setChoiceFeedback(null);
-                      setIsTimerRunning(false);
-                    }}
+                    onClick={handleCloseTileModal}
                     className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
                   >
                     <X className="w-5 h-5" />

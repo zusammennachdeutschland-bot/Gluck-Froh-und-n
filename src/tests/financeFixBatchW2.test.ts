@@ -141,15 +141,16 @@ check('H8/M41: fully-paid record with stale stored remaining 9999 produces no du
   assert.equal(cycles.length, 0);
 });
 
-check('H8: record with no usable amountDue is 0 — never re-priced to the cycle price', () => {
+check('H8/tenth P2: zero-price linked record surfaces at the recorded cycle price once pricing exists; still 0 while unpriced', () => {
   const lessons = [lesson('l1', '2026-11-01', 1), lesson('l2', '2026-11-03', 2), lesson('l3', '2026-11-05', 3), lesson('l4', '2026-11-08', 4)];
-  const cycles = calculateDuePaymentCycles(
-    [student],
-    [pricedGroup],
-    lessons,
-    [openRecord({ amountDue: 0, amountPaid: 0, remainingBalance: 0 })]
-  );
-  assert.equal(cycles.length, 0);
+  const rec = openRecord({ amountDue: 0, amountPaid: 0, remainingBalance: 0 });
+  const cycles = calculateDuePaymentCycles([student], [pricedGroup], lessons, [rec]);
+  assert.equal(cycles.length, 1);
+  assert.equal(cycles[0].amountDue, 800);
+  assert.equal(cycles[0].originalAmountDue, 800);
+  assert.equal(cycles[0].existingPaymentRecordId, 'pay_1');
+  // Fee genuinely not set anywhere: never invent a price.
+  assert.equal(calculateDuePaymentCycles([student], [unpricedGroup], lessons, [rec]).length, 0);
 });
 
 // ------------------------------------------------------------------ M24

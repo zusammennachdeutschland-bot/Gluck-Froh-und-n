@@ -283,7 +283,7 @@ service cloud.firestore {
           || (
             (!('ownerUid' in existing()) || existing().ownerUid == '')
             && incoming().ownerUid == request.auth.uid
-            && (!('ownerEmail' in existing()) || existing().ownerEmail == '' || (request.auth.token.email != null && existing().ownerEmail == request.auth.token.email))
+            && (!('ownerEmail' in existing()) || existing().ownerEmail == '' || (request.auth.token.email != null && request.auth.token.email_verified == true && existing().ownerEmail == request.auth.token.email))
           )
         );
 
@@ -299,12 +299,21 @@ service cloud.firestore {
       allow get: if isValidShortId(shortId);
       allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
 
+      // Tenth review #10: a short link may only point at the caller's
+      // OWN assignment. The old rule allowed any assignmentId, so a
+      // foreign squat doc pointing at a victim's assignment blocked
+      // the victim deleting it (403 in the canonical deletion). A
+      // not-yet-existing assignmentId is still allowed (publish order
+      // may write the link first; ids are unguessable and the server
+      // deletion now skips foreign squats regardless).
       allow create: if isSignedIn()
         && isValidShortId(shortId)
         && !exists(/databases/$(database)/documents/homework_short_links/$(shortId))
         && isValidHomeworkShortLink(incoming())
         && incoming().shortId == shortId
-        && incoming().ownerUid == request.auth.uid;
+        && incoming().ownerUid == request.auth.uid
+        && (!exists(/databases/$(database)/documents/homework_assignments/$(incoming().assignmentId))
+          || get(/databases/$(database)/documents/homework_assignments/$(incoming().assignmentId)).data.ownerUid == request.auth.uid);
 
       allow update: if isSignedIn()
         && isValidShortId(shortId)

@@ -203,7 +203,10 @@ assert.ok(queueSrc.includes('insertParentPortalLinkLineAtStudentData'), 'Queue u
 assert.ok(queueSrc.includes('insertParentPortalLinkLineAtStudentData(body, student.id)'), 'Queue report must insert the link with the student-data header via the shared helper');
 
 const modalSrc = readFileSync(new URL('../components/WhatsAppDispatchQueueModal.tsx', import.meta.url), 'utf8');
-assert.ok(modalSrc.includes("import { buildParentPortalLinkForStudent } from '../shared/parentPortalService'"), 'Queue modal must import the portal link lookup');
+assert.ok(modalSrc.includes('useParentPortalTokens(isOpen)'), 'Queue modal must load portal token docs while open (docs-first, local map is only a cache)');
+assert.ok(modalSrc.includes('portalTokensByStudent'), 'Queue modal must pass docs-first tokens to the morning builder');
+assert.ok(modalSrc.includes('portalToken: portalTokenForStudent(st.id)'), 'Queue modal must pass the docs-first token to the queue builder');
+assert.ok(modalSrc.includes('buildGroupReminderMessage(groupSendEntries, profile, { language, previousHomework })'), 'Group send must stay token-free (no portal links in group chat)');
 assert.ok(modalSrc.includes('portalLinkCoverage'), 'Queue modal must compute portal-link coverage for the preview');
 assert.ok(modalSrc.includes('رابط المتابعة: ${portalLinkCoverage.withLink}'), 'Queue modal preview must show the X-of-Y portal coverage');
 

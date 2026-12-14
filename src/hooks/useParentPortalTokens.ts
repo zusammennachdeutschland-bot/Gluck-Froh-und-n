@@ -33,7 +33,7 @@ export interface UseParentPortalTokensResult {
   tokenFor: (studentId: string) => string | null;
 }
 
-export function useParentPortalTokens(): UseParentPortalTokensResult {
+export function useParentPortalTokens(enabled = true): UseParentPortalTokensResult {
   const [tokens, setTokens] = useState<ParentPortalTokenDoc[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -66,6 +66,9 @@ export function useParentPortalTokens(): UseParentPortalTokensResult {
   }, []);
 
   useEffect(() => {
+    // Gated callers (dispatch queue modal, mounted in several views)
+    // load token docs only while open — no Firestore query on mount.
+    if (!enabled) return;
     let cancelled = false;
     void refresh();
     const unsub = onAuthStateChanged(auth, () => {
@@ -75,7 +78,7 @@ export function useParentPortalTokens(): UseParentPortalTokensResult {
       cancelled = true;
       unsub();
     };
-  }, [refresh]);
+  }, [refresh, enabled]);
 
   const createFor = useCallback(
     async (studentId: string) => {

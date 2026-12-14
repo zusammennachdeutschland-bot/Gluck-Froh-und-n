@@ -70,6 +70,7 @@ import {
 import {
   evaluateNormalizedGrammarAnswer,
   getGrammarLessonExercises,
+  normalizeGermanGrammarAnswer,
   normalizeGrammarContent
 } from '../shared/grammarEngine';
 import type { GrammarExample, GrammarExerciseType, GrammarRule } from '../types/lernstudio';
@@ -1117,11 +1118,33 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
           let finalOptions: string[] = [];
           if (ex.type !== 'sentence_ordering' && ex.type !== 'short_answer') {
             const rawOpts = Array.isArray(ex.options) ? ex.options.filter(Boolean) : [];
-            const deduped = Array.from(new Set(rawOpts));
+            // Dedupe by the same normalization grading uses: exact-match
+            // dedupe left "Habe" / "habe " as two correct choices.
+            const seenOpt = new Set<string>();
+            const deduped = rawOpts.filter((o) => {
+              const key = normalizeGermanGrammarAnswer(o);
+              if (!key || seenOpt.has(key)) return false;
+              seenOpt.add(key);
+              return true;
+            });
             if (ex.correctAnswer && !deduped.some((o) => evaluateNormalizedGrammarAnswer(o, ex))) {
               deduped.unshift(ex.correctAnswer);
             }
-            finalOptions = deduped.length > 1 ? deterministicShuffle(deduped, seed) : deduped;
+            // One-choice is a free point: borrow other exercises'
+            // answers as distractors, else fall back to typed input
+            // (options.length === 0 renders the short-answer field).
+            if (deduped.length === 1) {
+              for (const other of assignmentGrammarExercises) {
+                if (other.id === ex.id || !other.correctAnswer) continue;
+                const key = normalizeGermanGrammarAnswer(other.correctAnswer);
+                if (key && !seenOpt.has(key)) {
+                  seenOpt.add(key);
+                  deduped.push(other.correctAnswer);
+                }
+                if (deduped.length >= 4) break;
+              }
+            }
+            finalOptions = deduped.length > 1 ? deterministicShuffle(deduped, seed) : [];
           }
 
           const promptTitle =

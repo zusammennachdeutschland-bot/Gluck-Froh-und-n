@@ -270,6 +270,14 @@ export function clampSnapshotToRules(snapshot: ParentPortalSnapshotDoc): ParentP
     Number.isFinite(value) ? Math.max(0, value) : 0;
   const clamped: ParentPortalSnapshotDoc = {
     ...snapshot,
+    // Rules: student.name 1..200 chars, groupName <=200 — an over-long (or
+    // blank) name rejected the WHOLE publish, so the parent kept stale/no
+    // data. nameAr/nameEn are already sliced at build time.
+    student: {
+      ...snapshot.student,
+      name: String(snapshot.student?.name || '').trim().slice(0, 200) || '—',
+      groupName: String(snapshot.student?.groupName || '').slice(0, 200)
+    },
     payment: {
       ...snapshot.payment,
       amountDue: clampAmount(snapshot.payment?.amountDue ?? 0),

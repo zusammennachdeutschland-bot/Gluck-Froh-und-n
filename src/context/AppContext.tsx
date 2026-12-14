@@ -7283,6 +7283,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         saveTargetStudents.forEach(st => {
           const att = report.studentAttendance?.[st.id] || report.attendanceStatus || 'present';
           if (att === 'absent') return;
+          // Tenth review P2: a pre-join student was not in this lesson —
+          // never stamp them offline-paid for it.
+          if (isLessonBeforeStudentJoinedGroup(targetLesson, st, targetLesson.groupId || st.groupId)) return;
           const fee = getStudentCyclePricing(st, targetGroup).pricePerSession || 0;
           const entry: any = nextPayments[st.id];
           const entryStatus = entry ? entry.status || entry.paymentStatus : undefined;
@@ -7470,7 +7473,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           const formattedDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : targetLesson.date;
 
           // Get starting session offset for the first cycle
-          const hasPaidPayments = nextPayments.some(p => p.studentId === st.id && p.status === 'paid');
+          // Tenth review P1-5: only a paid billing record for THIS
+          // lesson's group ends prorating (advance/private/old-group
+          // payments must not zero the virtual offset).
+          const hasPaidPayments = nextPayments.some(p =>
+            p.studentId === st.id && p.status === 'paid' &&
+            p.paymentType !== 'advance_payment' && p.paymentType !== 'exemption' &&
+            (Number(p.amountPaid) || 0) > 0 &&
+            (targetLesson.groupId ? p.groupId === targetLesson.groupId : !p.groupId)
+          );
           const startSess = grp?.startingSessionNumber || 1;
           const virtualOffset = !hasPaidPayments && bundleSize > 1 && startSess > 1
             ? Math.min(startSess - 1, bundleSize - 1)
@@ -7512,6 +7523,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
              if (att === 'absent') return false;
              return true;
           });
+
+          // Tenth review P1-3: bound the unbilled set to the TARGET
+          // lesson's own cycle. Eight backfilled lessons used to mint
+          // ONE record listing all 8 at ONE package price, erasing the
+          // second cycle's debt. Earlier/later cycles stay unbilled
+          // and surface through calculateDuePaymentCycles chunking.
+          const sortedUnbilled = [...unbilledCompletedLessons].sort(compareLessonsChronologically);
+          const targetUnbilledIdx = sortedUnbilled.findIndex(l => l.id === targetLesson.id);
+          if (bundleSize > 1 && targetUnbilledIdx >= 0 && sortedUnbilled.length > bundleSize) {
+            const cycleStart = Math.max(0,
+              Math.floor((targetUnbilledIdx + virtualOffset) / bundleSize) * bundleSize - virtualOffset);
+            const bounded = sortedUnbilled.slice(
+              cycleStart,
+              cycleStart + (cycleStart === 0 ? bundleSize - virtualOffset : bundleSize)
+            );
+            unbilledCompletedLessons.length = 0;
+            unbilledCompletedLessons.push(...bounded);
+          }
 
           // GUARD (push 17 — one lesson = one payment record): look for
           // ANY existing record for this student that already contains
@@ -7728,7 +7757,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             // second record for the same lesson. An exempted record is never
             // re-billed: it is left untouched and no record is created.
             const billedRec = nextPayments[alreadyBilledIndex];
-            if (billedRec.status !== 'exempted') {
+            // Tenth review P1-2: an advance-credit record containing
+            // this lesson is not its billing — a report re-save must
+            // never rewrite its amounts/status/bundleSize.
+            if (billedRec.status !== 'exempted' && billedRec.paymentType !== 'advance_payment') {
               const prevEntry: any = targetLesson.studentPayments?.[st.id]
                 || (targetLesson.report?.studentPayments as any)?.[st.id];
               const prevLessonContribution = (prevEntry?.paymentStatus === 'paid' || prevEntry?.status === 'paid')
@@ -8009,12 +8041,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // Per payment record containing this lesson: how much of the record's
     // collected money belongs to this lesson, and whether the record covers
     // only this lesson (then the debt dies with it).
-    const cancelPaymentReversals: { recordId: string; contribution: number; singleLesson: boolean; lessonFee: number }[] = [];
+    const cancelPaymentReversals: { recordId: string; contribution: number; singleLesson: boolean; lessonFee: number; advanceOnly?: boolean }[] = [];
     if (cancelTarget) {
       const cancelPaymentSources = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) ? fullPaymentsRef.current : payments;
       cancelPaymentSources.forEach(p => {
         if (!p || p.deleted) return;
         if (!(p.lessonId === lessonId || (p.lessonIds && p.lessonIds.includes(lessonId)))) return;
+        // Tenth review P1-2: cancelling a lesson linked to advance
+        // credit only frees the credit (unlink) — the advance cash was
+        // not refunded, so never delete/shrink/reverse the record.
+        if (p.paymentType === 'advance_payment') {
+          cancelPaymentReversals.push({ recordId: p.id, contribution: 0, singleLesson: false, lessonFee: 0, advanceOnly: true });
+          return;
+        }
         const ids = [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])].filter(Boolean);
         const uniqueRealIds = [...new Set(ids)].filter(id => id && !id.startsWith('virtual_'));
         const singleLesson = uniqueRealIds.length <= 1;
@@ -8138,6 +8177,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         if (p.lessonId !== lessonId && !(p.lessonIds && p.lessonIds.includes(lessonId))) return p;
         const remainingIds = (p.lessonIds || []).filter(id => id !== lessonId);
         const lessonIdGone = p.lessonId === lessonId || !p.lessonId;
+        if (plan.advanceOnly) {
+          return wrapMutation({
+            ...p,
+            lessonId: p.lessonId === lessonId ? (remainingIds[0] || undefined) : p.lessonId,
+            lessonIds: remainingIds
+          } as PaymentRecord);
+        }
         if (plan.singleLesson || (remainingIds.length === 0 && lessonIdGone)) {
           return wrapDeletion(p);
         }
@@ -8677,6 +8723,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const exactSetMatch = (!data.existingPaymentRecordId && targetIds.size > 0)
       ? existingSources.find(p => {
           if (!p || p.deleted || p.studentId !== data.studentId) return false;
+          if (p.paymentType === 'advance_payment' || p.paymentType === 'exemption' || p.status === 'exempted') return false;
           const recIds = recordRealIds(p);
           return recIds.length === targetIds.size && recIds.every(id => targetIds.has(id));
         })
@@ -8697,19 +8744,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const fallbackMatch = (!data.existingPaymentRecordId && targetIds.size > 0 && !exactSetMatch)
       ? existingSources.find(p => {
           if (!p || p.deleted || p.studentId !== data.studentId) return false;
+          if (p.paymentType === 'advance_payment' || p.paymentType === 'exemption' || p.status === 'exempted') return false;
           if (!recordRealIds(p).some(id => targetIds.has(id))) return false;
           return !shouldSkipFallbackPaymentMatch(recordRealIds(p), [...targetIds], data.amountPaid, p.amountDue);
         })
       : undefined;
     const matchedExistingRecord = data.existingPaymentRecordId
-      ? existingSources.find(p => p && !p.deleted && p.id === data.existingPaymentRecordId)
+      ? existingSources.find(p => p && !p.deleted && p.id === data.existingPaymentRecordId &&
+          p.paymentType !== 'advance_payment' && p.paymentType !== 'exemption' && p.status !== 'exempted')
       : (exactSetMatch ?? fallbackMatch);
     // F5: whether the match came from the overlap fallback (not an
     // explicit id, not the exact set) — the updater caps such a paid
     // record at its own due instead of re-settling it at the cycle total.
     const matchedViaFallback = !data.existingPaymentRecordId && !exactSetMatch && !!fallbackMatch;
 
-    const resolvedExistingId = data.existingPaymentRecordId || matchedExistingRecord?.id;
+    const resolvedExistingId = matchedExistingRecord?.id;
     let finalPaymentId = resolvedExistingId || buildCyclePaymentId(data.studentId);
 
     // N2/N12 (third-pass 2026-12-07): whether THIS payment fully settles
@@ -8725,7 +8774,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // as the fallback for a prior instalment's share. It was previously
     // declared inside the else block below, which left the later use
     // out of scope (TS2304).
-    const prevPaidForSettle = matchedExistingRecord?.status === 'partial' ? (matchedExistingRecord.amountPaid || 0) : 0;
+    const prevPaidForSettle = matchedExistingRecord && matchedExistingRecord.status !== 'paid' ? (matchedExistingRecord.amountPaid || 0) : 0;
     let recordFullySettled: boolean;
     if (matchedExistingRecord?.status === 'paid' && data.amountPaid <= (matchedExistingRecord.amountPaid || 0)) {
       recordFullySettled = true;
@@ -8753,7 +8802,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             // missing bundleSize is healed so it settles its cycle.
             return p.bundleSize ? p : wrapMutation({ ...p, bundleSize: resolvedBundleSize } as PaymentRecord);
           }
-          const prevPaid = p.status === 'partial' ? (p.amountPaid || 0) : 0;
+          const prevPaid = p.status !== 'paid' ? (p.amountPaid || 0) : 0;
           const discount = Number(p.discountAmount || 0);
           let totalPaid = Math.round((prevPaid + data.amountPaid) * 100) / 100;
           // F5 (fourth-pass 2026-12-07): a paid record reached through the
@@ -9380,9 +9429,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         studentName: data.studentName,
         groupId: data.groupId,
         groupName: data.groupName,
-        // #30: an exempted bundle settles its whole cycle only when
-        // bundleSize > 1 is recorded.
-        bundleSize: exemptTarget?.bundleSize || resolveCycleBundleSize({ lessonIds: data.lessonIds || [] }),
+        // Tenth review P1-1: bundleSize is the lessons actually
+        // exempted — copying the target cycle's full bundleSize made
+        // a partial exemption settle the whole cycle.
+        bundleSize: resolveCycleBundleSize({ lessonIds: data.lessonIds || [] }),
         amountDue: 0,
         amountPaid: 0,
         remainingBalance: 0,
@@ -9951,6 +10001,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // suppressed the fresh record AND booked Finance income against the
       // exemption record's id (see the updater below).
       if (p.status === 'exempted' || p.paymentType === 'exemption') return false;
+      // Tenth review P1-2: advance credit is not this lesson's billing.
+      if (p.paymentType === 'advance_payment') return false;
       if (effectiveStudentId && p.studentId && p.studentId !== effectiveStudentId) return false;
       const matchesId = p.lessonId === lessonId || (p.lessonIds && p.lessonIds.includes(lessonId));
       return Boolean(matchesId);
@@ -9965,6 +10017,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           return p;
         }
         const matchesId = p.lessonId === lessonId || (p.lessonIds && p.lessonIds.includes(lessonId));
+        if (matchesId && p.paymentType === 'advance_payment') {
+          // Paying/un-paying in cash frees the advance credit for
+          // another lesson: unlink only, amounts/bundle untouched,
+          // and it does not count as the matched billing record.
+          const remainingIds = (p.lessonIds || []).filter(id => id !== lessonId);
+          return wrapMutation({
+            ...p,
+            lessonId: p.lessonId === lessonId ? (remainingIds[0] || undefined) : p.lessonId,
+            lessonIds: remainingIds
+          } as PaymentRecord);
+        }
         if (matchesId) {
           // N9-F7: an exempted record is never re-billed here AND never
           // counts as matched — counting it suppressed the fresh

@@ -279,7 +279,7 @@ export const installmentBookAmount = (
 const OPEN_BANNER_STATUSES = new Set(['not_paid', 'partial', 'due', 'overdue', 'pending', 'not_yet']);
 
 export const calculateStudentDueBannerTotals = (
-  dueCycles: { id: string; studentId?: string; existingPaymentRecordId?: string; amountDue?: number }[],
+  dueCycles: { id: string; studentId?: string; existingPaymentRecordId?: string; amountDue?: number; lessonIds?: string[] }[],
   payments: PaymentRecord[]
 ): { totalStudentsNeedingPayment: number; totalAmountDueFromStudents: number } => {
   const safeCycles = Array.isArray(dueCycles) ? dueCycles : [];
@@ -289,6 +289,31 @@ export const calculateStudentDueBannerTotals = (
   for (const cycle of safeCycles) {
     if (cycle.id) coveredRecordIds.add(cycle.id);
     if (cycle.existingPaymentRecordId) coveredRecordIds.add(cycle.existingPaymentRecordId);
+  }
+
+  // Tenth review P1-4: lesson-coverage checks, mirroring
+  // calculateDuePaymentCycles. A pending record whose lessons are
+  // already covered by a due cycle, a paid/exempted record, or an
+  // already-counted standalone record is a duplicate billing of the
+  // same lessons — counting it double-counts the banner total.
+  const realIdsOf = (p: PaymentRecord): string[] => [
+    ...((p.lessonIds || []).filter(id => typeof id === 'string' && id && !id.startsWith('virtual_'))),
+    ...(p.lessonId && !p.lessonId.startsWith('virtual_') ? [p.lessonId] : [])
+  ];
+  const coveredLessonsByStudent = new Map<string, Set<string>>();
+  const coverLessons = (studentId: string | undefined, ids: string[]) => {
+    if (!studentId || ids.length === 0) return;
+    if (!coveredLessonsByStudent.has(studentId)) coveredLessonsByStudent.set(studentId, new Set());
+    ids.forEach(id => coveredLessonsByStudent.get(studentId)!.add(id));
+  };
+  for (const cycle of safeCycles) {
+    coverLessons(cycle.studentId, (cycle.lessonIds || []).filter(id => id && !id.startsWith('virtual_')));
+  }
+  for (const p of safePayments) {
+    if (!p || p.deleted) continue;
+    if (p.status === 'paid' || p.status === 'exempted' || p.paymentType === 'exemption') {
+      coverLessons(p.studentId, realIdsOf(p));
+    }
   }
 
   const standalonePendingList = safePayments.filter(p => {
@@ -301,13 +326,30 @@ export const calculateStudentDueBannerTotals = (
     // pending record (fee not set) owes nothing and must not inflate the
     // student count.
     if (p.deleted || !OPEN_BANNER_STATUSES.has(st) || coveredRecordIds.has(p.id)) return false;
+    if (p.paymentType === 'advance_payment' || p.paymentType === 'exemption') return false;
+    const realIds = realIdsOf(p);
+    // Advance-remainder credit for a future cycle is not a debt yet.
+    if ((st === 'not_yet' || st === 'pending') && realIds.length === 0 && (p.lessonDates || []).length === 0 && (Number(p.amountPaid) || 0) > 0) return false;
+    const covered = p.studentId ? coveredLessonsByStudent.get(p.studentId) : undefined;
+    if (realIds.length > 0 && covered && realIds.every(id => covered.has(id))) return false;
     const legacyRec = p as PaymentRecord & { amount?: number; paidAmount?: number };
     const net = Math.max(0, Math.round(((Number(legacyRec.amountDue ?? legacyRec.amount ?? 0) || 0) - (Number(legacyRec.amountPaid ?? legacyRec.paidAmount ?? 0) || 0) - (Number(legacyRec.discountAmount ?? 0) || 0)) * 100) / 100);
     return net > 0;
   });
 
+  // Duplicate pending records for the same lessons: only the first
+  // counted record's lessons stay covered for the rest. (The filter
+  // above already ran, so re-check sequentially here.)
+  const dedupedStandalonePendingList = standalonePendingList.filter(p => {
+    const realIds = realIdsOf(p);
+    const covered = p.studentId ? coveredLessonsByStudent.get(p.studentId) : undefined;
+    if (realIds.length > 0 && covered && realIds.every(id => covered.has(id))) return false;
+    coverLessons(p.studentId, realIds);
+    return true;
+  });
+
   const cycleTotal = safeCycles.reduce((sum, c) => sum + (Number(c.amountDue) || 0), 0);
-  const pendingTotal = standalonePendingList.reduce((sum, p) => {
+  const pendingTotal = dedupedStandalonePendingList.reduce((sum, p) => {
     const legacyRec = p as PaymentRecord & { amount?: number; paidAmount?: number };
     const due = Number(legacyRec.amountDue ?? legacyRec.amount ?? 0) || 0;
     const paid = Number(legacyRec.amountPaid ?? legacyRec.paidAmount ?? 0) || 0;
@@ -332,7 +374,7 @@ export const calculateStudentDueBannerTotals = (
       || studentIdByRecordId.get(cycle.id);
     studentKeys.add(studentId ? `student:${studentId}` : `cycle:${cycle.id}`);
   }
-  for (const p of standalonePendingList) {
+  for (const p of dedupedStandalonePendingList) {
     studentKeys.add(p.studentId ? `student:${p.studentId}` : `payment:${p.id}`);
   }
 

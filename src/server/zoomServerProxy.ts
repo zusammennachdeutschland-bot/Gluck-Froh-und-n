@@ -97,6 +97,21 @@ function checkZoomRateLimit(bucketKey: string): { allowed: boolean; retryAfterSe
   return { allowed: true };
 }
 
+/**
+ * Tenth review: every authenticated Zoom route shares the per-uid
+ * bucket — status/test/settings/disconnect/meeting list/get/delete
+ * were unrate-limited (test-connection mints OAuth tokens + probes
+ * the profile, meetings burn Zoom quota). Returns true if limited
+ * (response already sent).
+ */
+function zoomRateLimited(res: Response, uid: string, scope: string): boolean {
+  const rate = checkZoomRateLimit(`${scope}:${uid}`);
+  if (rate.allowed) return false;
+  res.setHeader('Retry-After', String(rate.retryAfterSeconds || 30));
+  res.status(429).json({ error: 'Rate limit exceeded. Please wait briefly.', code: 'RATE_LIMITED' });
+  return true;
+}
+
 function isZoomVercelRuntime(): boolean {
   return process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
 }
@@ -688,6 +703,7 @@ export function registerZoomServerRoutes(
     if (!authResult.authenticated || !authResult.uid) {
       return res.status(authResult.status || 401).json({ error: authResult.error || 'Unauthorized' });
     }
+    if (zoomRateLimited(res, authResult.uid, 'status')) return;
     const keyMissingOnVercel = isZoomVercelMissingEnvKey();
     const vaultReady = isZoomVaultEncryptionAvailable();
     // S8-140: Vercel tmpdir vault storage is ephemeral — declare it.
@@ -782,7 +798,14 @@ export function registerZoomServerRoutes(
     const clientSecret = normalizeZoomCredentialInput(req.body?.clientSecret);
     const defaultTimezone = String(req.body?.defaultTimezone || 'Africa/Cairo').trim() || 'Africa/Cairo';
 
-    if (accountId.length < 6 || clientId.length < 6 || clientSecret.length < 8) {
+    // Tenth review: bound vault inputs (real Zoom ids/secrets are
+    // well under 200 chars; timezone names under 64).
+    if (
+      accountId.length < 6 || accountId.length > 200 ||
+      clientId.length < 6 || clientId.length > 200 ||
+      clientSecret.length < 8 || clientSecret.length > 500 ||
+      defaultTimezone.length > 64
+    ) {
       return res.status(400).json({
         saved: false,
         error: 'Account ID, Client ID, and Client Secret are required and appear too short.'
@@ -866,6 +889,7 @@ export function registerZoomServerRoutes(
     if (!authResult.authenticated || !authResult.uid) {
       return res.status(authResult.status || 401).json({ error: authResult.error || 'Unauthorized' });
     }
+    if (zoomRateLimited(res, authResult.uid, 'test')) return;
 
     if (!isZoomVaultEncryptionAvailable()) {
       const missingEnvKey = isZoomVercelMissingEnvKey();
@@ -924,6 +948,7 @@ export function registerZoomServerRoutes(
     if (!authResult.authenticated || !authResult.uid) {
       return res.status(authResult.status || 401).json({ error: authResult.error || 'Unauthorized' });
     }
+    if (zoomRateLimited(res, authResult.uid, 'settings')) return;
 
     if (!isZoomVaultEncryptionAvailable()) {
       const missingEnvKey = isZoomVercelMissingEnvKey();
@@ -934,7 +959,7 @@ export function registerZoomServerRoutes(
       });
     }
 
-    const defaultTimezone = String(req.body?.defaultTimezone || 'Africa/Cairo').trim() || 'Africa/Cairo';
+    const defaultTimezone = String(req.body?.defaultTimezone || 'Africa/Cairo').trim().slice(0, 64) || 'Africa/Cairo';
     const entry = inMemoryZoomVault.get(authResult.uid);
     if (!entry) {
       // S8-140: nothing was stored — do not report saved:true.
@@ -974,6 +999,7 @@ export function registerZoomServerRoutes(
     if (!authResult.authenticated || !authResult.uid) {
       return res.status(authResult.status || 401).json({ error: authResult.error || 'Unauthorized' });
     }
+    if (zoomRateLimited(res, authResult.uid, 'disconnect')) return;
     inMemoryZoomVault.delete(authResult.uid);
     cachedZoomAccessTokens.delete(authResult.uid);
     persistZoomVaultToDisk();
@@ -1014,9 +1040,9 @@ export function registerZoomServerRoutes(
     }
 
     const topic = String(req.body?.topic || '').trim().slice(0, 200);
-    const startTime = String(req.body?.startTime || '').trim();
+    const startTime = String(req.body?.startTime || '').trim().slice(0, 64);
     const duration = Math.max(15, Math.min(300, Number(req.body?.duration) || 60));
-    const timezone = String(req.body?.timezone || creds.defaultTimezone || 'Africa/Cairo').trim() || 'Africa/Cairo';
+    const timezone = String(req.body?.timezone || creds.defaultTimezone || 'Africa/Cairo').trim().slice(0, 64) || 'Africa/Cairo';
     const weeklyDay = Math.max(1, Math.min(7, Number(req.body?.weeklyDay) || 2));
     const repeatInterval = Number(req.body?.repeatInterval) === 2 ? 2 : 1;
 
@@ -1089,6 +1115,7 @@ export function registerZoomServerRoutes(
     if (!authResult.authenticated || !authResult.uid) {
       return res.status(authResult.status || 401).json({ error: authResult.error || 'Unauthorized' });
     }
+    if (zoomRateLimited(res, authResult.uid, 'meetings-list')) return;
 
     if (!isZoomVaultEncryptionAvailable()) {
       const missingEnvKey = isZoomVercelMissingEnvKey();
@@ -1119,7 +1146,7 @@ export function registerZoomServerRoutes(
         : 'scheduled';
     const parsedSize = Number(req.query?.page_size || 300);
     const pageSize = Number.isFinite(parsedSize) ? Math.max(1, Math.min(300, Math.floor(parsedSize))) : 300;
-    const nextPageToken = String(req.query?.next_page_token || '').trim();
+    const nextPageToken = String(req.query?.next_page_token || '').trim().slice(0, 500);
 
     const qs = new URLSearchParams();
     qs.set('type', meetingListType);
@@ -1228,7 +1255,7 @@ export function registerZoomServerRoutes(
     }
 
     const meetingId = String(req.params?.meetingId || '').replace(/[^0-9]/g, '');
-    if (!meetingId || meetingId.length < 8) {
+    if (!meetingId || meetingId.length < 8 || meetingId.length > 20) {
       return res.status(400).json({ error: 'Valid numeric Zoom meetingId is required.' });
     }
 
@@ -1317,9 +1344,10 @@ export function registerZoomServerRoutes(
     if (!authResult.authenticated || !authResult.uid) {
       return res.status(authResult.status || 401).json({ error: authResult.error || 'Unauthorized' });
     }
+    if (zoomRateLimited(res, authResult.uid, 'meetings-get')) return;
 
     const meetingId = String(req.params?.meetingId || '').replace(/[^0-9]/g, '');
-    if (!meetingId || meetingId.length < 8) {
+    if (!meetingId || meetingId.length < 8 || meetingId.length > 20) {
       return res.status(400).json({ error: 'Valid numeric Zoom meetingId is required.' });
     }
 
@@ -1428,9 +1456,10 @@ export function registerZoomServerRoutes(
     if (!authResult.authenticated || !authResult.uid) {
       return res.status(authResult.status || 401).json({ error: authResult.error || 'Unauthorized' });
     }
+    if (zoomRateLimited(res, authResult.uid, 'meetings-delete')) return;
 
     const meetingId = String(req.params?.meetingId || '').replace(/[^0-9]/g, '');
-    if (!meetingId || meetingId.length < 8) {
+    if (!meetingId || meetingId.length < 8 || meetingId.length > 20) {
       return res.status(400).json({ error: 'Valid numeric Zoom meetingId is required.' });
     }
 

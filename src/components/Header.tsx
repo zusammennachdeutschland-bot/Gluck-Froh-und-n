@@ -453,22 +453,22 @@ export const Header: React.FC = () => {
                     setShowMainMenuDrawer(false);
                     setIsReorderBottomNavOpen(true);
                   }}
-                  className="w-full min-h-[44px] flex items-center justify-between p-2.5 rounded-2xl bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-white transition-all cursor-pointer group shadow-xs"
+                  className="w-full min-h-[44px] flex items-center justify-between p-2.5 rounded-2xl bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-primary-fg transition-all cursor-pointer group shadow-xs"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-8 h-8 rounded-xl bg-primary/20 group-hover:bg-white/20 flex items-center justify-center shrink-0 transition-colors">
-                      <SlidersHorizontal className="w-4 h-4 text-primary group-hover:text-white" />
+                    <div className="w-8 h-8 rounded-xl bg-primary/20 group-hover:bg-primary-fg/15 flex items-center justify-center shrink-0 transition-colors">
+                      <SlidersHorizontal className="w-4 h-4" />
                     </div>
                     <div className="text-start min-w-0">
                       <span className="block text-xs font-black truncate leading-tight">
                         {_t('ترتيب صفحات الشريط السفلي', 'Reorder Bottom Bar', 'Untere Leiste anpassen')}
                       </span>
-                      <span className="block text-[10px] text-text-muted group-hover:text-white/80 font-medium truncate">
+                      <span className="block text-[10px] text-text-muted group-hover:text-primary-fg/80 font-medium truncate">
                         {_t('تخصيص أيقونات وترتيب القائمة السفلية', 'Customize bottom navigation icons', 'Symbole & Seiten anordnen')}
                       </span>
                     </div>
                   </div>
-                  <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-primary/15 group-hover:bg-white/20 shrink-0">
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-primary/15 group-hover:bg-primary-fg/15 shrink-0">
                     {_t('ترتيب', 'Sort', 'Ordnen')}
                   </span>
                 </button>

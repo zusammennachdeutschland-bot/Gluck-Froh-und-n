@@ -54,6 +54,35 @@ export function isTemplateGamePassed(correctAttempts: number, totalAttempts: num
   return computeTemplateGameAccuracy(correctAttempts, totalAttempts) >= TEMPLATE_GAME_PASS_THRESHOLD;
 }
 
+/**
+ * First-attempt recorder shared by every template game. One question
+ * counts ONCE: team games recorded a wrong tap in handleSelectChoice
+ * AND again in handleAdvanceWrong (the isAnswerSubmitted state guard
+ * had not re-rendered yet), so 6 correct + 4 wrong scored 6/14 = 43%
+ * and failed the >=60% rule. Callers pass the question index as
+ * attemptKey; a repeat key is ignored. Pure/testable.
+ */
+export function createTemplateAttemptRecorder() {
+  let correct = 0;
+  let total = 0;
+  let lastKey: string | number | undefined;
+  return {
+    record(isCorrect: boolean, attemptKey?: string | number): boolean {
+      if (attemptKey !== undefined && attemptKey === lastKey) return false;
+      lastKey = attemptKey;
+      total += 1;
+      if (isCorrect) correct += 1;
+      return true;
+    },
+    accuracy: () => computeTemplateGameAccuracy(correct, total),
+    reset() {
+      correct = 0;
+      total = 0;
+      lastKey = undefined;
+    }
+  };
+}
+
 export interface TemplateGameEndOutcome {
   /** First-attempt accuracy >= 60%: the player genuinely passed. */
   passed: boolean;
@@ -195,10 +224,34 @@ export function useTemplateGameSession(
 
   const [sessionSeed, setSessionSeed] = useState<number>(() => Date.now());
 
+  // Freeze the set/config the session started with: a sync that hands
+  // the parent a new set object (same id, edited items) mid-game used
+  // to regenerate the questions under the current index, so recorded
+  // attempts no longer matched the questions on screen. A different
+  // set id (or a set that only just gained playable items) re-freezes.
+  const frozenRef = useRef<{ key: string; set: LernstudioSet; language: string; questionType?: string; questionCount?: number } | null>(null);
+  const freezeKey = `${gameMode}:${set.id}`;
+  if (
+    !frozenRef.current ||
+    frozenRef.current.key !== freezeKey ||
+    (getSetPlayableItems(frozenRef.current.set).length === 0 && getSetPlayableItems(set).length > 0)
+  ) {
+    frozenRef.current = {
+      key: freezeKey,
+      set,
+      language,
+      questionType: gameConfig?.questionType,
+      questionCount: gameConfig?.questionCount
+    };
+  }
+  const frozen = frozenRef.current;
+
   const questions: TemplateQuestion[] = useMemo(() => {
-    const questionType = gameConfig?.questionType || 'de_to_ar';
+    const set = frozen.set;
+    const language = frozen.language;
+    const questionType = frozen.questionType || 'de_to_ar';
     const fullPlayable = getSetPlayableItems(set);
-    const requestedCount = gameConfig?.questionCount;
+    const requestedCount = frozen.questionCount;
     const targetCount =
       requestedCount && requestedCount > 0
         ? Math.min(requestedCount, Math.max(1, fullPlayable.length || requestedCount))
@@ -288,13 +341,12 @@ export function useTemplateGameSession(
     // buildVocabTemplateQuestions below (N9-S1: 1-choice questions are
     // dropped so they can never feed accuracy / `passed`).
     return buildVocabTemplateQuestions(set, language, questionType, targetCount, sessionSeed);
-  }, [set, language, gameConfig?.questionType, gameConfig?.questionCount, sessionSeed]);
+  }, [frozen, sessionSeed]);
 
   const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const completedRef = useRef(false);
   const startedAtRef = useRef(Date.now());
-  const correctCountRef = useRef(0);
-  const attemptsCountRef = useRef(0);
+  const attemptRecorderRef = useRef(createTemplateAttemptRecorder());
 
   const scheduleTimeout = useCallback((fn: () => void, ms: number) => {
     const id = setTimeout(fn, ms);
@@ -335,9 +387,8 @@ export function useTemplateGameSession(
     [enableAudio]
   );
 
-  const recordAttempt = useCallback((isCorrect: boolean) => {
-    attemptsCountRef.current += 1;
-    if (isCorrect) correctCountRef.current += 1;
+  const recordAttempt = useCallback((isCorrect: boolean, attemptKey?: string | number) => {
+    attemptRecorderRef.current.record(isCorrect, attemptKey);
   }, []);
 
   /**
@@ -347,7 +398,7 @@ export function useTemplateGameSession(
    * Pure arithmetic lives in computeTemplateGameAccuracy (same file).
    */
   const getAccuracy = useCallback((): number => {
-    return computeTemplateGameAccuracy(correctCountRef.current, attemptsCountRef.current);
+    return attemptRecorderRef.current.accuracy();
   }, []);
 
   const reportCompletion = useCallback(
@@ -381,8 +432,7 @@ export function useTemplateGameSession(
     stopGermanSpeech();
     completedRef.current = false;
     startedAtRef.current = Date.now();
-    correctCountRef.current = 0;
-    attemptsCountRef.current = 0;
+    attemptRecorderRef.current.reset();
     setSessionSeed((s) => s + 1);
   }, [clearAllTimeouts]);
 

@@ -23,7 +23,10 @@ import { isLegacyLanOnlyPeer } from './syncMigration';
 import type { GrammarPageImageChunk } from '../../shared/lernstudioPageImageStore';
 import type { PageImageManifestEntry } from './syncOrchestrator';
 
-export async function pingPeer(targetIdentifier: string): Promise<{
+export async function pingPeer(
+  targetIdentifier: string,
+  credentials?: { deviceId: string; token: string }
+): Promise<{
   ok: boolean;
   deviceId?: string;
   deviceName?: string;
@@ -41,7 +44,12 @@ export async function pingPeer(targetIdentifier: string): Promise<{
       '/api/sync/ping',
       {
         timestamp: Date.now(),
-        header: createProtocolHeader()
+        header: createProtocolHeader(),
+        // Tenth review: identity is only returned to a paired caller
+        // proving its token; anonymous ping gets ok/protocol only.
+        ...(credentials?.deviceId && credentials?.token
+          ? { deviceId: credentials.deviceId, token: credentials.token }
+          : {})
       },
       6000
     );

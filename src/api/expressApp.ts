@@ -87,6 +87,20 @@ const LARGE_BODY_PATHS = [
 const smallJsonParser = express.json({ limit: '2mb' });
 const largeJsonParser = express.json({ limit: '25mb' });
 app.use((req, res, next) => {
+  // Tenth review: don't parse a 25mb body for a request that will 401.
+  // Teacher assignments + workspace delta always require a Bearer token
+  // (checked again cryptographically in the handlers); reject the
+  // tokenless case before any body parsing. Student submission paths
+  // stay unauthenticated by design and are not gated here.
+  if (
+    (req.path === '/api/workspace/delta' || req.path === '/api/teacher/assignments') &&
+    req.method !== 'GET' &&
+    req.method !== 'HEAD' &&
+    req.method !== 'OPTIONS' &&
+    !String(req.headers.authorization || '').startsWith('Bearer ')
+  ) {
+    return res.status(401).json({ error: 'Unauthorized: Firebase Bearer token is required' });
+  }
   const large = LARGE_BODY_PATHS.some(
     (path) => req.path === path || req.path.startsWith(`${path}/`)
   );
@@ -1985,15 +1999,35 @@ async function listUnhandledParentPaymentNotices(
   ownerUid: string,
   studentId: string
 ): Promise<ParentPaymentNotice[]> {
-  // M30: paginated full fetch — the dedupe check must see every live
-  // notice, never just the first 100 docs.
-  const docs = await listAllParentPaymentNoticesForOwner(ownerUid);
-  const out: ParentPaymentNotice[] = [];
-  for (const d of docs) {
-    const n = normalizeParentPaymentNotice({ ...d.data, id: d.id });
-    if (n && !n.handled && n.studentId === String(studentId).trim()) out.push(n);
+  // Tenth review: dedupe needs only THIS student's unhandled notices —
+  // the old code paged through every notice the teacher ever received
+  // on each parent tap (quota burn grows with history). Equality-only
+  // filters need no composite index; fall back to the full scan if the
+  // targeted query is unavailable (e.g. index still building).
+  try {
+    const db = getAuthoritativeFirestore();
+    const snap = await db
+      .collection(PARENT_PAYMENT_NOTICES_COLLECTION)
+      .where('ownerUid', '==', String(ownerUid).trim())
+      .where('studentId', '==', String(studentId).trim())
+      .where('handled', '==', false)
+      .limit(50)
+      .get();
+    const out: ParentPaymentNotice[] = [];
+    for (const d of snap.docs || []) {
+      const n = normalizeParentPaymentNotice({ ...(d.data() || {}), id: d.id });
+      if (n && !n.handled) out.push(n);
+    }
+    return out;
+  } catch {
+    const docs = await listAllParentPaymentNoticesForOwner(ownerUid);
+    const out: ParentPaymentNotice[] = [];
+    for (const d of docs) {
+      const n = normalizeParentPaymentNotice({ ...d.data, id: d.id });
+      if (n && !n.handled && n.studentId === String(studentId).trim()) out.push(n);
+    }
+    return out;
   }
-  return out;
 }
 
 app.post('/api/parent/confirm-payment', async (req, res) => {
@@ -3334,42 +3368,85 @@ async function gradeServerHomeworkResponses(
     });
   };
 
-  // S7-31: duplicate questionIds in one submission count once (first wins);
-  // repeating a known-correct answer must not inflate score/points. A
-  // generous plausible cap (items x stages + verb slots + exercises) also
-  // bounds fabricated distinct ids without truncating legitimate quizzes
-  // whose stored questionCount is stale.
+  // S7-31 + tenth review #6: dedupe on the CANONICAL question identity
+  // grading itself resolves — never on the client-chosen questionId.
+  // The old code deduped by questionId when present and only used the
+  // content identity when it was absent, so repeating one known-correct
+  // answer with fabricated rotating questionIds scored N/N = 100%.
+  // Identity = server-resolved exercise/item/verb + the answer-field
+  // category grading derives (type synonyms like choice_2/mc_ar_de/
+  // full_word all derive the same expected german answer, so they are
+  // ONE question) + missing-letter slot (missing only) + verb subject
+  // slot (verb_conjugation only; sentence is ignored by grading).
+  // Distinct items, distinct answer fields, distinct missing slots and
+  // distinct verb subjects still count separately.
+  const answerCategoryOf = (r: any): string => {
+    const t = String(r.questionType || r.type || r.mode || '').trim().toLowerCase();
+    const field = String(r.expectedField || '').trim();
+    if (r.isVerbQuestion || t === 'verb_conjugation') return 'verb_conjugation';
+    if (t === 'verb_sentence') return 'verb_sentence';
+    if (t.includes('article') || t.includes('der_die_das') || t === 'article_quiz' || field === 'article') return 'article';
+    if (t.includes('missing') || field === 'missingLetterWord') return 'missing';
+    if (t.includes('sentence') || t.includes('order') || field === 'exampleSentenceGerman') return 'sentence';
+    if (t === 'mc_de_ar' || t.includes('arabic') || field === 'arabic') return 'arabic';
+    if (t === 'listen_choose') return 'listen';
+    if (t === 'syllables') return 'syllables';
+    if (t === 'true_false') return 'true_false';
+    return 'german';
+  };
+  const seenCanonicalIdentities = new Set<string>();
   const seenQuestionIds = new Set<string>();
-  const seenAnonymousIdentities = new Set<string>();
   const dedupedResponses = (Array.isArray(responses) ? responses : []).filter((r: any) => {
     if (!r || typeof r !== 'object') return true;
+    // Same client questionId twice is the same question (S7-31, first
+    // wins) — but a fresh questionId no longer buys a fresh count:
+    // the canonical identity below decides regardless of questionId.
     const qid = String(r.questionId || '').trim();
     if (qid) {
       if (seenQuestionIds.has(qid)) return false;
       seenQuestionIds.add(qid);
-      return true;
     }
-    // Review 2026-12-14 #7: a response WITHOUT a questionId used to skip
-    // dedup entirely, so repeating one known-correct (or client-claimed)
-    // answer N times scored N/N. Anonymous responses now dedup on the
-    // identity grading itself uses: exercise/item/verb + question type +
-    // expected field + missing-letter slot + verb subject/sentence.
-    // Distinct stages of the same item (different type) still count.
+    const category = answerCategoryOf(r);
+    const exercise = findExerciseMatch(r);
+    let base = '';
+    if (exercise) {
+      base = `ex:${String(exercise.id).trim()}`;
+    } else if (category === 'verb_conjugation' || category === 'verb_sentence') {
+      const verb = resolveServerVerb(r, targetHw, setSnapshot);
+      base = `verb:${verb ? verb.id : String(r.verbId || r.itemId || r.infinitive || '').trim().toLowerCase()}`;
+    } else {
+      const itemById = r.itemId
+        ? serverItems.find((it: any) => String(it.id) === String(r.itemId))
+        : undefined;
+      const wanted = r.germanWord ? normalizeGermanWordForMatch(r.germanWord) : '';
+      const itemByWord =
+        !itemById && wanted
+          ? serverItems.find((it: any) => normalizeGermanWordForMatch(it.german) === wanted)
+          : undefined;
+      const item = itemById || itemByWord;
+      base = item
+        ? `item:${String(item.id).trim()}`
+        : `raw:${String(r.exerciseId || r.itemId || r.verbId || r.id || '').trim()}:${wanted}`;
+    }
     const identity = [
-      String(r.exerciseId || r.itemId || r.verbId || r.id || '').trim(),
-      String(r.germanWord || r.infinitive || '').trim().toLowerCase(),
-      String(r.questionType || r.type || r.mode || '').trim().toLowerCase(),
-      String(r.expectedField || '').trim(),
-      Number.isInteger(r.missingIndex) ? String(r.missingIndex) : '',
-      Array.isArray(r.missingIndices) ? r.missingIndices.join(',') : '',
-      String(r.subject || '').trim().toLowerCase(),
-      String(r.sentence || '').trim().toLowerCase()
+      base,
+      category,
+      category === 'missing' && Number.isInteger(r.missingIndex) ? String(r.missingIndex) : '',
+      category === 'missing' && Array.isArray(r.missingIndices) ? r.missingIndices.join(',') : '',
+      category === 'verb_conjugation' ? resolveVerbSubjectSlot(r) || '' : '',
+      // Same canonical question with a DIFFERENT answer is a legit
+      // repeat attempt and counts; repeating the same (correct) answer
+      // is the forgery and counts once. Case/space variants collapse.
+      String(r.selectedAnswer ?? r.studentAnswer ?? r.answer ?? r.submittedAnswer ?? r.text ?? '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
     ].join(':');
     // No identity at all: nothing to dedup on, but also nothing the
     // server can verify — requireKnownQuestion rejects these below.
-    if (!identity.replace(/:/g, '')) return true;
-    if (seenAnonymousIdentities.has(identity)) return false;
-    seenAnonymousIdentities.add(identity);
+    if (!identity.replace(/[:]/g, '').replace(/^(ex|verb|item|raw|german)+/, '')) return true;
+    if (seenCanonicalIdentities.has(identity)) return false;
+    seenCanonicalIdentities.add(identity);
     return true;
   });
   const stageCount = Array.isArray(targetHw?.questionTypes) && targetHw.questionTypes.length > 0
@@ -3743,7 +3820,11 @@ app.post('/api/homework/check-answer', async (req, res) => {
   const probeType = String(body.questionType || body.type || '').trim().toLowerCase();
   const probeField = String(body.expectedField || '').trim();
   const probeCategory =
-    probeType.includes('article') || probeType.includes('der_die_das') || probeType === 'article_quiz' || probeField === 'article'
+    probeType === 'verb_conjugation'
+      ? 'verb_conjugation'
+      : probeType === 'verb_sentence'
+        ? 'verb_sentence'
+        : probeType.includes('article') || probeType.includes('der_die_das') || probeType === 'article_quiz' || probeField === 'article'
       ? 'article'
       : probeType.includes('missing') || probeField === 'missingLetterWord'
         ? 'missing'
@@ -3762,10 +3843,13 @@ app.post('/api/homework/check-answer', async (req, res) => {
     probeCategory,
     probeCategory === 'missing' && body.missingIndex !== undefined ? String(body.missingIndex) : '',
     probeCategory === 'missing' && Array.isArray(body.missingIndices) ? body.missingIndices.join(',') : '',
-    // Verb probes are distinguished by subject/sentence, not by type
-    // spelling (verb_conjugation vs verb_sentence share the key space).
-    String(body.subject || '').trim().toLowerCase(),
-    String(body.sentence || '').trim().toLowerCase()
+    // Tenth review #7: subject/sentence used to be in the bucket key
+    // while grading never received them — rotating a fake subject
+    // minted a fresh per-question bucket for the same answer key.
+    // Grading distinguishes verb_conjugation probes ONLY by the
+    // canonical subject slot (aliases collapse); verb_sentence grading
+    // ignores the client sentence entirely, so it never keys a bucket.
+    probeType === 'verb_conjugation' ? resolveVerbSubjectSlot(body) || '' : ''
   ].join(':');
   for (const probeId of canonicalProbeIds.length > 0 ? canonicalProbeIds : ['']) {
     const perQuestionCheck = checkCheckAnswerPerQuestionCap(
@@ -3794,6 +3878,11 @@ app.post('/api/homework/check-answer', async (req, res) => {
         questionId: body.questionId,
         exerciseId: body.exerciseId,
         itemId: body.itemId,
+        verbId: body.verbId,
+        infinitive: body.infinitive,
+        germanWord: body.germanWord,
+        subject: body.subject,
+        isVerbQuestion: body.isVerbQuestion,
         questionType: body.questionType || body.type || 'grammar_exercise',
         grammarType: body.grammarType,
         expectedField: body.expectedField,
@@ -4383,7 +4472,14 @@ app.all('/api/workspace/delta', async (req, res) => {
   }
 
   const authenticatedUid = verification.payload.sub;
-  const legacyId = verification.payload.email ? emailToLegacyWorkspaceId(verification.payload.email) : null;
+  // Tenth review #8: the legacy ws_<email> workspace is an identity
+  // claim on that mailbox — only a VERIFIED email may claim it. An
+  // unverified email/password signup naming the teacher's address
+  // used to read/write/delete the teacher's relay workspace.
+  const legacyId =
+    verification.payload.email && verification.payload.email_verified === true
+      ? emailToLegacyWorkspaceId(verification.payload.email)
+      : null;
   const allowedWorkspaceIds = new Set<string>([authenticatedUid]);
   if (legacyId) allowedWorkspaceIds.add(legacyId);
 

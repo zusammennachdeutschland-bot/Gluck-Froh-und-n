@@ -44,6 +44,7 @@ import {
 } from './parentPortalToken';
 import { safeLocalStorageSetItem } from '../services/storageService';
 import { recordFirestoreRead } from './firestoreReadFreshness';
+import { requestPortalRepublish } from './portalPublishEvents';
 
 // Re-exported for callers that already hold a token (e.g. StudentProfileModal).
 export { buildParentPortalLink };
@@ -332,11 +333,17 @@ export async function createParentPortalToken(studentId: string): Promise<string
       }
     }
     setLocalParentPortalToken(studentId, reusable.reuse.token);
+    // Duplicates were just revoked above; if the snapshot was stamped
+    // with one of them, a pass re-stamps it (dedupe skips when unchanged).
+    if (reusable.revoke.length > 0) requestPortalRepublish();
     return reusable.reuse.token;
   }
   removeLocalParentPortalToken(studentId);
   const token = await createTokenDoc(studentId, ownerUid);
   setLocalParentPortalToken(studentId, token);
+  // A brand-new link has NO snapshot yet — without a publish pass the
+  // parent opens it to "no data" until the next lesson save/cancel.
+  requestPortalRepublish();
   return token;
 }
 
@@ -398,6 +405,10 @@ export async function regenerateParentPortalToken(studentId: string): Promise<st
   }
   const token = await createTokenDoc(studentId, ownerUid);
   setLocalParentPortalToken(studentId, token);
+  // The snapshot still carries the REVOKED token stamp; a publish pass
+  // re-stamps it with the new token (hash includes portalToken, so the
+  // dedupe cannot skip it).
+  requestPortalRepublish();
   return token;
 }
 
@@ -547,6 +558,9 @@ export async function mergeParentPortalTokensIntoFamily(
   for (const id of ids) {
     setLocalParentPortalToken(id, keepToken);
   }
+  // Merged-away children's snapshots still carry their revoked token
+  // stamp — republish re-stamps every covered child with the family token.
+  requestPortalRepublish();
   return keepToken;
 }
 
@@ -885,6 +899,11 @@ export function hasSameDayPaidRecord(
  * hashed object defeated the dedupe and republished every tokened student
  * every 60s, ~19,200 writes/day). JSON.stringify drops undefined-valued
  * keys, so overriding it with undefined removes it from the hashed JSON.
+ * `portalToken` deliberately STAYS in the hash: after a regenerate/merge
+ * the content is unchanged but the snapshot doc still carries the revoked
+ * token stamp the rules bind to — excluding it let the dedupe skip the
+ * re-stamp forever. Callers must stamp snapshot.portalToken BEFORE hashing
+ * (the publisher hook does).
  */
 export function hashParentPortalSnapshot(snapshot: ParentPortalSnapshotDoc): string {
   const json = JSON.stringify({ ...snapshot, lastUpdatedAt: undefined });

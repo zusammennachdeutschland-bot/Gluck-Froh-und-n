@@ -20,6 +20,14 @@ import { CapacitorUpdater } from '@capgo/capacitor-updater';
  * boot effects still prevents confirmation. Well inside the 30s window. */
 export const OTA_READY_SETTLE_MS = 1000;
 
+/** requestAnimationFrame never fires while the app is backgrounded —
+ * applying an update then switching apps used to stall confirmation
+ * past the plugin's 30s timeout and roll back a GOOD bundle. The
+ * paint wait is therefore capped: after this long (or immediately
+ * when already hidden) we fall through to the DOM check, which works
+ * while hidden. */
+export const OTA_READY_PAINT_WAIT_MAX_MS = 2500;
+
 /** ErrorBoundary fallback heading (src/components/ErrorBoundary.tsx).
  * If that is what painted, the bundle is NOT ready. */
 const ERROR_FALLBACK_MARKER = 'حدث خطأ غير متوقع';
@@ -38,15 +46,24 @@ export function confirmOtaReadyAfterFirstRender(): Promise<boolean> {
   confirmPromise = (async (): Promise<boolean> => {
     if (!Capacitor.isNativePlatform()) return true;
     // Wait for the first paint: two animation frames guarantee the
-    // browser has rendered the frame React committed.
-    await new Promise<void>((resolve) => {
-      if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      } else {
-        setTimeout(resolve, 50);
-      }
-    });
-    await new Promise<void>((resolve) => setTimeout(resolve, OTA_READY_SETTLE_MS));
+    // browser has rendered the frame React committed. Capped — rAF is
+    // paused while backgrounded, and a good bundle must not roll back
+    // just because Abdo switched apps right after applying.
+    const hidden = typeof document !== 'undefined' && document.hidden;
+    if (!hidden) {
+      await new Promise<void>((resolve) => {
+        const cap = setTimeout(resolve, OTA_READY_PAINT_WAIT_MAX_MS);
+        const done = () => { clearTimeout(cap); resolve(); };
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => requestAnimationFrame(done));
+        } else {
+          setTimeout(done, 50);
+        }
+      });
+    }
+    // Shorter settle while hidden: background timers are throttled and
+    // the 30s plugin deadline is not; the DOM check below still gates.
+    await new Promise<void>((resolve) => setTimeout(resolve, hidden ? 250 : OTA_READY_SETTLE_MS));
     // A slow first commit can leave #root briefly empty — keep checking
     // until 20s (plugin timeout is 30s) rather than abandoning a good
     // bundle. The ErrorBoundary fallback, though, is terminal: fail at

@@ -1152,6 +1152,12 @@ export function registerGrainServerRoutes(
         code: 'UNAUTHORIZED'
       });
     }
+    // Tenth review: status/disconnect were unrate-limited.
+    const statusRate = checkGrainProxyRateLimit(`status:${authResult.uid}`);
+    if (!statusRate.allowed) {
+      res.setHeader('Retry-After', String(statusRate.retryAfterSeconds || 60));
+      return res.status(429).json({ error: 'Rate limit exceeded. Please wait briefly.', code: 'RATE_LIMITED' });
+    }
 
     const keyMissingOnVercel = isGrainVercelMissingEnvKey();
     const encryptionReady = isServerVaultEncryptionAvailable();
@@ -1217,7 +1223,8 @@ export function registerGrainServerRoutes(
     }
 
     const rawToken = normalizeServerGrainTokenInput(req.body?.token);
-    if (!rawToken || rawToken.length < 6) {
+    // Tenth review: bound the vault input (real PATs are < 200 chars).
+    if (!rawToken || rawToken.length < 6 || rawToken.length > 500) {
       return res.status(400).json({
         saved: false,
         error: 'Invalid Grain Personal Access Token format.',
@@ -1257,6 +1264,12 @@ export function registerGrainServerRoutes(
         error: authResult.error || 'Unauthorized',
         code: 'UNAUTHORIZED'
       });
+    }
+    // Tenth review: status/disconnect were unrate-limited.
+    const disconnectRate = checkGrainProxyRateLimit(`disconnect:${authResult.uid}`);
+    if (!disconnectRate.allowed) {
+      res.setHeader('Retry-After', String(disconnectRate.retryAfterSeconds || 60));
+      return res.status(429).json({ error: 'Rate limit exceeded. Please wait briefly.', code: 'RATE_LIMITED' });
     }
 
     inMemoryEncryptedVault.delete(authResult.uid);

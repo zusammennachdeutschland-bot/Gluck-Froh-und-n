@@ -279,6 +279,11 @@ export function useParentPortalSnapshotPublisher(): void {
             certs || []
           );
           snapshot.ownerUid = uid;
+          // Stamp BEFORE hashing: the hash includes portalToken, so a
+          // regenerated/merged token changes the hash and the dedupe can
+          // never skip re-stamping the snapshot doc (it kept the revoked
+          // token, which the rules bind the snapshot to).
+          snapshot.portalToken = token;
           const hash = hashParentPortalSnapshot(snapshot);
           if (publishedHashesRef.current.get(student.id) === hash) continue; // unchanged
           const ok = await publishParentPortalSnapshot(snapshot, undefined, token);

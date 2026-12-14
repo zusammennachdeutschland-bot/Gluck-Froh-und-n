@@ -1102,7 +1102,10 @@ async function runAll16GapFixTests() {
           id: 's_cache',
           title: 'Set Cache',
           category: 'A1',
-          items: [{ id: 'w1', german: 'der Tisch', arabic: 'الطاولة' }]
+          // Tenth review: grading dedupes on canonical item+answer, so the
+          // 40 checkpoint answers must be 40 DISTINCT questions (repeating
+          // w1/'der Tisch' with rotating questionIds now counts once).
+          items: Array.from({ length: 40 }, (_, i) => ({ id: `w${i + 1}`, german: `Wort${i + 1}`, arabic: `كلمة${i + 1}` }))
         }
       })
     });
@@ -1137,9 +1140,9 @@ async function runAll16GapFixTests() {
           totalQuestions: 40,
           responses: Array.from({ length: step.answered }, (_, idx) => ({
             questionId: `q_${idx + 1}`,
-            itemId: 'w1',
+            itemId: `w${idx + 1}`,
             expectedField: 'german',
-            selectedAnswer: 'der Tisch',
+            selectedAnswer: `Wort${idx + 1}`,
             isCorrect: false // Server authoritative grading must flip this to true!
           }))
         })

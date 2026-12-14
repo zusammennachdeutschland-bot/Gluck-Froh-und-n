@@ -13,37 +13,89 @@
       // (Abdo's decision — keep), but parents/students on portal and
       // homework routes must be able to zoom. Relax the viewport before
       // first paint when entering on those routes (same route detection
-      // as src/App.tsx; main.tsx re-applies on hash navigation).
+      // as src/main.tsx). pushState/replaceState navigations fire neither
+      // hashchange nor popstate, so wrap them too — a route change into
+      // /parent/... via history.pushState kept the teacher zoom lock.
       try {
-        var h = (window.location.hash || '').replace(/^#/, '');
-        var pn = window.location.pathname || '/';
-        if (h.indexOf('/parent/') === 0 || pn.indexOf('/parent/') === 0 ||
-            h.indexOf('/homework/') === 0 || pn.indexOf('/homework/') === 0 ||
-            /(^|\/)Herr-Abdul-rahman(\/|$)/i.test(pn) ||
-            /(^|\/)Herr-Abdul-rahman(\/|$)/i.test(h) ||
-            /[?&]shortId=/.test(window.location.search || '')) {
+        var applyRouteZoom = function () {
+          var h = (window.location.hash || '').replace(/^#/, '');
+          var pn = window.location.pathname || '/';
+          var zoomable = h.indexOf('/parent/') === 0 || pn.indexOf('/parent/') === 0 ||
+              h.indexOf('/homework/') === 0 || pn.indexOf('/homework/') === 0 ||
+              /(^|\/)Herr-Abdul-rahman(\/|$)/i.test(pn) ||
+              /(^|\/)Herr-Abdul-rahman(\/|$)/i.test(h) ||
+              /[?&]shortId=/.test(window.location.search || '');
           var vm = document.querySelector('meta[name="viewport"]');
-          if (vm) vm.setAttribute('content', 'width=device-width, initial-scale=1.0, viewport-fit=cover');
-        }
+          if (vm) vm.setAttribute('content', zoomable
+            ? 'width=device-width, initial-scale=1.0, viewport-fit=cover'
+            : 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover');
+        };
+        applyRouteZoom();
+        window.addEventListener('hashchange', applyRouteZoom);
+        window.addEventListener('popstate', applyRouteZoom);
+        ['pushState', 'replaceState'].forEach(function (name) {
+          var orig = window.history[name];
+          if (typeof orig !== 'function' || orig.__gluckZoomWrapped) return;
+          var wrapped = function () {
+            var out = orig.apply(this, arguments);
+            try { applyRouteZoom(); } catch (e) {}
+            return out;
+          };
+          wrapped.__gluckZoomWrapped = true;
+          window.history[name] = wrapped;
+        });
       } catch (e) {}
     </script>
     <script>
       // Apply saved theme/accent before first paint so the loading
-      // skeleton matches the app colours (no blue flash on red theme).
+      // skeleton matches the app colours (no blue/white flash). The metas
+      // must match too: theme-color stayed #FFFFFF + color-scheme light
+      // in dark mode (white status bar flash), and a custom hex only set
+      // --primary/--primary-soft, leaving blue --primary-text/hover/fg.
       try {
-        var t = localStorage.getItem('dl_theme');
+        var t = (localStorage.getItem('dl_theme') || '').replace(/^"|"$/g, '');
         var a = (localStorage.getItem('dl_accent_color') || '').replace(/^"|"$/g, '');
         var r = document.documentElement;
-        if (t === 'dark' || t === 'amoled') { r.classList.add('dark'); r.style.colorScheme = 'dark'; }
-        if (t === 'amoled') r.classList.add('amoled');
+        var dark = t === 'dark' || t === 'amoled';
+        if (dark) { r.classList.add('dark'); r.style.colorScheme = 'dark'; }
+        if (t === 'amoled') { r.classList.add('amoled'); r.setAttribute('data-amoled', 'true'); }
         if (t === 'tinted') r.classList.add('tinted');
+        r.setAttribute('data-theme', dark ? 'dark' : t === 'tinted' ? 'tinted' : 'light');
+        // Paint <html> itself before the CSS bundle loads; index.css
+        // re-owns this via var(--background) !important once loaded.
+        r.style.backgroundColor = dark ? '#000000' : '#f8fafc';
+        var setMeta = function (sel, val) {
+          var m = document.querySelector(sel);
+          if (m) m.setAttribute('content', val);
+        };
+        setMeta('meta[name="theme-color"]', dark ? '#000000' : '#FFFFFF');
+        setMeta('meta[name="color-scheme"]', dark ? 'dark' : 'light');
+        setMeta('meta[name="apple-mobile-web-app-status-bar-style"]', dark ? 'black-translucent' : 'default');
         var presets = ['blue','green','purple','orange','red','teal','indigo','rose','amber','emerald','fuchsia','cyan','violet','slate','pink','lime','darkblue','white','black'];
         var key = a.replace(/^accent-/, '').replace(/^hex-/, '');
         if (presets.indexOf(key) >= 0) r.classList.add('accent-' + key);
         else if (/^#?[0-9A-Fa-f]{6}$/.test(key)) {
-          var hex = key.charAt(0) === '#' ? key : '#' + key;
-          r.style.setProperty('--primary', hex);
-          r.style.setProperty('--primary-soft', 'color-mix(in srgb, ' + hex + ' 12%, transparent)');
+          var hex = (key.charAt(0) === '#' ? key : '#' + key).toLowerCase();
+          var rgb = [1, 3, 5].map(function (i) { return parseInt(hex.substr(i, 2), 16); });
+          var yiq = (rgb[0] * 299 + rgb[1] * 587 + rgb[2] * 114) / 1000;
+          // Mirror applyAccentToDocument's white/black special cases so a
+          // near-white custom hex is not invisible on light (or vice versa).
+          var lum = rgb.map(function (c) { c = c / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); });
+          var rel = 0.2126 * lum[0] + 0.7152 * lum[1] + 0.0722 * lum[2];
+          var eff = hex, fg = rel >= 0.179 ? '#000000' : '#ffffff';
+          if (yiq >= 240) { eff = dark ? '#ffffff' : '#0f172a'; fg = dark ? '#000000' : '#ffffff'; }
+          else if (yiq <= 45) { eff = dark ? '#ffffff' : '#000000'; fg = dark ? '#000000' : '#ffffff'; }
+          // Dark mode lightens a dark custom accent (applyAccent +50).
+          else if (dark && yiq < 110) eff = 'color-mix(in srgb, ' + hex + ' 65%, #ffffff)';
+          r.style.setProperty('--primary', eff);
+          r.style.setProperty('--primary-fg', fg);
+          r.style.setProperty('--primary-hover', 'color-mix(in srgb, ' + eff + ' 88%, ' + (fg === '#000000' ? '#ffffff' : '#000000') + ')');
+          r.style.setProperty('--primary-soft', 'color-mix(in srgb, ' + eff + ' 12%, transparent)');
+          r.style.setProperty('--primary-border', 'color-mix(in srgb, ' + eff + ' 26%, transparent)');
+          r.style.setProperty('--primary-glow', eff);
+          r.style.setProperty('--primary-text', dark
+            ? 'color-mix(in srgb, ' + eff + ' 80%, #ffffff)'
+            : 'color-mix(in srgb, ' + eff + ' 72%, #000000)');
         }
       } catch (e) {}
     </script>

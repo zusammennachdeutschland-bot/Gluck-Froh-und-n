@@ -182,7 +182,7 @@ export const LernstudioTargetAttackGame: React.FC<Props> = ({
     setIsAnswerSubmitted(true);
     setIsCorrect(false);
     if (!isRetryRoundRef.current) {
-      recordAttempt(false);
+      recordAttempt(false, currentIndex);
       if (!wrongIndicesRef.current.includes(currentIndex)) {
         wrongIndicesRef.current.push(currentIndex);
       }
@@ -208,7 +208,7 @@ export const LernstudioTargetAttackGame: React.FC<Props> = ({
     if (isAnswerSubmitted || isVictory || isGameOver) return;
     setSelectedChoice(choice.id);
     setIsAnswerSubmitted(true);
-    if (!isRetryRoundRef.current) recordAttempt(choice.isCorrect);
+    if (!isRetryRoundRef.current) recordAttempt(choice.isCorrect, currentIndex);
 
     if (choice.isCorrect) {
       setIsCorrect(true);

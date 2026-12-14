@@ -218,6 +218,21 @@ const pendingWrites: Record<string, PendingWrite> = {};
 // really was persisted. A newer setItem for the same key still coalesces
 // (the pending value is simply overwritten before the timer fires).
 
+// Per-key write serialization: a flush of value A still in flight
+// while value B is queued+flushed for the same key used to let A land
+// AFTER B (primary, mirror and memory all regressed to A). Writes for
+// one key now run strictly in queue order; different keys stay parallel.
+const keyWriteChains: Record<string, Promise<void>> = {};
+function performWriteSerialized(key: string, value: unknown): Promise<void> {
+  const prev = keyWriteChains[key] || Promise.resolve();
+  const run = prev.then(
+    () => performWrite(key, value),
+    () => performWrite(key, value)
+  );
+  keyWriteChains[key] = run.catch(() => {});
+  return run;
+}
+
 async function performWrite(key: string, value: unknown): Promise<void> {
   let savedInForage = false;
   let forageError: unknown = null;
@@ -259,9 +274,30 @@ async function performWrite(key: string, value: unknown): Promise<void> {
   // serves + heals from it, and still throw: the caller must know the
   // primary copy is not durable instead of believing the save landed.
   if (primaryDbActive && !savedInForage && savedInLocalStorage && forageError) {
-    try {
-      localStorage.setItem(divergedMarkerKey(key), String(Date.now()));
-    } catch { /* marker best-effort; the throw below still surfaces it */ }
+    // The marker itself can fail on the same quota that just bit us.
+    // Retry after evicting confirmed-redundant heavy keys; if it still
+    // cannot persist, delete the STALE primary copy instead so the
+    // mirror is the sole copy and getItem can never resurrect the old
+    // value. Silent marker loss was a divergence hole.
+    let markerSaved = false;
+    for (let attempt = 0; attempt < 2 && !markerSaved; attempt++) {
+      try {
+        localStorage.setItem(divergedMarkerKey(key), String(Date.now()));
+        markerSaved = true;
+      } catch {
+        for (const evictKey of HEAVY_EVICTABLE_LOCALSTORAGE_KEYS) {
+          if (evictKey === key || !confirmedInPrimaryDb.has(evictKey)) continue;
+          try { localStorage.removeItem(evictKey); } catch { /* ignore */ }
+        }
+      }
+    }
+    if (!markerSaved) {
+      try {
+        if (simulatePrimaryDbForTests) simulatedPrimaryDbStore.delete(key);
+        else if (isLocalforageSupported) await localforage.removeItem(key);
+        confirmedInPrimaryDb.delete(key);
+      } catch { /* primary unreachable; the throw below still surfaces it */ }
+    }
     memoryStore[key] = value;
     throw forageError instanceof Error
       ? forageError
@@ -279,8 +315,9 @@ async function performWrite(key: string, value: unknown): Promise<void> {
       : new Error(`Durable storage write failed for key: ${key}`);
   }
 
-  // Update memory store only after durable write succeeded
-  memoryStore[key] = value;
+  // Update memory store only after durable write succeeded — and never
+  // regress it to this value when a newer write is already queued.
+  if (!pendingWrites[key]) memoryStore[key] = value;
 }
 
 async function flushPendingWrite(key: string): Promise<void> {
@@ -297,7 +334,7 @@ async function flushPendingWrite(key: string): Promise<void> {
     if (storageFailureHookForTests) {
       storageFailureHookForTests('set', key);
     }
-    await performWrite(key, pending.value);
+    await performWriteSerialized(key, pending.value);
     for (const { resolve } of pending.resolvers) resolve();
   } catch (err) {
     // N34 (third-pass 2026-12-07): the optimistic memory value never
@@ -312,13 +349,20 @@ async function flushPendingWrite(key: string): Promise<void> {
 }
 
 async function flushAllPendingWrites(): Promise<void> {
-  const keys = Object.keys(pendingWrites);
-  for (const key of keys) {
-    try {
-      await flushPendingWrite(key);
-    } catch {
-      // One key failing must not block flushing the rest; the failing
-      // caller's promise already rejected with the real error.
+  // Loop until empty: writes queued WHILE a flush runs (e.g. edits
+  // landing during the OTA-apply flush) were missed by the one-shot
+  // key snapshot and lost on the apply reload. Bounded rounds so a
+  // continuously-writing key cannot spin the flush forever.
+  for (let round = 0; round < 20; round++) {
+    const keys = Object.keys(pendingWrites);
+    if (keys.length === 0) return;
+    for (const key of keys) {
+      try {
+        await flushPendingWrite(key);
+      } catch {
+        // One key failing must not block flushing the rest; the failing
+        // caller's promise already rejected with the real error.
+      }
     }
   }
 }
@@ -369,14 +413,24 @@ export const storage = {
           try { parsed = JSON.parse(raw) as T; } catch { parsed = raw as unknown as T; }
           memoryStore[key] = parsed;
           try {
+            // Only clear the marker when the primary really got the
+            // value. If localforage support flipped off since the
+            // divergence, nothing was healed — clearing the marker
+            // (and marking confirmed-in-primary) let quota eviction
+            // later delete the mirror, the sole copy.
+            let healed = false;
             if (simulatePrimaryDbForTests) {
               if (simulatePrimaryDbWriteFailureForTests) throw new Error('Simulated primary DB write failure (quota)');
               simulatedPrimaryDbStore.set(key, parsed);
+              healed = true;
             } else if (isLocalforageSupported) {
               await localforage.setItem(key, parsed);
+              healed = true;
             }
-            confirmedInPrimaryDb.add(key);
-            localStorage.removeItem(divergedMarkerKey(key));
+            if (healed) {
+              confirmedInPrimaryDb.add(key);
+              localStorage.removeItem(divergedMarkerKey(key));
+            }
           } catch { /* still diverged; marker stays for the next read */ }
           return parsed;
         }
@@ -446,9 +500,9 @@ export const storage = {
         if (storageFailureHookForTests) {
           storageFailureHookForTests('set', key);
         }
-        await performWrite(key, value);
+        await performWriteSerialized(key, value);
       } catch (err) {
-        delete memoryStore[key];
+        if (!pendingWrites[key]) delete memoryStore[key];
         throw err;
       }
       return;
@@ -694,32 +748,57 @@ export const storage = {
     // M12: flush every pending write before clearing — otherwise a setItem
     // racing clear() resolved as "saved" without ever reaching disk.
     await flushAllPendingWrites();
-    // Test simulation: the simulated primary DB must clear too, like the
-    // real localforage.clear() below does for the real DB.
+    // Update state is not user data: localStorage.clear() used to wipe
+    // the parked-OTA record (orphaning the native bundle on device,
+    // never offered/applied again) and the Wi-Fi-only setting. Preserve
+    // dl_ota_* / dl_update_* across the wipe.
+    const preserved: Record<string, string> = {};
+    if (hasLocalStorageRuntime()) {
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && (k.startsWith('dl_ota_') || k.startsWith('dl_update_'))) {
+            const v = localStorage.getItem(k);
+            if (v !== null) preserved[k] = v;
+          }
+        }
+      } catch { /* preservation best-effort */ }
+    }
+    // Durable stores first, and FAIL LOUDLY: a silently failed clear
+    // resurrects the wiped data on next read while the caller believes
+    // the device was erased.
+    const errors: unknown[] = [];
     if (simulatePrimaryDbForTests) {
       simulatedPrimaryDbStore.clear();
+    } else if (isLocalforageSupported) {
+      try {
+        await localforage.clear();
+      } catch (e) {
+        console.warn('Error clearing localforage:', e);
+        errors.push(e);
+      }
     }
-    // Clear memory store
+    if (hasLocalStorageRuntime()) {
+      try {
+        localStorage.clear();
+        for (const [k, v] of Object.entries(preserved)) {
+          try { localStorage.setItem(k, v); } catch { /* ignore */ }
+        }
+      } catch (e) {
+        console.warn('Error clearing localStorage:', e);
+        errors.push(e);
+      }
+    }
+    if (errors.length > 0) {
+      throw errors[0] instanceof Error
+        ? errors[0]
+        : new Error('Durable storage clear failed — wiped data may still be on device');
+    }
+    // Clear memory store only once the durable wipe really landed.
     for (const key in memoryStore) {
       delete memoryStore[key];
     }
     confirmedInPrimaryDb.clear();
-
-    try {
-      if (isLocalforageSupported) {
-        await localforage.clear();
-      }
-    } catch (e) {
-      console.warn('Error clearing localforage:', e);
-    }
-
-    try {
-      if (hasLocalStorageRuntime()) {
-        localStorage.clear();
-      }
-    } catch (e) {
-      console.warn('Error clearing localStorage:', e);
-    }
   }
 };
 

@@ -268,7 +268,9 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       const meta = loadGrainIntegrationMeta();
       if (!meta.connected) {
         if (!cancelled) setStatus('not-connected');
-        return 'error';
+        // Retry on the normal cadence: connecting Grain in Settings
+        // while the report stays open must recover without reopening.
+        return 'sync-error';
       }
       try {
         // P1-N1: do not re-fetch when the last successful Grain sync was
@@ -352,7 +354,8 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
           pairedRecording: paired || null,
           // The teacher's evaluations as they stand right now (usually
           // none on a fresh report).
-          studentEvaluations: evaluationsRef.current
+          studentEvaluations: evaluationsRef.current,
+          signal: abortController.signal
         });
         if (cancelled) return 'error';
         if (!res.success || !res.draft) {

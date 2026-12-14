@@ -89,7 +89,7 @@ export const LernstudioRocketCountdownGame: React.FC<Props> = ({
     if (isAnswerSubmitted || isVictory || isGameOver) return;
     setIsAnswerSubmitted(true);
     setIsCorrect(false);
-    recordAttempt(false);
+    recordAttempt(false, currentIndex);
     safePlaySound('wrong');
     safePlayVoiceFeedback('wrong');
 
@@ -99,7 +99,15 @@ export const LernstudioRocketCountdownGame: React.FC<Props> = ({
       if (nextLives <= 0) {
         setIsGameOver(true);
         reportCompletion({ score, maxScore: totalQuestions * 100, passed: false });
+      } else if (currentIndex + 1 >= totalQuestions) {
+        // Timeout on the last question ends the game (passed from
+        // first-attempt accuracy), like a wrong last answer.
+        setIsGameOver(true);
+        reportCompletion({ score, maxScore: totalQuestions * 100, passed: decideTemplateGameEnd(getAccuracy()).passed });
       } else {
+        // Timeout reveals the correct choice, so the question is spent:
+        // advance instead of re-asking it for full points.
+        setCurrentIndex((prev) => prev + 1);
         setIsAnswerSubmitted(false);
         setSelectedChoice(null);
         setIsCorrect(null);
@@ -121,7 +129,7 @@ export const LernstudioRocketCountdownGame: React.FC<Props> = ({
     if (isAnswerSubmitted || isVictory || isGameOver) return;
     setSelectedChoice(choice.id);
     setIsAnswerSubmitted(true);
-    recordAttempt(choice.isCorrect);
+    recordAttempt(choice.isCorrect, currentIndex);
 
     if (choice.isCorrect) {
       const nextScore = score + 100;
