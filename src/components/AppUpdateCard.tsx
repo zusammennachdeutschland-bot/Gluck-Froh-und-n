@@ -506,7 +506,7 @@ export default function AppUpdateCard() {
           className="min-h-[52px] py-3 px-3 bg-primary hover:bg-primary-hover text-primary-fg rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
         >
           {otaChecking || otaApplying ? <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none shrink-0" /> : <Zap className="w-4 h-4 shrink-0" />}
-          <span>{otaApplying ? _t('جارٍ التطبيق…', 'Applying…', 'Wird angewendet…') : otaChecking ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…') : (otaPending || otaDl.phase === 'ready') ? _t('طبّق الأونلاين', 'Apply online update', 'Online-Update anwenden') : 'Online-Update'}</span>
+          <span>{otaApplying ? _t('جارٍ التطبيق…', 'Applying…', 'Wird angewendet…') : (otaPending || otaDl.phase === 'ready') ? _t('طبّق الأونلاين', 'Apply online update', 'Online-Update anwenden') : otaChecking ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…') : 'Online-Update'}</span>
         </button>
         <button
           type="button"

@@ -65,6 +65,7 @@ const READY_KEY = 'dl_ota_ready_bundle';
 export const OTA_READY_EVENT = 'gluck-ota-ready';
 export const OTA_PROGRESS_EVENT = 'gluck-ota-progress';
 const FAILED_KEY = 'dl_ota_failed_version';
+const DOWNLOAD_FAILED_KEY = 'dl_ota_download_failed'; // {version,at} — auto-check cooldown, manual retry overrides
 const STATUS_KEY = 'dl_ota_status';
 const LAST_CHECK_KEY = 'dl_ota_last_check_at';
 /** Newest manifest builtAt (ms) ever seen from GitHub, or matching the
@@ -616,12 +617,24 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
       recordStatus('المحاولة اللي فاتت ما كمّلتش — التحديث جاهز تاني');
     }
 
+    // Reuse a bundle already on device (downloaded earlier, record
+    // lost) instead of redownloading 5MB (Abdo 2026-12-15 loop).
+    try {
+      const { bundles } = await CapacitorUpdater.list();
+      const hit = (bundles || []).find((b: any) => b?.version === manifest.version && b?.status !== 'deleted' && b?.status !== 'deleting' && b?.status !== 'error');
+      if (hit?.id && !getPendingOta()) storageSet(READY_KEY, JSON.stringify({ id: hit.id, version: manifest.version, sizeBytes: fetched.sizeBytes, builtAt: manifest.builtAt ?? null }));
+    } catch { /* list is best-effort */ }
     const already = getPendingOta();
     if (already?.version === manifest.version) {
       setOtaState({ phase: 'ready', version: manifest.version, percent: 100, sizeBytes: fetched.sizeBytes ?? already.sizeBytes ?? null, downloadedBytes: fetched.sizeBytes ?? already.sizeBytes ?? null });
       announcePendingOta();
       recordStatus(`تحديث ${manifest.version.slice(0, 8)} جاهز ومستني موافقتك`);
       return 'awaiting-approval';
+    }
+    if (!manual) {
+      try { const f = JSON.parse(storageGet(DOWNLOAD_FAILED_KEY) || 'null');
+        if (f?.version === manifest.version && Date.now() - Number(f.at) < 30*60*1000) { setOtaState({ phase: 'error', version: manifest.version, percent: null }); recordStatus('فشل تنزيل التحديث قبل كده — دوس فحص للمحاولة تاني'); return 'download-cooldown'; }
+      } catch {}
     }
     recordStatus(`بينزّل تحديث ${manifest.version.slice(0, 8)}…`);
     setOtaState({ phase: 'downloading', version: manifest.version, percent: 0, sizeBytes: fetched.sizeBytes, downloadedBytes: 0 });
@@ -662,7 +675,7 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
           });
         } catch (e) { lastErr = e; }
       }
-      if (!bundle && !wifiWaitDuringDownload) throw lastErr instanceof Error ? lastErr : new Error('download failed after 3 attempts');
+      if (!bundle && !wifiWaitDuringDownload) { storageSet(DOWNLOAD_FAILED_KEY, JSON.stringify({ version: manifest.version, at: Date.now() })); throw lastErr instanceof Error ? lastErr : new Error('download failed after 3 attempts'); }
     } finally {
       try { await progressHandle?.remove(); } catch { /* ignore */ }
     }
@@ -673,6 +686,7 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
       return 'wifi-wait';
     }
     // Never apply without Abdo's approval: park it and prompt.
+    storageSet(DOWNLOAD_FAILED_KEY, null);
     storageSet(READY_KEY, JSON.stringify({ id: bundle.id, version: manifest.version, sizeBytes: fetched.sizeBytes, builtAt: manifest.builtAt ?? null }));
     setOtaState({ phase: 'ready', version: manifest.version, percent: 100, sizeBytes: fetched.sizeBytes, downloadedBytes: fetched.sizeBytes });
     announcePendingOta();
