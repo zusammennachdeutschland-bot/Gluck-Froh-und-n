@@ -119,7 +119,9 @@ assert.ok(banner.includes('reconcilePendingOtaFromDevice'), 'dashboard banner re
 const readyGate = initBody.indexOf('const parkedReady = getPendingOta()');
 assert.ok(readyGate > -1 && readyGate < initBody.indexOf('fetchOtaManifest()'), 'ready bundle short-circuits check before manifest fetch');
 assert.ok(initBody.includes("return 'awaiting-approval';\n    }\n    if (shouldWaitForWifi"), 'ready gate returns before Wi-Fi/download path');
-assert.ok(otaSrc.includes('if (hit?.id) storageSet(READY_KEY'), 'device bundle reuse parks unconditionally');
+assert.ok(otaSrc.includes('if (hit?.id) writePendingOta'), 'device bundle reuse parks unconditionally');
 assert.ok(!otaSrc.includes('hit?.id && !getPendingOta()'), 'stale record cannot block reuse');
 assert.ok(otaSrc.includes('bundleExistsOnDevice(pending.id, pending.version)'), 'existence check is version-aware');
+assert.ok(otaSrc.includes('let pendingMemory'), 'ready record held in memory when localStorage full');
+assert.ok(otaSrc.includes('if (pendingMemory) return pendingMemory'), 'getPending reads memory first');
 console.log('otaUpdate20261212 ready-state: all assertions passed');

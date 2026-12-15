@@ -298,18 +298,42 @@ function storageSet(key: string, value: string | null): void {
   try {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
-  } catch { /* ignore */ }
+  } catch {
+    // localStorage full (2026-12-15 quota crash): the ready record
+    // silently never persisted, so Apply fell through to a fresh
+    // check and redownloaded the same bundle. On native, evict dead
+    // legacy Firestore multi-tab keys and retry once.
+    if (value === null || !Capacitor.isNativePlatform()) return;
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && /^(firestore_clients_|firestore_targets_|firestore_mutations_|firestore_online_state_|firestore_sequence_number_|firestore_zombie_)/.test(k)) localStorage.removeItem(k);
+      }
+      localStorage.setItem(key, value);
+    } catch { /* in-memory pending still holds */ }
+  }
 }
 
 /** Downloaded bundle waiting for Abdo's approval (2026-12-12: "عايزه ياخد رأيي الأول"). */
 export interface PendingOta { id: string; version: string; sizeBytes?: number | null; builtAt?: string | null; }
+/** In-memory ready record: localStorage can be full, and a silently
+ * failed READY_KEY write made Apply redownload instead of install
+ * (2026-12-15). Memory is authoritative for the session; reconcile
+ * from the device bundle list rebuilds it after restart. */
+let pendingMemory: PendingOta | null = null;
+function writePendingOta(pending: PendingOta | null): void {
+  pendingMemory = pending;
+  storageSet(READY_KEY, pending ? JSON.stringify(pending) : null);
+}
 function readPendingOtaRaw(): PendingOta | null {
+  if (pendingMemory) return pendingMemory;
   try {
     const raw = storageGet(READY_KEY);
     if (!raw) return null;
     const j = JSON.parse(raw);
     if (!j?.id || !j?.version) return null;
-    return { id: String(j.id), version: String(j.version), sizeBytes: Number(j.sizeBytes) > 0 ? Number(j.sizeBytes) : null, builtAt: typeof j.builtAt === 'string' ? j.builtAt : null };
+    pendingMemory = { id: String(j.id), version: String(j.version), sizeBytes: Number(j.sizeBytes) > 0 ? Number(j.sizeBytes) : null, builtAt: typeof j.builtAt === 'string' ? j.builtAt : null };
+    return pendingMemory;
   } catch { return null; }
 }
 export function getPendingOta(): PendingOta | null {
@@ -318,7 +342,7 @@ export function getPendingOta(): PendingOta | null {
   if (pending.version === currentOtaVersion()) {
     // Already running it (applied, or a newer APK shipped it): the
     // parked record is obsolete — clear it instead of offering it.
-    storageSet(READY_KEY, null);
+    writePendingOta(null);
     return null;
   }
   return pending;
@@ -367,7 +391,7 @@ async function bundleExistsOnDevice(id: string, version?: string): Promise<boole
       if (byVersion) {
         const pending = readPendingOtaRaw();
         if (pending?.version === version && pending.id !== byVersion.id) {
-          storageSet(READY_KEY, JSON.stringify({ ...pending, id: byVersion.id }));
+          writePendingOta({ ...pending, id: byVersion.id });
         }
         return true;
       }
@@ -377,7 +401,7 @@ async function bundleExistsOnDevice(id: string, version?: string): Promise<boole
 }
 
 async function discardPendingOta(pending: PendingOta, status: string): Promise<void> {
-  storageSet(READY_KEY, null);
+  writePendingOta(null);
   if (storageGet(PENDING_KEY) === pending.version) storageSet(PENDING_KEY, null);
   // Best-effort native cleanup; the record is gone either way, so a
   // dead id can never be offered/applied again.
@@ -471,7 +495,7 @@ export function pickReadyBundleFromDevice(
 
 function parkDownloadedBundle(id: string, version: string, sizeBytes: number | null, builtAt: string | null): PendingOta {
   storageSet(DOWNLOAD_FAILED_KEY, null);
-  storageSet(READY_KEY, JSON.stringify({ id, version, sizeBytes, builtAt }));
+  writePendingOta({ id, version, sizeBytes, builtAt });
   setOtaState({ phase: 'ready', version, percent: 100, sizeBytes, downloadedBytes: sizeBytes });
   announcePendingOta();
   recordStatus(`اتنزّل تحديث ${version.slice(0, 8)} ومستني موافقتك`);
@@ -560,7 +584,7 @@ export async function applyPendingOta(): Promise<boolean> {
     // next()+reload() could roll back silently on device (2026-12-13:
     // "بيحمل و بعدين مبيحصلش حاجة") and the failure was swallowed.
     await CapacitorUpdater.set({ id: pending.id });
-    storageSet(READY_KEY, null);
+    writePendingOta(null);
     return true;
   } catch (e) {
     // If the bundle vanished (newer APK wiped it), retrying can never
@@ -719,7 +743,7 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
       const hit = (bundles || []).find((b: any) => b?.version === manifest.version && b?.id && b.id !== 'builtin' && b?.status !== 'deleted' && b?.status !== 'deleting' && b?.status !== 'error' && b?.status !== 'downloading');
       // Park unconditionally: a stale record for another version
       // must not block reuse of the manifest bundle already here.
-      if (hit?.id) storageSet(READY_KEY, JSON.stringify({ id: hit.id, version: manifest.version, sizeBytes: fetched.sizeBytes, builtAt: manifest.builtAt ?? null }));
+      if (hit?.id) writePendingOta({ id: hit.id, version: manifest.version, sizeBytes: fetched.sizeBytes, builtAt: manifest.builtAt ?? null });
     } catch { /* list is best-effort */ }
     const already = getPendingOta();
     if (already?.version === manifest.version) {
