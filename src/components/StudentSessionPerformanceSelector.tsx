@@ -1,7 +1,7 @@
 import React from 'react';
 import { Student, StudentSessionPerformance, PerformanceLevel, ProgressLevel } from '../types';
 import { getStudentGender } from '../utils/genderUtils';
-import { withDefaultSkillScores } from '../utils/lessonUtils';
+import { withLevelSkillScores } from '../utils/lessonUtils';
 // feedbackGenerator (~106KB of Arabic strings) is loaded on demand only:
 // it must NOT sit in the first bundle. The module is imported lazily the
 // first time a performance level is picked / regenerated.
@@ -108,12 +108,12 @@ export const StudentSessionPerformanceSelector: React.FC<Props> = ({
     const activeGender = updates.gender !== undefined ? updates.gender : (perf.gender || autoResolvedGender);
     let newPerf: StudentSessionPerformance = { ...perf, ...updates, gender: activeGender };
 
-    // First time this student is rated (no level yet): start every unrated
-    // skill at 10/10 — the teacher only lowers what deserves less. Runs
-    // exactly once per fresh rating; never on reopen or draft restore, so
-    // a skill cleared with × stays cleared and saved numerics are kept.
-    if (updates.level !== undefined && !perf.level) {
-      newPerf = withDefaultSkillScores(newPerf);
+    // Picking a level moves every skill slider to that level's band
+    // (excellent 10 … needs_support 2) — first pick AND every change, so
+    // the grades below never stay fixed at the old level's values
+    // (2026-12-15). Re-tapping the same level keeps manual slider tweaks.
+    if (updates.level !== undefined && updates.level !== perf.level) {
+      newPerf = withLevelSkillScores(newPerf);
     }
 
     // Auto-generate feedback if level is selected (lazy: the 106KB generator

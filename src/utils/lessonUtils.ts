@@ -52,25 +52,45 @@ const LEVEL_DEFAULT_SKILL_SCORE: Record<string, number> = {
   needs_support: 2
 };
 
+const SKILL_SCORE_PAIRS: [string, string][] = [
+  ['participation', 'participationScore'],
+  ['understanding', 'understandingScore'],
+  ['speaking', 'speakingScore'],
+  ['reading', 'readingScore'],
+  ['writing', 'writingScore'],
+  ['focus', 'focusScore'],
+  ['memorization', 'memorizationScore'],
+  ['listening', 'listeningScore']
+];
+
 export function withDefaultSkillScores(
   perf: StudentSessionPerformance
 ): StudentSessionPerformance {
   const filled: StudentSessionPerformance = { ...perf };
   const defaultScore = LEVEL_DEFAULT_SKILL_SCORE[String(perf.level || '')] ?? 10;
-  const pairs: [string, string][] = [
-    ['participation', 'participationScore'],
-    ['understanding', 'understandingScore'],
-    ['speaking', 'speakingScore'],
-    ['reading', 'readingScore'],
-    ['writing', 'writingScore'],
-    ['focus', 'focusScore'],
-    ['memorization', 'memorizationScore'],
-    ['listening', 'listeningScore']
-  ];
-  for (const [key, scoreKey] of pairs) {
+  for (const [key, scoreKey] of SKILL_SCORE_PAIRS) {
     if (typeof (filled as any)[scoreKey] !== 'number' && typeof (filled as any)[key] !== 'string') {
       (filled as any)[scoreKey] = defaultScore;
     }
+  }
+  return filled;
+}
+
+/** Level CHANGE (2026-12-15, teacher request: "لما أغير التقييم الدرجات
+ * تحت تتغير مش تفضل ثابتة"): every skill slider moves to the new
+ * level's band — excellent 10, very_good 8, good 6, developing 4,
+ * needs_support 2 — overwriting the previous band/manual values, and
+ * legacy qualitative values are dropped so feedback + portal read the
+ * same numbers the sliders show. The teacher then fine-tunes sliders
+ * after picking the level; re-tapping the SAME level never calls this. */
+export function withLevelSkillScores(
+  perf: StudentSessionPerformance
+): StudentSessionPerformance {
+  const filled: StudentSessionPerformance = { ...perf };
+  const score = LEVEL_DEFAULT_SKILL_SCORE[String(perf.level || '')] ?? 10;
+  for (const [key, scoreKey] of SKILL_SCORE_PAIRS) {
+    (filled as any)[scoreKey] = score;
+    delete (filled as any)[key];
   }
   return filled;
 }
