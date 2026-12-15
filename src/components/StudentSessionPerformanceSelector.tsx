@@ -43,15 +43,16 @@ export const StudentSessionPerformanceSelector: React.FC<Props> = ({
     return (await feedbackModulePromiseRef.current).generateFeedback;
   }, []);
 
-  // Distinct color per level (excellent green → needs support red) so each
-  // student's level is readable at a glance while scrolling: every option
-  // always shows its level tint, and the chosen level is a solid chip.
-  const levels: { value: PerformanceLevel; label: string; color: string; selected: string; dot: string }[] = React.useMemo(() => [
-    { value: 'excellent', label: _t('ممتاز', 'Excellent', 'Ausgezeichnet'), color: 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-900/40 dark:text-emerald-400 dark:border-emerald-800', selected: 'bg-emerald-600 text-white border-emerald-600', dot: 'bg-emerald-500' },
-    { value: 'very_good', label: _t('جيد جدًا', 'Very Good', 'Sehr gut'), color: 'bg-teal-100 text-teal-800 border-teal-300 dark:bg-teal-900/40 dark:text-teal-400 dark:border-teal-800', selected: 'bg-teal-600 text-white border-teal-600', dot: 'bg-teal-500' },
-    { value: 'good', label: _t('جيد', 'Good', 'Gut'), color: 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-900/40 dark:text-amber-400 dark:border-amber-800', selected: 'bg-amber-600 text-white border-amber-600', dot: 'bg-amber-500' },
-    { value: 'developing', label: _t('في تطور', 'Developing', 'In Entwicklung'), color: 'bg-orange-100 text-orange-800 border-orange-300 dark:bg-orange-900/40 dark:text-orange-400 dark:border-orange-800', selected: 'bg-orange-600 text-white border-orange-600', dot: 'bg-orange-500' },
-    { value: 'needs_support', label: _t('يحتاج دعم', 'Needs Support', 'Braucht Förderung'), color: 'bg-red-100 text-red-800 border-red-300 dark:bg-red-900/40 dark:text-red-400 dark:border-red-800', selected: 'bg-red-600 text-white border-red-600', dot: 'bg-red-500' }
+  // Distinct color per level (excellent green → needs support red).
+  // Unselected options stay neutral with only a colored dot: tinting every
+  // chip made the chosen one hard to spot (and hover-brightness flickered
+  // on touch). The chosen level is the ONLY solid chip, with ✓ + ring.
+  const levels: { value: PerformanceLevel; label: string; selected: string; dot: string }[] = React.useMemo(() => [
+    { value: 'excellent', label: _t('ممتاز', 'Excellent', 'Ausgezeichnet'), selected: 'bg-emerald-600 text-white border-emerald-700 ring-2 ring-emerald-600/50 ring-offset-1 ring-offset-surface', dot: 'bg-emerald-500' },
+    { value: 'very_good', label: _t('جيد جدًا', 'Very Good', 'Sehr gut'), selected: 'bg-teal-600 text-white border-teal-700 ring-2 ring-teal-600/50 ring-offset-1 ring-offset-surface', dot: 'bg-teal-500' },
+    { value: 'good', label: _t('جيد', 'Good', 'Gut'), selected: 'bg-amber-600 text-white border-amber-700 ring-2 ring-amber-600/50 ring-offset-1 ring-offset-surface', dot: 'bg-amber-500' },
+    { value: 'developing', label: _t('في تطور', 'Developing', 'In Entwicklung'), selected: 'bg-orange-600 text-white border-orange-700 ring-2 ring-orange-600/50 ring-offset-1 ring-offset-surface', dot: 'bg-orange-500' },
+    { value: 'needs_support', label: _t('يحتاج دعم', 'Needs Support', 'Braucht Förderung'), selected: 'bg-red-600 text-white border-red-700 ring-2 ring-red-600/50 ring-offset-1 ring-offset-surface', dot: 'bg-red-500' }
   ], [_t]);
 
 
@@ -193,20 +194,27 @@ export const StudentSessionPerformanceSelector: React.FC<Props> = ({
       <div className="p-3 space-y-3">
         {/* Level */}
         <div className="flex flex-wrap gap-1.5">
-          {levels.map(l => (
+          {levels.map(l => {
+            const isSelected = perf.level === l.value;
+            return (
             <button
               key={l.value}
               type="button"
+              aria-pressed={isSelected}
               onClick={() => handleUpdate({ level: l.value })}
-              className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-colors ${
-                perf.level === l.value 
-                 ? l.selected + ' shadow-xs'
-                  : l.color + ' hover:brightness-95'
+              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-[11px] border inline-flex items-center gap-1.5 ${
+                isSelected
+                 ? l.selected + ' font-black shadow-md'
+                  : 'bg-surface text-text-muted border-surface-border font-bold'
               }`}
             >
+              {isSelected
+                ? <span aria-hidden="true" className="text-[12px] leading-none">✓</span>
+                : <span aria-hidden="true" className={`w-2 h-2 rounded-full shrink-0 ${l.dot}`} />}
               {l.label}
             </button>
-          ))}
+            );
+          })}
         </div>
 
         {perf.level && (
@@ -258,11 +266,12 @@ export const StudentSessionPerformanceSelector: React.FC<Props> = ({
                   <button
                     key={o.value}
                     type="button"
+                    aria-pressed={perf.progress === o.value}
                     onClick={() => handleUpdate({ progress: perf.progress === o.value ? undefined : o.value })}
-                    className={`px-2.5 py-1 rounded text-[10px] font-bold border transition-colors ${
+                    className={`min-h-[32px] px-2.5 py-1 rounded text-[10px] font-bold border ${
                       perf.progress === o.value 
-                        ? 'bg-text-main text-surface border-text-main shadow-sm' 
-                        : 'bg-surface border-surface-border text-text-muted hover:bg-surface-hover'
+                        ? 'bg-text-main text-surface border-text-main shadow-sm ring-2 ring-text-main/40 ring-offset-1 ring-offset-surface' 
+                        : 'bg-surface border-surface-border text-text-muted'
                     }`}
                   >
                     {o.label}
