@@ -7,6 +7,15 @@ assert.ok(!index.includes('Cinzel') && !index.includes('Dancing'), 'decorative f
 assert.ok(read('src/shared/decorativeFonts.ts').includes('ensureDecorativeFonts'));
 assert.ok(read('src/shared/firebaseCloudSync.ts').includes('persistentLocalCache'));
 assert.ok(!read('src/shared/firebaseCloudSync.ts').includes('memoryLocalCache'));
+// 2026-12-15: multi-tab manager writes shared client state to
+// localStorage; full localStorage crashed Firestore (Elternportal 0/71).
+// Native Android (single WebView) must use the single-tab manager and
+// prune the legacy multi-tab keys; web keeps multi-tab.
+const cloudSync = read('src/shared/firebaseCloudSync.ts');
+assert.ok(cloudSync.includes('persistentSingleTabManager(undefined)'), 'native single-tab manager');
+assert.ok(cloudSync.includes('isAndroidNativePlatform()'), 'tab manager chosen by platform');
+assert.ok(cloudSync.includes('pruneLegacyMultitabLocalStorageKeys'), 'legacy multi-tab keys pruned');
+assert.ok(cloudSync.includes("'firestore_clients_'"), 'prunes firestore_clients keys');
 const loading = read('src/components/LoadingScreen.tsx');
 assert.ok(loading.includes('HomeSkeleton') && !loading.includes('animate-spin'), 'home skeleton, no spinner');
 assert.ok(read('src/components/Skeleton.tsx').includes('skeleton-shimmer'));

@@ -34,6 +34,7 @@ import {
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  persistentSingleTabManager,
   collection,
   doc,
   setDoc,
@@ -76,12 +77,54 @@ export { FIREBASE_CONFIG };
 
 const app = getApps().length > 0 ? getApp() : initializeApp(FIREBASE_CONFIG);
 
+// The multi-tab manager keeps shared client state in localStorage
+// (firestore_clients_* keys); with the app's ~5 MB localStorage full,
+// its setItem threw QuotaExceededError inside addLocalQueryTarget and
+// Firestore died with INTERNAL ASSERTION FAILED (Elternportal showed
+// 0/71 links, 2026-12-15). Single-tab keeps that state in memory and
+// the cache in IndexedDB — no localStorage involved. This is a
+// single-WebView app; a second web tab simply runs without the
+// persistent cache instead of crashing. Native Android is a single
+// WebView, so single-tab there; the web build keeps multi-tab (a
+// second tab would otherwise fail every Firestore operation).
+const LEGACY_MULTITAB_LOCALSTORAGE_PREFIXES = [
+  'firestore_clients_',
+  'firestore_targets_',
+  'firestore_mutations_',
+  'firestore_online_state_',
+  'firestore_sequence_number_',
+  'firestore_zombie_'
+];
+
+function pruneLegacyMultitabLocalStorageKeys(): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const stale: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && LEGACY_MULTITAB_LOCALSTORAGE_PREFIXES.some((p) => key.startsWith(p))) {
+        stale.push(key);
+      }
+    }
+    for (const key of stale) localStorage.removeItem(key);
+  } catch {
+    // ignore — freeing space is best-effort
+  }
+}
+
 function initFirestoreDb() {
+  const native = isAndroidNativePlatform();
+  // Only native: on web these keys may belong to another live tab.
+  if (native) pruneLegacyMultitabLocalStorageKeys();
   try {
     return initializeFirestore(
       app,
       {
-        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+        localCache: persistentLocalCache({
+          tabManager: native
+            ? persistentSingleTabManager(undefined)
+            : persistentMultipleTabManager()
+        }),
         experimentalForceLongPolling: true
       },
       FIREBASE_CONFIG.firestoreDatabaseId
