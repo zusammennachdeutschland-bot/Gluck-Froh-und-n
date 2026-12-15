@@ -9,7 +9,7 @@
 import React, { useEffect, useState } from 'react';
 import { Download, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { getPendingOta, OTA_READY_EVENT } from '../shared/otaUpdate';
+import { getPendingOta, OTA_READY_EVENT, reconcilePendingOtaFromDevice } from '../shared/otaUpdate';
 import { requestOpenUpdater } from '../shared/appUpdateAlert';
 
 export const OtaApprovalBanner: React.FC = () => {
@@ -20,6 +20,9 @@ export const OtaApprovalBanner: React.FC = () => {
   useEffect(() => {
     const onReady = () => { setPending(getPendingOta()); setDismissed(false); };
     window.addEventListener(OTA_READY_EVENT, onReady);
+    // Bundle downloaded to 100% with no ready record: park from
+    // device list so the notification appears (2026-12-15).
+    void reconcilePendingOtaFromDevice().then(() => setPending(getPendingOta())).catch(() => {});
     return () => window.removeEventListener(OTA_READY_EVENT, onReady);
   }, []);
 

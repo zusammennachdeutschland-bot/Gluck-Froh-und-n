@@ -44,7 +44,7 @@ import {
   subscribeApkDownloadProgress,
   writeWifiOnlyUpdateSetting
 } from '../shared/appUpdateInstallerPlugin';
-import { applyPendingOta, getOtaDiagnostic, getOtaDownloadState, getPendingOta, initOtaUpdates, OTA_PROGRESS_EVENT, OTA_READY_EVENT, type OtaDiagnostic, type OtaDownloadState } from '../shared/otaUpdate';
+import { applyPendingOta, getOtaDiagnostic, getOtaDownloadState, getPendingOta, initOtaUpdates, OTA_PROGRESS_EVENT, OTA_READY_EVENT, reconcilePendingOtaFromDevice, type OtaDiagnostic, type OtaDownloadState } from '../shared/otaUpdate';
 
 type Phase =
   | 'idle'
@@ -149,9 +149,24 @@ export default function AppUpdateCard() {
     const syncPending = () => setOtaPending(getPendingOta());
     window.addEventListener(OTA_PROGRESS_EVENT, syncPending);
     window.addEventListener(OTA_READY_EVENT, syncPending);
+    // Ready-state heal (2026-12-15): a bundle downloaded to 100%
+    // whose ready record was never written must still show Apply
+    // when About opens — reconcile from the device bundle list.
+    void reconcilePendingOtaFromDevice().then(syncPending).catch(() => {});
     return () => { window.removeEventListener(OTA_PROGRESS_EVENT, syncPending); window.removeEventListener(OTA_READY_EVENT, syncPending); };
   }, []);
+  // Download hit 100% but no pending record yet: reconcile now
+  // instead of leaving a full bar with no install button.
+  useEffect(() => {
+    if (otaDl.percent !== null && otaDl.percent >= 100 && !otaPending) {
+      void reconcilePendingOtaFromDevice(otaDl.version).then(() => setOtaPending(getPendingOta())).catch(() => {});
+    }
+  }, [otaDl.percent, otaDl.version, otaPending]);
   const handleOtaCheck = async () => {
+    // Heal a 100%-downloaded bundle with no ready record first, so
+    // this tap applies it instead of starting another download.
+    await reconcilePendingOtaFromDevice().catch(() => null);
+    setOtaPending(getPendingOta());
     if (getPendingOta()) {
       setOtaApplying(true); setOtaApplyError('');
       const ok = await applyPendingOta();
@@ -502,11 +517,11 @@ export default function AppUpdateCard() {
         <button
           type="button"
           onClick={handleOtaCheck}
-          disabled={otaChecking || otaApplying}
+          disabled={otaApplying || (otaChecking && !otaPending && otaDl.phase !== 'ready' && !(otaDl.percent !== null && otaDl.percent >= 100))}
           className="min-h-[52px] py-3 px-3 bg-primary hover:bg-primary-hover text-primary-fg rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
         >
-          {otaChecking || otaApplying ? <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none shrink-0" /> : <Zap className="w-4 h-4 shrink-0" />}
-          <span>{otaApplying ? _t('جارٍ التطبيق…', 'Applying…', 'Wird angewendet…') : (otaPending || otaDl.phase === 'ready') ? _t('طبّق الأونلاين', 'Apply online update', 'Online-Update anwenden') : otaChecking ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…') : 'Online-Update'}</span>
+          {otaApplying || (otaChecking && !otaPending && otaDl.phase !== 'ready' && !(otaDl.percent !== null && otaDl.percent >= 100)) ? <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none shrink-0" /> : <Zap className="w-4 h-4 shrink-0" />}
+          <span>{otaApplying ? _t('جارٍ التطبيق…', 'Applying…', 'Wird angewendet…') : (otaPending || otaDl.phase === 'ready' || (otaDl.percent !== null && otaDl.percent >= 100)) ? _t('طبّق الأونلاين', 'Apply online update', 'Online-Update anwenden') : otaChecking ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…') : 'Online-Update'}</span>
         </button>
         <button
           type="button"

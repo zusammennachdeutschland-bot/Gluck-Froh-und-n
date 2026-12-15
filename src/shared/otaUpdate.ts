@@ -425,6 +425,70 @@ function announcePendingOta(): void {
 }
 
 /**
+ * Ready-state reconciliation (Abdo 2026-12-15: "sometimes downloads
+ * 100% but install button never appears"). The plugin emits percent
+ * 100 only AFTER the bundle is saved on device (status pending), but
+ * our ready record was written only when the download() promise
+ * resolved. If that resolution is lost/hung (backgrounding, bridge,
+ * WorkManager observer), the bundle sits on the device at 100% with
+ * no parked record — no Apply button, forever, until a fresh check
+ * happens to reuse it. The device bundle list is the truth: park
+ * from it whenever the record is missing.
+ */
+export interface DeviceBundleLike { id?: unknown; version?: unknown; status?: unknown; downloaded?: unknown; }
+export function pickReadyBundleFromDevice(
+  bundles: DeviceBundleLike[] | null | undefined,
+  runningVersion: string,
+  expectedVersion?: string | null,
+): { id: string; version: string } | null {
+  const usable = (bundles || []).filter((b) => {
+    const id = typeof b?.id === 'string' ? b.id : '';
+    const version = typeof b?.version === 'string' ? b.version : '';
+    const status = typeof b?.status === 'string' ? b.status : '';
+    if (!id || id === 'builtin' || !version || version === runningVersion) return false;
+    if (expectedVersion && version !== expectedVersion) return false;
+    return status !== 'error' && status !== 'deleted' && status !== 'deleting' && status !== 'downloading';
+  });
+  if (!usable.length) return null;
+  usable.sort((a, b) => (Date.parse(String(b.downloaded || '')) || 0) - (Date.parse(String(a.downloaded || '')) || 0));
+  return { id: String(usable[0].id), version: String(usable[0].version) };
+}
+
+function parkDownloadedBundle(id: string, version: string, sizeBytes: number | null, builtAt: string | null): PendingOta {
+  storageSet(DOWNLOAD_FAILED_KEY, null);
+  storageSet(READY_KEY, JSON.stringify({ id, version, sizeBytes, builtAt }));
+  setOtaState({ phase: 'ready', version, percent: 100, sizeBytes, downloadedBytes: sizeBytes });
+  announcePendingOta();
+  recordStatus(`اتنزّل تحديث ${version.slice(0, 8)} ومستني موافقتك`);
+  return { id, version, sizeBytes, builtAt };
+}
+
+/** Park a bundle already downloaded on device if our record is missing. */
+export async function reconcilePendingOtaFromDevice(
+  expectedVersion?: string | null,
+  sizeBytes: number | null = null,
+  builtAt: string | null = null,
+): Promise<PendingOta | null> {
+  const existing = getPendingOta();
+  if (existing) {
+    // Record exists but in-memory state may still say downloading
+    // (100% bar, no button) — re-announce ready so UI syncs.
+    if (otaState.phase !== 'ready' || otaState.version !== existing.version) {
+      setOtaState({ phase: 'ready', version: existing.version, percent: 100, sizeBytes: existing.sizeBytes ?? sizeBytes, downloadedBytes: existing.sizeBytes ?? sizeBytes });
+      announcePendingOta();
+    }
+    return existing;
+  }
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    const { bundles } = await CapacitorUpdater.list();
+    const hit = pickReadyBundleFromDevice(bundles as DeviceBundleLike[], currentOtaVersion(), expectedVersion);
+    if (!hit) return null;
+    return parkDownloadedBundle(hit.id, hit.version, sizeBytes, builtAt);
+  } catch { return null; }
+}
+
+/**
  * One queue for check/download AND apply: they used to race — a check
  * could prune/delete the parked bundle while apply was set()-ing it,
  * and a download finishing mid-apply overwrote the parked record.
@@ -561,6 +625,11 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     // Heal a stale parked bundle first (local check, no network): a
     // newer APK deletes downloaded bundles but not our record of them.
     await pruneStalePendingOta();
+    // A bundle downloaded to 100% whose ready record was never
+    // written (lost download() resolution) is parked from the device
+    // list here — before Wi-Fi/throttle gates, so the Apply button
+    // appears even on mobile data or inside the throttle window.
+    await reconcilePendingOtaFromDevice();
     if (getPendingOta()) announcePendingOta();
     if (shouldWaitForWifi(readWifiOnlyUpdateSetting(), await getNativeConnectionType())) { setOtaState({ phase: 'wifi-wait', percent: null }); recordStatus('مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)'); void onWifiConnected(() => { void initOtaUpdates(true); }); return 'wifi-wait'; }
     const lastCheckAt = Number(storageGet(LAST_CHECK_KEY)) || null;
@@ -639,11 +708,23 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     recordStatus(`بينزّل تحديث ${manifest.version.slice(0, 8)}…`);
     setOtaState({ phase: 'downloading', version: manifest.version, percent: 0, sizeBytes: fetched.sizeBytes, downloadedBytes: 0 });
     let progressHandle: { remove: () => Promise<void> } | null = null;
+    let reconciledAt100 = false;
     try {
       progressHandle = await CapacitorUpdater.addListener('download', (ev: any) => {
         const percent = clampOtaPercent(ev?.percent);
         if (percent === null) return;
         setOtaState({ phase: 'downloading', version: manifest.version, percent, sizeBytes: fetched.sizeBytes, downloadedBytes: fetched.sizeBytes ? Math.round((percent / 100) * fetched.sizeBytes) : null });
+        // 100% means the plugin already saved the bundle on device.
+        // Park it from the device list immediately instead of waiting
+        // on the download() promise — if that resolution is lost, the
+        // Apply button still appears (2026-12-15). Retried briefly in
+        // case list() lags the save.
+        if (percent >= 100 && !reconciledAt100) {
+          reconciledAt100 = true;
+          for (const delay of [0, 1500, 4000]) {
+            setTimeout(() => { void reconcilePendingOtaFromDevice(manifest.version, fetched.sizeBytes, manifest.builtAt ?? null); }, delay);
+          }
+        }
       });
     } catch { /* progress is best-effort; download still runs */ }
     let bundle;
@@ -687,7 +768,14 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
             version: manifest.version,
             checksum,
           });
-        } catch (e) { lastErr = e; }
+        } catch (e) {
+          lastErr = e;
+          // The bundle may already be fully on device (100% reached,
+          // promise rejected/lost afterwards) — reuse it instead of
+          // redownloading 5MB from zero.
+          const parked = await reconcilePendingOtaFromDevice(manifest.version, fetched.sizeBytes, manifest.builtAt ?? null);
+          if (parked) bundle = { id: parked.id, version: parked.version };
+        }
       }
       if (!bundle && !wifiWaitDuringDownload) { storageSet(DOWNLOAD_FAILED_KEY, JSON.stringify({ version: manifest.version, at: Date.now() })); throw lastErr instanceof Error ? lastErr : new Error('download failed after 3 attempts'); }
     } finally {
@@ -700,12 +788,8 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
       return 'wifi-wait';
     }
     // Never apply without Abdo's approval: park it and prompt.
-    storageSet(DOWNLOAD_FAILED_KEY, null);
-    storageSet(READY_KEY, JSON.stringify({ id: bundle.id, version: manifest.version, sizeBytes: fetched.sizeBytes, builtAt: manifest.builtAt ?? null }));
-    setOtaState({ phase: 'ready', version: manifest.version, percent: 100, sizeBytes: fetched.sizeBytes, downloadedBytes: fetched.sizeBytes });
-    announcePendingOta();
     // No toast here: it cannot carry a button. OtaApprovalBanner shows Apply/Later.
-    recordStatus(`اتنزّل تحديث ${manifest.version.slice(0, 8)} ومستني موافقتك`);
+    parkDownloadedBundle(bundle.id, manifest.version, fetched.sizeBytes, manifest.builtAt ?? null);
     return 'awaiting-approval';
   } catch (e) {
     setOtaState({ phase: 'error' });

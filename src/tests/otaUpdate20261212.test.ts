@@ -93,3 +93,22 @@ assert.ok(initBody.includes('pruneStalePendingOta(manifest.version, fetched.sour
 assert.ok(applyBody.includes('pruneStalePendingOta()'), 'apply prunes dead bundle instead of looping');
 assert.ok(card.includes('الحزمة القديمة اتشالت'), 'card explains stale bundle removal, no retry loop');
 console.log('otaUpdate20261212 stale-bundle: all assertions passed');
+
+// Ready-state reconciliation (2026-12-15): download reaches 100%
+// (bundle saved on device by plugin) but install button never
+// appears because ready record depended on download() resolving.
+import { pickReadyBundleFromDevice } from '../shared/otaUpdate';
+assert.equal(pickReadyBundleFromDevice([{ id: 'x1', version: 'newsha', status: 'pending', downloaded: '2026-12-15T04:00:00Z' }], 'oldsha')?.id, 'x1', 'pending bundle on device is ready');
+assert.equal(pickReadyBundleFromDevice([{ id: 'x1', version: 'oldsha', status: 'success' }], 'oldsha'), null, 'running bundle never re-offered');
+assert.equal(pickReadyBundleFromDevice([{ id: 'x1', version: 'newsha', status: 'error' }], 'oldsha'), null, 'error bundle not ready');
+assert.equal(pickReadyBundleFromDevice([{ id: 'x1', version: 'newsha', status: 'downloading' }], 'oldsha'), null, 'still-downloading bundle not ready');
+assert.equal(pickReadyBundleFromDevice([{ id: 'builtin', version: '3.0.0', status: 'success' }], 'oldsha'), null, 'builtin never parked');
+assert.equal(pickReadyBundleFromDevice([
+  { id: 'a', version: 'sha-a', status: 'pending', downloaded: '2026-12-14T00:00:00Z' },
+  { id: 'b', version: 'sha-b', status: 'pending', downloaded: '2026-12-15T00:00:00Z' },
+], 'oldsha')?.id, 'b', 'newest downloaded bundle wins');
+assert.equal(pickReadyBundleFromDevice([{ id: 'a', version: 'sha-a', status: 'pending' }], 'oldsha', 'sha-b'), null, 'expected-version filter honoured');
+assert.ok(otaSrc.includes('reconcilePendingOtaFromDevice(manifest.version'), '100%/failed-promise path reconciles from device');
+assert.ok(card.includes('reconcilePendingOtaFromDevice'), 'About card reconciles ready state on mount/100%');
+assert.ok(banner.includes('reconcilePendingOtaFromDevice'), 'dashboard banner reconciles ready state');
+console.log('otaUpdate20261212 ready-state: all assertions passed');
