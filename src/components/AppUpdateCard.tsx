@@ -379,7 +379,7 @@ export default function AppUpdateCard() {
           <span dir="ltr">APK · Build #{build}</span>
           <span className="text-text-muted font-bold">· {statusText}</span>
         </p>
-        <p className="text-[11px] font-medium text-text-muted mt-1" dir="auto">{otaLine}</p>
+        <p className="text-[11px] font-medium text-text-muted mt-1" dir="auto">{otaLine} · {_t('اختبار OTA 15/12', 'OTA test 15/12', 'OTA-Test 15.12.')}</p>
         {(otaApplyError || otaDiag?.status?.startsWith('فشل تطبيق')) && (
           <p className="text-[11px] font-bold text-rose-600 mt-1" dir="auto">{otaApplyError || otaDiag.status}</p>
         )}
