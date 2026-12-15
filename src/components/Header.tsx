@@ -422,13 +422,13 @@ export const Header: React.FC = () => {
               animate={{ x: 0 }}
               exit={{ x: isRtl ? '-100%' : '100%' }}
               transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-              className={`relative z-10 w-72 max-w-[80vw] h-full bg-surface border-surface-border p-4 flex flex-col justify-between shadow-2xl ${
+              className={`relative z-10 w-72 max-w-[80vw] h-full bg-surface border-surface-border px-3 pt-[calc(0.75rem+env(safe-area-inset-top,24px))] pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] flex flex-col shadow-2xl ${
                 isRtl ? 'mr-auto border-r' : 'ml-auto border-l'
               }`}
             >
-              <div className="space-y-4">
+              <div className="flex flex-col flex-1 min-h-0 gap-2">
                 {/* Header */}
-                <div className="flex items-center justify-between gap-3 pb-3 border-b border-surface-border">
+                <div className="flex items-center justify-between gap-3 pb-2 border-b shrink-0 border-surface-border">
                   <div className="flex items-center gap-3 min-w-0">
                     <TeacherCrestLogo size="sm" />
                     <div className="min-w-0 flex-1">
@@ -453,7 +453,7 @@ export const Header: React.FC = () => {
                     setShowMainMenuDrawer(false);
                     setIsReorderBottomNavOpen(true);
                   }}
-                  className="w-full min-h-[44px] flex items-center justify-between p-2.5 rounded-2xl bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-primary-fg transition-all cursor-pointer group shadow-xs"
+                  className="w-full min-h-[44px] shrink-0 flex items-center justify-between p-2 rounded-2xl bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-primary-fg transition-all cursor-pointer group shadow-xs"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="w-8 h-8 rounded-xl bg-primary/20 group-hover:bg-primary-fg/15 flex items-center justify-center shrink-0 transition-colors">
@@ -474,7 +474,7 @@ export const Header: React.FC = () => {
                 </button>
 
                 {/* Navigation Items (Reflects bottomNavOrder) */}
-                <div className="space-y-1 overflow-y-auto max-h-[calc(100dvh-260px)]">
+                <div className="space-y-0.5 flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y">
                   {(() => {
                     const drawerItemMap: Record<string, { label: string; icon: any }> = {
                       home: { label: t('nav_home') || (language === 'ar' ? 'الرئيسية' : language === 'de' ? 'Startseite' : 'Home'), icon: Sparkles },
@@ -509,7 +509,7 @@ export const Header: React.FC = () => {
                             setActiveTab(id as any);
                             setShowMainMenuDrawer(false);
                           }}
-                          className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer text-start ${
+                          className={`w-full min-h-[40px] flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer text-start ${
                             isActive
                               ? 'bg-primary text-white shadow-xs'
                               : 'text-text-main hover:bg-surface-hover dark:hover:bg-slate-900'
@@ -534,13 +534,13 @@ export const Header: React.FC = () => {
               </div>
 
               {/* Drawer Footer: Trash & Settings */}
-              <div className="pt-3 border-t border-surface-border space-y-2">
+              <div className="pt-2 border-t border-surface-border shrink-0">
                 <button
                   onClick={() => {
                     setIsRecentlyDeletedModalOpen(true);
                     setShowMainMenuDrawer(false);
                   }}
-                  className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
+                  className="w-full min-h-[40px] flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-2">
                     <Trash2 className="w-4 h-4 text-blue-500" />
