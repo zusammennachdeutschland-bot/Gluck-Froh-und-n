@@ -44,7 +44,8 @@ import {
   PendingDispatchMessage,
   PendingDispatchKind
 } from '../utils/whatsappQueueUtils';
-import { getDuePaymentReminders, DuePaymentCycle } from '../utils/paymentUtils';
+import { DuePaymentCycle } from '../utils/paymentUtils';
+import { getDuePaymentRemindersUi } from '../utils/moneyUi20261215';
 import { findReminderPreviousHomework } from './LessonReminderModal';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
 import { 
@@ -999,7 +1000,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // Hidden in morning mode (confirmations only) and once reminded today.
   const duePaymentReminders = useMemo(() => {
     if (morningMode) return [];
-    const all = getDuePaymentReminders(students || [], groups || [], lessons || [], payments || []);
+    const all = getDuePaymentRemindersUi(students || [], groups || [], lessons || [], payments || []);
     return all.filter(cycle => !paymentSentToday[cycle.id]);
   }, [morningMode, students, groups, lessons, payments, paymentSentToday]);
 

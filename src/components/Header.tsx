@@ -509,7 +509,7 @@ export const Header: React.FC = () => {
                             setActiveTab(id as any);
                             setShowMainMenuDrawer(false);
                           }}
-                          className={`w-full min-h-[40px] flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer text-start ${
+                          className={`w-full min-h-[44px] flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer text-start ${
                             isActive
                               ? 'bg-primary text-white shadow-xs'
                               : 'text-text-main hover:bg-surface-hover dark:hover:bg-slate-900'
@@ -540,7 +540,7 @@ export const Header: React.FC = () => {
                     setIsRecentlyDeletedModalOpen(true);
                     setShowMainMenuDrawer(false);
                   }}
-                  className="w-full min-h-[40px] flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-2">
                     <Trash2 className="w-4 h-4 text-blue-500" />

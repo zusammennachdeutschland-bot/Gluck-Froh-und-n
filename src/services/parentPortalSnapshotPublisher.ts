@@ -464,14 +464,17 @@ export function buildParentPortalSnapshotForStudent(
     // Private lessons name the student explicitly and are never bounded.
     .filter((l) => l.report && l.date && l.date <= todayStr && !isLessonBeforeStudentJoinedGroup(l, student) && (l.status === 'completed' || l.status === 'cancelled'))
     .sort((a, b) => (lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0));
-  const resolveAttendance = (l: Lesson): 'present' | 'absent' | 'late' => {
+  // P3-45: no recorded entry for this student = UNKNOWN, never a
+  // default 'present' shown to parents. Unknown lessons are left
+  // out of the counts and the recent list entirely.
+  const resolveAttendance = (l: Lesson): 'present' | 'absent' | 'late' | null => {
     const status =
       l.report?.studentAttendance?.[student.id] ||
-      (l.studentId === student.id ? l.report?.attendanceStatus : undefined) ||
-      'present';
+      (l.studentId === student.id ? l.report?.attendanceStatus : undefined);
     if (status === 'absent') return 'absent';
     if (status === 'late') return 'late';
-    return 'present';
+    if (status === 'present') return 'present';
+    return null;
   };
   for (const l of counted) {
     if (l.status === 'cancelled') {
@@ -481,17 +484,20 @@ export function buildParentPortalSnapshotForStudent(
     const status = resolveAttendance(l);
     if (status === 'absent') absent += 1;
     else if (status === 'late') late += 1;
-    else present += 1;
+    else if (status === 'present') present += 1;
   }
   // A7 (sixth-pass 2026-12-07): up to 20 recent attendance entries
   // (was 5) — the page shows the newest 5 + a show-all toggle, and the
   // rules already allow attendance.last ≤ 20.
-  for (const l of counted.filter((x) => x.status !== 'cancelled').slice(0, 20)) {
+  for (const l of counted.filter((x) => x.status !== 'cancelled')) {
+    const status = resolveAttendance(l);
+    if (!status) continue;
     last.push({
       date: l.date,
       title: l.title || '',
-      status: resolveAttendance(l)
+      status
     });
+    if (last.length >= 20) break;
   }
 
   // --- Open homework: latest lessons with written homework text.
@@ -673,19 +679,23 @@ export function buildParentPortalSnapshotForStudent(
         lessons || [],
         payments
       ).filter((c) => c.studentId === student.id);
-      if (dueCycles.length > 0) {
+      // N9-F10 + review 2026-12-15 P3-44: amountDue AND cyclePaid are
+      // both CURRENT-group scoped — old-group historical cycles
+      // (due_hist_*) priced the old group, not this cycle, while
+      // cycleTotal below is the current cycle's price. Mixing
+      // old-group amountDue with current-group paid read as nonsense.
+      // With no current group known, keep the unfiltered set. Only
+      // old-group cycles due => fall through to the current-cycle
+      // fallback below (Finance still shows the old debt).
+      const currentGroupId = group?.id || student.groupId || '';
+      const currentDueCycles = dueCycles
+        .filter((c) => !currentGroupId || c.groupId === currentGroupId);
+      if (currentDueCycles.length > 0) {
         hasDueCycle = true;
-        // N9-F10: sum paid amounts only over the CURRENT group's due
-        // cycles — old-group historical cycles (due_hist_*) priced the
-        // old group, not this cycle, while cycleTotal below is the
-        // current cycle's price. With no current group known, keep the
-        // old (unfiltered) sum.
-        const currentGroupId = group?.id || student.groupId || '';
-        dueCyclePaidSum = dueCycles
-          .filter((c) => !currentGroupId || c.groupId === currentGroupId)
+        dueCyclePaidSum = currentDueCycles
           .reduce((sum, c) => sum + (Number(c.amountPaid) || 0), 0);
-        cycleAmount = dueCycles.reduce((sum, c) => sum + (c.amountDue || 0), 0);
-        paymentStatus = dueCycles.some((c) => (c.amountPaid || 0) > 0)
+        cycleAmount = currentDueCycles.reduce((sum, c) => sum + (c.amountDue || 0), 0);
+        paymentStatus = currentDueCycles.some((c) => (c.amountPaid || 0) > 0)
           ? 'partial'
           : 'pending';
       }
@@ -744,6 +754,14 @@ export function buildParentPortalSnapshotForStudent(
           hasPrice: perSession > 0 || Number(l.amountDue) > 0,
         });
       };
+      // P3-45 assessed (review 2026-12-15): missing entry defaults to
+      // attended HERE deliberately — this is the billing predicate and
+      // mirrors calculateDuePaymentCycles / Finance in-progress exactly
+      // (same expression). Only an explicit 'absent' removes a
+      // completed reported lesson from billing. The attendance DISPLAY
+      // above (resolveAttendance) is stricter: unknown is not shown to
+      // parents as 'present'. Offline auto-paid is unaffected: such a
+      // lesson is settled via isPaidForStudent, never billable.
       const isAttended = (l: Lesson): boolean => {
         const att =
           l.report?.studentAttendance?.[student.id] ||
@@ -756,13 +774,32 @@ export function buildParentPortalSnapshotForStudent(
         .filter((l) => l.status === 'completed' && l.report && isAttended(l));
       const billable = completed.filter((l) => !isPaidForStudent(l));
       if (billable.length > 0) {
-        // Current cycle has lessons taken and not paid for → pending,
-        // one lesson's slice from CURRENT pricing (PP-S4 behaviour).
         // W2: the current cycle has started (billable completed lessons)
         // — this is the fact the 'upfront' cycleDue rule reuses.
         currentCycleHasBillable = true;
-        paymentStatus = 'pending';
-        amountDue = perSession;
+        // Review 2026-12-15 P2-11: one slice is only the plain
+        // mid-cycle on_completion display. Per-lesson students owe
+        // every unpaid lesson; upfront students owe the whole cycle
+        // remaining; a mid-cycle PARTIAL (some lessons paid) owes
+        // the cycle balance. All from CURRENT pricing, never invented.
+        const entryPaidOf = (l: Lesson): number => {
+          const e: any = (l.studentPayments as any)?.[student.id]
+            || (l.report?.studentPayments as any)?.[student.id];
+          return Math.max(0, Number(e?.amountPaid ?? e?.amount ?? 0) || 0);
+        };
+        const paidCompletedCount = completed.length - billable.length;
+        const partialPaidOnBillable = billable.reduce((sum, l) => sum + entryPaidOf(l), 0);
+        if (!cyclePricing || cyclePricing.cycleLength <= 1) {
+          amountDue = Math.max(0, billable.length * perSession - partialPaidOnBillable);
+          paymentStatus = partialPaidOnBillable > 0 ? 'partial' : 'pending';
+        } else if (resolvePaymentDueTiming(student) === 'upfront' || paidCompletedCount > 0 || partialPaidOnBillable > 0) {
+          amountDue = Math.max(0, (cyclePricing.amountDue || 0)
+            - paidCompletedCount * perSession - partialPaidOnBillable);
+          paymentStatus = (paidCompletedCount > 0 || partialPaidOnBillable > 0) ? 'partial' : 'pending';
+        } else {
+          paymentStatus = 'pending';
+          amountDue = perSession;
+        }
       } else if (completed.length > 0) {
         // Every completed lesson of the current cycle is paid.
         currentCycleFullyPaid = true;

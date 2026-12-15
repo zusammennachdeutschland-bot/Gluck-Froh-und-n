@@ -36,6 +36,7 @@ import {
 import { confirmOtaReadyAfterFirstRender } from './otaReady';
 
 declare const __OTA_VERSION__: string | undefined;
+declare const __APP_BUILD_TIME__: string | undefined;
 
 // NOTE (problem 4): readiness is NOT confirmed at module load — that
 // marked crash-on-boot bundles ready and defeated rollback. main.tsx
@@ -65,6 +66,7 @@ const READY_KEY = 'dl_ota_ready_bundle';
 export const OTA_READY_EVENT = 'gluck-ota-ready';
 export const OTA_PROGRESS_EVENT = 'gluck-ota-progress';
 const FAILED_KEY = 'dl_ota_failed_version';
+const DISCARDED_KEY = 'dl_ota_discarded_versions';
 const DOWNLOAD_FAILED_KEY = 'dl_ota_download_failed'; // {version,at} — auto-check cooldown, manual retry overrides
 const STATUS_KEY = 'dl_ota_status';
 const LAST_CHECK_KEY = 'dl_ota_last_check_at';
@@ -176,12 +178,35 @@ export function isOtaDowngrade(
   manifest: Partial<OtaManifest> | null | undefined,
   source: OtaManifestSource,
   knownNewestBuiltAtMs: number | null,
+  runningBuiltAtMs: number | null = null,
 ): boolean {
   if (!manifest?.version) return false;
   const builtAtMs = parseOtaBuiltAt(manifest.builtAt);
   if (builtAtMs === null) return source === 'vercel';
-  if (knownNewestBuiltAtMs === null) return false;
-  return builtAtMs < knownNewestBuiltAtMs;
+  if (knownNewestBuiltAtMs !== null && builtAtMs < knownNewestBuiltAtMs) return true;
+  // P2-26: an APK newer than the manifest (md-only push skipped OTA
+  // publish, or publish failed) — the manifest is an older commit than
+  // the running bundle, but no manifest for the running version was
+  // ever seen, so knownNewest never learned it. The running bundle's
+  // own baked build time is the floor: a manifest built before it is
+  // a downgrade. (A newer manifest is always built after the running
+  // bundle was built.)
+  if (runningBuiltAtMs !== null && builtAtMs < runningBuiltAtMs) return true;
+  return false;
+}
+
+/** Baked build time of the running bundle (APK or OTA), null in dev. */
+export function runningBundleBuiltAtMs(): number | null {
+  return typeof __APP_BUILD_TIME__ !== 'undefined'
+    ? parseOtaBuiltAt(__APP_BUILD_TIME__)
+    : null;
+}
+
+/** Checksum mismatch = publish window / mismatched pair, not a bad
+ * connection: it must not arm the 30-min download cooldown (P3-42). */
+export function isOtaChecksumError(err: unknown): boolean {
+  const msg = String((err as Error)?.message || err || '').toLowerCase();
+  return msg.includes('checksum');
 }
 
 /** A builtAt further than this ahead of the device clock is poison
@@ -315,7 +340,46 @@ function storageSet(key: string, value: string | null): void {
 }
 
 /** Downloaded bundle waiting for Abdo's approval (2026-12-12: "عايزه ياخد رأيي الأول"). */
-export interface PendingOta { id: string; version: string; sizeBytes?: number | null; builtAt?: string | null; }
+export interface PendingOta {
+  id: string;
+  version: string;
+  sizeBytes?: number | null;
+  builtAt?: string | null;
+  /** P2-24: true only when a manifest named this version (downloaded
+   * for it, or reused/validated against it). A bundle merely found on
+   * the device by reconcile is unverified: it may be stale or a
+   * downgrade, so it must not block manifest checks and must not
+   * apply offline. Legacy records with a builtAt were manifest-
+   * downloaded, so they read as verified. */
+  verified?: boolean;
+}
+
+/** Versions discarded as stale/superseded/dead (P2-25): reconcile must
+ * never resurrect them from the device list — that looped Apply on a
+ * dead bundle. A manifest naming the version again (rollback publish)
+ * clears the discard via the download/reuse park paths. */
+let discardedMemory: string[] | null = null;
+function readDiscardedVersions(): string[] {
+  if (discardedMemory) return discardedMemory;
+  try {
+    const parsed = JSON.parse(storageGet(DISCARDED_KEY) || '[]');
+    discardedMemory = Array.isArray(parsed) ? parsed.filter((v) => typeof v === 'string') : [];
+  } catch { discardedMemory = []; }
+  return discardedMemory;
+}
+function rememberDiscardedVersion(version: string): void {
+  const next = [version, ...readDiscardedVersions().filter((v) => v !== version)].slice(0, 5);
+  discardedMemory = next;
+  storageSet(DISCARDED_KEY, JSON.stringify(next));
+}
+function clearDiscardedVersion(version: string): void {
+  if (!readDiscardedVersions().includes(version)) return;
+  discardedMemory = readDiscardedVersions().filter((v) => v !== version);
+  storageSet(DISCARDED_KEY, JSON.stringify(discardedMemory));
+}
+/** Bumped on every discard so an in-flight reconcile (started before
+ * the discard, awaiting the device list) cannot park afterwards. */
+let otaDiscardEpoch = 0;
 /** In-memory ready record: localStorage can be full, and a silently
  * failed READY_KEY write made Apply redownload instead of install
  * (2026-12-15). Memory is authoritative for the session; reconcile
@@ -332,7 +396,7 @@ function readPendingOtaRaw(): PendingOta | null {
     if (!raw) return null;
     const j = JSON.parse(raw);
     if (!j?.id || !j?.version) return null;
-    pendingMemory = { id: String(j.id), version: String(j.version), sizeBytes: Number(j.sizeBytes) > 0 ? Number(j.sizeBytes) : null, builtAt: typeof j.builtAt === 'string' ? j.builtAt : null };
+    pendingMemory = { id: String(j.id), version: String(j.version), sizeBytes: Number(j.sizeBytes) > 0 ? Number(j.sizeBytes) : null, builtAt: typeof j.builtAt === 'string' ? j.builtAt : null, verified: j.verified === true || (j.verified === undefined && typeof j.builtAt === 'string' && !!j.builtAt) };
     return pendingMemory;
   } catch { return null; }
 }
@@ -401,6 +465,8 @@ async function bundleExistsOnDevice(id: string, version?: string): Promise<boole
 }
 
 async function discardPendingOta(pending: PendingOta, status: string): Promise<void> {
+  otaDiscardEpoch++;
+  rememberDiscardedVersion(pending.version);
   writePendingOta(null);
   if (storageGet(PENDING_KEY) === pending.version) storageSet(PENDING_KEY, null);
   // Best-effort native cleanup; the record is gone either way, so a
@@ -479,6 +545,7 @@ export function pickReadyBundleFromDevice(
   bundles: DeviceBundleLike[] | null | undefined,
   runningVersion: string,
   expectedVersion?: string | null,
+  excludedVersions?: string[] | null,
 ): { id: string; version: string } | null {
   const usable = (bundles || []).filter((b) => {
     const id = typeof b?.id === 'string' ? b.id : '';
@@ -486,6 +553,7 @@ export function pickReadyBundleFromDevice(
     const status = typeof b?.status === 'string' ? b.status : '';
     if (!id || id === 'builtin' || !version || version === runningVersion) return false;
     if (expectedVersion && version !== expectedVersion) return false;
+    if (!expectedVersion && excludedVersions?.includes(version)) return false;
     return status !== 'error' && status !== 'deleted' && status !== 'deleting' && status !== 'downloading';
   });
   if (!usable.length) return null;
@@ -493,13 +561,14 @@ export function pickReadyBundleFromDevice(
   return { id: String(usable[0].id), version: String(usable[0].version) };
 }
 
-function parkDownloadedBundle(id: string, version: string, sizeBytes: number | null, builtAt: string | null): PendingOta {
+function parkDownloadedBundle(id: string, version: string, sizeBytes: number | null, builtAt: string | null, verified = true): PendingOta {
   storageSet(DOWNLOAD_FAILED_KEY, null);
-  writePendingOta({ id, version, sizeBytes, builtAt });
+  if (verified) clearDiscardedVersion(version);
+  writePendingOta({ id, version, sizeBytes, builtAt, verified });
   setOtaState({ phase: 'ready', version, percent: 100, sizeBytes, downloadedBytes: sizeBytes });
   announcePendingOta();
   recordStatus(`اتنزّل تحديث ${version.slice(0, 8)} ومستني موافقتك`);
-  return { id, version, sizeBytes, builtAt };
+  return { id, version, sizeBytes, builtAt, verified };
 }
 
 /** Park a bundle already downloaded on device if our record is missing. */
@@ -510,6 +579,12 @@ export async function reconcilePendingOtaFromDevice(
 ): Promise<PendingOta | null> {
   const existing = getPendingOta();
   if (existing) {
+    // 100%-download reconcile naming this exact version verifies a
+    // record an earlier device-found reconcile parked unverified.
+    if (expectedVersion && existing.version === expectedVersion && !existing.verified) {
+      clearDiscardedVersion(existing.version);
+      writePendingOta({ ...existing, verified: true, builtAt: builtAt ?? existing.builtAt ?? null, sizeBytes: existing.sizeBytes ?? sizeBytes });
+    }
     // Record exists but in-memory state may still say downloading
     // (100% bar, no button) — re-announce ready so UI syncs.
     if (otaState.phase !== 'ready' || otaState.version !== existing.version) {
@@ -519,11 +594,26 @@ export async function reconcilePendingOtaFromDevice(
     return existing;
   }
   if (!Capacitor.isNativePlatform()) return null;
+  const epochAtStart = otaDiscardEpoch;
   try {
     const { bundles } = await CapacitorUpdater.list();
-    const hit = pickReadyBundleFromDevice(bundles as DeviceBundleLike[], currentOtaVersion(), expectedVersion);
+    // P2-25: a discard landed while list() was in flight (apply/check
+    // superseded or killed this bundle) — parking now would resurrect
+    // it into a dead-bundle Apply loop.
+    if (epochAtStart !== otaDiscardEpoch) return getPendingOta();
+    const appeared = getPendingOta();
+    if (appeared) return appeared;
+    const hit = pickReadyBundleFromDevice(
+      bundles as DeviceBundleLike[],
+      currentOtaVersion(),
+      expectedVersion,
+      readDiscardedVersions(),
+    );
     if (!hit) return null;
-    return parkDownloadedBundle(hit.id, hit.version, sizeBytes, builtAt);
+    // Verified only when the caller named the manifest version it
+    // expects (100%-download path); a bundle merely found on device
+    // is unverified until a manifest confirms it (P2-24).
+    return parkDownloadedBundle(hit.id, hit.version, sizeBytes, builtAt, !!expectedVersion);
   } catch { return null; }
 }
 
@@ -557,17 +647,59 @@ export async function applyPendingOta(): Promise<boolean> {
   // build we have seen, or superseded by the current manifest. The
   // manifest fetch is best-effort — offline still applies the parked,
   // already-verified bundle.
-  if (isOtaDowngrade({ version: pending.version, builtAt: pending.builtAt ?? undefined }, 'github', readKnownNewestBuiltAt())) {
+  if (isOtaDowngrade({ version: pending.version, builtAt: pending.builtAt ?? undefined }, 'github', readKnownNewestBuiltAt(), runningBundleBuiltAtMs())) {
     await discardPendingOta(pending, 'اتشالت حزمة تحديث أقدم من أحدث نسخة معروفة — دوس فحص للتأكد من الأحدث');
     return false;
   }
+  // P2-24: an unverified bundle (found on device, never named by a
+  // manifest) may be stale or a downgrade — it applies only when a
+  // manifest fetched NOW names exactly this version. Offline it stays
+  // parked with an honest status instead of installing blind.
+  // Wi-Fi-only covers this validation fetch too (manual tap included).
+  if (!pending.verified && shouldWaitForWifi(readWifiOnlyUpdateSetting(), await getNativeConnectionType())) {
+    recordStatus('الحزمة الجاهزة محتاجة تأكيد من النت قبل التطبيق — مستني واي فاي (إعداد الواي فاي فقط شغال)');
+    void onWifiConnected(() => { void initOtaUpdates(true); });
+    setOtaState({ phase: 'ready', version: pending.version, percent: 100 });
+    announcePendingOta();
+    return false;
+  }
   try {
-    const fetched = await fetchOtaManifest();
+    const fetchedRaw = await fetchOtaManifest();
+    // A downgrade manifest (older than known-newest / the running
+    // bundle, P2-26) proves nothing about freshness: it must not
+    // supersede a good parked bundle, and if it names the parked
+    // bundle itself, that bundle is the downgrade — discard it.
+    const fetched = fetchedRaw && isOtaDowngrade(fetchedRaw.manifest, fetchedRaw.source, readKnownNewestBuiltAt(), runningBundleBuiltAtMs())
+      ? null
+      : fetchedRaw;
+    if (!fetched && fetchedRaw?.manifest.version === pending.version) {
+      await discardPendingOta(pending, 'اتشالت حزمة تحديث أقدم من النسخة الحالية — دوس فحص للتأكد من الأحدث');
+      return false;
+    }
     if (fetched && isParkedOtaSuperseded(pending, fetched.manifest, fetched.source)) {
       await discardPendingOta(pending, 'في نسخة أحدث من الحزمة الجاهزة — اتشالت القديمة، دوس فحص لتنزيل الأحدث');
       return false;
     }
-  } catch { /* offline: apply the parked bundle as before */ }
+    if (!pending.verified) {
+      if (!fetched || fetched.manifest.version !== pending.version) {
+        recordStatus('مش قادر أتأكد إن الحزمة الجاهزة هي الأحدث — اتأكد من النت ودوس فحص، ومش هطبّقها من غير تأكيد');
+        setOtaState({ phase: 'ready', version: pending.version, percent: 100 });
+        announcePendingOta();
+        return false;
+      }
+      // Manifest confirms it: verified from here on (offline retry OK).
+      writePendingOta({ ...pending, verified: true, builtAt: fetched.manifest.builtAt ?? pending.builtAt ?? null });
+      clearDiscardedVersion(pending.version);
+    }
+  } catch {
+    if (!pending.verified) {
+      recordStatus('مش قادر أتأكد إن الحزمة الجاهزة هي الأحدث — اتأكد من النت ودوس فحص، ومش هطبّقها من غير تأكيد');
+      setOtaState({ phase: 'ready', version: pending.version, percent: 100 });
+      announcePendingOta();
+      return false;
+    }
+    /* offline: a verified parked bundle still applies as before */
+  }
   // Problem 31: set() reloads immediately — flush debounced storage
   // writes first or the last edits inside the debounce window are lost.
   try {
@@ -675,7 +807,11 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     // and redownloaded the same 44c97fe6 from 0% to 30%). Freshness
     // is apply's job; a check with a parked bundle just re-offers it.
     const parkedReady = getPendingOta();
-    if (parkedReady) {
+    // P2-24: only a manifest-verified bundle short-circuits the check.
+    // An unverified device-found bundle proceeds to the manifest below,
+    // which validates it (reuse, no redownload), supersedes it, or
+    // prunes it — it no longer blocks checks forever.
+    if (parkedReady?.verified) {
       setOtaState({ phase: 'ready', version: parkedReady.version, percent: 100, sizeBytes: parkedReady.sizeBytes ?? null, downloadedBytes: parkedReady.sizeBytes ?? null });
       announcePendingOta();
       recordStatus(`تحديث ${parkedReady.version.slice(0, 8)} جاهز ومستني موافقتك`);
@@ -683,7 +819,15 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     }
     if (shouldWaitForWifi(readWifiOnlyUpdateSetting(), await getNativeConnectionType())) { setOtaState({ phase: 'wifi-wait', percent: null }); recordStatus('مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)'); void onWifiConnected(() => { void initOtaUpdates(true); }); return 'wifi-wait'; }
     const lastCheckAt = Number(storageGet(LAST_CHECK_KEY)) || null;
-    if (shouldThrottleOtaCheck(manual, lastCheckAt, Date.now())) return 'throttled';
+    if (shouldThrottleOtaCheck(manual, lastCheckAt, Date.now())) {
+      const unverifiedParked = getPendingOta();
+      if (unverifiedParked) {
+        setOtaState({ phase: 'ready', version: unverifiedParked.version, percent: 100, sizeBytes: unverifiedParked.sizeBytes ?? null, downloadedBytes: unverifiedParked.sizeBytes ?? null });
+        announcePendingOta();
+        return 'awaiting-approval';
+      }
+      return 'throttled';
+    }
     storageSet(LAST_CHECK_KEY, String(Date.now()));
     setOtaState({ phase: 'checking', percent: null, downloadedBytes: null });
     const fetched = await fetchOtaManifest();
@@ -707,9 +851,9 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
       if (fetched.source === 'github' && manifestShapeValid) {
         rememberNewestBuiltAt(parseOtaBuiltAt(manifest.builtAt));
       }
-    } else if (isOtaDowngrade(manifest, fetched.source, readKnownNewestBuiltAt())) {
+    } else if (isOtaDowngrade(manifest, fetched.source, readKnownNewestBuiltAt(), runningBundleBuiltAtMs())) {
       const parked = getPendingOta();
-      if (parked && isOtaDowngrade({ version: parked.version, builtAt: parked.builtAt ?? undefined }, 'github', readKnownNewestBuiltAt())) {
+      if (parked && isOtaDowngrade({ version: parked.version, builtAt: parked.builtAt ?? undefined }, 'github', readKnownNewestBuiltAt(), runningBundleBuiltAtMs())) {
         await discardPendingOta(parked, 'اتشالت حزمة تحديث أقدم من أحدث نسخة معروفة — النسخة الحالية هي الأحدث');
       }
       setOtaState({ phase: 'up-to-date', version: running, percent: null });
@@ -743,7 +887,8 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
       const hit = (bundles || []).find((b: any) => b?.version === manifest.version && b?.id && b.id !== 'builtin' && b?.status !== 'deleted' && b?.status !== 'deleting' && b?.status !== 'error' && b?.status !== 'downloading');
       // Park unconditionally: a stale record for another version
       // must not block reuse of the manifest bundle already here.
-      if (hit?.id) writePendingOta({ id: hit.id, version: manifest.version, sizeBytes: fetched.sizeBytes, builtAt: manifest.builtAt ?? null });
+      clearDiscardedVersion(manifest.version);
+      if (hit?.id) writePendingOta({ id: hit.id, version: manifest.version, sizeBytes: fetched.sizeBytes, builtAt: manifest.builtAt ?? null, verified: true });
     } catch { /* list is best-effort */ }
     const already = getPendingOta();
     if (already?.version === manifest.version) {
@@ -829,7 +974,14 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
           if (parked) bundle = { id: parked.id, version: parked.version };
         }
       }
-      if (!bundle && !wifiWaitDuringDownload) { storageSet(DOWNLOAD_FAILED_KEY, JSON.stringify({ version: manifest.version, at: Date.now() })); throw lastErr instanceof Error ? lastErr : new Error('download failed after 3 attempts'); }
+      if (!bundle && !wifiWaitDuringDownload) {
+        // P3-42: checksum mismatch is the non-atomic publish window
+        // (manifest/bundle pair briefly mismatched), not a connection
+        // failure — never arm the 30-min cooldown for it, so the next
+        // check retries against the settled pair.
+        if (!isOtaChecksumError(lastErr)) storageSet(DOWNLOAD_FAILED_KEY, JSON.stringify({ version: manifest.version, at: Date.now() }));
+        throw lastErr instanceof Error ? lastErr : new Error('download failed after 3 attempts');
+      }
     } finally {
       try { await progressHandle?.remove(); } catch { /* ignore */ }
     }

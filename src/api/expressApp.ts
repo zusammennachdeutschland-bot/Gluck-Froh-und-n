@@ -2,6 +2,7 @@ import express from 'express';
 import crypto from 'crypto';
 import {
   evaluateNormalizedGrammarAnswer,
+  normalizeGermanGrammarAnswer,
   normalizeGrammarContent,
   normalizeLernstudioSet,
   scrambleOrderingTokensDeterministic,
@@ -3437,10 +3438,23 @@ async function gradeServerHomeworkResponses(
       // Same canonical question with a DIFFERENT answer is a legit
       // repeat attempt and counts; repeating the same (correct) answer
       // is the forgery and counts once. Case/space variants collapse.
-      String(r.selectedAnswer ?? r.studentAnswer ?? r.answer ?? r.submittedAnswer ?? r.text ?? '')
-        .trim()
-        .toLowerCase()
-        .replace(/\s+/g, ' ')
+      // Review 2026-12-15 P1-2: canonicalize with the SAME function
+      // grading uses. Grammar grading strips trailing punctuation and
+      // unifies typographic quotes/dashes (normalizeGermanGrammarAnswer),
+      // so "bin" / "bin." / "bin!" are one correct answer — the old
+      // trim/lowercase identity counted them as three distinct correct
+      // answers (100% from one known answer). Verb/item grading does
+      // NOT strip punctuation, so non-exercise answers keep the plain
+      // identity (a punctuation variant there is a different, usually
+      // wrong, attempt).
+      exercise && exercise.correctAnswer !== undefined && exercise.correctAnswer !== null
+        ? normalizeGermanGrammarAnswer(
+            String(r.selectedAnswer ?? r.studentAnswer ?? r.answer ?? r.submittedAnswer ?? r.text ?? '')
+          )
+        : String(r.selectedAnswer ?? r.studentAnswer ?? r.answer ?? r.submittedAnswer ?? r.text ?? '')
+            .trim()
+            .toLowerCase()
+            .replace(/\s+/g, ' ')
     ].join(':');
     // No identity at all: nothing to dedup on, but also nothing the
     // server can verify — requireKnownQuestion rejects these below.
@@ -3724,6 +3738,36 @@ async function gradeServerHomeworkResponses(
 
 export const __gradeServerHomeworkResponsesForTesting = gradeServerHomeworkResponses;
 
+/**
+ * Review 2026-12-15 P2-22: canonical check-answer probe identity.
+ * Grading resolves an exercise from `gram_<id>` AND any
+ * `gram_<id>_<suffix>` alias (findExerciseMatch), and resolves a verb
+ * by infinitive case-insensitively — so the per-question cap bucket
+ * must collapse every spelling grading treats as the same question:
+ *  - `gram_<id>_a` / `gram_<id>_b` / `gram_<id>_0_1` -> `<id>`
+ *    (resolved against the assignment's known exercise ids when
+ *    available, longest match wins so ids containing underscores
+ *    survive; unknown ids strip trailing `_<segment>`s, which only
+ *    ever merges buckets — stricter, never looser);
+ *  - infinitive / id casing -> lowercase (merging case variants only
+ *    ever makes the cap stricter for ids grading treats as distinct).
+ */
+export function canonicalCheckAnswerProbeId(raw: unknown, knownExerciseIds: string[] = []): string {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  if (value.startsWith('gram_')) {
+    const rest = value.slice('gram_'.length);
+    const known = knownExerciseIds
+      .map((id) => String(id || '').trim())
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length)
+      .find((id) => rest === id || rest.startsWith(`${id}_`));
+    if (known) return known.toLowerCase();
+    return rest.replace(/(_[^_]+)+$/, '').toLowerCase() || rest.toLowerCase();
+  }
+  return value.toLowerCase();
+}
+
 app.post('/api/homework/check-answer', async (req, res) => {
   const body = req.body || {};
   const providedShortId = String(body.shortId || req.query.shortId || '').trim();
@@ -3805,16 +3849,28 @@ app.post('/api/homework/check-answer', async (req, res) => {
   // Grading matches an exercise by ANY of exerciseId/itemId/questionId,
   // so bucket on EVERY id present: rotating a fake exerciseId while the
   // real itemId stays fixed still drains the itemId bucket.
+  // P2-22: resolve gram_<id>_<suffix> aliases against the assignment's
+  // actual exercise ids (same snapshot grading resolves from), and
+  // lowercase every id — infinitive casing (Sein/sein/SEIN) used to
+  // mint a fresh per-question bucket per spelling. germanWord is a
+  // grading identity too (item match by word when no itemId), so its
+  // normalized form drains a bucket as well: rotating fake ids while
+  // the word stays fixed no longer buys fresh probes.
+  const probeSnapshot = await resolveAuthoritativeAssignmentSnapshot(targetHw).catch(() => null);
+  const knownExerciseIds = [
+    ...(Array.isArray(probeSnapshot?.grammarContent?.exercises) ? probeSnapshot.grammarContent.exercises : []),
+    ...(Array.isArray(probeSnapshot?.customExercises) ? probeSnapshot.customExercises : [])
+  ]
+    .map((ex: any) => String(ex?.id || '').trim())
+    .filter(Boolean);
   const canonicalProbeIds = Array.from(
     new Set(
-      [body.exerciseId, body.itemId, body.verbId, body.infinitive, body.questionId]
-        .map((v: any) => String(v || '').trim())
-        .filter(Boolean)
-        .map((raw) =>
-          raw.replace(/^gram_/, '').replace(/_\d+$/, (suffix) =>
-            raw.startsWith('gram_') ? '' : suffix
-          )
-        )
+      [
+        ...[body.exerciseId, body.itemId, body.verbId, body.infinitive, body.questionId].map((v: any) =>
+          canonicalCheckAnswerProbeId(v, knownExerciseIds)
+        ),
+        body.germanWord ? `word:${normalizeGermanWordForMatch(String(body.germanWord))}` : ''
+      ].filter(Boolean)
     )
   );
   const probeType = String(body.questionType || body.type || '').trim().toLowerCase();

@@ -963,6 +963,30 @@ export const calculateDuePaymentCycles = (
     return paidEvidence + 0.005 >= net;
   };
 
+  // P2-18 (review 2026-12-15): a pending record partially overlapping
+  // lessons already counted (a derived cycle, a paid/exempted record,
+  // or an earlier standalone record for the SAME student) contributes
+  // only the share of its net for the lessons not already counted —
+  // the old all-or-nothing drop double-counted the overlapping share.
+  // Same lesson ID under a different student is not overlap (covered
+  // sets are per-student). No real lesson IDs = no overlap evidence,
+  // count in full. Emitted lessonIds are the fresh ones only, so
+  // downstream aggregations never prorate the same share twice.
+  const freshLessonShare = (
+    net: number,
+    rawIds: string[],
+    covered: Set<string> | undefined
+  ): { amount: number; freshIds: string[]; uniqueIds: string[] } => {
+    const uniqueIds = [...new Set((rawIds || []).filter(id => id && !id.startsWith('virtual_')))];
+    if (uniqueIds.length === 0) return { amount: net, freshIds: [], uniqueIds };
+    const freshIds = covered ? uniqueIds.filter(id => !covered.has(id)) : uniqueIds;
+    return {
+      amount: Math.round((net * freshIds.length / uniqueIds.length) * 100) / 100,
+      freshIds,
+      uniqueIds
+    };
+  };
+
   activeStudents.forEach(st => {
     const grp = activeGroups.find(g => g.id === st.groupId || (st.groupId && g.name && g.name.trim().toLowerCase() === st.groupId.trim().toLowerCase()) || (g.name && st.groupId && st.groupId.trim().toLowerCase().includes(g.name.trim().toLowerCase())))
       || groups.find(g => g.id === st.groupId || (st.groupId && g.name && g.name.trim().toLowerCase() === st.groupId.trim().toLowerCase()));
@@ -1435,9 +1459,23 @@ export const calculateDuePaymentCycles = (
         const zeroPriceGross = (Number(unpaidRec.amountDue) || 0) <= 0
           ? (computeProratedFirstCycleAmountDue(amountDue, cycleLength, virtualOffset, stCompletedLessons.length) ?? amountDue)
           : 0;
-        const netDue = zeroPriceGross > 0
+        const rawNetDue = zeroPriceGross > 0
           ? Math.max(0, Math.round((zeroPriceGross - (Number(unpaidRec.amountPaid) || 0) - (Number(unpaidRec.discountAmount) || 0)) * 100) / 100)
           : getNetPaymentRecordBalance(unpaidRec);
+        // P2-18: a recorded-gross record partially covered by a
+        // paid/exempted record (or an already-listed cycle for this
+        // student) contributes only its fresh-lesson share. The
+        // zero-price gross above is already scoped to completed
+        // lessons, so it is not prorated again.
+        const coveredForRec = new Set<string>(studentPaidByRecordLessons.get(st.id) || []);
+        list.forEach(item => {
+          if (item.studentId === st.id) (item.lessonIds || []).forEach(id => coveredForRec.add(id));
+        });
+        const recIds = [...(unpaidRec.lessonIds || []), ...(unpaidRec.lessonId ? [unpaidRec.lessonId] : [])];
+        const share = zeroPriceGross > 0
+          ? { amount: rawNetDue, freshIds: [...new Set(recIds.filter(id => id && !id.startsWith('virtual_')))], uniqueIds: [] as string[] }
+          : freshLessonShare(rawNetDue, recIds, coveredForRec);
+        const netDue = share.amount;
         if (netDue > 0) {
           list.push({
             id: unpaidRec.id,
@@ -1450,8 +1488,10 @@ export const calculateDuePaymentCycles = (
             originalAmountDue: (Number(unpaidRec.amountDue) || 0) > 0 ? unpaidRec.amountDue : zeroPriceGross,
             amountPaid: unpaidRec.amountPaid || 0,
             discountAmount: unpaidRec.discountAmount || 0,
-            lessonDates,
-            lessonIds: unpaidRec.lessonIds || [],
+            lessonDates: (unpaidRec.lessonDates || []).length === (unpaidRec.lessonIds || []).length && share.freshIds.length > 0
+              ? lessonDates.filter((_, idx) => share.freshIds.includes((unpaidRec.lessonIds || [])[idx]))
+              : lessonDates,
+            lessonIds: share.freshIds.length > 0 ? share.freshIds : (unpaidRec.lessonIds || []),
             // #11: this branch only pushes an explicitly-due or
             // full-cycle-completed record — both are 'due' (forecast).
             status: 'due',
@@ -1480,36 +1520,24 @@ export const calculateDuePaymentCycles = (
         ...(p.lessonIds || []),
         ...(p.lessonId ? [p.lessonId] : [])
       ].filter(id => id && !id.startsWith('virtual_'));
-      // N2 (third-pass 2026-12-07): only a payment RECORD's coverage drops
-      // a still-open record here — a lesson-level 'paid' entry alone (e.g.
-      // stamped by a partial mark-paid) must not hide the open record's
+      // N2 (third-pass 2026-12-07): only a payment RECORD's coverage
+      // counts here — a lesson-level 'paid' entry alone (e.g. stamped
+      // by a partial mark-paid) must not hide the open record's
       // remaining debt. See studentPaidByRecordLessons above.
-      const isIdsCovered = pLessonIds.length > 0 && pLessonIds.every(id => {
-        const paidSet = p.studentId ? studentPaidByRecordLessons.get(p.studentId) : null;
-        return paidSet ? paidSet.has(id) : false;
-      });
-      if (isIdsCovered) return;
+      // P2-18 (review 2026-12-15): coverage is per-lesson, not
+      // all-or-nothing — lessons already counted for this student
+      // (derived cycle, paid/exempted record, or an earlier
+      // standalone record below) are dropped from this record's
+      // share and its amount is prorated to the fresh lessons.
+      // Fully covered = no fresh lessons = dropped, as before.
+      const coveredForStudent = new Set<string>([
+        ...((p.studentId && coveredLessonIdsByStudent.get(p.studentId)) || []),
+        ...((p.studentId && studentPaidByRecordLessons.get(p.studentId)) || [])
+      ]);
+      const uniqueLessonIds = [...new Set(pLessonIds)];
+      const freshLessonIds = uniqueLessonIds.filter(id => !coveredForStudent.has(id));
+      if (uniqueLessonIds.length > 0 && freshLessonIds.length === 0) return;
       if (isOpenRecordSettledByLessons(p)) return;
-
-      const studentCoveredSet = p.studentId ? coveredLessonIdsByStudent.get(p.studentId) : null;
-      if (pLessonIds.length > 0 && studentCoveredSet && pLessonIds.every(id => studentCoveredSet.has(id))) {
-        return;
-      }
-
-      const isCoveredByPaidPayment = activePayments.some(paid => {
-        if (paid.studentId !== p.studentId || paid.status !== 'paid') return false;
-        const paidLessonIds = new Set(
-          [
-            ...(paid.lessonIds || []),
-            ...(paid.lessonId ? [paid.lessonId] : [])
-          ].filter(id => id && !id.startsWith('virtual_'))
-        );
-        if (pLessonIds.length > 0 && paidLessonIds.size > 0) {
-          return pLessonIds.every(id => paidLessonIds.has(id));
-        }
-        return false;
-      });
-      if (isCoveredByPaidPayment) return;
 
       const st = students.find(s => s.id === p.studentId);
       // Tenth review P2: an archived/deleted student's standalone
@@ -1534,9 +1562,9 @@ export const calculateDuePaymentCycles = (
       const grossAmountDue = recordedGross > 0
         ? recordedGross
         : (pricing && pricing.amountDue > 0
-          ? ((p.bundleSize || pLessonIds.length || effectiveCycleLength) >= pricing.cycleLength
+          ? ((p.bundleSize || uniqueLessonIds.length || effectiveCycleLength) >= pricing.cycleLength
             ? pricing.amountDue
-            : Math.round(pricing.pricePerSession * (p.bundleSize || pLessonIds.length || effectiveCycleLength) * 100) / 100)
+            : Math.round(pricing.pricePerSession * (p.bundleSize || uniqueLessonIds.length || effectiveCycleLength) * 100) / 100)
           : 0);
       const effectiveAmountDue = recordedGross > 0
         ? getNetPaymentRecordBalance(p)
@@ -1554,12 +1582,29 @@ export const calculateDuePaymentCycles = (
         return;
       }
 
+      // P2-18: prorate to the fresh-lesson share; a share that
+      // rounds to 0 owes nothing here.
+      const share = freshLessonShare(effectiveAmountDue, uniqueLessonIds, coveredForStudent);
+      if (share.amount <= 0) return;
+
       const sanitizedLessonDates = (p.lessonDates || []).map(d => {
         if (effectiveCycleLength === 1) {
           return d.replace(/Session (\d+)\/(\d+)/g, 'Session 1/1');
         }
         return d.replace(/Session (\d+)\/(\d+)/g, `Session $1/${effectiveCycleLength}`);
       });
+      const freshLessonDates = sanitizedLessonDates.length === (p.lessonIds || []).length && share.freshIds.length > 0
+        ? sanitizedLessonDates.filter((_, idx) => share.freshIds.includes((p.lessonIds || [])[idx]))
+        : sanitizedLessonDates;
+
+      // Later standalone records for this student overlap against
+      // this one's fresh lessons too.
+      if (p.studentId && share.freshIds.length > 0) {
+        if (!coveredLessonIdsByStudent.has(p.studentId)) {
+          coveredLessonIdsByStudent.set(p.studentId, new Set<string>());
+        }
+        share.freshIds.forEach(id => coveredLessonIdsByStudent.get(p.studentId)!.add(id));
+      }
 
       list.push({
         id: p.id,
@@ -1568,12 +1613,12 @@ export const calculateDuePaymentCycles = (
         groupId: p.groupId || grp?.id || '',
         groupName: p.groupName || grp?.name || 'Gruppe',
         cycleLength: effectiveCycleLength,
-        amountDue: effectiveAmountDue,
+        amountDue: share.amount,
         originalAmountDue: grossAmountDue,
         amountPaid: p.amountPaid || 0,
         discountAmount: p.discountAmount || 0,
-        lessonDates: sanitizedLessonDates,
-        lessonIds: p.lessonIds || [],
+        lessonDates: freshLessonDates,
+        lessonIds: share.freshIds.length > 0 ? share.freshIds : (p.lessonIds || []),
         // #11: only full-cycle / explicitly-due records reach this
         // push (guard above) — 'due', so the forecast counts them.
         status: 'due',
@@ -1614,8 +1659,21 @@ export const calculateDuePaymentCycles = (
  * Guarded against messaging a parent a wrong amount: cycles whose group
  * has no usable price (getStudentCyclePricing returns 0 in that case)
  * and cycles flagged needsPricingReview (an unresolved
- * historical fee means the amount may be incomplete) are left out.
+ * historical fee means the amount may be incomplete) are left out —
+ * except a cycle priced from the student's recorded custom price or
+ * an existing record's recorded amount (P2-9).
  */
+/** Explicit recorded student price (custom bundle or per-lesson). */
+export const hasExplicitStudentPrice = (student?: Student | null): boolean => {
+  if (!student) return false;
+  return (
+    (student.paymentPlan === 'custom_bundle' &&
+      typeof student.customBundlePrice === 'number' &&
+      student.customBundlePrice > 0) ||
+    (typeof student.pricePerLesson === 'number' && student.pricePerLesson > 0)
+  );
+};
+
 export const getDuePaymentReminders = (
   students: Student[],
   groups: Group[],
@@ -1625,8 +1683,18 @@ export const getDuePaymentReminders = (
   return calculateDuePaymentCycles(students, groups, lessons, payments).filter((cycle) => {
     if (!(cycle.amountDue > 0)) return false;
     if (cycle.needsPricingReview) return false;
-    const grp = groups.find((g) => g.id === cycle.groupId);
-    if (grp && isGroupMissingPricing(grp)) return false;
+    const grp = (groups || []).find((g) => g.id === cycle.groupId);
+    if (grp && isGroupMissingPricing(grp)) {
+      // P2-9 (review 2026-12-15): an unpriced GROUP must not drop a
+      // cycle priced from the student's own recorded custom/per-lesson
+      // price, or backed by an existing payment record's recorded
+      // amount. The amount is recorded, never invented. A truly
+      // unpriced cycle (amount 0 above, or no explicit price/record)
+      // still drops. Core fix: MCP teacherCommandExecutors imports
+      // this function, so the UI-only exception never reached it.
+      const student = (students || []).find((st) => st.id === cycle.studentId);
+      if (!hasExplicitStudentPrice(student) && !cycle.existingPaymentRecordId) return false;
+    }
     return true;
   });
 };
@@ -2016,20 +2084,42 @@ export const getStudentAdvanceLessonCredits = (
   studentId: string,
   payments: PaymentRecord[],
   lessons: Lesson[],
-  studentName?: string
+  studentName?: string,
+  student?: Student | null
 ): { totalAdvanceLessons: number; usedLessons: number; remainingAdvanceLessons: number } => {
-  const activePayments = payments.filter(p => 
-    !p.deleted && 
-    (p.studentId === studentId || (!!studentName && p.studentName === studentName)) && 
+  const activePayments = (payments || []).filter(p =>
+    p &&
+    !p.deleted &&
+    (p.studentId === studentId || (!!studentName && p.studentName === studentName)) &&
     p.status === 'paid'
   );
-  const advancePayments = activePayments.filter(isAdvanceCreditPaymentRecord);
-  
+  // P2-13 (review 2026-12-15): earliest advance first, so a lesson ID
+  // linked on several records is assigned to the FIRST of them.
+  const advancePayments = activePayments
+    .filter(isAdvanceCreditPaymentRecord)
+    .slice()
+    .sort((a, b) =>
+      String(normalizeDateToISO(a.paidDate || a.createdAt || '') || a.paidDate || a.createdAt || '')
+        .localeCompare(String(normalizeDateToISO(b.paidDate || b.createdAt || '') || b.paidDate || b.createdAt || '')) ||
+      String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+    );
+
   const totalAdvanceLessons = advancePayments.reduce((sum, p) => sum + Math.max(0, Number(p.bundleSize) || 0), 0);
   if (totalAdvanceLessons <= 0) {
     return { totalAdvanceLessons: 0, usedLessons: 0, remainingAdvanceLessons: 0 };
   }
 
+  const lessonById = new Map<string, Lesson>();
+  (lessons || []).forEach(l => {
+    if (l && l.id && !lessonById.has(l.id)) lessonById.set(l.id, l);
+  });
+  // A group lesson from before the student joined that group consumes
+  // no credit (needs the student record; without it join dates are
+  // unknown and the old behaviour stands for legacy callers).
+  const isPreJoin = (lessonId: string): boolean => {
+    const lesson = lessonById.get(lessonId);
+    return Boolean(lesson && student && isLessonBeforeStudentJoinedGroup(lesson, student));
+  };
 
   // Exclude lessons that are already paid by regular (non-advance) paid invoices or direct lesson payment
   const regularPaidLessonIds = new Set<string>();
@@ -2051,12 +2141,45 @@ export const getStudentAdvanceLessonCredits = (
     advancePayments.map(p => p.groupId).filter((g): g is string => Boolean(g))
   );
 
-  // Count attended completed UNPAID lessons strictly for THIS student on or after the advance payment date
-  const completedLessons = lessons.filter(l => {
+  // N11 (third-pass 2026-12-07): lessons already linked onto an advance
+  // record (paid through another record) have consumed the credit.
+  // P2-13: a lesson ID linked more than once — within one record or
+  // across records — consumes ONE credit, and a pre-join linked lesson
+  // consumes none. Per-record buckets (tenth review P2): a lesson
+  // consumes only an advance bought on/before it, in its group — never
+  // pooled credit from a later purchase or another group.
+  const linkedSeen = new Set<string>();
+  const buckets = advancePayments.map(p => {
+    let linkedHere = 0;
+    (p.lessonIds || []).forEach(id => {
+      if (!id || id.startsWith('virtual_') || linkedSeen.has(id)) return;
+      linkedSeen.add(id);
+      if (!isPreJoin(id)) linkedHere += 1;
+    });
+    return {
+      capacity: Math.max(0, (Number(p.bundleSize) || 0) - linkedHere),
+      startIso: normalizeDateToISO(p.paidDate || p.createdAt || '') || '9999-99-99',
+      groupId: p.groupId || ''
+    };
+  });
+  const linkedAdvanceLessonCount = advancePayments.reduce(
+    (sum, p, i) => sum + Math.max(0, (Number(p.bundleSize) || 0) - buckets[i].capacity),
+    0
+  );
+
+  // Count attended completed UNPAID lessons strictly for THIS student on or after the advance payment date.
+  // P2-13: duplicate lesson rows count once, a linked lesson never also
+  // counts as unlinked consumption, and a pre-join group lesson never
+  // consumes credit.
+  const seenLessonIds = new Set<string>();
+  const completedLessons = (lessons || []).filter(l => {
+    if (!l || !l.id || seenLessonIds.has(l.id)) return false;
+    seenLessonIds.add(l.id);
     if (l.deleted) return false;
     if (l.status !== 'completed') return false;
     if (l.paymentStatus === 'exempted') return false;
-    if (regularPaidLessonIds.has(l.id)) return false;
+    if (regularPaidLessonIds.has(l.id) || linkedSeen.has(l.id)) return false;
+    if (student && isLessonBeforeStudentJoinedGroup(l, student)) return false;
     const sp = l.studentPayments?.[studentId];
     const repSp = l.report?.studentPayments?.[studentId] as any;
     if (
@@ -2076,24 +2199,6 @@ export const getStudentAdvanceLessonCredits = (
     return true;
   });
 
-  // N11 (third-pass 2026-12-07): lessons already linked onto an advance
-  // record (paid through another record) have consumed the credit — they
-  // no longer count as waived-unpaid lessons, or the same credit would
-  // re-apply to the next unpaid lessons.
-  const linkedAdvanceLessonCount = advancePayments.reduce(
-    (sum, p) => sum + (p.lessonIds || []).filter(id => id && !id.startsWith('virtual_')).length,
-    0
-  );
-  // Per-record buckets (tenth review P2): a lesson consumes only an
-  // advance bought on/before it, in its group — never pooled credit
-  // from a later purchase or another group.
-  const buckets = advancePayments
-    .map(p => ({
-      capacity: Math.max(0, (Number(p.bundleSize) || 0) - (p.lessonIds || []).filter(id => id && !id.startsWith('virtual_')).length),
-      startIso: normalizeDateToISO(p.paidDate || p.createdAt || '') || '9999-99-99',
-      groupId: p.groupId || ''
-    }))
-    .sort((a, b) => a.startIso.localeCompare(b.startIso));
   let consumedUnlinked = 0;
   for (const l of [...completedLessons].sort(compareLessonsChronologically)) {
     const iso = normalizeDateToISO(l.date || '') || '';
@@ -2355,6 +2460,14 @@ export const allocateAdvancePaymentFifo = (
       if (st === 'paid' || st === 'exempted' || p.paymentType === 'exemption' || p.paymentType === 'advance_payment') {
         return false;
       }
+      // Review 2026-12-15 P1-6: an orphan advance-remainder record
+      // (pending, money already paid in, NO lessons) is future-cycle
+      // credit, not a debt. Allocating FIFO cash to it flipped it
+      // 'paid' with no lessons and the completed cycle then billed
+      // in full again (double billing).
+      const realIds = [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]
+        .filter(id => id && !id.startsWith('virtual_'));
+      if (realIds.length === 0 && (Number(p.advanceAmount) || 0) > 0) return false;
       return rem > 0;
     })
     .sort((a, b) => getRecordFifoSortKey(a.p).localeCompare(getRecordFifoSortKey(b.p)));
@@ -2634,7 +2747,11 @@ export const recalculatePendingPaymentsForGroupPriceChange = (
     );
     const paid = Number(p.amountPaid || 0);
     const discount = Number(p.discountAmount || 0);
-    const newRemainingBalance = Math.max(0, Math.round((effectivePrice - paid - discount) * 100) / 100);
+    // Review 2026-12-15 P2-10: a record covering TWO cycles (8 lessons
+    // at bundle 4) reprices to two packages — the old code set it to
+    // ONE package price and erased half the debt.
+    const scaledPrice = Math.round(effectivePrice * (recordRealIds.length / targetBundle) * 100) / 100;
+    const newRemainingBalance = Math.max(0, Math.round((scaledPrice - paid - discount) * 100) / 100);
     const nextStatus: PaymentRecord['status'] =
       newRemainingBalance === 0 && (paid > 0 || discount > 0)
         ? 'paid'
@@ -2644,8 +2761,8 @@ export const recalculatePendingPaymentsForGroupPriceChange = (
 
     return wrapMutationFn({
       ...p,
-      bundleSize: targetBundle,
-      amountDue: effectivePrice,
+      bundleSize: recordRealIds.length,
+      amountDue: scaledPrice,
       discountAmount: discount > 0 ? discount : p.discountAmount,
       remainingBalance: newRemainingBalance,
       status: nextStatus,

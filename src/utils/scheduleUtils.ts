@@ -498,7 +498,9 @@ export function getProjectedLessonsForRange(
           const isPerLesson = group.paymentCycle === 'per_lesson' || group.paymentModel === 'per_session';
           const perSessionPrice = isPerLesson && group.pricePerSession
             ? group.pricePerSession
-            : Math.round((group.monthlyPackagePrice || 0) / (group.sessionCount || 8));
+            // Review 2026-12-15 P3-39: default bundle is 4 everywhere
+            // else — dividing by 8 halved the projected price.
+            : Math.round((group.monthlyPackagePrice || 0) / (group.sessionCount || 4));
 
           const projectedWeekday = cursor.getDay();
           const resolvedSessionLink = Array.isArray(groupWeeklySessions)
@@ -663,13 +665,26 @@ export function getProjectedLessonsForRange(
       }
       const startNum = Math.min(total, Math.max(1, grp.startingSessionNumber || 1));
 
+      // Review 2026-12-15 P3-39: continue from the previous lesson's
+      // STORED number. Index-based numbering duplicated a number
+      // after a gap (deleted lesson keeps its number, so stored
+      // 1,2,4 + projected must be 1, not index-based 4).
+      let prevStoredNum = 0;
       grpLessons.forEach((l, idx) => {
-        if (!projectedIdSet.has(l.id)) return;
+        const stored = typeof l.sessionNumber === 'number' && Number.isFinite(l.sessionNumber)
+          ? Math.floor(l.sessionNumber) : 0;
+        if (!projectedIdSet.has(l.id)) {
+          if (stored >= 1) prevStoredNum = (((stored - 1) % total) + total) % total + 1;
+          return;
+        }
         const num = isPerLesson
           ? 1
-          : anchorIndex !== -1
-            ? ((((anchorSessionNum - 1 + (idx - anchorIndex)) % total) + total) % total) + 1
-            : (((startNum - 1 + idx) % total) + 1);
+          : anchorIndex === -1 && prevStoredNum >= 1
+            ? (prevStoredNum % total) + 1
+            : anchorIndex !== -1
+              ? ((((anchorSessionNum - 1 + (idx - anchorIndex)) % total) + total) % total) + 1
+              : (((startNum - 1 + idx) % total) + 1);
+        prevStoredNum = num;
         computedSessionById.set(l.id, { num, total });
       });
     });

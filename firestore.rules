@@ -28,6 +28,19 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    // Review 2026-12-15 P1-1: this is a single-teacher app. Collections
+    // whose docs are capabilities (portal tokens/snapshots) must pin the
+    // teacher uid — the same literal mirror_settings /
+    // mirror_upload_requests already pin below (OWNER_UID in
+    // scripts/grainMirrorCommon.mjs) — because "ownerUid == caller"
+    // alone lets ANY signed-in account mint a portal token for any
+    // student and then overwrite that student's snapshot (fake portal /
+    // portal DoS). Legitimate minting always runs signed in as this
+    // teacher account (parentPortalService.requireTeacherUid).
+    function isTeacher() {
+      return isSignedIn() && request.auth.uid == 'oGDnAuh9HMYRklNcfTmlGpkyT3r1';
+    }
+
     // --- VALIDATION BLUEPRINTS (Pillar 2) ---
 
     function isValidLernstudioSet(data) {
@@ -348,20 +361,20 @@ service cloud.firestore {
       allow list: if isSignedIn()
         && existing().ownerUid == request.auth.uid;
 
-      allow create: if isSignedIn()
+      allow create: if isTeacher()
         && isValidId(token)
         && isValidParentPortalToken(incoming())
         && incoming().token == token
         && incoming().ownerUid == request.auth.uid;
 
-      allow update: if isSignedIn()
+      allow update: if isTeacher()
         && isValidId(token)
         && isValidParentPortalToken(incoming())
         && incoming().token == token
         && existing().ownerUid == request.auth.uid
         && incoming().ownerUid == existing().ownerUid;
 
-      allow delete: if isSignedIn()
+      allow delete: if isTeacher()
         && isValidId(token)
         && existing().ownerUid == request.auth.uid;
     }
@@ -404,14 +417,14 @@ service cloud.firestore {
       allow list: if isSignedIn()
         && existing().ownerUid == request.auth.uid;
 
-      allow create: if isSignedIn()
+      allow create: if isTeacher()
         && isValidId(studentId)
         && isValidParentPortalSnapshot(incoming())
         && incoming().studentId == studentId
         && incoming().ownerUid == request.auth.uid
         && hasPortalTokenProof(studentId, incoming());
 
-      allow update: if isSignedIn()
+      allow update: if isTeacher()
         && isValidId(studentId)
         && isValidParentPortalSnapshot(incoming())
         && incoming().studentId == studentId
@@ -421,7 +434,7 @@ service cloud.firestore {
           // pre-created by another account (see #20 above).
           || hasPortalTokenProof(studentId, incoming()));
 
-      allow delete: if isSignedIn()
+      allow delete: if isTeacher()
         && isValidId(studentId)
         && existing().ownerUid == request.auth.uid;
     }

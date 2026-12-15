@@ -646,6 +646,10 @@ export async function runSyncCycle(
 
     // S8-8: merge phase under the shared queue (network wait is over).
     releaseMergeLock = await acquireSyncMergeLock();
+    // P2-29: localData here was the outbound snapshot from BEFORE the
+    // exchange — ingest/event saves computed from it overwrote edits
+    // made while the exchange was in flight. Re-read fresh first.
+    localData = dataSource.getLocalData();
     // 5. Ingest and sweep authoritative tombstones FIRST (before session events or entity merges)
     const { activePurgedRecords, hasAuthoritativeTombstones } = await ingestAndSweepPurgedTombstonesOnDataSource(
       localData,
@@ -665,7 +669,8 @@ export async function runSyncCycle(
           const lessonId = String(evt.payload.lessonId).trim();
           if (purgedIdSet.has(lessonId)) continue;
           appliedInboundEventIds.push(String(evt.id || ''));
-          const lessons = localData['lessons'] || [];
+          // P2-29: fresh lessons, not the pre-exchange snapshot.
+          const lessons = dataSource.getLocalData()['lessons'] || [];
           let updated = false;
           const updatedLessons = lessons.map((l: any) => {
             if (l.id === lessonId && l.status !== 'cancelled') {
@@ -712,7 +717,10 @@ export async function runSyncCycle(
       if (Array.isArray(incomingRecords) && incomingRecords.length > 0) {
         receivedCount += incomingRecords.length;
         totalTransferred += incomingRecords.length;
-        const currentLocalRecords = localData[key] || [];
+        // P2-29: re-read THIS key fresh — the snapshot from before the
+        // loop is stale by every previous key's save await, and merging
+        // against it overwrote local edits made during the merge.
+        const currentLocalRecords = dataSource.getLocalData()[key] || [];
         const knownLocalIds = new Set(currentLocalRecords.filter(r => r && r.id).map(r => r.id.trim()));
         const shouldDeferUnknown = !hasAuthoritativeTombstones && (key === 'groups' || key === 'students' || key === 'lessons' || key === 'lernstudioSets');
 
@@ -891,6 +899,8 @@ async function handleInboundExchangeLocked(
   ackAdvanced = ackAdvanced || foldedAck.advanced;
   const ackedWatermarks = foldedAck.table;
 
+  // P2-29: ack handling awaited — re-read fresh before ingest saves.
+  localData = dataSource.getLocalData();
   // 1. Ingest and sweep authoritative tombstones FIRST
   const { activePurgedRecords, hasAuthoritativeTombstones } = await ingestAndSweepPurgedTombstonesOnDataSource(
     localData,
@@ -908,7 +918,7 @@ async function handleInboundExchangeLocked(
         const lessonId = String(evt.payload.lessonId).trim();
         if (purgedIdSet.has(lessonId)) continue;
         appliedInboundEventIds.push(String(evt.id || ''));
-        const lessons = localData['lessons'] || [];
+        const lessons = dataSource.getLocalData()['lessons'] || [];
         let updated = false;
         const updatedLessons = lessons.map((l: any) => {
           if (l.id === lessonId && l.status !== 'cancelled') {
@@ -947,7 +957,8 @@ async function handleInboundExchangeLocked(
   for (const key of orderedKeys) {
     const incomingRecords = (inboundDelta.records as any)[key];
     if (Array.isArray(incomingRecords) && incomingRecords.length > 0) {
-      const currentLocalRecords = localData[key] || [];
+      // P2-29: per-key fresh re-read (see runSyncCycle merge loop).
+      const currentLocalRecords = dataSource.getLocalData()[key] || [];
       const knownLocalIds = new Set(currentLocalRecords.filter(r => r && r.id).map(r => r.id.trim()));
       const shouldDeferUnknown = !hasAuthoritativeTombstones && (key === 'groups' || key === 'students' || key === 'lessons' || key === 'lernstudioSets');
 

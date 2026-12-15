@@ -414,7 +414,7 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
         {/* Stats */}
         <div className="flex items-center gap-2 flex-wrap">
           <div className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-500 text-xs font-black">
-            {Array.from({ length: 3 }).map((_, i) => (
+            {Array.from({ length: maxLives }).map((_, i) => (
               <Heart
                 key={i}
                 className={`w-4 h-4 ${i < lives ? 'fill-rose-500 text-rose-500' : 'text-slate-300 dark:text-slate-700'}`}

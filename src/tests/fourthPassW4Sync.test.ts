@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { exchangeDeltas } from '../services/sync/syncClient';
 import { peerNetwork } from '../services/sync/peerNetwork';
+import { computePeerAuthProof } from '../services/sync/peerAuth';
 import {
   countDeltaRecords,
   mergeResponseDeltas,
@@ -46,6 +47,20 @@ function makeStudent(id: string): any {
 }
 
 const peer = { deviceId: 'dev_B', deviceName: 'Device B', pairingToken: 'tok_test' } as PairedPeer;
+
+// P1-3: exchangeDeltas challenges the responder first; mocks answer it
+// with a genuine proof and only record the exchange calls.
+async function answerAuthChallenge(route: string, data: any): Promise<any | null> {
+  if (route !== '/api/sync/auth-challenge') return null;
+  const proof = await computePeerAuthProof({
+    pairingToken: 'tok_test',
+    nonce: data.nonce,
+    responderDeviceId: 'dev_B',
+    initiatorDeviceId: data.deviceId
+  });
+  return { ok: true, deviceId: 'dev_B', proof };
+}
+(peerNetwork as any).markConnectionAuthenticated = () => true;
 
 await check('F24: splitDeltaByEntityType splits one chunk per entity type, settings first', () => {
   const delta = makeDelta(
@@ -98,6 +113,8 @@ await check('F24: exchangeDeltas sends a large delta as one exchange per entity 
   const calls: Array<{ route: string; data: any }> = [];
   const origFetch = peerNetwork.fetch;
   (peerNetwork as any).fetch = async (_target: string, route: string, data: any, _timeout: number) => {
+    const auth = await answerAuthChallenge(route, data);
+    if (auth) return auth;
     calls.push({ route, data });
     const key = Object.keys(data.delta.records)[0];
     // The peer answers each chunk with one record of that same type.
@@ -129,6 +146,8 @@ await check('F24: exchangeDeltas keeps a small delta on the single-request path'
   const calls: Array<{ data: any }> = [];
   const origFetch = peerNetwork.fetch;
   (peerNetwork as any).fetch = async (_t: string, _r: string, data: any, _to: number) => {
+    const auth = await answerAuthChallenge(_r, data);
+    if (auth) return auth;
     calls.push({ data });
     return { delta: makeDelta({ lessons: [makeLesson('peer_l1')] } as any) };
   };
@@ -151,6 +170,8 @@ await check('F24: exchangeDeltas retries a failed chunk once and resumes from th
   const origFetch = peerNetwork.fetch;
   let studentsAttempts = 0;
   (peerNetwork as any).fetch = async (_t: string, _r: string, data: any, _to: number) => {
+    const auth = await answerAuthChallenge(_r, data);
+    if (auth) return auth;
     calls.push({ data });
     const key = Object.keys(data.delta.records)[0];
     if (key === 'students') {
@@ -182,6 +203,8 @@ await check('F24: exchangeDeltas reports failure naming the failed chunk when th
   const calls: Array<{ data: any }> = [];
   const origFetch = peerNetwork.fetch;
   (peerNetwork as any).fetch = async (_t: string, _r: string, data: any, _to: number) => {
+    const auth = await answerAuthChallenge(_r, data);
+    if (auth) return auth;
     calls.push({ data });
     const key = Object.keys(data.delta.records)[0];
     if (key === 'students') throw new Error('peer unreachable');

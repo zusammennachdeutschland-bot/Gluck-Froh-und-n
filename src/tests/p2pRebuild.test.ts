@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { computePeerAuthProof } from '../services/sync/peerAuth';
 import path from 'node:path';
 
 (globalThis as any).__TEST_ENV__ = true;
@@ -534,7 +535,16 @@ async function runP2pRebuildRegressionTests() {
           if (hostRevokedAndroid) {
             throw Object.assign(new Error('Device revoked'), { errorCode: 'UNAUTHORIZED_DEVICE' });
           }
-          if (payload.route === '/api/sync/heartbeat') {
+          if (payload.route === '/api/sync/auth-challenge') {
+            // P1-3 responder proof, as localServer does.
+            const proof = await computePeerAuthProof({
+              pairingToken: pairResponse.authToken,
+              nonce: payload.data.nonce,
+              responderDeviceId: 'pc_host_01',
+              initiatorDeviceId: payload.data.deviceId
+            });
+            conn.send({ type: 'response', id: payload.id, data: { ok: true, deviceId: 'pc_host_01', proof } });
+          } else if (payload.route === '/api/sync/heartbeat') {
             conn.send({ type: 'response', id: payload.id, data: { ok: true, deviceId: 'pc_host_01' } });
           } else if (payload.route === '/api/sync/exchange') {
             if (simulateStorageFailure) {

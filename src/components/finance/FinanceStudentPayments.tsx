@@ -1,9 +1,10 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PaymentRecord, Student, Group, Lesson } from '../../types';
-import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, getStudentAdvanceLessonCredits, applyAdvanceCreditCoverage, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER } from '../../utils/paymentUtils';
+import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, applyAdvanceCreditCoverage, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER } from '../../utils/paymentUtils';
 import { resolveFinanceAccountId } from '../../services/financeService';
 import { isLessonEffectivelyPaidForStudent } from '../../utils/lessonUtils';
+import { getAdvanceBadgeInfo, selectUnpaidSingleLessons, summarizeDueCyclesForBanner } from '../../utils/moneyUi20261215';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO } from '../../utils/timeUtils';
 import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../../utils/phoneUtils';
 import { getTimeBasedGreeting } from '../../utils/greetingUtils';
@@ -495,93 +496,29 @@ export const FinanceStudentPayments: React.FC = () => {
       .sort((a, b) => (b.paidDate || b.dueDate || '').localeCompare(a.paidDate || a.dueDate || ''));
   }, [payments, searchTerm, selectedGroupId]);
 
-  // Total Due Calculation (item.amountDue from calculateDuePaymentCycles already reflects net remaining due after paid & discount)
-  const totalAmountDue = useMemo(() => {
-    return filteredDueCycles.reduce((sum, item) => {
-      return sum + Math.max(0, Number(item.amountDue) || 0);
-    }, 0);
-  }, [filteredDueCycles]);
+  // Total Due Calculation (item.amountDue from calculateDuePaymentCycles already reflects net remaining due after paid & discount).
+  // P2-18: prorate per-student lesson-ID overlap instead of a plain
+  // sum, so partially-overlapping pending records never double-count
+  // (core already emits fresh-lesson shares; this guards any overlap
+  // left between listed cycles).
+  const totalAmountDue = useMemo(
+    () => summarizeDueCyclesForBanner(filteredDueCycles).total,
+    [filteredDueCycles]
+  );
 
   // Total Overdue Calculation (cycles marked as 'not_yet' or overdue)
-  const overdueTotal = useMemo(() => {
-    return filteredDueCycles
-      .filter(item => item.status === 'not_yet')
-      .reduce((sum, item) => sum + item.amountDue, 0);
-  }, [filteredDueCycles]);
+  const overdueTotal = useMemo(
+    () => summarizeDueCyclesForBanner(filteredDueCycles.filter(item => item.status === 'not_yet')).total,
+    [filteredDueCycles]
+  );
 
-  // Unpaid Individual Lessons calculation
-  const unpaidSingleLessons = useMemo(() => {
-    const paidLessonIds = new Set<string>();
-    const paidDateSignatures = new Set<string>();
-
-    payments.forEach(p => {
-      if (!p.deleted && (p.status === 'paid' || p.status === 'exempted' || p.paymentType === 'exemption')) {
-        if (p.lessonId) paidLessonIds.add(p.lessonId);
-        if (p.lessonIds && Array.isArray(p.lessonIds)) {
-          p.lessonIds.forEach(id => {
-            if (!id.startsWith('virtual_')) paidLessonIds.add(id);
-          });
-        }
-        if (p.lessonDates && Array.isArray(p.lessonDates)) {
-          p.lessonDates.forEach(dStr => {
-            if (!dStr || typeof dStr !== 'string') return;
-            const match = dStr.match(/(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
-            if (match) {
-              const dIso = normalizeDateToISO(match[1]);
-              if (p.studentId) paidDateSignatures.add(`${p.studentId}_${dIso}`);
-            }
-          });
-        }
-      }
-    });
-
-    return lessons.filter(l => {
-      if (l.deleted) return false;
-      // S8-64 (eighth review): this is the SINGLE-lesson list — a group
-      // lesson is billed per student through the cycle lists, and its
-      // effectively-paid check here resolved the FIRST roster student,
-      // so the row appeared/vanished by that one student's state.
-      if (l.groupId) return false;
-      if (paidLessonIds.has(l.id)) return false;
-      if (l.paymentStatus === 'exempted') return false;
-      // 1-on-1 private lesson that is paid
-      if (!l.groupId && (l.paymentStatus === 'paid' || l.report?.paymentStatus === 'paid')) return false;
-
-      // Check if student is paid by date signature
-      if (l.studentId && paidDateSignatures.has(`${l.studentId}_${l.date}`)) return false;
-
-      // Effectively paid (offline auto-paid / report-card paid) never lists
-      // as an unpaid single lesson (S8-64: groupless lessons only, so
-      // the lesson's own studentId is the only student it can belong to).
-      const singleStudentId = l.studentId;
-      if (singleStudentId && isLessonEffectivelyPaidForStudent(l, singleStudentId, {
-        group: groups.find(g => g.id === l.groupId),
-        hasPrice: Number(l.amountDue) > 0,
-      })) return false;
-
-      const isUnpaid = l.paymentStatus === 'pending' || l.paymentStatus === 'not_paid' || l.paymentStatus === 'partial';
-      // X-P1-7: a lesson with no recorded price has no known amount due — it
-      // is not "due 200". It stays out of the due list until it is priced.
-      if (typeof l.amountDue !== 'number') return false;
-      const due = l.amountDue;
-      const paid = l.amountPaid || 0;
-      const hasRemaining = (due - paid) > 0;
-      if (!hasRemaining || (l.status !== 'completed' && !isUnpaid)) return false;
-
-      // If student has advance prepaid lessons remaining, this lesson is covered!
-      if (l.studentId) {
-        const studentAdvance = getStudentAdvanceLessonCredits(l.studentId, payments, lessons, l.studentName);
-        if (studentAdvance.remainingAdvanceLessons > 0) return false;
-      }
-
-      const matchesSearch = !searchTerm || 
-        (l.studentName || '').toLowerCase().includes(searchTerm.toLowerCase()) || 
-        (l.groupName || '').toLowerCase().includes(searchTerm.toLowerCase()) || 
-        (l.title || '').toLowerCase().includes(searchTerm.toLowerCase());
-      const matchesGroup = selectedGroupId === 'all' || l.groupId === selectedGroupId;
-      return matchesSearch && matchesGroup;
-    }).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-  }, [lessons, payments, searchTerm, selectedGroupId, students, groups]);
+  // Unpaid Individual Lessons calculation (P2-12: one advance credit
+  // or one date signature must not hide every unpaid single — see
+  // selectUnpaidSingleLessons).
+  const unpaidSingleLessons = useMemo(
+    () => selectUnpaidSingleLessons({ lessons, payments, groups, students, searchTerm, selectedGroupId }),
+    [lessons, payments, searchTerm, selectedGroupId, groups, students]
+  );
 
   const filteredPaidHistory = useMemo(() => {
     return paidHistory.filter(p => {
@@ -1105,7 +1042,7 @@ export const FinanceStudentPayments: React.FC = () => {
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 sm:gap-3">
                 {paginatedDueCycles.map((item, idx) => {
-                const studentAdvanceInfo = getStudentAdvanceLessonCredits(item.studentId, payments, lessons);
+                const studentAdvanceInfo = getAdvanceBadgeInfo(students.find(s => s.id === item.studentId), item.studentId, payments, lessons);
                 const targetAccountId = getCardAccountId(item.id, item.groupId);
                 const grp = groups.find(g => g.id === item.groupId);
                 const duration = grp?.duration || 60;
@@ -1318,7 +1255,7 @@ export const FinanceStudentPayments: React.FC = () => {
                 const cardKey = `lesson_${lesson.id}`;
                 const targetAccountId = getCardAccountId(cardKey, lesson.groupId);
                 const student = students.find(s => s.id === lesson.studentId || s.name === lesson.studentName);
-                const studentAdvanceInfo = getStudentAdvanceLessonCredits(lesson.studentId || student?.id, payments, lessons);
+                const studentAdvanceInfo = getAdvanceBadgeInfo(student, lesson.studentId || student?.id, payments, lessons);
                 const cleanDate = extractCleanDate(formatDateDisplay(lesson.date));
                 const duration = lesson.duration || 60;
                 const displayName = lesson.studentName || student?.name || lesson.groupName || lesson.title;
@@ -2224,7 +2161,7 @@ export const FinanceStudentPayments: React.FC = () => {
 
                 {/* Show existing advance balance if student has any */}
                 {advanceStudentId && (() => {
-                  const existingAdv = getStudentAdvanceLessonCredits(advanceStudentId, payments, lessons);
+                  const existingAdv = getAdvanceBadgeInfo(students.find(s => s.id === advanceStudentId), advanceStudentId, payments, lessons);
                   if (existingAdv.remainingAdvanceLessons > 0) {
                     return (
                       <div className="p-2 bg-primary-soft border border-primary-border rounded-lg text-[11px] text-primary flex items-center gap-1.5">

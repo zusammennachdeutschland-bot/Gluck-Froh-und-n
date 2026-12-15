@@ -32,13 +32,17 @@ try {
 export const HEAVY_EVICTABLE_LOCALSTORAGE_KEYS = [
   'dl_auto_backup_history_snapshots',
   'dl_local_backup_data',
+  'dl_restore_point_snapshot',
   'dl_lernstudio_sets',
   'dl_web_scheduled_notifications'
 ];
 
 const LOCALFORAGE_ONLY_HEAVY_KEYS = new Set([
   'dl_auto_backup_history_snapshots',
-  'dl_local_backup_data'
+  'dl_local_backup_data',
+  // P1-4 (2026-12-15): the restore point is a full dataset; mirroring it
+  // into ~5 MB localStorage refilled quota and crashed Firestore/OTA.
+  'dl_restore_point_snapshot'
 ]);
 
 export const isHeavyStorageKey = (key: string): boolean => {
@@ -129,8 +133,19 @@ export const safeLocalStorageSetItem = (
 ): boolean => {
   if (!hasLocalStorageRuntime()) return false;
 
-  // Skip mirroring massive backup snapshots or pending queues into 5MB localStorage if already persisted in IndexedDB
-  if (savedInPrimaryDb && (isHeavyStorageKey(key) || valStr.length > MAX_LOCALSTORAGE_MIRROR_BYTES)) {
+  // Heavy keys NEVER go to localStorage (P1-4): even when the primary
+  // write failed, a full-dataset mirror refills the ~5 MB quota and
+  // breaks unrelated writers. Return savedInPrimaryDb so a primary
+  // failure still surfaces honestly instead of a quota-filling mirror.
+  if (isHeavyStorageKey(key)) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+    return savedInPrimaryDb;
+  }
+  if (savedInPrimaryDb && valStr.length > MAX_LOCALSTORAGE_MIRROR_BYTES) {
     try {
       localStorage.removeItem(key);
     } catch {
@@ -223,9 +238,14 @@ const pendingWrites: Record<string, PendingWrite> = {};
 // AFTER B (primary, mirror and memory all regressed to A). Writes for
 // one key now run strictly in queue order; different keys stay parallel.
 const keyWriteChains: Record<string, Promise<void>> = {};
+// P2-27: a clear() in progress — writes queued DURING it must land after
+// the wipe, not be deleted by it or resurrect wiped keys mid-clear.
+let storageClearBarrier: Promise<void> | null = null;
 function performWriteSerialized(key: string, value: unknown): Promise<void> {
   const prev = keyWriteChains[key] || Promise.resolve();
-  const run = prev.then(
+  const barrier = storageClearBarrier;
+  const base = barrier ? Promise.allSettled([prev, barrier]) : prev;
+  const run = base.then(
     () => performWrite(key, value),
     () => performWrite(key, value)
   );
@@ -704,6 +724,22 @@ export const storage = {
     } catch {
       // Removal proceeds regardless (see above).
     }
+    // P2-27: flushPendingWrite only covers writes still in the debounce
+    // map. A write already flushed but still in flight (its pending
+    // entry deleted, performWrite awaiting IndexedDB) landed AFTER the
+    // removal and resurrected the key. Chain the removal itself onto
+    // the per-key write chain: it runs after every write queued before
+    // it, and writes queued after it land after the removal.
+    const prevChain = keyWriteChains[key] || Promise.resolve();
+    const removal = prevChain.then(
+      () => this.removeItemNow(key),
+      () => this.removeItemNow(key)
+    );
+    keyWriteChains[key] = removal.catch(() => {});
+    return removal;
+  },
+
+  async removeItemNow(key: string): Promise<void> {
 
     let removedFromPrimary = false;
     let primaryError: unknown = null;
@@ -748,6 +784,24 @@ export const storage = {
     // M12: flush every pending write before clearing — otherwise a setItem
     // racing clear() resolved as "saved" without ever reaching disk.
     await flushAllPendingWrites();
+    // P2-27: also await writes already in flight (flushed, awaiting
+    // IndexedDB) — one landing after the wipe resurrected wiped data.
+    // Capture chains BEFORE raising the barrier: writes queued during
+    // the clear wait on the barrier and land after it, so awaiting
+    // their chains here would deadlock.
+    const inFlight = Object.values(keyWriteChains);
+    let releaseBarrier!: () => void;
+    storageClearBarrier = new Promise<void>((resolve) => { releaseBarrier = resolve; });
+    try {
+      await Promise.allSettled(inFlight);
+      await this.clearNow();
+    } finally {
+      storageClearBarrier = null;
+      releaseBarrier();
+    }
+  },
+
+  async clearNow(): Promise<void> {
     // Update state is not user data: localStorage.clear() used to wipe
     // the parked-OTA record (orphaning the native bundle on device,
     // never offered/applied again) and the Wi-Fi-only setting. Preserve

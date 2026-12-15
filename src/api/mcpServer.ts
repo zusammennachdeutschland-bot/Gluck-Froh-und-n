@@ -1124,10 +1124,52 @@ function redactLiveLinksFromText(value: string): string {
       /https?:\/\/[^\s"']*(?:zoom\.us|grain\.com|meet\.google\.com|youtube\.com|youtu\.be|t\.me|telegram\.me|dailymotion\.com|dai\.ly)[^\s"']*/gi,
       '[link-redacted]'
     )
-    .replace(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)?zoom\.us\/[^\s"']*/gi, '[link-redacted]')
+    // Review 2026-12-15 P3-40: scheme-less spellings of the same live
+    // links (youtube.com/watch?v=…, youtu.be/…, t.me/…, grain.com/…,
+    // meet.google.com/…, dailymotion.com/…, dai.ly/…, zoom.us/…)
+    // survived because only zoom.us had a scheme-less pattern.
+    .replace(
+      /(?:https?:\/\/)?(?:www\.)?(?:[a-z0-9-]+\.)?(?:zoom\.us|grain\.com|meet\.google\.com|youtube\.com|youtu\.be|t\.me|telegram\.me|dailymotion\.com|dai\.ly)\/[^\s"']*/gi,
+      '[link-redacted]'
+    )
     .replace(/https?:\/\/[^\s"']*(?:\/parent\b|portal[^\s"']*[?&]token=|Herr-Abdul-rahman\/[A-Za-z0-9]{6,10}\b)[^\s"']*/gi, '[link-redacted]')
+    // P3-40: scheme-less portal/short links on any host
+    // (example.com/parent?token=…, example.com/Herr-Abdul-rahman/AbC123).
+    .replace(
+      /(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s"'?#]*)?(?:\?[^\s"']*token=[^\s"']*|\/parent\b[^\s"']*|\/Herr-Abdul-rahman\/[A-Za-z0-9]{6,10}\b[^\s"']*)/gi,
+      '[link-redacted]'
+    )
     .replace(/\bHerr-Abdul-rahman\/[A-Za-z0-9]{6,10}\b/g, '[link-redacted]');
 }
+
+/**
+ * N41: redact Egyptian phone numbers inside free-text string values, so
+ * a number typed into a note / description / answer (a key that does not
+ * contain 'phone') cannot leak in full-mode export_backup. wa.me URLs
+ * are redacted whole first — their digits would otherwise survive as a
+ * bare `wa.me/[redacted]` link. Key-name stripping is unchanged.
+ *
+ * Review 2026-12-15 P3-40: spaced/dashed spellings (0100 123 4567,
+ * +20 100-123-4567, 0020 100 123 4567) and Arabic-Indic digits
+ * (٠١٠٠١٢٣٤٥٦٧) survived the old contiguous-digit pattern. Separators
+ * (space, dash, dot, parentheses) are now allowed between digit
+ * groups, and digit boundaries keep long ids/timestamps that merely
+ * contain a phone-shaped substring from being mangled.
+ */
+function redactPhonesFromText(value: string): string {
+  const sep = '[\\s.\\-()]*';
+  const digit = '[0-9\\u0660-\\u0669\\u06F0-\\u06F9]';
+  const phonePattern = new RegExp(
+    `(?<![0-9\\u0660-\\u0669\\u06F0-\\u06F9])(?:\\+?(?:20|\\u0662\\u0660|\\u06F2\\u06F0)|(?:0020|\\u0660\\u0660\\u0662\\u0660|\\u06F0\\u06F0\\u06F2\\u06F0)|[0\\u0660\\u06F0])?${sep}[1\\u0661\\u06F1]${digit}(?:${sep}${digit}){8}(?![0-9\\u0660-\\u0669\\u06F0-\\u06F9])`,
+    'g'
+  );
+  return value
+    .replace(/(?:https?:\/\/)?wa\.me\/[^\s"']+/gi, '[phone-redacted]')
+    .replace(phonePattern, '[phone-redacted]');
+}
+
+export const __redactLiveLinksFromTextForTesting = redactLiveLinksFromText;
+export const __redactPhonesFromTextForTesting = redactPhonesFromText;
 
 /** Recursively drop credential/answer-key fields (arrays walked too). */
 function stripCredentialKeys(value: unknown): unknown {
@@ -1178,18 +1220,8 @@ export function createMcpServer(clientId: McpClientId): McpServer {
 
   // ---- Read tools (17) ------------------------------------------------------
 
-  /**
-   * N41: redact Egyptian phone numbers inside free-text string values, so
-   * a number typed into a note / description / answer (a key that does not
-   * contain 'phone') cannot leak in full-mode export_backup. wa.me URLs
-   * are redacted whole first — their digits would otherwise survive as a
-   * bare `wa.me/[redacted]` link. Key-name stripping (below) is unchanged.
-   */
-  function redactPhonesFromText(value: string): string {
-    return value
-      .replace(/(?:https?:\/\/)?wa\.me\/[^\s"']+/gi, '[phone-redacted]')
-      .replace(/(?:\+?20|0020|0)?1[0-9]{9}/g, '[phone-redacted]');
-  }
+  // redactPhonesFromText lives at module level (below the export
+  // helpers) so it is unit-testable; see its comment there.
 
   /**
    * Strip every key containing 'phone' (case-insensitive) at any depth.

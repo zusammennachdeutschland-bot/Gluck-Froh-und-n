@@ -282,8 +282,7 @@ export default function AppUpdateCard() {
     // Idea 3: Wi-Fi-only (default ON) — on mobile data the download waits
     // instead of downloading. `allowCellular` is the explicit one-time
     // "download on mobile data anyway" override; it never changes the
-    // saved option. Unknown connection types never wait (see
-    // getUpdateConnectionType) — only a confirmed cellular connection does.
+    // saved option. Anything not positively Wi-Fi/ethernet waits (P3-43).
     if (!allowCellular && shouldWaitForWifi(wifiOnly, await getNativeConnectionType())) {
       setPhase('waiting-wifi');
       return;

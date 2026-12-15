@@ -54,6 +54,7 @@ import { pickRecordingLinkFromMessageText } from '../utils/recordingLinkUtils';
 import { CreateCertificateModal, buildOneTapCertificatePrefill } from './certificates/CreateCertificateModal';
 import type { OneTapCertificatePrefill } from './certificates/CreateCertificateModal';
 import { shareCertificate } from '../utils/certificateExportUtils';
+import { inAppConfirm } from '../shared/inAppDialog';
 import { countStudentAttendanceForCertificate } from '../utils/certificateUtils';
 
 export { isLikelyFemaleStudent } from '../utils/genderUtils';
@@ -2622,6 +2623,42 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     }
   };
 
+  // P2-36 (2026-12-15): backdrop / X / Escape used to close instantly,
+  // discarding manual edits to the report text (isManualEdited) with no
+  // warning. Guarded close: confirm the discard first. The back-to-
+  // report path above is untouched (it flushes instead of discarding).
+  const closeConfirmOpenRef = useRef(false);
+  const handleRequestClose = async () => {
+    if (closeConfirmOpenRef.current) return;
+    if (isManualEdited) {
+      closeConfirmOpenRef.current = true;
+      const discard = await inAppConfirm(
+        _t(
+          'عدّلت نص التقرير يدوياً ولم يُرسل بعد. إغلاق الشاشة سيحذف تعديلاتك. متأكد؟',
+          'You edited the report text manually and it has not been sent yet. Closing will discard your edits. Sure?',
+          'Du hast den Berichtstext manuell bearbeitet und er wurde noch nicht gesendet. Schließen verwirft deine Änderungen. Sicher?'
+        )
+      );
+      closeConfirmOpenRef.current = false;
+      if (!discard) return;
+    }
+    onClose();
+  };
+
+  // Escape closes through the same guard — unless a nested modal
+  // (group profile / dispatch queue / certificate) is on top, in which
+  // case Escape belongs to it.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showGroupProfile || showDispatchQueueModal || certCreatePrefill) return;
+      void handleRequestClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isManualEdited, showGroupProfile, showDispatchQueueModal, certCreatePrefill]);
+
   const studentPhoneVal = (activeStudent?.studentPhone || activeStudent?.phone || '').trim();
   const parentPhoneVal = (activeStudent?.parentPhone || '').trim();
   const hasStudentDirectPhone = Boolean(
@@ -2631,15 +2668,18 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
   );
 
   return (
-    <div 
+    <div
       onClick={(e) => {
         if (e.target === e.currentTarget) {
-          onClose();
+          void handleRequestClose();
         }
       }}
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 pb-0 overflow-hidden"
     >
-      <div 
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('auto_share_session_report')}
         onClick={(e) => e.stopPropagation()}
         className={`bg-surface border border-surface-border w-full max-w-xl rounded-t-[28px] sm:rounded-2xl shadow-2xl flex flex-col max-h-[92dvh] sm:max-h-[90vh] h-auto overflow-hidden animate-scale-up ${language === 'ar' ? 'text-right' : 'text-left'}`} 
         dir={language === 'ar' ? 'rtl' : 'ltr'}
@@ -2687,10 +2727,11 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onClose();
+                void handleRequestClose();
               }}
-              className="w-10 h-10 p-2 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 rounded-full text-text-muted hover:text-text-main transition-all cursor-pointer shrink-0 border border-surface-border active:scale-95 shadow-2xs flex items-center justify-center"
+              className="w-11 h-11 min-w-[44px] min-h-[44px] p-2 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 rounded-full text-text-muted hover:text-text-main transition-all cursor-pointer shrink-0 border border-surface-border active:scale-95 shadow-2xs flex items-center justify-center"
               title={t('auto_cancel')}
+              aria-label={t('auto_cancel')}
             >
               <X className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
             </button>

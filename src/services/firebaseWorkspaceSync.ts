@@ -662,12 +662,15 @@ function loadWatermarks(uid: string): Record<string, string> {
   }
 }
 
-function saveWatermarks(uid: string, watermarks: Record<string, string>): void {
-  if (!hasLocalStorage()) return;
+function saveWatermarks(uid: string, watermarks: Record<string, string>): boolean {
+  if (!hasLocalStorage()) return false;
   try {
     localStorage.setItem(`gluck_cloud_watermarks_v2_${uid}`, JSON.stringify(watermarks));
+    return true;
   } catch {
-    // Ignore storage quota errors
+    // P2-31: never silent — callers surface this; a lost watermark
+    // save otherwise re-uploads the same delta forever unnoticed.
+    return false;
   }
 }
 
@@ -681,12 +684,13 @@ function loadDeltaAccumulator(uid: string): Record<string, any> {
   }
 }
 
-function saveDeltaAccumulator(uid: string, acc: Record<string, any>): void {
-  if (!hasLocalStorage()) return;
+function saveDeltaAccumulator(uid: string, acc: Record<string, any>): boolean {
+  if (!hasLocalStorage()) return false;
   try {
     localStorage.setItem(`gluck_cloud_delta_acc_v2_${uid}`, JSON.stringify(acc));
+    return true;
   } catch {
-    // Ignore
+    return false;
   }
 }
 
@@ -965,7 +969,7 @@ export function acknowledgeAppliedRemoteRevisions(
           ? JSON.parse(appliedWorkspaceData)
           : appliedWorkspaceData;
       if (parsedData && typeof parsedData === 'object') {
-        seedWatermarksFromData(uid, parsedData);
+        if (!seedWatermarksFromData(uid, parsedData)) return false;
       }
     } catch {
       // Watermark seeding is secondary to token acknowledgement
@@ -1141,19 +1145,27 @@ export function computeWorkspaceDelta(
         if (prevKey.startsWith(prefix)) {
           const oldId = prevKey.slice(prefix.length);
           if (oldId && !currentIds.has(oldId)) {
+            const wmKey = `e:${colKey}:${oldId}`;
+            // P2-31: the tombstone watermark must STABILIZE. Stamping
+            // updatedAt=nowMs on every compute changed the hash every
+            // time, so the same tombstone re-uploaded forever. The
+            // first tombstone's timestamp is encoded in the watermark
+            // itself ('tomb:<hash>') and reused thereafter.
+            const prevWm = prevWatermarks[wmKey];
+            if (typeof prevWm === 'string' && prevWm.startsWith('tomb:')) {
+              nextWatermarks[wmKey] = prevWm;
+              continue;
+            }
             const tombstone = {
               id: oldId,
               deleted: true,
               updatedAt: nowMs,
               version: 999
             };
-            const wmKey = `e:${colKey}:${oldId}`;
             const tombHash = fastHash(JSON.stringify(tombstone));
-            nextWatermarks[wmKey] = tombHash;
-            if (prevWatermarks[wmKey] !== tombHash) {
-              colChanged.push(tombstone);
-              totalChangedCount++;
-            }
+            nextWatermarks[wmKey] = `tomb:${tombHash}`;
+            colChanged.push(tombstone);
+            totalChangedCount++;
           }
         }
       }
@@ -1190,10 +1202,10 @@ export function computeWorkspaceDelta(
   };
 }
 
-export function seedWatermarksFromData(uid: string, rawData: any): void {
+export function seedWatermarksFromData(uid: string, rawData: any): boolean {
   const sanitized = sanitizeHeavyInlineMedia(rawData);
   const { nextWatermarks } = computeWorkspaceDelta(uid, sanitized);
-  saveWatermarks(uid, nextWatermarks);
+  return saveWatermarks(uid, nextWatermarks);
 }
 
 export interface CloudSyncSummary {
@@ -1824,8 +1836,15 @@ export async function uploadWorkspaceToGoogleCloud(
           // ONLY post to Relay cache after Firestore write is confirmed
           await postChunksToRelayServer(uid, [chunkObj]);
 
-          saveDeltaAccumulator(uid, mergedDelta);
-          saveWatermarks(uid, nextWatermarks);
+          const accSaved = saveDeltaAccumulator(uid, mergedDelta);
+          const wmSaved = saveWatermarks(uid, nextWatermarks);
+          if (!accSaved || !wmSaved) {
+            return {
+              success: false,
+              syncedAtIso: nowIso,
+              error: 'اترفعت البيانات بس تعذّر حفظ علامات المزامنة على الجهاز (مساحة التخزين ممتلئة) — حرّر مساحة وجرّب تاني.'
+            };
+          }
           setLastCloudSyncTime(nowIso);
           return {
             success: true,
@@ -1908,8 +1927,15 @@ export async function uploadWorkspaceToGoogleCloud(
     }
 
     // Reset rolling delta accumulator and watermarks ONLY after confirmed category compaction
-    saveDeltaAccumulator(uid, {});
-    saveWatermarks(uid, nextWatermarks);
+    const accReset = saveDeltaAccumulator(uid, {});
+    const wmSaved = saveWatermarks(uid, nextWatermarks);
+    if (!accReset || !wmSaved) {
+      return {
+        success: false,
+        syncedAtIso: nowIso,
+        error: 'اترفعت البيانات بس تعذّر حفظ علامات المزامنة على الجهاز (مساحة التخزين ممتلئة) — حرّر مساحة وجرّب تاني.'
+      };
+    }
     setLastCloudSyncTime(nowIso);
     return {
       success: true,
@@ -2400,6 +2426,10 @@ export async function downloadWorkspaceFromGoogleCloud(options?: {
   docTokens?: Record<string, string>;
   workspaceId?: string;
   error?: string;
+  /** P2-30: true when remote docs existed but did not reassemble into
+   * a complete snapshot — never presented as a valid backup. */
+  isPartial?: boolean;
+  skippedIncompleteCategories?: string[];
 }> {
   const user = getActiveCloudUser();
   if (!user || !verifyWorkspaceOwnership(user)) {
@@ -2514,10 +2544,33 @@ export async function downloadWorkspaceFromGoogleCloud(options?: {
       };
     }
 
-    const { reassembled } = reassembleWorkspaceSnapshot(docsByCategory, {
+    const reassembleResult = reassembleWorkspaceSnapshot(docsByCategory, {
       primaryId,
       maxUpdatedAtIso
     });
+    const { reassembled } = reassembleResult;
+    // P2-30: a partial snapshot (incomplete chunks, deferred records,
+    // or whole baseline categories missing — e.g. relay-only after a
+    // quota-exhausted Firestore read) was presented as a valid backup:
+    // restore/erase-gate trusted it and docTokens acked revisions that
+    // were never applied. Report it honestly as partial instead.
+    const missingCategories = WORKSPACE_CATEGORY_KEYS.filter((k) => !docsByCategory.has(k));
+    const incompleteCategories = Array.from(new Set([
+      ...reassembleResult.skippedIncompleteCategories,
+      ...missingCategories
+    ]));
+    if (incompleteCategories.length > 0 || reassembleResult.deferredIds.length > 0) {
+      return {
+        hasRemoteData: false,
+        backupJsonStr: null,
+        remoteTimestampMs: maxUpdatedAtMs,
+        remoteTimestampIso: maxUpdatedAtIso,
+        summary: null,
+        isPartial: true,
+        skippedIncompleteCategories: incompleteCategories,
+        error: 'النسخة السحابية ناقصة (أجزاء منها مش موجودة) — مش هعرضها كنسخة صالحة. جرّب تاني لما النت/الحد اليومي يسمح.'
+      };
+    }
     reassembled.lernstudioSets = mergeWithBuiltinLernstudioSets(reassembled.lernstudioSets || []);
 
     // Attach downloaded revision tokens and workspaceId inside the snapshot envelope

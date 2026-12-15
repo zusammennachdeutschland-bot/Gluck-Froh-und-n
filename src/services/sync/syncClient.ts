@@ -13,6 +13,7 @@ import {
   SYNC_EXCHANGE_CHUNK_RECORD_THRESHOLD
 } from './deltaBuilder';
 import {
+  createP2pError,
   formatDevicePeerId,
   formatPairingPinId,
   getP2pErrorCode,
@@ -20,8 +21,77 @@ import {
   recordP2pDiagnosticAttempt
 } from './peerNetwork';
 import { isLegacyLanOnlyPeer } from './syncMigration';
+import { generatePeerAuthNonce, verifyPeerAuthProof } from './peerAuth';
 import type { GrammarPageImageChunk } from '../../shared/lernstudioPageImageStore';
 import type { PageImageManifestEntry } from './syncOrchestrator';
+
+/**
+ * P1-3: authenticate the responder BEFORE sending the pairing token
+ * or any data. The deterministic PeerJS id can be held by a squatter
+ * while the real device is offline; only the real paired device can
+ * answer the nonce challenge with an HMAC proof keyed by the shared
+ * pairing token. Fails closed: an old-build responder that does not
+ * know the challenge route is treated as unauthenticated (both
+ * devices must update), never as a reason to send secrets anyway.
+ * On success the connection is bound as authenticated, and the
+ * secret-bearing fetches require that exact connection.
+ */
+export async function authenticateResponder(args: {
+  targetDeviceId: string;
+  myDeviceId: string;
+  pairingToken: string;
+  timeoutMs?: number;
+}): Promise<void> {
+  const { targetDeviceId, myDeviceId, pairingToken } = args;
+  if (!targetDeviceId || !myDeviceId || !pairingToken) {
+    throw createP2pError('UNAUTHORIZED_DEVICE', 'Missing pairing credentials for peer authentication.');
+  }
+  const nonce = generatePeerAuthNonce();
+  let res: any;
+  try {
+    res = await peerNetwork.fetch(
+      targetDeviceId,
+      '/api/sync/auth-challenge',
+      { deviceId: myDeviceId, nonce, header: createProtocolHeader() },
+      args.timeoutMs ?? 8000
+    );
+  } catch (err: any) {
+    // Unsupported-route / unauthorized from an old or foreign holder
+    // of the id: normalize to UNAUTHORIZED so callers never fall back
+    // to sending the token. Genuine offline/timeout stays as-is.
+    const code = getP2pErrorCode(err, 'PEER_OFFLINE');
+    if (code === 'PEER_OFFLINE' && /unsupported/i.test(String(err?.message || ''))) {
+      throw createP2pError(
+        'UNAUTHORIZED_DEVICE',
+        'The other device did not prove its identity (it may need an app update). Nothing was sent.'
+      );
+    }
+    throw err;
+  }
+  const ok =
+    res &&
+    res.ok === true &&
+    String(res.deviceId || '') === targetDeviceId &&
+    (await verifyPeerAuthProof({
+      pairingToken,
+      nonce,
+      responderDeviceId: targetDeviceId,
+      initiatorDeviceId: myDeviceId,
+      proof: res.proof
+    }));
+  if (!ok) {
+    throw createP2pError(
+      'UNAUTHORIZED_DEVICE',
+      'The device answering is not the paired device. Nothing was sent.'
+    );
+  }
+  if (!peerNetwork.markConnectionAuthenticated(targetDeviceId)) {
+    throw createP2pError(
+      'UNAUTHORIZED_DEVICE',
+      'Sync peer connection dropped during authentication. Nothing was sent.'
+    );
+  }
+}
 
 export async function pingPeer(
   targetIdentifier: string,
@@ -39,6 +109,17 @@ export async function pingPeer(
   const startedAt = Date.now();
   const resolvedPeer = peerNetwork.resolveTargetPeerId(targetIdentifier);
   try {
+    // P1-3: a credentialed ping carries the pairing token — prove the
+    // responder first. Anonymous ping (discovery) sends no secret.
+    const credentialed = Boolean(credentials?.deviceId && credentials?.token);
+    if (credentialed) {
+      await authenticateResponder({
+        targetDeviceId: String(targetIdentifier || '').trim(),
+        myDeviceId: credentials!.deviceId,
+        pairingToken: credentials!.token,
+        timeoutMs: 6000
+      });
+    }
     const res = await peerNetwork.fetch(
       targetIdentifier,
       '/api/sync/ping',
@@ -51,7 +132,8 @@ export async function pingPeer(
           ? { deviceId: credentials.deviceId, token: credentials.token }
           : {})
       },
-      6000
+      6000,
+      credentialed ? { requireAuthenticatedConnection: true } : undefined
     );
     const latencyMs = Date.now() - startedAt;
     recordP2pDiagnosticAttempt({
@@ -91,8 +173,17 @@ export async function pingPeer(
 
 /**
  * Initiates WebRTC P2P pairing with a remote Glück device.
- * Prefers deterministic `glueck-dev-${targetDeviceId}` when `targetDeviceId` is known,
- * falling back to ephemeral `glueck-${pin}` ONLY when `targetDeviceId` fails with `PEER_OFFLINE`.
+ *
+ * P1-3: the PIN is sent ONLY to the PIN-derived peer id
+ * (`glueck-pair-<hash(pin)>`), never to the deterministic device id.
+ * Anyone can squat `glueck-dev-<deviceId>` while the real device is
+ * offline and harvest the PIN (then pair with the real device, or
+ * impersonate it here); holding the PIN-derived id already requires
+ * knowing the PIN, so the responder there is authenticated by
+ * construction. The expected-device check below still applies when
+ * the target device is known. A PIN-keyed HMAC challenge was rejected:
+ * a 6-digit PIN proof is offline-brute-forceable and would bypass the
+ * wrong-PIN lockout (see peerAuth.ts).
  */
 export async function pairWithPeer(
   targetDeviceId: string,
@@ -131,17 +222,9 @@ export async function pairWithPeer(
     header: createProtocolHeader()
   };
 
-  const candidates: Array<{ rawTarget: string; label: string }> = [];
-  if (cleanTargetId && cleanTargetId !== cleanPin) {
-    candidates.push({
-      rawTarget: cleanTargetId,
-      label: formatDevicePeerId(cleanTargetId)
-    });
-  }
-  candidates.push({
-    rawTarget: cleanPin,
-    label: formatPairingPinId(cleanPin)
-  });
+  const candidates: Array<{ rawTarget: string; label: string }> = [
+    { rawTarget: cleanPin, label: formatPairingPinId(cleanPin) }
+  ];
 
   const startedAt = Date.now();
   let lastErrorCode: P2pSyncErrorCode = 'PEER_OFFLINE';
@@ -156,10 +239,8 @@ export async function pairWithPeer(
       const latencyMs = Date.now() - startedAt;
 
       // S7-46: when the expected device is known, the responder must BE
-      // that device — a different holder of the PIN/device ID must not be
-      // paired under the expected identity. On the device-ID candidate we
-      // may still fall through to the PIN candidate (and verify again);
-      // a mismatch there is final.
+      // that device — a different holder of the PIN must not be paired
+      // under the expected identity.
       if (
         res && res.ok && res.deviceId && res.authToken &&
         cleanTargetId && cleanTargetId !== cleanPin &&
@@ -281,6 +362,12 @@ export async function sendHeartbeat(
   const startedAt = Date.now();
   const targetPeerId = formatDevicePeerId(peer.deviceId);
   try {
+    await authenticateResponder({
+      targetDeviceId: peer.deviceId,
+      myDeviceId: peerNetwork.myDeviceId || '',
+      pairingToken: peer.pairingToken || '',
+      timeoutMs: 5000
+    });
     await peerNetwork.fetch(
       peer.deviceId,
       '/api/sync/heartbeat',
@@ -289,7 +376,8 @@ export async function sendHeartbeat(
         token: peer.pairingToken,
         header: createProtocolHeader()
       },
-      5000
+      5000,
+      { requireAuthenticatedConnection: true }
     );
     const latencyMs = Date.now() - startedAt;
     recordP2pDiagnosticAttempt({
@@ -351,7 +439,8 @@ async function exchangeSingleDelta(
         token: peer.pairingToken,
         header: createProtocolHeader()
       },
-      25000
+      25000,
+      { requireAuthenticatedConnection: true }
     );
     const latencyMs = Date.now() - startedAt;
     const delta = (res?.delta || res) as SyncDeltaPayload | undefined;
@@ -425,6 +514,30 @@ export async function exchangeDeltas(
   // still fails, the exchange reports failure; the peer keeps the chunks
   // it already applied and the next cycle re-sends the whole delta
   // (merges are idempotent), so nothing is lost or half-applied.
+  // P1-3: prove the responder holds the pairing token before the
+  // first chunk (token + full delta) is sent. One challenge per
+  // exchangeDeltas call; every chunk then requires that exact
+  // authenticated connection, so a mid-exchange reconnect to a
+  // squatter fails closed instead of leaking the next chunk.
+  try {
+    await authenticateResponder({
+      targetDeviceId: peer.deviceId,
+      myDeviceId: outboundDelta?.senderDeviceId || peerNetwork.myDeviceId || '',
+      pairingToken: peer.pairingToken || ''
+    });
+  } catch (err: any) {
+    const latencyMs = Date.now() - startedAt;
+    const errorCode = getP2pErrorCode(err, 'PEER_OFFLINE');
+    recordP2pDiagnosticAttempt({
+      operation: 'exchange',
+      targetPeerId,
+      ok: false,
+      errorCode,
+      message: err?.message,
+      latencyMs
+    });
+    return { ok: false, errorCode, message: err?.message || 'Peer authentication failed.', latencyMs };
+  }
   const totalRecords = countDeltaRecords(outboundDelta);
   const chunks =
     totalRecords > SYNC_EXCHANGE_CHUNK_RECORD_THRESHOLD
@@ -478,6 +591,11 @@ export async function fetchPeerPageImageManifest(
   existingImageIds: string[]
 ): Promise<{ availableImages: PageImageManifestEntry[] } | null> {
   try {
+    await authenticateResponder({
+      targetDeviceId: peer.deviceId,
+      myDeviceId: peerNetwork.myDeviceId || '',
+      pairingToken: peer.pairingToken || ''
+    });
     const res = await peerNetwork.fetch(
       peer.deviceId,
       '/api/sync/page-images/manifest',
@@ -487,7 +605,8 @@ export async function fetchPeerPageImageManifest(
         requestedImageIds,
         existingImageIds
       },
-      12000
+      12000,
+      { requireAuthenticatedConnection: true }
     );
     return res && Array.isArray(res.availableImages) ? res : null;
   } catch {
@@ -502,6 +621,11 @@ export async function fetchPeerPageImageChunk(
   chunkSizeChars?: number
 ): Promise<GrammarPageImageChunk | null> {
   try {
+    await authenticateResponder({
+      targetDeviceId: peer.deviceId,
+      myDeviceId: peerNetwork.myDeviceId || '',
+      pairingToken: peer.pairingToken || ''
+    });
     const res = await peerNetwork.fetch(
       peer.deviceId,
       '/api/sync/page-images/chunk',
@@ -512,7 +636,8 @@ export async function fetchPeerPageImageChunk(
         chunkIndex,
         chunkSizeChars
       },
-      12000
+      12000,
+      { requireAuthenticatedConnection: true }
     );
     return res?.chunk || res || null;
   } catch {

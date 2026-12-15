@@ -37,6 +37,7 @@ import {
   parseVodafoneCashSms,
 } from '../utils/vodafoneCashSmsParser';
 import {
+  normalizeTransferReference,
   parseTransferMessageWithAi,
   type AiGenerateText,
   type AiParsedTransfer,
@@ -301,7 +302,10 @@ export function findExactDueCycle(
  * as the suggested student (the family). Coverage is computed over
  * the family's due cycles (amountDue > 0 only — a cycle with no price
  * is never covered; missing price is 0 and 0 never matches), oldest
- * first, greedily:
+ * first. The oldest-first prefix wins when it is exact; otherwise an
+ * exact subset is searched (bounded DFS, earliest cycles preferred)
+ * so e.g. 500+600+400 with a 1000 transfer still finds 600+400
+ * instead of reporting 'partial' (P2-14):
  * - total == amount and >1 student involved → 'siblings'
  * - total == amount and one student → 'exact'
  * - amount > total of ALL family due cycles → 'overpay' (covers them
@@ -348,15 +352,42 @@ export function findCycleCoverage(
     picked.push(cycle);
     total += Number(cycle.amountDue);
   }
-  if (Math.abs(total - amount) < 0.005) {
-    const studentCount = new Set(picked.map((c) => c.studentId)).size;
-    return { kind: studentCount > 1 ? 'siblings' : 'exact', cycles: picked, total, leftover: 0 };
-  }
-  if (total < amount - 0.005) {
+  const exactResult = (cycles: DuePaymentCycle[], sum: number): CycleCoverage => ({
+    kind: new Set(cycles.map((c) => c.studentId)).size > 1 ? 'siblings' : 'exact',
+    cycles,
+    total: sum,
+    leftover: 0,
+  });
+  if (Math.abs(total - amount) < 0.005) return exactResult(picked, total);
+  const allTotal = due.reduce((sum, c) => sum + Number(c.amountDue), 0);
+  if (allTotal < amount - 0.005) {
     // Every family due cycle is covered and money is left over.
-    return { kind: 'overpay', cycles: picked, total, leftover: amount - total };
+    return { kind: 'overpay', cycles: due, total: allTotal, leftover: amount - allTotal };
   }
-  // total > amount: the transfer does not even cover the first due cycle.
+  // P2-14: exact-subset search (cents, include-earliest-first DFS
+  // with suffix-sum pruning, node-bounded; family cycle lists are
+  // small, and past the bound we keep the old 'partial' answer).
+  const targetCents = Math.round(amount * 100);
+  const cents = due.map((c) => Math.round(Number(c.amountDue) * 100));
+  const suffix: number[] = new Array(due.length + 1).fill(0);
+  for (let i = due.length - 1; i >= 0; i--) suffix[i] = suffix[i + 1] + cents[i];
+  let nodes = 0;
+  const chosen: number[] = [];
+  const search = (idx: number, sumCents: number): boolean => {
+    if (sumCents === targetCents) return chosen.length > 0;
+    if (idx >= due.length || sumCents > targetCents) return false;
+    if (sumCents + suffix[idx] < targetCents) return false;
+    if (++nodes > 100000) return false;
+    chosen.push(idx);
+    if (search(idx + 1, sumCents + cents[idx])) return true;
+    chosen.pop();
+    return search(idx + 1, sumCents);
+  };
+  if (due.length <= 64 && search(0, 0)) {
+    const cycles = chosen.map((i) => due[i]);
+    return exactResult(cycles, cycles.reduce((sum, c) => sum + Number(c.amountDue), 0));
+  }
+  // No exact subset: the transfer does not settle a whole set of cycles.
   return { kind: 'partial', cycles: [], total: 0, leftover: 0 };
 }
 
@@ -396,6 +427,16 @@ export function splitAmountAcrossCycles(
     out.push({ cycle, amountPaid: paid });
     remaining -= paid;
   }
+  // Review 2026-12-15 P1-5: overpay leftover rides on the LAST cycle
+  // — the card promises it stays as an advance, and
+  // the cycle-payment path converts the excess over the cycle due
+  // into advance credit. Dropping it here made the money vanish.
+  if (remaining > 0 && out.length > 0) {
+    out[out.length - 1] = {
+      ...out[out.length - 1],
+      amountPaid: Math.round((out[out.length - 1].amountPaid + remaining) * 100) / 100,
+    };
+  }
   return out;
 }
 
@@ -434,7 +475,7 @@ export async function ingestParsedTransfers(
   const existing = await store.loadDetected();
   const mappings = await store.loadMappings();
   const { kept, purged } = purgeOldDetected(existing, nowMs);
-  const seenRefs = new Set(kept.map((d) => d.reference.toLowerCase()));
+  const seenRefs = new Set(kept.map((d) => normalizeTransferReference(d.reference)));
   let added = 0;
   let duplicates = 0;
   let rejectedZero = 0;
@@ -444,7 +485,7 @@ export async function ingestParsedTransfers(
       rejectedZero += 1;
       continue;
     }
-    const refKey = transfer.reference.toLowerCase();
+    const refKey = normalizeTransferReference(transfer.reference);
     if (seenRefs.has(refKey)) {
       duplicates += 1;
       continue;
@@ -470,7 +511,7 @@ export async function ingestParsedTransfers(
       amount: transfer.amount,
       senderName: transfer.senderName,
       senderNameNormalized: transfer.senderNameNormalized,
-      reference: transfer.reference,
+      reference: refKey,
       transferDateIso: transfer.transferDateIso,
       ...(transfer.accountLast4 ? { accountLast4: transfer.accountLast4 } : {}),
       ...(transfer.senderPhone ? { senderPhone: transfer.senderPhone } : {}),
@@ -566,10 +607,10 @@ export async function markDetectedConfirmed(
   confirmedPaymentId?: string
 ): Promise<void> {
   const list = await store.loadDetected();
-  const refKey = reference.toLowerCase();
+  const refKey = normalizeTransferReference(reference);
   await store.saveDetected(
     list.map((d) =>
-      d.id === refKey
+      normalizeTransferReference(d.id) === refKey || normalizeTransferReference(d.reference) === refKey
         ? { ...d, status: 'confirmed' as const, ...(confirmedPaymentId ? { confirmedPaymentId } : {}) }
         : d
     )
@@ -581,9 +622,13 @@ export async function markDetectedDismissed(
   reference: string
 ): Promise<void> {
   const list = await store.loadDetected();
-  const refKey = reference.toLowerCase();
+  const refKey = normalizeTransferReference(reference);
   await store.saveDetected(
-    list.map((d) => (d.id === refKey ? { ...d, status: 'dismissed' as const } : d))
+    list.map((d) =>
+      normalizeTransferReference(d.id) === refKey || normalizeTransferReference(d.reference) === refKey
+        ? { ...d, status: 'dismissed' as const }
+        : d
+    )
   );
 }
 

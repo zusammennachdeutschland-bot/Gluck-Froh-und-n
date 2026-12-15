@@ -217,7 +217,7 @@ export const LernstudioSortingGame: React.FC<Props> = ({
         <div className="flex items-center gap-3 sm:gap-4">
           {/* Lives */}
           <div className="flex items-center gap-1 bg-slate-900 px-3 py-1.5 rounded-xl border border-slate-800">
-            {[1, 2, 3].map((heart) => (
+            {Array.from({ length: maxLives }, (_, i) => i + 1).map((heart) => (
               <Heart
                 key={heart}
                 className={`w-4 h-4 transition-colors ${

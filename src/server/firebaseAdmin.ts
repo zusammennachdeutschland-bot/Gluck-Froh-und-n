@@ -2589,6 +2589,73 @@ export async function saveAuthoritativeSubmission(
         throw err;
       }
     }
+    // Review 2026-12-15 P2-23: in-progress docs were unlimited — anyone
+    // holding a homework link could mint rotating-id checkpoint docs
+    // (up to ~900 KB each) and burn the Firestore quota. A legitimate
+    // student reuses ONE checkpoint doc per attempt (updates hit the
+    // existing-doc path below), so cap NEW in-progress docs per student
+    // (5: a few devices/attempts) and per assignment (200: a whole
+    // class mid-homework, several times over). Completed submissions
+    // keep their own maxAttempts cap above; transitioning an existing
+    // checkpoint to completed is never blocked here.
+    if (!incomingIsCompleted && !existingSnap.exists) {
+      const MAX_IN_PROGRESS_PER_STUDENT = 5;
+      const MAX_IN_PROGRESS_PER_ASSIGNMENT = 200;
+      const buildInProgressQuery = (filtered: boolean) => {
+        let q: any = db
+          .collection('homework_submissions')
+          .where('ownerUid', '==', assignmentOwnerUid)
+          .where('assignmentId', '==', String(parentAssignment.id).trim());
+        if (filtered) q = q.where('status', '==', 'in_progress');
+        return q.limit(MAX_IN_PROGRESS_PER_ASSIGNMENT + 1);
+      };
+      let inProgressSnap: any;
+      try {
+        inProgressSnap = await t.get(buildInProgressQuery(true));
+      } catch (err: any) {
+        // (ownerUid, assignmentId, status) composite index may still be
+        // building — fall back to the two-field query and count
+        // in-progress docs in memory rather than failing the save.
+        const missingIndex = err?.code === 9 || /index/i.test(String(err?.message || ''));
+        if (!missingIndex) throw err;
+        inProgressSnap = await t.get(buildInProgressQuery(false));
+      }
+      let inProgressTotal = 0;
+      let inProgressForStudent = 0;
+      for (const priorDoc of inProgressSnap?.docs || []) {
+        const prior = decodeSubmissionDocument(priorDoc.data());
+        if (!prior || String(prior.id || priorDoc.id) === subId) continue;
+        const priorCompleted =
+          prior.status === 'completed' || (!prior.status && Boolean(prior.completedAt));
+        if (priorCompleted) continue;
+        inProgressTotal += 1;
+        const priorStudentKey =
+          String(prior.studentId || '').trim() || String(prior.participantId || '').trim();
+        const priorNameKey = String(prior.studentName || '').trim().toLowerCase();
+        const sameStudent =
+          (cleaned.studentId && prior.studentId === cleaned.studentId) ||
+          (cleaned.participantId && prior.participantId === cleaned.participantId) ||
+          (priorStudentKey && priorStudentKey === incomingStudentKey) ||
+          (!priorStudentKey &&
+            !cleaned.studentId &&
+            !cleaned.participantId &&
+            priorNameKey !== '' &&
+            priorNameKey === incomingStudentNameKey);
+        if (sameStudent) inProgressForStudent += 1;
+      }
+      if (
+        inProgressForStudent >= MAX_IN_PROGRESS_PER_STUDENT ||
+        inProgressTotal >= MAX_IN_PROGRESS_PER_ASSIGNMENT
+      ) {
+        const limitErr: any = new Error(
+          'Too many in-progress submissions for this homework. Finish or discard an earlier attempt first.'
+        );
+        limitErr.status = 429;
+        limitErr.code = 'IN_PROGRESS_LIMIT_REACHED';
+        throw limitErr;
+      }
+    }
+
     // S7-29: count completions also when an in-progress checkpoint doc
     // transitions to completed (the normal player path), not only for a
     // brand-new completed doc.

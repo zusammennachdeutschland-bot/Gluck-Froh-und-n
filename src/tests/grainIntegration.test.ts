@@ -2964,8 +2964,10 @@ async function runGrainIntegrationTests() {
       'utf8'
     );
     assert.ok(
-      pickerSrc.includes("if (selectedLesson.status === 'cancelled') return;"),
-      'GrainTitlePicker bails out immediately for cancelled lessons'
+      pickerSrc.includes("const isCancelledLesson = selectedLesson.status === 'cancelled';") &&
+        pickerSrc.includes('if (isCancelledLesson) {') &&
+        pickerSrc.includes('}, [selectedLesson.id, isCancelledLesson]);'),
+      'GrainTitlePicker bails out for cancelled lessons and re-runs on un-cancel (P3-50)'
     );
   }
 

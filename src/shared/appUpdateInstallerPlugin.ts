@@ -247,9 +247,11 @@ export type UpdateConnectionType = 'wifi' | 'cellular' | 'ethernet' | 'other' | 
  * API is available in the Android WebView.
  *
  * 'unknown' means "cannot tell" (API absent, or type missing / 'none' /
- * 'unknown') — the caller must NOT block on unknown, so an undetectable
- * connection never strands the user without updates; the download itself
- * still fails loudly with the no-internet message when truly offline.
+ * 'unknown'). P3-43 (2026-12-15): Wi-Fi-only must block anything that is
+ * not positively Wi-Fi/ethernet — 'other'/'unknown' (VPN, tethering,
+ * native plugin reporting unknown while connected) bypassed the gate
+ * and burned mobile data. The escape hatch is the visible Wi-Fi-only
+ * toggle / one-time override, not a silent bypass.
  * `nav` is injectable so tests can pass a fake navigator.
  */
 export function getUpdateConnectionType(
@@ -268,12 +270,11 @@ export function getUpdateConnectionType(
 }
 
 /**
- * True only when Wi-Fi-only is on AND the device is positively on mobile
- * data. Unknown/other/ethernet connections never wait — only a confirmed
- * cellular connection defers the download.
+ * True when Wi-Fi-only is on AND the connection is not positively
+ * Wi-Fi or ethernet (P3-43: cellular, other and unknown all wait).
  */
 export function shouldWaitForWifi(wifiOnly: boolean, connectionType: UpdateConnectionType): boolean {
-  return wifiOnly === true && connectionType === 'cellular';
+  return wifiOnly === true && connectionType !== 'wifi' && connectionType !== 'ethernet';
 }
 
 /**
@@ -312,15 +313,29 @@ export async function onWifiConnected(cb: () => void): Promise<void> {
   if (wifiWaitListenerRegistered) return;
   wifiWaitListenerRegistered = true;
   try {
+    const fire = () => {
+      wifiWaitListenerRegistered = false;
+      const pending = wifiWaitCallback;
+      wifiWaitCallback = null;
+      pending?.();
+    };
     const handle = await Network.addListener('networkStatusChange', (status) => {
-      if (status.connected && status.connectionType === 'wifi') {
-        wifiWaitListenerRegistered = false;
+      if (status.connected && (status.connectionType === 'wifi' || String(status.connectionType) === 'ethernet')) {
         void handle.remove();
-        const pending = wifiWaitCallback;
-        wifiWaitCallback = null;
-        pending?.();
+        fire();
       }
     });
+    // P3-43 missed transition: Wi-Fi may have connected between the
+    // caller's gate check and this listener registration — no further
+    // networkStatusChange would ever fire, stranding the download in
+    // wifi-wait forever. Re-read the current status once registered.
+    try {
+      const status = await Network.getStatus();
+      if (status.connected && (status.connectionType === 'wifi' || String(status.connectionType) === 'ethernet')) {
+        void handle.remove();
+        fire();
+      }
+    } catch { /* status unreadable: the listener still covers transitions */ }
   } catch {
     wifiWaitListenerRegistered = false;
     /* plugin missing: next manual/boot check retries */

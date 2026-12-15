@@ -306,14 +306,39 @@ export const calculateStudentDueBannerTotals = (
     if (!coveredLessonsByStudent.has(studentId)) coveredLessonsByStudent.set(studentId, new Set());
     ids.forEach(id => coveredLessonsByStudent.get(studentId)!.add(id));
   };
-  for (const cycle of safeCycles) {
-    coverLessons(cycle.studentId, (cycle.lessonIds || []).filter(id => id && !id.startsWith('virtual_')));
-  }
   for (const p of safePayments) {
     if (!p || p.deleted) continue;
     if (p.status === 'paid' || p.status === 'exempted' || p.paymentType === 'exemption') {
       coverLessons(p.studentId, realIdsOf(p));
     }
+  }
+  // P2-18 (review 2026-12-15): prorate per-student lesson-ID overlap
+  // sequentially — a cycle/record contributes only the share of its
+  // amount for lessons not already counted for that student (paid
+  // coverage first, then earlier cycles/records). Fully overlapping
+  // contributes 0. No real lesson IDs = count in full.
+  const proratedShare = (studentId: string | undefined, ids: string[], amount: number): number => {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0 || !studentId) return amount;
+    const covered = coveredLessonsByStudent.get(studentId);
+    const fresh = covered ? unique.filter(id => !covered.has(id)) : unique;
+    coverLessons(studentId, fresh);
+    return Math.round((amount * fresh.length / unique.length) * 100) / 100;
+  };
+  const studentIdByRecordIdEarly = new Map<string, string>();
+  for (const p of safePayments) {
+    if (p?.id && p.studentId) studentIdByRecordIdEarly.set(p.id, p.studentId);
+  }
+  let cycleTotal = 0;
+  for (const cycle of safeCycles) {
+    const sid = cycle.studentId
+      || (cycle.existingPaymentRecordId ? studentIdByRecordIdEarly.get(cycle.existingPaymentRecordId) : undefined)
+      || studentIdByRecordIdEarly.get(cycle.id);
+    cycleTotal += proratedShare(
+      sid,
+      (cycle.lessonIds || []).filter(id => id && !id.startsWith('virtual_')),
+      Math.max(0, Number(cycle.amountDue) || 0)
+    );
   }
 
   const standalonePendingList = safePayments.filter(p => {
@@ -337,26 +362,22 @@ export const calculateStudentDueBannerTotals = (
     return net > 0;
   });
 
-  // Duplicate pending records for the same lessons: only the first
-  // counted record's lessons stay covered for the rest. (The filter
-  // above already ran, so re-check sequentially here.)
-  const dedupedStandalonePendingList = standalonePendingList.filter(p => {
-    const realIds = realIdsOf(p);
-    const covered = p.studentId ? coveredLessonsByStudent.get(p.studentId) : undefined;
-    if (realIds.length > 0 && covered && realIds.every(id => covered.has(id))) return false;
-    coverLessons(p.studentId, realIds);
-    return true;
-  });
-
-  const cycleTotal = safeCycles.reduce((sum, c) => sum + (Number(c.amountDue) || 0), 0);
-  const pendingTotal = dedupedStandalonePendingList.reduce((sum, p) => {
+  // Duplicate/partially-overlapping pending records: each contributes
+  // only its fresh-lesson share (P2-18); a share rounding to 0 does
+  // not count the student either.
+  const dedupedStandalonePendingList: PaymentRecord[] = [];
+  let pendingTotal = 0;
+  for (const p of standalonePendingList) {
     const legacyRec = p as PaymentRecord & { amount?: number; paidAmount?: number };
     const due = Number(legacyRec.amountDue ?? legacyRec.amount ?? 0) || 0;
     const paid = Number(legacyRec.amountPaid ?? legacyRec.paidAmount ?? 0) || 0;
     const discount = Number(legacyRec.discountAmount ?? 0) || 0;
     const computed = Math.max(0, Math.round((due - paid - discount) * 100) / 100);
-    return sum + computed;
-  }, 0);
+    const share = proratedShare(p.studentId, realIdsOf(p), computed);
+    if (share <= 0) continue;
+    dedupedStandalonePendingList.push(p);
+    pendingTotal += share;
+  }
 
   // Review 2026-12-14 (#28): the banner counts STUDENTS, not cycles.
   // One student with two due cycles (or a cycle plus a standalone

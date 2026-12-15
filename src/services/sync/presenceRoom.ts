@@ -45,11 +45,18 @@ const FORBIDDEN_PRESENCE_KEYS = new Set([
 // but a pinned key stops an attacker from wearing a known device's identity.
 const PRESENCE_DEVICE_KEY_STORAGE_KEY = 'glueck_presence_device_key_v1';
 const PRESENCE_PINNED_KEYS_STORAGE_KEY = 'glueck_presence_pinned_keys_v1';
+const PRESENCE_PIN_SEEN_STORAGE_KEY = 'glueck_presence_pin_seen_v1';
+/** P2-33: a pin whose key has not been seen for this long no longer
+ * blocks a different validly-signed key forever (first-announcer
+ * poisoning / device reinstall with a fresh key). Recovery sooner:
+ * unpairing the device unpins it immediately. */
+export const PRESENCE_PIN_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 const PRESENCE_SIGNATURE_MAX_AGE_MS = 120_000;
 const PRESENCE_ANNOUNCE_SIGN_DOMAIN = 'glueck-presence-announce-v1';
 
 let cachedSigningKeyPair: CryptoKeyPair | null = null;
 const pinnedKeysMemoryFallback = new Map<string, string>();
+const pinSeenMemoryFallback = new Map<string, number>();
 
 function getPresenceSubtle(): SubtleCrypto | null {
   try {
@@ -212,6 +219,51 @@ function pinPresenceKey(deviceId: string, pub: string): void {
     next[deviceId] = pub;
     writePresenceStoredString(PRESENCE_PINNED_KEYS_STORAGE_KEY, JSON.stringify(next));
   } catch {}
+  touchPinSeen(deviceId);
+}
+
+function touchPinSeen(deviceId: string): void {
+  const now = Date.now();
+  pinSeenMemoryFallback.set(deviceId, now);
+  try {
+    const raw = readPresenceStoredString(PRESENCE_PIN_SEEN_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    const next = parsed && typeof parsed === 'object' ? parsed : {};
+    next[deviceId] = now;
+    writePresenceStoredString(PRESENCE_PIN_SEEN_STORAGE_KEY, JSON.stringify(next));
+  } catch {}
+}
+
+function getPinLastSeen(deviceId: string): number | null {
+  try {
+    const raw = readPresenceStoredString(PRESENCE_PIN_SEEN_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed[deviceId] === 'number') return parsed[deviceId];
+    }
+  } catch {}
+  return pinSeenMemoryFallback.get(deviceId) ?? null;
+}
+
+/** P2-33: forget a device's pinned presence key (unpair / re-pair).
+ * The next signed announce for that deviceId pins fresh (TOFU again),
+ * so a poisoned or rotated key is recoverable by unpairing. */
+export function unpinPresenceKey(deviceId: string): void {
+  const id = String(deviceId || '').trim();
+  if (!id) return;
+  pinnedKeysMemoryFallback.delete(id);
+  pinSeenMemoryFallback.delete(id);
+  for (const key of [PRESENCE_PINNED_KEYS_STORAGE_KEY, PRESENCE_PIN_SEEN_STORAGE_KEY]) {
+    try {
+      const raw = readPresenceStoredString(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && id in parsed) {
+        delete parsed[id];
+        writePresenceStoredString(key, JSON.stringify(parsed));
+      }
+    } catch {}
+  }
 }
 
 /**
@@ -234,7 +286,22 @@ async function verifyPresenceAnnounce(msg: any, device: any): Promise<boolean> {
     return pinned ? false : true;
   }
   if (Math.abs(Date.now() - ts) > PRESENCE_SIGNATURE_MAX_AGE_MS) return false;
-  if (pinned && pinned !== pub) return false;
+  // P2-33: different key than pinned — rejected while the pinned key
+  // is alive. If the pinned key has been unseen past the stale window
+  // (poisoned first-announce, or the real device reinstalled), a
+  // validly-signed announce under the new key re-pins below instead
+  // of being rejected forever. Legacy pins have no seen record: the
+  // first conflict starts the clock.
+  let repinStale = false;
+  if (pinned && pinned !== pub) {
+    const lastSeen = getPinLastSeen(deviceId);
+    if (lastSeen === null) {
+      touchPinSeen(deviceId);
+      return false;
+    }
+    if (Date.now() - lastSeen <= PRESENCE_PIN_STALE_MS) return false;
+    repinStale = true;
+  }
   const subtle = getPresenceSubtle();
   if (!subtle) return pinned ? false : true;
   try {
@@ -256,7 +323,8 @@ async function verifyPresenceAnnounce(msg: any, device: any): Promise<boolean> {
       new TextEncoder().encode(buildPresenceAnnounceCanonical(canonicalDevice, ts))
     );
     if (!ok) return false;
-    if (!pinned) pinPresenceKey(deviceId, pub);
+    if (!pinned || repinStale) pinPresenceKey(deviceId, pub);
+    else touchPinSeen(deviceId);
     return true;
   } catch {
     return false;
@@ -267,7 +335,9 @@ async function verifyPresenceAnnounce(msg: any, device: any): Promise<boolean> {
 export function __resetPresenceSigningForTests(): void {
   cachedSigningKeyPair = null;
   pinnedKeysMemoryFallback.clear();
+  pinSeenMemoryFallback.clear();
   removePresenceStoredString(PRESENCE_PINNED_KEYS_STORAGE_KEY);
+  removePresenceStoredString(PRESENCE_PIN_SEEN_STORAGE_KEY);
   removePresenceStoredString(PRESENCE_DEVICE_KEY_STORAGE_KEY);
 }
 

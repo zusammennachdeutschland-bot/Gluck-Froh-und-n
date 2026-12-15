@@ -433,7 +433,10 @@ export function removeGrainRecordingFromLocalLibrary(recordingId: string): Grain
  * recording the teacher thought he removed. Returns a Partial<Lesson>
  * clearing ONLY the slot (part 1 or part 2) whose Grain id — or, when
  * the lesson carries no id, whose URL — matches; the other slot is
- * untouched. Returns null when the lesson does not reference the
+ * untouched. P3-49 (2026-12-15): when the SAME recording sits in BOTH
+ * slots, both are cleared — clearing only part 1 left part 2 (and the
+ * portal) still showing the removed recording. Returns null when the
+ * lesson does not reference the
  * recording. Same patch shape the auto-matcher uses (lesson-level AND
  * report-level links + grainMeta, one object for both).
  */
@@ -455,7 +458,6 @@ export function buildGrainRecordingUnlinkPatch(
     (cleanId !== '' && meta?.recordingIdPart2 === cleanId) ||
     (cleanUrl !== '' && (meta?.recordingUrlPart2 === cleanUrl || (url2 !== '' && url2 === cleanUrl)));
   if (!isPart1 && !isPart2) return null;
-  const slot: 'recordingLink' | 'recordingLink2' = isPart1 ? 'recordingLink' : 'recordingLink2';
   const clearedMeta: GrainLessonMetadata = {
     ...(meta || {
       source: 'grain',
@@ -468,39 +470,47 @@ export function buildGrainRecordingUnlinkPatch(
       durationMinutes: 0,
       recordingUrl: ''
     }),
-    ...(slot === 'recordingLink'
+    ...(isPart1
       ? {
           recordingId: '',
           recordingTitle: '',
           startTimestamp: '',
           endTimestamp: '',
           durationMinutes: 0,
-          recordingUrl: '',
-          workflowStatuses: (meta?.workflowStatuses || []).filter((s) => s !== 'part1_detected')
+          recordingUrl: ''
         }
-      : {
+      : {}),
+    ...(isPart2
+      ? {
           recordingIdPart2: '',
           recordingTitlePart2: '',
           startTimestampPart2: '',
           endTimestampPart2: '',
           durationMinutesPart2: 0,
-          recordingUrlPart2: '',
-          workflowStatuses: (meta?.workflowStatuses || []).filter((s) => s !== 'part2_detected')
-        }),
+          recordingUrlPart2: ''
+        }
+      : {}),
+    workflowStatuses: (meta?.workflowStatuses || []).filter(
+      (s) => !(isPart1 && s === 'part1_detected') && !(isPart2 && s === 'part2_detected')
+    ),
     lastSyncedAt: new Date().toISOString()
   };
   // Never write `undefined` into a patch (Firestore rejects undefined
   // values): drop the slot's classification key instead of nulling it.
-  if (slot === 'recordingLink') delete clearedMeta.shareAccessClassification;
-  else delete clearedMeta.shareAccessClassificationPart2;
+  if (isPart1) delete clearedMeta.shareAccessClassification;
+  if (isPart2) delete clearedMeta.shareAccessClassificationPart2;
+  const clearedLinks = {
+    ...(isPart1 ? { recordingLink: '' } : {}),
+    ...(isPart2 ? { recordingLink2: '' } : {})
+  };
   const patch: Partial<Lesson> = {
-    ...(slot === 'recordingLink' ? { recordingLink: '' } : { recordingLink2: '' }),
+    ...clearedLinks,
     grainMeta: clearedMeta,
     ...(lesson.report
       ? {
           report: {
             ...lesson.report,
-            ...(slot === 'recordingLink' ? { recordingLink: '' } : { recordingLink2: '' }),
+            ...clearedLinks,
             grainMeta: clearedMeta
           }
         }
@@ -660,10 +670,14 @@ export function saveDiscoveredGrainRecordings(recordings: GrainDiscoveredRecordi
     }
     // Free the heavy evictable mirrors (safe in IndexedDB) once,
     // mirroring storageService's quota eviction, then retry slimming.
+    // P2-35 (2026-12-15): dl_lernstudio_sets is NOT evictable here —
+    // this path cannot confirm an IndexedDB copy exists, and the
+    // homework URL fallback reads the sets mirror; deleting it under
+    // Grain quota pressure broke that fallback. The slimming /
+    // last-resort trimming below frees the space instead.
     for (const evictKey of [
       'dl_auto_backup_history_snapshots',
       'dl_local_backup_data',
-      'dl_lernstudio_sets',
       'dl_web_scheduled_notifications'
     ]) {
       try {

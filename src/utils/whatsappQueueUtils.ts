@@ -615,7 +615,31 @@ export function getSavedQueueProgress(queueKey: string): QueueProgressState {
   try {
     const raw = localStorage.getItem(`gluck_queue_${queueKey}`);
     if (raw) {
-      return JSON.parse(raw);
+      // P3-47 (2026-12-15): validate the shape — a corrupt/legacy value
+      // (sentStudentIds as a string/object/null, timestamps as a
+      // string) crashed the dispatch queue on .forEach/.includes.
+      // Keep only well-typed entries; anything else reads as empty.
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { sentStudentIds: [], skippedStudentIds: [], timestamps: {} };
+      }
+      const rec = parsed as Record<string, unknown>;
+      const stringIds = (v: unknown): string[] =>
+        Array.isArray(v) ? v.filter((id): id is string => typeof id === 'string') : [];
+      const timestamps: Record<string, string> = {};
+      if (rec.timestamps && typeof rec.timestamps === 'object' && !Array.isArray(rec.timestamps)) {
+        for (const [id, time] of Object.entries(rec.timestamps as Record<string, unknown>)) {
+          if (typeof time === 'string') timestamps[id] = time;
+        }
+      }
+      return {
+        sentStudentIds: stringIds(rec.sentStudentIds),
+        skippedStudentIds: stringIds(rec.skippedStudentIds),
+        timestamps,
+        ...(typeof rec.lastActiveStudentId === 'string'
+          ? { lastActiveStudentId: rec.lastActiveStudentId }
+          : {})
+      };
     }
   } catch {}
   return { sentStudentIds: [], skippedStudentIds: [], timestamps: {} };
@@ -1017,14 +1041,19 @@ export function mergeDispatchedSentState(
 
     if (key.startsWith('gluck_queue_')) {
       // QueueProgressState — union the sent/skipped lists, merge timestamps.
+      // P3-47: non-array lists / non-record timestamps in a backup value
+      // must not throw on spread (or spread a string into char ids).
+      const idList = (v: unknown): string[] =>
+        Array.isArray(v) ? v.filter((id): id is string => typeof id === 'string') : [];
+      const tsRecord = (v: unknown): JsonRecord => (isPlainRecord(v) ? v : {});
       const sent = new Set<string>([
-        ...((currentValue as JsonRecord).sentStudentIds || []),
-        ...((incomingValue as JsonRecord).sentStudentIds || [])
-      ].filter((id: unknown) => typeof id === 'string'));
+        ...idList((currentValue as JsonRecord).sentStudentIds),
+        ...idList((incomingValue as JsonRecord).sentStudentIds)
+      ]);
       const skipped = new Set<string>([
-        ...((currentValue as JsonRecord).skippedStudentIds || []),
-        ...((incomingValue as JsonRecord).skippedStudentIds || [])
-      ].filter((id: unknown) => typeof id === 'string'));
+        ...idList((currentValue as JsonRecord).skippedStudentIds),
+        ...idList((incomingValue as JsonRecord).skippedStudentIds)
+      ]);
       for (const id of sent) skipped.delete(id);
       merged[key] = JSON.stringify({
         ...(currentValue as JsonRecord),
@@ -1032,8 +1061,8 @@ export function mergeDispatchedSentState(
         sentStudentIds: Array.from(sent),
         skippedStudentIds: Array.from(skipped),
         timestamps: {
-          ...((currentValue as JsonRecord).timestamps || {}),
-          ...((incomingValue as JsonRecord).timestamps || {})
+          ...tsRecord((currentValue as JsonRecord).timestamps),
+          ...tsRecord((incomingValue as JsonRecord).timestamps)
         }
       });
       continue;

@@ -13,7 +13,8 @@ import {
   loadDiscoveredGrainRecordings,
   syncGrainRecordingsIncrementally,
   generateEducationalDraftForRecording,
-  isDraftSummaryReady
+  isDraftSummaryReady,
+  isPlaceholderGrainRecordingUrl
 } from '../services/grainService';
 import type { LectureStudentEvaluation } from '../services/grainSummaryComposer';
 import {
@@ -88,6 +89,38 @@ export function findPairedGrainRecording(
             !matched.detectedPartSlot ||
             r.detectedPartSlot !== matched.detectedPartSlot)))
   );
+}
+
+/**
+ * P2-34 (2026-12-15): the real part-1 / part-2 URLs for a matched
+ * recording. Sources, in order: the sync's lesson patch, the matched
+ * recording itself (by its detected slot), its paired recording (the
+ * other slot), and the lesson's own grainMeta part-2 URL. Placeholder
+ * URLs never count. Before this, a matched part 1 carrying only a
+ * pairedRecordingId suppressed the part-2 retries while link 2 stayed
+ * empty — parents got part 1 only. Pure/testable.
+ */
+export function resolveGrainPartLinkUrls(input: {
+  matched: Pick<GrainDiscoveredRecording, 'recordingUrl' | 'detectedPartSlot'>;
+  paired?: Pick<GrainDiscoveredRecording, 'recordingUrl' | 'detectedPartSlot'> | null;
+  patch?: Partial<Lesson>;
+  grainMetaPart2Url?: string;
+}): { part1Url?: string; part2Url?: string } {
+  const clean = (u?: string): string | undefined => {
+    const t = (u || '').trim();
+    return t && !isPlaceholderGrainRecordingUrl(t) ? t : undefined;
+  };
+  const { matched, paired, patch } = input;
+  const part1Url =
+    clean(patch?.recordingLink) ||
+    (matched.detectedPartSlot !== 'part2' ? clean(matched.recordingUrl) : undefined) ||
+    (paired && paired.detectedPartSlot !== 'part2' ? clean(paired.recordingUrl) : undefined);
+  const part2Url =
+    clean(patch?.recordingLink2) ||
+    (matched.detectedPartSlot === 'part2' ? clean(matched.recordingUrl) : undefined) ||
+    (paired && paired.detectedPartSlot !== 'part1' ? clean(paired.recordingUrl) : undefined) ||
+    clean(input.grainMetaPart2Url);
+  return { part1Url, part2Url };
 }
 
 interface GrainTitlePickerProps {
@@ -223,9 +256,16 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   // live refresh: when Grain has no recording yet, re-check every 2 minutes
   // until one appears, then fill the recording link and the title options
   // automatically.
+  // P3-50 (2026-12-15): depend on the cancelled flag, not just the id —
+  // un-cancelling the lesson in place (same id, report still open) must
+  // re-run the fetch instead of leaving the picker stuck on 'loading'.
+  const isCancelledLesson = selectedLesson.status === 'cancelled';
   useEffect(() => {
     // Cancelled lessons never happened: never search Grain for a recording.
-    if (selectedLesson.status === 'cancelled') return;
+    if (isCancelledLesson) {
+      ranForLessonRef.current = null;
+      return;
+    }
     if (ranForLessonRef.current === selectedLesson.id) return;
     ranForLessonRef.current = selectedLesson.id;
     retryCountRef.current = 0;
@@ -243,22 +283,26 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
     // pairs), otherwise from the matched recording itself.
     const fillRecordingLink = (
       rec: GrainDiscoveredRecording,
-      patch?: Partial<Lesson>
-    ): boolean => {
+      patch?: Partial<Lesson>,
+      paired?: GrainDiscoveredRecording | null
+    ): { part2Url?: string } => {
       const cur = currentLinksRef.current;
-      const part1Url =
-        patch?.recordingLink || (rec.detectedPartSlot !== 'part2' ? rec.recordingUrl : undefined);
-      const part2Url =
-        patch?.recordingLink2 || (rec.detectedPartSlot === 'part2' ? rec.recordingUrl : undefined);
+      const { part1Url, part2Url } = resolveGrainPartLinkUrls({
+        matched: rec,
+        paired,
+        patch,
+        grainMetaPart2Url: selectedLesson.grainMeta?.recordingUrlPart2
+      });
       const links: { recordingLink?: string; recordingLink2?: string } = {};
-      if (part1Url && !(cur.link || '').trim()) links.recordingLink = part1Url.trim();
-      if (part2Url && !(cur.link2 || '').trim()) links.recordingLink2 = part2Url.trim();
-      if (Object.keys(links).length === 0) return false;
-      onRecordingLinkFound?.(links);
-      // Persist on the lesson too (idempotent with what the sync already
-      // applied via lessonPatches).
-      onUpdateLesson?.(selectedLesson.id, links);
-      return true;
+      if (part1Url && !(cur.link || '').trim()) links.recordingLink = part1Url;
+      if (part2Url && !(cur.link2 || '').trim()) links.recordingLink2 = part2Url;
+      if (Object.keys(links).length > 0) {
+        onRecordingLinkFound?.(links);
+        // Persist on the lesson too (idempotent with what the sync already
+        // applied via lessonPatches).
+        onUpdateLesson?.(selectedLesson.id, links);
+      }
+      return { part2Url };
     };
 
     type AttemptOutcome = 'found' | 'not-found' | 'draft-not-ready' | 'sync-error' | 'part2-pending' | 'error';
@@ -330,23 +374,24 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         if (!matched) {
           return 'not-found';
         }
+        const paired = findPairedGrainRecording(recs, matched, selectedLesson);
         // Fill the recording link now, before draft generation — so the link
         // lands in the report even if generating the draft fails.
-        fillRecordingLink(matched, result.lessonPatches?.[selectedLesson.id]);
+        const { part2Url } = fillRecordingLink(
+          matched,
+          result.lessonPatches?.[selectedLesson.id],
+          paired
+        );
         // Part 2 may land minutes after Part 1: if this is a long lesson
         // and no Part 2 link is known yet, keep re-checking (bounded)
-        // instead of stopping at the first recognition.
-        const part2Known = Boolean(
-          result.lessonPatches?.[selectedLesson.id]?.recordingLink2 ||
-            currentLinksRef.current.link2?.trim() ||
-            selectedLesson.recordingLink2 ||
-            selectedLesson.grainMeta?.recordingUrlPart2 ||
-            matched.pairedRecordingId ||
-            matched.detectedPartSlot === 'part2'
-        );
+        // instead of stopping at the first recognition. P2-34: "known"
+        // means an actual URL in the field (typed, or just filled from
+        // the patch / matched / paired recording) — a bare
+        // pairedRecordingId or detected slot suppressed retries while
+        // link 2 stayed empty and parents got part 1 only.
+        const part2Known = Boolean(currentLinksRef.current.link2?.trim() || part2Url);
         const part2Pending =
           !part2Known && (selectedLesson.durationMinutes || 0) > 45;
-        const paired = findPairedGrainRecording(recs, matched, selectedLesson);
         const res = await generateEducationalDraftForRecording(matched, {
           lesson: selectedLesson,
           students,
@@ -450,7 +495,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedLesson.id]);
+  }, [selectedLesson.id, isCancelledLesson]);
 
   // German title picker (Abdo 2026-12-11 17:02 EET; multi-select
   // 2026-12-12): tapping title options toggles them; the selected

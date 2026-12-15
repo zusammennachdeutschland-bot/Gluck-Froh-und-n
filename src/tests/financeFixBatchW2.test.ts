@@ -251,7 +251,7 @@ check('wiring H10: cycle income is reconciled to ONE transaction at the record t
 });
 
 check('wiring M26/R1-20: new record status is derived from its amounts', () => {
-  assert.ok(appContext.includes("const newStatus: PaymentStatus = newRemaining === 0 ? 'paid' : (data.amountPaid > 0 ? 'partial' : 'pending')"), 'derived new-record status');
+  assert.ok(appContext.includes("const newStatus: PaymentStatus = newRemaining === 0 ? 'paid' : (cappedPaid > 0 ? 'partial' : 'pending')"), 'derived new-record status (P1-5: capped at net due, excess is advance)');
 });
 
 check('wiring R1-12: paidDate is preserved on re-save', () => {

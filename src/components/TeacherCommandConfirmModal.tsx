@@ -23,7 +23,7 @@ import {
   type TeacherCommandContext,
   type TeacherCommandDoc,
 } from '../shared/teacherCommands';
-import { getDuePaymentReminders } from '../utils/paymentUtils';
+import { getDuePaymentRemindersUi } from '../utils/moneyUi20261215';
 import { listLocalParentPortalTokens } from '../shared/parentPortalService';
 
 export interface TeacherCommandConfirmModalProps {
@@ -174,7 +174,7 @@ function oldestDueCycle(ctx: ModalCtx, studentId: unknown) {
     return undefined;
   }
   try {
-    const due = getDuePaymentReminders(ctx.students, ctx.groups, ctx.lessons, ctx.payments).filter(
+    const due = getDuePaymentRemindersUi(ctx.students, ctx.groups, ctx.lessons, ctx.payments).filter(
       (c) => c.studentId === studentId,
     );
     return due[0];

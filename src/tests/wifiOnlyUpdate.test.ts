@@ -5,8 +5,8 @@
  * - WU-01: getUpdateConnectionType maps navigator.connection.type
  *   (wifi/cellular/ethernet/unknown/absent) — effectiveType is NOT used,
  *   it cannot tell Wi-Fi from mobile data.
- * - WU-02: shouldWaitForWifi — waits only when Wi-Fi-only is ON *and* the
- *   connection is positively cellular; unknown/other/ethernet never wait.
+ * - WU-02: shouldWaitForWifi — P3-43: waits when Wi-Fi-only is ON and the
+ *   connection is not positively wifi/ethernet (cellular/other/unknown).
  * - WU-03: the Wi-Fi-only setting persists in localStorage (dl_update_wifi_only)
  *   and DEFAULTS ON — only an explicit stored 'false' turns it off.
  * - WU-04: getUnresolvedIceFailure — the newest failed diagnostic attempt
@@ -93,8 +93,8 @@ assert.equal(getUpdateConnectionType(), 'unknown');
 assert.equal(shouldWaitForWifi(true, 'cellular'), true);
 assert.equal(shouldWaitForWifi(true, 'wifi'), false);
 assert.equal(shouldWaitForWifi(true, 'ethernet'), false);
-assert.equal(shouldWaitForWifi(true, 'other'), false);
-assert.equal(shouldWaitForWifi(true, 'unknown'), false);
+assert.equal(shouldWaitForWifi(true, 'other'), true, 'P3-43: other waits');
+assert.equal(shouldWaitForWifi(true, 'unknown'), true, 'P3-43: unknown waits');
 assert.equal(shouldWaitForWifi(false, 'cellular'), false);
 assert.equal(shouldWaitForWifi(false, 'wifi'), false);
 

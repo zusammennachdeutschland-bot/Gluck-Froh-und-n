@@ -103,6 +103,7 @@ import {
   resolveFallbackAttemptLimits
 } from '../shared/homeworkStorageSync';
 import { inAppConfirm } from '../shared/inAppDialog';
+import { storage } from '../services/storageService';
 import {
   shouldSendProgressCheckpoint,
   sendExitProgressCheckpointKeepalive
@@ -670,12 +671,16 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
           let foundSet: any = setId ? resolveUrlFallbackSet(setId, DEFAULT_LERNSTUDIO_SETS, []) : null;
           if (!foundSet && setId) {
             try {
-              const rawSets = localStorage.getItem('dl_lernstudio_sets');
-              if (rawSets) {
-                const parsedSets = JSON.parse(rawSets);
-                if (Array.isArray(parsedSets)) {
-                  foundSet = resolveUrlFallbackSet(setId, [], parsedSets);
-                }
+              // P2-35 (2026-12-15): read through storage (IndexedDB
+              // primary + localStorage mirror), not the mirror alone —
+              // quota eviction may legitimately delete the mirror when
+              // a primary copy is confirmed, which used to break this
+              // fallback even though the sets still existed.
+              const storedSets = await storage.getItem('dl_lernstudio_sets');
+              const parsedSets =
+                typeof storedSets === 'string' ? JSON.parse(storedSets) : storedSets;
+              if (Array.isArray(parsedSets)) {
+                foundSet = resolveUrlFallbackSet(setId, [], parsedSets);
               }
             } catch {
               // Ignore local parse errors

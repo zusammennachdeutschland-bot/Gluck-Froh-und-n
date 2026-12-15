@@ -36,7 +36,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { collection, doc, getDoc, onSnapshot, orderBy, query, updateDoc, where } from 'firebase/firestore';
+import { collection, doc, getDocFromServer, onSnapshot, orderBy, query, updateDoc, where } from 'firebase/firestore';
 import { auth, db } from '../shared/firebaseCloudSync';
 import {
   TEACHER_COMMANDS_COLLECTION,
@@ -115,7 +115,12 @@ export function createFirestoreTeacherCommandStore(uid: string): TeacherCommandS
       await updateDoc(doc(db, TEACHER_COMMANDS_COLLECTION, id), { status, result: truncateTeacherCommandResult(result) });
     },
     async getCommand(id) {
-      const snap = await getDoc(doc(db, TEACHER_COMMANDS_COLLECTION, id));
+      // P2-32: server-only re-read. Default getDoc may serve the
+      // persistent cache (offline/stale), showing 'pending' for a
+      // command another device already applied — double execution.
+      // Offline this throws, and approve() already skips execution
+      // when the re-read fails instead of executing blind.
+      const snap = await getDocFromServer(doc(db, TEACHER_COMMANDS_COLLECTION, id));
       if (!snap.exists()) return null;
       return { id: snap.id, ...(snap.data() as Omit<TeacherCommandDoc, 'id'>) };
     },

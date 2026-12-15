@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { computePeerAuthProof } from '../services/sync/peerAuth';
 
 (globalThis as any).__TEST_ENV__ = true;
 
@@ -392,7 +393,11 @@ async function runTests() {
       });
     });
 
-    // Case A: Known targetDeviceId + PIN -> connects to glueck-dev-remote_pc_99 FIRST without falling back to PIN
+    // P1-3: the PIN is sent ONLY to the PIN-derived peer id. The
+    // deterministic device id is squattable while the real device is
+    // offline, so pairing must never dial it (PIN harvest/impersonation).
+    // Case A: Known targetDeviceId + PIN -> dials ONLY the PIN-derived id,
+    // even though the device-id peer is online and would answer.
     mockBroker.connectionLog.length = 0;
     const resDevFirst = await pairWithPeer('remote_pc_99', '556677', {
       deviceId: 'android_client_1',
@@ -401,40 +406,23 @@ async function runTests() {
     assert.equal(resDevFirst.ok, true);
     assert.equal(resDevFirst.peer!.lastKnownIp, 'P2P (WebRTC)');
     assert.equal(resDevFirst.peer!.port, 0);
-    assert.equal(resDevFirst.peer!.pairingToken, 'glk_tok_dev_first');
+    assert.equal(resDevFirst.peer!.pairingToken, 'glk_tok_pin_fallback');
     assert.equal(resDevFirst.peer!.hasStoredAuthToken, true);
     assert.equal(resDevFirst.peer!.requiresRePairing, false);
-    assert.deepEqual(mockBroker.connectionLog, ['glueck-dev-remote_pc_99']);
-    assert.equal(pinFallbackHit, false);
-
-    // Case B: Wrong PIN against reachable deterministic peer -> does NOT fall back to glueck-{PIN}
-    mockBroker.connectionLog.length = 0;
-    const resWrongPinNoFallback = await pairWithPeer('remote_pc_99', '999999', {
-      deviceId: 'android_client_1',
-      deviceName: 'Galaxy Phone'
-    });
-    assert.equal(resWrongPinNoFallback.ok, false);
-    assert.equal(resWrongPinNoFallback.errorCode, 'PIN_INVALID');
-    assert.equal(pinFallbackHit, false, 'PIN_INVALID must NEVER fall back to ephemeral PIN peer');
-    assert.equal(
-      mockBroker.connectionLog.some((id) => /^glueck-(\d{6}|pair-[0-9a-f]{32})$/.test(id)),
-      false,
-      'Wrong PIN must NEVER dial glueck-{PIN} after deterministic peer rejected it'
-    );
-
-    // Case C: Deterministic peer offline (PEER_OFFLINE) -> automatically falls back to the derived pairing id
-    remoteDevPeer.destroy();
-    mockBroker.connectionLog.length = 0;
-    const resFallback = await pairWithPeer('remote_pc_99', '556677', {
-      deviceId: 'android_client_1',
-      deviceName: 'Galaxy Phone'
-    });
-    assert.equal(resFallback.ok, true);
-    assert.equal(resFallback.peer!.pairingToken, 'glk_tok_pin_fallback');
-    assert.deepEqual(mockBroker.connectionLog, ['glueck-dev-remote_pc_99', formatPairingPinId('556677')]);
+    assert.deepEqual(mockBroker.connectionLog, [formatPairingPinId('556677')]);
     assert.equal(pinFallbackHit, true);
 
-    // Case D: Manual PIN entry ('', '556677') on fresh session -> connects directly to the derived pairing id without glueck-dev-
+    // Case B: Wrong PIN -> dials only that PIN's derived id (no listener),
+    // never the deterministic device id.
+    mockBroker.connectionLog.length = 0;
+    const resWrongPin = await pairWithPeer('remote_pc_99', '999999', {
+      deviceId: 'android_client_1',
+      deviceName: 'Galaxy Phone'
+    });
+    assert.equal(resWrongPin.ok, false);
+    assert.deepEqual(mockBroker.connectionLog, [formatPairingPinId('999999')]);
+
+    // Case C: Manual PIN entry ('', '556677') on fresh session -> connects directly to the derived pairing id
     peerNetwork.destroy();
     await startLocalServer('Galaxy Phone', 'android_client_1', clientDs.getSyncState(), clientDs);
     mockBroker.connectionLog.length = 0;
@@ -444,8 +432,9 @@ async function runTests() {
     });
     assert.equal(resDirectPin.ok, true);
     assert.deepEqual(mockBroker.connectionLog, [formatPairingPinId('556677')]);
+    remoteDevPeer.destroy();
     remotePinPeer.destroy();
-    console.log('[PASS] 2. pairWithPeer routes targetDeviceId first, falls back to PIN ONLY on PEER_OFFLINE, never substitutes PIN as targetDeviceId');
+    console.log('[PASS] 2. pairWithPeer sends the PIN only to the PIN-derived id, never the squattable device id (P1-3)');
 
     // =========================================================================
     // 3. ACCOUNT-SCOPED PRESENCE ROOM DISCOVERY & FAILOVER
@@ -856,7 +845,16 @@ async function runTests() {
     await new Promise<void>((r) => peerBHost.on('open', () => r()));
     peerBHost.on('connection', (conn: any) => {
       conn.on('data', async (msg: any) => {
-        if (msg?.type === 'request' && msg.route === '/api/sync/exchange') {
+        if (msg?.type === 'request' && msg.route === '/api/sync/auth-challenge') {
+          // P1-3 responder proof, as localServer does.
+          const proof = await computePeerAuthProof({
+            pairingToken: 'tok_ab',
+            nonce: msg.data.nonce,
+            responderDeviceId: 'dev_sync_b',
+            initiatorDeviceId: msg.data.deviceId
+          });
+          conn.send({ type: 'response', id: msg.id, data: { ok: true, deviceId: 'dev_sync_b', proof } });
+        } else if (msg?.type === 'request' && msg.route === '/api/sync/exchange') {
           const outDelta = await handleInboundExchange(msg.data.delta, dsB);
           conn.send({ type: 'response', id: msg.id, data: { ok: true, delta: outDelta } });
         }

@@ -318,21 +318,21 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
     });
   };
 
-  // F7: the same IndexedDB + localStorage mirrors every restore path
-  // used, with the same N8 meaning: false = the restore must not run.
+  // F7: IndexedDB restore point (P1-4: no localStorage mirror), with
+  // the same N8 meaning: false = the restore must not run.
   const saveRestorePointSnapshot = async (snapshot: RestorePointSnapshot): Promise<boolean> => {
+    // P1-4 (2026-12-15): IndexedDB only. The old direct localStorage
+    // mirror wrote the full dataset into the ~5 MB quota (bypassing the
+    // heavy-key guard), refilling it and crashing Firestore/OTA writes.
     let snapshotSaved = false;
     try {
       await storage.setItem('dl_restore_point_snapshot', snapshot);
       snapshotSaved = true;
+      // Drop any legacy full-dataset localStorage copy so its quota
+      // is actually freed on devices that already have one.
+      try { localStorage.removeItem('dl_restore_point_snapshot'); } catch {}
     } catch (storageErr) {
       console.warn('Storage snapshot notice:', storageErr);
-    }
-    try {
-      localStorage.setItem('dl_restore_point_snapshot', JSON.stringify(snapshot));
-      snapshotSaved = true;
-    } catch (lsErr) {
-      console.error('Failed to save restore point snapshot to localStorage:', lsErr);
     }
     setHasRestorePoint(snapshotSaved);
     return snapshotSaved;

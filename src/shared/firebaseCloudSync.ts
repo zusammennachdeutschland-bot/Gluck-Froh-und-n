@@ -48,7 +48,9 @@ import {
   startAfter,
   getDocFromServer,
   getDocsFromServer,
-  setLogLevel
+  setLogLevel,
+  terminate,
+  clearIndexedDbPersistence
 } from 'firebase/firestore';
 import {
   HomeworkAssignment,
@@ -135,6 +137,23 @@ function initFirestoreDb() {
 }
 
 export const db = initFirestoreDb();
+
+/**
+ * Review 2026-12-15 P3-41: the danger-zone wipe cleared localStorage /
+ * localforage / widget prefs but never the Firestore persistent cache
+ * (IndexedDB) — cached homework, portal snapshots and tokens survived
+ * a wipe that promises "all app data" is gone, and queued offline
+ * writes in that cache could flush afterwards and resurrect data.
+ * Terminate first (stops listeners + the write queue), then clear the
+ * IndexedDB persistence. The db instance is unusable afterwards; the
+ * wipe reloads the app, which re-initializes Firestore empty.
+ * Throws on failure (e.g. another web tab holds the cache) so the
+ * caller can surface it instead of claiming a complete wipe.
+ */
+export async function clearFirestoreLocalCacheForWipe(): Promise<void> {
+  await terminate(db);
+  await clearIndexedDbPersistence(db);
+}
 try {
   // Silence internal @firebase/firestore SDK backoff logs when free-tier daily quota is reached
   setLogLevel('silent');

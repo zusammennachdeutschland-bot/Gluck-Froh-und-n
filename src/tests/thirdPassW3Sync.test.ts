@@ -426,7 +426,9 @@ async function runTests() {
     const src = readFileSync(join(root, 'src/api/mcpServer.ts'), 'utf8');
     assert.ok(src.includes('redactPhonesFromText'), 'N41: a free-text phone redactor must exist');
     assert.ok(src.includes('wa\\.me'), 'N41: wa.me URLs must be redacted');
-    assert.ok(src.includes("(?:\\+?20|0020|0)?1[0-9]{9}"), 'N41: the Egyptian phone pattern must be used');
+    // P3-40: spaced/dashed/Arabic-Indic spellings too — the pattern is
+    // built from digit/separator classes now, not one contiguous regex.
+    assert.ok(src.includes('phonePattern'), 'N41: the Egyptian phone pattern must be used');
     assert.ok(
       src.includes("if (typeof value === 'string') return redactPhonesFromText(value);"),
       'N41: string values must pass through the redactor inside stripPhoneKeys',

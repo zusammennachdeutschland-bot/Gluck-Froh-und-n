@@ -610,7 +610,17 @@ export const getGroupCycleInfo = (
   // UNIFIED numbering (2026-12-11): the header shows the STORED number of the
   // relevant lesson, not a recomputation — so it can never disagree with the
   // lesson card / report / portal for the same lesson.
-  let currentSessionNumber = startingSessionNumber;
+  // Review 2026-12-15 P3-38: the header must follow the cycle ANCHOR.
+  // With no lessons in the window the anchor's session number is the
+  // current one; the cycle number comes from the anchor-aware
+  // resolution of the relevant lesson, not a completed-count formula
+  // that ignores a manual re-anchor.
+  let currentSessionNumber = (group.cycleAnchorSessionNumber && group.cycleAnchorSessionNumber >= 1)
+    ? Math.min(sessionCount, Math.floor(group.cycleAnchorSessionNumber))
+    : startingSessionNumber;
+  let cycleNumber = Math.floor(((startingSessionNumber - 1) + completedLessons.length) / sessionCount) + 1;
+  const relevantLesson = inProgressLesson || upcomingScheduled[0]
+    || (completedLessons.length > 0 ? completedLessons[completedLessons.length - 1] : undefined);
   if (inProgressLesson) {
     currentSessionNumber = getLessonSessionNumber(inProgressLesson, groupLessons, { group });
   } else if (upcomingScheduled.length > 0) {
@@ -620,10 +630,17 @@ export const getGroupCycleInfo = (
     const lastStored = getLessonSessionNumber(lastCompleted, groupLessons, { group });
     currentSessionNumber = (lastStored % sessionCount) + 1;
   }
+  if (relevantLesson) {
+    const res = resolveLessonCycleNumber(relevantLesson, groupLessons, { group });
+    if (res.cycleIndex >= 0) {
+      const wrapsToNextCycle = !inProgressLesson && upcomingScheduled.length === 0
+        && completedLessons.length > 0 && currentSessionNumber === 1;
+      cycleNumber = res.cycleIndex + 1 + (wrapsToNextCycle ? 1 : 0);
+    }
+  }
 
   const completedInCycle = currentSessionNumber - 1;
   const progressPercent = Math.min(100, Math.round((completedInCycle / sessionCount) * 100));
-  const cycleNumber = Math.floor(((startingSessionNumber - 1) + completedLessons.length) / sessionCount) + 1;
 
   const label = language === 'ar'
     ? `الحصة ${currentSessionNumber} من ${sessionCount}`
@@ -959,15 +976,20 @@ export const resequenceScheduledLessonsAfterChange = (
           if (!stored || stored !== predNum(cycleStartNum)) break;
           cycleStartNum = stored;
           const prev = scopeAllSorted[j];
-          if (prev && !prev.deleted && prev.status !== 'cancelled') activeBefore++;
+          // Review 2026-12-15 P1-7: a DELETED lesson still occupies its
+          // stored number (delete never renumbered the tail), so it
+          // counts here — excluding it shifted the tail by two and
+          // duplicated a session number. Only cancelled frees a number.
+          if (prev && prev.status !== 'cancelled') activeBefore++;
         }
         // The pivot itself counts as an active lesson only on un-cancel
         // (it is re-activated); on cancel it is excluded from the count.
         let activeSeen = activeBefore + (isUncancel ? 1 : 0);
         for (let j = pivotIdx + 1; j < scopeAllSorted.length; j++) {
           const l = scopeAllSorted[j];
-          if (!l || l.deleted || l.status === 'cancelled') continue;
+          if (!l || l.status === 'cancelled') continue;
           activeSeen++;
+          if (l.deleted) continue; // occupies its number, never rewritten (P1-7)
           const stored = validStoredNum(l);
           if (!stored) continue;
           const next = advanceNum(cycleStartNum, activeSeen - 1);
@@ -1646,6 +1668,10 @@ export const deduplicatePaymentsList = (
   const pendingIndexByLessonSet = new Map<string, number>();
 
   for (const p of pendingPayments) {
+    // Review 2026-12-15 P2-21: a pending copy sharing the ID of a
+    // paid record is the same record — both used to survive when it
+    // carried no lesson ids for the coverage check below to catch.
+    if (paidIndexById.has(p.id)) { modified = true; continue; }
     const stId = p.studentId;
     const studentPaidLessonIds = stId ? paidLessonIdsByStudent.get(stId) : undefined;
     const realLessonIds = extractNonVirtualLessonIds(p);
@@ -2337,13 +2363,16 @@ export function isLessonEffectivelyPaidForStudent(
   opts?: { group?: any; hasPrice?: boolean }
 ): boolean {
   if (!lesson || lesson.deleted || lesson.status === 'cancelled') return false;
-  if (lesson.paymentStatus === 'exempted' || lesson.report?.paymentStatus === 'exempted') return true;
   const entry =
     (lesson.studentPayments as any)?.[studentId] ??
     (lesson.report?.studentPayments as any)?.[studentId];
   const entryStatus = entry ? entry.status || entry.paymentStatus : undefined;
   if (entryStatus === 'paid' || entryStatus === 'exempted') return true;
+  // Review 2026-12-15 P2-20: an explicit per-student pending/unpaid
+  // entry beats a stale top-level 'exempted' — the old order settled
+  // a student Abdo had explicitly marked unpaid.
   if (entryStatus) return false;
+  if (lesson.paymentStatus === 'exempted' || lesson.report?.paymentStatus === 'exempted') return true;
   if (lesson.paymentStatus === 'paid' || lesson.report?.paymentStatus === 'paid') return true;
   const hasPrice =
     opts?.hasPrice ??

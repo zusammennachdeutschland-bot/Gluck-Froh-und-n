@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   GrammarContent,
   GrammarExample,
@@ -207,14 +207,46 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
     setToEdit?.grammarContent?.exercises || []
   );
 
+  // P3-48 (2026-12-15): Escape / X / Cancel used to discard unsaved
+  // edits silently. Snapshot the form on first render (the modal
+  // mounts fresh per open) and confirm before discarding a dirty form.
+  // The save path still calls onClose() directly.
+  const formSnapshot = JSON.stringify({
+    setKind, title, topic, grade, level, series, edition, difficulty,
+    assignedGroupId, creatorTeacherName, description, hasArticles,
+    grammarOptionsText, items, lessonTitle, grammarTopic, explanationAr,
+    explanationDe, rules, examples, grammarExercises
+  });
+  const initialSnapshotRef = useRef<string | null>(null);
+  if (initialSnapshotRef.current === null) initialSnapshotRef.current = formSnapshot;
+  const isDirty = formSnapshot !== initialSnapshotRef.current;
+  const closeConfirmOpenRef = useRef(false);
+  const handleRequestClose = async () => {
+    if (closeConfirmOpenRef.current) return;
+    if (isDirty) {
+      closeConfirmOpenRef.current = true;
+      const discard = await inAppConfirm(
+        language === 'de'
+          ? 'Ungespeicherte Änderungen verwerfen?'
+          : language === 'en'
+            ? 'Discard unsaved changes?'
+            : 'توجد تعديلات غير محفوظة. إغلاق المحرر سيحذفها. متأكد؟'
+      );
+      closeConfirmOpenRef.current = false;
+      if (!discard) return;
+    }
+    onClose();
+  };
+
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') void handleRequestClose();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, isDirty, language]);
 
   if (!isOpen) return null;
 
@@ -518,7 +550,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
           </h2>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => void handleRequestClose()}
             aria-label="Close"
             className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
           >
@@ -1304,7 +1336,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-surface-border">
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => void handleRequestClose()}
               className="px-4 py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
             >
               {isRtl ? 'إلغاء' : language === 'de' ? 'Abbrechen' : 'Cancel'}

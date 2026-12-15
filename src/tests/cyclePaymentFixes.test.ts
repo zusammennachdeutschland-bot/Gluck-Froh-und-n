@@ -329,7 +329,7 @@ check('P17: double-save simulation — re-saving a paid lesson updates in place,
 check('P17 wiring: saveLessonReport routes an already-billed lesson to the update branch, never to creation', () => {
   const appCtx = read('src/context/AppContext.tsx');
   assert.ok(appCtx.includes('findAlreadyBilledPaymentRecord(nextPayments, st.id, targetLesson.id)'), 'guard lookup must run before creation');
-  assert.ok(appCtx.includes('} else if (alreadyBilledIndex >= 0) {'), 'already-billed lessons must take the update branch');
+  assert.ok(appCtx.includes('} else if (alreadyBilledIsBilling) {'), 'already-billed lessons must take the update branch (P2-8: billing record only)');
   assert.ok(appCtx.includes("billedRec.status !== 'exempted'"), 'an exempted record must never be re-billed');
   assert.ok(appCtx.includes("paidDate: billedStatus === 'paid' ? (billedRec.paidDate || today) : billedRec.paidDate"), 're-save must keep the original paid date');
 });

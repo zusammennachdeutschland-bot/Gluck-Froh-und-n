@@ -101,7 +101,7 @@ export const LernstudioBridgeBuilderGame: React.FC<Props> = ({
         reportCompletion({
           score,
           maxScore: totalQuestions * 100,
-          passed: false
+          passed: decideTemplateGameEnd(getAccuracy()).passed
         });
       } else if (currentIndex + 1 >= totalQuestions) {
         // Timeout on the last question ends the game (passed from
@@ -186,7 +186,7 @@ export const LernstudioBridgeBuilderGame: React.FC<Props> = ({
           reportCompletion({
             score,
             maxScore: totalQuestions * 100,
-            passed: false
+            passed: decideTemplateGameEnd(getAccuracy()).passed
           });
         } else if (currentIndex + 1 >= totalQuestions) {
           // BUG-11: a wrong last answer ends the game — it is not a victory,
@@ -224,7 +224,7 @@ export const LernstudioBridgeBuilderGame: React.FC<Props> = ({
       {/* Top Header */}
       <div className="bg-surface border border-surface-border p-4 rounded-3xl shadow-sm flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3">
-          <button onClick={onBack} className="p-2.5 rounded-2xl bg-surface-hover text-text-muted hover:text-text-main cursor-pointer">
+          <button type="button" onClick={onBack} aria-label={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} title={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} className="p-3 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-2xl bg-surface-hover text-text-muted hover:text-text-main cursor-pointer">
             <ArrowLeft className={`w-5 h-5 ${isRtl ? '' : 'rotate-180'}`} />
           </button>
           <div className="flex items-center gap-2">

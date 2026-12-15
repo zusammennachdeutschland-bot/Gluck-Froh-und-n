@@ -400,9 +400,11 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
       <div className="bg-slate-900/90 backdrop-blur-md p-4 rounded-3xl border border-slate-800 shadow-md flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3">
           <button
+            type="button"
             onClick={onBack}
-            className="p-2.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer border border-slate-700"
+            className="p-3 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer border border-slate-700"
             title={t.gamesPortalBack}
+            aria-label={t.gamesPortalBack}
           >
             <ArrowLeft className={`w-5 h-5 ${isRtl ? '' : 'rotate-180'}`} />
           </button>

@@ -440,7 +440,7 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
 
           {/* Hearts / Lives */}
           <div className="flex items-center gap-1 bg-surface-hover px-2.5 py-1 rounded-xl border border-surface-border">
-            {[1, 2, 3].map((heart) => (
+            {Array.from({ length: maxLives }, (_, i) => i + 1).map((heart) => (
               <Heart
                 key={heart}
                 className={`w-4 h-4 transition-all ${

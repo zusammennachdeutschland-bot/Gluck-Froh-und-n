@@ -159,6 +159,20 @@ function cleanAiString(raw: unknown): string | null {
 }
 
 /**
+ * P2-15: canonical dedup form of a transfer reference — Arabic-Indic
+ * digits folded to ASCII, lower-cased, every non-alphanumeric
+ * separator dropped. The AI may return "AB-123" / "ab 123" for the
+ * same transaction the regex parser reads as "ab123"; without one
+ * canonical form the dedup missed and the same transfer could be
+ * confirmed twice.
+ */
+export function normalizeTransferReference(raw: unknown): string {
+  return normalizeArabicIndicDigits(String(raw ?? ''))
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+/**
  * Validates one parsed model answer. Returns the transfer or null —
  * never a partial/guessed transfer.
  */
@@ -190,7 +204,8 @@ export function validateAiTransferJson(
   const senderName = cleanAiString(parsed.senderName);
   if (!senderName) return null;
 
-  const reference = cleanAiString(parsed.reference);
+  const referenceRaw = cleanAiString(parsed.reference);
+  const reference = referenceRaw ? normalizeTransferReference(referenceRaw) : '';
   if (!reference) return null;
 
   const senderPhoneRaw = cleanAiString(parsed.senderPhone);
@@ -215,7 +230,7 @@ export function validateAiTransferJson(
     ...(senderPhone ? { senderPhone } : {}),
     ...(walletNumber ? { walletNumber } : {}),
     ...(accountLast4 ? { accountLast4 } : {}),
-    reference: reference.trim(),
+    reference,
     transferDateIso: normalizeAiDateTime(parsed.dateTime, receivedAtMs),
     senderId: (senderId || '').trim(),
     parsedBy: 'ai',

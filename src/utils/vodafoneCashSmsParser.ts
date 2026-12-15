@@ -118,23 +118,36 @@ const SENDER_PHONE_RE = /من رقم\s*([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s-]*)/;
 const SENDER_NAME_RE = /المسجل\s+ب[إا]سم\s+(.+?)\s+على رقم محفظتك/;
 const WALLET_RE = /على رقم محفظتك\s*([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s-]*)/;
 const TXN_RE = /رقم العملية:\s*([0-9٠-٩۰-۹]+)/;
-/** «تاريخ العملية: 14:42 26-11-01» — HH:MM then YY-MM-DD. */
-const DATE_YMD_RE = /تاريخ العملية:\s*(\d{2}):(\d{2})\s+(\d{2})-(\d{2})-(\d{2})/;
+/** «تاريخ العملية: 14:42 26-11-01» — HH:MM then YY-MM-DD. The
+ * (?!\d) guard is load-bearing (P3-37): without it this pattern
+ * prefix-matches a DD-MM-YYYY date ("05-11-2026" → yy=05, dd=20)
+ * and the DMY shape below never gets a chance. */
+const DATE_YMD_RE = /تاريخ العملية:\s*(\d{2}):(\d{2})\s+(\d{2})-(\d{2})-(\d{2})(?!\d)/;
 /** Fallback date shape «تاريخ العملية: 14:42 01-11-2026» — HH:MM DD-MM-YYYY. */
-const DATE_DMY_RE = /تاريخ العملية:\s*(\d{2}):(\d{2})\s+(\d{2})-(\d{2})-(\d{4})/;
+const DATE_DMY_RE = /تاريخ العملية:\s*(\d{2}):(\d{2})\s+(\d{2})-(\d{2})-(\d{4})(?!\d)/;
 
 function messageDateToIso(
   ymd: RegExpMatchArray | null,
   dmy: RegExpMatchArray | null,
   fallbackMs: number
 ): string {
-  if (ymd) {
-    const [, hh, min, yy, mm, dd] = ymd;
-    return `20${yy}-${mm}-${dd}T${hh}:${min}:00`;
-  }
+  const valid = (yyyy: string, mm: string, dd: string, hh: string, min: string): string | null => {
+    const [y, mo, d, h, mi] = [yyyy, mm, dd, hh, min].map(Number);
+    if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return null;
+    const date = new Date(y, mo - 1, d);
+    if (date.getFullYear() !== y || date.getMonth() !== mo - 1 || date.getDate() !== d) return null;
+    return `${yyyy}-${mm}-${dd}T${hh}:${min}:00`;
+  };
+  // DMY first: its 4-digit year is unambiguous.
   if (dmy) {
     const [, hh, min, dd, mm, yyyy] = dmy;
-    return `${yyyy}-${mm}-${dd}T${hh}:${min}:00`;
+    const iso = valid(yyyy, mm, dd, hh, min);
+    if (iso) return iso;
+  }
+  if (ymd) {
+    const [, hh, min, yy, mm, dd] = ymd;
+    const iso = valid(`20${yy}`, mm, dd, hh, min);
+    if (iso) return iso;
   }
   const d = new Date(fallbackMs);
   const pad = (n: number) => String(n).padStart(2, '0');

@@ -179,6 +179,12 @@ class PeerNetwork {
   private peer: PeerLike | null = null;
   private pairingPeer: PeerLike | null = null;
   private connections: Map<string, DataConnection> = new Map();
+  // P1-3: connections whose responder proved the pairing token
+  // (syncClient challenge). A fetch that carries secrets/data must
+  // reuse THIS connection object — if it dropped and fetch would
+  // reconnect, the new holder of the deterministic id is
+  // unauthenticated and the fetch fails closed instead.
+  private authenticatedConnections: Map<string, DataConnection> = new Map();
   private resolvers: Map<string, { resolve: (val: any) => void; reject: (err: any) => void; timeout: any }> = new Map();
   // S7-48: a SET per target — one entry per in-flight connect attempt,
   // each tied to its own connection, so attempts never overwrite or
@@ -756,6 +762,30 @@ class PeerNetwork {
     } catch {}
   }
 
+  /** P2-28: a connection can stay `open` while the path is dead
+   * (ICE disconnected, peer vanished without close). Reusing it made
+   * every later request time out on the same corpse forever. */
+  private isConnectionUsable(conn: DataConnection): boolean {
+    if (!conn || !conn.open) return false;
+    const pc: any = (conn as any).peerConnection;
+    const ice = pc?.iceConnectionState;
+    const cs = pc?.connectionState;
+    if (ice === 'disconnected' || ice === 'failed' || ice === 'closed') return false;
+    if (cs === 'disconnected' || cs === 'failed' || cs === 'closed') return false;
+    return true;
+  }
+
+  private evictConnection(targetId: string, conn: DataConnection): void {
+    if (this.connections.get(targetId) === conn) {
+      this.connections.delete(targetId);
+    }
+    // P1-3: an evicted connection is no longer the authenticated one.
+    if (this.authenticatedConnections.get(targetId) === conn) {
+      this.authenticatedConnections.delete(targetId);
+    }
+    try { conn.close(); } catch {}
+  }
+
   private setupConnection(conn: DataConnection) {
     const targetId = conn.peer;
 
@@ -768,9 +798,22 @@ class PeerNetwork {
     // replaced connection must not evict the live connection registered
     // under the same target, nor settle another attempt's pending entry.
     conn.on('iceStateChanged', (state: string) => {
+      if (state === 'disconnected' || state === 'closed') {
+        // P2-28: dead-but-open — drop from the reuse map so the next
+        // request reconnects instead of timing out on this connection.
+        if (this.connections.get(targetId) === conn) {
+          this.connections.delete(targetId);
+        }
+        if (this.authenticatedConnections.get(targetId) === conn) {
+          this.authenticatedConnections.delete(targetId);
+        }
+      }
       if (state === 'failed') {
         if (this.connections.get(targetId) === conn) {
           this.connections.delete(targetId);
+        }
+        if (this.authenticatedConnections.get(targetId) === conn) {
+          this.authenticatedConnections.delete(targetId);
         }
         const pendingSet = this.pendingConnects.get(targetId);
         if (pendingSet) {
@@ -788,11 +831,17 @@ class PeerNetwork {
       if (this.connections.get(targetId) === conn) {
         this.connections.delete(targetId);
       }
+      if (this.authenticatedConnections.get(targetId) === conn) {
+        this.authenticatedConnections.delete(targetId);
+      }
     });
 
     conn.on('error', () => {
       if (this.connections.get(targetId) === conn) {
         this.connections.delete(targetId);
+      }
+      if (this.authenticatedConnections.get(targetId) === conn) {
+        this.authenticatedConnections.delete(targetId);
       }
     });
 
@@ -845,7 +894,22 @@ class PeerNetwork {
     return formatDevicePeerId(cleaned);
   }
 
-  async fetch(targetIdentifier: string, route: string, data: any, timeoutMs = 8000): Promise<any> {
+  /** P1-3: bind the current open connection to a target as authenticated. */
+  public markConnectionAuthenticated(targetIdentifier: string): boolean {
+    const targetId = this.resolveTargetPeerId(String(targetIdentifier || '').trim());
+    const conn = this.connections.get(targetId);
+    if (!conn || !conn.open) return false;
+    this.authenticatedConnections.set(targetId, conn);
+    return true;
+  }
+
+  async fetch(
+    targetIdentifier: string,
+    route: string,
+    data: any,
+    timeoutMs = 8000,
+    opts?: { requireAuthenticatedConnection?: boolean }
+  ): Promise<any> {
     if (!this.myDeviceId) {
       throw createP2pError('DEVICE_ID_MISSING', 'Local device ID is missing; cannot send P2P request.');
     }
@@ -891,6 +955,11 @@ class PeerNetwork {
 
         const timeout = setTimeout(() => {
           this.resolvers.delete(reqId);
+          // P2-28: no answer within the budget = this connection is
+          // dead even if it still reports open. Evict + close it so
+          // the next request opens a fresh connection instead of
+          // reusing the corpse forever.
+          this.evictConnection(targetId, connection);
           safeReject(createP2pError('TIMEOUT', `Request to ${friendlyName} timed out.`));
         }, timeoutMs);
 
@@ -916,7 +985,30 @@ class PeerNetwork {
       };
 
       const existingConn = this.connections.get(targetId);
-      if (existingConn && existingConn.open) {
+      if (opts?.requireAuthenticatedConnection) {
+        // P1-3: secrets/data only ever travel on the exact connection
+        // whose responder proved the pairing token. A dropped/replaced
+        // connection means the current id holder is unauthenticated —
+        // fail closed; the caller re-runs the challenge. P2-28: a
+        // dead-but-open authenticated connection is likewise unusable
+        // (fail closed, never silently reconnect unauthenticated).
+        if (
+          !existingConn ||
+          !this.isConnectionUsable(existingConn) ||
+          this.authenticatedConnections.get(targetId) !== existingConn
+        ) {
+          safeReject(
+            createP2pError(
+              'UNAUTHORIZED_DEVICE',
+              'Sync peer connection is not authenticated. Reconnect and try again.'
+            )
+          );
+          return;
+        }
+        doRequest(existingConn);
+        return;
+      }
+      if (existingConn && this.isConnectionUsable(existingConn)) {
         doRequest(existingConn);
         return;
       }
@@ -1015,6 +1107,7 @@ class PeerNetwork {
       } catch {}
     }
     this.connections.clear();
+    this.authenticatedConnections.clear();
     for (const [, res] of this.resolvers) {
       clearTimeout(res.timeout);
       res.reject(createP2pError('PEER_OFFLINE', 'Peer network destroyed.'));

@@ -20,6 +20,7 @@ import {
   getP2pErrorCode
 } from './peerNetwork';
 import { negotiateProtocol, findAuthenticatedPeer } from './protocolNegotiator';
+import { computePeerAuthProof, isValidPeerAuthNonce } from './peerAuth';
 import { sanitizeSyncStateForStorage } from './syncMigration';
 import { presenceService } from './presenceService';
 import { storage } from '../storageService';
@@ -458,6 +459,32 @@ function attachRouteHandlers(localDeviceName: string, localDeviceId: string) {
         protocolVersion: CURRENT_SYNC_PROTOCOL_VERSION,
         capabilities: DEFAULT_CAPABILITIES
       };
+    }
+
+    if (route === '/api/sync/auth-challenge') {
+      // P1-3: prove to a paired initiator that THIS device holds the
+      // shared pairing token, before it sends the token or any delta.
+      // The proof is HMAC(token, nonce + both device ids): it reveals
+      // nothing about the high-entropy token and cannot be replayed
+      // against a fresh nonce. Unknown/unpaired initiators get the
+      // same UNAUTHORIZED as any other route.
+      const initiatorDeviceId = String(data?.deviceId || '').trim();
+      const nonce = data?.nonce;
+      if (!initiatorDeviceId || !isValidPeerAuthNonce(nonce)) {
+        throw createP2pError('UNAUTHORIZED_DEVICE', 'Invalid authentication challenge.');
+      }
+      const peer = findAuthenticatedPeer(state?.pairedPeers, initiatorDeviceId);
+      if (!peer || peer.deviceId !== initiatorDeviceId || !peer.pairingToken) {
+        throw createP2pError('UNAUTHORIZED_DEVICE', 'This device is not paired or access was revoked.');
+      }
+      const responderDeviceId = state?.localDeviceId || localDeviceId;
+      const proof = await computePeerAuthProof({
+        pairingToken: peer.pairingToken,
+        nonce,
+        responderDeviceId,
+        initiatorDeviceId
+      });
+      return { ok: true, deviceId: responderDeviceId, proof };
     }
 
     if (route === '/api/sync/heartbeat') {

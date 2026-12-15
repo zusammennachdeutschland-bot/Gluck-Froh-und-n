@@ -55,13 +55,13 @@ import { startLocalServer, regeneratePairingPin } from '../services/sync/localSe
 import { sanitizeSyncStateForStorage } from '../services/sync/syncMigration';
 import { connectivityEngine } from '../services/sync/connectivityEngine';
 import { presenceService } from '../services/sync/presenceService';
-import { presenceRoom } from '../services/sync/presenceRoom';
+import { presenceRoom, unpinPresenceKey } from '../services/sync/presenceRoom';
 import { rediscoverPairedPeers, startRediscoveryLoop } from '../services/sync/discoveryService';
 import { autoSyncEngine } from '../services/sync/autoSyncEngine';
 import { syncHistoryService } from '../services/sync/syncHistoryService';
 import { syncEventQueue } from '../services/sync/syncEventQueue';
 import { applyRestoreSyncSafeguards } from '../services/sync/backupSafetyService';
-import { getActiveCloudUser, subscribeTeacherAuth } from '../shared/firebaseCloudSync';
+import { clearFirestoreLocalCacheForWipe, getActiveCloudUser, subscribeTeacherAuth } from '../shared/firebaseCloudSync';
 import { requestPortalRepublish } from '../shared/portalPublishEvents';
 import { revokePortalAccessForArchivedStudent } from '../shared/parentPortalService';
 import {
@@ -192,15 +192,89 @@ export const removeLessonPaymentFromRecord = (prevAmountPaid: number, lessonCont
  * caller decides what to do with the hit — an 'exempted' record must be
  * left untouched, never re-billed.
  */
+export const isAdvanceOrExemptionRecord = (p: any): boolean =>
+  !!p && (p.paymentType === 'advance_payment' || p.paymentType === 'exemption' || p.status === 'exempted');
+
 export const findAlreadyBilledPaymentRecord = (
   payments: Array<PaymentRecord | undefined | null>,
   studentId: string,
   lessonId: string
-): PaymentRecord | undefined =>
-  payments.find((p): p is PaymentRecord =>
+): PaymentRecord | undefined => {
+  const matches = payments.filter((p): p is PaymentRecord =>
     !!p && !p.deleted && p.studentId === studentId &&
     ((p.lessonIds || []).includes(lessonId) || p.lessonId === lessonId)
   );
+  // Review 2026-12-15 P2-8: an advance/exemption record containing
+  // the lesson is NOT its billing — when a real billing record also
+  // contains it, the billing record must win. First-match used to
+  // return the advance/exemption, suppress the open-cycle lookup,
+  // and the report save created/updated no billing record at all.
+  return matches.find(p => !isAdvanceOrExemptionRecord(p)) ?? matches[0];
+};
+
+/**
+ * Review 2026-12-15 P2-17: re-saving a report with the student ABSENT
+ * must reverse a lesson that was already billed (the old code just
+ * skipped absent students, leaving the lesson + its money in the
+ * record). Mirrors cancelLesson's reversal: advance credit only
+ * unlinks (cash not refunded), exemption untouched, a single-lesson
+ * record is soft-deleted (deleted flag — caller wraps), otherwise
+ * the lesson id/date leave and due/paid shrink by its share.
+ * Idempotent: a record no longer containing the lesson is untouched.
+ */
+export const applyAbsentLessonPaymentReversal = (
+  payments: PaymentRecord[],
+  opts: { studentId: string; lessonId: string; lessonDateIso?: string; contribution?: number; lessonFee?: number }
+): { payments: PaymentRecord[]; reversedAmount: number; recordId?: string } => {
+  let reversedAmount = 0;
+  let recordId: string | undefined;
+  const next = payments.map(p => {
+    if (!p || p.deleted || p.studentId !== opts.studentId) return p;
+    if (!(p.lessonId === opts.lessonId || (p.lessonIds || []).includes(opts.lessonId))) return p;
+    if (p.paymentType === 'exemption' || p.status === 'exempted') return p;
+    const remainingIds = (p.lessonIds || []).filter(id => id !== opts.lessonId);
+    if (p.paymentType === 'advance_payment') {
+      return {
+        ...p,
+        lessonId: p.lessonId === opts.lessonId ? (remainingIds[0] || undefined) : p.lessonId,
+        lessonIds: remainingIds
+      } as PaymentRecord;
+    }
+    const realIds = [...new Set([...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])])]
+      .filter(id => id && !id.startsWith('virtual_'));
+    const singleLesson = realIds.length <= 1;
+    const contribution = singleLesson
+      ? (Number(p.amountPaid) || 0)
+      : Math.min(Number(p.amountPaid) || 0, Math.max(0, Number(opts.contribution) || 0));
+    if (!recordId) { recordId = p.id; reversedAmount = contribution; }
+    if (singleLesson) {
+      return { ...p, deleted: true, amountPaid: 0, remainingBalance: 0 } as PaymentRecord;
+    }
+    const fee = (Number(opts.lessonFee) || 0) > 0
+      ? Number(opts.lessonFee)
+      : Math.round(((Number(p.amountDue) || 0) / Math.max(1, realIds.length)) * 100) / 100;
+    const nextPaid = removeLessonPaymentFromRecord(p.amountPaid || 0, contribution);
+    const nextDue = Math.max(0, round2((Number(p.amountDue) || 0) - fee));
+    const discount = Number(p.discountAmount || 0);
+    const remainingDates = (p.lessonDates || []).filter(d => {
+      if (!opts.lessonDateIso) return true;
+      const m = d?.match(/(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
+      return !(m && normalizeDateToISO(m[1]) === opts.lessonDateIso);
+    });
+    return {
+      ...p,
+      amountDue: nextDue,
+      amountPaid: nextPaid,
+      remainingBalance: computePaymentRemainingBalance(nextDue, nextPaid, discount),
+      status: derivePaymentRecordStatus(nextPaid, nextDue, discount),
+      lessonId: p.lessonId === opts.lessonId ? (remainingIds[0] || undefined) : p.lessonId,
+      lessonIds: remainingIds,
+      lessonDates: remainingDates,
+      paidDate: nextPaid > 0 ? p.paidDate : undefined
+    } as PaymentRecord;
+  });
+  return { payments: next, reversedAmount, recordId };
+};
 
 export interface IncomeReversalAction {
   id: string;
@@ -7440,6 +7514,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     autoSyncEngine.notifyMutation('lessons', lessonId);
 
     // Auto-sync payment records directly into Payments Center (Zahlungszentrum) based on attended lesson cycles
+    const absentReversals: { recordId: string; amount: number }[] = [];
     const paymentUpdater = (prevPayments: PaymentRecord[]) => {
       let nextPayments = [...prevPayments];
       const latestLessons = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
@@ -7454,8 +7529,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         targetStudents.forEach(st => {
           // Check attendance status for student in this lesson
           const stAttendance = report.studentAttendance?.[st.id] || report.attendanceStatus || 'present';
-          // Only track if student was present or late (attended)
-          if (stAttendance === 'absent') return;
+          // Review 2026-12-15 P2-17: absent on a RE-save reverses a
+          // lesson that was already billed — skipping left the lesson
+          // and its money in the record. Idempotent (lesson removed).
+          if (stAttendance === 'absent') {
+            const prevEntry: any = targetLesson.studentPayments?.[st.id]
+              || (targetLesson.report?.studentPayments as any)?.[st.id];
+            const contribution = (prevEntry?.paymentStatus === 'paid' || prevEntry?.status === 'paid')
+              ? (Number(prevEntry?.amountPaid ?? prevEntry?.amount ?? 0) || 0)
+              : 0;
+            const res = applyAbsentLessonPaymentReversal(nextPayments, {
+              studentId: st.id,
+              lessonId: targetLesson.id,
+              lessonDateIso: normalizeDateToISO(targetLesson.date || '') || undefined,
+              contribution,
+              lessonFee: Number(prevEntry?.amountDue) || 0
+            });
+            nextPayments = res.payments.map((rec, i) =>
+              rec !== nextPayments[i]
+                ? ((rec as any).deleted ? wrapDeletion(rec) : wrapMutation(rec))
+                : rec);
+            if (res.recordId && res.reversedAmount > 0
+              && !absentReversals.some(r => r.recordId === res.recordId)) {
+              absentReversals.push({ recordId: res.recordId, amount: res.reversedAmount });
+            }
+            return;
+          }
 
           // Review 2026-12-14 (#3): a group lesson from before this
           // student joined the group is not theirs — never bill a
@@ -7572,9 +7671,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           });
           // One lesson = one record: when this lesson is already billed
           // in a DIFFERENT record, that record wins over any open cycle.
-          const openCycleIndex = alreadyBilledIndex >= 0 && alreadyBilledIndex !== foundOpenCycleIndex
+          // P2-8: only a real BILLING record suppresses the open
+          // cycle — an advance/exemption-only match leaves the open
+          // cycle (or creation below) free to bill the cycle, with
+          // the covered share discounted in those branches.
+          const alreadyBilledIsBilling = alreadyBilledIndex >= 0
+            && !isAdvanceOrExemptionRecord(nextPayments[alreadyBilledIndex]);
+          const openCycleIndex = alreadyBilledIsBilling && alreadyBilledIndex !== foundOpenCycleIndex
             ? -1
             : foundOpenCycleIndex;
+          // Covered share = per-session fee x covered lessons in THIS
+          // cycle (advance/exemption records), at least the target.
+          const coveredCycleCount = (() => {
+            if (!(alreadyBilledIndex >= 0 && !alreadyBilledIsBilling)) return 0;
+            const coveredIds = new Set<string>();
+            nextPayments.forEach(rec => {
+              if (rec.studentId !== st.id || rec.deleted || !isAdvanceOrExemptionRecord(rec)) return;
+              (rec.lessonIds || []).forEach(id => coveredIds.add(id));
+              if (rec.lessonId) coveredIds.add(rec.lessonId);
+            });
+            const targetCycle = resolveLessonCycleNumber(targetLesson, latestLessons, { group: grp, student: st, students }).cycleIndex;
+            const count = latestLessons.filter(l =>
+              l && !l.deleted && l.status === 'completed' && coveredIds.has(l.id)
+              && resolveLessonCycleNumber(l, latestLessons, { group: grp, student: st, students }).cycleIndex === targetCycle
+            ).length;
+            return Math.max(1, count);
+          })();
+          const coveredOnlyShare = coveredCycleCount > 0 && bundleSize > 0
+            ? Math.round((bundlePrice / bundleSize) * coveredCycleCount * 100) / 100
+            : 0;
           
           const reachedBundleSize = 
             (bundleSize > 1 && (finalSessionNumber >= bundleSize || finalSessionNumber % bundleSize === 0)) ||
@@ -7724,7 +7849,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             // to the real lessons now in the record.
             const recDue = proratedDueForRecord(currentRec, updatedIds)
               ?? (currentRec.amountDue || bundlePrice);
-            const recDiscount = Number(currentRec.discountAmount || 0);
+            // P2-8: advance/exemption-covered lesson joining an open
+            // cycle record discounts its share — never billed twice.
+            const recDiscount = Number(currentRec.discountAmount || 0)
+              + (lessonAlreadyInRecord ? 0 : coveredOnlyShare);
             const curPaid = currentRec.status === 'exempted'
               ? (currentRec.amountPaid || 0)
               : applyLessonPaymentToRecord(currentRec.amountPaid || 0, prevLessonContribution, newLessonAmount);
@@ -7739,6 +7867,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               bundleSize: currentRec.bundleSize || bundleSize,
               amountDue: recDue,
               amountPaid: curPaid,
+              discountAmount: recDiscount > 0 ? recDiscount : currentRec.discountAmount,
               remainingBalance: computePaymentRemainingBalance(recDue, curPaid, recDiscount),
               dueDate: targetLesson.date,
               lessonIds: updatedIds,
@@ -7749,7 +7878,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             });
 
             nextPayments[openCycleIndex] = updatedRecord;
-          } else if (alreadyBilledIndex >= 0) {
+          } else if (alreadyBilledIsBilling) {
             // GUARD (push 17): this lesson is already billed — update the
             // existing record in place with the same accumulate math as the
             // open branch (a plain re-save is a no-op: the lesson's previous
@@ -7793,6 +7922,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                 paidDate: billedStatus === 'paid' ? (billedRec.paidDate || today) : billedRec.paidDate
               });
             }
+          } else if (coveredOnlyShare > 0 && reachedBundleSize
+            && unbilledCompletedLessons.every(l => l.id === targetLesson.id)) {
+            // P2-8 guard: every other cycle lesson is already
+            // advance/exemption-covered — creating a record here
+            // would bill the covered cycle again.
+            return;
           } else {
             // Create a brand new payment cycle record for student.
             // S8-3: the collected amount is the ENTRY's amount — a paid
@@ -7862,9 +7997,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             const adjustedAmountDue = computeProratedFirstCycleAmountDue(bundlePrice, bundleSize, virtualOffset, actualCount)
               ?? bundlePrice;
 
-            const initStatus = stPayChoice?.status === 'exempted'
+            // P2-8: a covered-only lesson discounts its share of the
+            // new cycle record; the record itself is NOT exempted
+            // wholesale for one exempt/advance lesson.
+            const initStatus = stPayChoice?.status === 'exempted' && coveredOnlyShare === 0
               ? 'exempted'
-              : derivePaymentRecordStatus(initPaid, adjustedAmountDue, 0);
+              : derivePaymentRecordStatus(initPaid, adjustedAmountDue, coveredOnlyShare);
             const newRecord: PaymentRecord = wrapMutation({
               id: `pay_cycle_${st.id}_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
               studentId: st.id,
@@ -7874,7 +8012,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               bundleSize: bundleSize,
               amountDue: adjustedAmountDue,
               amountPaid: initPaid,
-              remainingBalance: Math.max(0, adjustedAmountDue - initPaid),
+              discountAmount: coveredOnlyShare > 0 ? coveredOnlyShare : undefined,
+              remainingBalance: computePaymentRemainingBalance(adjustedAmountDue, initPaid, coveredOnlyShare),
               dueDate: targetLesson.date,
               paidDate: initStatus === 'paid' ? today : undefined,
               status: initStatus,
@@ -7904,7 +8043,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         updateFullPaymentsStorage(paymentUpdater)
           .catch(() => updateFullPaymentsStorage(paymentUpdater))
           .catch(() => triggerToast(_t('تعذّر حفظ بيانات الدفع — أعد فتح التقرير واحفظه مجدداً.', 'Could not save the payment data — reopen the report and save it again.', 'Die Zahlungsdaten konnten nicht gespeichert werden – bitte den Bericht erneut öffnen und speichern.')))
-          .then(() => autoSyncEngine.notifyMutation('payments', lessonId));
+          .then(() => {
+            // P2-17: reverse the absent lesson's share out of Finance
+            // income (once — absentReversals is deduped by record).
+            absentReversals.forEach(r => {
+              const linked = (financeTransactions || []).filter(tx =>
+                !tx.deleted && tx.type === 'income' && tx.relatedPaymentId === r.recordId);
+              planIncomeReversal(linked.map(tx => ({ id: tx.id, amount: tx.amount })), r.amount)
+                .forEach(a => {
+                  if (a.action === 'delete') deleteFinanceTransaction(a.id);
+                  else if (typeof a.amount === 'number') updateFinanceTransaction(a.id, { amount: a.amount });
+                });
+            });
+            autoSyncEngine.notifyMutation('payments', lessonId);
+          });
       },
       () => triggerToast(_t('تعذّر حفظ التقرير — حاول مجدداً.', 'Could not save the report — try again.', 'Der Bericht konnte nicht gespeichert werden – bitte erneut versuchen.'))
     );
@@ -7982,6 +8134,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     addAppNotification,
     bumpSettingsTimestamp,
     bumpSyncRevision,
+    deleteFinanceTransaction,
+    financeTransactions,
     fullLessonsRef,
     groups,
     lessons,
@@ -7993,8 +8147,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     students,
     triggerBackgroundGrainFetch,
     triggerToast,
+    updateFinanceTransaction,
     updateFullLessonsStorage,
     updateFullPaymentsStorage,
+    wrapDeletion,
     wrapMutation
   ]);
 
@@ -8785,8 +8941,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // F-P2-18: capture the storage promises so the caller can learn
     // whether the writes actually persisted (a failure used to vanish
     // into an unhandled rejection while the toast claimed success).
+    // Review 2026-12-15 P1-5: cash above the cycle's net due is an
+    // ADVANCE, not stranded overpayment on the cycle record (the
+    // auto-payment card promises the leftover stays as advance).
+    // Converted via the FIFO allocator after the cycle settles;
+    // income below still books the full cash once.
+    const netDueForExcess = Math.max(0, round2(recordDueForSettle - recordDiscountForSettle));
+    const totalCashForExcess = matchedExistingRecord?.status === 'paid'
+      ? Math.max(data.amountPaid, matchedExistingRecord.amountPaid || 0)
+      : prevPaidForSettle + data.amountPaid;
+    const excessCash = recordFullySettled && !matchedViaFallback
+      ? Math.max(0, round2(totalCashForExcess - netDueForExcess))
+      : 0;
     const paymentsPromise = updateFullPaymentsStorage(prev => {
       let updatedExisting = false;
+      // N11: lessons paid here consume advance credit that waived them
+      // (linkPaidLessonsToAdvanceCredit at the returns below); P1-5
+      // excess cash then becomes advance credit via FIFO allocation.
+      const withExcessAdvance = (list: PaymentRecord[], lessonSource: Lesson[]): PaymentRecord[] =>
+        excessCash > 0
+          ? allocateAdvancePaymentFifo({
+              studentId: data.studentId,
+              studentName: data.studentName,
+              groupId: data.groupId,
+              groupName: data.groupName,
+              numberOfLessons: 0,
+              amount: excessCash,
+              accountId: targetAccountId,
+              notes: data.notes,
+              todayStr: today,
+              paymentId: `pay_adv_${data.studentId}_${Date.now()}_overpay`
+            }, list, students, groups, lessonSource, wrapMutation).updatedPayments
+          : list;
 
       const next = prev.map(p => {
         if (resolvedExistingId && p.id === resolvedExistingId) {
@@ -8814,6 +9000,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           // reconcile below — so no money is lost by the cap.)
           const cappedByFallback = matchedViaFallback && p.status === 'paid';
           if (cappedByFallback) totalPaid = Math.min(totalPaid, Number(p.amountDue) || 0);
+          if (excessCash > 0) totalPaid = Math.min(totalPaid, netDueForExcess);
           const nextRemaining = Math.max(0, Math.round((p.amountDue - discount - totalPaid) * 100) / 100);
           return wrapMutation({
             ...p,
@@ -8844,7 +9031,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             ...p,
             bundleSize: p.bundleSize || resolvedBundleSize,
             status: 'paid',
-            amountPaid: p.amountDue,
+            // Review 2026-12-15 P2-19: net of discount — writing the
+            // gross invented money the discount had waived.
+            amountPaid: Math.max(0, round2((Number(p.amountDue) || 0) - (Number(p.discountAmount) || 0))),
             remainingBalance: 0,
             paidDate: p.paidDate || today,
             notes: `${p.notes || ''} (مسدد بالكامل)`.trim()
@@ -8858,8 +9047,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         // from its amounts — never hardcoded 'paid' with zero remaining.
         // A partial first payment used to be recorded as a fully-paid
         // cycle and the remaining debt silently vanished.
-        const newRemaining = Math.max(0, Math.round((data.amountDue - data.amountPaid) * 100) / 100);
-        const newStatus: PaymentStatus = newRemaining === 0 ? 'paid' : (data.amountPaid > 0 ? 'partial' : 'pending');
+        const cappedPaid = excessCash > 0 ? Math.min(data.amountPaid, netDueForExcess) : data.amountPaid;
+        const newRemaining = Math.max(0, Math.round((data.amountDue - cappedPaid) * 100) / 100);
+        const newStatus: PaymentStatus = newRemaining === 0 ? 'paid' : (cappedPaid > 0 ? 'partial' : 'pending');
         const newRecord: PaymentRecord = wrapMutation({
           id: finalPaymentId,
           studentId: data.studentId,
@@ -8871,7 +9061,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           bundleSize: resolvedBundleSize,
           paymentType: resolvedBundleSize > 1 ? 'package_bundle' : 'lesson_fee',
           amountDue: data.amountDue,
-          amountPaid: data.amountPaid,
+          amountPaid: cappedPaid,
           remainingBalance: newRemaining,
           dueDate: today,
           paidDate: newStatus === 'paid' ? today : undefined,
@@ -8882,13 +9072,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           notes: data.notes || `Bezahlt am ${today}`,
           createdAt: new Date().toISOString()
         } as PaymentRecord);
-        // N11: lessons paid here consume advance credit that waived them.
         const lessonSource = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
-        return linkPaidLessonsToAdvanceCredit([newRecord, ...next], data.studentId, data.lessonIds, lessonSource, wrapMutation);
+        return withExcessAdvance(linkPaidLessonsToAdvanceCredit([newRecord, ...next], data.studentId, data.lessonIds, lessonSource, wrapMutation), lessonSource);
       }
-      // N11: lessons paid here consume advance credit that waived them.
       const lessonSource = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
-      return linkPaidLessonsToAdvanceCredit(next, data.studentId, data.lessonIds, lessonSource, wrapMutation);
+      return withExcessAdvance(linkPaidLessonsToAdvanceCredit(next, data.studentId, data.lessonIds, lessonSource, wrapMutation), lessonSource);
     });
 
     // Update all covered lessons by lesson ID so paying one lesson never marks other lessons on the same date
@@ -8923,11 +9111,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // — `priorShares` carries this call's share of the record's
       // previous paid amount (prevPaidForSettle, captured before this
       // write) as the fallback.
-      const newMoneyTotal = (matchedExistingRecord?.status === 'paid' && data.amountPaid <= (matchedExistingRecord.amountPaid || 0))
+      const rawNewMoneyTotal = (matchedExistingRecord?.status === 'paid' && data.amountPaid <= (matchedExistingRecord.amountPaid || 0))
         ? 0
         : (matchedExistingRecord?.status === 'paid'
           ? Math.max(0, round2(data.amountPaid - (matchedExistingRecord.amountPaid || 0)))
           : data.amountPaid);
+      const newMoneyTotal = excessCash > 0
+        ? Math.min(rawNewMoneyTotal, Math.max(0, round2(netDueForExcess - prevPaidForSettle)))
+        : rawNewMoneyTotal;
       const shares = splitPaymentAcrossLessons(newMoneyTotal, splitCount);
       const priorShares = splitPaymentAcrossLessons(prevPaidForSettle, splitCount);
       const dueShares = splitPaymentAcrossLessons(recordDueForSettle, splitCount);
@@ -9073,6 +9264,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     deleteFinanceTransaction,
     financeAccounts,
     financeTransactions,
+    groups,
     lessons,
     payments,
     students,
@@ -9363,10 +9555,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const exemptSources = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) ? fullPaymentsRef.current : payments;
     const exemptRecordIds = (p: PaymentRecord): string[] =>
       Array.from(new Set([...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])].filter(Boolean)));
+    // Review 2026-12-15 P2-16: an advance/exemption record is never
+    // the exempt target — exempting lessons linked to advance credit
+    // used to soft-delete the advance record and reverse its whole
+    // income. Advance cash stays; only billing records are exempted.
     const exemptTarget = data.existingPaymentRecordId
-      ? (fullPaymentsRef.current || []).find(p => p.id === data.existingPaymentRecordId)
+      ? (fullPaymentsRef.current || []).find(p => p.id === data.existingPaymentRecordId
+          && !p.deleted && p.paymentType !== 'advance_payment' && p.paymentType !== 'exemption' && p.status !== 'exempted')
       : exemptSources.find(p => {
           if (!p || p.deleted || p.studentId !== data.studentId || p.status === 'exempted') return false;
+          if (p.paymentType === 'advance_payment' || p.paymentType === 'exemption') return false;
           const ids = exemptRecordIds(p);
           return ids.length > 0 && ids.some(id => (data.lessonIds || []).includes(id));
         });
@@ -10496,6 +10694,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     // Preserve every on-device backup across the wipe, then restore it.
     const preserved = await captureWipePreservedBackups();
+    // P3-41: clear the Firestore persistent cache (IndexedDB) too —
+    // storage.clear() never touched it, so cached homework/portal data
+    // and queued offline writes survived the wipe. Best-effort like the
+    // widget clear below: on web another tab may hold the cache
+    // (failed-precondition), and that must not block the rest of the
+    // wipe; the failure is logged, not hidden. Signed-in accounts stay
+    // signed in by design (Settings copy says so) — this only drops
+    // the local cache, and the reload at the end re-initializes it.
+    try {
+      await clearFirestoreLocalCacheForWipe();
+    } catch (cacheErr) {
+      console.error('Firestore cache clear during wipe failed (cache may remain on device):', cacheErr);
+    }
     // Clear all storage engines completely
     await storage.clear();
     await restoreWipePreservedBackups(preserved);
@@ -12878,6 +13089,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (!current) return;
     const updatedPeers = (current.pairedPeers || []).filter((p) => p.deviceId !== peerId);
     presenceService.updatePresenceManually(peerId, false);
+    // P2-33: unpairing forgets the TOFU presence pin, so re-pairing
+    // (e.g. after reinstall / key rotation) can pin the fresh key.
+    unpinPresenceKey(peerId);
     await syncDataSource.updateSyncState({ ...current, pairedPeers: updatedPeers });
   }, [syncDataSource]);
 

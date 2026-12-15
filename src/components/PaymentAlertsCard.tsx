@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { calculateDuePaymentCycles, isGroupMissingPricing } from '../utils/paymentUtils';
+import { summarizeDueCyclesForBanner } from '../utils/moneyUi20261215';
 import { AlertTriangle, ChevronRight, Wallet } from 'lucide-react';
 
 export const PaymentAlertsCard: React.FC = () => {
@@ -23,11 +24,12 @@ export const PaymentAlertsCard: React.FC = () => {
     );
   }, [groups]);
 
-  const totalPendingAmount = useMemo(() => {
-    return dueCycles.reduce((sum, item) => sum + Math.max(0, item.amountDue || 0), 0);
-  }, [dueCycles]);
+  // P2-18: partially-overlapping pending records share lessons —
+  // count/sum only the not-yet-counted share, never double-count.
+  const bannerSummary = useMemo(() => summarizeDueCyclesForBanner(dueCycles), [dueCycles]);
+  const totalPendingAmount = bannerSummary.total;
 
-  if (dueCycles.length === 0 && pricingGroups.length === 0) {
+  if (bannerSummary.count === 0 && pricingGroups.length === 0) {
     return null;
   }
 
@@ -52,7 +54,7 @@ export const PaymentAlertsCard: React.FC = () => {
 
   return (
     <div className="space-y-2">
-    {dueCycles.length > 0 ? (
+    {bannerSummary.count > 0 ? (
     <div className="bg-primary-soft dark:bg-primary-soft border border-primary-border dark:border-primary-border rounded-xl p-2 sm:p-2.5 shadow-2xs transition-all font-sans">
       <div className="flex items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -65,7 +67,7 @@ export const PaymentAlertsCard: React.FC = () => {
                 {t('payments_pending')}
               </span>
               <span className="text-[10px] font-extrabold bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary px-1.5 py-0.2 rounded-full font-mono">
-                {dueCycles.length}
+                {bannerSummary.count}
               </span>
             </div>
             <p className="text-[11px] font-black text-primary dark:text-primary font-mono mt-0.5">

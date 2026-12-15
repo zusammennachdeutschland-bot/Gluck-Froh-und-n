@@ -15,6 +15,7 @@ import {
 } from '../utils/paymentUtils';
 import { computeRecurringCatchUp, isRecurringDue } from '../components/finance/FinanceRecurring';
 import { buildQueueMessageForStudent } from '../utils/whatsappQueueUtils';
+import { selectUnpaidSingleLessons } from '../utils/moneyUi20261215';
 
 // Eighth-review w6 finance/dispatch: S8-57..65, S8-132..134.
 // Behavioural where pure; source pins for component wiring.
@@ -63,9 +64,25 @@ check('S8-58 in-progress cycles use live filters + due-cycle matching', () => {
 });
 
 check('S8-64 unpaid single list is groupless only, no first-roster lookup', () => {
+  // P2-12 (review 2026-12-15) moved the single-lesson list into
+  // selectUnpaidSingleLessons (moneyUi20261215); the S8-64 groupless
+  // guard lives there now, Finance only wires it in.
   const src = read('src/components/finance/FinanceStudentPayments.tsx');
-  assert.ok(src.includes('if (l.groupId) return false;'));
+  assert.ok(src.includes('selectUnpaidSingleLessons({ lessons, payments, groups, students, searchTerm, selectedGroupId })'));
   assert.ok(!src.includes("students.find(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived')?.id"));
+  const helper = read('src/utils/moneyUi20261215.ts');
+  assert.ok(helper.includes('if (!l || l.deleted || l.groupId) return false;'));
+  // Behavioural: a group lesson never enters the single list; a
+  // groupless unpaid single does.
+  const single: any = {
+    id: 's1', studentId: 'st1', studentName: 'Kid', date: '2026-12-02',
+    status: 'completed', paymentStatus: 'pending', amountDue: 300, amountPaid: 0,
+  };
+  const groupLesson: any = { ...single, id: 'g1l', groupId: 'g1' };
+  assert.deepEqual(
+    selectUnpaidSingleLessons({ lessons: [single, groupLesson], payments: [], groups: [] }).map(l => l.id),
+    ['s1']
+  );
 });
 
 check('S8-60 zero advance blocked in UI and AppContext', () => {

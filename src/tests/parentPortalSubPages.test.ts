@@ -360,7 +360,7 @@ check('PP-T4: mid-cycle upfront → due (cycle started, unpaid lessons)', () => 
   assert.equal(snap.payment.dueTiming, 'upfront');
   assert.equal(snap.payment.cycleDue, true, 'upfront + started cycle is due now');
   assert.equal(snap.payment.status, 'pending', 'status still pending');
-  assert.equal(snap.payment.amountDue, 300, 'amountDue still one slice — only cycleDue differs');
+  assert.equal(snap.payment.amountDue, 1200, 'P2-11 (2026-12-15): upfront mid-cycle owes the whole cycle remaining, not one slice');
 });
 
 check('PP-T5: per-lesson student → due (each lesson is its own cycle)', () => {
@@ -1005,8 +1005,12 @@ check('PP-F2: Adam — paid previous cycle does not leak "Paid · 160" into the 
     [],
     [adamPaidRecord(lessons.slice(0, 5).map((l) => l.id))]
   );
-  assert.equal(snap.payment.status, 'pending', 'the new cycle is unpaid');
-  assert.equal(snap.payment.amountDue, 200, 'one lesson slice from current pricing — never the 160 split share');
+  // P2-11 (2026-12-15): a5 is marked paid inside the current cycle, so
+  // this is a mid-cycle partial — status partial and the remaining
+  // cycle balance from current pricing (800 - 200), never the 160
+  // split share and no longer one slice.
+  assert.equal(snap.payment.status, 'partial', 'current cycle has a paid lesson (a5) and unpaid lessons');
+  assert.equal(snap.payment.amountDue, 600, 'remaining cycle balance from current pricing — never the 160 split share');
   assert.equal(snap.cycle?.current, 3, 'cycle position still resolves (Lesson 3 of 4)');
 });
 
