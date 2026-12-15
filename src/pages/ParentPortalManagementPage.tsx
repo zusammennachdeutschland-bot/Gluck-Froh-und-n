@@ -647,15 +647,26 @@ export const ParentPortalManagementPage: React.FC = () => {
     );
   };
 
+  // One button system for the whole Elternportal card: same height/radius,
+  // theme primary for the main action, neutral surface for the rest,
+  // semantic outline only for warn/danger. Icon-only where the icon is clear.
+  const btnBase = 'h-9 px-2.5 rounded-lg text-[11px] font-black cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-1.5 shrink-0';
+  const btnPrimary = `${btnBase} bg-primary text-primary-fg`;
+  const btnNeutral = `${btnBase} bg-surface border border-surface-border text-text-main`;
+  const btnIcon = `${btnNeutral} w-9 px-0`;
+  const btnPrimaryIcon = `${btnPrimary} w-9 px-0`;
+  const btnDangerSolid = `${btnBase} bg-red-600 text-white`;
+  const btnGhost = `${btnBase} text-text-muted`;
+
   const filterBtn = (id: Filter, label: string) => (
     <button
       key={id}
       type="button"
       onClick={() => setFilter(id)}
-      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+      className={`h-9 px-2.5 rounded-lg text-[11px] font-black cursor-pointer inline-flex items-center ${
         filter === id
-          ? 'bg-primary text-white'
-          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+          ? 'bg-primary text-primary-fg'
+          : 'bg-surface border border-surface-border text-text-muted'
       }`}
     >
       {label}
@@ -670,7 +681,7 @@ export const ParentPortalManagementPage: React.FC = () => {
     return (
       <div
         key={student.id}
-        className="p-3.5 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl space-y-2.5"
+        className="p-3 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl space-y-2"
       >
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
@@ -694,7 +705,7 @@ export const ParentPortalManagementPage: React.FC = () => {
               </span>
             )}
             {doc && !doc.revoked && getFamilyStudentIds(doc).length > 1 ? (
-              <span className="px-2 py-1 rounded-lg text-[10px] font-black bg-teal-50 dark:bg-teal-950/30 text-teal-600 dark:text-teal-400">
+              <span className="px-2 py-1 rounded-lg text-[10px] font-black bg-primary/10 text-primary">
                 {_t('رابط عائلي', 'Family link', 'Familienlink')}
               </span>
             ) : null}
@@ -726,13 +737,13 @@ export const ParentPortalManagementPage: React.FC = () => {
           </span>
         </div>
 
-        <div className="flex flex-wrap gap-2 pt-1">
+        <div className="flex flex-wrap gap-1.5 pt-0.5">
           {!link ? (
             <button
               type="button"
               disabled={busy}
               onClick={() => void handleCreate(student.id)}
-              className="px-3 py-2 rounded-xl bg-primary text-white text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              className={btnPrimary}
             >
               <Plus className="w-3.5 h-3.5" />
               {_t('إنشاء الرابط', 'Create link', 'Link erstellen')}
@@ -743,37 +754,37 @@ export const ParentPortalManagementPage: React.FC = () => {
                 type="button"
                 disabled={busy}
                 onClick={() => void handleCopy(student.id)}
-                className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                title={_t('نسخ الرابط', 'Copy link', 'Link kopieren')} aria-label={_t('نسخ الرابط', 'Copy link', 'Link kopieren')} className={btnIcon}
               >
                 <Copy className="w-3.5 h-3.5" />
-                {_t('نسخ الرابط', 'Copy link', 'Link kopieren')}
+                
               </button>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => handleOpen(student.id)}
-                className="px-3 py-2 rounded-xl bg-primary text-white text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                title={_t('فتح البورتال', 'Open portal', 'Portal öffnen')} aria-label={_t('فتح البورتال', 'Open portal', 'Portal öffnen')} className={btnPrimaryIcon}
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                {_t('فتح البورتال', 'Open portal', 'Portal öffnen')}
+                
               </button>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => handleWhatsApp(student.id)}
-                className="px-3 py-2 rounded-xl bg-emerald-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                title={_t('إرسال واتساب', 'Send WhatsApp', 'Per WhatsApp senden')} aria-label={_t('إرسال واتساب', 'Send WhatsApp', 'Per WhatsApp senden')} className={btnIcon}
               >
                 <MessageCircle className="w-3.5 h-3.5" />
-                {_t('إرسال واتساب', 'Send WhatsApp', 'Per WhatsApp senden')}
+                
               </button>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleUpdateNow(student.id)}
-                className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                title={_t('حدّث البيانات الآن', 'Update data now', 'Daten jetzt aktualisieren')} aria-label={_t('حدّث البيانات الآن', 'Update data now', 'Daten jetzt aktualisieren')} className={btnIcon}
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                {_t('حدّث البيانات الآن', 'Update data now', 'Daten jetzt aktualisieren')}
+                
               </button>
               {confirmRegenerateId === student.id ? (
                 <span className="flex items-center gap-2">
@@ -781,14 +792,14 @@ export const ParentPortalManagementPage: React.FC = () => {
                     type="button"
                     disabled={busy}
                     onClick={() => void handleRegenerate(student.id)}
-                    className="px-3 py-2 rounded-xl bg-amber-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+                    className={btnPrimary}
                   >
                     {_t('تأكيد إعادة التوليد؟', 'Confirm regenerate?', 'Wirklich neu generieren?')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmRegenerateId(null)}
-                    className="px-2 py-2 rounded-xl text-[11px] font-bold cursor-pointer"
+                    className={btnGhost}
                   >
                     {_t('إلغاء', 'Cancel', 'Abbrechen')}
                   </button>
@@ -798,10 +809,10 @@ export const ParentPortalManagementPage: React.FC = () => {
                   type="button"
                   disabled={busy}
                   onClick={() => setConfirmRegenerateId(student.id)}
-                  className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                  title={_t('إعادة توليد', 'Regenerate', 'Neu generieren')} aria-label={_t('إعادة توليد', 'Regenerate', 'Neu generieren')} className={btnIcon}
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  {_t('إعادة توليد', 'Regenerate', 'Neu generieren')}
+                  
                 </button>
               )}
               {confirmRevokeId === student.id ? (
@@ -810,14 +821,14 @@ export const ParentPortalManagementPage: React.FC = () => {
                     type="button"
                     disabled={busy}
                     onClick={() => void handleRevoke(student.id)}
-                    className="px-3 py-2 rounded-xl bg-red-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+                    className={btnDangerSolid}
                   >
                     {_t('تأكيد الإلغاء؟', 'Confirm revoke?', 'Wirklich widerrufen?')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmRevokeId(null)}
-                    className="px-2 py-2 rounded-xl text-[11px] font-bold cursor-pointer"
+                    className={btnGhost}
                   >
                     {_t('إلغاء', 'Cancel', 'Abbrechen')}
                   </button>
@@ -827,10 +838,10 @@ export const ParentPortalManagementPage: React.FC = () => {
                   type="button"
                   disabled={busy}
                   onClick={() => setConfirmRevokeId(student.id)}
-                  className="px-3 py-2 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                  title={_t('إلغاء الرابط', 'Revoke link', 'Link widerrufen')} aria-label={_t('إلغاء الرابط', 'Revoke link', 'Link widerrufen')} className={btnIcon}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  {_t('إلغاء الرابط', 'Revoke link', 'Link widerrufen')}
+                  
                 </button>
               )}
             </>
@@ -846,9 +857,9 @@ export const ParentPortalManagementPage: React.FC = () => {
           Firestore, not from P2P — show its staleness when offline or
           when the last successful read is over an hour old. */}
       <MirrorPortalStalenessNote />
-      <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl space-y-2">
+      <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl space-y-1.5">
         <div className="flex items-center gap-2">
-          <ShieldCheck className="w-5 h-5 text-teal-600 dark:text-teal-400" />
+          <ShieldCheck className="w-5 h-5 text-primary" />
           <h2 className="text-base font-black text-text-main">
             {_t('بوابة أولياء الأمور', 'Parent Portal', 'Elternportal')}
           </h2>
@@ -909,16 +920,16 @@ export const ParentPortalManagementPage: React.FC = () => {
       {siblingGroups.map((group) => (
         <div
           key={group.phone}
-          className="p-3.5 bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 rounded-2xl space-y-2"
+          className="p-3 bg-surface border border-primary/30 rounded-2xl space-y-2"
         >
-          <p className="text-xs font-black text-teal-800 dark:text-teal-300">
+          <p className="text-xs font-black text-text-main">
             {_t(
               'تأكيد الإخوات',
               'Confirm siblings',
               'Geschwister bestätigen'
             )}
           </p>
-          <p className="text-xs text-teal-700 dark:text-teal-400 leading-relaxed">
+          <p className="text-xs text-text-muted leading-relaxed">
             {_t(
               `${group.students.map((s) => s.name).join(' و ')} عندهم نفس رقم ولي الأمر — دول إخوات فعلاً؟ لو أيوه، هيبقى ليهم رابط واحد وولي الأمر يختار الطفل لما يفتحه.`,
               `${group.students.map((s) => s.name).join(' and ')} share the same parent phone — are they really siblings? If yes, they will share one link and the parent picks the child when opening it.`,
@@ -931,14 +942,14 @@ export const ParentPortalManagementPage: React.FC = () => {
                 type="button"
                 disabled={busyId !== null}
                 onClick={() => void handleConfirmSiblings(group)}
-                className="px-3 py-2 rounded-xl bg-teal-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+                className={btnPrimary}
               >
                 {_t('أيوه، إخوات — ادمجهم في رابط واحد', 'Yes, siblings — merge into one link', 'Ja, Geschwister — zu einem Link zusammenführen')}
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmSiblingKey(null)}
-                className="px-2 py-2 rounded-xl text-[11px] font-bold cursor-pointer"
+                className={btnGhost}
               >
                 {_t('إلغاء', 'Cancel', 'Abbrechen')}
               </button>
@@ -949,14 +960,14 @@ export const ParentPortalManagementPage: React.FC = () => {
                 type="button"
                 disabled={busyId !== null}
                 onClick={() => setConfirmSiblingKey(group.phone)}
-                className="px-3 py-2 rounded-xl bg-teal-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+                className={btnPrimary}
               >
                 {_t('أيوه، إخوات', 'Yes, siblings', 'Ja, Geschwister')}
               </button>
               <button
                 type="button"
                 onClick={() => handleDeclineSiblings(group.phone)}
-                className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-black cursor-pointer"
+                className={btnNeutral}
               >
                 {_t('لا، مش إخوات', 'No, not siblings', 'Nein, keine Geschwister')}
               </button>
@@ -985,7 +996,7 @@ export const ParentPortalManagementPage: React.FC = () => {
               type="button"
               disabled={noticesLoading}
               onClick={() => void loadPaymentNotices()}
-              className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              title={_t('تحديث', 'Refresh', 'Aktualisieren')} aria-label={_t('تحديث', 'Refresh', 'Aktualisieren')} className={btnIcon}
             >
               <RefreshCw className="w-3.5 h-3.5" />
               {_t('تحديث', 'Refresh', 'Aktualisieren')}
@@ -1029,7 +1040,7 @@ export const ParentPortalManagementPage: React.FC = () => {
                       type="button"
                       disabled={handlingNoticeId === n.id}
                       onClick={() => void handleRecordNoticePayment(n)}
-                      className="px-3 py-2 rounded-xl bg-amber-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5 shrink-0"
+                      className={btnPrimary}
                     >
                       <Check className="w-3.5 h-3.5" />
                       {_t('سجّلت الدفع', 'Payment recorded', 'Zahlung eingetragen')}
@@ -1050,7 +1061,7 @@ export const ParentPortalManagementPage: React.FC = () => {
             aria-label={t('search') || _t('ابحث عن طالب أو مجموعة…', 'Search student or group…', 'Schüler oder Gruppe suchen…')}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('search') || _t('ابحث عن طالب أو مجموعة…', 'Search student or group…', 'Schüler oder Gruppe suchen…')}
-            className="w-full ps-9 pe-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-text-main outline-none"
+            className="w-full ps-9 pe-3 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-text-main outline-none"
           />
         </div>
         <div className="flex flex-wrap gap-1.5">
@@ -1067,7 +1078,7 @@ export const ParentPortalManagementPage: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleCreateAll()}
-              className="px-3 py-2 rounded-xl bg-primary text-white text-[11px] font-black cursor-pointer flex items-center gap-1.5"
+              className={btnPrimary}
             >
               <Link2 className="w-3.5 h-3.5" />
               {_t('تأكيد إنشاء روابط للكل؟', 'Confirm create for all?', 'Für alle erstellen?')}
@@ -1075,7 +1086,7 @@ export const ParentPortalManagementPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setConfirmCreateAll(false)}
-              className="px-2 py-2 rounded-xl text-[11px] font-bold cursor-pointer"
+              className={btnGhost}
             >
               {_t('إلغاء', 'Cancel', 'Abbrechen')}
             </button>
@@ -1084,7 +1095,7 @@ export const ParentPortalManagementPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setConfirmCreateAll(true)}
-            className="px-3 py-2 rounded-xl bg-primary text-white text-[11px] font-black cursor-pointer flex items-center gap-1.5"
+            className={btnPrimary}
           >
             <Link2 className="w-3.5 h-3.5" />
             {_t('إنشاء روابط لكل الطلاب', 'Create links for all', 'Links für alle erstellen')}
@@ -1093,17 +1104,19 @@ export const ParentPortalManagementPage: React.FC = () => {
         <button
           type="button"
           onClick={() => void handleUpdateAll()}
-          className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-black cursor-pointer flex items-center gap-1.5"
+          title={_t('تحديث بيانات الكل', 'Update all data', 'Alle Daten aktualisieren')} aria-label={_t('تحديث بيانات الكل', 'Update all data', 'Alle Daten aktualisieren')} className={btnIcon}
         >
           <RefreshCw className="w-3.5 h-3.5" />
-          {_t('تحديث بيانات الكل', 'Update all data', 'Alle Daten aktualisieren')}
+          
         </button>
         <button
           type="button"
           onClick={() => void refresh()}
-          className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-black cursor-pointer"
+          title={_t('تحديث القائمة', 'Refresh list', 'Liste aktualisieren')}
+          aria-label={_t('تحديث القائمة', 'Refresh list', 'Liste aktualisieren')}
+          className={btnIcon}
         >
-          {_t('تحديث القائمة', 'Refresh list', 'Liste aktualisieren')}
+          <RefreshCw className="w-3.5 h-3.5" />
         </button>
       </div>
 

@@ -638,7 +638,8 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     [recordingMirrors, lesson.grainMeta]
   );
   const channelLinksSection = (lang: 'ar' | 'en' | 'de', bulk: boolean): string =>
-    formatReportChannelLinks({
+    // Offline lessons have no recordings/channels (Abdo 2026-12-15).
+    isOfflineLesson ? '' : formatReportChannelLinks({
       telegramUrl: bulk
         ? telegramInvites.unanimous
         : (activeStudent?.id ? telegramInvites.byStudent[activeStudent.id] : '') ||

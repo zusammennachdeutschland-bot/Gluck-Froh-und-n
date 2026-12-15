@@ -86,7 +86,7 @@ export const SyncHeaderButton: React.FC<SyncHeaderButtonProps> = ({
       whileTap={{ scale: 0.95 }}
       transition={{ type: 'spring', stiffness: 400, damping: 17 }}
       onClick={onClick}
-      className={`relative min-w-[44px] min-h-[44px] justify-center p-1.5 sm:px-2 sm:py-1 rounded-full border transition-all cursor-pointer flex items-center gap-1.5 shrink-0 ${
+      className={`relative min-w-9 min-h-9 h-9 justify-center px-2 py-0 rounded-full border transition-all cursor-pointer flex items-center gap-1 before:content-[''] before:absolute before:-inset-1 shrink-0 ${
         isOpen
           ? 'bg-primary text-white border-primary shadow-xs'
           : `${badgeStyles} hover:opacity-90`

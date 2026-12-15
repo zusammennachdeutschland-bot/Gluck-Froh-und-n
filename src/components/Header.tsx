@@ -284,9 +284,9 @@ export const Header: React.FC = () => {
     <>
       {/* Uniform Compact Teacher Dashboard Header with Adaptive Android & iOS Safe Top */}
       <header 
-        className="bg-surface dark:bg-black border-b border-surface-border/80 px-2.5 pb-2 sm:px-4 sm:pb-2.5 sticky top-0 z-30 transition-colors shadow-2xs shrink-0"
+        className="bg-surface dark:bg-black border-b border-surface-border/80 px-2.5 pb-1.5 sm:px-4 sm:pb-2 sticky top-0 z-30 transition-colors shadow-2xs shrink-0"
         style={{
-          paddingTop: 'calc(0.5rem + env(safe-area-inset-top, 0px))',
+          paddingTop: 'calc(0.375rem + env(safe-area-inset-top, 0px))',
         }}
       >
         <div className="flex items-center justify-between gap-2 sm:gap-3.5 max-w-lg mx-auto w-full">
@@ -355,7 +355,7 @@ export const Header: React.FC = () => {
               whileTap={{ scale: 0.95 }}
               transition={{ type: 'spring', stiffness: 400, damping: 17 }}
               onClick={() => setShowNotifications(true)}
-              className={`relative min-w-[44px] min-h-[44px] p-1.5 sm:p-2 rounded-full border transition-colors cursor-pointer flex items-center justify-center shrink-0 ${
+              className={`relative w-9 h-9 min-w-9 min-h-9 p-0 rounded-full before:content-[''] before:absolute before:-inset-1 border transition-colors cursor-pointer flex items-center justify-center shrink-0 ${
                 showNotifications
                   ? 'bg-primary text-white border-primary shadow-xs'
                   : 'bg-background dark:bg-background hover:bg-surface-hover text-text-main border-surface-border/80'
@@ -363,7 +363,7 @@ export const Header: React.FC = () => {
               aria-label="Notifications"
               title={t('notifications') || 'Benachrichtigungen'}
             >
-              <Bell className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${showNotifications ? 'text-white' : 'text-primary'}`} />
+              <Bell className={`w-4 h-4 ${showNotifications ? 'text-white' : 'text-primary'}`} />
               {unreadCount > 0 && (
                 <span className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 sm:w-4 sm:h-4 bg-red-500 text-white font-black text-[9px] rounded-full flex items-center justify-center ring-2 ring-white dark:ring-black">
                   {unreadCount}
@@ -385,7 +385,7 @@ export const Header: React.FC = () => {
               whileTap={{ scale: 0.95 }}
               transition={{ type: 'spring', stiffness: 400, damping: 17 }}
               onClick={() => setShowMainMenuDrawer(true)}
-              className={`relative min-w-[44px] min-h-[44px] p-1.5 sm:p-2 rounded-full border transition-colors cursor-pointer flex items-center justify-center shrink-0 ${
+              className={`relative w-9 h-9 min-w-9 min-h-9 p-0 rounded-full before:content-[''] before:absolute before:-inset-1 border transition-colors cursor-pointer flex items-center justify-center shrink-0 ${
                 showMainMenuDrawer
                   ? 'bg-primary text-white border-primary shadow-xs'
                   : 'bg-background dark:bg-background hover:bg-surface-hover text-text-main border-surface-border/80'
@@ -393,7 +393,7 @@ export const Header: React.FC = () => {
               aria-label="Main Menu"
               title={_t('القائمة الرئيسية', 'Main Menu', 'Hauptmenü')}
             >
-              <Menu className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${showMainMenuDrawer ? 'text-white' : 'text-primary'}`} />
+              <Menu className={`w-4 h-4 ${showMainMenuDrawer ? 'text-white' : 'text-primary'}`} />
               {deletedCount > 0 && (
                 <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-blue-500 rounded-full ring-2 ring-white dark:ring-black" />
               )}

@@ -15,6 +15,8 @@ export interface ReportCardData {
   homeworkPctLabel: string;
   stars: number; // 0..5, 0 = hide
   ratingLabel: string;
+  /** Recordings footer (Telegram/YouTube/Grain) is online-only. */
+  isOnline: boolean;
 }
 
 const clean = (v: unknown): string => String(v ?? '').replace(/\s+/g, ' ').trim();
@@ -67,7 +69,8 @@ export function buildReportCardData(input: {
       ? `${Math.round(((input.homeworkDoneCount ?? 0) / hwTotal) * 100)}%`
       : '',
     stars,
-    ratingLabel: stars >= 5 ? 'ممتاز' : stars === 4 ? 'جيد جداً' : stars === 3 ? 'جيد' : stars > 0 ? 'يحتاج متابعة' : ''
+    ratingLabel: stars >= 5 ? 'ممتاز' : stars === 4 ? 'جيد جداً' : stars === 3 ? 'جيد' : stars > 0 ? 'يحتاج متابعة' : '',
+    isOnline: input.isOnline
   };
 }
 
@@ -204,8 +207,8 @@ ${titleSvg}
 <rect x="70" y="${cardY}" width="940" height="${cardH}" rx="40" fill="#faf7ef"/>
 <rect x="70" y="${cardY}" width="940" height="12" rx="6" fill="#c9a227"/>
 ${body}${statsSvg}
-<text x="1010" y="${H - 150}" text-anchor="end" font-size="32" fill="#f5f0e1">التسجيل واللينكات في رسالة التقرير</text>
-<g font-size="30" font-weight="700"><rect x="70" y="${H - 122}" width="250" height="64" rx="32" fill="none" stroke="#38bdf8" stroke-width="2"/><text x="195" y="${H - 80}" text-anchor="middle" fill="#ffffff">✈ Telegram</text><rect x="340" y="${H - 122}" width="250" height="64" rx="32" fill="none" stroke="#ef4444" stroke-width="2"/><text x="465" y="${H - 80}" text-anchor="middle" fill="#ffffff">▶ YouTube</text><rect x="610" y="${H - 122}" width="220" height="64" rx="32" fill="none" stroke="#a78bfa" stroke-width="2"/><text x="720" y="${H - 80}" text-anchor="middle" fill="#ffffff">🎥 Grain</text></g>
+${data.isOnline ? `<text x="1010" y="${H - 150}" text-anchor="end" font-size="32" fill="#f5f0e1">التسجيل واللينكات في رسالة التقرير</text>
+<g font-size="30" font-weight="700"><rect x="70" y="${H - 122}" width="250" height="64" rx="32" fill="none" stroke="#38bdf8" stroke-width="2"/><text x="195" y="${H - 80}" text-anchor="middle" fill="#ffffff">✈ Telegram</text><rect x="340" y="${H - 122}" width="250" height="64" rx="32" fill="none" stroke="#ef4444" stroke-width="2"/><text x="465" y="${H - 80}" text-anchor="middle" fill="#ffffff">▶ YouTube</text><rect x="610" y="${H - 122}" width="220" height="64" rx="32" fill="none" stroke="#a78bfa" stroke-width="2"/><text x="720" y="${H - 80}" text-anchor="middle" fill="#ffffff">🎥 Grain</text></g>` : ''}
 </svg>`;
 }
 

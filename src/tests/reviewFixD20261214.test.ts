@@ -151,11 +151,13 @@ assert.equal(
 );
 assert.ok(read('src/shared/components/games/useTemplateGameQuestions.ts').includes('.filter(isPlayableTemplateQuestion)'));
 
-// 26: header/main buttons 44px; owned modals dialog + Escape.
+// 26: header buttons compact 36px visual (Abdo 2026-12-15) with 44px hit area via -inset-1; owned modals dialog + Escape.
 const header = read('src/components/Header.tsx');
-assert.ok((header.match(/min-w-\[44px\] min-h-\[44px\]/g) || []).length >= 3);
+assert.ok((header.match(/w-9 h-9 min-w-9 min-h-9/g) || []).length >= 2);
+assert.ok((header.match(/before:-inset-1/g) || []).length >= 2);
 assert.ok(header.includes('role="dialog"') && header.includes("e.key === 'Escape'"));
-assert.ok(read('src/components/sync/SyncHeaderButton.tsx').includes('min-h-[44px]'));
+const syncBtn = read('src/components/sync/SyncHeaderButton.tsx');
+assert.ok(syncBtn.includes('min-h-9') && syncBtn.includes('before:-inset-1'));
 for (const f of ['src/components/LessonControlModal.tsx', 'src/shared/components/LernstudioSetEditorModal.tsx']) {
   const src = read(f);
   assert.ok(src.includes('aria-modal="true"'), f);

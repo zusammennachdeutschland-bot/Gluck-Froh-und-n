@@ -384,20 +384,20 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-1.5 sm:p-3 z-50 animate-in fade-in duration-200">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-3xl max-h-[95vh] flex flex-col shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center px-1.5 sm:px-3 pt-[calc(0.375rem+env(safe-area-inset-top,24px))] pb-[calc(0.375rem+env(safe-area-inset-bottom,0px))] z-50 animate-in fade-in duration-200">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-3xl max-h-full min-h-0 flex flex-col shadow-2xl overflow-hidden">
         
         {/* Modal Header */}
         <div className="px-3 py-2 bg-surface border-b border-surface-border flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <div className="p-1.5 rounded-xl bg-indigo-600/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 shrink-0">
               <Smartphone className="w-4 h-4" />
             </div>
-            <div>
-              <h2 className="text-xs sm:text-sm font-black text-slate-900 dark:text-slate-100">
+            <div className="min-w-0">
+              <h2 className="text-[11px] sm:text-sm font-black leading-tight text-slate-900 dark:text-slate-100">
                 أرقام الطلاب وجهات اتصال الهاتف (Schüler-Telefon & Kontakte)
               </h2>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
+              <p className="text-[9px] sm:text-[10px] leading-tight text-slate-500 dark:text-slate-400 font-medium">
                 تفرقة واضحة بين المسجل بالهاتف، والموجود بالبرنامج فقط، وبدون رقم، والمطابق لولي الأمر
               </p>
             </div>
@@ -439,7 +439,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
         )}
 
         {/* Search & 4-State Filter Bar */}
-        <div className="p-2 bg-surface border-b border-surface-border space-y-2 shrink-0">
+        <div className="p-1.5 sm:p-2 bg-surface border-b border-surface-border space-y-1.5 shrink-0">
           {/* 5 Filter Tabs: All + 4 Categories */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-1">
             <button
@@ -466,7 +466,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
                   : 'bg-emerald-50/60 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70 hover:bg-emerald-100/70'
               }`}
             >
-              <span className="truncate">✅ مسجل ع التليفون</span>
+              <span className="leading-tight text-start">✅ مسجل ع التليفون</span>
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] shrink-0 ${statusFilter === 'in_contacts' ? 'bg-white/20 text-white' : 'bg-emerald-200/70 dark:bg-emerald-900 text-emerald-900 dark:text-emerald-200'}`}>
                 {counts.in_contacts}
               </span>
@@ -481,7 +481,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
                   : 'bg-amber-50/60 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/70 hover:bg-amber-100/70'
               }`}
             >
-              <span className="truncate">📱 بالبرنامج بس مش متسجل</span>
+              <span className="leading-tight text-start">📱 بالبرنامج بس</span>
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] shrink-0 ${statusFilter === 'in_app_only' ? 'bg-white/20 text-white' : 'bg-amber-200/70 dark:bg-amber-900 text-amber-900 dark:text-amber-200'}`}>
                 {counts.in_app_only}
               </span>
@@ -496,7 +496,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
                   : 'bg-slate-100/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-200/70'
               }`}
             >
-              <span className="truncate">⚪ ملوش رقم بالبرنامج</span>
+              <span className="leading-tight text-start">⚪ ملوش رقم</span>
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] shrink-0 ${statusFilter === 'no_phone' ? 'bg-white/20 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-200'}`}>
                 {counts.no_phone}
               </span>
@@ -511,7 +511,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
                   : 'bg-rose-50/70 dark:bg-rose-950/30 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800/70 hover:bg-rose-100/70'
               }`}
             >
-              <span className="truncate">⚠️ نفس رقم ولي الأمر</span>
+              <span className="leading-tight text-start">⚠️ نفس رقم ولي الأمر</span>
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] shrink-0 ${statusFilter === 'same_as_parent' ? 'bg-white/20 text-white' : 'bg-rose-200/70 dark:bg-rose-900 text-rose-900 dark:text-rose-200'}`}>
                 {counts.same_as_parent}
               </span>
@@ -580,7 +580,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
         </div>
 
         {/* Student Cards List */}
-        <div className="p-2 sm:p-3 overflow-y-auto flex-1 space-y-2">
+        <div className="p-1.5 sm:p-3 overflow-y-auto overscroll-contain touch-pan-y flex-1 min-h-0 space-y-1.5 sm:space-y-2">
           {filteredStudents.length === 0 ? (
             <div className="p-6 text-center text-slate-500 space-y-1 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-dashed border-slate-200 dark:border-slate-700">
               <UserCheck className="w-6 h-6 mx-auto text-indigo-500 opacity-60" />
@@ -766,7 +766,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
         </div>
 
         {/* Modal Footer */}
-        <div className="p-2 sm:p-2.5 bg-surface border-t border-surface-border flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="p-1.5 sm:p-2.5 bg-surface border-t border-surface-border flex flex-wrap items-center justify-between gap-1.5 shrink-0">
           <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-2 flex-wrap">
             <span className="text-emerald-600 dark:text-emerald-400">✅ ع التليفون: {counts.in_contacts}</span>
             <span>•</span>

@@ -179,6 +179,13 @@ const emptyCard = buildReportCardData({ title: '', isOnline: false });
 assert.equal(emptyCard.modeLabel, 'حضوري');
 assert.equal(emptyCard.stars, 0);
 assert.ok(!buildReportCardSvg(emptyCard).includes('NaN'));
+// Offline lessons have no recordings: no Telegram/YouTube/Grain footer
+// on the card and no channel links in the report text (2026-12-15).
+const offlineSvg = buildReportCardSvg(emptyCard);
+assert.ok(!offlineSvg.includes('Telegram') && !offlineSvg.includes('YouTube') && !offlineSvg.includes('Grain'), 'offline card hides recordings footer');
+assert.ok(!offlineSvg.includes('التسجيل واللينكات'), 'offline card hides recordings line');
+assert.ok(svg.includes('التسجيل واللينكات'), 'online card keeps recordings footer');
+assert.ok(modal.includes("isOfflineLesson ? '' : formatReportChannelLinks"), 'offline report text hides channel links');
 assert.ok(modal.includes('handleShareReportCard'), 'report modal wires card share button');
 
 console.log('grainReportLink20261210: all checks passed');
