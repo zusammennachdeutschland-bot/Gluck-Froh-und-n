@@ -111,4 +111,15 @@ assert.equal(pickReadyBundleFromDevice([{ id: 'a', version: 'sha-a', status: 'pe
 assert.ok(otaSrc.includes('reconcilePendingOtaFromDevice(manifest.version'), '100%/failed-promise path reconciles from device');
 assert.ok(card.includes('reconcilePendingOtaFromDevice'), 'About card reconciles ready state on mount/100%');
 assert.ok(banner.includes('reconcilePendingOtaFromDevice'), 'dashboard banner reconciles ready state');
+// Never redownload a ready bundle (video 2026-12-15: ready Apply ->
+// queued check -> same version redownloaded 0%->30%): check returns
+// awaiting-approval before any manifest fetch/download, reuse parks
+// unconditionally, and existence is version-aware (id mismatch
+// re-parks instead of discarding + deleting the ready bundle).
+const readyGate = initBody.indexOf('const parkedReady = getPendingOta()');
+assert.ok(readyGate > -1 && readyGate < initBody.indexOf('fetchOtaManifest()'), 'ready bundle short-circuits check before manifest fetch');
+assert.ok(initBody.includes("return 'awaiting-approval';\n    }\n    if (shouldWaitForWifi"), 'ready gate returns before Wi-Fi/download path');
+assert.ok(otaSrc.includes('if (hit?.id) storageSet(READY_KEY'), 'device bundle reuse parks unconditionally');
+assert.ok(!otaSrc.includes('hit?.id && !getPendingOta()'), 'stale record cannot block reuse');
+assert.ok(otaSrc.includes('bundleExistsOnDevice(pending.id, pending.version)'), 'existence check is version-aware');
 console.log('otaUpdate20261212 ready-state: all assertions passed');

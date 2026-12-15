@@ -352,12 +352,27 @@ export function isPendingOtaStale(
 }
 
 /** True/false when the plugin answered; null when unknown (never discard on unknown). */
-async function bundleExistsOnDevice(id: string): Promise<boolean | null> {
+async function bundleExistsOnDevice(id: string, version?: string): Promise<boolean | null> {
   try {
     const { bundles } = await CapacitorUpdater.list();
+    const usable = (b: any) => b?.status !== 'deleted' && b?.status !== 'deleting' && b?.status !== 'error' && b?.status !== 'downloading';
     const hit = (bundles || []).find((b: any) => b?.id === id);
-    if (!hit) return false;
-    return hit.status !== 'deleted' && hit.status !== 'deleting' && hit.status !== 'error';
+    if (hit) return usable(hit);
+    // Id mismatch must never condemn a ready bundle: the same version
+    // on device under another id IS the downloaded update (video
+    // 2026-12-15: ready -> apply/check discarded it -> redownloaded
+    // the same 44c97fe6 from 0%). Re-park the device id.
+    if (version) {
+      const byVersion = (bundles || []).find((b: any) => b?.version === version && b?.id && b.id !== 'builtin' && usable(b));
+      if (byVersion) {
+        const pending = readPendingOtaRaw();
+        if (pending?.version === version && pending.id !== byVersion.id) {
+          storageSet(READY_KEY, JSON.stringify({ ...pending, id: byVersion.id }));
+        }
+        return true;
+      }
+    }
+    return false;
   } catch { return null; }
 }
 
@@ -392,7 +407,7 @@ export async function pruneStalePendingOta(
     await discardPendingOta(pending, 'اتشالت حزمة تحديث قديمة — النسخة الحالية هي الأحدث');
     return true;
   }
-  if (Capacitor.isNativePlatform() && (await bundleExistsOnDevice(pending.id)) === false) {
+  if (Capacitor.isNativePlatform() && (await bundleExistsOnDevice(pending.id, pending.version)) === false) {
     await discardPendingOta(pending, 'اتشالت حزمة تحديث قديمة ما بقتش على الجهاز — دوس فحص للتأكد من الأحدث');
     return true;
   }
@@ -550,7 +565,7 @@ export async function applyPendingOta(): Promise<boolean> {
   } catch (e) {
     // If the bundle vanished (newer APK wiped it), retrying can never
     // work: discard the stale record so the next tap checks fresh.
-    if ((await bundleExistsOnDevice(pending.id)) === false) {
+    if ((await bundleExistsOnDevice(pending.id, pending.version)) === false) {
       await discardPendingOta(pending, 'اتشالت حزمة تحديث قديمة ما بقتش على الجهاز — دوس فحص للتأكد من الأحدث');
       return false;
     }
@@ -630,7 +645,18 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     // list here — before Wi-Fi/throttle gates, so the Apply button
     // appears even on mobile data or inside the throttle window.
     await reconcilePendingOtaFromDevice();
-    if (getPendingOta()) announcePendingOta();
+    // A ready bundle is NEVER re-checked/redownloaded (video
+    // 2026-12-15 frame-by-frame: 68% -> ready Apply button -> a
+    // queued manual/Wi-Fi check ran, discarded the parked bundle,
+    // and redownloaded the same 44c97fe6 from 0% to 30%). Freshness
+    // is apply's job; a check with a parked bundle just re-offers it.
+    const parkedReady = getPendingOta();
+    if (parkedReady) {
+      setOtaState({ phase: 'ready', version: parkedReady.version, percent: 100, sizeBytes: parkedReady.sizeBytes ?? null, downloadedBytes: parkedReady.sizeBytes ?? null });
+      announcePendingOta();
+      recordStatus(`تحديث ${parkedReady.version.slice(0, 8)} جاهز ومستني موافقتك`);
+      return 'awaiting-approval';
+    }
     if (shouldWaitForWifi(readWifiOnlyUpdateSetting(), await getNativeConnectionType())) { setOtaState({ phase: 'wifi-wait', percent: null }); recordStatus('مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)'); void onWifiConnected(() => { void initOtaUpdates(true); }); return 'wifi-wait'; }
     const lastCheckAt = Number(storageGet(LAST_CHECK_KEY)) || null;
     if (shouldThrottleOtaCheck(manual, lastCheckAt, Date.now())) return 'throttled';
@@ -690,8 +716,10 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     // lost) instead of redownloading 5MB (Abdo 2026-12-15 loop).
     try {
       const { bundles } = await CapacitorUpdater.list();
-      const hit = (bundles || []).find((b: any) => b?.version === manifest.version && b?.status !== 'deleted' && b?.status !== 'deleting' && b?.status !== 'error');
-      if (hit?.id && !getPendingOta()) storageSet(READY_KEY, JSON.stringify({ id: hit.id, version: manifest.version, sizeBytes: fetched.sizeBytes, builtAt: manifest.builtAt ?? null }));
+      const hit = (bundles || []).find((b: any) => b?.version === manifest.version && b?.id && b.id !== 'builtin' && b?.status !== 'deleted' && b?.status !== 'deleting' && b?.status !== 'error' && b?.status !== 'downloading');
+      // Park unconditionally: a stale record for another version
+      // must not block reuse of the manifest bundle already here.
+      if (hit?.id) storageSet(READY_KEY, JSON.stringify({ id: hit.id, version: manifest.version, sizeBytes: fetched.sizeBytes, builtAt: manifest.builtAt ?? null }));
     } catch { /* list is best-effort */ }
     const already = getPendingOta();
     if (already?.version === manifest.version) {
