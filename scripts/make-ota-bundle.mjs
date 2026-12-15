@@ -25,7 +25,9 @@ const version =
   'bundled';
 
 const SKIP = (rel) =>
-  rel.startsWith('ota/') || rel === 'server.cjs' || rel.startsWith('server.cjs.') || rel.endsWith('.map');
+  rel.startsWith('ota/') || rel === 'server.cjs' || rel.startsWith('server.cjs.') || rel.endsWith('.map') ||
+  // Unused in app (228KB compressed) — smaller OTA = fewer dropouts.
+  rel === 'logo.svg';
 
 function walk(dir, base = '') {
   const out = [];

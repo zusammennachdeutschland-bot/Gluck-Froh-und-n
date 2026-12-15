@@ -668,10 +668,24 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
             setOtaState({ phase: 'downloading', version: manifest.version, percent: 0, downloadedBytes: 0 });
             await new Promise((r) => setTimeout(r, attempt * 2000));
           }
+          // Attempt 2 switches source: GitHub release-assets (Azure)
+          // drops mid-download on Abdo's connection (~70%, repeatedly)
+          // while Vercel's CDN serves the same version (own checksum).
+          let url = bundleUrl;
+          let checksum = manifest.checksum;
+          if (attempt === 2 && fetched.source === 'github') {
+            try {
+              const res = await withOtaTimeout(fetch(OTA_MANIFEST_URL, { cache: 'no-store' }), OTA_MANIFEST_TIMEOUT_MS);
+              if (res.ok) {
+                const vm = (await res.json()) as Partial<OtaManifest>;
+                if (vm?.version === manifest.version && vm?.checksum) { url = OTA_BUNDLE_URL; checksum = vm.checksum; }
+              }
+            } catch { /* keep GitHub */ }
+          }
           bundle = await CapacitorUpdater.download({
-            url: bundleUrl,
+            url,
             version: manifest.version,
-            checksum: manifest.checksum,
+            checksum,
           });
         } catch (e) { lastErr = e; }
       }
