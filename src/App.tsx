@@ -73,7 +73,6 @@ import {
 } from './services/calendarSyncService';
 import { subscribeNativeCalendarAuthProcessRestored } from './shared/googleCredentialAuthPlugin';
 import { requestBackStep, getDismissableOverlays, getTopmostDismissableOverlay } from './shared/backNavigation';
-import { isSwipeBack } from './utils/dockGestures';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { OtaApprovalBanner } from './components/OtaApprovalBanner';
 import { checkForAppUpdate } from './shared/appUpdate';
@@ -740,10 +739,9 @@ function MainApp() {
     } catch {}
   }, [theme]);
 
-  // One back chain for the hardware button AND swipe-back-from-anywhere
-  // (2026-12-16): alarm -> nested overlay -> known modals -> topmost
-  // overlay -> inner view step -> Home -> (hardware only) double-tap exit.
-  const performBack = useCallback((allowExit: boolean) => {
+  useEffect(() => {
+    if (Capacitor.isNativePlatform()) {
+      const backButtonListener = CapacitorApp.addListener('backButton', () => {
         try {
           const now = Date.now();
           // S7-76: no blanket startup ignore — back must close modals /
@@ -821,9 +819,6 @@ function MainApp() {
               cb.setActiveTab('home');
               // Land at the top of Home, not at the previous tab's scroll depth.
               scrollMainToTop();
-            } else if (!allowExit) {
-              // Swipe-back on Home does nothing — never exits the app.
-              return;
             } else if (now - appMountTimeRef.current < 2000) {
               // Synthetic launch-event guard, exit path only (S7-76).
               return;
@@ -846,92 +841,13 @@ function MainApp() {
         } catch (err) {
           console.warn('[Android BackButton Handler Error]:', err);
         }
-  }, []);
+      });
 
-  useEffect(() => {
-    if (!Capacitor.isNativePlatform()) return;
-    const backButtonListener = CapacitorApp.addListener('backButton', () => performBack(true));
-    return () => {
-      backButtonListener.then((listener) => listener.remove()).catch(() => {});
-    };
-  }, [performBack]);
-
-  // Swipe back from anywhere (Abdo, 2026-12-16): a deliberate horizontal
-  // swipe anywhere on the mobile shell steps back exactly like the
-  // hardware button, minus exiting. Guards keep it out of inputs,
-  // sliders, horizontal scrollers, canvases/games and the dock itself.
-  useEffect(() => {
-    if (isDesktopLayout) return;
-    let start: { x: number; y: number; t: number } | null = null;
-    const shell = () => document.querySelector<HTMLElement>('[data-app-shell]');
-    const clearDrag = () => {
-      const el = shell();
-      if (el && !document.documentElement.classList.contains('drawer-push-open')) {
-        el.style.transform = '';
-        el.style.transition = '';
-      }
-    };
-    const onStart = (e: TouchEvent) => {
-      start = null;
-      if (e.touches.length !== 1) return;
-      if (stateRef.current.activeTab === 'lernstudio') return;
-      const target = e.target as HTMLElement | null;
-      if (!target?.closest) return;
-      if (target.closest('input, textarea, select, [contenteditable="true"], canvas, [data-no-swipe-back]')) return;
-      // Inside a horizontal scroller the swipe belongs to the scroller.
-      let el: HTMLElement | null = target;
-      while (el && el !== document.body) {
-        if (el.scrollWidth > el.clientWidth + 4) {
-          const ox = getComputedStyle(el).overflowX;
-          if (ox === 'auto' || ox === 'scroll') return;
-        }
-        el = el.parentElement;
-      }
-      const t0 = e.touches[0];
-      start = { x: t0.clientX, y: t0.clientY, t: Date.now() };
-    };
-    const onMove = (e: TouchEvent) => {
-      if (!start || e.touches.length !== 1) return;
-      if (document.documentElement.classList.contains('drawer-push-open')) return;
-      const rtl = document.documentElement.dir === 'rtl';
-      const dx = e.touches[0].clientX - start.x;
-      const dy = e.touches[0].clientY - start.y;
-      const toward = rtl ? -dx : dx;
-      const el = shell();
-      if (!el) return;
-      if (toward > 24 && Math.abs(dy) < toward * 0.6) {
-        const shift = Math.min(56, toward * 0.35) * (rtl ? -1 : 1);
-        el.style.transition = 'none';
-        el.style.transform = `translateX(${shift}px)`;
-      } else if (el.style.transform) {
-        clearDrag();
-      }
-    };
-    const onEnd = (e: TouchEvent) => {
-      if (!start) return;
-      const t0 = e.changedTouches[0];
-      const sample = {
-        dx: t0.clientX - start.x,
-        dy: t0.clientY - start.y,
-        durationMs: Date.now() - start.t,
-        rtl: document.documentElement.dir === 'rtl',
+      return () => {
+        backButtonListener.then((listener) => listener.remove()).catch(() => {});
       };
-      start = null;
-      clearDrag();
-      if (isSwipeBack(sample)) performBack(false);
-    };
-    document.addEventListener('touchstart', onStart, { passive: true });
-    document.addEventListener('touchmove', onMove, { passive: true });
-    document.addEventListener('touchend', onEnd, { passive: true });
-    document.addEventListener('touchcancel', onEnd, { passive: true });
-    return () => {
-      document.removeEventListener('touchstart', onStart);
-      document.removeEventListener('touchmove', onMove);
-      document.removeEventListener('touchend', onEnd);
-      document.removeEventListener('touchcancel', onEnd);
-      clearDrag();
-    };
-  }, [isDesktopLayout, performBack]);
+    }
+  }, []);
 
 
 
@@ -939,7 +855,7 @@ function MainApp() {
     <div className="min-h-[100dvh] bg-background text-text-main font-sans antialiased overflow-hidden">
       {/* ================= MOBILE EXPERIENCE (Preserved 100%) ================= */}
       {!isDesktopLayout && (
-      <div data-app-shell className="max-w-lg mx-auto bg-background h-[100dvh] shadow-2xl relative flex flex-col border-x border-surface-border/80 dark:border-surface-border">
+      <div className="max-w-lg mx-auto bg-background h-[100dvh] shadow-2xl relative flex flex-col border-x border-surface-border/80 dark:border-surface-border">
         <Header />
 
         {/* Tab View Content Area with Pull-to-Refresh & Full Multi-Device Sync */}

@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   storage,
   __setSimulatePrimaryDbForTests
@@ -138,6 +141,16 @@ async function runTests() {
     'M14-03: migration completes once every key succeeded'
   );
   console.log('✓ M14-03 retry after fixing the corrupt value completes the migration');
+
+  // Boot-speed (2026-12-16): the skeleton must not wait on migration —
+  // dynamic sent markers copy in parallel and boot load is non-blocking.
+  const here = dirname(fileURLToPath(import.meta.url));
+  const migrationSrc = readFileSync(join(here, '../services/migrationService.ts'), 'utf8');
+  const appSrc = readFileSync(join(here, '../App.tsx'), 'utf8');
+  assert.ok(migrationSrc.includes('Promise.all(dynamicSentKeys.map'), 'sent markers migrate in parallel');
+  assert.ok(appSrc.includes('void migrateFromLocalStorageToIndexedDB()'), 'boot does not await migration');
+  assert.ok(!appSrc.includes('await migrateFromLocalStorageToIndexedDB()'), 'skeleton not held by migration');
+  console.log('✓ boot skeleton not held by storage migration');
 
   __setSimulatePrimaryDbForTests(false);
   console.log('✅ All Migration Service (M14) Tests Passed!');
