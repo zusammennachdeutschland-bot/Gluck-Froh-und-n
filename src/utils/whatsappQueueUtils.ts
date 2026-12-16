@@ -11,6 +11,16 @@ import { getVercelPublicDomain } from '../shared/firebaseCloudSync';
 import { isValidParentPortalTokenFormat } from '../shared/parentPortalToken';
 import { storage } from '../services/storageService';
 
+// Review 13 #61: placeholder "no homework" texts must never be sent
+// as homework to solve/prepare.
+const NO_HOMEWORK_REMINDER_TEXTS = new Set([
+  'لا يوجد واجب', 'لا يوجد واجب سابق', 'لا يوجد', 'غير محدد',
+  'keine hausaufgabe', 'keine hausaufgaben', 'none assigned', 'none', 'no homework'
+]);
+export function isNoHomeworkReminderText(text: string | null | undefined): boolean {
+  return NO_HOMEWORK_REMINDER_TEXTS.has(String(text || '').trim().toLowerCase());
+}
+
 export type QueueTemplateType = 'egyptian' | 'streamlined' | 'standard' | 'reminder' | 'custom';
 
 export interface QueueProgressState {
@@ -193,7 +203,10 @@ export function buildMorningReminderMessage(
 
     const homeworkInfo = resolveReportHomework(lesson.report, lesson.report, language === 'en' || language === 'de' ? language : 'ar');
     const rawReport = (lesson.report || {}) as any;
-    const baseNextHomework = homeworkInfo.text || rawReport?.homeworkRequired || rawReport?.homeworkDescription || rawReport?.homeworkTitle || '';
+    const rawBaseHomework = homeworkInfo.isExplicitNone
+      ? ''
+      : homeworkInfo.text || rawReport?.homeworkRequired || rawReport?.homeworkDescription || rawReport?.homeworkTitle || '';
+    const baseNextHomework = isNoHomeworkReminderText(rawBaseHomework) ? '' : rawBaseHomework;
     const onlineHwPart = entry.onlineHomeworkShareUrl
       ? `🎯 واجب أونلاين${entry.onlineHomeworkTitle ? `: ${entry.onlineHomeworkTitle}` : ''}\n🔗 رابط الواجب: ${entry.onlineHomeworkShareUrl}`
       : '';
@@ -320,7 +333,7 @@ export function buildGroupReminderMessage(
     rawReport?.arabicPreviousHomework ||
     ''
   ).trim();
-  const homeworkSection = homeworkText
+  const homeworkSection = homeworkText && !isNoHomeworkReminderText(homeworkText)
     ? `📝 واجب الحصة السابقة المطلوب تجهيزه:\n${homeworkText}`
     : '';
 

@@ -3,7 +3,6 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import { defineConfig, type Plugin } from 'vite';
-import { VitePWA } from 'vite-plugin-pwa';
 
 export const CANONICAL_APP_VERSION = '3.0.0';
 
@@ -41,7 +40,6 @@ function excludeAiStudioAttachmentsPlugin(): Plugin {
 }
 
 export default defineConfig(() => {
-  const isCI = process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true';
   const isElectronBuild = process.env.ELECTRON_BUILD === 'true';
 
   const baseBuildNumber = 300;
@@ -59,74 +57,14 @@ export default defineConfig(() => {
       __APP_BUILD_TIME__: JSON.stringify(buildTime),
       __OTA_VERSION__: JSON.stringify(process.env.OTA_VERSION || process.env.VERCEL_GIT_COMMIT_SHA || process.env.GITHUB_SHA || 'bundled')
     },
+    // R14-10: no VitePWA. Its selfDestroying worker overwrote
+    // public/sw.js (the notification service worker) in web/local
+    // builds, so notifications silently died there. The manifest is
+    // the static public/manifest.webmanifest linked from index.html.
     plugins: [
       excludeAiStudioAttachmentsPlugin(),
-      react(), 
+      react(),
       tailwindcss(),
-      ...(!isCI ? [
-        VitePWA({
-          selfDestroying: true,
-          registerType: 'autoUpdate',
-          includeAssets: ['favicon.png', 'icon.png', 'logo.png', 'apple-touch-icon.png', 'notification-badge.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
-          manifest: {
-            name: 'Glück fröhlich und froh',
-            short_name: 'Glück',
-            description: 'German Teacher Manager application',
-            theme_color: '#151e2e',
-            background_color: '#0c111c',
-            icons: [
-              {
-                src: 'favicon.png',
-                sizes: '64x64',
-                type: 'image/png'
-              },
-              {
-                src: 'pwa-192x192.png',
-                sizes: '192x192',
-                type: 'image/png',
-                purpose: 'any'
-              },
-              {
-                src: 'pwa-512x512.png',
-                sizes: '512x512',
-                type: 'image/png',
-                purpose: 'any'
-              },
-              {
-                src: 'pwa-maskable-512x512.png',
-                sizes: '512x512',
-                type: 'image/png',
-                purpose: 'maskable'
-              },
-              {
-                src: 'apple-touch-icon.png',
-                sizes: '180x180',
-                type: 'image/png'
-              }
-            ]
-          },
-          workbox: {
-            globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,ttf}'],
-            globIgnores: ['**/assets/aistudio/**', 'assets/aistudio/**', '**/chat-attachments/**', '**/conversation-attachments/**'],
-            runtimeCaching: [
-              {
-                urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-                handler: 'CacheFirst',
-                options: {
-                  cacheName: 'google-fonts-cache',
-                  expiration: {
-                    maxEntries: 10,
-                    maxAgeSeconds: 60 * 60 * 24 * 365
-                  },
-                  cacheableResponse: {
-                    statuses: [0, 200]
-                  }
-                }
-              }
-            ]
-          }
-        })
-      ] : [])
     ],
     optimizeDeps: {
       entries: ['index.html'],
