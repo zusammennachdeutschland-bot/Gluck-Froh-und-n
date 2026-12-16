@@ -53,6 +53,8 @@ const FINANCE_SNAPSHOT = {
     {
       id: 'acc_bank',
       name: 'Bank',
+      type: 'credit',
+      currency: 'USD',
       initialBalance: 200,
       openingBalance: 200,
       transactionSum: 50,
@@ -185,6 +187,8 @@ async function runFinanceSnapshotMcpTests() {
         {
           id: 'acc_cash',
           name: 'Cash',
+          type: 'bank',
+          currency: 'EGP',
           initialBalance: 1400,
           openingBalance: 1000,
           transactionSum: 500,
@@ -197,6 +201,8 @@ async function runFinanceSnapshotMcpTests() {
         {
           id: 'acc_bank',
           name: 'Bank',
+          type: 'credit',
+          currency: 'USD',
           initialBalance: 200,
           openingBalance: 200,
           transactionSum: 50,
@@ -209,6 +215,8 @@ async function runFinanceSnapshotMcpTests() {
         {
           id: 'acc_wallet',
           name: 'Wallet',
+          type: 'bank',
+          currency: 'EGP',
           initialBalance: 70,
           openingBalance: null,
           transactionSum: 70,
@@ -329,6 +337,8 @@ async function runFinanceSnapshotMcpTests() {
           {
             id: 'acc_old_bad',
             name: 'Old Bad',
+            type: 'bank',
+            currency: 'EGP',
             initialBalance: 1000,
             openingBalance: null,
             transactionSum: 500,
@@ -341,6 +351,8 @@ async function runFinanceSnapshotMcpTests() {
           {
             id: 'acc_old_ok',
             name: 'Old Ok',
+            type: 'bank',
+            currency: 'EGP',
             initialBalance: 200,
             openingBalance: null,
             transactionSum: 50,

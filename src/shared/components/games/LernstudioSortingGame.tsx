@@ -7,7 +7,7 @@ import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
-import { decideTemplateGameEnd } from './useTemplateGameQuestions';
+import { decideHeartsOutGameEnd, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { GameEffectsOverlay, GameSettingsControls } from '../effects/GameEffectsOverlay';
 import {
   ArrowLeft,
@@ -27,6 +27,24 @@ interface Props {
   gameConfig?: GameSetupConfig;
   onGameComplete?: (result: LernstudioGameCompletionPayload) => void;
   onBack: () => void;
+}
+
+/**
+ * Review18 #43: points per correct answer ramp with the streak
+ * (50, 50, 100, 100, then 150), so a perfect 10-word run scores
+ * 1200 — but maxScore was declared 150/item = 1500 and perfection
+ * showed 80%. The declared max is the perfect-run total.
+ */
+export function sortingPointsForStreak(streak: number): number {
+  return 50 * (streak >= 5 ? 3 : streak >= 3 ? 2 : 1);
+}
+
+export function sortingPerfectScore(itemCount: number): number {
+  let total = 0;
+  for (let streak = 1; streak <= Math.max(0, itemCount); streak++) {
+    total += sortingPointsForStreak(streak);
+  }
+  return Math.max(1, total);
 }
 
 export const LernstudioSortingGame: React.FC<Props> = ({
@@ -83,7 +101,7 @@ export const LernstudioSortingGame: React.FC<Props> = ({
       onGameComplete({
         gameMode: 'sorting',
         score: finalScore,
-        maxScore: Math.max(1, itemsPool.length) * 150,
+        maxScore: sortingPerfectScore(itemsPool.length),
         accuracy: totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 0,
         passed,
         durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
@@ -111,7 +129,7 @@ export const LernstudioSortingGame: React.FC<Props> = ({
         playGermanVoiceFeedback(streak + 1 >= 3 ? 'combo' : 'correct');
       }
       const newStreak = streak + 1;
-      const pts = 50 * (newStreak >= 5 ? 3 : newStreak >= 3 ? 2 : 1);
+      const pts = sortingPointsForStreak(newStreak);
       nextScore = score + pts;
       setScore(nextScore);
       setStreak(newStreak);
@@ -126,9 +144,15 @@ export const LernstudioSortingGame: React.FC<Props> = ({
       const newLives = lives - 1;
       setLives(newLives);
       if (newLives <= 0) {
+        // R15-17: hearts-out still wins at >=60% accuracy.
+        const end = decideHeartsOutGameEnd(correctRef.current, totalRef.current);
         setIsGameOver(true);
-        setGamePassed(false);
-        reportCompletion(false, nextScore);
+        setGamePassed(end.passed);
+        if (end.showVictory) {
+          triggerVictory();
+          if (soundEnabled) playGermanVoiceFeedback('victory');
+        }
+        reportCompletion(end.passed, nextScore);
         return;
       }
     }

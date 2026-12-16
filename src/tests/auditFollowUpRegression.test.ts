@@ -394,6 +394,7 @@ function runVercelVaultSubprocessAssertions(rootDir: string): void {
       ...process.env,
       VERCEL: '1',
       VERCEL_ENV: 'production',
+      MCP_TEACHER_UID: 'teacher_vercel_1',
       TMPDIR: tmpMissing
     };
     delete missingEnv.GRAIN_VAULT_MASTER_KEY;
@@ -479,6 +480,7 @@ function runVercelVaultSubprocessAssertions(rootDir: string): void {
         ...process.env,
         VERCEL: '1',
         VERCEL_ENV: 'production',
+        MCP_TEACHER_UID: 'teacher_vercel_2',
         TMPDIR: tmpConfigured,
         GRAIN_VAULT_MASTER_KEY: testGrainKeyHex,
         ZOOM_VAULT_MASTER_KEY: testZoomKeyHex

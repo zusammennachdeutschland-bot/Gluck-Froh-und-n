@@ -10,7 +10,7 @@ import {
   isGreetingOrPoliteTerm
 } from './lernstudioDistractors';
 import { getVerbByInfinitive } from './verbEngine';
-import { hasGrammarContent, getGrammarLessonExercises } from './grammarEngine';
+import { hasGrammarContent, getGrammarLessonExercises, shuffleGrammarExerciseForDisplay } from './grammarEngine';
 
 // ==========================================
 // 0. BUILD STAMP & PAGE CONSTANTS
@@ -1370,7 +1370,12 @@ export function buildWorksheetData(
     const lessonExercises = getGrammarLessonExercises(set);
     if (lessonExercises.length > 0) {
       const selectedExercises = lessonExercises.slice(0, Math.max(questionsLimit, 10));
-      result.grammarLessonExercises = selectedExercises.map((ex, idx) => ({
+      // R15-14: stored options put the correct answer first; shuffle per
+      // exercise + worksheet variant so position varies (answer key is
+      // value-based and stays correct).
+      result.grammarLessonExercises = selectedExercises.map((rawEx, idx) => {
+        const ex = shuffleGrammarExerciseForDisplay(rawEx, `${set.id}_v${variant}`);
+        return {
         number: idx + 1,
         type: ex.type,
         promptDe: ex.question,
@@ -1380,7 +1385,8 @@ export function buildWorksheetData(
         correctAnswer: ex.correctAnswer,
         explanationDe: ex.explanationDe || undefined,
         explanationAr: ex.explanationAr || undefined
-      }));
+        };
+      });
     }
   }
 

@@ -387,7 +387,10 @@ export function normalizeLernstudioSet(raw: any, normalizeOptions?: NormalizeGra
     })()
   };
 
-  if (!candidate.setKind) {
+  // Review 17 #41: an unrecognised kind (e.g. Grain's old 'vocabulary')
+  // is re-inferred so the editor shows a kind selected instead of none.
+  const validKinds: LernstudioSetKind[] = ['vocab', 'verb_group', 'grammar', 'mixed'];
+  if (!candidate.setKind || !validKinds.includes(candidate.setKind)) {
     candidate.setKind = inferSetKind(candidate);
   }
 
@@ -432,6 +435,76 @@ export function getGrammarLessonExercises(
   }
 
   return results;
+}
+
+/**
+ * R15-14: built-in grammar exercises store the correct option FIRST
+ * (32/32), so any surface rendering options in stored order (worksheet,
+ * Teach practice) teaches "pick the first one". Shuffle deterministically
+ * per exercise + caller seed (worksheet variant / Teach session) so the
+ * answer position varies between exercises and sessions but stays stable
+ * within one render/print. Correct-answer tracking is by value, so it is
+ * unaffected. Ordering tokens are shuffled too and never left already
+ * solved. The stored exercise is never mutated.
+ */
+export function shuffleGrammarExerciseForDisplay(
+  exercise: GrammarExercise,
+  seedKey: string
+): GrammarExercise {
+  let hash = 0;
+  const seed = `${seedKey}::${exercise.id || ''}::${exercise.question || ''}`;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash << 5) - hash + seed.charCodeAt(i);
+    hash |= 0;
+  }
+  const random = (): number => {
+    hash = (hash + 0x6d2b79f5) | 0;
+    let t = Math.imul(hash ^ (hash >>> 15), 1 | hash);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const shuffle = <T,>(arr: T[]): T[] => {
+    const result = [...arr];
+    for (let i = result.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [result[i], result[j]] = [result[j], result[i]];
+    }
+    return result;
+  };
+
+  const next: GrammarExercise = { ...exercise };
+  if (Array.isArray(exercise.options) && exercise.options.length > 1) {
+    next.options = shuffle(exercise.options);
+  }
+  if (Array.isArray(exercise.tokens) && exercise.tokens.length > 1) {
+    const shuffled = shuffle(exercise.tokens);
+    const alreadySolved = shuffled.every((tok, i) => tok === exercise.tokens![i]);
+    if (alreadySolved) {
+      const swapIdx = shuffled.findIndex((tok) => tok !== shuffled[0]);
+      if (swapIdx > 0) [shuffled[0], shuffled[swapIdx]] = [shuffled[swapIdx], shuffled[0]];
+    }
+    next.tokens = shuffled;
+  }
+  return next;
+}
+
+/**
+ * R15-39: a sentence-ordering word bank piece is used up once picked.
+ * Count-aware so a token that legitimately appears twice in the bank can
+ * be picked twice, but never a third time.
+ */
+export function isOrderingBankPieceUsed(
+  bankTokens: string[],
+  bankIndex: number,
+  usedTokens: string[]
+): boolean {
+  const token = bankTokens[bankIndex];
+  if (token === undefined) return true;
+  const rankAmongSame = bankTokens
+    .slice(0, bankIndex + 1)
+    .filter((tok) => tok === token).length;
+  const usedCount = usedTokens.filter((tok) => tok === token).length;
+  return rankAmongSame <= usedCount;
 }
 
 /**

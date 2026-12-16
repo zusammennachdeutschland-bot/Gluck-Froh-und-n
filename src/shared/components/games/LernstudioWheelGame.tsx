@@ -27,6 +27,7 @@ import {
   getLernstudioTranslations,
   getLocalizedSetTitle,
   getWheelSegments,
+  getWheelMaxPointsPerTurn,
   getLocalizedTeamName,
   WheelSegment
 } from '../../../utils/lernstudioTranslations';
@@ -61,7 +62,10 @@ export const LernstudioWheelGame: React.FC<Props> = ({
     (countOverride?: number): TeamScore[] => {
       const desiredCount =
         countOverride ||
-        (gameConfig?.gameMode === 'pvp_4teams'
+        // Review16 #23: individual roster = one team per student, uncapped.
+        (gameConfig?.rosterMode === 'individual' && gameConfig?.teamNames?.length
+          ? gameConfig.teamNames.length
+          : gameConfig?.gameMode === 'pvp_4teams'
           ? 4
           : gameConfig?.gameMode === 'pvp_3teams'
           ? 3
@@ -75,7 +79,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
         score: 0
       }));
     },
-    [gameConfig?.gameMode, gameConfig?.teamNames, language]
+    [gameConfig?.gameMode, gameConfig?.teamNames, gameConfig?.rosterMode, language]
   );
 
   // Teams setup
@@ -321,7 +325,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
       onGameComplete({
         gameMode: 'wheel',
         score: bestScore,
-        maxScore: maxTurns * 200,
+        maxScore: maxTurns * getWheelMaxPointsPerTurn(language),
         accuracy,
         passed: end.passed,
         durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),

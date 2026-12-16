@@ -34,7 +34,9 @@ const HW: any = {
   id: 'hw_r12',
   ownerUid: 'teacher_r12',
   targetQuestionCount: 40,
-  questionTypes: ['grammar_exercise', 'missing_two_letters'],
+  // Review16 #12: claimed vocab stage must be listed — the legit-distinct
+  // check below uses choice_2/article_quiz/mc_de_ar, so list them.
+  questionTypes: ['grammar_exercise', 'missing_two_letters', 'choice_2', 'article_quiz', 'mc_de_ar', 'missing_letter'],
   setSnapshot: {
     id: 'set_r12',
     items: [{ id: 'it1', german: 'der Hund', arabic: 'كلب', article: 'der' }],

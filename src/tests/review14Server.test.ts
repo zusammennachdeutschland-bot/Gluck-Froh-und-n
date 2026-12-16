@@ -282,17 +282,34 @@ async function main(): Promise<void> {
       }
     });
     await check('#34 Zoom connect per-IP ceiling binds across rotating uids', async () => {
-      let lastStatus = 0;
-      for (let i = 0; i < 41; i += 1) {
-        const res = await fetch(`${baseUrl}/api/zoom/connect`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${jwtFor(`zoom_rot_${i}`)}` },
-          body: JSON.stringify({ accountId: 'x', clientId: 'y', clientSecret: 'z' })
-        });
-        lastStatus = res.status;
-        if (i < 40) assert.notEqual(res.status, 429, `request ${i} limited early`);
+      // Review18 #29: stranger uids now stop at the teacher-only gate
+      // (403) before the IP ceiling — assert that first, then unenforce
+      // the gate for this check only (same pattern as review15Server
+      // #23) so the ceiling behaviour itself is exercised.
+      const gated = await fetch(`${baseUrl}/api/zoom/connect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${jwtFor('zoom_rot_gate')}` },
+        body: JSON.stringify({ accountId: 'x', clientId: 'y', clientSecret: 'z' })
+      });
+      assert.equal(gated.status, 403, 'stranger stopped by teacher-only gate');
+      const savedTeacher = process.env.MCP_TEACHER_UID;
+      delete process.env.MCP_TEACHER_UID;
+      try {
+        let lastStatus = 0;
+        for (let i = 0; i < 41; i += 1) {
+          const res = await fetch(`${baseUrl}/api/zoom/connect`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${jwtFor(`zoom_rot_${i}`)}` },
+            body: JSON.stringify({ accountId: 'x', clientId: 'y', clientSecret: 'z' })
+          });
+          lastStatus = res.status;
+          if (i < 40) assert.notEqual(res.status, 429, `request ${i} limited early`);
+        }
+        assert.equal(lastStatus, 429);
+      } finally {
+        if (savedTeacher === undefined) delete process.env.MCP_TEACHER_UID;
+        else process.env.MCP_TEACHER_UID = savedTeacher;
       }
-      assert.equal(lastStatus, 429);
     });
 
     // ---- #35 Grain field caps

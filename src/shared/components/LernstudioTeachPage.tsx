@@ -8,7 +8,9 @@ import {
   hasGrammarContent,
   getGrammarLessonExercises,
   evaluateNormalizedGrammarAnswer,
-  getLocalizedGrammarField
+  getLocalizedGrammarField,
+  shuffleGrammarExerciseForDisplay,
+  isOrderingBankPieceUsed
 } from '../grammarEngine';
 import { getGameCompatibilityForSet } from '../lernstudioQuestionAdapter';
 import { getItemPromptText } from '../lernstudioVocabularyAdapter';
@@ -67,8 +69,53 @@ interface ChoiceFullSetQuestion {
   choices: LernstudioItem[];
 }
 
+/**
+ * Review18 #40: multi-word phrases ("guten Morgen") produced an empty
+ * space tile the student had to tap, and the missing-letter sequence
+ * could include the space (an invisible slot). Spaces are never
+ * tiles and never missing: letter stages work on letters only, the
+ * missing sequence stays inside one word, and syllables are split
+ * per word with blank entries dropped.
+ */
+export function teachLetterTiles(wordOnly: string): string[] {
+  return (wordOnly || '').split('').filter((ch) => !/\s/.test(ch));
+}
+
+export function normalizeTeachSyllables(syllables: string[] | undefined | null): string[] {
+  return (syllables || [])
+    .flatMap((syl) => String(syl || '').split(/\s+/))
+    .map((syl) => syl.trim())
+    .filter(Boolean);
+}
+
+export function pickTeachMissingSequenceIndices(
+  wordOnly: string,
+  seqLen: number,
+  random: () => number = Math.random
+): number[] {
+  const chars = (wordOnly || '').split('');
+  const isLetter = (ch: string) => /[a-zA-ZäöüÄÖÜß]/.test(ch);
+  for (let len = Math.max(1, seqLen); len >= 1; len--) {
+    const starts: number[] = [];
+    for (let i = 0; i + len <= chars.length; i++) {
+      if (chars.slice(i, i + len).every(isLetter)) starts.push(i);
+    }
+    if (starts.length > 0) {
+      const start = starts[Math.min(starts.length - 1, Math.floor(random() * starts.length))];
+      return Array.from({ length: len }, (_, k) => start + k);
+    }
+  }
+  return [];
+}
+
 export function splitGermanIntoSyllables(wordOnly: string): string[] {
-  const trimmed = (wordOnly || '').trim();
+  const phrase = (wordOnly || '').trim();
+  if (/\s/.test(phrase)) {
+    // Split each word separately — a chunk spanning the space carried
+    // a leading/trailing blank into its tile.
+    return phrase.split(/\s+/).flatMap((word) => splitGermanIntoSyllables(word));
+  }
+  const trimmed = phrase;
   if (trimmed.length <= 3) {
     if (trimmed.length <= 1) return [trimmed];
     return [trimmed.slice(0, 1), trimmed.slice(1)];
@@ -669,7 +716,17 @@ export const LernstudioTeachPage: React.FC<Props> = ({
   };
 
   const items = useMemo(() => (Array.isArray(set?.items) ? set.items : []), [set?.items]);
-  const grammarExercises = useMemo(() => (set ? getGrammarLessonExercises(set) : []), [set]);
+  // R15-14: stored grammar options put the correct answer first — shuffle
+  // per exercise + Teach session (shuffleKey) so position varies.
+  const grammarExercises = useMemo(
+    () =>
+      set
+        ? getGrammarLessonExercises(set).map((ex) =>
+            shuffleGrammarExerciseForDisplay(ex, `${set.id}_teach_${shuffleKey}`)
+          )
+        : [],
+    [set, shuffleKey]
+  );
 
   // Q25 retry round: multiple-choice over the wrong words only (practice —
   // no stars change, Q32). Distractors come from the rest of the set.
@@ -829,8 +886,11 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     const shuffledTargets = shuffleArray<LernstudioItem>(items);
     return shuffledTargets.map((target: LernstudioItem) => {
       const { article, wordOnly } = splitGermanArticleAndWord(target.german);
-      const expectedSyllables = (target.syllables && Array.isArray(target.syllables) && target.syllables.length >= 2)
-        ? target.syllables
+      const storedSyllables = normalizeTeachSyllables(
+        Array.isArray(target.syllables) ? target.syllables : []
+      );
+      const expectedSyllables = storedSyllables.length >= 2
+        ? storedSyllables
         : splitGermanIntoSyllables(wordOnly);
 
       const choices: SyllableChoice[] = shuffleArray(
@@ -889,7 +949,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     const shuffledTargets = shuffleArray<LernstudioItem>(items);
     return shuffledTargets.map((target: LernstudioItem) => {
       const { article, wordOnly } = splitGermanArticleAndWord(target.german);
-      const len = wordOnly.length;
+      const len = teachLetterTiles(wordOnly).length;
       let seqLen = 2;
       if (len >= 6) {
         seqLen = 3;
@@ -897,14 +957,9 @@ export const LernstudioTeachPage: React.FC<Props> = ({
         seqLen = Math.max(1, len);
       }
 
-      const maxStart = Math.max(0, len - seqLen);
-      const startIdx = Math.floor(Math.random() * (maxStart + 1));
-      const missingIndices: number[] = [];
-      for (let i = 0; i < seqLen; i++) {
-        if (startIdx + i < len) {
-          missingIndices.push(startIdx + i);
-        }
-      }
+      // Review18 #40: consecutive LETTERS inside one word — never the
+      // space between phrase words.
+      const missingIndices = pickTeachMissingSequenceIndices(wordOnly, seqLen);
 
       const expectedChars = missingIndices.map((idx) => wordOnly[idx]);
 
@@ -940,7 +995,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     const shuffledTargets = shuffleArray<LernstudioItem>(items);
     return shuffledTargets.map((target: LernstudioItem) => {
       const { article, wordOnly } = splitGermanArticleAndWord(target.german);
-      const targetChars = wordOnly.split('');
+      const targetChars = teachLetterTiles(wordOnly);
       const choices: WordCompleteChoice[] = shuffleArray(
         targetChars.map((ch, idx) => ({
           id: `w7_${idx}_${ch.toUpperCase()}_${Math.random().toString(36).substr(2, 4)}`,
@@ -2164,20 +2219,30 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                             )}
                           </div>
                           <div className="flex flex-wrap gap-2">
-                            {currentGrammarEx.tokens.map((tok, idx) => (
+                            {currentGrammarEx.tokens.map((tok, idx) => {
+                              // R15-39: a picked bank piece is used up (count-aware
+                              // for tokens that legitimately appear twice).
+                              const pieceUsed = isOrderingBankPieceUsed(
+                                currentGrammarEx.tokens!,
+                                idx,
+                                grammarOrderTokens
+                              );
+                              return (
                               <button
                                 key={`${tok}_bank_${idx}`}
                                 type="button"
-                                disabled={grammarSubmitted}
+                                disabled={grammarSubmitted || pieceUsed}
                                 onClick={() => {
+                                  if (pieceUsed) return;
                                   setGrammarOrderTokens((prev) => [...prev, tok]);
                                   setGrammarFeedback(null);
                                 }}
-                                className="px-3 py-1.5 rounded-lg bg-surface-hover border border-surface-border text-xs font-bold text-text-main hover:border-primary cursor-pointer"
+                                className={`px-3 py-1.5 rounded-lg bg-surface-hover border border-surface-border text-xs font-bold text-text-main hover:border-primary cursor-pointer ${pieceUsed ? 'opacity-35 line-through cursor-not-allowed' : ''}`}
                               >
                                 {tok}
                               </button>
-                            ))}
+                              );
+                            })}
                           </div>
                         </div>
                       )}
@@ -2994,6 +3059,8 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                       </span>
                     )}
                     {stage5Questions[stageQuestionIndex].chars.map((char, i) => {
+                      // Review18 #40: phrase space is a plain gap, not an empty box.
+                      if (/\s/.test(char)) return <span key={i} className="w-4" aria-hidden="true" />;
                       const isMissingSlot = i === stage5Questions[stageQuestionIndex].missingIndex;
                       if (isMissingSlot) {
                         return (
@@ -3123,6 +3190,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                       </span>
                     )}
                     {stage6Questions[stageQuestionIndex].chars.map((char, i) => {
+                      if (/\s/.test(char)) return <span key={i} className="w-4" aria-hidden="true" />;
                       const isMissingSlot = stage6Questions[stageQuestionIndex].missingIndices.includes(i);
                       const filledChar = stage6FilledChars[i];
                       const isCurrentStepTarget = stage6Questions[stageQuestionIndex].missingIndices[stage6StepIndex] === i;

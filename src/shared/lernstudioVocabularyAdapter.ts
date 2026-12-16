@@ -1,4 +1,4 @@
-import { LernstudioItem, LernstudioSet } from '../types/lernstudio';
+import { GrammarExercise, LernstudioItem, LernstudioSet } from '../types/lernstudio';
 import { getItemTranslation } from './lernstudioTranslations';
 import { createSeededRandom, seededShuffle } from './lernstudioWorksheetBuilder';
 
@@ -147,6 +147,28 @@ export function partitionSaveableSetItems(items: LernstudioItem[]): {
     validItems.push(item);
   }
   return { validItems, droppedCount, englishOnlyCount };
+}
+
+/**
+ * R15-39: partition set-editor grammar exercises for saving, mirroring
+ * partitionSaveableSetItems. An exercise without a question or without a
+ * correct answer cannot be played and is dropped — but never silently:
+ * the caller warns with `droppedCount` and confirms before saving.
+ */
+export function partitionSaveableGrammarExercises(exercises: GrammarExercise[]): {
+  validExercises: GrammarExercise[];
+  droppedCount: number;
+} {
+  const validExercises: GrammarExercise[] = [];
+  let droppedCount = 0;
+  for (const ex of Array.isArray(exercises) ? exercises : []) {
+    if (!ex?.question?.trim() || !ex?.correctAnswer?.trim()) {
+      droppedCount += 1;
+      continue;
+    }
+    validExercises.push(ex);
+  }
+  return { validExercises, droppedCount };
 }
 
 /**

@@ -357,7 +357,7 @@ async function runAppUpdateTests() {
   assert.ok(javaSrc.includes('cancelDownload'), 'native plugin exposes cancelDownload');
   assert.ok(javaSrc.includes('DOWNLOAD_CANCELLED'), 'native plugin reports cancellation distinctly');
   assert.ok(javaSrc.includes('getContentLengthLong'), 'native plugin reads the total for the %');
-  assert.ok(javaSrc.includes('downloadCancelled'), 'native plugin tracks the cancel flag');
+  assert.ok(javaSrc.includes('state.cancelled'), 'native plugin tracks the per-download cancel flag (R16-33)');
   const wrapperSrc = readFileSync(join(repoRoot, 'src', 'shared', 'appUpdateInstallerPlugin.ts'), 'utf8');
   assert.ok(wrapperSrc.includes('cancelApkDownload'), 'wrapper exposes cancelApkDownload');
   assert.ok(wrapperSrc.includes('subscribeApkDownloadProgress'), 'wrapper exposes subscribeApkDownloadProgress');
@@ -553,15 +553,15 @@ async function runAppUpdateTests() {
   // guard, Activity captured once, late cancel cannot delete a finished
   // APK, and the failure path never deletes a finished APK.
   assert.ok(javaSrc.includes('AtomicBoolean'), 'one-download guard is atomic');
-  assert.ok(javaSrc.includes('compareAndSet(false, true)'), 'guard is a single atomic check-and-set');
-  assert.ok(javaSrc.includes('downloadInProgress.get()'), 'cancel path reads the atomic guard');
+  assert.ok(javaSrc.includes('activeDownload.compareAndSet(null, state)'), 'guard is a single atomic check-and-set (R16-33)');
+  assert.ok(javaSrc.includes('activeDownload.get()'), 'cancel path reads the atomic guard (R16-33)');
   assert.ok(javaSrc.includes('Activity activity = getActivity()'), 'progress emit captures the Activity once');
-  assert.ok(javaSrc.includes('downloadCompleted'), 'download tracks completion for the late-cancel race');
+  assert.ok(javaSrc.includes('state.completed'), 'download tracks completion for the late-cancel race (R16-33)');
   assert.ok(
     javaSrc.includes('Download finished before late cancel'),
     'a cancel after the last chunk is ignored, not treated as a cancel'
   );
-  assert.ok(javaSrc.includes('if (!downloadCompleted) outFile.delete()'), 'failure path never deletes a finished APK');
+  assert.ok(javaSrc.includes('if (!state.completed) outFile.delete()'), 'failure path never deletes a finished APK (R16-33)');
   // The non-200 branch deletes the stale file: the delete must sit in the
   // same branch as the HTTP-code reject.
   const non200Idx = javaSrc.indexOf('Server returned HTTP');

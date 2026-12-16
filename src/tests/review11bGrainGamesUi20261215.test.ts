@@ -105,7 +105,9 @@ check('P3-46 no lives-out passed:false in template games', () => {
   for (const name of solo) {
     const src = read(`src/shared/components/games/Lernstudio${name}Game.tsx`);
     assert.ok(!src.includes('passed: false'), `${name}: hardcoded passed:false remains`);
-    assert.ok(src.includes('decideTemplateGameEnd(getAccuracy()).passed'), `${name}: accuracy-based passed`);
+    // Review16 #24: outcome is bound to a variable first so the end
+    // screen follows `passed`; still accuracy-derived, never hardcoded.
+    assert.ok(/decideTemplateGameEnd\(getAccuracy\(\)\)/.test(src) && /passed: (end|endOutcome)\.passed/.test(src), `${name}: accuracy-based passed`);
   }
 });
 

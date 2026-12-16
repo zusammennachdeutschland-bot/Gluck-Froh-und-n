@@ -117,6 +117,15 @@ function runLeftAloneAssertions(): void {
   assert.ok(!src.includes('justify-center pt-8'), 'Global search must not be rewritten to the pt-8 fix pattern');
 }
 
+function runSyncCenterAssertions(): void {
+  const src = read('src/components/sync/SyncCenterModal.tsx');
+  assert.ok(
+    src.includes('pt-[calc(0.5rem+env(safe-area-inset-top,24px))]'),
+    'Sync Center header must clear the status bar (safe-area top padding)'
+  );
+}
+
+runSyncCenterAssertions();
 runFollowUpAssertions();
 runDispatchQueueAssertions();
 runLeftAloneAssertions();

@@ -223,8 +223,15 @@ async function runTests() {
   const webQueue = JSON.parse(mem.get('dl_web_scheduled_notifications') || '[]');
   const cats = webQueue.map((n: any) => n.category);
   assert.ok(cats.includes('lessonReminder'), `R14-18 projected lesson reminder scheduled: ${cats}`);
-  assert.equal(cats.filter((c: string) => c === 'dailySummary').length, RECURRING_NOTIFICATION_DAYS,
-    'R14-47 daily summary 7 days');
+  // R14-47: today + 6 more days at 20:00 Cairo; once today's slot has
+  // passed it is skipped (past notifications never schedule), so the
+  // count is 7 before 20:00 Cairo and 6 after — not a regression.
+  const todaySummaryAt = getCairoDateWithTime(getCairoDateStr(), '20:00').getTime();
+  const expectedDailySummaries = todaySummaryAt > Date.now()
+    ? RECURRING_NOTIFICATION_DAYS
+    : RECURRING_NOTIFICATION_DAYS - 1;
+  assert.equal(cats.filter((c: string) => c === 'dailySummary').length, expectedDailySummaries,
+    'R14-47 daily summary 7 days (6 once today 20:00 Cairo has passed)');
   assert.ok(cats.filter((c: string) => c === 'paymentDue').length >= RECURRING_NOTIFICATION_DAYS - 1,
     'R14-47 payment reminder multi-day');
   assert.equal(res.count, webQueue.length, 'R14-16 honest count');

@@ -84,13 +84,18 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
       getLocalizedTeamName('teamGreen', language, 'الفريق الأخضر 🐉'),
       getLocalizedTeamName('teamYellow', language, 'الفريق الذهبي 👑')
     ];
-    return TEAM_STYLE_CLASSES.map((color, idx) => ({
+    // Review16 #23: individual roster = one team per student, uncapped.
+    const count =
+      gameConfig?.rosterMode === 'individual' && (gameConfig.teamNames?.length || 0) > 0
+        ? gameConfig.teamNames!.length
+        : TEAM_STYLE_CLASSES.length;
+    return Array.from({ length: count }, (_, idx) => ({
       id: `team_${idx + 1}`,
-      name: gameConfig?.teamNames?.[idx] || fallbackNames[idx],
-      color,
+      name: gameConfig?.teamNames?.[idx] || fallbackNames[idx % fallbackNames.length],
+      color: TEAM_STYLE_CLASSES[idx % TEAM_STYLE_CLASSES.length],
       score: 0
     }));
-  }, [language, gameConfig?.teamNames]);
+  }, [language, gameConfig?.teamNames, gameConfig?.rosterMode]);
 
   const [sessionSeed, setSessionSeed] = useState<number>(() => Date.now());
   const questions = useMemo(() => {
@@ -109,7 +114,9 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
       : initialMode;
 
   const teamCountFromConfig =
-    gameConfig?.gameMode === 'pvp_4teams'
+    gameConfig?.rosterMode === 'individual' && (gameConfig.teamNames?.length || 0) > 0
+      ? gameConfig.teamNames!.length
+      : gameConfig?.gameMode === 'pvp_4teams'
       ? 4
       : gameConfig?.gameMode === 'pvp_3teams'
       ? 3

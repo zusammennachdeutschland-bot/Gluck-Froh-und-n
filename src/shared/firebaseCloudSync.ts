@@ -700,17 +700,29 @@ export function consumeFirebaseWebRedirectResultOnce(): Promise<import('firebase
   return cachedWebRedirectResultPromise;
 }
 
+/**
+ * Review17 #24: injective email -> legacy workspace id encoding
+ * (prefix-free escapes, no truncation) so different emails can never
+ * share a workspace. MUST stay identical to emailToLegacyWorkspaceId
+ * in src/api/expressApp.ts.
+ */
 export function emailToWorkspaceId(email: string): string {
-  const clean = (email || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_|_$/g, '');
+  const clean = (email || '').trim().toLowerCase();
   if (!clean) {
     throw new Error('Invalid email for workspace identification.');
   }
-  return `ws_${clean.slice(0, 90)}`;
+  let out = 'ws_';
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean[i];
+    if (/[a-z0-9]/.test(ch)) out += ch;
+    else if (ch === '_') out += '__';
+    else if (ch === '.') out += '_d';
+    else if (ch === '@') out += '_a';
+    else if (ch === '-') out += '_h';
+    else if (ch === '+') out += '_p';
+    else out += `_x${clean.charCodeAt(i).toString(16).padStart(4, '0')}`;
+  }
+  return out;
 }
 
 export function getActiveCloudUser(): User | null {
@@ -988,7 +1000,7 @@ export async function signOutTeacherFirebaseAndWipeDeviceData(): Promise<void> {
   try {
     const { cancelAllScheduledNotifications, cancelDeliveredLessonNotifications } =
       await import('../services/notificationService');
-    await cancelAllScheduledNotifications({ includeSnoozed: true });
+    await cancelAllScheduledNotifications({ includeSnoozed: true, includeReserved: true });
     await cancelDeliveredLessonNotifications();
   } catch (err) {
     console.warn('Device wipe: notification cancel notice:', err);
@@ -3009,7 +3021,13 @@ export interface SubmissionSaveResult {
 
 export async function saveSubmissionToFirestoreWithDetails(
   submission: HomeworkSubmission,
-  explicitOwnerUid?: string
+  explicitOwnerUid?: string,
+  // Review17 #9 follow-up: the server now requires the link credential
+  // (current shortId or shareToken) on submit. The URL carries it on
+  // the short-link route, but in-app/portal entry and pending-write
+  // retries have no such URL — callers that already hold the
+  // assignment pass its credential here. Server still verifies it.
+  linkCredential?: { shortId?: string; shareToken?: string }
 ): Promise<SubmissionSaveResult> {
   if (!submission || !submission.id || !submission.assignmentId) {
     return { synced: false };
@@ -3057,8 +3075,12 @@ export async function saveSubmissionToFirestoreWithDetails(
           ...submission,
           id: safeId,
           assignmentId: safeAssignmentId,
-          ...(urlToken ? { token: urlToken } : {}),
-          ...(urlShortId ? { shortId: urlShortId } : {}),
+          ...((urlToken || linkCredential?.shareToken?.trim())
+            ? { token: urlToken || linkCredential!.shareToken!.trim() }
+            : {}),
+          ...((urlShortId || linkCredential?.shortId?.trim())
+            ? { shortId: urlShortId || linkCredential!.shortId!.trim() }
+            : {}),
           ...(resolvedOwnerUid ? { ownerUid: resolvedOwnerUid } : {}),
           ...(attemptSecret ? { attemptSecret } : {}),
           status: statusValue,
@@ -3129,9 +3151,10 @@ export async function saveSubmissionToFirestoreWithDetails(
 
 export async function saveSubmissionToFirestore(
   submission: HomeworkSubmission,
-  explicitOwnerUid?: string
+  explicitOwnerUid?: string,
+  linkCredential?: { shortId?: string; shareToken?: string }
 ): Promise<boolean> {
-  const result = await saveSubmissionToFirestoreWithDetails(submission, explicitOwnerUid);
+  const result = await saveSubmissionToFirestoreWithDetails(submission, explicitOwnerUid, linkCredential);
   return result.synced;
 }
 

@@ -116,7 +116,7 @@ check('N9-F9: lastPayment is still the newest fully-paid entry when it is in vie
 });
 
 // ---------------------------------------------------------------- N9-F10
-check('N9-F10: cyclePaid never exceeds the current cycle total', () => {
+check('N9-F10: cyclePaid never exceeds the due-cycle total (review18 #21)', () => {
   const student = makeStudent();
   const group = makeGroup();
   // Eight completed lessons = two full 4-lesson cycles of 1200 each.
@@ -138,8 +138,10 @@ check('N9-F10: cyclePaid never exceeds the current cycle total', () => {
     })
   ];
   const snap = buildParentPortalSnapshotForStudent(student, group, lessons, [group], [], payments);
-  assert.equal(snap.payment?.cycleTotal, 1200, 'current cycle total is 1200');
-  assert.equal(snap.payment?.cyclePaid, 1200, 'cyclePaid is clamped to the cycle total, not 1600');
+  // Review18 #21: two due cycles => total spans BOTH (2400), paid sums
+  // both (1600), due = 800. The old 1200/1200 hid the second cycle.
+  assert.equal(snap.payment?.cycleTotal, 2400, 'total spans both due cycles');
+  assert.equal(snap.payment?.cyclePaid, 1600, 'paid sums both due cycles');
   assert.ok((snap.payment?.cyclePaid ?? 0) <= (snap.payment?.cycleTotal ?? 0), 'cyclePaid <= cycleTotal');
 });
 

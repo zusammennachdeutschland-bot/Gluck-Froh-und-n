@@ -1286,6 +1286,18 @@ export function getWheelSegments(lang?: string): WheelSegment[] {
   ];
 }
 
+/**
+ * Review 17 #44: the most points one wheel turn can award — the challenge
+ * segment pays 250, so a maxScore built on 200/turn let a team pass 100%.
+ * The double segment's value is the multiplier (2); its award is 200.
+ */
+export function getWheelMaxPointsPerTurn(lang?: string): number {
+  return getWheelSegments(lang).reduce(
+    (max, seg) => Math.max(max, seg.type === 'double' ? 200 : seg.value),
+    0
+  );
+}
+
 export function getLocalizedTeamName(teamKey: string, lang?: string, fallback?: string): string {
   const safeLang = (lang || 'ar').toLowerCase() as AppLanguage;
   const key = teamKey.toLowerCase();

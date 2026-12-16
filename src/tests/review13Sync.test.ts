@@ -156,7 +156,11 @@ async function run() {
   await storage.clear();
   assert.equal(memStorage.get('dl_ota_ready_bundle'), '{"id":"b1","version":"v2"}', '18: OTA bundle record survives wipe');
   assert.equal(memStorage.get('dl_update_wifi_only'), 'true', '18: Wi-Fi-only setting survives wipe');
-  assert.equal(memStorage.get('dl_hlc_state_v1'), '{"pt":123,"c":4}', '53: HLC state survives wipe');
+  // R16-34: wipe preserves the MAX HLC across both stores — the
+  // durable copy written by the merge tests above (pt=now) beats the
+  // stale pt=123 seed; the clock must never rewind.
+  const hlcAfterWipe = JSON.parse(memStorage.get('dl_hlc_state_v1') || 'null');
+  assert.ok(hlcAfterWipe && hlcAfterWipe.pt >= 123, '53: HLC state survives wipe (max wins, no rewind)');
   assert.equal(memStorage.has('dl_groups'), false, '18: user data still wiped');
   console.log('✓ 17 emergency restore atomic + restore point; 18 wipe preserves OTA state');
 

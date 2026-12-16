@@ -78,7 +78,7 @@ await check('P2: Reports pay targets skip absent/pre-join/exempt/paid, top up pa
     { studentId: 'partial1', amount: 400, remaining: 250 },
   ]);
   const src = read('src/components/ReportsView.tsx');
-  assert.ok(src.includes('resolveReportGroupPayTargets(lesson, groupStudents, due)'), 'handler uses the resolver');
+  assert.ok(src.includes('resolveReportGroupPayTargets(lesson, groupStudents, due,'), 'handler uses the resolver');
   assert.ok(!src.includes('groupStudentIds.forEach'), 'no more bill-every-member loop');
   const app = read('src/context/AppContext.tsx');
   assert.ok(app.includes("prevStudentPayEntry?.paymentStatus === 'partial'"),
@@ -208,7 +208,7 @@ const lessons8 = [
   lesson('l1', '2026-11-02', 1), lesson('l2', '2026-11-09', 2),
   lesson('l3', '2026-11-16', 3), lesson('l4', '2026-11-23', 4),
   lesson('l5', '2026-11-30', 1), lesson('l6', '2026-12-07', 2),
-  lesson('l7', '2026-12-14', 3), lesson('l8', '2026-12-21', 4),
+  lesson('l7', '2026-12-14', 3), lesson('l8', '2026-12-15', 4), // past: review15 #1 future-completed lessons do not bill
 ];
 
 await check('P6: advance taken with no price survives as cash credit and nets off once priced', () => {

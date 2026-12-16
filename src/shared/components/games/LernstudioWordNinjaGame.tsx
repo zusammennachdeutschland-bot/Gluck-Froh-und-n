@@ -8,6 +8,7 @@ import {
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import {
   computeTemplateGameAccuracy,
+  decideHeartsOutGameEnd,
   computeWordNinjaMaxScore,
   decideTemplateGameEnd,
   handleGameKeyActivate
@@ -310,10 +311,18 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
       setLives((prev) => {
         const next = prev - 1;
         if (next <= 0) {
-          setIsGameOver(true);
+          // R15-17: hearts-out still wins at >=60% accuracy.
+          const end = decideHeartsOutGameEnd(correctRef.current, correctRef.current + wrongRef.current);
+          if (end.showVictory) {
+            setIsVictory(true);
+            if (gameConfig?.enableSoundFx !== false) playLernstudioSound('victory');
+            if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('victory');
+          } else {
+            setIsGameOver(true);
+          }
           // L18: scoreRef is current as of this slice; the `score` state
           // in this closure can lag one slice behind.
-          reportResultOnce(scoreRef.current, false);
+          reportResultOnce(scoreRef.current, end.passed);
         }
         return Math.max(0, next);
       });

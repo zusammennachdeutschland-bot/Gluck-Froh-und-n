@@ -130,6 +130,22 @@ function buildDistinctSentencePermutations(
   return seededShuffle(out.slice(0, targetTotal), rng);
 }
 
+/**
+ * Review 17 #48: a mask is only usable when it is a true mask of the word
+ * (same length, exactly one '_', every other letter matching). Stored
+ * fakes like "Ei_" (blank past the word) must skip the question instead
+ * of drilling a non-existent word.
+ */
+export function isValidMissingLetterMask(german: string, missingLetterWord: string): boolean {
+  const masked = String(missingLetterWord || '').trim().replace(/^(der|die|das)\s+/i, '');
+  const cleanWord = String(german || '').trim().replace(/^(der|die|das)\s+/i, '');
+  if (!masked || masked.length !== cleanWord.length) return false;
+  if ((masked.match(/_/g) || []).length !== 1) return false;
+  return masked
+    .split('')
+    .every((ch, idx) => ch === '_' || ch.toLowerCase() === cleanWord[idx]?.toLowerCase());
+}
+
 export function extractMissingLetterChar(german: string, missingLetterWord: string): string {
   const masked = String(missingLetterWord || '').trim();
   const full = String(german || '').trim();
@@ -792,8 +808,14 @@ export function buildDynamicQuestionPool(
     // D) Multiple Choice: German to Translation (needs a real meaning;
     // without one the correct option would repeat the German prompt)
     if (itemTrans && (modeFilter === 'mixed' || modeFilter === 'de_to_ar' || modeFilter === 'audio')) {
+      // R15-35: a duplicate German word with a different meaning (die Bank
+      // = bench / bank) must never supply a distractor meaning — it is a
+      // second correct answer for the same prompt. isValidMeaningDistractor
+      // excludes same-German and same-meaning candidates.
       const otherTrans = seededShuffle(
-        items.filter((it) => it.id !== item.id).map((it) => getItemPromptText(it, safeLang)),
+        items
+          .filter((it) => isValidMeaningDistractor(item, it, safeLang))
+          .map((it) => getItemPromptText(it, safeLang)),
         rng
       );
       const distractors = buildUniqueDistractors(
@@ -826,8 +848,20 @@ export function buildDynamicQuestionPool(
       });
     }
 
-    // E) Article Question (der / die / das) strictly for real nouns, never verbs
-    if (article && !itemIsVerb && (modeFilter === 'mixed' || modeFilter === 'article')) {
+    // E) Article Question (der / die / das) strictly for real nouns, never verbs.
+    // R15-35: skip when the same noun exists with a different article
+    // (der See / die See) — the noun-only prompt then has two correct
+    // articles and the other one would be judged wrong.
+    const hasConflictingArticleTwin =
+      !itemIsVerb &&
+      items.some(
+        (it) =>
+          it.id !== item.id &&
+          cleanGermanNoun(it.german).toLowerCase() === nounOnly.toLowerCase() &&
+          (it.article || extractGermanArticle(it.german)) &&
+          (it.article || extractGermanArticle(it.german)) !== article
+      );
+    if (article && !itemIsVerb && !hasConflictingArticleTwin && (modeFilter === 'mixed' || modeFilter === 'article')) {
       const articlePrompt =
         safeLang === 'en'
           ? `What is the correct article for "${nounOnly}"?`
@@ -849,7 +883,7 @@ export function buildDynamicQuestionPool(
     }
 
     // F) Missing Letter Question
-    if (modeFilter === 'mixed' && item.missingLetterWord && item.missingLetterWord.includes('_')) {
+    if (modeFilter === 'mixed' && item.missingLetterWord && isValidMissingLetterMask(item.german, item.missingLetterWord)) {
       const missingChar = extractMissingLetterChar(item.german, item.missingLetterWord);
 
       const alphabet = ['a', 'e', 'i', 'o', 'u', 'l', 'r', 's', 't', 'n', 'm'];
@@ -931,6 +965,13 @@ export function buildDynamicQuestionPool(
       const otherPlurals: string[] = [];
       for (const candidate of seededShuffle(items, rng)) {
         if (candidate.id === item.id || !candidate.plural) continue;
+        // R15-35: die Bank -> die Bänke / die Banken — a duplicate word's
+        // plural is also a correct answer, never a distractor.
+        if (
+          cleanGermanNoun(candidate.german).toLowerCase() === nounOnly.toLowerCase()
+        ) {
+          continue;
+        }
         const pTrim = candidate.plural.trim();
         const pKey = pTrim.toLowerCase();
         if (!pTrim || seenPlural.has(pKey)) continue;

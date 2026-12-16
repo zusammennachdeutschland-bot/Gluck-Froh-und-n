@@ -255,7 +255,9 @@ check('wiring M26/R1-20: new record status is derived from its amounts', () => {
 });
 
 check('wiring R1-12: paidDate is preserved on re-save', () => {
-  assert.ok(appContext.includes('paidDate: p.paidDate || today'), 'paidDate preserved');
+  // Review17 #4: first stamp is the transfer's own date
+  // (effectivePaidDate), existing paidDate still preserved on re-save.
+  assert.ok(appContext.includes('paidDate: p.paidDate || effectivePaidDate'), 'paidDate preserved');
 });
 
 check('wiring M23: recordPayment needs money moved (or a full discount) to settle', () => {
@@ -341,7 +343,10 @@ check('wiring M40: double-tap guard, completed/inactive checks, overdue catch-up
   const inst = read('src/components/finance/FinanceInstallments.tsx');
   const rec = read('src/components/finance/FinanceRecurring.tsx');
   assert.ok(inst.includes('payingRef.current.has(inst.id)'), 'installments double-tap guard');
-  assert.ok(inst.includes("freshest.status === 'completed'"), 'completed plan never paid again');
+  // Review 15 #3: payability is remaining debt — a plan with nothing
+  // left is never paid again; a completed plan edited up (debt back)
+  // must be payable again.
+  assert.ok(inst.includes('if (freshRemaining <= 0) return;'), 'plan with no remaining debt never paid again');
   assert.ok(rec.includes('payingRef.current.has(rec.id)'), 'recurring double-tap guard');
   assert.ok(rec.includes("if (!freshest.isActive) return;"), 'inactive recurring never paid');
   assert.ok(rec.includes('while (nextDue <= todayMidnight && steps < 1200)'), 'overdue due date steps forward');

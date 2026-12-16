@@ -34,11 +34,13 @@ export interface ZoomSecureBridgePlugin {
     meetingId: string;
     topic?: string;
     startTime?: string;
-    duration: number;
+    // Review17 #25: optional — absence means "leave unchanged".
+    duration?: number;
     timezone?: string;
-    weeklyDay: number;
+    weeklyDay?: number;
     repeatInterval?: number;
     waitingRoom?: boolean;
+    autoRecording?: string;
   }): Promise<ZoomNativeResponse>;
   getMeeting(options: { meetingId: string }): Promise<ZoomNativeResponse>;
   deleteMeeting(options: { meetingId: string }): Promise<ZoomNativeResponse>;
@@ -77,11 +79,12 @@ export interface ZoomNativeTestAdapter {
     meetingId: string;
     topic?: string;
     startTime?: string;
-    duration: number;
+    duration?: number;
     timezone?: string;
-    weeklyDay: number;
+    weeklyDay?: number;
     repeatInterval?: number;
     waitingRoom?: boolean;
+    autoRecording?: string;
   }) => Promise<ZoomNativeResponse>;
   getMeeting?: (options: { meetingId: string }) => Promise<ZoomNativeResponse>;
   deleteMeeting?: (options: { meetingId: string }) => Promise<ZoomNativeResponse>;
@@ -162,11 +165,12 @@ export async function invokeAndroidZoomUpdateMeeting(options: {
   meetingId: string;
   topic?: string;
   startTime?: string;
-  duration: number;
+  duration?: number;
   timezone?: string;
-  weeklyDay: number;
+  weeklyDay?: number;
   repeatInterval?: number;
   waitingRoom?: boolean;
+  autoRecording?: string;
 }): Promise<ZoomNativeResponse> {
   if (zoomNativeTestAdapter?.updateMeeting) {
     return zoomNativeTestAdapter.updateMeeting(options);

@@ -58,6 +58,7 @@ import {
   signInTeacherWithGoogle
 } from '../firebaseCloudSync';
 import { inAppConfirm, inAppToast } from '../inAppDialog';
+import { filterSelectableGroups, isSelectableGroup } from '../../utils/lessonUtils';
 import {
   ALL_VERBS,
   BUILTIN_VERB_GROUPS,
@@ -206,6 +207,10 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   onAssignmentConfirmed
 }) => {
   const { groups, students = [], profile, saveLernstudioSet } = useApp();
+  // Review18 #14: archived/deleted groups are never selectable for a
+  // new homework (the results filter below still lists every group so
+  // old assignments stay findable).
+  const selectableGroups = useMemo(() => filterSelectableGroups(groups), [groups]);
   const [activeTab, setActiveTab] = useState<'create' | 'results'>(initialTab || 'create');
 
   // Keep latest students roster ref for real-time Firestore subscription callbacks
@@ -283,7 +288,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   const [verbGroupSaveSuccess, setVerbGroupSaveSuccess] = useState<string | null>(null);
 
   const [audienceMode, setAudienceMode] = useState<HomeworkAudienceMode>('open');
-  const [selectedGroupId, setSelectedGroupId] = useState<string>(() => groups[0]?.id || '');
+  const [selectedGroupId, setSelectedGroupId] = useState<string>(() => filterSelectableGroups(groups)[0]?.id || '');
   const [createError, setCreateError] = useState<string | null>(null);
   // 2026-12-11: local-save failure AFTER the cloud copy exists is not a
   // lost homework — the share link still works and the record reloads
@@ -377,10 +382,13 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
 
   // Ensure a valid default group ID is selected when groups load
   useEffect(() => {
-    if ((!selectedGroupId || !groups.some((g) => g.id === selectedGroupId)) && groups.length > 0) {
-      setSelectedGroupId(groups[0].id);
+    if (
+      (!selectedGroupId || !selectableGroups.some((g) => g.id === selectedGroupId)) &&
+      selectableGroups.length > 0
+    ) {
+      setSelectedGroupId(selectableGroups[0].id);
     }
-  }, [groups, selectedGroupId]);
+  }, [selectableGroups, selectedGroupId]);
 
   const activeSelectedGroupStudents = useMemo(() => {
     if (audienceMode !== 'group' || !selectedGroupId) return [];
@@ -460,9 +468,20 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       .map((w) => reviewWordToLernstudioItem(w));
   }, [contentSource, selectedReviewWordKeys, reviewWords, currentSet]);
 
-  // Sync activeTab & contextual defaults when modal opens
+  // Sync activeTab & contextual defaults when modal opens.
+  // Review18 #16: run ONLY on the closed -> open transition. `groups`
+  // and `sets` are deps, so any sync update while the builder was open
+  // re-ran this and wiped the teacher's content source, stages, title
+  // and audience mid-setup.
+  const homeworkModalWasOpenRef = useRef(false);
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) {
+      homeworkModalWasOpenRef.current = false;
+      return;
+    }
+    if (homeworkModalWasOpenRef.current) return;
+    homeworkModalWasOpenRef.current = true;
+    {
       if (initialTab) {
         setActiveTab(initialTab);
       } else if (defaultSet) {
@@ -471,7 +490,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       if (initialAudienceMode) {
         setAudienceMode(initialAudienceMode);
       }
-      if (initialGroupId && groups.some((g) => g.id === initialGroupId)) {
+      if (initialGroupId && isSelectableGroup(groups.find((g) => g.id === initialGroupId))) {
         setSelectedGroupId(initialGroupId);
       }
       if (initialTitle !== undefined) {
@@ -513,6 +532,26 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     }
   }, [isOpen, initialTab, defaultSet, initialAudienceMode, initialGroupId, initialTitle, autoCloseOnCreate, groups, sets]);
 
+  // Review18 #16 companion: if the initial group only becomes known /
+  // selectable after opening (groups still loading), apply just that
+  // selection once — without re-running the full init that wiped the
+  // teacher's other settings.
+  const appliedInitialGroupRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isOpen) {
+      appliedInitialGroupRef.current = null;
+      return;
+    }
+    if (
+      initialGroupId &&
+      appliedInitialGroupRef.current !== initialGroupId &&
+      isSelectableGroup(groups.find((g) => g.id === initialGroupId))
+    ) {
+      appliedInitialGroupRef.current = initialGroupId;
+      setSelectedGroupId(initialGroupId);
+    }
+  }, [isOpen, initialGroupId, groups]);
+
   // Initialize selectedItemIds & selectedGrammarExerciseIds when set changes
   useEffect(() => {
     if (currentSet?.items) {
@@ -528,8 +567,19 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   // A8 — rebuild the persisted per-student 'for review' lists from past
   // submissions whenever the modal opens for a group: fresh wrong words merge
   // in, words answered correctly since drop out, teacher-dismissed words stay out.
+  const reviewWordsEffectKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      reviewWordsEffectKeyRef.current = null;
+      return;
+    }
+    // Review18 #16: a sets/groups sync while open changes
+    // arabicByGerman identity — that must not clear the teacher's
+    // review-word picks or recording choice. Only a real
+    // open/audience/group change rebuilds (and clears).
+    const effectKey = `${audienceMode}:${selectedGroupId}`;
+    if (reviewWordsEffectKeyRef.current === effectKey) return;
+    reviewWordsEffectKeyRef.current = effectKey;
     setSelectedReviewWordKeys([]);
     setSelectedRecordingId('');
     if (audienceMode !== 'group' || !selectedGroupId) {
@@ -1103,7 +1153,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     setCreateWarning(null);
 
     const isGroupMode = audienceMode === 'group';
-    const targetGroup = isGroupMode ? groups.find((g) => g.id === selectedGroupId) : undefined;
+    const targetGroup = isGroupMode ? selectableGroups.find((g) => g.id === selectedGroupId) : undefined;
 
     if (isGroupMode) {
       if (!selectedGroupId || !targetGroup) {
@@ -1431,10 +1481,17 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     }
   };
 
-  const handleCopy = (linkText: string, idKey: string) => {
-    navigator.clipboard.writeText(linkText);
-    setCopiedId(idKey);
-    setTimeout(() => setCopiedId(null), 2200);
+  // Review 17 #46: announce success only after the clipboard write
+  // actually resolves — a denied permission used to show "copied" while
+  // the clipboard still held the old content.
+  const handleCopy = async (linkText: string, idKey: string) => {
+    try {
+      await navigator.clipboard.writeText(linkText);
+      setCopiedId(idKey);
+      setTimeout(() => setCopiedId(null), 2200);
+    } catch {
+      inAppToast('تعذر النسخ — انسخ الرابط يدويًا');
+    }
   };
 
   const handleOpenDetails = async (
@@ -2095,8 +2152,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         onClick={() => {
                           setAudienceMode('group');
                           setCreateError(null);
-                          if (!selectedGroupId && groups.length > 0) {
-                            setSelectedGroupId(groups[0].id);
+                          if (!selectedGroupId && selectableGroups.length > 0) {
+                            setSelectedGroupId(selectableGroups[0].id);
                           }
                         }}
                         className={`py-1.5 px-2 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
@@ -2331,7 +2388,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         طلاب المجموعة النشطون: {activeSelectedGroupStudents.length} طالب
                       </span>
                     </div>
-                    {groups.length === 0 ? (
+                    {selectableGroups.length === 0 ? (
                       <p className="text-xs text-rose-500 font-semibold">
                         لا توجد مجموعات مسجلة حالياً. أنشئ مجموعة أولاً أو اختر «مفتوح لأي اسم».
                       </p>
@@ -2344,7 +2401,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         }}
                         className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary"
                       >
-                        {groups.map((g) => {
+                        {selectableGroups.map((g) => {
                           const groupCount = students.filter(
                             (st) => !st.deleted && st.status !== 'archived' && st.groupId === g.id
                           ).length;
@@ -2982,9 +3039,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         onClick={() => {
                           const groupLabel = createdAssignment?.groupName ? ` [${createdAssignment.groupName}]` : '';
                           const msg = `🇩🇪 *واجب الألماني التفاعلي (Glück Lernstudio)*${groupLabel}\n📚 *${createdAssignment?.title || 'واجب جديد'}*\n\nيرجى الضغط على الرابط التالي لبدء حل الواجب:\n${createdShareLink}`;
-                          navigator.clipboard.writeText(msg);
-                          setCopiedId('whatsapp_msg');
-                          setTimeout(() => setCopiedId(null), 2500);
+                          void handleCopy(msg, 'whatsapp_msg');
                         }}
                         className="px-3.5 py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer"
                       >

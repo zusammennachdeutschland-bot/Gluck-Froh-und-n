@@ -214,7 +214,7 @@ check('F16: editing money terms recomputes the remainder from original - down - 
 
 check('F16 wiring: last-payment booking, edit recompute, save-time warning, dashboard dues', () => {
   const inst = read('src/components/finance/FinanceInstallments.tsx');
-  assert.ok(inst.includes('installmentBookAmount(instAmt, remAmt, nextPaid >= totalCount)'), 'pay handler must book through the capped helper');
+  assert.ok(inst.includes('installmentBookAmount(instAmt, remAmt, nextPaid >= totalCount && paidCount < totalCount)'), 'pay handler must book through the capped helper (review15 #3: extra payments past the count book one installment at a time)');
   assert.ok(inst.includes('if (bookAmt > 0) {'), 'a zero remainder must not mint a zero expense tx');
   const appCtx = read('src/context/AppContext.tsx');
   assert.ok(appCtx.includes('recomputeInstallmentRemainingAmount(next.originalAmount, next.downPayment, next.paidInstallments, next.installmentAmount)'), 'plan edit must recompute the remainder');
@@ -223,7 +223,7 @@ check('F16 wiring: last-payment booking, edit recompute, save-time warning, dash
   assert.ok(modal.includes('Adjust installment amount'), 'warning must offer adjusting the amount');
   assert.ok(modal.includes('Save anyway'), 'warning must offer saving as-is (last installment absorbs the difference)');
   const dash = read('src/components/finance/FinanceDashboard.tsx');
-  assert.ok(dash.includes('Math.min(inst.installmentAmount || 0, inst.remainingAmount'), 'upcoming dues must show the remainder for the last installment');
+  assert.ok(dash.includes('Math.min(inst.installmentAmount || 0, remaining)'), 'upcoming dues must show the remainder for the last installment');
 });
 
 // ---------------------------------------------------------------- F17

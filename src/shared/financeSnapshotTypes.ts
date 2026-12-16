@@ -43,6 +43,12 @@ export type FinanceBalanceCheck = 'clean' | 'mismatch' | 'inconclusive';
 export interface FinanceAccountSnapshot {
   id: string;
   name: string;
+  /** Review16 #25: account type — a credit balance is DEBT owed, not an
+   * asset; without this the MCP read it as money owned. */
+  type: string;
+  /** Review16 #25: ISO currency of every amount below — a USD balance
+   * must never be read as EGP. */
+  currency: string;
   /** Stored baseline the app's balance math uses (initialBalance ?? openingBalance ?? 0). */
   initialBalance: number;
   /** True opening balance when recorded on the account; null when no true opening is on file. */

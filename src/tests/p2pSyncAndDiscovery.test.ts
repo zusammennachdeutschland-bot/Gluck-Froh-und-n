@@ -50,7 +50,8 @@ import {
   __setPresencePeerConstructorForTests,
   computeRoomId,
   isValidPresenceMessage,
-  presenceRoom
+  presenceRoom,
+  signPresenceAnnounce
 } from '../services/sync/presenceRoom';
 import {
   discoverNewDevices,
@@ -515,18 +516,22 @@ async function runTests() {
     const remoteRoomHolder = new InMemoryPeer(roomAlice1);
     await new Promise<void>((r) => remoteRoomHolder.on('open', () => r()));
     remoteRoomHolder.on('connection', (serverConn: any) => {
-      serverConn.on('data', (m: any) => {
+      serverConn.on('data', async (m: any) => {
         if (m?.type === 'announce') {
+          // Review18 #9: joiner drops unsigned member entries — the
+          // fake holder signs its own announce like a real device.
+          const holderDevice = {
+            deviceId: 'dev_remote_holder',
+            deviceName: 'Remote iPad',
+            permanentPeerId: 'glueck-dev-dev_remote_holder',
+            lastSeen: Date.now(),
+            platform: 'web'
+          };
+          const proof = await signPresenceAnnounce(holderDevice);
           serverConn.send({
             type: 'members',
             devices: [
-              {
-                deviceId: 'dev_remote_holder',
-                deviceName: 'Remote iPad',
-                permanentPeerId: 'glueck-dev-dev_remote_holder',
-                lastSeen: Date.now(),
-                platform: 'web'
-              },
+              proof ? { ...holderDevice, ts: proof.ts, pub: proof.pub, sig: proof.sig } : holderDevice,
               m.device
             ]
           });

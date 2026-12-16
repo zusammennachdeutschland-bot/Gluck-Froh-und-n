@@ -443,6 +443,76 @@ export function getAuthorizedGroupStudentsForAssignment(
   return Array.from(byId.values());
 }
 
+export interface HomeworkRosterStudent {
+  id: string;
+  name: string;
+  code?: string;
+  groupId?: string;
+  deleted?: boolean;
+  status?: string;
+  joinedDate?: string;
+  groupHistory?: Array<{ groupId: string; joinedDate?: string; leftDate?: string }>;
+}
+
+/**
+ * Review 17 #39: the FOLLOW-UP roster is who the homework was assigned to,
+ * not who is in the group today. A non-empty assignedStudents snapshot is
+ * authoritative (a student who joined later must not show "not started"
+ * for homework from before they arrived, and one who left afterwards
+ * stays accountable). Only legacy assignments without a snapshot fall
+ * back to membership at creation time: current members who had already
+ * joined by then, plus former members whose groupHistory interval covers
+ * the creation date. Archived/deleted students never appear (archived =
+ * does not exist). Player authorization is unchanged — that still uses
+ * getAuthorizedGroupStudentsForAssignment.
+ */
+export function getHomeworkFollowUpRoster(
+  hw: Partial<HomeworkAssignment> | null | undefined,
+  rosterStudents?: HomeworkRosterStudent[]
+): AssignedStudentSnapshot[] {
+  if (resolveAssignmentAudienceMode(hw) !== 'group') return [];
+  const targetGroupId = (hw?.groupId || '').trim();
+  const roster = Array.isArray(rosterStudents) ? rosterStudents : [];
+  const goneIds = new Set(
+    roster.filter((st) => st && (st.deleted || st.status === 'archived')).map((st) => (st.id || '').trim())
+  );
+
+  const snapshot = getAuthorizedGroupStudentsForAssignment(
+    { audienceMode: 'group', groupId: targetGroupId, assignedStudents: hw?.assignedStudents }
+  ).filter((st) => !goneIds.has(st.id));
+  if (snapshot.length > 0) return snapshot;
+
+  if (!targetGroupId || targetGroupId === 'all') return [];
+  const createdYmd = String(hw?.createdAt || '').slice(0, 10);
+  const byId = new Map<string, AssignedStudentSnapshot>();
+  for (const st of roster) {
+    if (!st || st.deleted || st.status === 'archived') continue;
+    const cleanId = (st.id || '').trim();
+    const cleanName = (st.name || '').trim();
+    if (!cleanId || !cleanName) continue;
+    const isCurrent = (st.groupId || '').trim() === targetGroupId;
+    const joinedYmd = String(st.joinedDate || '').slice(0, 10);
+    const wasMemberAtCreation = isCurrent
+      ? !createdYmd || !joinedYmd || joinedYmd <= createdYmd
+      : (st.groupHistory || []).some(
+          (h) =>
+            h &&
+            h.groupId === targetGroupId &&
+            (!createdYmd ||
+              ((!h.joinedDate || String(h.joinedDate).slice(0, 10) <= createdYmd) &&
+                (!h.leftDate || String(h.leftDate).slice(0, 10) >= createdYmd)))
+        );
+    if (!wasMemberAtCreation) continue;
+    byId.set(cleanId, {
+      id: cleanId,
+      name: cleanName,
+      ...(st.code ? { code: st.code } : {}),
+      groupId: targetGroupId
+    });
+  }
+  return Array.from(byId.values());
+}
+
 /**
  * Normalizes an assignment record so 'open' assignments never retain or leak
  * groupId, groupName, or assignedStudents, and 'group' assignments have a clean,
@@ -1816,10 +1886,30 @@ const activeRevokeShortLinkInCloud = async (
   return await revokeShortLinkInFirestore(shortId, assignmentId, activeUid || undefined);
 };
 
+// Review17 #9 follow-up: link credential for a submission whose
+// assignment is already held locally (teacher backfill / retries).
+const resolveLocalLinkCredential = (
+  sub: HomeworkSubmission,
+  scopeUid?: string | null
+): { shortId?: string; shareToken?: string } | undefined => {
+  try {
+    const scopes = [scopeUid, UNAUTHENTICATED_HOMEWORK_SCOPE];
+    for (const scope of scopes) {
+      const hw = getLocalAssignments(scope).find(
+        (a) => a.id === sub.assignmentId || sanitizeDocId(a.id) === sanitizeDocId(sub.assignmentId)
+      );
+      if (hw && (hw.shortId?.trim() || hw.shareToken?.trim())) {
+        return { shortId: hw.shortId, shareToken: hw.shareToken };
+      }
+    }
+  } catch { /* credential is best-effort; URL path may still carry it */ }
+  return undefined;
+};
+
 const activeSaveSubmissionToCloud = (sub: HomeworkSubmission) =>
   testCloudTransport?.saveSubmission
     ? testCloudTransport.saveSubmission(sub)
-    : saveSubmissionToFirestore(sub);
+    : saveSubmissionToFirestore(sub, undefined, resolveLocalLinkCredential(sub));
 
 const activeFetchAssignmentFromCloud = (id: string) =>
   testCloudTransport?.fetchAssignment
@@ -2334,6 +2424,19 @@ export async function updateHomeworkAssignmentMetadata(
     title: nextTitle,
     updatedAt: Date.now()
   } as HomeworkAssignment;
+  // Review 17 #16: editing the deadline must re-arm the date close. A
+  // manual reopen stamps manualReopenedAt AFTER the old close moment, so
+  // moving the deadline into the past afterwards never closed the
+  // homework (reopenedAt >= new closeAt exempted it forever). Clearing
+  // the stamp only when the deadline actually changes keeps a plain
+  // title/attempts edit from re-closing a reopened assignment.
+  if (
+    updates.deadline !== undefined &&
+    String(updates.deadline || '').trim() !== '' &&
+    String(updates.deadline || '').trim() !== String(existing.deadline || '').trim()
+  ) {
+    delete updated.manualReopenedAt;
+  }
 
   return await saveAssignmentWithConfirmation(updated);
 }
@@ -4148,7 +4251,10 @@ export async function saveSubmissionWithConfirmation(
   if (testCloudTransport?.saveSubmission) {
     cloudOk = await testCloudTransport.saveSubmission(normalizedSub);
   } else {
-    const res = await saveSubmissionToFirestoreWithDetails(normalizedSub);
+    const res = await saveSubmissionToFirestoreWithDetails(normalizedSub, undefined, {
+      shortId: hw?.shortId,
+      shareToken: hw?.shareToken
+    });
     if (res.rejected) {
       const err: any = new Error(res.error || 'تم رفض تسليم الواجب من السيرفر.');
       err.status = res.status || 409;
@@ -4376,7 +4482,7 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
                   recordTransientRetryFailure(retryKey);
                 }
               } else {
-                const res = await saveSubmissionToFirestoreWithDetails(sub);
+                const res = await saveSubmissionToFirestoreWithDetails(sub, undefined, resolveLocalLinkCredential(sub, scopeAtStart));
                 if (getActiveHomeworkScopeUid() !== scopeAtStart || getCurrentHomeworkOwnerUid() !== authUidAtStart) {
                   break;
                 }
@@ -4418,7 +4524,7 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
                 recordTransientRetryFailure(retryKey);
               }
             } else {
-              const res = await saveSubmissionToFirestoreWithDetails(sub);
+              const res = await saveSubmissionToFirestoreWithDetails(sub, undefined, resolveLocalLinkCredential(sub, UNAUTHENTICATED_HOMEWORK_SCOPE));
               if (getActiveHomeworkScopeUid() !== scopeAtStart || getCurrentHomeworkOwnerUid() !== authUidAtStart) {
                 break;
               }
@@ -4517,7 +4623,7 @@ export function getHomeworkSummaryStats(
     );
 
     if (mode === 'group') {
-      const groupRoster = getAuthorizedGroupStudentsForAssignment(hw, rosterStudents);
+      const groupRoster = getHomeworkFollowUpRoster(hw, rosterStudents);
       const rosterIds = new Set(groupRoster.map((st) => st.id));
       const nameCounts = new Map<string, number>();
       groupRoster.forEach((st) => {
@@ -5509,7 +5615,7 @@ function buildEnrichedTeacherAssignmentsList(
     );
 
     if (mode === 'group') {
-      const groupRoster = getAuthorizedGroupStudentsForAssignment(hw, rosterStudents);
+      const groupRoster = getHomeworkFollowUpRoster(hw, rosterStudents);
       const rosterIds = new Set(groupRoster.map((st) => st.id));
       const nameCounts = new Map<string, number>();
       groupRoster.forEach((st) => {
@@ -6095,7 +6201,7 @@ function computeAssignmentDetailsObject(
   let validSubsForStats: HomeworkSubmission[] = [];
 
   if (audienceMode === 'group') {
-    const groupRoster = getAuthorizedGroupStudentsForAssignment(hw, rosterStudents);
+    const groupRoster = getHomeworkFollowUpRoster(hw, rosterStudents);
     const rosterIds = new Set(groupRoster.map((st) => st.id));
     const nameCounts = new Map<string, number>();
     groupRoster.forEach((st) => {

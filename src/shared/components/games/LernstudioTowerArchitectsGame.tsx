@@ -5,7 +5,7 @@ import { ArrowLeft, Volume2, RotateCcw, Building2, Clock } from 'lucide-react';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
-import { TEMPLATE_GAME_PASS_THRESHOLD, TemplateChoice, useTemplateGameSession, pickGameText } from './useTemplateGameQuestions';
+import { TEMPLATE_GAME_PASS_THRESHOLD, TemplateChoice, useTemplateGameSession, pickGameText, resolveTemplateTeamCount } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -37,17 +37,13 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
   const { triggerSparkles, triggerScorePopup, triggerCelebration, EffectsOverlay, SettingsBar } = useGameEffects(language);
 
   const teamNames = useMemo(() => {
-    const count =
-      gameConfig?.gameMode === 'pvp_4teams'
-        ? 4
-        : gameConfig?.gameMode === 'pvp_3teams'
-        ? 3
-        : 2;
+    // Review16 #23: individual roster = one team per student.
+    const count = resolveTemplateTeamCount(gameConfig);
     return Array.from({ length: count }, (_, idx) => {
       const provided = gameConfig?.teamNames?.[idx]?.trim();
       return provided || `${pickGameText(language, 'برج', 'Tower', 'Turm')} ${idx + 1}`;
     });
-  }, [gameConfig?.gameMode, gameConfig?.teamNames, language]);
+  }, [gameConfig?.gameMode, gameConfig?.teamNames, gameConfig?.rosterMode, language]);
 
   const {
     effectiveTimerSeconds,
@@ -147,6 +143,8 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
       if (nextPos < retryQueueRef.current.length) {
         retryPosRef.current = nextPos;
         setCurrentIndex(retryQueueRef.current[nextPos]);
+        // Review16 #43: retry questions rotate the turn like main ones.
+        setActiveTeam((prev) => (prev + 1) % teamNames.length);
         setIsAnswerSubmitted(false);
         setSelectedChoice(null);
         setIsCorrect(null);
@@ -162,6 +160,8 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
         retryPosRef.current = 0;
         isRetryRoundRef.current = true;
         setCurrentIndex(retryQueueRef.current[0]);
+        // Review16 #43: first retry question goes to the next team too.
+        setActiveTeam((prev) => (prev + 1) % teamNames.length);
         setIsAnswerSubmitted(false);
         setSelectedChoice(null);
         setIsCorrect(null);

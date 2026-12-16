@@ -32,6 +32,7 @@ import {
   onWifiConnected,
   readWifiOnlyUpdateSetting,
   shouldWaitForWifi,
+  watchWifiOnlyDuringDownload,
 } from './appUpdateInstallerPlugin';
 import { confirmOtaReadyAfterFirstRender } from './otaReady';
 
@@ -68,6 +69,38 @@ export const OTA_PROGRESS_EVENT = 'gluck-ota-progress';
 const FAILED_KEY = 'dl_ota_failed_version';
 /** R13-46: {version,count} of apply attempts that rolled back. */
 const ROLLBACK_ATTEMPTS_KEY = 'dl_ota_rollback_attempts';
+/** R16-9: {version,id,counted} of the CURRENT apply attempt. A
+ * rollback is counted once per apply tap, not once per boot: the
+ * pending marker survives a rollback, so deferring the re-apply
+ * across restarts used to count the same single attempt again on
+ * every boot and delete a good ready bundle after two restarts. */
+const APPLY_ATTEMPT_KEY = 'dl_ota_apply_attempt';
+export interface OtaApplyAttempt { version: string; id: string; counted: boolean }
+/** Pure (R16-9): count a rollback only if this apply attempt has not
+ * been counted yet. No attempt record (marker written by an older
+ * build) counts once, then the caller records it as counted. */
+export function shouldCountOtaRollback(
+  attempt: OtaApplyAttempt | null,
+  pendingVersion: string | null,
+): boolean {
+  if (!pendingVersion) return false;
+  if (attempt && attempt.version === pendingVersion && attempt.counted) return false;
+  return true;
+}
+function readOtaApplyAttempt(): OtaApplyAttempt | null {
+  try {
+    const raw = storageGet(APPLY_ATTEMPT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.version === 'string' && typeof parsed.id === 'string') {
+      return { version: parsed.version, id: parsed.id, counted: parsed.counted === true };
+    }
+  } catch {}
+  return null;
+}
+function writeOtaApplyAttempt(attempt: OtaApplyAttempt | null): void {
+  storageSet(APPLY_ATTEMPT_KEY, attempt ? JSON.stringify(attempt) : null);
+}
 /** Rollbacks tolerated before a version is marked failed (a single
  * transient app-ready timeout must not poison a good bundle). */
 export const OTA_MAX_ROLLBACK_ATTEMPTS = 2;
@@ -98,7 +131,10 @@ let rollbackCountedThisBootFor: string | null = null;
 async function noteOtaRollbackIfAny(running: string, manual: boolean): Promise<void> {
   const pendingMarker = storageGet(PENDING_KEY);
   if (!pendingMarker || pendingMarker === running) {
-    if (pendingMarker === running) storageSet(ROLLBACK_ATTEMPTS_KEY, null);
+    if (pendingMarker === running) {
+      storageSet(ROLLBACK_ATTEMPTS_KEY, null);
+      writeOtaApplyAttempt(null);
+    }
     return;
   }
   if (manual) {
@@ -109,7 +145,16 @@ async function noteOtaRollbackIfAny(running: string, manual: boolean): Promise<v
     return;
   }
   if (rollbackCountedThisBootFor === pendingMarker) return;
+  // R16-9: this apply attempt was already counted on an earlier
+  // boot — restarting without re-applying is not another rollback.
+  const attempt = readOtaApplyAttempt();
+  if (!shouldCountOtaRollback(attempt, pendingMarker)) return;
   rollbackCountedThisBootFor = pendingMarker;
+  writeOtaApplyAttempt({
+    version: pendingMarker,
+    id: attempt?.version === pendingMarker ? attempt.id : `legacy-${pendingMarker}`,
+    counted: true,
+  });
   let prevAttempts: { version: string; count: number } | null = null;
   try { prevAttempts = JSON.parse(storageGet(ROLLBACK_ATTEMPTS_KEY) || 'null'); } catch {}
   const rollback = nextOtaRollbackState(prevAttempts, pendingMarker, running);
@@ -217,6 +262,25 @@ export function currentOtaVersion(): string {
 }
 
 /** Pure decision, unit-testable. */
+/** R15-9: only a checksum-shape-valid manifest may condemn a parked
+ * bundle. A malformed manifest (bad/missing checksum) is rejected by
+ * shouldApplyOta below — pruning on it first deleted the healthy
+ * ready bundle, then the manifest was ignored anyway. */
+export function isOtaManifestShapeValid(
+  manifest: Partial<OtaManifest> | null | undefined
+): boolean {
+  return !!manifest
+    && typeof manifest.version === 'string' && !!manifest.version
+    && typeof manifest.checksum === 'string'
+    && /^[a-f0-9]{64}$/i.test(manifest.checksum);
+}
+export function shouldPrunePendingOtaForManifest(
+  manifest: Partial<OtaManifest> | null | undefined,
+  manifestIsDowngrade: boolean
+): boolean {
+  return !manifestIsDowngrade && isOtaManifestShapeValid(manifest);
+}
+
 export function shouldApplyOta(
   manifest: Partial<OtaManifest> | null | undefined,
   runningVersion: string,
@@ -353,6 +417,52 @@ export function withOtaTimeout<T>(promise: Promise<T>, ms: number, message = 'ot
  * queue (checks AND apply) for the whole session. 10 min is far above
  * a ~5 MB bundle even on slow mobile data. */
 export const OTA_DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+/** R18-7: Wi-Fi dropped mid-download while Wi-Fi-only is on. */
+export const OTA_WIFI_LOST_MESSAGE = 'ota wifi lost during download';
+export function isOtaWifiLostError(err: unknown): boolean {
+  return String((err as Error)?.message || err || '').includes(OTA_WIFI_LOST_MESSAGE);
+}
+
+/**
+ * R18-7: race one bundle download against the Wi-Fi-only watcher
+ * (the APK path already cancels this way; OTA only re-checked
+ * BEFORE each attempt, so a mid-download drop burned mobile data
+ * for the rest of the attempt). On violation the race rejects
+ * immediately, the caller deletes the in-progress bundle and goes
+ * to wifi-wait; a download that nevertheless completes natively is
+ * parked by the 100% reconcile, never re-downloaded.
+ */
+export async function raceOtaDownloadWithWifiWatch<T>(
+  download: Promise<T>,
+  startWatch: (onViolation: () => void) => () => void
+): Promise<T> {
+  let stopWatch: () => void = () => {};
+  try {
+    return await Promise.race([
+      download,
+      new Promise<T>((_resolve, reject) => {
+        stopWatch = startWatch(() => reject(new Error(OTA_WIFI_LOST_MESSAGE)));
+      })
+    ]);
+  } finally {
+    try { stopWatch(); } catch { /* ignore */ }
+  }
+}
+
+/** R18-7: best-effort native cancel — delete the in-progress
+ * bundle for this version so the plugin stops transferring. */
+async function cancelDownloadingOtaBundle(version: string): Promise<void> {
+  try {
+    const { bundles } = await CapacitorUpdater.list();
+    const downloading = (bundles || []).find(
+      (b: any) => b?.version === version && b?.id && b?.status === 'downloading'
+    );
+    if (downloading?.id) {
+      await CapacitorUpdater.delete({ id: downloading.id });
+    }
+  } catch { /* best-effort: wifi-wait + reconcile still protect data */ }
+}
+
 export function isOtaDownloadTimeoutError(err: unknown): boolean {
   return String((err as Error)?.message || err || '').includes('ota download timeout');
 }
@@ -559,6 +669,7 @@ async function discardPendingOta(pending: PendingOta, status: string): Promise<v
   rememberDiscardedVersion(pending.version);
   writePendingOta(null);
   if (storageGet(PENDING_KEY) === pending.version) storageSet(PENDING_KEY, null);
+  if (readOtaApplyAttempt()?.version === pending.version) writeOtaApplyAttempt(null);
   // Best-effort native cleanup; the record is gone either way, so a
   // dead id can never be offered/applied again.
   try { await CapacitorUpdater.delete({ id: pending.id }); } catch { /* already gone */ }
@@ -801,6 +912,13 @@ export async function applyPendingOta(): Promise<boolean> {
   } catch { /* flush is best-effort; never block the approved apply */ }
   try {
     storageSet(PENDING_KEY, pending.version);
+    // R16-9: a fresh, uncounted attempt — if this apply rolls back,
+    // it counts exactly once no matter how many restarts follow.
+    writeOtaApplyAttempt({
+      version: pending.version,
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+      counted: false,
+    });
     recordStatus(`بيطبّق تحديث ${pending.version.slice(0, 8)} بموافقتك…`);
     // set() swaps the bundle and reloads immediately. The previous
     // next()+reload() could roll back silently on device (2026-12-13:
@@ -818,6 +936,7 @@ export async function applyPendingOta(): Promise<boolean> {
     // Keep the downloaded bundle parked so Abdo can retry with one tap;
     // surface the failure instead of silently doing nothing.
     storageSet(PENDING_KEY, null);
+    writeOtaApplyAttempt(null);
     setOtaState({ phase: 'ready', version: pending.version, percent: 100 });
     recordStatus(`فشل تطبيق التحديث — دوس «طبّق الأونلاين» تاني: ${String((e as Error)?.message || e).slice(0, 120)}`);
     announcePendingOta();
@@ -940,21 +1059,25 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     // when it names the running version (stale cache of an old
     // publish while a newer bundle sits downloaded).
     const manifestIsDowngrade = isOtaDowngrade(manifest, fetched.source, readKnownNewestBuiltAt(), runningBundleBuiltAtMs());
+    const manifestShapeValid = isOtaManifestShapeValid(manifest);
+    // R15-9: judge shape BEFORE pruning on the manifest — a bad-
+    // checksum manifest must not delete the healthy ready bundle on
+    // its way to being rejected by shouldApplyOta below.
     if (!manifestIsDowngrade) {
-      // Manifest is authoritative: a parked bundle that is neither the
-      // running version's successor nor the manifest itself is obsolete
-      // (e.g. downloaded before a newer APK shipped something newer).
-      await pruneStalePendingOta(manifest.version, fetched.source);
+      if (shouldPrunePendingOtaForManifest(manifest, manifestIsDowngrade)) {
+        // Manifest is authoritative: a parked bundle that is neither the
+        // running version's successor nor the manifest itself is obsolete
+        // (e.g. downloaded before a newer APK shipped something newer).
+        await pruneStalePendingOta(manifest.version, fetched.source);
+      }
     }
-    const manifestShapeValid = typeof manifest.checksum === 'string'
-      && /^[a-f0-9]{64}$/i.test(manifest.checksum);
     if (manifest.version === running) {
       if (!manifestIsDowngrade && fetched.source === 'github' && manifestShapeValid) {
         rememberNewestBuiltAt(parseOtaBuiltAt(manifest.builtAt));
       }
     } else if (manifestIsDowngrade) {
       const parked = getPendingOta();
-      if (parked && isOtaDowngrade({ version: parked.version, builtAt: parked.builtAt ?? undefined }, 'github', readKnownNewestBuiltAt(), runningBundleBuiltAtMs())) {
+      if (manifestShapeValid && parked && isOtaDowngrade({ version: parked.version, builtAt: parked.builtAt ?? undefined }, 'github', readKnownNewestBuiltAt(), runningBundleBuiltAtMs())) {
         await discardPendingOta(parked, 'اتشالت حزمة تحديث أقدم من أحدث نسخة معروفة — النسخة الحالية هي الأحدث');
       }
       setOtaState({ phase: 'up-to-date', version: running, percent: null });
@@ -1071,13 +1194,38 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
               }
             } catch { /* keep GitHub */ }
           }
-          bundle = await withOtaTimeout(CapacitorUpdater.download({
-            url,
-            version: manifest.version,
-            checksum,
-          }), OTA_DOWNLOAD_TIMEOUT_MS, 'ota download timeout');
+          // R18-7: watch the connection DURING the attempt, like the
+          // APK path — dropping to mobile data stops this attempt
+          // (bundle deleted, wifi-wait) instead of burning cellular
+          // until the attempt ends.
+          bundle = await raceOtaDownloadWithWifiWatch(
+            withOtaTimeout(CapacitorUpdater.download({
+              url,
+              version: manifest.version,
+              checksum,
+            }), OTA_DOWNLOAD_TIMEOUT_MS, 'ota download timeout'),
+            (onViolation) => watchWifiOnlyDuringDownload(
+              readWifiOnlyUpdateSetting(),
+              false,
+              () => {
+                void cancelDownloadingOtaBundle(manifest.version);
+                onViolation();
+              }
+            )
+          );
         } catch (e) {
           lastErr = e;
+          // R18-7: Wi-Fi lost mid-attempt — no retry on mobile data.
+          // If the bundle had already landed, park it; else wait.
+          if (isOtaWifiLostError(e)) {
+            const parked = await reconcilePendingOtaFromDevice(manifest.version, fetched.sizeBytes, manifest.builtAt ?? null);
+            if (parked) {
+              bundle = { id: parked.id, version: parked.version };
+            } else {
+              wifiWaitDuringDownload = true;
+            }
+            break;
+          }
           // R14-11: a timed-out attempt may still be downloading
           // natively — retrying would run two downloads at once.
           // Stop here; the 100% reconcile parks it if it lands.

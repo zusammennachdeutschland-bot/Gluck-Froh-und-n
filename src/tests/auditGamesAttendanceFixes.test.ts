@@ -178,7 +178,7 @@ export function runAuditGamesAttendanceFixesTests(): void {
     assert.ok(bombEnd > bombStart, 'L18: bomb branch closes before the target branch');
     const bombBody = ninjaSrc.slice(bombStart, bombEnd);
     assert.ok(
-      bombBody.includes('reportResultOnce(scoreRef.current, false)'),
+      bombBody.includes('reportResultOnce(scoreRef.current, end.passed)'),
       'L18: bomb game-over reports scoreRef.current (live score)'
     );
     assert.ok(

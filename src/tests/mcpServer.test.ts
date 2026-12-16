@@ -1254,7 +1254,9 @@ async function runMcpServerTests() {
         commands: { count: 7, reads: 7 },
         sets: { count: 3, reads: 3 }
       });
-      assert.deepEqual(data.truncated, { submissions: false, commands: false, sets: false, assignments: false }); // S8-110 assignments now capped+reported
+      // S8-110 assignments capped+reported; Review18 #26 tokens joined
+      // the truncation map too (a partial token list must say so).
+      assert.deepEqual(data.truncated, { submissions: false, commands: false, sets: false, assignments: false, tokens: false });
       assert.deepEqual(data.reads, {
         parent_portal_snapshots: 3,
         parent_portal_tokens: 4,
@@ -1864,10 +1866,12 @@ async function runMcpServerTests() {
       assertToolError(await callTool('get_set_words', { setId: 'set_nope' }), 'check the id from get_sets');
       assertToolError(await callTool('get_set_words', { setId: 'set_mcp_5' }), 'check the id from get_sets');
 
-      // One Firestore query per call.
+      // Bounded targeted queries per call. Review15 #6: get_sets runs
+      // two filtered queries (published + own) instead of one
+      // whole-collection scan that stranger drafts could crowd out.
       resetQueryCounts();
       toolJson(await callTool('get_sets', {}));
-      assert.equal(queryCount('lernstudio_sets'), 1, 'get_sets must query lernstudio_sets exactly once');
+      assert.equal(queryCount('lernstudio_sets'), 2, 'get_sets must run the two targeted lernstudio_sets queries');
       resetQueryCounts();
       toolJson(await callTool('get_set_words', { setId: 'set_mcp_2' }));
       assert.equal(queryCount('lernstudio_sets'), 1, 'get_set_words must query lernstudio_sets exactly once');

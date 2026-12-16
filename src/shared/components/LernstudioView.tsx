@@ -804,18 +804,25 @@ export const LernstudioView: React.FC<Props> = ({
     [teacherName, activeAuthUid]
   );
 
+  // Review16 #45: ONE deduped library list for every counter. The list
+  // removes duplicates (id + title/content key), but teacher/category/
+  // folder/total counters counted raw vocabSets, so they could say 5
+  // while only 4 cards exist.
+  const dedupedVocabSets = useMemo(
+    () => dedupeLibrarySets(vocabSets, (s) => getEffectiveSetTeacherName(s)),
+    [vocabSets, getEffectiveSetTeacherName]
+  );
+
   // Dynamic count for custom created sets (shown on the "مجموعاتي" folder).
-  // X-P2-11: counted with the SAME dedup rule the library list uses, so the
-  // counter can never say 5 while only 4 cards show.
-  const customSetsCount = useMemo(() => {
-    const custom = vocabSets.filter((s) => s && !s.isArchived && !isBuiltinLernstudioSet(s));
-    return dedupeLibrarySets(custom, (s) => getEffectiveSetTeacherName(s)).length;
-  }, [vocabSets, getEffectiveSetTeacherName]);
+  const customSetsCount = useMemo(
+    () => dedupedVocabSets.filter((s) => !isBuiltinLernstudioSet(s)).length,
+    [dedupedVocabSets]
+  );
 
   // Dynamic Creator Teachers from custom/shared sets
   const availableTeachers = useMemo(() => {
     const map = new Map<string, number>();
-    vocabSets.forEach((s) => {
+    dedupedVocabSets.forEach((s) => {
       if (isBuiltinLernstudioSet(s)) return;
       const tName = getEffectiveSetTeacherName(s);
       if (tName) {
@@ -825,36 +832,36 @@ export const LernstudioView: React.FC<Props> = ({
     return Array.from(map.entries())
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ar'));
-  }, [vocabSets, getEffectiveSetTeacherName]);
+  }, [dedupedVocabSets, getEffectiveSetTeacherName]);
 
   // Dynamic Categories from available sets
   const availableCategories = useMemo(() => {
     const map = new Map<string, number>();
-    vocabSets.forEach((s) => {
+    dedupedVocabSets.forEach((s) => {
       const cat = s.topic || 'عام';
       map.set(cat, (map.get(cat) || 0) + 1);
     });
     return Array.from(map.entries())
       .map(([cat, count]) => ({ cat, count }))
       .sort((a, b) => a.cat.localeCompare(b.cat));
-  }, [vocabSets]);
+  }, [dedupedVocabSets]);
 
   // Folder counts (sets per series, per grade folder, per series+stage)
   const folderCounts = useMemo(() => {
     const bySeries = new Map<string, number>();
     const byGrade = new Map<string, number>();
     const byStage = new Map<string, number>();
-    vocabSets.forEach((s) => {
+    dedupedVocabSets.forEach((s) => {
       const key = getSetSeriesKey(s);
       bySeries.set(key, (bySeries.get(key) || 0) + 1);
       const ed = getSetEdition(s);
       if (ed) byStage.set(`${key}:${ed}`, (byStage.get(`${key}:${ed}`) || 0) + 1);
     });
     GRADE_FOLDERS.forEach((g) => {
-      byGrade.set(g.id, vocabSets.filter((s) => matchesGradeFolder(s, g.id)).length);
+      byGrade.set(g.id, dedupedVocabSets.filter((s) => matchesGradeFolder(s, g.id)).length);
     });
     return { bySeries, byGrade, byStage };
-  }, [vocabSets]);
+  }, [dedupedVocabSets]);
 
   // Filtered Sets (with Deduplication Protection)
   const filteredSets = useMemo(() => {
@@ -1003,7 +1010,7 @@ export const LernstudioView: React.FC<Props> = ({
   }, [hydratedSelectedSet, gameSetupConfig, customVerbGroups]);
 
   // Handlers
-  const handleCopySetCode = (set: LernstudioSet) => {
+  const handleCopySetCode = async (set: LernstudioSet) => {
     const creatorName = getEffectiveSetTeacherName(set);
     const cleanedSet = stripHeavyGrammarMediaForSync(set);
     const setExportData = {
@@ -1048,7 +1055,8 @@ export const LernstudioView: React.FC<Props> = ({
     const jsonString = JSON.stringify(setExportData, null, 2);
 
     try {
-      navigator.clipboard.writeText(jsonString);
+      // Review 17 #46: success only after the write resolves.
+      await navigator.clipboard.writeText(jsonString);
       setCopiedSetId(set.id);
       setCopiedSetMessage(
         language === 'ar'
@@ -1061,6 +1069,11 @@ export const LernstudioView: React.FC<Props> = ({
       }, 4500);
     } catch (e) {
       console.warn('Clipboard write error', e);
+      setCopiedSetId(null);
+      setCopiedSetMessage(
+        language === 'ar' ? 'تعذر نسخ كود المجموعة — جرّب تاني' : 'Could not copy the set code — try again'
+      );
+      setTimeout(() => setCopiedSetMessage(null), 4500);
     }
   };
 
@@ -1838,7 +1851,7 @@ export const LernstudioView: React.FC<Props> = ({
             <span className="truncate">
               {language === 'ar' ? 'مجموعات المفردات' : language === 'de' ? 'Wortschatz-Sets' : 'Vocabulary Sets'}
             </span>
-            <span className="opacity-75 tabular-nums">({vocabSets.length})</span>
+            <span className="opacity-75 tabular-nums">({dedupedVocabSets.length})</span>
           </button>
 
           <button
@@ -2106,7 +2119,7 @@ export const LernstudioView: React.FC<Props> = ({
                     {seriesExpectedInGrade(selectedGradeFolder).map((seriesId) => {
                       const meta = SERIES_META[seriesId as keyof typeof SERIES_META];
                       if (!meta) return null;
-                      const count = vocabSets.filter(
+                      const count = dedupedVocabSets.filter(
                         (s) => matchesGradeFolder(s, selectedGradeFolder) && getSetSeriesKey(s) === seriesId
                       ).length;
                       return (
@@ -2239,7 +2252,7 @@ export const LernstudioView: React.FC<Props> = ({
                   onChange={(e) => setSelectedGradeFilter(e.target.value)}
                   className="w-full sm:w-auto px-2.5 py-1.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 truncate cursor-pointer"
                 >
-                  <option value="all">🎓 {t.allEducationalLevels} ({vocabSets.length})</option>
+                  <option value="all">🎓 {t.allEducationalLevels} ({dedupedVocabSets.length})</option>
                   {PROGRAM_GRADES.map((g) => (
                     <option key={g.id} value={g.id}>
                       {language === 'ar' ? g.labelAr : language === 'de' ? g.labelDe : g.labelEn}
@@ -2320,14 +2333,14 @@ export const LernstudioView: React.FC<Props> = ({
               <div className="flex flex-wrap items-center gap-1.5">
                 <span>
                   {language === 'ar' ? 'المجموعات:' : 'Sets:'}{' '}
-                  <strong className="text-text-main font-bold">{vocabSets.length}</strong>
+                  <strong className="text-text-main font-bold">{dedupedVocabSets.length}</strong>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
                   {language === 'ar' ? 'المفردات:' : 'Vocabulary:'}{' '}
-                  <strong className="text-text-main font-bold">{vocabSets.reduce((acc, s) => acc + (s.items?.length || 0), 0)}</strong>
+                  <strong className="text-text-main font-bold">{dedupedVocabSets.reduce((acc, s) => acc + (s.items?.length || 0), 0)}</strong>
                 </span>
-                {filteredSets.length !== vocabSets.length && (
+                {filteredSets.length !== dedupedVocabSets.length && (
                   <>
                     <span aria-hidden="true">·</span>
                     <span>

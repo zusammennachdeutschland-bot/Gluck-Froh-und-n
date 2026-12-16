@@ -700,7 +700,10 @@ export function validateAndParseLernstudioJson(
             const midIndex = Math.floor(cleanWord.length / 2);
             missingLetterWord = cleanWord.substring(0, midIndex) + '_' + cleanWord.substring(midIndex + 1);
           } else {
-            missingLetterWord = cleanWord + '_';
+            // Review 17 #48: a two-letter word (Ei) got a trailing '_',
+            // drilling a word that does not exist. No mask = the
+            // missing-letter question is skipped for this item.
+            missingLetterWord = '';
           }
         }
 

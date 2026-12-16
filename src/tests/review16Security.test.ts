@@ -31,13 +31,14 @@ check('#5 legacy homework claim requires isTeacher()', () => {
 });
 
 // #15: missing 'published' must not make a set readable; owner still can.
+// Review15 #5 superseded the published-read branch: raw sets contain
+// correctAnswer, so raw reads are owner/teacher-only even when published.
 check('#15 legacy set without published is not public', () => {
   assert.ok(!rules.includes("!('published' in resource.data)"), 'legacy missing-published read branch must be gone');
   const sets = rules.slice(rules.indexOf('match /lernstudio_sets/'), rules.indexOf('match /homework_assignments/'));
-  assert.match(sets, /resource\.data\.get\('published', false\) == true/);
+  assert.ok(!/allow (get|list)[^;]*published == true/.test(sets), 'published must not grant raw read (answer key)');
   assert.match(sets, /resource\.data\.get\('createdByUid', ''\) == request\.auth\.uid/);
-  // List shapes unchanged (provable from query filters).
-  assert.match(sets, /allow list: if isSignedIn\(\) && resource\.data\.published == true;/);
+  assert.match(sets, /allow list: if isTeacher\(\);/);
   assert.match(sets, /allow list: if isSignedIn\(\) && resource\.data\.createdByUid == request\.auth\.uid;/);
 });
 

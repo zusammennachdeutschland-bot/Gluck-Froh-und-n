@@ -97,13 +97,15 @@ export const LernstudioFollowCluesGame: React.FC<Props> = ({
     setLives(nextLives);
     scheduleTimeout(() => {
       if (nextLives <= 0) {
-        setIsGameOver(true);
-        reportCompletion({ score, maxScore: totalQuestions * 100, passed: decideTemplateGameEnd(getAccuracy()).passed });
+        const endOutcome = decideTemplateGameEnd(getAccuracy()); // Review16 #24: screen follows passed
+        if (endOutcome.showVictory) setIsVictory(true); else setIsGameOver(true);
+        reportCompletion({ score, maxScore: totalQuestions * 100, passed: endOutcome.passed });
       } else if (currentIndex + 1 >= totalQuestions) {
         // Timeout on the last question ends the game (passed from
         // first-attempt accuracy), like a wrong last answer.
-        setIsGameOver(true);
-        reportCompletion({ score, maxScore: totalQuestions * 100, passed: decideTemplateGameEnd(getAccuracy()).passed });
+        const endOutcome = decideTemplateGameEnd(getAccuracy()); // Review16 #24: screen follows passed
+        if (endOutcome.showVictory) setIsVictory(true); else setIsGameOver(true);
+        reportCompletion({ score, maxScore: totalQuestions * 100, passed: endOutcome.passed });
       } else {
         // Timeout reveals the correct choice, so the question is spent:
         // advance instead of re-asking it for full points.
@@ -174,13 +176,15 @@ export const LernstudioFollowCluesGame: React.FC<Props> = ({
 
       scheduleTimeout(() => {
         if (nextLives <= 0) {
-          setIsGameOver(true);
-          reportCompletion({ score, maxScore: totalQuestions * 100, passed: decideTemplateGameEnd(getAccuracy()).passed });
+          const endOutcome = decideTemplateGameEnd(getAccuracy()); // Review16 #24: screen follows passed
+          if (endOutcome.showVictory) setIsVictory(true); else setIsGameOver(true);
+          reportCompletion({ score, maxScore: totalQuestions * 100, passed: endOutcome.passed });
         } else if (currentIndex + 1 >= totalQuestions) {
           // BUG-11: a wrong last answer ends the game — it is not a victory,
           // and `passed` comes from first-attempt accuracy, not from finishing.
-          setIsGameOver(true);
-          reportCompletion({ score, maxScore: totalQuestions * 100, passed: decideTemplateGameEnd(getAccuracy()).passed });
+          const endOutcome = decideTemplateGameEnd(getAccuracy()); // Review16 #24: screen follows passed
+          if (endOutcome.showVictory) setIsVictory(true); else setIsGameOver(true);
+          reportCompletion({ score, maxScore: totalQuestions * 100, passed: endOutcome.passed });
         } else {
           setCurrentIndex((prev) => prev + 1);
           setIsAnswerSubmitted(false);

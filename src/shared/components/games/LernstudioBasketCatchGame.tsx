@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
-import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
+import { computeTemplateGameAccuracy, decideHeartsOutGameEnd, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import {
@@ -266,9 +266,18 @@ export const LernstudioBasketCatchGame: React.FC<Props> = ({
             livesRef.current = nextLives;
             setLives(nextLives);
             if (nextLives <= 0) {
-              isGameOverRef.current = true;
-              setIsGameOver(true);
-              reportCompletion(false, scoreRef.current);
+              // R15-17: hearts-out still wins at >=60% accuracy.
+              const end = decideHeartsOutGameEnd(correctCountRef.current, attemptsCountRef.current);
+              if (end.showVictory) {
+                isVictoryRef.current = true;
+                setIsVictory(true);
+                triggerVictory();
+                if (enableSoundFx) playGermanVoiceFeedback('victory');
+              } else {
+                isGameOverRef.current = true;
+                setIsGameOver(true);
+              }
+              reportCompletion(end.passed, scoreRef.current);
               fallingWordsRef.current = [];
               setFallingWords([]);
               return;
@@ -288,9 +297,18 @@ export const LernstudioBasketCatchGame: React.FC<Props> = ({
             livesRef.current = nextLives;
             setLives(nextLives);
             if (nextLives <= 0) {
-              isGameOverRef.current = true;
-              setIsGameOver(true);
-              reportCompletion(false, scoreRef.current);
+              // R15-17: hearts-out still wins at >=60% accuracy.
+              const end = decideHeartsOutGameEnd(correctCountRef.current, attemptsCountRef.current);
+              if (end.showVictory) {
+                isVictoryRef.current = true;
+                setIsVictory(true);
+                triggerVictory();
+                if (enableSoundFx) playGermanVoiceFeedback('victory');
+              } else {
+                isGameOverRef.current = true;
+                setIsGameOver(true);
+              }
+              reportCompletion(end.passed, scoreRef.current);
               fallingWordsRef.current = [];
               setFallingWords([]);
               return;

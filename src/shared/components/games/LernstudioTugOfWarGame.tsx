@@ -40,6 +40,26 @@ interface QuestionData {
   type: 'meaning' | 'article' | 'reverse';
 }
 
+/**
+ * Review18 #15: whose answers count toward the saved student
+ * accuracy. In vs_bot mode team 2 is the bot — mixing its answers in
+ * failed a 70% student against an easy (45%) bot (~57% combined) and
+ * passed a 30% student against a hard bot. Only the student's own
+ * (team 1) answers count there; in teams mode both sides are
+ * students, so both count. Victory stays >= 60% of those answers.
+ */
+export function tugOfWarAnswerCountsTowardAccuracy(
+  gameMode: 'teams' | 'vs_bot',
+  answeringTeam: 1 | 2
+): boolean {
+  return gameMode !== 'vs_bot' || answeringTeam === 1;
+}
+
+export function computeTugOfWarAccuracy(correct: number, total: number): number {
+  if (!total || total <= 0) return 0;
+  return Math.min(100, Math.round((correct / total) * 100));
+}
+
 export const LernstudioTugOfWarGame: React.FC<Props> = ({
   set,
   language = 'ar',
@@ -128,10 +148,10 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
   // first-attempt accuracy, in both modes. The refs hold the final counts
   // by the time either game-over path runs (handleAnswer counts the answer
   // before calling them).
-  const computeAccuracy = useCallback(() => {
-    const attempts = Math.max(1, totalRef.current);
-    return Math.min(100, Math.round((correctRef.current / attempts) * 100));
-  }, []);
+  const computeAccuracy = useCallback(
+    () => computeTugOfWarAccuracy(correctRef.current, totalRef.current),
+    []
+  );
 
   const reportCompletion = useCallback(
     (victor: 1 | 2 | 'draw') => {
@@ -269,13 +289,16 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
     if (isAnswered || isGameOverRef.current || !currentQ) return;
     setIsAnswered(true);
     setSelectedOption(answer);
-    totalRef.current += 1;
+    // Review18 #15: bot answers move the rope, never the student's
+    // accuracy counters.
+    const countsTowardAccuracy = tugOfWarAnswerCountsTowardAccuracy(gameMode, answeringTeam);
+    if (countsTowardAccuracy) totalRef.current += 1;
 
     const isCorrect = answer === currentQ.correctAnswer;
     const isTeam1 = answeringTeam === 1;
 
     if (isCorrect) {
-      correctRef.current += 1;
+      if (countsTowardAccuracy) correctRef.current += 1;
       if (enableSoundFx) {
         playLernstudioSound('correct');
         playGermanVoiceFeedback('correct');

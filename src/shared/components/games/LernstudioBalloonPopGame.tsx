@@ -9,6 +9,7 @@ import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/ler
 import {
   computeStreakArcadeMaxScore,
   computeTemplateGameAccuracy,
+  decideHeartsOutGameEnd,
   decideTemplateGameEnd,
   handleGameKeyActivate
 } from './useTemplateGameQuestions';
@@ -340,8 +341,16 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
       livesRef.current = nextL;
       setLives(nextL);
       if (nextL <= 0) {
-        setIsGameOver(true);
-        reportFinishOnce(scoreRef.current, false);
+        // R15-17: hearts-out still wins at >=60% accuracy.
+        const end = decideHeartsOutGameEnd(correctRef.current, correctRef.current + wrongRef.current);
+        if (end.showVictory) {
+          setIsVictory(true);
+          triggerVictory();
+          if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('victory');
+        } else {
+          setIsGameOver(true);
+        }
+        reportFinishOnce(scoreRef.current, end.passed);
       }
     }
   };

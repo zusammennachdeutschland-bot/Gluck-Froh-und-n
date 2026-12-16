@@ -266,8 +266,8 @@ await check('#25: partial cancel/exempt scales the discount, remaining stays vis
 // ----------------------------------------------------------------- #26
 await check('#26: investment/adjustment transactions stamp the local date, not UTC', () => {
   const view = read('src/components/finance/FinanceView.tsx');
-  assert.ok(view.includes('date: formatLocalDate(nextDate)'), 'contribution local date');
-  assert.ok(view.includes('date: formatLocalDate(lastDate)'), 'return local date');
+  assert.ok(view.includes('const periodDate = formatLocalDate(nextDate)') && view.includes('date: periodDate'), 'contribution local date');
+  assert.ok(view.includes('const periodDate = formatLocalDate(lastDate)'), 'return local date');
   assert.ok(!view.includes('nextDate.toISOString()') && !view.includes('lastDate.toISOString()'),
     'no UTC stamps left in investment processing');
   const adj = read('src/components/finance/modals/BalanceAdjustmentModal.tsx');

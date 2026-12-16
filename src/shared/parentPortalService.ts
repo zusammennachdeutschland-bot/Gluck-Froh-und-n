@@ -866,6 +866,48 @@ export function buildNoticePaymentInput(
 /** True when the student already has a paid record for the same amount
  * today — guards the retry-after-failed-dismiss path from recording the
  * same payment twice in Finance. */
+/** Review16 #5: the same-day guard may only swallow a notice when NO
+ * open record remains for it to settle. Two cycles at the same price
+ * paid the same day: the second notice still has its own open record,
+ * so it is a genuine payment, not a retry duplicate. Pure.
+ *
+ * Review18 #1: an open record is not the only evidence. When the
+ * second cycle's debt is only DERIVED (no materialised record), the
+ * guard still swallowed the notice: cycle 1 (1600) recorded manually
+ * in the morning, the parent then pays cycle 2 (1600) and sends the
+ * notice — the same-day same-amount record closed it unrecorded.
+ * The notice's own creation time separates the cases: a payment
+ * recorded BEFORE the notice existed cannot be this notice's
+ * recording, so the notice is a new payment and must record (the
+ * teacher's tap is the confirmation). Only a same-amount payment
+ * recorded at/after the notice was created can be the retry-after-
+ * failed-dismiss duplicate. Legacy payments with no usable timestamp
+ * keep the old guard. Pure. */
+export function shouldSkipNoticeAsAlreadyRecorded(
+  payments: Parameters<typeof hasSameDayPaidRecord>[0],
+  studentId: string,
+  amount: number,
+  today: string,
+  hasOpenRecordToSettle: boolean,
+  noticeCreatedAt?: string | null
+): boolean {
+  if (hasOpenRecordToSettle) return false;
+  const noticeMs = noticeCreatedAt ? Date.parse(noticeCreatedAt) : NaN;
+  if (!Number.isFinite(noticeMs)) {
+    return hasSameDayPaidRecord(payments, studentId, amount, today);
+  }
+  return (payments || []).some((p: any) => {
+    if (!p || p.studentId !== studentId || p.status !== 'paid') return false;
+    if ((p.amountPaid ?? 0) !== amount || p.paidDate !== today) return false;
+    const recordedMs = typeof p.updatedAt === 'number' && p.updatedAt > 0
+      ? p.updatedAt
+      : (p.createdAt ? Date.parse(p.createdAt) : NaN);
+    // No timestamp evidence: keep the retry guard for this record.
+    if (!Number.isFinite(recordedMs)) return true;
+    return recordedMs >= noticeMs;
+  });
+}
+
 export function hasSameDayPaidRecord(
   payments:
     | Array<{ studentId?: string; status?: string; amountPaid?: number; paidDate?: string }>

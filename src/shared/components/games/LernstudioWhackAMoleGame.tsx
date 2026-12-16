@@ -9,6 +9,7 @@ import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/ler
 import {
   computeStreakArcadeMaxScore,
   computeTemplateGameAccuracy,
+  decideHeartsOutGameEnd,
   decideTemplateGameEnd,
   handleGameKeyActivate
 } from './useTemplateGameQuestions';
@@ -259,8 +260,16 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
       setLives((l) => {
         const next = l - 1;
         if (next <= 0) {
-          setIsGameOver(true);
-          reportFinishOnce(scoreRef.current, false);
+          // R15-17: hearts-out still wins at >=60% accuracy.
+          const end = decideHeartsOutGameEnd(correctRef.current, correctRef.current + wrongRef.current);
+          if (end.showVictory) {
+            setIsVictory(true);
+            triggerVictory();
+            if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('victory');
+          } else {
+            setIsGameOver(true);
+          }
+          reportFinishOnce(scoreRef.current, end.passed);
         }
         return Math.max(0, next);
       });

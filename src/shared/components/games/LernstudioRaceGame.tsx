@@ -62,7 +62,10 @@ export const LernstudioRaceGame: React.FC<Props> = ({
     (countOverride?: number): RaceTeam[] => {
       const desiredCount =
         countOverride ||
-        (gameConfig?.gameMode === 'pvp_4teams'
+        // Review16 #23: individual roster = one team per student, uncapped.
+        (gameConfig?.rosterMode === 'individual' && gameConfig?.teamNames?.length
+          ? gameConfig.teamNames.length
+          : gameConfig?.gameMode === 'pvp_4teams'
           ? 4
           : gameConfig?.gameMode === 'pvp_3teams'
           ? 3
@@ -78,7 +81,7 @@ export const LernstudioRaceGame: React.FC<Props> = ({
         streak: 0
       }));
     },
-    [gameConfig?.gameMode, gameConfig?.teamNames, language]
+    [gameConfig?.gameMode, gameConfig?.teamNames, gameConfig?.rosterMode, language]
   );
 
   const [teams, setTeams] = useState<RaceTeam[]>(() => buildInitialTeams());

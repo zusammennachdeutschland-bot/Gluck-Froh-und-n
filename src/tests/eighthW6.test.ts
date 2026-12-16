@@ -157,7 +157,7 @@ check('S8-60 allocateAdvancePaymentFifo with 0/negative changes nothing', () => 
 // --- S8-61: early recurring payment advances one period ---------------
 check('S8-61 paying early advances nextDueDate one period', () => {
   assert.deepEqual(computeRecurringCatchUp('2026-04-20', '2026-04-15', 'monthly', 500),
-    { nextDueDate: '2026-05-20', skippedPeriods: [] });
+    { nextDueDate: '2026-05-20', lastDueDate: '2026-04-20', skippedPeriods: [] }); // lastDueDate: review15 #2 auto-register
   assert.equal(computeRecurringCatchUp('2026-01-31', '2026-01-15', 'monthly', 500).nextDueDate, '2026-02-28');
   assert.equal(computeRecurringCatchUp('2026-04-20', '2026-04-15', 'weekly', 500).nextDueDate, '2026-04-27');
   // Due today / overdue behaviour unchanged.

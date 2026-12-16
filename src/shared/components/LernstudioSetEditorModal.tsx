@@ -17,7 +17,7 @@ import { Group } from '../../types';
 import { PROGRAM_GRADES } from '../../utils/lernstudioTranslations';
 import { getVerbByInfinitive } from '../verbEngine';
 import { clampLernstudioLevel } from '../lernstudioAiUtils';
-import { partitionSaveableSetItems } from '../lernstudioVocabularyAdapter';
+import { partitionSaveableGrammarExercises, partitionSaveableSetItems } from '../lernstudioVocabularyAdapter';
 import { auth } from '../firebaseCloudSync';
 import {
   inferSetKind,
@@ -29,6 +29,7 @@ import {
 import { GrammarPageImagesPanel } from './GrammarPageImagesPanel';
 import { SERIES_LIST, SERIES_META, sanitizeSeriesEdition, type SeriesId } from '../seriesMeta';
 import { inAppConfirm } from '../inAppDialog';
+import { filterSelectableGroups, isSelectableGroup } from '../../utils/lessonUtils';
 import { AlertCircle, AlertTriangle, BookOpen, Plus, Save, Sparkles, Trash2, Wand2, X } from 'lucide-react';
 
 interface Props {
@@ -75,11 +76,14 @@ export function dedupeGrammarOptions(options: string[] | undefined, correctAnswe
 
 /**
  * Editing the German word must not leave derived fields from the OLD
- * word behind: article, missing-letter mask, syllables and verb
- * conjugation/verbId all describe the previous word and would teach /
- * test the wrong thing. On a german change they are regenerated or
- * cleared (a known verb re-fills its conjugation from the library);
- * explicit fields in the same update (auto-fill) still win.
+ * word behind: article, missing-letter mask, syllables, plural, example
+ * sentences and verb conjugation/verbId all describe the previous word
+ * and would teach / test the wrong thing (Review16 #21: Katze -> Hund
+ * kept "die Katzen" and "Die Katze schläft..."). On a german change
+ * they are regenerated or cleared (a known verb re-fills its
+ * conjugation from the library); explicit fields in the same update
+ * (auto-fill) still win. Plural/example survive only when they still
+ * contain the new word, so fixing a typo in place keeps them.
  */
 export function applySetItemGermanEdit(
   item: LernstudioItem,
@@ -108,6 +112,24 @@ export function applySetItemGermanEdit(
     // downstream derives a split from the word itself.
     syllables:
       item.syllables && item.syllables.join('') === bareWord ? item.syllables : undefined,
+    // Review16 #21: plural/example of the old word are stale unless they
+    // still mention the new bare word (typo-fix keeps them).
+    plural:
+      bareWord && item.plural && item.plural.toLowerCase().includes(bareWord.toLowerCase())
+        ? item.plural
+        : undefined,
+    exampleSentenceGerman:
+      bareWord &&
+      item.exampleSentenceGerman &&
+      item.exampleSentenceGerman.toLowerCase().includes(bareWord.toLowerCase())
+        ? item.exampleSentenceGerman
+        : undefined,
+    exampleSentenceArabic:
+      bareWord &&
+      item.exampleSentenceGerman &&
+      item.exampleSentenceGerman.toLowerCase().includes(bareWord.toLowerCase())
+        ? item.exampleSentenceArabic
+        : undefined,
     ...(isVerb
       ? verbMatch
         ? {
@@ -156,7 +178,15 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
   const [series, setSeries] = useState<SeriesId>(initialSeriesEdition.series);
   const [edition, setEdition] = useState(initialSeriesEdition.edition || '');
   const [difficulty, setDifficulty] = useState<LernstudioDifficulty>(setToEdit?.difficulty || 'medium');
-  const [assignedGroupId, setAssignedGroupId] = useState(setToEdit?.assignedGroupId || '');
+  // Review18 #14: archived/deleted groups are not linkable; a stale
+  // link to one is dropped on open instead of silently re-saved.
+  const selectableGroups = filterSelectableGroups(groups);
+  const [assignedGroupId, setAssignedGroupId] = useState(
+    setToEdit?.assignedGroupId &&
+      isSelectableGroup(groups.find((g) => g.id === setToEdit.assignedGroupId))
+      ? setToEdit.assignedGroupId
+      : ''
+  );
   const [creatorTeacherName, setCreatorTeacherName] = useState(defaultCreatorName);
   const [description, setDescription] = useState(setToEdit?.description || '');
   const [hasArticles, setHasArticles] = useState<boolean>(setToEdit?.hasArticles ?? true);
@@ -393,8 +423,21 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
     }
     const validRules = rules.filter((r) => r.title.trim() || r.summaryAr.trim());
     const validExamples = examples.filter((ex) => ex.german.trim());
-    const validGrammarExercises = grammarExercises
-      .filter((ex) => ex.question.trim() && ex.correctAnswer.trim())
+    // R15-39: incomplete grammar exercises used to vanish silently on
+    // save. Warn with the count and confirm, like incomplete items above.
+    const { validExercises: saveableGrammarExercises, droppedCount: droppedGrammarCount } =
+      partitionSaveableGrammarExercises(grammarExercises);
+    if (
+      droppedGrammarCount > 0 &&
+      !(await inAppConfirm(
+        isRtl
+          ? `فيه ${droppedGrammarCount} تمرين قواعد ناقص (بدون سؤال أو بدون إجابة صحيحة) وهيتحذف عند الحفظ. تكمل الحفظ؟`
+          : `${droppedGrammarCount} incomplete grammar exercise(s) (no question or no correct answer) will be removed on save. Continue?`
+      ))
+    ) {
+      return;
+    }
+    const validGrammarExercises = saveableGrammarExercises
       .map((ex) =>
         ex.type === 'sentence_ordering' || ex.type === 'short_answer'
           ? ex
@@ -452,7 +495,10 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
           lessonTitle: lessonTitle.trim() || title.trim(),
           grammarTopic: grammarTopic.trim() || topic.trim() || title.trim(),
           explanationAr: explanationAr.trim(),
-          ...(explanationDe.trim() ? { explanationDe: explanationDe.trim() } : {}),
+          // Review 17 #42: explicit undefined clears the German
+          // explanation — the conditional spread let the old text survive
+          // from the grammarContent spread above (Arabic already cleared).
+          explanationDe: explanationDe.trim() || undefined,
           rules: validRules,
           examples: validExamples,
           exercises: validGrammarExercises,
@@ -493,7 +539,10 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
         series,
         edition: edition || undefined,
         difficulty,
-        assignedGroupId: assignedGroupId || undefined,
+        assignedGroupId:
+          assignedGroupId && isSelectableGroup(groups.find((g) => g.id === assignedGroupId))
+            ? assignedGroupId
+            : undefined,
         ...(resolvedTeacherName ? { createdByTeacherName: resolvedTeacherName } : {}),
         ...(finalOwnerUid ? { createdByUid: finalOwnerUid } : {}),
         description: description.trim() || undefined,
@@ -736,7 +785,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                 className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary cursor-pointer"
               >
                 <option value="">{isRtl ? 'بدون ربط (مستقلة)' : 'None (Independent)'}</option>
-                {groups.map((g) => (
+                {selectableGroups.map((g) => (
                   <option key={g.id} value={g.id}>
                     {g.name} ({g.grade})
                   </option>

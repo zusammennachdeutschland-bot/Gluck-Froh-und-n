@@ -220,9 +220,17 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
       setMistakes(nextMistakes);
 
       if (nextMistakes >= maxMistakes) {
-        setIsGameOver(true);
-        if (enableSoundFx) playGermanVoiceFeedback('try_again');
-        reportCompletion(false, score);
+        // R15-17: mistakes-out still wins at >=60% letter accuracy.
+        const end = decideTemplateGameEnd(computeWordDetectiveAccuracy(letterTallyRef.current));
+        if (end.showVictory) {
+          setIsVictory(true);
+          triggerVictory();
+          if (enableSoundFx) playGermanVoiceFeedback('victory');
+        } else {
+          setIsGameOver(true);
+          if (enableSoundFx) playGermanVoiceFeedback('try_again');
+        }
+        reportCompletion(end.passed, score);
       }
     }
   };

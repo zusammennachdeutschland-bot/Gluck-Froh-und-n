@@ -31,7 +31,8 @@ const lsStore = new Map<string, string>();
 await check('S8-72 lernstudio_sets get/list split, list branches filter-provable', () => {
   const rules = read('firestore.rules');
   assert.ok(!rules.includes('match /lernstudio_sets/{setId} {\n      allow get, list:'), 'no combined get,list');
-  assert.ok(rules.includes('allow list: if isSignedIn() && resource.data.published == true;'));
+  assert.ok(rules.includes('allow list: if isTeacher();'), 'R15-5 raw set list is teacher-only');
+  assert.ok(!rules.includes('allow list: if isSignedIn() && resource.data.published == true;'), 'R15-5 published no longer grants raw list');
   assert.ok(rules.includes('allow list: if isSignedIn() && resource.data.createdByUid == request.auth.uid;'));
   assert.ok(rules.includes('allow get: if isSignedIn() && isValidId(setId)'), 'get keeps id check');
 });
@@ -207,12 +208,15 @@ await check('S8-28 snooze reschedules + delivered cleared + autoCancel', () => {
   assert.ok(ctx.includes('snoozeLessonAlarm = useCallback((minutes: number = 5, lessonId?: string)'));
   assert.ok(read('src/App.tsx').includes('snoozeLessonAlarm(5, lessonId)'));
 });
-await check('S8-29 reminder id shared scheduled/immediate; hook respects flags', () => {
+await check('S8-29 scheduled reminder id stable; instant has own band (R18-34); hook respects flags', () => {
   assert.equal(notif.lessonReminderNotificationId('l1'), notif.lessonReminderNotificationId('l1'));
   assert.notEqual(notif.lessonReminderNotificationId('l1'), notif.lessonReminderNotificationId('l2'));
   const hook = read('src/hooks/useLessonReminders.ts');
   assert.ok(hook.includes('lessonReminderEnabled'));
-  assert.ok(hook.includes('notificationId: lessonReminderNotificationId(upcoming.id)'));
+  // R18-34 superseded the shared id: the instant catch-up reminder
+  // must NOT consume/replace the pending scheduled notification.
+  assert.ok(hook.includes('notificationId: instantLessonReminderNotificationId(upcoming.id)'));
+  assert.notEqual(notif.instantLessonReminderNotificationId('l1'), notif.lessonReminderNotificationId('l1'));
 });
 await check('S8-31 payment reminder fixed 10:00 slot, stable across rebuilds', async () => {
   const settings = {

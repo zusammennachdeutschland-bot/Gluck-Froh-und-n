@@ -79,13 +79,36 @@ export function createTemplateAttemptRecorder() {
       if (isCorrect) correct += 1;
       return true;
     },
-    accuracy: () => computeTemplateGameAccuracy(correct, total),
+    /**
+     * Review16 #24: accuracy is correct / TOTAL questions in the session,
+     * not correct / answered-so-far. Losing all lives halfway with 3/5
+     * correct used to report 60% and passed:true under a lose screen;
+     * unanswered questions count as not correct. Without a total (unit
+     * tests, legacy callers) it falls back to answered.
+     */
+    accuracy: (totalQuestions?: number) =>
+      computeTemplateGameAccuracy(correct, Math.max(total, totalQuestions || 0)),
+    counts: () => ({ correct, total }),
     reset() {
       correct = 0;
       total = 0;
       seenKeys.clear();
     }
   };
+}
+
+/**
+ * Review16 #23: team count for template team games. In 'individual'
+ * roster mode every student is their own team, so the count is the
+ * provided teamNames length (student names from setup) — the old
+ * gameMode-only count (2-4) silently truncated the class. Other modes
+ * keep the pvp_2/3/4teams count.
+ */
+export function resolveTemplateTeamCount(gameConfig?: GameSetupConfig): number {
+  if (gameConfig?.rosterMode === 'individual' && (gameConfig.teamNames?.length || 0) > 0) {
+    return gameConfig.teamNames!.length;
+  }
+  return gameConfig?.gameMode === 'pvp_4teams' ? 4 : gameConfig?.gameMode === 'pvp_3teams' ? 3 : 2;
 }
 
 export interface TemplateGameEndOutcome {
@@ -106,6 +129,20 @@ export interface TemplateGameEndOutcome {
 export function decideTemplateGameEnd(accuracy: number): TemplateGameEndOutcome {
   const passed = accuracy >= TEMPLATE_GAME_PASS_THRESHOLD;
   return { passed, showVictory: passed };
+}
+
+/**
+ * R15-17: running out of hearts/shields/mistakes ends the game, but it is
+ * NOT an automatic failure — the >=60% victory rule applies to every
+ * ending. Seven non-template games hardcoded passed:false on hearts-out,
+ * so 7 correct + 3 wrong (70%) still failed. Same decision as finishing
+ * the set, from the attempts made so far.
+ */
+export function decideHeartsOutGameEnd(
+  correctAttempts: number,
+  totalAttempts: number
+): TemplateGameEndOutcome {
+  return decideTemplateGameEnd(computeTemplateGameAccuracy(correctAttempts, totalAttempts));
 }
 
 /**
@@ -459,8 +496,9 @@ export function useTemplateGameSession(
    * Pure arithmetic lives in computeTemplateGameAccuracy (same file).
    */
   const getAccuracy = useCallback((): number => {
-    return attemptRecorderRef.current.accuracy();
-  }, []);
+    // Review16 #24: denominator is the whole question deck.
+    return attemptRecorderRef.current.accuracy(questions.length);
+  }, [questions.length]);
 
   const reportCompletion = useCallback(
     (params: {

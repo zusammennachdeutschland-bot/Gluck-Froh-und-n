@@ -157,9 +157,15 @@ await check('S8-26 notice dedupe scoped by amount/cycle, deterministic id', () =
 
 await check('S8-110/111 MCP reads bounded + ordered export', () => {
   const mcp = src('src/api/mcpServer.ts');
-  assert.ok(mcp.includes(".where('ownerUid', '==', ownerUid.trim())\n          .where('status', '==', 'pending')\n          .limit(200)"));
+  // Review17 #28 superseded the S8-110 pin: expiry is filtered in the
+  // query (expiresAt > now) before limit(200), so >200 expired docs
+  // cannot hide live commands. Owner/status scoping + bound unchanged.
+  assert.ok(mcp.includes(".where('ownerUid', '==', ownerUid)\n    .where('status', '==', 'pending')\n    .where('expiresAt', '>', new Date(now).toISOString())\n    .limit(200)"));
   assert.ok(mcp.includes(".orderBy('createdAt', 'desc')"));
-  assert.ok(src('src/server/firebaseAdmin.ts').includes(".limit(500).get()"));
+  // Review18 #26 superseded the literal .limit(500) pin: the token
+  // list probes one past its 500 cap so truncation is reported.
+  assert.ok(src('src/server/firebaseAdmin.ts').includes('export const PORTAL_TOKEN_LIST_CAP = 500;'));
+  assert.ok(src('src/server/firebaseAdmin.ts').includes('.limit(PORTAL_TOKEN_LIST_CAP + 1)'));
   assert.ok(src('firestore.indexes.json').includes('teacher_commands'));
 });
 

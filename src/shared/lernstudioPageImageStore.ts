@@ -328,6 +328,9 @@ export class PageImageChunkAssembler {
   private checksum: string;
   private totalChunks: number;
   private chunks: Map<number, string> = new Map();
+  /** R16-11: running payload size — the per-chunk cap alone let a
+   * peer stream up to 4096 x 1 MB into memory/IndexedDB. */
+  private accumulatedChars = 0;
 
   constructor(meta: {
     imageId: string;
@@ -368,7 +371,15 @@ export class PageImageChunkAssembler {
     if (typeof chunk.dataChunk === 'string' && chunk.dataChunk.length > 1024 * 1024) {
       return { accepted: false, reason: 'CHUNK_TOO_LARGE' };
     }
-    this.chunks.set(chunk.chunkIndex, String(chunk.dataChunk ?? ''));
+    // R16-11: total payload cap, same bound as bundle import. A
+    // replacement chunk only counts its delta over the old copy.
+    const incoming = String(chunk.dataChunk ?? '');
+    const replacedChars = this.chunks.get(chunk.chunkIndex)?.length || 0;
+    if (this.accumulatedChars - replacedChars + incoming.length > MAX_PAGE_IMAGE_BASE64_CHARS) {
+      return { accepted: false, reason: 'IMAGE_TOO_LARGE' };
+    }
+    this.accumulatedChars = this.accumulatedChars - replacedChars + incoming.length;
+    this.chunks.set(chunk.chunkIndex, incoming);
     return { accepted: true };
   }
 
@@ -386,7 +397,13 @@ export class PageImageChunkAssembler {
 
   public finalizeRecord():
     | { ok: true; record: StoredPageImageRecord }
-    | { ok: false; error: 'INCOMPLETE_CHUNKS' | 'CHECKSUM_MISMATCH' } {
+    | { ok: false; error: 'INCOMPLETE_CHUNKS' | 'CHECKSUM_MISMATCH' | 'IMAGE_TOO_LARGE' } {
+    // R16-11: declared size alone over the cap never persists, even
+    // if the streamed payload somehow stayed under it.
+    if (this.accumulatedChars > MAX_PAGE_IMAGE_BASE64_CHARS
+      || (typeof this.sizeBytes === 'number' && this.sizeBytes > (MAX_PAGE_IMAGE_BASE64_CHARS * 3) / 4)) {
+      return { ok: false, error: 'IMAGE_TOO_LARGE' };
+    }
     if (!this.isComplete()) {
       return { ok: false, error: 'INCOMPLETE_CHUNKS' };
     }

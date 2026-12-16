@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
-import { computeSpaceDefenseMaxScore, computeTemplateGameAccuracy, decideTemplateGameEnd, handleGameKeyActivate } from './useTemplateGameQuestions';
+import { computeSpaceDefenseMaxScore, computeTemplateGameAccuracy, decideHeartsOutGameEnd, decideTemplateGameEnd, handleGameKeyActivate } from './useTemplateGameQuestions';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import {
@@ -227,8 +227,18 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
       const nextShields = Math.max(0, shields - damagePerHit);
       setShields(nextShields);
       if (nextShields <= 0) {
-        setIsGameOver(true);
-        reportCompletion(false, teamScores);
+        // R15-17: shields-out still wins at >=60% accuracy.
+        const end = decideHeartsOutGameEnd(correctRef.current, totalRef.current);
+        if (end.showVictory) {
+          setIsVictory(true);
+          if (enableSoundFx) {
+            playLernstudioSound('victory');
+            playGermanVoiceFeedback('victory');
+          }
+        } else {
+          setIsGameOver(true);
+        }
+        reportCompletion(end.passed, teamScores);
       }
 
       if (playMode === 'teams') {

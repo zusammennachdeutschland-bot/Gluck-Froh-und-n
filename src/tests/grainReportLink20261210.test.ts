@@ -91,9 +91,14 @@ assert.equal(
 );
 
 const svc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/grainService.ts'), 'utf8');
+// Review16 #16: incremental sync still bounded at 20 pages; only the
+// explicit "Import all pages" (forceFull) path may page to 500.
 assert.ok(
-  svc.includes('Math.min(20, Math.max(1, options.maxPages || 20))'),
-  'sync pages to cursor exhaustion bounded at 20'
+  svc.includes('export const GRAIN_INCREMENTAL_MAX_PAGES = 20;') &&
+    svc.includes('export const GRAIN_FULL_IMPORT_MAX_PAGES = 500;') &&
+    svc.includes('Math.min(GRAIN_INCREMENTAL_MAX_PAGES, Math.max(1, maxPages || GRAIN_INCREMENTAL_MAX_PAGES))') &&
+    svc.includes('const maxPages = resolveGrainSyncMaxPages(options.forceFull, options.maxPages);'),
+  'sync pages to cursor exhaustion bounded at 20 (500 only for full import)'
 );
 const picker = fs.readFileSync(
   path.resolve(process.cwd(), 'src/components/GrainTitlePicker.tsx'),
